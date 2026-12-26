@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Sat, 26 Dec 2026 22:21:22 +0000
+Subject: [PATCH] fix(iridium): a global that a helper reads before its store
+ is not folded
+
+A large kernel gets the globals folded that an initialiser stores once. A
+helper that reads one was looked at only when the same initialiser called it.
+One that runs earlier can call it too, and got the later value instead of 0.
+
+A load is left alone now in every function that an initialiser reaches.
+---
+ src/iridium/air.cpp                           | 36 +++++++++++++------
+ test/kernel-variants/README.md                |  5 +--
+ test/kernel-variants/kernel-variants.cpp      |  4 +--
+ .../shadersrc/kernel-variants.ll              | 31 +++++++++++++++-
+ 4 files changed, 61 insertions(+), 15 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index d8d9c05..f1af76f 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -262,19 +262,35 @@ static bool runsFirst(LLVMValueRef function) {
+ 	if (!section || std::string_view(section) != "air.static_init") return false;
+ 	bool called = false;
+ 	for (auto use = DynamicLLVM::LLVMGetFirstUse(function); use && !called; use = DynamicLLVM::LLVMGetNextUse(use)) called = DynamicLLVM::LLVMIsACallInst(DynamicLLVM::LLVMGetUser(use));
+-	if (!called) return false;
+-	// a helper it calls could read a global before the store
+-	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
+-		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
+-			if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
+-			auto callee = DynamicLLVM::LLVMGetCalledValue(inst);
+-			if (DynamicLLVM::LLVMGetValueKind(callee) != LLVMFunctionValueKind || !DynamicLLVM::LLVMIsDeclaration(callee)) return false;
+-		}
++	return called;
++}
++
++// The functions that run before the kernel's own code: the initialisers and what they call, also over others. One of them may read a global
++// before another initialiser has stored it. False: one of them calls what is not known.
++static bool runBeforeTheKernel(LLVMModuleRef module, std::unordered_set<LLVMValueRef>& early) {
++	std::vector<LLVMValueRef> pending;
++	for (auto function = DynamicLLVM::LLVMGetFirstFunction(module); function; function = DynamicLLVM::LLVMGetNextFunction(function)) {
++		const char* section = DynamicLLVM::LLVMGetSection(function);
++		if (section && std::string_view(section) == "air.static_init" && early.insert(function).second) pending.push_back(function);
++	}
++	while (!pending.empty()) {
++		auto function = pending.back();
++		pending.pop_back();
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++			for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++				if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
++				auto callee = DynamicLLVM::LLVMGetCalledValue(inst);
++				if (DynamicLLVM::LLVMGetValueKind(callee) != LLVMFunctionValueKind) return false;
++				if (!DynamicLLVM::LLVMIsDeclaration(callee) && early.insert(callee).second) pending.push_back(callee);
++			}
++	}
+ 	return true;
+ }
+ 
+ static unsigned foldInitializedGlobals(LLVMModuleRef module) {
+ 	unsigned folded = 0;
++	std::unordered_set<LLVMValueRef> early;
++	if (!runBeforeTheKernel(module, early)) return 0;
+ 	for (auto global = DynamicLLVM::LLVMGetFirstGlobal(module); global; global = DynamicLLVM::LLVMGetNextGlobal(global)) {
+ 		if (DynamicLLVM::LLVMIsDeclaration(global) || DynamicLLVM::LLVMGetLinkage(global) != LLVMInternalLinkage) continue;
+ 		LLVMValueRef stored = nullptr;
+@@ -289,8 +305,8 @@ static unsigned foldInitializedGlobals(LLVMModuleRef module) {
+ 			const char* section = DynamicLLVM::LLVMGetSection(function);
+ 			const bool initializer = section && std::string_view(section) == "air.static_init";
+ 			if (opcode == LLVMLoad) {
+-				// one inside an initialiser may run before the store
+-				if (initializer) plain = false; else loads.push_back(user);
++				// one inside an initialiser, or in what it calls, may run before the store
++				if (early.count(function)) plain = false; else loads.push_back(user);
+ 			} else if (opcode == LLVMStore && !stored && initializer && DynamicLLVM::LLVMGetOperand(user, 0) != global &&
+ 				runsFirst(function) && block == DynamicLLVM::LLVMGetEntryBasicBlock(function) && DynamicLLVM::LLVMIsConstant(DynamicLLVM::LLVMGetOperand(user, 0))) {
+ 				stored = DynamicLLVM::LLVMGetOperand(user, 0);
+diff --git a/test/kernel-variants/README.md b/test/kernel-variants/README.md
+index 30afb24..46a535e 100644
+--- a/test/kernel-variants/README.md
++++ b/test/kernel-variants/README.md
+@@ -6,8 +6,9 @@ MetalPerformanceShaders has 70,488 blocks that way. A function over the limit (8
+ 
+ `pick` holds four variants; each multiplies by a number of its own, which is looked for in the translated module. It runs as it is, where the
+ module keeps all four as before, and with `FROSTLINE_IRIDIUM_UNROLL_BLOCKS=0`, where only the chosen one may be left. Both ways the values
+-are compared, with globals that must not be folded among them: one the kernel writes too, one read through an element pointer, one a helper
+-reads before its store, and one that names a buffer's index.
++are compared, with globals that must not be folded among them: one the kernel writes too, one read through an element pointer, one stored
++twice, one a helper reads before its store, also when an initialiser before its own calls that helper (Indium 0120), and one that names a
++buffer's index.
+ 
+ `typed` has a variant with a type that the translator cannot hold (`bfloat`). It is refused where the constants choose that variant, and only
+ there: a function that fails is translated once more with only its own variant (Indium 0114).
+diff --git a/test/kernel-variants/kernel-variants.cpp b/test/kernel-variants/kernel-variants.cpp
+index f61d328..3a36277 100644
+--- a/test/kernel-variants/kernel-variants.cpp
++++ b/test/kernel-variants/kernel-variants.cpp
+@@ -104,8 +104,8 @@ int main(int, char** argv) {
+ 			for (size_t t = 0; t < threads; ++t) {
+ 				float value = in[t];
+ 				for (uint32_t r = 0; r < kind + 2; ++r) value *= factors[kind];
+-				// @moved, @table, @early, @late, @sometimes and @pair; @was and @seen are 0
+-				const float rest = float((bias + t) + ((t & 1) ? kind : bias) * 1000 + 500000 + 8000000 + (bias == 9 ? 30000 : 0) + (300 + 256));
++				// @moved, @table, @early, @late, @sometimes, @pair, @ahead and @twice; @was, @seen and @foreseen are 0
++				const float rest = float((bias + t) + ((t & 1) ? kind : bias) * 1000 + 500000 + 8000000 + (bias == 9 ? 30000 : 0) + (300 + 256) + 600000 + 100000);
+ 				if (got[2 * t] == value && got[2 * t + 1] == rest) continue;
+ 				if (!wrong++) std::printf("FAIL %s, variant %u, thread %zu: got %g and %.0f, expected %g and %.0f\n", way, kind, t, got[2 * t], got[2 * t + 1], value, rest);
+ 			}
+diff --git a/test/kernel-variants/shadersrc/kernel-variants.ll b/test/kernel-variants/shadersrc/kernel-variants.ll
+index 8ec6384..6931bda 100644
+--- a/test/kernel-variants/shadersrc/kernel-variants.ll
++++ b/test/kernel-variants/shadersrc/kernel-variants.ll
+@@ -7,6 +7,8 @@
+ ; - @table: written and read through element pointers: not folded
+ ; - @index_expr: the buffer index of `in` (kind + 1), read from the store in the initialiser: the store has to stay
+ ; - @early: its initialiser calls a helper that reads it before the store: not folded; the helper has to read 0
++; - @ahead: a helper reads it that an initialiser before its own calls: not folded; that helper has to read 0 (into @foreseen)
++; - @twice: its initialiser stores it twice: the second value holds
+ ; - @late: its initialiser reads it (into @seen) and then stores it: @seen has to stay 0
+ ; - @sometimes: stored on one way through the initialiser only, which a global that is not folded decides: not folded
+ ; - @pair: a vector whose second element is stored again through a constant expression: not folded
+@@ -30,8 +32,23 @@ target triple = "air64-apple-macosx14.0.0"
+ @pair = internal unnamed_addr addrspace(2) global <2 x i32> zeroinitializer, align 8
+ @was = internal unnamed_addr addrspace(2) global i32 0, align 4
+ 
++@ahead = internal unnamed_addr addrspace(2) global i32 0, align 4
++@foreseen = internal unnamed_addr addrspace(2) global i32 0, align 4
++@twice = internal unnamed_addr addrspace(2) global i32 0, align 4
++
+ declare i8 @air.normalize_function_constant_predicate.i8(i8)
+ 
++define internal i32 @read_ahead() noinline {
++  %v = load i32, ptr addrspace(2) @ahead, align 4
++  ret i32 %v
++}
++
++define internal void @init_foreseen() section "air.static_init" {
++  %v = call i32 @read_ahead()
++  store i32 %v, ptr addrspace(2) @foreseen, align 4
++  ret void
++}
++
+ define internal void @init_variants() section "air.static_init" {
+   %kind = load i32, ptr addrspace(2) @kind_fc, align 4
+   %bias = load i32, ptr addrspace(2) @bias_fc, align 4
+@@ -58,6 +75,9 @@ define internal void @init_variants() section "air.static_init" {
+   %l = load i32, ptr addrspace(2) @late, align 4
+   store i32 %l, ptr addrspace(2) @seen, align 4
+   store i32 4, ptr addrspace(2) @late, align 4
++  store i32 1, ptr addrspace(2) @ahead, align 4
++  store i32 1, ptr addrspace(2) @twice, align 4
++  store i32 2, ptr addrspace(2) @twice, align 4
+   store <2 x i32> <i32 300, i32 300>, ptr addrspace(2) @pair, align 8
+   store i32 256, ptr addrspace(2) getelementptr inbounds (<2 x i32>, ptr addrspace(2) @pair, i64 0, i64 1), align 4
+   %m = load i32, ptr addrspace(2) @moved, align 4
+@@ -161,7 +181,16 @@ join:
+   %g4 = add i32 %g3, %g1
+   %g5 = add i32 %g4, %g2
+   %g6 = add i32 %g5, %f3
+-  %sf = uitofp i32 %g6 to float
++  %h0 = load i32, ptr addrspace(2) @ahead, align 4
++  %h1 = load i32, ptr addrspace(2) @foreseen, align 4
++  %h2 = load i32, ptr addrspace(2) @twice, align 4
++  %i0 = mul i32 %h0, 600000
++  %i1 = mul i32 %h1, 3000000
++  %i2 = mul i32 %h2, 50000
++  %i3 = add i32 %g6, %i0
++  %i4 = add i32 %i3, %i1
++  %i5 = add i32 %i4, %i2
++  %sf = uitofp i32 %i5 to float
+   %o0 = shl i64 %at, 1
+   %p0 = getelementptr inbounds float, ptr addrspace(1) %out, i64 %o0
+   store float %v, ptr addrspace(1) %p0, align 4

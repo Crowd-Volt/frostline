@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Sat, 26 Dec 2026 22:21:22 +0000
+Subject: [PATCH] test(iridium): addresses of two arguments or two types are
+ refused
+
+An address in threadgroup memory that comes from one of two arguments, or in
+steps of a float on one way and of a float4 on the other, has no one index.
+Both kernels have to be refused; nothing asked for it.
+---
+ test/buffer-arrays/README.md                  |  1 +
+ test/buffer-arrays/buffer-arrays.cpp          |  3 +-
+ test/buffer-arrays/shadersrc/buffer-arrays.ll | 17 ++++-
+ test/threadgroup-places/README.md             |  3 +
+ .../shadersrc/threadgroup-places.ll           | 63 ++++++++++++++++++-
+ .../threadgroup-places/threadgroup-places.cpp | 11 ++++
+ 6 files changed, 95 insertions(+), 3 deletions(-)
+
+diff --git a/test/buffer-arrays/README.md b/test/buffer-arrays/README.md
+index 82f1d5c..73cb0f5 100644
+--- a/test/buffer-arrays/README.md
++++ b/test/buffer-arrays/README.md
+@@ -10,6 +10,7 @@ filled with the addresses bound at those places, and the function says that it u
+   are there (Indium 0118);
+ - `one_less`: it takes `parts - 1` buffers. Without its constants, as a library is read first, that is no number of buffers: it is left out there and
+   runs when it is asked for with them (Indium 0118);
++- `parts_in_steps`: three buffers, the place in two steps, one of them the thread's;
+ - `parts_by_thread`: one, two, five and eight buffers by a function constant; each thread reads the one it works out, through a helper, and one
+   thread writes into all of them in a loop.
+ 
+diff --git a/test/buffer-arrays/buffer-arrays.cpp b/test/buffer-arrays/buffer-arrays.cpp
+index 6bbb204..c4f04c2 100644
+--- a/test/buffer-arrays/buffer-arrays.cpp
++++ b/test/buffer-arrays/buffer-arrays.cpp
+@@ -85,7 +85,7 @@ int main() {
+ 			const bool less = !std::strcmp(name, "one_less");   // reads count - 1 of them and writes none
+ 			auto got = static_cast<const float*>(out->contents());
+ 			for (size_t t = 0; t < threads; ++t) {
+-				const float want = constant ? float(10 * (t % (less ? count - 1 : count)) + t) : float(t) + 100.0f * float(20 + t);
++				const float want = constant ? float(10 * (t % (less ? count - 1 : count)) + t) : !std::strcmp(name, "parts_in_steps") ? float(10 * (1 + t % 2) + t) : float(t) + 100.0f * float(20 + t);
+ 				if (got[t] != want && !wrong++) std::printf("FAIL %s, thread %zu: got %g, expected %g\n", what.c_str(), t, got[t], want);
+ 			}
+ 			for (uint32_t k = 0; k < count; ++k) {
+@@ -102,6 +102,7 @@ int main() {
+ 			failures += !refused;
+ 		}
+ 		run("fixed_parts", 3, false, 0);
++		run("parts_in_steps", 3, false, 0);
+ 		for (uint32_t count: { 1u, 2u, 5u, 8u }) run("parts_by_thread", count, true, 9);
+ 		run("one_less", 5, true, 9);
+ 		{
+diff --git a/test/buffer-arrays/shadersrc/buffer-arrays.ll b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+index 9a5a554..8480ee7 100644
+--- a/test/buffer-arrays/shadersrc/buffer-arrays.ll
++++ b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+@@ -4,6 +4,7 @@
+ ; - parts_by_thread: each thread reads the buffer with its own number, (thread % parts), and thread 0 adds one to every buffer's last number
+ ; - least_parts: the number of buffers goes through a function that nothing works out beforehand, min(parts, 4): refused, and only this kernel
+ ; - one_less: parts - 1 buffers, which is -1 while the constant is not given; each thread reads the buffer (thread % (parts - 1))
++; - parts_in_steps: the same place in two steps, one of them the thread's: entry 1 + (thread % 2) of three
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+@@ -98,7 +99,21 @@ define void @one_less(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
+ }
+ ; air-test linked-only: one_less
+ 
+-!air.kernel = !{!0, !1, !3, !5}
++define void @parts_in_steps(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
++  %at = zext i32 %tid to i64
++  %which = and i64 %at, 1
++  %first = getelementptr inbounds ptr addrspace(1), ptr %parts, i64 %which
++  %slot = getelementptr inbounds ptr addrspace(1), ptr %first, i64 1
++  %p = load ptr addrspace(1), ptr %slot, align 8
++  %q = getelementptr inbounds float, ptr addrspace(1) %p, i64 %at
++  %v = load float, ptr addrspace(1) %q, align 4
++  %o = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  store float %v, ptr addrspace(1) %o, align 4
++  ret void
++}
++
++!air.kernel = !{!0, !1, !3, !5, !4}
++!4 = !{ptr @parts_in_steps, !10, !11}
+ !3 = !{ptr @least_parts, !10, !18}
+ !5 = !{ptr @one_less, !10, !22}
+ !22 = !{!16, !23, !14}
+diff --git a/test/threadgroup-places/README.md b/test/threadgroup-places/README.md
+index 178d3bd..b902c83 100644
+--- a/test/threadgroup-places/README.md
++++ b/test/threadgroup-places/README.md
+@@ -11,6 +11,9 @@ indices meet instead (Indium 0117).
+ `sum`: four threads write a float4 each, the place chosen on two ways; the first thread adds them up through an address that comes on one of two ways. Every lane of three
+ groups is compared, and which way each thread went.
+ 
++`two_arguments`, `two_types`: an address that comes from one of two arguments, or in steps of a float on one way and of a float4 on the other.
++There is no one index for either: both have to be refused.
++
+ ## Provenance of the module
+ 
+ No Metal compiler was used. `shadersrc/threadgroup-places.ll` is hand-written AIR.
+diff --git a/test/threadgroup-places/shadersrc/threadgroup-places.ll b/test/threadgroup-places/shadersrc/threadgroup-places.ll
+index 0bcfe98..cf583cf 100644
+--- a/test/threadgroup-places/shadersrc/threadgroup-places.ll
++++ b/test/threadgroup-places/shadersrc/threadgroup-places.ll
+@@ -80,6 +80,58 @@ end:
+   ret void
+ }
+ 
++; What has to be refused, not guessed: an address that comes from one of two threadgroup arguments, and one that a way makes in steps of a float
++; and the other in steps of a float4. No thread's number says which of them it is, so there is no index to hand on.
++; air-test linked-only: two_arguments
++; air-test linked-only: two_types
++define void @two_arguments(ptr addrspace(1) noalias nocapture %out, ptr addrspace(3) nocapture %memory, ptr addrspace(3) nocapture %second, i32 %tid) local_unnamed_addr #0 {
++entry:
++  %tid64 = zext i32 %tid to i64
++  %bit = and i32 %tid, 1
++  %odd = icmp eq i32 %bit, 1
++  %to = getelementptr inbounds float, ptr addrspace(1) %out, i64 %tid64
++  br i1 %odd, label %one, label %other
++one:
++  store float 7.0, ptr addrspace(1) %to, align 4
++  %a = getelementptr inbounds float, ptr addrspace(3) %memory, i64 %tid64
++  store float 1.0, ptr addrspace(3) %a, align 4
++  br label %chosen
++other:
++  store float 9.0, ptr addrspace(1) %to, align 4
++  %b = getelementptr inbounds float, ptr addrspace(3) %second, i64 %tid64
++  store float 2.0, ptr addrspace(3) %b, align 4
++  br label %chosen
++chosen:
++  %place = phi ptr addrspace(3) [ %a, %one ], [ %b, %other ]
++  %v = load float, ptr addrspace(3) %place, align 4
++  store float %v, ptr addrspace(1) %to, align 4
++  ret void
++}
++
++define void @two_types(ptr addrspace(1) noalias nocapture %out, ptr addrspace(3) nocapture %memory, i32 %tid) local_unnamed_addr #0 {
++entry:
++  %tid64 = zext i32 %tid to i64
++  %bit = and i32 %tid, 1
++  %odd = icmp eq i32 %bit, 1
++  %to = getelementptr inbounds float, ptr addrspace(1) %out, i64 %tid64
++  br i1 %odd, label %one, label %other
++one:
++  store float 7.0, ptr addrspace(1) %to, align 4
++  %a = getelementptr inbounds float, ptr addrspace(3) %memory, i64 %tid64
++  br label %chosen
++other:
++  store float 9.0, ptr addrspace(1) %to, align 4
++  %b = getelementptr inbounds <4 x float>, ptr addrspace(3) %memory, i64 %tid64
++  br label %chosen
++chosen:
++  %place = phi ptr addrspace(3) [ %a, %one ], [ %b, %other ]
++  %f = uitofp i32 %tid to float
++  store float %f, ptr addrspace(3) %place, align 4
++  %v = load float, ptr addrspace(3) %place, align 4
++  store float %v, ptr addrspace(1) %to, align 4
++  ret void
++}
++
+ declare void @air.wg.barrier(i32, i32) local_unnamed_addr #1
+ 
+ attributes #0 = { nounwind }
+@@ -88,7 +140,7 @@ attributes #1 = { convergent nounwind }
+ !llvm.module.flags = !{!0}
+ !air.version = !{!1}
+ !air.language_version = !{!2}
+-!air.kernel = !{!10}
++!air.kernel = !{!10, !11, !12}
+ 
+ !0 = !{i32 1, !"wchar_size", i32 4}
+ !1 = !{i32 2, i32 5, i32 0}
+@@ -96,6 +148,15 @@ attributes #1 = { convergent nounwind }
+ !3 = !{}
+ 
+ !10 = !{ptr @sum, !3, !20}
++!11 = !{ptr @two_arguments, !3, !30}
++!12 = !{ptr @two_types, !3, !31}
++!30 = !{!32, !33, !34, !36}
++!31 = !{!32, !33, !35}
++!32 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!33 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 3, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"memory"}
++!34 = !{i32 2, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 3, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"second"}
++!35 = !{i32 2, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
++!36 = !{i32 3, !"air.thread_index_in_threadgroup", !"air.arg_type_name", !"uint", !"air.arg_name", !"tid"}
+ !20 = !{!21, !22, !23, !24, !25}
+ !21 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_name", !"out"}
+ !22 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"mark"}
+diff --git a/test/threadgroup-places/threadgroup-places.cpp b/test/threadgroup-places/threadgroup-places.cpp
+index 36c8729..e625945 100644
+--- a/test/threadgroup-places/threadgroup-places.cpp
++++ b/test/threadgroup-places/threadgroup-places.cpp
+@@ -11,11 +11,13 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <cstdio>
++#include <string>
+ #include <cstdlib>
+ #include <thread>
+ #include <vector>
+ 
+ int main() {
++	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that does nothing
+ 	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that does nothing
+ 	Indium::init(nullptr, 0, false);
+ 	unsigned failures = 0;
+@@ -65,6 +67,15 @@ int main() {
+ 			say(!wrong, "the sums of the four places, every lane");
+ 			say(marks == groups * threads, "each thread went its own way");
+ 		}
++		// an address of one of two arguments, or in steps of two sizes, has no one index: refused, never a guess
++		for (const char* name: { "two_arguments", "two_types" }) {
++			bool refused = false;
++			try {
++				auto library = device->newLibrary(threadgroup_places_metallib, threadgroup_places_metallib_len);
++				refused = library && !library->newFunction(name);
++			} catch (const std::exception&) { refused = true; }
++			say(refused, (std::string(name) + " is refused").c_str());
++		}
+ 		polling = false;
+ 		poll.join();
+ 	}

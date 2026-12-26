@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Sat, 26 Dec 2026 22:21:21 +0000
+Subject: [PATCH] fix(iridium): an array of buffers of unknown length refuses
+ its own kernel
+
+How many buffers an array of them holds is an expression of function constants.
+Where the translator could not work it out, or it came to more than there are
+places, it refused the module while it was read. That took every function of
+the library with it: before arrays of buffers were known, the library only
+lacked that kernel. And an expression such as "parts - 1", which is -1 while no
+constants are given, passed the test, and the program ended at the loading of
+the library.
+
+Such an array is left as it is now, and the kernel is refused by its type where
+it is translated, alone. With its constants given it is translated as before.
+---
+ src/iridium/air.cpp                           |  3 +-
+ test/buffer-arrays/README.md                  |  4 ++
+ test/buffer-arrays/buffer-arrays.cpp          | 13 +++++-
+ test/buffer-arrays/shadersrc/buffer-arrays.ll | 41 ++++++++++++++++++-
+ 4 files changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 074e238..916d788 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2062,7 +2062,8 @@ template<typename Found> static void lowerBufferArrays(LLVMModuleRef module, LLV
+ 				while (at < words.size() && !(DynamicLLVM::LLVMIsAMDString(words[at]) && llvmMDStringToStringView(words[at]) == "air.location_index")) ++at;
+ 				if (at + 2 >= words.size()) continue;
+ 				auto first = indexBeforeInlining(words[at + 1]), count = indexBeforeInlining(words[at + 2]);
+-				if (!first || !count || *first + *count > 31) throw std::runtime_error("an array of buffers whose place or length is not known");
++				// not lowered: its type refuses this function alone where it is translated. Thrown from here it took the whole library with it.
++				if (!first || !count || *first > 31 || *count > 31 - *first) continue;
+ 				auto context = DynamicLLVM::LLVMGetModuleContext(module);
+ 				auto address = DynamicLLVM::LLVMPointerTypeInContext(context, 1), i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
+ 				auto ask = DynamicLLVM::LLVMFunctionType(address, &i32, 1, false);
+diff --git a/test/buffer-arrays/README.md b/test/buffer-arrays/README.md
+index bc79b65..82f1d5c 100644
+--- a/test/buffer-arrays/README.md
++++ b/test/buffer-arrays/README.md
+@@ -6,6 +6,10 @@ nor a module type named "array_ref<void>""). MetalPerformanceShaders' array kern
+ filled with the addresses bound at those places, and the function says that it uses each of them (Indium 0113).
+ 
+ - `fixed_parts`: three buffers, the first and the third read at fixed places;
++- `least_parts`: how many buffers it takes is `min(parts, 4)`, which nothing works out beforehand: it is refused, and the others of its library
++  are there (Indium 0118);
++- `one_less`: it takes `parts - 1` buffers. Without its constants, as a library is read first, that is no number of buffers: it is left out there and
++  runs when it is asked for with them (Indium 0118);
+ - `parts_by_thread`: one, two, five and eight buffers by a function constant; each thread reads the one it works out, through a helper, and one
+   thread writes into all of them in a loop.
+ 
+diff --git a/test/buffer-arrays/buffer-arrays.cpp b/test/buffer-arrays/buffer-arrays.cpp
+index 1d8ff87..6bbb204 100644
+--- a/test/buffer-arrays/buffer-arrays.cpp
++++ b/test/buffer-arrays/buffer-arrays.cpp
+@@ -33,6 +33,7 @@ template<typename Constant> Constant parts(uint32_t count) {
+ }
+ 
+ int main() {
++	setenv("FROSTLINE_INDIUM_STUB", "0", 1);   // a function that does not translate is nullptr, not a stub that does nothing
+ 	Indium::init(nullptr, 0, false);
+ 	unsigned failures = 0;
+ 	{
+@@ -81,20 +82,28 @@ int main() {
+ 			commandBuffer->commit();
+ 			commandBuffer->waitUntilCompleted();
+ 			unsigned wrong = 0;
++			const bool less = !std::strcmp(name, "one_less");   // reads count - 1 of them and writes none
+ 			auto got = static_cast<const float*>(out->contents());
+ 			for (size_t t = 0; t < threads; ++t) {
+-				const float want = constant ? float(10 * (t % count) + t) : float(t) + 100.0f * float(20 + t);
++				const float want = constant ? float(10 * (t % (less ? count - 1 : count)) + t) : float(t) + 100.0f * float(20 + t);
+ 				if (got[t] != want && !wrong++) std::printf("FAIL %s, thread %zu: got %g, expected %g\n", what.c_str(), t, got[t], want);
+ 			}
+ 			for (uint32_t k = 0; k < count; ++k) {
+-				const float last = static_cast<const float*>(bound[k]->contents())[threads], want = 0.5f + float(k) + (constant ? 1.0f : 0.0f);
++				const float last = static_cast<const float*>(bound[k]->contents())[threads], want = 0.5f + float(k) + (constant && !less ? 1.0f : 0.0f);
+ 				if (last != want && !wrong++) std::printf("FAIL %s, the last number of buffer %u: %g, expected %g\n", what.c_str(), k, last, want);
+ 			}
+ 			if (!wrong) std::printf("PASS %s\n", what.c_str());
+ 			failures += wrong != 0;
+ 		};
++		// how many buffers it takes is not known: this one is refused, and the library keeps the others (Indium 0118)
++		{
++			const bool refused = library && !library->newFunction("least_parts");
++			std::printf("%s least_parts is refused alone\n", refused ? "PASS" : "FAIL");
++			failures += !refused;
++		}
+ 		run("fixed_parts", 3, false, 0);
+ 		for (uint32_t count: { 1u, 2u, 5u, 8u }) run("parts_by_thread", count, true, 9);
++		run("one_less", 5, true, 9);
+ 		{
+ 			size_t size = 0;
+ 			Iridium::OutputInfo info;
+diff --git a/test/buffer-arrays/shadersrc/buffer-arrays.ll b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+index a43d4db..9a5a554 100644
+--- a/test/buffer-arrays/shadersrc/buffer-arrays.ll
++++ b/test/buffer-arrays/shadersrc/buffer-arrays.ll
+@@ -2,16 +2,26 @@
+ ; The metadata says how many there are: a global that air.static_init computes from the function constant `parts` (index 0), or a number.
+ ; - fixed_parts: reads entry 0 and entry 2, with three buffers from binding 1 on
+ ; - parts_by_thread: each thread reads the buffer with its own number, (thread % parts), and thread 0 adds one to every buffer's last number
++; - least_parts: the number of buffers goes through a function that nothing works out beforehand, min(parts, 4): refused, and only this kernel
++; - one_less: parts - 1 buffers, which is -1 while the constant is not given; each thread reads the buffer (thread % (parts - 1))
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+ @parts_fc = internal unnamed_addr addrspace(2) externally_initialized constant i32 undef, section "air.fc_initializer", align 4
+ @count_expr = internal addrspace(2) global i32 0, align 4
++@least_expr = internal addrspace(2) global i32 0, align 4
++@less_expr = internal addrspace(2) global i32 0, align 4
++
++declare i32 @air.min.u.i32(i32, i32)
+ 
+ define internal void @init() section "air.static_init" {
+   %p = load i32, ptr addrspace(2) @parts_fc, align 4
+   %n = and i32 %p, 255
+   store i32 %n, ptr addrspace(2) @count_expr, align 4
++  %least = tail call i32 @air.min.u.i32(i32 %n, i32 4)
++  store i32 %least, ptr addrspace(2) @least_expr, align 4
++  %less = sub i32 %n, 1
++  store i32 %less, ptr addrspace(2) @less_expr, align 4
+   ret void
+ }
+ 
+@@ -65,7 +75,36 @@ end:
+   ret void
+ }
+ 
+-!air.kernel = !{!0, !1}
++; air-test linked-only: least_parts
++define void @least_parts(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
++  %at = zext i32 %tid to i64
++  %a = load ptr addrspace(1), ptr %parts, align 8
++  %pa = getelementptr inbounds float, ptr addrspace(1) %a, i64 %at
++  %x = load float, ptr addrspace(1) %pa, align 4
++  %o = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  store float %x, ptr addrspace(1) %o, align 4
++  ret void
++}
++
++define void @one_less(ptr addrspace(1) %out, ptr %parts, i32 %tid) {
++  %n = load i32, ptr addrspace(2) @less_expr, align 4
++  %which = urem i32 %tid, %n
++  %w = zext i32 %which to i64
++  %at = zext i32 %tid to i64
++  %v = call float @read(ptr %parts, i64 %w, i64 %at)
++  %o = getelementptr inbounds float, ptr addrspace(1) %out, i64 %at
++  store float %v, ptr addrspace(1) %o, align 4
++  ret void
++}
++; air-test linked-only: one_less
++
++!air.kernel = !{!0, !1, !3, !5}
++!3 = !{ptr @least_parts, !10, !18}
++!5 = !{ptr @one_less, !10, !22}
++!22 = !{!16, !23, !14}
++!23 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, ptr addrspace(2) @less_expr, !"air.read", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<float>", !"air.arg_name", !"parts"}
++!18 = !{!12, !19, !14}
++!19 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, ptr addrspace(2) @least_expr, !"air.read", !"air.address_space", i32 1, !"air.arg_type_name", !"array_ref<float>", !"air.arg_name", !"parts"}
+ !air.function_constants = !{!30}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
