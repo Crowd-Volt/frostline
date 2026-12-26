@@ -58,6 +58,8 @@ PROBES = (
     "fork_kqueue",
     "open_files_limit",
     "memory_figures",
+    "dispatch_serial_watch",
+    "signal_watch",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
