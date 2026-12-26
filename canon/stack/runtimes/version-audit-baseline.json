@@ -575,6 +575,16 @@
     "digest": "02a95fa6e64532c52dedcab15c331453eca08a1ef3bc37285c623dff15a31ea8"
    }
   },
+  "runtime/arm-genuine-ca/display_scale.h": {
+   "offset": {
+    "count": 1,
+    "digest": "e74a3d1085a2796f5a1b1d122a9d8f95d2d128b96c5e122b059134380c7ec6ed"
+   },
+   "version": {
+    "count": 2,
+    "digest": "06adb0cfa519fec29f5e459254f7ffec5886ca278e75c015b82837c83eeb02ec"
+   }
+  },
   "runtime/arm-genuine-ca/first_hosted_frame_fixture.m": {
    "offset": {
     "count": 9,

@@ -1252,8 +1252,10 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 #endif
 /* libxpc.copy-listener-port-4sim: xpc_endpoint_copy_listener_port_4sim in /usr/lib/system/libxpc.dylib */
 enum { fl_anchor_uis_listener_port_23F77 = 0x22e04 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_uis_listener_port_24B8117 = 0x26ad0 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_uis_listener_port[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0xff,0x60,0x3b,0x08,0x46,0x1e,0x35,0xc4,0x82,0xe6,0x3a,0xd8,0xe5,0xd1,0x28,0x48}, 0x22e04, 8, {0x17fffec1,0x17ff8d71,0xf9400c08,0xf9400c29,0xeb09011f,0x1a9f17e0,0xd65f03c0,0x91006000}, 0, {0}},
+    {"ios-27.2-24B8117", {0x45,0x1b,0xc6,0x23,0x29,0x79,0x35,0x3a,0x83,0x5b,0x43,0xe5,0x78,0x06,0xe2,0xab}, 0x26ad0, 8, {0xb9401800,0x17fffe72,0x17ff7e8c,0xf9400c08,0xf9400c29,0xeb09011f,0x1a9f17e0,0xd65f03c0}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {

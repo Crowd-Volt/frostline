@@ -11331,7 +11331,7 @@ def main(config=DEFAULT_CONFIG):
             record['display_provider']['sources']['arm-genuine-ca/cached_images.h'] = sha(SRC / 'arm-genuine-ca/cached_images.h')
             if args.genuine_ca_server:
                 genuine_sources = SRC / 'arm-genuine-ca'
-                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'dh_image.h']:
+                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'display_scale.h', 'dh_image.h']:
                     record['display_provider']['sources']['arm-genuine-ca/' + name] = sha(genuine_sources / name)
                 record['display_provider']['sources']['arm-ca-fixture/fixture/ca_fixture_api.h'] = sha(SRC / 'arm-ca-fixture/fixture/ca_fixture_api.h')
                 obj = run / 'genuine-ca-output.o'
