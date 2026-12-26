@@ -10,7 +10,6 @@ import fcntl
 import hashlib
 import json
 import os
-import pwd
 import re
 import resource
 import select
@@ -196,7 +195,9 @@ def launch_stable_view_key(
     raw = (runtime_dir / "receipt.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != runtime_receipt:
         raise ValueError("runtime composition receipt differs from its pin")
-    manifest = json.loads(raw)["manifest_sha256"]
+    receipt = json.loads(raw)
+    # a runtime that brings its own cache is not composed: its tree is the sealed layer, which its inventory names
+    manifest = receipt.get("manifest_sha256", receipt.get("inventory_sha256"))
     if not isinstance(manifest, str) or not re.fullmatch(r"[0-9a-f]{64}", manifest):
         raise ValueError("runtime composition receipt has an invalid manifest hash")
 
@@ -214,8 +215,18 @@ def launch_stable_view_key(
 
 
 class ViewMounts:
-    def __init__(self, state: Path, prefix: Path, stable_key: str | None) -> None:
+    def __init__(
+        self,
+        state: Path,
+        prefix: Path,
+        stable_key: str | None,
+        store: str | None = None,
+    ) -> None:
+        """STORE: DEVICE/APP, the app's saved data this launch keeps its caches in (launch.py held_store), or None"""
         self.state = state
+        self.device = prefix.parent.name
+        self.store = store
+        self.held: set[str] = set()
         self.target = prefix / "runtime-resources"
         if stable_key is not None and not re.fullmatch(r"[0-9a-f]{64}", stable_key):
             raise ValueError("invalid stable view key")
@@ -231,6 +242,8 @@ class ViewMounts:
             isinstance(arg, str) and "\0" not in arg for arg in argv
         ):
             raise ValueError("invalid view mount request")
+        if argv[:1] == ["hold"]:
+            return self.hold(argv[1:])
         mount = len(argv) == 6 and argv[:4] == ["mount", "--bind", "-o", "ro"]
         if not mount and not (len(argv) == 2 and argv[0] == "umount"):
             raise ValueError("invalid view mount verb")
@@ -252,6 +265,21 @@ class ViewMounts:
         result = self.mount(argv)
         if mount and target == self.target and result.returncode == 0:
             self.source = source
+        return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
+
+    def hold(self, words: list[str]) -> list[int | str]:
+        """The runner names a cache and nothing else: the folder on disk and the device are this launch's own, known here. Each cache
+        once, and before the runner starts a process of the device: it closes the channel first."""
+        import frostline_mount
+
+        if len(words) != 1 or words[0] not in frostline_mount.HELD_CACHES:
+            raise ValueError("invalid cache to hold")
+        if self.store is None or words[0] in self.held:
+            raise ValueError(
+                "this launch keeps no caches on disk, or holds this one already"
+            )
+        self.held.add(words[0])
+        result = self.mount(["hold", words[0], self.store, self.device])
         return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
 
     def mount(self, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
@@ -505,6 +533,9 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         key: os.environ[key]
         for key in (
             "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",  # the account, from the service: nothing in a tree can be asked for it (frostline_nsd.tree_env)
             "LANG",
             "LC_ALL",
             "FROSTLINE_HOME",
@@ -514,8 +545,6 @@ def test_request(doc: object) -> tuple[str, list[str], dict[str, str], str]:
         )
         if key in os.environ
     }
-    user = pwd.getpwuid(os.getuid())
-    fixed.update(HOME=user.pw_dir, USER=user.pw_name)
     return session, argv, fixed | env, cwd
 
 
@@ -687,10 +716,13 @@ def main(args: list[str]) -> int:
     mode, *rest = args
     try:
         if mode == "host":
-            state_arg, prefix, stable_key, *command = rest
+            state_arg, prefix, stable_key, store, *command = rest
             state = Path(state_arg)
             views = ViewMounts(
-                state, Path(prefix), None if stable_key == "-" else stable_key
+                state,
+                Path(prefix),
+                None if stable_key == "-" else stable_key,
+                None if store == "-" else store,
             )
             return host(state, Path.cwd(), views, command)
         if mode == "view":

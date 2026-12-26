@@ -19,7 +19,7 @@ Mac](#expo-go-no-build). Any other app is built once, as a development build.
 
 ## Expo Go: no build
 
-Newer than release 0.2.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
+New in release 0.3.0. It needs Node (22.13 or newer for SDK 58). On the box, in your project's folder:
 
 ```sh
 npx create-expo-app@latest my-app && cd my-app     # no project yet: this makes one in the folder you are in
@@ -181,6 +181,15 @@ frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
 `EXPO_PUBLIC_BASE_URL` is an example: use the variable your app reads. A device name you have not used before works: `rn up`
 creates the device. A backend that is already on your private network or the internet needs no `--forward`; the device
 reaches those hosts itself.
+
+An app that must ask for `localhost:3000` itself, because its address is built in, gets the machine's port there too:
+
+```sh
+frostline --device my-device net forward 3000 --localhost      # where the backend runs: on your laptop, or on the box for an app with a localhost of its own
+frostline --device my-device net forward 3000 --end            # end it
+```
+
+Start it when the device is up, or at most two minutes before. Leave out `--forward 3000` then: a device takes each port once.
 
 Before it touches the device, `rn up` checks that Metro and every `--forward` port answer on `127.0.0.1`. If one does not, it
 stops and names the port. It carries only your own servers: the listener must belong to your account, or be a port that

@@ -1,6 +1,5 @@
 """App-data snapshot security, consistency and clone-mode coverage."""
 
-import argparse
 import concurrent.futures
 import errno
 import json
@@ -20,13 +19,7 @@ from unittest import mock
 from test_app_data_fork import BUNDLE, F, appdata, seed
 import frostline_cow as cow
 import frostline_gc as GC
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
+from _run_gc import run_gc
 
 # The check of record runs under the labs' umask (002). These tests never force one: a test that needs a mask sets its own.
 
@@ -418,6 +411,116 @@ class CloneTest(unittest.TestCase):
         (targets[0] / self.login).write_bytes(b'fork-only')
         for target in [snapshot, self.source, *targets[1:]]:
             self.assertEqual((target / self.login).read_bytes(), expected)
+
+
+class CachesTravel(unittest.TestCase):
+    """A copy of an app's data has its map and trust caches in their place in the new store (appdata._carry_caches), whichever kit saved it"""
+
+    LIST, MAPS = 'private/var/protected/trustd', 'Library/Caches/GeoServices/Resources'
+
+    def setUp(self) -> None:
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+        self.src, self.dst = self.d / 'appdata/a/com.x', self.d / 'appdata/b/com.x'
+        self.put('home/Documents/note', 'n')
+
+    def put(self, rel: str, text: str) -> None:
+        path = self.src / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def files(self) -> dict[str, str]:
+        return {str(p.relative_to(self.dst)): p.read_text() for p in self.dst.rglob('*') if p.is_file() and p.name != 'meta.json'}
+
+    def test_from_the_store_and_the_users_own_roots_from_the_home(self) -> None:
+        self.put('geo-cache/trustd/valid.sqlite3', 'list')
+        self.put('geo-cache/GeoServices/Resources/tiles', 'map')
+        self.put(f'home/{self.LIST}/private/TrustStore', 'roots')
+        out = appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', f'home/{self.LIST}/private/TrustStore': 'roots',
+                                        'geo-cache/trustd/valid.sqlite3': 'list', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        self.assertEqual((out['files'], out['bytes']), (4, 13))
+        (self.dst / 'geo-cache/trustd/valid.sqlite3').write_text('its own')   # no file is shared
+        self.assertEqual((self.src / 'geo-cache/trustd/valid.sqlite3').read_text(), 'list')
+
+    def test_from_a_home_that_still_has_them(self) -> None:
+        self.put(f'home/{self.LIST}/valid.sqlite3', 'old list')
+        self.put(f'home/{self.LIST}/private/TrustStore', 'roots')
+        self.put(f'home/{self.MAPS}/tiles', 'map')
+        self.put('geo-cache/trustd/valid.sqlite3', 'the store has one too')
+        appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', f'home/{self.LIST}/private/TrustStore': 'roots',
+                                        'geo-cache/trustd/valid.sqlite3': 'old list', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        self.assertEqual((self.src / f'home/{self.LIST}/valid.sqlite3').read_text(), 'old list')
+
+    def test_what_cannot_be_copied_ends_no_copy(self) -> None:
+        self.put('geo-cache/GeoServices/Resources/tiles', 'map')
+        (self.src / 'geo-cache/trustd').mkdir()
+        (self.src / 'geo-cache/trustd/valid.sqlite3').symlink_to('/etc/passwd')
+        appdata.fork(self.src, self.dst)
+        self.assertEqual(self.files(), {'home/Documents/note': 'n', 'geo-cache/GeoServices/Resources/tiles': 'map'})
+        shutil.rmtree(self.dst)
+        appdata.fork(self.src, self.dst, 2)   # the maps would pass the limit
+        self.assertEqual(self.files(), {'home/Documents/note': 'n'})
+
+
+class NotedCopy(unittest.TestCase):
+    """A copy into the saved data is written down for the core's start (Go: saveddata/copies_linux.go reads STATE/appdata/.copies)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.source = self.root / 'source'
+        seed(self.source)
+        self.store = self.root / 'appdata/bob' / BUNDLE
+        self.note = self.root / 'appdata/.copies' / (BUNDLE + ',bob')
+        self.stage = self.root / 'appdata/bob' / ('.' + BUNDLE + '.fork-new')
+
+    def copy(self, dst: Path, then: Exception | None = None) -> list[tuple[bool, bool]]:
+        """fork SOURCE into DST; -> (note there, half there) before the half was made and while it was copied"""
+        seen = []
+        mkdir, clone = Path.mkdir, cow.clone_tree
+
+        def making(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+            if path.name.endswith('.fork-new'):
+                seen.append((self.note.exists(), path.exists()))
+            mkdir(path, mode, parents, exist_ok)
+
+        def copying(home: Path, out: Path, limit: int | None = None) -> dict[str, Any]:
+            seen.append((self.note.exists(), out.parent.exists()))
+            if then:
+                raise then
+            return clone(home, out, limit)
+        with mock.patch.object(Path, 'mkdir', making), mock.patch.object(cow, 'clone_tree', copying):
+            try:
+                appdata.fork(self.source, dst)
+            finally:
+                seen.append((self.note.exists(), self.stage.exists()))
+        return seen
+
+    def test_a_copy_is_written_down_before_its_half_is_made(self) -> None:
+        self.assertEqual(self.copy(self.store), [(True, False), (True, True), (False, False)])
+        self.assertTrue((self.store / 'home').is_dir())
+
+    def test_a_copy_that_fails_leaves_no_note(self) -> None:
+        with self.assertRaises(appdata.ForkError):
+            self.copy(self.store, OSError(5, 'no more disk'))
+        self.assertFalse(self.note.exists() or self.stage.exists())
+
+    def test_a_half_that_cannot_be_removed_keeps_its_note(self) -> None:
+        with mock.patch.object(appdata, '_remove_fork_stage', side_effect=OSError(5, 'no more disk')), self.assertRaises(appdata.ForkError):
+            self.copy(self.store, OSError(5, 'no more disk'))
+        self.assertTrue(self.note.exists() and self.stage.exists())
+
+    def test_a_snapshot_is_not_written_down(self) -> None:
+        self.assertEqual(self.copy(self.root / 'appdata-snapshots/local/login'), [(False, False), (False, True), (False, False)])
+        self.assertFalse((self.root / 'appdata-snapshots/.copies').exists())
+
+    def test_names_too_long_for_a_note_are_copied_all_the_same(self) -> None:
+        dst = self.root / 'appdata' / ('@' + 'b' * 60) / ('com.example.' + 'a' * 200)
+        self.copy(dst)
+        self.assertTrue((dst / 'home').is_dir())
 
 
 class SnapshotCommand(unittest.TestCase):

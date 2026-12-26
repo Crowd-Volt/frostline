@@ -7,7 +7,9 @@ changed screen, and the steps that broke.
 - [How it works](#how-it-works)
 - [React Native and Expo: no Mac per pull request](#react-native-and-expo-no-mac-per-pull-request)
 - [Native apps](#native-apps)
+- [iPhone and iPad beside each other](#iphone-and-ipad-beside-each-other)
 - [An app with a backend](#an-app-with-a-backend)
+- [Keep the base's screens](#keep-the-bases-screens)
 - [Inputs and outputs](#inputs-and-outputs)
 - [What counts as a change](#what-counts-as-a-change)
 - [Fork pull requests and the comment](#fork-pull-requests-and-the-comment)
@@ -95,6 +97,29 @@ passes them as `base-app` and `head-app`:
           head-flow: head/flows/preview.yaml
 ```
 
+## iPhone and iPad beside each other
+
+A change that is right on an iPhone can break the iPad's layout. Name the devices, and each commit's app runs your flow on all
+of them:
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          device-types: iphone-17, ipad-a16
+          # ... the app and the flows, as above
+```
+
+The page then shows each state once, with every device beside the others and before and after for each. All pictures of a row
+have one scale. What does not fit in a row at a readable size, such as an iPad after two iPhones, goes on in the next. A state
+that changed on one device only shows one picture of the others. The comment has a column for each device, and the result says
+each by its name: "iPhone 17: No change in 3 states. iPad (A16): Changes 1 screen."
+
+- `frostline device types` lists the names. A name this release does not have stops the job before it starts anything.
+- The flow is the same on every device. It must work on all of them: a tab bar at the bottom of an iPhone is at the top of an
+  iPad, so tap labels, not points. A step that finds nothing breaks the run on that device, and with it the preview.
+- An app made for iPhone only does not start on an iPad, and the job says so.
+- Each device is one more start and one more run of the flow for each commit, one after the other.
+
 ## An app with a backend
 
 Live data makes every screen look changed. Run the backend, or a mock of it, on the runner, and give both commits the same data:
@@ -108,12 +133,47 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
           # ... the app and the flows, as above
 ```
 
-- **`forward`** is needed because a device has its own `localhost`. The app's requests to `localhost:PORT` go to `127.0.0.1:PORT` on
-  the runner, for each port you name. The job starts the servers before the action. **Kit 0.2.0 cannot map the app's
-  `localhost`.** With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
+- **`forward`** sends the app's requests to `localhost:PORT` to `127.0.0.1:PORT` on the runner, for each port you name. An app that has a
+  `localhost` of its own ([below](#fork-pull-requests-and-the-comment)) reaches only these. The job starts the servers before the action. **Release 0.2.0 cannot map the
+  app's `localhost`** (0.3.0 can). With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
   the app must be built to ask there.
-- **`before-flow`** runs before each run of a flow: the base's, the head's, and a second try of either. Without it, what the base's
+- **`before-flow`** runs before each run of a flow: the base's, the head's, a second try of either, and each device's. Without it, what the base's
   run did (a notification it read, a post it sent) is still there when the head runs, and shows as a change.
+
+## Keep the base's screens
+
+Each push to a pull request records the same base again. When the app shows the same data every time, that is not needed:
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          keep-base: true
+          # ... the app and the flows, as above
+```
+
+The first run records the base and keeps it in the actions cache. The pull request's next runs take it, start the base's app no
+more, and the page says so, with a link to the run: "The base did not run in this job. Run 51390532670 of this pull request recorded its
+screens on 2026-12-23 at 17:17 UTC, at commit d586adcb0695, ..."
+
+**A kept base is as trustworthy as every earlier push of that pull request:** the code of each ran in the job that kept it and could have
+changed it, so that a later page says "No change" where there is one. Without `keep-base` each page stands on its own run.
+
+- **Only for data that stays the same.** A live server's answers change, a kept base does not: the page would show changes your pull
+  request did not make. A screen that shows today's date in a picture or a calendar ages too.
+- **With `forward` or `before-flow`, give the data a name** instead of `true`. The action cannot see what your server answers, and
+  the server is often the pull request's own. A hash of its files does it: `keep-base: ${{ hashFiles('head/mock-server/**') }}`.
+  With only `true` the base is recorded each time.
+- **What must be the same:** the base's commit, every file of the app, the flow and the flows it can run, the device and the other words
+  `frostline up` gets, the kit with its iOS, `forward`, `before-flow`, the time zone and the preview's own scripts. Otherwise the base is
+  recorded anew. A native app built again from the same commit is seldom the same to the byte: keep its build by commit too.
+- **What is kept:** for each device, the pictures of the states, their accessibility trees and a record of the flow: the same files as
+  in the bundles' artifact. No variable of the runner is in it, and a flow that reads one is not kept. Anyone who can read the
+  repository can open a pull request and read a cache, so show no private data in a preview.
+- **Who can write one:** only the run of an open pull request from the repository's own branches. For a fork's the base is recorded each
+  time, as it is for a run after the merge and for every other event. GitHub keeps what such a job saves to that one pull request:
+  ["It cannot be restored by the base branch or other pull requests targeting that base branch"](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
+- A kept base that is missing, damaged or of a broken run is never used, and the job goes on as without it. GitHub removes a cache that nobody
+  used for 7 days.
 
 ## Inputs and outputs
 
@@ -123,8 +183,10 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
 | `rn-entry-file`, `rn-hermesc` | | as in the [CI action](ci.md#inputs-and-outputs) |
 | `base-app`, `head-app` | | instead of `rn-shell`: a native app's two simulator builds |
 | `base-flow`, `head-flow` | a smoke flow | the Maestro flow each commit runs. The smoke flow launches the app, waits for it to settle and names one state, `launch` |
+| `device-types` | iPhone 17 | the devices to run on, by comma or line: `iphone-17, ipad-a16`. [More](#iphone-and-ipad-beside-each-other) |
 | `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
 | `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
+| `keep-base` | `false` | `true`, or a name for the data: keep the base's screens for the pull request's next runs. [More](#keep-the-bases-screens) |
 | `ignore` | | regular expressions, one per line, for more text the app changes by itself |
 | `comment` | `true` | post and update one summary comment (only on a pull request from this repository's own branch) |
 | `fail-on-broken` | `true` | fail the job when the head's flow breaks |
@@ -136,7 +198,13 @@ Outputs: `verdict` (`clean`, `changed` or `broken`), `sentence`, `page-url` and 
 The page artifact holds `index.html`, `assets/`, `diff.json` and `summary.md`. Download it, unzip it and open `index.html`.
 The page loads nothing from the network.
 
+The head of the page says what changed in words, a line for each screen: "**Settings**: “58.0.9” is now “59.0.2”". The comment's
+table says the same. A text counts as the successor of another one when both stand at the same height in rows of the same role.
+
 ## What counts as a change
+
+Every phone starts with a fixed status bar: 9:41, full signal, Wi-Fi and battery. The clock is then the same in both pictures of
+a pair. An iPad's status bar also shows the date, and that stays the real one. The app itself still sees the real time.
 
 Two states are the same when their normalised accessibility trees hash the same. The diff drops the status bar. It replaces
 clock times, dates, weekdays, timestamps, relative times ("5 min ago", a feed's "· 22s"), UUIDs and long hex ids with tokens, plus whatever your

@@ -7,9 +7,8 @@
 #                                                      /etc/frostline/native-build names: record the prebuilt store into DIR for
 #                                                      every variant in kit/variants.txt, one installed pbrec launch each; lab 3 0232:
 #                                                      each --record-xct is one `frostline test xctest --variant pbrec` launch, the
-#                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
-#                                                      inputs/xct-products/icecubes (logic) and
-#                                                      inputs/xct-products/kickstarter:Library-Keychain-iOSTests (hosted))
+#                                                      xct.logic / xct.hosted entries of variants.txt, and --record-ui the
+#                                                      xct.ui entry. xct-fixtures/build.py builds a test of each kind)
 #
 # The tree is the checkout this script sits in (stack/kit/build.sh). FILE is the build's one inputs file (kit_inputs.py,
 # format frostline-kit-inputs-1); nothing else outside the tree is read by default. Inputs (all pinned; the build refuses on
@@ -72,6 +71,13 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   # after its first screen, one launch in some forty) after the entries were compiled. A launch that fails is stopped and made again,
   # up to REC_TRIES times, and each failure is said in the log; a launch that fails every time still fails the build.
   REC_TRIES=${FROSTLINE_REC_TRIES:-3}
+  # Every recording runs in one state: without the prepared iOS cache. The box makes that cache in the background, so a recording
+  # would otherwise run partly with it and partly without, by the hour. The steps are the same either way (MEASURED 12-23: 68 of
+  # 68 commands in six pairs of starts), but a variant that only starts without the cache once went through by luck (nol3v25).
+  export FROSTLINE_DYLD_CACHE=off
+  # A test run writes its results into the folder it is started in, which is the checkout here, and a release is then refused: it
+  # builds from a clean one. So each run gets a folder of its own elsewhere. They stay when a recording fails.
+  RESULTS=$(mktemp -d "${TMPDIR:-/tmp}/frostline-recording-tests.XXXXXX")
   rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (a stop in between), its last status when out of tries
     local what=$1 n=1 rc stop said; shift
     while :; do
@@ -96,7 +102,8 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_try "variant $v" rec_up "$v" "$t"
   done
   rec_xct() {   # rec_xct PRODUCTS-DIR [TARGET]
-    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
+    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 \
+      --evidence-dir "$(mktemp -d "$RESULTS/XXXXXX")" < /dev/null | cut -c1-160
   }
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
   # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test xctest` at observer-link
@@ -106,7 +113,8 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     rec_try "xct $d" rec_xct "$d" "$tg"
   done
   rec_ui() {   # rec_ui PRODUCTS-DIR [TARGET]: a UI test turns on its target job, app scene and hosted tree itself (launch.py)
-    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160
+    "$F" test xctest "$1" ${2:+--target "$2"} --variant pbrec --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 \
+      --evidence-dir "$(mktemp -d "$RESULTS/XXXXXX")" < /dev/null | cut -c1-160
   }
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
@@ -115,6 +123,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }
   done
   [ -n "$(ls -A "$RECORD" 2>/dev/null)" ] || { echo "RECORDING EMPTY: no launch wrote $RECORD: --record names the account's record folder"; exit 3; }
+  rm -rf "$RESULTS"
   echo "RECORDED $(find "$RECORD" -mindepth 1 -maxdepth 1 -type d | wc -l) entries into $RECORD"
   exit 0
 fi
@@ -132,6 +141,12 @@ clean() {   # clean NAME DIR: DIR is a git checkout with nothing uncommitted (a 
   local out; out=$(git -C "$2" status --porcelain) || { echo "$1 $2 is no git checkout"; exit 3; }
   [ -z "$out" ] || { echo "$1 $2 has uncommitted changes"; exit 3; }
 }
+release_tree_same() {   # release_tree_same STEP: after STEP, the release checkout is still clean at the commit it was found clean at
+  local now; now=$(git -C "$PROVIDER" status --porcelain --untracked-files=all) || { echo "after $1: $PROVIDER is no git checkout"; exit 3; }
+  [ -z "$now" ] || { echo "after $1: $PROVIDER has changed or untracked files: a release kit builds from a clean checkout"; exit 3; }
+  [ "$(git -C "$PROVIDER" rev-parse --verify 'HEAD^{commit}')" = "$FROSTLINE_KIT_TREE_CLEAN" ] ||
+    { echo "after $1: $PROVIDER is no longer at $FROSTLINE_KIT_TREE_CLEAN"; exit 3; }
+}
 if python3 -B "$HERE/kit_inputs.py" get "$INPUTS" infra > /dev/null 2>&1; then
   # a lab (the inputs' infra): its tree holds the Darling and provider checkouts and the recipe it sealed
   [ -z "$RELEASE" ] || { echo "--release seals a tree build: a lab build reads the recipe its lab sealed (seal.py seal)"; exit 2; }
@@ -144,8 +159,20 @@ else
   # (seal.py: WORK/recipe/core.json); the committed stack/core.json is a lab's and is not read
   PROVIDER=$(cd "$CANON/.." && pwd)
   clean "the checkout" "$PROVIDER"
-  if [ -n "$RELEASE" ]; then claim=(--release "$RELEASE"); else claim=(--not-a-release); fi
+  if [ -n "$RELEASE" ]; then
+    # a release builds from a checkout with nothing changed or untracked, and the kit records the commit it found clean
+    # (stack/KIT-RELEASE.json build_commit, build_tree_clean: release_cut.py refuses a kit without them)
+    dirty=$(git -C "$PROVIDER" status --porcelain --untracked-files=all) || { echo "the checkout $PROVIDER is no git checkout"; exit 3; }
+    [ -z "$dirty" ] || { echo "--release builds from a clean checkout: $PROVIDER has changed or untracked files (git status --untracked-files=all)"; exit 3; }
+    FROSTLINE_KIT_TREE_CLEAN=$(git -C "$PROVIDER" rev-parse --verify 'HEAD^{commit}') || exit 3
+    export FROSTLINE_KIT_TREE_CLEAN
+    claim=(--release "$RELEASE")
+  else
+    unset FROSTLINE_KIT_TREE_CLEAN
+    claim=(--not-a-release)
+  fi
   python3 -B "$CANON/stack/seal.py" seal --inputs "$INPUTS" "${claim[@]}" || exit 3
+  [ -z "$RELEASE" ] || release_tree_same "the seal"
 fi
 EPOCH=$(git -C "$PROVIDER" log -1 --format=%ct)
 mkdir -p "$OUT"
@@ -162,7 +189,7 @@ build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list th
   local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
   ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --inputs "$INPUTS" --go-pins "$go_pins" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
-  ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
+  ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w,ug-s --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }
 
 # --check-reproducible builds twice on DIFFERENT CPU counts and umasks: all the CPUs this shell may use under its umask, then
@@ -171,6 +198,9 @@ build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list th
 CPUS_ALL=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0)))))')
 CPUS_HALF=$(python3 -c 'import os; c = sorted(os.sched_getaffinity(0)); print(",".join(map(str, c[:max(1, len(c) // 2)])))')
 build_once "$OUT/stage" "$KIT" "$CPUS_ALL"
+[ -z "$RELEASE" ] || release_tree_same "the kit build"
+# what release_cut.py would refuse hours later: a file that comes neither from the commit nor from where the check knows it comes from
+[ -z "$RELEASE" ] || python3 -B "$CANON/ci/release_kit_files.py" "$PROVIDER" "$FROSTLINE_KIT_TREE_CLEAN" "$OUT/stage" || exit 4
 sha256sum "$KIT" | tee "$KIT.sha256"
 cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
 if [ "$TWICE" = 1 ]; then

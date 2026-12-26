@@ -134,6 +134,20 @@ func deliberate() map[string]string {
 		}
 		out[c] += stage
 	}
+	const quoted = "words, programs and places from a log stand in quotation marks unless they are one plain name"
+	for _, c := range []string{"crash-text-report-segv", "discovery-subdir-extra-dirs", "engine-not-in-runs-folder",
+		"extras-missing-and-symlink", "fatal-abort-word", "fatal-assertion", "fatal-bug-in-client", "fatal-displayhost", "fatal-exc-line",
+		"fatal-js", "fatal-js-redbox", "fatal-secret-in-line", "fatal-swift-error", "fatal-uncaught-exception", "ips-non-ascii",
+		"lines-crlf-and-binary", "lines-invalid-utf8", "logs-3mib-head-and-tail", "logs-5mib-head-only", "pem-end-without-begin",
+		"rand-004", "rand-050", "rand-096", "rand-102", "rand-115", "rand-117", "rand-125", "rand-132", "rand-141", "rand-145", "rand-149",
+		"rand-152", "real-ips-codeapp-extension", "real-ips-fullmoon", "redact-long-lines", "redact-mono-us-suffix", "redact-pem-inline",
+		"redact-private-key-unclosed", "redact-secrets-known", "redact-shapes-and-pem", "secret-redaction-tokens-pem-and-known-se-01",
+		"text-cmd-marker", "ui-tree-rich"} {
+		if out[c] != "" {
+			out[c] += "; "
+		}
+		out[c] += quoted
+	}
 	return out
 }
 

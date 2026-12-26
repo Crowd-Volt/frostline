@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -84,6 +84,26 @@ def runtime_tree(root: Path) -> None:
     (root / "usr/bin/tool").chmod(0o755)
 
 
+OWN = {
+    "directory": "System/Library/Caches/com.apple.dyld",
+    "stem": "dyld_sim_shared_cache_arm64",
+    "uuid": "5c" * 16,
+}
+
+
+def cache_header(uuid: str = OWN["uuid"], magic: bytes = b"dyld_v1   arm64\0") -> bytes:
+    return (magic + bytes(0x48) + bytes.fromhex(uuid)).ljust(0x200, b"\0")
+
+
+def only_in_its_cache(root: Path) -> None:
+    """the tiny RuntimeRoot as iOS 27.2 has it: of the key binaries only the loader is a file, the libraries lie in one cache"""
+    for rel in S.KEY_BINARIES:
+        if rel != S.LOADER:
+            (root / rel).unlink()
+    (root / OWN["directory"]).mkdir(parents=True)
+    (root / OWN["directory"] / OWN["stem"]).write_bytes(cache_header())
+
+
 def row(pin: str | None) -> dict:
     """a download row of a kit with no manifest file (its descriptor names one; the kit does not carry it)"""
     return {
@@ -122,10 +142,14 @@ def pinned_base_layer(top: Path, pin: str) -> Generator[Path]:
 class Fixture:
     """a top folder with the synthetic runtime, its fingerprint, a work folder, a staging folder and a stand-in 7-Zip"""
 
-    def __init__(self, top: Path, extra: str = "") -> None:
+    def __init__(
+        self, top: Path, extra: str = "", change: Callable[[Path], None] | None = None
+    ) -> None:
         self.top = top
         self.source = top / "source/RuntimeRoot"
         runtime_tree(self.source)
+        if change:
+            change(self.source)
         bl = S.base_layer_module(BASE_LAYER)[0]
         self.pin = bl.tree_inventory(self.source)[1]
         self.cache = top / "cache"
@@ -158,14 +182,20 @@ class TheFingerprintUnpack(unittest.TestCase):
         self.top = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
     def unpack(
-        self, fx: Fixture, pin: str | None = None
+        self, fx: Fixture, pin: str | None = None, **own: object
     ) -> tuple[dict, dict, dict, Path, S.Work]:
         work = fx.work()
         staging = fx.cache / "runtimes/.staging-key"
         staging.mkdir(parents=True, mode=0o700)
         with pinned_base_layer(self.top, fx.pin) as blp:
             rep, shas, meta = S.unpack_by_fingerprint(
-                fx.sevenz, fx.dmg, row(pin or fx.pin), work, staging, 2, str(blp)
+                fx.sevenz,
+                fx.dmg,
+                row(pin or fx.pin) | own,
+                work,
+                staging,
+                2,
+                str(blp),
             )
         return rep, shas, meta, staging, work
 
@@ -189,6 +219,63 @@ class TheFingerprintUnpack(unittest.TestCase):
         self.assertEqual(set(shas), {r for r in shas if (root / r).is_file()})
         self.assertIn("usr/bin/tool", shas)
         self.assertEqual(leftovers(work), [])
+
+    def test_a_runtime_whose_libraries_lie_only_in_its_cache_is_moved_into_place(
+        self,
+    ) -> None:
+        """iOS 27.2: Foundation, UIKitCore and libSystem are no files there. Its genuine download was refused as "fingerprint A, pinned A"."""
+        fx = Fixture(self.top, change=only_in_its_cache)
+        with self.assertRaisesRegex(
+            S.SetupError,
+            "its fingerprint is the pinned one, but it is .* without System/Library/Frameworks/Foundation.framework/Foundation, ",
+        ):
+            self.unpack(fx)  # the same tree under a row that expects files
+        shutil.rmtree(self.top / "bl")
+        rep, _shas, _meta, staging, work = self.unpack(fx, own_cache=OWN)
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["own_cache_uuid"], OWN["uuid"])
+        self.assertTrue(
+            (staging / "RuntimeRoot" / OWN["directory"] / OWN["stem"]).is_file()
+        )
+        self.assertEqual(leftovers(work), [])
+
+    def test_the_cache_must_be_the_one_the_descriptor_names(self) -> None:
+        cache = OWN["directory"] + "/" + OWN["stem"]
+        cases: dict[str, Callable[[Path], object]] = {
+            "library cache %s, expected" % ("6d" * 16): lambda r: (
+                r / cache
+            ).write_bytes(cache_header("6d" * 16)),
+            "library cache none, expected 5c5c": lambda r: (r / cache).unlink(),
+            "library cache none, expected 5c": lambda r: (r / cache).write_bytes(
+                cache_header(magic=b"dyld_v1  x86_64\0")
+            ),
+            "library cache none, expected 5": lambda r: (r / cache).write_bytes(
+                cache_header()[:0x60]
+            ),
+            "library cache none, expected ": lambda r: (
+                os.rename(r / cache, r / "moved"),
+                os.symlink("../../../../moved", r / cache),
+            ),
+            "without usr/lib/dyld_sim, library cache 5c": lambda r: (
+                r / S.LOADER
+            ).unlink(),
+            '"thin_other": 1': lambda r: (r / S.LOADER).write_bytes(
+                struct.pack("<II", 0xFEEDFACF, 7) + bytes(64)
+            ),
+        }
+        for said, change in cases.items():
+            with self.subTest(said), tempfile.TemporaryDirectory() as t:
+                self.top = Path(t).resolve()
+
+                def tree(root: Path, change: Callable[[Path], object] = change) -> None:
+                    only_in_its_cache(root)
+                    change(root)
+
+                fx = Fixture(self.top, change=tree)
+                with self.assertRaises(S.SetupError) as cm:
+                    self.unpack(fx, own_cache=OWN)
+                self.assertIn(said, str(cm.exception))
+                self.assertEqual(leftovers(fx.work()), [])
 
     def test_7zip_writes_only_into_a_fresh_private_folder_and_nothing_is_in_place_before_the_check(
         self,
@@ -378,10 +465,19 @@ class TheKitWithoutAManifest(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory() as t:
             got = S.RD.check_catalog(Path(t))  # no manifest staged
-        unstaged = {
-            k for k, d in S.RD.catalog()["docs"].items() if d["status"] != "complete"
-        }
-        self.assertEqual(set(got["unstaged_partial"]), unstaged)
+        self.assertEqual(got["unstaged_partial"], [])  # each runtime pins one
+        docs = S.RD.catalog()["docs"]
+        second = next(k for k, d in docs.items() if d["status"] != "complete")
+        nobody_measured = json.loads(json.dumps(docs))
+        del nobody_measured[second]["pins"]["base_layer"]["inventory_sha256"]
+        with (
+            tempfile.TemporaryDirectory() as t,
+            mock.patch.object(
+                S.RD, "catalog", return_value=S.RD.catalog() | {"docs": nobody_measured}
+            ),
+        ):
+            got = S.RD.check_catalog(Path(t))
+        self.assertEqual(got["unstaged_partial"], [second])
 
     def test_the_layout_route_needs_the_manifest(self) -> None:
         with (
@@ -478,8 +574,8 @@ class TheRoutes(unittest.TestCase):
         )  # the stream path records its check here
         self.enterContext(mock.patch.object(S, "need"))
 
-    def sealed(self, prov: dict) -> None:
-        layer = self.fx.cache / "runtimes/key"
+    def sealed(self, prov: dict, folder: str = "key") -> None:
+        layer = self.fx.cache / "runtimes" / folder
         self.assertEqual(
             prov["route"],
             "downloaded, extracted with 7-Zip, verified by fingerprint "
@@ -520,6 +616,31 @@ class TheRoutes(unittest.TestCase):
         ):
             prov = S.run_setup(args(self.fx.cache, self.blp))
         self.sealed(prov)
+
+    def test_a_runtime_with_apples_folder_names(self) -> None:
+        folder = "key.simruntime/Contents/Resources"
+        self.enterContext(mock.patch.dict(S.LAYERS, key=folder))
+        self.addCleanup(os.umask, os.umask(0o002))  # a user's own group may write
+        for again in (False, True):  # the second one replaces the first
+            work = self.fx.work()
+            work.state.update(key="key", stage="extract")
+            work.save()
+            shutil.copy(self.fx.dmg, work.dir / "runtime.dmg")
+            with mock.patch.object(F, "apple_ctx"):
+                prov = S.run_setup(args(self.fx.cache, self.blp))
+            self.sealed(prov, folder)
+            runtimes = self.fx.cache / "runtimes"
+            self.assertEqual(prov["path"], str(runtimes / folder))
+            kept = {p.name for p in runtimes.iterdir()} - {"key.setup-logs"}
+            self.assertEqual(kept, {"key.setup.json", "key.simruntime"}, again)
+            for d in (runtimes / folder, *(runtimes / folder).parents[:2]):
+                self.assertFalse(d.stat().st_mode & 0o022, d)
+            (runtimes / "key.simruntime").chmod(0o775)  # the next setup closes it again
+        self.assertTrue(
+            S.already_set_up(self.fx.cache, "key", row(self.fx.pin), S.Quiet())[
+                "already"
+            ]
+        )
 
     def test_a_mismatch_installs_nothing_on_either_path(self) -> None:
         (self.fx.source / "usr/share/empty/late").write_text(

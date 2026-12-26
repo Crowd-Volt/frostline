@@ -77,7 +77,16 @@ def _call(action: str, device: str | None = None, **args: object) -> dict[str, A
 # RESUME_WAIT_S (#3230's bound in the Go wait): MEASURED lab 3 .43 canary 12-16, `_ps` 10.3 s and `_session` 11.4 s on a box near OOM
 # at a shared-cache build's end, each a failed caller although the core answered. A core that is down or refuses still fails at once.
 READS = frozenset(
-    {"get", "list", "live", "run-get", "boot-get", "run-recent", "app-list"}
+    {
+        "get",
+        "list",
+        "live",
+        "run-get",
+        "boot-get",
+        "run-recent",
+        "app-list",
+        "run-copies",
+    }
 )
 
 
@@ -333,6 +342,13 @@ def app_records() -> dict[str, dict[str, Any]]:
         return _call("app-list").get("apps") or {}
     except OSError:
         return {}
+
+
+def run_copies() -> set[tuple[str, str]]:
+    """the launches' copies that kept flow runs name, (folder, its receipt's sha256): `up --state` can start them. A store that cannot answer
+    is an error here: `gc` would take them for copies that nobody needs"""
+    got = _call("run-copies").get("copies") or []
+    return {(c["dir"], c["receipt_sha256"]) for c in got}
 
 
 def app_launch_write(entry: str, launch: Mapping[str, Any] | None) -> None:

@@ -54,11 +54,18 @@ PROBES = (
     "kevent_vanish_close",
     "port_destroyed_return",
     "mach_msg2_large_receive",
+    "connect_in_progress",
+    "fork_kqueue",
+    "open_files_limit",
+    "memory_figures",
+    "dispatch_serial_watch",
+    "signal_watch",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
-# probes that rest past the pumps' and dispatchers' own retirement times need longer than the 45 s default
-SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120}
+# probes that rest past the pumps' and dispatchers' own retirement times, or wait for Linux to repeat a first packet, need longer
+# than the 45 s default
+SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120, "connect_in_progress": 120, "fork_kqueue": 120}
 ROW_LIMIT = 40
 # probes after which darlingserver must be back to (within one of) its descriptor count from before the guest started:
 # every process the probe made has ended and been released (D365: a thread parked in its own thread_terminate)
@@ -84,6 +91,9 @@ def print_rows(work, name):
     for line in rows[:ROW_LIMIT]:
         print(f"Darling guest probe {name}: {line}", flush=True)
     if len(rows) > ROW_LIMIT:
+        for line in rows[ROW_LIMIT:]:
+            if "FAIL" in line:   # the row that says why is never among the ones left out
+                print(f"Darling guest probe {name}: {line}", flush=True)
         print(f"Darling guest probe {name}: {len(rows) - ROW_LIMIT} more rows in guest.log", flush=True)
 
 
@@ -138,6 +148,7 @@ def run_probe(hello, native, build, runtime, work, name, extra_environment):
         "-undefined", "error", "-twolevel_namespace", str(obj), "-o", str(executable), "-lSystem",
     ], check=True)
     prefix, _ = hello.make_prefix(str(work), build, str(executable))
+    (Path(prefix) / "tmp").mkdir()   # the guest's /tmp, as a phone has one: a probe makes its files there
     with started_server(hello, work, build, prefix, server_environment) as server:
         pid = server.proc.pid
         pidfd = os.pidfd_open(pid)  # D314: mldr names the server by its pidfs inode

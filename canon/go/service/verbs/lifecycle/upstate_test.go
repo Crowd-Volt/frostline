@@ -177,6 +177,7 @@ func (w *stateWorld) up() *Up {
 		panic(err)
 	}
 	u.DecodeDown, u.DecodeTest, u.DecodeUp = service.SchemaDecoder(&cat, "down"), service.SchemaDecoder(&cat, "test"), service.SchemaDecoder(&cat, "up")
+	u.DecodeRelaunch = service.SchemaDecoder(&cat, "relaunch")
 	h := &Up{Sessions: sess, State: u}
 	h.Judge = func() service.Judge { return service.Judge{} }
 	return h

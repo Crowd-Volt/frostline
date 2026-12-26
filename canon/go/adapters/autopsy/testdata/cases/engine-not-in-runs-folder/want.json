@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: Fatal error: elsewhere",
+   "summary": "app fatal error: \"Fatal error: elsewhere\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,

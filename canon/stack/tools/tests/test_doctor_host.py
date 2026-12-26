@@ -77,7 +77,10 @@ class DoctorAbsorbsSelftest(unittest.TestCase):
                     c for c in self.doctor({})["checks"] if c["name"] == "idle parking"
                 )
         self.assertEqual((rows[None]["status"], rows[None]["fix"]), ("ok", None))
-        self.assertIn("on: an idle device's runner parks", rows[None]["saw"])
+        self.assertIn(
+            "on: the runner of an idle device that has the device host",
+            rows[None]["saw"],
+        )
         off = rows["parking off (admin)"]
         self.assertEqual((off["status"], off["saw"]), ("ok", "parking off (admin)"))
         self.assertIn("/etc/frostline/park", off["fix"])

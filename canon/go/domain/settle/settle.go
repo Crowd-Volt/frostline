@@ -159,6 +159,9 @@ func (m Motion) String() string {
 type LoopPolicy struct {
 	MaxShare float64
 	Hold     model.HostDurationNS
+	// FromMovement counts Hold from the first movement. Without it the still time before it counts too, and what an app that answers
+	// late moves once is a loop too soon.
+	FromMovement bool
 }
 
 // Validate requires a share strictly between 0 and 1 and a positive hold.
@@ -611,6 +614,8 @@ func localized(s *SamplingState, observation *model.Presented, firstAt model.Mon
 	since := firstAt
 	if outside != nil {
 		since = *outside
+	} else if policy.FromMovement {
+		since = at
 	}
 	return &LocalizedMotion{Region: *damage, Since: min(since, at), Last: at, Tiles: tiles}, outside
 }

@@ -175,8 +175,8 @@ folder has layer-only siblings (`usr/lib/usd/libusd_ms.dylib`, `IOKit`, `libGPUC
 
 A device tree runs as the account's uid, in the host's user namespace, with **no capability and an empty bounding set**, `no_new_privs`, **no
 supplementary group** (round 1 could not drop them inside a one-uid user namespace), Landlock (filesystem, signals and abstract sockets
-scoped; mounting is refused to a Landlocked process), the home folder, `/run/user/UID`, the system bus, the state's private folders, the
-service's own folder and the container sockets (`docker`, `podman`, `containerd`, `libvirt`, `lxd`, `incus`) hidden, private `/tmp`, `/var/tmp`,
+scoped; mounting is refused to a Landlocked process), the home folder and the state's private folders hidden, `/run` and `/dev` a **short list of
+their entries** (below), the folders of `lxd` and `incus` under `/var` hidden, private `/tmp`, `/var/tmp`,
 `/dev/shm`, its own IPC namespace and pty instance and POSIX queue mount, and a **system-call filter** (`frostline_seccomp.py`, installed by the
 namespace service as the last step before it execs the tree, so it holds for every process of the device): the calls measured on the app
 board plus Darling's own are allowed; mounts, namespaces (unshare, setns, clone with a `CLONE_NEW*` flag), BPF, perf events, keyrings, ptrace
@@ -185,7 +185,33 @@ EPERM; `socket` takes unix, inet, inet6 and netlink only (not inet as `SOCK_PACK
 socket) and `socketpair` unix only: another family answers EAFNOSUPPORT before the kernel loads or runs its code (the protocol
 argument is not checked, so inet and netlink may still load a protocol's module, such as SCTP); `clone3` and every call outside
 the policy answer ENOSYS; a call of another architecture ends the process. `process_vm_readv`/`writev` stay allowed (darlingserver
-reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope and Yama still decide whom they reach. What it still shares with the account:
+reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope and Yama still decide whom they reach.
+
+**`/run` and `/dev` are shown by a list, not hidden by one** (`frostline_nsd.py` `show_tree_places`). A daemon's socket answers every process that
+may open it, and a list of what is hidden misses the ones nobody thought of. Each place is covered with an empty read-only folder that holds:
+
+| Shown | Why a device needs it |
+|---|---|
+| the file `/etc/resolv.conf` leads to, when that is in `/run`: a copy, `/run/frostline-resolver/resolv.conf`, which the service keeps new | the device's DNS daemon and its network state read the machine's DNS servers |
+| an empty `/run/user/UID` | a kit tool in the tree tells by it that it is in one |
+| `/dev/null`, `zero`, `random`, `urandom` | the runner links them into the device's own `/dev`; apps open them by name |
+| `/dev/fd`, `stdin`, `stdout`, `stderr` | links to a process's own descriptors |
+| `/dev/pts`, `ptmx`, `shm`, `mqueue` | the tree's own, mounted fresh |
+
+A socket, a node or a mount made later is under the cover and never seen, so a daemon that starts again after the device did makes none it can
+reach. One more entry needs its reason in the table there and a line in `tests/test_nsd.py` (`TreePlaces`). Four things to know:
+
+- **DNS servers that change while a device runs reach it within 45 seconds**, as when a laptop joins another network or a VPN. The machine puts a new file
+  in place of the old one, so the service copies it (at each device's start and on every tick, 30 s), the device's network state reads the copy every
+  5 s, and its DNS daemon is told within 10 s (`dnssd.go` `followResolver`). The daemon then asks the new servers and no other, and forgets the answers of the
+  ones that are gone (`arm-dnssd/patches/0006`, `0007`). A device of a dev overlay has no such holder: start it again.
+- **A resolver file that leads nowhere** is said in the service's journal (`journalctl -u frostline-nsd`), with where it led. The device starts and has no DNS
+  servers, so it finds no name on the internet.
+- **Nothing in a tree can be asked who an account is** when the answer comes over a socket in `/run` (systemd-homed, LDAP, Active Directory). The
+  service puts `HOME`, `USER` and `LOGNAME` into the tree's environment (`tree_env`), and what runs there uses those.
+- **A device that was up before an update** keeps the view it started with until it starts again.
+
+What it still shares with the account:
 
 - **The network.** The device shares the host network namespace, so it reaches the internet, the networks around the machine and the machine's own
   services as the account does, and two devices cannot both listen on one port. **Decision: `localhost` is the machine unless a launch asks
@@ -253,10 +279,9 @@ reads its clients' memory): the kernel's ptrace check, Landlock's ptrace scope a
   (its own Landlock domain's and the ones nested in it), not another account's, a sibling device's or the host's. The tree shares the host's
   PID namespace; a PID namespace per tree is possible (the service is root), changes every pid the runtime reports across the boundary and
   needs an audit first.
-- **Group sockets made later.** The folders of those daemons are covered when they exist at start; `/run/docker.sock` sits in `/run` itself, so a
-  docker daemon that restarts after a device started makes a socket the device can reach. An account in the `docker` group is root on the host
-  whatever the device does: keep device accounts out of it. (With no supplementary group the device's own access through the `docker` group is
-  gone; the socket is also reachable by `other` only if the daemon made it so.)
+- **Sockets outside `/run` and `/dev`.** `/var` holds what a device needs, so a daemon's folder there is hidden by its name (`HIDDEN_DIRS`), and only
+  when it exists as the device starts. A daemon that keeps a socket for everybody elsewhere is reachable. An account in the `docker` group is
+  root on the host whatever the device does: keep device accounts out of it.
 - **Open descriptors of a published tree**, above.
 - **Sockets of two devices of one account.** `frostline_fwdnames.connect_in` refuses a hard link to another device's socket by `st_dev`, which holds
   while each device prefix (`<state>/dn-*/p`) is its own tmpfs: the `tmpfs` mount verb of this service makes exactly that (`storage.prefix_tmpfs: true`

@@ -256,6 +256,9 @@ class NsdTick(unittest.TestCase):
 
         self.N = frostline_nsd
         self.none = os.path.join(tempfile.gettempdir(), "no-such-frostline-file")
+        copy = mock.patch.object(self.N, "RESOLVER_COPY", self.none)
+        copy.start()
+        self.addCleanup(copy.stop)
 
     def paths(self, cg: str, hist: str, slots: str) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()

@@ -72,12 +72,9 @@ var onceWords = []string{"from_device", "take_over_data", "clear_state", "force"
 
 // sessionFacts is what of a session record the restart reads.
 type sessionFacts struct {
-	Kept    *keptUp `json:"up_words"`
-	Variant string  `json:"variant"`
-	App     struct {
-		BundleID string `json:"bundle_id"`
-		Source   string `json:"source"`
-	} `json:"app"`
+	Kept    *keptUp  `json:"up_words"`
+	Variant string   `json:"variant"`
+	App     ownBuild `json:"app"`
 	AppData struct {
 		Store string `json:"store"`
 	} `json:"app_data"`
@@ -115,9 +112,9 @@ func upWords(args *schema.UpArgs, uploaded string, secrets int) (words map[strin
 	for _, word := range onceWords {
 		delete(words, word)
 	}
-	if uploaded != "" { // an uploaded app folder is in the registry now: the next up takes it from there
+	if uploaded != "" { // an uploaded app folder is in the registry now, under this name
 		delete(words, "target")
-		words["app"] = uploaded
+		words["app"], words["no_recipe"] = appName(uploaded), true // an `up PATH` replays no options saved for the name
 	}
 	return words, true
 }
@@ -134,9 +131,9 @@ func (h *Up) keepUp(ctx context.Context, key, session string, args *schema.UpArg
 	if err != nil || !found || json.Unmarshal(raw, &facts) != nil || facts.ID != session {
 		return
 	}
-	kept := keptUp{Bundle: facts.App.BundleID, Source: facts.App.Source}
+	kept := keptUp{Bundle: facts.App.Bundle, Source: facts.App.Path}
 	kept.Words, _ = upWords(args, uploaded, secrets)
-	kept.WebGL = webglWord(h.WebGL.WebGLSetting(facts.App.BundleID))
+	kept.WebGL = webglWord(h.WebGL.WebGLSetting(facts.App.Bundle))
 	doc, err := json.Marshal(map[string]any{keptField: kept})
 	if err != nil {
 		return
@@ -149,6 +146,8 @@ func (h *Up) keepUp(ctx context.Context, key, session string, args *schema.UpArg
 // restartPlan is a relaunch that has to make a new launch: the words of the next `up` and why.
 type restartPlan struct {
 	words   map[string]any
+	release func()   // lets go of own's copy; nil: the record names no build, and the next `up` goes by the name
+	own     ownBuild // the build it runs, which the next `up` starts, whatever has its name now
 	by      string
 	session string   // the launch that was judged: nothing else is stopped
 	run     string   // its run folder
@@ -177,13 +176,13 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	switch {
 	case kept == nil:
 		return nil, "this core does not know what the device's `up` was given"
-	case kept.Bundle == facts.App.BundleID && kept.WebGL == webglWord(setting, true):
+	case kept.Bundle == facts.App.Bundle && kept.WebGL == webglWord(setting, true):
 		return nil, "" // its up had this setting already and the app did not take it: another launch would not either
 	case c.Origin == wire.OriginGated:
 		return nil, "it is a step of another command"
 	case args.App != nil || deref(args.Until) == "first-ui" || c.InputFile != nil: // the front fills --until's default, ready
 		return nil, "relaunch --app and --until restart only the app (a plain `frostline relaunch` restarts the device)"
-	case kept.Bundle != facts.App.BundleID || kept.Source != facts.App.Source:
+	case kept.Bundle != facts.App.Bundle || kept.Source != facts.App.Path:
 		return nil, "the app was switched since the device's `up`"
 	case kept.Words == nil:
 		return nil, "the launch was given secrets, which are not kept"
@@ -211,6 +210,13 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 			return nil, why
 		}
 	}
+	own, isOwn := facts.App, facts.App.filedIn(h.AppsDir)
+	var release func()
+	if isOwn = isOwn && h.Add != nil && h.Add.Store != nil; isOwn {
+		if release, isOwn = h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); !isOwn {
+			return nil, "the build it runs is not on this machine any more"
+		}
+	}
 	words := maps.Clone(kept.Words)
 	if variant, ok := words["variant"].(string); ok { // the saved setting decides, and the restart saves none
 		if variant = lifecycle.WithoutWebGL(variant); variant == "" {
@@ -225,7 +231,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 	}
 	role, _, _ := c.Holds(key)
 	since := (&lifecycle.DownSession{TUp: facts.TUp, ClaimedAt: claimedAt(facts.Standby), Continues: facts.Continues}).Started()
-	return &restartPlan{words: words, session: facts.ID, run: facts.Run, since: since, lineage: append([]string{facts.ID}, facts.Sessions...),
+	return &restartPlan{words: words, own: own, release: release, session: facts.ID, run: facts.Run, since: since, lineage: append([]string{facts.ID}, facts.Sessions...),
 		on: setting.On, by: setting.By,
 		guest: c.RunOwnerOnly && role == ""}, ""
 }
@@ -279,6 +285,9 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 		}
 		return answer, nil
 	}
+	if plan.release != nil {
+		defer plan.release()
+	}
 	state := "on"
 	if !plan.on {
 		state = "off"
@@ -286,7 +295,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	if h.Down == nil || h.Up == nil || h.Stop == nil || h.DecodeUp == nil || h.DecodeDown == nil {
 		return h.refuseLaunch(c, "relaunch", started, cliFail("internal", "relaunch cannot start the device here", nil)), nil
 	}
-	again := "frostline " + deviceWords(device) + "up " + cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME")
+	again := "frostline " + deviceWords(device) + "up " + lifecycle.ShellQuote(cmp.Or(str(plan.words, "target"), str(plan.words, "app"), "NAME"))
 	refuse := func(f *service.Failure, next string) service.Reply {
 		f.Set("next", mustRaw(next))
 		f.Next = next
@@ -330,7 +339,11 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 				again+"   (starts from the app's last saved data)"), nil
 		}
 	}
-	answer, f := step(service.Continuing(ctx, service.Continued{Since: plan.since, Sessions: plan.lineage}), "up", plan.words, h.Up, h.DecodeUp)
+	start := service.Continuing(ctx, service.Continued{Since: plan.since, Sessions: plan.lineage})
+	if plan.release != nil {
+		start = startingOwn(start, &plan.own)
+	}
+	answer, f := step(start, "up", plan.words, h.Up, h.DecodeUp)
 	if h.Down.ups.restarted(mark, plan.lineage) {
 		if f == nil {
 			if _, left := stop(ctx, "relaunch: a down arrived during its restart", str(answer, "session")); left != nil {

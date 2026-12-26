@@ -54,18 +54,32 @@ type AppPlan struct {
 	// Sig is the identity of the source build (the client's), "" when it could not be told.
 	Sig string
 	// Via marks how the app arrived: "upload" for the folder a launch installed. A later `add` of the same bytes drops the mark.
-	Via           string
+	Via string
+	// Runtime is the setup key of the iOS runtime the launch asked for (up --runtime), "" for the default one: the app must run there.
+	Runtime string
+	// Source is the path a launch was given, for the command a refusal advises; "" where the caller's path is not known.
+	Source        string
 	Shared        bool
 	ResourcesOnly bool
 }
 
 // AppAdded is what an install filed: Name is the name `up` takes (OWNER/NAME when filed under an owner).
 type AppAdded struct {
-	Info  *lifecycle.AppInfo
-	Name  string
-	Owner string
-	Path  string
-	Bytes int64
+	// Release says that the launch has its copy, or will take none. Until then the store keeps the build, also when another is
+	// filed at Path. Only a launch's own install has one (nil otherwise).
+	Release func()
+	Info    *lifecycle.AppInfo
+	Name    string
+	Owner   string
+	Path    string
+	// At is when it was filed (HoldFiled's answer).
+	At time.Time
+	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
+	// given Build too: it copies that one or refuses.
+	Build string
+	// Cleared names the old records that went first because the disk was too full for the app ("": none).
+	Cleared string
+	Bytes   int64
 	// Shared is how many of Bytes are files another app of the account already held, the same bytes, now shared with it (hard links).
 	Shared int64
 }
@@ -79,6 +93,9 @@ type StagedApp interface {
 	// Close removes everything staged.
 	Close() error
 }
+
+// ErrAddedApp is what AppInstaller.Install answers a launch's upload when an `app add` filed other files under its name.
+var ErrAddedApp = errors.New("an added app has this name")
 
 // ErrNoApp is what AppRemover.Remove answers when the registry has no app of the name asked for (any more).
 var ErrNoApp = errors.New("no such app in the registry")
@@ -117,14 +134,15 @@ type AppInstaller interface {
 	// Kept is the app filed as rel when it was added from a build with sig and its copy is untouched, else nil.
 	Kept(rel, sig string) *lifecycle.AppInfo
 	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
-	SameBuild(rel string, st StagedApp) *lifecycle.AppInfo
-	// AddedVia is how the app filed as rel arrived ("upload" for a launch's install), "" for an `add`, an older record or none.
-	AddedVia(rel string) string
+	SameBuild(rel string, st StagedApp) *AppAdded
+	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil. start is the
+	// command that starts it ("" is `frostline up` of its name), to which the refusal adds the runtime it needs.
+	CheckRuns(rel, runtime, start string) *AppError
 	// MarkAdded drops the upload mark of the app filed as rel.
 	MarkAdded(rel string)
 	// Stage copies the caller's input once into a private folder, unpacks it and finds the app.
 	Stage(ctx context.Context, in AppStage) (StagedApp, error)
-	// Install files the staged app in the registry.
+	// Install files the staged app in the registry. A launch's upload replaces only an earlier upload (ErrAddedApp).
 	Install(st StagedApp, plan *AppPlan) (*AppAdded, error)
 	// SharedRefusal is why this box takes no `add --shared`, nil where it takes one.
 	SharedRefusal() *AppError
@@ -134,6 +152,22 @@ type AppInstaller interface {
 type AppStore interface {
 	AppInstaller
 	AppRemover
+	AppCopies
+}
+
+// AppCopies are the copies that launches made of their apps. Each is one build for good, whatever is filed under its name since.
+type AppCopies interface {
+	// HoldCopy keeps a copy (its folder, and its receipt's sha256) until release, for one more launch of that very build when its
+	// device is down. ok is false when it is not there any more.
+	HoldCopy(ctx context.Context, dir, receipt string) (release func(), ok bool)
+	// CopyRuns is why the copy in dir of the app that was filed at a path cannot run on the runtime with that setup key ("" the default
+	// one), else nil. start is the command that starts it, to which the refusal adds the runtime it needs.
+	CopyRuns(dir, filed, runtime, start string) *AppError
+	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
+	HoldFiled(path string) *AppAdded
+	// Signature is what a build that HoldFiled answered is by its files alone, as `app.signature` of a launch names its own; "" when it
+	// cannot be read, or another is filed there since. It reads the whole app the first time.
+	Signature(filed *AppAdded) string
 }
 
 // AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity

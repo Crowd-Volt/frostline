@@ -105,17 +105,23 @@ class OwnLocalhost(unittest.TestCase):
                 self.variant()
 
     def launch(self, app: str | None = "A", **given: object) -> str:
-        """the variant of `up APP`; ours=True: a launch that Frostline makes by itself; script=True: one of a script or an agent"""
+        """the variant of `up APP`; ours=True: a launch that Frostline makes by itself; script=True: one of a script or an agent;
+        copy: that of a build which starts from it; build: what the core filed for this launch"""
         ours, script = given.pop("ours", False), given.pop("script", False)
+        copy, build = given.pop("copy", None), given.pop("build", "")
         a = argparse.Namespace(variant=None, app=app, **given)
         host = mock.Mock(DEVICE_SETTING_FLAGS=(), Fail=lambda *w, **_: NoStart(*w))
         host.H.RECIPE_READ_ONLY = script
         host.CFG.protected = self.home / "protected"  # not there on a new machine
-        host.readahead_key = lambda app: app
-        with mock.patch.object(
-            up_effects,
-            "execute",
-            lambda ua, host: up_effects.staged_variant(ua, host, []),
+        host.readahead_key = lambda app: Path(app).name
+        with (
+            mock.patch.object(H, "OWN_COPY", copy),
+            mock.patch.object(H, "FILED_BUILD", build),
+            mock.patch.object(
+                up_effects,
+                "execute",
+                lambda ua, host: up_effects.staged_variant(ua, host, []),
+            ),
         ):
             if ours:
                 with mock.patch.object(lifecycle, "_launch_args", return_value=a):
@@ -155,6 +161,47 @@ class OwnLocalhost(unittest.TestCase):
             self.launch(_stands_in=True, own_localhost=True), "ownlocalhost"
         )
         self.assertEqual(self.launch(ours=True), "", "and none is made")
+
+    def test_the_start_of_a_build_from_its_copy_says_nothing_about_the_name(
+        self,
+    ) -> None:
+        """An `up --state` starts the run's own build although another app has its name by now: the note is that app's."""
+        copy = ("/its/own/copy", "0" * 64)
+        self.launch(own_localhost=True)
+        self.assertEqual(self.launch(copy=copy), "", "nobody asked for a wall")
+        self.assertEqual(self.launch(ours=True), "ownlocalhost", "the note stays")
+        self.launch()
+        self.assertEqual(self.launch(copy=copy, own_localhost=True), "ownlocalhost")
+        self.assertEqual(self.launch(ours=True), "", "and none is made")
+
+    def test_the_start_of_a_build_that_was_moved_aside_says_nothing_about_the_name(
+        self,
+    ) -> None:
+        """Two apps with one folder name: while the `up` of the first waits in line, the second is filed, and the first's folder is moved
+        aside (appstore.aside). The note under the name is the second's from then on."""
+        name = self.home / "apps" / "Runner.app"
+
+        def filed() -> str:
+            name.mkdir(parents=True)
+            now = name.stat()
+            return f"{now.st_ino:x}-{now.st_ctime_ns:x}"
+
+        first = filed()
+        aside = name.parent / f".removed-{first}"
+        aside.mkdir()
+        name.rename(aside / name.name)
+        app, second = str(name), filed()
+        self.launch(app, build=second, own_localhost=True)
+        self.assertEqual(self.launch(app, build=first), "", "nobody asked for a wall")
+        self.assertEqual(self.launch(app, ours=True), "ownlocalhost", "the note stays")
+        self.assertEqual(self.launch(app, build=second), "")
+        self.launch(app, build=first, own_localhost=True)
+        self.assertEqual(self.launch(app, ours=True), "", "and none is made")
+        # and when its folder is gone, too: that start is refused only later, by its copy
+        self.launch(app, build=second, own_localhost=True)
+        shutil.rmtree(aside)
+        self.assertEqual(self.launch(app, build=first), "")
+        self.assertEqual(self.launch(app, ours=True), "ownlocalhost", "it stays")
 
     def test_a_launch_of_our_own_is_no_word_about_the_app(self) -> None:
         """With the account's file each launch has a wall, ours too. When the file is gone, the next one of ours is open again."""
@@ -304,7 +351,7 @@ class OwnLocalhost(unittest.TestCase):
                 )
 
     def test_a_flow_does_not_open_another_app_of_the_same_name(self) -> None:
-        """What was said for a device that ended counts for the app it ran, not for another one that has its name by now."""
+        """A ran on the device and ended; since then B was filed as Runner.app too. The flow starts B, and the ended device's word was about A."""
         name = self.home / "Runner.app"
         name.mkdir()
         (name / "Info.plist").write_text(
@@ -352,7 +399,7 @@ class OwnLocalhost(unittest.TestCase):
         "frostline_exec.py device_session": "ours",
         "frostline_core.py _flow_step": "flow",
         "frostline_commands/lifecycle.py _cmd_test": "account",
-        "frostline_warm_pool.py _pool_refill": "no app",
+        "frostline_warm_pool.py _pool_refill_once": "no app",
     }
 
     def starts(self) -> set[str]:

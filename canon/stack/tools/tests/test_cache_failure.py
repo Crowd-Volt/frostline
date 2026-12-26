@@ -468,7 +468,7 @@ class CacheFailure(unittest.TestCase):
         self.assertTrue(result['ok'])
         record = F._bg_record()
         self.assertEqual(record['state'], 'done')
-        self.assertEqual(record['tries'], {'k1': 1})
+        self.assertNotIn('k1', record.get('tries') or {})   # it worked: no try
         (call,) = launched.call_args_list
         self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
         self.assertLess(record['seconds'], 5)
@@ -827,8 +827,10 @@ class CacheFailure(unittest.TestCase):
             self.addCleanup(patch.stop)
         why = F._cache_apart()
         assert why is not None
-        self.assertIn('/proc on proc', why)
-        self.assertIn(str(views), why)
+        self.assertIn('iOS is on one disk (/proc, proc)', why)
+        self.assertIn(f"your phones' files on another ({views}, ", why)
+        self.assertEqual([F._bb().as_a_person_sees('/var/lib/frostline/' + x) for x in ('cache/runtimes/ios-26.5/RuntimeRoot', 'protected/views')],
+                         ['/var/lib/frostline-store', '~/.local/state/frostline'])   # what `df` takes in the person's own shell
         return why
 
     def test_two_file_systems_are_named_before_a_build_and_none_starts(self) -> None:
@@ -856,11 +858,13 @@ class CacheFailure(unittest.TestCase):
         self.assertIn(why, warning)
         self.assertNotIn('frostline setup', warning)
 
-    def test_an_admitted_cache_and_one_file_system_say_nothing(self) -> None:
+    def test_a_cache_from_before_the_second_disk_is_none_and_one_file_system_says_nothing(self) -> None:
+        """MEASURED 12-23: the store moved with its cache to a second disk. `wait --for cache-ready` said ready, and the phone ran without"""
         self.on_two_file_systems()
-        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
-            self.assertIsNone(F._cache_launch_warning(''))
-            self.assertNotIn('uncached', F._shared_cache_state())
+        apart = F._cache_apart
+        with mock.patch.object(F, '_cache_apart', side_effect=apart) as asked:
+            self.assertIsNone(F._admitted_shared_cache())
+            asked.assert_called_once()   # before it looks for a published one
         for path in (str(self.root), str(self.root / 'gone')):   # the same file system; a runtime that is not there (another message's)
             (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': path}}))
             self.assertIsNone(F._cache_apart())
@@ -970,7 +974,7 @@ class CacheFailure(unittest.TestCase):
         row = F._shared_cache_state()
         self.assertEqual(row['background'], 'failed')
         self.assertEqual(row['next'], F.CACHE_GC)
-        self.assertIn('frostline gc --yes', F.CACHE_GC)
+        self.assertTrue(F.CACHE_GC.startswith('frostline gc   (lists'), F.CACHE_GC)
         F._bg_write({'state': 'failed', 'pid': 42, 'result': {'dyld_cache': {'reason': 'x'}, 'next': 'recorded fix'}})
         self.assertEqual(F._shared_cache_state()['next'], 'recorded fix')   # what the build recorded still wins
 

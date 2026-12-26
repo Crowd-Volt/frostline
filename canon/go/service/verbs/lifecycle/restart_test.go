@@ -145,11 +145,11 @@ func (ownedBy) AllStarted() map[agentsession.ID][]agentsession.Started { return 
 
 func TestARestartWhoseUpFailsSaysTheDeviceIsDown(t *testing.T) {
 	t.Parallel()
-	box := restartBox(t, restartable)
+	box := restartBox(t, strings.Replace(restartable, `"target":"Demo"`, `"target":"My Demo"`, 1))
 	box.upFails = true
 	out, answer := relaunchedOn(t, box.relaunch, "phone2")
 	next, _ := answer["next"].(string)
-	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up Demo") {
+	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up 'My Demo'") {
 		t.Fatalf("answered %s", out)
 	}
 }

@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_nsd as N  # noqa: E402
+from _own_namespace import enter_own_namespace  # noqa: E402
 
 
 class Exited(Exception):
@@ -340,17 +341,8 @@ class TheSwapOnARealKernel(unittest.TestCase):
         return got
 
     def child(self, step: str) -> str:
-        uid, gid = os.getuid(), os.getgid()
-        try:
-            os.unshare(os.CLONE_NEWUSER | os.CLONE_NEWNS)
-        except OSError as e:
-            return f"skip {e.strerror}"
-        Path("/proc/self/setgroups").write_text("deny")
-        Path("/proc/self/uid_map").write_text(f"0 {uid} 1")
-        Path("/proc/self/gid_map").write_text(f"0 {gid} 1")
-        N.mount(
-            None, "/", None, 0x40000 | 0x4000, None
-        )  # MS_PRIVATE | MS_REC: nothing leaves this namespace
+        if no := enter_own_namespace():
+            return f"skip {no}"
         t = self.tmp
         store, state = t / "store", t / "state"
         store.mkdir()
@@ -386,13 +378,13 @@ class TheSwapOnARealKernel(unittest.TestCase):
     def test_the_new_file_takes_the_stale_binds_place(self) -> None:
         got = self.run_in_ns("swap")
         if got.startswith("skip"):
-            self.skipTest(got)
+            self.skipTest(got.removeprefix("skip "))
         self.assertEqual(got, "stale nlink 0; now v2 nlink 1")
 
     def test_a_bare_mount_point_takes_the_file_by_a_plain_attach(self) -> None:
         got = self.run_in_ns("bare")
         if got.startswith("skip"):
-            self.skipTest(got)
+            self.skipTest(got.removeprefix("skip "))
         self.assertEqual(got, "stale nlink 1; now v2 nlink 1")
 
     def test_a_detach_that_fails_is_refused_and_closes_its_descriptor(self) -> None:
@@ -409,7 +401,7 @@ class TheSwapOnARealKernel(unittest.TestCase):
     def test_a_failed_attach_leaves_the_stale_bind(self) -> None:
         got = self.run_in_ns("fail")
         if got.startswith("skip"):
-            self.skipTest(got)
+            self.skipTest(got.removeprefix("skip "))
         self.assertTrue(got.startswith("refused open_tree"), got)
         self.assertTrue(
             got.endswith("nlink 0"), got

@@ -100,12 +100,16 @@ func hostReadHelper(file, function string) bool {
 		"adapters/saveddata/saveddata_linux.go:removeTree",               // host: a clone or a snapshot being removed, whose folders may have a mode that cannot be entered
 		"adapters/saveddata/saveddata_linux.go:Restore",                  // host: the device's launch lock, O_NOFOLLOW
 		"adapters/saveddata/saveddata_linux.go:publish",                  // host: a folder of the saved data, to tell an empty target from one with data
-		"adapters/saveddata/saveddata_linux.go:DropStages",               // host: lists the saved data's own store folders (names only) for half-made clone stages
+		"adapters/saveddata/copies_linux.go:DropStages",                  // host: lists the notes of the clones being made (names only), a folder the core made
+		"adapters/saveddata/copies_linux.go:DropLostStages",              // host: lists the saved data's own device folders (names only)
+		"adapters/saveddata/copies_linux.go:dropIn",                      // host: lists a device's stores (names only) for half-made clone stages
+		"adapters/saveddata/copies_linux.go:writeNote",                   // host: an empty note in a folder the core made, O_NOFOLLOW|O_NONBLOCK, never read
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
 		"adapters/hostfacts/markers_linux.go:readInstalled",              // host: a kit file, O_NOFOLLOW|O_NONBLOCK, regular, owner and mode checked, bounded
 		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
+		"adapters/sqlite/readthrough.go:readThrough",                     // host: the core's own store in its private folder, O_NOFOLLOW, regular, bounded, never kept
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"cli/local/namespace.go:namespaceUp",                             // host: the namespace service's record of the account's namespace (root-written, read-only)
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
@@ -163,26 +167,29 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
 		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/target.go:readBuildVersion",                   // host: the staged app's executable, O_NOFOLLOW|O_NONBLOCK, regular, its load commands bounded
-		"adapters/appstore/target.go:runtimeVersion",                     // host: the state's machine.json, the runtime version it was derived for
+		"adapters/appstore/target.go:readMachine",                        // host: the state's machine.json, the runtime versions it was derived for
 		"adapters/appstore/device.go:deviceFiles",                        // host: walks the staged app under the private staging folder, no link followed
 		"adapters/appstore/devicemacho.go:openStaged",                    // host: a file of the staged app, O_NOFOLLOW|O_NONBLOCK, regular (callers bound the read)
 		"adapters/appstore/extract.go:writeEntry",                        // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:extractZipEntry",                   // host: creates a file of the private staging folder, O_NOFOLLOW
 		"adapters/appstore/extract.go:extractTarEntry",                   // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:copyEarlier",                       // host: copies a file this unpack wrote into another of the private staging folder, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdOnce",                         // host: a launch's copy of its app, which its device has read-only, O_NOFOLLOW
+		"adapters/appstore/holdcopy.go:holdsReceipt",                     // host: the same, its receipt, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/install.go:sweepStaging",                      // host: lists the state's own staging folders
 		"adapters/appstore/remove.go:sweepRemoved",                       // host: lists the registry's own folder for what a remove left
 		"adapters/appstore/extract.go:findApp",                           // host: the private staging folder
 		"adapters/appstore/extract.go:innerApp",                          // host: the private staging folder
 		"adapters/appstore/install.go:unpack",                            // host: the private staging folder's input copy, O_EXCL
 		"adapters/appstore/install.go:records",                           // host: the registry's records beside the installed app
-		"adapters/appstore/install.go:lock",                              // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
+		"adapters/appstore/install.go:lockAs",                            // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
 		"adapters/appstore/install.go:installed",                         // host: the registry's added-by record
 		"adapters/appstore/install.go:Kept",                              // host: the registry's source record and installed app
 		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
 		"adapters/appstore/install.go:AddedVia",                          // host: the registry's source record
 		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
 		"adapters/appstore/samebuild.go:sameTree",                        // host: the registered app and the staged one, compared entry by entry
+		"adapters/appstore/samebuild.go:Signature",                       // host: the registered app's own files
 		"adapters/appstore/samebuild.go:sameBytes",                       // host: one file of each, O_NOFOLLOW|O_NONBLOCK
 		"adapters/appstore/dedupe.go:stagedFiles",                        // host: the staged app's files under the private staging folder
 		"adapters/appstore/dedupe.go:shareSources",                       // host: lists the account's registry folder and pins each app folder, O_NOFOLLOW|O_DIRECTORY, openat2 beneath it
@@ -213,6 +220,8 @@ func hostReadHelper(file, function string) bool {
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
+		"internal/lastwords/lastwords.go:Keep",                           // host: the core's own control directory, a temp file (O_EXCL, 0600) put in place by a rename
+		"internal/lastwords/lastwords.go:read",                           // host: the same file, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
@@ -276,7 +285,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
-		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
+		"adapters/hostfacts/run_records_linux.go:readAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
@@ -430,7 +439,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:refillRequests",                  // host: the names of the pool's refill requests in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
-		"adapters/hostfacts/stoptail_linux.go:learnedAll",                // host: the agent folder's services-learned.json (the launch reads it)
 		"adapters/hostfacts/stoptail_linux.go:traceAbort",                // host: a session's first-touch tracer stop file, lstat; its .abort made O_NOFOLLOW
 		"adapters/hostfacts/stoptail_linux.go:readPoolPolicy",            // host: /etc/frostline/pool/warm-pool (nsd binds the folder read-only), lstat-checked with its folder (root's or ours, not writable by others)
 		"adapters/hostfacts/stoptail_linux.go:readEpoch",                 // host: a device's pool-epoch counter in the core's own agent folder

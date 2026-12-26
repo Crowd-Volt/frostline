@@ -188,6 +188,8 @@ class WarmApp(unittest.TestCase):
             self.assertEqual(Path(warm["screenshot"]).read_bytes(), PNG)  # it wrote it
         self.assertTrue(warm["ok"])
         self.assertEqual(warm["first_frame_s"], 5.5)
+        # this clock moves a second at each look: until the launch had answered, then with the picture taken and the phone stopped
+        self.assertEqual((warm["waited_s"], warm["seconds"]), (1, 3))
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
         argvs = [argv for argv, _ in runs]
         self.assertEqual(

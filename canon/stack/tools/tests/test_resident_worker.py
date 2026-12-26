@@ -6,19 +6,27 @@ and the periodic save, the frame-log follower, and the exec back for the stop pa
 """
 from _scratch import scratch_dir
 import ast
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
+import random
+import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 STACK = TOOLS.parent
@@ -63,6 +71,14 @@ def comm(pid):
         return Path('/proc/%s/comm' % pid).read_text().strip()
     except OSError:
         return ''
+
+
+def state(pid: int) -> str | None:
+    """the process's state letter; None: it is gone"""
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+    except OSError:
+        return None
 
 
 def saves_running(ppid: int) -> bool:
@@ -200,7 +216,7 @@ class LaunchWorker(unittest.TestCase):
             b.parent.mkdir(parents=True)
             b.write_bytes(b'binary')
             self.assertEqual(launch.resident_worker_path(plan, home), str(b))
-            self.assertIsNone(launch.resident_worker_path(dict(plan, flmsl={'msl_dir': '/x'}), home))   # the MSL service is Python
+            self.assertEqual(launch.resident_worker_path(dict(plan, flmsl={'msl_dir': '/x'}), home), str(b))   # worker.py starts the service first
     def test_worker_py_checks_and_execs_the_same_descriptor(self):
         # #1184 review 2: the pin check and the exec happen in the unit's own bootstrap; every failure keeps the Python worker
         binary = worker_binary()
@@ -238,6 +254,114 @@ class LaunchWorker(unittest.TestCase):
                 name, err = run(bad)
                 self.assertTrue(name.startswith('python'), (bad, name))
                 self.assertIn('launch worker stays Python', err)
+    def shader_run(self, pin: str, service: str, broken: bool = False) -> tuple[str, str, str, str, int]:
+        """worker.py with a plan that has the shader compiler's service, whose part SERVICE (sh) plays -> (the worker's name while
+        the runner runs, what the service wrote, flmsl.log, the worker's stderr, how many services were left)"""
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        root = Path(scratch_dir(prefix='fl-msl-worker-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        shutil.copy2(binary, root / FR.NAME)
+        if broken:   # the kit's own bytes, and this machine does not run them
+            (root / FR.NAME).write_bytes(b'\x7fELF of another machine')
+            pin = hashlib.sha256((root / FR.NAME).read_bytes()).hexdigest() + '\n'
+        (root / f'{FR.NAME}.sha256').write_text(pin or Path(f'{binary}.sha256').read_text())
+        (root / 'msl').mkdir()
+        shutil.copy2(STACK.parents[1] / 'runtime/indium-metal/msl/flmsl_service.py', root / 'msl/real_service.py')
+        (root / 'msl/flmsl_service.py').write_text(
+            'import subprocess, sys\nfrom real_service import stop\n'
+            'def start(msl_dir, state, home, log):\n'
+            '    if state == "/none": raise OSError("no kit plugin")\n'
+            f'    return subprocess.Popen(["sh", "-c", {service!r}, "fl-shader-service", state], start_new_session=True), None\n')
+        run = root / 'run'
+        run.mkdir()
+        state = '/none' if not service else str(root)
+        plan = {'kind': 'k', 'argv': ['sh', '-c', f'cat /proc/$PPID/comm >&2; for i in $(seq 100); do [ -s {root}/up ] && break; sleep .05; done; exit 3'],
+                'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 30, 'output_root': str(root), 'resident_worker': str(root / FR.NAME),
+                'flmsl': {'msl_dir': str(root / 'msl'), 'state': state, 'home': str(root)}}
+        (run / 'launch.json').write_text(json.dumps(plan))
+        (run / 'worker.py').write_text(_python_worker_source())
+        p = subprocess.run([sys.executable, '-B', '-I', str(run / 'worker.py')], cwd=run, capture_output=True, text=True, timeout=60,
+                           env={'PATH': '/usr/bin:/bin'})
+        self.assertEqual((p.returncode, json.loads((run / 'completion.json').read_text())['actual_native_exit']), (0, 3), p.stderr)
+        pids = (root / 'up').read_text().split() if (root / 'up').exists() else []
+        left = sum(1 for x in pids if Path(f'/proc/{x}').exists())
+        read = [f.read_text() if f.exists() else '' for f in (root / 'said', run / 'flmsl.log')]
+        self.assertLessEqual(len(pids), 1, 'the service was started twice')
+        return (run / 'app.stderr').read_text().strip(), read[0], read[1], p.stderr, left
+
+    def test_the_go_worker_ends_the_shader_service_with_the_runner(self) -> None:
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('', polite)
+        self.assertEqual((name, said, left), (COMM, 'term\n', 0), err)
+        # one that takes no notice is killed after 5 s; one that has ended by itself is no trouble
+        t0 = time.monotonic()
+        name, said, _, err, left = self.shader_run('', 'trap "" TERM; echo $$ >> $1/up; while :; do sleep .05; done')
+        self.assertEqual((name, said, left), (COMM, '', 0), err)
+        self.assertGreater(time.monotonic() - t0, 4.5)
+        t0 = time.monotonic()
+        name, said, _, err, left = self.shader_run('', 'echo $$ >> $1/up')
+        self.assertEqual((name, said, left), (COMM, '', 0), err)
+        self.assertLess(time.monotonic() - t0, 4.5)
+        # what the service started goes with it (a compile that is running)
+        name, said, _, err, left = self.shader_run('', 'sh -c "echo \\$\\$ >> $1/said; exec sleep 300" & echo $$ >> $1/up; wait')
+        self.assertEqual((name, left), (COMM, 0), err)
+        self.assertTrue(wait_for(lambda: not Path(f'/proc/{int(said)}').exists(), 10), 'its compile runs on')
+
+    def test_the_service_is_started_once_when_the_go_exec_fails(self) -> None:
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('', polite, broken=True)
+        self.assertTrue(name.startswith('python'), name)
+        self.assertIn('launch worker stays Python: OSError(8,', err)
+        self.assertEqual((said, left), ('term\n', 0), err)
+
+    def one_run(self, argv: list[str], env: dict[str, str] | None = None, helper: bool = True, fds: tuple[int, ...] = ()) -> tuple[int | None, str, str]:
+        """worker.py with this argv, in Go or in Python -> (the runner's exit code in completion.json, app.stderr, the worker's stderr)"""
+        run = Path(scratch_dir(prefix='fl-worker-run-'))
+        self.addCleanup(shutil.rmtree, run, True)
+        plan = {'kind': 'k', 'argv': argv, 'env': {'PATH': '/usr/bin:/bin', **(env or {})}, 'timeout': 30, 'output_root': str(run),
+                'resident_worker': str(worker_binary()) if helper else None}
+        (run / 'launch.json').write_text(json.dumps(plan))
+        (run / 'worker.py').write_text(_python_worker_source())
+        p = subprocess.run([sys.executable, '-B', '-I', str(run / 'worker.py')], cwd=run, capture_output=True, text=True, timeout=60,
+                           env={'PATH': '/usr/bin:/bin'}, pass_fds=fds)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        done = json.loads((run / 'completion.json').read_text())
+        self.assertEqual(done['app_run'], None)
+        return done['actual_native_exit'], (run / 'app.stderr').read_text(errors='surrogateescape'), p.stderr
+
+    @unittest.skipUnless(shutil.which('go'), 'needs go')
+    def test_both_workers_answer_alike(self) -> None:
+        for argv in (['no-such-program'], ['/no/such/program'], ['/etc/hostname'], ['/tmp']):   # a runner that cannot be started
+            for helper in (True, False):
+                with self.subTest(argv=argv, helper=helper):
+                    code, said, _ = self.one_run(argv, helper=helper)
+                    self.assertEqual(code, 2)
+                    self.assertRegex(said, r'^frostline: .*' + re.escape(argv[0]))
+        mine, other = os.pipe()   # a descriptor that was left open reaches no runner
+        self.addCleanup(os.close, mine)
+        self.addCleanup(os.close, other)
+        for helper in (True, False):
+            _, said, _ = self.one_run(['sh', '-c', f'cat /proc/$PPID/comm >&2; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
+            self.assertNotIn('open', said)
+            self.assertEqual(said.startswith(COMM), helper, said)
+        odd = 'caf\udce9'   # a path in Latin-1: Go's JSON would change it, so Python stays
+        _, said, err = self.one_run(['sh', '-c', 'cat /proc/$PPID/comm >&2; echo "$ODD" "$1" >&2', 'sh', odd], env={'ODD': odd})
+        self.assertIn(f'{odd} {odd}', said)
+        self.assertTrue(said.startswith('python'), said)
+        self.assertIn('launch worker stays Python', err)
+
+    def test_a_phone_starts_without_its_shader_service_and_without_the_go_worker(self) -> None:
+        name, _, log, err, _ = self.shader_run('', '')
+        self.assertEqual(name, COMM, err)
+        self.assertIn('not started', log)
+        self.assertIn('no kit plugin', log)
+        polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
+        name, said, _, err, left = self.shader_run('0' * 64, polite)
+        self.assertTrue(name.startswith('python'), name)
+        self.assertEqual((said, left), ('term\n', 0), err)
+
     def test_worker_py_applies_ksm_before_the_go_exec(self) -> None:
         if not Path('/proc/self/ksm_stat').exists() or tuple(map(int, os.uname().release.split('.')[:2])) < (6, 10):
             self.skipTest('kernel without KSM exec inheritance')
@@ -669,7 +793,7 @@ if __name__ == '__main__':
 
 
 FAKE_SERVE = r'''
-import json, os, subprocess, sys, time
+import hashlib, json, os, subprocess, sys, time
 sys.path.insert(0, os.environ['T_TOOLS'])
 import frostline_resident as FR
 T = os.environ['T_DIR']
@@ -690,8 +814,15 @@ if '--resume-fd' in sys.argv:
 # its own process group, and not the test's stdout: killing only the sh left its `sleep 30` holding the pipe the test reads to
 # EOF, so each case waited out the sleep and passed only by its head start on the test's 30 s timeout (12-07 flake)
 child = subprocess.Popen(['sh', '-c', os.environ['T_CHILD']], stdout=subprocess.DEVNULL, process_group=0)
+before = {'missing': 'ENOENT'}   # serve.py's dns_input: which DNS servers the daemon read at its start
+if os.path.exists('/etc/resolv.conf'):
+    before = {'sha256': hashlib.sha256(open('/etc/resolv.conf', 'rb').read()).hexdigest()}
+if 'T_BEFORE' in os.environ:   # they changed since: the stand-in says when it can be told
+    before = {'sha256': os.environ['T_BEFORE']}
+    while not os.path.exists(os.path.join(T, 'up')):
+        time.sleep(0.01)
 rec = {'record': {'errors': []}, 'child_pid': child.pid, 'deadline_monotonic': time.monotonic() + float(os.environ['T_BOUND']),
-       'before': {}, 'binary': '/x', 'socket_path': '/x', 'pid_path': '/x'}
+       'before': before, 'binary': '/x', 'socket_path': '/x', 'pid_path': '/x'}
 resume = [sys.executable, '-B', os.path.abspath(__file__), 'BUILD_OUT_TOKEN']
 if os.environ.get('T_REFUSE'):   # a record the worker refuses (no daemon PID it can use): it must hand the original back
     rec['child_pid'], rec['real_child'] = 0, child.pid
@@ -703,14 +834,14 @@ print(FR.park('dnssd-hold', rec, resume, tools_dir=os.environ['T_BINDIR']))
 
 
 class ParkedDnssd(unittest.TestCase):
-    def run_case(self, child, bound, signal_to_send=None, refuse=False):
+    def run_case(self, child, bound, signal_to_send=None, refuse=False, **more: str):
         binary = worker_binary()
         if binary is None:
             self.skipTest('no Go toolchain')
         with tempfile.TemporaryDirectory() as t:
             script = Path(t) / 'serve.py'
             script.write_text(FAKE_SERVE)
-            env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), T_CHILD=child, T_BOUND=str(bound))
+            env = dict(os.environ, T_DIR=t, T_TOOLS=str(TOOLS), T_BINDIR=str(binary.parent), T_CHILD=child, T_BOUND=str(bound), **more)
             if refuse:
                 env['T_REFUSE'] = '1'
             p = subprocess.Popen([sys.executable, '-B', str(script), 'BUILD_OUT_TOKEN'], env=env, stdout=subprocess.PIPE, text=True)
@@ -735,6 +866,11 @@ class ParkedDnssd(unittest.TestCase):
     def test_daemon_exit_before_bound(self):
         r = self.run_case('sleep 0.3; exit 4', 30)
         self.assertEqual((r['event'], r['exit']), ('exited', 4))
+
+    @unittest.skipUnless(os.path.exists('/etc/resolv.conf'), 'this machine has no resolver file')
+    def test_the_daemon_is_told_when_the_dns_servers_changed_since_its_start(self) -> None:
+        r = self.run_case('sleep 30 & trap "kill $!; exit 7" HUP; : > "$T_DIR/up"; wait', 30, T_BEFORE='0' * 64)
+        self.assertEqual((r['event'], r['exit']), ('exited', 7))
 
     def test_sigint_goes_back_to_python_for_cleanup(self):
         # #1184 review 3: Python's wait turns SIGINT into KeyboardInterrupt and stops the daemon; the parked wait must too
@@ -807,7 +943,12 @@ rec = {'state_file': state, 'state_sha256': hashlib.sha256(b'state').hexdigest()
        'deadline_monotonic': time.monotonic() + float(os.environ.get('T_BOUND', '60')),
        'wake_monotonic': time.monotonic() + float(os.environ['T_WAKE']) if os.environ.get('T_WAKE') else 0,
        'keep_fds': [], 'shader': {'frames': os.path.join(T, 'frames'), 'stderr': os.path.join(T, 'stderr.log'),
-                                  'interpreter_forced': None}, 'teardown_wakes': bool(os.environ.get('T_GRACE'))}
+                                  'interpreter_forced': None}, 'teardown_wakes': bool(os.environ.get('T_GRACE')),
+       'time_page': bool(os.environ.get('T_PAGE'))}
+if os.environ.get('T_CACHES'):
+    os.makedirs(os.path.join(T, 'home/Library/Caches/geod/MapTiles'))
+    rec['caches'] = {'home': os.path.join(T, 'home'), 'folders': ['Library/Caches/geod', 'Library/Caches/none'],
+                     'look_monotonic': time.monotonic() + 1, 'look_s': 0.5}
 resume = [sys.executable, '-B', os.path.abspath(__file__), 'RUNNER_TOKEN']
 print(FR.park('runner', rec, resume, tools_dir=os.environ['T_BINDIR']))
 """
@@ -852,6 +993,25 @@ class ParkedRunner(unittest.TestCase):
             (t / 'control' / 'frostline-relaunch-1.req.tmp').write_text('{}')
             os.rename(t / 'control' / 'frostline-relaunch-1.req.tmp', t / 'control' / 'frostline-relaunch-1.req')
         self.assertEqual(self.run_case(act=req)['event'], 'relaunch')
+
+    def test_a_time_page_request_wakes_only_a_runner_that_has_the_page(self) -> None:
+        def ask(t: Path) -> None:
+            (t / 'control' / '.frostline-time-scale-1.tmp').write_text('{"n": 2, "id": "1"}')
+            os.rename(t / 'control' / '.frostline-time-scale-1.tmp', t / 'control' / 'frostline-time-scale-1.req')
+        self.assertEqual(self.run_case({'T_PAGE': '1'}, act=lambda p, t: ask(t))['event'], 'time-page')
+        self.assertEqual(self.run_case({'T_PAGE': '1', 'FROSTLINE_RESIDENT_TEST_NO_WATCH': '1'}, act=lambda p, t: ask(t))['event'], 'time-page')
+
+        def ask_both(p: subprocess.Popen, t: Path) -> None:
+            ask(t)
+            time.sleep(0.5)   # a park that took it for its own has gone back by now
+            self._request(t)
+        self.assertEqual(self.run_case(act=ask_both)['event'], 'relaunch')
+
+    def test_a_changed_cache_wakes_the_runner_once_it_has_settled(self) -> None:
+        def write(p: subprocess.Popen, t: Path) -> None:
+            (t / 'home/Library/Caches/geod/MapTiles/tiles').write_text('x')
+        self.assertEqual(self.run_case({'T_CACHES': '1', 'T_BOUND': '30'}, act=write)['event'], 'caches')
+        self.assertEqual(self.run_case({'T_CACHES': '1', 'T_BOUND': '3'})['event'], 'bound')
 
     def test_server_death(self):
         self.assertEqual(self.run_case({'T_SERVER': 'sleep 0.8'})['event'], 'server-died')
@@ -913,6 +1073,432 @@ class ParkedRunner(unittest.TestCase):
         r = self.run_case({'FROSTLINE_RESIDENT_TEST_PANIC': 'loop'})
         self.assertEqual(r['event'], 'stay')
         self.assertIn('panic', r['why'])
+
+
+@unittest.skipUnless(shutil.which('go'), 'needs go')
+class SleepingShaderService(unittest.TestCase):
+    """flmslc.py serve hands its place to `msl-hold` when it has no work, and is back for the next request (the real service, helper
+    and folders; a malformed request, which needs no compiler, stands for a shader: the service logs BADREQ once it has taken it)"""
+
+    def setUp(self) -> None:
+        self.kit = Path(scratch_dir(prefix='fl-msl-kit-'))
+        self.addCleanup(shutil.rmtree, self.kit, True)
+        msl = self.kit / 'frostline/runtime/indium-metal/msl'
+        shutil.copytree(STACK.parents[1] / 'runtime/indium-metal/msl', msl, ignore=shutil.ignore_patterns('__pycache__'))
+        self.flmslc = msl / 'flmslc.py'
+        text = self.flmslc.read_text()
+        self.assertEqual(text.count('SLEEP_AFTER = 60 '), 1)
+        self.text = text
+        self.sleep_after(0.2)
+        self.tools = self.kit / 'stack/tools'
+        self.tools.mkdir(parents=True)
+        for f in ('frostline_resident.py', 'frostline_watch.py'):
+            shutil.copy2(TOOLS / f, self.tools / f)
+        for f in (worker_binary(), Path(str(worker_binary()) + '.sha256')):
+            shutil.copy2(f, self.tools / f.name)
+        self.cache = self.kit / 'cache'
+        self.cache.mkdir(mode=0o700)
+        self.sent = 0
+
+    def sleep_after(self, seconds: float) -> None:
+        self.flmslc.write_text(self.text.replace('SLEEP_AFTER = 60 ', f'SLEEP_AFTER = {seconds} '))
+
+    def argv(self) -> list[str]:
+        return [sys.executable, '-B', '-I', str(self.flmslc), 'serve', str(self.cache), '--plugin', '/none.so']
+
+    def service(self, *argv: str) -> subprocess.Popen[bytes]:
+        env = dict({k: v for k, v in os.environ.items() if k != 'FROSTLINE_HOME'}, FLMSL_CLANG='/bin/false')   # no compiler: only its waits count
+        with (self.kit / 'flmsl.log').open('ab') as said:
+            p = subprocess.Popen(argv or self.argv(), stdin=subprocess.DEVNULL, stdout=said, stderr=said, env=env, start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def asleep(self, p: subprocess.Popen[bytes]) -> bool:
+        return comm(p.pid) == COMM
+
+    def request(self) -> Path:
+        self.sent += 1
+        f = self.cache / 'req' / f'{self.sent:064x}.json'
+        part = f.with_suffix('.tmp')
+        part.write_text('{not json')
+        part.rename(f)
+        return f
+
+    def log(self) -> str:
+        log = self.cache / 'serve.log'
+        return log.read_text() if log.exists() else ''
+
+    def starts(self) -> int:
+        return self.log().count('serve pid=')
+
+    def assert_awake(self, p: subprocess.Popen[bytes]) -> None:
+        """P serves a request, and did not sleep before or after it"""
+        f = self.request()
+        self.assertTrue(wait_for(lambda: not f.exists() and 'BADREQ' in self.log(), 30), self.log())
+        time.sleep(0.6)
+        self.assertFalse(self.asleep(p))
+        self.assertEqual((p.poll(), self.starts()), (None, 1), self.log())
+
+    def test_it_sleeps_and_every_request_is_served(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60), 'it did not sleep')
+        (self.cache / 'req' / 'a-name-that-is-no-request').write_text('x')
+        time.sleep(0.3)
+        self.assertTrue(self.asleep(p), 'woken by a name that is no request')
+        # asleep, on its way to sleep, on its way back: whenever a request comes, it is taken
+        for wait in (0.0, 0.05, 0.2, 0.25, 0.3, 0.35, 0.4, 0.6, 0.0, 0.0):
+            f = self.request()
+            self.assertTrue(wait_for(lambda f=f: not f.exists(), 30, 0.005), f'request after {wait} s: not taken')
+            time.sleep(wait)
+        self.assertTrue(wait_for(lambda: self.log().count('BADREQ') == 10, 30), self.log())
+        self.assertGreater(self.log().count(f'serve pid={p.pid}'), 2)   # the same PID, back more than once
+        self.assertTrue(wait_for(lambda: self.asleep(p), 30))
+        self.assertEqual([x.name for x in (self.cache / 'tmp').glob('wake-*')], [])
+        os.killpg(p.pid, signal.SIGTERM)   # flmsl_service.stop
+        self.assertEqual(p.wait(10), -signal.SIGTERM)
+
+    def test_one_request_wakes_one_of_the_phones_that_share_the_cache(self) -> None:
+        ps = [self.service() for _ in range(6)]
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 60), 'not all asleep')
+        starts = self.starts()
+        f = self.request()
+        self.assertTrue(wait_for(lambda: 'BADREQ' in self.log(), 30))
+        self.assertFalse(f.exists())
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 30))
+        # the taker is back within a second on a machine with room; where it is not, one more a second looks after the request
+        self.assertLess(self.starts() - starts, 4, self.log())
+        self.assertEqual(self.log().count('BADREQ'), 1)
+
+    def test_a_request_is_not_lost_when_the_one_that_took_it_is_stopped(self) -> None:
+        ps = [self.service() for _ in range(2)]
+        self.assertTrue(wait_for(lambda: all(map(self.asleep, ps)), 60), 'not all asleep')
+        os.kill(ps[0].pid, signal.SIGSTOP)   # a paused phone
+        self.addCleanup(os.kill, ps[0].pid, signal.SIGCONT)
+        (self.cache / 'tmp' / f'wake-{1:064x}').write_text('')   # it had put down its mark
+        t0, f = time.monotonic(), self.request()
+        self.assertTrue(wait_for(lambda: not f.exists(), 30, 0.01), 'nobody took it')
+        self.assertGreater(time.monotonic() - t0, 0.8)
+
+    def test_it_stays_awake_when_it_cannot_sleep(self) -> None:
+        (self.tools / 'frostline-resident.sha256').write_text('0' * 64 + '\n')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60))
+        self.assertIn('digest does not match', self.log())
+        self.assert_awake(p)
+        self.assertEqual(self.log().count('AWAKE'), 1)
+
+    def setting(self, word: str) -> None:
+        """the machine's setting for idle devices, a file that is not root's"""
+        resident, setting = self.tools / 'frostline_resident.py', self.kit / 'park'
+        text = resident.read_text()
+        self.assertEqual(text.count("PARK_SETTING = '/etc/frostline/park' "), 1)
+        resident.write_text(text.replace("PARK_SETTING = '/etc/frostline/park' ", f'PARK_SETTING = {str(setting)!r} '))
+        setting.write_text(word)
+        if os.geteuid() == 0:
+            os.chown(setting, 65534, 65534)
+
+    def test_a_question_that_raises_keeps_it_awake(self) -> None:
+        self.setting('on\n')   # whose file it is, a module says that this kit does not have
+        p = self.service()
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60), 'the service is gone, or sleeps')
+        self.assertRegex(self.log(), r'AWAKE stays: ModuleNotFoundError: .*frostline_config')
+        self.assert_awake(p)
+
+    def test_it_asks_the_machine_s_setting(self) -> None:
+        self.setting('on\n')
+        shutil.copy2(TOOLS / 'frostline_config.py', self.tools / 'frostline_config.py')
+        trust = self.kit / 'frostline/runtime/ui-runtime-inputs'
+        trust.mkdir(parents=True)
+        shutil.copy2(STACK.parents[1] / 'runtime/ui-runtime-inputs/store_trust.py', trust / 'store_trust.py')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: 'AWAKE stays' in self.log(), 60))
+        self.assertRegex(self.log(), r'AWAKE stays: parking off \(admin: .*is not root-owned')
+        self.assert_awake(p)
+
+    def test_a_helper_that_cannot_wait_gives_the_place_back_for_good(self) -> None:
+        p = self.service(str(self.tools / 'frostline-resident'), 'msl-hold', '--handoff-fd', '99', '--handoff-sha256', '0' * 64, '--', *self.argv())
+        self.assertTrue(wait_for(lambda: self.starts() == 1, 60))
+        self.assertIn('the service stays awake: ', (self.kit / 'flmsl.log').read_text())
+        self.assert_awake(p)
+
+    def test_a_request_that_comes_by_its_rename_alone_wakes_it(self) -> None:
+        self.sleep_after(0.2)
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (part := self.kit / 'request').write_text('{not json')
+        time.sleep(0.3)
+        part.rename(f := self.cache / 'req' / f'{1:064x}.json')
+        t0 = time.monotonic()
+        self.assertTrue(wait_for(lambda: not self.asleep(p), 30, 0.005))
+        self.assertLess(time.monotonic() - t0, 2.0)   # by the event: the look without one comes every 5 s
+        self.assertTrue(wait_for(lambda: not f.exists(), 30, 0.005))
+
+    def test_a_folder_that_cannot_be_opened_is_said_once(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (self.cache / 'req').rename(self.cache / 'req-moved')
+        said = self.kit / 'flmsl.log'
+        self.assertTrue(wait_for(lambda: 'no request can be seen' in said.read_text(), 30))
+        time.sleep(1.2)   # it looks twice a second while it has no watch
+        self.assertEqual(said.read_text().count('no request can be seen'), 1)
+        (self.cache / 'req-moved').rename(self.cache / 'req')
+        f = self.request()
+        self.assertTrue(wait_for(lambda: not f.exists(), 30))
+
+    def test_a_service_with_requests_or_work_ahead_does_not_sleep(self) -> None:
+        self.sleep_after(2.0)
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.starts() == 1, 60))
+        for _ in range(12):   # 3.6 s, never 2 s without a request
+            f = self.request()
+            self.assertTrue(wait_for(lambda f=f: not f.exists(), 30, 0.005))
+            time.sleep(0.3)
+        self.assertEqual(self.starts(), 1, self.log())
+        self.assertFalse(self.asleep(p))
+
+    def test_what_was_compiled_ahead_is_not_looked_at_again_after_a_sleep(self) -> None:
+        other = self.kit / ('e' * 12)   # the newest other cache of this state, with one request kept
+        other.mkdir(mode=0o700)
+        (other / f'{7:064x}.json').write_text('{not json')
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        self.assertIn('PREWARM 1 requests', self.log())
+        self.assertIn('BADREQ', self.log())   # done before it slept
+        self.request()
+        self.assertTrue(wait_for(lambda: self.starts() == 2 and self.log().count('BADREQ') == 2, 30), self.log())
+        self.assertEqual(self.log().count('PREWARM'), 1)
+
+    def test_a_request_that_cannot_be_removed_keeps_it_awake(self) -> None:
+        p = self.service()
+        self.assertTrue(wait_for(lambda: self.asleep(p), 60))
+        (self.cache / 'req' / ('f' * 64 + '.json')).mkdir()   # a guest's trick: it would be woken for it again and again
+        self.assertTrue(wait_for(lambda: 'BADREQ ffff' in self.log(), 30), self.log())
+        self.assertFalse(wait_for(lambda: self.asleep(p), 2.5, 0.02), 'it sleeps and is woken again and again')
+        self.assertLessEqual(self.starts(), 2)
+
+
+@unittest.skipUnless(shutil.which('go'), 'needs go')
+class ClockHold(unittest.TestCase):
+    """clock-hold beside a runner: a runner that dies while it holds the phone's clock leaves nothing standing still. Held against the
+    Python part (run.py TimePage.WARDEN), which a kit without the helper still has"""
+    RUN_PY = STACK.parents[1] / 'runtime/app-runner/run.py'
+    RUNNER = r'''
+import ctypes, fcntl, hashlib, io, json, os, platform, re, resource, shutil, stat, struct, sys, threading, time
+from pathlib import Path
+NS = dict(globals(), descendants=lambda pid: [])
+exec(re.search(r'^class TimePage\b.*\n(?:(?:    .*|)\n)+', open(sys.argv[1]).read(), re.M).group(0), NS)
+TP, now = NS['TimePage'], lambda: (time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))
+page = TP(Path(sys.argv[2]), 4, *now())
+page.open_step_control()
+page.start_warden(Path(sys.argv[3]), int(sys.argv[4]) if sys.argv[4] else None)
+if sys.argv[5] == 'hold':
+    page.hold(page.app(now()[0]))
+    page.ctl_put(None, TP.CTL_TAKE, 1)
+    page.ctl_put(None, TP.CTL_REQ, 7)
+print(page.warden.pid, flush=True)
+sys.stdin.readline()
+page.close()
+print(page.warden.returncode, flush=True)
+'''
+
+    def setUp(self) -> None:
+        self.root = Path(scratch_dir(prefix='fl-clock-'))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.root.chmod(0o700)
+        (self.root / 'r.py').write_text(self.RUNNER)
+        self.note = self.root / 'control'
+        self.note.mkdir(mode=0o700)
+        self.page = self.root / 'r.page'
+
+    def start(self, how: str = 'hold', helper: bool = True, program: Path | None = None) -> tuple[subprocess.Popen[bytes], int]:
+        for path in (self.page, Path(f'{self.page}.step')):   # launch.py makes them
+            path.unlink(missing_ok=True)
+            path.touch(0o600)
+        fd = os.open(program, os.O_RDONLY | os.O_CLOEXEC) if program else FR.verified_fd(worker_binary()) if helper else None
+        try:
+            p = subprocess.Popen([sys.executable, str(self.root / 'r.py'), str(self.RUN_PY), str(self.page), str(self.note), str(fd or ''), how],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, pass_fds=[fd] if fd else [], start_new_session=True)
+        finally:
+            if fd is not None:
+                os.close(fd)
+        assert p.stdout is not None
+        warden = int(p.stdout.readline() or 0)
+        self.addCleanup(lambda: self.assertTrue(wait_for(lambda: state(warden) in (None, 'Z', 'X'), 10), 'the helper outlives its phone'))
+        self.addCleanup(lambda: [f.close() for f in (p.stdin, p.stdout) if f])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p, warden
+
+    def held(self) -> bool:
+        return struct.unpack_from('<2q', self.page.read_bytes(), 16) != (0, 0)
+
+    def test_a_killed_runner_leaves_nothing_standing_still(self) -> None:
+        p, warden = self.start()
+        self.assertTrue(wait_for(lambda: comm(warden) == COMM, 10))
+        self.assertTrue(self.held())
+        before = self.page.read_bytes()
+        os.killpg(p.pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not self.held(), 10, 0.001))
+        self.assertTrue(wait_for(lambda: (self.note / 'frostline-time-page.warden.json').exists() and state(warden) in (None, 'Z', 'X'), 10))
+        after, seq = self.page.read_bytes(), struct.unpack_from('<Q', before)[0]
+        self.assertEqual(struct.unpack_from('<Q', after)[0], seq + 1)
+        n, h_mono, a_mono, h_real, a_real = struct.unpack_from('<5q', after, 40 + 40 * ((seq + 1) & 1))
+        self.assertEqual(n, 4)
+        self.assertLess(abs(time.clock_gettime_ns(time.CLOCK_MONOTONIC) - h_mono), 20e9)
+        self.assertLess(abs(time.clock_gettime_ns(time.CLOCK_REALTIME) - h_real), 20e9)
+        note = json.loads((self.note / 'frostline-time-page.warden.json').read_text())
+        self.assertLess(abs(time.time_ns() - note.pop('t_ns')), 20e9)
+        self.assertEqual(note, {'clock': 'live', 'n': 4, 'held_ns': a_mono, 'display': 'released', 'runner': 'gone'})
+        ctl = Path(f'{self.page}.step').read_bytes()
+        self.assertEqual((struct.unpack_from('<II', ctl, 8), struct.unpack_from('<I', ctl, 32)[0]), ((8, 0), 1))
+
+    def test_a_normal_end_changes_nothing(self) -> None:
+        p, warden = self.start(how='live')
+        self.assertTrue(wait_for(lambda: comm(warden) == COMM, 10))
+        before = self.page.read_bytes()
+        assert p.stdin is not None and p.stdout is not None
+        p.stdin.write(b'\n')
+        p.stdin.flush()
+        self.assertEqual(p.stdout.readline(), b'0\n')
+        self.assertEqual(self.page.read_bytes(), before)
+        self.assertEqual(list(self.note.iterdir()), [])
+
+    def test_no_program_starts_after_the_lock(self) -> None:
+        """the clock is given back by the process that waited: until then every process of the phone stands still"""
+        took = []
+        for _ in range(15):
+            p, warden = self.start()
+            self.assertTrue(wait_for(lambda w=warden: comm(w) == COMM, 10))
+            t0 = time.monotonic()
+            os.kill(p.pid, signal.SIGKILL)
+            self.assertTrue(wait_for(lambda: not self.held(), 10, 0.0005))
+            took.append(time.monotonic() - t0)
+        self.assertLess(sorted(took)[7], 0.03, took)   # a Python that starts first took 80 ms; the median: this machine may be busy
+
+    def test_it_waits_for_the_page_to_itself(self) -> None:
+        """two that wait for one page never read and write it at the same time: the lock is an exclusive one"""
+        self.page.touch(0o600)
+        fd, own = (os.open(self.page, os.O_RDONLY | os.O_CLOEXEC) for _ in range(2))
+        self.addCleanup(os.close, own)
+        fcntl.flock(own, fcntl.LOCK_SH)
+        p = subprocess.Popen([str(worker_binary()), 'clock-hold', str(fd), '-1', str(fd), ''], pass_fds=[fd])
+        os.close(fd)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertTrue(wait_for(lambda: comm(p.pid) == COMM, 10))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            p.wait(0.5)
+        fcntl.flock(own, fcntl.LOCK_UN)
+        self.assertEqual(p.wait(10), 0)
+
+    def test_it_writes_what_the_python_part_writes(self) -> None:
+        source = re.search(r"^    WARDEN = r'''\n(.*?)^        '''$", self.RUN_PY.read_text(), re.M | re.S)
+        assert source is not None
+        python, rng = textwrap.dedent(source.group(1)), random.Random(7)
+        h = time.clock_gettime_ns(time.CLOCK_MONOTONIC) - 10**10
+        for i in range(24):
+            seq, n = rng.choice([0, 1, 6, 2**32 + 1]), rng.choice([1, 4, 64, 0, 5000])
+            pend = rng.choice([(0, 0), (h + rng.randrange(-10**9, 10**9), h + 7), (h + 5, 0), (0, h + 5)])
+            magic = 0x3247415053544632 if i % 6 else 1
+            slots = [rng.randrange(0, 10**15) for _ in range(10)]
+            for slot in (0, 5):
+                slots[slot], slots[slot + 1], slots[slot + 3] = n, h, h
+            page = struct.pack('<Q4q10q', seq, magic, *pend, 10**9, *slots).ljust(4096, b'\0')
+            ctl = bytearray(4096)
+            struct.pack_into('<8I', ctl, 8, rng.randrange(2**32), rng.choice([0, 1, 3]), 5, 1, 9, 9, 2**32 - 1, 0)
+            struct.pack_into('<I', ctl, 40, rng.choice([0, 1, 30, 1000, 1001]))
+            with_ctl = i % 5 != 0
+            got = []
+            for name in ('python', 'go'):
+                d = self.root / f'{i}-{name}'
+                d.mkdir(mode=0o700)
+                (d / 'page').write_bytes(page)
+                (d / 'ctl').write_bytes(ctl)
+                fds = [os.open(d / 'page', os.O_RDWR), os.open(d / 'ctl', os.O_RDWR) if with_ctl else -1, os.open(d / 'page', os.O_RDONLY)]
+                argv = [sys.executable, '-I', '-S', '-c', python] if name == 'python' else [str(worker_binary()), 'clock-hold']
+                done = subprocess.run([*argv, *map(str, fds), str(d)], pass_fds=[f for f in fds if f >= 0], timeout=60, capture_output=True, text=True)
+                for f in fds:
+                    f < 0 or os.close(f)
+                note = d / 'frostline-time-page.warden.json'
+                said = json.loads(note.read_text()) if note.exists() else {}
+                words = list(struct.unpack_from('<Q14q', (d / 'page').read_bytes()))
+                new = 5 + 5 * ((seq + 1) & 1)
+                if said.get('clock'):   # the host's time now, twice: near each other, and nothing else may differ
+                    host = (words[new + 1], words[new + 3])
+                    words[new + 1] = words[new + 3] = 0
+                    for value, clock in zip(host, (time.CLOCK_MONOTONIC, time.CLOCK_REALTIME), strict=True):
+                        self.assertLess(abs(time.clock_gettime_ns(clock) - value), 60e9)
+                    for word, pending in ((new + 2, pend[0]), (new + 4, pend[1])):
+                        if pending <= 0:   # read off the running clock
+                            self.assertGreater(words[word], 0)
+                            words[word] = said['held_ns'] = 0
+                said.pop('t_ns', None)
+                got.append((done.returncode, done.stderr, words, (d / 'ctl').read_bytes(), said))
+            self.assertEqual(got[0], got[1], (i, seq, n, pend))
+
+    def test_what_cannot_be_written_is_said(self) -> None:
+        (self.root / 'short').write_bytes(b'x' * 100)
+        fd = os.open(self.root / 'short', os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        done = subprocess.run([str(worker_binary()), 'clock-hold', str(fd), '-1', str(fd), str(self.note)], pass_fds=[fd], timeout=60)
+        self.assertEqual(done.returncode, 0)
+        note = json.loads((self.note / 'frostline-time-page.warden.json').read_text())
+        self.assertEqual((note['runner'], note['error']), ('gone', 'time page: 100 bytes: short'))
+
+    def test_without_the_helper_python_waits_and_writes(self) -> None:
+        p, warden = self.start(helper=False)
+        self.assertIn(b'fcntl.flock', Path(f'/proc/{warden}/cmdline').read_bytes())
+        os.kill(p.pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not self.held(), 20))
+
+    def test_a_helper_this_machine_does_not_run_is_replaced_by_python(self) -> None:
+        program = self.root / 'other-machine'
+        program.write_bytes(b'\x7fELF' + bytes(60))
+        program.chmod(0o755)
+        p, warden = self.start(program=program)
+        self.assertIn(b'fcntl.flock', Path(f'/proc/{warden}/cmdline').read_bytes())
+        os.kill(p.pid, signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: not self.held(), 20))
+
+    def test_a_phone_s_page_gets_the_helper(self) -> None:
+        """what opens the page for a phone hands its warden the kit's helper, and keeps no descriptor of it"""
+        found = re.search(r'^def frame_step_open\(.*\n(?:(?:    .*|)\n)+', self.RUN_PY.read_text(), re.M)
+        assert found is not None
+        fd, got = os.open(self.root / 'r.py', os.O_RDONLY | os.O_CLOEXEC), []
+        page = types.SimpleNamespace(open_step_control=lambda grid_off: None, start_warden=lambda *a: got.append((*a, os.fstat(a[1]).st_ino)))
+        ns: dict[str, object] = {'os': os, 'clock_helper': lambda: fd}
+        exec(found.group(0), ns)
+        frame_step_open = ns['frame_step_open']
+        assert callable(frame_step_open)
+        self.assertIs(frame_step_open(lambda: page, self.note, True), page)
+        self.assertEqual(got, [(self.note, fd, (self.root / 'r.py').stat().st_ino)])
+        with self.assertRaises(OSError):
+            os.fstat(fd)
+
+    def test_the_runner_takes_only_the_kit_s_helper(self) -> None:
+        text = self.RUN_PY.read_text()
+        ns: dict[str, object] = {'os': os, 'sys': sys, 'importlib': importlib}
+        for name in ('_resident_module', 'clock_helper'):
+            found = re.search(rf'^def {name}\(.*\n(?:(?:    .*|)\n)+', text, re.M)
+            assert found is not None
+            exec(found.group(0), ns)
+        tools = self.root / 'kit/stack/tools'
+        tools.mkdir(parents=True)
+        helper = ns['clock_helper']
+        assert callable(helper)
+        with mock.patch.dict(os.environ, FROSTLINE_HOME=str(self.root / 'kit')), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertIsNone(helper())   # a kit without any
+            shutil.copy2(TOOLS / 'frostline_resident.py', tools / 'frostline_resident.py')
+            shutil.copy2(worker_binary(), tools / FR.NAME)
+            (tools / (FR.NAME + '.sha256')).write_text('0' * 64 + '\n')
+            self.assertIsNone(helper())
+            self.assertIn('digest does not match', said.getvalue())
+            shutil.copy2(f'{worker_binary()}.sha256', tools / (FR.NAME + '.sha256'))
+            fd = helper()
+        assert isinstance(fd, int)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(os.fstat(fd).st_ino, (tools / FR.NAME).stat().st_ino)
 
 
 class ServeResume(unittest.TestCase):

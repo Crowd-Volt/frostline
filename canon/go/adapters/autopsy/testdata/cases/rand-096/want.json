@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: Fatal error: ünïcode   sp ace",
+   "summary": "app fatal error: \"Fatal error: ünïcode \\u00a0 sp\\u2003ace\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -136,7 +136,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: ünïcode   sp ace",
+  "Autopsy run-001 [abort / app]: app fatal error: \"Fatal error: ünïcode \\u00a0 sp\\u2003ace\"",
   "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [a.lldb:11, a.lldb:12, a.lldb:36]",

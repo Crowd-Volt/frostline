@@ -1,0 +1,2224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 10:14:38 +0000
+Subject: [PATCH] fix(emulation): a non-blocking connect answers at once, and
+ its event comes (D389)
+
+What: connect() on a socket with O_NONBLOCK answers EINPROGRESS, as XNU's connectit() does, then EALREADY while the attempt goes on
+and EISCONN once it stands (soconnectlock()). A send meanwhile says ENOTCONN (sosendcheck()). That the connection stands, or why it
+does not, comes by every way a program can ask: EVFILT_WRITE, EVFILT_READ, poll, select, dispatch sources, and XNU's private socket
+filter EVFILT_SOCK, which is new here. A pending error is the fflags of the event and stays for SO_ERROR (filt_soread_common(),
+filt_sowrite_common()); fflags was 1 for every error.
+
+Why: connect() took O_NONBLOCK off, waited for the other side, and put it back. Network.framework makes all connections of a program on one
+serial queue. One address that did not answer held up every other call of the program for as long as Linux repeats the first packet:
+seconds to two minutes. And each start of an app waited one round trip per connection, one after the other.
+
+The wait came with the arm64 port (kkHAIKE/darling-xnu 12132d9f: "so handshake completes synchronously (workaround for kqueue->Linux fd
+readiness gap)"); its author took it out again later (a262d7e4: it "masked real bugs rather than fixing them"). The gap was EVFILT_SOCK:
+Network.framework waits for NOTE_CONNECTED with it, the workloop call refused the filter with ENOTSUP, and libdispatch does not report that.
+Without the wait and without the filter no HTTPS call of an app comes through, so the two go together.
+
+How:
+- libkqueue src/linux/sock.c is EVFILT_SOCK. The state of a socket comes from Linux (TCP_INFO, poll), its hints and errors from
+  sostate.c in the emulation. Linux gives an error away once, XNU keeps it until the program takes it: an error that an event has
+  reported is held for the program, in a table of 1024 sockets per process, by the socket's cookie. When it is full, a new error
+  takes the place of the oldest entry, and a newly watched socket gets its events without the reset and timeout hints.
+- kevent_qos.c takes the filter on a workloop like the two readiness filters.
+- An EVFILT_WRITE knote of a socket that has never connected waits for connect(), as EVFILT_READ's do since D42: Linux reports a hang-up
+  for such a socket, XNU nothing (socanwrite()).
+- A unix socket whose listener has a full queue still waits for room, as before.
+
+Evidence: guest probe connect_in_progress, and the pull request.
+
+Not as on XNU: Linux gives a silent address up after about 127 s, XNU after 75 s. EVFILT_SOCK on a descriptor that is no socket says
+EBADF, not EINVAL. The first send after a reset returns the reset itself, as before, where XNU says EPIPE. The hints that come from
+XNU's own TCP and interface policy (NOTE_SUSPEND, NOTE_NOSRCADDR, NOTE_IFDENIED, NOTE_KEEPALIVE, NOTE_ADAPTIVE_*, NOTE_NOTIFY_ACK) never come.
+
+Origin: sostate.[ch], sockutil.[ch] and sigsafe_lock.h from x86sim/darling-xnu@e9880da30afca2ca8a474b9db1a32ce0a1a61646
+(GPL-3.0), changed but for sockutil and sigsafe_lock.h; src/linux/sock.c from
+x86sim/darling-libkqueue@3727dd14022582288470771721863e000d0d18c6 (src/linux/socket.c), changed. The rest written for this tree.
+---
+ src/external/libkqueue/CMakeLists.txt         |   1 +
+ src/external/libkqueue/src/common/filter.c    |   2 +
+ src/external/libkqueue/src/common/kqueue.c    |  26 +-
+ src/external/libkqueue/src/common/private.h   |  32 +
+ src/external/libkqueue/src/linux/platform.c   |   1 +
+ src/external/libkqueue/src/linux/platform.h   |   4 +-
+ src/external/libkqueue/src/linux/read.c       |  36 +-
+ src/external/libkqueue/src/linux/sock.c       | 363 ++++++++++++
+ src/external/libkqueue/src/linux/write.c      |  39 +-
+ .../libsystem_kernel/emulation/CMakeLists.txt |   2 +
+ .../emulation/include/common/sigsafe_lock.h   |  27 +
+ .../linux_premigration/ext/for-libkqueue.h    |  35 ++
+ .../xnu_syscall/bsd/helper/network/sockutil.h |  41 ++
+ .../xnu_syscall/bsd/helper/network/sostate.h  | 115 ++++
+ .../linux_premigration/ext/for-libkqueue.c    |  14 +
+ .../xnu_syscall/bsd/helper/network/sockutil.c |  50 ++
+ .../xnu_syscall/bsd/helper/network/sostate.c  | 561 ++++++++++++++++++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  |  29 +-
+ .../xnu_syscall/bsd/impl/network/connect.c    |  69 ++-
+ .../xnu_syscall/bsd/impl/network/getsockopt.c |   3 +
+ .../xnu_syscall/bsd/impl/network/recvfrom.c   |   3 +
+ .../xnu_syscall/bsd/impl/network/recvmsg.c    |   4 +
+ .../xnu_syscall/bsd/impl/network/sendmsg.c    |   3 +-
+ .../src/xnu_syscall/bsd/impl/network/sendto.c |   3 +-
+ .../xnu_syscall/bsd/impl/network/shutdown.c   |   6 +
+ .../src/xnu_syscall/bsd/impl/process/fork.c   |   3 +
+ .../src/xnu_syscall/bsd/impl/unistd/close.c   |   5 +
+ .../src/xnu_syscall/bsd/impl/unistd/dup2.c    |   5 +
+ .../src/xnu_syscall/bsd/impl/unistd/read.c    |   5 +-
+ .../src/xnu_syscall/bsd/impl/unistd/readv.c   |   5 +-
+ .../src/xnu_syscall/bsd/impl/unistd/write.c   |   5 +-
+ .../src/xnu_syscall/bsd/impl/unistd/writev.c  |   5 +-
+ 32 files changed, 1455 insertions(+), 47 deletions(-)
+ create mode 100644 src/external/libkqueue/src/linux/sock.c
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/include/common/sigsafe_lock.h
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sockutil.h
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sostate.h
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sockutil.c
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
+
+diff --git a/src/external/libkqueue/CMakeLists.txt b/src/external/libkqueue/CMakeLists.txt
+index b9cf3f8..36671b0 100644
+--- a/src/external/libkqueue/CMakeLists.txt
++++ b/src/external/libkqueue/CMakeLists.txt
+@@ -68,6 +68,7 @@ else()
+ 		src/linux/platform.c
+ 		src/linux/signal.c
+ 		src/linux/socket.c
++		src/linux/sock.c
+ 		src/linux/timer.c
+ 		src/linux/user.c
+ 		src/linux/vnode.c
+diff --git a/src/external/libkqueue/src/common/filter.c b/src/external/libkqueue/src/common/filter.c
+index b8528e3..d3e4711 100644
+--- a/src/external/libkqueue/src/common/filter.c
++++ b/src/external/libkqueue/src/common/filter.c
+@@ -32,6 +32,7 @@ extern const struct filter evfilt_timer;
+ extern const struct filter evfilt_user;
+ extern const struct filter evfilt_machport;
+ extern const struct filter evfilt_fs;
++extern const struct filter evfilt_sock;
+ 
+ static int
+ filter_register(struct kqueue *kq, short filter, const struct filter *src)
+@@ -106,6 +107,7 @@ filter_register_all(struct kqueue *kq)
+     rv += filter_register(kq, EVFILT_USER, &evfilt_user);
+     rv += filter_register(kq, EVFILT_MACHPORT, &evfilt_machport);
+     rv += filter_register(kq, EVFILT_FS, &evfilt_fs);
++    rv += filter_register(kq, EVFILT_SOCK, &evfilt_sock);   /* D389 */
+     kq->kq_nfds++;
+     if (rv != 0) {
+         filter_unregister_all(kq);
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index 97e13b6..b871eaa 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -269,14 +269,16 @@ static void kqueue_close_ref_cb(int kqfd, void* kqptr, void* private) {
+ 
+ #ifdef DARLING
+ /* Frostline 0164: connect() hook. Re-arm EVFILT_READ knotes on fd that were parked while the socket had never
+- * connected (linux/read.c). Cheap when nothing is parked; otherwise walks the kqueues like kqueue_closed_fd(). */
++ * connected (linux/read.c). Cheap when nothing is parked; otherwise walks the kqueues like kqueue_closed_fd().
++ * D389: EVFILT_WRITE's too, and fd's EVFILT_SOCK knotes look at the socket again (XNU's soevent()); shutdown() calls it as well. */
++extern volatile int socket_watchers;   /* libsystem_kernel's sostate.c: the EVFILT_SOCK knotes of the process */
+ __attribute__((visibility("hidden"))) int darling_read_knotes_parked(void);
+ __attribute__((visibility("hidden"))) int darling_read_knote_connected(struct knote *kn);
+ 
+ void VISIBLE
+ kqueue_fd_connected(int fd)
+ {
+-	if (kqmap == NULL || darling_read_knotes_parked() == 0)
++	if (kqmap == NULL || (darling_read_knotes_parked() == 0 && socket_watchers == 0))
+ 		return;
+ 
+ 	struct kqueue_close_context context;
+@@ -299,6 +301,16 @@ kqueue_fd_connected(int fd)
+ 			if (kn != NULL)
+ 				(void) darling_read_knote_connected(kn);
+ 		}
++		if (filter_lookup(&filt, kq, EVFILT_WRITE) == 0) {
++			struct knote* kn = knote_lookup(filt, fd);
++			if (kn != NULL)
++				(void) darling_read_knote_connected(kn);
++		}
++		if (filter_lookup(&filt, kq, EVFILT_SOCK) == 0) {
++			struct knote* kn = knote_lookup(filt, fd);
++			if (kn != NULL)
++				evfilt_sock_changed(kn);
++		}
+ 		kqueue_unlock(kq);
+ 	}
+ 
+@@ -322,7 +334,7 @@ kqueue_closed_fd(int fd)
+ 	if (kqmap == NULL)
+ 		return;
+ 
+-	struct kevent64_s ev[3];
++	struct kevent64_s ev[4];
+ 
+ 	ev[0].ident = fd;
+ 	ev[0].flags = EV_DELETE | EV_RECEIPT;
+@@ -335,6 +347,10 @@ kqueue_closed_fd(int fd)
+ 	ev[2].ident = fd;
+ 	ev[2].flags = EV_DELETE | EV_RECEIPT;
+ 	ev[2].filter = EVFILT_VNODE;
++	ev[3].ident = fd;
++	ev[3].flags = EV_DELETE | EV_RECEIPT;
++	ev[3].filter = EVFILT_SOCK;   // D389: only while the process has such a knote, so that a close() costs what it did
++	const int sock_knotes = socket_watchers != 0;
+ 
+ 	// we know it's not a kqueue FD (since kqueue_close() takes care of those),
+ 	// but it could be a fd inside a kqueue. Since we're creating duplicates of all fd's,
+@@ -366,10 +382,14 @@ kqueue_closed_fd(int fd)
+ 		kevent_fdclose_keep(kq, EVFILT_READ, fd);
+ 		kevent_fdclose_keep(kq, EVFILT_WRITE, fd);
+ 		kevent_fdclose_keep(kq, EVFILT_VNODE, fd);
++		if (sock_knotes)
++			kevent_fdclose_keep(kq, EVFILT_SOCK, fd);
+ 		// we don't care whether these operations succeed or not
+ 		kevent_copyin_one(kq, &ev[0]);
+ 		kevent_copyin_one(kq, &ev[1]);
+ 		kevent_copyin_one(kq, &ev[2]);
++		if (sock_knotes)
++			kevent_copyin_one(kq, &ev[3]);
+ 		kqueue_unlock(kq);
+ 	}
+ 
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index 5ead8ac..ee867a9 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -80,6 +80,36 @@ struct eventfd {
+    (XNU knote_fdclose, KN_REQVANISH). 0x20 and 0x40 are taken by kevent.c/platform.c and read.c. */
+ #define KNFL_REQVANISH       (0x200)
+ 
++/*
++ * XNU's private socket filter (bsd/sys/event.h, PRIVATE), which the SDK's headers leave out (D389, as x86Sim has it)
++ */
++#ifndef EVFILT_SOCK
++#define EVFILT_SOCK             (-13)
++#endif
++#ifndef NOTE_CONNECTED
++#define NOTE_CONNRESET          0x00000001
++#define NOTE_READCLOSED         0x00000002
++#define NOTE_WRITECLOSED        0x00000004
++#define NOTE_TIMEOUT            0x00000008
++#define NOTE_NOSRCADDR          0x00000010
++#define NOTE_IFDENIED           0x00000020
++#define NOTE_SUSPEND            0x00000040
++#define NOTE_RESUME             0x00000080
++#define NOTE_KEEPALIVE          0x00000100
++#define NOTE_ADAPTIVE_WTIMO     0x00000200
++#define NOTE_ADAPTIVE_RTIMO     0x00000400
++#define NOTE_CONNECTED          0x00000800
++#define NOTE_DISCONNECTED       0x00001000
++#define NOTE_CONNINFO_UPDATED   0x00002000
++#define NOTE_NOTIFY_ACK         0x00004000
++#define EVFILT_SOCK_LEVEL_TRIGGER_MASK \
++        (NOTE_READCLOSED | NOTE_WRITECLOSED | NOTE_SUSPEND | NOTE_RESUME | NOTE_CONNECTED | NOTE_DISCONNECTED)
++#define EVFILT_SOCK_ALL_MASK \
++        (NOTE_CONNRESET | NOTE_READCLOSED | NOTE_WRITECLOSED | NOTE_TIMEOUT | NOTE_NOSRCADDR | NOTE_IFDENIED | \
++        NOTE_SUSPEND | NOTE_RESUME | NOTE_KEEPALIVE | NOTE_ADAPTIVE_WTIMO | NOTE_ADAPTIVE_RTIMO | NOTE_CONNECTED | \
++        NOTE_DISCONNECTED | NOTE_CONNINFO_UPDATED | NOTE_NOTIFY_ACK)
++#endif
++
+ #define EVFILT_DROP 0
+ #define EVFILT_DROP_POSTPROCESS (EVFILT_SYSCOUNT + 1)
+  
+@@ -216,6 +246,8 @@ void kevent_ghosts_atfork(void);   /* D375 */
+ struct knote * knote_lookup(struct filter *, uintptr_t);
+ //DEADWOOD: struct knote * knote_get_by_data(struct filter *filt, intptr_t);
+ struct knote * knote_new(void);
++/* EVFILT_SOCK (src/linux/sock.c): wakes a knote to look at its socket again */
++void evfilt_sock_changed(struct knote *);
+ #define knote_retain(kn) atomic_inc(&kn->kn_ref)
+ void knote_release(struct knote *);
+ void knote_insert(struct filter *, struct knote *);
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index d50cc57..13cba8b 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -294,6 +294,7 @@ linux_kevent_copyout(struct kqueue *kq, int nready,
+     int i, nret, rv;
+     struct kevent64_s* event;
+ 
++    kq->kq_copyout_gen++;   /* D389 */
+     nret = nready;
+     for (i = 0; i < nready; i++) {
+         ev = &epevt_get()[i];
+diff --git a/src/external/libkqueue/src/linux/platform.h b/src/external/libkqueue/src/linux/platform.h
+index 80526b5..96f0c37 100644
+--- a/src/external/libkqueue/src/linux/platform.h
++++ b/src/external/libkqueue/src/linux/platform.h
+@@ -85,7 +85,9 @@ extern long int syscall (long int __sysno, ...);
+  */
+ #define KQUEUE_PLATFORM_SPECIFIC \
+     struct epoll_event kq_plist[MAX_KEVENT]; \
+-    size_t kq_nplist
++    size_t kq_nplist; \
++    /* counts linux_kevent_copyout() calls: a knote with two epoll entries reports once per call (sock.c) */ \
++    unsigned int kq_copyout_gen
+ 
+ int     linux_kqueue_init(struct kqueue *);
+ void    linux_kqueue_free(struct kqueue *);
+diff --git a/src/external/libkqueue/src/linux/read.c b/src/external/libkqueue/src/linux/read.c
+index 8715e19..74be3a1 100644
+--- a/src/external/libkqueue/src/linux/read.c
++++ b/src/external/libkqueue/src/linux/read.c
+@@ -71,6 +71,9 @@ get_eof_offset(int fd)
+  * never-connected TCP_CLOSE socket (no segment ever sent or received), the registration is removed and the knote
+  * parked; connect() calls kqueue_fd_connected(), which adds parked enabled knotes back. Delete/disable/enable/
+  * modify of a parked knote touch no epoll registration.
++ *
++ * D389: EVFILT_WRITE's knotes (write.c) are parked the same way. XNU's filt_sowrite_common() reports nothing for a socket
++ * that has to be connected and is not (socanwrite()); a program that asks for it before connect() got an EV_EOF.
+  */
+ #ifndef KNFL_AWAIT_CONNECT
+ #define KNFL_AWAIT_CONNECT   (0x40)  /* never-connected socket: registration removed until connect() */
+@@ -105,8 +108,19 @@ darling_tcp_state(int fd, unsigned int *segs)
+     return ti[0];
+ }
+ 
+-/* Called from copyout, kqueue locked. 0 = deliver; 1 = dropped, re-armed; 2 = dropped, parked until connect(). */
++/* D389, as x86Sim has it (linux_tcp_info, x86sim/darling-xnu e9880da3): Linux reads the state without the socket's lock, so a read
++ * that races connect() on another thread can see CLOSE with the SYN already counted. That looks like a connection that has ended.
++ * connect() sets SYN_SENT before it sends, so one more read is right. */
+ static int
++darling_tcp_state_settled(int fd, unsigned int *segs)
++{
++    int st = darling_tcp_state(fd, segs);
++
++    return (st == 7 && *segs != 0) ? darling_tcp_state(fd, segs) : st;
++}
++
++/* Called from copyout, kqueue locked. 0 = deliver; 1 = dropped, re-armed; 2 = dropped, parked until connect(). */
++int __attribute__((visibility("hidden")))
+ darling_preconnect_hup(struct knote *kn)
+ {
+     unsigned int segs = 1;
+@@ -115,7 +129,7 @@ darling_preconnect_hup(struct knote *kn)
+ 
+     /* announce a possible park before reading the state (pairs with darling_read_knotes_parked() after connect) */
+     __atomic_add_fetch(&darling_parked_read_knotes, 1, __ATOMIC_SEQ_CST);
+-    st = darling_tcp_state(kn->kdata.kn_dupfd, &segs);
++    st = darling_tcp_state_settled(kn->kdata.kn_dupfd, &segs);
+     if (st == 1 || st == 2 || st == 3) {
+         memset(&e, 0, sizeof(e));
+         e.events = kn->data.events;
+@@ -132,7 +146,7 @@ darling_preconnect_hup(struct knote *kn)
+     return verdict;
+ }
+ 
+-static int
++int __attribute__((visibility("hidden")))
+ darling_unpark(struct knote *kn)
+ {
+     if (!(kn->kn_flags & KNFL_AWAIT_CONNECT))
+@@ -161,6 +175,19 @@ darling_read_knote_connected(struct knote *kn)
+     e.data.ptr = kn;
+     return epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, kn->kdata.kn_dupfd, &e);
+ }
++
++/*
++ * D389, from x86Sim (linux_socket_eof_error, x86sim/darling-libkqueue 3727dd1): XNU's filt_soread_common() and
++ * filt_sowrite_common() report a socket's pending error (so_error) as fflags at end of file and leave it pending. This was 1
++ * for every error. A descriptor that is no socket has none.
++ */
++uint32_t __attribute__((visibility("hidden")))
++darling_eof_error(struct knote *kn, uint32_t events)
++{
++    if (!(events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) || kn->kdata.kn_dupfd < 0)
++        return (0);
++    return (_socket_error_4libkqueue(kn->kdata.kn_dupfd, (events & EPOLLERR) != 0));
++}
+ #endif /* DARLING */
+ 
+ int
+@@ -230,8 +257,7 @@ evfilt_read_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     if (ev->events & EPOLLHUP)
+         dst->flags |= EV_EOF;
+ #endif
+-    if (ev->events & EPOLLERR)
+-        dst->fflags = 1; /* FIXME: Return the actual socket error */
++    dst->fflags = darling_eof_error(src, ev->events);
+           
+     if (src->kn_flags & KNFL_PASSIVE_SOCKET) {
+         /* On return, data contains the length of the 
+diff --git a/src/external/libkqueue/src/linux/sock.c b/src/external/libkqueue/src/linux/sock.c
+new file mode 100644
+index 0000000..e2f2a05
+--- /dev/null
++++ b/src/external/libkqueue/src/linux/sock.c
+@@ -0,0 +1,363 @@
++/* D389: taken from x86sim/darling-libkqueue 3727dd1, file src/linux/socket.c (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors),
++ * and changed for this tree. */
++/* x86Sim: ported from willi/darling-libkqueue#5 (research/willi/darling-libkqueue-5.diff); see FINDINGS.md "Spike 3.8" */
++/*
++ * EVFILT_SOCK, XNU's socket event filter (bsd/kern/uipc_socket.c: filt_sockattach, filt_sockev_common,
++ * filt_socktouch, filt_sockprocess). Apple's Network.framework learns from it that a nonblocking connect()
++ * completed (NOTE_CONNECTED), failed or was reset (NOTE_CONNRESET), timed out (NOTE_TIMEOUT) or that a direction was
++ * shut down (NOTE_READCLOSED, NOTE_WRITECLOSED); libdispatch's DISPATCH_SOURCE_TYPE_SOCK registers it.
++ *
++ * XNU raises the filter from the socket's state changes (soevent() hints) and computes what it reports from the
++ * socket's state (so_state) and pending error (so_error). Here, Linux wakes the knote: epoll watches a copy of the
++ * socket, edge-triggered, for the readiness Linux changes when the socket's state does (a connect completing or
++ * failing, a shutdown, a reset, an error). Darling's libsystem_kernel derives XNU's state and error from the Linux
++ * socket (_socket_state_4libkqueue), and the knote turns them into notes as filt_sockev_common does:
++ * - level-triggered notes (NOTE_CONNECTED, NOTE_DISCONNECTED, NOTE_READCLOSED, NOTE_WRITECLOSED, NOTE_RESUME) are
++ *   reported while their state holds, but wake the program only once;
++ * - XNU's TCP's one-shot hints come from the state changes that raise them: libsystem_kernel counts the socket's
++ *   resets (NOTE_CONNRESET) and timeouts (NOTE_TIMEOUT) while a knote watches it, also those the program took before
++ *   the knote looked; connecting or disconnecting updates TCP's connection info (NOTE_CONNINFO_UPDATED);
++ * - a pending error fires the knote with EV_EOF and the error as data, and stays pending for the program's SO_ERROR;
++ * - data is otherwise SOCKEV_CONNECTED / SOCKEV_DISCONNECTED.
++ * Sockets are never suspended (XNU suspends them for interface flow control), so NOTE_RESUME holds.
++ *
++ * An eventfd wakes the knote outside the socket's own events: when attaching or updating it finds something to
++ * report, and after a delivery without EV_CLEAR, which XNU re-evaluates on the next kevent().
++ *
++ * Not reported: NOTE_NOSRCADDR, NOTE_IFDENIED, NOTE_KEEPALIVE, NOTE_ADAPTIVE_WTIMO/RTIMO and NOTE_NOTIFY_ACK, which
++ * come from XNU's own TCP and interface policy.
++ */
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <string.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++#include <darling/emulation/linux_premigration/ext/for-libkqueue.h>
++
++#include <fcntl.h>
++#include <sys/eventfd.h>
++
++#include "private.h"
++
++/* XNU's socket event data (bsd/sys/socketvar.h, PRIVATE) */
++#define SOCKEV_CONNECTED        0x00000001
++#define SOCKEV_DISCONNECTED     0x00000002
++
++/* The knote's state, as XNU keeps it in the knote */
++struct sock_knote {
++    uint32_t fflags;    /* XNU's kn_fflags: notes gathered since the last delivery (with EV_CLEAR) */
++    uint32_t delivered; /* XNU's kn_hook32: level-triggered notes already delivered */
++    unsigned state;     /* the socket's state when last looked at, to tell what changed */
++    unsigned resets;    /* the socket's reset and timeout counts then (struct socket_state_4libkqueue) */
++    unsigned timeouts;
++    unsigned gen;       /* the kevent() copyout that last looked at it (KQUEUE_PLATFORM_SPECIFIC) */
++    int efd;            /* wakes the knote outside the socket's events */
++};
++
++/* The state lies in the knote's spare buffer: zeroed when the knote is made, freed with it */
++
++static struct sock_knote *
++sock_knote(struct knote *kn)
++{
++    return (struct sock_knote *) (void *) kn->kn_extra_buffer;
++}
++
++/*
++ * filt_sockev_common(): whether the knote has something to report. hints: raise the one-shot notes from what
++ * changed since the last look (attaching raises none: XNU's knote didn't see the hints posted before it). With out,
++ * the knote is being delivered: fills it in and remembers what it delivered.
++ */
++static int
++sock_evaluate(struct knote *kn, int hints, struct kevent64_s *out)
++{
++    struct sock_knote *sk = sock_knote(kn);
++    struct socket_state_4libkqueue st;
++    unsigned state;
++    int error;
++    uint32_t level = 0;
++    int64_t data;
++    int ret = 0;
++
++    if (_socket_state_4libkqueue(kn->kdata.kn_dupfd, &st) < 0)
++        return (0);
++    state = st.state;
++    error = st.error;
++
++    /*
++     * XNU's TCP posts these hints (other protocols post none); they're one-shot, so taken from what changed. The
++     * counts only grow: one below the knote's is the socket's, forgotten and remembered again.
++     */
++    hints = hints && (state & SOSTATE_EVCONNINFO);
++    if (st.resets > sk->resets) {
++        if (hints)
++            sk->fflags |= NOTE_CONNRESET;
++        sk->resets = st.resets;
++    }
++    if (st.timeouts > sk->timeouts) {
++        if (hints)
++            sk->fflags |= NOTE_TIMEOUT;
++        sk->timeouts = st.timeouts;
++    }
++    if (hints && (state & ~sk->state & (SOSTATE_ISCONNECTED | SOSTATE_ISDISCONNECTED)))
++        sk->fflags |= NOTE_CONNINFO_UPDATED;
++    sk->state = state;
++
++    if (state & SOSTATE_ISCONNECTED) {
++        sk->fflags |= NOTE_CONNECTED;
++        level |= NOTE_CONNECTED;
++    }
++    if (state & SOSTATE_ISDISCONNECTED) {
++        sk->fflags |= NOTE_DISCONNECTED;
++        level |= NOTE_DISCONNECTED;
++    }
++    if (state & SOSTATE_CANTRCVMORE) {
++        sk->fflags |= NOTE_READCLOSED;
++        level |= NOTE_READCLOSED;
++    }
++    if (state & SOSTATE_CANTSENDMORE) {
++        sk->fflags |= NOTE_WRITECLOSED;
++        level |= NOTE_WRITECLOSED;
++    }
++
++    /* never suspended */
++    sk->fflags &= ~(NOTE_SUSPEND | NOTE_RESUME);
++    sk->delivered &= ~NOTE_SUSPEND;
++    sk->fflags |= NOTE_RESUME;
++    level |= NOTE_RESUME;
++
++    if (error != 0) {
++        ret = 1;
++        data = error;
++        kn->kev.flags |= EV_EOF;
++    } else {
++        data = (state & SOSTATE_ISCONNECTED) ? SOCKEV_CONNECTED : 0;
++        data |= (state & SOSTATE_ISDISCONNECTED) ? SOCKEV_DISCONNECTED : 0;
++    }
++
++    /* only the notes asked for, and the level-triggered ones only until they're delivered */
++    sk->fflags &= kn->kev.fflags & EVFILT_SOCK_ALL_MASK;
++    level &= kn->kev.fflags & EVFILT_SOCK_ALL_MASK;
++    level &= sk->delivered & EVFILT_SOCK_LEVEL_TRIGGER_MASK;
++    if (sk->fflags & ~level)
++        ret = 1;
++
++    if (ret && out != NULL) {
++        sk->delivered |= sk->fflags & EVFILT_SOCK_LEVEL_TRIGGER_MASK;
++        if (sk->fflags & NOTE_SUSPEND)
++            sk->delivered &= ~NOTE_RESUME;
++        if (sk->fflags & NOTE_RESUME)
++            sk->delivered &= ~NOTE_SUSPEND;
++
++        kevent_int_to_64(&kn->kev, out);
++        out->fflags = sk->fflags;
++        out->data = data;
++        if (kn->kev.flags & EV_CLEAR)
++            sk->fflags = 0;
++    }
++    return (ret);
++}
++
++static void
++sock_wake(struct knote *kn)
++{
++    uint64_t one = 1;
++
++    (void) write(sock_knote(kn)->efd, &one, sizeof(one));
++}
++
++void
++evfilt_sock_changed(struct knote *kn)
++{
++    if (!(kn->kev.flags & EV_DISABLE))
++        sock_wake(kn);
++}
++
++/* Watches fd in the knote's epoll set; one already watched counts (enabling an enabled knote, as XNU allows) */
++static int
++sock_watch_one(struct knote *kn, int fd, uint32_t events)
++{
++    struct epoll_event ev;
++
++    memset(&ev, 0, sizeof(ev));
++    ev.events = events;
++    ev.data.ptr = kn;
++    if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, fd, &ev) < 0 && errno != EEXIST)
++        return (-errno);
++    return (0);
++}
++
++/*
++ * EPOLLOUT: a connect completing, and the shutdowns Linux reports no other way; RDHUP, HUP, ERR: the rest. EPOLLOUT for TCP
++ * only: Linux wakes a datagram or unix socket with it for each message sent, and their connect() is done when it returns
++ * (kqueue_fd_connected() looks at the knote then).
++ * Edge-triggered, a socket that stays writable doesn't wake the knote again; data arriving never does. Both entries
++ * carry the knote, so one kevent() can return it twice: evfilt_sock_copyout() reports it once.
++ */
++static int
++sock_watch(struct knote *kn)
++{
++    uint32_t room = (sock_knote(kn)->state & SOSTATE_EVCONNINFO) ? EPOLLOUT : 0;
++    int ret = sock_watch_one(kn, kn->kdata.kn_dupfd, room | EPOLLRDHUP | EPOLLHUP | EPOLLERR | EPOLLET);
++
++    if (ret == 0)
++        ret = sock_watch_one(kn, sock_knote(kn)->efd, EPOLLIN | EPOLLET);
++    return (ret);
++}
++
++static void
++sock_unwatch(struct knote *kn)
++{
++    (void) epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL);
++    (void) epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, sock_knote(kn)->efd, NULL);
++}
++
++int
++evfilt_sock_copyout(struct kevent64_s *dst, struct knote *kn, void *ptr UNUSED)
++{
++    struct sock_knote *sk = sock_knote(kn);
++    uint64_t count;
++
++    /* another thread's kevent() delivered it from its other epoll entry, and disabled it (EV_DISPATCH) */
++    if (kn->kev.flags & EV_DISABLE) {
++        dst->filter = EVFILT_DROP;
++        return (0);
++    }
++
++    /* the knote's other epoll entry was ready too, in this same kevent(): it has been reported (or dropped) */
++    if (sk->gen == kn->kn_kq->kq_copyout_gen) {
++        dst->filter = EVFILT_DROP;
++        return (0);
++    }
++    sk->gen = kn->kn_kq->kq_copyout_gen;
++
++    /* whichever woke it */
++    (void) read(sk->efd, &count, sizeof(count));
++
++    if (!sock_evaluate(kn, 1, dst)) {
++        dst->filter = EVFILT_DROP;
++        return (0);
++    }
++
++    /* XNU keeps a knote without EV_CLEAR (or EV_ONESHOT, EV_DISPATCH) active, and looks again next time */
++    if (!(kn->kev.flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH)))
++        sock_wake(kn);
++    return (0);
++}
++
++/* Returns 0, or a negative errno. kevent_copyin_one() makes EBADF of any of them, where XNU says EINVAL for what is no socket. */
++int
++evfilt_sock_knote_create(struct filter *filt, struct knote *kn)
++{
++    struct sock_knote *sk = sock_knote(kn);
++    struct socket_state_4libkqueue st;
++    int ret;
++
++    /* watched first: an error the program takes while the knote attaches is counted for it */
++    _socket_watch_4libkqueue(kn->kev.ident, 1);
++
++    /* XNU's sokqfilter() takes EVFILT_SOCK on sockets; the other descriptors' kqfilters refuse it */
++    ret = _socket_state_4libkqueue(kn->kev.ident, &st);
++    if (ret < 0) {
++        _socket_watch_4libkqueue(kn->kev.ident, -1);
++        return (ret == -ENOTSOCK ? -EINVAL : ret);
++    }
++
++    memset(sk, 0, sizeof(*sk));
++    sk->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++    if (sk->efd < 0) {
++        ret = -errno;
++        _socket_watch_4libkqueue(kn->kev.ident, -1);
++        return (ret);
++    }
++    kn->kdata.kn_dupfd = _dup_4libkqueue(kn->kev.ident);
++    if (kn->kdata.kn_dupfd < 0) {
++        ret = kn->kdata.kn_dupfd;
++        (void) __close_for_kqueue(sk->efd);
++        _socket_watch_4libkqueue(kn->kev.ident, -1);
++        return (ret);
++    }
++    kn->kn_epollfd = filter_epfd(filt);
++
++    /* filt_sockattach(): the knote is active at once if the socket's state has something to report */
++    if (sock_evaluate(kn, 0, NULL))
++        sock_wake(kn);
++
++    ret = sock_watch(kn);
++    if (ret < 0) {
++        sock_unwatch(kn);
++        _socket_watch_4libkqueue(kn->kdata.kn_dupfd, -1);
++        (void) __close_for_kqueue(kn->kdata.kn_dupfd);
++        (void) __close_for_kqueue(sk->efd);
++        return (ret);
++    }
++    return (0);
++}
++
++int
++evfilt_sock_knote_modify(struct filter *filt UNUSED, struct knote *kn, const struct kevent64_s *kev)
++{
++    struct sock_knote *sk = sock_knote(kn);
++
++    /* filt_socktouch(): forget delivering the level-triggered notes whose interest changed */
++    uint32_t changed = kn->kev.fflags ^ sk->delivered;
++    kn->kev.fflags = kev->fflags;
++    kn->kev.data = kev->data;
++    sk->delivered &= ~(changed & EVFILT_SOCK_LEVEL_TRIGGER_MASK);
++
++    if (sock_evaluate(kn, 1, NULL))
++        sock_wake(kn);
++    return (0);
++}
++
++int
++evfilt_sock_knote_delete(struct filter *filt UNUSED, struct knote *kn)
++{
++    if (!(kn->kev.flags & EV_DISABLE))
++        sock_unwatch(kn);
++    /* while the copy still names the socket */
++    _socket_watch_4libkqueue(kn->kdata.kn_dupfd, -1);
++    (void) __close_for_kqueue(kn->kdata.kn_dupfd);
++    (void) __close_for_kqueue(sock_knote(kn)->efd);
++    kn->kdata.kn_dupfd = -1;
++    return (0);
++}
++
++int
++evfilt_sock_knote_enable(struct filter *filt UNUSED, struct knote *kn)
++{
++    int ret = sock_watch(kn);
++
++    /* not watched at all rather than by half: it stays disabled */
++    if (ret < 0) {
++        sock_unwatch(kn);
++        kn->kev.flags |= EV_DISABLE;
++        errno = -ret;
++        return (-1);
++    }
++    /* XNU's knote_enable() looks at an enabled knote again: what it has to report doesn't wait for a new edge */
++    if (sock_evaluate(kn, 1, NULL))
++        sock_wake(kn);
++    return (0);
++}
++
++int
++evfilt_sock_knote_disable(struct filter *filt UNUSED, struct knote *kn)
++{
++    sock_unwatch(kn);
++    return (0);
++}
++
++const struct filter evfilt_sock = {
++    EVFILT_SOCK,
++    NULL,
++    NULL,     /* filter_unregister_all() has deleted its knotes (D199) */
++    evfilt_sock_copyout,
++    evfilt_sock_knote_create,
++    evfilt_sock_knote_modify,
++    evfilt_sock_knote_delete,
++    evfilt_sock_knote_enable,
++    evfilt_sock_knote_disable,
++};
+diff --git a/src/external/libkqueue/src/linux/write.c b/src/external/libkqueue/src/linux/write.c
+index 67f8b2e..9d31b6c 100644
+--- a/src/external/libkqueue/src/linux/write.c
++++ b/src/external/libkqueue/src/linux/write.c
+@@ -32,12 +32,28 @@
+ 
+ #include "private.h"
+ 
++#ifdef DARLING
++/* read.c: the parking of a socket that has never connected, and a socket's pending error */
++#define KNFL_AWAIT_CONNECT   (0x40)
++int __attribute__((visibility("hidden"))) darling_preconnect_hup(struct knote *kn);
++int __attribute__((visibility("hidden"))) darling_unpark(struct knote *kn);
++uint32_t __attribute__((visibility("hidden"))) darling_eof_error(struct knote *kn, uint32_t events);
++#endif
++
+ int
+ evfilt_socket_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+     struct epoll_event * const ev = (struct epoll_event *) ptr;
+ 
+     epoll_event_dump(ev);
++#ifdef DARLING
++    if ((ev->events & EPOLLHUP) && !(ev->events & EPOLLERR) &&
++        !(src->kn_flags & KNFL_PASSIVE_SOCKET) && src->kdata.kn_dupfd >= 0 &&
++        darling_preconnect_hup(src)) {
++        dst->filter = EVFILT_DROP; /* D389: Linux's hang-up of a socket that has never connected (read.c) */
++        return (0);
++    }
++#endif
+     kevent_int_to_64(&src->kev, dst);
+ #if defined(HAVE_EPOLLRDHUP)
+     if (ev->events & EPOLLRDHUP || ev->events & EPOLLHUP)
+@@ -46,8 +62,7 @@ evfilt_socket_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     if (ev->events & EPOLLHUP)
+         dst->flags |= EV_EOF;
+ #endif
+-    if (ev->events & EPOLLERR)
+-        dst->fflags = 1; /* FIXME: Return the actual socket error */
++    dst->fflags = darling_eof_error(src, ev->events);
+           
+     /* On return, data contains the amount of space remaining in the write
+        buffer. TIOCOUTQ alone is the number of bytes still queued, which is 0
+@@ -121,6 +136,10 @@ evfilt_socket_knote_modify(struct filter *filt, struct knote *kn,
+     ev.events = kn->data.events;
+     ev.data.ptr = kn;
+ 
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return (0); /* parked: connect() adds it with these events */
++#endif
+ 	if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_MOD, kn->kdata.kn_dupfd, &ev) < 0) {
+ 		dbg_printf("epoll_ctl(2): %s", strerror(errno));
+ 		return (-1);
+@@ -131,6 +150,14 @@ evfilt_socket_knote_modify(struct filter *filt, struct knote *kn,
+ int
+ evfilt_socket_knote_delete(struct filter *filt, struct knote *kn)
+ {
++#ifdef DARLING
++    if (darling_unpark(kn)) {
++        /* parked: no epoll registration left to remove */
++        (void) __close_for_kqueue(kn->kdata.kn_dupfd);
++        kn->kdata.kn_dupfd = -1;
++        return (0);
++    }
++#endif
+     if (kn->kev.flags & EV_DISABLE)
+     {
+         (void) __close_for_kqueue(kn->kdata.kn_dupfd);
+@@ -153,6 +180,10 @@ evfilt_socket_knote_enable(struct filter *filt, struct knote *kn)
+ {
+     struct epoll_event ev;
+ 
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return (0); /* parked: connect() adds it */
++#endif
+     memset(&ev, 0, sizeof(ev));
+     ev.events = kn->data.events;
+     ev.data.ptr = kn;
+@@ -167,6 +198,10 @@ evfilt_socket_knote_enable(struct filter *filt, struct knote *kn)
+ int
+ evfilt_socket_knote_disable(struct filter *filt, struct knote *kn)
+ {
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return (0); /* parked: nothing registered */
++#endif
+ 	if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) < 0) {
+ 		dbg_perror("epoll_ctl(2)");
+ 		return (-1);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+index e931262..235f0c9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+@@ -109,6 +109,8 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
+ 	src/xnu_syscall/bsd/helper/network/duct.c
+ 	src/xnu_syscall/bsd/helper/network/route.c
++	src/xnu_syscall/bsd/helper/network/sockutil.c
++	src/xnu_syscall/bsd/helper/network/sostate.c
+ 
+ 	src/xnu_syscall/bsd/impl/audit/audit_addr.c
+ 	src/xnu_syscall/bsd/impl/audit/audit_session_join.c
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/common/sigsafe_lock.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/common/sigsafe_lock.h
+new file mode 100644
+index 0000000..298885f
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/common/sigsafe_lock.h
+@@ -0,0 +1,27 @@
++// D389: taken from x86sim/darling-xnu e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors), file emulation/include/common/sigsafe_lock.h, unchanged but for this line.
++#ifndef _DARLING_EMULATION_SIGSAFE_LOCK_H_
++#define _DARLING_EMULATION_SIGSAFE_LOCK_H_
++
++#include <libsimple/lock.h>
++
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++// A lock for tables the system call paths share, which a signal handler may reach too (its read(), write() or
++// close() on a socket): signals are blocked while it's held, so a handler can't deadlock on its own thread's lock.
++// Returns the signal mask to restore.
++static inline unsigned long long sigsafe_lock(libsimple_lock_t* lock)
++{
++	unsigned long long all = ~0ull, old;
++
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */, &all, &old, sizeof(all));
++	libsimple_lock_lock(lock);
++	return old;
++}
++
++static inline void sigsafe_unlock(libsimple_lock_t* lock, unsigned long long old)
++{
++	libsimple_lock_unlock(lock);
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, &old, NULL, sizeof(old));
++}
++
++#endif // _DARLING_EMULATION_SIGSAFE_LOCK_H_
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+index abea714..3e4976d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+@@ -14,4 +14,39 @@ int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* o
+ VISIBLE
+ int _dup_4libkqueue(int fd);
+ 
++// D389, from x86Sim (sostate.h says where from).
++// EVFILT_SOCK (libkqueue's src/linux/sock.c) and the socket filters' error reports: a socket as XNU's
++// filt_sockev_common sees it, derived from the Linux socket (sostate.h).
++
++// The bits of XNU's so_state (bsd/sys/socketvar.h) a socket's state has
++#define SOSTATE_ISCONNECTED    0x01 // SS_ISCONNECTED
++#define SOSTATE_ISDISCONNECTED 0x02 // SS_ISDISCONNECTED
++#define SOSTATE_CANTRCVMORE    0x04 // SS_CANTRCVMORE
++#define SOSTATE_CANTSENDMORE   0x08 // SS_CANTSENDMORE
++// not a state: the protocol reports connection changes (XNU's PR_EVCONNINFO, which TCP has)
++#define SOSTATE_EVCONNINFO     0x10
++
++struct socket_state_4libkqueue {
++	unsigned int state;    // SOSTATE_*
++	int error;             // the pending error (XNU's so_error, a BSD errno; 0 if none), which stays pending
++	// XNU's TCP's one-shot hints, counted while the socket is watched (_socket_watch_4libkqueue): each changes when
++	// the socket has another error that raises it, also if something has taken the error since
++	unsigned int resets;   // NOTE_CONNRESET: refused or reset (tcp_input()'s RST handling)
++	unsigned int timeouts; // NOTE_TIMEOUT: timed out, or unreachable (tcp_timers()' drops)
++};
++
++// The state of socket fd. Returns 0, or a negative BSD errno: ENOTSOCK if fd isn't a socket.
++__attribute__((visibility("hidden")))
++int _socket_state_4libkqueue(int fd, struct socket_state_4libkqueue* state);
++
++// Only the pending error of socket fd (0 if none, or if fd isn't a socket), for EVFILT_READ and EVFILT_WRITE at end
++// of file. linux_error: Linux reported an error on it (EPOLLERR).
++__attribute__((visibility("hidden")))
++int _socket_error_4libkqueue(int fd, int linux_error);
++
++// An EVFILT_SOCK knote started (delta 1) or stopped (-1) watching socket fd. While one does, the paths that return the
++// socket's errors to the program (read, recv, send, SO_ERROR) count them for its hints.
++__attribute__((visibility("hidden")))
++void _socket_watch_4libkqueue(int fd, int delta);
++
+ #endif // _DARLING_EMULATION_FOR_LIBKQUEUE_H_
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sockutil.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sockutil.h
+new file mode 100644
+index 0000000..411c41b
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sockutil.h
+@@ -0,0 +1,41 @@
++// D389: taken from x86sim/darling-xnu e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors), file emulation/include/xnu_syscall/bsd/helper/network/sockutil.h, unchanged but for this line.
++#ifndef NETWORK_SOCKUTIL_H
++#define NETWORK_SOCKUTIL_H
++
++// Linux socket queries the network helpers share (route.c, sostate.c, nosigpipe.c). They return 0 or a negative
++// Linux errno.
++
++long linux_getsockopt(int fd, int level, int name, void* value, unsigned int* len);
++
++// Linux's SO_COOKIE (Linux 4.13): an identity for the socket fd refers to, never reused while the system runs. The
++// tables that remember something per socket key it by this, so a descriptor that was closed and its number reused
++// isn't taken for the old socket, and copies of a descriptor (dup, fork) are the same socket.
++long linux_socket_cookie(int fd, unsigned long long* cookie);
++
++// The start of Linux's struct tcp_info, up to tcpi_segs_in (Linux 4.2)
++struct linux_tcp_info {
++	unsigned char state;
++	unsigned char other[135];
++	unsigned int segs_out;
++	unsigned int segs_in;
++};
++
++// Linux's TCP states (include/net/tcp_states.h)
++enum {
++	LINUX_TCP_ESTABLISHED = 1,
++	LINUX_TCP_SYN_SENT,
++	LINUX_TCP_SYN_RECV,
++	LINUX_TCP_FIN_WAIT1,
++	LINUX_TCP_FIN_WAIT2,
++	LINUX_TCP_TIME_WAIT,
++	LINUX_TCP_CLOSE,
++	LINUX_TCP_CLOSE_WAIT,
++	LINUX_TCP_LAST_ACK,
++	LINUX_TCP_LISTEN,
++	LINUX_TCP_CLOSING,
++};
++
++// fd's TCP_INFO: 0 if fd is a TCP socket, a negative Linux errno if not.
++long linux_tcp_info(int fd, struct linux_tcp_info* info);
++
++#endif // NETWORK_SOCKUTIL_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sostate.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sostate.h
+new file mode 100644
+index 0000000..e24cf98
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/sostate.h
+@@ -0,0 +1,115 @@
++// D389: taken from x86sim/darling-xnu e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors), file emulation/include/xnu_syscall/bsd/helper/network/sostate.h, changed for this tree.
++#ifndef NETWORK_SOSTATE_H
++#define NETWORK_SOSTATE_H
++
++#include <sys/errno.h>
++
++#include <darling/emulation/linux_premigration/ext/for-libkqueue.h>
++
++// A socket's state as XNU keeps it in so_state and so_error (bsd/sys/socketvar.h), derived from the Linux socket, for
++// EVFILT_SOCK (libkqueue's src/linux/socket.c, which follows XNU's filt_sockev_common) and the socket filters' error
++// reports; and the socket error paths made XNU's.
++//
++// so_error needs care. XNU's EVFILT_SOCK reports a pending error (EV_EOF, with the error as data) without clearing
++// it, and the program then takes it. Linux has no way to look at a socket's error without clearing it. So for a TCP
++// socket Linux has closed, whose error is the reason (a reset, a refused connect, a timeout), the first look takes it
++// from Linux and holds it here until a consumer takes it, as XNU's would. The first look may be EVFILT_SOCK's, or
++// EVFILT_READ's or EVFILT_WRITE's at end of file (in any process using kqueue on sockets), or a failed send's. A
++// closed TCP socket stays hung up after that (POLLHUP), so poll, select, EVFILT_READ/WRITE and blocking calls still
++// find it at once. Other sockets' errors (a datagram socket's ICMP errors) stay in Linux, where blocking calls and
++// poll find them: EVFILT_SOCK doesn't report them, which XNU's would (its udp_notify() posts no hint, but
++// filt_sockev_common reports so_error).
++//
++// XNU's consumers of so_error, and what they become here:
++// - getsockopt(SO_ERROR) (sogetoptlock), which clears it: the held error if Linux has none of its own.
++// - soreceive() (read, readv, recvfrom, recvmsg): with no data, the error before end of file or EWOULDBLOCK, cleared
++//   unless MSG_PEEK. Linux returns its own errors there too.
++// - sosendcheck() (write, writev, sendto, sendmsg): a disconnected socket fails with EPIPE there and keeps so_error.
++//   Linux returns the error itself to the first send and clears it. That answer stays as it was in this tree; on a
++//   socket an EVFILT_SOCK knote watches the error is held as well, so that the knote and SO_ERROR still find it.
++//   A send on a connection that is still being made is ENOTCONN, where Linux says EAGAIN.
++// - connect() on a socket whose nonblocking connect failed (tcp_usr_connect), which clears it: Linux gives its own error
++//   once, and says ECONNABORTED when that has been taken, here by an event: the held error then.
++// - accept() on the listening socket: not hooked; Linux's own answers stand.
++//
++// A socket holds one error, the newest, as XNU's does: an error Linux returns on its own replaces the held one.
++// On a socket nobody watches nothing is held unless EVFILT_READ or EVFILT_WRITE reported its error at end of file.
++//
++// EVFILT_SOCK's hints (NOTE_CONNRESET, NOTE_TIMEOUT) are XNU's TCP's, posted when the error happens; a knote may look
++// only after the program took the error. So while a knote watches a socket (_socket_watch_4libkqueue), the consumers
++// above count its errors by the hint they raise, and the knote raises a hint when the socket's count moved past the one it saw.
++//
++// The sockets remembered are those holding an error or watched by a knote: up to SOCKET_ENTRIES_MAX at once (by their
++// SO_COOKIE, sockutil.h, which needs Linux 4.13), looked for only as far as the table has been used. In a full table a new
++// error takes the place of the oldest socket that is only watched (which loses its hints), or of the oldest error; a socket
++// that is newly watched finds no room and goes without hints, so that the others keep theirs. Closing a descriptor forgets its socket's held error, also
++// for copies of the descriptor that stay open (dup), which then find none; the socket stays remembered while watched.
++//
++// Known limits, all from the table being the process's own (XNU's so_error belongs to the socket):
++// - fork: the child starts with a copy of the parent's held errors, so both can take the same one;
++// - exec: the new image finds no held errors (Linux cleared them);
++// - a descriptor passed over SCM_RIGHTS arrives without its held error.
++//
++// Other known limits:
++// - a reset in LAST_ACK or CLOSING: XNU's tcp_input() closes the socket without an error, Linux sets ECONNRESET,
++//   which is reported (NOTE_CONNRESET, and the error);
++// - a shutdown() through another process's copy of a watched socket isn't remembered.
++
++#define SOCKET_ENTRIES_MAX 1024
++
++// for-libkqueue.h's _socket_state_4libkqueue, _socket_error_4libkqueue and _socket_watch_4libkqueue
++int socket_state(int fd, struct socket_state_4libkqueue* state);
++int socket_error(int fd, int linux_error);
++void socket_watch(int fd, int delta);
++
++// Non-zero while there is something for the error paths below to do; each checks before calling.
++extern volatile int socket_errors_held;    // sockets holding an error
++extern volatile int socket_errors_taking;  // threads between taking an error from Linux and holding it
++extern volatile int socket_entries_used;   // sockets remembered (a held error, or watched)
++extern volatile int socket_watchers;       // EVFILT_SOCK knotes
++
++// taking first: a reader that finds no error in Linux and none taking finds the one taken held
++#define SOCKET_ERRORS_HELD() (__atomic_load_n(&socket_errors_taking, __ATOMIC_SEQ_CST) != 0 || \
++	__atomic_load_n(&socket_errors_held, __ATOMIC_SEQ_CST) != 0)
++
++// getsockopt(SO_ERROR) on fd got the BSD errno error (0 if none) from Linux, which cleared it there: returns the error
++// XNU's would, and clears the one held here.
++#define SOCKET_ERROR_OPT_HOOKED(error) (SOCKET_ERRORS_HELD() || ((error) != 0 && ((error) == EPIPE || socket_watchers != 0)))
++int socket_error_take(int fd, int error);
++
++// A read from fd (read, readv, recvfrom, recvmsg) returned ret (bytes, 0 at end of file, or a negative BSD errno),
++// and ret <= 0: returns what XNU's would. eof: look for a TCP socket's error at end of file (one system call), which
++// recvfrom and recvmsg always do, and read and readv while EVFILT_SOCK knotes exist (their end of file is mostly a
++// file's).
++#define SOCKET_READ_HOOKED(ret) (SOCKET_ERRORS_HELD() || ((ret) <= 0 && socket_watchers != 0))
++#define SOCKET_RECV_HOOKED(ret) ((ret) == 0 || SOCKET_READ_HOOKED(ret))
++long socket_error_read(int fd, long ret, int peek, int eof);
++
++// A send on socket fd (write, writev, sendto, sendmsg) failed with ret (a negative BSD errno): returns what the program
++// gets, which is ret but for ENOTCONN (above).
++#define SOCKET_SEND_HOOKED(ret) ((ret) == -EAGAIN || ((ret) < 0 && socket_watchers != 0))
++long socket_error_send(int fd, long ret);
++static inline long SOCKET_SENT(int fd, long ret)
++{
++	return SOCKET_SEND_HOOKED(ret) ? socket_error_send(fd, ret) : ret;
++}
++
++// Descriptor fd is about to be closed: socket_errors_close(). dup2() is about to replace it: socket_errors_cookie()
++// before, socket_errors_forget() once it did.
++#define SOCKET_ENTRIES_USED() (socket_entries_used != 0)
++void socket_errors_close(int fd);
++unsigned long long socket_errors_cookie(int fd); // 0 if fd isn't a socket
++void socket_errors_forget(unsigned long long cookie);
++
++// shutdown(fd, how) succeeded: a watched socket remembers it (Linux reports a stream socket's shutdown of only
++// sending no way, and a datagram socket's none). Called while socket_watchers != 0.
++void socket_shutdown(int fd, int how);
++
++// connect() (whatever its result: a connect in progress ends the hang-up too) or shutdown() on fd: libkqueue looks at its
++// knotes again. The one hook of the D42 change does it for all three filters.
++void kqueue_fd_connected(int fd);
++
++// In the child of a fork, before it runs anything else.
++void socket_errors_atfork_child(void);
++
++#endif // NETWORK_SOSTATE_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+index 22effcf..f7ff1a9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+@@ -5,6 +5,8 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
++
+ int _dserver_rpc_kqchan_mach_port_open_4libkqueue(uint32_t port_name, void* receive_buffer, uint64_t receive_buffer_size, uint64_t saved_filter_flags, int* out_socket) {
+ 	return dserver_rpc_kqchan_mach_port_open(port_name, receive_buffer, receive_buffer_size, saved_filter_flags, out_socket);
+ };
+@@ -22,3 +24,15 @@ int _dup_4libkqueue(int fd) {
+ 
+ 	return ret;
+ };
++
++int _socket_state_4libkqueue(int fd, struct socket_state_4libkqueue* state) {
++	return socket_state(fd, state);
++};
++
++int _socket_error_4libkqueue(int fd, int linux_error) {
++	return socket_error(fd, linux_error);
++};
++
++void _socket_watch_4libkqueue(int fd, int delta) {
++	socket_watch(fd, delta);
++};
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sockutil.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sockutil.c
+new file mode 100644
+index 0000000..964d3d5
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sockutil.c
+@@ -0,0 +1,50 @@
++// D389: taken from x86sim/darling-xnu e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors), file emulation/src/xnu_syscall/bsd/helper/network/sockutil.c, unchanged but for this line.
++// x86Sim: ported from willi/darling-xnu#8 (research/willi/darling-xnu-8.diff); see FINDINGS.md "Spike 3.8"
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sockutil.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++#define LINUX_SOL_SOCKET 1
++#define LINUX_SO_COOKIE 57
++#define LINUX_SOL_TCP 6
++#define LINUX_TCP_INFO 11
++#define LINUX_SYS_GETSOCKOPT 15
++#define LINUX_EINVAL 22
++
++long linux_getsockopt(int fd, int level, int name, void* value, unsigned int* len)
++{
++#ifdef __NR_socketcall
++	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETSOCKOPT, ((long[6]) { fd, level, name, value, len, 0 }));
++#else
++	return LINUX_SYSCALL(__NR_getsockopt, fd, level, name, value, len);
++#endif
++}
++
++long linux_socket_cookie(int fd, unsigned long long* cookie)
++{
++	unsigned int len = sizeof(*cookie);
++	return linux_getsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_COOKIE, cookie, &len);
++}
++
++long linux_tcp_info(int fd, struct linux_tcp_info* info)
++{
++	unsigned int len = sizeof(*info);
++	long ret = linux_getsockopt(fd, LINUX_SOL_TCP, LINUX_TCP_INFO, info, &len);
++
++	// x86Sim (Speed 27): Linux's tcp_get_info() reads the state without the socket's lock, so a read that races
++	// connect() on another thread can see CLOSE with the SYN already counted (segs_out 1). That reads as a socket
++	// that was connected and is closed now (sostate.c: disconnected): libkqueue then kept a new socket's hang-up as
++	// EOF and Network.framework failed the connection "Network is down" (the first connection of mobileassetd,
++	// WebKit's Networking process ...). connect() sets SYN_SENT before it sends, so one more read is consistent.
++	if (ret == 0 && len >= sizeof(*info) && info->state == LINUX_TCP_CLOSE && (info->segs_out || info->segs_in))
++	{
++		len = sizeof(*info);
++		ret = linux_getsockopt(fd, LINUX_SOL_TCP, LINUX_TCP_INFO, info, &len);
++	}
++
++	// a kernel whose tcp_info is shorter than this one's (before 4.2)
++	if (ret == 0 && len < sizeof(*info))
++		return -LINUX_EINVAL;
++	return ret;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
+new file mode 100644
+index 0000000..b21b963
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
+@@ -0,0 +1,561 @@
++// D389: taken from x86sim/darling-xnu e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors), file emulation/src/xnu_syscall/bsd/helper/network/sostate.c, changed for this tree.
++// x86Sim: ported from willi/darling-xnu#8 (research/willi/darling-xnu-8.diff); see FINDINGS.md "Spike 3.8"
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
++
++#include <stddef.h>
++#include <stdint.h>
++#include <sys/errno.h>
++#include <libsimple/lock.h>
++
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/common/sigsafe_lock.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sockutil.h>
++
++#define LINUX_SOL_SOCKET 1
++#define LINUX_SO_ERROR 4
++#define LINUX_SYS_GETPEERNAME 7
++
++#define LINUX_POLLIN 0x0001
++#define LINUX_POLLOUT 0x0004
++#define LINUX_POLLERR 0x0008
++#define LINUX_POLLHUP 0x0010
++#define LINUX_POLLRDHUP 0x2000
++
++// shutdown()'s how, the same on XNU and Linux
++#define SHUT_RD 0
++#define SHUT_WR 1
++
++struct linux_pollfd {
++	int fd;
++	short events;
++	short revents;
++};
++
++struct linux_timespec {
++	long tv_sec;
++	long tv_nsec;
++};
++
++static long linux_getpeername(int fd)
++{
++	char addr[128];
++	unsigned int len = sizeof(addr);
++#ifdef __NR_socketcall
++	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_GETPEERNAME, ((long[6]) { fd, addr, &len }));
++#else
++	return LINUX_SYSCALL(__NR_getpeername, fd, addr, &len);
++#endif
++}
++
++// The sockets remembered: those holding an error (taken from Linux, not yet by the program), and those EVFILT_SOCK
++// knotes watch, with what the knotes need. Every access takes the lock, which blocks signals while held
++// (sigsafe_lock.h).
++struct socket_entry {
++	unsigned long long cookie; // 0: free (Linux's socket cookies start at 1)
++	unsigned long long order;  // when it was remembered: a full table forgets the oldest
++	int held;                  // the held error (a BSD errno), 0 if none
++	int watchers;              // the EVFILT_SOCK knotes watching it
++	// While watched: the hint sequence number of its newest error raising NOTE_CONNRESET, and NOTE_TIMEOUT (0 if
++	// none). A sequence shared by all sockets, so that an entry forgotten and made again never repeats a value.
++	unsigned int resets;
++	unsigned int timeouts;
++	unsigned char shut;        // SOSTATE_CANTRCVMORE, SOSTATE_CANTSENDMORE: shut down while watched
++	// A send's EPIPE on it is only that (it can't send), not a reset whose error the send cleared: it has been shut
++	// down for sending, its error was seen, or it was watched too late to tell (socket_error_send)
++	unsigned char epipe_plain;
++};
++
++static struct socket_entry entries[SOCKET_ENTRIES_MAX];
++static int entries_top; // 1 + the last entry in use
++static unsigned long long entries_order;
++static unsigned int hint_seq;
++static libsimple_lock_t entries_lock = LIBSIMPLE_LOCK_INITIALIZER;
++volatile int socket_errors_held;
++volatile int socket_errors_taking;
++volatile int socket_entries_used;
++volatile int socket_watchers;
++
++static struct socket_entry* find_locked(unsigned long long cookie)
++{
++	for (int i = 0; i < entries_top; i++) {
++		if (entries[i].cookie == cookie)
++			return &entries[i];
++	}
++	return NULL;
++}
++
++static void unhold_locked(struct socket_entry* e)
++{
++	if (e->held != 0) {
++		e->held = 0;
++		__atomic_sub_fetch(&socket_errors_held, 1, __ATOMIC_SEQ_CST);
++	}
++}
++
++static void forget_locked(struct socket_entry* e)
++{
++	unhold_locked(e);
++	e->cookie = 0;
++	while (entries_top > 0 && entries[entries_top - 1].cookie == 0)
++		entries_top--;
++	__atomic_sub_fetch(&socket_entries_used, 1, __ATOMIC_SEQ_CST);
++}
++
++// An entry that holds no error and that no knote watches is forgotten
++static void tidy_locked(struct socket_entry* e)
++{
++	if (e->held == 0 && e->watchers == 0)
++		forget_locked(e);
++}
++
++// The socket's entry, made if it has none. In a full table: NULL for one that is to be watched (it goes without hints); one
++// that is to hold an error takes the place of the oldest entry, one that is only watched (losing hints) before one holding
++// an error (losing the error).
++static struct socket_entry* entry_locked(unsigned long long cookie, int to_hold)
++{
++	struct socket_entry* e = find_locked(cookie);
++
++	if (e != NULL)
++		return e;
++	e = find_locked(0);
++	if (e == NULL && entries_top < SOCKET_ENTRIES_MAX)
++		e = &entries[entries_top];
++	if (e == NULL) {
++		if (!to_hold)
++			return NULL;
++		e = &entries[0];
++		for (int i = 1; i < SOCKET_ENTRIES_MAX; i++) {
++			struct socket_entry* c = &entries[i];
++			if ((c->held != 0) < (e->held != 0) || ((c->held != 0) == (e->held != 0) && c->order < e->order))
++				e = c;
++		}
++		forget_locked(e);
++	}
++	e->cookie = cookie;
++	if (e - entries >= entries_top)
++		entries_top = (int)(e - entries) + 1;
++	e->order = ++entries_order;
++	e->held = 0;
++	e->watchers = 0;
++	e->resets = 0;
++	e->timeouts = 0;
++	e->shut = 0;
++	e->epipe_plain = 0;
++	__atomic_add_fetch(&socket_entries_used, 1, __ATOMIC_SEQ_CST);
++	return e;
++}
++
++static void hold_locked(struct socket_entry* e, int error)
++{
++	if (e->held == 0)
++		__atomic_add_fetch(&socket_errors_held, 1, __ATOMIC_SEQ_CST);
++	e->held = error;
++}
++
++// The socket had error: counted for its knotes' hints (XNU's TCP posts NOTE_CONNRESET from tcp_input()'s RST
++// handling, NOTE_TIMEOUT from tcp_timers()' drops, which also time out with the unreachable errors)
++static void errored_locked(struct socket_entry* e, int error)
++{
++	e->epipe_plain = 1;
++	if (e->watchers == 0)
++		return;
++	switch (error) {
++	case ECONNREFUSED:
++	case ECONNRESET:
++		e->resets = ++hint_seq;
++		break;
++	case ETIMEDOUT:
++	case EHOSTUNREACH:
++	case ENETUNREACH:
++	case EHOSTDOWN:
++	case ENETDOWN:
++		e->timeouts = ++hint_seq;
++		break;
++	}
++}
++
++void socket_errors_atfork_child(void)
++{
++	// The child has only the forking thread: nobody holds the lock, or is taking an error. It keeps the held errors: its
++	// sockets are the parent's. It watches none: its libkqueue still has copies of the parent's knotes (nothing in this
++	// tree calls kqueue_atfork()), and walking them for connect() or shutdown() could wait for a lock that a thread of
++	// the parent held. It is the parent's to look at them.
++	libsimple_lock_init(&entries_lock);
++	socket_errors_taking = 0;
++	socket_watchers = 0;
++	for (int i = entries_top - 1; i >= 0; i--) {
++		if (entries[i].cookie != 0) {
++			entries[i].watchers = 0;
++			tidy_locked(&entries[i]);
++		}
++	}
++}
++
++// The errors Linux sets on a socket (sk_err) for its peer or the network
++static int is_socket_error(int error)
++{
++	switch (error) {
++	case ECONNREFUSED:
++	case ECONNRESET:
++	case ECONNABORTED:
++	case EPIPE:
++	case ETIMEDOUT:
++	case EHOSTUNREACH:
++	case ENETUNREACH:
++	case EHOSTDOWN:
++	case ENETDOWN:
++		return 1;
++	default:
++		return 0;
++	}
++}
++
++// A TCP socket's error as XNU's TCP would have set it: Linux sets EPIPE for a reset in CLOSE_WAIT, where XNU's
++// tcp_input() sets ECONNRESET as in the other synchronized states
++static int tcp_error(int error)
++{
++	return error == EPIPE ? ECONNRESET : error;
++}
++
++static int is_tcp(int fd)
++{
++	struct linux_tcp_info info;
++	return linux_tcp_info(fd, &info) == 0;
++}
++
++// XNU's so_state for a TCP socket in Linux state info->state. A socket that is closed (or in TIME_WAIT, which Linux
++// reports as closed) after any segment went either way has been disconnected (XNU's tcp_close() calls
++// soisdisconnected()); one that has seen none is new.
++static unsigned tcp_state(const struct linux_tcp_info* info)
++{
++	switch (info->state) {
++	case LINUX_TCP_ESTABLISHED:
++		return SOSTATE_ISCONNECTED;
++	case LINUX_TCP_CLOSE_WAIT:
++		return SOSTATE_ISCONNECTED | SOSTATE_CANTRCVMORE;
++	case LINUX_TCP_FIN_WAIT1:
++	case LINUX_TCP_FIN_WAIT2:
++		return SOSTATE_ISCONNECTED | SOSTATE_CANTSENDMORE;
++	case LINUX_TCP_CLOSING:
++	case LINUX_TCP_LAST_ACK:
++		return SOSTATE_ISCONNECTED | SOSTATE_CANTRCVMORE | SOSTATE_CANTSENDMORE;
++	case LINUX_TCP_TIME_WAIT:
++	case LINUX_TCP_CLOSE:
++		return (info->segs_out || info->segs_in) ? SOSTATE_ISDISCONNECTED | SOSTATE_CANTRCVMORE | SOSTATE_CANTSENDMORE
++			: 0;
++	default: // SYN_SENT, SYN_RECV, LISTEN
++		return 0;
++	}
++}
++
++// Whether a TCP socket in this state certainly hasn't been shut down for sending (it sent no FIN): a later EPIPE
++// from Linux on it, once it's closed, is then a reset after the peer's FIN
++static int tcp_not_shut(const struct linux_tcp_info* info)
++{
++	switch (info->state) {
++	case LINUX_TCP_SYN_SENT:
++	case LINUX_TCP_ESTABLISHED:
++	case LINUX_TCP_CLOSE_WAIT:
++		return 1;
++	case LINUX_TCP_CLOSE:
++		return !(info->segs_out || info->segs_in); // new
++	default:
++		return 0;
++	}
++}
++
++// Takes a closed TCP socket's error from Linux and holds it. Readers that found nothing in Linux meanwhile see
++// socket_errors_taking, and wait for the lock to find it held.
++static void take_tcp_error(int fd, unsigned long long cookie)
++{
++	int linux_error = 0;
++	unsigned int len = sizeof(linux_error);
++	unsigned long long mask;
++
++	__atomic_add_fetch(&socket_errors_taking, 1, __ATOMIC_SEQ_CST);
++	mask = sigsafe_lock(&entries_lock);
++	if (linux_getsockopt(fd, LINUX_SOL_SOCKET, LINUX_SO_ERROR, &linux_error, &len) == 0 && linux_error != 0) {
++		int error = tcp_error(errno_linux_to_bsd(linux_error));
++		struct socket_entry* e = entry_locked(cookie, 1);
++		hold_locked(e, error);
++		errored_locked(e, error);
++	}
++	sigsafe_unlock(&entries_lock, mask);
++	__atomic_sub_fetch(&socket_errors_taking, 1, __ATOMIC_SEQ_CST);
++}
++
++int socket_state(int fd, struct socket_state_4libkqueue* st)
++{
++	unsigned long long cookie;
++	struct linux_pollfd pfd = { .fd = fd, .events = LINUX_POLLIN | LINUX_POLLOUT | LINUX_POLLRDHUP };
++	struct linux_timespec now = { 0, 0 };
++	struct linux_tcp_info info;
++	long ret;
++
++	ret = linux_socket_cookie(fd, &cookie);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	ret = LINUX_SYSCALL(__NR_ppoll, &pfd, 1, &now, NULL, 8);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	st->error = 0;
++	st->resets = 0;
++	st->timeouts = 0;
++
++	if (linux_tcp_info(fd, &info) == 0) {
++		st->state = tcp_state(&info) | SOSTATE_EVCONNINFO;
++		// Linux reports a socket error (sk_err) as POLLERR. A closed TCP socket's is why it closed.
++		if ((pfd.revents & LINUX_POLLERR) && info.state == LINUX_TCP_CLOSE)
++			take_tcp_error(fd, cookie);
++	} else {
++		// Other sockets: one with a peer is connected until it hangs up (Linux: both directions shut down), then
++		// disconnected. A new stream socket hangs up too, but has no peer. Linux doesn't report a shutdown of only
++		// the sending direction: a watched socket's own shutdown() is remembered.
++		st->state = 0;
++		if (linux_getpeername(fd) == 0) {
++			if (pfd.revents & LINUX_POLLHUP)
++				st->state = SOSTATE_ISDISCONNECTED | SOSTATE_CANTRCVMORE | SOSTATE_CANTSENDMORE;
++			else
++				st->state = SOSTATE_ISCONNECTED;
++		}
++	}
++
++	// the receiving direction shut down (the peer's FIN, or shutdown(SHUT_RD))
++	if (pfd.revents & LINUX_POLLRDHUP)
++		st->state |= SOSTATE_CANTRCVMORE;
++
++	if (SOCKET_ENTRIES_USED()) {
++		unsigned long long mask = sigsafe_lock(&entries_lock);
++		struct socket_entry* e = find_locked(cookie);
++		if (e != NULL) {
++			st->state |= e->shut;
++			st->error = e->held;
++			st->resets = e->resets;
++			st->timeouts = e->timeouts;
++		}
++		sigsafe_unlock(&entries_lock, mask);
++	}
++
++	return 0;
++}
++
++int socket_error(int fd, int linux_error)
++{
++	struct linux_tcp_info info;
++	unsigned long long cookie;
++	int error = 0;
++
++	if (!linux_error && !SOCKET_ERRORS_HELD())
++		return 0;
++	if (linux_socket_cookie(fd, &cookie) < 0)
++		return 0;
++	if (linux_error && linux_tcp_info(fd, &info) == 0 && info.state == LINUX_TCP_CLOSE)
++		take_tcp_error(fd, cookie);
++	if (SOCKET_ENTRIES_USED()) {
++		unsigned long long mask = sigsafe_lock(&entries_lock);
++		struct socket_entry* e = find_locked(cookie);
++		if (e != NULL)
++			error = e->held;
++		sigsafe_unlock(&entries_lock, mask);
++	}
++	return error;
++}
++
++void socket_watch(int fd, int delta)
++{
++	struct linux_tcp_info info;
++	unsigned long long cookie, mask;
++	int plain = 1;
++
++	// the gates open before the entry is made, and close after it's gone
++	if (delta > 0)
++		__atomic_add_fetch(&socket_watchers, 1, __ATOMIC_SEQ_CST);
++
++	if (linux_socket_cookie(fd, &cookie) == 0) {
++		if (delta > 0 && linux_tcp_info(fd, &info) == 0)
++			plain = !tcp_not_shut(&info);
++		mask = sigsafe_lock(&entries_lock);
++		struct socket_entry* e = delta > 0 ? entry_locked(cookie, 0) : find_locked(cookie);
++		if (e != NULL) {
++			if (delta > 0) {
++				e->watchers++;
++				e->epipe_plain |= plain;
++			} else if (e->watchers > 0) {
++				e->watchers--;
++				tidy_locked(e);
++			}
++		}
++		sigsafe_unlock(&entries_lock, mask);
++	}
++
++	// never below 0: a fork's child counts none, and may still delete its copies of the parent's knotes
++	if (delta < 0) {
++		int n = __atomic_load_n(&socket_watchers, __ATOMIC_SEQ_CST);
++		while (n > 0 && !__atomic_compare_exchange_n(&socket_watchers, &n, n - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
++			;
++	}
++}
++
++void socket_shutdown(int fd, int how)
++{
++	unsigned long long cookie;
++
++	if (linux_socket_cookie(fd, &cookie) < 0)
++		return;
++
++	unsigned long long mask = sigsafe_lock(&entries_lock);
++	struct socket_entry* e = find_locked(cookie);
++	if (e != NULL && e->watchers > 0) {
++		// XNU's soshutdown(): sorflush() for reading, the protocol's pru_shutdown() (socantsendmore()) for sending
++		if (how != SHUT_WR)
++			e->shut |= SOSTATE_CANTRCVMORE;
++		if (how != SHUT_RD) {
++			e->shut |= SOSTATE_CANTSENDMORE;
++			e->epipe_plain = 1;
++		}
++	}
++	sigsafe_unlock(&entries_lock, mask);
++}
++
++// Linux returned error, its own, to the program: the socket's one error is now that, so the held one goes
++static void linux_gave_error(unsigned long long cookie, int error)
++{
++	unsigned long long mask = sigsafe_lock(&entries_lock);
++	struct socket_entry* e = find_locked(cookie);
++
++	if (e != NULL) {
++		unhold_locked(e);
++		errored_locked(e, error);
++		tidy_locked(e);
++	}
++	sigsafe_unlock(&entries_lock, mask);
++}
++
++// The held error, cleared unless peek; 0 if none
++static int held_error(unsigned long long cookie, int peek)
++{
++	int error = 0;
++	unsigned long long mask = sigsafe_lock(&entries_lock);
++	struct socket_entry* e = find_locked(cookie);
++
++	if (e != NULL && e->held != 0) {
++		error = e->held;
++		if (!peek) {
++			unhold_locked(e);
++			tidy_locked(e);
++		}
++	}
++	sigsafe_unlock(&entries_lock, mask);
++	return error;
++}
++
++int socket_error_take(int fd, int error)
++{
++	unsigned long long cookie;
++
++	if (linux_socket_cookie(fd, &cookie) < 0)
++		return error;
++
++	if (error != 0) {
++		if (error == EPIPE && is_tcp(fd))
++			error = tcp_error(error);
++		linux_gave_error(cookie, error);
++		return error;
++	}
++	return held_error(cookie, 0);
++}
++
++long socket_error_read(int fd, long ret, int peek, int eof)
++{
++	struct linux_tcp_info info;
++	unsigned long long cookie;
++
++	// no data: XNU's soreceive() returns the pending error before end of file or EWOULDBLOCK
++	if (ret == 0 || ret == -EAGAIN || ret == -ENOTCONN) {
++		// A reset after the peer's FIN closes a TCP socket with an error (Linux: EPIPE), but Linux's tcp_recvmsg()
++		// returns end of file first, leaving the error: taken here
++		if (ret == 0 && eof && linux_tcp_info(fd, &info) == 0 && info.state == LINUX_TCP_CLOSE
++				&& linux_socket_cookie(fd, &cookie) == 0)
++			take_tcp_error(fd, cookie);
++		if (!SOCKET_ERRORS_HELD() || linux_socket_cookie(fd, &cookie) < 0)
++			return ret;
++		int held = held_error(cookie, peek);
++		return held != 0 ? -held : ret;
++	}
++
++	if (!is_socket_error(-ret) || linux_socket_cookie(fd, &cookie) < 0)
++		return ret;
++	linux_gave_error(cookie, -ret);
++	return ret;
++}
++
++long socket_error_send(int fd, long ret)
++{
++	struct linux_tcp_info info;
++	unsigned long long cookie;
++	int error = -ret;
++
++	if (ret == -EAGAIN) {
++		// XNU's sosendcheck(): not connected yet. Linux's tcp_sendmsg() waits for the connection, or says EAGAIN.
++		if (linux_tcp_info(fd, &info) == 0 && (info.state == LINUX_TCP_SYN_SENT || info.state == LINUX_TCP_SYN_RECV))
++			return -ENOTCONN;
++		return ret;
++	}
++	if (!is_socket_error(error))
++		return ret;
++	if (linux_tcp_info(fd, &info) < 0 || info.state != LINUX_TCP_CLOSE || linux_socket_cookie(fd, &cookie) < 0)
++		return ret;
++
++	unsigned long long mask = sigsafe_lock(&entries_lock);
++	struct socket_entry* e = find_locked(cookie);
++	int watched = e != NULL && e->watchers > 0;
++	if (error == EPIPE) {
++		// EPIPE mostly says no more than that the socket cannot send. But it is also Linux's error for a reset after the
++		// peer's FIN, which this send has cleared: the two can be told apart on a watched socket that has not been shut
++		// down for sending
++		if (watched && !e->epipe_plain)
++			error = ECONNRESET;
++		else
++			watched = 0;
++	}
++	if (watched) {
++		hold_locked(e, error);
++		errored_locked(e, error);
++	}
++	sigsafe_unlock(&entries_lock, mask);
++
++	// a knote that looked while the error was neither in Linux nor held looks again
++	if (watched)
++		kqueue_fd_connected(fd);
++	return ret;
++}
++
++void socket_errors_forget(unsigned long long cookie)
++{
++	if (cookie == 0)
++		return;
++
++	unsigned long long mask = sigsafe_lock(&entries_lock);
++	struct socket_entry* e = find_locked(cookie);
++	if (e != NULL) {
++		unhold_locked(e);
++		tidy_locked(e);
++	}
++	sigsafe_unlock(&entries_lock, mask);
++}
++
++unsigned long long socket_errors_cookie(int fd)
++{
++	unsigned long long cookie;
++
++	return linux_socket_cookie(fd, &cookie) == 0 ? cookie : 0;
++}
++
++void socket_errors_close(int fd)
++{
++	socket_errors_forget(socket_errors_cookie(fd));
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index f5f0513..f160b3e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -394,11 +394,20 @@ static struct wl_record *wl_find(uint64_t id) {
+     }
+     return NULL;
+ }
++/* The filters of a descriptor that a workloop takes: its readiness, and (D389) XNU's private socket filter (bsd/sys/event.h), which
++ * the SDK's headers leave out. Network.framework learns from it that a non-blocking connect() came through or failed; it was
++ * refused with ENOTSUP here, which libdispatch does not report. */
++#ifndef EVFILT_SOCK
++#define EVFILT_SOCK (-13)
++#endif
++static int wl_filter_is_fd(int filter) {
++    return filter==EVFILT_READ || filter==EVFILT_WRITE || filter==EVFILT_SOCK;
++}
+ static int wl_native_needed(const struct kevent_qos_s *input,int nchanges,
+         unsigned flags,int nevents) {
+     for(int i=0;i<nchanges;i++)
+         if(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
+-           input[i].filter==EVFILT_READ || input[i].filter==EVFILT_WRITE)return 1;
++           wl_filter_is_fd(input[i].filter))return 1;
+     /* ERROR_EVENTS suppresses the synchronous native copyout. */
+     return !(flags&KEVENT_FLAG_ERROR_EVENTS) && nevents>0;
+ }
+@@ -769,8 +778,7 @@ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+     int keep=0;
+     for(int i=0;i<n;i++) {
+         int valid=1;
+-        if(generations && (events[i].filter==EVFILT_TIMER || events[i].filter==EVFILT_READ ||
+-           events[i].filter==EVFILT_WRITE)) {
++        if(generations && (events[i].filter==EVFILT_TIMER || wl_filter_is_fd(events[i].filter))) {
+             valid=0;
+             for(int j=0;j<wl_ncap(w);j++)
+                 if(WL_NN(w,j)->used && !WL_NN(w,j)->closed &&
+@@ -932,7 +940,7 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+             found=1;break;
+         }
+         if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER &&
+-            events[i].filter!=EVFILT_READ && events[i].filter!=EVFILT_WRITE))return EIO;
++            !wl_filter_is_fd(events[i].filter)))return EIO;
+         if(events[i].filter==EVFILT_MACHPORT) {
+             uint64_t extra[2];
+             if(darling_kqueue_event_metadata(&raw[i],extra))return EIO;
+@@ -1151,7 +1159,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         for(int j=0;j<wl_ncap(w);j++) {
+             struct wl_native_note *n=WL_NN(w,j);
+             if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->identity>before ||   /* D301: when it was added */
+-               (n->filter!=EVFILT_READ && n->filter!=EVFILT_WRITE))continue;
++               !wl_filter_is_fd(n->filter))continue;
+             n->closed=1;closed=1;
+             static unsigned long long reports;unsigned long long reports_n;
+             if(getenv("DARLING_TRACE_KEVENT") && (reports_n=__frostline_diag_due(&reports,32)))
+@@ -1294,7 +1302,7 @@ static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata,int dis
+ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+-    int is_fd=(e->filter==EVFILT_READ || e->filter==EVFILT_WRITE);
++    int is_fd=wl_filter_is_fd(e->filter);
+     if((e->filter!=EVFILT_MACHPORT && e->filter!=EVFILT_TIMER && !is_fd) || e->xflags)return ENOTSUP;
+     if(e->filter==EVFILT_TIMER) {
+         /* Measured workloop timer subset: one-shot absolute Mach deadlines,
+@@ -1352,9 +1360,9 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+          * record is retired (darling_workloop_fd_closed); the gap is recorded,
+          * never fabricated. */
+         if(e->flags&EV_ONESHOT)return ENOTSUP;
+-        if(e->fflags&~NOTE_LOWAT)return ENOTSUP;
++        if(e->filter!=EVFILT_SOCK && (e->fflags&~NOTE_LOWAT))return ENOTSUP;   /* the socket filter's fflags name its events */
+         __atomic_store_n(&wl_fd_notes_seen,1,__ATOMIC_RELEASE);
+-        if((e->fflags&NOTE_LOWAT) && e->data!=1)return ENOTSUP;
++        if(e->filter!=EVFILT_SOCK && (e->fflags&NOTE_LOWAT) && e->data!=1)return ENOTSUP;
+         if(e->flags&EV_VANISHED) {
+             static unsigned long long vanished;unsigned long long vanished_n;
+             if(getenv("DARLING_TRACE_KEVENT") && (vanished_n=__frostline_diag_due(&vanished,32)))
+@@ -1713,8 +1721,7 @@ static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,in
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+     if(data_out || data_size)for(int i=0;i<nchanges;i++)
+         if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT &&
+-           input[i].filter!=EVFILT_TIMER && input[i].filter!=EVFILT_READ &&
+-           input[i].filter!=EVFILT_WRITE)return -ENOTSUP;
++           input[i].filter!=EVFILT_TIMER && !wl_filter_is_fd(input[i].filter))return -ENOTSUP;
+     /* A blocking registration is the final change, as in kevent_register's
+      * continuation path. Reject unsupported multi-wait batches before changes. */
+     for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
+@@ -1759,7 +1766,7 @@ retry_locked:
+     }
+     for(int i=0;i<nchanges;i++) {
+         int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
+-            input[i].filter==EVFILT_READ || input[i].filter==EVFILT_WRITE)?
++            wl_filter_is_fd(input[i].filter))?
+             wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err && input[i].filter==EVFILT_MACHPORT && (input[i].flags&EV_ADD)) {
+             /* Darling D181 (lab 3 v81): a refused Mach-port registration is what libdispatch turns into a DISCONNECTED
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+index 871867e..84cb08c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+@@ -19,8 +19,12 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+ // Must be included after strncpy
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sockutil.h>
++#include <darling/emulation/conversion/network/duct.h>
+ 
+-/* libkqueue (0164): re-arms read knotes parked while this socket had never connected; absent from the dyld variant. */
++/* libkqueue (0164, D389): looks at this socket's knotes again after connect() or shutdown(): read and write knotes parked while
++ * it had never connected are armed, EVFILT_SOCK knotes look at its state. Absent from the dyld variant. */
+ __attribute__((weak))
+ __attribute__((visibility("default")))
+ void kqueue_fd_connected(int fd) { (void) fd; }
+@@ -29,6 +33,24 @@ void kqueue_fd_connected(int fd) { (void) fd; }
+ extern int *__error(void);
+ #endif
+ 
++#define LINUX_F_GETFL 3
++#define LINUX_F_SETFL 4
++#define LINUX_O_NONBLOCK 0x800
++#ifndef LINUX_EAGAIN
++#define LINUX_EAGAIN 11
++#endif
++
++// Linux answers 0 once to a connect() after a non-blocking one has completed; XNU says EISCONN (soconnectlock()). Asked only of
++// a non-blocking TCP socket, so that a first connect() pays two system calls and a datagram socket may connect again.
++static int nonblocking_tcp_connected(int fd)
++{
++	struct linux_tcp_info info;
++	long flags = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFL, 0);
++
++	return flags >= 0 && (flags & LINUX_O_NONBLOCK) && linux_tcp_info(fd, &info) == 0 &&
++			(info.state == LINUX_TCP_ESTABLISHED || info.state == LINUX_TCP_CLOSE_WAIT);
++}
++
+ long sys_connect(int fd, const void* name, int socklen)
+ {
+ 	CANCELATION_POINT();
+@@ -48,19 +70,12 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	// DARLING workaround: Darwin clients on Darling-arm64 often set
+-	// O_NONBLOCK on the socket and then wait for connect completion via
+-	// Mach kqueue paths that Darling's kqueue plumbing doesn't yet wire
+-	// through to Linux socket-fd readiness events. Temporarily clear
+-	// O_NONBLOCK so the underlying Linux connect() blocks until the TCP
+-	// handshake completes, then restore the original flags. The caller
+-	// sees ret=0 instead of EINPROGRESS — close enough for the typical
+-	// "connect then send" sequence to work without polling.
+-	long flags = LINUX_SYSCALL(__NR_fcntl, fd, 3 /*F_GETFL*/, 0);
+-	int was_nonblock = (flags >= 0) && (flags & 0x800 /*O_NONBLOCK*/);
+-	if (was_nonblock) {
+-		LINUX_SYSCALL(__NR_fcntl, fd, 4 /*F_SETFL*/, flags & ~0x800L);
+-	}
++	// D389: a non-blocking connect() answers at once, as XNU's connectit() does: EINPROGRESS, then EALREADY while the attempt
++	// goes on and EISCONN once it stands. This used to clear O_NONBLOCK and wait here for the TCP handshake, because
++	// nothing told the program when a connection stood. EVFILT_SOCK, EVFILT_WRITE and EVFILT_READ do now, and
++	// Network.framework makes all connections of a program on one queue: an address that does not answer stopped them all.
++	if (fixed->linux_family != LINUX_PF_LOCAL && nonblocking_tcp_connected(fd))
++		return -EISCONN;
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, fixed, socklen }));
+@@ -68,11 +83,24 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 	ret = LINUX_SYSCALL(__NR_connect, fd, fixed, socklen);
+ #endif
+ 
+-	if (was_nonblock) {
+-		LINUX_SYSCALL(__NR_fcntl, fd, 4 /*F_SETFL*/, flags);  // restore O_NONBLOCK
++	// A unix socket is connected or refused at once on XNU. Linux says EAGAIN when the listener's queue is full; as before
++	// D389 this waits for room instead.
++	if (ret == -LINUX_EAGAIN && fixed->linux_family == LINUX_PF_LOCAL)
++	{
++		long flags = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFL, 0);
++		if (flags >= 0 && (flags & LINUX_O_NONBLOCK))
++		{
++			LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_SETFL, flags & ~LINUX_O_NONBLOCK);
++#ifdef __NR_socketcall
++			ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_CONNECT, ((long[6]) { fd, fixed, socklen }));
++#else
++			ret = LINUX_SYSCALL(__NR_connect, fd, fixed, socklen);
++#endif
++			LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_SETFL, flags);
++		}
+ 	}
+ 
+-	/* Frostline 0164: the socket is connected (or the attempt failed); read knotes parked because Linux reported
++	/* Frostline 0164: the socket is connected, connecting, or the attempt failed; knotes parked because Linux reported
+ 	 * EPOLLHUP for it while unconnected are registered again. errno is left as the connect left it. */
+ 	{
+ #ifndef VARIANT_DYLD
+@@ -87,6 +115,13 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	// D389: an attempt that failed, its error already reported by an event (which took it from Linux and holds it): XNU's
++	// tcp_usr_connect() gives that error, and clears it
++	if (ret == -ECONNABORTED && SOCKET_ERRORS_HELD()) {
++		int held = socket_error_take(fd, 0);
++		if (held != 0)
++			ret = -held;
++	}
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index 10ceabf..d816547 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -8,6 +8,7 @@
+ #include <darling/emulation/conversion/network/getsockopt.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+ 
+ __attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
+@@ -94,6 +95,8 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ 				int* err = (int*) optval;
+ 				if (err && *err)
+ 					*err = errno_linux_to_bsd(*err);
++				if (err && SOCKET_ERROR_OPT_HOOKED(*err))
++					*err = socket_error_take(fd, *err);   /* D389 */
+ 			}
+ 			else if (optname == BSD_SO_RCVTIMEO)
+ 			{
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
+index c629b4f..1093253 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
+ 
+ #include <stddef.h>
+@@ -49,6 +50,8 @@ long sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
+ 		if ((*socklen = sockaddr_fixup_from_linux(fixed, from, *socklen)) < 0)
+ 			ret = *socklen;
+ 	}
++	if (ret <= 0 && SOCKET_RECV_HOOKED(ret))
++		ret = socket_error_read(fd, ret, flags & BSD_MSG_PEEK, 1);   /* D389 */
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+index 898e07d..2666f24 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+@@ -1,6 +1,7 @@
+ #include <sys/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
+ 
+ #include <stddef.h>
+@@ -145,6 +146,9 @@ long sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+ 	if (lchdr != NULL)
+ 		free(lchdr);
+ 
++	if (ret <= 0 && SOCKET_RECV_HOOKED(ret))
++		ret = socket_error_read(socket, ret, flags & BSD_MSG_PEEK, 1);   /* D389 */
++
+ 	// __simple_printf("Returning %d\n", ret);
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index 7b5850f..d2cbf7b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -6,6 +6,7 @@
+ 
+ #include <stddef.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/network/duct.h>
+@@ -108,7 +109,7 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ #endif
+ 
+ 	if (ret < 0)
+-		ret = errno_linux_to_bsd(ret);
++		ret = SOCKET_SENT(socket, errno_linux_to_bsd(ret));
+ 
+ 	if (lchdr != NULL)
+ 		free(lchdr);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+index 96ffe3e..7976cf2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+@@ -4,6 +4,7 @@
+ #include <sys/errno.h>
+ #include <stddef.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/network/duct.h>
+@@ -62,7 +63,7 @@ long sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
+ #endif
+ 
+ 	if (ret < 0)
+-		ret = errno_linux_to_bsd(ret);
++		ret = SOCKET_SENT(fd, errno_linux_to_bsd(ret));
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/shutdown.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/shutdown.c
+index be2c749..7d1f4bc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/shutdown.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/shutdown.c
+@@ -5,6 +5,7 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ 
+ long sys_shutdown(int fd, int how)
+ {
+@@ -19,6 +20,11 @@ long sys_shutdown(int fd, int how)
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else if (socket_watchers != 0) {
++		/* D389: Linux wakes no one for a shutdown of sending alone */
++		socket_shutdown(fd, how);
++		kqueue_fd_connected(fd);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+index 6ee93ba..2568e8b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+@@ -4,6 +4,7 @@ void __lab3_rx_postfork(void);     /* Frostline D316 (dserver-rpc-defs.c) */
+ 
+ #include <_libkernel_init.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/signal/duct_signals.h>
+@@ -52,6 +53,8 @@ long sys_fork(void)
+ 
+ 		// lab 3 0255: the parent's deferred port-set extracts and timer records are not this process's
+ 		__lab3_0255_postfork();
++		// D389: a parent thread may have held the lock of the sockets' errors
++		socket_errors_atfork_child();
+ 		// Frostline D316: the parent's receive slots belong to threads this child does not have
+ 		__lab3_rx_postfork();
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+index f6e22c2..504287b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -1,5 +1,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -79,6 +80,10 @@ long sys_close_nocancel(int fd)
+ 		*errno_slot = saved_errno;
+ #endif
+ 	}
++	/* D389: the held error of its socket goes with it. After the knotes: a kevent() of another thread that looks at the
++	 * socket until then may hold its error again, and nobody would take that one. */
++	if (SOCKET_ENTRIES_USED())
++		socket_errors_close(fd);
+ 	ret = LINUX_SYSCALL1(__NR_close, fd);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+index 97b7a07..b2a4b78 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+@@ -1,5 +1,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup2.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/fcntl/fcntl.h>
+@@ -58,6 +59,8 @@ long dup2_internal(int fd_from, int fd_to)
+ 
+ long sys_dup2(int fd_from, int fd_to)
+ {
++	/* D389: the held error of the socket fd_to names goes with it, once the replacement worked */
++	unsigned long long replaced = SOCKET_ENTRIES_USED() && fd_from != fd_to ? socket_errors_cookie(fd_to) : 0;
+ 	long ret = dup2_internal(fd_from, fd_to);
+ 
+ 	if (ret >= 0 && fd_from != fd_to)
+@@ -79,6 +82,8 @@ long sys_dup2(int fd_from, int fd_to)
+ 			*errno_slot = saved_errno;
+ #endif
+ 		}
++		if (replaced != 0)
++			socket_errors_forget(replaced);   /* after the knotes, as in close() */
+ 		kqueue_dup(fd_from, fd_to);
+ 		darling_nosigpipe_dup(fd_from, fd_to);
+ 	}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+index 0278e76..33e994e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+@@ -1,6 +1,7 @@
+ #include <limits.h>
+ #include <sys/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -42,8 +43,10 @@ long sys_read_nocancel(int fd, void* mem, size_t len)
+ 			if (__real_ioctl(fd, LINUX_TCGETA, dummy) == 0) // "isatty(fd)"
+ 				return 0;
+ 		}
+-		return errno_linux_to_bsd(ret);
++		ret = errno_linux_to_bsd(ret);
+ 	}
++	if (ret <= 0 && SOCKET_READ_HOOKED(ret))
++		ret = socket_error_read(fd, ret, 0, socket_watchers != 0);   /* D389 */
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c
+index 0c9fa30..51ed5c7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readv.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -21,7 +22,9 @@ long sys_readv_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ 
+ 	ret = LINUX_SYSCALL3(__NR_readv, fd, iovp, len);
+ 	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++		ret = errno_linux_to_bsd(ret);
++	if (ret <= 0 && SOCKET_READ_HOOKED(ret))
++		ret = socket_error_read(fd, ret, 0, socket_watchers != 0);   /* D389 */
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+index ac81bab..a76a529 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+@@ -3,6 +3,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -51,13 +52,13 @@ long sys_write_nocancel(int fd, const void* mem, size_t len)
+ 		/* SO_NOSIGPIPE socket: write(2) == send(2) with no flags; add MSG_NOSIGNAL. */
+ 		ret = LINUX_SYSCALL(__NR_sendto, fd, mem, len, LINUX_MSG_NOSIGNAL, 0, 0);
+ 		if (ret != -LINUX_ENOTSOCK)
+-			return ret < 0 ? errno_linux_to_bsd(ret) : ret;
++			return ret < 0 ? SOCKET_SENT(fd, errno_linux_to_bsd(ret)) : ret;
+ 		darling_nosigpipe_forget(fd); /* stale link on a reused descriptor */
+ 	}
+ 
+ 	ret = LINUX_SYSCALL3(__NR_write, fd, mem, len);
+ 	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++		return SOCKET_SENT(fd, errno_linux_to_bsd(ret));
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+index c4addc3..d663bbb 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/writev.h>
+ 
++#include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -42,13 +43,13 @@ long sys_writev_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ 		lmsg.msg_iovlen = len;
+ 		ret = LINUX_SYSCALL(__NR_sendmsg, fd, &lmsg, LINUX_MSG_NOSIGNAL);
+ 		if (ret != -LINUX_ENOTSOCK)
+-			return ret < 0 ? errno_linux_to_bsd(ret) : ret;
++			return ret < 0 ? SOCKET_SENT(fd, errno_linux_to_bsd(ret)) : ret;
+ 		darling_nosigpipe_forget(fd); /* stale link on a reused descriptor */
+ 	}
+ 
+ 	ret = LINUX_SYSCALL3(__NR_writev, fd, iovp, len);
+ 	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++		return SOCKET_SENT(fd, errno_linux_to_bsd(ret));
+ 
+ 	return ret;
+ }

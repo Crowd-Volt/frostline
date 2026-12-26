@@ -226,7 +226,11 @@ def build_parser(
         )
         fwd.add_argument("--end", action="store_true", help="end the forward of PORT")
         fwd.add_argument("--as", dest="alias", help=argparse.SUPPRESS)
-        fwd.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
+        fwd.add_argument(
+            "--localhost",
+            action="store_true",
+            help="the running app reaches it at its own localhost:PORT too",
+        )
     if wanted("test"):
         tp = sub.add_parser(
             "test",

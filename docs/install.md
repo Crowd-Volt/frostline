@@ -160,7 +160,7 @@ frostline --version
   downloading it: [Bring your own runtime](#bring-your-own-runtime). An import-only kit always needs it on a fresh box.
 - **Tests:** add your Xcode's XCTest files in the same run with `--xctest-platform DIR` ([TESTING.md](../canon/docs/TESTING.md)).
 - **CI runners:** jobs that run as a system service (GitHub, GitLab, Jenkins agents) work as they are.
-- **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
+- **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). A second account can install for itself on the same machine. The two share one kit, so an install or an update by either asks both to end their devices first, and moves both cores to the new kit. Page merging (`--single-owner`) goes off then: it is for a machine that one person owns. For several people [a team box](team.md#make-a-team-box) is the better way: it shares out the devices and gives each person a port of their own. The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
 - **Coming from a release with the `frostline` service user (4.38 and older, one person's box):** run the new installer or `frostline update --from KIT` as the person who uses the box, with every device down (`frostline down --all`). The apps and their saved data are copied into your own state (the runtime is downloaded and sealed again for you, as on a fresh box); the old `/var/lib/frostline` and the service user are left untouched for you to delete once you have checked the move. A box with a `frostline-users` group (a 4.38 team install) is refused, changing nothing: install alpha-4.38.33 first (it moves the team to per-member cores), then this release. Going back below this release across the move is not supported.
 - Full install logs are written to `/var/log/frostline-install.log`.
 - **Install time depends on the disk more than the CPU**: [install timings](numbers.md#install), and [on older kits, by disk](numbers.md#install-on-older-kits).
@@ -221,10 +221,10 @@ core; THIRD-PARTY-NOTICES lists them). About the runtime it holds:
 - about 3,500 runtime paths, with sizes, modes and times, in the files that build our overlays. Their hashes are
   placeholders that setup fills in from your copy. So are the names of the trust store's 290 certificates, since each
   name is that file's SHA-256. A test fixture names 2,887 dyld shared cache image paths, 1,739 of them beyond those.
-- 305 single file-identity hashes of 50 Apple files, each file's exact set listed in
+- 296 single file-identity hashes of 51 Apple files, each file's exact set listed in
   `canon/stack/kit/import_only_allow.json`. Five are raw bytes in two Darling core binaries, compiled from Darling's
-  pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. The kit carries no
-  descriptor of a runtime it cannot import (iOS 27.2).
+  pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. One is in the
+  descriptor of iOS 27.2, which this kit can lay down as data but not start.
 - the identifiers our patches check before they adapt Apple code: 14 Mach-O UUIDs, symbols, offsets and about 0.3 KB of
   instruction-byte patterns.
 - identity values of seven simulated devices (`stack/devices/`), measured on Apple's simulator, and recorded test output
@@ -336,7 +336,7 @@ frostline update --from ./frostline-kit-NEW.tar --sha256 HEX
 frostline update --rollback                            # revert to the previous kit
 ```
 
-An update without enough free space is refused before anything changes: it names the space it needs (about 15 GB), the space there is, and the command that frees what Frostline keeps. Only the disk that holds `~/.local/state/frostline` is asked. Every launch asks to find 10 GB free there; under that, `frostline up` lists what can go by name and size, and `frostline gc --yes --free-to 12` removes it: old shared caches, and records of ended sessions. Neither the command nor a rollback needs free space itself.
+An update without enough free space is refused before anything changes: it names the space it needs (up to about 19 GB), the space there is, and the command that frees what Frostline keeps. Only the disk that holds `~/.local/state/frostline` is asked. Every launch asks to find 10 GB free there; under that, `frostline up` lists what can go by name and size, and names `frostline gc --free-to 12`. That lists old shared caches and records of ended sessions, removes nothing, and ends with the command that does. Neither the command nor a rollback needs free space itself.
 
 When something breaks:
 
@@ -356,7 +356,7 @@ On a one-person box, from the account Frostline was installed for:
 sudo bash /opt/frostline/install/install.sh --uninstall   # stops your devices, removes your Frostline user units
 ```
 
-It names what it leaves: the shared parts below. To remove those too (this deletes your apps and their saved data):
+It names what it leaves: the shared parts below. While another account has Frostline here, stop at this line: the rest is theirs too. To remove the shared parts as well (this deletes your apps and their saved data):
 
 ```sh
 # one unit per call: `systemctl disable` refuses a whole list when one name is missing (frostline-ksm: --single-owner only)

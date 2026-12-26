@@ -2,10 +2,13 @@ package service
 
 import (
 	"bytes"
+	"cmp"
+	"context"
 	"io"
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 )
@@ -110,5 +113,54 @@ func TestAHumanFailureIsAnsweredOnStderr(t *testing.T) {
 	server.answer(req, &out, said)
 	if stdout.Len() != 0 || stderr.String() != "frostline: no app is running\n" {
 		t.Fatalf("stdout %q, stderr %q", stdout.String(), stderr.String())
+	}
+}
+
+// How a call's time ended does not change an answer the caller already has: only a call without its whole, good answer is told so.
+func TestTheDeadlineDoesNotChangeAWholeAnswer(t *testing.T) {
+	t.Parallel()
+	late, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer stop()
+	<-late.Done()
+	for name, tc := range map[string]struct {
+		stdout string
+		output wire.OutputMode
+		reply  wire.ReplyMode
+		verb   Verb
+		native Native
+		out    Reply
+		whole  bool
+	}{
+		"ok, in one line":               {stdout: `{"cmd":"up","ok":true}` + "\n", output: wire.OutputJSON, whole: true},
+		"ok, not yet flushed":           {stdout: `{"ok":true}`, output: wire.OutputJSON, whole: true},
+		"a step, then ok":               {stdout: `{"step":1}` + "\n" + `{"ok":true}` + "\n", output: wire.OutputJSON, whole: true},
+		"ok, then a step without it":    {stdout: `{"ok":true}` + "\n" + `{"step":2}` + "\n", output: wire.OutputJSON},
+		"half a line":                   {stdout: `{"ok":true,"app":`, output: wire.OutputJSON},
+		"nothing":                       {output: wire.OutputJSON},
+		"an answer that is not ok":      {stdout: `{"ok":false}` + "\n", output: wire.OutputJSON},
+		"ok, but the call failed after": {stdout: `{"ok":true}` + "\n", output: wire.OutputJSON, out: Reply{Code: 8}},
+		"words for a person":            {stdout: "Settings is on screen\n", output: wire.OutputHuman, whole: true},
+		"no words for a person":         {output: wire.OutputHuman},
+		"records until the time ends":   {stdout: `{"ok":true}` + "\n", output: wire.OutputJSON, native: Native{Stream: true}},
+		"a typed result":                {reply: wire.ReplyTyped, out: Reply{Result: []byte(`{}`)}, whole: true},
+		"no typed result":               {reply: wire.ReplyTyped},
+		"a program that ended well":     {verb: Verb{Impl: ImplLegacy}, reply: wire.ReplyTyped, whole: true},
+		"a program that was stopped":    {verb: Verb{Impl: ImplLegacy}, reply: wire.ReplyTyped, out: Reply{Code: 143}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, req, _, _, said := answering(cmp.Or(tc.reply, wire.ReplyText), tc.output)
+			if said != nil {
+				_, _ = req.Stdout.Write([]byte(tc.stdout))
+			}
+			out := tc.out
+			out.Started = true
+			if got := answered(&tc.verb, tc.native, &out, said); got != tc.whole {
+				t.Fatalf("answered = %v, want %v", got, tc.whole)
+			}
+			if settled := server.settle(late, out, true); settled.Err == nil {
+				t.Fatal("a call without its answer is not told that its time ended")
+			}
+		})
 	}
 }

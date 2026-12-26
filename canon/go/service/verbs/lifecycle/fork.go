@@ -47,6 +47,8 @@ type Fork struct {
 	Up, Down service.Handler
 	// Records are the devices' session records (the parent's, and whether a fork name is free).
 	Records DownSessions
+	// Copies holds the parent's copy of its app until the fork has started from it (nil: nothing cleans up).
+	Copies ports.AppCopies
 	// DecodeUp and DecodeDown make the typed arguments of each fork's up and down.
 	DecodeUp, DecodeDown service.ArgsDecoder
 	// Owners is the account's agent session book as the core reads it, for a call's ctx (claims that still hold,
@@ -55,6 +57,8 @@ type Fork struct {
 	Owners func(ctx context.Context) SessionOwners
 	// OpenURL opens a deep link on a device; nil refuses --url.
 	OpenURL func(ctx context.Context, c *service.Request, device, url string) error
+	// FirstUp is closed when this core's first up has answered: what can wait for that waits (nil: it never does).
+	FirstUp <-chan struct{}
 	// Sleep waits (a test's returns at once).
 	Sleep func(ctx context.Context, d time.Duration) error
 	names namedLocks // one fork at a time to a target name, from its name check to its launch (REVIEW-2028b G3)
@@ -192,6 +196,16 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if app == "" || bundle == "" {
 		return refuse("no-session", "device "+parent+"'s record names no app to fork", "frostline --device "+parent+" status"), nil
 	}
+	own := recordedBuild(rec)
+	isOwn := own.filedIn(h.AppsDir)
+	if isOwn && h.Copies != nil {
+		letCopy, there := h.Copies.HoldCopy(ctx, own.Copy, own.Receipt)
+		if !there {
+			return refuse("not-found", "the build that device "+parent+" runs is not on this machine any more", "frostline --device NAME up "+
+				lifecycle.ShellQuote(app)+"   (what is filed under the name now)"), nil
+		}
+		defer letCopy()
+	}
 	if !h.mayFork(c, parent) { // DESIGN-multidev 4a.2: a person's device, or one no session owns, is not an agent's to copy
 		return refuse("permission", "an agent session forks only its own devices: "+parent+" is not agent session "+c.Session+"'s",
 			"fork a device this session started: d.fork()"), nil
@@ -244,7 +258,11 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
+	start := ctx
+	if isOwn { // the parent's very build, whatever is filed under its name now
+		start = startingOwn(ctx, &own)
+	}
+	out := h.launch(start, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
@@ -594,9 +612,9 @@ const forkRunMinutes = 11
 
 // AtStart is what a core that starts does, before it serves, for forks a core that ended may have left: it thaws a parent frozen
 // by a hold that core did not end and removes half-made fork copies (so no new hold can race either), then, in the background,
-// downs each agent session's run fork whose run has ended (or watches the run that still runs). Only the run a fork's launch
-// made is ever downed: a later device under the name, a person's, is not (REVIEW-2028b G2). A run fork of no session's, or one
-// whose launch never settled, ends by its up's --minutes.
+// looks for copies nothing wrote down some minutes after the first device is up, and downs each agent session's run fork whose run has ended (or
+// watches the run that still runs). Only the run a fork's launch made is ever downed: a later device under the name, a person's, is
+// not (REVIEW-2028b G2). A run fork of no session's, or one whose launch never settled, ends by its up's --minutes.
 func (h *Fork) AtStart(ctx context.Context) {
 	if n, err := h.Source.Recover(ctx); n > 0 || err != nil {
 		slog.Warn("fork: thawed devices a hold of an earlier core left frozen", "thawed", n, "err", err)
@@ -604,10 +622,31 @@ func (h *Fork) AtStart(ctx context.Context) {
 	if n, err := h.Saved.DropStages(ctx); n > 0 || err != nil {
 		slog.Warn("fork: removed half-made copies", "removed", n, "err", err)
 	}
+	go h.dropLost(ctx)
 	if h.Owners == nil {
 		return
 	}
 	go h.sweepRuns(ctx)
+}
+
+// lookAfter is how long the look for copies nothing wrote down waits after the first up has answered: an `up --no-wait` answers
+// before its app has started, and a second up often follows the first.
+const lookAfter = 5 * time.Minute
+
+// dropLost removes the half-made copies nothing wrote down, lookAfter the first up: nobody waits for it, and it reads every
+// device's folder.
+func (h *Fork) dropLost(ctx context.Context) {
+	select {
+	case <-h.FirstUp:
+	case <-ctx.Done():
+		return
+	}
+	if h.Sleep(ctx, lookAfter) != nil { // the core ends
+		return
+	}
+	if n, err := h.Saved.DropLostStages(ctx); n > 0 || (err != nil && ctx.Err() == nil) {
+		slog.Warn("fork: removed half-made copies nothing wrote down", "removed", n, "err", err)
+	}
 }
 
 // sweepRuns downs each session's run fork whose run has ended, or watches the run, from the claims that still hold.

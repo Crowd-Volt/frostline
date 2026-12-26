@@ -1,4 +1,4 @@
-"""The tools the test suites need that a bare Linux runner does not have: Go, node, the Code Mode worker, for the canon/ci
+"""The tools the test suites need that a bare Linux runner does not have: Go, node, for the canon/ci
 suite the Go gate's nilaway and the export's pinned gitleaks and trufflehog, for the review suite headless Chrome and the
 pinned CanvasKit, and, for the msl suite, the Metal shader compiler's tools built from this tree (its LLVM pass plugin, its diagnostics merger, and irtime
 on a host build of Indium with this tree's patch series).
@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -23,7 +24,6 @@ import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-WORKER_SOURCE = REPO / 'canon/stack/tools/goru-worker'
 NODE = '24.22.1'
 # The .tar.gz digests of https://nodejs.org/dist/v24.22.1/SHASUMS256.txt
 NODE_SUMS = {
@@ -40,10 +40,12 @@ CHROME_SHELL_SUMS = {
     'linux-amd64': '0809928b7d89fff5fbb0f135afd93b950be8d4260631eda83f9ab7bda23e5e2b',
 }
 CHROME_SHELL_DIRS = {'linux-arm64': 'linux-arm64', 'linux-amd64': 'linux64'}
-# the shell's shared libraries a bare Ubuntu runner may lack, and their packages (check-runner had neither of the last two, 12-17)
+# the shell's shared libraries a bare Ubuntu may lack, and their packages by Ubuntu 24.04's names. Whole: `wanting` asks for them before the
+# shell is there to ask itself (a clean machine lacked libatk, libatspi and libasound, which no message here could name, 2026-12-23)
 CHROME_PACKAGES = {'libnss3.so': 'libnss3', 'libnspr4.so': 'libnspr4', 'libdbus-1.so.3': 'libdbus-1-3',
                    'libxkbcommon.so.0': 'libxkbcommon0', 'libXcomposite.so.1': 'libxcomposite1', 'libXdamage.so.1': 'libxdamage1',
-                   'libXfixes.so.3': 'libxfixes3', 'libdrm.so.2': 'libdrm2', 'libXrandr.so.2': 'libxrandr2', 'libgbm.so.1': 'libgbm1'}
+                   'libXfixes.so.3': 'libxfixes3', 'libdrm.so.2': 'libdrm2', 'libXrandr.so.2': 'libxrandr2', 'libgbm.so.1': 'libgbm1',
+                   'libatk-1.0.so.0': 'libatk1.0-0t64', 'libatspi.so.0': 'libatspi2.0-0t64', 'libasound.so.2': 'libasound2t64'}
 # the CanvasKit live.py pins (review/live/live.py CANVASKIT_SHA256): our own Skia build, made as the kit build makes it
 # (canon/stack/kit/fetch_canvaskit.py --build: pinned Skia commit, emsdk and, on arm64, JRE) once per pin, and checked against
 # that file's FILES, which a test holds equal to live.py's pins and the page's review/live/scene/kitpins.js
@@ -67,9 +69,10 @@ STACK_SUITE = 'canon/stack/tools'
 INDIUM_URL = 'https://github.com/darlinghq/indium'
 INDIUM_BASE = '15e3a7ba071f2ffc4df542a6e7c76783fd350441'   # runtime/indium-metal/UPSTREAM.md
 LLVM = '19'
-# What the msl tests run: the LLVM 19 toolchain and development files, and spirv-val. The check runners have these packages; a box
-# without them cannot run the suite.
-MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+# What the msl tests run: the LLVM 19 toolchain and development files, spirv-val, and xxd for the translator's own programs. The check
+# runners have these packages; a box without them cannot run the suite.
+MSL_PACKAGES = f'clang-{LLVM} llvm-{LLVM}-dev libclang1-{LLVM} spirv-tools xxd cmake ninja-build libvulkan-dev mesa-vulkan-drivers'
+MSL_COMMANDS = (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'xxd', 'cmake', 'ninja', 'git')
 LAVAPIPE = Path('/usr/share/vulkan/icd.d/lvp_icd.json')   # Mesa's Vulkan driver for the CPU: test_kernel_values.py runs kernels on it
 # the suites given a tool of their own: a change to this file runs them whole (pr_check.py check_scope)
 TOOLED_SUITES = (CI_SUITE, REVIEW_SUITE, MSL_SUITE)
@@ -113,7 +116,7 @@ def chrome_libs(binary):
     lost = sorted({line.split()[0] for line in run.stdout.splitlines() if '=> not found' in line})
     if lost:
         packages = ' '.join(sorted({CHROME_PACKAGES.get(lib, '') for lib in lost} - {''}))
-        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y {packages})' if packages else ''))
+        raise Missing(f'headless Chrome needs {", ".join(lost)}' + (f' (get them: sudo apt-get install -y --no-install-recommends {packages})' if packages else ''))
     return binary
 
 
@@ -261,33 +264,6 @@ def hold(fd, lock):
     os.pwrite(fd, f'pid {os.getpid()} (since {time.strftime("%H:%M:%S")})'.encode(), 0)
 
 
-def worker(cache, go, env):
-    """The goru worker built from this tree, its digest pin and its probe binary -> the folder holding the three."""
-    key = hashlib.sha256(f'{go}\0'.encode() + b''.join(
-        p.name.encode() + b'\0' + p.read_bytes() + b'\0' for p in sorted(WORKER_SOURCE.iterdir()) if p.is_file())).hexdigest()[:16]
-    target = cache / f'goru-{key}'
-    if target.is_dir():
-        return mark_used(target)
-    print('PR-CHECK tools: build the Code Mode worker', flush=True)
-    with tempfile.TemporaryDirectory(prefix='.goru-', dir=cache) as tmp:
-        built = Path(tmp) / 'out'
-        built.mkdir()
-        run = subprocess.run(['bash', str(WORKER_SOURCE / 'build.sh'), str(built / 'frostline-goru')], timeout=900,
-                             capture_output=True, text=True, errors='replace',
-                             env=dict(env, FROSTLINE_GORU_TEST_BINARY=str(built / 'goru.test'),
-                                      PATH=str(go) + os.pathsep + env.get('PATH', ''), GOTOOLCHAIN='local'))
-        if run.returncode:
-            raise Missing('the Code Mode worker did not build: ' + run.stderr.strip()[-600:])
-        digest = hashlib.sha256((built / 'frostline-goru').read_bytes()).hexdigest()
-        (built / 'frostline-goru.sha256').write_text(digest + '\n')
-        try:
-            built.rename(target)   # whole or not at all: a check running beside this one never sees half of it
-        except OSError:
-            if not target.is_dir():
-                raise
-    return target
-
-
 def _run(argv, cwd=None, env=None, what=None, tree=False):
     """TREE: the step applies or builds this tree's own sources, so its failure is Broken (the tree), not Missing (the box)"""
     run = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, errors='replace', timeout=1800)
@@ -314,13 +290,16 @@ def indium_source(cache, env):
     return bare
 
 
+def msl_lacks():
+    return [t for t in MSL_COMMANDS if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
+
+
 def msl(cache, env):
-    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel.
+    """The msl suite's tools built from this tree -> the folder holding flmsl-plugin.so, merge-diagnostics, irtime and runkernel, and
+    indium/, the patched sources with the translator's own test programs (test_translator_programs.py builds three of them).
     Keyed by everything they are built from, so a change to the patch series, the plugin or the test programs rebuilds them."""
-    missing = [t for t in (f'clang++-{LLVM}', f'llvm-config-{LLVM}', f'opt-{LLVM}', 'spirv-val', 'cmake', 'ninja', 'git')
-               if not shutil.which(t)] + ([] if LAVAPIPE.is_file() else [str(LAVAPIPE)])
-    if missing:
-        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y {MSL_PACKAGES})')
+    if missing := msl_lacks():
+        raise Missing(f'{", ".join(missing)} (get it: sudo apt-get install -y --no-install-recommends {MSL_PACKAGES})')
     config = f'llvm-config-{LLVM}'
     msl_dir, tests = METAL / 'msl', METAL / 'msl/tests'
     patches = sorted((METAL / 'indium-patches').glob('*.patch'))
@@ -352,6 +331,8 @@ def msl(cache, env):
               f'-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-rpath,{target}'],
              env=build_env, what='cmake of Indium')
         _run(['ninja', '-C', str(build), '-j', jobs, 'indium', 'iridium'], env=build_env, what='the Indium build', tree=True)
+        for folder in ('include', 'private-include', 'src', 'test'):
+            shutil.copytree(src / folder, built / 'indium' / folder)
         include = ['-I', str(src / 'include'), '-I', str(src / 'private-include')]
         rpath = [f'-Wl,-rpath,{target}']   # where the libraries end up; libindium finds libiridium there by its own rpath
         for lib in ('libindium.so', 'libiridium.so'):
@@ -385,9 +366,41 @@ def export_scanners():
     return where
 
 
-def provide(env, suites=()):
-    """-> the test environment with the tools in it (the msl tools when SUITES has the msl suite). Raises Missing, or Broken when
-    this tree's own tool sources do not apply or build."""
+def system_libraries():
+    """the names of the shared libraries this machine's loader knows, or None where it keeps no list of them"""
+    try:
+        listed = subprocess.run([shutil.which('ldconfig') or '/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return {line.split()[0] for line in listed.stdout.splitlines() if ' => ' in line} or None
+
+
+def wanting(suites=()):
+    """[(what, its apt package)]: everything the tools of SUITES need of this machine and do not find. Nothing is fetched or built for
+    the answer, so a check names all of it in one line before its first download; `provide` still refuses each by itself."""
+    if platform.system() != 'Linux':
+        return []
+    lost = [] if shutil.which('bwrap') else [('bwrap', 'bubblewrap')]
+    if REVIEW_SUITE in suites and (here := system_libraries()) is not None:
+        lost += [(lib, package) for lib, package in CHROME_PACKAGES.items() if lib not in here]
+    if MSL_SUITE in suites and (missing := msl_lacks()):   # they come and go together: all of the packages, whichever is missing
+        lost += [(', '.join(missing), MSL_PACKAGES)]
+    return lost
+
+
+def asked(tool, suite, suites, files):
+    """whether a test of this run reads variable TOOL: SUITE runs whole, or one of its files that run does. FILES is {suite: [name]}, a list of
+    names or None, as pr_check's `tests` takes it. A test that asks in other words is given nothing, and its skip is no allowed one."""
+    names = files.get(suite) if isinstance(files, dict) else files
+    if suite not in suites or names is None:
+        return suite in suites
+    asks = re.compile(r"""environ(\.get\(|\[)['"]%s['"]""" % tool)
+    return any(path.stem in names and asks.search(path.read_text(errors='replace')) for path in (REPO / suite / 'tests').glob('test_*.py'))
+
+
+def provide(env, suites=(), files=None):
+    """-> the test environment with the tools in it (the msl tools when SUITES has the msl suite). FILES: the test files of them that run, when
+    not all do (`asked`). Raises Missing, or Broken when this tree's own tool sources do not apply or build."""
     if env.get(PROVIDED):
         return env
     what = 'Go'
@@ -402,20 +415,18 @@ def provide(env, suites=()):
         if STACK_SUITE in suites:   # canon/stack/kit/ours_sources.py's check applies the patch series to upstream Indium
             what = 'upstream Indium'
             out['FROSTLINE_TEST_INDIUM_GIT'] = str(indium_source(cache, env))
-        if CI_SUITE in suites:   # the Go gate's own binary, for the test that plants a nil dereference in each module it checks
+        # the Go gate's own binary, for the test that plants a nil dereference in each module it checks: 10 s, so not in every Python part
+        if asked('FROSTLINE_TEST_NILAWAY', CI_SUITE, suites, files):
             what = 'nilaway'
             out['FROSTLINE_TEST_NILAWAY'] = str(gate.install_nilaway(cache, gate.host_name(), dict(
                 env, PATH=str(go) + os.pathsep + env.get('PATH', os.defpath), GOTOOLCHAIN='local', GOENV='off', GOWORK='off')))
         if CI_SUITE in suites:   # the export's pinned gitleaks: test_secret_scan_workflow runs it on each named file's allowlist
             what = 'the pinned export scanners'
             out['FROSTLINE_EXPORT_SCANNERS'] = export_scanners()
-        if platform.system() == 'Linux':   # the worker's jail is Linux only
+        if platform.system() == 'Linux':
             what = 'bubblewrap (bwrap)'
             if not shutil.which('bwrap'):
                 raise Missing('install the bubblewrap package')
-            what = 'the Code Mode worker'
-            built = worker(cache, go, env)
-            out.update(FROSTLINE_TEST_GORU=str(built / 'frostline-goru'), FROSTLINE_TEST_GORU_PROBE=str(built / 'goru.test'))
             if REVIEW_SUITE in suites:   # review/tests/test_live.py loads the real CanvasKit under live.py's CSP in Chrome
                 what = 'headless Chrome'
                 out['FROSTLINE_CHROME'] = str(chrome_shell(cache, gate.host_name()))

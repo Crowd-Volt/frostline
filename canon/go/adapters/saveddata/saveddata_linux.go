@@ -642,7 +642,12 @@ func (d Data) CloneLive(ctx context.Context, req *ports.LiveClone) (ports.CloneR
 		limit = defaultLimit
 	}
 	parent, base := filepath.Dir(dst), filepath.Base(dst)
-	stage, previous := filepath.Join(parent, "."+base+".fork-new"), filepath.Join(parent, "."+base+".fork-old")
+	stage, previous := stageOf(dst), filepath.Join(parent, "."+base+".fork-old")
+	strike, noteErr := noteCopy(dst)
+	if noteErr != nil {
+		return ports.CloneReport{}, savedErr(&forkError{kind: kindCopyFailed, msg: noteErr.Error()})
+	}
+	defer strike()
 	defer func() {
 		if unix.Lstat(stage, &st) == nil {
 			_ = removeTree(stage)
@@ -670,6 +675,7 @@ func (d Data) CloneLive(ctx context.Context, req *ports.LiveClone) (ports.CloneR
 	if ctx.Err() != nil { // a copy that outlived its hold is torn: never published
 		return ports.CloneReport{}, timedOut
 	}
+	carryCaches(ctx, "", stage, limit, &report)
 	report.Method = "copy"
 	if report.CloneMode == "reflink" {
 		report.Method = "reflink"
@@ -702,50 +708,6 @@ type forkError struct {
 }
 
 func (e *forkError) Error() string { return e.msg }
-
-// DropStages implements ports.SavedData.
-func (d Data) DropStages(ctx context.Context) (int, error) {
-	keys, err := os.ReadDir(d.root())
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
-		return 0, fmt.Errorf("read the saved data: %w", err)
-	}
-	dropped := 0
-	var failed []error
-	for _, key := range keys {
-		if !key.IsDir() || strings.HasPrefix(key.Name(), ".") {
-			continue
-		}
-		folder := filepath.Join(d.root(), key.Name())
-		entries, readErr := os.ReadDir(folder)
-		if readErr != nil {
-			continue
-		}
-		for _, entry := range entries {
-			bundle, isStage := strings.CutSuffix(entry.Name(), ".fork-new")
-			if !isStage || !strings.HasPrefix(bundle, ".") || len(bundle) < 2 {
-				continue
-			}
-			release, lockErr := lockStore(ctx, filepath.Join(folder, bundle[1:]), false)
-			if lockErr != nil {
-				failed = append(failed, lockErr)
-				continue
-			}
-			var st unix.Stat_t
-			if stage := filepath.Join(folder, entry.Name()); unix.Lstat(stage, &st) == nil {
-				if rmErr := removeTree(stage); rmErr != nil {
-					failed = append(failed, rmErr)
-				} else {
-					dropped++
-				}
-			}
-			release()
-		}
-	}
-	return dropped, errors.Join(failed...)
-}
 
 // savedErr is a clone's failure as the CLI said it (frostline_core._clone_app_data).
 func savedErr(err error) error {
@@ -828,7 +790,12 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 		return ports.CloneReport{}, &forkError{kind: kindOccupied, msg: "the target already has saved data"}
 	}
 	parent, base := filepath.Dir(dst), filepath.Base(dst)
-	stage, previous := filepath.Join(parent, "."+base+".fork-new"), filepath.Join(parent, "."+base+".fork-old")
+	stage, previous := stageOf(dst), filepath.Join(parent, "."+base+".fork-old")
+	strike, noteErr := noteCopy(dst)
+	if noteErr != nil {
+		return ports.CloneReport{}, &forkError{kind: kindCopyFailed, msg: noteErr.Error()}
+	}
+	defer strike()
 	defer func() {
 		if unix.Lstat(stage, &st) == nil {
 			_ = removeTree(stage)
@@ -850,6 +817,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 		}
 		return ports.CloneReport{}, &forkError{kind: kindCopyFailed, msg: err.Error()}
 	}
+	carryCaches(ctx, src, stage, limit, &report)
 	report.Method = "copy"
 	if report.CloneMode == "reflink" {
 		report.Method = "reflink"

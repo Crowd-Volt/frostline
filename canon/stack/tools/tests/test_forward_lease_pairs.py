@@ -165,6 +165,11 @@ class Service(unittest.TestCase):
 
         cls.N = frostline_nsd
 
+    def setUp(self) -> None:  # a tick reads nothing of this machine's own service
+        copy = mock.patch.object(self.N, "RESOLVER_COPY", "/nonexistent/conf")
+        copy.start()
+        self.addCleanup(copy.stop)
+
     def test_the_service_asserts_the_guard_before_it_serves_anyone(self) -> None:
         order: list[str] = []
         N = self.N

@@ -80,7 +80,9 @@ class LaunchConfig:
 
 
 PROVIDER_ENTRYPOINT = Path(__file__).resolve()
-LAB_INPUTS = Path('~/work/ios-linux-lab').expanduser()   # the lab tree's inputs (an installed kit reads home/infra/ios-linux-lab)
+# The lab tree's inputs (an installed kit reads home/infra/ios-linux-lab). os.path's expanduser leaves the `~` for an account without a home;
+# Path's raises, and a device tree has no HOME and may not reach the service that knows the account (a socket in /run: homed, LDAP, AD).
+LAB_INPUTS = Path(os.path.expanduser('~/work/ios-linux-lab'))
 DEFAULT_CONFIG = LaunchConfig(PROVIDER_ENTRYPOINT.parent.parent, PROVIDER_ENTRYPOINT.parent.parent,
                               LAB_INPUTS, PROVIDER_ENTRYPOINT)
 APP_RECEIPT = '20890445808f029310d559c0592806deaf43236e344be2036db70fd5ca508716'
@@ -367,6 +369,9 @@ def _view_host_path(view, guest):
             if not p.is_symlink():
                 break
             t = os.readlink(p)
+            through = Path(os.path.normpath(p.parent / t)).parent
+            if through.parent == Path(view) / '.d':   # an escape through a folder link of the view (resource_view.FOLDERS)
+                t = os.readlink(through) + '/' + os.path.basename(t)
             if t.startswith('/Volumes/SystemRoot/'):
                 p = Path(t[len('/Volumes/SystemRoot'):])
             elif t.startswith('/'):
@@ -402,6 +407,20 @@ def prebuilt_unnorm_arg(a, roots):
     for root, mark in roots:
         a = a.replace(mark, root)
     return a
+
+
+# Pieces of linux-ui-observer that every process with an app's own code needs, with their compiler flags. A normal start has them in
+# LinuxUIObserver.dylib. The app under a UI test, Apple's view services and an app's extensions load no observer: there they are in
+# FrostlineHostedTree.dylib and FrostlineXPCServiceRole.dylib. An extension loads both, so each piece works once (first_copy.h).
+# canon/stack/runner/tests/test_app_code_pieces.py lists what the observer has besides, and why the others do without it.
+APP_CODE_PIECES = {'log_objects.m': ['-fobjc-arc', '-fblocks', '-O2'], 'swift_deadline.m': ['-fblocks', '-O0']}
+# Pieces for what a process shows or what a look reads of it: in FrostlineHostedTree.dylib only, which every process with a screen loads, an extension too.
+APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradient_space.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     # on a phone without Metal: Core Image on the CPU, large OpenGL textures, OpenGL at the edge of the screen
+                     'ci_context.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gl_clip_edge.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations'],
+                     'motion_sim.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-unused-parameter', '-DFROSTLINE_HOSTED_TREE=1']}   # there on in the app under a UI test only
 
 
 def observer_addition_sources(src):
@@ -629,18 +648,18 @@ def verify_app(app, receipt, anchor=None):
 # Manager registers one complete deferring category per client as PENDING (hid_rule_registration.inc).
 HID_SOURCE_PINS = {
     'hid_delivery.h': '7e8d09d84097157c4341a39dbb7ea78b2972bbdc9ec2717b86be8778bd453c6c',
-    'hid_delivery.m': '57172ec776ee45f1d9f3fc9d816a7d8fcb2f29cb18b030daafe7f8461e4ecbfa',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_delivery.m': '87add35903b04a2f7b96dde73466694779f261d29a53aa7bf2f14bc5296acedc',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
     'hid_rule_inspector.inc': '58cbf6a3eeb16f966cac907223f09293b7d0b6c93a20bc05fbe535cb459919e5',
     'pinned-getters.inc': '0f9b0ce5ab518c9ab97f5c6d18da908bc9257241e213f10d808a7e4e2d5cccbe',
     'hid_rule_registration.inc': 'c063cbf292a98f1a27cf1f209f3d1fb19f60eaac5e10c3f49a426099adeab48f',
     'hid_observer.h': '845d038798e4ba19850d30432a990c5eb0a10884fc22fb8b8a0e672b280d50a6',
-    'hid_observer.m': 'cd2b995acd2ecab93dad287f7b22c01811585529af79a435e826256c3df80e6a',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_observer.m': '850d54011efbf1e0514e67326f3266cda39c2bbd081635dad47fbcdfef883be7',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
 }
 
 
 KEYBOARD_SOURCE_PINS = {
     'keyboard_service.h': 'c289d3dd50e6323a38e20a8efc78842f5504f5d65609dffe8768369a5b4a00c0',
-    'keyboard_service.m': '3cf6aec4ad97fe1b9168557e2767a2e2a1b3144322f1d9c9909f1e0583f12593',   # lab 4 L4-0141 reopen (app-only)
+    'keyboard_service.m': '0bf3e9bd4d43f2eb51e2abe1feeea657dd45b1f51dba879473c65db281748edd',   # lab 4 L4-0141 reopen (app-only)
     'keyboard_store.h': '4f6f2602e819c7ccc433dd12ce0adba21932aef676cecfadf5a0e04c7430a8b5',
     'keyboard_store.c': '11c97179bfa901f49353ac7bffe555fd498755143ecb87564e14d6c167fd90a9',
 }
@@ -974,15 +993,20 @@ def stage_reap_save(control, generation, proc, gen):
 
 def _load_watch_module():
     """Load canon/stack/tools/frostline_watch.py (repo or installed kit layout), or None."""
+    return _load_tool('frostline_watch')
+
+
+def _load_tool(name):
+    """Load canon/stack/tools/NAME.py (repo or installed kit layout), or None."""
     here = PROVIDER_ENTRYPOINT.parent   # #1085 removed the module-level HERE; #1102's loader reads the provider file's own folder
-    cands = [here.parents[1] / 'canon/stack/tools/frostline_watch.py',
-             here.parents[2] / 'stack/tools/frostline_watch.py']
+    cands = [here.parents[1] / 'canon/stack/tools' / (name + '.py'),
+             here.parents[2] / 'stack/tools' / (name + '.py')]
     if os.environ.get('FROSTLINE_HOME'):
-        cands.insert(0, Path(os.environ['FROSTLINE_HOME']) / 'stack/tools/frostline_watch.py')
+        cands.insert(0, Path(os.environ['FROSTLINE_HOME']) / 'stack/tools' / (name + '.py'))
     for p in cands:
         if p.is_file():
             try:
-                spec = importlib.util.spec_from_file_location('frostline_watch_runner', p)
+                spec = importlib.util.spec_from_file_location(name + '_runner', p)
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 return mod
@@ -1209,6 +1233,7 @@ def app_only_start(prefix, relaunch, dev_app, dev_exe, record, root, source_root
         if str(Path(body['app']).resolve()) != str(Path(dev_app).resolve() if dev_app else ''):
             return 'refused: the build is not in the path this generation runs (%s)' % dev_app, None
         app, rc_new = relaunch_app_verify(body, record)
+        icons_other_app(record, prefix)   # a build a person made, before the request that starts it
     for name in ('app-only.req', 'app-only.taken'):
         with contextlib.suppress(OSError):
             guest_unlink(guest_root(prefix), fr / name)
@@ -1473,6 +1498,14 @@ def standby_reset_frames(prefix, seeded):
     for name, data in seeded.items():
         guest_write(guest_root(prefix), frames / name, data)
 STANDBY_HOME_JOBS = {'securityd', 'trustd', 'containermanagerd'}
+
+
+def jobs_started_again(standby_claim, trustd):
+    """The daemons that come back when they have ended, as launchd brings them back (launcher.c, LINUX_DISPLAY_JOB_RELAUNCH_TAGS): after a clean
+    end the next lookup or message starts them. trustd is one on every phone that has it. When it finds its list of revoked certificates
+    damaged it leaves a mark and ends, with status 0, to make a new list at its next start; without that start every secure connection of
+    the phone failed from then on (MEASURED). A claim from the warm pool stops the daemons that hold the home itself."""
+    return sorted((STANDBY_HOME_JOBS | {'containermanagerd_system'} if standby_claim else set()) | ({'trustd'} if trustd else set()))
 
 
 def standby_home_handles(pid, users):
@@ -2856,15 +2889,16 @@ _ORIENTATIONS = {'UIInterfaceOrientationPortrait': 1, 'UIInterfaceOrientationPor
 _LAUNCH_PREFERENCE = (1, 3, 4, 2)  # C98: Portrait, LandscapeRight (3), LandscapeLeft (4)
 
 
-def launch_orientation(app, override=''):
-    """The interface orientation the scene is granted at launch, from the app's Info.plist (iPhone key first)."""
+def launch_orientation(app, override='', idiom='phone'):
+    """The interface orientation the scene is granted at launch, from the app's Info.plist (the device's own key first)."""
     if override == 'portrait':
         return {'orientation': 1, 'source': 'FROSTLINE_LAUNCH_ORIENTATION=portrait'}
     try:
         info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
     except Exception:
         return {'orientation': 1, 'source': 'no readable Info.plist'}
-    key = next((k for k in ('UISupportedInterfaceOrientations~iphone', 'UISupportedInterfaceOrientations') if isinstance(info.get(k), list)), None)
+    own = 'UISupportedInterfaceOrientations~' + {'pad': 'ipad'}.get(idiom, 'iphone')
+    key = next((k for k in (own, 'UISupportedInterfaceOrientations') if isinstance(info.get(k), list)), None)
     listed = [_ORIENTATIONS[o] for o in (info.get(key) or []) if o in _ORIENTATIONS]
     if not listed:
         return {'orientation': 1, 'source': (key or 'UISupportedInterfaceOrientations') + ' empty or absent'}
@@ -3053,11 +3087,242 @@ class HomeFolders:
         return self.open[-1]
 
 
-def app_data_restore(users, store, seeded, prefix, *, staged=False):
+# The runtime's drawn icons. The icon service (iconservicesagent) keeps every icon it drew in ICON_FOLDER, found again by bundle id, size,
+# scale and look, and goes on from that folder at its next start (job_identity.c gives it the two answers it asks for first). So the pictures
+# a phone drew while only the runtime's own app (Settings) ran in it are kept once for the runtime and handed to every phone that starts such
+# an app: Settings has its icons in the first picture, where it showed grey squares for about ten seconds (MEASURED iOS 26.5).
+# - The folder of an app's own saved home never comes back (app_data_restore): the service does not notice a new build of an app, and with the
+#   folder kept it showed the old build's icon for good (MEASURED: red, then a blue build: red in 4 of 4 pictures; without it blue at once).
+# - A set holds only what a phone drew that ran no other app and no tool of a person's, and only such phones get it: no app's picture
+#   reaches another phone.
+# - The service starts again within a phone too, after a minute without a question: it keeps the folder over that only while ICON_OWN_APPS is
+#   there. It goes before another app comes (icons_other_app), and a phone that starts with a person's app never has it.
+# - One set per runtime, drawing layer (a mended layer draws anew), scale, look and language (the service throws away a folder of another
+#   one). A phone starts from the set and hands back that and what it drew itself; of two phones at once the one with more pictures stays.
+# - A set is read back whole and by its digests, under a lock: one that a power cut left half written is thrown away and drawn again.
+ICON_GROUP = Path('Containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache')
+ICON_FOLDER = ICON_GROUP / 'Library/Caches/com.apple.IconsCache'
+ICON_OWN_APPS = '.frostline-own-apps'   # at the phone's root (job_identity.c FL_OWN_APPS)
+ICON_UUID = '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'
+ICON_INDEX = {'store.index', 'store-source-registry.map', '__cache_info__'}
+ICON_FILE = re.compile(ICON_UUID + r'\.isdata|store\.index|store-source-registry\.map|__cache_info__')
+ICON_FILES_MAX, ICON_BYTES_MAX, ICON_NOTE_MAX = 1024, 64 << 20, 64 << 10   # Settings' first screen: 16 files, 2.4 MB (MEASURED)
+# the service needs about 7 s from the app's first picture to its own first one, then 2 to 8 s for 13 (MEASURED, 8 processors)
+ICON_PAUSE_S, ICON_END_S, ICON_WAIT_S, ICON_LOCK_S = 1.5, 10.0, 60.0, 1.0
+
+
+def runtime_app(receipt, base_layer):
+    """True when the app of RECEIPT is one of the runtime's own (BASE_LAYER): the same files, links and folders, byte for byte, and no other"""
+    def same(p, e):
+        return sha(p) == e['sha256'] if 'sha256' in e else os.readlink(p) == e['target'] if 'target' in e else p.is_dir()
+    try:
+        own = Path(base_layer) / 'RuntimeRoot/Applications' / receipt['app_name']
+        have = {e['path']: e for e in receipt['entries']}
+        return receipt['executable'] in have and have.keys() == {str(p.relative_to(own)) for p in own.rglob('*')} and all(
+            same(own / name, e) for name, e in have.items())
+    except (OSError, KeyError, TypeError):
+        return False
+
+
+def runtime_build(base_layer):
+    return plistlib.loads((Path(base_layer) / 'RuntimeRoot/System/Library/CoreServices/SystemVersion.plist').read_bytes()).get('ProductBuildVersion')
+
+
+def icon_set(args, record, receipt):
+    """{'set': the name of this launch's set, 'of': what it stands for}, or None: no --icon-sets, a test, an app that is not the runtime's
+    own, or an icon service without its drawing layer"""
+    layer = record.get('daemon_indium_metal')
+    if (not getattr(args, 'icon_sets', None) or getattr(args, 'xct', None) or not layer or fl_switch('FROSTLINE_ICON_SET') == '0'
+            or not runtime_app(receipt, args.runtime_base_layer)):
+        return None
+    of = {'schema': 'icon-set/1', 'runtime': args.runtime_base_layer_receipt, 'layer': {k: v for k, v in layer.items() if k not in ('scope', 'env')},
+          'scale': args.screen_scale, 'look': args.user_interface_style or 'light', 'language': args.device_language}
+    return {'set': hashlib.sha256(json.dumps(of, sort_keys=True).encode()).hexdigest()[:24], 'of': of}
+
+
+@contextmanager
+def icon_sets_lock(root, wait_s=0.0):
+    """one phone at a time: a set is read or written in some milliseconds. BlockingIOError when another holds it for longer than WAIT_S (a
+    runner that was stopped there): no launch waits for a cache"""
+    end = time.monotonic() + wait_s
+    with open(Path(root) / '.lock', 'a') as f:
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise
+            time.sleep(0.02)
+        yield
+
+
+def icon_set_doc(cdir):
+    """the set's complete.json, or None when there is no whole set"""
+    try:
+        doc = json.loads((cdir / 'complete.json').read_text())
+        return doc if re.fullmatch(ICON_UUID, doc['folder']) and all(ICON_FILE.fullmatch(n) for n in doc['files']) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def icons_start(args, record, receipt, prefix, home):
+    """a launch of the app of RECEIPT starts in HOME: with the runtime's drawn icons when it takes part (icon_set). Never fails a launch."""
+    try:
+        if icons := icon_set(args, record, receipt):
+            guest_write(guest_root(prefix), Path(prefix) / ICON_OWN_APPS, '')
+            record['icons'] = {**icon_set_place(prefix, home, args.icon_sets, icons), 'since': time.monotonic()}
+    except Exception as error:   # noqa: BLE001 - a cache only
+        record['icons_error'] = repr(error)[:300]
+
+
+def icons_other_app(record, prefix, receipt=None, base_layer=None):
+    """another app takes the place of the one that ran: before the phone knows it, and before anything starts it. Unless its RECEIPT says that
+    it is surely the runtime's own (BASE_LAYER), the icon service keeps nothing over its next start, whatever RECORD says, and nothing of this
+    phone goes to the set any more. An error when ICON_OWN_APPS is still there: then that app must not start."""
+    if receipt and runtime_app(receipt, base_layer):
+        return
+    own = Path(prefix) / ICON_OWN_APPS
+    for remove in (guest_unlink, guest_rmtree):   # the guest may have put a folder there
+        with contextlib.suppress(OSError):
+            remove(guest_root(prefix), own)
+    if record.get('icons'):
+        record['icons'].update(other_app=True, done=True)
+    if os.path.lexists(own):
+        raise RuntimeError('%s could not be removed: the icon service would go on showing old icons' % own)
+
+
+def icons_due(record, generation):
+    """the runner looks at this phone's icons again (icons_look): it takes part, runs its first app and may still draw"""
+    return generation == 1 and bool(record.get('icons')) and not record['icons'].get('done')
+
+
+def icons_look(args, record, prefix, home):
+    """one look at what the phone's icon service has drawn: with a picture newer than the last one kept, all go to the set as soon as the
+    service pauses, and the looks end when nothing came for a while. Pauses of seconds lie between its pictures (MEASURED), so one pause is
+    not the end. -> True when the record changed. Never fails a launch."""
+    icons, last = record['icons'], 0
+    with contextlib.suppress(OSError), ExitStack() as fds:
+        d, _ = icon_folder(prefix, home)
+        fds.callback(os.close, d)
+        last = max((os.stat(n, dir_fd=d, follow_symlinks=False).st_mtime for n in os.listdir(d) if n.endswith('.isdata')), default=0)
+    age, quiet = time.monotonic() - icons['since'], time.time() - last if last else 0.0
+    changed = last > icons['last'] and quiet >= ICON_PAUSE_S
+    if changed:
+        kept = icon_set_keep(prefix, home, args.icon_sets, icons, args.runtime_base_layer)
+        icons.update(kept or {}, last=last if kept else icons['last'])   # None: another phone has the sets just now, so again at the next look
+    if age >= ICON_WAIT_S or age >= 20 and quiet >= ICON_END_S:
+        icons['done'] = changed = True
+    return changed
+
+
+def icon_folder(prefix, home):
+    """(fd, name) of the icon service's one folder of pictures in the device's HOME; OSError when there is none, or more than one"""
+    base = Path(home) / ICON_FOLDER
+    d = guest_dir(guest_root(prefix), base)
+    try:
+        found = [n for n in os.listdir(d) if re.fullmatch(ICON_UUID, n)]
+    finally:
+        os.close(d)
+    if len(found) != 1:
+        raise OSError(errno.ENOENT, '%d folders of pictures' % len(found), str(ICON_FOLDER))
+    return guest_dir(guest_root(prefix), base / found[0]), found[0]
+
+
+def icon_set_place(prefix, home, root, icons):
+    """put the set ICONS (icon_set) of the folder ROOT into the device's HOME, before any process of the device can look there.
+    -> ICONS and what was done, for the record; icons_look and icon_set_keep take it"""
+    t0, out, anchor, cdir = time.monotonic(), {**icons, 'placed': 0, 'last': 0}, guest_root(prefix), Path(root) / icons['set']
+    try:
+        with icon_sets_lock(cdir.parent, ICON_LOCK_S):
+            if not cdir.exists():
+                return {**out, 'why': 'no set yet'}
+            doc, files = icon_set_doc(cdir), {}
+            with contextlib.suppress(OSError):   # missing or not to be read: not whole
+                files = {name: (cdir / name).read_bytes() for name in doc['files']} if doc else {}
+            if not files or any(hashlib.sha256(files[name]).hexdigest() != digest for name, digest in doc['files'].items()):
+                lsd_store_drop(cdir)
+                return {**out, 'why': 'the set was not whole: thrown away'}
+            os.utime(cdir / 'complete.json')   # used now (frostline_gc.retire_icon_sets)
+        for name, data in files.items():
+            guest_write(anchor, Path(home) / ICON_FOLDER / doc['folder'] / name, data, mode=0o600, parents=True)
+        # without this file the folder's manager (containermanagerd) makes the whole folder anew, empty (MEASURED)
+        guest_write(anchor, Path(home) / ICON_GROUP / '.com.apple.mobile_container_manager.metadata.plist', plistlib.dumps({
+            'MCMMetadataIdentifier': ICON_GROUP.name, 'MCMMetadataContentClass': 13, 'MCMMetadataSchemaVersion': 1,
+            'MCMMetadataUUID': str(uuid.uuid4()).upper(), 'MCMMetadataInfo': {}}, fmt=plistlib.FMT_BINARY))
+        return {**out, 'placed': sum(n.endswith('.isdata') for n in files), 'last': time.time(), 'seconds': round(time.monotonic() - t0, 3)}
+    except OSError as error:
+        with contextlib.suppress(OSError):
+            guest_rmtree(anchor, Path(home) / ICON_GROUP)
+        return {**out, 'why': repr(error)[:200]}
+
+
+def icon_set_keep(prefix, home, root, icons, base_layer):
+    """what the device's icon service holds becomes the set ICONS (icon_set_place's record) when it is more than the set, or when the service
+    threw away the set it was given. A copy taken while the service draws may miss a picture its index names: the next phone draws that one
+    again (MEASURED). Read through the guest helpers: regular files by their names, bounded, before the lock is taken. Never fails a launch.
+    -> what to add to ICONS, None when another phone has the sets"""
+    of, cdir = icons['of'], Path(root) / icons['set']
+    tmp = cdir.parent / ('.%s.%s' % (cdir.name, os.urandom(6).hex()))
+    try:
+        with ExitStack() as undo:
+            undo.callback(shutil.rmtree, tmp, ignore_errors=True)
+            d, folder = icon_folder(prefix, home)
+            undo.callback(os.close, d)
+            names = sorted(n for n in os.listdir(d) if ICON_FILE.fullmatch(n))
+            if len(names) > ICON_FILES_MAX:
+                return {'kept': 'no: more than %d files' % ICON_FILES_MAX}
+            files, left = {}, ICON_BYTES_MAX
+            for name in names:
+                fd, st = guest_open(d, name, name)
+                with open(fd, 'rb') as src:
+                    left -= st.st_size
+                    if left < 0 or name == '__cache_info__' and st.st_size > ICON_NOTE_MAX:
+                        return {'kept': 'no: %s is too large' % name}
+                    files[name] = src.read(st.st_size)
+            if os.path.lexists(guest_root(prefix) / 'exec'):   # asked after the read: exec_scratch makes it before a person's tool starts here
+                return {'kept': "no: a person's tool ran in this phone"}
+            drawn = {n for n in files if n.endswith('.isdata')}
+            if not ICON_INDEX.issubset(files):
+                return {'kept': 'no: without ' + ', '.join(sorted(ICON_INDEX.difference(files)))}
+            if plistlib.loads(files['__cache_info__']).get('ProductBuildVersion') != runtime_build(base_layer):
+                return {'kept': 'no: drawn by another build'}
+            undo.enter_context(icon_sets_lock(cdir.parent))
+            have = {n for n in (icon_set_doc(cdir) or {'files': {}})['files'] if n.endswith('.isdata')}
+            if not drawn or len(drawn) <= len(have) and not (icons.get('placed') and drawn.isdisjoint(have)):
+                return {'kept': 'no: nothing new'}
+            tmp.mkdir()
+            for name, data in files.items():
+                (tmp / name).write_bytes(data)
+            (tmp / 'complete.json').write_text(json.dumps({'of': of, 'folder': folder, 'files': {
+                name: hashlib.sha256(data).hexdigest() for name, data in files.items()}}))
+            lsd_store_drop(cdir)
+            os.rename(tmp, cdir)
+            icon_sets_retire(cdir.parent, of)
+            return {'kept': 'yes'}
+    except BlockingIOError:
+        return None
+    except Exception as error:   # noqa: BLE001 - guest bytes and a cache only
+        return {'kept': 'no: ' + repr(error)[:200]}
+
+
+def icon_sets_retire(root, of):
+    """throw away the sets another drawing layer drew for the runtime of the set OF, and what a killed save left (the caller holds the lock)"""
+    for cdir in [p for p in Path(root).iterdir() if p.is_dir()]:
+        doc = icon_set_doc(cdir)
+        with contextlib.suppress(KeyError, TypeError):
+            if not cdir.name.startswith('.') and doc and (doc['of']['runtime'] != of['runtime'] or doc['of']['layer'] == of['layer']):
+                continue
+        lsd_store_drop(cdir)
+
+
+def app_data_restore(users, store, seeded, prefix, *, staged=False, held=()):
     """canon4.25 goal 1 (root's rule: app data persists as on the simulator): copy the saved home (<store>/home) over the
     launch-seeded application home. Files the launch seeds (device preferences, trust store) keep the seed's bytes; tmp/ starts
-    empty, as CoreSimulator clears it. Refused (and the save at the end refused too, so nothing is lost) when the saved tree does
-    not fit the prefix with 64 MiB to spare. Writes PREFIX/.frostline-appdata.json, which run.sh's save reads."""
+    empty, as CoreSimulator clears it, and the icon service's folder stays away (ICON_GROUP).
+    Refused (and the save at the end refused too, so nothing is lost) when the saved tree does
+    not fit the prefix with 64 MiB to spare. Writes PREFIX/.frostline-appdata.json, which run.sh's save reads. What a home saved
+    before still has of the caches in the folders HELD (hold_caches: already there, on disk) is left out, trustd's `private` is not."""
     t0 = time.monotonic()
     home = store / 'home'
     if not home.is_dir() and (store / 'home.old').is_dir():
@@ -3067,7 +3332,9 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False):
         entries, need = [], 0
         for p in sorted(home.rglob('*')):
             rel = p.relative_to(home)
-            if rel.parts[0] == 'tmp' or rel.parts[0].startswith('.frostline'):
+            if rel.parts[0] == 'tmp' or rel.parts[0].startswith('.frostline') or rel.is_relative_to(ICON_GROUP):
+                continue
+            if any(rel != h and rel.is_relative_to(h) and not rel.is_relative_to(h / 'private') for h in held):
                 continue
             if p.is_symlink() or p.is_dir() or p.is_file():
                 entries.append((p, rel))
@@ -3159,6 +3426,11 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False):
 APP_GEO_CACHE = 'geo-cache'   # tools/appdata.py GEO_CACHE
 DEVICE_CACHES = {'GeoServices': Path('Library/Caches/GeoServices'), 'geod': Path('Library/Caches/com.apple.geod'),
                  'trustd': Path('private/var/protected/trustd')}
+# What of them the phone's daemons use on disk, where the app's store keeps it, not from a copy in the phone's memory (hold_caches): the
+# folder below APP_GEO_CACHE, the folder in the home, and the supervisor's name for it (tools/frostline_mount.py HELD_CACHES).
+HELD_CACHES = {'trustd': (Path('trustd'), DEVICE_CACHES['trustd'], 'trustd'),
+               'GeoServices': (Path('GeoServices/Resources'), DEVICE_CACHES['GeoServices'] / 'Resources', 'maps')}
+SET_ASIDE = '.cache-aside-'   # STORE/SET_ASIDE<random>: a kept cache that was not sound and too much to empty before a start (empty_set_aside)
 # cv-flake-01 / SEC-geocache: the device caches are small (valid.sqlite3 ~39 MB, geod resources ~100 MB). A single merge never
 # reads one file over DEVICE_CACHE_MAX_FILE nor copies more than DEVICE_CACHE_MAX_BYTES in total, so a guest cannot stall the
 # runner's 15 s save loop (or fill STATE) with a huge or sparse cache file; anything larger is simply left out of the cache.
@@ -3168,6 +3440,8 @@ DEVICE_CACHE_MAX_DEPTH = 24          # cache trees are shallow; do not descend p
 DEVICE_CACHE_MAX_SECONDS = 5.0       # wall seconds per merge call; whatever is left syncs on the next save
 DEVICE_CACHE_QUOTA = 1 << 30         # bytes a device's own cache (STATE side) holds at most, every key together (~150 MB real)
 DEVICE_CACHE_ENTRY = 4096            # what one file or directory costs at least: empty entries are not free (inodes, blocks)
+DEVICE_CACHE_MAX_FILES = 10_000      # files and folders a held cache is looked through for before a start (a real one has under 200)
+PARKED_CACHE_LOOK_S = (15.0, 300.0)  # when a parked runner's worker first looks for a change to save: doubled by every save it woke for
 
 
 def _stat_at(dir_fd, name):
@@ -3175,6 +3449,10 @@ def _stat_at(dir_fd, name):
         return os.stat(name, dir_fd=dir_fd, follow_symlinks=False) if dir_fd is not None else os.lstat(name)
     except OSError:
         return None
+
+
+def _same_entry(a, b):
+    return a is not None and b is not None and os.path.samestat(a, b)
 
 
 def _sig(st):   # what a torn copy changes: inode, size, mtime, ctime (the guest cannot set ctime back)
@@ -3185,12 +3463,23 @@ def _cost(st):   # what a file takes from the quota: one entry and its blocks; a
     return DEVICE_CACHE_ENTRY * (1 - -st.st_size // DEVICE_CACHE_ENTRY) if st else 0
 
 
-def _cache_use(top, deadline):   # STATE is the box's own; a walk the call's deadline cuts counts as full
+def _cache_use(top, deadline):
+    """what the caches in TOP take. A walk the DEADLINE cuts counts as full; so does a folder that cannot be looked into, which a phone
+    may have made in a held cache: one closed to this account, or behind more letters than a path may have"""
     use = 0
-    for d, dirs, files in os.walk(top):
+
+    def unread(error):
+        nonlocal use
+        if not isinstance(error, FileNotFoundError):
+            use = DEVICE_CACHE_QUOTA + 1
+    for d, dirs, files in os.walk(top, onerror=unread):
         if time.monotonic() > deadline:
             return float('inf')
-        use += DEVICE_CACHE_ENTRY * len(dirs) + sum(_cost(_stat_at(None, os.path.join(d, f))) for f in files)
+        use += DEVICE_CACHE_ENTRY * len(dirs)
+        for f in files:
+            use += _cost(_stat_at(None, os.path.join(d, f)))
+            if use > DEVICE_CACHE_QUOTA:   # full, however much more there is
+                return use
     return use
 
 
@@ -3240,20 +3529,24 @@ def device_cache_merge(src_fd, dst_fd, state):
     the count. geo_caches opens the guest-writable side with every component O_NOFOLLOW, so no guest-planted link, at any level, is
     followed in either direction. `state` {'budget', 'deadline'} is shared across the whole geo_caches call so the three keys
     together, not each, are bounded in bytes read and wall time: a guest cannot keep the inline runner loop busy; state['room']
-    is what the destination may still grow by (DEVICE_CACHE_QUOTA on the save into STATE)."""
+    is what the destination may still grow by (DEVICE_CACHE_QUOTA on the save into STATE). state['left'] is set when something
+    waits for the next save: a file written just now or changed under the copy, or all there was no time or budget for."""
     n = 0
     for dirpath, dirnames, filenames, sfd in os.fwalk(dir_fd=src_fd):
         if state['budget'] <= 0 or time.monotonic() > state['deadline']:
+            state['left'] = True
             return n   # checked per directory too, so a wide tree of empty directories cannot stall the walk
         rel = '' if dirpath == '.' else dirpath[2:] if dirpath.startswith('./') else dirpath
         if rel == '':
-            dirnames[:] = [d for d in dirnames if d != 'private']   # trustd user trust store, not a cache
+            dirnames[:] = [d for d in dirnames if d != 'private'   # trustd user trust store, not a cache
+                           and not _same_entry(_stat_at(sfd, d), _stat_at(dst_fd, d))]   # one folder on both sides: held (hold_caches)
         if (rel.count(os.sep) + 1 if rel else 0) >= DEVICE_CACHE_MAX_DEPTH:
             dirnames[:] = []   # do not descend past the depth cap: a guest cannot make a deep tree stall or crash (RecursionError) the walk
         ddir, ddir_owned = None, False
         try:
             for name in filenames:
                 if state['budget'] <= 0 or time.monotonic() > state['deadline']:
+                    state['left'] = True
                     return n   # a merge call does strictly bounded work; whatever is left syncs on the next save
                 if name.endswith(('-wal', '-shm', '-journal')) or '.new-' in name or '.bak-' in name:
                     continue
@@ -3273,6 +3566,7 @@ def device_cache_merge(src_fd, dst_fd, state):
                         continue
                     new = max(st.st_mtime, wal.st_mtime if wal else st.st_mtime)
                     if time.time() - new < 2:
+                        state['left'] = True
                         continue
                     if ddir is None:   # descend into (and create) the matching dst directory the first time a file needs it
                         cur = dst_fd
@@ -3336,6 +3630,7 @@ def device_cache_merge(src_fd, dst_fd, state):
                             finally:
                                 os.close(wfd)
                         if _sig(_stat_at(sfd, name)) != _sig(st) or _sig(_stat_at(sfd, name + '-wal')) != _sig(wal):
+                            state['left'] = True
                             raise OSError('source changed or vanished during copy')   # torn snapshot (ctime cannot be forged): next time
                         for suffix in ('-wal', '-shm', '-journal'):   # DST's old sidecars must not attach to the freshly installed file
                             with contextlib.suppress(OSError):
@@ -3385,7 +3680,20 @@ def carry_device_data(prefix, archived, home='Users/runner'):
             try:
                 src = walk(got[2], rel.parts[:-1])
                 if stat.S_ISDIR(os.stat(rel.name, dir_fd=src, follow_symlinks=False).st_mode):
-                    os.rename(rel.name, rel.name, src_dir_fd=src, dst_dir_fd=walk(new_home, rel.parts[:-1], create=True))
+                    dst = walk(new_home, rel.parts[:-1], create=True)
+                    try:
+                        os.rename(rel.name, rel.name, src_dir_fd=src, dst_dir_fd=dst)
+                    except OSError as error:
+                        if error.errno != errno.EBUSY:
+                            raise
+                        # held on disk (hold_caches): a mount cannot be renamed, the folder around it can. It goes over whole, in place
+                        # of the empty one just made, and what else it holds goes back to the archive.
+                        above, name = Path(*rel.parts[:-2]), rel.parts[-2]
+                        old, new = walk(got[2], above.parts), walk(new_home, above.parts)
+                        os.rename(name, name, src_dir_fd=old, dst_dir_fd=new)
+                        moved, back = walk(new, [name]), walk(old, [name], create=True)
+                        for other in set(os.listdir(moved)) - {rel.name}:
+                            os.rename(other, other, src_dir_fd=moved, dst_dir_fd=back)
                     out[key] = 'carried'
             except FileNotFoundError:
                 pass
@@ -3433,13 +3741,21 @@ def _guest_cache_refused(out, key, rel, opener):
         return None
 
 
-def geo_caches(users, cache_dir, seed=True, keys=None):
-    """DEVICE_CACHES (or `keys`): device -> home at launch (seed), home -> device during and after it. {name: files copied | 'none' | 'error ...'}"""
+def geo_caches(users, cache_dir, seed=True, keys=None, left=None, dropped=None):
+    """DEVICE_CACHES (or `keys`): device -> home at launch (seed), home -> device during and after it. {name: files copied | 'none' | 'held'
+    (on disk, one folder on both sides: hold_caches) | 'error ...'}
+    LEFT: a list that gets an entry when the next save has something to do already (device_cache_merge).
+    DROPPED: a list that gets an entry for a held cache a save found too big and emptied (drop_held_cache)."""
     out = {}
     # One byte budget and wall deadline for the whole call, shared by all three keys, so a guest cannot keep the inline runner loop busy.
     state = {'budget': DEVICE_CACHE_MAX_BYTES, 'deadline': time.monotonic() + DEVICE_CACHE_MAX_SECONDS,
              'room': float('inf')}
     state['room'] = state['room'] if seed else DEVICE_CACHE_QUOTA - _cache_use(cache_dir, state['deadline'])
+    if dropped is not None and float('-inf') < state['room'] < 0:   # a copy never makes the store this big: the phone wrote there itself
+        try:
+            drop_biggest_held(users, cache_dir, dropped)
+        except Exception as error:   # noqa: BLE001 - a cache only: never ends a running phone
+            dropped.append({'key': None, 'why': 'not emptied: ' + repr(error)[:200], 'freed_mib': 0, 'wall': round(time.time(), 1)})
     for key, rel in ((k, DEVICE_CACHES[k]) for k in keys or DEVICE_CACHES):
         fds = []
         try:
@@ -3455,6 +3771,9 @@ def geo_caches(users, cache_dir, seed=True, keys=None):
                     continue
                 dev_fd = os.open(device, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
                 fds.append(dev_fd)
+                if _same_entry(os.fstat(guest), os.fstat(dev_fd)):
+                    out[key] = 'held'
+                    continue
                 out[key] = device_cache_merge(dev_fd, guest, state)   # seed: device STATE -> guest home
             else:
                 guest = _guest_cache_refused(out, key, rel, lambda: _guest_cache_dir(users, rel, fds, create=False))
@@ -3464,6 +3783,9 @@ def geo_caches(users, cache_dir, seed=True, keys=None):
                 device.mkdir(parents=True, exist_ok=True)
                 dev_fd = os.open(device, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
                 fds.append(dev_fd)
+                if _same_entry(os.fstat(guest), os.fstat(dev_fd)):   # nothing to copy: the phone writes there itself (hold_caches)
+                    out[key] = 'held'
+                    continue
                 out[key] = device_cache_merge(guest, dev_fd, state)   # save: guest home -> device STATE
         except Exception as error:   # noqa: BLE001 - a cache only: never fails a launch
             out[key] = 'error ' + repr(error)[:200]
@@ -3471,7 +3793,161 @@ def geo_caches(users, cache_dir, seed=True, keys=None):
             for fd in fds:
                 with contextlib.suppress(OSError):
                     os.close(fd)
+    if left is not None and state.get('left'):
+        left.append(True)
     return out
+
+
+def _cache_folder(top, parts, fds, create=False):
+    """fd of TOP/PARTS, a folder of this account reached without following a link below TOP (made 0700 with CREATE); noted in FDS"""
+    fds.append(os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))
+    for part in parts:
+        if create:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(part, 0o700, dir_fd=fds[-1])
+        try:
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[-1]))
+        except PermissionError:   # a phone closed it
+            fds.append(_load_tool('frostline_openat').open_own(fds[-1], part))
+    if os.fstat(fds[-1]).st_uid != os.getuid():
+        raise PermissionError(errno.EPERM, 'a folder of another owner', str(Path(top, *parts)))
+    return fds[-1]
+
+
+def held_cache_fault(fd):
+    """why the cache folder open on FD, which a phone's processes wrote, is not to be used again, or None: only plain folders and files
+    of this account, no deeper than DEVICE_CACHE_MAX_DEPTH, together within DEVICE_CACHE_QUOTA. Walked by descriptor, no link followed,
+    nothing opened but folders, and no more than DEVICE_CACHE_MAX_FILES asked for: a start waits for this, and a cold disk gives a few
+    hundred a second."""
+    use = seen = 0
+    for where, dirs, files, dfd in os.fwalk(dir_fd=fd, follow_symlinks=False):
+        if where.count(os.sep) > DEVICE_CACHE_MAX_DEPTH:
+            return 'folders nested deeper than %d' % DEVICE_CACHE_MAX_DEPTH
+        seen += len(dirs) + len(files)
+        if seen > DEVICE_CACHE_MAX_FILES:
+            return 'it holds more than %d files and folders' % DEVICE_CACHE_MAX_FILES
+        for name in dirs + files:
+            st = _stat_at(dfd, name)
+            if st is None:   # gone meanwhile
+                continue
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or st.st_uid != os.getuid():
+                return 'it holds something that is no plain file or folder of this account: %s' % name[:80]
+            need = 0o600 if stat.S_ISREG(st.st_mode) else 0o700
+            if st.st_mode & need != need:
+                return 'it holds something closed to this account: %s' % name[:80]
+            use += _cost(st) if stat.S_ISREG(st.st_mode) else DEVICE_CACHE_ENTRY
+        if use > DEVICE_CACHE_QUOTA:
+            return 'it holds more than %d MiB' % (DEVICE_CACHE_QUOTA >> 20)
+    return None
+
+
+def drop_held_cache(fd, key, why, dropped, seconds=5):
+    """empty the cache folder open on FD (not what another file system holds in it: the phone's own `private`) and say so in DROPPED"""
+    freed = _load_tool('frostline_openat').empty_folder(fd, seconds)   # a running phone may go on making files
+    dropped.append({'key': key, 'why': why, 'freed_mib': freed >> 20, 'wall': round(time.time(), 1)})
+
+
+def drop_biggest_held(users, cache_dir, dropped):
+    """a running phone's kept caches hold more than DEVICE_CACHE_QUOTA together, or a folder nobody can look into: the biggest held one is
+    emptied. A daemon with a file of it open goes on with that file; when it starts again it finds an empty folder, as at a first launch,
+    and fetches its cache again."""
+    held = []
+    try:
+        for key, (kept, rel, _) in HELD_CACHES.items():
+            fds = []
+            with contextlib.suppress(OSError):
+                use = _cache_use(Path(cache_dir) / kept, time.monotonic() + 5)   # before a folder a phone closed is opened below
+                fd = _cache_folder(cache_dir, kept.parts, fds)
+                seen = guest_lstat(guest_root(Path(users).parents[1]), Path(users) / rel)
+                if _same_entry(seen, os.fstat(fd)):
+                    held.append((use, key, os.dup(fd)))
+            for f in fds:
+                os.close(f)
+        if held:
+            _, key, fd = max(held)
+            why = held_cache_fault(fd) or 'the caches of an app hold more than %d MiB together, this one the most' % (DEVICE_CACHE_QUOTA >> 20)
+            drop_held_cache(fd, key, 'while the phone ran: ' + why, dropped)
+    finally:
+        for _, _, fd in held:
+            os.close(fd)
+
+
+def empty_set_aside(store):
+    """what hold_caches set aside in STORE goes while the phone runs, after everything else that asks for a processor, and in a tenth of the
+    time: at full speed the disk had no room for the phone (MEASURED: 300,000 files on a disk of 500 requests a second, `up` 76 s and no
+    secure connection for a minute). What is left when the phone ends goes with its next start, or with the app's data"""
+    with contextlib.suppress(OSError):
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    for name in os.listdir(store):
+        if name.startswith(SET_ASIDE):
+            with contextlib.suppress(OSError):
+                _load_tool('frostline_openat').remove_folder(Path(store) / name, rest=9)
+
+
+def hold_caches(channel, users, store, cache_dir, dropped):
+    """Before a process of the phone runs: the app's kept caches of HELD_CACHES become the folders its trustd and geod use, where they
+    lie on disk (CACHE_DIR in the app's STORE), not a copy in the phone's memory (MEASURED: 118 of the 152 MiB of a phone's own folder).
+    The supervisor of this launch makes the mounts; it is told a cache's name and nothing else (CHANNEL, frostline_tree.ViewMounts.hold).
+    A kept folder that is not sound is emptied first (DROPPED). One that is not empty after a second is set aside whole and the phone gets a
+    new one: no start waits for it, and nothing of it is mounted. A saved home from before this, or a copy of one, still has the caches in
+    it: they are copied out once. -> {key: 'held' | why not}; what is not held is copied in and out as before (geo_caches)."""
+    out = {}
+    for key, (kept, rel, ask) in HELD_CACHES.items():
+        fds, place = [], Path(cache_dir).relative_to(store).parts + kept.parts
+        try:
+            fd = _cache_folder(store, place, fds, create=True)
+            os.fchmod(fd, 0o700)   # one made before under a umask that lets the group write is not mounted as it is
+            if (why := held_cache_fault(fd)) is not None:
+                drop_held_cache(fd, key, why, dropped, seconds=1)
+                if os.listdir(fd):
+                    os.rename(kept.name, SET_ASIDE + os.urandom(8).hex(), src_dir_fd=fds[-2], dst_dir_fd=fds[0])
+                    dropped[-1]['set_aside'] = True
+                    fd = _cache_folder(store, place, fds, create=True)
+            if not set(os.listdir(fd)) - {'private'}:
+                home = next((h for h in ('home', 'home.old') if (Path(store) / h).is_dir()), None)
+                with contextlib.suppress(OSError):   # none there
+                    old = _cache_folder(store, (home or 'home', *rel.parts), fds)
+                    device_cache_merge(old, fd, {'budget': DEVICE_CACHE_MAX_BYTES, 'deadline': time.monotonic() + 60, 'room': DEVICE_CACHE_QUOTA})
+            groot = guest_root(Path(users).parents[1])
+            guest_mkdir(groot, users / rel, parents=True, exist_ok=True)
+            import socket
+            with socket.socket(fileno=os.dup(channel.fileno())) as sock:
+                sock.sendall(json.dumps(['hold', ask]).encode())
+                code, why = json.loads(sock.recv(1 << 16) or '[1, "the supervisor went away"]')
+            seen = guest_lstat(groot, users / rel)
+            held = seen is not None and os.path.samestat(seen, os.fstat(fd))
+            out[key] = 'held' if held else 'no: ' + (str(why).strip()[-300:] or 'code %s' % code)
+        except Exception as error:   # noqa: BLE001 - a cache only: never fails a launch
+            out[key] = 'no: ' + repr(error)[:300]
+        finally:
+            for f in fds:
+                with contextlib.suppress(OSError):
+                    os.close(f)
+    return out
+
+
+def restore_saved(args, record, channel, prefix, users, seeded, geo_dir):
+    """What the app saved comes to its new home USERS, before a process of the phone runs: the caches that stay on disk in their places
+    (hold_caches), the saved home, then a copy of the caches that do not. After the first, CHANNEL, on which alone a mount can be asked
+    for, is closed. A phone claimed from the warm pool copies: its processes run already. SEEDED: the names the runner itself put there."""
+    held = []
+    if channel is not None:
+        if (geo_dir is not None and args.app_data_store and not args.standby_claim and geo_dir == Path(args.app_data_store) / APP_GEO_CACHE
+                and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
+            record['held_caches'] = hold_caches(channel, users, args.app_data_store, geo_dir, record.setdefault('held_caches_dropped', []))
+            held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
+            with contextlib.suppress(OSError):   # this start's, or one that an earlier phone did not finish
+                if any(name.startswith(SET_ASIDE) for name in os.listdir(args.app_data_store)):
+                    threading.Thread(target=empty_set_aside, args=(args.app_data_store,), name='set-aside', daemon=True).start()
+        channel.close()
+    if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
+        try:
+            record['app_data'] = app_data_restore(users, args.app_data_store, seeded, prefix, held=held)
+        except Exception as error:   # noqa: BLE001 - a broken saved tree never fails the launch; nothing is saved over it
+            record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
+            guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
+    if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
+        record['geo_cache'] = geo_caches(users, geo_dir)
 
 
 def geo_cache_dir(args, store=None):
@@ -3504,17 +3980,20 @@ def reset_device_time_env(env):
         os.environ[key] = ''
 
 
-def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
+def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, look_s=0.05, quick=1000):
     """canon4.33 goal 3 (cold launch): the runner's preparation walks several trees one entry at a time: the runtime composition
     (the runtime-before verdict's tree identity, ~1,000 entries), the additions tree (additions.verify hashes every resource),
     the app bundle and its saved data. On a cold page cache each walk waits for one disk read at a time (MEASURED canon4.33,
     settled D4ps_v6 VMs, kits 4.31 and 4.32 alike: launch start -> app process 4.8-5.2 s cold vs 1.6 s warm; under strace the
-    runtime composition alone took 1.5 s). This walks the same roots in parallel worker threads at the start of preparation,
-    so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
+    runtime composition alone took 1.5 s). This walks the same roots at the start of preparation, in parallel worker threads when the
+    disk is slow, so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
     POSIX_FADV_WILLNEED readahead for their regular files (bounded). It reads nothing the runner does not read anyway, changes
-    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs)."""
+    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs).
+    One thread begins. Every LOOK_S it is asked how far it came: fewer than QUICK entries since the last time are a disk that is waited
+    for, and the other workers start. In memory one thread does the whole walk in that time, and sixteen only waited for each other's
+    interpreter lock, at every warm start (MEASURED on 8 CPUs: 0.30 s of CPU with sixteen, 0.03 with one)."""
     import queue
-    stats = {'roots': [str(r) for r, _ in roots], 'workers': workers, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
+    stats = {'roots': [str(r) for r, _ in roots], 'workers': 1, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
              'errors': 0, 'seconds': None, 'truncated': False}
     if fl_switch('FROSTLINE_COLD_PREFETCH') == '0':
         stats['off'] = True
@@ -3561,14 +4040,26 @@ def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
             finally:
                 q.task_done()
 
+    def begin(count):
+        for _ in range(count):
+            threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+
     def coordinate():
+        seen = 0
+        while stats['workers'] < workers:
+            with q.all_tasks_done:
+                if not q.unfinished_tasks or q.all_tasks_done.wait(look_s):
+                    break
+            if stats['entries'] - seen < quick:
+                stats['workers'] = workers
+                begin(workers - 1)
+            seen = stats['entries']
         q.join()
         stats['seconds'] = round(time.monotonic() - t0, 3)
-        for _ in range(workers):
+        for _ in range(stats['workers']):
             q.put(None)
 
-    for _ in range(workers):
-        threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+    begin(1)
     threading.Thread(target=coordinate, name='cold-prefetch-join', daemon=True).start()
     return stats
 
@@ -3688,6 +4179,16 @@ def frame_step_off(record, control, off):
         (control / 'frostline-time-page.unsupported').touch()
 
 
+def clock_helper():
+    """a descriptor of the kit's Go helper, checked against its pin, for the page's warden; None: the warden is Python then"""
+    try:
+        fr = _resident_module()
+        return None if fr is None else fr.verified_fd(fr.binary())
+    except Exception as error:   # noqa: BLE001 - never a reason for a device without a warden
+        print('clock warden: Python (%r)' % (error,), file=sys.stderr, flush=True)
+        return None
+
+
 def frame_step_open(make_page, control, step, grid_off=False, screens=None):
     """the time page and, with STEP, the frame-step control page and its warden: all of them or none"""
     page = make_page()
@@ -3697,7 +4198,12 @@ def frame_step_open(make_page, control, step, grid_off=False, screens=None):
         page.open_step_control(grid_off=grid_off)
         # review of #1284: a dead runner never leaves the device frozen (finding 2: the warden on the page's owner lock), and a
         # frame is read only at the device's own size (finding 1)
-        page.start_warden(control)
+        helper = clock_helper()
+        try:
+            page.start_warden(control, helper)
+        finally:
+            if helper is not None:
+                os.close(helper)
         page.screens = screens
     except BaseException:
         page.close()
@@ -4004,6 +4510,40 @@ class TimePage:
             self.saved_bytes -= take.saved_take
         self.freeze_frames = []
 
+    # A parked runner (runner_park) comes back as a new Python process in the same PID: the page's files, its owner lock and its
+    # warden stay, its Python side goes over as data. An attribute is on one of these lists (test_runner_park_state).
+    PARK_KEEPS = ('core_supports_live_time', 'path', 'n', 'slice', 'hm', 'am', 'hr', 'ar', 'seq', 'held', 'page_slice', 'armed_at',
+                  'touched_at', 'state', 'live_n', 'state_why', 'note_dir', 'lock_fd', 'fd', 'ctl_fd', 'take_wake', 'ctl_path',
+                  'warden', 'saved_bytes', 'freeze_frames', 'screens', 'segments', 'stall_s', 'stall_at')
+    PARK_REMAKES = ('lock', 'ctl_mm', 'ctl_base', '_libc', 'take', 'mapped', 'verified', 'pending', 'other_users')   # the last four: each look's own
+
+    def __getstate__(self):
+        return dict({k: getattr(self, k) for k in self.PARK_KEEPS}, launch_helpers=dict(self.LAUNCH_HELPERS),
+                    freeze_frames=[(path, take.saved_take) for path, take in self.freeze_frames])
+
+    def __setstate__(self, state):
+        self.LAUNCH_HELPERS.update(state.pop('launch_helpers'))
+        vars(self).update(state, lock=threading.RLock(), ctl_mm=None, ctl_base=0, _libc=None,
+                          freeze_frames=[(path, argparse.Namespace(saved_take=n)) for path, n in state['freeze_frames']])
+        for fd in self.park_fds():
+            os.set_inheritable(fd, False)
+        if self.ctl_fd is not None:
+            self._map_step_control()
+        try:   # nobody else writes the page: it reads as it was left. If not, poll() puts the clock back to live time, verified
+            self._verify(self.seq, (0, 0), (self.n, self.hm, self.am, self.hr, self.ar))
+        except OSError as error:
+            self._set_state('unknown', str(error))
+
+    def park_fds(self):
+        """the files that keep the page alive: the owner lock (its loss wakes the warden), the page, the control page, the take's signal"""
+        return [fd for fd in (self.lock_fd, self.fd, self.ctl_fd, self.take_wake) if fd is not None]
+
+    def park_busy(self):
+        """whether this page needs its runner now: a take, a clock that is held or not known or not back at rest slices, or a request
+        less than PARK_QUIET_S ago"""
+        return (self.take is not None or self.fd is None or self.state != 'live' or self.n == 1 and self.page_slice != self.REST_NS
+                or time.monotonic() - self.touched_at < PARK_QUIET_S)
+
     def take_ready(self):
         """called by a take's thread once its reply is set: poll() has something to write"""
         with self.lock:
@@ -4083,11 +4623,14 @@ class TimePage:
                 pass
         '''
 
-    def start_warden(self, note_dir=None):
+    def start_warden(self, note_dir=None, helper=None):
         """review of #1284 (finding 2): a small host process (its own session, so a group kill of the runner spares it) that blocks
         on the page's owner lock. When the runner is gone (the lock is the liveness signal: the kernel drops it however the runner
         ends) it puts a held or pending clock back to live time at the live scale and hands DisplayHost's parked link and the input
-        gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits."""
+        gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits.
+        HELPER: a descriptor of the kit's checked Go helper (clock_helper), which does all of this itself in a third of the memory
+        (clockhold.go); None: Python does. Whichever waits also writes: a program that had to start first would leave the phone
+        standing still for that long."""
         import subprocess
         import sys
         import textwrap
@@ -4096,11 +4639,21 @@ class TimePage:
                 return self.warden
             wait = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
             ctl = -1 if self.ctl_fd is None else self.ctl_fd
+            fds = [x for x in (self.fd, ctl, wait) if x >= 0]
+            own = [str(self.fd), str(ctl), str(wait), str(note_dir or '')]
+            ways = [[sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN)]]
+            if helper is not None:
+                ways.insert(0, [f'/proc/self/fd/{helper}', 'clock-hold'])
             try:
-                self.warden = subprocess.Popen(
-                    [sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN), str(self.fd), str(ctl), str(wait), str(note_dir or '')],
-                    pass_fds=tuple(x for x in (self.fd, ctl, wait) if x >= 0), close_fds=True, start_new_session=True,
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                for way in ways:
+                    try:
+                        self.warden = subprocess.Popen([*way, *own], pass_fds=(*fds, helper) if way is not ways[-1] else tuple(fds),
+                                                       close_fds=True, start_new_session=True, stdin=subprocess.DEVNULL,
+                                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        break
+                    except OSError:   # this machine does not run it: the Python part does
+                        if way is ways[-1]:
+                            raise
             finally:
                 os.close(wait)
             return self.warden
@@ -4116,7 +4669,6 @@ class TimePage:
         it, glass_hint.m in the app and in hosted view services, which get FROSTLINE_TIME_PAGE from libsystem_kernel's execve).
         It sits in the time page's directory (the runner's, outside every guest write root), so no guest can write, truncate or
         replace it, and this process may map it: its size changes only here. The runner's half of the futex words."""
-        import mmap
         with self.lock:
             directory = self._directory()
             try:
@@ -4132,14 +4684,19 @@ class TimePage:
                 if os.pwrite(fd, page, 0) != len(page):
                     raise OSError('short write initializing the frame-step control page')
                 os.fchmod(fd, 0o444)
-                self.ctl_mm = mmap.mmap(fd, self.CTL_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+                self.ctl_fd = fd   # review of #1284 (finding 2): kept (close-on-exec) for the warden, and for a runner that parks
+                self._map_step_control()
             except BaseException:   # review of #1224 (non-blocking): a page that failed to initialise holds nothing
+                self.ctl_fd = None
                 os.close(fd)
                 raise
-            self.ctl_fd = fd   # review of #1284 (finding 2): kept (close-on-exec) for the warden alone
             self.ctl_path = self.path.parent / (self.path.name + '.step')
-            self.ctl_base = ctypes.addressof(ctypes.c_char.from_buffer(self.ctl_mm))
             return self.ctl_path
+
+    def _map_step_control(self):
+        import mmap
+        self.ctl_mm = mmap.mmap(self.ctl_fd, self.CTL_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
+        self.ctl_base = ctypes.addressof(ctypes.c_char.from_buffer(self.ctl_mm))
 
     def _owned(self, owner):
         if owner is not None and getattr(owner, 'abandoned', False):
@@ -4654,6 +5211,7 @@ class TimePage:
                 os.rename(req, taken)
             except OSError:
                 continue
+            self.touched_at = time.monotonic()   # refused or not, somebody uses the clock (park_busy)
             try:
                 body = json.loads(taken.read_text() or '{}')
                 if not isinstance(body, dict):
@@ -5863,6 +6421,16 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_SW_RASTER_WAKE', 'all', ('DisplayHost',)),   # sw-raster pool: wake every helper on every job (#1099)
     ('FROSTLINE_GLASS_HINT_QUIET', '0', ('app', 'hosted')),   # glass hinters (app and view services): the fixed 100 ms tick (#1099)
     ('FROSTLINE_PACING_REST_BEAT_MS', '1000', ('DisplayHost',)),   # genuine CA clock: the 1 s heartbeat on a still screen (#1104)
+    ('FROSTLINE_LOG_OBJECTS', '0', ('app', 'hosted', 'service')),   # log_objects.m: one shared object for all categories, as Apple's
+    ('FROSTLINE_RUNLOOP_FAIRNESS', '0', ('app', 'hosted')),   # runloop_fairness.m: a busy main run loop is left as Apple wrote it
+    ('FROSTLINE_SYMBOL_NAMES', '0', ('app', 'hosted')),   # symbol_names.m: every look reads the names from the disk again
+    ('FROSTLINE_GRADIENT_SPACE', '0', ('app', 'hosted')),   # gradient_space.m: gradients as the software compositor draws them
+    ('FROSTLINE_RB_MIN_SCALE', '0', ('app', 'hosted')),   # rb_shadow_guard.m: every shadow is drawn, however small its shape
+    ('FROSTLINE_SW_BENT', '0', ('DisplayHost',)),   # sw_minify.h: content under displacementMap (a glass tab bar's moving drop) is dropped
+    ('FROSTLINE_SW_OPACITY_PAIR', '0', ('DisplayHost',)),   # sw_opacity_pair.h: a layer under opacityPair (the pill of a glass tab bar) is dropped
+    ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
+    ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
+    ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.
@@ -5948,8 +6516,9 @@ def launch_parser(config):
     ap.add_argument('--app-receipt-sha256', default=APP_RECEIPT, help='lab 2 wave 1 (P75): the app input receipt digest; default '
                     'the baseline product of the lab. A generic receipt (kind frostline-generic-simulator-app-input, written by '
                     '`frostline up --app`) names any simulator .app by its Info.plist bundle id and executable.')
-    ap.add_argument('--runtime-composition', type=Path, required=True)
-    ap.add_argument('--runtime-receipt', required=True)
+    ap.add_argument('--runtime-composition', type=Path, help='the composed runtime. Left out for a runtime that brings its own library '
+                    'cache, and only for one: it runs from its sealed layer (--runtime-base-layer)')
+    ap.add_argument('--runtime-receipt', help='with --runtime-composition: sha256 of DIR/receipt.json')
     ap.add_argument('--runtime-additions', type=Path)
     ap.add_argument('--runtime-additions-receipt')
     ap.add_argument('--runtime-base-layer', type=Path, help='lab 2 wave 1b (P77): a sealed read-only base layer of the genuine 23F77 '
@@ -6013,6 +6582,7 @@ def launch_parser(config):
                     'names (LaunchEvents are not names); needs --runtime-base-layer.')
     ap.add_argument('--lsd-register-app', action='store_true', help='lab 2 L2-LS-0015: register the app bundle with the hosted lsd '
                     '(installer registration, frames/lsregister.stderr).')
+    ap.add_argument('--icon-sets', type=Path, help="the account's folder of the runtime's drawn icons (icon_set)")
     ap.add_argument('--lsd-system-store', default=None, help='lab 2 L2-LS-0014: cache directory for the seeded LaunchServices system '
                     'store (per runtime base layer receipt + core record).')
     ap.add_argument('--view-ls-bundles', action='store_true', help='lab 2 L2-LS-0019: the resource view makes every directory from a '
@@ -6120,7 +6690,7 @@ def launch_parser(config):
     ap.add_argument('--displayhost-dyld-cache', action='store_true', help='lab 2 t176 (launch.py passes it by default since '
                     '4.38.1; token nodhcache or FROSTLINE_DISPLAYHOST_CACHE=0 turns it off): DisplayHost itself (its bootstrap parent and provider) maps the admitted simulator '
                     'shared cache too, when ui-runtime-inputs/dh_cache_pins.py proves every DisplayHost pin on the cache files for this '
-                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time).')
+                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time, refused when it ended there).')
     ap.add_argument('--no-displayhost-dyld-cache', action='store_true', help='lab 2 t176 (token nodhcache, or '
                     'FROSTLINE_DISPLAYHOST_CACHE=0): DisplayHost loads its images uncached (wins over --displayhost-dyld-cache).')
     ap.add_argument('--full-record', action='store_true', help='lab 4 L4-0129 (diagnostic; token fullrecord): result.json keeps the '
@@ -6522,6 +7092,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
             failed_shaders, dh_retries = c['failed'], c['dh_retries']   # REVIEW-1675 #1: launcher.c dropped DisplayHost's cache at run time and restarted it uncached
             if line.startswith('frostline-dhcache uncached retry') and len(dh_retries) < 16:
                 dh_retries.append(line.strip()[len('frostline-dhcache uncached retry '):][:200])
+            if line.startswith('frostline-dhcache refused '):   # launcher.c, a cache that DisplayHost may not run without: it ended there
+                c['dh_refused'] = line.strip()[len('frostline-dhcache refused '):][:200]
             c['metal'] += line.strip() == 'frostline-metal-pipeline-failed' or ('Indium: compute pipeline ' in line and 'was not created (VkResult ' in line)
             c['metal_shader'] += line.startswith('FLIndiumMetal: newLibraryWithSource:') and ' failed after ' in line
             failed = re.search(r'frostline-gl-shader-build-failed pid=\d+ failure=\d+ shader_sha256=([0-9a-f]{64}|unavailable) flags=(0x[0-9a-f]+) rc=(\d+)', line)
@@ -6558,6 +7130,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
         if dh_retries and isinstance(dh, dict) and dh.get('state') in ('mapped', 'uncached-retry'):
             # the stderr line can come from any process in the run: it only ever downgrades this run's own claim
             record['displayhost_cache'] = dict(dh, state='uncached-retry', retried=dh_retries)
+        if c.get('dh_refused') and isinstance(dh, dict) and dh.get('state') in ('mapped', 'refused'):   # the same: a downgrade only
+            record['displayhost_cache'] = dict(dh, ok=False, state='refused', reason=c['dh_refused'])
         try:
             counters = {k: record.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active', 'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', *cvms_stages)}
             guest_write(guest_root(prefix_fn()), Path(prefix_fn()) / 'frames/shader-counters.json', json.dumps(counters))
@@ -6585,13 +7159,54 @@ _PARK_S_KEYS = ('INFRA', 'SRC', 'LIMITS', 'additions', 'app', 'app_copy', 'args'
                 'prefix_id')   # SEC-2525 L2: a resumed runner refuses a swapped prefix too
 _PARK_L_KEYS = ('generation', 'start', 'snapshots', 'servers', 'prev_request', 'gen_start', 'policy_offset', 'policy_checked',
                 'killed_app', 'gen_hang', 'gen_apps', 'dev_app', 'dev_exe', 'dev_registered', 'live_receipts', 'gen_reg_key',
-                'dyld_cache_pending', 'server_dir', 'device_generation_offset')
+                'dyld_cache_pending', 'server_dir', 'device_generation_offset', 'asked_at')
 _PARK_ALLOWED = {('builtins', n) for n in ('set', 'frozenset', 'bytearray', 'complex', 'slice', 'range')} | {
     ('pathlib', 'PosixPath'), ('pathlib', 'PurePosixPath'), ('pathlib._local', 'PosixPath'), ('argparse', 'Namespace'),
     ('collections', 'OrderedDict'), ('collections', 'defaultdict'), ('_codecs', 'encode'), ('copyreg', '_reconstructor'),
     ('builtins', 'object')}
 RUNNER_PARK = {'tried': None, 'why': None, 'latched': None}
+# A runner parks once nobody has started, relaunched or frozen its app for this long. Coming back takes it 0.3 s (MEASURED lab, 12-23,
+# Python and its code), which somebody who works on the app would pay at every relaunch.
+PARK_QUIET_S = 300.0
+PAUSED_S = 15.0   # the runner's loop passes at least every 5 s; a longer gap is a pause of the whole device
+
+
+def asked_since_pause(asked_at, last_pass, now):
+    """when somebody last asked for this app: a device that was paused and runs again has just been taken up by somebody (a prepared
+    fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment"""
+    return now if now - last_pass > PAUSED_S else asked_at
 _RESUME_SEEN = {}   # #1212 review 2: the resume record as far as it was read, for the failure path
+
+
+def own_cache_row(args, SRC):
+    """The descriptor's row of the library cache that this launch's runtime brings itself, by the build its sealed layer names; None
+    for a runtime whose libraries are files. Asked only when no composed runtime was given."""
+    if args.runtime_base_layer is None:
+        return None
+    receipt = args.runtime_base_layer / 'receipt.json'
+    assert sha(receipt) == args.runtime_base_layer_receipt, 'base layer receipt differs from its launch pin'
+    pins = load('runtime_pins', SRC / 'ui-runtime-inputs/runtime_pins.py')
+    return pins.OWN_CACHES.get(json.loads(receipt.read_text())['runtime_build'])
+
+
+def sealed_runtime(args):
+    """The runtime of a launch whose libraries exist only in the runtime's own cache: nothing is composed, the sealed layer is the whole
+    runtime and its inventory names every file of it. The layer itself is verified where every launch verifies it (base_layer.py)."""
+    layer = args.runtime_base_layer.resolve(strict=True)
+    inventory = json.loads((layer / 'receipt.json').read_text())['inventory_sha256']
+    return {'receipt_sha256': args.runtime_base_layer_receipt, 'manifest_sha256': inventory, 'tree': str(layer),
+            'runtime_root': str(layer / 'RuntimeRoot'), 'manifest': {}, 'composition_directory': None}
+
+
+def cached_frameworks(own_cache, cache, row, names):
+    """{name: input} of the frameworks DisplayHost opens, for a runtime that has them in its own cache only: the path is the install
+    name, which dyld answers from the cache, and the identity is the image's UUID, which the build's row must name."""
+    inputs = {}
+    for name in names:
+        install = '/System/Library/%s/%s.framework/%s' % ('Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks', name, name)
+        uuid = row['images'].get(install)
+        inputs[name] = {'path': own_cache.image(cache, install, uuid), 'uuid': uuid, 'cache': cache['uuid']}
+    return inputs
 
 
 class IntegrityRevoke:
@@ -6744,9 +7359,14 @@ class _GraceResume(Exception):
     """go-device-worker r4: a runner resumed in the unrequested-exit grace wait skips the generation it already ended"""
 
 
+def _park_wait(what):
+    """a reason that goes away by itself: `frostline status` shows it, the log does not"""
+    return 'busy: ' + what
+
+
 def runner_park_ready(S, L, grace=False):
     """None when this idle generation (GRACE: this ended generation's unrequested-exit wait) can park, else why not
-    (logged once per reason)"""
+    (noted once per reason, runner_park_stays)"""
     args, ls = S.get('args'), S.get('launch_secrets') or {}
     if not os.environ.get('FROSTLINE_HOME') or os.environ.get('FROSTLINE_DEV_OVERLAY_EXPECTED'):
         return 'off'
@@ -6756,25 +7376,29 @@ def runner_park_ready(S, L, grace=False):
         return 'parking off (variant nopark)'
     if (box := getattr(_resident_module(), 'park_box_off', lambda: 'parking off (admin: no park helper)')()) is not None:
         return box   # the box admin's /etc/frostline/park, as nsd copied it into this namespace at the core's start
-    if S.get('xct'):
-        return 'XCTest sessions keep the Python runner'
-    if not args.relaunch_requests:
-        return 'idle parking requires relaunch requests (omit norelaunch from --variant)'
-    if L.get('kept_server') is None or L.get('device') is None:
-        return 'idle parking requires DeviceHost (add device to --variant)'
-    if TIME_PAGE.get('page') is not None:   # frame-step lane: the page's only writer (the runner's descriptor, O_CLOEXEC) and its
-        return 'live time page'               # switch and take service live in this process; an exec in place would orphan them
-    if ls.get('env') or ls.get('args') or ls.get('redact'):
-        return 'launch secrets'
+    stays = [why for why, holds in (   # every one that holds: with only the first named, taking it away showed the next (12-23)
+        ('XCTest sessions keep the Python runner', S.get('xct')),
+        ('idle parking requires relaunch requests (omit norelaunch from --variant)', not args.relaunch_requests),
+        ('idle parking requires DeviceHost (add device to --variant)', L.get('kept_server') is None or L.get('device') is None),
+        ('launch secrets', ls.get('env') or ls.get('args') or ls.get('redact'))) if holds]
+    if stays:
+        return '; '.join(stays)
+    page = TIME_PAGE.get('page')   # its only writer and its switch and take service live in this process
+    if page is not None and grace:   # a minute at most, and often a relaunch in it
+        return _park_wait('the app has just ended')
     if grace:
         return _park_threads_idle(S)
     if L.get('relaunch') is not None or not L.get('policy_checked') or len(L.get('snapshots') or ()) < 4:
-        return 'busy'
+        return _park_wait('the app is starting')
     if L['generation'] > 1 and not L.get('gen_hang') and not (Path(S['prefix']) / 'frames/client-pid.txt').exists():
-        return 'busy'
+        return _park_wait('the app is starting')
+    if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S or page is not None and page.park_busy():
+        return _park_wait('the app was started, relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
+    if icons_due(L.get('record') or {}, L['generation']):
+        return _park_wait('its drawn icons are being kept')
     proc = L.get('proc')
     if getattr(proc, 'pidfd', None) is None or proc.returncode is not None:
-        return 'busy'
+        return _park_wait('the app is ending')
     return _park_threads_idle(S)
 
 
@@ -6784,8 +7408,8 @@ def _park_threads_idle(S):
     others = [t.name for t in threading.enumerate() if t is not threading.main_thread() and t.name != 'server-watch'
               and not (t.name.startswith('ThreadPoolExecutor-') and not pending)
               and not (t.name == CUSTODY_CHECK_THREAD and t.ident in sleeping)]
-    if others:   # transient (a walking custody check, the view check, store keepers): waited for, not logged
-        return 'busy'
+    if others:   # transient (a walking custody check, the view check, store keepers)
+        return _park_wait('a check of the runtime is running')
     return None
 
 
@@ -6800,7 +7424,7 @@ def runner_park(S, L, grace=None):
     if hasattr(blc, 'park_sleepers'):   # go-device-worker r3: sleeping checks go along; none can start walking from here
         sleepers = blc.park_sleepers({CUSTODY_CHECK_THREAD})
         if sleepers is None:
-            return 'busy'
+            return _park_wait('a check of the runtime is running')
     try:
         return _runner_park(S, L, fr, sleepers, grace)
     finally:
@@ -6816,6 +7440,17 @@ def runner_park_note(S, **note):
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), 'w') as f:
             json.dump(rp, f)
         os.rename(tmp, Path(S['control']) / 'runner-park.json')
+
+
+def runner_park_stays(S, why):
+    """the runner stays for WHY: noted when it is another reason than before, and said in the log unless it goes away by itself"""
+    if why is None or why == RUNNER_PARK['why']:
+        return
+    RUNNER_PARK['why'] = why
+    runner_park_note(S, parked=False, stays=why)
+    if not why.startswith(_park_wait('')):
+        sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % why)
+        sys.stderr.flush()
 
 
 def held_lock_fds():
@@ -6848,6 +7483,8 @@ def park_lock_fds(S):
     """(the locks this runner holds, a refusal naming any outside _PARK_LOCKS: one held by accident would stall others all park)"""
     named = {fd for k in _PARK_LOCKS for fd in (S.get(k) if isinstance(S.get(k), list) else [S.get(k)]) if fd is not None}
     named |= {f.fileno() for f in globals().get('_STABLE_LIVE_LOCKS', ())}   # .sr-live-<key>: release_stale_stable reads it free
+    if (page := TIME_PAGE.get('page')) is not None:
+        named.add(page.lock_fd)   # the page's owner lock: the warden takes the runner for dead without it
     held = held_lock_fds()
     other = [os.path.realpath('/proc/self/fd/%d' % fd) for fd in held if fd not in named]   # never raises
     return held, 'a lock outside the park set: %s' % ', '.join(other) if other else None
@@ -6860,8 +7497,12 @@ def _runner_park(S, L, fr, sleepers, grace=None):
         return why
     with contextlib.suppress(OSError):   # this process's verdicts are written; the store goes over as data, reopened on use
         _VERDICTS is not None and _VERDICTS.flush()
-    device, kept, proc = L['device'], L['kept_server'], L['proc']
-    state = {'sleepers': sleepers,'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
+    device, kept, proc, page = L['device'], L['kept_server'], L['proc'], TIME_PAGE.get('page')
+    left, saving = [], time.time()
+    if grace is None and S.get('geo_dir') is not None:   # as the loop does every 15 s; `down` ends a parked runner without a save
+        record['geo_cache_end'] = geo_caches(S['users'], S['geo_dir'], seed=False, left=left,
+                                             dropped=record.setdefault('held_caches_dropped', []))
+    state = {'sleepers': sleepers, 'time_page': page, 'archive_ids': dict(_ARCHIVE_IDS), 'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
              'loaded': {n: (p, d) for n, (p, d, _) in _LOADED.items()}, 'verdicts': _VERDICTS,
              'gen': {'pid': proc.pid, 'ticks': proc.ticks, 'gen': proc.gen},
              'device': {'pid': device.pid, 'fd': device.channel.fileno(), 'pidfd': park_pidfd(device)},
@@ -6889,7 +7530,7 @@ def _runner_park(S, L, fr, sleepers, grace=None):
     except OSError as error:
         return 'state file: %r' % (error,)
     S['save']()   # result.json is current when the worker takes over (it only refreshes the live shader counters)
-    kept_fds = S['park_fds']
+    kept_fds = S['park_fds'] + (page.park_fds() if page is not None else [])
     for fd in kept_fds:
         os.set_inheritable(fd, True)
     os.set_inheritable(device.channel.fileno(), True)
@@ -6898,6 +7539,15 @@ def _runner_park(S, L, fr, sleepers, grace=None):
            'generation_pid': proc.pid, 'control': str(control), 'run_dir': str(run),
            'deadline_monotonic': L['start'] + args.seconds if grace is None else min(grace, L['start'] + args.seconds),
            'teardown_wakes': grace is not None,
+           'time_page': page is not None,   # its requests wake the runner
+           'caches': None if grace is not None or S.get('geo_dir') is None else {
+               'home': str(S['users']), 'folders': [str(rel) for rel in DEVICE_CACHES.values()],
+               # held on disk (hold_caches): nothing to copy, the worker only looks at their size
+               'held': [str(Path(S['geo_dir']) / HELD_CACHES[key][0]) for key, how in (record.get('held_caches') or {}).items() if how == 'held'],
+               'held_max': DEVICE_CACHE_QUOTA,
+               'saved_unix': 0 if left else saving,   # what the folders got since then is not saved; 0: nor is all from before
+               'look_s': PARKED_CACHE_LOOK_S[0], 'look_monotonic': time.monotonic() + min(
+                   PARKED_CACHE_LOOK_S[0] * 2 ** int((record.get('runner_park') or {}).get('cache_saves', 0)), PARKED_CACHE_LOOK_S[1])},
            'wake_monotonic': min((e['wake_monotonic'] for e in sleepers), default=0),
            'keep_fds': fr.inherited_fds(),
            'shader': {'frames': str(Path(prefix) / 'frames'), 'stderr': str(Path(run) / 'stderr.log'),
@@ -7082,12 +7732,17 @@ def runner_resume_main(state, rec):
     for fd in S.get('park_fds') or ():   # adopted as they are: never opened and locked again (that would be a second lock)
         os.set_inheritable(fd, False)
     _VERDICTS = state['verdicts']
+    _ARCHIVE_IDS.update(state.get('archive_ids') or {})   # without them no home archived before the park is ever pruned
+    if state.get('time_page') is not None:
+        TIME_PAGE['page'] = state['time_page']
     record, args, run, prefix = S['record'], S['args'], S['run'], S['prefix']
     secrets_ = S.get('launch_secrets') or {'env': {}, 'args': None, 'redact': []}
     _, shader_inputs_changed, _, save = record_writer(record, args, run, secrets_, lambda: prefix)
     S.update(save=save, shader_inputs_changed=shader_inputs_changed, command=_resume_command(S, save), pending=[], _resume=state)
     if state.get('sleepers') and hasattr(S.get('base_layer_cache'), 'rearm'):   # r3: every way back re-arms them
         S['base_layer_cache'].rearm(state['sleepers'])
+    if rec.get('event') == 'caches':
+        record['runner_park']['cache_saves'] = int(record['runner_park'].get('cache_saves', 0)) + 1
     runner_park_note(S, parked=False, resumed=rec.get('event'), stays='go worker failed: %s' % rec.get('why') if rec.get('event') == 'stay' else None)
     if rec.get('event') == 'stay':
         sys.stderr.write('frostline-resident: runner back in Python: %s\n' % rec.get('why'))
@@ -7359,6 +8014,7 @@ def _generations(S):
                 restored = app_data_restore(standby_seed, Path(store), seeded_files, prefix, staged=True)
                 claim_mark('restore_staged')
             exchange = restored is not None and restored['restore'] == 'restored'
+            icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)
             if store:   # the claimed app's own caches take the place of the standby's empty throwaway
                 geo_dir = S['geo_dir'] = claim_geo_cache(args, store, geo_dir, control)
                 if geo_dir is not None:
@@ -7404,7 +8060,8 @@ def _generations(S):
             standby_seed = None
             # LaunchServices registers from generation 1. A standby's demand-start lsd may already own the system store.
             orient = launch_orientation(Path(dev_app), os.environ.get('FROSTLINE_LAUNCH_ORIENTATION',
-                                        _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')))
+                                        _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')),
+                                        env.get('FROSTLINE_SCREEN_IDIOM', 'phone'))
             if orient['orientation'] != record['launch_orientation']['orientation']:
                 standby_lines.append('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=%d' % orient['orientation']
                                      if orient['orientation'] != 1 else 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION')
@@ -7459,6 +8116,7 @@ def _generations(S):
                 prev_request = relaunch['request'] if relaunch else None
                 relaunch = None
                 gen_start, gen_apps = time.monotonic(), {'apps': [], 'stages': []}
+                asked_at = gen_start   # when somebody last started or relaunched the app (runner_park_ready)
                 policy_offset, policy_checked = err.tell(), bootstrap is None   # lab 3 v161 (#1023 review A)
                 if integrity['revoked']:   # lab 4 L4-0048: no generation starts on a revoked input
                     raise RuntimeError('launch input integrity revoked: ' + integrity['revoked'])
@@ -7570,6 +8228,7 @@ def _generations(S):
             else:   # go-device-worker r2: the generation the parked worker watched
                 L = R['L']
                 prev_request, relaunch, gen_start, gen_apps = L['prev_request'], None, L['gen_start'], L['gen_apps']
+                asked_at = L.get('asked_at', gen_start)
                 policy_offset, policy_checked, killed_app, gen_hang = L['policy_offset'], L['policy_checked'], L['killed_app'], L['gen_hang']
                 proc = DEVICE_CHANNEL.DeviceGeneration.adopt(device.channel, device.pid, R['gen']['gen'], R['gen']['pid'], R['gen']['ticks'])
                 DEVICE_CURRENT[0] = proc
@@ -7602,7 +8261,9 @@ def _generations(S):
                  signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT})
              geo_saved = time.monotonic()
              gen_pi = pid_identity(SRC) if args.software_display else None   # SEC-2571 N2: loaded once per watch
+             last_pass = time.monotonic()
              while proc.poll() is None and time.monotonic() - start < args.seconds:
+                asked_at, last_pass = asked_since_pause(asked_at, last_pass, time.monotonic()), time.monotonic()
                 if _ctl_watch is not None:
                     _ctl_watch.drain()
                 # SEC-2571 N2: the apps this generation ran and their stages, as the kernel places them; recorded at once
@@ -7610,7 +8271,7 @@ def _generations(S):
                     stage_reap_note(control, generation, gen_pi, Path(prefix) / 'frames/client-pid.txt', proc.pid, gen_apps)
                 if geo_dir is not None and (time.monotonic() - geo_saved > 15 or xct and (run / 'xct-stop').exists()):   # a test ends without the end-of-launch save
                     geo_saved = time.monotonic()
-                    record['geo_cache_end'] = geo_caches(users, geo_dir, seed=False)
+                    record['geo_cache_end'] = geo_caches(users, geo_dir, seed=False, dropped=record.setdefault('held_caches_dropped', []))
                 if TIME_PAGE.get('page') is not None:   # lab 3 v152 D251: live time-scale switches
                     TIME_PAGE['page'].poll(control, record, err, save, frames=Path(prefix) / 'frames',
                                            alive=lambda p=proc: p.poll() is None)
@@ -7626,6 +8287,7 @@ def _generations(S):
                     break
                 if args.relaunch_requests and relaunch is None:
                     relaunch = relaunch_take(control)
+                    asked_at = time.monotonic() if relaunch else asked_at
                     if relaunch and (relaunch.get('body') or {}).get('app_only') and device is not None:   # lab 4 L4-0141
                         state, rc_new = app_only_start(prefix, relaunch, dev_app or str(app.resolve()), dev_exe, record,
                                                       proc.pid, SRC)
@@ -7700,6 +8362,8 @@ def _generations(S):
                         snapshots.append(snapshot)
                     except OSError:
                         pass
+                if icons_due(record, generation) and icons_look(args, record, prefix, users):
+                    save()
                 if RUNNER_PARK['tried'] != (generation, len(snapshots), policy_checked):   # go-device-worker r2: idle -> Go
                     _why = runner_park_ready(S, locals())
                     if _why is None:
@@ -7715,11 +8379,9 @@ def _generations(S):
                         _why = runner_park(S, locals())
                         _ctl_watch = (_watch_mod.PathWatch([(control, _watch_mod.IN_CREATE | _watch_mod.IN_MOVED_TO)])
                                       if args.relaunch_requests and _watch_mod is not None else None)
-                    if _why not in (None, 'busy') and _why != RUNNER_PARK['why']:
-                        RUNNER_PARK['why'] = _why
-                        runner_park_note(S, parked=False, stays=_why)
-                        sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % _why)
-                        sys.stderr.flush()
+                        if str(_why).startswith(_park_wait('')):   # it changed in this moment: the next pass looks again
+                            RUNNER_PARK['tried'] = None
+                    runner_park_stays(S, _why)
                 now_m = time.monotonic()
                 if now_m - record.get('_shader_count_saved_at', 0) >= 5.0:
                     record['_shader_count_saved_at'] = now_m
@@ -7736,6 +8398,8 @@ def _generations(S):
                     if generation > 1 and not gen_hang and not (Path(prefix) / 'frames/client-pid.txt').exists():
                         wait_s = min(wait_s, max(0.1, 45.0 - (now_m - gen_start)))
                     wait_s = min(wait_s, max(0.1, 5.0 - (now_m - record.get('_shader_count_saved_at', 0))))
+                    if icons_due(record, generation):
+                        wait_s = min(wait_s, 1.0)
                 _wake_fds = _extra_fds + (TIME_PAGE['page'].wake_fds() if TIME_PAGE.get('page') is not None else [])
                 if _ctl_watch is not None:
                     _ctl_watch.wait(extra_fds=_wake_fds, armed_timeout=wait_s, unarmed_timeout=0.1)
@@ -7789,11 +8453,7 @@ def _generations(S):
                 _why = runner_park_ready(S, locals(), grace=True)
                 if _why is None:
                     _why = runner_park(S, locals(), grace=grace)
-                if _why not in (None, 'busy') and _why != RUNNER_PARK['why']:
-                    RUNNER_PARK['why'] = _why
-                    runner_park_note(S, parked=False, stays=_why)
-                    sys.stderr.write('frostline-resident: runner stays in Python: %s\n' % _why)
-                    sys.stderr.flush()
+                runner_park_stays(S, _why)
             while relaunch is None and time.monotonic() < grace and not teardown.exists() and not server_dead.is_set():
                 time.sleep(0.25)
                 relaunch = relaunch_take(control)
@@ -7855,9 +8515,11 @@ def _generations(S):
               dev_app, rc_new = relaunch_app_verify(body, record)
               live_receipts[dev_app] = rc_new
               dev_exe = rc_new['executable']
+              icons_other_app(record, prefix, rc_new, args.runtime_base_layer)
           elif body.get('app') and Path(body['app']).is_dir() and (Path(body['app']) / 'Info.plist').is_file():
               dev_app = str(Path(body['app']).resolve())
               dev_exe = plistlib.loads((Path(dev_app) / 'Info.plist').read_bytes())['CFBundleExecutable']
+              icons_other_app(record, prefix)
       cleared = bool(body.get('clear_state'))
       # canon4.8 P77: reset some home paths to the seed, or start from a prepared tree under RUN (state_from: lab bisect)
       reset = [r for r in (body.get('reset') or []) if isinstance(r, str) and r and not r.startswith('/') and '..' not in Path(r).parts]
@@ -7903,7 +8565,7 @@ def _generations(S):
       threading.Thread(target=prune_old_generations, args=(prefix, generation), daemon=True).start()   # lab 4 t127
       generation += 1
     if geo_dir is not None:   # lab 2 t147: what geod fetched in this launch becomes the device's copy (tests save no app data)
-        record['geo_cache_end'] = geo_caches(users, geo_dir, seed=False)
+        record['geo_cache_end'] = geo_caches(users, geo_dir, seed=False, dropped=record.setdefault('held_caches_dropped', []))
     if device is not None and standby_pre is not None:   # lab 3 v194: never bound (an exception before the loop)
         standby_generation_end(device, standby_pre, timeout=5.0)
         S.pop('standby_pre', None)
@@ -7947,8 +8609,14 @@ def _generations(S):
             'files_max': uis_files_max, 'bytes_per_file_max': uis_file_bytes_max}
         record['uis_initialization']['outputs'] = guest_digests(guest_root(prefix), Path(prefix) / 'frames', 'uis-', uis_file_bytes_max,
                                                                 uis_files_max)
-        for framework in record['uis_initialization']['framework_inputs'].values():
-            assert sha(framework['path']) == framework['sha256']
+        inputs = record['uis_initialization']['framework_inputs']
+        if args.runtime_composition is None:   # the cache is read again: the file that was mapped still says what it said
+            row = own_cache_row(args, SRC)
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            assert inputs == cached_frameworks(own_cache, own_cache.admit(base_layer['root'], row), row, inputs), 'the library cache changed'
+        else:
+            for framework in inputs.values():
+                assert sha(framework['path']) == framework['sha256']
     if record.get('resource_view') and args.textinputui_input is None:
         record['resource_view'] = view_record_after(record['resource_view'], resource_view.after, run, args.full_record)
     if record.get('runtime_additions'):
@@ -7962,9 +8630,10 @@ def _generations(S):
     for a in build['artifacts'].values():
         assert sha(a['path']) == a['sha256']
     assert sha(args.core_record) == args.core_sha256
-    command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
-                             'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
-                             '--out', run / 'runtime-after.json'])
+    if args.runtime_composition is not None:   # a runtime that is not composed is its layer, checked above
+        command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
+                                 'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
+                                 '--out', run / 'runtime-after.json'])
     record['status'] = 'diagnostic-complete-ui-unpassed'
 
 
@@ -8124,6 +8793,11 @@ def main(config=DEFAULT_CONFIG):
         ap.error('runtime base layer directory and receipt are required together')
     if args.runtime_base_layer is not None and args.font_input is None:
         ap.error('the runtime base layer requires the font resource view')
+    if (args.runtime_composition is None) != (args.runtime_receipt is None):
+        ap.error('composed runtime directory and receipt are required together')
+    own_row = own_cache_row(args, SRC) if args.runtime_composition is None else None
+    if args.runtime_composition is None and own_row is None:
+        ap.error('--runtime-composition and --runtime-receipt are required: only a runtime that brings its own library cache runs without')
     if (args.language is None) != (args.locale is None):
         ap.error('language and locale are required together')
     dns_args = (args.dns_sd_build, args.dns_sd_sha256, args.dns_sd_serve, args.dns_sd_serve_sha256)
@@ -8503,7 +9177,7 @@ def main(config=DEFAULT_CONFIG):
             overlay_paths = overlay.validate_images(args.dev_overlay_snapshot, overlay_doc, artifact_flags, macho)
             record['dev_overlay'] = overlay_doc
         try:   # canon4.33 goal 3: parallel cold-cache prefetch of the trees preparation walks (FROSTLINE_COLD_PREFETCH=0 = off)
-            roots = [(args.runtime_composition, False)]
+            roots = [(args.runtime_composition, False)] if args.runtime_composition is not None else []   # else: early_layer_cache's own
             if args.runtime_additions is not None:
                 roots.append((args.runtime_additions, True))
             roots.append((args.app_directory, False))
@@ -8573,7 +9247,11 @@ def main(config=DEFAULT_CONFIG):
                 verified = json.loads(out.read_text())
                 if verified.get('pass') is True and verified.get('receipt_sha256') == args.runtime_receipt:
                     record['steps'][-1]['verdict_recorded'] = _VERDICTS.tree_record('runtime-before', binding, directory, before, out.read_bytes())
-        runtime = u.selected_runtime(args, h, run, command)
+        if own_row is None:
+            runtime = u.selected_runtime(args, h, run, command)
+        else:
+            runtime = sealed_runtime(args)
+            integrity['runtime_tree'] = 'sealed:' + runtime['manifest_sha256']
         if _VERDICTS is not None:
             command = runtime_command
         record['runtime'] = {'receipt_sha256': runtime['receipt_sha256'], 'runtime_root': runtime['runtime_root']}
@@ -8797,6 +9475,11 @@ def main(config=DEFAULT_CONFIG):
             else:
                 base_layer = base_layer_module.verify(args.runtime_base_layer, args.runtime_base_layer_receipt)
             record['runtime_base_layer'] = {k: v for k, v in base_layer.items() if k != 'entries'}
+        own_cache = runtime_cache = None
+        if own_row is not None:   # its libraries are in no file: a launch without this cache stops here, with the reason
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            record['own_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/own_cache.py')
+            runtime_cache = own_cache.admit(base_layer['root'], own_row)
         preparation_stage('base-authenticated')
         if args.font_input is not None:
             resource_view = load('resource_view', SRC / 'ui-runtime-inputs/resource_view.py')
@@ -8818,7 +9501,7 @@ def main(config=DEFAULT_CONFIG):
             if not overlay_mode and base_layer is not None and args.runtime_base_layer_cache is not None:   # canon4.8 P80
                 resource_view._layer_plan = base_layer_cache.cached_plan(
                     resource_view._layer_plan, SRC / 'ui-runtime-inputs/resource_view.py', args.runtime_base_layer_cache,
-                    base_layer_cache_info['key'], base_layer_cache_info)
+                    base_layer_cache_info['key'], base_layer_cache_info, resource_view.switched_off())
             record['resource_view_source_sha256'] = sha(SRC / 'ui-runtime-inputs/resource_view.py')
             install_args = dict(directory=args.font_input, digest=args.font_receipt, prefix=prefix, runtime_root=runtime['runtime_root'],
                 glyph_directory=args.glyph_input, glyph_digest=args.glyph_receipt,
@@ -8839,12 +9522,7 @@ def main(config=DEFAULT_CONFIG):
             if view_cache is not None:
                 record['view_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/view_cache.py')
                 key_args = {k: v for k, v in install_args.items() if k not in ('prefix', 'runtime_additions', 'base_layer')}
-                if module_dirs_off:
-                    key_args['module_dirs'] = 'off'   # lab 2 C115: the switch changes the view, so it enters the key (default key unchanged)
-                if asset_data_off:
-                    key_args['asset_data'] = 'off'   # lab 2 C171
-                if inroot_links_off:
-                    key_args['inroot_links'] = 'off'   # lab 2 C181
+                key_args.update(dict.fromkeys(resource_view.switched_off(), 'off'))   # a switch changes the view, so it enters the key (default key unchanged)
                 # The verified manifest binds the tree without the receipt's provider revision or inode ctimes.
                 view_key, key_doc = view_cache.key(SRC / 'ui-runtime-inputs/resource_view.py', key_args, runtime['runtime_root'],
                     'manifest:' + runtime['manifest_sha256'],
@@ -9060,7 +9738,7 @@ def main(config=DEFAULT_CONFIG):
                 args.launchd_job = [j for j in args.launchd_job if j not in dropped]
             record['location_services'] = {'hosted': bool(loc_keys) or args.prebuilt_record is not None, 'usage_keys': loc_keys,
                                            'rule': 'hosted only for an app that declares NSLocation*UsageDescription'}
-        relaunch_tags = sorted(STANDBY_HOME_JOBS | {'containermanagerd_system'}) if args.standby_claim else []
+        relaunch_tags = jobs_started_again(args.standby_claim, args.trustd_daemon)
         demand_tags = []   # lab 2 C16
         job_sockets = []   # lab 2 C104
         job_users = []   # lab 2 C105: tag=uid for jobs whose plist UserName is not root
@@ -9232,9 +9910,10 @@ def main(config=DEFAULT_CONFIG):
             # lab 2 C105: launchd runs a job as its plist's UserName; under Darling every process is euid 0, and fileproviderd then
             # denies all IPC ("Running as euid 0"). Such a job sees uid/gid 501 (mobile) through FrostlineJobIdentity.dylib.
             # FROSTLINE_JOB_USERNAME: comma list of tags (default fileproviderd), 'all' (every such job) or '0' (off).
-            ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod')
+            # The icon service gets its account's name too, or it throws its drawn icons away at every start (job_identity.c, ICON_GROUP).
+            ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod,iconservicesagent')
             if job.get('UserName') not in (None, 'root') and ju != '0' and (ju == 'all' or tag in ju.split(',')):
-                job_users.append('%s=501' % tag)
+                job_users.append('%s=501%s' % (tag, ':' + job['UserName'] if tag == 'iconservicesagent' else ''))
             relaunch_tags.append(tag)
             job_labels.append('%s=%s' % (tag, label))
             # lab 2 C16: launchd starts a job without RunAtLoad/KeepAlive on the first lookup of one of its MachServices.
@@ -9438,7 +10117,8 @@ def main(config=DEFAULT_CONFIG):
                 env['LINUX_DISPLAY_JOB_USERS'] = ','.join(job_users)
                 env['LINUX_DISPLAY_DAEMON_IDENTITY'] = '/bin/FrostlineJobIdentity.dylib'
                 record['launchd_job_users'] = {'jobs': job_users, 'dylib': '/bin/FrostlineJobIdentity.dylib',
-                                               'rule': 'plist UserName (not root): getuid/geteuid/getgid/getegid answer 501'}
+                                               'rule': 'plist UserName (not root): getuid/geteuid/getgid/getegid answer 501; 501:NAME: '
+                                                       'only the account name and the system version file'}
                 # lab 2 C111: in the same jobs a local writable mount answers statfs as "apfs", the type the simulator's data volume
                 # has on a Mac (fileproviderd refuses a non-APFS home volume, so the picker had no "On My iPhone").
                 # FROSTLINE_JOB_VOLUME_APFS=0 = off (runner env or FROSTLINE_CHILD_ENV_).
@@ -9498,15 +10178,18 @@ def main(config=DEFAULT_CONFIG):
                 })
             if args.hid_delivery_transport_refusal:
                 framework_pins['BackBoardServices'] = '3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab'
-            framework_inputs = {}
+            framework_inputs, host = {}, '/Volumes/SystemRoot'   # where a process of the device sees a file of this machine
+            if runtime_cache is not None:
+                host = ''   # an install name: dyld answers it from the cache
+                framework_inputs, framework_pins = cached_frameworks(own_cache, runtime_cache, own_row, framework_pins), {}
             for name, digest in framework_pins.items():
                 directory = 'Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks'
                 path = Path(runtime['runtime_root']) / 'System/Library' / directory / (name + '.framework') / name
                 assert path.is_file() and sha(path) == digest, name + ' differs from the pinned UIS input'
                 framework_inputs[name] = {'path': str(path), 'sha256': digest, 'bytes': path.stat().st_size}
             env.update(LINUX_DISPLAY_UIS_INITIALIZATION='1',
-                       LINUX_DISPLAY_UIS_BOARD_SERVICES='/Volumes/SystemRoot' + framework_inputs['BoardServices']['path'],
-                       LINUX_DISPLAY_UIS_UIKIT_SERVICES='/Volumes/SystemRoot' + framework_inputs['UIKitServices']['path'])
+                       LINUX_DISPLAY_UIS_BOARD_SERVICES=host + framework_inputs['BoardServices']['path'],
+                       LINUX_DISPLAY_UIS_UIKIT_SERVICES=host + framework_inputs['UIKitServices']['path'])
             if args.frontboard_host_scene:
                 env['LINUX_DISPLAY_FRONTBOARD_HOST_SCENE'] = '1'
                 # lab 3 v75 (L3-0387): the initialization context names the host's legacy scene (defaultSceneToken), as
@@ -9516,7 +10199,7 @@ def main(config=DEFAULT_CONFIG):
                 record['default_scene_token'] = env.get('LINUX_DISPLAY_DEFAULT_SCENE_TOKEN', '1') != '0'
                 for name, key in {'BaseBoard': 'BASEBOARD', 'FrontBoardServices': 'FRONTBOARDSERVICES',
                                   'QuartzCore': 'QUARTZCORE', 'UIKitCore': 'UIKITCORE'}.items():
-                    env['LINUX_DISPLAY_FB_' + key] = '/Volumes/SystemRoot' + framework_inputs[name]['path']
+                    env['LINUX_DISPLAY_FB_' + key] = host + framework_inputs[name]['path']
                 if args.genuine_ca_server:
                     env['LINUX_DISPLAY_GENUINE_CA'] = '1'
                     if args.screen_scale != 1:   # lab 3 v126: DisplayHost's virtual display is WN x HN (screen_geometry.h)
@@ -9544,7 +10227,7 @@ def main(config=DEFAULT_CONFIG):
                         'actual_input': False, 'ui_credit': False}
                 if args.hid_delivery_transport_refusal:
                     env['LINUX_DISPLAY_HID_DELIVERY_REFUSAL'] = '1'
-                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = '/Volumes/SystemRoot' + framework_inputs['BackBoardServices']['path']
+                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = host + framework_inputs['BackBoardServices']['path']
                     record['hid_delivery_transport_refusal'] = {'requested': True, 'hid_delivery_implemented': False,
                         'service': 'BKHIDEventDeliveryManager', 'mach_name': 'com.apple.backboard.hid-services.xpc',
                         'domain': 'org.ios-linux-lab.owned-hid-delivery-refusal',
@@ -9686,9 +10369,6 @@ def main(config=DEFAULT_CONFIG):
                 env['SIMULATOR_ROOT'] = env['IPHONE_SIMULATOR_ROOT'] = '/Volumes/SystemRoot' + str(stable)
                 record['stable_simulator_root'] = {'path': str(stable), 'guest': env['SIMULATOR_ROOT'], 'state': state, 'mount': mounted,
                                                    'generation': vg['key'], 'named_by': named_by}
-        if view_channel is not None:
-            view_channel.close()
-            view_channel = None
         record['effective_roots'] = {k: env.get(k) for k in ('SIMULATOR_ROOT', 'IPHONE_SIMULATOR_ROOT', 'DYLD_ROOT_PATH')}
         if args.launchd_job:
             # lab 2 L2-LS-0013: the simulator's LaunchServices keeps the runtime's system store in the shared resources directory
@@ -9771,7 +10451,18 @@ def main(config=DEFAULT_CONFIG):
         dyld_cache_leases = []
         dyld_cache_pending = None
         # Explicit disable dominates carry/generation switches, including direct runner callers.
-        if args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
+        if runtime_cache is not None:   # every process maps this one: the app, the daemons, and DisplayHost with room for its hooks
+            directory = '/Volumes/SystemRoot' + runtime_cache['directory']
+            pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            env.update(LINUX_CHILD_DYLD_CACHE_DIR=directory, LINUX_DAEMON_DYLD_CACHE='1', DYLD_SHARED_CACHE_DIR=directory,
+                       DYLD_SHARED_REGION='private', LINUX_DISPLAYHOST_DYLD_CACHE='required',
+                       LINUX_DISPLAYHOST_ISLANDS=pins.own_islands(runtime_cache['directory']))
+            record['dyld_cache'] = {'state': 'admitted', 'own': True, 'key': runtime_cache['uuid'], 'directory': runtime_cache['directory'],
+                                    'files': runtime_cache['files'], 'images': len(runtime_cache['images']), 'daemons': True}
+            record['displayhost_cache'] = {'ok': True, 'state': 'mapped', 'islands': env['LINUX_DISPLAYHOST_ISLANDS']}
+            preparation_stage('dyld-cache-admitted')
+        elif args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
             dyld_cache = load('runtime_dyld_cache', SRC / 'ui-runtime-inputs/dyld_cache.py')
             record['dyld_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dyld_cache.py')
             # lab 3 v75 (L3-0385): dyld_cache reads its switches from os.environ; on the installed route they come as
@@ -10230,7 +10921,8 @@ def main(config=DEFAULT_CONFIG):
         # lab 2 C98: also as FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION (frostline up passes only child env through).
         _cenv = dict(kv.split('=', 1) for kv in (args.child_env or []) if '=' in kv)
         record['launch_orientation'] = launch_orientation(app, os.environ.get('FROSTLINE_LAUNCH_ORIENTATION',
-                                                          _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')))
+                                                          _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_LAUNCH_ORIENTATION', '')),
+                                                          env.get('FROSTLINE_SCREEN_IDIOM', 'phone'))
         if record['launch_orientation']['orientation'] != 1:
             env['FROSTLINE_SCENE_INTERFACE_ORIENTATION'] = str(record['launch_orientation']['orientation'])
         # lab 2 C98: runtime rotation (host_scene.m answers the app's client-settings orientation request with a scene
@@ -10278,14 +10970,26 @@ def main(config=DEFAULT_CONFIG):
             else:
                 shutil.copyfile(source, destination)
 
-        def provider_dylib(role, source, name, cflags, libs=()):   # a provider library: compiled + linked (same step names and argv as before) unless overlaid, copied to /bin/<name>
+        def provider_dylib(role, source, name, cflags, libs=(), more=()):   # a provider library: compiled + linked (same step names and argv as before) unless overlaid, copied to /bin/<name>
             obj, lib, dest = run / (source.stem + '.o'), run / name, Path(prefix) / 'bin' / name
+            objs = [*more, obj]   # more: objects of other sources, already compiled; first, so that their initializers run first
             if role not in overlay_paths:
                 command(role.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk] + cflags + ['-Wall', '-Wextra', '-c', source, '-o', obj])
                 command(role.replace('_', '-') + '-link', [lane_root/lane['ld'], '-dylib', '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk,
-                        '-undefined', 'error', '-twolevel_namespace', '-install_name', '/bin/' + name, obj, '-o', lib, '-lSystem'] + list(libs))
+                        '-undefined', 'error', '-twolevel_namespace', '-install_name', '/bin/' + name, *objs, '-o', lib, '-lSystem'] + list(libs))
             install_provider(role, lib, dest)
             files['bin/' + name] = sha(dest)
+
+        def app_code_objects(prefix, role, library, pieces):   # objects of linux-ui-observer for a library other than the observer; they stand first in its link
+            objs = []
+            for piece, flags in pieces.items():
+                source, obj = SRC / 'linux-ui-observer' / piece, run / ('%s_%s.o' % (prefix, Path(piece).stem))
+                if role not in overlay_paths:
+                    command(obj.stem.replace('_', '-') + '-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                            *flags, '-g', '-Wall', '-Wextra', '-c', source, '-o', obj])
+                record.setdefault('app_code_pieces', []).append({'source': piece, 'source_sha256': sha(source), 'embedded_in': library})
+                objs.append(obj)
+            return objs
 
         bootstrap = None   # the verified DisplayHost image that receives the nested guest ruleset
         guest_policy = None
@@ -10494,7 +11198,9 @@ def main(config=DEFAULT_CONFIG):
             if args.extensionkit_service or args.framework_xpc_service or args.view_services:   # lab 2 C95: extension jobs use it too
                 # lab 2 C17: the XPC-service role library for hosted framework XPC services (Foundation + libxpc only).
                 xs_source = SRC / 'linux-xpc-service/xpc_service_role.m'
-                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'])
+                # An app's extension and Apple's hosted services load this library and no observer: APP_CODE_PIECES
+                xa_objs = app_code_objects('service', 'xpc_service_role', '/bin/FrostlineXPCServiceRole.dylib', APP_CODE_PIECES)
+                provider_dylib('xpc_service_role', xs_source, 'FrostlineXPCServiceRole.dylib', ['-fobjc-arc', '-fblocks', '-O0', '-g'], ['-lobjc', '-framework', 'Foundation'], xa_objs)
                 if args.extensionkit_service: record['extensionkit_service']['role_source_sha256'] = sha(xs_source)
                 for xr in record.get('framework_xpc_services', []): xr['role_source_sha256'] = sha(xs_source)
             # canon4.25 r4: opt-in (variant hostedtree, or FROSTLINE_HOSTED_TREE=1). On by default it dropped characters typed into
@@ -10516,7 +11222,10 @@ def main(config=DEFAULT_CONFIG):
                 # lab 2 C96 (W4-16): the text/tree channel in every hosted view-service job (sheets a view service draws above the
                 # app), per pid; the CLI merges those trees into ui-tree. FROSTLINE_HOSTED_TREE=0 = off.
                 ht_source = SRC / 'app-runner/text_input.m'; ht_obj = run / 'hosted_tree.o'; ht_lib = run / 'FrostlineHostedTree.dylib'
-                ht_objs, ht_fw = [], []
+                # The app under a UI test and Apple's view services load this library and no observer: both lists of pieces. First in the link:
+                # text_input.m starts a thread while the library loads, and the entry of os_log_create is written before anything else can
+                # call it (entry_patch.h).
+                ht_objs, ht_fw = app_code_objects('hosted', 'hosted_tree', '/bin/FrostlineHostedTree.dylib', APP_CODE_PIECES | APP_SCREEN_PIECES), []
                 if hosted_tree_on:
                     if 'hosted_tree' not in overlay_paths:
                         command('hosted-tree-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',
@@ -10711,6 +11420,14 @@ def main(config=DEFAULT_CONFIG):
                     'env': 'FROSTLINE_LOG_OBJECTS=0 (off)',
                     'mechanism': 'os_log_create entry branch (the exported symbol, its four entry instructions checked); an answer of '
                                  'OS_LOG_DISABLED becomes a copy of it, one for each subsystem and category'}
+                # A look asks every element for its label, and Apple reads two files from the disk for each system symbol, every time. The answers
+                # are kept for the life of the process. FROSTLINE_SYMBOL_NAMES=0 = off, =check compares every kept answer with Apple's.
+                sn_source = observer_o2('symbol-names-compile', 'symbol_names.m')
+                record['symbol_names'] = {'source_sha256': sha(sn_source), 'table_sha256': sha(SRC / 'linux-ui-observer/fl_symbol_names.h'),
+                    'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_SYMBOL_NAMES=0 (off), check (compares)',
+                    'mechanism': 'AXSSAccessibilityDescriptionForSymbolName entry branch (the exported symbol, its four entry instructions '
+                                 'checked, written when dyld adds the image); one answer for each symbol and language'}
                 # metal-batch-13: AVPlayer's video consumer stops its QoS ladder at non-droppable frames (I-frames only froze video
                 # for good when in-app decoding fell behind). On by default (root 12-11, with #2242); FROSTLINE_VIDEO_QOS_GUARD=0 turns it off.
                 vq_source = observer_o2('vmc-qos-guard-compile', 'vmc_qos_guard.m')
@@ -11169,9 +11886,10 @@ def main(config=DEFAULT_CONFIG):
             record['display_provider']['sources']['arm-display/glass/glass_cpu.h'] = sha(SRC / 'arm-display/glass/glass_cpu.h')
             record['display_provider']['sources'].update({'arm-display/glass/' + h: sha(SRC / 'arm-display/glass' / h) for h in ['native_space.h', 'sdf_grid.h', 'sdf_grid_cache.h']})   # glass-artifact; np1 2a (glass_hint.m's too)
             record['display_provider']['sources']['arm-genuine-ca/dh_image.h'] = sha(SRC / 'arm-genuine-ca/dh_image.h')   # lab 2 t176
+            record['display_provider']['sources']['arm-genuine-ca/cached_images.h'] = sha(SRC / 'arm-genuine-ca/cached_images.h')
             if args.genuine_ca_server:
                 genuine_sources = SRC / 'arm-genuine-ca'
-                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'dh_image.h']:
+                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'display_scale.h', 'dh_image.h']:
                     record['display_provider']['sources']['arm-genuine-ca/' + name] = sha(genuine_sources / name)
                 record['display_provider']['sources']['arm-ca-fixture/fixture/ca_fixture_api.h'] = sha(SRC / 'arm-ca-fixture/fixture/ca_fixture_api.h')
                 obj = run / 'genuine-ca-output.o'
@@ -11337,17 +12055,12 @@ def main(config=DEFAULT_CONFIG):
         # lab 2 C116: a link (the var link) is kept as a link (str = its target), and nothing below a linked directory is taken
         users_seed = [(str(rel), data) for rel, data in guest_tree(guest_root(prefix), users)]
         standby_seed = standby_seed_id = None
-        if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
-            try:
-                record['app_data'] = app_data_restore(users, args.app_data_store, {rel for rel, data in users_seed if data is not None}, prefix)
-            except Exception as error:   # noqa: BLE001 - a broken saved tree never fails the launch; nothing is saved over it
-                record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
-                guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
-            save()
         geo_dir = geo_cache_dir(args)
-        if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
-            record['geo_cache'] = geo_caches(users, geo_dir)
-            save()
+        restore_saved(args, record, view_channel, prefix, users, {rel for rel, data in users_seed if data is not None}, geo_dir)
+        view_channel = None
+        save()
+        if not args.standby_claim:
+            icons_start(args, record, receipt, prefix, users)
         if fl_switch('FROSTLINE_GROUP_CONTAINERS_MCM') != '0':   # lab 2 C106 ("On My iPhone"); canon4.28: or FROSTLINE_CHILD_ENV_
             try:
                 record['group_containers_mcm'] = publish_group_containers(users)

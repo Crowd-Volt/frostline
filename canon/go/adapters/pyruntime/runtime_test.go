@@ -243,6 +243,29 @@ func TestADeviceIsNamedOnceAndAStopWithNoneNamesTheSoloSession(t *testing.T) {
 	}
 }
 
+// Which build a launch starts is in its request, beside the words: the one that the caller's folder was filed as, or a device's own copy.
+func TestTheBuildOfALaunchIsInItsRequest(t *testing.T) {
+	for _, tc := range []struct {
+		want map[string]string
+		spec ports.BootSpec
+	}{
+		{map[string]string{"app_path": "/a/Runner.app", "app_build": "b1"}, ports.BootSpec{AppPath: "/a/Runner.app", AppBuild: "b1"}},
+		{map[string]string{"app_path": "/a/Runner.app", "app_copy": "/c", "app_receipt": "r1"}, ports.BootSpec{AppPath: "/a/Runner.app", AppCopy: "/c", AppReceipt: "r1"}},
+	} {
+		cli := &recorder{answers: []string{`{"launch":{"session":"s1","token":{}}}`}}
+		if _, err := (Runtime{CLI: cli}).Boot(t.Context(), ports.RunAs{Device: "a1"}, &tc.spec); err != nil {
+			t.Fatal(err)
+		}
+		_, sent := request(t, cli.stdin[0])
+		for _, field := range []string{"app_path", "app_build", "app_copy", "app_receipt"} {
+			got := ""
+			if raw, there := sent[field]; there && json.Unmarshal(raw, &got) != nil || got != tc.want[field] {
+				t.Errorf("%s = %q, want %q", field, got, tc.want[field])
+			}
+		}
+	}
+}
+
 // SEC-2758 O4: a script's up is marked on its launch's and its settle's request (recipe_read_only), never as a word of the up and
 // never on the command line, so no caller's words can set or clear it; the person's own up sends no mark.
 // A launch in a device's place is marked the same way (stands_in).

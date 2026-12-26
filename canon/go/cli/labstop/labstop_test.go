@@ -147,7 +147,7 @@ func TestTheRecordsAreTheCoresSessionVerb(t *testing.T) {
 	if last["fields"] != `["stop_by"]` || last["expect"] != `{"id":"s1"}` || last["device"] != "@solo" {
 		t.Fatalf("merge asked %v", last)
 	}
-	if _, _, err := (Sessions{Client: clocal.Client{Socket: clocal.CoreSocketPath()}}).doc(t.Context(), "nope", "x"); err == nil ||
+	if _, _, err := (&Sessions{Client: clocal.Client{Socket: clocal.CoreSocketPath()}}).doc(t.Context(), "nope", "x"); err == nil ||
 		!strings.Contains(err.Error(), "usage: _session") {
 		t.Fatalf("a refused call: %v", err)
 	}

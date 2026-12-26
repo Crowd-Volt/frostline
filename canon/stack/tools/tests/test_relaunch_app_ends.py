@@ -5,12 +5,24 @@ app replaced alone that ended was "the relaunched app exited", without a cause.
 Run: python3 -m unittest canon/stack/tools/tests/test_relaunch_app_ends.py"""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+from _scratch import scratch_dir  # noqa: E402
+
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parents[1]))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-relaunch-ends-"))
+sys.argv = ["frostline"]
+import frostline_core as F  # noqa: E402
+import frostline_runs as FRU  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from test_relaunch_interrupted import RelaunchCase  # noqa: E402
 
 TRAPPED = "linux-display real-child pid=%d waited=%d status=85 mono_us=1\n"
@@ -41,13 +53,13 @@ class RelaunchAppEnds(RelaunchCase):
 
     def starts_again(self, child: subprocess.Popen[str]) -> None:
         (self.d / "gen").write_text("3")
-        self.wait_for(
-            child,
-            lambda: not (self.d / "counter-text").exists(),
-            "the second app's commands do not count from 1",
-        )
         (self.d / "app-pid").write_text("6666")
         self.watched(child, 2)
+        # looked at once the second app is waited for: a relaunch that saw the first one gone before `gen` was 3 clears it only then
+        self.assertFalse(
+            (self.d / "counter-text").exists(),
+            "the second app's commands do not count from 1",
+        )
 
     def test_the_second_start_is_said_with_how_the_first_one_ended(self) -> None:
         child = self.start()
@@ -106,6 +118,91 @@ class RelaunchAppEnds(RelaunchCase):
         )
         self.assertTrue(reply["next"].startswith("frostline autopsy"), reply)
         self.assertIsNone(reply["app_ended"], "it speaks of a second start that runs")
+
+    def found_out_now(self, pid: int) -> list[dict[str, Any]]:
+        """what the supervisor writes into the session's record when it finds out now that app PID has ended"""
+        written: list[dict[str, Any]] = []
+        with (
+            mock.patch.object(F, "read_session_raw", side_effect=self.record),
+            mock.patch.object(F, "app_exit_scrubber", return_value=None),
+            mock.patch.object(FRU, "app_exit", side_effect=lambda s, n, *a: {"pid": n}),
+        ):
+            got = F._record_dead_app(
+                self.record(),
+                lambda expect=None, **kw: written.append(kw),
+                known_pid=pid,
+            )
+        self.assertEqual(got, pid)
+        return written
+
+    def test_the_end_of_the_app_it_replaced_is_not_written_after_ready(self) -> None:
+        """MEASURED 12-23, 1 of 8 relaunches: the supervisor asks how the old app ended while the relaunch runs, and is told no. Once it
+        asked in the moment after ready: the next app's session then said that an app had exited, and the tap that was reading the
+        screen ended with stale-session"""
+        child = self.start()
+        self.first_app_ends(child)
+        self.assertEqual(self.found_out_now(4242), [], "while it relaunches")
+        self.starts_again(child)
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        self.assertEqual(self.found_out_now(4242), [], "after it said ready")
+        for ended_itself in (5555, 6666):  # its first start, and the app that runs now
+            [row] = self.found_out_now(ended_itself)
+            self.assertEqual(row["app_exit"]["pid"], ended_itself)
+
+    def test_a_relaunch_that_returns_at_the_first_picture_names_the_app_it_replaced(
+        self,
+    ) -> None:
+        child = self.start("--until", "first-ui")
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        (self.d / "first-ui").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        row = self.record()["relaunches"][-1]
+        self.assertEqual(
+            (row["until"], row["from_pid"], row["pid"]), ("first-ui", 4242, 5555)
+        )
+        self.assertEqual(self.found_out_now(4242), [], "after the first picture")
+        self.assertEqual(len(self.found_out_now(5555)), 1)
+
+    def test_a_number_that_comes_back_is_the_app_that_runs_now(self) -> None:
+        """the kernel gave the new app the number of one that an earlier relaunch replaced: its end is written"""
+        rows = [{"from_pid": 4242, "pid": 5555}, {"from_pid": 5555, "pid": 4242}]
+        SSF.put(self.d, dict(self.record(), relaunches=rows))
+        self.assertEqual(len(self.found_out_now(4242)), 1)
+        self.assertEqual(self.found_out_now(5555), [])
+
+    def exit_written_while(self, *, a_relaunch_begins: bool) -> dict[str, Any] | None:
+        """the session's app_exit after the supervisor read the log of app 4242"""
+        SSF.put(self.d, dict(self.record(), relaunch_t0=1.25, app_exit=None))
+        s = self.record()
+
+        def read(_s: dict[str, Any], pid: int, *_a: object) -> dict[str, Any]:
+            if a_relaunch_begins:
+                now = dict(self.record(), state="relaunching", relaunch_t0=2.5)
+                SSF.put(self.d, now)
+            return {"pid": pid}
+
+        def update(expect: dict[str, Any] | None = None, **kw: object) -> None:
+            F.supervisor_merge("s1", s, kw, expect)
+
+        with (
+            mock.patch.object(F, "read_session_raw", side_effect=self.record),
+            mock.patch.object(F, "app_exit_scrubber", return_value=None),
+            mock.patch.object(FRU, "app_exit", side_effect=read),
+        ):
+            F._record_dead_app(s, update, known_pid=4242)
+        return self.record()["app_exit"]
+
+    def test_a_relaunch_that_begins_while_the_log_is_read_keeps_its_session_clean(
+        self,
+    ) -> None:
+        written = self.exit_written_while(a_relaunch_begins=False)
+        self.assertEqual(written, {"pid": 4242, "verified": True})
+        self.assertIsNone(self.exit_written_while(a_relaunch_begins=True))
 
 
 if __name__ == "__main__":

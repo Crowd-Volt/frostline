@@ -18,6 +18,7 @@
 # stand-in <sys/event.h> holding Darwin's numbers; EVFILT_MACHPORT and EVFILT_PROC (darlingserver channels) are left
 # unimplemented. The fds and the epoll sets are real.
 set -euo pipefail
+here=$(dirname "$(realpath "$0")")
 darling=$(realpath "${1:?usage: run_libkqueue_deleted_knote_test.sh DARLING_TREE}")
 src=$darling/src/external/libkqueue
 emu=$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/include
@@ -116,6 +117,8 @@ const struct filter evfilt_proc = { 0 };
 int darling_kqueue_arena_full(void) { return 0; }
 int __close_for_kqueue(int fd) { return close(fd); }
 int _dup_4libkqueue(int fd) { int r = dup(fd); return r < 0 ? -errno : r; }
+#undef syscall /* platform.h: the emulation's, which is this one */
+extern long syscall(long nr, ...);
 int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6)
 {
     long r = syscall(nr, a1, a2, a3, a4, a5, a6);
@@ -294,7 +297,7 @@ build() { # build NAME EXTRA_CFLAGS...
         -DHAVE_SYS_EVENTFD_H=1 -DHAVE_SYS_TIMERFD_H=1 -DHAVE_SYS_SIGNALFD_H=1
         -I"$tmp/inc" -I"$src/include" -I"$src/src/common")
     for f in common/filter.c common/knote.c common/map.c common/kevent.c common/kqueue.c linux/platform.c linux/read.c \
-            linux/write.c linux/user.c linux/timer.c linux/signal.c linux/vnode.c linux/fs.c darling/listenregistry.c; do
+            linux/write.c linux/sock.c linux/user.c linux/timer.c linux/signal.c linux/vnode.c linux/fs.c darling/listenregistry.c; do
         o=$tmp/$name-$(echo "$f" | tr / _).o
         case $f in # the knote count (host.c)
             common/knote.c) hook=(-Dcalloc=fl_knote_calloc) ;;
@@ -305,6 +308,8 @@ build() { # build NAME EXTRA_CFLAGS...
         objs+=("$o")
     done
     ${CC:-cc} "${flags[@]}" -c -o "$tmp/$name-host.o" "$tmp/host.c"
+    ${CC:-cc} -std=gnu11 -O1 -c -o "$tmp/$name-sockets.o" "$here/socket_state_standins.c"
+    objs+=("$tmp/$name-sockets.o")
     ${CC:-cc} -std=gnu11 -O1 -g "$@" -w -I"$tmp/inc" -o "$tmp/$name" "$tmp/probe.c" "$tmp/$name-host.o" "${objs[@]}" -lpthread
 }
 build asan -fsanitize=address -fno-omit-frame-pointer

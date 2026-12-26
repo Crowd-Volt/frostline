@@ -60,6 +60,41 @@ def snapshot(root):
     return out
 
 
+class RowsStayInTheTree(unittest.TestCase):
+    """build_tree writes each row at the path it names, as the person who runs `frostline setup`"""
+
+    def build(self, *rows: dict, link_layer: bool = False) -> list[str]:
+        with tempfile.TemporaryDirectory() as d:
+            top = Path(d)
+            (top / 'layer/usr').mkdir(parents=True)
+            (top / 'home').mkdir()
+            (top / 'layer/usr/lib').write_bytes(MACHO)
+            entries = [dict({'m': 0o755, 't_ns': MT}, **{k: str(top / 'home') if v == 'HOME' else v for k, v in r.items()}) for r in rows]
+            try:
+                D.build_tree('t', {'entries': entries}, top / 'state/t', top / 'layer', link_layer=link_layer)
+            finally:
+                self.assertEqual([p.name for p in top.iterdir() if p.name not in ('layer', 'home', 'state')], [])
+                self.assertEqual(list((top / 'home').iterdir()), [])
+                self.assertEqual((top / 'layer/usr/lib').read_bytes(), MACHO)
+            return sorted(p.relative_to(top / 'state/t').as_posix() for p in (top / 'state/t').rglob('*'))
+
+    def test_a_row_outside_the_tree_is_refused(self) -> None:
+        lib = {'k': 'f', 'src': 'layer:usr/lib', 'h': hashlib.sha256(MACHO).hexdigest()}
+        link = {'p': 'a', 'k': 'l', 'target': 'HOME'}
+        self.assertEqual(self.build({'p': 'b', 'k': 'd'}, link, dict(lib, p='b/lib'), dict(lib, p='a.txt')), ['a', 'a.txt', 'b', 'b/lib'])
+        for rows in ([dict(lib, p='../../x')], [dict(lib, p='b/../../../x')], [dict(lib, p='/tmp/frostline-derive-test-x')],
+                     [dict(lib, p='//tmp/frostline-derive-test-x')], [{'p': '../../x', 'k': 'd'}], [dict(link, p='../../x')],
+                     [link, dict(lib, p='a/x')], [link, dict(lib, p='./a//x')], [link, {'p': 'a/x', 'k': 'd'}], [link, dict(lib, p='a')],
+                     [{'p': 'b', 'k': 'd'}, dict(link, p='b/a'), dict(lib, p='b/a/c/x')], [dict(lib, p='.')]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, 'names a place outside its tree'):
+                self.build(*rows)
+
+    def test_a_row_below_a_link_into_the_layer_is_refused(self) -> None:
+        lib = {'k': 'f', 'src': 'layer:usr/lib', 'h': hashlib.sha256(MACHO).hexdigest()}
+        with self.assertRaisesRegex(SystemExit, 'names a place outside its tree'):
+            self.build(dict(lib, p='usr/lib'), dict(lib, p='usr/lib/x'), link_layer=True)
+
+
 @unittest.skipIf(VE is None, "runtime/arm-inputs (verify_extract) is not in this tree")
 class DeriveLayerLinks(unittest.TestCase):
     def setUp(self):
