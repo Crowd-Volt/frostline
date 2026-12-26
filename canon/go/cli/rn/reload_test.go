@@ -81,7 +81,30 @@ func quick(t *testing.T) {
 	t.Helper()
 	still, quiet, calm, page := stillFor, reloadQuiet, reloadCalm, pageWait
 	stillFor, reloadQuiet, reloadCalm, pageWait = 50*time.Millisecond, 100*time.Millisecond, 50*time.Millisecond, 2*time.Second
+	enough, near, again, every := stillEnough, stillNear, stillAgain, askEvery
+	stillEnough, stillNear, stillAgain, askEvery = 250*time.Millisecond, 50*time.Millisecond, 100*time.Millisecond, time.Millisecond
 	t.Cleanup(func() { stillFor, reloadQuiet, reloadCalm, pageWait = still, quiet, calm, page })
+	t.Cleanup(func() { stillEnough, stillNear, stillAgain, askEvery = enough, near, again, every })
+	ended := endedEvery
+	endedEvery = 100 * time.Millisecond
+	t.Cleanup(func() { endedEvery = ended })
+}
+
+// endsAfter has the phone's app end, as the phone tells it (MEASURED 2026-12-25): the wait for a label goes on to its end and calls it a label
+// that did not come, the status takes longer than anybody waits, and a look says that the app is gone.
+func (b *fakeBox) endsAfter(t *testing.T, after time.Duration) {
+	t.Helper()
+	b.put(t, "wait-takes", "6s")
+	b.put(t, "wait-miss", `{"ok":false,"error":"timeout"}`)
+	end := func() {
+		_ = os.WriteFile(filepath.Join(b.dir, "look"), []byte(`{"ok":false,"error":"gone","message":"the app exited while the session stayed up","next":"frostline autopsy"}`), 0o600)
+	}
+	if after == 0 {
+		end()
+		return
+	}
+	timer := time.AfterFunc(after, end)
+	t.Cleanup(func() { timer.Stop() })
 }
 
 func (b *fakeBox) put(t *testing.T, name, content string) {

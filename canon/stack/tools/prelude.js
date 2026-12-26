@@ -73,7 +73,7 @@ function alias(path, args, from, to) {
 
 // One argument rule: a method takes one options object, and where exactly one option is required and it is a string, that string
 // can come first instead: d.key("return"), d.device.openUrl("app://x"), d.net.probe(url, {timeout: 5}). (d.tap takes its target
-// first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.)
+// first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms, or the way the finger goes: d.swipe("up").)
 const LEADING = Object.freeze({
     up: "app", type: "text", key: "name", wait: "label",
     "net.probe": "url", "state.restore": "name", "state.rm": "name",
@@ -105,6 +105,11 @@ function shaped(path, given) {
             return args;
         }
         return withLeading(path, "target", first, second);
+    }
+    if (path === "swipe" && typeof first === "string") {
+        if (!["up", "down", "left", "right"].includes(first)) throw usage(path, 'takes "up", "down", "left" or "right" as its first word, the way the finger goes');
+        if (given.length > 2) throw usage(path, "takes a direction and optional options");
+        return withLeading(path, "toward", first, second);
     }
     if (path === "swipe" && given.length >= 4 && given.length <= 5) {
         return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};

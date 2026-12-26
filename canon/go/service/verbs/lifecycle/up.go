@@ -773,12 +773,15 @@ const goesField = "ends_with_session"
 func sayGoesWithSession(c *service.Request, device string) string {
 	switch goes, data := c.GoesWithSession(device); {
 	case data:
-		return "this device ends with your agent session, and its app data goes with it; one started with --device NAME stays and keeps its data"
+		return "this device ends with your agent session, and its app data goes with it; one started with --device NAME stays and keeps its data" + whenDone
 	case goes: // a session that somebody gave a name keeps the data for who comes back to it
-		return "this device ends with your agent session; one started with --device NAME stays up"
+		return "this device ends with your agent session; one started with --device NAME stays up" + whenDone
 	}
 	return ""
 }
+
+// whenDone is what an agent does with a device that it leaves up: five of ten that did said nothing of it (MEASURED 2026-12-25).
+const whenDone = ". When done, take it down or tell the person it is up."
 
 const mcpInstall = "frostline mcp install"
 

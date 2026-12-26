@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -116,8 +117,14 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	if !known {
 		return toolError("usage", "use execute or search")
 	}
-	if name == codemode.ToolExecute && s.ClientFiles {
-		allowed = append(allowed, "source")
+	if name == codemode.ToolExecute {
+		var err error
+		if args, err = codeIsScript(args); err != nil {
+			return toolError("usage", err.Error())
+		}
+		if s.ClientFiles {
+			allowed = append(allowed, "source")
+		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(args)) {
 		if !slices.Contains(allowed, key) {
@@ -147,11 +154,26 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 }
 
+// codeIsScript takes `code` for execute's `script`: other tools that run a script call it so, and agents type it (6 of 50 fresh ones, 12-25).
+func codeIsScript(args map[string]any) (map[string]any, error) {
+	code, given := args["code"]
+	if !given {
+		return args, nil
+	}
+	if script, both := args["script"]; both && !reflect.DeepEqual(script, code) {
+		return nil, usage("execute got script and code, and they differ: give one of them, script")
+	}
+	same := maps.Clone(args)
+	delete(same, "code")
+	same["script"] = code
+	return same, nil
+}
+
 // otherWords are the words that agents write for an argument of execute and search that has another name (39 sessions of agents,
 // 12-24): the refusal then names the right one. A word that no list holds is compared by its letters.
 var otherWords = map[string]map[string]string{ //nolint:gochecknoglobals // a constant table
 	codemode.ToolExecute: {
-		"code": "script", "source": "script", "js": "script", "ts": "script", "body": "script", "text": "script", "content": "script", "program": "script",
+		"source": "script", "js": "script", "ts": "script", "body": "script", "text": "script", "content": "script", "program": "script",
 		"command": "script", "path": "file", "filename": "file", "file_path": "file", "language": "lang", "name": "device", "session": "device",
 		"timeout_ms": "timeout", "timeoutMs": "timeout", "seconds": "timeout", "max_tokens": "out_tokens",
 	},

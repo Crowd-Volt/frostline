@@ -20,7 +20,7 @@ var earlyRoutes = map[string]string{
 	"app.unitCommand":       "the member's unit commands: see the cli/serve rows",
 	"coderun.Hidden":        "the Code Mode helpers: see the cli/coderun and codemode/brokercmd rows",
 	"each.Front":            "fan-out over devices: each child is the front again, with the caller's markers",
-	"frontdocs.HelpRefusal": "`help` with an option it does not take: the catalog's usage error (refused.Print), nothing else",
+	"frontdocs.HelpRefusal": "`help` with an option it does not take, or with a word that means rn: the catalog's usage error (refused.Print), nothing else",
 	"refused.Print":         "frontdocs.HelpRefusal's row",
 	"frontdocs.HelpTeam":    "`help team`: prints the fixed team guide",
 	"app.routeContextInfo": "`version` and `help` through a context the caller names (--context, FROSTLINE_CONTEXT, the current one): help " +

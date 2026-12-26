@@ -122,12 +122,24 @@ func TestAUsageErrorsNextStepRuns(t *testing.T) {
 	step(t, &catalog, []string{"photos"}, "frostline device --help", "device media add FILE...   (help media)")
 	step(t, &catalog, []string{"location"}, "frostline help", "")
 	step(t, &catalog, []string{"info"}, "frostline --device d1 status", "")
+	for _, word := range []string{"expo", "metro", "react-native", "reactnative"} { // two of fifty fresh agents asked for `help expo` and were sent to report
+		step(t, &catalog, []string{word}, "frostline rn --help", "React Native and Expo: rn up opens the project of this folder, rn reload shows an edit")
+	}
 	step(t, &catalog, []string{"kill"}, "frostline down --help", "down")
 	step(t, &catalog, []string{"lokk"}, "frostline look --help", "")
 	step(t, &catalog, []string{"qqqqqqqq"}, "frostline help", whole)
 	step(t, &catalog, nil, "frostline help", whole)
 	step(t, &catalog, []string{"look", "--imagee"}, "frostline look --help", "did you mean --image?")
 	step(t, &catalog, []string{"look", "--zzzzzzzz"}, "frostline look --help", "")
+	for _, side := range []string{"up", "down", "left", "right"} { // d.swipe("up") is the same in a script
+		step(t, &catalog, []string{"swipe", side}, "frostline --device d1 swipe --toward "+side, wayOfTheFinger)
+	}
+	step(t, &catalog, []string{"swipe", "--settle", "up", "300"}, "frostline --device d1 swipe --toward up", wayOfTheFinger)
+	for _, argv := range [][]string{{"swipe", "upwards"}, {"swipe", "200", "up"}, {"swipe", "--", "-5x"}} {
+		if _, err := Parse(&catalog, argv, Options{}); err == nil || strings.Contains(err.Error(), "--toward") {
+			t.Errorf("%q: %v", argv, err)
+		}
+	}
 }
 
 // step is what the refusal of argv says to do: command and hint, "" for any. The command is one that the parser takes, or help.
@@ -149,7 +161,7 @@ func step(t *testing.T, catalog *schema.Catalog, argv []string, command, hint st
 	if words[1] == "--device" {
 		words = words[2:]
 	}
-	if _, err := Parse(catalog, words[1:], Options{}); err != nil {
+	if _, err := Parse(catalog, words[1:], Options{}); err != nil && words[1] != "rn" { // rn is a program of its own, with a parser of its own
 		t.Errorf("%q: %s does not run: %v", argv, said.Next, err)
 	}
 	if human := usage.Human(false, false); !strings.Contains(human, "\n  Next:  "+said.Next+"\n") {

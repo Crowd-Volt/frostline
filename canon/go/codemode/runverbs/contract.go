@@ -22,6 +22,12 @@ type Ordered struct {
 	keys   []string
 }
 
+// TowardShape is what a swipe takes that names its direction, d.swipe("up"): no points, and nothing of how the finger moves between them.
+func TowardShape() *Ordered {
+	return &Ordered{keys: []string{"toward", "fingers?", "settle?", "expect?"}, values: map[string]jsonValue{
+		"toward": []any{`"up"`, `"down"`, `"left"`, `"right"`}, "fingers?": []any{"2", "3"}, "settle?": "boolean", "expect?": "Conditions"}}
+}
+
 // Keys are the object's keys in order.
 func (o *Ordered) Keys() []string {
 	if o == nil {

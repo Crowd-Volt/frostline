@@ -16,6 +16,7 @@ import (
 	"frostline/codemode/runjson"
 	"frostline/codemode/runverbs"
 	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 )
 
 var (
@@ -360,7 +361,7 @@ func privateFailure(op string, args, res map[string]any, delegated bool) map[str
 		}
 	case op == "up" && kind == "busy":
 		read := shortText(func(text string) bool { return !strings.Contains(text, "/") })
-		if message, ok := read(raw["message"]); ok {
+		if message, ok := read(withoutFolders(raw)); ok {
 			out["message"] = message
 		}
 		keepWay(out, raw, read)
@@ -405,6 +406,32 @@ func privateFailure(op string, args, res map[string]any, delegated bool) map[str
 			"message": fmt.Sprintf("URL scheme '%s' is not registered by the app on this device. Registered schemes: %s", scheme, list)}
 	}
 	return out
+}
+
+// withoutFolders is a busy answer's message without the folders that it names: "started 19:21 from a shell in /home/me/shop" says which
+// device holds the machine, by whom and until when, and a script reads no path of the machine. The folders stand in holders too, so exactly
+// those words go, and a message with another path in it stays unsaid as before.
+func withoutFolders(res map[string]any) any {
+	message, isText := res["message"].(string)
+	if !isText {
+		return res["message"]
+	}
+	holders, _ := res["holders"].([]any)
+	var folders []string
+	for _, raw := range holders {
+		holder, _ := raw.(map[string]any)
+		by, _ := holder["started_by"].(map[string]any)
+		for _, key := range []string{"project", "folder"} {
+			if folder, _ := by[key].(string); strings.Contains(folder, "/") {
+				folders = append(folders, " in "+observe.TerminalText(folder))
+			}
+		}
+	}
+	slices.SortFunc(folders, func(a, b string) int { return len(b) - len(a) }) // /home/me/shop before /home/me, which begins the same
+	for _, folder := range folders {
+		message = strings.ReplaceAll(message, folder, "")
+	}
+	return message
 }
 
 func argOr(m map[string]any, key string, fallback any) any {

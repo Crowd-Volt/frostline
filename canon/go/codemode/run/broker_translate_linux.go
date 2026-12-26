@@ -25,7 +25,7 @@ func argKeys(op string) (string, bool) {
 		"record":    "action target layers analyze seconds frames scale expectedEnd",
 		"tap":       "ref label text x y contains index wait scroll hold_ms settle",
 		"type":      "into text submit clear via settle",
-		"swipe":     "x1 y1 x2 y2 ms curve fingers hold_ms settle", "key": "name count hold_ms settle",
+		"swipe":     "x1 y1 x2 y2 ms curve fingers hold_ms settle toward", "key": "name count hold_ms settle",
 		"wait": "label gone contains still ms timeout or_after for hold",
 		"rows": "only diff", "tree": "all compact", "look": "image scale labels only zoom diff allLabels raw now",
 		"device_open_url": "url wait noUniversal", "logs": "source tail grep since_last",
@@ -501,6 +501,26 @@ func translateType(args map[string]any) ([]string, string, string, error) {
 }
 
 func translateSwipe(args map[string]any) ([]string, string, string, error) {
+	if raw, given := args["toward"]; given {
+		toward, _ := raw.(string)
+		if !slices.Contains([]string{"up", "down", "left", "right"}, toward) {
+			return nil, "", "", refuse("toward is up, down, left or right")
+		}
+		for _, name := range []string{"x1", "y1", "x2", "y2", "ms", "curve", "hold_ms"} {
+			if args[name] != nil {
+				return nil, "", "", refuse("toward goes through the middle of the screen by itself: no %s with it", name)
+			}
+		}
+		argv := []string{"swipe", "--toward", toward}
+		if args["fingers"] != nil {
+			n, err := integer(args["fingers"], "fingers", 2, 3)
+			if err != nil {
+				return nil, "", "", err
+			}
+			argv = append(argv, "--fingers", strconv.FormatInt(n, 10))
+		}
+		return argv, toward, "action", nil
+	}
 	var points [4]float64
 	for i, name := range []string{"x1", "y1", "x2", "y2"} {
 		f, err := num(args[name], name, 0, 4000)

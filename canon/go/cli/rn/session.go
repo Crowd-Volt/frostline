@@ -53,7 +53,7 @@ type Options struct {
 	Minutes      int
 	PrewarmLimit time.Duration
 	Queue        int           // how many seconds to wait in line for the machine (0: not at all)
-	LabelWait    time.Duration // how long WaitFor may take to come, as the caller said (0: until the screen without it stands still)
+	LabelWait    time.Duration // how long WaitFor may take to come at the most, as the caller said (0: they did not)
 	Attach       bool
 	Keeper       bool
 	picked       bool // the caller named no app: App is the project's Expo Go
@@ -78,6 +78,8 @@ type Env struct {
 	CLI     CLI
 	JSON    bool
 	Step    bool // the call is the hidden step _rn-adapter: only it may name the adapter
+	// AgentShell says that the command comes from a shell of an agent (cli/agentshell, the rule that says ends_with_session too).
+	AgentShell bool
 }
 
 func (e *Env) getenv(name string) string {
@@ -671,7 +673,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	var trouble map[string]any // the app is up, and it shows an error, or not the label, or nothing of the project; or no edit will show
 	if ok(result) {
 		trouble = e.trouble(ctx, o, o.Project, s.metroLog, s.appAsked(ctx, o), true)
-		if trouble == nil {
+		if trouble == nil && !e.patientUp(o) {
 			trouble = e.errorTrouble(o, e.errorOnScreen(ctx, 0, s.place))
 		}
 	}
@@ -768,6 +770,9 @@ func (e *Env) errorTrouble(o *Options, broken *appError) map[string]any {
 	return broken.answer(e.Device, reloadStep(o))
 }
 
+// patientUp says whether this `rn up` waits for a label to the end whatever the screen shows, an error too (Env.patient).
+func (e *Env) patientUp(o *Options) bool { return o.WaitFor != "" && e.patient(o.LabelWait) }
+
 // labelTrouble is trouble's answer for a wait for --wait-for that ended without the label: nil when it is there.
 func (e *Env) labelTrouble(o *Options, seen *labelAnswer) map[string]any {
 	switch {
@@ -775,6 +780,8 @@ func (e *Env) labelTrouble(o *Options, seen *labelAnswer) map[string]any {
 		return nil
 	case seen.broken != nil:
 		return e.errorTrouble(o, seen.broken)
+	case seen.gone:
+		return appEnded(seen.box, strconv.Quote(o.WaitFor))
 	}
 	return seen.notReady(o)
 }

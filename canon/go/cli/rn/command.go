@@ -242,11 +242,15 @@ const RunningMetroFlag = "--running-metro"
 // pickedFlag tells the keeper that the caller named no app, so that the commands it prints name none (Options.picked).
 const pickedFlag = "--picked"
 
+// agentFlag tells the keeper that the command comes from an agent's shell (Env.AgentShell): the keeper is asked by nobody's shell.
+const agentFlag = "--agent-shell"
+
 func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
-	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--timeout", "--queue", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper", pickedFlag, RunningMetroFlag})
+	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--timeout", "--queue", "--up-option", "--forward", "--prewarm-limit", "--config-path", "--metro-project"}, []string{"--attach", "--keeper", pickedFlag, agentFlag, RunningMetroFlag})
 	if err != nil {
 		return 0, err
 	}
+	e.AgentShell = e.AgentShell || flags.on[agentFlag]
 	if len(flags.words) > 1 {
 		return 0, fmt.Errorf("%w: rn up takes one app name", ErrUsage)
 	}
@@ -474,7 +478,10 @@ func (e *Env) adopt(ctx context.Context, o *Options, dir string, live map[string
 		result["config"] = o.ConfigPath
 	}
 	place, moving := e.askPlace(dir), func() bool { return e.bundleInFlight(ctx, dir, 0) }
-	trouble := e.errorTrouble(o, e.shownError(ctx, 0, place))
+	var trouble map[string]any
+	if !e.patientUp(o) {
+		trouble = e.errorTrouble(o, e.shownError(ctx, 0, place))
+	}
 	if trouble == nil && o.WaitFor != "" {
 		seen := e.awaitLabel(ctx, &labelAsk{label: o.WaitFor, given: o.LabelWait, place: place, moving: moving})
 		if trouble = e.labelTrouble(o, seen); trouble == nil {
@@ -571,7 +578,11 @@ func (e *Env) spawnSession(ctx context.Context, o *Options, dir string, limit ti
 		_, _ = outR.Close(), outW.Close()
 		return map[string]any{"ok": false, "error": "rn", "message": err.Error()}, 0, 1
 	}
-	cmd := e.CLI.Command(context.WithoutCancel(ctx), keeperArgs(o)...)
+	args := keeperArgs(o)
+	if e.AgentShell {
+		args = append(args, agentFlag)
+	}
+	cmd := e.CLI.Command(context.WithoutCancel(ctx), args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, keeperLog
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	startErr := cmd.Start()

@@ -291,7 +291,7 @@ func (e *appError) answer(device string, reload nextstep.Step) map[string]any {
 	return out
 }
 
-// labels are what the phone shows now, as `frostline look` reads it.
+// labels are what the phone shows now, as `frostline look` reads it, without the clock and the battery of its status bar.
 func (e *Env) labels(ctx context.Context) ([]string, error) {
 	seen, err := e.CLI.JSON(ctx, []string{"look"}, 30*time.Second)
 	if err != nil {
@@ -304,7 +304,7 @@ func (e *Env) labels(ctx context.Context) ([]string, error) {
 	shown := make([]string, 0, len(rows))
 	for _, raw := range rows {
 		row, _ := raw.(map[string]any)
-		if label := strings.TrimSpace(text(row, "label")); label != "" {
+		if label := strings.TrimSpace(text(row, "label")); label != "" && !ofStatusBar(row) {
 			shown = append(shown, label)
 		}
 	}
@@ -333,7 +333,7 @@ func expoErrorPage(labels []string) bool {
 // pageReason is what Expo Go's error page says beside its title and its buttons, "" while it says nothing.
 func pageReason(labels []string) string {
 	at := slices.IndexFunc(labels, func(label string) bool {
-		return !strings.HasPrefix(label, expoErrorTitle) && label != expoTryAgain && label != expoGoHome && !clockRx.MatchString(label)
+		return !strings.HasPrefix(label, expoErrorTitle) && label != expoTryAgain && label != expoGoHome && !isClock(label)
 	})
 	if at < 0 {
 		return ""

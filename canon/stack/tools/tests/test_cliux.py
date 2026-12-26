@@ -118,6 +118,19 @@ class Guessed(unittest.TestCase):
         verbs = ', '.join(f'"{v}"' for v in CU.ON_ONE_DEVICE)
         self.assertIn(f'onOneDevice = []string{{{verbs}}}', go)
 
+    def test_a_side_after_swipe_names_toward(self) -> None:
+        """`d.swipe("up")` runs in a script, so agents type `frostline swipe up`"""
+        for side in ('up', 'down', 'left', 'right'):
+            code, out, _ = run('swipe', side, '--json')
+            reply = last_json(out)
+            self.assertEqual((code, reply['next']), (2, f'frostline swipe --toward {side}'))
+            self.assertIn(f'did you mean --toward {side}?', reply['message'])
+            self.assertEqual(reply['hint'], CU.WAY_OF_THE_FINGER)
+        for argv in (['swipe', 'upwards'], ['swipe', '200', 'up']):
+            self.assertNotIn('--toward ', last_json(run(*argv, '--json')[1])['message'])
+        go = (HERE.parent.parent / 'go/cli/argparse/diagnostic.go').read_text()
+        self.assertIn(f'wayOfTheFinger = "{CU.WAY_OF_THE_FINGER}"', go)
+
     def test_look_positional_path_points_to_out(self) -> None:
         for tail in (['PATH'], ['--image', 'my screen.png'], ['--', '-screen.png']):
             with self.subTest(tail=tail):

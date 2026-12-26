@@ -3672,7 +3672,8 @@
    "examples": [
     "frostline swipe 200 700 200 200   (scroll down)",
     "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
-    "frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)"
+    "frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)",
+    "frostline swipe --toward up   (scroll down by most of a page)"
    ],
    "args": [
     {
@@ -3816,6 +3817,20 @@
      "reach": "none"
     },
     {
+     "name": "toward",
+     "flags": ["--toward"],
+     "action": "store",
+     "type": "str",
+     "choices": ["down", "left", "right", "up"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the way the finger goes, in place of the points: up, down, left or right through the middle of the screen, slowing to a stop, so that a list moves by most of a page",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "settle",
      "flags": ["--settle"],
      "action": "storetrue",
@@ -3945,32 +3960,32 @@
    "cli": {
     "prog": "frostline swipe",
     "description": null,
-    "epilog": "examples:\n  frostline swipe 200 700 200 200   (scroll down)\n  frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)\n  frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)",
+    "epilog": "examples:\n  frostline swipe 200 700 200 200   (scroll down)\n  frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)\n  frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)\n  frostline swipe --toward up   (scroll down by most of a page)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1, 2, 3, 4, 5]},
-     {"title": "options", "description": null, "members": [0, 6, 7, 8, 9, 10, 18]},
+     {"title": "options", "description": null, "members": [0, 6, 7, 8, 9, 10, 11, 19]},
      {
       "title": "expect",
       "description": "Fail (exit 16, with a screenshot) unless this holds after the input.",
-      "members": [11, 12]
+      "members": [12, 13]
      },
      {
       "title": "settle",
       "description": "An action returns when it took effect; the next look or action waits for the screen to settle; --settle to wait inside the call.",
-      "members": [13, 14, 15, 16, 17]
+      "members": [14, 15, 16, 17, 18]
      }
     ],
     "mutex": []
    },
    "agent": {
     "path": "swipe",
-    "examples": ["d.swipe({x1: 200, y1: 700, x2: 200, y2: 200})"],
+    "examples": ["d.swipe(\"up\")", "d.swipe({x1: 200, y1: 700, x2: 200, y2: 200})"],
     "fanout": true,
-    "doc": "Swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel.",
+    "doc": "d.swipe(\"up\"), down, left or right: the finger goes that way through the middle of the screen and slows to a stop, so a list moves by most of a page (up shows what is below). Or swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel.",
     "keywords": "scroll pan flick page two three finger",
     "args": {
      "x1": "number",
@@ -3987,8 +4002,9 @@
     },
     "reply": "FrostlineAction",
     "direct": "swipe",
-    "overloads": ["x1: number, y1: number, x2: number, y2: number, ms?: number", "travel: { x1: number; y1: number; x2: number; y2: number }, options: { ms?: number; curve?: \"linear\" | \"ease\" | \"pan\"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string }"],
-    "options": {"curve": "curve", "fingers": "fingers", "holdMs": "hold-ms", "settle": "settle", "expect": ["expect-visible", "expect-timeout"], "after": "after"}
+    "overloads": ["toward: \"up\" | \"down\" | \"left\" | \"right\", options?: { fingers?: 2 | 3; settle?: boolean; expect?: Conditions }", "x1: number, y1: number, x2: number, y2: number, ms?: number", "travel: { x1: number; y1: number; x2: number; y2: number }, options: { ms?: number; curve?: \"linear\" | \"ease\" | \"pan\"; fingers?: 2 | 3; holdMs?: number; settle?: boolean; expect?: Conditions; after?: string }"],
+    "options": {"curve": "curve", "fingers": "fingers", "holdMs": "hold-ms", "settle": "settle", "expect": ["expect-visible", "expect-timeout"], "after": "after"},
+    "cli_only_flags": {"--toward": "d.swipe(\"up\") takes it as its first word"}
    },
    "routes": {
     "swipe": {
@@ -4011,8 +4027,8 @@
     }
    },
    "guesses": [
-    {"words": ["scroll"], "cli": "frostline swipe X1 Y1 X2 Y2 [MS]"},
-    {"words": ["scroll"], "call": "d.swipe(200, 600, 200, 200) (x1, y1, x2, y2: swiping up scrolls down)"}
+    {"words": ["scroll"], "cli": "frostline swipe --toward up   (the way the finger goes: up scrolls down; or X1 Y1 X2 Y2)"},
+    {"words": ["scroll"], "call": "d.swipe(\"up\") (the way the finger goes: up scrolls down)"}
    ],
    "flag_guesses": {"--ms": "frostline swipe X1 Y1 X2 Y2 MS   (MS is positional; app time)"}
   },
@@ -4897,7 +4913,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); --for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:SECONDS = host seconds",
+     "help": "seconds. LABEL: app time (default 10; 0 answers from the screen now), waited to its end also on a screen that stands still; --still: app time (default 15); --for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -4949,7 +4965,7 @@
     "path": "wait",
     "examples": ["d.wait({label: \"About\"})", "d.wait({still: true})"],
     "fanout": true,
-    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}). gone waits until the whole screen was read without the label: a part of the app that answered too slowly may hold it, and allowUnread accepts that. A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched. A host condition, as frostline wait --for: d.wait({for: \"quiet\", hold, timeout}) waits on the box, not the screen. for is \"first-ui\", \"ready\", \"device-gone\", \"cache-ready\", \"background-idle\" or \"quiet\", or [\"run-done\", NAME] (another run of yours) or [\"file\", PATH] (a host file); timeout is wall seconds, as in the CLI (default 300, cut to what the run and one 300 s call have left; a longer timeout is refused at once, code timeout), and hold (quiet only) is how many seconds in a row the box must stay quiet. A for that names no condition throws FrostlineError code unsupported with the conditions, never a label wait; a token pinned to a device cannot wait for a run, and only an unpinned admin for a host file.",
+    "doc": "To wait for anything, use d.wait. A label: d.wait(\"Home\") or d.wait({label, gone, contains, timeout}); timeout is waited to its end, also on a screen that stands still. gone waits until the whole screen was read without the label: a part of the app that answered too slowly may hold it, and allowUnread accepts that. A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, nor does an animation that never pauses and stays in place on up to two thirds of the screen (after 3 s), and then the reply says what moves (animating, moving_labels, still_region), so check those before you act. A screen that keeps moving fails with code timeout, and every answer about motion lists each place that keeps changing in changing ({kind: small|area|screen, rect, changes, labels}): wait for the label you need, or leave a rect out. Pass orAfter to go on after that many seconds and learn what moves (still is judged the same way either way). A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). With still, whole watches the status bar too, and region or ignore (\"x,y,w,h\" in points) limit what is watched. A host condition, as frostline wait --for: d.wait({for: \"quiet\", hold, timeout}) waits on the box, not the screen. for is \"first-ui\", \"ready\", \"device-gone\", \"cache-ready\", \"background-idle\" or \"quiet\", or [\"run-done\", NAME] (another run of yours) or [\"file\", PATH] (a host file); timeout is wall seconds, as in the CLI (default 300, cut to what the run and one 300 s call have left; a longer timeout is refused at once, code timeout), and hold (quiet only) is how many seconds in a row the box must stay quiet. A for that names no condition throws FrostlineError code unsupported with the conditions, never a label wait; a token pinned to a device cannot wait for a run, and only an unpinned admin for a host file.",
     "keywords": "sleep pause delay until appear disappear gone still stable settle poll quiet idle ready host box condition",
     "args": [
      {"label": "string", "gone?": "boolean", "allowUnread?": "boolean", "contains?": "boolean", "timeout?": "number", "new?": "boolean"},
@@ -5175,7 +5191,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "app seconds (default 10); wall:SECONDS = host seconds",
+     "help": "app seconds (default 10), waited to their end also on a screen that stands still; wall:SECONDS = host seconds",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -5227,7 +5243,7 @@
     "path": "expect",
     "examples": ["d.expect({visible: [\"About\", \"Keyboard\"]})"],
     "fanout": true,
-    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. gone fails when a part of the app was not read (it answered too slowly, or the screen is too big), because the label may be there; allowUnread accepts that. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, \"X,Y=RRGGBB\" or \"X,Y,W,H=RRGGBB@P\" (~T tolerance, != for is not).",
+    "doc": "Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. gone fails when a part of the app was not read (it answered too slowly, or the screen is too big), because the label may be there; allowUnread accepts that. It waits 10 s of app time by default, to their end also on a screen that stands still (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, \"X,Y=RRGGBB\" or \"X,Y,W,H=RRGGBB@P\" (~T tolerance, != for is not).",
     "keywords": "assert verify check assertion visible",
     "args": {"visible?": ["string", "string[]"], "gone?": ["string", "string[]"], "allowUnread?": "boolean", "change?": "boolean", "navigated?": "boolean", "contains?": "boolean", "timeout?": "number", "pixel?": "string[]"},
     "reply": "FrostlineAction",

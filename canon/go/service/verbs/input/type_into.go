@@ -409,10 +409,8 @@ func keyboard(nodes []observe.Node, node *observe.Node, height float64) ([]float
 		return nil, false
 	}
 	for i := range nodes {
-		k := &nodes[i]
-		f := k.Frame
-		if k.Visible == nil || !*k.Visible || len(f) != 4 || k.Synthetic != "" || f[2] <= 0 || f[3] <= 0 || f[3] >= height*0.8 ||
-			!containsAny(k.Class, keyboardClasses()) {
+		f, up := keyboardView(&nodes[i], height)
+		if !up {
 			continue
 		}
 		if x, y := node.Center[0], node.Center[1]; f[0] <= x && x <= f[0]+f[2] && f[1] <= y && y <= f[1]+f[3] {
@@ -420,6 +418,13 @@ func keyboard(nodes []observe.Node, node *observe.Node, height float64) ([]float
 		}
 	}
 	return nil, false
+}
+
+// keyboardView is the frame of k when it is a view of the keyboard, not one of those that span the screen.
+func keyboardView(k *observe.Node, height float64) ([]float64, bool) {
+	f := k.Frame
+	return f, k.Visible != nil && *k.Visible && len(f) == 4 && k.Synthetic == "" && f[2] > 0 && f[3] > 0 && f[3] < height*0.8 &&
+		containsAny(k.Class, keyboardClasses())
 }
 
 func containsAny(s string, parts []string) bool {

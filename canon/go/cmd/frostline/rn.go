@@ -38,7 +38,8 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 	if err != nil {
 		return writeFailure(app.stderr, err)
 	}
-	env := rn.Env{IO: rn.IO{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr}, Cwd: cwd, Home: home, Device: string(device), JSON: jsonMode, Step: step}
+	env := rn.Env{IO: rn.IO{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr}, Cwd: cwd, Home: home, Device: string(device), JSON: jsonMode, Step: step,
+		AgentShell: app.shell != nil}
 	switch {
 	case rn.LocalOnly(args): // needs no front
 	case rc != nil:

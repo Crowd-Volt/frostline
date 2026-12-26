@@ -28,6 +28,13 @@ const (
 	defaultSwipeMS = "300"
 	// dragHoldMS is how long `gesture drag` keeps the finger still at the start when --hold-ms does not say.
 	dragHoldMS = 1000
+	// towardMS is how long a swipe that names its direction takes: it slows to a stop, so the list ends where the finger does.
+	towardMS = "500"
+	// towardShare is the part of the screen that such a swipe leaves free on each side: the edges, where the system listens (the home
+	// indicator, Notification Center, the way back), a tab bar and a navigation bar.
+	towardShare = 0.2
+	// keyboardBelow is the part of the screen above every keyboard that stands at its lower edge.
+	keyboardBelow = 0.3
 )
 
 // swipeCall is a swipe's arguments after every check that needs no device.
@@ -39,7 +46,8 @@ type swipeCall struct { //nolint:govet // read order
 	ease     string
 	from, to [2]float64
 	options  common
-	fingers  int // --fingers: 1 without it
+	fingers  int    // --fingers: 1 without it
+	toward   string // --toward: the points come from the screen
 }
 
 func parseSwipe(call *service.Request) (swipeCall, error) {
@@ -47,7 +55,7 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	if !ok {
 		return swipeCall{}, &model.InvalidValue{Field: "swipe arguments"}
 	}
-	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after", "--fingers"); err != nil {
+	if err := supported("swipe", call.Args.Flags(), "--curve", "--hold-ms", "--after", "--fingers", "--toward"); err != nil {
 		return swipeCall{}, err
 	}
 	out := swipeCall{hold: args.HoldMs, after: args.After, options: common{hard: args.Deadline, settle: set(args.Settle),
@@ -63,6 +71,14 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 		out.fingers = int(*args.Fingers)
 	}
 	points := []*float64{args.X1, args.Y1, args.X2, args.Y2}
+	if args.Toward != nil {
+		if args.X1 != nil || args.HoldMs != nil || args.After != nil || args.Curve != nil {
+			return out, refusal(nextstep.Help("swipe"), "--toward goes through the middle of the screen by itself: no points, duration, curve or hold with it")
+		}
+		out.toward, out.raw = *args.Toward, towardMS
+		out.ease, _ = gesture.CurveNamed("pan")
+		return out, nil
+	}
 	for _, value := range points {
 		if value == nil {
 			return out, refusal(nextstep.Step{}, swipeUsage)
@@ -79,6 +95,46 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 	}
 	err := out.finish(curve)
 	return out, err
+}
+
+// clearHeight is how far down the app can be swiped: to the top of the keyboard while one is up, where a finger would only press keys. A screen
+// that cannot be read counts as one without a keyboard.
+func (h *Swipe) clearHeight(ctx context.Context, o *opened) float64 {
+	display := o.device.Call.Geometry
+	_, points := display.Bounds(model.SpaceInterface)
+	height := float64(points)
+	if h.verbs.screens == nil {
+		return height
+	}
+	seen, err := (&typed{v: h.verbs, o: o}).screen(ctx)
+	if err != nil {
+		return height
+	}
+	free := height
+	for i := range seen.upright {
+		if f, up := keyboardView(&seen.upright[i], height); up && f[1] >= height*keyboardBelow && f[1]+f[3] >= height-1 {
+			free = min(free, f[1])
+		}
+	}
+	return free
+}
+
+// towardPoints is where a finger that goes toward a side of the screen comes down, and where it is lifted, on the height that is clear.
+func towardPoints(display model.Geometry, toward string, height float64) (from, to [2]float64) {
+	w, _ := display.Bounds(model.SpaceInterface)
+	width := float64(w)
+	from, to = [2]float64{math.Round(width / 2), math.Round(height / 2)}, [2]float64{math.Round(width / 2), math.Round(height / 2)}
+	along, length := 1, height
+	if toward == "left" || toward == "right" {
+		along, length = 0, width
+	}
+	near, far := math.Round(length*towardShare), math.Round(length*(1-towardShare))
+	if toward == "up" || toward == "left" {
+		from[along], to[along] = far, near
+	} else {
+		from[along], to[along] = near, far
+	}
+	return from, to
 }
 
 // finish checks what needs no device: the points, the curve against the hold, and the duration.
@@ -235,6 +291,9 @@ func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (
 	o := &device
 	from, to := parsed.from, parsed.to
 	display := o.device.Call.Geometry
+	if parsed.toward != "" {
+		from, to = towardPoints(display, parsed.toward, h.clearHeight(ctx, o))
+	}
 	if refused := onScreen(display, from, to); refused != nil {
 		return Reply{}, refused
 	}

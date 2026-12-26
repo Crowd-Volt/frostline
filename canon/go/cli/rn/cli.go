@@ -21,6 +21,7 @@ import (
 // CLI is how this package calls the Frostline front for the device it works on: the front's own argv prefix (its path,
 // `--context C`, `--device D`) and the environment those calls run with.
 type CLI struct {
+	pace *pace // the calls of a wait, which keep their distance; nil for every other call
 	Argv []string
 	Env  []string
 }
@@ -42,6 +43,9 @@ func (c CLI) JSON(ctx context.Context, args []string, timeout time.Duration) (An
 
 // stream is JSON for a long call: what the front says on stderr while it works goes to progress (nil drops it).
 func (c CLI) stream(ctx context.Context, args []string, progress io.Writer, timeout time.Duration) (Answer, error) {
+	if err := c.pace.turn(ctx); err != nil {
+		return nil, fmt.Errorf("rn: frostline %s: %w", args[0], err)
+	}
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)

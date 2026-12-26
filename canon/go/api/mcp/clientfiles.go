@@ -119,7 +119,12 @@ func (s *Server) clientItem(ctx context.Context, item any, out, here io.Writer) 
 		return writeLine(out, item)
 	}
 	reader := &Server{Surface: s.Surface, Folders: s.Folders} // reads here, whatever s.ClientFiles says
-	resolved, failure, err := reader.resolveFile(args)
+	args, err := codeIsScript(args)
+	var resolved map[string]any
+	var failure *codemode.Record
+	if err == nil {
+		resolved, failure, err = reader.resolveFile(args)
+	}
 	var result toolResult
 	switch {
 	case err != nil:
