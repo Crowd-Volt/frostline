@@ -62,6 +62,8 @@ STANDBY_REFUSED = (
     ("status_bar_time", "--status-bar-time"),
     ("auto_allow_alerts", "--auto-allow-alerts"),
     ("app_logs", "--app-logs"),
+    ("own_localhost", "--own-localhost"),
+    ("machine_localhost", "--machine-localhost"),
     ("instant_navigation", "--instant-navigation"),
     ("xct", "--xct"),
     ("dev", "--dev"),
@@ -161,10 +163,7 @@ def _standby_profile_decisions(fl: ModuleType, app: dict[str, Any]) -> Record | 
 
 
 def _standby_refusal(
-    fl: ModuleType,
-    prof: dict[str, Any],
-    want: dict[str, Any],
-    learned: dict[str, Any] | None,
+    fl: ModuleType, prof: dict[str, Any], want: dict[str, Any]
 ) -> str | None:
     """why a standby with decisions PROF cannot run an app with WANT, or None. A need the standby has and the app does not is fine
     (relaunch --app's rule); a need it lacks, another screen scale or an unknown Metal answer is not."""
@@ -182,10 +181,6 @@ def _standby_refusal(
     if want.get("scale") != prof.get("scale"):
         return "the app draws at scale {} and this standby runs scale {}".format(
             want.get("scale"), prof.get("scale")
-        )
-    if learned and learned.get("state") in ("pending", "on"):
-        return "this app has learned services ({}); start it with a normal up".format(
-            learned.get("state")
         )
     return None
 
@@ -437,7 +432,10 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         app = a.app
     else:
         raise fl.Fail("usage", "a claim needs the app: frostline up APP")
-    if not (Path(app) / "Info.plist").is_file():
+    from frostline_appstage import content_signature, launch_tree
+
+    filed = launch_tree(app)  # None: its build is gone, which its copy says below
+    if filed is not None and not (filed / "Info.plist").is_file():
         raise fl.Fail("usage", f"{app} is not a .app directory (with Info.plist)")
     dv = f"--device {fl.DEVICE} " if fl.DEVICE else ""
     lock_fd = fl._standby_lock(dv, getattr(a, "target", None) or app)
@@ -546,8 +544,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 json.loads((fl.CANON / "core.json").read_text()),
             )
         stage("app_decisions")
-        getattr(a, "clear_state", False) and fl._learned_forget(rc["bundle_id"])
-        why = fl._standby_refusal(prof, want, fl._learned_all().get(rc["bundle_id"]))
+        why = fl._standby_refusal(prof, want)
         if not why and fl._webgl_saved(rc["bundle_id"]) in ("learned", "set"):
             why = "this app starts with WebGL, which a standby has off; use a normal up"
         stage("compatibility")
@@ -616,6 +613,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             else fl.DEFAULT_UI_TIMEOUT,
         )  # v198 (P2-9)
         sb = dict(cur.get("standby") or {}, **claim)
+        fl._claimed_localhost(a, app)
         # lab 3 v194 (F1): before the session flips, so a missing folder leaves the standby free. fix b: an expiry is final
         # even while its record still reads free (its write buffered over a core restart)
         cfd, _ctl = fl.control_dir(own)
@@ -637,6 +635,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 "source": str(Path(app).resolve()),
                 "dir": str(d),
                 "receipt_sha256": digest,
+                "signature": content_signature(rc),
                 "bundle_id": rc["bundle_id"],
                 "executable": rc["executable"],
                 "app_name": rc["app_name"],
@@ -765,7 +764,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "cli_s": cli,
             "milestones_s": ms,
         },
-        "boot": dict(cb, t0="frostline up (the claim)", milestones=ms),
+        "boot": dict(
+            cb,
+            t0="the claim's own start, after the command and the service's part",
+            milestones=ms,
+        ),
         "phases": None,  # a claim has no prepare, device boot, install or launch phase of its own (specs: unknown phases are null)
         "app": s.get("app"),
         "ready_by": s.get("ready_by"),
@@ -784,6 +787,16 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "stop_by"
         ):  # REVIEW-1286 F9: a claim ended by a stop says who asked for it
             out["stopped_by"] = fl.stop_by_brief(s["stop_by"])
+        elif (s.get("state") in ("failed", "ended") or not fl.supervisor_alive(s)) and (
+            _ctl / "frostline-claim.req"
+        ).exists():
+            # the request still lies there: the standby ended by itself before it took the app, so nothing of the app ran and
+            # nothing of its data was touched. _pool_up starts it plain
+            raise fl.Fail(
+                "no-session",
+                f"the standby ended before it took this app: {str(why)[-300:]}",
+                state=s.get("state"),
+            )
         extra = {
             k: v for k, v in out.items() if k not in ("kind", "ok")
         }  # lab 3 v194: fl.Fail's own first argument is `kind`
@@ -837,6 +850,8 @@ WARM_PLAIN_ONLY = (
     "dev",
     "sigtrace",
     "app_logs",  # the standby's app host is up already: its environment is made
+    "own_localhost",  # whose localhost it has was decided at the standby's start (frostline_forward_lease.LocalWall)
+    "machine_localhost",
     "cpus",
     "slots",
     "deadline",
@@ -865,6 +880,7 @@ WARM_DEFAULT_ONLY = (
 )
 WARM_CLAIM_OK = (
     "requires",  # the core checks it before the launch; nothing of the device depends on it
+    "private",  # the core gives the device its word before the launch, and the claim marks its run
     "target",
     "app",
     "minutes",
@@ -887,6 +903,7 @@ WARM_CLAIM_OK = (
 WARM_ENV_IGNORED = (
     "FROSTLINE_CALLER",
     "FROSTLINE_DEVICE",
+    "FROSTLINE_DEVICE_KEY",  # the file of a private device's key: who may call, not what starts
     "FROSTLINE_NO_PROGRESS",
     "FROSTLINE_WARM_POOL",
     "FROSTLINE_OUTPUT",
@@ -1000,6 +1017,8 @@ def _warm_mismatch(
         return "the time zone differs from the standby's ({}, now {})".format(
             have.get("tz") or "UTC", want["tz"] or "UTC"
         )
+    if other := fl._claim_localhost(a, s):
+        return other
     if (
         "given" not in sb
     ):  # lab 3 v198 (REVIEW-1266 P2-5): what the standby itself was booted with
@@ -1102,7 +1121,13 @@ def _pool_discard(
         return round(
             time.time() - t, 2
         )  # a claim took it first (or it ended): not the pool's to wait for
-    deadline = time.time() + timeout
+    return fl._pool_wait_gone(s, timeout)
+
+
+def _pool_wait_gone(fl: ModuleType, s: dict[str, Any], timeout: float = 30.0) -> float:
+    """wait until the standby S, which is ending, has left the device; returns the seconds it took"""
+    t = time.time()
+    deadline = t + timeout
     while time.time() < deadline and fl.supervisor_alive(s):
         time.sleep(0.1)
     cur = fl.read_session() or s
@@ -1222,7 +1247,8 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
             ):  # after publication: the claim's own failure
                 error.extra["warm"] = dict(warm, path="warm", why=None)
                 raise
-            why = f"{error.kind}: {error}"  # refused before publication (expired, incompatible app, too late)
+            # refused before publication (expired, incompatible app, too late), or the standby ended with the claim still untaken
+            why = f"{error.kind}: {error}"
         else:
             warm.update(path="warm", claim_s=round(time.time() - t0, 2))
             out["warm"] = warm
@@ -1238,6 +1264,11 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
         warm["discard_s"] = fl._pool_discard(
             cur, why
         )  # stops it if still free; waits for it to end either way
+    elif cur.get("id") == s.get("id") and (
+        cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
+    ):
+        # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
+        warm["discard_s"] = fl._pool_wait_gone(cur)
     return None
 
 
@@ -1445,6 +1476,8 @@ def _pool_refill_once(
                 Path(req["app"]).resolve()
             )  # lab 3 v198 (P2-7): the session's staged copy, checked above
             ns._admitted = True  # its place in line is kept: it asks no more under the device's locks
+            # the device's localhost is its ended session's (up_effects.whose_localhost), as for a flow that starts it again
+            ns._was = fl.read_session()
             ns._pool = {
                 "token": req["token"],
                 "refilled_at": time.time(),
@@ -1535,7 +1568,7 @@ def _pool_refill_decision(
         return why, req
     if req.get("kit") != fl._warm_kit_id():
         return "the kit changed since the down", req
-    return None, req
+    return fl._pool_store_why(s), req
 
 
 def _pool_reclaim_path(fl: ModuleType) -> Path:

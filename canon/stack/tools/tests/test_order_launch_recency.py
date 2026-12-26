@@ -6,6 +6,7 @@ Run: python3 -m unittest canon/stack/tools/tests/test_order_launch_recency.py"""
 import argparse
 import json
 import os
+import plistlib
 import sys
 import tempfile
 import time
@@ -392,6 +393,118 @@ class RestaleAfterANewGeneration(Fixture):
         )
         self.assertEqual(
             [x["key"] for x in F._order_stale_edit(lambda items: items)], ["none"]
+        )
+
+
+class MissingRecord(Fixture):
+    """a launch by name whose app has no order record queues one, but not from another iOS: the recording starts the app on
+    the default one, which it may not run on"""
+
+    def check(self, variant: str) -> tuple[dict[str, Any], list[Any]]:
+        queued: list[Any] = []
+        caches = {"dyld_cache": {"state": "admitted", "key": "k"}}
+        with (
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "own_app_run", return_value=str(self.root)),
+            mock.patch.object(F, "_launch_caches", return_value=caches),
+            mock.patch.object(F, "_is_added_app", return_value=True),
+            mock.patch.object(F, "_order_variant", return_value={"decided": None}),
+            mock.patch.object(
+                F, "_order_queue", side_effect=lambda *a: queued.append(a)
+            ),
+        ):
+            got = F._order_check(
+                {}, SimpleNamespace(app=self.apps["Used"], variant=variant)
+            )
+        return got, queued
+
+    def test_the_default_iOS_queues_it(self) -> None:
+        for variant in ("", "axlazy"):
+            got, queued = self.check(variant)
+            self.assertEqual((got["state"], got.get("queued")), ("missing", True))
+            self.assertEqual(queued, [(self.apps["Used"], "", "k", "missing")])
+
+    def test_another_iOS_does_not(self) -> None:
+        for variant in ("runtime.x", "axlazy+runtime.x"):
+            got, queued = self.check(variant)
+            self.assertEqual(
+                (got["state"], got.get("queued"), queued), ("missing", None, [])
+            )
+
+    def spawned(self, variant: str) -> dict[str, Any]:
+        """the launch log after a start of Used with VARIANT"""
+        F._order_launches()
+        with (
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "_order_check"),
+            mock.patch.dict(os.environ, {"FROSTLINE_ORDER_CHECK": "sync"}),
+        ):
+            F._order_check_spawn(
+                {"run": str(self.root / "run")},
+                SimpleNamespace(app=self.apps["Used"], variant=variant),
+            )
+        return self.log()["apps"]
+
+    def test_only_a_start_on_the_default_iOS_is_noted_for_the_pass(self) -> None:
+        self.assertEqual(self.spawned("axlazy+runtime.x"), {})
+        self.assertEqual(list(self.spawned("axlazy")), [self.apps["Used"]])
+
+    def test_a_version_with_a_zero_more_is_the_same_version(self) -> None:
+        app = Path(self.apps["Used"])
+        with mock.patch.object(F, "R", self.root):
+            for here, needs, newer in (
+                ("26.5", "26.5.0", False),
+                ("26.5", "26.5.1", True),
+                ("26.5.1", "26.5", False),
+                ("26.5", "26", False),
+                ("26.5", "26.10", True),
+                ("26.5", "27", True),
+            ):
+                machine = {"generation": {"runtime_version": here}}
+                (self.root / "machine.json").write_text(json.dumps(machine))
+                info = plistlib.dumps({"MinimumOSVersion": needs})
+                (app / "Info.plist").write_bytes(info)
+                self.assertEqual(
+                    F._too_new_here(app), needs if newer else None, (here, needs)
+                )
+
+    def test_the_pass_leaves_out_an_app_that_needs_a_later_iOS(self) -> None:
+        for name, needs in (("Used", "27.0"), ("Old", "26.5"), ("Never", "x")):
+            info = {"MinimumOSVersion": needs}
+            (Path(self.apps[name]) / "Info.plist").write_bytes(plistlib.dumps(info))
+        machine = {"generation": {"runtime_version": "26.5"}}
+        (self.root / "machine.json").write_text(json.dumps(machine))
+        started: list[str] = []
+
+        def record(
+            me: object, env: object, path: Path, *rest: object, **k: object
+        ) -> dict[str, Any]:
+            started.append(path.name)
+            return {"app": str(path), "ok": True}
+
+        def one(name: str, variant: str | None) -> dict[str, Any]:
+            rp = self.ra / "r.order.marshal"
+            return F._bg_record_one(
+                [], {}, rp, None, Path(self.apps[name]), variant, []
+            )
+
+        with (
+            mock.patch.object(F, "R", self.root),
+            mock.patch.object(F, "_order_held", return_value=None),
+            mock.patch.object(F, "_prewarm_order", side_effect=record),
+            mock.patch.object(F, "_kbd_foreground_since", return_value=False),
+            mock.patch.object(F, "_bg_cpus", return_value="0"),
+        ):
+            left = one("Used", None)
+            self.assertIn("needs iOS 27.0", left["current"])
+            self.assertEqual(F._reorder_pending([left]), [])
+            one("Used", "axlazy+runtime.x")  # that one is recorded on its own iOS
+            one("Old", None)
+            one("Never", None)
+            (self.root / "machine.json").unlink()
+            one("Used", None)
+        self.assertEqual(
+            started, [n + ".app" for n in ("Used", "Old", "Never", "Used")]
         )
 
 

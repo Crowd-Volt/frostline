@@ -117,6 +117,8 @@ const struct filter evfilt_proc = { 0 };
 int darling_kqueue_arena_full(void) { return 0; }
 int __close_for_kqueue(int fd) { return close(fd); }
 int _dup_4libkqueue(int fd) { int r = dup(fd); return r < 0 ? -errno : r; }
+#undef syscall /* platform.h: the emulation's, which is this one */
+extern long syscall(long nr, ...);
 int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6)
 {
     long r = syscall(nr, a1, a2, a3, a4, a5, a6);

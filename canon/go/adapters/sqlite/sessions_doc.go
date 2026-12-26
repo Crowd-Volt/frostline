@@ -125,9 +125,31 @@ func (s *Store) SessionsChanged(key string) <-chan struct{} {
 	return s.changed[key]
 }
 
+// SessionsChangedSince names the session records that changed after mark, the now of an earlier call (0: any time since the store was
+// opened), so a reader that keeps what it read of all records asks only for those again. A record is named after its change is
+// written: take the mark first and read then, and no change is missed (one may be read twice).
+func (s *Store) SessionsChangedSince(mark uint64) (keys []string, now uint64) {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	if s.changes == mark {
+		return nil, mark
+	}
+	for key, at := range s.changedAt {
+		if at > mark {
+			keys = append(keys, key)
+		}
+	}
+	return keys, s.changes
+}
+
 func (s *Store) sessionsChanged(key string) {
 	s.changeMu.Lock()
 	defer s.changeMu.Unlock()
+	if s.changedAt == nil {
+		s.changedAt = map[string]uint64{}
+	}
+	s.changes++
+	s.changedAt[key] = s.changes
 	if ch := s.changed[key]; ch != nil {
 		close(ch)
 		delete(s.changed, key) // the next SessionsChanged makes a new one
@@ -250,6 +272,25 @@ func (s *Store) PutSession(ctx context.Context, key string, doc []byte, gone fun
 		s.sessionsChanged(key)
 	}
 	return rev, err
+}
+
+// ForgetSession takes the record at key away, with the end of its input row (state clear --all --private: the device is an ordinary one
+// from then on, and the record names the app and the run it was private with). The caller has seen that the session is over and that no
+// start of the device is under way. No record is no error.
+func (s *Store) ForgetSession(ctx context.Context, key string) error {
+	if err := ValidSessionKey(key); err != nil {
+		return err
+	}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.ExecContext(ctx, `DELETE FROM session_docs WHERE device = ?`, key); e != nil {
+			return fmt.Errorf("sqlite: forget session %s: %w", key, e)
+		}
+		return s.endInput(ctx, tx, key)
+	})
+	if err == nil {
+		s.sessionsChanged(key)
+	}
+	return err
 }
 
 // MergeSession is the compare-and-set of the legacy write_session(fields=, expect=), in one transaction: nothing is written

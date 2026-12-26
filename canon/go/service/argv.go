@@ -8,7 +8,9 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"unicode"
 
+	"frostline/domain/lifecycle"
 	"frostline/schema"
 )
 
@@ -72,7 +74,7 @@ func encode(cat *schema.Catalog, g *schema.Grammar, path string, args schema.Raw
 					separate = separate || strings.HasPrefix(t, "-")
 				}
 			} else if err := plainTokens(a, a.KindIn(args), tokens); err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%w%s", err, dashedLabel(path, a.Name, tokens[0]))
 			}
 			positionals = append(positionals, tokens...)
 			continue
@@ -174,6 +176,21 @@ func plainTokens(a *schema.Argument, kind schema.IOKind, tokens []string) error 
 		}
 	}
 	return nil
+}
+
+// dashedLabel says how the label that plainTokens refused is found all the same: tap and wait are the verbs that take one alone on the line.
+// What it names is meant to be pasted, so the label is written as one word of a shell. One with a control character is not repeated.
+func dashedLabel(verb, argument, label string) string {
+	rest := strings.TrimLeft(label, "- ")
+	switch {
+	case verb == "tap" && argument == "x" && strings.ContainsFunc(label, unicode.IsControl):
+		return "; tap it by its place: frostline look --only buttons, then frostline tap X Y"
+	case verb == "tap" && argument == "x":
+		return "; give it as text: --text=" + lifecycle.ShellQuote(label)
+	case verb == "wait" && argument == "label" && rest != "" && !strings.ContainsFunc(rest, unicode.IsControl):
+		return "; leave the dash out and let it be part of a longer label: " + lifecycle.ShellQuote(rest) + " --contains"
+	}
+	return ""
 }
 
 func longFlag(flags []string) string {

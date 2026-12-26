@@ -56,7 +56,15 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	// every row asks who owns its device: one read of the agent session book for them all (#3410)
 	c.OwnersOnce()
 	accountLive := accountDevicesUp(all)
-	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
+	var hidden []*stored // private devices whose key the call does not hold: counted, never shown
+	all = slices.DeleteFunc(all, func(s *stored) bool {
+		reached := openSession(c, s.device(), s.doc)
+		if !reached {
+			hidden = append(hidden, s)
+		}
+		_, _, mine := c.Holds(s.device()) // an agent lists its own
+		return !reached || !mine
+	})
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
 	var rows, kills []map[string]any
@@ -64,6 +72,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		row := h.deviceRow(s, profiles)
 		if role, ends, _ := c.Holds(s.device()); role != "" {
 			row["role"], row["ends"] = role, nilIfEmpty(ends)
+		}
+		if c.Private(s.device()) {
+			row["private"] = true
 		}
 		peopleFields(c, s.device(), str(s.doc, "id"), row)
 		for k, v := range extras[s.key] {
@@ -111,6 +122,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 			res["not_listed"] = fmt.Sprintf("%d ended or internal (--all lists them)", len(rows)-len(shown))
 		}
 		res["devices"] = nonNil(shown)
+	}
+	if err := h.privateCount(c, hidden, args != nil && isSet(args.Private), res); err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the private devices could not be read: "+err.Error())
 	}
 	if calls, ok := c.CallShare(); ok { // the core's own limits; the box's device cap is Python's (status config.resources)
 		res["limits"] = []service.Limit{calls}
@@ -223,6 +237,8 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	shown := state
 	if !s.alive && !terminal(state) {
 		shown = "orphaned"
+	} else if h.answersSoon(s) {
+		shown = lifecycle.StateFirstUI // as status and wait say it
 	}
 	dname := s.device()
 	var device any
@@ -260,6 +276,10 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	// that leaves standbys out of its count of devices up (an idle wait) must know it before its state reads standby
 	if unclaimedStandby(s.doc, s.alive) { // status marks the same session by the same rule (reads.go)
 		row["standby"] = true
+	}
+	// the phone of a test: a page that shows phones leaves it alone (review/live/live.py)
+	if str(s.doc, "xct") != "" && s.alive && !terminal(state) {
+		row["test"] = true
 	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
@@ -463,7 +483,7 @@ func typeLines(types []lifecycle.DeviceType) []string {
 func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
 	lines := make([]string, 0, len(devs)+3)
-	if len(devs) == 0 {
+	if n, _ := res["private"].(int); len(devs) == 0 && n == 0 {
 		lines = append(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)")
 	}
 	rows := [][]string{{"DEVICE", "STATE", "APP", "SCREEN"}}
@@ -486,11 +506,15 @@ func deviceLines(res map[string]any) []string {
 		if d["locked"] == true {
 			state += " (locked)"
 		}
+		if d["private"] == true {
+			state += " (private)"
+		}
 		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
 	}
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)
 	}
+	lines = append(lines, privateListLines(res)...)
 	lines = append(lines, waitingLines(res)...)
 	if nl, ok := res["not_listed"].(string); ok {
 		lines = append(lines, "  "+nl)

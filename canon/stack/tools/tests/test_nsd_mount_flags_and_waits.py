@@ -752,6 +752,14 @@ class Walks(unittest.TestCase):
             ran[1:], [["umount", "/state/dn-00000001/p/runtime-resources"]]
         )
 
+    def test_a_held_cache_made_for_an_asker_that_hung_up_is_undone(self) -> None:
+        """It is one launch's own: left behind, the phone's folder could not be taken down"""
+        got, ran, _ = self.mount_as(
+            hang_up=True, argv=["hold", "trustd", "dev1/com.a", "dn-00000001"]
+        )
+        self.assertEqual(got, "gone")
+        self.assertEqual(ran[1:], [["umount", "/state/x"], ["umount", "/state/y"]])
+
     def test_a_mount_whose_asker_waits_is_answered_and_kept(self) -> None:
         got, ran, read = self.mount_as(hang_up=False)
         self.assertIsNone(got)  # op_mount sent the reply itself

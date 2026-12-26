@@ -62,6 +62,16 @@ func TestURLRoutesReadTheInstalledBundleAndFilterFixtureRoutes(t *testing.T) {
 	}
 }
 
+// The Safari that open-url puts in the app's place reads from the variant whose localhost the app had.
+func TestTheSessionOfOpenURLHasItsVariant(t *testing.T) {
+	session := newAppFixture(t).session
+	session.Variant = "lean+ownlocalhost"
+	d := &urlDevice{observer: observer{session: &ObservationSession{session: session}}, logs: &LogReads{UID: session.Endpoint.UID}}
+	if got := d.Session().Variant; got != session.Variant {
+		t.Fatalf("variant %q, want %q", got, session.Variant)
+	}
+}
+
 func TestURLRoutesAreEmptyForEveryUnsafeLocation(t *testing.T) {
 	f := newAppFixture(t)
 	bundle := filepath.Join(f.dir, "expanded", "hello.app")

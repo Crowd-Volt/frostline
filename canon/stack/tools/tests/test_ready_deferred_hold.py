@@ -538,7 +538,7 @@ class PresentedDeferredContent(unittest.TestCase):
 
         with (
             mock.patch.object(core, "ReadyWatch", return_value=self.watch),
-            mock.patch.object(core, "_wait_app_ready")
+            mock.patch.object(core, "_wait_app_ready", return_value=None)
             if proc is None
             else nullcontext(),
             mock.patch.object(core, "_claim_bound_check"),
@@ -571,6 +571,25 @@ class PresentedDeferredContent(unittest.TestCase):
         self.assertEqual(updates[0]["ready_wait_ms"], 3000)
         self.assertEqual(updates[0]["ready_reason"], "static")
         self.assertEqual(updates[-1]["state"], "ready")
+
+    def test_a_ready_record_says_whether_something_will_answer_look_and_tap(
+        self,
+    ) -> None:
+        for channel, installed, due in (
+            (7, True, True),
+            (None, True, None),
+            (7, False, None),
+        ):
+            self.poll(100.0, self.splash)
+            self.poll(101.0, self.splash, self.mount + self.candidate)
+            self.poll(104.0, self.splash)
+            with (
+                mock.patch.object(core.G, "channel_fd", return_value=channel),
+                mock.patch.object(core, "INSTALLED", installed),
+            ):
+                _result, updates, _stopped = self.supervise()
+            self.assertEqual(updates[-1]["state"], "ready")
+            self.assertIs(updates[-1].get("control_due"), due, (channel, installed))
 
     def test_launch_deadline_does_not_shorten_app_time_confirmation(self) -> None:
         self.watch.s["time_scale"] = {"n": 2}

@@ -83,6 +83,8 @@ class OrderRecord(unittest.TestCase):
         self.assertEqual(F.readahead_order_key(a, 'lean'), F.readahead_order_key(a, None))
         self.assertEqual(F.readahead_order_key(a, 'axlazy+lean'), F.readahead_order_key(a, 'axlazy'))
         self.assertNotEqual(F.readahead_order_key(a, 'axlazy'), F.readahead_order_key(a, None))
+        for whose in ('ownlocalhost', 'machinelocalhost'):   # a launch that Frostline makes by itself writes the record that the person's reads
+            self.assertEqual(F.readahead_order_key(a, 'lean+' + whose), F.readahead_order_key(a, None))
 
     def test_a_kits_order_key_is_the_one_its_records_were_written_under(self) -> None:
         # kits never carried the runtime base file the middle slot once hashed, so their keys always had 'none' there

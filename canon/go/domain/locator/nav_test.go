@@ -122,6 +122,17 @@ func TestNavASwapProvesAnotherScreenWhenBothLooksEndedSooner(t *testing.T) {
 	}
 }
 
+// The bar goes across the whole screen of any device: also right of x 402, on a wide iPhone, an iPhone on its side and an iPad.
+func TestNavATitleCountsAcrossTheWholeBar(t *testing.T) {
+	for _, x := range []float64{200, 415, 700, 1100} {
+		before := []Node{navNode("Settings", x, 80, nil), navNode("General", 200, 300, nil)}
+		after := []Node{navNode("General", x, 80, nil), navNode("General", 200, 300, nil)}
+		if got := changed(before, after); got != "navigation" {
+			t.Errorf("a changed title at x %g reported %q", x, got)
+		}
+	}
+}
+
 func TestNavBarTitleChangeIsNavigation(t *testing.T) {
 	before := []Node{navNode("Settings", 200, 80, nil), navNode("General", 200, 300, nil)}
 	after := []Node{navNode("General", 200, 80, nil), navNode("General", 200, 300, nil)}

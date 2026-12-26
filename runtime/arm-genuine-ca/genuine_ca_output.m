@@ -71,10 +71,16 @@ static NSString *readableImage(const char *path) {
     if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
 }
 #include "dh_image.h"   /* lab 2 t176: pinned offsets and islands with a cached QuartzCore */
+#include "cached_images.h"   /* a QuartzCore that an iOS build has only in its library cache */
+/* QuartzCore is the pinned one: IMAGE by the UUID of the mapped image, or the file at PATH by its bytes */
+static BOOL quartzCorePinned(const struct fl_cached_image *image,NSString *path) {
+    return image ? fl_cached_is(image,QCPin.UTF8String) : [sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin];
+}
 #include "sw_fill18.h"
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
 #include "sw_hidden_skip.h"   /* lab 2 C93 */
+#include "display_scale.h"
 #include <fcntl.h>
 #include <stdio.h>
 
@@ -95,9 +101,9 @@ static void CVGCAPublishOrientation(long long o) {
 #include "sw_surface_clear.h"  /* np1 r4: recycled SW surfaces start clear */
 #include "sw_backdrop_luma.h"  /* glass 12-16: SWContext measures backdrop luma (uses sw_surface_clear.h's vtable anchor) */
 #include "sw_minify.h"         /* sharp-1x: area filter for minified samples */
-#include "sw_opacity_pair.h"   /* SW draws a layer that fades as one of a pair (uses sw_minify.h's case table) */
 #include "sw_cut_shadow.h"     /* SW draws shadows that are cut out under their layer (sw_vibrant.h installs it) */
 #include "sw_vibrant.h"        /* glass-2 12-16: SW draws backdrop-aware vibrancy (uses sw_minify.h's case table) */
+#include "sw_opacity_pair.h"   /* SW draws a layer that fades as one of a pair (uses sw_minify.h's case table, the pins of the two above) */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -268,9 +274,31 @@ static void cvdmg_post(void *upd) {
     cvdmg.dtor(upd);
 }
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
+/* cvdmg-places-begin (compiled by canon/stack/runner/tests/test_damage_places.py) */
+/* Where the damage history, the animation clock and the demand mode find QuartzCore's functions, by build (the row's name, found by the
+ * LC_UUID of the mapped image). READ, instruction by instruction: the functions do the same on 26.5 and 27.2; on 27.2 only fields inside of
+ * them moved, and Server's vtable has four more entries in front of the raster. A build without a row draws every picture whole. */
+struct cvdmg_places {const char *runtime;uint32_t begin2,addContext,bounds,seed,finish,allowHosted,lock,unlock,nextTime,
+    shapeBounds,unite,invalidate,dtor,unionCall,dtorCall,rasterLoad,rasterCall,rasterSlot;};
+static const struct cvdmg_places cvdmg_builds[]={
+    {"ios-26.5-23F77",0xef228,0xef854,0xefee4,0xeff40,0xeffa8,0xef7a8,0xa7e98,0xa7ea0,0xeff58,
+        0x21835c,0x219084,0xe98c0,0xe8e00,0x239a5c,0x239c08,0x239aa8,0x239ac0,0x1e0},
+    {"ios-27.2-24B8117",0x1148d4,0x114d2c,0x1153e0,0x11542c,0x115494,0x114c80,0xc53ec,0xc53f4,0x115444,
+        0x252aac,0x2537e0,0x10d0c8,0x10c378,0x27327c,0x273434,0x2732d4,0x2732ec,0x200},
+};
+static const struct cvdmg_places *cvdmg_find(const char *runtime) {
+    for(unsigned i=0;runtime && i<sizeof(cvdmg_builds)/sizeof(cvdmg_builds[0]);i++)if(!strcmp(cvdmg_builds[i].runtime,runtime))return &cvdmg_builds[i];
+    return NULL;
+}
+/* the words that must stand at the places before anything is written: bl to, and ldr x9,[x9,#slot] */
+static uint32_t cvdmg_bl(uint32_t site,uint32_t to) {return 0x94000000u|((uint32_t)((int32_t)(to-site)/4)&0x3ffffffu);}
+static uint32_t cvdmg_ldr(uint32_t slot) {return 0xf9400129u|slot/8<<10;}
+/* cvdmg-places-end */
+static const struct cvdmg_places *cvdmg_at;   /* this build's row, set by cvdmg_install */
 DH_CACHE_TEXT("damage.union-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 0x239a5c, 4);
 DH_CACHE_TEXT("damage.update-dtor-call", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 0x239c08, 4);
 DH_CACHE_TEXT("damage.shape-get-bounds", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x21835c, 0x21835c, 12);
+DH_CACHE_TEXT("damage.invalidate", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0xe98c0+0x38, 0xe98f8, 12);
 DH_CACHE_ISLAND("damage.post-render", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239c08, 16, 0x239c08);   /* cvdmg_island */
 DH_CACHE_ISLAND("damage.union", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239a5c, 16, 0x239a5c);   /* cvdmg_hook */
 /* active-density r7: render on demand, the default. QuartzCore prepares and destroys
@@ -397,7 +425,7 @@ static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
     }
     typedef int (*Raster)(void *,void *,void *,void *,uint32_t,uint32_t);
     Raster *vtable=*(Raster **)server;
-    return vtable[0x1e0/sizeof(Raster)](server,update,surface,arg,flags,options);
+    return vtable[cvdmg_at->rasterSlot/sizeof(Raster)](server,update,surface,arg,flags,options);
 }
 
 DH_CACHE_TEXT("demand.raster-slot", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x239aa8, 0x239aa8, 4);
@@ -420,8 +448,8 @@ static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t expected,void
 }
 static void cvDemandInstall(const void *base) {
     const unsigned char *image=base;
-    int error=*(const uint32_t *)(image+0x239aa8)==0xf940f129u ?
-        cvdmg_island(base,0x239ac0,0xd63f0120u,(void *)cvDemandRaster) : EPROTO;
+    int error=cvdmg_at && *(const uint32_t *)(image+cvdmg_at->rasterLoad)==cvdmg_ldr(cvdmg_at->rasterSlot) ?
+        cvdmg_island(base,cvdmg_at->rasterCall,0xd63f0120u,(void *)cvDemandRaster) : EPROTO;   /* blr x9 */
     cvDemand.installed=!error;   /* a refused hook renders every tick, as before */
     fprintf(stderr,"frostline-render-demand install=%d\n",error);
     if(cvDemand.installed)(void)cvDemandPage(nowNS());   /* the page is open before the first render, not at the second */
@@ -449,10 +477,10 @@ static void cvcard_install(const void *base) {
 }
 
 static int cvdmg_hook(const void *base) {
-    uint32_t *site=(void *)((uintptr_t)base+0x239a5c);
-    uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
+    uint32_t *site=(void *)((uintptr_t)base+cvdmg_at->unionCall);
+    uint32_t expected=cvdmg_bl(cvdmg_at->unionCall,cvdmg_at->unite);
     if(*site!=expected)return EPROTO;
-    cvdmg.unite=(void *)((uintptr_t)base+0x219084);cvdmg.invalidate=(void *)((uintptr_t)base+0xe98c0);
+    cvdmg.unite=(void *)((uintptr_t)base+cvdmg_at->unite);cvdmg.invalidate=(void *)((uintptr_t)base+cvdmg_at->invalidate);
     size_t page=getpagesize();char why[120];
     uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvdmg_union;   /* ldr x16,#8; br x16; .quad fn */
     memcpy(words+2,&fn,8);
@@ -472,10 +500,10 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     cvclk.next=HUGE_VAL;
     if((e && !strcmp(e,"off")) || !p || strcmp(p,"damage"))return 0;   /* only the paced clock needs it */
     *(void **)&cvclk.nextTime=dlsym(image,"CARenderUpdateGetNextTime");
-    if(!cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+0xeff58)return EPROTO;
+    if(!cvdmg_at || !cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+cvdmg_at->nextTime)return EPROTO;
     *(void **)&cvclk.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvclk.mediaTime)return EPROTO;
     if(!(cvdmg.mode && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
-        cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)return h;}
+        cvdmg.dtor=(void *)((uintptr_t)base+cvdmg_at->dtor);int h=cvdmg_island(base,cvdmg_at->dtorCall,cvdmg_bl(cvdmg_at->dtorCall,cvdmg_at->dtor),(void *)cvdmg_post);if(h)return h;}
     /* the two settle ticks after every changed frame existed only to catch commit-free animation steps; the clock now
      * schedules those exactly (MEASURED: a spinner stepping every 50 ms rendered 59 times/s with them, 20 without).
      * FROSTLINE_ANIM_CLOCK=settle keeps them as well (A/B) */
@@ -483,15 +511,19 @@ static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvd
     cvclk.on=1;fprintf(stderr,"frostline-animclock installed damage=%d settle=%d\n",cvdmg.mode,cvclk.settle);return 0;
 }
 static int cvdmg_install(const void *base,void *image) {
-#define DSYM(f,s,o) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+(o))return EPROTO;}while(0)
-    DSYM(begin2,"CARenderUpdateBegin2",0xef228);DSYM(addContext,"CARenderUpdateAddContext",0xef854);
-    DSYM(bounds,"CARenderUpdateGetBounds",0xefee4);DSYM(seed,"CARenderUpdateGetSeed",0xeff40);
-    DSYM(finish,"CARenderUpdateFinish",0xeffa8);DSYM(allowHosted,"CARenderUpdateSetAllowsHostedContexts",0xef7a8);
-    DSYM(lock,"CARenderContextLock",0xa7e98);DSYM(unlock,"CARenderContextUnlock",0xa7ea0);
-    DSYM(nextTime,"CARenderUpdateGetNextTime",0xeff58);
+    const fl_anchor_row *row=FL_ANCHOR(cvsc_vtable,base);
+    if(!(cvdmg_at=cvdmg_find(row?row->runtime:NULL)))return EPROTO;
+#define DSYM(f,s) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+cvdmg_at->f)return EPROTO;}while(0)
+    DSYM(begin2,"CARenderUpdateBegin2");DSYM(addContext,"CARenderUpdateAddContext");
+    DSYM(bounds,"CARenderUpdateGetBounds");DSYM(seed,"CARenderUpdateGetSeed");
+    DSYM(finish,"CARenderUpdateFinish");DSYM(allowHosted,"CARenderUpdateSetAllowsHostedContexts");
+    DSYM(lock,"CARenderContextLock");DSYM(unlock,"CARenderContextUnlock");
+    DSYM(nextTime,"CARenderUpdateGetNextTime");
 #undef DSYM
-    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+0x21835c);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->shapeBounds);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
      if(f[0]!=0x37000100u || f[1]!=0xb9400408u || f[2]!=0x7100311fu)return EPROTO;cvdmg.shapeBounds=(void *)f;}
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+cvdmg_at->invalidate+0x38);   /* add x0,x19,#0x10 (the shape we read at Update+0x10); add x1,sp,#8; bl shape_union */
+     if(f[0]!=0x91004260u || f[1]!=0x910023e1u || f[2]!=cvdmg_bl(cvdmg_at->invalidate+0x40,cvdmg_at->unite))return EPROTO;}
     *(void **)&cvdmg.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvdmg.mediaTime)return EPROTO;
     const char *e=getenv("FROSTLINE_DAMAGE_PAD");cvdmg.pad=e?(int)strtol(e,NULL,10):2;if(cvdmg.pad<0)cvdmg.pad=0;
     e=getenv("FROSTLINE_DAMAGE_FLIP");cvdmg.flip=e && *e=='1';
@@ -504,7 +536,7 @@ static int cvdmg_install(const void *base,void *image) {
     e=getenv("FROSTLINE_DAMAGE_UNDRAWN");if(!e)e=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_DAMAGE_UNDRAWN");
     cvdmg.undrawnOff=e && !strcmp(e,"refresh");   /* density-budget: refresh = every drawn frame after unobserved ticks is full */
     int h=cvdmg_hook(base);if(h)return h;
-    if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0x97fabc7eu,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
+    if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+cvdmg_at->dtor);h=cvdmg_island(base,cvdmg_at->dtorCall,cvdmg_bl(cvdmg_at->dtorCall,cvdmg_at->dtor),(void *)cvdmg_post);if(h)cvdmg.animShape=0;}
     cvdmg.mode=1;fprintf(stderr,"frostline-damage installed pad=%d flip=%d prev=%d anim=%s\n",cvdmg.pad,cvdmg.flip,cvdmg.prevMode,
         cvdmg.animShape?"shape":"full");return 0;
 }
@@ -540,8 +572,11 @@ static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #define dladdr cvMemoDladdr
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
-    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
-        (uintptr_t)function-(uintptr_t)base==offset;
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_at(base,offset,function);
+}
+/* for a method the phone draws without: a wrong row leaves that part off, and the phone starts */
+static BOOL atOptional(const void *function,const void *base,uintptr_t offset) {
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base && fl_cached_there(base,offset,function);
 }
 static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {
@@ -549,6 +584,17 @@ static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
     return m && !strcmp(method_getTypeEncoding(m),types) && at((const void *)method_getImplementation(m),base,offset);
 }
 static int cvPacingMode(void);
+/* A method that the pacing reads is not at its place (initializeImage: a wrong row in cached_images.h). Nothing says then which picture is
+ * new, so no tick is left out and each picture is drawn whole. On the paced clock that is sixty a second for whoever looks at the screen,
+ * and sixty prepared updates a second when nobody does. So the host's sample chain (host_scene.m CVFramePacingOn) asks here and keeps the
+ * clock of a phone that was started without pacing.
+ * MEASURED (iOS 27.2, Settings at rest, one row wrong on purpose, processor seconds a minute): 8.3 to 9.0 on the paced clock, 4.2 to 4.3
+ * now, 12.7 to 13.0 without pacing; with a recording 64.5, 26.8 and 15.2.
+ * The mode stays what was asked for: with it the display draws on demand, so a phone that nobody looks at draws nothing. With the mode off
+ * as well it drew twenty whole pictures a second for nobody: 24.2. */
+static _Atomic int cvPacingRefused;
+__attribute__((visibility("default"))) int cv_gca_pacing_refused(void);
+int cv_gca_pacing_refused(void) {return atomic_load(&cvPacingRefused);}
 /* L4-0027 phase lock: the host's sample chain asks when to sample next (host_scene.m, by symbol). After a render: one
  * period after that render started (cap = the refresh rate). After a miss while frames are flowing (damage within 150 ms):
  * a quarter period, so the next render lands just after the app's next commit instead of beating against a fixed grid
@@ -1147,6 +1193,7 @@ static unsigned long long cvAxHitN,cvAxCtxN;
 #define CV_AXCTX_MAGIC 0x43484146u   /* "FAHC" */
 static uint32_t cvHostedBuilt[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBuiltN;static int cvHostedBuiltOrient=1;
 static uint32_t cvHostedBound[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBoundN;static int cvHostedBoundOrient=1;
+static double cvHostedBuiltLevel[CVGCAOwnedPortraitMaxLayers],cvHostedBoundLevel[CVGCAOwnedPortraitMaxLayers];
 static int cv_gca_context_orientation(uint32_t context,int *orientation);   /* defined with cvPanelBound */
 /* SEC-2618 F1: the whole request or answer within CV_AXHIT_DEADLINE_MS, else the client is closed. The server is one thread for
  * every client: a blocking recv on a client that sent part of a request (or a send to one that never reads its answers) held it,
@@ -1412,7 +1459,7 @@ static int cvNativeRecording(void) {
     self=[super init];if(!self)return nil;
     if(!path.isAbsolutePath || !w || !h || w>4096 || h>4096 || getenv("CA_FORCE_LOCAL_SERVER")) {
         fail(error,EINVAL,@"Need bounded geometry and fresh provider without inherited local-server flag.");return nil;}
-    if(![sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin]) {
+    if(!quartzCorePinned(fl_cached_path(path.fileSystemRepresentation),path)) {
         fail(error,EACCES,@"QuartzCore file pin mismatch before initialization.");return nil;}
     bool expected=false;
     if(!atomic_compare_exchange_strong(&claimed,&expected,true)) {
@@ -1430,7 +1477,7 @@ static int cvNativeRecording(void) {
     if(!_image)return fail(error,ENOENT,@"Pinned QuartzCore dlopen failed.");
     Dl_info origin={0};void *anchor=dlsym(_image,"CARenderServerStart");
     if(!anchor || !dladdr(anchor,&origin) ||
-        ![sha([NSData dataWithContentsOfFile:readableImage(origin.dli_fname)]) isEqual:QCPin])
+        !quartzCorePinned(fl_cached_image_at(origin.dli_fbase),readableImage(origin.dli_fname)))
         return fail(error,EACCES,@"Mapped QuartzCore origin/hash mismatch.");
     _base=origin.dli_fbase;
 #define LOAD(field,symbol,offset) do { *(void **)(&_api.field)=dlsym(_image,symbol); \
@@ -1444,14 +1491,16 @@ static int cvNativeRecording(void) {
     /* L4-0027: optional; pacing stays off when any of the four is not at its pinned 23F77 offset */
     *(void **)&_pcById=dlsym(_image,"CARenderContextById");*(void **)&_pcChanged=dlsym(_image,"CARenderContextGetChangedSeed");
     *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
-    _pcReady=at((const void *)_pcById,_base,0xa7e08) && at((const void *)_pcChanged,_base,0xa7e84) &&
-        at((const void *)_pcCommit,_base,0xa7e7c) && at((const void *)_pcRelease,_base,0xa7d30);
+    _pcReady=atOptional((const void *)_pcById,_base,0xa7e08) && atOptional((const void *)_pcChanged,_base,0xa7e84) &&
+        atOptional((const void *)_pcCommit,_base,0xa7e7c) && atOptional((const void *)_pcRelease,_base,0xa7d30);
+    if(!_pcReady){atomic_store(&cvPacingRefused,1);   /* before the host's sample chain asks */
+        fprintf(stderr,"frostline-pacing refused: a render context function is not at its place (this phone takes the clock of one without pacing, and every picture is drawn whole)\n");}
     /* lab 3 v171 quiet tick: the commit wake. CARenderNotificationAddObserver(name, object, callback, context) at its pinned
      * 23F77 offset (+0xa83f0: mov w4,#0; b CA::Render::add_observer); a NULL object observes every context. Refused: the
      * every-period clock stays. */
     if(_pcReady && cvPacingMode()==2 && cvQuietEnabled()){
         void (*addObs)(uint32_t,void *,void (*)(void *,void *,void *),void *)=dlsym(_image,"CARenderNotificationAddObserver");
-        if(at((const void *)addObs,_base,0xa83f0)){addObs(0,NULL,cvCommitObserved,NULL);cvQuietReady=1;}
+        if(atOptional((const void *)addObs,_base,0xa83f0)){addObs(0,NULL,cvCommitObserved,NULL);cvQuietReady=1;}
         fprintf(stderr,"frostline-pacing quiet %s\n",cvQuietReady?"on (commit, input and /frames wakes)":"refused: no pinned CARenderNotificationAddObserver");
     }
     _renderDisplayLayer=(CVRenderDisplayLayer)dlsym(_image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
@@ -1478,11 +1527,17 @@ static int cvNativeRecording(void) {
 #undef M
     Class ws=NSClassFromString(@"CAWindowServer"),vd=NSClassFromString(@"CAWindowServerVirtualDisplay");
     int fillError=cv18_install_fill();if(fillError)return fail(error,fillError,@"Pinned software fill adapter refused.");
+    /* The patches behind `byPlace` ask for no UUID: they compare a few words at the default runtime's places. In a QuartzCore that has rows
+     * (cached_images.h) other code lies there, and that its words differ would be luck, not a rule. So they are not tried on it; each comes
+     * back when it finds its place by the UUID, as the others here do. */
+    const BOOL byPlace=!fl_cached_image_at(_base);
+    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display and card search"
+        " know only the default runtime's places\n");
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
-    (void)cvsw_install(_base);
-    (void)cvsdf_install(_base);   /* L4-0071: same policy */
+    if(byPlace)(void)cvsw_install(_base);
+    if(byPlace)(void)cvsdf_install(_base);   /* L4-0071: same policy */
     (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
-    (void)cvsec_install(_base);   /* lab 2 C94: same policy */
+    if(byPlace)(void)cvsec_install(_base);   /* lab 2 C94: same policy */
     (void)cvia_install(_base);   /* lab 2 t146: same policy */
     (void)cvsc_install(_base);   /* np1 r4: same policy */
     (void)cvbl_install(_base);   /* glass 12-16: same policy */
@@ -1493,7 +1548,7 @@ static int cvNativeRecording(void) {
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);
-    cvcard_install(_base);
+    if(byPlace)cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;
@@ -1509,6 +1564,7 @@ static int cvNativeRecording(void) {
     _appScale=fl_screen_app_scale();
     if(!_appScale)return fail(error,EINVAL,@"Malformed LINUX_DISPLAY_SCREEN_SCALE.");
     uint32_t dw=w*_appScale,dh=h*_appScale;
+    int scaleError=cvds_install(_base);if(scaleError)return fail(error,scaleError,@"The display's scale function is not where this build has it.");
     _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(dw),
         /* Pinned customer-build QuartzCore query_displays (0x17f00..0x1816c) makes only a display
          * named "LCD" main ("CAVirtualMainDisplay" only on internal builds); our display is created
@@ -1652,6 +1708,7 @@ static void cvPanelPublishBuilt(void) {
     pthread_mutex_lock(&cvPanelLock);
     memcpy(cvPanelBound,cvPanelBuilt,sizeof(cvPanelBound));cvPanelBoundN=cvPanelBuiltN;
     memcpy(cvHostedBound,cvHostedBuilt,sizeof(cvHostedBound));cvHostedBoundN=cvHostedBuiltN;cvHostedBoundOrient=cvHostedBuiltOrient;
+    memcpy(cvHostedBoundLevel,cvHostedBuiltLevel,sizeof(cvHostedBoundLevel));
     pthread_mutex_unlock(&cvPanelLock);
 }
 static int cv_gca_context_on_unrotated_panel_locked(uint32_t context) {
@@ -1665,6 +1722,30 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
     int on=cv_gca_context_on_unrotated_panel_locked(context);
     pthread_mutex_unlock(&cvPanelLock);
     return on;
+}
+/* Whose windows IDS are, for the injector (its one thread): 0 = not known, -1 = the window is gone. NO when nobody can say. */
+static BOOL cvWindowOwners(const uint32_t *ids,int *pids,NSUInteger n) {
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static int (*ctxPid)(void *);static int looked;
+    if(!cvHitImage)return NO;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+    if(!byId||!rel||!ctxPid)return NO;
+    for(NSUInteger k=0;k<n;k++){void *c=byId(ids[k]);pids[k]=c?ctxPid(c):-1;if(c)rel(c);}
+    return YES;
+}
+/* Whether the window a finger went down in is gone. One that is only hidden is not: it still gets the end of its touch. */
+__attribute__((visibility("default"))) int cv_gca_window_gone(uint32_t context);
+int cv_gca_window_gone(uint32_t context) {int pid=0;return cvWindowOwners(&context,&pid,1)&&pid==-1;}
+/* The window an input plan for ASKED goes to now, for the injector: fl_input_window over what the bound tree hosts.
+ * PID is the app that holds the input lease; 0 = it has no window on the screen. */
+__attribute__((visibility("default"))) uint32_t cv_gca_input_window(uint32_t asked,long pid);
+uint32_t cv_gca_input_window(uint32_t asked,long pid) {
+    uint32_t ids[CVGCAOwnedPortraitMaxLayers];int pids[CVGCAOwnedPortraitMaxLayers];double levels[CVGCAOwnedPortraitMaxLayers];NSUInteger n;
+    pthread_mutex_lock(&cvPanelLock);
+    n=cvHostedBoundN;memcpy(ids,cvHostedBound,sizeof(ids));memcpy(levels,cvHostedBoundLevel,sizeof(levels));
+    pthread_mutex_unlock(&cvPanelLock);
+    if(!cvWindowOwners(ids,pids,n))return asked;
+    return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);
 }
 static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int rc=ENOENT;*orientation=1;
@@ -1987,6 +2068,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
             if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
+            cvHostedBuiltLevel[cvHostedBuiltN]=levels[order[k]];
             CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];
             if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
                 dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}
@@ -2462,8 +2544,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
     if(glassScale)glassScale((int)n);
     atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
+    atomic_store(&cvbl_hold,1);   /* the app hears no brightness from it (sw_backdrop_luma.h) */
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
-    atomic_store(&cvdmg.ask,0);
+    atomic_store(&cvbl_hold,0);atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
@@ -2779,7 +2862,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
     if(probe){unsigned n=0;if(_context.contextId)cvProbeIds[n++]=_context.contextId;
         for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)cvProbeIds[n++]=_portraitRecords[i].context_id;cvProbeCount=n;}
     int mode=cvPacingMode();
-    if(!mode || !_pcReady)return YES;
+    if(!mode || !_pcReady){if(cvbl_look_again(nowNS()))cvdmg.settleFull=1;return YES;}   /* no clock: every tick draws, and what is kept goes out all the same */
     uint64_t wakeGen=atomic_load(&cvWakeGen);   /* lab 3 v171: before the flush and the seed read (see cvQuietWake) */
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
@@ -2828,6 +2911,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
      * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
     if(cvdmg.mode && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}   /* a page that turned black: is it black still (sw_backdrop_luma.h) */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
@@ -2859,7 +2943,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
         cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
         /* lab 3 v171: nothing to do now and nothing can change without an event the quiet clock is woken by */
         cvPace.calmGen=wakeGen;
-        cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
+        cvPace.calm=cvQuietEnabled() && !want && !damage && !cvbl_kept && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
             !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));

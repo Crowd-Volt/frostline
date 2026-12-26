@@ -46,6 +46,15 @@ type RunLaunch struct {
 	Device string
 }
 
+// RefusedPort is a port of this machine that a device's app asked for and was refused, although a program of the machine listens there: a
+// device has a localhost of its own.
+type RefusedPort struct {
+	Protocol string
+	// Asked is how the app named the machine: "localhost", or "address" for one of the machine's other addresses.
+	Asked string
+	Port  int
+}
+
 // LogHost is where `frostline logs` finds the records and the bytes it reads: the stored session records and who owns each run, the
 // run folders, and the logs themselves, which are opened pinned beneath the box's state folder (the run's own files are the host's,
 // the app's and the device's service logs are the guest's, and none of them is trusted).

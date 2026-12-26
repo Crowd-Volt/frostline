@@ -225,7 +225,7 @@ func (h *Add) removeListed(ctx context.Context, old olderCopy) removal {
 			return old.rel, sameFolder(old.path, old.info) && (old.still == nil || old.still())
 		},
 		Busy: func(isApp func(string) bool) *ports.AppError {
-			refusal, loadErr := remover.running(ctx, isApp, path.Base(old.rel))
+			refusal, loadErr := remover.running(ctx, func(string) bool { return false }, isApp, path.Base(old.rel)) // only whether one runs it is asked
 			if loadErr != nil {
 				return &ports.AppError{Class: "device-failed", What: "the session records could not be read"}
 			}

@@ -20,12 +20,18 @@ ARBITER.md) and uses this module's Firewall.
     removal of the old units uses.
 """
 
+import contextlib
+import errno
 import fcntl
 import glob
+import hashlib
 import itertools
 import json
 import os
 import re
+import select
+import signal
+import socket
 import stat
 import subprocess
 
@@ -58,10 +64,22 @@ APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.servi
 DEVICE_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/app-frostline.slice/*.service'   # launch.py DEVICE_SLICE
 
 
+def plain_cgroup(cgroup: object) -> bool:
+    """whether CGROUP is an absolute cgroup path of names as systemd makes them. An account names the folders below its own manager as it likes."""
+    return (isinstance(cgroup, str) and len(cgroup) <= 1024 and re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255}){1,32}', cgroup) is not None
+            and not {'.', '..'} & set(cgroup.split('/')))
+
+
+def nft_cgroup(path: str) -> str:
+    """PATH, below the cgroup root, as a rule names it: the only place that writes one into a script. nft takes no number for a cgroup."""
+    if not plain_cgroup('/' + path):
+        raise Refused('forward-firewall', 'no rule can name this cgroup')
+    return f'"{path}"'
+
+
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
     """(relative path, level) of a cgroup the caller owns; refused otherwise. Walked from the cgroup root with O_NOFOLLOW."""
-    if (not isinstance(cgroup, str) or not cgroup.startswith('/') or len(cgroup) > 1024
-            or not re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255})+', cgroup) or any(p in ('.', '..') for p in cgroup.split('/'))):
+    if not plain_cgroup(cgroup):
         raise Refused('forward-firewall', 'cgroup must be an absolute cgroup path (letters, digits, @ _ . : \\ -)')
     parts = cgroup.strip('/').split('/')
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -277,7 +295,7 @@ class Firewall:
                 for family, handle, group in owned if group in pending]
 
     def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
-        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
+        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} {nft_cgroup(cgroup)}'
         guard = f'fwd-local:{cgroup_id}:{port}'
         fd = self._locked()
         try:
@@ -338,6 +356,416 @@ class Firewall:
                 self.run(['-f', '-'], script)
         finally:
             os.close(fd)
+
+
+# Where the big clouds answer any process of a machine as that machine: its identity, its start-up data, often its credentials. No app needs
+# them. The conditions relay and the net probe refuse the same ones (go/internal/netprobe/policy.go; a test holds the two lists together).
+CLOUD_TABLE = 'frostline_cloud'
+CLOUD_V4 = ('100.100.100.200',    # Alibaba
+            '168.63.129.16',      # Azure's platform address
+            '169.254.169.254',    # AWS, Azure, Google, Oracle and most others
+            '169.254.170.2',      # AWS, a container's credentials (ECS)
+            '169.254.170.23')     # AWS, a pod's credentials (EKS)
+CLOUD_V6 = ('fd00:c1::a9fe:a9fe',   # Oracle
+            'fd00:ec2::/32',        # AWS
+            'fd20:ce::254')         # Google
+DEVICE_SLICE = 'app-frostline.slice'   # runner/launch.py DEVICE_SLICE
+DEVICE_SLICES = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/' + DEVICE_SLICE
+
+
+def device_group(cgroup: str) -> str:
+    """The cgroup whose processes are devices, for the one a tree starts in: the account's device slice, else the unit itself."""
+    head, found, _ = cgroup.partition('/' + DEVICE_SLICE + '/')
+    return head + '/' + DEVICE_SLICE if found else cgroup
+
+
+class CloudGuard(Firewall):
+    """A table of its own that refuses every device the metadata addresses, at once: a TCP connection is reset, a datagram fails in the
+    sender's own call. Port 53 stays open: on Google's, Oracle's and Azure's machines the DNS server has the same address.
+    One pair of rules for each account's device slice, by its cgroup (a device cannot leave it), so the account's own programs are not
+    touched. A slice may be stopped and come back as another cgroup: the rules follow at each device's start and on every tick.
+    A device that starts outside the slice has a pair for its own cgroup, which the table itself remembers until that cgroup is gone.
+    The table goes with the last device: an older kit, or none, would not know it and leave it there."""
+
+    @staticmethod
+    def inhabited(group: str) -> bool:
+        """whether a process lives in the cgroup or below it: a slice stays, empty, after its last unit has ended. Yes when nobody can say."""
+        try:
+            with open(group + '/cgroup.events') as f:
+                return 'populated 0' not in f.read().splitlines()
+        except OSError:
+            return True
+
+    @classmethod
+    def groups(cls, starting: str | None = None, held: dict[int, str] | None = None) -> dict[int, str]:
+        """{id: path below the cgroup root} of the device slices with somebody in them, of the one a device starts in, and of those HELD that
+        still are"""
+        paths = {p for p in glob.glob(DEVICE_SLICES) if cls.inhabited(p)} | ({CG_ROOT + device_group(starting)} if starting else set())
+        still = {i: p for i, p in (held or {}).items() if FWD.cgroup_id(CG_ROOT + '/' + p) == i and cls.inhabited(CG_ROOT + '/' + p)}
+        return still | {i: os.path.relpath(p, CG_ROOT) for p in paths if (i := FWD.cgroup_id(p)) is not None}
+
+    @staticmethod
+    def table(groups: dict[int, str]) -> str:
+        t = 'inet ' + CLOUD_TABLE
+        out = [f'add table {t}', f'delete table {t}', f'add table {t}',   # replaced whole, in one transaction
+               f'add set {t} v4 {{ type ipv4_addr; elements = {{ {", ".join(CLOUD_V4)} }}; }}',
+               f'add set {t} v6 {{ type ipv6_addr; flags interval; elements = {{ {", ".join(CLOUD_V6)} }}; }}',
+               f'add chain {t} refuse',
+               f'add rule {t} refuse meta l4proto {{ tcp, udp }} th dport 53 accept',
+               f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
+               f'add rule {t} refuse reject with icmpx port-unreachable',
+               # before address translation (-100): the agent of a container service redirects its address to a port of the machine
+               f'add chain {t} out {{ type filter hook output priority -150; policy accept; }}']
+        mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
+        for i, path in sorted(groups.items()):
+            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} {nft_cgroup(path)}'
+            out += [f'{who} ip daddr @v4 jump refuse comment "cloud:{mark}:{i}:4"', f'{who} ip6 daddr @v6 jump refuse comment "cloud:{mark}:{i}:6"']
+        return '\n'.join(out) + '\n'
+
+    def there(self) -> tuple[bool, dict[str, str]] | None:
+        """(whether `refuse` has its rules, {comment: cgroup path} of the rules that send a device to it), or None without the table"""
+        if not any((x.get('table') or {}).get('name') == CLOUD_TABLE for x in self._listing(['-j', 'list', 'tables'])):
+            return None
+        rows = [x['rule'] for x in self._listing(['-j', 'list', 'table', 'inet', CLOUD_TABLE]) if 'rule' in x]
+        rules = {}
+        for r in rows:
+            if r.get('chain') == 'out':   # its first expression is the cgroup (a number when that is gone); a rule somebody else put here has another
+                match = (r.get('expr') or [{}])[0].get('match') or {}
+                rules[r.get('comment') or ''] = str(match.get('right'))
+        return sum(r.get('chain') == 'refuse' for r in rows) == 3, rules
+
+    def hold(self, starting: str | None = None) -> bool:
+        """Every device slice there is, and the one a device is about to start in, is refused the addresses; without a device there is no
+        table. -> whether the kernel's table was changed. A slice that ends between the look and the rules fails the whole transaction: looked
+        at again, twice."""
+        fd = self._locked()
+        try:
+            for left in (2, 1, 0):
+                there = self.there()
+                whole, rules = there or (False, {})
+                groups = self.groups(starting, {int(m[1]): p for c, p in rules.items() if (m := re.fullmatch(r'cloud:\w+:(\d+):[46]', c))})
+                script = self.table(groups)
+                as_wanted = whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script)) if groups else there is None
+                if as_wanted:
+                    return False
+                try:
+                    if groups:
+                        self.run(['-f', '-'], script)
+                    else:
+                        self.run(['delete', 'table', 'inet', CLOUD_TABLE])
+                    return True
+                except Refused:
+                    if not left:
+                        raise
+            return False
+        finally:
+            os.close(fd)
+
+
+LOCAL_TABLE = 'frostline_local'
+LOCAL_STATE = '/run/frostline-nsd/local-wall.json'   # {cgroup id: [path below the cgroup root, number, whether it is open]}
+LOCAL_MARK = 0x46c << 20   # a device's connections to this machine carry this and the device's number, from the sender's side to the receiver's
+LOCAL_NUMBERS = (1 << 20) - 1
+PROVE_S = 15   # a look from inside may take this long: each of its up to 16 tries gives up after a second
+PROVE_MARK = 0x464d    # SO_MARK of the servers that prove() opens: a device that was refused them asked for nothing
+BONJOUR_V4, BONJOUR_V6 = 'ip daddr 224.0.0.251 udp dport 5353', 'ip6 daddr ff02::fb udp dport 5353'
+ASKED = ('localhost', 'address')   # how a device asked for the machine: at localhost, or at one of the machine's other addresses
+LAUNCH_UNIT = re.compile(r'ios-linux-app-[A-Za-z0-9_.@-]+\.service')   # frostline_tree.py's
+
+
+def launch_unit(cgroup: str) -> str | None:
+    """The path of the launch unit CGROUP is or lies in, None outside of one (somebody's terminal, whose other programs are no device)."""
+    parts = cgroup.strip('/').split('/')
+    return next(('/'.join(parts[:i + 1]) for i, p in enumerate(parts) if LAUNCH_UNIT.fullmatch(p)), None)
+
+
+class LocalWall(Firewall):
+    """A table of its own that gives a device a localhost of its own, when its launch asks for one (frostline_config.own_localhost). Devices
+    share the machine's network, so without it an app reaches each service on 127.0.0.1, ::1 and the machine's other addresses, as an app in
+    Apple's simulator does. What a walled device sends to this machine gets the device's number (`phones`: launch unit -> number) in the
+    kernel's record of the connection, before address translation and once more after it. At the receiving end it goes on when the socket
+    there belongs to the same device (`own`), is a forward's (SOCKET_MARK, at its address in DEV_RANGE) or is a DNS server; else it is refused
+    at once. One that address translation sent elsewhere, to the container that publishes the port, is refused on the way out. A datagram to
+    everybody (broadcast, multicast) goes out to the network and to nobody here, but for the names of Bonjour. A machine that keeps no such
+    records of its loopback connections (`notrack`) can give no number: there a device's new connections to this machine are refused on the
+    way out, its own servers too. `asked_localhost` and
+    `asked_address` remember the ports that a device was refused although a program of this machine listens there, by how it asked:
+    `frostline logs` names them. Answers to somebody else's connection into the device are no new connections, so they pass. UDP is judged by
+    each datagram: a program's exchange that the kernel remembers is no way in from the same port.
+    What is a device, its number and whether it is open are in LOCAL_STATE; the kernel's table is made from it, and there is none while no
+    device has a wall."""
+    def __init__(self, nft: str = NFT, lock: str = LOCK, state: str = LOCAL_STATE) -> None:
+        super().__init__(nft, lock)
+        self.state = state
+
+    @staticmethod
+    def structure(levels: set[int]) -> tuple[str, str]:
+        """(the table without its devices, a word that stands for exactly these rules)"""
+        t = 'inet ' + LOCAL_TABLE
+        number = f'ct mark and {(1 << 32) - 1 - LOCAL_NUMBERS:#x} == {LOCAL_MARK:#x}'
+        # Only the rest of a TCP connection passes unjudged. A SYN and a datagram never do, whatever the record says: a device can leave a record
+        # of a call to itself, and a server of the machine that starts there later would be reached through it.
+        # The number stands in the record, which all datagrams of one socket share: no rule empties a device's when it sends, not for a moment
+        # either, or what another of its threads sends just then arrives as nobody's. A program of the machine that has the same port at the same
+        # time (SO_REUSEADDR) and sends to the same server does empty it, and some of the device's datagrams pass then.
+        goes_on = ('meta l4proto { icmp, ipv6-icmp } accept', 'ct state != new tcp flags & (fin | syn | rst | ack) != syn accept')
+        answer = 'meta l4proto != tcp ct direction reply'
+        out = [f'add map {t} phones {{ type cgroupsv2 : mark; }}',
+               f'add set {t} own {{ type cgroupsv2 . mark; }}',
+               f'add set {t} walled {{ type cgroupsv2; }}',
+               *(f'add set {t} asked_{how} {{ type mark . inet_proto . inet_service; size 4096; flags dynamic, timeout; timeout 1d; }}' for how in ASKED),
+               f'add chain {t} number {{ type filter hook output priority -150; policy accept; }}',   # before address translation (-100)
+               f'add chain {t} out {{ type filter hook output priority 10; policy accept; }}',   # after it
+               f'add chain {t} in {{ type filter hook input priority 10; policy accept; }}',
+               *(f'add chain {t} {chain}' for chain in ('give', 'answer', 'untracked', 'judge', 'everybody', 'remember', 'refuse')),
+               f'add rule {t} number ct state {{ invalid, untracked }} jump untracked',
+               *(f'add rule {t} number {rule}' for rule in (*goes_on, answer + ' goto answer')),
+               f'add rule {t} number {number} jump give',   # also to an address that is translated later
+               f'add rule {t} number fib daddr type {{ local, broadcast, anycast, multicast }} jump give',
+               f'add rule {t} number ip6 daddr ff00::/8 jump give',   # fib goes by a route, and some have one only by interface
+               f'add rule {t} number {number} ct mark set 0']   # a device's, from the same port to the same server before this program
+        out += [f'add rule {t} give ct mark set socket cgroupv2 level {n} map @phones accept' for n in sorted(levels)]
+        # an answer in a device's record: its own keeps the number, another device has no business there, and a program of the machine has the port now
+        out += [f'add rule {t} answer socket cgroupv2 level {n} . ct mark @own accept' for n in sorted(levels)]
+        out += [f'add rule {t} answer {number} socket cgroupv2 level {n} @walled jump refuse' for n in sorted(levels)]
+        out += [f'add rule {t} answer {number} ct mark set 0']
+        out += [f'add rule {t} untracked tcp flags & (fin | syn | rst | ack) != syn accept',
+                f'add rule {t} untracked meta l4proto {{ tcp, udp }} th dport 53 accept',
+                f'add rule {t} untracked {BONJOUR_V4} accept',
+                f'add rule {t} untracked {BONJOUR_V6} accept',
+                f'add rule {t} untracked fib daddr type unicast ip6 daddr != ff00::/8 accept',
+                f'add rule {t} untracked fib daddr type unicast meta nfproto ipv4 accept']
+        out += [f'add rule {t} untracked socket cgroupv2 level {n} @walled jump refuse' for n in sorted(levels)]
+        out += [*(f'add rule {t} judge {rule}' for rule in goes_on),
+                f'add rule {t} judge fib daddr type {{ broadcast, multicast }} jump everybody',
+                f'add rule {t} judge ip6 daddr ff00::/8 jump everybody',
+                f'add rule {t} everybody {BONJOUR_V4} accept',
+                f'add rule {t} everybody {BONJOUR_V6} accept',
+                f'add rule {t} everybody drop',
+                f'add rule {t} judge ip daddr {DEV_RANGE} socket mark {SOCKET_MARK} accept']
+        out += [f'add rule {t} judge socket cgroupv2 level {n} . ct mark @own accept' for n in sorted(levels)]
+        out += [f'add rule {t} judge meta l4proto {{ tcp, udp }} socket transparent {{ 0, 1 }} jump remember',
+                f'add rule {t} judge jump refuse',
+                f'add rule {t} refuse meta l4proto {{ icmp, ipv6-icmp }} accept',
+                f'add rule {t} refuse ct direction original ct original proto-dst 53 accept',
+                f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
+                f'add rule {t} refuse reject with icmpx port-unreachable',
+                *(f'add rule {t} out {rule}' for rule in (*goes_on, answer + ' accept')),
+                f'add rule {t} out ip6 daddr ff00::/8 accept',
+                f'add rule {t} out {number} fib daddr type unicast jump remember',
+                f'add rule {t} out {number} fib daddr type unicast jump refuse',
+                f'add rule {t} out fib daddr type local jump give',
+                f'add rule {t} remember socket mark {PROVE_MARK} return']
+        for at, how in (('ip daddr 127.0.0.0/8', 'localhost'), ('ip6 daddr ::1', 'localhost'), ('ip daddr != 127.0.0.0/8', 'address'), ('ip6 daddr != ::1', 'address')):
+            out.append(f'add rule {t} remember ct original {at} update @asked_{how} {{ ct mark . meta l4proto . ct original proto-dst }}')
+        word = 'local:' + hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]
+        out.append(f'add rule {t} in {number} jump judge comment "{word}"')
+        return '\n'.join(out) + '\n', word
+
+    def _state(self) -> dict[int, tuple[str, int, bool]] | None:
+        """None: it is gone or cannot be read, so only the kernel's table can tell"""
+        try:
+            with open(self.state) as f:
+                return {int(i): (str(p), int(n), bool(o)) for i, (p, n, o) in json.load(f).items()}
+        except (OSError, ValueError, TypeError, AttributeError):
+            return None
+
+    def there(self) -> tuple[str, dict[str, int]] | None:
+        """(the word of the rules, {launch unit: number}) as the kernel has them, or None without the table"""
+        if not any((x.get('table') or {}).get('name') == LOCAL_TABLE for x in self._listing(['-j', 'list', 'tables'])):
+            return None
+        rows = self._listing(['-j', 'list', 'table', 'inet', LOCAL_TABLE])
+        words = [r.get('comment') or '' for x in rows if (r := x.get('rule')) and r.get('chain') == 'in']
+        sets = {d['name']: d.get('elem') or [] for x in rows if (d := x.get('map') or x.get('set'))}
+        phones = {str(k): int(v) for k, v in sets.get('phones', [])}
+        whole = {str(e['concat'][0]): e['concat'][1] for e in sets.get('own', [])} == phones and set(map(str, sets.get('walled', []))) == set(phones)
+        return ' '.join(words) if whole else '', phones
+
+    def hold(self, starting: str | None = None, own: bool = False) -> bool:
+        """Every device that asked for it has its wall, and the one about to start in the cgroup STARTING if it asks (OWN). -> whether the
+        kernel's table was changed. The first word about a device stands for its life. A device that ends between the look and the rules fails
+        the whole transaction: looked at again, twice."""
+        unit = launch_unit(starting) if starting else None
+        if own and not unit:
+            raise Refused('own-localhost', f'{starting} is no launch unit')
+        if not unit and (state := self._state()) is not None and all(is_open for _, _, is_open in state.values()):
+            return False   # nobody asked: a tick has nothing to look after
+        look = own or os.access(self.nft, os.X_OK)   # without nftables there is no table to learn from
+        fd = self._locked()
+        try:
+            for left in (2, 1, 0):
+                state = self._state()
+                was = state or {}
+                now = {i: d for i, d in was.items() if FWD.cgroup_id(CG_ROOT + '/' + d[0]) == i}
+                there = self.there() if look and (own or state is None or any(not is_open for _, _, is_open in was.values())) else None
+                for p, n in (there or ('', {}))[1].items():   # a device that the state lost keeps its wall
+                    if p not in {d[0] for d in was.values()} and (i := FWD.cgroup_id(CG_ROOT + '/' + p)) is not None:
+                        now[i] = (p, n, False)
+                if unit and (i := FWD.cgroup_id(CG_ROOT + '/' + unit)) is not None and i not in now:   # the first word stands
+                    taken = {d[1] for j, d in now.items() if j != i}
+                    number = next(n for k in range(LOCAL_NUMBERS + 1) if (n := LOCAL_MARK | (i + k) & LOCAL_NUMBERS) not in taken)
+                    now[i] = (unit, number, not own)
+                want = {p: n for p, n, is_open in now.values() if not is_open}
+                if own and unit not in want:
+                    raise Refused('own-localhost', 'the device started without one, or is gone')
+                t = 'inet ' + LOCAL_TABLE
+                if there is None and not want:   # nobody asks, and nobody did
+                    changed = False
+                elif not want:
+                    self.run(['delete', 'table', *t.split()])
+                    changed = True
+                elif there == ((made := self.structure({p.count('/') + 1 for p in want}))[1], want):
+                    changed = False
+                else:
+                    rules, word = made
+                    script = f'flush map {t} phones\nflush set {t} own\nflush set {t} walled\n'
+                    if there is None or there[0] != word:   # none, another kit's, or one somebody changed: replaced whole, in one transaction
+                        script = f'add table {t}\ndelete table {t}\nadd table {t}\n' + rules
+                    for p, n in sorted(want.items()):
+                        name = nft_cgroup(p)
+                        script += (f'add element {t} phones {{ {name} : {n:#x} }}\nadd element {t} own {{ {name} . {n:#x} }}\n'
+                                   f'add element {t} walled {{ {name} }}\n')
+                    try:
+                        self.run(['-f', '-'], script)
+                    except Refused:
+                        if not left:
+                            raise
+                        continue
+                    changed = True
+                if now != state:
+                    new = f'{self.state}.{os.getpid()}'
+                    with open(new, 'w') as f:
+                        json.dump(now, f)
+                    os.replace(new, self.state)
+                return changed
+            return False
+        finally:
+            os.close(fd)
+
+    def prove(self, cgroup: str) -> None:
+        """The wall as a device in CGROUP meets it, tried there before the device's own code runs: a process of ours reaches no server of this
+        machine from inside, and reaches one of its own. Another rule of the machine's firewall can take the numbers away: one that keeps no
+        record of the loopback's connections, or one that writes over it. No table of ours shows that. Refused, with why, and also when the
+        process does not say that the wall holds: the account's cgroup can kill it or stop it."""
+        servers = [s for at in ('127.0.0.1', '::1') for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM) if (s := self._server(at, kind, PROVE_MARK)) is not None]
+        r, w = os.pipe2(os.O_CLOEXEC)
+        word = os.urandom(16)   # anybody on this machine may knock at a server while it is open
+        try:
+            if (pid := os.fork()) == 0:
+                why = 'the look at it from inside ended'
+                try:
+                    with open(f'{CG_ROOT}/{cgroup.strip("/")}/cgroup.procs', 'w') as f:
+                        f.write('0')
+                    why = self._reaches(servers, word) or 'it holds'
+                except BaseException as e:   # noqa: BLE001  (it is said, and the device does not start)
+                    why = f'{type(e).__name__}: {e}'
+                finally:
+                    os.write(w, why.encode()[:500])
+                    os._exit(0)
+            os.close(w)
+            w = -1
+            why = os.read(r, 500).decode(errors='replace') if select.select([r], [], [], PROVE_S)[0] else ''
+            with contextlib.suppress(ProcessLookupError):   # what is stopped dies too
+                os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            why = '' if why == 'it holds' else why or 'the look at it from inside was ended before it said anything'
+            for s in servers:
+                if self._heard(s, word):
+                    why = why or f'a server at {s.getsockname()[0]} still hears it: another rule of this machine\'s firewall writes over the marks of connections'
+            if why:
+                raise Refused('own-localhost', why)
+        finally:
+            for fd in {r, w} - {-1}:
+                os.close(fd)
+            for s in servers:
+                s.close()
+
+    @staticmethod
+    def _server(at: str, kind: int, mark: int | None = None) -> socket.socket | None:
+        """a server at a free port of AT, None on a machine without that address"""
+        try:
+            s = socket.socket(socket.AF_INET6 if ':' in at else socket.AF_INET, kind)
+        except OSError:
+            return None
+        try:
+            if mark is not None:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, mark)
+            s.bind((at, 0))
+            if kind == socket.SOCK_STREAM:
+                s.listen(4)
+        except OSError as e:
+            s.close()
+            if e.errno != errno.EADDRNOTAVAIL:
+                raise
+            return None
+        return s
+
+    @staticmethod
+    def _heard(server: socket.socket, word: bytes) -> bool:
+        """whether WORD is among what came to SERVER"""
+        server.setblocking(False)
+        with contextlib.suppress(OSError):   # nothing more came
+            while True:
+                if server.type == socket.SOCK_DGRAM:
+                    said = server.recv(64)
+                else:
+                    with server.accept()[0] as c:
+                        c.setblocking(False)
+                        said = b''
+                        with contextlib.suppress(OSError):
+                            said = c.recv(64)
+                if said == word:
+                    return True
+        return False
+
+    @classmethod
+    def _reaches(cls, servers: list[socket.socket], word: bytes) -> str:
+        """in the device's cgroup: what is wrong with the wall, "" for nothing"""
+        for theirs in servers:
+            at = theirs.getsockname()[0]
+            with socket.socket(theirs.family, theirs.type) as c, contextlib.suppress(OSError):   # refused, as it should be; its server says what came
+                c.settimeout(1)
+                c.connect(theirs.getsockname()[:2])
+                c.send(word)
+            own = cls._server(at, theirs.type)
+            with socket.socket(theirs.family, theirs.type) as c:
+                c.settimeout(1)
+                try:
+                    if own is None:
+                        raise OSError(errno.EADDRNOTAVAIL, 'no server')
+                    own.settimeout(1)
+                    c.connect(own.getsockname()[:2])
+                    c.send(b'x')
+                    if own.type == socket.SOCK_DGRAM:
+                        own.recv(1)
+                except OSError as e:
+                    return (f'its app would not reach its own servers at {at} ({type(e).__name__}): this machine does not keep track of its loopback connections '
+                            '(a notrack rule in its firewall?), and the wall needs that')
+        return ''
+
+    def asked(self, cgroup: str) -> tuple[bool, list[tuple[str, int, str]]]:
+        """(whether the device in CGROUP has its wall, [(protocol, port, ASKED's word)] it was refused although a program of this machine listens there)"""
+        unit = launch_unit(cgroup)
+        number = next((n for p, n, is_open in (self._state() or {}).values() if p == unit and not is_open), None)
+        if number is None:
+            return False, []
+        sets = {x['set']['name']: x['set'].get('elem') or [] for x in self._listing(['-j', 'list', 'table', 'inet', LOCAL_TABLE]) if 'set' in x}
+        keys = [(how, *(e['elem']['val'] if 'elem' in e else e)['concat']) for how in ASKED for e in sets['asked_' + how]]
+        opened = self._opened(str(unit))
+        once: dict[tuple[str, int], str] = {}
+        for how, mark, proto, port in keys:   # localhost comes first: a port asked for in both ways is told once
+            if int(mark) == number and not (proto == 'tcp' and int(port) in opened):
+                once.setdefault((str(proto), int(port)), how)
+        return True, sorted((*port, how) for port, how in once.items())
+
+    def _opened(self, unit: str) -> set[int]:
+        """the ports that a forward opens at the localhost of the device UNIT now (Firewall.attach_localhost)"""
+        try:
+            rows = self._listing(['-j', 'list', 'chain', 'ip', TABLE, 'fwd_nat'])
+        except Refused:   # no forward has been made yet
+            return set()
+        rules = [r for x in rows if (r := x.get('rule')) and f'"{unit}"' in json.dumps(r.get('expr'))]
+        return {t[2] for r in rules if (t := parse_tag(r.get('comment') or '')) is not None}
 
 
 GUARD_UNIT_NAMES = ('frostline-forward-guard.service', 'frostline-forward-guard-refresh.service',

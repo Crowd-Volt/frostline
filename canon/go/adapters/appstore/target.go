@@ -6,6 +6,7 @@ package appstore
 // is x86sim's (https://github.com/x86sim/x86sim/commit/881103dd, GPL-3.0-or-later); this is a reimplementation.
 
 import (
+	"cmp"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -157,22 +158,55 @@ func dotted(v uint32) string {
 }
 
 // runtimeVersion is the iOS version of the runtime this state was derived for (machine.json generation.runtime_version, written
-// by frostline_derive); "" when the state says none, as before the first derive. The default runtime's only: a plain
-// `up` launches it, so an opt-in runtime derived beside it (runtimes[key]) does not widen what `app add` accepts.
-func runtimeVersion(state string) string {
+// by frostline_derive); "" when the state says none, as before the first derive. With no KEY it is the default runtime's only: a
+// plain `up` launches it, so an opt-in runtime derived beside it (runtimes[key]) does not widen what `app add` accepts. An
+// `up --runtime` names its runtime by KEY.
+func runtimeVersion(state, key string) string {
+	m := readMachine(state)
+	if key != "" {
+		return m.Runtimes[key].Generation.Version
+	}
+	return m.Generation.Version
+}
+
+// derivedRuntime is what machine.json says of one runtime this state was derived for; machine is the default one and those beside it.
+type derivedRuntime struct {
+	KitRecipe  string `json:"kit_recipe_sha256"`
+	Generation struct {
+		Version string `json:"runtime_version"`
+	} `json:"generation"`
+}
+
+type machine struct {
+	Runtimes map[string]derivedRuntime `json:"runtimes"` // by setup key
+	derivedRuntime
+}
+
+func readMachine(state string) (m machine) {
 	data, err := os.ReadFile(filepath.Join(state, "machine.json")) //nolint:gosec // the state folder's own record
-	if err != nil {
-		return ""
+	if err != nil || json.Unmarshal(data, &m) != nil {
+		return machine{}
 	}
-	var machine struct {
-		Generation struct {
-			Version string `json:"runtime_version"`
-		} `json:"generation"`
+	return m
+}
+
+// runtimeFor is the flag of `frostline up` that starts an app of minimum iOS minos here: "" for the default runtime, else the oldest one
+// derived beside it for the same kit that is new enough. ok is false when none is.
+func runtimeFor(state string, minos uint32) (flag string, ok bool) {
+	m := readMachine(state)
+	if v, known := packedVersion(m.Generation.Version); known && v >= minos {
+		return "", true
 	}
-	if json.Unmarshal(data, &machine) != nil {
-		return ""
+	var best uint32
+	for _, r := range m.Runtimes {
+		if v, known := packedVersion(r.Generation.Version); known && v >= minos && r.KitRecipe == m.KitRecipe && (best == 0 || v < best) {
+			best = v
+		}
 	}
-	return machine.Generation.Version
+	if best == 0 {
+		return "", false
+	}
+	return " --runtime " + dotted(best), true
 }
 
 // executablePath is the bundle's executable as checkBuild found it; false when it cannot be found.
@@ -187,9 +221,10 @@ func executablePath(app, executable string) (string, bool) {
 
 // checkTarget refuses an app whose executable needs a newer iOS than the runtime: dyld would refuse to load it, and the run would
 // end in an autopsy instead of this line. An executable without LC_BUILD_VERSION, a platform other than iOS, or a state that does
-// not name its runtime refuses nothing.
-func (s Store) checkTarget(app string, info *lifecycle.AppInfo) *ports.AppError {
-	runtime, ok := packedVersion(runtimeVersion(s.State))
+// not name its runtime refuses nothing. KEY is the runtime `up --runtime` chose, "" the default one; START is the command that starts
+// the app, to which the refusal adds the runtime it needs.
+func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, start string) *ports.AppError {
+	runtime, ok := packedVersion(runtimeVersion(s.State, key))
 	if !ok || info == nil || info.Executable == nil {
 		return nil
 	}
@@ -201,9 +236,31 @@ func (s Store) checkTarget(app string, info *lifecycle.AppInfo) *ports.AppError 
 	if !ok || (build.platform != platformIOSSim && build.platform != platformIOS) || build.minos <= runtime {
 		return nil
 	}
-	return usage(fmt.Sprintf("%s is built for iOS %s or later; this Frostline runs iOS %s.", filepath.Base(app), dotted(build.minos), dotted(runtime)),
+	runs := "this Frostline runs iOS " + dotted(runtime)
+	if key != "" {
+		runs = "--runtime chose iOS " + dotted(runtime)
+	}
+	next := fmt.Sprintf("set the target's iOS Deployment Target (IPHONEOS_DEPLOYMENT_TARGET) to %s or lower, rebuild for the simulator, then frostline app add the .app",
+		dotted(runtime))
+	if flag, ok := runtimeFor(s.State, build.minos); ok {
+		next = start + flag
+	}
+	return usage(fmt.Sprintf("%s is built for iOS %s or later; %s.", filepath.Base(app), dotted(build.minos), runs),
 		fmt.Sprintf("Its executable's minimum iOS (LC_BUILD_VERSION minos %s, SDK %s) is newer than the runtime, so iOS would not load it.",
-			dotted(build.minos), dotted(build.sdk)),
-		fmt.Sprintf("set the target's iOS Deployment Target (IPHONEOS_DEPLOYMENT_TARGET) to %s or lower, rebuild for the simulator, then frostline app add the .app",
-			dotted(runtime)))
+			dotted(build.minos), dotted(build.sdk)), next)
+}
+
+// CheckRuns is checkTarget for an app that is filed already: one that `up --runtime` brought in may need that runtime.
+func (s Store) CheckRuns(rel, runtime, start string) *ports.AppError {
+	path := filepath.Join(s.apps(), rel+".app")
+	info, _ := checkBuild(path) //nolint:errcheck // a build that cannot be read is nil here, which refuses nothing: the launch says what is wrong with it
+	return s.checkTarget(path, info, runtime, cmp.Or(start, "frostline up "+lifecycle.ShellQuote(rel)))
+}
+
+// CopyRuns is CheckRuns for the copy that a launch made of its app (its folder, and the path the app was filed at): under the name
+// another build may lie by now.
+func (s Store) CopyRuns(dir, filed, runtime, start string) *ports.AppError {
+	path := filepath.Join(dir, "expanded", filepath.Base(filed))
+	info, _ := checkBuild(path) //nolint:errcheck // as in CheckRuns
+	return s.checkTarget(path, info, runtime, start)
 }

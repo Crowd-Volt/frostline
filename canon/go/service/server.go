@@ -22,6 +22,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/principal"
 	"frostline/ports"
+	"frostline/private"
 	"frostline/schema"
 	"frostline/service/authz"
 	"frostline/service/calllog"
@@ -127,6 +128,9 @@ type Request struct {
 	Caller
 	TTY    wire.TTY
 	Remote bool
+	// StandsIn marks an `up` that another verb makes for a device that stands in for another: its fork, its restart, the Safari that takes
+	// its place (ports.BootSpec.StandsIn).
+	StandsIn bool
 }
 
 // LegacyRunner runs a verb through the Python CLI (adapters/pyruntime, wired by cmd/frostline-core).
@@ -146,6 +150,9 @@ type Config struct {
 	// AgentSessions is the account's agent session book: which session owns a device (custody.go). Without it a Code Mode call is
 	// checked by the a-ID name alone.
 	AgentSessions AgentSessions
+	// Private is the account's book of private devices, which the custody check asks at every call (custody.go); nil: a core that
+	// keeps none.
+	Private *private.Book
 	// Reads is the host the read stage looks at: the session of a device (readgate.go). Without it a verb that declares
 	// Native.ReadsSession is refused at start.
 	Reads ReadHost
@@ -737,6 +744,8 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Pinned, w.Session) // the caller of this call, made once, here
 	made.SetCustody(s.holding, s.claim, s.launched, s.release)
 	made.SetUse(s.markUsed)
+	made.SetKey(s.cfg.Private, w.DeviceKey)
+	w.DeviceKey = "" // from here on only the custody check's own words hold it
 	made.SetShare(func() Limit { return s.callShare(p.UID) })
 	w.RunOwnerOnly = made.RunOwnerOnly
 	if d := s.custodyRefusal(&made, w, &verb); d != nil {

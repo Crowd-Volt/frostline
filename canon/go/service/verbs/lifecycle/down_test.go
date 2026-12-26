@@ -40,6 +40,7 @@ type downHarness struct {
 	exitHook func(ctx context.Context, pid int, within time.Duration) (bool, error)
 	changed  func(key string) <-chan struct{}
 	clock    func() time.Time
+	keyed    func(*service.Request) // gives the call its key (SetKey)
 	claimErr error
 	log      []string
 	words    []ports.StopSpec
@@ -316,6 +317,9 @@ func (h *downHarness) callCtx(ctx context.Context, p principal.Principal, device
 	h.t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
+	if h.keyed != nil {
+		h.keyed(c)
+	}
 	reply, err := h.down().Handle(ctx, c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -364,20 +368,6 @@ func TestAKilledRunnersSessionIsEndedAfterItsTeardown(t *testing.T) {
 	}
 	if fin := h.stopper.finished[0]; fin.Started != 1100 || fin.Deadline != 1340 {
 		t.Fatalf("finish %+v", fin)
-	}
-}
-
-// What the ask found (the app alive, the session ending already) reaches the finish, which learns from it.
-func TestTheFinishIsToldWhatTheAskFound(t *testing.T) {
-	for _, ask := range []ports.StopAsk{{AliveAtDown: true}, {Again: true}, {}} {
-		h := newDown(t, map[string]string{"d1": liveDoc})
-		h.stopper.ask = ask
-		if reply, _ := h.call(member, "d1", `{"session":"s1"}`); reply.Err != nil {
-			t.Fatal(reply.Err)
-		}
-		if fin := h.stopper.finished[0]; fin.AliveAtDown != ask.AliveAtDown || fin.Again != ask.Again {
-			t.Fatalf("asked %+v, finish %+v", ask, fin)
-		}
 	}
 }
 

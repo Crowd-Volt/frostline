@@ -462,6 +462,21 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 				out["webgl_note"] = clipRunes(note, 800)
 			}
 		}
+		if build, isObject := reply["build"].(map[string]any); op == "up" && isObject {
+			out["build"] = projectScalars(build, []string{"runs", "filed", "same"})
+		}
+		if older, isText := reply["newer_build"].(string); op == "up" && isText {
+			out["newer_build"] = clipRunes(older, 800)
+		}
+		if at, isObject := reply["reached"].(map[string]any); op == "up" && isObject {
+			reached := projectScalars(at, []string{"run", "step", "via", "ms", "copy", "paused"})
+			for _, key := range []string{"state", "other_build", "own_copy", "newer_build"} {
+				if said, isText := at[key].(string); isText {
+					reached[key] = clipRunes(said, 800)
+				}
+			}
+			out["reached"] = reached
+		}
 		if op == "down" {
 			for k, v := range teardownReply(reply) {
 				out[k] = v
@@ -488,6 +503,9 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 }
 
 // logsReply bounds a logs read to the run's line and byte budgets and keeps its cursor (Broker._logs_reply).
+// refusedPortsTold is how many refused ports one read of a log names.
+const refusedPortsTold = 8
+
 func (b *Broker) logsReply(c *call, reply map[string]any, source string, tail int) map[string]any {
 	cursor, isText := reply["cursor"].(string)
 	lines, isList := reply["lines"].([]any)
@@ -497,6 +515,9 @@ func (b *Broker) logsReply(c *call, reply map[string]any, source string, tail in
 	}
 	truncated := runjson.IsTrue(reply["truncated"]) || len(lines) > tail
 	out := map[string]any{"ok": true, "source": source, "truncated": truncated, "lines": []any{}}
+	if refused, told := reply["localhost_refused"].([]any); told { // the core's own words: which ports of the machine the app was refused
+		out["localhost_refused"] = refused[:min(len(refused), refusedPortsTold)]
+	}
 	available := runLogBytes - runjson.Size(out)
 	newest := []any{}
 	for i := len(lines) - 1; i >= max(0, len(lines)-tail); i-- {

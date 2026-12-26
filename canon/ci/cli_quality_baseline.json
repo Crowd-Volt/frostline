@@ -1357,14 +1357,6 @@
     "ty:invalid-assignment": 1,
     "ty:unsupported-operator": 3
   },
-  "canon/stack/tools/tests/test_learned_clear.py": {
-    "ruff:ANN001": 1,
-    "ruff:ANN201": 4,
-    "ruff:ANN202": 1,
-    "ruff:F401": 2,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1
-  },
   "canon/stack/tools/tests/test_limit_hits.py": {
     "ruff:ANN001": 10,
     "ruff:ANN201": 11,

@@ -123,9 +123,10 @@ def tool_spec(program: str, args: list[str], *, session: dict | None, tree: tupl
 
 
 def tool_device(fl):
-    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None"""
+    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None. Never a private one:
+    a command without --device was let through to none"""
     for key, x in fl.live_sessions():
-        if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO:
+        if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO and not fl._has_word(key):
             return key
     return None
 

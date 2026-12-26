@@ -881,6 +881,29 @@ func TestLaunchSecretsAreScopedAndBounded(t *testing.T) {
 	}
 }
 
+// A device's key crosses the wire whole, a call without one is as it was, and what is no key is refused without being repeated.
+func TestDeviceKeyCrossesTheWire(t *testing.T) {
+	const key = "made-up-key-of-a-private-device-in-a-test"
+	call := sampleCall()
+	plain := string(payloadOf(t, call))
+	if strings.Contains(plain, "device_key") {
+		t.Fatalf("a call without a key names one: %s", plain)
+	}
+	call.DeviceKey = key
+	frame, err := Decode(FromClient, payloadOf(t, call))
+	check(t, err)
+	if decoded, ok := frame.(Call); !ok || decoded.DeviceKey != key {
+		t.Fatalf("the key was not preserved (%T)", frame)
+	}
+	for _, invalid := range []string{`""`, `null`, `1`, `["` + key + `"]`, `"short-secret"`, `"` + key + ` secret"`, `"` + key + `\n"`,
+		`"` + strings.Repeat("secret", 60) + `"`} {
+		_, err := Decode(FromClient, []byte(strings.TrimSuffix(plain, "}")+`,"device_key":`+invalid+"}"))
+		if !errors.Is(err, ErrProtocol) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("device_key %.30s: %v", invalid, err)
+		}
+	}
+}
+
 // A parked artifact names its blob and attaches nothing; every other artifact attaches exactly one descriptor.
 func TestParkedArtifactAttachesNoDescriptor(t *testing.T) {
 	out := strings.Repeat("ab", 32)

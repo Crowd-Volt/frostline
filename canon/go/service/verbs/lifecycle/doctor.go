@@ -46,7 +46,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addLeftover(ctx, res)
 	h.addUnused(ctx, res, c.Output != wire.OutputJSON)
 	h.addBackground(ctx, res)
-	h.addLoad(ctx, res)
+	h.addLoad(ctx, c, res)
 	h.addPool(res, c.Env)
 	h.addRelease(ctx, res)
 	h.addCutInstall(res)

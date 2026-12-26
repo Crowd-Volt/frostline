@@ -119,7 +119,7 @@ class PrewarmKits(unittest.TestCase):
             self.assertEqual(FS.cache_lines(quiet), [])
         for asked, why, change in (
                 ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
-                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 14', '    frostline wait --for cache-ready']),
+                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 16', '    frostline wait --for cache-ready']),
                 ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
                  ['  To change it, put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system), then:',
                   '    frostline wait --for cache-ready']),
@@ -187,10 +187,10 @@ class PrewarmKits(unittest.TestCase):
                                    (False, 0.6, 'iOS had not begun after 420 s, twice; the machine was calm (load 0.6 on 8 CPUs)')):
             slow = {'ok': False, 'apps': [{'ok': False, 'error': 'timeout', 'message': 'home not ready within 420 s', 'limit_s': 420.0, 'began': began}]}
             self.marker.write_text(json.dumps({'kits': ['r5']}))
-            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0}]}, load=load)
+            after, said = self.first_start(slow, {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 9.0, 'waited_s': 14.0, 'seconds': 40.0}]}, load=load)
             self.assertEqual((after['kits'], after.get('failed')), (['r7', 'r5'], None))
             self.assertIn(f"say('  {words.replace(', twice', '')}. Starting it once more')", said)
-            self.assertIn('first screen in 9 s, on the second try', said)
+            self.assertIn('first screen in 14 s, on the second try', said)
             self.marker.write_text(json.dumps({'kits': ['r5']}))
             after, said = self.first_start(slow, slow, load=load)
             self.assertEqual(after, {'kits': ['r5'], 'failed': {'kit': 'r7', 'why': words, 'slow': True}})
