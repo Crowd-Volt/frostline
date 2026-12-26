@@ -130,6 +130,8 @@ class OwnProcess(unittest.TestCase):
                     self.assertTrue(F.KEY_FREE[verb], "nobody says why")
                 else:
                     self.assertIn("evice hush-1 is private: only a call", said)
+                    if verb != "_forward-agent" and words:
+                        self.assertEqual(json.loads(said)["error"], "permission")
                 for device, key in (("hush-1", str(self.key)), ("d2", ""), (None, "")):
                     self.assertNotIn("is private:", self.cli(device, *words, key=key))
         self.assertEqual(set(F.KEY_FREE) - set(handed), set(), "no such command")

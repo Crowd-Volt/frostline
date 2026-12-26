@@ -339,7 +339,7 @@ class PacingWiring(unittest.TestCase):
         exe = compile_c(body, self.tmp, name)
         clean = {k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')} | {'FROSTLINE_HOSTED_FRAME_PERIOD_MS': '50'}
         said = {}
-        for before, no, linked, pacing in ((0, 0, 1, 'damage'), (0, 1, 1, 'damage'), (1, 1, 1, 'damage'), (0, 1, 1, 'diag'), (0, 0, 1, None), (0, 0, 0, 'damage')):
+        for before, no, linked, pacing in ((0, 0, 1, 'damage'), (0, 1, 1, 'damage'), (1, 1, 1, 'damage'), (0, 1, 1, 'diag'), (0, 0, 1, 'diag'), (0, 0, 1, None), (0, 0, 0, 'damage')):
             env = clean | ({'FROSTLINE_FRAME_PACING': pacing, 'FROSTLINE_HOSTED_FRAME_PERIOD_US': '16667'} if pacing else {})
             out = subprocess.run([str(exe), str(before), str(no), str(linked)], capture_output=True, text=True, timeout=30, env=env, check=True).stdout.split()
             said[before, no, linked, pacing] = (int(out[0]), int(out[1]), float(out[2]))
@@ -349,7 +349,7 @@ class PacingWiring(unittest.TestCase):
         self.assertEqual(self.refused('refused', self.gca, self.scene), {
             (0, 0, 1, 'damage'): (2, 1, 0.016667),   # as asked for: the paced clock
             (0, 1, 1, 'damage'): (2, 0, 0.05), (1, 1, 1, 'damage'): (2, 0, 0.05),   # refused: the slower clock, and still drawn on demand
-            (0, 1, 1, 'diag'): (1, 0, 0.05),
+            (0, 1, 1, 'diag'): (1, 0, 0.05), (0, 0, 1, 'diag'): (1, 0, 0.05),   # the paced clock belongs to damage alone
             (0, 0, 1, None): (0, 0, 0.05),
             (0, 0, 0, 'damage'): (2, 1, 0.016667)})   # a host without the genuine CA output has nobody to refuse
 

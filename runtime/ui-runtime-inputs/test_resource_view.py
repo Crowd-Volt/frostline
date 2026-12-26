@@ -1128,6 +1128,48 @@ class ResourceViewTests(unittest.TestCase):
             self.assertNotEqual((view / other).resolve(strict=True), view / other)
             resource_view.after(record)
 
+    def test_a_program_we_start_is_a_file_only_where_both_have_it(self):
+        """The default iOS has them in its layer and not in the composed runtime: its view is made as before. Where the folder is one of the view for another
+        reason, a program that the layer lacks, a link and a file that is no program stay links."""
+        layer, base_layer, _ = self.split_mount_store()
+        program = b'\xcf\xfa\xed\xfe' + bytes(8) + (2).to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(8) + (0x1b).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(range(16))
+        trustd, securityd = 'usr/libexec/trustd', 'usr/libexec/securityd'
+        merged = set()
+
+        def view(**changes):
+            entries = {}
+            for parent, dirs, files in os.walk(layer):
+                for name in dirs + files:
+                    relative = os.path.relpath(os.path.join(parent, name), layer)
+                    entries[relative] = ('d' if name in dirs else 'f', None)
+            plan = resource_view._layer_plan
+
+            def planned(*args, **kwargs):
+                made = plan(*args, **kwargs)
+                merged.clear()
+                merged.update(made['merge'])
+                if changes.get('folder'):
+                    made['merge'] |= {'usr', 'usr/libexec'}
+                return made
+            with patch.object(resource_view, '_layer_plan', planned):
+                record = self.split_mount_view({'root': str(layer), 'entries': entries})
+            resource_view.after(record)
+            return Path(record['view_root'])
+
+        for rel in (trustd, securityd):
+            write(layer / rel, program, 0o555)
+        view()
+        self.assertNotIn('usr/libexec', merged)   # the default iOS
+        write(self.base / trustd, program, 0o555)
+        (layer / trustd).unlink()
+        (self.base / securityd).symlink_to(layer / securityd)
+        made = view(folder=True)
+        self.assertTrue((made / trustd).is_symlink())   # the layer has none
+        self.assertTrue((made / securityd).is_symlink())   # a link in the runtime
+        (self.base / securityd).unlink()
+        write(self.base / securityd, b'#!/bin/sh\n', 0o555)
+        self.assertTrue((view(folder=True) / securityd).is_symlink())   # no program
+
     def preference_bundles_layer(self):
         """A layer with Settings pane bundles: directly in PreferenceBundles, in one of its grouping folders (Privacy), with a
         bundle nested in a pane bundle, and an unrelated layer-only bundle elsewhere."""
