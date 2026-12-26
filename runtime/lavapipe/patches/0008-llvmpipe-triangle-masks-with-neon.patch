@@ -1,0 +1,66 @@
+llvmpipe: which pixels of a block a triangle covers, with NEON
+
+For each edge that goes through a block of 4 x 4 pixels (and for each sample) the rasteriser needs the signs of 16 numbers.
+There are ways for SSE and for POWER8, and a loop over 16 numbers for all others. The compiler does not make vectors of that
+loop.
+
+--- a/src/gallium/drivers/llvmpipe/lp_rast_tri.c
++++ b/src/gallium/drivers/llvmpipe/lp_rast_tri.c
+@@ -62,6 +62,48 @@ block_full_16(struct lp_rasterizer_task *task,
+          block_full_4(task, tri, x + ix, y + iy);
+ }
+ 
++#if DETECT_ARCH_AARCH64
++
++#include <arm_neon.h>
++
++/**
++ * The sign bits of 16 numbers, the first one in bit 0.
++ */
++static inline unsigned
++sign_mask_neon(int32x4_t c0, int32x4_t c1, int32x4_t c2, int32x4_t c3)
++{
++   static const uint8_t bit[16] = {
++      1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
++   };
++
++   /* The upper half of a number has its sign. */
++   int16x8_t c01 = vuzp2q_s16(vreinterpretq_s16_s32(c0), vreinterpretq_s16_s32(c1));
++   int16x8_t c23 = vuzp2q_s16(vreinterpretq_s16_s32(c2), vreinterpretq_s16_s32(c3));
++   int8x16_t c0123 = vuzp2q_s8(vreinterpretq_s8_s16(c01), vreinterpretq_s8_s16(c23));
++
++   uint8x16_t mask = vandq_u8(vcltzq_s8(c0123), vld1q_u8(bit));
++   mask = vpaddq_u8(mask, mask);
++   mask = vpaddq_u8(mask, mask);
++   mask = vpaddq_u8(mask, mask);
++   return vgetq_lane_u16(vreinterpretq_u16_u8(mask), 0);
++}
++
++
++static inline unsigned
++build_mask_linear(int32_t c, int32_t dcdx, int32_t dcdy)
++{
++   static const int32_t column[4] = { 0, 1, 2, 3 };
++   const int32x4_t down = vdupq_n_s32(dcdy);
++   int32x4_t c0 = vmlaq_n_s32(vdupq_n_s32(c), vld1q_s32(column), dcdx);
++   int32x4_t c1 = vaddq_s32(c0, down);
++   int32x4_t c2 = vaddq_s32(c1, down);
++   int32x4_t c3 = vaddq_s32(c2, down);
++
++   return sign_mask_neon(c0, c1, c2, c3);
++}
++
++#else
++
+ static inline unsigned
+ build_mask_linear(int32_t c, int32_t dcdx, int32_t dcdy)
+ {
+@@ -92,6 +134,8 @@ build_mask_linear(int32_t c, int32_t dcdx, int32_t dcdy)
+    return mask;
+ }
+ 
++#endif
++
+ 
+ UNUSED static inline void
+ build_masks(int32_t c,

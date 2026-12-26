@@ -954,8 +954,8 @@ def lavapipe_host() -> dict[str, str]:
     return out
 
 
-# What every built driver has to draw before it is taken: a pull request's check builds no driver, so this and SRGB_TEST are the only
-# places that hold runtime/lavapipe/patches/0002 and 0003.
+# What every built driver has to draw before it is taken: a pull request's check builds no driver, so this, SRGB_TEST and COLOUR_TEST are
+# the only places that hold runtime/lavapipe/patches from 0002 on.
 DRIVER_TEST = "runtime/lavapipe/tests/loop-pointer-helper"
 # The covered pixel of each case. ANY: a derivative that is not promised. That is the one of what a loop gives, wrong for a pixel
 # whose helper the loop left behind, and in `low`, whose helper reads nothing, also the one of the load beside the loop. In every
@@ -1052,14 +1052,45 @@ SRGB_CASES = [f"{order} {how} by a {what}" for order in ("RGBA", "BGRA") for how
 def prove_srgb(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str, str]) -> list[str]:
     """SRGB_TEST compiled in W/test-srgb and run on DRIVER: refused unless every case is right."""
     program = driver_program(work, w, tc_bin, env, SRGB_TEST, "test-srgb", SRGB_SHADERS, "srgb_storage_test", ["-lm"])
+    return run_value_cases(program, driver, env, SRGB_TEST, SRGB_CASES, "does not store sRGB images")
+
+
+# The third program holds runtime/lavapipe/patches/0004 to 0011, which make drawing faster and change no number: it draws the numbers beside every
+# rounding point into each format that the driver packs with code of its own, resolves samples, covers pixels with triangles that share edges, and works
+# out each result itself.
+COLOUR_TEST = "runtime/lavapipe/tests/colour-values"
+COLOUR_SHADERS = [("colour.vert", "colour.glsl", ["-S", "vert", "-DVERTEX"])] + [
+    (f"colour.{made}", "colour.glsl", ["-S", "frag", f"-DKIND={kind}", f"-DBITS={bits}", *more])
+    for made, kind, bits, more in (("vec4", "vec4", "", []), ("ivec4", "ivec4", "floatBitsToInt", []),
+                                   ("uvec4", "uvec4", "floatBitsToUint", []), ("mixed", "vec4", "", ["-DMIXED"]), ("two", "vec4", "", ["-DTWO"]))
+] + [("half.comp", "half.comp", [])]
+COLOUR_CASES = [f"{kind}{how}" for how, kinds in (
+    ("", ("RGBA unorm", "BGRA unorm", "RG unorm", "R unorm", "RGBA snorm", "RGBA uint", "RGBA sint", "RGBA half")),
+    (" blended", ("RGBA unorm", "BGRA unorm", "RGBA sRGB", "BGRA sRGB", "RG unorm", "RGBA half")),
+    (" blended with two colours", ("RGBA unorm", "RG unorm")),
+    (" resolved", ("RGBA unorm", "BGRA unorm", "RGBA sRGB", "BGRA sRGB", "RGBA half")),
+    ("", ("RGBA unorm resolved to the right", "RGBA unorm resolved below")),
+) for kind in kinds] + [
+    "every pixel once", "every sample once", "depth and stencil", "depth and stencil of samples", "exp2 of a half", "nearest half",
+]
+
+
+def prove_colours(work: Path, w: Path, tc_bin: Path, driver: Path, env: dict[str, str]) -> list[str]:
+    """COLOUR_TEST compiled in W/test-colour and run on DRIVER: refused unless every case is right."""
+    program = driver_program(work, w, tc_bin, env, COLOUR_TEST, "test-colour", COLOUR_SHADERS, "colour_values_test", ["-lm"])
+    return run_value_cases(program, driver, env, COLOUR_TEST, COLOUR_CASES, "gives other colours")
+
+
+def run_value_cases(program: Path, driver: Path, env: dict[str, str], test: str, cases: list[str], fault: str) -> list[str]:
+    """What PROGRAM (TEST, built) prints on DRIVER: a line for each of CASES that says it is right, or the driver is refused, since it FAULT."""
     try:
         r = subprocess.run([str(program), str(driver)], env=dict(env, MESA_SHADER_CACHE_DISABLE="true"), capture_output=True, text=True,
                            timeout=DRIVER_SECONDS)
     except subprocess.TimeoutExpired:
-        raise Refused(f"the built driver hangs in {SRGB_TEST}") from None
+        raise Refused(f"the built driver hangs in {test}") from None
     lines = r.stdout.splitlines()
-    if r.returncode != 0 or lines != [f"{case}: right" for case in SRGB_CASES]:
-        raise Refused(f"the built driver does not store sRGB images ({SRGB_TEST}, exit {r.returncode}): {(r.stdout + r.stderr).strip()[-900:]}")
+    if r.returncode != 0 or lines != [f"{case}: right" for case in cases]:
+        raise Refused(f"the built driver {fault} ({test}, exit {r.returncode}): {(r.stdout + r.stderr).strip()[-900:]}")
     return lines
 
 
@@ -1253,6 +1284,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
         )
     drawn = prove_driver(work, w, tc_bin, out, env)
     stored = prove_srgb(work, w, tc_bin, out, env)
+    coloured = prove_colours(work, w, tc_bin, out, env)
     rec = {
         "lock_sha256": sha_bytes(read_regular(LAVAPIPE_LOCK)),
         "mesa": {k: lv["mesa"][k]["sha256"] for k in ("orig", "debian")},
@@ -1265,6 +1297,7 @@ def build_lavapipe(work: Path, tc_bin: Path) -> tuple[Path, dict]:
         "host": host,
         "drawn": drawn,
         "stored": stored,
+        "coloured": coloured,
     }
     say(stage="built", file=lv["output"], sha256=sha_bytes(read_regular(out)))
     return out, rec

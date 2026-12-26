@@ -1,0 +1,270 @@
+llvmpipe: a colour is converted once for all samples of its pixel
+
+With multisampling a shader runs once for a pixel, and its colour goes into each covered sample. The driver turned it into
+the format of the picture again for each sample, inside the branch for that sample. Now the first one converts it, ahead of
+that branch, and the others take what it has made. The blending is still done for each sample, since what is there already
+may differ. A shader that runs for each sample converts as before.
+
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -2434,6 +2434,24 @@ convert_alpha(struct gallivm_state *gallivm,
+ }
+ 
+ 
++/**
++ * The shader's colors as generate_unswizzled_blend() has converted them for
++ * the first sample. With multisampling, and the shader run once per pixel,
++ * the other samples get the same colors.
++ */
++struct lp_blend_src
++{
++   bool valid;
++   struct lp_type fs_type, row_type, blend_type;
++   unsigned src_count;
++   LLVMValueRef src[4 * 4];
++   LLVMValueRef src1[4 * 4];
++   LLVMValueRef src_alpha[4 * 4];
++   LLVMValueRef src1_alpha[4 * 4];
++   LLVMValueRef blend_color;
++};
++
++
+ /**
+  * Generates the blend function for unswizzled colour buffers
+  * Also generates the read & write from colour buffer
+@@ -2453,7 +2471,8 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+                           LLVMValueRef color_ptr,
+                           LLVMValueRef stride,
+                           unsigned partial_mask,
+-                          bool do_branch)
++                          bool do_branch,
++                          struct lp_blend_src *shared)
+ {
+    const unsigned alpha_channel = 3;
+    const unsigned block_width = LP_RASTER_BLOCK_SIZE;
+@@ -2520,16 +2539,20 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+    }
+ 
+    /* Do not bother executing code when mask is empty.. */
++   LLVMValueRef check_mask = NULL;
++   const struct lp_type check_type = mask_type;
+    if (do_branch) {
+-      LLVMValueRef check_mask =
+-         LLVMConstNull(lp_build_int_vec_type(gallivm, mask_type));
++      check_mask = LLVMConstNull(lp_build_int_vec_type(gallivm, mask_type));
+ 
+       for (unsigned i = 0; i < num_fullblock_fs; ++i) {
+          check_mask = LLVMBuildOr(builder, check_mask, fs_mask[i], "");
+       }
+ 
+-      lp_build_mask_begin(&mask_ctx, gallivm, mask_type, check_mask);
+-      lp_build_mask_check(&mask_ctx);
++      /* What the samples share must not be inside the branch of the first. */
++      if (!shared) {
++         lp_build_mask_begin(&mask_ctx, gallivm, mask_type, check_mask);
++         lp_build_mask_check(&mask_ctx);
++      }
+    }
+ 
+    partial_mask |= !variant->opaque;
+@@ -2606,10 +2629,12 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+       }
+    }
+ 
++   const bool have_src = shared && shared->valid;
++
+    /*
+     * Load shader output
+     */
+-   for (unsigned i = 0; i < num_fullblock_fs; ++i) {
++   for (unsigned i = 0; i < num_fullblock_fs && !have_src; ++i) {
+       /* Always load alpha for use in blending */
+       LLVMValueRef alpha;
+       if (i < num_fs) {
+@@ -2642,23 +2667,27 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+ 
+       /* We split the row_mask and row_alpha as we want 128bit interleave */
+       if (fs_type.length == 8) {
+-         src_mask[i*2 + 0]  = lp_build_extract_range(gallivm, fs_mask[i],
++         src_alpha[i*2 + 0] = lp_build_extract_range(gallivm, alpha,
+                                                      0, src_channels);
+-         src_mask[i*2 + 1]  = lp_build_extract_range(gallivm, fs_mask[i],
++         src_alpha[i*2 + 1] = lp_build_extract_range(gallivm, alpha,
+                                                      src_channels,
+                                                      src_channels);
+-
+-         src_alpha[i*2 + 0] = lp_build_extract_range(gallivm, alpha,
++      } else {
++         src_alpha[i] = alpha;
++      }
++   }
++   for (unsigned i = 0; i < num_fullblock_fs; ++i) {
++      if (fs_type.length == 8) {
++         src_mask[i*2 + 0]  = lp_build_extract_range(gallivm, fs_mask[i],
+                                                      0, src_channels);
+-         src_alpha[i*2 + 1] = lp_build_extract_range(gallivm, alpha,
++         src_mask[i*2 + 1]  = lp_build_extract_range(gallivm, fs_mask[i],
+                                                      src_channels,
+                                                      src_channels);
+       } else {
+          src_mask[i] = fs_mask[i];
+-         src_alpha[i] = alpha;
+       }
+    }
+-   if (dual_source_blend) {
++   if (dual_source_blend && !have_src) {
+       /* same as above except different src/dst, skip masks and comments... */
+       for (unsigned i = 0; i < num_fullblock_fs; ++i) {
+          LLVMValueRef alpha;
+@@ -2691,7 +2720,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+       }
+    }
+ 
+-   if (util_format_is_pure_integer(out_format)) {
++   if (util_format_is_pure_integer(out_format) && !have_src) {
+       /*
+        * In this case fs_type was really ints or uints disguised as floats,
+        * fix that up now.
+@@ -2729,7 +2758,9 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+     * Pixel twiddle from fragment shader order to memory order
+     */
+    unsigned src_count;
+-   if (!twiddle_after_convert) {
++   if (have_src) {
++      src_count = shared->src_count;
++   } else if (!twiddle_after_convert) {
+       src_count = generate_fs_twiddle(gallivm, fs_type, num_fullblock_fs,
+                                       dst_channels, fs_src, src, pad_inline);
+       if (dual_source_blend) {
+@@ -2755,7 +2786,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+    }
+ 
+    src_channels = dst_channels < 3 ? dst_channels : 4;
+-   if (src_count != num_fullblock_fs * src_channels) {
++   if (!have_src && src_count != num_fullblock_fs * src_channels) {
+       unsigned ds = src_count / (num_fullblock_fs * src_channels);
+       row_type.length /= ds;
+       fs_type.length = row_type.length;
+@@ -2766,7 +2797,16 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+    mask_type.length = 4;
+ 
+    /* Convert src to row_type */
+-   if (dual_source_blend) {
++   if (have_src) {
++      fs_type = shared->fs_type;
++      fs_vec_type = lp_build_vec_type(gallivm, fs_type);
++      row_type = shared->row_type;
++      blend_type = shared->blend_type;
++      memcpy(src, shared->src, sizeof src);
++      memcpy(src1, shared->src1, sizeof src1);
++      memcpy(src_alpha, shared->src_alpha, sizeof src_alpha);
++      memcpy(src1_alpha, shared->src1_alpha, sizeof src1_alpha);
++   } else if (dual_source_blend) {
+       struct lp_type old_row_type = row_type;
+       lp_build_conv_auto(gallivm, fs_type, &row_type, src, src_count, src);
+       src_count = lp_build_conv_auto(gallivm, fs_type, &old_row_type,
+@@ -2777,7 +2817,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+    }
+ 
+    /* If the rows are not an SSE vector, combine them to become SSE size! */
+-   if ((row_type.width * row_type.length) % 128) {
++   if (!have_src && (row_type.width * row_type.length) % 128) {
+       unsigned bits = row_type.width * row_type.length;
+       unsigned combined;
+ 
+@@ -2798,7 +2838,7 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+       assert(bits == 128 || bits == 256);
+    }
+ 
+-   if (twiddle_after_convert) {
++   if (twiddle_after_convert && !have_src) {
+       fs_twiddle_transpose(gallivm, row_type, src, src_count, src);
+       if (dual_source_blend) {
+          fs_twiddle_transpose(gallivm, row_type, src1, src_count, src1);
+@@ -2808,21 +2848,25 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+    /*
+     * Blend Colour conversion
+     */
+-   LLVMValueRef blend_color =
+-      lp_jit_context_f_blend_color(gallivm, context_type, context_ptr);
+-   blend_color = LLVMBuildPointerCast(builder, blend_color,
+-                                      LLVMPointerType(fs_vec_type, 0),
+-                                      "");
+-   blend_color = LLVMBuildLoad2(builder, fs_vec_type,
+-                                LLVMBuildGEP2(builder, fs_vec_type,
+-                                              blend_color,
+-                                              &i32_zero, 1, ""), "");
+-
+-   /* Convert */
+-   lp_build_conv(gallivm, fs_type, blend_type, &blend_color, 1,
+-                 &blend_color, 1);
+-
+-   if (out_format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB) {
++   LLVMValueRef blend_color;
++   if (have_src) {
++      blend_color = shared->blend_color;
++   } else {
++      blend_color = lp_jit_context_f_blend_color(gallivm, context_type, context_ptr);
++      blend_color = LLVMBuildPointerCast(builder, blend_color,
++                                         LLVMPointerType(fs_vec_type, 0),
++                                         "");
++      blend_color = LLVMBuildLoad2(builder, fs_vec_type,
++                                   LLVMBuildGEP2(builder, fs_vec_type,
++                                                 blend_color,
++                                                 &i32_zero, 1, ""), "");
++
++      /* Convert */
++      lp_build_conv(gallivm, fs_type, blend_type, &blend_color, 1,
++                    &blend_color, 1);
++   }
++
++   if (out_format_desc->colorspace == UTIL_FORMAT_COLORSPACE_SRGB && !have_src) {
+       /*
+        * since blending is done with floats, there was no conversion.
+        * However, the rules according to fixed point renderbuffers still
+@@ -2852,6 +2896,24 @@ generate_unswizzled_blend(struct gallivm_state *gallivm,
+                                    f32_bld.zero, f32_bld.one);
+    }
+ 
++   if (shared && !shared->valid) {
++      shared->valid = true;
++      shared->fs_type = fs_type;
++      shared->row_type = row_type;
++      shared->blend_type = blend_type;
++      shared->src_count = src_count;
++      memcpy(shared->src, src, sizeof src);
++      memcpy(shared->src1, src1, sizeof src1);
++      memcpy(shared->src_alpha, src_alpha, sizeof src_alpha);
++      memcpy(shared->src1_alpha, src1_alpha, sizeof src1_alpha);
++      shared->blend_color = blend_color;
++   }
++
++   if (do_branch && shared) {
++      lp_build_mask_begin(&mask_ctx, gallivm, check_type, check_mask);
++      lp_build_mask_check(&mask_ctx);
++   }
++
+    /* Extract alpha */
+    LLVMValueRef blend_alpha =
+       lp_build_extract_broadcast(gallivm, blend_type, row_type,
+@@ -3548,6 +3610,9 @@ generate_fragment(struct llvmpipe_context *lp,
+                                                          color_sample_stride_ptr,
+                                                          &index, 1, ""), "");
+ 
++         struct lp_blend_src shared;
++         shared.valid = false;
++
+          for (unsigned s = 0; s < key->cbuf_nr_samples[cbuf]; s++) {
+             unsigned mask_idx = num_fs * (key->multisample ? s : 0);
+             unsigned out_idx = key->min_samples == 1 ? 0 : s;
+@@ -3570,7 +3635,9 @@ generate_fragment(struct llvmpipe_context *lp,
+                                       fs_out_color[out_idx],
+                                       variant->jit_context_type,
+                                       context_ptr, blend_vec_type, out_ptr, stride,
+-                                      partial_mask, do_branch);
++                                      partial_mask, do_branch,
++                                      key->cbuf_nr_samples[cbuf] > 1 &&
++                                      key->min_samples == 1 ? &shared : NULL);
+          }
+       }
+    }

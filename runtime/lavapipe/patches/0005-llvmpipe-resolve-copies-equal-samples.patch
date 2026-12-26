@@ -1,0 +1,244 @@
+llvmpipe: a resolve copies the blocks whose samples are equal
+
+The end of a pass with multisampling makes one colour of the 4 samples of each pixel. The driver draws it as a picture with
+a shader that reads 4 samples, adds them up as floats and packs the mean. Most pixels have no edge in them: their samples
+are equal, and the mean is that colour.
+
+For a resolve that leaves each pixel where it is, between two pictures of one of the four formats with 8 bits a channel in
+which the mean of equal colours is that colour to the bit, a block of 4 x 4 pixels is now compared first. If all samples are
+equal it is copied. If not, the shader runs as before. This is for the tiles of 64 x 64 that lie whole in the picture and
+touch no edge of it; the others are drawn as before.
+
+--- a/src/gallium/drivers/llvmpipe/lp_context.h
++++ b/src/gallium/drivers/llvmpipe/lp_context.h
+@@ -117,6 +117,9 @@ struct llvmpipe_context {
+ 
+    bool queries_disabled;
+ 
++   /** The draws of the blitter are a resolve, pixel for pixel, see lp_blit. */
++   bool resolving;
++
+    uint64_t dirty; /**< Mask of LP_NEW_x flags */
+    unsigned cs_dirty; /**< Mask of LP_CSNEW_x flags */
+    /** Mapped vertex buffers */
+--- a/src/gallium/drivers/llvmpipe/lp_rast.c
++++ b/src/gallium/drivers/llvmpipe/lp_rast.c
+@@ -289,6 +289,37 @@ lp_rast_clear_zstencil(struct lp_rasterizer_task *task,
+ }
+ 
+ 
++/**
++ * Copy a 4x4 block of 32-bit pixels out of sample 0 if the other samples are
++ * equal to it, and say whether they were.
++ */
++static inline bool
++lp_rast_resolve_equal_block(uint8_t *dst, unsigned dst_stride,
++                            const uint8_t *src, unsigned src_stride,
++                            unsigned sample_stride, unsigned samples)
++{
++   uint64_t first[4][2], differ = 0;
++
++   for (unsigned y = 0; y < 4; y++)
++      memcpy(first[y], src + y * src_stride, 16);
++
++   for (unsigned s = 1; s < samples; s++) {
++      src += sample_stride;
++      for (unsigned y = 0; y < 4; y++) {
++         uint64_t row[2];
++         memcpy(row, src + y * src_stride, 16);
++         differ |= (row[0] ^ first[y][0]) | (row[1] ^ first[y][1]);
++      }
++   }
++   if (differ)
++      return false;
++
++   for (unsigned y = 0; y < 4; y++)
++      memcpy(dst + y * dst_stride, first[y], 16);
++   return true;
++}
++
++
+ /**
+  * Run the shader on all blocks in a tile.  This is used when a tile is
+  * completely contained inside a triangle.
+@@ -317,6 +348,19 @@ lp_rast_shade_tile(struct lp_rasterizer_task *task,
+ 
+    const struct lp_fragment_shader_variant *variant = state->variant;
+ 
++   /* A resolve: most blocks have no edge in them, see lp_blit. */
++   const struct lp_jit_texture *resolve =
++      state->resolve ? &state->jit_resources.textures[0] : NULL;
++   const uint8_t *resolve_src = NULL;
++   unsigned resolve_stride = 0, resolve_sample_stride = 0, resolve_samples = 0;
++   if (resolve) {
++      resolve_stride = resolve->row_stride[0];
++      resolve_sample_stride = resolve->mip_offsets[LP_JIT_TEXTURE_SAMPLE_STRIDE];
++      resolve_samples = resolve->last_level;
++      resolve_src = (const uint8_t *)resolve->base + resolve->mip_offsets[0] +
++                    tile_y * (size_t)resolve_stride + tile_x * 4;
++   }
++
+    unsigned view_index = inputs->view_index;
+    /* render the whole 64x64 tile in 4x4 chunks */
+    for (unsigned y = 0; y < task->height; y += 4){
+@@ -339,6 +383,15 @@ lp_rast_shade_tile(struct lp_rasterizer_task *task,
+             }
+          }
+ 
++         if (resolve &&
++             lp_rast_resolve_equal_block(color[0], stride[0],
++                                         resolve_src + y * (size_t)resolve_stride + x * 4,
++                                         resolve_stride, resolve_sample_stride,
++                                         resolve_samples)) {
++            task->thread_data.ps_invocations += 16;
++            continue;
++         }
++
+          /* depth buffer */
+          uint8_t *depth = NULL;
+          unsigned depth_stride = 0;
+--- a/src/gallium/drivers/llvmpipe/lp_rast.h
++++ b/src/gallium/drivers/llvmpipe/lp_rast.h
+@@ -92,6 +92,11 @@ struct lp_rast_state {
+     * the tile color/z/stencil data somehow
+      */
+    struct lp_fragment_shader_variant *variant;
++
++   /* The shader writes the average of all samples of the pixel in texture 0
++    * that lies at the same place, and both have the same format.
++    */
++   bool resolve;
+ };
+ 
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_setup.c
++++ b/src/gallium/drivers/llvmpipe/lp_setup.c
+@@ -618,11 +618,13 @@ lp_setup_set_setup_variant(struct lp_setup_context *setup,
+ 
+ void
+ lp_setup_set_fs_variant(struct lp_setup_context *setup,
+-                        struct lp_fragment_shader_variant *variant)
++                        struct lp_fragment_shader_variant *variant,
++                        bool resolve)
+ {
+    LP_DBG(DEBUG_SETUP, "%s %p\n", __func__, variant);
+ 
+    setup->fs.current.variant = variant;
++   setup->fs.current.resolve = resolve;
+    setup->dirty |= LP_SETUP_NEW_FS;
+ }
+ 
+@@ -1094,14 +1096,8 @@ try_update_scene_state(struct lp_setup_context *setup)
+             return false;
+          }
+ 
+-         memcpy(&stored->jit_context,
+-                &setup->fs.current.jit_context,
+-                sizeof setup->fs.current.jit_context);
+-         memcpy(&stored->jit_resources,
+-                &setup->fs.current.jit_resources,
+-                sizeof setup->fs.current.jit_resources);         
+-
+-         stored->variant = setup->fs.current.variant;
++         /* All of its bytes, the unused ones too: memcmp() above reads them. */
++         memcpy(stored, &setup->fs.current, sizeof *stored);
+ 
+          if (!lp_scene_add_frag_shader_reference(scene,
+                                                  setup->fs.current.variant)) {
+--- a/src/gallium/drivers/llvmpipe/lp_setup.h
++++ b/src/gallium/drivers/llvmpipe/lp_setup.h
+@@ -77,7 +77,8 @@ lp_setup_set_setup_variant(struct lp_setup_context *setup,
+ 
+ void
+ lp_setup_set_fs_variant(struct lp_setup_context *setup,
+-                        struct lp_fragment_shader_variant *variant);
++                        struct lp_fragment_shader_variant *variant,
++                        bool resolve);
+ 
+ void
+ lp_setup_set_fs_constants(struct lp_setup_context *setup,
+--- a/src/gallium/drivers/llvmpipe/lp_state_fs.c
++++ b/src/gallium/drivers/llvmpipe/lp_state_fs.c
+@@ -4129,7 +4129,7 @@ llvmpipe_bind_fs_state(struct pipe_context *pipe, void *fs)
+    lp_fs_reference(llvmpipe, &llvmpipe->fs, lp_fs);
+ 
+    /* invalidate the setup link, NEW_FS will make it update */
+-   lp_setup_set_fs_variant(llvmpipe->setup, NULL);
++   lp_setup_set_fs_variant(llvmpipe->setup, NULL, false);
+    llvmpipe->dirty |= LP_NEW_FS;
+ }
+ 
+@@ -4778,7 +4778,7 @@ llvmpipe_update_fs(struct llvmpipe_context *lp)
+    }
+ 
+    /* Bind this variant */
+-   lp_setup_set_fs_variant(lp->setup, variant);
++   lp_setup_set_fs_variant(lp->setup, variant, lp->resolving);
+ }
+ 
+ 
+--- a/src/gallium/drivers/llvmpipe/lp_surface.c
++++ b/src/gallium/drivers/llvmpipe/lp_surface.c
+@@ -116,6 +116,52 @@ lp_resource_copy(struct pipe_context *pipe,
+ }
+ 
+ 
++/**
++ * Whether the blit is a resolve that leaves every pixel where it is, between
++ * two pictures of the same format in which the average of equal colors is that
++ * color, bit for bit. lp_rast_shade_tile() then copies the blocks in which all
++ * samples of each pixel are equal and runs the shader for the others.
++ */
++static bool
++lp_blit_is_plain_resolve(const struct pipe_blit_info *info)
++{
++   const struct pipe_resource *src = info->src.resource;
++   const struct pipe_resource *dst = info->dst.resource;
++
++   switch (info->src.format) {
++   case PIPE_FORMAT_B8G8R8A8_UNORM:
++   case PIPE_FORMAT_R8G8B8A8_UNORM:
++   case PIPE_FORMAT_B8G8R8A8_SRGB:
++   case PIPE_FORMAT_R8G8B8A8_SRGB:
++      break;
++   default:
++      return false;
++   }
++
++   return src->nr_samples > 1 &&
++          dst->nr_samples < 2 &&
++          src->target == PIPE_TEXTURE_2D &&
++          info->src.format == info->dst.format &&
++          info->mask == PIPE_MASK_RGBA &&
++          info->filter == PIPE_TEX_FILTER_NEAREST &&
++          !info->swizzle_enable &&
++          !info->scissor_enable &&
++          !info->alpha_blend &&
++          !info->sample0_only &&
++          info->dst_sample == 0 &&
++          info->src.level == 0 &&
++          info->src.box.x == info->dst.box.x &&
++          info->src.box.y == info->dst.box.y &&
++          info->src.box.z == 0 &&
++          info->src.box.width == info->dst.box.width &&
++          info->src.box.height == info->dst.box.height &&
++          info->src.box.width > 0 &&
++          info->src.box.height > 0 &&
++          info->src.box.depth == 1 &&
++          info->dst.box.depth == 1;
++}
++
++
+ static void
+ lp_blit(struct pipe_context *pipe,
+         const struct pipe_blit_info *blit_info)
+@@ -195,7 +241,9 @@ lp_blit(struct pipe_context *pipe,
+    void *render_cond_buffer = lp->render_cond_buffer;
+    if (!blit_info->render_condition_enable)
+       lp->render_cond_buffer = NULL;
++   lp->resolving = lp_blit_is_plain_resolve(&info);
+    util_blitter_blit(lp->blitter, &info, NULL);
++   lp->resolving = false;
+ 
+    /* not sure why this is needed but it is */
+    if (llvmpipe_is_resource_referenced(pipe, blit_info->dst.resource, blit_info->dst.level) & LP_REFERENCED_FOR_WRITE)

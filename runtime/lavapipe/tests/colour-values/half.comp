@@ -1,0 +1,13 @@
+#version 460
+// For each of the 65536 half-floats its exp2 (low 16 bits), and for each number of the buffer the nearest half-float (high 16 bits).
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_spirv_intrinsics : require
+spirv_execution_mode(extensions = ["SPV_KHR_float_controls"], capabilities = [4467], 4462, 16); // RoundingModeRTE of 16 bits
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) readonly buffer Numbers { float numbers[]; };
+layout(set = 0, binding = 1) writeonly buffer Halves { uint halves[65536]; };
+
+void main() {
+	const uint i = gl_GlobalInvocationID.x;
+	halves[i] = packFloat2x16(f16vec2(exp2(unpackFloat2x16(i).x), float16_t(numbers[i])));
+}

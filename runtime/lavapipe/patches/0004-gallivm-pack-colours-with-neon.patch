@@ -1,0 +1,148 @@
+gallivm: colours are packed to 8 bits with NEON
+
+A shader's colour leaves it as four vectors of floats and goes into an 8-bit picture as one vector of bytes. lp_build_conv
+has a short way for this with SSE and with AltiVec. On AArch64 it took the general one: LLVM made of it a loop over 16
+numbers, each stored on the stack and taken back one by one. In a full-screen pass over a picture with 8-bit colours that
+was about two thirds of the time of the shader.
+
+FCVTNU rounds to the nearest even number and clamps by itself, and UQXTN and SQXTN narrow with saturation, so 16 numbers
+take a multiplication, a conversion and three narrowings. The same for signed colours, and for whole numbers of 32 bits into
+8.
+
+Every float gives the byte that it gave, but for a NaN. The general way left the lowest byte of the NaN's own bits there.
+Now it is 0, as Metal's specification has it for the normalized formats ("NaN values are converted to zero"). That holds for
+every format with unsigned normalized channels of 8 bits or fewer, so for 565, 4444 and 5551 too; blended and masked ones
+included. The NaN that arithmetic makes on AArch64 has 0 in that byte, so only one that is read from memory shows a
+difference.
+
+runtime/lavapipe/tests/colour-values holds this and the seven patches after it.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_conv.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_conv.c
+@@ -464,6 +464,82 @@ lp_build_unsigned_norm_to_float(struct gallivm_state *gallivm,
+ }
+ 
+ 
++#if DETECT_ARCH_AARCH64
++/**
++ * 1, 2 or 4 vectors 4x32 to one vector of 4, 8 or 16 bytes, for float ->
++ * s/unorm8 and (u)int32 -> (u)int8.
++ *
++ * The instructions of AArch64 clamp by themselves: FCVTNU rounds to the
++ * nearest even number, gives 0 for NaN and for all that is below 0 and the
++ * largest number for all that is above, and UQXTN and SQXTN narrow with
++ * saturation. The result is that of the generic path in lp_build_conv, but
++ * for a NaN: that leaves the lowest byte of its bits there.
++ */
++static LLVMValueRef
++lp_build_conv_4x32_to_8_aarch64(struct gallivm_state *gallivm,
++                                struct lp_type src_type,
++                                struct lp_type dst_type,
++                                const LLVMValueRef *src,
++                                unsigned num_srcs)
++{
++   LLVMBuilderRef builder = gallivm->builder;
++   LLVMTypeRef i32x4 = lp_build_vec_type(gallivm, lp_type_int_vec(32, 128));
++   LLVMTypeRef i16x4 = lp_build_vec_type(gallivm, lp_type_int_vec(16, 64));
++   LLVMTypeRef i8x8 = lp_build_vec_type(gallivm, lp_type_int_vec(8, 64));
++   const char *narrow32 = dst_type.sign ? "llvm.aarch64.neon.sqxtn.v4i16"
++                                        : "llvm.aarch64.neon.uqxtn.v4i16";
++   const char *narrow16 = dst_type.sign ? "llvm.aarch64.neon.sqxtn.v8i8"
++                                        : "llvm.aarch64.neon.uqxtn.v8i8";
++   struct lp_type i16_type = lp_type_int_vec(16, 64);
++   struct lp_type i8_type = lp_type_int_vec(8, 64);
++   struct lp_build_context bld;
++   LLVMValueRef tmp[4];
++
++   assert(num_srcs == 1 || num_srcs == 2 || num_srcs == 4);
++
++   lp_build_context_init(&bld, gallivm, src_type);
++
++   for (unsigned i = 0; i < num_srcs; i++) {
++      tmp[i] = src[i];
++      if (src_type.floating) {
++         LLVMValueRef scale =
++            lp_build_const_vec(gallivm, src_type, lp_const_scale(dst_type));
++
++         if (dst_type.sign) {
++            /* The least number of an snorm is -127, not -128. */
++            tmp[i] = lp_build_max(&bld, tmp[i],
++                                  lp_build_const_vec(gallivm, src_type, -1.0));
++            tmp[i] = lp_build_min(&bld, tmp[i], bld.one);
++            tmp[i] = LLVMBuildFMul(builder, tmp[i], scale, "");
++            tmp[i] = lp_build_iround(&bld, tmp[i]);
++         } else {
++            tmp[i] = LLVMBuildFMul(builder, tmp[i], scale, "");
++            tmp[i] = lp_build_intrinsic_unary(builder,
++                                              "llvm.aarch64.neon.fcvtnu.v4i32.v4f32",
++                                              i32x4, tmp[i]);
++         }
++      }
++      tmp[i] = lp_build_intrinsic_unary(builder, narrow32, i16x4, tmp[i]);
++   }
++
++   for (unsigned i = 0; i < num_srcs; i += 2) {
++      LLVMValueRef half[2] = {
++         tmp[i],
++         num_srcs == 1 ? LLVMGetUndef(i16x4) : tmp[i + 1]
++      };
++      tmp[i / 2] = lp_build_concat(gallivm, half, i16_type, 2);
++      tmp[i / 2] = lp_build_intrinsic_unary(builder, narrow16, i8x8, tmp[i / 2]);
++   }
++
++   if (num_srcs == 4)
++      return lp_build_concat(gallivm, tmp, i8_type, 2);
++   if (num_srcs == 1)
++      return lp_build_extract_range(gallivm, tmp[0], 0, 4);
++   return tmp[0];
++}
++#endif
++
++
+ /**
+  * Pick a suitable num_dsts for lp_build_conv to ensure optimal cases are used.
+  *
+@@ -503,7 +579,8 @@ int lp_build_conv_auto(struct gallivm_state *gallivm,
+ 
+       /* Special case 4x4x32 --> 1x16x8 */
+       if (src_type.length == 4 &&
+-            (util_get_cpu_caps()->has_sse2 || util_get_cpu_caps()->has_altivec))
++            (util_get_cpu_caps()->has_sse2 || util_get_cpu_caps()->has_altivec ||
++             DETECT_ARCH_AARCH64))
+       {
+          num_dsts = (num_srcs + 3) / 4;
+          dst_type->length = num_srcs * 4 >= 16 ? 16 : num_srcs * 4;
+@@ -589,6 +666,33 @@ lp_build_conv(struct gallivm_state *gallivm,
+    num_tmps = num_srcs;
+ 
+ 
++#if DETECT_ARCH_AARCH64
++   /* The same special case as below, with NEON. */
++   if (src_type.norm     == 0 &&
++       src_type.width    == 32 &&
++       src_type.length   == 4 &&
++       src_type.fixed    == 0 &&
++
++       dst_type.floating == 0 &&
++       dst_type.fixed    == 0 &&
++       dst_type.width    == 8 &&
++
++       ((src_type.floating == 1 && src_type.sign == 1 && dst_type.norm == 1) ||
++        (src_type.floating == 0 &&
++         src_type.sign == dst_type.sign && dst_type.norm == 0)) &&
++
++       (dst_type.length == 4 || dst_type.length == 8 || dst_type.length == 16))
++   {
++      const unsigned ratio = dst_type.length / 4;
++
++      for (i = 0; i < num_dsts; ++i) {
++         dst[i] = lp_build_conv_4x32_to_8_aarch64(gallivm, src_type, dst_type,
++                                                  &src[i * ratio], ratio);
++      }
++      return;
++   }
++#endif
++
+    /*
+     * Special case 4x4x32 --> 1x16x8, 2x4x32 -> 1x8x8, 1x4x32 -> 1x4x8
+     * Only float -> s/unorm8 and (u)int32->(u)int8.

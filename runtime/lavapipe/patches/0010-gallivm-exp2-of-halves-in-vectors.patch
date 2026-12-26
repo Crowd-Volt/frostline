@@ -1,0 +1,81 @@
+gallivm: exp2 of halves without a call for each lane
+
+LLVM has no vector code for exp2, so exp2 (and exp and pow) of a vector of halves called exp2f() of the C library four times
+and saved all registers around each call. A polynomial of the fifth degree in 32 bits gives the same half for each of the
+65536.
+
+--- a/src/gallium/auxiliary/gallivm/lp_bld_arit.c
++++ b/src/gallium/auxiliary/gallivm/lp_bld_arit.c
+@@ -3085,6 +3085,60 @@ static const double lp_build_exp2_polynomial[] = {
+ };
+ 
+ 
++#if DETECT_ARCH_AARCH64
++/**
++ * exp2 of half-floats, computed in 32 bits. LLVM has no vector code for it
++ * and calls exp2f() for each lane. The result is the same for each of the
++ * 65536 half-floats (the bits of a NaN aside).
++ */
++static LLVMValueRef
++lp_build_exp2_half(struct lp_build_context *bld, LLVMValueRef x)
++{
++   static const double coeff[] = {
++      1.0, 0.693146944, 0.240221217, 0.0555074252, 0.00967545994, 0.00132669706
++   };
++   struct gallivm_state *gallivm = bld->gallivm;
++   LLVMBuilderRef builder = gallivm->builder;
++   const struct lp_type type = lp_type_float_vec(32, 32 * bld->type.length);
++   const struct lp_type int_type = lp_int_type(type);
++   LLVMTypeRef vec_type = lp_build_vec_type(gallivm, type);
++   LLVMTypeRef int_vec_type = lp_build_vec_type(gallivm, int_type);
++   char intrinsic[32];
++
++   x = LLVMBuildFPExt(builder, x, vec_type, "");
++
++   /* Below -25 the result is 0, from 16 it is infinite. A NaN stays one. */
++   lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.maximum", vec_type);
++   x = lp_build_intrinsic_binary(builder, intrinsic, vec_type, x,
++                                 lp_build_const_vec(gallivm, type, -30.0));
++   lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.minimum", vec_type);
++   x = lp_build_intrinsic_binary(builder, intrinsic, vec_type, x,
++                                 lp_build_const_vec(gallivm, type, 17.0));
++
++   lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.roundeven", vec_type);
++   LLVMValueRef ipart = lp_build_intrinsic_unary(builder, intrinsic, vec_type, x);
++   LLVMValueRef fpart = LLVMBuildFSub(builder, x, ipart, "");
++
++   lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.fma", vec_type);
++   LLVMValueRef res = lp_build_const_vec(gallivm, type, coeff[ARRAY_SIZE(coeff) - 1]);
++   for (int i = ARRAY_SIZE(coeff) - 2; i >= 0; i--) {
++      LLVMValueRef args[] = { res, fpart, lp_build_const_vec(gallivm, type, coeff[i]) };
++      res = lp_build_intrinsic(builder, intrinsic, vec_type, args, 3, 0);
++   }
++
++   /* FCVTZS: 0 for a NaN */
++   char convert[64];
++   snprintf(convert, sizeof convert, "llvm.fptosi.sat.v%ui32.v%uf32", type.length, type.length);
++   ipart = lp_build_intrinsic_unary(builder, convert, int_vec_type, ipart);
++   ipart = LLVMBuildShl(builder, ipart, lp_build_const_int_vec(gallivm, int_type, 23), "");
++   res = LLVMBuildAdd(builder, LLVMBuildBitCast(builder, res, int_vec_type, ""), ipart, "");
++   res = LLVMBuildBitCast(builder, res, vec_type, "");
++
++   return LLVMBuildFPTrunc(builder, res, lp_build_vec_type(gallivm, bld->type), "");
++}
++#endif
++
++
+ LLVMValueRef
+ lp_build_exp2(struct lp_build_context *bld,
+               LLVMValueRef x)
+@@ -3098,6 +3152,11 @@ lp_build_exp2(struct lp_build_context *bld,
+    LLVMValueRef expfpart = NULL;
+    LLVMValueRef res = NULL;
+ 
++#if DETECT_ARCH_AARCH64
++   if (type.floating && type.width == 16 && type.length > 1)
++      return lp_build_exp2_half(bld, x);
++#endif
++
+    if (type.floating && type.width == 16) {
+       char intrinsic[32];
+       lp_format_intrinsic(intrinsic, sizeof intrinsic, "llvm.exp2", vec_type);
