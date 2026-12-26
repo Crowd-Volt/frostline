@@ -2501,8 +2501,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
     if(glassScale)glassScale((int)n);
     atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
+    atomic_store(&cvbl_hold,1);   /* the app hears no brightness from it (sw_backdrop_luma.h) */
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
-    atomic_store(&cvdmg.ask,0);
+    atomic_store(&cvbl_hold,0);atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
@@ -2818,7 +2819,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
     if(probe){unsigned n=0;if(_context.contextId)cvProbeIds[n++]=_context.contextId;
         for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)cvProbeIds[n++]=_portraitRecords[i].context_id;cvProbeCount=n;}
     int mode=cvPacingMode();
-    if(!mode || !_pcReady)return YES;
+    if(!mode || !_pcReady){if(cvbl_look_again(nowNS()))cvdmg.settleFull=1;return YES;}   /* no clock: every tick draws, and what is kept goes out all the same */
     uint64_t wakeGen=atomic_load(&cvWakeGen);   /* lab 3 v171: before the flush and the seed read (see cvQuietWake) */
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
@@ -2867,6 +2868,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
      * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
     if(cvdmg.mode && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}   /* a page that turned black: is it black still (sw_backdrop_luma.h) */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
@@ -2898,7 +2900,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
         cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
         /* lab 3 v171: nothing to do now and nothing can change without an event the quiet clock is woken by */
         cvPace.calmGen=wakeGen;
-        cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
+        cvPace.calm=cvQuietEnabled() && !want && !damage && !cvbl_kept && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
             !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
