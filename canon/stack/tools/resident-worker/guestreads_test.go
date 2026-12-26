@@ -61,6 +61,7 @@ var workerHostOpens = map[string]string{ //nolint:gochecknoglobals // a fixed ta
 	"launchworker.go:launchWorkerMain":  "host: the launch folder launch.py made (its working folder): the plan, and the runner's output files O_EXCL",
 	"launchworker.go:lookPath":          "host: the plan's PATH, to find the runner's program",
 	"launchworker.go:selfDigestOK":      "host: /proc/self/exe",
+	"mslhold.go:mine":                   "host: the sleepers' marks in the shader cache's tmp folder, which no guest writes (O_EXCL|O_NOFOLLOW; an Lstat)",
 	"monitor.go:readSmall":              "host: /proc of a process",
 	"monitor.go:scan":                   "host: the /proc listing",
 	"monitor.go:lexists2":               "host: the launch run folder's release marker",
