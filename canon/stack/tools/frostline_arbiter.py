@@ -35,6 +35,7 @@ from collections.abc import Callable, Generator
 from types import ModuleType
 from typing import Any, Protocol
 
+import frostline_cgroup
 import frostline_nsproto as proto
 
 REGISTRY = "/etc/frostline/team.json"
@@ -3522,11 +3523,7 @@ def gone(peer: PeerLike, conn: socket.socket, seconds: float) -> bool:
 
 def boost_tokens() -> int:
     """the box's launch-boost tokens: one per 8 CPUs this service may use, at least one"""
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        cpus = os.cpu_count() or 1
-    return max(1, cpus // 8)
+    return max(1, int(frostline_cgroup.cpus_allowed()[0]) // 8)
 
 
 def _lock_now(path: str) -> int | None:
