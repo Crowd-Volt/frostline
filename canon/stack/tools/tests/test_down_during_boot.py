@@ -11,6 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_shutdown as S
 from _names import STATE_RUN_DIR
 
+# what a launch's runner saves before it builds the view
+EARLY = {
+    "kind": "linux-app-launch-diagnostic",
+    "ui_passed": False,
+    "steps": [{"name": "runtime-before"}],
+}
+
 
 class DownDuringBoot(unittest.TestCase):
     def setUp(self) -> None:
@@ -85,6 +92,54 @@ class DownDuringBoot(unittest.TestCase):
         self.assertFalse(self.inspect(ready, self.app_run)["cleanup_verified"])
         receipt.write_text("{")
         self.assertFalse(self.inspect(session, self.app_run)["cleanup_verified"])
+
+    def test_the_early_receipt_of_a_phone_kept_ready_is_read_too(self) -> None:
+        """its record names its run from the start: a second `down` that met it as it started said "could not be verified", and so did
+        every later one"""
+        kept = {
+            "prefix": self.prefix,
+            "state": "starting",
+            "app_run": str(self.app_run),
+        }
+        (self.app_run / "result.json").write_text(json.dumps(EARLY))
+        out = self.inspect(kept, self.app_run)
+        self.assertEqual((out["cleanup_verified"], out["errors"]), (True, []), out)
+        left = dict(mount_id="9", root="/", target=self.prefix)
+        for stopped, rows in ((False, None), (None, None), (True, [left])):
+            out = self.inspect(kept, self.app_run, stopped, rows)
+            self.assertFalse(out["cleanup_verified"], (stopped, rows))
+
+    def test_nothing_else_stands_in_for_the_early_receipt_of_a_named_run(self) -> None:
+        kept = {"prefix": self.prefix, "app_run": str(self.app_run)}
+        receipt = self.app_run / "result.json"
+        early = json.dumps(EARLY)
+        other = self.app_run.with_name("20261203T000000Z-bbbb")
+        other.mkdir()
+        (other / "result.json").write_text(early)
+        gone = self.app_run.with_name("20261203T000000Z-cccc")
+        receipt.write_text(early)
+        for name, session, run, text in (
+            ("another run", kept, other, early),
+            ("no run", kept, None, early),
+            ("a run that is gone", dict(kept, app_run=str(gone)), gone, early),
+            ("ready before", dict(kept, ready_at=1.0), self.app_run, early),
+            ("cut in two", kept, self.app_run, early[:-1]),
+            ("no receipt's words", kept, self.app_run, "{}"),
+            ("another kind", kept, self.app_run, json.dumps(dict(EARLY, kind="x"))),
+            ("no list of steps", kept, self.app_run, json.dumps(dict(EARLY, steps=2))),
+            *(
+                (key, kept, self.app_run, json.dumps(dict(EARLY, **{key: {}})))
+                for key in ("resource_view", "view_cache", "stable_simulator_root")
+            ),
+        ):
+            with self.subTest(name):
+                receipt.write_text(text)
+                out = self.inspect(session, run)
+                self.assertEqual(
+                    out["errors"], ["run-receipt-or-cache-identity-unverified"]
+                )
+        receipt.unlink()
+        self.assertFalse(self.inspect(kept, self.app_run)["cleanup_verified"])
 
     def test_a_missing_receipt_stays_unverified_once_the_launch_was_ready_or_has_one(
         self,

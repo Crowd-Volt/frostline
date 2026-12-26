@@ -507,6 +507,35 @@ func TestWaitForCacheReadyRefusesAFailedBuildOverAnAdmittedKey(t *testing.T) {
 	}
 }
 
+// The cache is there as soon as the build's own phone has published it; until that phone is down it takes the CPU of the start that the wait
+// is for. Ready is said when the build has ended, whatever its worker does after that, and never later than buildPhoneS.
+func TestWaitForCacheReadyWaitsForTheBuildsOwnPhone(t *testing.T) {
+	t.Parallel()
+	building := json.RawMessage(`{"job":"shared-cache build","running":true,"build_running":true,"queued":false}`)
+	steps := map[string]map[string]json.RawMessage{"background": {
+		"background": building, "shared_cache": json.RawMessage(`{"background":"building","admitted_key":"k1"}`),
+		"ready": json.RawMessage(`true`), "devices_up": json.RawMessage(`0`)}}
+	r := newWaitRig(t, nil, os.ErrNotExist, steps)
+	start, sleep := r.clock, r.h.Sleep
+	r.h.Sleep = func(ctx context.Context, d time.Duration) bool {
+		if r.clock.Sub(start) >= 7*time.Second { // the phone is down and the build's record done: its load-order pass goes on under the lock
+			setBackground(steps, "background", json.RawMessage(`{"job":"order pass","running":true,"build_running":false,"queued":false}`))
+			setBackground(steps, "shared_cache", json.RawMessage(`{"background":"done","admitted_key":"k1"}`))
+		}
+		return sleep(ctx, d)
+	}
+	o, obj, text := r.run(t, `{"cond":["cache-ready"],"timeout":600}`)
+	if waited, _ := obj["waited_s"].(float64); o.Err != nil || obj["ok"] != true || waited < 7 || waited > 12 {
+		t.Fatalf("ready beside the build's own phone, or long after it: %+v %q", o, text)
+	}
+	setBackground(steps, "background", building) // a build that stands still there: launches can take the cache
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":600}`)
+	if waited, _ := obj["waited_s"].(float64); o.Err != nil || obj["ok"] != true || waited < buildPhoneS || waited > buildPhoneS+5 {
+		t.Fatalf("a build that does not end: %+v %q", o, text)
+	}
+}
+
 func TestWaitForCacheReadyWithNoBuildSaysSo(t *testing.T) {
 	t.Parallel()
 	steps := map[string]map[string]json.RawMessage{"background": {

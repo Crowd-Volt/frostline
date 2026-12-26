@@ -242,6 +242,26 @@ class Resources(unittest.TestCase):
             ]
         )
 
+    def test_a_view_renamed_under_its_mount_is_still_the_receipts(self) -> None:
+        """a view that did not pass its check gets another name while devices have it mounted (view_cache.py); `down` of such a device
+        said that its cleanup could not be verified, with nothing left behind"""
+        views = str(self.state / "protected/views")
+        renamed = f"{views}/.revoked-{self.generation}-1798236711/runtime-resources"
+        out = self.inspect([dict(self.mount, root=renamed)])
+        self.assertTrue(out["cleanup_verified"], out)
+        self.assertEqual(out["retained_shared_caches"][0]["mount_id"], "574")
+        for other in (
+            renamed.replace(self.generation, "b" * 64),
+            renamed.replace("1798236711", "x"),
+            renamed.replace(views, "/elsewhere"),
+            renamed + "/inside",
+            f"{views}/.revoked-{self.generation}/runtime-resources",
+        ):
+            with self.subTest(root=other):
+                self.assertFalse(
+                    self.inspect([dict(self.mount, root=other)])["cleanup_verified"]
+                )
+
     def test_state_without_kit_custody_skips_only_the_receipt_check(self):
         (self.run / "result.json").write_text(
             "bad"

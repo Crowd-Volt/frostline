@@ -346,6 +346,106 @@ func TestTheTeardownAnswersWhatPythonAnswered(t *testing.T) {
 	}
 }
 
+// A view that did not pass its check gets another name while devices have it mounted (view_cache.py). `down` of such a device said
+// that its cleanup could not be verified, with nothing left behind.
+func TestAViewRenamedUnderItsMountIsStillTheReceipts(t *testing.T) {
+	views := func(b *tdBox) string { return filepath.Join(b.state, "protected", "views") }
+	for name, c := range map[string]struct {
+		root  func(b *tdBox) string
+		clean bool
+	}{
+		"its new name": {func(b *tdBox) string { return views(b) + "/.revoked-" + tdGen + "-1798236711/runtime-resources" }, true},
+		"another view's": {func(b *tdBox) string {
+			return views(b) + "/.revoked-" + strings.Repeat("b", 64) + "-1798236711/runtime-resources"
+		}, false},
+		"no time":        {func(b *tdBox) string { return views(b) + "/.revoked-" + tdGen + "-/runtime-resources" }, false},
+		"another folder": {func(*tdBox) string { return "/elsewhere/.revoked-" + tdGen + "-1798236711/runtime-resources" }, false},
+		"inside it": {func(b *tdBox) string {
+			return views(b) + "/.revoked-" + tdGen + "-1798236711/runtime-resources/System"
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := tdFixture(t)
+			b.stableMnt, b.stableSrc = true, c.root(b)
+			b.build(t)
+			s, _, _ := b.stopper()
+			got, err := b.finish(t, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(got)
+			if strings.Contains(string(raw), `"cleanup_verified":true`) != c.clean || strings.Contains(string(raw), "could not be verified") == c.clean {
+				t.Errorf("%s", raw)
+			}
+		})
+	}
+}
+
+// The record of a phone that is kept ready names its run from the start. A second `down` that met it as it started said that its cleanup
+// could not be verified, and so did every later one, with nothing left behind. Its receipt decides, and only an early one of its own.
+func TestTheEarlyReceiptOfAPhoneKeptReadyIsRead(t *testing.T) {
+	const early = `{"kind":"linux-app-launch-diagnostic","ui_passed":false,"steps":[{"name":"runtime-before"}]`
+	for name, c := range map[string]struct {
+		edit    func(b *tdBox)
+		receipt string // "" for none
+		clean   bool
+	}{
+		"before its view":        {func(*tdBox) {}, early + "}", true},
+		"no receipt":             {func(*tdBox) {}, "", false},
+		"ready before":           {func(b *tdBox) { b.record["ready_at"] = 1.0 }, early + "}", false},
+		"its mounts are left":    {func(b *tdBox) { b.prefixMnt = true }, early + "}", false},
+		"its processes are left": {func(b *tdBox) { b.empties = false }, early + "}", false},
+		"a receipt cut in two":   {func(*tdBox) {}, early, false},
+		"no receipt's words":     {func(*tdBox) {}, "{}", false},
+		"another kind":           {func(*tdBox) {}, strings.Replace(early, "linux-app-launch-diagnostic", "wineprefix-guard", 1) + "}", false},
+		"no steps":               {func(*tdBox) {}, `{"kind":"linux-app-launch-diagnostic"}`, false},
+		"steps that are none":    {func(*tdBox) {}, `{"kind":"linux-app-launch-diagnostic","steps":2}`, false},
+		"a view":                 {func(*tdBox) {}, early + `,"resource_view":{}}`, false},
+		"a view cache":           {func(*tdBox) {}, early + `,"view_cache":{}}`, false},
+		"a shared root":          {func(*tdBox) {}, early + `,"stable_simulator_root":{}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := tdFixture(t)
+			delete(b.record, "ready_at")
+			delete(b.record, "first_ui")
+			c.edit(b)
+			b.build(t)
+			run, _ := b.record["app_run"].(string)
+			file := filepath.Join(run, "result.json")
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			if c.receipt != "" {
+				if err := os.WriteFile(file, []byte(c.receipt), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s, _, _ := b.stopper()
+			got, err := b.finish(t, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(got)
+			if strings.Contains(string(raw), `"cleanup_verified":true`) != c.clean {
+				t.Errorf("%s", raw)
+			}
+		})
+	}
+	state := t.TempDir()
+	run := filepath.Join(state, "launch", "r", "20261203T000000Z-aaaa")
+	if err := os.MkdirAll(run+"b", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run+"b", "result.json"), []byte(early+"}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, own := range []string{"", run, run + "b"} { // none, one that is gone, another with such a receipt
+		if noView(state, map[string]any{"app_run": run}, own) {
+			t.Errorf("%q stands in for the run that the record names", own)
+		}
+	}
+}
+
 func (b *tdBox) finish(t *testing.T, s *Stopper) (map[string]any, error) {
 	t.Helper()
 	in := &ports.StopFinish{Started: epochS(b.now), Deadline: epochS(b.now) + 60}

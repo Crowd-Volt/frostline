@@ -1220,76 +1220,85 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
     ):
         warm["why"] = "no standby on this device"
         return None
-    warm["standby_session"] = s.get("id")
-    if s.get("state") not in STANDBY_BOOTING + ("standby",):
-        why = "the standby is ending ({})".format(
-            s.get("state")
-        )  # expiry or pressure won: wait for it to end, then plain
-    else:
-        why = fl._warm_mismatch(a, s)
-    if why is None and s.get("state") in STANDBY_BOOTING:
-        if getattr(
-            a, "no_wait", False
-        ):  # lab 3 v198 (REVIEW-1266 P2-9): --no-wait waits for no boot either
-            why = "the standby is still booting (--no-wait does not wait for it)"
+    # from here to the claim or the discard, the boot that it waits for included, the standby is this up's alone: a flow's or another up
+    # that comes meanwhile neither claims nor ends it, and is told who has the device as for any phone that is starting
+    alone = fl._pool_lock(fl.STATE / "standby-waits.lock", 0)
+    if alone is None:
+        warm["why"] = "another up on this device waits for its standby"
+        return None
+    try:
+        warm["standby_session"] = s.get("id")
+        if s.get("state") not in STANDBY_BOOTING + ("standby",):
+            why = "the standby is ending ({})".format(
+                s.get("state")
+            )  # expiry or pressure won: wait for it to end, then plain
         else:
-            w0 = time.time()
-            timeout = float(getattr(a, "timeout", None) or fl.DEFAULT_UP_TIMEOUT)
-            remaining = max(0.0, a._t_begin + timeout - w0)
-            s = fl._pool_wait_standby(
-                s, time.monotonic() + min(remaining, max(5.0, timeout / 2))
-            )
-            warm["waited_for_boot_s"] = round(time.time() - w0, 2)
-            if s.get("id") != warm["standby_session"]:
-                why = "the standby was replaced while booting"
-            elif (
-                s.get("state") not in ("launching", "standby")
-                or (s.get("standby") or {}).get("claimed_at")
-                or not fl.supervisor_alive(s)
-            ):
-                why = "the standby did not get ready ({})".format(s.get("state"))
-    if why is None:
-        a._pool_expect = warm[
-            "standby_session"
-        ]  # lab 3 v198 (REVIEW-1266 P2-6): the claim commits only this record
-        try:
-            out = fl._up_warm(a)
-        except fl.Fail as error:
-            if (
-                error.kind == "busy"
-            ):  # lab 3 v198 (P2-6): another up is claiming this standby: busy, never a discard
-                error.extra["warm"] = dict(warm, why=str(error))
-                raise
-            if error.kind not in (
-                "unsupported",
-                "no-session",
-                "session",
-            ):  # after publication: the claim's own failure
-                error.extra["warm"] = dict(warm, path="warm", why=None)
-                raise
-            # refused before publication (expired, incompatible app, too late), or the standby ended with the claim still untaken
-            why = f"{error.kind}: {error}"
-        else:
-            warm.update(path="warm", claim_s=round(time.time() - t0, 2))
-            out["warm"] = warm
-            return out
-    warm["why"] = why
-    cur = fl.read_session() or {}
-    if (
-        cur.get("id") == s.get("id")
-        and not (cur.get("standby") or {}).get("claimed_at")
-        and cur.get("state") not in ("ended", "failed")
-        and fl.supervisor_alive(cur)
-    ):
-        warm["discard_s"] = fl._pool_discard(
-            cur, why
-        )  # stops it if still free; waits for it to end either way
-    elif cur.get("id") == s.get("id") and (
-        cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
-    ):
-        # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
-        warm["discard_s"] = fl._pool_wait_gone(cur)
-    return None
+            why = fl._warm_mismatch(a, s)
+        if why is None and s.get("state") in STANDBY_BOOTING:
+            if getattr(
+                a, "no_wait", False
+            ):  # lab 3 v198 (REVIEW-1266 P2-9): --no-wait waits for no boot either
+                why = "the standby is still booting (--no-wait does not wait for it)"
+            else:
+                w0 = time.time()
+                timeout = float(getattr(a, "timeout", None) or fl.DEFAULT_UP_TIMEOUT)
+                remaining = max(0.0, a._t_begin + timeout - w0)
+                s = fl._pool_wait_standby(
+                    s, time.monotonic() + min(remaining, max(5.0, timeout / 2))
+                )
+                warm["waited_for_boot_s"] = round(time.time() - w0, 2)
+                if s.get("id") != warm["standby_session"]:
+                    why = "the standby was replaced while booting"
+                elif (
+                    s.get("state") not in ("launching", "standby")
+                    or (s.get("standby") or {}).get("claimed_at")
+                    or not fl.supervisor_alive(s)
+                ):
+                    why = "the standby did not get ready ({})".format(s.get("state"))
+        if why is None:
+            a._pool_expect = warm[
+                "standby_session"
+            ]  # lab 3 v198 (REVIEW-1266 P2-6): the claim commits only this record
+            try:
+                out = fl._up_warm(a)
+            except fl.Fail as error:
+                if (
+                    error.kind == "busy"
+                ):  # lab 3 v198 (P2-6): another up is claiming this standby: busy, never a discard
+                    error.extra["warm"] = dict(warm, why=str(error))
+                    raise
+                if error.kind not in (
+                    "unsupported",
+                    "no-session",
+                    "session",
+                ):  # after publication: the claim's own failure
+                    error.extra["warm"] = dict(warm, path="warm", why=None)
+                    raise
+                # refused before publication (expired, incompatible app, too late), or the standby ended with the claim still untaken
+                why = f"{error.kind}: {error}"
+            else:
+                warm.update(path="warm", claim_s=round(time.time() - t0, 2))
+                out["warm"] = warm
+                return out
+        warm["why"] = why
+        cur = fl.read_session() or {}
+        if (
+            cur.get("id") == s.get("id")
+            and not (cur.get("standby") or {}).get("claimed_at")
+            and cur.get("state") not in ("ended", "failed")
+            and fl.supervisor_alive(cur)
+        ):
+            warm["discard_s"] = fl._pool_discard(
+                cur, why
+            )  # stops it if still free; waits for it to end either way
+        elif cur.get("id") == s.get("id") and (
+            cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
+        ):
+            # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
+            warm["discard_s"] = fl._pool_wait_gone(cur)
+        return None
+    finally:
+        os.close(alone)
 
 
 def _pool_psi_some10(fl: ModuleType) -> float | None:
