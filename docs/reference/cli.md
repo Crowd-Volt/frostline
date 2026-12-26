@@ -1264,7 +1264,7 @@ the kit's live.py, run as your systemd user unit frostline-view. It listens on l
 of this account's own, and keeps it until --stop.
 
 Usage
-  frostline view [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]
+  frostline view [--drawn] [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]
   frostline view --stop
 
 Examples
@@ -1273,12 +1273,17 @@ Examples
   frostline view --stop
 
 Flags
+  --drawn             draw the devices in the browser from their own layers, sharp at any size,
+                      and a list moves under your finger before the device answers; the device's
+                      pictures show wherever the drawing does not know, and when the browser
+                      cannot draw. A preview: off unless asked for, and a frostline view without
+                      it goes back to pictures
   --listen ADDR:PORT  listen here instead: loopback or the tailnet (100.64.0.0/10) only, since the
                       page is plain HTTP (a LAN address is refused); PORT 0 takes any free one
-  --no-scene          pictures only: no drawn view
+  --no-scene          pictures only: the server cannot be asked for a drawn view either
   --new-token         make a new token; every open page and every link given out ends
   --stop              stop the server
-  --json              print {url, listen, scene}
+  --json              print {url, listen, scene}, and drawn: true with --drawn
 
 The link
   The link holds your token, after #, so the browser never sends it in a request line. Anyone with

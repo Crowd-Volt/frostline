@@ -179,12 +179,22 @@ function Age({ host, device }: { host: Host; device: string }) {
   )
 }
 
+/** a finger's way as at most 40 places: all of the last tenth of a second, which is the fling, and the rest evenly */
+export function ownWay(way: [number, number, number][]): [number, number, number][] {
+  const ms = way[way.length - 1][0]
+  const late = way.filter((w) => w[0] > ms - 100).slice(-16)
+  const early = way.slice(0, way.length - late.length)
+  const n = 40 - late.length
+  const some = early.length <= n ? early : Array.from({ length: n }, (_, i) => early[Math.floor((i * early.length) / n)])
+  return [...some, ...late].map(([t, x, y]) => [Math.min(t, 9900), x, y])
+}
+
 /** pointer, wheel and keys → the device's input, in its interface points */
 function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { host: Host; device: string; onFirstTouch?: () => Promise<boolean>; onRefused?: () => void; wheelTakes?: boolean; label?: string }) {
   const layer = useRef<HTMLDivElement>(null)
   const [touch, setTouch] = useState<Touch | null>(null)
   // a touch remembers its claim: the lease reply can land after the finger is up (a click is ~50 ms, a claim ~100+)
-  const down = useRef<{ x: number; y: number; t: number; ready: Promise<boolean>; local: boolean } | null>(null)
+  const down = useRef<{ x: number; y: number; t: number; ready: Promise<boolean>; local: boolean; way: [number, number, number][] } | null>(null)
   const wheel = useRef<{ x: number; y: number; dx: number; dy: number; timer: number } | null>(null)
   // a person's input goes one request at a time, in the order they made it; letters typed while one is out go together
   const queue = useRef<InputBody[]>([])
@@ -278,7 +288,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
         setTouch({ id, x: p.cssX, y: p.cssY, down: true })
         // the first touch takes control; on an agent's device it does only that (onFirstTouch says false: swallow it)
         const ready = !host.holds(device) && onFirstTouch ? onFirstTouch() : Promise.resolve(true)
-        const d = { x: p.x, y: p.y, t: performance.now(), ready, local: false }
+        const d = { x: p.x, y: p.y, t: performance.now(), ready, local: false, way: [[0, p.x, p.y]] as [number, number, number][] }
         down.current = d
         // the page scrolls at once; the device has the whole swipe once it is up
         if (!host.holds(device) && !(await ready)) return
@@ -293,6 +303,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
       onPointerMove={(e) => {
         if (!down.current) return
         const p = toPoints(e.clientX, e.clientY)
+        down.current.way.push([Math.round(performance.now() - down.current.t), p.x, p.y])
         if (down.current.local) host.local(device).move(p.x, p.y, performance.now())
         setTouch((t) => (t ? { ...t, x: p.cssX, y: p.cssY } : t))
       }}
@@ -310,6 +321,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
         if (!(await d.ready)) return
         const dist = Math.hypot(p.x - d.x, p.y - d.y)
         if (dist < 8) send({ kind: 'tap', x: p.x, y: p.y })
+        else if (d.local && host.local(device).drawn) send({ kind: 'touch', way: ownWay([...d.way, [ms, p.x, p.y]]) })
         else send({ kind: 'swipe', x1: d.x, y1: d.y, x2: p.x, y2: p.y, ms })
       }}
       onPointerCancel={() => {

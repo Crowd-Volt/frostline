@@ -64,8 +64,9 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  Input queued here is dropped; the core answers once the line being sent has landed, and sends
                                  no later one ("landed": false when it did not see it land: the live session then ends).
                                  502 when the core's release failed (its hold then lapses on its own; the live session ends)
-  POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|type|key|home|rotate, ...}; 202 at once, 429 when the device's
-                                 input queue is full or INPUT_QUEUE lines are still unanswered. Typed text (one line of keys a
+  POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|touch|type|key|home|rotate, ...}; 202 at once, 429 when the device's
+                                 input queue is full or INPUT_QUEUE lines are still unanswered. touch has "way": [[ms, x, y], ...],
+                                 one finger from down to up; the streams hear it as a swipe. Typed text (one line of keys a
                                  US keyboard has) goes down the live session with the lease's hold id: the core sends it only
                                  while that hold is live (on a core whose live session takes touches only: `type --secret` on
                                  stdin). The call log and every watcher see that something was typed, never the text.
@@ -85,6 +86,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  false). A page that draws the whole screen from the scene turns them off, slow while it
                                  cuts only a sliver, and on again when it cuts more: the newest picture comes at once.
                                  Only the token that opened the stream may; a stream starts with them on
+  POST   /v1/stream/ID/again     {"device"}: stream ID gets that device's sources from their start again, its other devices
+                                 go on: the page made a new drawing of the device. Only the token that opened the stream may
 
 The stream is the record format of `frostline live` itself: a JSON line, and when it has "bytes": N, exactly N bytes after it.
 Every record names its "device" and "source". Sources, per device:
@@ -110,6 +113,7 @@ Records of one device reach the browser in the order they were emitted, whatever
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import gzip
 import hashlib
@@ -144,6 +148,7 @@ IDLE_S = 15           # a device's live session ends this long after its last wa
 RETRY_S = (1, 1, 1, 2, 4, 8, 15, 30)   # the wait before the next live session, by how many in a row showed nothing: a device
                       # that relaunches is back within the first ones; one that stays away costs the core a call each half minute
 MAX_TEXT = 200
+TOUCH_PLACES, TOUCH_MS = 40, 9900   # of a finger's own way (kind touch): how many, and how long it may take (live.go livePlayMax: 10 s)
 MAX_FRAME = 16 << 20
 MAX_LINE = 1 << 20
 QUEUE_BYTES = 8 << 20  # a browser's unsent records of one device past this: its lossless sources are cut and resynced. A
@@ -160,9 +165,18 @@ SCENE_RETRY_S = 2.0   # a scene session that ended starts again this long after,
 SCENE_HELD_BYTES = 64 << 20  # a scene's catch-up (its base, the images the base names, and every record since) past this:
                              # dropped and the session ended, so a guest app cannot grow this server through the images its
                              # checkpoints keep; browsers fall back to frames
+SCENE_PARTS = 64          # pictures of a scene that may be on their way in parts at once (join_part)
+ROWS_AHEAD = 874          # --drawn: points above and below the screen for which an app's lists make their rows while a browser draws
+                          # the device: a list that the page moves with the finger, ahead of the device, has them (one screen). It is work
+                          # for the app, so only a browser that may drive the device turns it on
+ROWS_REST_S = 2.0         # they go off this long after the last such browser went: one that opens its stream again keeps them
+FORM_AGAIN_S = 600.0      # a frostline that knew only the first form of the feed is asked for the second again this long after: it may be another by now
 SCENE_TOO_LARGE_S = 60.0  # a scene that grew past SCENE_HELD_BYTES starts again only this long after
+UNSENT_MOST = 16 << 10  # --drawn: what the kernel may hold of a stream that the line has not taken. It would hold megabytes, and over a slow
+                       # line the page then hears of a touch behind seconds of pictures of before it
 SEND_PIECE = 64 << 10  # a large record goes to a browser in pieces of this, each with TIMEOUT_S to go
 PING_S = 10
+BEAT_S = 0.5          # --drawn: the stream says this often when it was written, so the page knows how far behind it is (Host.behind)
 CALLS_KEPT = 50       # a calls source's snapshot: its last rows
 STILL_S = 30          # a still taken with `look --now` serves this long
 MAX_STILL = 8 << 20
@@ -341,6 +355,25 @@ def read_record(out) -> tuple[dict, bytes] | None:
     return (rec, body) if len(body) == n else None
 
 
+def join_part(parts: dict[str, bytearray], rec: dict, body: bytes) -> tuple[dict, bytes] | None:
+    """one part of a picture (`frostline scene --form 2`: `of` is the size of the whole, `from` where this part begins, none: at 0)
+    put behind the ones before it, in parts. The whole picture's record and body once its last part is here, else None.
+    ValueError: not the next part, more than the whole, or more begun than SCENE_PARTS pictures or SCENE_HELD_BYTES"""
+    name, size, at = rec.get('img'), rec['of'], rec.get('from', 0)
+    if not isinstance(name, str) or type(size) is not int or type(at) is not int or not 0 < size <= MAX_FRAME or not body:
+        raise ValueError('a part of no picture')
+    have = parts.setdefault(name, bytearray())
+    if at == 0:
+        have.clear()                          # it begins again: the tap dropped the picture and sent it once more
+    if at != len(have) or at + len(body) > size or len(parts) > SCENE_PARTS or sum(map(len, parts.values())) + len(body) > SCENE_HELD_BYTES:
+        raise ValueError('a part that does not fit')
+    have += body
+    if len(have) < size:
+        return None
+    del parts[name]
+    return {k: v for k, v in rec.items() if k not in ('of', 'from')} | {'bytes': size}, bytes(have)
+
+
 def pour_away(p: subprocess.Popen):
     """what session p still writes, once its reader has stopped, goes nowhere. Without a reader its write would wait on a full pipe: it would
     never see the end of its stdin, and nobody would hear that it ended until it was killed 10 s later (Device._end)"""
@@ -429,6 +462,9 @@ class Source:
         """under hub.cond: a big source has the base its later records build on. Until then a browser waits for it"""
         return True
 
+    def ask_rows(self):
+        """a browser came"""
+
 
 class FramesSource(Source):
     """the device's presented frames, from its live session"""
@@ -464,13 +500,20 @@ class SceneSource(Source):
     SNAPSHOT or checkpoint uses, that snapshot, and every record since, in order."""
     kind = 'scene'
     lossless = big = True
+    drawn = False   # the page draws every device from this (--drawn): the feed's second form, which says more, and rows ahead
 
     def __init__(self, dev: 'Device'):
         super().__init__(dev)
+        self.refused = None                              # why the last session was refused, in the reply's own word
+        self.form = 2 if self.drawn else 1               # of the feed: `frostline scene --form` (canon/go/domain/fls1/form2.go)
         self.proc: subprocess.Popen | None = None
         self.thread: threading.Thread | None = None
         self.wanted = 0.0
         self.of: str | None = None                       # the device session this scene is of
+        self.second_at = 0.0                             # not asked for the second form before then
+        self.rows_lock = threading.Lock()                # one line of ask_rows on its way at a time
+        self.rows = 0                                    # the rows ahead last asked for of the running session
+        self.driven = float('-inf')                      # when somebody who may drive the device last watched
         self.reset()
 
     def session(self) -> str | None:
@@ -486,6 +529,25 @@ class SceneSource(Source):
         self.base_bytes = 0                              # base and the images it names: held is base_bytes + log_bytes
         self.images: dict[str, tuple[bytes, bytes]] = {}
         self.names: list[str] = []                       # the images base uses, in its order
+
+    def ask_rows(self):
+        """--drawn: say on the scene session's stdin whether the app's lists are to make rows ahead of the screen: while somebody watches
+        who may drive the device. An older frostline reads the line and leaves it"""
+        if not self.drawn:
+            return
+        hub, name = self.dev.hub, self.dev.name
+        with self.rows_lock:
+            with hub.cond:
+                p, now = self.proc, time.monotonic()
+                if any(s.drives and self.kind in (s.wants.get(name) or ()) and s.hears(self.of) for s in hub.streams):
+                    self.driven = now
+                rows = ROWS_AHEAD if now - self.driven < ROWS_REST_S else 0
+                if p is None or rows == self.rows:
+                    return
+                self.rows = rows
+            with contextlib.suppress(OSError, ValueError):   # it has ended: the next one is asked when it begins
+                p.stdin.write(json.dumps({'rows_ahead': rows}).encode() + b'\n')
+                p.stdin.flush()
 
     def held(self) -> int:
         """under hub.cond: the bytes the catch-up holds (an image since base is in the log, so counted once)"""
@@ -529,12 +591,14 @@ class SceneSource(Source):
             if self.dev.of_a_test() is not False and not self.dev.leased():
                 hub.stopped.wait(SCENE_RETRY_S)
                 continue
-            p = subprocess.Popen([*hub.cli, *device_argv(self.dev.name), 'scene'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE)
+            self.form = 2 if self.drawn and time.monotonic() >= self.second_at else 1
+            p = subprocess.Popen([*hub.cli, *device_argv(self.dev.name), 'scene', *(['--form', '2'] if self.form == 2 else [])],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             with hub.cond:
-                self.proc = p
+                self.proc, self.rows, self.refused = p, 0, None
                 self.reset()
                 hub.stats['scene_sessions'] += 1
+            self.ask_rows()
             threading.Thread(target=self._idle, args=(p,), daemon=True).start()
             too_large = False
             try:
@@ -546,6 +610,8 @@ class SceneSource(Source):
                 pour_away(p)
                 self.dev._end(p)
                 why = (p.stderr.read() or b'').decode(errors='replace').strip()[-300:] if p.stderr else ''
+                if self.form == 2 and self.head is None and self.refused == 'usage':
+                    self.second_at = time.monotonic() + FORM_AGAIN_S   # this frostline has only the first form; a device that is gone or still starts has another word
                 with hub.cond:
                     self.proc = None
                     self.reset()
@@ -560,17 +626,27 @@ class SceneSource(Source):
             if not self.needed() or self.dev.test_began() and not self.dev.leased():
                 self.dev._end(p)
                 return
+            self.ask_rows()                   # they go off here
             time.sleep(1.0)
 
     def _read(self, p: subprocess.Popen) -> bool:
         """the session's records, until it ends; True when its catch-up grew past SCENE_HELD_BYTES (and was dropped)"""
         hub, name, out = self.dev.hub, self.dev.name, p.stdout
+        parts: dict[str, bytearray] = {}
         while True:
             got = read_record(out)
             if got is None:
                 return False                  # the end, or framing lost: the session ends (SEC re-check N1)
+            if 'of' in got[0]:                # the second form sends a large picture in parts, other records between them
+                try:
+                    got = join_part(parts, *got)
+                except ValueError:
+                    return False
+                if got is None:
+                    continue
             rec, body = got
             if 'ok' in rec:
+                self.refused = rec.get('error')
                 continue                      # the reply: the session's end, reported by _sessions
             if not SCENE_RECORDS.intersection(rec):
                 continue                      # not a record of the verb's (FLS1.md 11)
@@ -581,6 +657,7 @@ class SceneSource(Source):
                 ok, sessions = hub.sessions()
                 with hub.cond:
                     self.of = sessions.get(name) if ok else None
+                self.ask_rows()               # now it is known which device session this is, and so whose streams hear it
             keep = None
             with hub.cond:
                 if 'scene' in rec:
@@ -639,11 +716,16 @@ class SceneSource(Source):
 SOURCES: dict[str, type[Source]] = {'frames': FramesSource, 'calls': CallsSource}
 
 
-def enable_scene():
+def enable_scene(drawn: bool = False):
     """the drawn renderer's source (`scene`): off unless the server is started with --scene (frostline view does, unless
-    --no-scene). Without it no stream may ask for a device's scene, and the page shows pictures."""
-    SOURCES['scene'] = SceneSource
+    --no-scene). Without it no stream may ask for a device's scene, and the page shows pictures. drawn (--drawn): the page
+    draws the devices without being asked in its link, and the feed says all it can."""
+    SOURCES['scene'] = type('SceneSource', (SceneSource,), {'drawn': True}) if drawn else SceneSource
     BIG_LANE.update({'scene': 'scene', 'status scene': 'scene'})
+
+
+def drawn_on() -> bool:
+    return getattr(SOURCES.get('scene'), 'drawn', False)
 
 
 # a big source's records and its status take turns on a lane of their own in a browser's queue (Stream.next)
@@ -1031,8 +1113,8 @@ class Stream:
     gets a SNAPSHOT, however large the base and slow the link. Its memory is bounded by VIEWER_BYTES +
     QUEUE_BYTES and, over all browsers, by QUEUED_BYTES: a catch-up that finds no room is not queued, and the tile shows frames."""
 
-    def __init__(self, hub: 'Hub', wants: dict[str, set[str]], session: str | None = None, owner: str | None = None):
-        self.hub, self.wants = hub, wants
+    def __init__(self, hub: 'Hub', wants: dict[str, set[str]], session: str | None = None, owner: str | None = None, drives: bool = False):
+        self.hub, self.wants, self.drives = hub, wants, drives        # drives: whoever opened it may drive the device, not only watch it
         self.id = secrets.token_hex(8)       # the page names its stream by this (X-Frostline-Stream) to turn pictures off
         self.owner = owner                   # the token that opened it (a grant's id, or 'host'): only it may
         self.paused: set[str] = set()        # devices whose pictures this browser draws from their scene instead
@@ -1158,8 +1240,20 @@ class Stream:
         else:
             self._restart(name)
 
-    def _restart(self, name: str):
-        self._drop(name, lambda e: True)
+    def again(self, name: str):
+        """under hub.cond: name's lossless sources start again because the page asks for them, not because the queue is full: a picture that
+        waits, an answer to a touch and what the device last said of itself stay, for nothing would bring them once more"""
+        def starts(e):
+            return e[0] == 'status scene' or e[0] in SOURCES and SOURCES[e[0]].lossless
+        self.hub.stats['resyncs'] += 1
+        if self.ahead[name]:
+            self._drop(name, lambda e: not e[2] and starts(e))
+            self.stale.add(name)
+        else:
+            self._restart(name, starts)
+
+    def _restart(self, name: str, which=lambda e: True):
+        self._drop(name, which)
         self.stale.discard(name)
         dev = self.hub.devices.get(name)
         for kind in sorted(self.wants[name]):
@@ -1230,6 +1324,10 @@ class Stream:
         # records, where it happened), and a scene and its pictures take turns
         lanes = [BIG_LANE.get(e[0], '') for e in q]
         at = lanes.index('') if '' in lanes else next((i for i, x in enumerate(lanes) if x != self.was.get(name)), 0)
+        # with --drawn what the device did since the scene's base goes before a picture: over a slow line one picture is a second,
+        # and the page draws from the scene
+        if '' not in lanes and drawn_on() and 'scene' in lanes and not q[lanes.index('scene')][2]:
+            at = lanes.index('scene')
         entry = q[at]
         del q[at]
         if lanes[at]:
@@ -1484,8 +1582,8 @@ class Hub:
             self.shed()
             self.cond.notify_all()
 
-    def open_stream(self, wants: dict[str, set[str]], session: str | None = None, owner: str | None = None) -> Stream:
-        s = Stream(self, wants, session, owner)
+    def open_stream(self, wants: dict[str, set[str]], session: str | None = None, owner: str | None = None, drives: bool = False) -> Stream:
+        s = Stream(self, wants, session, owner, drives)
         with self.cond:
             self.streams.add(s)
             self.stats['streams'] += 1
@@ -1495,6 +1593,7 @@ class Hub:
                 src = dev.source(kind)
                 with self.cond:                       # its snapshot and what is emitted after it, in one order
                     s.start(name, src)
+                src.ask_rows()
             with self.cond:
                 if dev.proc and dev.size[0] and s.hears(dev.session):
                     s.put(name, 'status live', (self.line(name, 'status', {'live': 1, 'w': dev.size[0], 'h': dev.size[1],
@@ -1510,6 +1609,17 @@ class Hub:
             if s is None:
                 return False
             s.pictures(name, on, slow)
+            self.cond.notify_all()
+            return True
+
+    def stream_again(self, sid: str, owner: str, name: str) -> bool:
+        """stream sid gets name's sources from their start, and its other devices go on; False when no open stream of owner's has that
+        id and device"""
+        with self.cond:
+            s = next((x for x in self.streams if x.id == sid and x.owner == owner and name in x.wants), None)
+            if s is None:
+                return False
+            s.again(name)
             self.cond.notify_all()
             return True
 
@@ -1818,7 +1928,20 @@ class Hub:
             if body.get('to') not in ORIENTATIONS:
                 raise ValueError('to must be one of ' + ', '.join(ORIENTATIONS))
             return 'cli', ([*base, 'device', 'rotate', body['to']], None)
-        raise ValueError('kind must be tap, swipe, type, key, home or rotate')
+        if kind == 'touch':       # one finger's own way, for a page that draws the device: its list has gone that way already
+            way = body.get('way')
+            if 'touch' not in dev.takes or not isinstance(way, list) or not 2 <= len(way) <= TOUCH_PLACES:
+                raise ValueError('way must be 2 to %d places' % TOUCH_PLACES)
+            was, out = 0.0, []
+            for at in way:
+                if not isinstance(at, list) or len(at) != 3 or any(type(v) not in (int, float) or not -10000 < v < 10000 for v in at) or not was <= at[0] <= TOUCH_MS:
+                    raise ValueError('a place is [ms, x, y], and none is before the last')
+                was = at[0]
+                out.append([round(float(v), 1) for v in at])
+            if out[0][0] != 0:
+                raise ValueError('the way begins at 0 ms')
+            return 'touch', {'kind': 'touch', 'fingers': [out]}
+        raise ValueError('kind must be tap, swipe, touch, type, key, home or rotate')
 
     def send(self, dev: Device, how: str, what, grant: str, lease: str) -> str:
         """'' when sent or queued; 'no-session' (a touch with no live session), 'full' (the device's input queue) or
@@ -1903,7 +2026,11 @@ class Hub:
 
 
 def said(what: dict) -> dict:
-    """an input as the streams hear it: its kind, its key or its points, when it was sent; never typed text"""
+    """an input as the streams hear it: its kind, its key or its points, when it was sent; never typed text. A finger's own way is
+    a swipe from where it came down to where it left"""
+    if what.get('kind') == 'touch':
+        (_, x1, y1), (ms, x2, y2) = what['fingers'][0][0], what['fingers'][0][-1]
+        what = {'kind': 'swipe', 'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2, 'ms': round(ms), **({'t': what['t']} if 't' in what else {})}
     return {k: what[k] for k in ('kind', 'name', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'ms', 't') if k in what}
 
 
@@ -2217,7 +2344,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 if who[0] == 'grant':
                     rows = [r for r in rows if r['name'] == who[1]]
                 return self._send(200, {'devices': rows, 'scope': who[0], 'device': who[1], 'grant': who[3] or None,
-                                        'review': hub.review, 'scene': 'scene' in SOURCES})
+                                        'review': hub.review, 'scene': 'scene' in SOURCES,
+                                        **({'drawn': True} if drawn_on() else {})})
             if u.path == '/v1/apps':
                 return self._host(who) and self._send(200, {'apps': hub.list_apps()})
             if u.path == '/v1/jobs':
@@ -2274,7 +2402,7 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 return True
 
         def _stream(self, wants, who):
-            s = hub.open_stream(wants, hub.session_of(who), who[3] or 'host')
+            s = hub.open_stream(wants, hub.session_of(who), who[3] or 'host', drives=who[2])
             try:   # from here on: a browser gone before its headers went would leave its device watched for good
                 self.send_response(200)
                 self._cors()
@@ -2285,15 +2413,23 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 self.send_header('X-Content-Type-Options', 'nosniff')
                 self.send_header('Transfer-Encoding', 'chunked')
                 self.end_headers()
-                last = time.monotonic()
+                if drawn_on():
+                    self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NOTSENT_LOWAT, UNSENT_MOST)
+                last = began = time.monotonic()
+                beat = 0.0
                 while not hub.stopped.is_set():
                     if who[0] == 'grant' and hub.who(self._token()) is None:
                         return                       # the grant ended: so does its stream
                     with hub.cond:
                         rec = s.next()
                         if rec is None:
-                            hub.cond.wait(1.0)
+                            hub.cond.wait(BEAT_S if drawn_on() else 1.0)
                             rec = s.next()
+                    now = time.monotonic()
+                    if drawn_on() and now - beat >= BEAT_S:
+                        head = b'{"at":%d}\n' % ((now - began) * 1000)   # of this stream: how long the machine has been up is not a link's to know
+                        self.wfile.write(b'%x\r\n%s\r\n' % (len(head), head))
+                        beat = now
                     if rec is None:
                         if self._closed():
                             return                       # its slot is free for the browser's next stream at once
@@ -2327,6 +2463,8 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                 return self._post_still(who, unquote(m.group(1)))
             if m := re.fullmatch(r'/v1/stream/([0-9a-f]{16})/pictures', urlparse(self.path).path):
                 return self._post_pictures(who, m.group(1))
+            if m := re.fullmatch(r'/v1/stream/([0-9a-f]{16})/again', urlparse(self.path).path):
+                return self._post_again(who, m.group(1))
             path = urlparse(self.path).path
             name, rest = self._device_path(path)
             # who may make this call is judged before its body is read: a refused caller sends no body here
@@ -2393,6 +2531,19 @@ def make_handler(hub: Hub, origin: str | None, dist: Path = DIST, hosts: frozens
                     return self._send(503, {'error': 'no-session', 'message': 'The device is not live yet; try again.'})
                 return self._send(202, {'ok': True})
             return self._send(404, {'error': 'not-found'})
+
+        def _post_again(self, who, sid: str):
+            """POST /v1/stream/ID/again {"device"}: a page that has a new drawing of the device gets its scene from the start"""
+            try:
+                body = self._body()
+            except ValueError as e:
+                return self._send(400, {'error': 'usage', 'message': str(e)})
+            name = body.get('device')
+            if not isinstance(name, str):
+                return self._send(400, {'error': 'usage', 'message': 'send {"device": NAME}'})
+            if not hub.stream_again(sid, who[3] or 'host', name):
+                return self._send(404, {'error': 'not-found', 'message': 'No such stream of this link streams that device.'})
+            return self._send(200, {'ok': True, 'device': name})
 
         def _post_pictures(self, who, sid: str):
             """POST /v1/stream/ID/pictures {"device", "on"}: a page that draws the device from its scene stops its pictures"""
@@ -2621,8 +2772,8 @@ def read_token(tf: Path) -> str:
     return token
 
 
-def write_ready(path: Path, listen: str, scene: bool) -> None:
-    """says this process holds listen: {pid, listen, scene}, written once the port is bound, so whoever started it (frostline
+def write_ready(path: Path, listen: str, scene: bool, drawn: bool = False) -> None:
+    """says this process holds listen: {pid, listen, scene}, and drawn when --drawn is on, written once the port is bound, so whoever started it (frostline
     view) knows the port is this server's before it shows a link. The folder is this account's and nobody else's (mode 700),
     the file mode 600 and swapped in whole, so no other account can forge it or read it half written."""
     folder = path.parent
@@ -2633,7 +2784,7 @@ def write_ready(path: Path, listen: str, scene: bool) -> None:
     tmp = folder / ('.%s.%d' % (path.name, os.getpid()))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as f:
-        json.dump({'pid': os.getpid(), 'listen': listen, 'scene': scene}, f)
+        json.dump({'pid': os.getpid(), 'listen': listen, 'scene': scene, **({'drawn': True} if drawn else {})}, f)
     os.replace(tmp, path)
 
 
@@ -2660,8 +2811,11 @@ def main() -> int:
                     help='another HOST:PORT browsers reach this server as (a forward): its Host header is answered')
     ap.add_argument('--cli', default=os.environ.get('FROSTLINE_CLI') or 'frostline')
     ap.add_argument('--scene', action='store_true',
-                    help='serve the `scene` source and CanvasKit for the drawn renderer, which the page draws by default '
-                         '(off: tiles show pictures only)')
+                    help='serve the `scene` source and CanvasKit for the drawn renderer, which a page with scene=1 in its link '
+                         'uses (off: tiles show pictures only)')
+    ap.add_argument('--drawn', action='store_true',
+                    help='every page draws the devices from their scenes, unless its link says scene=0; pictures show wherever '
+                         'the drawing does not know what the device shows')
     ap.add_argument('--canvaskit', default=os.environ.get('FROSTLINE_CANVASKIT'),
                     help='the folder holding canvaskit.js and canvaskit.wasm (the kit fetches them, pinned, at build time); '
                          'checked against the pin at start (no links, nobody else can write them), and anything else stops the '
@@ -2675,8 +2829,10 @@ def main() -> int:
     if why:
         ap.error(why)
     canvaskit = None
+    if a.drawn and not (a.scene and a.canvaskit):
+        ap.error('--drawn needs --scene and --canvaskit')
     if a.scene:
-        enable_scene()
+        enable_scene(a.drawn)
     if a.scene and a.canvaskit:
         try:
             canvaskit = load_canvaskit(Path(a.canvaskit))
@@ -2696,7 +2852,7 @@ def main() -> int:
     hosts = allowed_hosts(host, port, [*a.allow_host, *(['%s:%s' % (a.public_host, port)] if a.public_host else [])])
     srv.RequestHandlerClass = make_handler(hub, a.origin, hosts=hosts, canvaskit=canvaskit)
     if a.ready_file:
-        write_ready(Path(a.ready_file), '%s:%s' % (host, port), a.scene)
+        write_ready(Path(a.ready_file), '%s:%s' % (host, port), a.scene, a.drawn)
     # the token is never printed (a terminal or a journal keeps what it is shown): the link names the file it is in
     print('Frostline canvas on http://%s:%s/ (open it with #t=TOKEN; the token is in %s)' % (shown, port, tf), flush=True)
     notify_ready()

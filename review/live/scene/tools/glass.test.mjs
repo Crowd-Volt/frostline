@@ -46,9 +46,13 @@ test('filterFx: blurs and colour matrices in order, vibrant only alone, anything
   apply(m, grey).forEach((x, i) => assert.ok(Math.abs(x - grey[i]) < 1e-9, 'a grey keeps its value'));
   const out = apply(m, red);
   assert.ok(Math.abs(out[0] - (1 + 0.8 * (1 - 0.2126))) < 1e-9 && out[1] < 0 && out[3] === 1);   // more saturated; the drawer clamps
-  assert.equal(filterFx([{ type: 'colorBrightness', params: { inputAmount: 0.1 } }]), 'filter colorBrightness');   // not drawn yet
+  assert.deepEqual(filterFx([{ type: 'colorBrightness', params: { inputAmount: 0.1 } }]).steps, [{ matrix: [1, 0, 0, 0, 0.1, 0, 1, 0, 0, 0.1, 0, 0, 1, 0, 0.1, 0, 0, 0, 1, 0] }]);
+  assert.equal(filterFx([{ type: 'luminanceCurveMap', params: { inputValues: [0.1, 0.2, 0.7, 0.9] } }]), 'filter luminanceCurveMap');
   assert.equal(filterFx([{ type: 'gaussianBlur', params: { inputRadius: 1e9 } }]).steps[0].blur, 500);   // bounded as before
   assert.deepEqual(filterFx(null), { steps: [], vibrant: null });
+  const pair = a => filterFx([{ type: 'opacityPair', params: { inputAmount: a } }]);
+  assert.deepEqual([pair(0.4), pair(0), pair(1).none], [{ steps: [], vibrant: null, pair: 0.4 }, { steps: [], vibrant: null }, true]);
+  assert.equal(filterFx([{ type: 'opacityPair', params: { inputAmount: 0.4 } }, { type: 'gaussianBlur', params: { inputRadius: 4 } }]), 'filter opacityPair');   // beside another: not looked at
 });
 
 test('a vibrant or colour-matrix layer is a group the drawer filters, not a cut; one it cannot filter is still cut', () => {
@@ -59,7 +63,7 @@ test('a vibrant or colour-matrix layer is a group the drawer filters, not a cut;
   assert.deepEqual(g.fx, { steps: [], vibrant: f32(M2), blend: null });
   const m = draw([{ type: 'colorMatrix', params: { inputColorMatrix: M2 } }]).items.find(i => i.t === 'group');
   assert.deepEqual(m.fx.steps, [{ matrix: f32(M2) }]);
-  const s = draw([{ type: 'colorBrightness', params: { inputAmount: 0.1 } }]);
+  const s = draw([{ type: 'colorBrightness', params: {} }]);
   assert.deepEqual(reasons(s), ['cut filter colorBrightness']);
   assert.equal(cuts(s).length, 1);
 });
@@ -383,7 +387,7 @@ test('a portal matching position and transform draws its source where the source
 });
 
 test('a portal is cut, never drawn, for any flag the page does not know or does not draw; its hidden source stays hidden', () => {
-  for (const [flags, why] of [[ALL | 32, 'cut portal flags'], [ALL | 128, 'cut portal flags'], [PORTAL.HIDES_SOURCE | PORTAL.MATCHES_TRANSFORM, 'cut portal position'],
+  for (const [flags, why] of [[ALL | 64, 'cut portal flags'], [ALL | 128, 'cut portal flags'], [PORTAL.HIDES_SOURCE | PORTAL.MATCHES_TRANSFORM, 'cut portal position'],
     [PORTAL.HIDES_SOURCE | PORTAL.MATCHES_POSITION, 'cut portal transform']]) {
     const l = compose(portalScene(flags), 0);
     assert.deepEqual(reasons(l), [why], `flags ${flags}`);
@@ -397,7 +401,7 @@ test('a portal is cut, never drawn, for any flag the page does not know or does 
   assert.deepEqual(reasons(compose(portalScene(ALL, { source: 99 }), 0)), ['cut portal source']);
 });
 
-test('a portal whose source holds it is a cycle, a portal in a portal\'s source and replays past the cap are cut', () => {
+test('a portal whose source holds it is a cycle, replays past the cap are cut, and a portal in a portal\'s source draws', () => {
   // the portal is inside its own source (source 2 holds 4)
   const cyc = compose(scene([node(2, [0, 0, 400, 800], { background: red }), node(4, [0, 0, 100, 100], {}, KIND.PORTAL)], { 1: [2], 2: [4] },
     s => { s.nodes.get(4).portal = { source: 2, flags: ALL & ~PORTAL.HIDES_SOURCE }; }), 0);
@@ -406,12 +410,12 @@ test('a portal whose source holds it is a cycle, a portal in a portal\'s source 
   const hid = compose(scene([node(2, [0, 0, 400, 800], { background: red }), node(4, [0, 0, 100, 100], {}, KIND.PORTAL)], { 1: [2], 2: [4] },
     s => { s.nodes.get(4).portal = { source: 2, flags: ALL }; }), 0);
   assert.deepEqual([reasons(hid), hid.stats.portals || 0], [[], 0]);
-  // the source holds another portal (of node 8, beside the card): in its own place that portal draws, through a portal it is cut
+  // the source holds another portal (of node 8, beside the card): it draws in its own place and through the portal
   const nested = compose(scene([node(2, [100, 300, 200, 100], {}), node(3, [10, 10, 50, 20], { background: red }), node(4, [0, 0, 400, 800], {}, KIND.PORTAL),
     node(6, [0, 0, 10, 10], {}, KIND.PORTAL), node(8, [0, 0, 20, 20], { background: red })], { 1: [2, 4, 8], 2: [3], 3: [6] },
   s => { s.nodes.get(4).portal = { source: 3, flags: ALL & ~PORTAL.HIDES_SOURCE }; s.nodes.get(6).portal = { source: 8, flags: ALL & ~PORTAL.HIDES_SOURCE }; }), 0);
-  assert.equal(nested.stats.portals, 2);   // 4, and 6 in its own place
-  assert.equal(nested.stats.unsupported['cut portal in portal'], 1);
+  assert.equal(nested.stats.portals, 3);   // 6 in its own place, 4, and 6 through it
+  assert.deepEqual(reasons(nested), []);
   // many portals of one source: PORTAL_REPLAYS drawn, the rest cut
   const many = [], ids = [];
   for (let i = 0; i < PORTAL_REPLAYS + 5; i++) { many.push(node(100 + i, [0, 0, 400, 800], {}, KIND.PORTAL)); ids.push(100 + i); }
@@ -422,7 +426,7 @@ test('a portal whose source holds it is a cycle, a portal in a portal\'s source 
 });
 
 test('backdrops in a portal\'s source draw only when the portal allows backdrop groups', () => {
-  const bd = node(7, [0, 0, 40, 10], { backdrop: { group: '', scale: 0.5, flags: 0 } }, KIND.BACKDROP);
+  const bd = node(7, [0, 0, 40, 10], { backdrop: { group: 'g0123456789abcdef', scale: 0.5, flags: 0 } }, KIND.BACKDROP);
   const without = compose(portalScene(ALL & ~PORTAL.BACKDROP_GROUPS, { extra: [bd], kids: { 2: [3], 3: [7] } }), 0);
   assert.ok(reasons(without).includes('cut backdrop in portal'));
   const withIt = compose(portalScene(ALL, { extra: [bd], kids: { 2: [3], 3: [7] } }), 0);
@@ -444,8 +448,8 @@ test('a match animation keeps its source beside `matched`, and goes with it', ()
     { op: OP.ANIM, id: 2, key: 'm', anim: matchAnim(ANIM_KIND.MATCH_MOVE, { source: 8 }) }]);
   const n = s.nodes.get(2);
   assert.deepEqual([...n.matched], ['p', 'm']);
-  assert.deepEqual(n.matchSources.get('p'), { kind: ANIM_KIND.MATCH_PROPERTY, source: 7, sourceCtx: 3, keyPaths: ['bounds', 'cornerRadii'] });
-  assert.deepEqual(n.matchSources.get('m'), { kind: ANIM_KIND.MATCH_MOVE, source: 8, sourceCtx: 1, keyPaths: null });
+  assert.deepEqual(n.matchSources.get('p'), { kind: ANIM_KIND.MATCH_PROPERTY, source: 7, sourceCtx: 3, keyPaths: ['bounds', 'cornerRadii'], whole: false });
+  assert.deepEqual(n.matchSources.get('m'), { kind: ANIM_KIND.MATCH_MOVE, source: 8, sourceCtx: 1, keyPaths: null, whole: false });
   keys.push('opacity');   // the scene holds its own frozen copy
   assert.equal(n.matchSources.get('p').keyPaths.length, 2);
   assert.ok(Object.isFrozen(n.matchSources.get('p')) && Object.isFrozen(n.matchSources.get('p').keyPaths));

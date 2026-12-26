@@ -51,8 +51,7 @@ func (app *frontend) routeView(ctx context.Context, tokens []string, jsonMode bo
 	if err != nil {
 		return writeFailure(app.stderr, err), true
 	}
-	reply := map[string]any{"ok": true, "cmd": "view", "url": link.URL, "listen": link.Listen, "scene": link.Scene}
-	return app.printResult(jsonMode, reply, "Frostline view: "+link.URL+"\n"+link.Said), true
+	return app.printResult(jsonMode, link.Answer(), "Frostline view: "+link.URL+"\n"+link.Said), true
 }
 
 // viewCLI is the frostline the server runs for each device call: the installed front, else this one.

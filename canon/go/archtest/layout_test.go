@@ -136,7 +136,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/serve_linux.go":              2913, // +75: a next step is a nextstep.Step here
 	"cmd/frostline/serve_other.go":              312,  // +46: a next step is a nextstep.Step here
 	"cmd/frostline/tty.go":                      2110,
-	"cmd/frostline/view.go":                     2713, // `frostline view`: its refusals (a context, root, an agent's call) and the link it prints, handed to cli/view; +91: a next step is a nextstep.Step here
+	"cmd/frostline/view.go":                     2608, // `frostline view`: its refusals (a context, root, an agent's call) and the link it prints, handed to cli/view; +91: a next step is a nextstep.Step here
 	"cmd/frostline/tty_darwin.go":               104,
 	"cmd/frostline/tty_linux.go":                100,
 	"cmd/frostline/update.go":                   9593, // +182: a self-update, and a box's own update, need a direct shell (T-14); +70: a next step is a nextstep.Step here

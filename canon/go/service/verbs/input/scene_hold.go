@@ -51,14 +51,14 @@ func newImageHold() *imageHold {
 // take says whether a checked image waits (true) or is written at once (false).
 func (h *imageHold) take(m fls1.RawImage) bool {
 	n := len(m.Pixels)
-	if n < h.from || h.bytes+n > holdMostBytes {
+	if n < h.from || h.bytes+pictureCost(n) > holdMostBytes {
 		return false
 	}
 	if _, ok := h.waiting[m.Hash]; ok {
 		return true
 	}
 	h.waiting[m.Hash] = &heldImage{img: m, at: h.now()}
-	h.bytes += n
+	h.bytes += pictureCost(n)
 	return true
 }
 
@@ -71,7 +71,7 @@ func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 		if ok && p.Has(fls1.GWaits) && p.Waits.Kind == fls1.ContentsImage {
 			if w := h.waiting[p.Waits.Hash]; w != nil {
 				delete(h.waiting, p.Waits.Hash)
-				h.bytes -= len(w.img.Pixels)
+				h.bytes -= pictureCost(len(w.img.Pixels))
 				write = append(write, w.img)
 			}
 		}
@@ -96,20 +96,20 @@ func (h *imageHold) place(ops []fls1.Op) (write []fls1.RawImage) {
 		delete(h.waiting, p.Contents.Hash)
 		if len(l.changes) >= holdChanges { // it moves: keep only its newest, and write none
 			if l.held != nil {
-				h.bytes -= len(l.held.img.Pixels)
+				h.bytes -= pictureCost(len(l.held.img.Pixels))
 				h.held++
 			}
 			l.held = w
 			h.moving[p.ID] = l
 			continue
 		}
-		h.bytes -= len(w.img.Pixels)
+		h.bytes -= pictureCost(len(w.img.Pixels))
 		write = append(write, w.img)
 	}
 	for hash, w := range h.waiting {
 		if now.Sub(w.at) >= holdUnnamed {
 			delete(h.waiting, hash)
-			h.bytes -= len(w.img.Pixels)
+			h.bytes -= pictureCost(len(w.img.Pixels))
 			write = append(write, w.img)
 		}
 	}
@@ -123,7 +123,7 @@ func (h *imageHold) rested() (write []fls1.RawImage) {
 		if l.held == nil || len(l.changes) > 0 && now.Sub(l.changes[len(l.changes)-1]) < holdRest {
 			continue
 		}
-		h.bytes -= len(l.held.img.Pixels)
+		h.bytes -= pictureCost(len(l.held.img.Pixels))
 		if l.held.img.Hash == l.last { // what the layer shows now; an older one is not wanted any more
 			write = append(write, l.held.img)
 		} else {
@@ -158,7 +158,7 @@ func (h *imageHold) reset() {
 	for _, l := range h.moving {
 		_, dup := h.waiting[l.held.img.Hash]
 		if dup || l.held.img.Hash != l.last {
-			h.bytes -= len(l.held.img.Pixels)
+			h.bytes -= pictureCost(len(l.held.img.Pixels))
 			h.held++
 			continue
 		}

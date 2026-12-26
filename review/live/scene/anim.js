@@ -13,9 +13,17 @@ export const KEY = Object.freeze({
   POSITION_X: 8, POSITION_Y: 9, TRANSFORM_SCALE: 10, TRANSFORM_SCALE_X: 11, TRANSFORM_SCALE_Y: 12, TRANSFORM_ROTATION_Z: 13,
   TRANSFORM_TRANSLATION_X: 14, TRANSFORM_TRANSLATION_Y: 15, BORDER_WIDTH: 16, BORDER_COLOR: 17, SHADOW_OPACITY: 18,
   CONTENTS_RECT: 19, STROKE_END: 20, STROKE_START: 21, FILL_COLOR: 22, SUBLAYER_TRANSFORM: 23, Z_POSITION: 24,
-  ANCHOR_POINT: 25, CORNER_RADII: 26, HIDDEN: 27, STROKE_COLOR: 28, TRANSFORM_SCALE_XY: 29,
+  ANCHOR_POINT: 25, CORNER_RADII: 26, HIDDEN: 27, STROKE_COLOR: 28, TRANSFORM_SCALE_XY: 29, MESH: 30,
+  CONTENTS_TRANSFORM: 31, CONTENTS_COLOR: 32, SHADOW_RADIUS: 33, SHADOW_OFFSET: 34,
 });
-export const KEY_DIM = [2, 4, 1, 16, 4, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 4, 1, 1, 4, 16, 1, 2, 8, 1, 4, 2];
+export const KEY_DIM = [2, 4, 1, 16, 4, 1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 1, 4, 1, 1, 4, 16, 1, 2, 8, 1, 4, 2, 0, 6, 4, 1, 2];
+// the ones that slide, scale or turn a layer, and whether an animation really does (one from a place to the same place does not)
+const PLACES = new Set([KEY.POSITION, KEY.POSITION_X, KEY.POSITION_Y, KEY.BOUNDS, KEY.BOUNDS_SIZE, KEY.BOUNDS_ORIGIN, KEY.TRANSFORM, KEY.TRANSFORM_SCALE, KEY.TRANSFORM_SCALE_X,
+  KEY.TRANSFORM_SCALE_Y, KEY.TRANSFORM_SCALE_XY, KEY.TRANSFORM_ROTATION_Z, KEY.TRANSFORM_TRANSLATION_X, KEY.TRANSFORM_TRANSLATION_Y, KEY.SUBLAYER_TRANSFORM, KEY.ANCHOR_POINT]);
+export function geometric(a) {
+  if (a.kind === ANIM_KIND.GROUP) return a.children.some(geometric);
+  return PLACES.has(a.key) && !(a.from && a.to && a.from.every((x, i) => Math.abs(x - a.to[i]) < 1e-3));
+}
 const KEY_PATHS = {
   position: KEY.POSITION, bounds: KEY.BOUNDS, opacity: KEY.OPACITY, transform: KEY.TRANSFORM,
   backgroundColor: KEY.BACKGROUND_COLOR, cornerRadius: KEY.CORNER_RADIUS, 'bounds.size': KEY.BOUNDS_SIZE,
@@ -27,9 +35,14 @@ const KEY_PATHS = {
   borderWidth: KEY.BORDER_WIDTH, borderColor: KEY.BORDER_COLOR, shadowOpacity: KEY.SHADOW_OPACITY,
   contentsRect: KEY.CONTENTS_RECT, strokeEnd: KEY.STROKE_END, strokeStart: KEY.STROKE_START, fillColor: KEY.FILL_COLOR,
   strokeColor: KEY.STROKE_COLOR, sublayerTransform: KEY.SUBLAYER_TRANSFORM, zPosition: KEY.Z_POSITION,
-  anchorPoint: KEY.ANCHOR_POINT, cornerRadii: KEY.CORNER_RADII, hidden: KEY.HIDDEN,
+  anchorPoint: KEY.ANCHOR_POINT, cornerRadii: KEY.CORNER_RADII, hidden: KEY.HIDDEN, meshTransform: KEY.MESH,
+  contentsTransform: KEY.CONTENTS_TRANSFORM, contentsMultiplyColor: KEY.CONTENTS_COLOR, shadowRadius: KEY.SHADOW_RADIUS, shadowOffset: KEY.SHADOW_OFFSET,
 };
-export const keyOf = path => (Object.hasOwn(KEY_PATHS, path) ? KEY_PATHS[path] : -1);
+// An input of a filter goes by its own path, when the page draws that filter: how many numbers it has. A glass's own inputs are not among them: what they
+// draw the phone says itself (compose.js glassSaid).
+export const FILTER_INPUTS = { 'filters.vibrantColorMatrix.inputColorMatrix': 20, 'filters.colorMatrix.inputColorMatrix': 20, 'filters.gaussianBlur.inputRadius': 1, 'filters.colorSaturate.inputAmount': 1,
+  'filters.opacityPair.inputAmount': 1, 'filters.displacementMap.inputAmount': 1 };
+export const keyOf = path => (Object.hasOwn(KEY_PATHS, path) ? KEY_PATHS[path] : Object.hasOwn(FILTER_INPUTS, path) ? path : -1);
 
 // Normalises a decoded animation for sampling: its key id, values sized to the key (colours drop the space, cornerRadii's
 // (rx, ry) pairs become one radius per corner). Returns null for what the core does not evaluate (counted by the caller).
@@ -40,13 +53,14 @@ export function prepare(a) {
   }
   if (a.kind === ANIM_KIND.TRANSITION || a.kind === ANIM_KIND.MATCH_PROPERTY || a.kind === ANIM_KIND.MATCH_MOVE) return null;
   const key = keyOf(a.keyPath);
-  if (key < 0) return null;
-  const dim = KEY_DIM[key];
+  if (key === -1) return null;
+  const dim = typeof key === 'string' ? FILTER_INPUTS[key] : KEY_DIM[key];
   const fit = v => {
     if (!v || v.hash) return undefined;
     if (key === KEY.CORNER_RADII && v.length === 8) return [0, 1, 2, 3].map(i => Math.min(v[2 * i], v[2 * i + 1]));
     if (key === KEY.CORNER_RADII) return v.length === 4 ? v : undefined;
     if (key === KEY.TRANSFORM || key === KEY.SUBLAYER_TRANSFORM) return v.length === 16 ? v : undefined;
+    if (key === KEY.MESH) return v[0] > 1 && v[1] > 1 && v.length === 2 + 2 * (v[0] + v[1]) ? v : undefined;   // a flat grid (fls1.js readMesh) as one list: how many lines each way, then their pairs
     if (v.length >= dim) return v.slice(0, dim);
     return undefined;
   };
@@ -54,6 +68,11 @@ export function prepare(a) {
   if (a.kind === ANIM_KIND.KEYFRAME) {
     out.values = a.values.map(fit);
     if (out.values.some(v => v === undefined)) return null;
+  }
+  if (key === KEY.MESH) {   // grids are mixed line by line: only ones with the same lines
+    const all = [out.from, out.to, out.by, ...(out.values || [])].filter(Boolean);
+    if (!all.length || all.some(v => v[0] !== all[0][0] || v[1] !== all[0][1])) return null;
+    out.still = all[0].map((x, i) => (i > 1 && i % 2 ? all[0][i - 1] : x));   // the same lines where they stand: what a layer without a grid is
   }
   // what sampling it costs, in animations: a keyframe animation looks for its interval
   out.weight = 1 + (a.keyTimes ? a.keyTimes.length / 64 : 0);
@@ -166,9 +185,9 @@ function lerpMatrix(a, b, f) {
   return lerpV(a, b, f);
 }
 
-// Transforms turn: the device takes a flat one apart (place, turn, scale, skew) and mixes those (MEASURED on an activity spinner, 52
-// frames: it keeps its size through half a turn, where a mix of the matrices' numbers shrinks it to nothing). SPEC-FLS1 5.4 rule 4
-// said per element. One with depth is still mixed by its numbers.
+// Transforms turn: the device takes a flat one apart (place, turn, scale, skew) and mixes those (MEASURED 12-22, Ignite's refresh spinner, 52 frames: it keeps
+// its size through half a turn, where a mix of the matrices' numbers shrinks it to nothing). SPEC-FLS1 5.4 rule 4 says per element: that is wrong. One
+// with depth is still mixed by its numbers.
 function lerpValue(key, a, b, f) {
   if (key === KEY.TRANSFORM || key === KEY.SUBLAYER_TRANSFORM) return lerpMatrix(a, b, f);
   return lerpV(a, b, f);
@@ -177,6 +196,9 @@ export { lerpMatrix };
 function addValue(key, a, b) {
   return key === KEY.TRANSFORM || key === KEY.SUBLAYER_TRANSFORM ? mat4mul(a || IDENTITY, b || IDENTITY) : addV(a, b);
 }
+
+// What an additive animation makes of the value so far. A transform comes after it: CATransform3DConcat(so far, its own) (READ, QuartzCore 23F77, Layer::set_transform_matrix)
+const joined = (key, v, s) => (key === KEY.TRANSFORM || key === KEY.SUBLAYER_TRANSFORM ? mat4mul(s || IDENTITY, v || IDENTITY) : addV(v, s));
 
 const HELD = 1e30;   // a duration at or past this (FLS1 sends forever as 1e38) is held at its start
 
@@ -280,7 +302,7 @@ export function sample(anims, base, t) {
     }
     const s = sampleOne(a, v, tt);
     if (s === undefined) continue;
-    v = (a.flags & ANIM_FLAG.ADDITIVE) ? addValue(a.key, v, s) : s;
+    v = (a.flags & ANIM_FLAG.ADDITIVE) ? joined(a.key, v, s) : s;
   }
   return v;
 }

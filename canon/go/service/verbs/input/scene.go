@@ -188,7 +188,11 @@ func (h *Scene) Handle(ctx context.Context, request Request) (Reply, error) {
 		stop()
 	}()
 	checked := make(chan error, 1)
-	go func() { checked <- watchSession(session, obs) }()
+	go func() {
+		changed := watchSession(session, obs)
+		stop() // the tap says nothing more, and nothing else would wake the reader
+		checked <- changed
+	}()
 	err = s.run(session, src)
 	stop()
 	if watchErr := <-checked; err == nil || errors.Is(err, context.Canceled) {
@@ -335,6 +339,9 @@ func (s *sceneSession) writeLocked(head *sceneRecord, body ...[]byte) error {
 
 // run reads the tap until ctx ends, the tap says BYE or it keeps breaking the format.
 func (s *sceneSession) run(ctx context.Context, src ports.SceneSource) error {
+	if s.beside != nil { // the end does not wait until a slow caller has made room for the picture that comes
+		defer context.AfterFunc(ctx, s.beside.halt)()
+	}
 	for {
 		frame, err := src.Next(ctx)
 		if err != nil {

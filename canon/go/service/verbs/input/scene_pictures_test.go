@@ -144,13 +144,13 @@ func TestForm2HoldsABoundedHeapOfImages(t *testing.T) {
 }
 
 func TestKeptHoldsItsBytes(t *testing.T) {
-	k := kept{most: 10}
+	k := kept{most: 10 << 10}
 	for i := range 5 {
-		k.put(fls1.Hash{byte(i)}, &keptPNG{size: 4})
+		k.put(fls1.Hash{byte(i)}, &keptPNG{size: 4 << 10})
 	}
-	k.put(fls1.Hash{9}, &keptPNG{size: 11})
-	k.put(fls1.Hash{4}, &keptPNG{size: 4})
-	if len(k.pngs) != 2 || k.bytes != 8 || k.pngs[fls1.Hash{4}] == nil || k.pngs[fls1.Hash{3}] == nil {
+	k.put(fls1.Hash{9}, &keptPNG{size: 11 << 10})
+	k.put(fls1.Hash{4}, &keptPNG{size: 4 << 10})
+	if len(k.pngs) != 2 || k.bytes != 8<<10 || k.pngs[fls1.Hash{4}] == nil || k.pngs[fls1.Hash{3}] == nil {
 		t.Fatalf("kept %d bytes in %d", k.bytes, len(k.pngs))
 	}
 }
@@ -491,4 +491,113 @@ func TestAWriteEndsWithItsLastPart(t *testing.T) {
 	if err := <-ended; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// stuck is a caller that takes nothing until it is let go.
+type stuck struct{ let chan struct{} }
+
+func (w stuck) Write(b []byte) (int, error) {
+	<-w.let
+	return len(b), nil
+}
+
+// What waits is bounded in number too: a picture of one pixel costs its name and a place in a row that is gone through for each one made.
+func TestPicturesOfOnePixelAreBoundedToo(t *testing.T) {
+	line := stuck{let: make(chan struct{})}
+	s := newSceneSession(line, 2)
+	defer s.stop()
+	defer close(line.let)
+	const lots = 40000
+	for i := range lots {
+		px := []byte{byte(i), byte(i >> 8), byte(i >> 16), 255}
+		s.hold.take(rawImage(fls1.FormatRGBA8, 1, 1, px))
+	}
+	if n := len(s.hold.waiting); n == 0 || n > holdMostBytes/pictureLeast {
+		t.Fatalf("%d wait for a message that names them", n)
+	}
+	ms := make([]fls1.RawImage, lots)
+	for i := range ms {
+		ms[i] = rawImage(fls1.FormatRGBA8, 1, 1, []byte{byte(i), byte(i >> 8), byte(i >> 16), 255})
+	}
+	go func() { _ = s.beside.add(ms) }()
+	most, bytes := 0, 0
+	for range 50 {
+		time.Sleep(10 * time.Millisecond)
+		s.beside.mu.Lock()
+		most, bytes = max(most, len(s.beside.todo)), max(bytes, s.beside.bytes)
+		s.beside.mu.Unlock()
+	}
+	if most < 1000 || most > pictureMostBytes/pictureLeast || bytes > pictureMostBytes {
+		t.Fatalf("%d wait to be made, counted as %d bytes", most, bytes)
+	}
+	k := kept{most: keptMostBytes}
+	for i := range lots {
+		k.put(ms[i].Hash, &keptPNG{size: 70})
+	}
+	if len(k.pngs) > keptMostBytes/pictureLeast || len(k.pngs) != len(k.order) {
+		t.Fatalf("%d are kept, %d in a row", len(k.pngs), len(k.order))
+	}
+}
+
+// A picture that would not fit waits outside, whatever its size: the bound is not passed by one.
+func TestWhatWaitsNeverPassesItsBound(t *testing.T) {
+	line := stuck{let: make(chan struct{})}
+	s := newSceneSession(line, 2)
+	defer s.stop()
+	defer close(line.let)
+	added := make(chan struct{}, 8)
+	go func() {
+		for i := range uint64(8) {
+			if s.beside.add([]fls1.RawImage{rawImage(fls1.FormatA8, 3000, 3000, noisy(i, 9_000_000))}) != nil {
+				return
+			}
+			added <- struct{}{}
+		}
+	}()
+	most := 0
+	for range 100 {
+		time.Sleep(10 * time.Millisecond)
+		s.beside.mu.Lock()
+		most = max(most, s.beside.bytes)
+		s.beside.mu.Unlock()
+	}
+	if most > pictureMostBytes || len(added) != 2 {
+		t.Fatalf("%d of nine million bytes are in, %d bytes at most", len(added), most)
+	}
+}
+
+// The device's end is heard though the caller takes nothing and a message waits for room.
+func TestTheEndDoesNotWaitForRoom(t *testing.T) {
+	line := stuck{let: make(chan struct{})}
+	s := newSceneSession(line, 2)
+	defer s.stop()
+	defer close(line.let)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	s.beside.mu.Lock()
+	s.beside.bytes = pictureMostBytes // others are on their way
+	s.beside.mu.Unlock()
+	img := rawImage(fls1.FormatRGBA8, 1, 1, []byte{1, 2, 3, 255})
+	s.hold.from = 1 << 30 // it is written as it comes
+	ended := make(chan error, 1)
+	go func() { ended <- s.run(ctx, &tapFeed{frames: framed(t, img)}) }()
+	time.Sleep(50 * time.Millisecond)
+	stop()
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Fatal("it waits for room")
+	}
+}
+
+func noisy(seed uint64, n int) []byte {
+	px := make([]byte, n)
+	v := seed*0x9e3779b97f4a7c15 + 1
+	for i := range px {
+		v ^= v << 13
+		v ^= v >> 7
+		v ^= v << 17
+		px[i] = byte(v)
+	}
+	return px
 }

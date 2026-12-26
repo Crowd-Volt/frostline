@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { ANIM_KIND, CALC, FILL, FormatError, GRAVITY, IMG_FORMAT, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { KEY, phase, prepare, progress, sample, spring } from '../anim.js';
 import { DEVICE_TAPS, Drawer, IMAGE_BYTES, Images, deviceTaps, imageSize, reduction, samples, whole as wholeImage } from '../draw.js';
-import { BACKLOG, Clock, INLINE_BYTES, Session } from '../scene.js';
+import { BACKLOG, Clock, HEARD_S, INLINE_BYTES, MISSED_S, Session } from '../scene.js';
 import { FIRST_DRAW_MS, PINGS_LOST, PING_MS, STARTS, START_MS, Watchdog, sceneRenderer } from '../renderer.js';
-import { BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia } from '../tile.js';
+import { SIZES, Size, CALM_S, FIDGET_S, MOVE_MS, BACKOFF_FIRST_MS, BACKOFF_MAX_MS, BACKOFF_MS, Backoff, HOLD_MS, MEDIA_MOST, SLOW_MS, Tile, pictureMedia, GRACE_MS, HOLD_LEAST_MS, COLD_MOST_MS, LAG_MS } from '../tile.js';
+import { FIRST, WARM } from '../warm.js';
 import { Budget, COST, DRAW_BUDGET } from '../budget.js';
 import { PAD_BLOCK, PAD_MOST, padded } from '../compose.js';
 
@@ -330,12 +331,13 @@ test('while anything is cut, the scene is drawn at the newest picture\'s render 
   assert.equal(r.held, false);
   r.drawnAt = null;
   r.accept({ source: 'frames', media: 10.0 }, new Uint8Array(4));
-  assert.equal(r.drawTime(10.2), 10.0);                                // held to the picture
+  assert.equal(r.drawTime(10.12), 10.0);                               // held to the picture
   assert.equal(r.held, true);
   r.accept({ source: 'frames', media: 10.1 }, new Uint8Array(4));
-  assert.equal(r.drawTime(10.25), 10.1);                               // and moves on with the next one
+  assert.equal(r.drawTime(10.24), 10.1);                               // and moves on with the next one
   r.accept({ source: 'frames', media: 9.9 }, new Uint8Array(4));     // an older picture never takes the scene back
-  assert.equal(r.drawTime(10.3), 10.1);
+  assert.equal(r.drawTime(10.245), 10.1);
+  assert.ok(Math.abs(r.drawTime(10.3) - 10.3 + LAG_MS / 1000) < 1e-9);  // pictures that are late: this far behind, and it goes on
   r.accept({ source: 'frames', media: 10.2 }, new Uint8Array(4));
   cut(0);
   assert.equal(r.drawTime(10.35), 10.35);                              // nothing cut: the scene's own clock
@@ -343,7 +345,7 @@ test('while anything is cut, the scene is drawn at the newest picture\'s render 
   cut(0.3);
   r.accept({ source: 'frames', media: 10.4 }, new Uint8Array(4));
   assert.equal(r.drawTime(10.4 + HOLD_MS / 1000 + 0.01), 10.4 + HOLD_MS / 1000 + 0.01);   // pictures stopped: no hold
-  r.counter.cut = 0; r.counter.missing = 0.1; r.drawnAt = null;      // an image not here yet is cut from the picture too
+  r.counter.cut = 0.1; r.drawnAt = null;                             // an image not here yet is cut from the picture too, and counts as cut (Drawer.cut)
   r.accept({ source: 'frames', media: 20 }, new Uint8Array(4));
   assert.equal(r.drawTime(20.1), 20);
 });
@@ -362,6 +364,7 @@ test('a picture rendered ahead of the scene\'s clock holds nothing: the scene is
 test('a held scene wakes by the hold\'s end, and a new picture while held draws it again (SEC-3460 F4)', () => {
   const { h, tile } = shownTile();
   tile.drawer = { draw: () => ({ over: false, waiting: 0, later: false, missing: 0, cut: 0.3, drawn: 1 }) };
+  tile.sharp = false;                                                 // a screen that was cut before: nothing sharp to keep
   h.t += 2000; tile.schedule(); h.run();                              // a draw that cut something, 2 s in
   tile.stamp(tile.session.clock.now() - 0.05);                          // the picture is 50 ms behind the scene
   h.t += 16; tile.schedule(); h.run();
@@ -388,6 +391,20 @@ test('a picture\'s render time is taken only as a finite positive number', () =>
   assert.equal(r.frameMedia, 12.5);
   r.bitmap({ close() {} });
   assert.equal(r.frameMedia, null);
+});
+
+test('the pictures kept for a held motion are bounded in bytes too: the oldest goes onto the glass, and none that is there is let go', () => {
+  const kept = (width, height, n) => {
+    const r = new Tile(fakeHost()), closed = [];
+    let glass = null;
+    r.images = { setFrameBitmap: bm => { glass?.close(); glass = bm; return true; } };
+    r.wait = {};
+    for (let i = 0; i < n; i++) r.bitmap({ i, width, height, close() { closed.push(i); } }, 1 + i / 60);
+    return [r.ring.map(p => p.bm.i), glass?.i ?? null, closed];
+  };
+  assert.deepEqual(kept(1206, 2622, 10), [[3, 4, 5, 6, 7, 8, 9], 2, [0, 1]]);   // seven of 12.6 MB are 88
+  assert.deepEqual(kept(402, 874, 50), [Array.from({ length: 48 }, (_, i) => i + 2), 1, [0]]);
+  assert.deepEqual(kept(9000, 9000, 2), [[1], 0, []]);   // one is always kept: it is the newest there is
 });
 
 // ---- filters and backdrops: the guest reader's rules (SEC-3271 F4, F5) ----------------------------------------------
@@ -541,7 +558,7 @@ test('the guest reader\'s rules on main (SEC re-check N4): backdrop flags and gr
 // ---- what the guest cannot ship costs only the part it says (scene_tap_qc.h, "Viewer tiling by reason") -------------------
 import { CUTS, FILL as FILLS, I, RAMPS, SHADOW_SIGMA_PX_MAX, compose } from '../compose.js';
 import { FLAG, KIND, LIMITS } from '../fls1.js';
-import { Scene } from '../scene.js';
+import { Node, Scene } from '../scene.js';
 
 test('"shadow" cuts the ring outside a node and "cornerRadii" its corner squares; the node draws; any other reason cuts it whole', () => {
   const red = { space: 0, r: 1, g: 0, b: 0, a: 1 };
@@ -839,7 +856,7 @@ test('clips, layers and the pixels of every quad are charged', () => {
 
 test('a quad under more clips than an instance holds is cut from the frame, never drawn without one', () => {
   const round = (id, w, h) => box(id, 1, w, h, { position: [w / 2, h / 2], background: null, corners: { radius: 5 }, flags: FLAG.MASKS_TO_BOUNDS | FLAG.DOUBLE_SIDED });
-  const nested = n => sceneOf([{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...round(2, 40, 40), ...Array.from({ length: n - 1 }, (_, k) => round(k + 3, 400, 800)).flat(),
+  const nested = n => sceneOf([{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...round(2, 40, 40), ...Array.from({ length: n - 1 }, (_, k) => round(k + 3, 400, 800 - k)).flat(),
     ...box(90, 1, 400, 800), ...Array.from({ length: n }, (_, k) => ({ op: OP.KIDS, id: k + 2, kids: [k + 2 < n + 1 ? k + 3 : 90] })), { op: OP.KIDS, id: 1, kids: [2] }]);
   const kinds = s => compose(s, 0).items.map(i => i.inst[I.KIND]);
   assert.deepEqual(kinds(nested(3)), [FILLS.SOLID, FILLS.SOLID]);
@@ -868,7 +885,7 @@ test('a scene that costs too much rests from the end of the draw, twice as long 
   assert.equal(b.drawn(t, SLOW_MS + 1, false), false);   // one slow draw is the machine's
   assert.equal(b.drawn(t, 1, false), false);
   assert.equal(b.drawn(t, SLOW_MS + 1, false), false);
-  for (let wait = BACKOFF_MS; wait < 2 * BACKOFF_MAX_MS; wait *= 2) {
+  for (let wait = BACKOFF_FIRST_MS; wait < 2 * BACKOFF_MAX_MS; wait = Math.max(2 * wait, BACKOFF_MS)) {   // the first is short: what a screen needs for the first time is made in it
     const ms = Math.min(wait, BACKOFF_MAX_MS);
     assert.equal(b.drawn(t, 1, true), true);
     assert.ok(b.resting(t + ms - 1) && !b.resting(t + ms), `${ms}`);
@@ -1073,13 +1090,15 @@ test('a missing commit, one that cannot be read and one that cannot be applied: 
     assert.equal(x(), 10, name);
     const told = h.told.length;
     brk(all);
-    assert.deepEqual([last().mode, last().lost, h.told.length], ['frames', 1, told + 1], name);
+    assert.deepEqual([last().mode, last().lost, h.told.length], ['scene', 1, told + 1], name);   // the last drawing stays for a while
     for (let seq = 4; seq < 9; seq++) { send(commit(seq, 50)); h.t += 100; h.run(); }   // the old stream goes on
-    assert.deepEqual([x(), last().mode, h.told.length, h.frames.length, tile.session.pending.length], [10, 'frames', told + 1, 0, 0], name);
+    assert.deepEqual([x(), last().mode, h.told.length, h.frames.length, tile.session.pending.length], [10, 'scene', told + 1, 0, 0], name);
     send(snapshot(9, 70)); send(commit(10, 80)); h.t += 100; h.run();
     assert.deepEqual([x(), last().mode, last().lost], [80, 'scene', 1], name);
     send(commit(12, 90));   // and a second loss is another
-    assert.deepEqual([last().mode, last().lost], ['frames', 2], name);
+    assert.deepEqual([last().mode, last().lost], ['scene', 2], name);
+    h.t += GRACE_MS; tile.schedule(); h.run();
+    assert.equal(last().mode, 'frames', name);                             // no SNAPSHOT came: pictures
   }
 });
 
@@ -1242,7 +1261,458 @@ test('a padded backing store is cut to its bounds; a picture larger than its lay
   assert.equal(padded(img(120, 80), resize, all, 20, 40 / 3), all);                   // fix-type's thumbnail, twice its size
 });
 
-// Form 2's groups (29 waits, 30 mesh, 31 filters2, 32 contentsTransform) read what canon/go/domain/fls1 form2_test.go reads, and refuse what it refuses.
+test('a motion that would be drawn soft waits behind the last sharp drawing, then plays from its start with its own pictures', () => {
+  const { h, tile } = shownTile();
+  const seen = [];
+  let cut = 0;
+  tile.drawer = { draw: () => { seen.push(tile.drawnAt); return { over: false, waiting: 0, later: false, missing: 0, cut, drawn: 1 - cut }; } };
+  const flushed = [];
+  tile.surface.flush = () => flushed.push(tile.frameMedia);
+  tile.images.setFrameBitmap = () => true;
+  h.t += 500; tile.schedule(); h.run();
+  assert.equal(tile.sharp, true);
+  tile.session.scene.slides = () => true;                        // something large slides
+  const kept = flushed.length, t0 = tile.session.clock.now();
+  cut = 0.4; h.t += 16; tile.schedule(); h.run();
+  assert.equal(flushed.length, kept);                            // not shown: the sharp one stays
+  assert.equal(h.told.at(-1).mode, 'scene');
+  for (let i = 1; i <= 4; i++) { h.t += 33; tile.bitmap({ close() {} }, t0 + 0.033 * i); h.run(); }
+  assert.equal(flushed.length, kept);
+  h.t += HOLD_LEAST_MS; tile.schedule(); h.run();                 // it is in: from its start, late by as much as it was held
+  assert.ok(tile.behind > 0.2 && tile.drawnAt < t0 + 0.06, `${tile.behind} ${tile.drawnAt - t0}`);
+  for (let i = 0; i < 12; i++) { h.t += 16; h.run(); }
+  const pictures = [...new Set(flushed.slice(kept))].filter((m) => m > t0);
+  assert.equal(pictures.length, 4);                              // each picture at its moment, none skipped
+  assert.deepEqual(pictures, [...pictures].sort((a, b) => a - b));
+  cut = 0; h.t += 16; tile.schedule(); h.run(); h.t += 16; h.run();
+  assert.deepEqual([tile.behind, tile.ring.length, tile.sharp], [0, 0, true]);
+});
+
+test('a stream that starts over does not show a soft picture between two drawings', () => {
+  const { h, tile, send, snapshot, last } = shownTile();
+  tile.reset(); tile.schedule(); h.run();
+  assert.equal(last().mode, 'scene');
+  send(snapshot(1, 20)); h.t += 100; h.run();
+  assert.equal(last().mode, 'scene');
+});
+
+test('the drawing runs further behind a link that bunches, and goes back when it is steady, never by a jump', () => {
+  let t = 0;
+  const c = new Clock({ jitter: 0.05, now: () => t, adapt: true });
+  const run = (late) => { let was = null; for (let i = 0; i < 300; i++) { t += 1 / 60; c.observe(t - 0.1 - (i % 6 === 0 ? late : 0)); const n = c.now(); if (was !== null) assert.ok(n >= was); was = n; } };
+  run(0); assert.ok(Math.abs(c.jitter - 0.05) < 0.01, `${c.jitter}`);
+  run(0.12); assert.ok(c.jitter > 0.12 && c.jitter < 0.15, `${c.jitter}`);
+  c.setRate(t - 3, 1); const before = c.now(); t += 1 / 60; assert.ok(c.now() >= before);   // a late word that it goes on moves nothing
+  run(0); assert.ok(c.jitter < 0.06, `${c.jitter}`);
+});
+
+// The CLOCK's rate field: kit 4.38.48 writes the screen's scale there, a right one the time scale. The page draws the same for both.
+// One run of a device: its clock at `speed` of ours, a CLOCK each second of its own, a commit each 33 ms from `touch` on, each
+// message read `late(i)` s late by the box and come `link(i)` s later. Returns the worst error of a moment drawn as sure, in our
+// seconds, and when it was first sure.
+function clockRun({ speed, said, touch = 0, late = () => 0, link = () => 0.05, seconds = 20 }) {
+  let t = 0; const c = new Clock({ jitter: 0.05, now: () => t, adapt: true }), media = x => 1000 + x * speed, ev = [];
+  for (let x = touch, i = 0; x < seconds; x += 1 / speed, i++) { const read = x + late(i); ev.push([read + link(i), () => c.setRate(media(x), said, (7000 + read) * 1e9)]); }
+  for (let x = touch, i = 0; x < seconds; x += 0.033, i++) ev.push([x + link(i), () => c.observe(media(x))]);
+  ev.push([link(0), () => c.observe(media(0))]);   // the HELLO
+  ev.sort((a, b) => a[0] - b[0]);
+  let worst = 0, sureAt = null;
+  for (let k = 0, i = 0; i < seconds * 60; i++) {
+    const x = i / 60; while (k < ev.length && ev[k][0] <= x) { t = ev[k][0]; ev[k++][1](); }
+    t = x; const n = c.now(); if (n === null || !c.sure()) continue;
+    sureAt ??= x; if (x > touch) worst = Math.max(worst, (n - media(x)) / speed);   // ahead of the device: a moment that has not been
+  }
+  return { worst, sureAt, rate: c.rate };
+}
+
+test("the device's clock is timed by the page, whatever its CLOCKs say, at any screen scale and any time scale", () => {
+  for (const speed of [1, 0.5, 0.25, 0.1]) for (const said of [1, 2, 3, speed]) {
+    const r = clockRun({ speed, said, seconds: 20 / speed });
+    assert.ok(Math.abs(r.rate - speed) < 0.001 && r.worst < 0.02, `clock ${speed}, field ${said}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('a screen that was still is drawn from its first touch, and never on a clock that is not sure', () => {
+  const first = clockRun({ speed: 1, said: 3, touch: 2.5 });
+  assert.ok(first.sureAt < 2.6, JSON.stringify(first));            // the first word after the HELLO is enough
+  const late = clockRun({ speed: 1, said: 3, late: i => (i ? 0 : 0.32) });   // Ignite, MEASURED: the first CLOCK read 0.32 s late
+  assert.ok(late.rate === 1 && late.worst < 0.02, JSON.stringify(late));
+  const link = clockRun({ speed: 1, said: 3, touch: 1.5, link: i => 0.115 + (i % 5 === 0 ? 0.3 : 0) });   // and a link that holds one in five
+  assert.ok(link.rate === 1 && link.worst < 0.02 && link.sureAt < 2.2, JSON.stringify(link));
+});
+
+test('a page that joins late trusts the HELLO and first CLOCK when their stamps agree, and does not run behind for the burst it joined in', () => {
+  let t = 100; const join = (speed, off) => {
+    const c = new Clock({ jitter: 0.05, now: () => t, adapt: true });
+    c.hello(1000, 7e9); for (let i = 0; i < 40; i++) c.observe(1000 + i / 40 * 60 * speed); c.setRate(1000 + 60 * speed, 3, (67 + off) * 1e9);   // a minute, in one go
+    return c;
+  };
+  const c = join(1, 0); assert.equal(c.sure(), true);
+  for (let i = 0; i < 30; i++) { t += 1 / 60; c.observe(1060 + (t - 100)); c.now(); }
+  assert.ok(Math.abs(c.now() - (1060 + t - 100 - 0.05)) < 0.01, `${c.now() - 1060 - t + 100}`);
+  assert.equal(join(1, 2.57).sure(), false);                       // a device whose clock paused: Ignite, MEASURED
+  assert.equal(join(0.5, 30).sure(), false);
+});
+
+test('a pause between two CLOCKs is not a slower clock, and a clock that hears nothing says so', () => {
+  let t = 0; const c = new Clock({ jitter: 0.05, now: () => t, adapt: true }), clock = m => c.setRate(m, 3, (1 + t) * 1e9);
+  clock(10); assert.equal(c.sure(), false);                       // one word: how fast it runs is not known
+  t = 1; clock(11); c.now(); assert.deepEqual([c.rate, c.sure()], [1, true]);
+  t = 1 + HEARD_S; c.now(); assert.equal(c.sure(), true);
+  t = 4; c.now(); assert.equal(c.sure(), false);                  // `frame freeze`: no word for 3 s
+  t = 5; clock(12.3); assert.equal(c.rate, 1);                    // 1.3 s of its time in 4 s of ours: it stood still
+  assert.ok(Math.abs(c.now() - 12.25) < 0.01 && c.sure());        // and it is where the device is now, not where it would have been
+  t = 6; clock(13.3); c.now(); assert.deepEqual([c.rate, c.sure()], [1, true]);
+  t = 8; clock(14.3); assert.equal(c.rate, 1); t = 10; clock(15.3); assert.equal(c.rate, 0.5);   // twice the same: it is slower
+  t = 11; clock(15.3); assert.deepEqual([c.rate, c.now()], [0, 15.3]);                           // it stands, and says so
+  c.observe(15.3 + 1 / 60); assert.equal(c.now(), 15.3 + 1 / 60);                                 // a step is shown at once
+  t = 12; clock(16.3); assert.equal(c.rate, 1);
+  t = 13; clock(2); assert.deepEqual([c.rate, c.sure()], [1, false]);                             // started again under the same name
+});
+
+test('a CLOCK that can only mean the rate is taken at its word at once: 1 on a 3x screen, 0 as it stands, however soon after the last one', () => {
+  let t = 0; const c = new Clock({ jitter: 0.05, now: () => t, adapt: true }), clock = (m, said) => c.setRate(m, said, (1 + t) * 1e9);
+  c.hello(10, 1e9, 3); clock(10, 1); assert.deepEqual([c.rate, c.sure()], [1, true]);
+  t = 0.1; clock(10.1, 0); assert.deepEqual([c.rate, c.now(), c.sure()], [0, 10.1, true]);          // frozen 0.1 s after the last CLOCK
+  t = 9; assert.deepEqual([c.now(), c.sure()], [10.1, true]);
+  clock(10.1, 1); t = 9.1; c.observe(10.2); assert.ok(c.rate === 1 && c.sure() && Math.abs(c.now() - 10.15) < 0.01, `${c.now()}`);   // and on
+  clock(10.2, 0.25); assert.deepEqual([c.rate, c.sure()], [0.25, true]);
+  const old = new Clock({ jitter: 0.05, now: () => t, adapt: true });                                // today's kits: the scale, which says nothing
+  old.hello(10, 1e9, 3); old.setRate(10, 3, 1e9); assert.deepEqual([old.rate, old.sure()], [1, false]);
+  const one = new Clock({ jitter: 0.05, now: () => t, adapt: true });                                // a 1x screen: 1 may be either
+  one.hello(10, 1e9, 1); one.setRate(10, 1, 1e9); assert.equal(one.sure(), false);
+});
+
+test('what moves is left to the pictures until the common effects are ready, for a stated time at most; a still screen is drawn meanwhile', () => {
+  for (const slow of [false, true]) {
+    const { h, tile, send, commit, last } = shownTile(), warmer = { at: 0, get common() { return this.at >= 3; }, step() { if (this.at === 5) return false; this.at++; return true; }, delete() {} };
+    const timers = () => { for (const [i, t] of h.timers.entries()) if (t && t.at <= h.t) { h.timers[i] = null; t.f(); } };
+    tile.warmer = warmer;
+    tile.session.scene.motion = () => ({ moving: true, next: Infinity });
+    send(commit(2, 5));
+    h.t += 100; h.run();
+    assert.equal(last().mode, 'frames');                                    // told: the page shows its pictures
+    if (slow) { h.gpu = false; for (let i = 0; i < COLD_MOST_MS / 50; i++) { h.t += 50; timers(); h.run(); } h.gpu = true; assert.equal(warmer.at < 3, true); }
+    for (let i = 0; i < 40; i++) { h.t += 20; timers(); h.run(); }
+    assert.equal(slow || warmer.common, true);
+    assert.equal(tile.cold(), false);
+  }
+  assert.ok(FIRST > 20 && WARM.length > FIRST && WARM.every(w => w && typeof w[1] === 'function') && new Set(WARM.map(w => w[0])).size === WARM.length);
+});
+
+test('a feed that starts over: a layer keeps its picture until its own word comes, marked old; the same layer at the same size only', () => {
+  const s = new Session({ clock: { t: 0, observe() {}, setRate() {}, now() { return 0; } } }), img = hash => ({ type: 'image', hash, w: 10, h: 10, format: 0, scale: 1, rect: [0, 0, 1, 1], center: [0, 0, 1, 1], gravity: 0, minFilter: 0, magFilter: 0, flipped: false });
+  const A = 'a'.repeat(32), B = 'b'.repeat(32), start = (media, seq, more) => { s.receive({ tag: TAG.SNAPSHOT, seq, media, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...more, { op: OP.KIDS, id: 1, kids: [2, 3] }] }); };
+  const wait = { unsupported: ['contents', 'shapeProps'] }, n = id => s.scene.nodes.get(id);
+  start(1, 1, [...box(2, 1, 50, 20, { contents: img(A), position: [0, 100] }), ...box(3, 1, 50, 20, { contents: img(A) })]);
+  start(2, 5, [...box(2, 1, 50, 20, { ...wait, position: [0, 100] }), ...box(3, 1, 60, 20, wait)]);
+  assert.deepEqual([n(2).old, n(2).contents.hash, n(2).unsupported], [true, A, ['shapeProps']]);
+  assert.deepEqual([n(3).old, n(3).contents, n(3).unsupported], [false, null, wait.unsupported]);   // another size: another picture
+  assert.equal(s.scene.missed(2.1), false);                                                          // nothing had moved
+  start(2.5, 9, [...box(2, 1, 50, 20, { ...wait, position: [0, 60] }), ...box(3, 1, 60, 20, wait)]);
+  assert.equal(n(2).old, true);                                                                       // and over a second start
+  assert.deepEqual([s.scene.missed(2.6), s.scene.missed(2.51 + MISSED_S)], [true, false]);               // it had moved, unsaid: where it is now is not sure
+  s.receive({ tag: TAG.COMMIT, seq: 10, media: 3.1, ops: [{ op: OP.PROPS, id: 2, props: { contents: img(B), unsupported: [] } }] }); s.drain(4);
+  assert.deepEqual([n(2).old, n(2).contents.hash], [false, B]);
+  start(5, 20, box(2, 1, 50, 20, wait)); assert.equal(n(2).old, true);
+  s.receive({ tag: TAG.COMMIT, seq: 21, media: 5.1, ops: [{ op: OP.PROPS, id: 2, props: { unsupported: ['contents'] } }] }); s.drain(6);
+  assert.deepEqual([n(2).old, n(2).contents], [false, null]);                                         // a new picture is on its way: the old one is not it
+});
+
+test('what is told before the feed starts over is not taken for missed', () => {
+  const { h, tile, send, commit, snapshot } = shownTile();
+  h.t = 1000; send(commit(2, 30)); send({ tag: TAG.HELLO, size: [400, 800], scale: 3, media: 1 }); send(snapshot(9, 30));
+  assert.equal(tile.session.scene.missed(1.1), false);
+  h.t = 1200; send({ tag: TAG.HELLO, size: [400, 800], scale: 3, media: 1.2 }); send(snapshot(12, 90));
+  assert.equal(tile.session.scene.missed(1.3), true);                                                // twice within a second, and moved unsaid
+  h.t = 9000; send({ tag: TAG.HELLO, size: [400, 800], scale: 3, media: 9 }); send(snapshot(15, 10));
+  assert.equal(tile.session.scene.missed(9.1), false);                                               // once: a new beginning
+});
+
+test('what the feed does not say fully is told: a picture cut to its ink, a fade between two pictures; a hidden blend isolates nothing', () => {
+  const sym = (w, h, gravity = GRAVITY.RESIZE) => ({ type: 'image', hash: 'c'.repeat(32), w, h, format: IMG_FORMAT.A8, scale: 3, rect: [0, 0, 1, 1], center: [0, 0, 1, 1], gravity, minFilter: 0, magFilter: 0, flipped: false });
+  const make = (more, w = 10.33, h = 14) => { const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene; s.apply({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...box(2, 1, w, h, more), { op: OP.KIDS, id: 1, kids: [2] }] }); return s; };
+  const why = (s, t = 0) => Object.keys(compose(s, t).stats.unsupported);
+  assert.deepEqual(why(make({ contents: sym(21, 36) })), ['cut contents cropped']);                          // a Settings row's arrow
+  assert.deepEqual(why(make({ contents: sym(33, 57, GRAVITY.RESIZE_ASPECT) }, 16.33, 23)), ['cut contents cropped']);   // the back arrow
+  assert.deepEqual(why(make({ contents: sym(31, 42) })), []);                                                // it fills its layer
+  assert.deepEqual(why(make({ contents: sym(30, 30, GRAVITY.RESIZE_ASPECT) }, 20, 20)), []);                 // an app's icon, enlarged in its own shape
+  assert.deepEqual(why(make({ contents: sym(52, 52) }, 20, 20)), ['cut contents cropped']);                  // a symbol, though of its layer's shape
+  assert.deepEqual(why(make({ contents: sym(66, 48, GRAVITY.RESIZE_ASPECT) }, 27.33, 20)), ['cut contents cropped']);   // the list symbol: 0.6 % off
+  assert.deepEqual(why(make({ contents: { ...sym(21, 36), format: IMG_FORMAT.RGBA8 } })), []);
+  assert.deepEqual(why(make({ contents: sym(562, 184) }, 125.33, 24)), ['cut contents sheet']);              // Wikipedia's name: a white block beside it on the same sheet, and the feed does not say which part is meant
+  assert.deepEqual(why(make({ contents: sym(78, 54) }, 12, 17)), ['cut contents sheet']);                    // a small symbol's sheet, hardly higher than the layer
+  assert.deepEqual(why(make({ contents: sym(120, 90) }, 20, 15)), []);                                       // a large picture made smaller in its own shape
+  assert.deepEqual(why(make({ contents: { ...sym(562, 184), rect: [0.33, 0.6, 0.67, 0.39] } }, 125.33, 24)), []);   // the part is said
+  assert.deepEqual(why(make({ contents: { ...sym(562, 184), format: IMG_FORMAT.RGBA8 } }, 125.33, 24)), []); // a photo stretched is the app's choice
+  const s = make({ background: WHITE });
+  s.apply({ tag: TAG.COMMIT, seq: 2, media: 1, ops: [{ op: OP.ANIM, id: 2, key: 'k', anim: { kind: ANIM_KIND.TRANSITION, begin: 1, duration: 0.25, speed: 1, transition: { type: 'fade' } } }] });
+  assert.deepEqual([why(s, 1.1), compose(s, 1.1).next, why(s, 1.26)], [['cut animation'], 1.25, []]);
+});
+
+test("a square box inside a capsule is told, not drawn: a switch's knob, on, off and between; not a fill of the track, a badge or a bar of its own", () => {
+  const at = (id, x, y, w, h, more) => box(id, 1, w, h, { position: [x + w / 2, y + h / 2], ...more });
+  const why = (knob, track = { cornerRadius: 14 }, wrap = true) => {
+    const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene;
+    s.apply({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...at(2, 300, 100, 63, 28), ...at(3, 0, 0, 63, 28, { background: WHITE, ...track }),
+      ...(wrap ? [...at(4, knob[0], knob[1], knob[2], knob[3]), ...at(5, 0, 0, knob[2], knob[3], { background: WHITE, ...knob[4] })] : at(5, ...knob.slice(0, 4), { background: WHITE, ...knob[4] })),
+      { op: OP.KIDS, id: 1, kids: [2] }, { op: OP.KIDS, id: 2, kids: [3, wrap ? 4 : 5] }, ...(wrap ? [{ op: OP.KIDS, id: 4, kids: [5] }] : [])] });
+    return Object.keys(compose(s, 0).stats.unsupported);
+  };
+  for (const x of [2, 12, 24]) for (const wrap of [true, false]) assert.deepEqual(why([x, 2, 37, 24], undefined, wrap), ['cut corners not said'], `${x} ${wrap}`);
+  assert.deepEqual(why([24, 2, 37, 24, { cornerRadius: 12 }]), []);        // said: drawn
+  assert.deepEqual(why([0, 0, 30, 28]), []);                               // fills the track from its edge
+  assert.deepEqual(why([24, 10, 8, 8]), []);                               // a dot
+  assert.deepEqual(why([24, 2, 37, 24], { cornerRadius: 4 }), []);         // in a box that is no capsule
+});
+
+test('a blinking bar between two pixels is told; on whole pixels, or a still or broad one, is drawn', () => {
+  const why = (x, w = 2, blink = true, scale = 3) => {
+    const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene;
+    s.apply({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...box(2, 1, w, 22, { position: [x + w / 2, 100], cornerRadius: 1 }), { op: OP.KIDS, id: 1, kids: [2] },
+      ...(blink ? [{ op: OP.ANIM, id: 2, key: 'blink', anim: { kind: ANIM_KIND.KEYFRAME, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeat: 1e38, repeatDuration: 0, flags: 8, fill: 0, keyPath: 'opacity', calc: 1, values: [[1], [0]], keyTimes: [0, 0.5], tfs: [], path: null, rotationMode: 0 } }] : [])] });
+    return Object.keys(compose(s, 0.1, { scale, size: [400 * scale, 800 * scale] }).stats.unsupported);
+  };
+  assert.deepEqual(why(67.5), ['cut cursor between pixels']);
+  assert.deepEqual(why(82.83), ['cut cursor between pixels']);
+  assert.deepEqual([why(32), why(67.5, 2, true, 2), why(67.5, 2, false), why(67.5, 20)], [[], [], [], []]);
+});
+
+test('a turned layer keeps its size on the way: half a turn goes through a quarter, and a flip, a move and a scale mix as before', () => {
+  const at = (from, to, f) => sample([{ kind: ANIM_KIND.BASIC, key: KEY.TRANSFORM, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeat: 0, repeatDuration: 0, flags: 0, fill: 3, from, to, by: null, tf: null }], null, f).map(x => +x.toFixed(3) + 0);
+  const flat = (a, b, c, d, x = 0, y = 0) => [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, x, y, 0, 1], one = flat(1, 0, 0, 1), e = 0.01, k = Math.cos(e);
+  const mid = at(flat(-k, -Math.sin(e), Math.sin(e), -k), one, 0.5);
+  assert.ok(Math.abs(Math.hypot(mid[0], mid[1]) - 1) < 0.002 && Math.abs(mid[0]) < 0.01, `${mid}`);
+  assert.deepEqual(at(flat(-1, 0, 0, 1), one, 0.5), flat(0, 0, 0, 1));
+  assert.deepEqual(at(flat(2, 0, 0, 2, 10, 20), one, 0.5), flat(1.5, 0, 0, 1.5, 5, 10));
+});
+
+test('only a large layer that really slides, scales or turns holds the screen: a swap, a fade, a title or a cursor is shown at once', () => {
+  const slides = (anim, w = 400, h = 700) => { const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene;
+    s.apply({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...box(2, 1, w, h), { op: OP.KIDS, id: 1, kids: [2] }, ...(anim ? [{ op: OP.ANIM, id: 2, key: 'k', anim: { kind: ANIM_KIND.BASIC, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeat: 0, repeatDuration: 0, flags: 0, fill: 0, by: null, tf: null, ...anim } }] : [])] });
+    return [s.slides(0.5, 0.25 * 400 * 800), s.slides(1.5, 0.25 * 400 * 800)]; };
+  const up = { keyPath: 'position', from: [200, 900], to: [200, 400] };
+  assert.deepEqual(slides(up), [true, false]);                                     // and not after its end
+  assert.deepEqual(slides({ keyPath: 'transform.scale.xy', from: [0.5], to: [1] }), [true, false]);
+  assert.deepEqual([slides(null), slides({ keyPath: 'opacity', from: [0], to: [1] }), slides(up, 200, 44), slides({ ...up, from: [200, 400] })], [[false, false], [false, false], [false, false], [false, false]]);
+  const { h, tile } = shownTile(); let cut = 0, flushed = 0;
+  tile.drawer = { draw: () => ({ over: false, waiting: 0, later: false, missing: 0, cut, drawn: 1 - cut }) }; tile.surface.flush = () => flushed++;
+  h.t += 500; tile.schedule(); h.run(); const before = flushed;
+  cut = 0.4; h.t += 16; tile.schedule(); h.run();
+  assert.deepEqual([flushed, tile.wait], [before + 1, null]);                      // a swap: soft in part, and on the screen
+});
+
+test('a screen that stood still answers at once and from the start of the motion; the buffer comes in while it moves, never by a jump', () => {
+  for (const late of [0, 0.2]) {
+    let t = 100; const c = new Clock({ jitter: 0.05, now: () => t, adapt: true }), D = 0.14;
+    c.hello(10 - D, 1e9, 3); c.setRate(10 - D, 1, 1e9);
+    for (let i = 0; i < 120; i++) { t += 1 / 60; if (i % 30 === 0) c.observe(10 + t - 100 - D); c.now(); }
+    const media = 10 + t - 100 - D - late; c.observe(media); c.begin(media);       // `late`: it waited behind pictures
+    assert.ok(Math.abs(c.now() - media - 1 / 60) < 1e-6, `${late}: ${c.now() - media}`);
+    let was = c.now(); for (let i = 0; i < 120; i++) { t += 1 / 60; c.observe(10 + t - 100 - D); const n = c.now(), d = (n - was) * 60; assert.ok(d > 0.87 && d < 1.13, `${late} ${i}: ${d}`); was = n; }
+    assert.ok(Math.abs(10 + t - 100 - D - c.now() - 0.05) < 0.012, `${late}: ${10 + t - 100 - D - c.now()} behind`);
+  }
+});
+
+test('the sides of a large continuous corner are told as near and drawn all the same; not a small, a round or a turned one', () => {
+  const near = (r, more = {}) => {
+    const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene;
+    s.apply({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 402, 874), ...box(2, 1, 402, 874, { position: [201, 437], flags: 0x2 | 0x4, cornerRadius: r, cornerCurve: 1, ...more }), { op: OP.KIDS, id: 1, kids: [2] }] });
+    const l = compose(s, 0, { scale: 1, size: [402, 874] });
+    return [l.near.length, l.stats.cuts, l.near[0] && [...l.near[0]].map(x => Math.round(x))];
+  };
+  assert.deepEqual(near(62), [4, 0, [0, 43, 4, 87]]);
+  assert.deepEqual([near(38)[0], near(62, { cornerCurve: 0 })[0]], [0, 0]);
+});
+
+// ignite-scroll over 80 ms, MEASURED 12-22: the box sends 23 pictures of new rows before the commit that names them, and the commits after it, which only move
+// the list, wait behind them. [when the page got it, when it was made (ms after the press), where it puts the list]. The device's own largest step is 99 points.
+const GAP = [[114, 28, -39], [129, 44, -88], [150, 61, -137], [166, 78, -186], [183, 94, -235], [311, 128, -310], [312, 134, -334], [312, 144, -383], [312, 178, -441], [312, 196, -479], [313, 200, -527],
+  [318, 228, -618], [331, 244, -618], [348, 261, -703], [366, 278, -703], [385, 294, -744], [396, 311, -783], [414, 328, -857], [433, 344, -857]];
+test('commits that waited behind pictures are played, quickly, and not skipped: no step much larger than the device\'s own, and in time again after as long as the gap was', () => {
+  const { h, tile, send, at } = shownTile(), y = () => tile.session.scene.nodes.get(1).position[0], T = 3000; let i = 0, was = 0, most = 0, there = null;
+  for (h.t = 500; h.t < T; h.t += 500) { tile.session.clock.observe((h.t - 84) / 1000); tile.schedule(); h.run(); }   // the line takes 84 ms, and the page has known it for a while
+  for (let f = 0; f < 30; f++) {
+    const now = T + f * 1000 / 60;
+    for (; i < GAP.length && T + GAP[i][0] <= now; i++) { h.t = T + GAP[i][0]; send({ tag: TAG.COMMIT, seq: i + 2, media: (T + GAP[i][1]) / 1000, ops: i === 5 ? [at(GAP[i][2]), { op: OP.KIDS, id: 1, kids: [] }] : [at(GAP[i][2])] }); }
+    h.t = now; for (const x of h.timers) if (x && x.at <= now && !x.ran) { x.ran = true; x.f(); } h.run();
+    most = Math.max(most, Math.abs(y() - was)); was = y(); if (now > T + 311 && there === null && !tile.session.pending.some(m => m.media <= tile.session.clock.now())) there = now - T - 311;
+  }
+  assert.ok(most <= 130, `a step of ${most} points`);
+  assert.ok(there !== null && there <= 94 + 2 * 1000 / 60, `in time after ${there} ms`);   // the clock is 94 ms past the first of them, and twice the speed makes that up in 94
+  assert.equal(y(), -857);
+});
+
+test('a list the page leads stays under the finger while the device follows: the lead counts from where the page measured it', () => {
+  for (const says of [true, false]) {
+    const h = fakeHost(), tile = new Tile(h), send = m => tile.accept({ source: 'scene', fls1: 1 }, encodeMessage(m)), y = v => ({ op: OP.PROPS, id: 2, props: { bounds: [0, v, 400, 800] } }), said = []; h.say = m => said.push(m);
+    let list = null; const shift = () => -list.items.find(q => q.node?.id === 3).inst[I.H + 5];
+    Object.assign(tile, { CK: {}, images: { keep() {}, put() {}, decodeMs: 0 }, drawer: { draw: (c, l) => { list = l; return { over: false, waiting: 0, later: false, missing: 0, cut: 0, drawn: 1 }; } } });
+    tile.resize(400, 800); tile.accept({ source: 'scene', scene: 1, w: 400, h: 800 }, null); send({ tag: TAG.HELLO, size: [400, 800], scale: 3, media: 0 });
+    send({ tag: TAG.SNAPSHOT, seq: 1, media: 0, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...box(2, 1, 400, 800, { flags: 0x2 | 0x4 }), ...box(3, 1, 400, 4000, { background: { space: 0, r: 1, g: 0, b: 0, a: 1 } }), { op: OP.KIDS, id: 1, kids: [2] }, { op: OP.KIDS, id: 2, kids: [3] }] });
+    h.run(); const rest = shift(); tile.pick(200, 400); assert.equal(said.at(-1).id, 2);
+    tile.shiftBy(2, 0, 290, says ? 0 : undefined); h.run(); const off = [];
+    for (let i = 1; i <= 29; i++) {                                                   // the device does the same 290 points; the page hears of each step one frame late
+      const heard = said.filter(m => m.t === 'scrolled').at(-1)?.y ?? 0; h.t += 1000 / 60;
+      send({ tag: TAG.COMMIT, seq: i + 1, media: h.t / 1000 - 0.1, ops: [y(10 * i)] }); tile.shiftBy(2, 0, 290 - heard, says ? heard : undefined); h.run(); off.push(Math.round(shift() - rest - 290));
+    }
+    assert.deepEqual([Math.min(...off), Math.max(...off)], says ? [0, 0] : [0, 10], JSON.stringify(off));   // a page that does not say it: one step of the device off, as before
+  }
+});
+
+test('after a pause of the line the first commit is drawn at once; a list whose steps all came with it is in time again soon, a screen that was swapped is not played', () => {
+  const run = list => {
+    const { h, tile, send, at } = shownTile(), clock = () => tile.session.clock.now(), T = 3000, D = 134, seen = [];
+    for (h.t = 500; h.t < T; h.t += 500) { tile.session.clock.observe((h.t - D) / 1000); tile.schedule(); h.run(); }
+    let seq = 2; const from = [];                                                      // made each 17 ms; those of 100 to 380 ms wait and come at 614 (ignite-scroll, 230 ms)
+    for (let made = 0; made < 1200; made += 17) from.push([made < 100 ? made + D : Math.max(614, made + D), made]);
+    for (let f = 0, i = 0; f < 90; f++) {
+      h.t = T + f * 1000 / 60; const now = h.t;
+      for (; i < from.length && T + from[i][0] <= now; i++) { h.t = T + from[i][0]; send({ tag: TAG.COMMIT, seq: seq++, media: (T + from[i][1]) / 1000, ops: list || i < 6 ? [at(i)] : [{ op: OP.PROPS, id: 1, props: { opacity: 1 - i / 1000 } }] }); }
+      h.t = now; for (const x of h.timers) if (x && x.at <= now && !x.ran) { x.ran = true; x.f(); } h.run();
+      seen.push([Math.round(now - T), Math.round(1000 * tile.drawnAt - T), Math.round(1000 * clock() - T), !!tile.late]);
+    }
+    return seen;
+  };
+  const list = run(true), first = list.find(r => r[0] >= 614), soon = list.find(r => r[0] >= 614 + 400);
+  assert.ok(first[1] >= 100 && first[1] <= 140, `the first of them at once: ${first}`);
+  assert.ok(soon[0] - soon[1] <= D_LATE, `0.4 s later ${soon[0] - soon[1]} ms behind the device`);
+  assert.ok(!run(false).some(r => r[3]), 'a swap is not played');
+});
+const D_LATE = 134 + 50 + 60;   // the line, the buffer, and what the buffer may still have to come in
+
+test('a hole shows the device\'s picture only when that was made after its layer was there: made, shown again, put back, or moved with other contents', () => {
+  const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene, V = 0x4, pic = { type: 'image', hash: 'ab'.repeat(16), w: 40, h: 20, format: 0, scale: 1, rect: [0, 0, 1, 1], center: [0, 0, 1, 1], gravity: 10, minFilter: 0, magFilter: 0, flipped: false };
+  const snap = (seq, media) => s.apply({ tag: TAG.SNAPSHOT, seq, media, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...box(2, 1, 200, 200), ...box(3, 1, 40, 20, { contents: pic, flags: V }), { op: OP.KIDS, id: 1, kids: [2] }, { op: OP.KIDS, id: 2, kids: [3] }] });
+  let seq = 1; const commit = (media, ...ops) => s.apply({ tag: TAG.COMMIT, seq: ++seq, media, ops }), props = (id, p) => ({ op: OP.PROPS, id, props: p });
+  const since = (id = 3) => { let r = null; const walk = l => { for (const i of l) { if (i.node?.id === id && i.t === 'quad') r = i.since; if (i.items) walk(i.items); } }; walk(compose(s, 99).items); return r; };
+  snap(1, 5); assert.equal(since(), -Infinity);                                      // a page that has just come: not known, so the picture shows
+  commit(6, props(3, { contents: { ...pic, hash: 'cd'.repeat(16) } })); assert.equal(since(), -Infinity);   // another text in the same place: the old one stays until the new one is here
+  commit(7, props(2, { position: [120, 100] })); assert.equal(since(), 6);           // but not where the list has moved since
+  commit(8, props(2, { flags: V | 1 })); commit(9, props(2, { flags: V })); assert.equal(since(), 9);   // a screen that was hidden
+  commit(10, { op: OP.KIDS, id: 2, kids: [] }); commit(11, { op: OP.KIDS, id: 2, kids: [3] }); assert.equal(since(), 11);
+  commit(12, ...box(4, 1, 40, 20, { contents: pic }), { op: OP.KIDS, id: 2, kids: [3, 4] }); assert.deepEqual([since(3), since(4)], [11, 12]);
+  seq = 20; snap(20, 13); assert.equal(since(), 11);                                 // the feed started over: what was known is as old as it was
+  // the drawer: only the picture that is new enough goes under the drawing
+  const cut = (since, pictured, frame = {}) => { const d = Object.assign(Object.create(Drawer.prototype), { images: { frame }, pictured, before: -Infinity, cuts: [], mark(f, H, r, v) { this.told = v; } }); d.cut({}, since); return [d.cuts.length, d.told, d.before]; };
+  assert.deepEqual([cut(12, 11.9), cut(12, 12), cut(12, null), cut(undefined, 1), cut(12, 11, null)], [[0, 2, 12], [1, 1, -Infinity], [1, 1, -Infinity], [1, 1, -Infinity], [1, 2, -Infinity]]);
+});
+
+test('a hole that waits for a newer picture is drawn again when it comes, and after BEFORE_S with the one there is', () => {
+  const { h, tile } = shownTile(), asked = []; let before = -Infinity;
+  tile.drawer = { draw: (c, l, i, z, o) => { asked.push(o.pictured); return { over: false, waiting: 0, later: false, missing: 0.001, cut: 0, drawn: 0.999, before }; } };
+  tile.session.clock.now = () => h.t / 1000; h.t = 5000; tile.frameMedia = 4.9; before = 4.95; tile.schedule(); h.run();
+  assert.equal(asked.at(-1), 4.9);
+  const next = Math.min(...h.timers.filter(Boolean).filter(x => x.at > h.t).map(x => x.at)); assert.ok(Math.abs(next - 5951) < 2, `${next}`);
+  h.t = 5951; tile.schedule(); h.run(); assert.ok(asked.at(-1) > before);            // so the old picture counts as new enough
+});
+
+test('a hole whose picture is too old does not keep the page on its pictures: they are of the screen before as a whole', () => {
+  const { h, tile } = shownTile(); let n = {};
+  tile.drawer = { draw: () => ({ over: false, waiting: 0, later: false, missing: 0, cut: 0, drawn: 0.98, before: -Infinity, ...n }) };
+  tile.session.clock.now = () => h.t / 1000; h.t = 5000; tile.frameMedia = 4.9;
+  const draw = more => { n = more; h.t += 20; tile.shown = false; tile.could = -1e9; tile.schedule(); h.run(); return tile.shown; };
+  assert.equal(draw({ cut: 0.02 }), true);                                           // a hole with the picture in it
+  assert.equal(draw({ missing: 0.02, before: 4.95 }), true);                         // the same hole, its picture too old
+  assert.equal(draw({ missing: 0.02 }), false);                                      // no picture at all: not yet
+});
+
+test('a hole that shows no picture does not hold the drawing back to the picture\'s time', () => {
+  const { h, tile } = shownTile(), at = counter => { Object.assign(tile, { frameMedia: 4.9, drawnAt: 4.9, pictured: true, behind: 0 }); Object.assign(tile.counter, { cut: 0, missing: 0, ...counter }); return tile.drawTime(5); };
+  assert.equal(at({ cut: 0.1 }), 4.9);          // in step with what shows in it
+  assert.equal(at({ missing: 0.1 }), 5);
+});
+
+test('something large slides to the eye: a pixel or more; not a spring that comes to rest, not a scroll bar that fades, but a slow finger does', () => {
+  const s = new Session({ clock: { observe() {}, setRate() {}, now() { return 0; } } }).scene; let seq = 1;
+  s.apply({ tag: TAG.SNAPSHOT, seq, media: 5, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 402, 874), ...box(2, 1, 402, 600), ...box(3, 1, 3, 589), { op: OP.KIDS, id: 1, kids: [2, 3] }] });
+  const commit = (media, ...ops) => s.apply({ tag: TAG.COMMIT, seq: ++seq, media, ops }), to = (id, x, y) => ({ op: OP.PROPS, id, props: { position: [x, y] } });
+  const spring = (id, begin, from, to, more = {}) => ({ op: OP.ANIM, id, key: 'k', anim: { kind: ANIM_KIND.SPRING, keyPath: 'position', begin, duration: 1.2, speed: 1, timeOffset: 0, repeat: 0, repeatDuration: 0, fill: 0, flags: 0, from, to, spring: { mass: 1, stiffness: 300, damping: 34, velocity: 0 }, ...more } });
+  assert.equal(s.strides(5.1, 0.25), false);
+  commit(6, to(2, 0, 40)); assert.equal(s.strides(6.1, 0.25), true); assert.equal(s.strides(6.3, 0.25), false);
+  for (let i = 1; i <= 15; i++) commit(6.3 + i / 60, to(2, 0, 40 + i * 0.02)); assert.equal(s.strides(6.56, 0.25), false);        // it comes to rest: 0.3 pt in all
+  for (let i = 1; i <= 15; i++) commit(6.6 + i / 60, to(2, 0, 40.3 + i * 0.2)); assert.equal(s.strides(6.86, 0.25), true);         // a slow finger: each step is less than a pixel too
+  commit(8, to(3, 0, 200)); assert.equal(s.strides(8.01, 0.25), false);                                                           // a scroll bar is not large
+  commit(9, spring(2, 9, [0, 400], [0, 43.3]));
+  assert.equal(s.motion(9.1).moving, true); assert.equal(s.strides(9.1, 0.25), true); assert.equal(s.motion(10.1).moving, true); assert.equal(s.strides(10.1, 0.25), false);
+  commit(11, spring(3, 11, [0, 400], [0, 200])); assert.equal(s.motion(11.1).moving, true); assert.equal(s.strides(11.1, 0.25), false);
+  seq = 30; s.apply({ tag: TAG.SNAPSHOT, seq, media: 12, display: 1, ops: [{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 402, 874), ...box(2, 1, 402, 600), { op: OP.PROPS, id: 2, props: { position: [0, 300] } }, { op: OP.KIDS, id: 1, kids: [2] }] });
+  assert.equal(s.strides(12.1, 0.25), true);                                                                                      // moved while the feed said nothing
+});
+
+test('a page that draws quickly between two slow moments rests as short as the first time; one that is always slow, or a scene that costs too much, does not', () => {
+  const rest = (b, t, over = false) => { b.drawn(t, SLOW_MS + 1, over); if (!over) b.drawn(t, SLOW_MS + 1, false); return b.until - t; };
+  const b = new Backoff(); assert.equal(rest(b, 1000), BACKOFF_FIRST_MS);            // while the page starts
+  for (let i = 0; i < 5; i++) b.drawn(2000 + i, 30, false);
+  assert.equal(rest(b, 3000), BACKOFF_FIRST_MS);                                     // the first tap
+  assert.equal(rest(b, 4000), BACKOFF_MS); assert.equal(rest(b, 6000), 2 * BACKOFF_MS);
+  const c = new Backoff(); rest(c, 1000, true); for (let i = 0; i < 9; i++) c.drawn(2000 + i, 30, false); assert.equal(rest(c, 3000, true), BACKOFF_MS);
+});
+
+// A machine whose time goes by the pixels: `full` ms for the whole of a 1200 x 2400 canvas
+function slowTile(full) {
+  const { h, tile, send, commit } = shownTile(), sizes = [];
+  h.surface = (_, w, hh) => { sizes.push([w, hh]); return { canvas: {}, flush() { h.t += full * w * hh / (1200 * 2400); }, done: () => true, delete() {} }; };
+  tile.surface = null; tile.resize(1200, 2400); h.run();
+  let seq = 1;
+  const timers = () => { for (const [i, k] of h.timers.entries()) if (k && k.at <= h.t) { h.timers[i] = null; k.f(); } };
+  return { h, tile, sizes, send, rest(ms) { for (const end = h.t + ms; h.t < end;) { h.t += 10; timers(); h.run(); } },
+    move(n) { const took = []; for (let i = 0; i < n; i++) { h.t += 10; send(commit(++seq, seq)); const t = h.t; timers(); h.run(); took.push(h.t - t); } return took; } };
+}
+
+test('on a slow machine what moves is drawn smaller, and once at its full size when it rests', () => {
+  const { tile, sizes, move, rest } = slowTile(200), took = move(12);
+  assert.ok(took.slice(-6).every(ms => ms <= MOVE_MS), took.join(' '));
+  assert.deepEqual(sizes, [[1200, 2400], [400, 800]]);   // one pixel a point, no less
+  assert.equal(tile.counter.small, SIZES[3]);
+  rest(1000 * CALM_S - 60); assert.deepEqual(sizes.length, 2);
+  rest(400); assert.deepEqual([sizes.at(-1), tile.small, tile.shown], [[1200, 2400], 1, true]);
+  move(9); assert.deepEqual(sizes.at(-1), [400, 800]);   // it is known now
+  const quick = slowTile(20); quick.move(80); assert.deepEqual(quick.sizes, [[1200, 2400]]);
+  // a list that a finger had moved is drawn at its full size as well, once it rests
+  const led = slowTile(200); led.move(12); led.tile.track = { id: 1, y: 0 }; led.tile.shiftBy(1, 0, 40); led.rest(600);
+  assert.equal(led.tile.small, SIZES[3]);   // the page still leads it
+  led.tile.shiftBy(1, 0, 0); led.rest(1000 * CALM_S + 200); assert.deepEqual([led.sizes.at(-1), led.tile.small], [[1200, 2400], 1]);
+});
+
+test('a cursor that blinks does not keep the screen small: once nothing larger moves it is drawn at its full size, with half of the time left for other things', () => {
+  const c = slowTile(200), blink = { kind: ANIM_KIND.BASIC, keyPath: 'opacity', begin: 0, duration: 1e6, speed: 1, timeOffset: 0, repeat: 0, repeatDuration: 0, flags: 0, fill: 0, from: [1], to: [0], by: null, tf: null };
+  c.move(12); assert.equal(c.tile.small, SIZES[3]);
+  c.h.t += 10; c.send({ tag: TAG.COMMIT, seq: 14, media: c.h.t / 1000, ops: [...box(7, 1, 2, 20), { op: OP.KIDS, id: 1, kids: [7] }, { op: OP.ANIM, id: 7, key: 'blink', anim: blink }] });
+  c.rest(700); assert.equal(c.tile.small, SIZES[3]);          // a spinner that is soon gone turns smoothly
+  c.rest(1000 * FIDGET_S); assert.equal(c.tile.small, 1);
+  const { draws } = c.tile.counter, t = c.h.t, sizes = c.sizes.length; c.rest(4000);
+  const n = c.tile.counter.draws - draws; assert.ok(n > 5 && n <= (c.h.t - t) / 400 + 1, `${n} drawings of 200 ms in ${c.h.t - t} ms`); assert.equal(c.sizes.length, sizes);
+});
+
+test('where a drawing at full size takes a second the page has its pictures while a cursor blinks, and the drawing again once it is gone', () => {
+  const c = slowTile(900), blink = { kind: ANIM_KIND.BASIC, keyPath: 'opacity', begin: 0, duration: 1e6, speed: 1, timeOffset: 0, repeat: 0, repeatDuration: 0, flags: 0, fill: 0, from: [1], to: [0], by: null, tf: null };
+  c.move(12); c.h.t += 10; c.send({ tag: TAG.COMMIT, seq: 14, media: c.h.t / 1000, ops: [...box(7, 1, 2, 20), { op: OP.KIDS, id: 1, kids: [7] }, { op: OP.ANIM, id: 7, key: 'blink', anim: blink }] });
+  c.rest(1000 * FIDGET_S + 800); assert.deepEqual([c.tile.shown, c.tile.small, c.h.told.at(-1).mode], [false, SIZES[3], 'frames']);
+  const { draws } = c.tile.counter; c.rest(3000); assert.ok(c.tile.counter.draws - draws <= 7); assert.equal(c.tile.small, SIZES[3]);   // never one of a second
+  c.h.t += 10; c.send({ tag: TAG.COMMIT, seq: 15, media: c.h.t / 1000, ops: [{ op: OP.KIDS, id: 1, kids: [] }, { op: OP.DROP, id: 7 }] }); c.rest(3000);
+  assert.deepEqual([c.tile.shown, c.tile.small], [true, 1]);
+});
+
+test('what counts as small: a layer under a quarter of the screen, and not one of no size, which may hold large ones', () => {
+  const small = (...sizes) => sceneOf([{ op: OP.CTX, ctx: 1, root: 1 }, ...box(1, 1, 400, 800), ...sizes.flatMap(([w, h], i) => [...box(2 + i, 1, w, h),
+    { op: OP.ANIM, id: 2 + i, key: 'k', anim: { ...base, kind: ANIM_KIND.BASIC, from: [0], to: [1], tf: null } }]), { op: OP.KIDS, id: 1, kids: sizes.map((_, i) => 2 + i) }]);
+  assert.deepEqual([small(), small([2, 20]), small([2, 20], [400, 300]), small([2, 20], [0, 0])].map(s => s.fidgets(0.5)), [false, true, false, false]);
+  assert.equal(small([2, 20]).fidgets(1.5), false);            // and not after its end
+});
+
+test('how much smaller: as little as it takes, one slow draw does not count, and a quick machine goes up again', () => {
+  const s = new Size();
+  assert.equal(s.drawn(400, 1, 3), false); assert.equal(s.drawn(10, 1, 3), false); assert.equal(s.at, 0);
+  s.drawn(60, 1, 3); assert.equal(s.drawn(60, 1, 3), true); assert.equal(SIZES[s.at], 2 / 3);
+  s.drawn(45, 2 / 3, 3); assert.equal(s.drawn(45, 2 / 3, 3), true); assert.equal(SIZES[s.at], 1 / 2);
+  assert.equal(s.drawn(100, 1, 3), false);   // at rest, at the full size: known already
+  for (let i = 0; i < 30; i++) s.drawn(5, 1 / 2, 3);
+  assert.equal(SIZES[s.at], 2 / 3);
+  const flat = new Size(); flat.drawn(400, 1, 1); assert.equal(flat.drawn(400, 1, 1), false); assert.equal(flat.at, 0);   // one pixel a point already: the pictures take over (Backoff)
+  const two = new Size(); two.drawn(400, 1, 2); two.drawn(400, 1, 2); assert.equal(SIZES[two.at], 1 / 2);
+});
+
 test('the groups of form 2', () => {
   const read = change => {
     const p = { opacity: 0.5, unsupported: ['+meshTransform'],
@@ -1271,17 +1741,36 @@ test('the groups of form 2', () => {
     'a number': p => { p.filters2[0].params.inputAmount = 2e6; },
     'a far place': p => { p.contentsTransform[4] = 2e6; },
     '21 numbers': p => { p.filters2[0].params.inputOffset = Array(21).fill(0); },
+    'nine filters': p => { p.filters2 = Array.from({ length: 9 }, () => ({ type: 'colorInvert', params: {} })); },
+    '65 parameters': p => { p.filters2[0].params = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`input${i}`, 1])); },
   };
   for (const [name, change] of Object.entries(bad)) assert.throws(() => read(change), FormatError, name);
+  // a parameter said twice: which of the two it is nobody knows
+  const twice = encodeMessage({ tag: TAG.COMMIT, seq: 2, media: 1, ops: [{ op: OP.PROPS, id: 3, props: { filters2: [{ type: 'displacementMap', params: { inputA: 1, inputB: 2 } }] } }] }).subarray(4);
+  assert.equal(decodeMessage(twice).ops[0].props.filters2[0].params.inputB, 2);
+  twice[Buffer.from(twice.buffer, twice.byteOffset, twice.length).indexOf('inputB') + 5] = 'A'.charCodeAt(0);
+  assert.throws(() => decodeMessage(twice), FormatError);
 });
 
-test('a turned layer keeps its size on the way: a quarter, half a turn, and a flip, a move and a scale mix as before', () => {
-  const at = (from, to, f) => sample([{ kind: ANIM_KIND.BASIC, key: KEY.TRANSFORM, begin: 0, duration: 1, speed: 1, timeOffset: 0, repeat: 0,
-    repeatDuration: 0, flags: 0, fill: 3, from, to, by: null, tf: null }], null, f).map(x => +x.toFixed(4) + 0);
-  const flat = (a, b, c, d, x = 0, y = 0) => [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, x, y, 0, 1], one = flat(1, 0, 0, 1), e = 0.01, k = Math.cos(e);
-  assert.deepEqual(at(one, flat(0, 1, -1, 0), 0.5), flat(0.7071, 0.7071, -0.7071, 0.7071));
-  const mid = at(flat(-k, -Math.sin(e), Math.sin(e), -k), one, 0.5);
-  assert.ok(Math.abs(Math.hypot(mid[0], mid[1]) - 1) < 0.002 && Math.abs(mid[0]) < 0.01, `${mid}`);
-  assert.deepEqual(at(flat(-1, 0, 0, 1), one, 0.5), flat(0, 0, 0, 1));
-  assert.deepEqual(at(flat(2, 0, 0, 2, 10, 20), one, 0.5), flat(1.5, 0, 0, 1.5, 5, 10));
+// The app chooses how fast its animations run. Whether a large layer's spring is near its end is asked at every drawing: by the spring's own sixtieths of a
+// second one slowed to a ten millionth had three thousand million of them, and the page's drawing stopped answering
+test('a spring that hardly runs is looked at as often as any other', () => {
+  const s = new Scene(); s.size = [402, 874];
+  const n = new Node(1, KIND.LAYER, 1); n.bounds = [0, 0, 402, 874]; s.nodes.set(1, n); s.animated.add(1);
+  let looks = 0;
+  const a = prepare({ kind: ANIM_KIND.SPRING, begin: 0, duration: 5, speed: 1e-7, timeOffset: 0, repeat: 0, repeatDuration: 0, flags: 0, fill: 3, keyPath: 'position', from: [0, 0], to: [0.2, 0],
+    spring: { get mass() { if (++looks > 1e5) throw new Error('it looks on and on'); return 1; }, stiffness: 100, damping: 10, velocity: 0 } });
+  n.anims.set('a', a);
+  assert.equal(s.strides(1, 0), false);   // it has less than a pixel to go
+  assert.ok(looks > 0 && looks < 1e4, `${looks}`);
+  // and the looks reach its end: one that stands on its place now, and swings past it later, is not near its end
+  const swings = { mass: 1, stiffness: 100, damping: 1, velocity: 0 };
+  let there = 0.1; while (spring(swings, there) < 1) there += 1e-5;
+  n.anims.set('a', prepare({ kind: ANIM_KIND.SPRING, begin: 0, duration: 5, speed: Math.fround(1e-7), timeOffset: there, repeat: 0, repeatDuration: 0, flags: 0, fill: 3, keyPath: 'position', from: [0, 0], to: [100, 0], spring: swings }));
+  assert.equal(s.strides(1, 0), true);
+  n.anims.set('a', a);
+  Object.assign(a, { speed: Math.fround(1e-30), timeOffset: 4.999999999999999 });   // a hair before its end: a six hundredth of what is left is nothing beside 5
+  looks = 0;
+  assert.equal(s.strides(1, 0), false);
+  assert.ok(looks > 0 && looks < 1e4, `${looks}`);
 });

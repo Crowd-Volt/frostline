@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -385,6 +386,21 @@ func TestAReadyFileOfAnotherProcessIsNoRunningServer(t *testing.T) {
 	}
 }
 
+// TestDrawnIsTheServersOwnOption: a server that shows pictures is not the one asked for with --drawn, nor the other way round,
+// and only --drawn starts it so.
+func TestDrawnIsTheServersOwnOption(t *testing.T) {
+	for _, drawn := range []bool{false, true} {
+		for _, runs := range []bool{false, true} {
+			if got := fits(&Options{Drawn: drawn}, true, &ready{Listen: "127.0.0.1:9", Scene: true, Drawn: runs}); got != (drawn == runs) {
+				t.Errorf("asked %v, runs %v: fits %v", drawn, runs, got)
+			}
+		}
+		if got := slices.Contains((&Env{}).argv("127.0.0.1:0", true, drawn), "--drawn"); got != drawn {
+			t.Errorf("asked %v: started with --drawn %v", drawn, got)
+		}
+	}
+}
+
 // TestTheWordsAreRead: the options, and what is refused.
 func TestTheWordsAreRead(t *testing.T) {
 	for _, c := range []struct {
@@ -396,6 +412,9 @@ func TestTheWordsAreRead(t *testing.T) {
 		{[]string{"--listen", "100.64.0.1:7447", "--no-scene"}, "", Options{Listen: "100.64.0.1:7447", NoScene: true}},
 		{[]string{"--listen=127.0.0.1:0", "--new-token"}, "", Options{Listen: "127.0.0.1:0", NewToken: true}},
 		{[]string{"--stop"}, "", Options{Stop: true}},
+		{[]string{"--drawn"}, "", Options{Drawn: true}},
+		{[]string{"--drawn", "--no-scene"}, "give one of them", Options{}},
+		{[]string{"--stop", "--drawn"}, "--stop takes no other option", Options{}},
 		{[]string{"--stop", "--no-scene"}, "--stop takes no other option", Options{}},
 		{[]string{"--listen", "box:7447"}, "--listen takes an address", Options{}},
 		{[]string{"--listen", "127.0.0.2:0"}, "", Options{Listen: "127.0.0.2:0"}},

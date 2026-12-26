@@ -7,9 +7,41 @@
 // Colours are sRGB values and blend in sRGB, as the device composites.
 
 import { FILL, I, wholeFrame } from './compose.js';
+import { FLAG } from './fls1.js';
 import { clipCorner, cornerCurve } from './corner.js';
 import { Budget, COST, DECODE_BUDGET } from './budget.js';
-import { GlassPainter } from './glass.js';
+import { EdgePainter, GlassPainter } from './glass.js';
+
+// draw.js stretched(): the three parts of a picture from left to right and from top to bottom, k x k texels to a pixel by the step from left to right, premultiplied values averaged
+const STRETCH_SKSL = `
+uniform shader img;
+uniform float4 xs;
+uniform float4 ys;
+uniform float4 us;
+uniform float4 vs;
+uniform float3 steps;
+float at(float p, float4 a, float4 b) {
+  if (p < a.y) return b.x + (a.y > a.x ? (p - a.x) * (b.y - b.x) / (a.y - a.x) : 0);
+  if (p < a.z) return b.y + (p - a.y) * (b.z - b.y) / (a.z - a.y);
+  return b.z + (a.w > a.z ? (p - a.z) * (b.w - b.z) / (a.w - a.z) : 0);
+}
+half4 main(float2 p) {
+  float s = p.x < xs.y ? steps.x : p.x < xs.z ? steps.y : steps.z;
+  float2 c = float2(at(p.x, xs, us), at(p.y, ys, vs));
+  float k = s < 1.5 ? 1 : clamp(floor(s + 0.5), 2, 4);
+  float d = s / k;
+  half4 sum = half4(0);
+  for (int j = 0; j < 4; j++) {
+    if (float(j) >= k) break;
+    for (int i = 0; i < 4; i++) {
+      if (float(i) >= k) break;
+      float2 q = k > 1.5 ? c + (float2(float(i), float(j)) - (k - 1) * 0.5) * d : c;
+      sum += img.eval(clamp(q, float2(us.x, vs.x) + 0.01, float2(us.w, vs.w) - 0.01));
+    }
+  }
+  return sum / half(k * k);
+}
+`;
 
 // An image drawn at least AREA_MIN times smaller than its texels (and not by a whole k: exact) is area-reduced on the CPU:
 // MEASURED 12-17 on Wikipedia's 1920 x 960 photo in 370 x 377 (2.55:1), pixels over 8/255 against the device: area 14.7 %
@@ -37,7 +69,10 @@ export function reduction(H, rect, uv, nine, iw, ih, a8) {
   return 'area';
 }
 const REDUCE_MAX = 8;   // the largest k of a 1:1 reduction (each of its pixels reads k x k): a 3x image on a 1x canvas is 3. Past it, the mipmaps
+const BUSY = 4;   // the squares of a picture, in its pixels, over which its neighbours' differences are summed
+export const DOUBT = 9;   // a stand-in this much in doubt is told (of 255). MEASURED on Wikipedia's article coming in: from here on squares are off, and none below
 const CELL = 4;   // the counter's grid, in canvas pixels
+const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 // rect [x, y, w, h], radii [tl, tr, br, bl], smooth: -1 circular corners, >= 0 continuous corners
 export function shapePath(CK, rect, radii, smooth) {
@@ -201,6 +236,30 @@ export class Images {
   }
   arrived(hash) { return this.encoded.has(hash); }
   held(hash) { return this.map.get(hash) || null; }
+  // how much a picture's neighbours differ, to the right and down, summed over squares of BUSY pixels: made once, held with the few last asked for. Null: not here, or its
+  // pixels cannot be read
+  busy(hash) {
+    this.busies ??= new Map();
+    if (this.busies.has(hash)) return this.busies.get(hash);
+    const img = this.held(hash);
+    if (!img) return null;
+    const CK = this.CK, w = img.width(), h = img.height();
+    if (!(w > 1 && h > 1 && w * h <= 4e6)) return null;
+    const p = img.readPixels(0, 0, { width: w, height: h, colorType: CK.ColorType.RGBA_8888, alphaType: CK.AlphaType.Premul, colorSpace: CK.ColorSpace.SRGB });
+    if (!p) return null;
+    const cols = Math.ceil(w / BUSY), rows = Math.ceil(h / BUSY), X = new Uint16Array(cols * rows), Y = new Uint16Array(cols * rows), W = w * 4;
+    let solid = true;
+    for (let y = 0; y < h; y++) for (let x = 0, o = y * W; x < w; x++, o += 4) {
+      let dx = 0, dy = 0; const right = x + 1 < w ? 4 : 0, down = y + 1 < h ? W : 0, k = (y / BUSY | 0) * cols + (x / BUSY | 0);
+      if (p[o + 3] !== 255) solid = false;
+      for (let c = o; c < o + 3; c++) { const r = Math.abs(p[c + right] - p[c]), b = Math.abs(p[c + down] - p[c]); if (r > dx) dx = r; if (b > dy) dy = b; }
+      X[k] += dx; Y[k] += dy;
+    }
+    const m = { x: X, y: Y, cols, rows, w, h, solid };
+    this.busies.set(hash, m);
+    if (this.busies.size > 8) this.busies.delete(this.busies.keys().next().value);
+    return m;
+  }
   put(hash, bytes) {
     if (this.encoded.has(hash)) return true;
     const wh = imageSize(bytes);
@@ -425,7 +484,8 @@ export class Images {
 }
 
 // Draws one display list onto a CanvasKit canvas of size [w, h] pixels. Returns the counter:
-// {drawn, cut, missing} as shares of the screen (cut: from the frame; missing: cut with no frame yet), and quads.
+// {drawn, old, cut, missing} as shares of the screen (old: drawn with contents from before the feed started over, so only probably
+// right; cut: from the frame; missing: cut with no frame yet), and quads.
 // Core Animation's plusD on premultiplied colours: what each side lacks of full coverage (its "darkness", a - c) adds up and
 // is taken from the result's coverage, which is plus-lighter's min(1, Sa + Da). On opaque colours this is the documented
 // max(0, 1 - ((1 - D) + (1 - S))); over nothing (Da = 0) it is the source; a clear source leaves the destination.
@@ -434,6 +494,13 @@ export const PLUS_DARKER = `vec4 main(vec4 s, vec4 d) {
   return vec4(max(vec3(0.0), vec3(a) - ((vec3(d.a) - d.rgb) + (vec3(s.a) - s.rgb))), a);
 }`;
 
+// Core Animation's opacityPair (compose filterFx), a: its amount, o: the layer's own opacity, taken after it
+export const OPACITY_PAIR = `uniform float a, o;
+vec4 main(vec4 s, vec4 d) {
+  vec4 c = s * o * (1.0 - a) / max(1e-4, 1.0 - a * s.a);
+  return c + d * (1.0 - c.a);
+}`;   // never write to s: with this CanvasKit a blender that does draws nothing (MEASURED)
+
 export class Drawer {
   constructor(CK) {
     this.CK = CK;
@@ -441,7 +508,7 @@ export class Drawer {
     this.paint.setAntiAlias(true);
     this.masks = new Map();   // mask key -> Alpha_8 image
     this.captures = new Map();   // backdrop group -> [image or null, box], for one draw (capture, releaseCaptures)
-    this.filter = CK.FilterMode.Linear; this.mipmap = CK.MipmapMode.Linear; this.reduce = true;
+    this.filter = CK.FilterMode.Linear; this.mipmap = CK.MipmapMode.Linear; this.reduce = true; this.fine = new Set();
   }
 
   // `budget` is for the images: what it has no room for waits for the next draw, cut from the frame in this one (`waiting`
@@ -449,33 +516,38 @@ export class Drawer {
   // `snap(box)`: the surface's pixels in the integer device box as an image the caller owns, drawn so far below every open
   // layer (CanvasKit's makeImageSnapshot); without it a backdrop inside a group is cut from the frame.
   // snap.offscreen(w, h): a GPU surface of that size (glass draws its grid there); without it glass is cut.
-  draw(canvas, list, images, size, { clear = [0, 0, 0, 1], budget = new Budget(DECODE_BUDGET), snap = null } = {}) {
+  draw(canvas, list, images, size, { clear = [0, 0, 0, 1], budget = new Budget(DECODE_BUDGET), snap = null, unsure = false, pictured = null } = {}) {
     const CK = this.CK;
     this.canvas = canvas; this.list = list; this.images = images; this.size = size; this.snap = snap;
     const cols = Math.ceil(size[0] / CELL), rows = Math.ceil(size[1] / CELL);
     this.grid = new Uint8Array(cols * rows); this.cols = cols; this.rows = rows;
     if (this.owner) { this.ownerGrid = new Int32Array(cols * rows); this.ownerNodes = []; this.ownerBoxes = []; }
-    this.quads = 0; this.reduced = 0; this.cuts = []; this.waiting = 0; this.later = false; this.budget = budget;
+    this.pictured = pictured; this.before = -Infinity; this.quads = 0; this.reduced = 0; this.cuts = []; this.waiting = 0; this.later = false; this.budget = budget;
     const ready = images.prepare(list.images.keys(), budget);
     if (ready === 'never') { const why = list.stats; this.list = list = wholeFrame(size); list.stats.unsupported = { ...why.unsupported, 'image bytes': 1 }; }
     if (ready === 'some') this.later = true;
     canvas.clear(CK.Color4f(...clear));
     const used = new Set();
     this.usedMasks = used;
+    this.fine = new Set((list.near || []).filter(b => b.busy).map(b => b.busy.hash));
     try { this.items(list.items); } finally { this.releaseCaptures(); }
     // cuts last: the frame holds the device's final pixels, so whatever the scene draws above a cut node is in it already
     for (const cut of this.cuts) this.drawCut(cut);
     for (const [k, img] of this.masks) if (!used.has(k)) { img.delete(); this.masks.delete(k); }
-    let cut = 0, missing = 0;
-    for (const c of this.grid) { if (c === 1) cut++; else if (c === 2) missing++; }
+    this.doubts = null;
+    for (const b of list.near || []) if (!b.busy || !this.doubt(b)) this.mark({ [I.DCLIP]: b[0], [I.DCLIP + 1]: b[1], [I.DCLIP + 2]: b[2], [I.DCLIP + 3]: b[3] }, IDENTITY, [b[0], b[1], b[2] - b[0], b[3] - b[1]], 4);   // drawn, but not to the pixel (compose.js nearCorners)
+    if (this.doubts) this.tellDoubts();
+    if (unsure) for (let k = 0; k < this.grid.length; k++) if (!this.grid[k] || this.grid[k] === 4) this.grid[k] = 3;   // drawn, but where it is now is not known (scene.js missed)
+    let cut = 0, missing = 0, old = 0, near = 0;
+    for (const c of this.grid) { if (c === 1) cut++; else if (c === 2) missing++; else if (c === 3) old++; else if (c === 4) near++; }
     const n = this.grid.length || 1;
-    return { drawn: 1 - (cut + missing) / n, cut: cut / n, missing: missing / n, quads: this.quads, reduced: this.reduced,
-      waiting: this.waiting, later: this.later, over: list.over };
+    return { drawn: 1 - (cut + missing + old + near) / n, old: old / n, near: near / n, cut: cut / n, missing: missing / n, quads: this.quads, reduced: this.reduced,
+      waiting: this.waiting, later: this.later, over: list.over, before: this.before };
   }
 
   items(list) {
     for (const it of list) {
-      if (it.t === 'quad') this.quad(it.inst, it.tex, it.node);
+      if (it.t === 'quad') this.quad(it.inst, it.tex, it.node, it.since);
       else if (it.t === 'backdrop') this.backdrop(it);
       else if (it.t === 'glass') this.glass(it);
       else if (it.t === 'capture') this.capture(it);
@@ -499,21 +571,27 @@ export class Drawer {
   // pixels as they are drawn back; blend draws them back with that mode; vibrant (sw_vibrant.h): the layer starts as the
   // matrix applied to what is below it, the items' coverage keeps it (DstIn), and it is drawn back over what is below:
   // below + (M(below) - below) x coverage, clamped as the matrix filter clamps.
-  group({ inst, box: b, items, mask, fx }) {
+  group({ inst, box: b, items, mask, fx, mesh, since }) {
     const CK = this.CK, c = this.canvas, made = [];
+    const cut = () => this.cut({ f: inst, H: Array.from(inst.subarray(I.H, I.H + 9)), rect: Array.from(inst.subarray(I.RECT, I.RECT + 4)), radii: Array.from(inst.subarray(I.RADII, I.RADII + 4)), smooth: inst[I.SMOOTH] }, since);
+    let bent = null;
+    if (mesh && !(bent = this.bent(b, items, mask, mesh))) { cut(); return; }
     // a plusD group on a build whose blender did not compile is cut from the frame
     if (fx && fx.blend === 'PlusDarker' && !this.plusDarker()) {
-      const H = Array.from(inst.subarray(I.H, I.H + 9)), rect = Array.from(inst.subarray(I.RECT, I.RECT + 4));
-      this.cuts.push({ f: inst, H, rect, radii: Array.from(inst.subarray(I.RADII, I.RADII + 4)), smooth: inst[I.SMOOTH] });
-      this.mark(inst, H, rect, this.images.frame ? 1 : 2);
+      if (bent) for (const o of bent) o.delete();
+      cut();
       return;
     }
+    const pair = fx && fx.pair ? this.pairBlender(fx.pair, inst[I.OPACITY]) : null;
+    if (fx && fx.pair && !pair) { if (bent) for (const o of bent) o.delete(); cut(); return; }
     c.save();
     this.clip(inst);
     const p = new CK.Paint();
-    p.setAlphaf(inst[I.OPACITY]);
+    p.setAlphaf(pair ? 1 : inst[I.OPACITY]);
+    if (pair) { p.setBlender(pair); made.push(pair); }
     if (fx && fx.blend === 'PlusDarker') p.setBlender(this.plusDarker());
     else if (fx && fx.blend) p.setBlendMode(CK.BlendMode[fx.blend]);
+    if (fx && fx.cast) { const q = fx.cast, f = CK.ImageFilter.MakeDropShadowOnly(q.dx, q.dy, q.sigma, q.sigma, CK.Color4f(...q.color), null); p.setImageFilter(f); made.push(f); }
     if (fx && fx.steps.length) p.setImageFilter(this.chain(fx.steps, CK.TileMode.Decal, made));
     const bounds = CK.LTRBRect(b[0], b[1], b[2], b[3]);
     let back = null;
@@ -521,8 +599,9 @@ export class Drawer {
     c.saveLayer(p, bounds, back);
     let keep = null;
     if (back) { keep = new CK.Paint(); keep.setBlendMode(CK.BlendMode.DstIn); c.saveLayer(keep, bounds); }
-    this.items(items);
-    if (mask) {
+    if (bent) { const q = new CK.Paint(); q.setShader(bent[0]); q.setAntiAlias(false); c.drawVertices(bent[1], CK.BlendMode.Dst, q); q.delete(); for (const o of bent) o.delete(); }
+    else this.items(items);
+    if (mask && !bent) {
       const m = new CK.Paint();
       m.setBlendMode(CK.BlendMode.DstIn);
       c.saveLayer(m, bounds);
@@ -535,6 +614,26 @@ export class Drawer {
     c.restore();
     p.delete();
     for (const o of made) o.delete();
+  }
+
+  // a group seen through a grid (compose meshPlan): its items and its mask on a surface of their own, as [shader, vertices, image] to draw it with; what is
+  // glass in it bends what this surface holds. Null without surfaces (snap.offscreen).
+  bent(b, items, mask, mesh) {
+    const CK = this.CK, outer = this.canvas, snap = this.snap, w = b[2] - b[0], h = b[3] - b[1], s = snap && snap.offscreen ? snap.offscreen(w, h) : null;
+    if (!s) return null;
+    const c = this.canvas = s.getCanvas();
+    this.snap = Object.assign(r => s.makeImageSnapshot(r.map((v, i) => v - b[i % 2])), { offscreen: snap.offscreen });
+    try {
+      c.clear(CK.Color4f(0, 0, 0, 0)); c.save(); c.translate(-b[0], -b[1]);
+      this.items(items);
+      if (mask) { const m = new CK.Paint(); m.setBlendMode(CK.BlendMode.DstIn); c.saveLayer(m); this.items(mask); c.restore(); m.delete(); }
+      c.restore();
+    } finally { this.canvas = outer; this.snap = snap; }
+    const image = s.makeImageSnapshot(), at = [], from = [], ix = [], n = mesh.x.length;
+    s.delete();
+    for (const [y0, y1] of mesh.y) for (const [x0, x1] of mesh.x) { at.push(x1, y1); from.push(x0 - b[0], y0 - b[1]); }
+    for (let j = 0; j + 1 < mesh.y.length; j++) for (let i = 0; i + 1 < n; i++) { const k = j * n + i; ix.push(k, k + 1, k + n, k + 1, k + n + 1, k + n); }
+    return [image.makeShaderOptions(CK.TileMode.Decal, CK.TileMode.Decal, CK.FilterMode.Linear, CK.MipmapMode.None), CK.MakeVertices(CK.VertexMode.Triangles, at, from, null, ix), image];
   }
 
   // a captureOnly backdrop (compose captureBackdrop): the surface's pixels in box, drawn so far, become its group's sample
@@ -558,7 +657,7 @@ export class Drawer {
   // snapshot is the only sample: without snap, or with no snapshot of the box, it is cut from the frame.
   // Outside one, with no snapshot, the backdrop layer samples what is below (the screen's edge going on).
   // With group, the sample is the one its group's capture took (this.captures), drawn where it was taken; none taken: cut.
-  backdrop({ inst: f, box: b, steps, inGroup, group }) {
+  backdrop({ inst: f, box: b, steps, soft, inGroup, group, since }) {
     const CK = this.CK, c = this.canvas;
     const H = Array.from(f.subarray(I.H, I.H + 9)), Hinv = Array.from(f.subarray(I.HINV, I.HINV + 9));
     const rect = Array.from(f.subarray(I.RECT, I.RECT + 4)), radii = Array.from(f.subarray(I.RADII, I.RADII + 4));
@@ -567,8 +666,7 @@ export class Drawer {
     const shared = cap && cap[0] ? cap : null;
     const img = shared ? null : this.snap ? this.snap([b[0], b[1], b[2], b[3]]) : null;
     if ((group && !shared) || (!group && inGroup && !img)) {
-      this.cuts.push({ f, H, rect, radii, smooth });
-      this.mark(f, H, rect, this.images.frame ? 1 : 2);
+      this.cut({ f, H, rect, radii, smooth }, since);
       return;
     }
     const made = [];
@@ -579,6 +677,13 @@ export class Drawer {
     shape.delete();
     const p = new CK.Paint();
     p.setAlphaf(f[I.OPACITY]);
+    if (soft) {   // the soft edge under a bar: the phone's own model of it
+      if (!this.edgePainter) this.edgePainter = new EdgePainter(CK);
+      const ok = this.edgePainter.draw(c, soft, shared ? shared[0] : img, shared ? shared[1] : b, b, p, this.snap);
+      c.restore(); p.delete(); if (img) img.delete();
+      if (!ok) this.cut({ f, H, rect, radii, smooth }, since);
+      return;
+    }
     const filter = this.chain(steps, CK.TileMode.Clamp, made);
     if (shared) {
       p.setImageFilter(filter);
@@ -599,17 +704,26 @@ export class Drawer {
   // a glass group (compose glassItem, glass.js): the device's own glass model over what the surface holds in the box. It needs
   // the surface's pixels (snap) and a GPU surface for its grid (snap.offscreen); without them, or when CanvasKit refuses the
   // shader, the group is cut from the frame as a backdrop is.
-  glass({ inst: f, box: b, plan }) {
+  glass({ inst: f, box: b, plan, since }) {
     const c = this.canvas;
     if (!this.glassPainter) this.glassPainter = new GlassPainter(this.CK);
     c.save();
     this.clip(f);
-    const ok = this.glassPainter.draw(c, plan, b, this.snap);
+    const ok = this.glassPainter.draw(c, plan, b, this.snap, plan.far ? this.images.held(plan.far) : null);
+    if (!ok && plan.far && !this.images.held(plan.far)) this.waiting++;
     c.restore();
     if (ok) return;
     const H = Array.from(f.subarray(I.H, I.H + 9)), rect = Array.from(f.subarray(I.RECT, I.RECT + 4));
-    this.cuts.push({ f, H, rect, radii: Array.from(f.subarray(I.RADII, I.RADII + 4)), smooth: f[I.SMOOTH] });
-    this.mark(f, H, rect, this.images.frame ? 1 : 2);
+    this.cut({ f, H, rect, radii: Array.from(f.subarray(I.RADII, I.RADII + 4)), smooth: f[I.SMOOTH] }, since);
+  }
+
+  // A part that is not drawn: the device's picture shows through it. Not a picture made before what is there was there (`since`): it shows the screen
+  // before, in the middle of the new one (MEASURED 12-22 on a real phone, live/evidence/old-screen-in-a-hole.png). What the scene has under it shows
+  // then, and it counts as missing
+  cut(c, since) {
+    const old = !!this.images.frame && this.pictured !== null && since > this.pictured + 0.0005;
+    if (old) this.before = Math.max(this.before, since); else this.cuts.push(c);
+    this.mark(c.f, c.H, c.rect, this.images.frame && !old ? 1 : 2);
   }
 
   // the device clip rect and the rounded clips above the quad
@@ -628,13 +742,15 @@ export class Drawer {
     }
   }
 
-  quad(f, tex, node) {
+  quad(f, tex, node, since) {
     const CK = this.CK, c = this.canvas;
     const kind = f[I.KIND], H = Array.from(f.subarray(I.H, I.H + 9));
     const rect = Array.from(f.subarray(I.RECT, I.RECT + 4)), radii = Array.from(f.subarray(I.RADII, I.RADII + 4));
     const smooth = f[I.SMOOTH], opacity = f[I.OPACITY];
     const a = f[I.COLOR + 3], col = a > 0 ? [f[I.COLOR] / a, f[I.COLOR + 1] / a, f[I.COLOR + 2] / a, a] : [0, 0, 0, 0];
     this.quads++;
+    // the edge of a layer that lies between two pixels: by its share of the pixel (true), whole or not at all (false), or not said (null: an older phone)
+    this.soft = this.list.edges && node ? !!(node.flags & FLAG.EDGE_AA) : null;
     if (this.owner && node) this.own(f, Array.from(f.subarray(I.H, I.H + 9)), Array.from(f.subarray(I.RECT, I.RECT + 4)), node);
     c.save();
     this.clip(f);
@@ -646,10 +762,7 @@ export class Drawer {
     const pictured = kind === FILL.IMAGE || kind === FILL.IMAGE_A8;
     if (pictured) image = tex && tex.image ? this.images.held(tex.image) : null;
     if (pictured && !image && (this.later || !this.images.arrived(tex.image))) this.waiting++;
-    const cut = () => {
-      this.cuts.push({ f, H, rect, radii, smooth });
-      this.mark(f, H, rect, this.images.frame ? 1 : 2);
-    };
+    const cut = () => this.cut({ f, H, rect, radii, smooth }, since);
     if (kind === FILL.CUT || (pictured && !image)) cut();
     else switch (kind) {
       case FILL.SOLID: case FILL.PLACEHOLDER: {
@@ -663,11 +776,15 @@ export class Drawer {
           shape.delete();
           shape = b.detachAndDelete();
         }
+        const hard = this.soft === false && !(border > 0) && radii.every(r => r === 0);
+        if (hard) p.setAntiAlias(false);
         c.drawPath(shape, p);
+        if (hard) p.setAntiAlias(true);
         break;
       }
       case FILL.IMAGE: case FILL.IMAGE_A8:
         if (!this.image(f, H, tex.image, image, rect, radii, shape, col, opacity, kind === FILL.IMAGE_A8)) { this.waiting++; this.later = true; cut(); }
+        else if (node && node.old) this.mark(f, H, rect, 3);
         break;
       case FILL.GRADIENT: this.gradient(f, shape, opacity); break;
       case FILL.MASK_A8: this.mask(tex, rect, col, opacity); break;
@@ -695,7 +812,7 @@ export class Drawer {
     const exact = square ? this.exact(H, hash, img, rect, uv, nine, p) : false;
     if (exact === undefined) return false;
     if (exact) return true;
-    c.clipPath(shape, CK.ClipOp.Intersect, true);
+    c.clipPath(shape, CK.ClipOp.Intersect, !(square && this.soft === false));
     const area = this.area(f, H, hash, img, rect, uv, nine, p, a8);
     if (area === undefined) return false;
     if (area) return true;
@@ -709,13 +826,15 @@ export class Drawer {
     const xs = [rect[0], nine[0], nine[2], rect[0] + rect[2]], ys = [rect[1], nine[1], nine[3], rect[1] + rect[3]];
     const us = [uv[0], nine[4], nine[6], uv[2]].map(u => u * iw), vs = [uv[1], nine[5], nine[7], uv[3]].map(v => v * ih);
     const plain = whole(nine, rect);
+    if (!plain && this.stretched(H, img, xs, ys, us, vs, p)) return true;
     for (let j = 0; j < 3; j++) {
       for (let i = 0; i < 3; i++) {
         if (plain && (i !== 0 || j !== 0)) continue;
         const dst = plain ? CK.XYWHRect(rect[0], rect[1], rect[2], rect[3]) : CK.LTRBRect(xs[i], ys[j], xs[i + 1], ys[j + 1]);
         const src = plain ? CK.LTRBRect(us[0], vs[0], us[3], vs[3]) : CK.LTRBRect(us[i], vs[j], us[i + 1], vs[j + 1]);
         if (dst[2] <= dst[0] || dst[3] <= dst[1] || src[2] <= src[0] || src[3] <= src[1]) continue;
-        c.drawImageRectOptions(img, src, dst, this.filter, this.mipmap, p);
+        if (plain && this.fine.has(hash)) c.drawImageRectCubic(img, src, dst, 0, 0.5, p);   // a stand-in between the pixels: sharper than bilinear, a fifth to a half fewer squares off (MEASURED)
+        else c.drawImageRectOptions(img, src, dst, this.filter, this.mipmap, p);
       }
     }
     return true;
@@ -764,14 +883,32 @@ export class Drawer {
     if (!small) return small === undefined ? undefined : false;
     // the pixels whose centres are inside the image's rect, as the device covers them (no partial edge pixels)
     const ox = qx / k, oy = qy / k;
-    const i0 = ox > 0.5 ? 1 : 0, j0 = oy > 0.5 ? 1 : 0;
-    const i1 = Math.min(small.width(), Math.ceil(dw + ox - 0.5 - 1e-6)), j1 = Math.min(small.height(), Math.ceil(dh + oy - 0.5 - 1e-6));
+    const i0 = !this.soft && ox > 0.5 ? 1 : 0, j0 = !this.soft && oy > 0.5 ? 1 : 0;
+    const i1 = this.soft ? small.width() : Math.min(small.width(), Math.ceil(dw + ox - 0.5 - 1e-6)), j1 = this.soft ? small.height() : Math.min(small.height(), Math.ceil(dh + oy - 0.5 - 1e-6));
     if (i1 <= i0 || j1 <= j0) return true;
     const CK = this.CK;
+    if (this.soft) this.canvas.clipRect(CK.XYWHRect(rect[0], rect[1], rect[2], rect[3]), CK.ClipOp.Intersect, true);   // an edge pixel: its share of the picture
     // the destination in the layer's coordinates (H is a scale and a move here)
     const dst = CK.LTRBRect((x0 + i0 - H[2]) / H[0], (y0 + j0 - H[5]) / H[4], (x0 + i1 - H[2]) / H[0], (y0 + j1 - H[5]) / H[4]);
     this.canvas.drawImageRectOptions(small, CK.LTRBRect(i0, j0, i1, j1), dst, CK.FilterMode.Nearest, CK.MipmapMode.None, p);
     this.reduced++;
+    return true;
+  }
+
+  // A picture with a stretched middle (contentsCenter), made smaller: the phone's sampler takes k x k texels to a pixel where the picture is k times as fine as the screen from
+  // left to right, and one where it is not, the stretched middle (runtime/arm-genuine-ca/sw_minify.h). xs, ys: where the three parts end in the layer; us, vs: in the picture
+  stretched(H, img, xs, ys, us, vs, p) {
+    if (!this.reduce || H[1] || H[3] || H[6] || H[7] || !(H[0] > 0 && H[4] > 0)) return false;
+    const step = i => (xs[i + 1] > xs[i] ? (us[i + 1] - us[i]) / ((xs[i + 1] - xs[i]) * H[0]) : 0);
+    if (![0, 1, 2].some(i => step(i) >= 1.5 && step(i) <= 4.5)) return false;
+    const CK = this.CK;
+    if (this.stretch === undefined) { try { this.stretch = CK.RuntimeEffect.Make(STRETCH_SKSL) || null; } catch { this.stretch = null; } }
+    if (!this.stretch) return false;
+    const im = img.makeShaderOptions(CK.TileMode.Clamp, CK.TileMode.Clamp, CK.FilterMode.Nearest, CK.MipmapMode.None), sh = this.stretch.makeShaderWithChildren([...xs, ...ys, ...us, ...vs, step(0), step(1), step(2)], [im]);
+    p.setShader(sh);
+    if (this.soft === false) p.setAntiAlias(false);
+    this.canvas.drawRect(CK.LTRBRect(xs[0], ys[0], xs[3], ys[3]), p);
+    p.setAntiAlias(true); p.setShader(null); sh.delete(); im.delete();
     return true;
   }
 
@@ -894,11 +1031,45 @@ export class Drawer {
     const y0 = Math.max(f[I.DCLIP + 1], Math.min(...pts.map(q => q[1]))), y1 = Math.min(f[I.DCLIP + 3], Math.max(...pts.map(q => q[1])));
     const i0 = Math.max(0, Math.floor(x0 / CELL)), i1 = Math.min(this.cols, Math.ceil(x1 / CELL));
     const j0 = Math.max(0, Math.floor(y0 / CELL)), j1 = Math.min(this.rows, Math.ceil(y1 / CELL));
-    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const k = j * this.cols + i; if (this.grid[k] !== 1) this.grid[k] = v; }
+    for (let j = j0; j < j1; j++) for (let i = i0; i < i1; i++) { const k = j * this.cols + i; if (v >= 3 ? !this.grid[k] : this.grid[k] !== 1) this.grid[k] = v; }
+  }
+
+  // How far a stand-in (one pixel a point, compose nearly) may be from the phone's own picture, a square of 8 points at a time: how much its neighbours differ, times how far
+  // between two of its pixels the screen's fall; two of them that change into each other by their opacities. False: the picture cannot be asked, and the whole box is to be told
+  doubt(b) {
+    const { hash, H, rect, scale, op, over } = b.busy, m = this.images.busy(hash);
+    if (!m) return false;
+    const S = 8 * scale, cols = Math.ceil(this.size[0] / S), rows = Math.ceil(this.size[1] / S);
+    this.doubts ??= { S, cols, rows, at: new Float32Array(cols * rows), lost: new Set() };
+    const D = this.doubts;
+    // along one axis: the picture's squares under each of ours, and how far between two pixels ours fall there, 0 to 1
+    const axis = (n, h, t, r0, r1, size, many) => { const out = []; for (let i = 0; i < n; i++) {
+      const at = x => ((x - t) / h - r0) * size / r1, a = at(i * S), z = at((i + 1) * S);
+      let w = 0; if (scale > 1) w = 1; else { for (let k = 0; k < S; k++) { const u = at(i * S + k + 0.5) - 0.5, f = u - Math.floor(u); w += 2 * Math.min(f, 1 - f); } w = w < 0.01 * S ? 0 : 0.15 + 0.85 * w / S; }
+      out.push(z <= 0 || a >= size ? null : [Math.max(0, Math.floor(a / BUSY)), Math.min(many - 1, Math.floor((z - 1e-3) / BUSY)), w]); } return out; };
+    const X = axis(cols, H[0] / H[8], H[2] / H[8], rect[0], rect[2], m.w, m.cols), Y = axis(rows, H[4] / H[8], H[5] / H[8], rect[1], rect[3], m.h, m.rows);
+    for (let j = Math.max(0, Math.floor(b[1] / S)); j < Math.min(rows, Math.ceil(b[3] / S)); j++) for (let i = Math.max(0, Math.floor(b[0] / S)); i < Math.min(cols, Math.ceil(b[2] / S)); i++) {
+      if (!X[i] || !Y[j]) continue;
+      const [u0, u1, wx] = X[i], [v0, v1, wy] = Y[j];
+      let gx = 0, gy = 0;
+      for (let v = v0; v <= v1; v++) for (let u = u0; u <= u1; u++) { gx += m.x[v * m.cols + u]; gy += m.y[v * m.cols + u]; }
+      const n = (u1 - u0 + 1) * (v1 - v0 + 1) * BUSY * BUSY, k = j * cols + i;
+      if (over && m.solid) D.at[k] *= 1 - op;
+      D.at[k] += op * (gx * wx + gy * wy) / n;
+    }
+    return true;
+  }
+  tellDoubts() {
+    const { S, cols, at } = this.doubts, n = S / CELL;
+    for (let j = 0; j < this.rows; j++) for (let i = 0; i < this.cols; i++) { const k = j * this.cols + i; if (!this.grid[k] && at[Math.floor(j / n) * cols + Math.floor(i / n)] > DOUBT) this.grid[k] = 4; }
   }
 
   // plusD's blender, made once (compose BLENDS). A build without runtime effects, or one that refuses the SkSL (CanvasKit
   // logs and returns null), gives null, and that stays: the drawer never compiles it again
+  pairBlender(a, o) {
+    if (this.pairFx === undefined) { const RE = this.CK.RuntimeEffect; this.pairFx = RE && typeof RE.MakeForBlender === 'function' ? RE.MakeForBlender(OPACITY_PAIR) || null : null; }
+    return this.pairFx ? this.pairFx.makeBlender([Math.min(1, a), o]) || null : null;
+  }
   plusDarker() {
     if (this.plusD === undefined) {
       const RE = this.CK.RuntimeEffect, fx = RE && typeof RE.MakeForBlender === 'function' ? RE.MakeForBlender(PLUS_DARKER) : null;
@@ -911,6 +1082,8 @@ export class Drawer {
   delete() {
     this.paint.delete(); for (const img of this.masks.values()) img.delete(); this.masks.clear();
     if (this.plusD) this.plusD.delete();
+    if (this.pairFx) this.pairFx.delete();
+    this.pairFx = null;
     this.plusD = null;
   }
 }

@@ -49,6 +49,7 @@ const Unit = "frostline-view.service"
 type Options struct {
 	Listen   string // HOST:PORT; empty: loopback, on this account's port
 	NoScene  bool   // pictures only: no drawn renderer, no CanvasKit
+	Drawn    bool   // the page draws every device from its layers, and shows pictures where it cannot (live.py --drawn)
 	NewToken bool   // a new token: every open page and link ends
 	Stop     bool   // stop the server
 }
@@ -61,6 +62,8 @@ func ParseArgs(words []string) (Options, string) {
 		switch {
 		case word == "--no-scene":
 			o.NoScene = true
+		case word == "--drawn":
+			o.Drawn = true
 		case word == "--new-token":
 			o.NewToken = true
 		case word == "--stop":
@@ -71,11 +74,14 @@ func ParseArgs(words []string) (Options, string) {
 		case strings.HasPrefix(word, "--listen="):
 			o.Listen = strings.TrimPrefix(word, "--listen=")
 		default:
-			return o, fmt.Sprintf("view takes --listen HOST:PORT, --no-scene, --new-token and --stop, not %q", word)
+			return o, fmt.Sprintf("view takes --drawn, --listen HOST:PORT, --no-scene, --new-token and --stop, not %q", word)
 		}
 	}
-	if o.Stop && (o.Listen != "" || o.NoScene || o.NewToken) {
+	if o.Stop && (o.Listen != "" || o.NoScene || o.Drawn || o.NewToken) {
 		return o, "--stop takes no other option"
+	}
+	if o.Drawn && o.NoScene {
+		return o, "--drawn draws the devices and --no-scene shows pictures only: give one of them"
 	}
 	if o.Listen != "" {
 		host, port, err := net.SplitHostPort(o.Listen)
@@ -126,6 +132,22 @@ type Link struct {
 	Listen string `json:"listen"`
 	Said   string `json:"-"` // what a person reads under the link: how to open it from where they are
 	Scene  bool   `json:"scene"`
+	Drawn  bool   `json:"drawn,omitempty"`
+}
+
+// Answer is what `frostline view --json` prints.
+type Answer struct {
+	Cmd    string `json:"cmd"`
+	Listen string `json:"listen"`
+	URL    string `json:"url"`
+	OK     bool   `json:"ok"`
+	Scene  bool   `json:"scene"`
+	Drawn  bool   `json:"drawn,omitempty"` // only when the page draws the devices
+}
+
+// Answer is the link as the verb's answer.
+func (l *Link) Answer() Answer {
+	return Answer{Cmd: "view", Listen: l.Listen, URL: l.URL, OK: true, Scene: l.Scene, Drawn: l.Drawn}
 }
 
 // Refusal is a reason the verb did nothing, with what to do instead.
@@ -152,6 +174,7 @@ type ready struct {
 	Listen string `json:"listen"`
 	PID    int    `json:"pid"`
 	Scene  bool   `json:"scene"`
+	Drawn  bool   `json:"drawn"`
 }
 
 // Stop ends the server.
@@ -205,10 +228,10 @@ func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
 		return Link{}, rmErr
 	}
 	listen, remembered := e.listen(ctx, o)
-	err = e.Units.Start(ctx, e.argv(listen, scene))
+	err = e.Units.Start(ctx, e.argv(listen, scene, o.Drawn))
 	if err != nil && remembered { // the port it had last time was taken since: any free one
 		listen = "127.0.0.1:0"
-		err = e.Units.Start(ctx, e.argv(listen, scene))
+		err = e.Units.Start(ctx, e.argv(listen, scene, o.Drawn))
 	}
 	if err != nil {
 		return Link{}, err
@@ -247,7 +270,7 @@ func (e *Env) running(ctx context.Context) (ready, bool, error) {
 }
 
 func fits(o *Options, scene bool, r *ready) bool {
-	if r.Scene != scene {
+	if r.Scene != scene || r.Drawn != o.Drawn {
 		return false
 	}
 	if o.Listen == "" {
@@ -286,11 +309,14 @@ func (e *Env) listen(ctx context.Context, o *Options) (string, bool) {
 	return address, true
 }
 
-func (e *Env) argv(listen string, scene bool) []string {
+func (e *Env) argv(listen string, scene, drawn bool) []string {
 	argv := []string{"/usr/bin/python3", "-I", "-B", e.live(), "--listen", listen, "--token-file", e.TokenFile(),
 		"--cli", e.CLI, "--ready-file", e.ready()}
 	if scene {
 		argv = append(argv, "--scene", "--canvaskit", e.canvaskit())
+	}
+	if drawn {
+		argv = append(argv, "--drawn")
 	}
 	return argv
 }
@@ -310,7 +336,7 @@ func (e *Env) link(r *ready) (Link, error) {
 	if len(token) < 24 || strings.ContainsAny(token, " \t\r\n#/?&") {
 		return Link{}, errors.New("the view's token file holds no token: frostline view --new-token makes one")
 	}
-	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene,
+	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene, Drawn: r.Drawn,
 		Said: said(r.Listen, os.Getenv("SSH_CONNECTION") != "", os.Getenv("USER"))}, nil
 }
 

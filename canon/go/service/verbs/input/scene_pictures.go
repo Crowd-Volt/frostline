@@ -30,8 +30,13 @@ const (
 	pictureSmall     = 256 << 10 // one more maker takes only images of so many pixel bytes, so they do not wait for two photos
 	picturePassed    = 64        // an image that so many were taken before is the next
 	pictureMostBytes = 24 << 20  // bytes waiting to be made, being made and on their way; past it the next message waits for them
+	pictureLeast     = 4 << 10   // what an image counts for at least in each of the bounds: beside its bytes it costs a few hundred to keep
 	pictureMostPNG   = 16 << 20  // a PNG of more is made again at half the size: a relay frames no more in one (live.py MAX_FRAME)
 )
+
+// pictureCost is what an image of n bytes counts for: by its bytes alone six million of one pixel fitted into pictureMostBytes, each with a
+// name and a place in the row that next goes through.
+func pictureCost(n int) int { return max(n, pictureLeast) }
 
 // pictures makes and writes a session's images beside its messages. write is called from its own goroutines.
 type pictures struct {
@@ -64,13 +69,13 @@ func (p *pictures) add(ms []fls1.RawImage) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, m := range ms {
-		for p.bytes > 0 && p.bytes+len(m.Pixels) > pictureMostBytes && !p.stopped {
+		for p.bytes > 0 && p.bytes+pictureCost(len(m.Pixels)) > pictureMostBytes && !p.stopped {
 			p.room.Wait()
 		}
 		if p.stopped {
 			break
 		}
-		p.todo, p.bytes = append(p.todo, m), p.bytes+len(m.Pixels)
+		p.todo, p.bytes = append(p.todo, m), p.bytes+pictureCost(len(m.Pixels))
 		p.room.Broadcast() // before it waits itself
 	}
 	return p.err
@@ -122,7 +127,7 @@ func (p *pictures) make(most int) {
 		png, err := scenePNG(m)
 		m = fls1.RawImage{} // the PNG alone is held while the caller takes it
 		p.mu.Lock()
-		p.bytes += png.size - n
+		p.bytes += png.size - pictureCost(n)
 		p.large = p.large && n <= pictureLarge
 		p.room.Broadcast()
 		p.mu.Unlock()
@@ -151,11 +156,16 @@ func (p *pictures) finish() error {
 
 // stop ends the makers; what still waits is not written.
 func (p *pictures) stop() {
+	p.halt()
+	p.done.Wait()
+}
+
+// halt says that nothing more is made, and waits for nobody.
+func (p *pictures) halt() {
 	p.mu.Lock()
 	p.stopped = true
 	p.room.Broadcast()
 	p.mu.Unlock()
-	p.done.Wait()
 }
 
 // kept holds the PNGs written last, up to keptMostBytes, so that a scene that shows an image again after a checkpoint dropped it
@@ -212,12 +222,12 @@ func (k *kept) put(h fls1.Hash, p *keptPNG) {
 	}
 	k.pngs[h] = p
 	k.order = append(k.order, h)
-	k.bytes += p.size
+	k.bytes += pictureCost(p.size)
 	for k.bytes > k.most {
 		old := k.order[0]
 		k.order = k.order[1:]
 		if gone := k.pngs[old]; gone != nil {
-			k.bytes -= gone.size
+			k.bytes -= pictureCost(gone.size)
 		}
 		delete(k.pngs, old)
 	}

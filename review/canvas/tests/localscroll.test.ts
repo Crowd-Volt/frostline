@@ -265,3 +265,31 @@ test('a finger that stops before it leaves does not fling', () => {
   l.end(1160 + 150)
   assert.equal(l.shift(1600), (200 - 10) * S)
 })
+
+test('while the device is drawn, the drawing\'s own lead has the finger, and no picture is moved', () => {
+  const l = scrolled()
+  const said: unknown[] = []
+  let touched = 0
+  l.touched = () => touched++
+  l.trip = 100
+  l.drawn = {
+    d: null,
+    down: (...a) => said.push(['down', ...a]),
+    move: (...a) => said.push(['move', ...a]),
+    up: (...a) => said.push(['up', ...a]),
+    heard: (...a) => said.push(['heard', ...a]),
+    step: (now) => { said.push(['step', now]); return true },
+    drop: () => said.push(['drop']),
+  }
+  l.begin(200, 600, S, 1000, false)
+  l.move(200, 500, 1050)
+  l.heard({ t: 'scroller', id: 7, y: 0, rect: [0, 0, 402, 700] }, 1060)
+  assert.equal(l.shift(1070), 0)
+  l.end(1200)
+  l.reset()
+  assert.deepEqual(said, [['down', 200, 600, 1000], ['move', 200, 500, 1050], ['heard', { t: 'scroller', id: 7, y: 0, rect: [0, 0, 402, 700] }, 1060], ['step', 1070], ['up', 1200, 200 + 200 + 250], ['drop']])
+  assert.equal(touched, 1)
+  assert.equal(l.active, false)
+  l.drawn = { ...l.drawn, d: {} }
+  assert.equal(l.active, true)
+})
