@@ -531,6 +531,18 @@ class OneCopy(unittest.TestCase):
         with self.assertRaises(BlockingIOError):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    def test_the_registrations_of_a_copy_that_is_gone_go_too(self) -> None:
+        there = Path(F.stage_app(self.build("mine"))[0])
+        for key, app in {"here": there, "gone": there.with_name("gone")}.items():
+            store = self.root / "lsd-store" / f"app-{key}"
+            store.mkdir(parents=True)
+            (store / "complete.json").write_text(json.dumps({"app": str(app)}))
+        out = F.prune_staged(BID)
+        self.assertEqual((out["lsd_removed"], out["errors"]), (1, 0))
+        size = len(json.dumps({"app": str(there.with_name("gone"))}))
+        self.assertEqual(out["bytes"], size)
+        self.assertEqual(os.listdir(self.root / "lsd-store"), ["app-here"])
+
     def test_the_cleanup_takes_only_the_copy_it_has_locked(self) -> None:
         d, digest, _ = F.stage_app(self.build("mine"))
         for mark in "ab":

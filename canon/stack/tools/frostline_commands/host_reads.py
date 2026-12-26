@@ -160,8 +160,9 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     # the published shared caches are root's: its service judges them. Those no installed kit uses always go; --free-to also takes
     # the kit before's, before any record under the age rule (a cache is made again, a record is not)
     caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=False)
+    apps = host.unused_app_copies()
     need = (
-        max(0.0, free_to - free - float(str(caches.get("gb") or 0))) * 1e9
+        max(0.0, free_to - free - float(str(caches.get("gb") or 0)) - apps["gb"]) * 1e9
         if free_to
         else 0
     )
@@ -187,11 +188,12 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
 
     snaps, orphans, stale = rest(False)
     if a.yes:
-        going = GC.going(pl["remove"], caches, snaps, a.snapshots, orphans, stale)
+        going = GC.going(pl["remove"], caches, snaps, a.snapshots, orphans, stale, apps)
         if going:
             print(f"frostline gc: removing {going}", file=sys.stderr, flush=True)
         caches, before = GC.unused_caches(host.INSTALLED, free, free_to, remove=True)
         snaps, orphans, stale = rest(True)
+        apps = host.unused_app_copies({x["path"] for x in apps["copies"]})
     typed = _typed(a)
     yes = f"frostline gc {typed}--yes"
     out = {
@@ -199,7 +201,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         "dry_run": not a.yes,
         "candidates": pl["remove"],
         "count": len(pl["remove"]),
-        "would_free_gb": round(total / 1e9, 2),
+        "would_free_gb": round(total / 1e9 + apps["gb"], 2),
         "kept": dict(pl["kept"], pinned_names=sorted(names)),
         "free_gb": round(free, 1),
         "floor_gb": floor,
@@ -237,6 +239,8 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         "count"
     ]:  # the raw frames of a killed native take: 12.6 MB a frame, written until the session ends
         out["native_raw"] = orphans
+    if apps["count"] or apps["left"] or apps.get("error"):
+        out["app_copies"] = apps
     if stale:
         out["read_copies"] = {
             "count": len(stale),
@@ -249,7 +253,7 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
         st = os.statvfs(host.R if host.R.exists() else "/")
         out.update(
             removed=len(done),
-            freed_gb=round(sum(x["bytes"] or 0 for x in done) / 1e9, 2),
+            freed_gb=round(sum(x["bytes"] or 0 for x in done) / 1e9 + apps["gb"], 2),
             refused=refused,
             free_gb=round(st.f_bavail * st.f_frsize / 1e9, 1),
             free_gb_before=round(free, 1),
@@ -287,7 +291,9 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                 "nothing old enough: frostline gc --dry-run --older-than 24 --keep 5 looks further"
             )
         old_saves = a.snapshots and snaps["stale_count"]
-        others = stale or snaps["stages"] or orphans["count"] or old_saves
+        others = (
+            stale or snaps["stages"] or orphans["count"] or old_saves or apps["count"]
+        )
         if others and not pl["remove"]:
             out["next"] = this_list
     if caches:

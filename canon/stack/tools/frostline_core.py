@@ -2264,8 +2264,13 @@ class _LiveIds:
 
 
 def stage_live(path: str | Path):
-    with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
-        return _stage_live(path)
+    """the device's live slot with the app at PATH in it, held as stage_app's copy is: `gc` takes the slot of a device that is down"""
+    for _ in range(3):
+        with H.app_install_lock(CFG, shared=True) if H.is_registry_path(CFG, path) else contextlib.nullcontext():
+            staged = _stage_live(path)
+        if _hold_copy(*staged[:2]):
+            return staged
+    raise Fail('busy', 'the copy of the app was taken away as often as it was made; nothing was started', next='the same command again')
 
 
 def _stage_live(path):
@@ -2351,9 +2356,10 @@ def _stage_live(path):
         assert st_.S_IMODE(q.lstat().st_mode) == e['mode'], e['path']
     (nxt / 'receipt.json').write_bytes(body)
     old_tree = None
-    if slot.exists():
-        old_tree = APPS / ('.%s.old-%d' % (slot.name, os.getpid()))
-        os.rename(slot, old_tree)
+    with contextlib.suppress(FileNotFoundError):   # none yet, or `gc` took it a moment ago
+        gone = APPS / ('.%s.old-%d' % (slot.name, os.getpid()))
+        os.rename(slot, gone)
+        old_tree = gone
     os.rename(nxt, slot)
     if old_tree is not None:
         shutil.rmtree(old_tree, ignore_errors=True)
@@ -2385,8 +2391,8 @@ def _file_bytes(p: Path) -> int:
 def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
     """Remove the finished copy at D and answer the bytes that went. None when it stays: a launch was given it (_hold_copy), its device is
     between a down and its next up (appstore.HoldCopy), or NEEDED says that a session has it. NEEDED asks the core, whose answer can take
-    longer than a launch waits for this lock. So it is asked with
-    nothing locked, and a launch that was given the copy meanwhile is known by its mark, whether it still holds it or has ended."""
+    longer than a launch waits for this lock. So it is asked with nothing locked, and a launch that was given the copy meanwhile is known by
+    its mark, whether it still holds it or has ended."""
     fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)   # whoever was given it before has ended: its session is there to be asked for
@@ -2401,7 +2407,9 @@ def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
 
         if not same(d):
             return None
-        tmp = APPS / ('.prune-%s-%d' % (d.name, os.getpid()))
+        # a live slot has no digest in its name: _UNFINISHED must know what is left when this process ends here
+        name = d.name if re.fullmatch(r'.+-[0-9a-f]{12}', d.name) else d.name + '-' + '0' * 12
+        tmp = APPS / ('.prune-%s-%d' % (name, os.getpid()))
         os.rename(d, tmp)
         if not same(tmp):   # between the two lines: swapped for another, or given to a launch that went on without the lock
             with contextlib.suppress(OSError):   # made again by now: then _sweep_unfinished takes this one
@@ -2416,10 +2424,36 @@ def _take_copy(d: Path, needed: Callable[[], bool]) -> int | None:
         os.close(fd)
 
 
+def _copies_in_use() -> tuple[set[tuple[str, str]], set[str]]:
+    """what `gc` leaves of the launches' copies: (folder, its receipt's sha256, '' for any) that a phone, a kept flow run, or a phone's last
+    run when that is pinned needs, and the devices whose live slot stays: those that run, and those that ended a moment ago, as an edit goes
+    from `down` to `up`"""
+    import frostline_gc as GC
+    copies, devices, pins = SS.run_copies(), set(), GC.pins(R)
+    running = {key for key, _ in _sessions_reserving()}
+    for key, s in stored_sessions().items():
+        now = key in running or time.time() - _session_touched(s) < GC.MIN_AGE_H * 3600
+        if now:
+            devices.add(_session_device(key) or 'solo')
+        if now or any(p and GC.is_pinned(p, pins) for p in (s.get('run'), s.get('app_run'))):
+            copies.add((str((s.get('app') or {}).get('dir') or ''), ''))
+    return {(os.path.realpath(d), sha) for d, sha in copies if d}, devices   # the state folder can have two names
+
+
+def unused_app_copies(remove: set[str] | None = None) -> dict[str, Any]:
+    """the launches' copies of apps that nothing needs any more, for `gc` (frostline_gc.app_copies). REMOVE: take those of these paths"""
+    import frostline_gc as GC
+    filed = {i['bundle_id'] for i in H.list_apps(CFG)}
+    try:
+        return GC.app_copies(APPS, H.apps_dir(CFG), filed, _copies_in_use, _take_copy, remove)
+    except OSError as e:   # a core of an older kit has no `run-copies`: gc does the rest, as it did
+        return dict(GC.NO_COPIES, error='left out, as this core did not say which of them a run still needs (%s)' % (e.strerror or str(e))[:120])
+
+
 def prune_staged(bid=None, keep=2, also_keep=()):
     """lab 4 L4-0140 (contract §4c step 6): content-addressed staged copies (APPS/<bid>-<d12>) are never deleted, and each `up`
     of a new build adds one (build stream: 32 dirs, 205 MB after ~3 h). Keep the KEEP last given to a launch per bundle id and every dir a live
-    session uses or a launch holds (locked); live slots (APPS/<bid>-live-<device>) are kept while their device has a live session.
+    session uses or a launch holds (locked). Live slots (APPS/<bid>-live-<device>) stay; those of a device that is down are for `gc`.
     What ended launches left unfinished goes too, whatever its app (_sweep_unfinished). Then the kept LaunchServices stores
     (PROT/lsd-store/app-<key>, ~9 MB each): drop those whose app path no longer exists, and keep the newest KEEP per app path. Returns counts; errors are counted, never raised."""
     import shutil

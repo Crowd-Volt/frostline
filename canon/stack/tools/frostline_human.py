@@ -670,12 +670,25 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
                               (len(stages), sum(x.get('bytes') or 0 for x in stages), 'half-made snapshots of saved data')):
             if n:   # `--yes` takes them too, so the list names them
                 lines.append(f'{what}: {n} can go, {gb(size)}')
+        apps = o.get('app_copies') or {}
+        if apps.get('count'):
+            lines.append(f"copies of apps that no phone needs: {apps['count']} can go, {gb(apps['bytes'])}")
+        for x in (apps.get('copies') or [])[:30]:
+            who = f"{x['app']} ({x['bundle_id']})"
+            lines.append(f"  {who[:60]:<60} {x['age_h']:7.1f} h  {gb(x['bytes']):>9}  {x['why']}")
+        if (apps.get('count') or 0) > 30:
+            lines.append(f"  ... {apps['count'] - 30} more (--json for all)")
         if saved.get('stale_count'):
             lines.append(f"old snapshots of saved data: {saved['stale_count']} " + (f"stay, {saved['next']}" if saved.get('next') else 'can go'))
     else:
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
-        for x in (o.get('refused') or [])[:10]:
+        apps = o.get('app_copies') or {}
+        if apps.get('count'):
+            lines.append(f"  with {apps['count']} copies of apps that no phone needed, {gb(apps['bytes'])}")
+        for x in [*(o.get('refused') or []), *(apps.get('left') or [])][:10]:
             lines.append('  left alone: %s  (%s)' % (x.get('path'), x.get('why')))
+    if why := (o.get('app_copies') or {}).get('error'):
+        lines.append(f"copies of apps: {why}")
     c = o.get('shared_caches') or {}
     if c:
         lines.append('shared caches no installed kit or device uses: %s' % (c.get('error') or '%d %s, %.2f GB' % (

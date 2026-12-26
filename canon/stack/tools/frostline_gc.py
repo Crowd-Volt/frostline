@@ -15,12 +15,15 @@ What it never removes:
   - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
 Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed.
 
+The launches' copies of apps (STATE/frostline-apps) that nothing needs any more go too: see app_copies.
+
 App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline state save`): a snapshot older than --snapshot-days
 (30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
 A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
 removal that died: `gc --yes` removes those."""
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -397,11 +400,85 @@ def read_copies(tmp, older_than_s=3600, remove=False, now=None):
     return out
 
 
-def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list) -> str:
+COPIES_RULE = (
+    'a copy that no phone uses, no launch holds and no kept flow run points to, nor the last run of a phone when that is pinned: of an app that '
+    'is not filed any more, or the edit copy (`up --dev`, `relaunch --app`) of a phone that has been down for 15 minutes. The next start makes it again')
+NO_COPIES = {'count': 0, 'bytes': 0, 'gb': 0.0, 'copies': [], 'left': [], 'rule': COPIES_RULE}
+
+
+def app_copies(apps: Path, registry: Path, filed: Collection[str], in_use: Callable[[], tuple[set, set]], take: Callable,
+               only: Collection[str] | None = None) -> dict[str, Any]:
+    """The copies that launches run their apps from (APPS, STATE/frostline-apps) and that nothing needs any more. `up` tidies the copies of the
+    app it starts alone, so those of an app that was removed stayed for good, and so did every live slot.
+    FILED has the bundle ids of the filed apps (REGISTRY is their folder). A copy of an app from another place (iOS's own Settings) stays while
+    that app is there. IN_USE answers what phones, launches and runs need (frostline_core._copies_in_use). ONLY has the
+    paths of an earlier list: those go, by TAKE, and no other. TAKE answers None when somebody has one by now, and judges each once more, as a
+    launch may begin after the list was made. An error of IN_USE is one here: nobody knows then what is needed.
+    -> {'count', 'bytes', 'gb', 'copies': [{app, bundle_id, device, age_h, bytes, path, why}], 'left': [...], 'rule'}, the largest first"""
+    ours = [os.path.realpath(p) + '/' for p in (apps, registry)]
+
+    def unneeded(d: Path) -> dict[str, Any] | None:
+        copies, devices = in_use()
+        return judge(d, copies, devices)
+
+    def judge(d: Path, copies: set, devices: set) -> dict[str, Any] | None:
+        try:
+            body = (d / 'receipt.json').read_bytes()
+            made = d.stat().st_mtime
+            receipt = json.loads(body)
+            bid, app, source = receipt['bundle_id'], receipt['app_name'], receipt['app']
+        except (OSError, ValueError, KeyError, TypeError):
+            return None   # no launch's copy: a test run's products, or one that is being made
+        here = os.path.realpath(d)
+        if copies & {(here, ''), (here, hashlib.sha256(body).hexdigest())} or 0 < made - time.time() <= 3600:   # frostline_core._mark_given
+            return None
+        name, device = re.sub(r'[^0-9A-Za-z.-]', '_', bid), None
+        if d.name.startswith(name + '-live-'):
+            device = d.name[len(name + '-live-'):]
+            if device in devices:
+                return None
+        elif not re.fullmatch(r'-[0-9a-f]{12}', d.name.removeprefix(name)) or bid in filed or (
+                not os.path.realpath(source).startswith(tuple(ours)) and os.path.isdir(source)):
+            return None
+        return {'app': app.removesuffix('.app'), 'bundle_id': bid, 'device': device, 'age_h': round(max(0.0, time.time() - made) / 3600, 1),
+                'path': str(d), 'why': 'the app is not filed any more' if device is None else f'the edit copy of {device}, which is down'}
+
+    rows, left = [], []
+    try:
+        found = sorted(d for d in Path(apps).iterdir() if not d.name.startswith('.') and d.is_dir() and not d.is_symlink())
+    except OSError:
+        found = []
+    copies, devices = in_use() if found else (set(), set())
+    for d in found:
+        row = judge(d, copies, devices)
+        if only is not None and str(d) not in only:
+            continue
+        if row is None:
+            if only is not None:
+                left.append({'path': str(d), 'why': 'it is needed by now'})
+            continue
+        row['bytes'] = tree_bytes(d, 50000)[0]
+        if only is not None:
+            try:
+                why = None if take(d, lambda d=d: unneeded(d) is None) is not None else 'it is needed by now'
+            except OSError as e:
+                why = e.strerror or str(e)
+            if why:
+                left.append({**row, 'why': why})
+                continue
+            with contextlib.suppress(OSError):   # a live slot's record of its files' hashes
+                (d.parent / f'.{d.name}.ids.json').unlink()
+        rows.append(row)
+    rows.sort(key=lambda x: -x['bytes'])
+    size = sum(x['bytes'] for x in rows)
+    return dict(NO_COPIES, count=len(rows), bytes=size, gb=round(size / 1e9, 2), copies=rows, left=left)
+
+
+def going(records: list, caches: dict, snaps: dict, old_saves: bool, orphans: dict, copies: list, apps: dict) -> str:
     """what `gc --yes` is about to remove, by kind and count, '' for nothing: said before the first is gone, so a wrong command is at least seen"""
     kinds = [x['kind'] for x in records]
     each = ', '.join(f'{kinds.count(k)} {k}' for k in sorted(set(kinds)))
-    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')),
+    rows = ((f'records ({each})', len(records)), ('shared caches', caches.get('count')), ('app copies no phone needs', apps['count']),
             ('old snapshots of saved data', old_saves and snaps['stale_count']), ('half-made snapshots of saved data', len(snaps['stages'])),
             ('raw frames whose recorder was killed', orphans['count']), ('private copies of folders whose call is gone', len(copies)))
     return ', '.join(f'{what}: {n}' for what, n in rows if n)
