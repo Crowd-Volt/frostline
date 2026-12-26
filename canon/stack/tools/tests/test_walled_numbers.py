@@ -20,9 +20,13 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from _scratch import scratch_dir
+
 TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
+os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-walled-"))
 import frostline_core as F  # noqa: E402
 import frostline_exec as FE  # noqa: E402
 import frostline_nsd as N  # noqa: E402
