@@ -14,6 +14,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
@@ -28,8 +29,8 @@ type lookLabelReply struct {
 
 	Presented observeverbs.PresentedFrame `json:"_presented,omitempty"`
 
-	ImageReason string               `json:"image_reason,omitempty"`
-	Next        string               `json:"next,omitempty"`
+	ImageReason string `json:"image_reason,omitempty"`
+	nextstep.Said
 	Diff        *observe.LabelDiff   `json:"diff,omitempty"`
 	DiffNote    string               `json:"diff_note,omitempty"`
 	Rows        *[]observe.PublicRow `json:"rows,omitempty"`
@@ -38,6 +39,7 @@ type lookLabelReply struct {
 	Frame       *observeverbs.Now    `json:"frame,omitempty"`
 	Blank       *observe.PyFloat     `json:"blank_pct,omitempty"`
 	*observe.LabelSummary
+	observeverbs.UnreadTree
 	HistoryKey    string   `json:"_look_session,omitempty"`
 	SHA256        string   `json:"sha256,omitempty"`
 	ContentHash   string   `json:"content_sha256,omitempty"`
@@ -47,8 +49,6 @@ type lookLabelReply struct {
 	Verdict       string   `json:"verdict"`
 	LabelsNote    string   `json:"labels_note,omitempty"`
 	WebGLNote     string   `json:"webgl_note,omitempty"`
-	TreeNote      string   `json:"tree_note,omitempty"`
-	TreeNext      string   `json:"tree_next,omitempty"`
 	Image         []byte   `json:"image_b64,omitempty"`
 	InlinePNG     []byte   `json:"png_b64,omitempty"`
 	URLSchemes    []string `json:"url_schemes"`
@@ -56,26 +56,17 @@ type lookLabelReply struct {
 	frame         lookFrame
 	Generation    uint64 `json:"gen,omitempty"`
 
-	Width         int64             `json:"w"`
-	Height        int64             `json:"h"`
-	Milliseconds  float64           `json:"ms"`
-	Orientation   model.Orientation `json:"orientation,omitempty"`
-	Scale         uint8             `json:"scale"`
-	ImageScale    uint8             `json:"image_scale,omitempty"`
-	AppScale      uint8             `json:"app_scale"`
-	Native        bool              `json:"native"`
-	OK            bool              `json:"ok"`
-	TreeTruncated bool              `json:"tree_truncated,omitempty"`
+	Width        int64             `json:"w"`
+	Height       int64             `json:"h"`
+	Milliseconds float64           `json:"ms"`
+	Orientation  model.Orientation `json:"orientation,omitempty"`
+	Scale        uint8             `json:"scale"`
+	ImageScale   uint8             `json:"image_scale,omitempty"`
+	AppScale     uint8             `json:"app_scale"`
+	Native       bool              `json:"native"`
+	OK           bool              `json:"ok"`
 	// treeSkipped marks a look that did not read the tree (--labels 0): the label count is unknown, not zero.
 	treeSkipped bool
-}
-
-func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
-	if cut == nil {
-		return
-	}
-	r.TreeTruncated = true
-	r.TreeNote, r.TreeNext = cut.Words()
 }
 
 // lookLabels serves look from the device's resident control socket.
@@ -99,7 +90,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
-		return captureFailure(sessionErr)
+		return captureFailure(c.Device, sessionErr)
 	}
 	var labels observe.LabelSummary
 	var geometry model.Geometry
@@ -128,24 +119,24 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		// one shape: labels has the same entries (no refs), so a script reading labels always meets them
 		var treeErr error
 		if labels, _, treeErr = device.Labels(ctx, observe.LabelOptions{}); treeErr != nil {
-			return captureFailure(treeErr)
+			return captureFailure(c.Device, treeErr)
 		}
 		labels.KeepRoles(*args.Only, opts.Limit)
 	case observeverbs.ReadsTree(args, opts.Limit):
 		var treeErr error
 		labels, geometry, treeErr = device.Labels(ctx, opts)
 		if treeErr != nil {
-			return captureFailure(treeErr)
+			return captureFailure(c.Device, treeErr)
 		}
 	default:
 		var geometryErr error
 		if geometry, geometryErr = device.DisplayGeometry(ctx); geometryErr != nil {
-			return captureFailure(geometryErr)
+			return captureFailure(c.Device, geometryErr)
 		}
 		skippedTree = true
 	}
 	if early != nil && early.turned(geometry.Orientation) {
-		return captureFailure(ctrl.ErrStale)
+		return captureFailure(c.Device, ctrl.ErrStale)
 	}
 	width, height := geometry.Bounds(model.SpaceInterface)
 	schemes, fixture := device.URLRoutes(ctx)
@@ -159,7 +150,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		out.LabelSummary = &labels
 	}
 	out.treeSkipped = skippedTree
-	out.noteTreeCut(device.TreeCut())
+	out.UnreadTree = observeverbs.UnreadOf(device.TreeCut(), c.Device)
 	if geometry.Orientation != model.Portrait {
 		out.Orientation = geometry.Orientation
 	}
@@ -170,15 +161,15 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		out.LabelsNote = strings.TrimSpace(out.LabelsNote + " " + note)
 	}
 	if observeverbs.NeedsPixels(args, lookVisibleCount(&out)) || labels.SystemAlert != nil {
-		if captureErr := addLookPixels(ctx, pixels, args, geometry.Orientation, &out); captureErr != nil {
-			return captureFailure(captureErr)
+		if captureErr := addLookPixels(ctx, pixels, args, geometry.Orientation, c.Device, &out); captureErr != nil {
+			return captureFailure(c.Device, captureErr)
 		}
 	}
 	if renderErr := addLookRender(ctx, device, args, geometry.Orientation, &out); renderErr != nil {
 		if errors.Is(renderErr, errLookZoom) {
 			return observeError(wire.CodeUsage, renderErr.Error())
 		}
-		return captureFailure(renderErr)
+		return captureFailure(c.Device, renderErr)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
 		return observeError(wire.CodeDenied, "look authorization changed")
@@ -238,7 +229,7 @@ type lookCaptureSession interface {
 }
 
 func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema.LookArgs,
-	orient model.Orientation, out *lookLabelReply) error {
+	orient model.Orientation, device wire.DeviceID, out *lookLabelReply) error {
 	capture, err := session.Capture(ctx, lookCaptureOptions())
 	if err != nil {
 		return err
@@ -261,7 +252,7 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 	out.Blank = &blank
 	if summary.BlankPercent >= 99.5 && lookVisibleCount(out) == 0 {
 		out.Verdict = "blank"
-		out.Next = "frostline wait --still --timeout 20, then frostline autopsy if it stays blank"
+		out.Said = observeverbs.StaysBlank(device)
 	}
 	current, err := session.Orientation(ctx)
 	if err != nil {

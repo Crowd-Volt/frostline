@@ -51,13 +51,14 @@ func TestUpQueueWaitsOutOnlyARefusalTheLineCanWaitOut(t *testing.T) {
 	for name, tc := range map[string]struct {
 		refusal  *ports.SlotRefusal
 		next     string
+		hint     string
 		launched int
 		queue    bool
 	}{
-		"queued, the box full":     {full, "", 1, true},
-		"queued, not a member":     {stranger, "sudo frostline team add", 0, true},
-		"not queued, the box full": {full, "frostline up APP --queue   (wait in line for a slot, your turn among the members: 3 already waiting)", 0, false},
-		"not queued, not a member": {stranger, "sudo frostline team add", 0, false},
+		"queued, the box full":     {full, "", "", 1, true},
+		"queued, not a member":     {stranger, "", "ask an administrator", 0, true},
+		"not queued, the box full": {full, "frostline up Demo --queue", "waits in line for a slot, your turn among the members (3 already waiting)", 0, false},
+		"not queued, not a member": {stranger, "", "ask an administrator", 0, false},
 	} {
 		boot := &specLauncher{recLauncher: recLauncher{Runtime: &fake.Runtime{}}}
 		h := &Up{Runtime: boot, Sessions: emptySessions{}, Slots: &gateStub{refusal: tc.refusal}}
@@ -82,11 +83,31 @@ func TestUpQueueWaitsOutOnlyARefusalTheLineCanWaitOut(t *testing.T) {
 		}
 		var obj map[string]any
 		_ = json.Unmarshal([]byte(out.String()), &obj)
-		if next, _ := obj["next"].(string); !strings.Contains(next, tc.next) {
-			t.Errorf("%s: next %q does not say %q", name, next, tc.next)
+		if said := saidNext(obj); said.Next != tc.next || !strings.Contains(said.Hint, tc.hint) || tc.refusal.Scope == "not-member" && strings.Contains(said.Hint, "--queue") {
+			t.Errorf("%s: %+v, want %q, %q", name, said, tc.next, tc.hint)
 		}
-		if next, _ := obj["next"].(string); tc.refusal.Scope == "not-member" && strings.Contains(next, "--queue") {
-			t.Errorf("%s: a refusal the line cannot wait out offers --queue: %q", name, next)
+	}
+}
+
+// The way into the line is the caller's own call with --queue, whatever it gave; a call with arguments for the app is not repeated.
+func TestTheStepIntoTheLineIsTheCallersOwnUp(t *testing.T) {
+	t.Parallel()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for given, want := range map[string]string{
+		`{"target":"My App","queue":0,"scale":1}`: "frostline --device d1 up --scale=1 'My App' --queue",
+		`{"app":"/x/a b.app","minutes":5}`:        "frostline --device d1 up --minutes=5 '--app=/x/a b.app' --queue",
+		`{"target":"Demo","app_arg":["-token"]}`:  "",
+	} {
+		args, err := service.NativeDecoders(&cat)["up"](json.RawMessage(given))
+		if err != nil {
+			t.Fatal(err)
+		}
+		up, _ := typedArgs[schema.UpArgs](args)
+		if got := upInLine(&service.Request{Args: args}, up).Said("d1").Next; got != want {
+			t.Errorf("%s: %s, want %s", given, got, want)
 		}
 	}
 }

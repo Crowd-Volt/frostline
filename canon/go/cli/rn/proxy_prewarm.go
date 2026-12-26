@@ -147,8 +147,8 @@ func (f *Front) prewarmBundle(ctx context.Context, rec *odict, url string, t0 fl
 		}
 		n += len(chunk)
 		tail = append(tail, chunk...)
-		if len(tail) > 8192 {
-			tail = append([]byte(nil), tail[len(tail)-8192:]...)
+		if len(tail) > errorBodyMax {
+			tail = append([]byte(nil), tail[len(tail)-errorBodyMax:]...)
 		}
 		if !found {
 			if i := bytes.Index(chunk, []byte("X-Http-Status: ")); i >= 0 {
@@ -188,7 +188,7 @@ func (f *Front) prewarmBundle(ctx context.Context, rec *odict, url string, t0 fl
 	if code == 200 {
 		return finish("done", kv{k: "bytes", v: n}, kv{k: "status", v: 200})
 	}
-	why := "Metro answered " + statusText(code) + " for the bundle: " + metroErrorText(tail)
+	why := metroSaid(code, tail, " for the bundle")
 	f.event("error", "Metro at "+f.UpstreamName()+" cannot build the bundle the app will ask for: "+why)
 	return finish("failed", kv{k: "bytes", v: n}, kv{k: "status", v: statusValue(code)}, kv{k: "error", v: why})
 }

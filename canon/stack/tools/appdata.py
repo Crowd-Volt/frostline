@@ -44,7 +44,9 @@ if __name__ == '__main__':
 
 
 import frostline_cow  # noqa: E402
+import frostline_mount  # noqa: E402
 import frostline_openat  # noqa: E402
+from frostline_errors import Step  # noqa: E402
 
 
 def _meta(fd: int, dst: str, st: os.stat_result) -> None:
@@ -120,6 +122,17 @@ def _data(src: int, out: int, size: int, counts: dict) -> None:
     os.ftruncate(out, size)
 
 
+def _held(store: Path) -> dict[tuple[int, int], str | None]:
+    """(st_dev, st_ino) of the app's cache folders in STORE that a phone may be using in its home (frostline_mount `hold`) -> the name in it
+    that stays the phone's own"""
+    out = {}
+    for kept, _, own in frostline_mount.HELD_CACHES.values():
+        with contextlib.suppress(OSError):
+            st = os.lstat(geo_cache(store) / kept)
+            out[st.st_dev, st.st_ino] = own
+    return out
+
+
 def _entry(dfd: int, name: str, d: str, counts: dict, depth: int) -> None:
     st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
     if stat.S_ISLNK(st.st_mode):
@@ -134,10 +147,17 @@ def _entry(dfd: int, name: str, d: str, counts: dict, depth: int) -> None:
         return
     fd = frostline_openat.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
     try:
-        if directory:
-            _copy(fd, d, counts, depth=depth + 1)
-            return
         fst = os.fstat(fd)
+        if directory:
+            here = (fst.st_dev, fst.st_ino)
+            if here not in counts['held']:
+                _copy(fd, d, counts, depth=depth + 1)
+                return
+            os.mkdir(d, 0o700)   # it lies in the store already: only the phone's own folder in it belongs to the home
+            if (own := counts['held'][here]) is not None:
+                with contextlib.suppress(FileNotFoundError):
+                    _entry(fd, own, os.path.join(d, own), counts, depth + 1)
+            return
         if not stat.S_ISREG(fst.st_mode):
             counts['skipped_special'] += 1
             return
@@ -235,6 +255,9 @@ def prepare_shown(root: str | os.PathLike, name: str) -> None:
         check(path / entry, stat.S_IFREG)
 
 
+TAKEN = Step('state', 'clear', '--help', hint="state clear erases the app's saved data on that device, and state save first keeps a copy; then repeat the call")
+
+
 class ForkError(Exception):
     def __init__(self, kind, message, **extra):
         super().__init__(message)
@@ -242,10 +265,8 @@ class ForkError(Exception):
 
 
 def _remove_fork_stage(stage):
-    # A completed directory may have inherited a read-only mode before failure.
-    for _, _, _, fd in os.fwalk(stage, follow_symlinks=False):
-        os.fchmod(fd, 0o700)
-    shutil.rmtree(stage)
+    # A completed directory may have inherited a read-only mode before failure; a store's own may be closed or very deep.
+    frostline_openat.remove_folder(stage)
 
 
 def remove_store(path):
@@ -289,6 +310,59 @@ def _noted(dst: Path, stage: Path) -> Generator[None, None, None]:
                 note.unlink()
 
 
+def _carry_caches(src: Path, stage: Path, limit: int | None, out: dict) -> None:
+    """The app's map and trust caches go with a copy of its data, so its first launch need not fetch them (Go: saveddata/caches_linux.go,
+    the same rule). A home saved before phones used them in the store (frostline_mount `hold`) has them itself: they move to their place
+    in the store. Else they are cloned from the store SRC, a snapshot, which no phone uses. What goes wrong here, or would pass LIMIT,
+    leaves that cache out."""
+    for kept, rel, own in frostline_mount.HELD_CACHES.values():
+        old, new = stage / 'home' / rel, geo_cache(stage) / kept
+        try:
+            new.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                fd = frostline_openat.dir_beneath(stage, old.parent)
+            except OSError:   # no such folder in this home, or a link on the way
+                fd = -1
+            if fd >= 0:
+                try:
+                    if _moved(fd, old.name, new, own):
+                        continue
+                finally:
+                    os.close(fd)
+            source = geo_cache(src) / kept
+            os.close(frostline_openat.dir_beneath(src, source))
+            got = frostline_cow.clone_tree(source, new, None if limit is None else limit - out['bytes'])
+        except (OSError, frostline_cow.CloneError):
+            if new.is_dir():
+                _remove_fork_stage(new)
+            continue
+        for key in ('files', 'bytes', 'ms'):
+            out[key] += got[key]
+
+
+def _moved(above: int, name: str, new: Path, own: str | None) -> bool:
+    """move the folder NAME of ABOVE to NEW, but for OWN in it, when it holds anything else"""
+    try:
+        fd = frostline_openat.open_beneath(above, name, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        return False
+    try:
+        if not set(os.listdir(fd)) - {own}:
+            return False
+        os.rename(name, new, src_dir_fd=above)
+        if own is not None:
+            os.mkdir(name, 0o755, dir_fd=above)
+            again = frostline_openat.open_beneath(above, name, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                with contextlib.suppress(FileNotFoundError):
+                    os.rename(own, own, src_dir_fd=fd, dst_dir_fd=again)
+            finally:
+                os.close(again)
+        return True
+    finally:
+        os.close(fd)
+
+
 def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
     """Clone a saved home and publish its receipt with it. Source readers can run together. REPLACE (snapshots only, `--force`)
     swaps an existing DST for the clone under DST's exclusive lock: a failure leaves the old one as it was."""
@@ -300,13 +374,13 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
             locks.enter_context(store_lock(store, shared=(store == src)))
         home = next((src / name for name in ('home', 'home.old') if (src / name).is_dir()), None)
         if home is None:
-            raise ForkError('not-found', 'no saved data to copy', next='the app has saved nothing on that device yet: frostline up APP, use it, frostline down, then save again')   # as saveddata_linux.go
+            raise ForkError('not-found', 'no saved data to copy', next=Step(hint='the app has saved nothing on that device yet: start it there, use it, end the device, then save again'))   # as saveddata_linux.go
         if dst.is_symlink() or (dst.exists() and not dst.is_dir()):
-            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
+            raise ForkError('exists', 'the target already has saved data', next=TAKEN)
         # Only a saved home counts as saved data: a stray file in an otherwise empty store (a leftover meta.json) does not.
         occupied = dst.is_dir() and any((dst / name).exists() or (dst / name).is_symlink() for name in ('home', 'home.old'))
         if occupied and not replace:
-            raise ForkError('exists', 'the target already has saved data', next="frostline state clear APP   (erases the app's saved data on that device; frostline state save NAME --app APP first keeps a copy), then again")
+            raise ForkError('exists', 'the target already has saved data', next=TAKEN)
         stage = dst.with_name('.%s.fork-new' % dst.name)
         previous = dst.with_name('.%s.fork-old' % dst.name)
         try:
@@ -315,6 +389,7 @@ def fork(src, dst, limit=None, *, snapshot_bundle=None, replace=False):
                 _remove_fork_stage(stage)
             stage.mkdir(0o700)
             out = frostline_cow.clone_tree(home, stage / 'home', limit)
+            _carry_caches(src, stage, limit, out)
             try:
                 meta = json.loads((src / 'meta.json').read_text())
             except (OSError, ValueError):
@@ -443,7 +518,7 @@ def _save_home(home: int, store: Path, t0: float) -> dict:
     for p in (new, old):
         if p.exists():
             shutil.rmtree(p)
-    counts = {'files': 0, 'bytes': 0, 'skipped_special': 0}
+    counts = {'files': 0, 'bytes': 0, 'skipped_special': 0, 'held': _held(store)}
     os.mkdir(new, 0o700)
     try:
         _copy(home, str(new), counts, top=True)
@@ -451,6 +526,7 @@ def _save_home(home: int, store: Path, t0: float) -> dict:
         shutil.rmtree(new, ignore_errors=True)
         return {'saved': False,
                 'why': f'the application home holds more than {SAVE_MAX >> 30} GiB of data; the saved data is kept as it was'}
+    del counts['held']   # the rest is the receipt
     settings = undo_settings(new)
     if (store / 'home').exists():
         os.rename(store / 'home', old)

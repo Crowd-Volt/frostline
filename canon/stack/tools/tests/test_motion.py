@@ -123,8 +123,8 @@ class CliTest(unittest.TestCase):
         import frostline_core as F
         missing = sorted(k for k in kinds if not F.default_next(k, 'x'))
         self.assertEqual(missing, [], 'error kinds without a next step')
-        self.assertIn('frostline up', F.default_next('no-session', 'tap'))
-        self.assertIn('frostline down', F.default_next('busy', 'up'))
+        self.assertEqual(F.NEXT_BY_KIND['no-session'].said('d1')['next'], 'frostline app list')
+        self.assertEqual(F.NEXT_BY_KIND['busy'].said('d1')['next'], 'frostline device list')
 
     def test_tree_diff(self):
         import frostline_core as F

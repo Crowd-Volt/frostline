@@ -24,9 +24,9 @@ const (
 	// fwdMember is the account's open forwards, whatever token holds them: the arbiter's per-member lease limit, which one laptop
 	// `rn up` (Metro's forward and up to rn.MaxBackends more, all on the laptop's one token) must fit. There is no per-token limit.
 	fwdMember = 8
-	// fwdNext is how a refused forward is freed: `down` ends a device's `rn up` session and every forward it holds; a `net forward`
+	// fwdEnds says in the refusal's message how a forward is freed: `down` ends a device's `rn up` session and every forward it holds; a `net forward`
 	// outlives `down` and is ended by its own command.
-	fwdNext = "frostline device list, then frostline --device NAME down (ends that device's rn up and its forwards); " +
+	fwdEnds = "frostline device list, then frostline --device NAME down (ends that device's rn up and its forwards); " +
 		"frostline net status, then frostline net forward PORT --end (ends a net forward)"
 	// fwdStdinCap bounds the laptop's frames waiting for the broker: a push past it waits (serve stops reading the call, so the
 	// transport holds the laptop back); it never grows.
@@ -101,7 +101,7 @@ func (p *ForwardPipe) acquire() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if member := orDefault(p.Limit, fwdMember); p.total >= member {
-		return fmt.Errorf("%w: this account has %d forwards open, its limit; end one first: %s", https.ErrPipeBusy, member, fwdNext)
+		return fmt.Errorf("%w: this account has %d forwards open, its limit; end one first: %s", https.ErrPipeBusy, member, fwdEnds)
 	}
 	if p.total++; p.total == 1 {
 		p.quiet = make(chan struct{})

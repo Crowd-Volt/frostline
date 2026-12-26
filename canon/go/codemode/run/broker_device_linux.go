@@ -10,11 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"frostline/codemode/pictures"
 	"frostline/codemode/runjson"
 	"frostline/codemode/runverbs"
+	"frostline/domain/nextstep"
 )
 
 var (
@@ -178,7 +178,7 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 	}
 	if !ok {
 		failure := map[string]any{"call": entry, "error": res["error"], "message": res["message"]}
-		copyKeys(failure, res, "image_reason", "image_attached", "image_error", "next")
+		copyKeys(failure, res, append(wayKeys(), "image_reason", "image_attached", "image_error")...)
 		if res["error"] == "expectation" {
 			for k, v := range runverbs.Project(pick(res, "first_unmet", "screen")) {
 				failure[k] = v
@@ -280,11 +280,11 @@ var probeReasons = map[string]string{ //nolint:gochecknoglobals // a constant ta
 	"Device request or response check failed.":                               "Device request or response check failed.",
 }
 
-// probeNexts are the ways on a script may read after a kept probe reason (the collapsed refusals keep none: each one's next differs).
-var probeNexts = map[string]bool{"Check the URL, --method and --contains.": true} //nolint:gochecknoglobals // a constant set
+// probeHints are the ways on a script may read after a kept probe reason (the collapsed refusals keep none: each one's step differs).
+var probeHints = map[string]bool{"check the URL, --method and --contains": true} //nolint:gochecknoglobals // a constant set
 
 // privateFailure rewords a session op's failure in the broker's words (the PRIVATE_FAILURE_OPS branch of Broker._handle).
-// A busy up keeps the verb's own message and next when it names no path or URL; a net probe keeps only a reason of probeReasons
+// A busy up keeps the verb's own message and next step when they name no path or URL; a net probe keeps only a reason of probeReasons
 // (#3333, SEC-3339).
 func privateFailure(op string, args, res map[string]any) map[string]any {
 	raw := res
@@ -307,11 +307,11 @@ func privateFailure(op string, args, res map[string]any) map[string]any {
 	}
 	if kind == "permission" && res["refused_by"] == "custody" {
 		out["refused_by"] = "custody"
-		for _, key := range []string{"message", "next"} {
-			if v, ok := res[key].(string); ok && v != "" && utf8.RuneCountInString(v) <= 400 && printable(v) {
-				out[key] = v
-			}
+		read := shortText(nil)
+		if message, ok := read(res["message"]); ok {
+			out["message"] = message
 		}
+		keepWay(out, res, read)
 	}
 	switch {
 	case op == "up" && kind == "busy" && runningAppRE.MatchString(running):
@@ -319,16 +319,16 @@ func privateFailure(op string, args, res map[string]any) map[string]any {
 	case op == "net_probe":
 		if msg, ok := raw["message"].(string); ok && probeReasons[msg] != "" {
 			out["message"] = probeReasons[msg]
-			if next, ok := raw["next"].(string); ok && probeReasons[msg] == msg && probeNexts[next] {
-				out["next"] = next
+			if hint, ok := raw["hint"].(string); ok && probeReasons[msg] == msg && probeHints[hint] {
+				out["hint"] = hint
 			}
 		}
 	case op == "up" && kind == "busy":
-		for _, key := range []string{"message", "next"} {
-			if v, ok := raw[key].(string); ok && v != "" && utf8.RuneCountInString(v) <= 400 && printable(v) && !strings.Contains(v, "/") {
-				out[key] = v
-			}
+		read := shortText(func(text string) bool { return !strings.Contains(text, "/") })
+		if message, ok := read(raw["message"]); ok {
+			out["message"] = message
 		}
+		keepWay(out, raw, read)
 	}
 	if op == "up" && kind == "not-found" && appsListed {
 		name := clipRunes(pyStr(args["app"]), 64)
@@ -346,7 +346,7 @@ func privateFailure(op string, args, res map[string]any) map[string]any {
 			list = "none"
 		}
 		out["message"] = fmt.Sprintf("no app called %s is added. Added: %s", pyRepr(name), list)
-		out["next"] = fmt.Sprintf("frostline app add APP.app --name %s   (a build adds the app you develop)", name)
+		way(out, nextstep.Help("app add").Hint("app add takes the path of the .app that a build made, and --name "+name+" files it under this name"))
 	}
 	if kind == "usage" && schemesListed {
 		known := []any{}
@@ -462,6 +462,21 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 				out["webgl_note"] = clipRunes(note, 800)
 			}
 		}
+		if build, isObject := reply["build"].(map[string]any); op == "up" && isObject {
+			out["build"] = projectScalars(build, []string{"runs", "filed", "same"})
+		}
+		if older, isText := reply["newer_build"].(string); op == "up" && isText {
+			out["newer_build"] = clipRunes(older, 800)
+		}
+		if at, isObject := reply["reached"].(map[string]any); op == "up" && isObject {
+			reached := projectScalars(at, []string{"run", "step", "via", "ms", "copy", "paused"})
+			for _, key := range []string{"state", "other_build", "own_copy", "newer_build"} {
+				if said, isText := at[key].(string); isText {
+					reached[key] = clipRunes(said, 800)
+				}
+			}
+			out["reached"] = reached
+		}
 		if op == "down" {
 			for k, v := range teardownReply(reply) {
 				out[k] = v
@@ -488,6 +503,9 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 }
 
 // logsReply bounds a logs read to the run's line and byte budgets and keeps its cursor (Broker._logs_reply).
+// refusedPortsTold is how many refused ports one read of a log names.
+const refusedPortsTold = 8
+
 func (b *Broker) logsReply(c *call, reply map[string]any, source string, tail int) map[string]any {
 	cursor, isText := reply["cursor"].(string)
 	lines, isList := reply["lines"].([]any)
@@ -497,6 +515,9 @@ func (b *Broker) logsReply(c *call, reply map[string]any, source string, tail in
 	}
 	truncated := runjson.IsTrue(reply["truncated"]) || len(lines) > tail
 	out := map[string]any{"ok": true, "source": source, "truncated": truncated, "lines": []any{}}
+	if refused, told := reply["localhost_refused"].([]any); told { // the core's own words: which ports of the machine the app was refused
+		out["localhost_refused"] = refused[:min(len(refused), refusedPortsTold)]
+	}
 	available := runLogBytes - runjson.Size(out)
 	newest := []any{}
 	for i := len(lines) - 1; i >= max(0, len(lines)-tail); i-- {

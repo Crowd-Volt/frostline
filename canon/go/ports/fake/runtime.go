@@ -46,6 +46,7 @@ type Runtime struct {
 	StatsFn      func(as ports.RunAs, seconds float64) (ports.Report, error)
 	RunDoneFn    func(as ports.RunAs, run string) (ports.RunEnd, error)
 	ThreadsFn    func(as ports.RunAs, seconds float64) (ports.Report, error)
+	WayOutFn     func(as ports.RunAs, free, want uint64) (ports.WayOut, error)
 	DoctorFn     func(as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error)
 
 	calls []Call
@@ -261,6 +262,15 @@ func (r *Runtime) Threads(_ context.Context, as ports.RunAs, seconds float64) (p
 		return r.ThreadsFn(as, seconds)
 	}
 	return ports.Report{}, nil
+}
+
+// WayOut implements ports.Reader.
+func (r *Runtime) WayOut(_ context.Context, as ports.RunAs, free, want uint64) (ports.WayOut, error) {
+	r.note(&Call{Method: "state.way-out", As: as})
+	if r.WayOutFn != nil {
+		return r.WayOutFn(as, free, want)
+	}
+	return ports.WayOut{}, nil
 }
 
 // Doctor implements ports.Reader.

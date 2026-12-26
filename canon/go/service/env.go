@@ -19,7 +19,7 @@ type EnvKeep struct {
 }
 
 // never may not be on the allowlist, whatever the file says: they name the caller, gate the runtime's own commands, or
-// choose what the service user runs, reads or writes (tests/test_sudo_env_keep.py NEVER, plus the adapter's own markers).
+// choose what the service user runs, reads or writes (what our texts name and is not passed stands in tests/test_env_keep.py).
 // never names the variables no allowlist may let cross.
 func never() []string {
 	return []string{"FROSTLINE_GATED", "FROSTLINE_CORE_IO_DIR", "FROSTLINE_STEP_WORKER", "FROSTLINE_STEP_IO",

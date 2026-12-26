@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -42,7 +43,7 @@ func (r *Reads) stepFailure(c *service.Request, cmd string, started time.Time, e
 	if errors.As(err, &step) {
 		refused := stepFailureOf(step)
 		if strings.HasPrefix(refused.Text("next"), "frostline _runtime") { // the step's own name is nobody's to type
-			refused.SetText("next", "frostline "+cmd+" --help")
+			refused.Step = nextstep.Help(cmd)
 		}
 		return r.refuseLaunch(c, cmd, started, refused), nil
 	}

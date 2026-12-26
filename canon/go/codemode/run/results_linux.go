@@ -18,6 +18,7 @@ import (
 
 	"frostline/codemode"
 	"frostline/codemode/runjson"
+	"frostline/domain/nextstep"
 )
 
 // EndsRun is THE classification of a failed call: does it end the run (frostline_run.ends_run)? fromVerb: the reply is the
@@ -75,12 +76,14 @@ func AppendJournal(state string, row runjson.Object) {
 
 // sandboxNext is a sandbox-unavailable answer's next step when it names none (onboarding 12-16: it named none): doctor's Code Mode
 // row starts the same contained worker and names the fix.
-const sandboxNext = "frostline doctor   (its Code Mode row starts the same sandbox and names the fix)"
+func sandboxNext() nextstep.Step {
+	return nextstep.Frostline("doctor").Hint("its Code Mode row starts the same sandbox and names the fix")
+}
 
 // withSandboxNext is answer with sandboxNext when it is a sandbox-unavailable failure without a next step of its own.
 func withSandboxNext(answer map[string]any) map[string]any {
-	if answer["error"] == "sandbox-unavailable" && answer["next"] == nil {
-		answer["next"] = sandboxNext
+	if answer["error"] == "sandbox-unavailable" && !hasWay(answer) {
+		way(answer, sandboxNext())
 	}
 	return answer
 }
@@ -95,8 +98,8 @@ func BusyResult(device string, busy *Busy, session string) runjson.Object {
 	}
 	if busy.Holder == nil && busy.Ceiling > 0 {
 		return fail(fmt.Sprintf("run limit: %d concurrent runs (your device slots on a team box, else your devices up, plus one); wait for one", busy.Ceiling),
-			map[string]any{"limit": map[string]any{"name": "runs", "scope": "account", "value": busy.Ceiling, "used": busy.Ceiling},
-				"next": "retry when one of your runs ends", "raise": "start another device: each adds one run"})
+			way(map[string]any{"limit": map[string]any{"name": "runs", "scope": "account", "value": busy.Ceiling, "used": busy.Ceiling},
+				"raise": "start another device: each adds one run"}, nextstep.Words("repeat the call when one of your runs ends")))
 	}
 	if busy.Holder == nil {
 		return fail("device busy: another script is starting here", map[string]any{"device": nullable(device)})
@@ -198,11 +201,10 @@ func CapResult(result runjson.Object, limit int) runjson.Object {
 		delete(result, "line")
 		result["message"] = "Details truncated."
 	}
-	if size() > limit {
-		delete(result, "next")
-	}
-	if size() > limit {
-		delete(result, "message")
+	for _, key := range []string{"or", "hint", "next", "message"} {
+		if size() > limit {
+			delete(result, key)
+		}
 	}
 	runes := []rune(source)
 	low, high := 0, len(runes)

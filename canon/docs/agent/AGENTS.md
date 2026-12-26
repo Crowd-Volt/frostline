@@ -18,14 +18,14 @@ frostline tap "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
 frostline wait "Loading" --gone --timeout 20   # wait on a condition
 frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evidence (also of a still screen)
-frostline down --all --wait               # end: every device of yours, and proof that nothing is left
+frostline down --wait                     # end: the device you started, and proof that nothing of it is left
 ```
 
 For a React Native or Expo development build, run `frostline rn up MyApp --port 8081 --wait-for Home` on the machine running Metro; it returns once the app is ready and `frostline rn down` ends it (`--forward PORT` for a local backend). Use your own ready label.
 
 ## Rules
 
-- Piped output is one JSON object, `schema` (`frostline.<verb>/1`) first. Check `ok`; when an error has `next`, run it.
+- Piped output is one JSON object, `schema` (`frostline.<verb>/1`) first. Check `ok`; `next` is one whole command: run it. `or` has others, `hint` the words, sometimes alone.
 - Never `sleep` and never loop around `look`, `status` or `pgrep`: `wait LABEL`, `tap LABEL --wait`,
   `wait --still`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|quiet [--hold S]|run-done NAME|file PATH`.
 - Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline device list`, `frostline frame stats`.

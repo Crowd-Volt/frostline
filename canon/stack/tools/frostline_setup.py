@@ -30,7 +30,7 @@ Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/fr
 """
 import argparse
 import collections
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
 import concurrent.futures
 import contextlib
 import errno
@@ -44,11 +44,12 @@ import lzma
 import os
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import plistlib
 import posixpath
 import pwd
 import resource
+import shlex
 import shutil
 import stat
 import struct
@@ -61,8 +62,14 @@ import time
 import urllib.error
 import urllib.request
 
+if TYPE_CHECKING:
+    from frostline_ui import UI
+
 VERSION = '1.1.0'   # devx: stream path, in-flight verification, fused seal, prewarm, human output
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from frostline_errors import Step  # noqa: E402  (loaded by its path too, with no tools folder to import from)
+
 SETUP_DATA = HERE.parent / 'setup'          # stack/setup: tools.json, manifests/ (canon4.19: Apple's root CA is fetched, see apple_root)
 UA = 'frostline-setup/' + VERSION
 
@@ -95,6 +102,13 @@ class SetupError(Exception):
     pass
 
 
+class Told(SetupError):
+    """An error that brings its own three lines (what, why, next command) and needs no row of ERRORS."""
+
+    def __init__(self, what: str, why: str, step: Step) -> None:
+        super().__init__(what, why, step.said())
+
+
 def log(msg):
     print('[setup %s] %s' % (time.strftime('%H:%M:%S'), msg), file=sys.stderr, flush=True)
 
@@ -111,6 +125,60 @@ def select(a: argparse.Namespace) -> tuple[str, dict]:
     return DEFAULT_KEY, default
 
 
+def runtime_named(name: str) -> str:
+    """The setup key of the runtime that NAME names: its version (27.2 or ios-27.2), build, descriptor key or setup key, matched exactly, as
+    `up --runtime` reads it (canon/go/domain/lifecycle/runtime.go). No other runtime stands in for one that does not match."""
+    for key, row in BUILDS.items():
+        described = key.removesuffix('-' + row['arch'])
+        if name.strip() in (row['version'], described.removesuffix('-' + row['build']), row['build'], described, key):
+            return key
+    raise Told(f'This kit has no iOS runtime {name!r}.', 'It knows ' + ' and '.join(f"{r['version']} ({r['build']})" for r in BUILDS.values()) + '.',
+               Step('setup', '--list'))
+
+
+def beside(name: str) -> int:
+    """What `install.sh --runtime NAME` asks before it writes anything: 0 when NAME is an iOS to set up beside the default one, else 2 and why, in one line"""
+    try:
+        if runtime_named(name) != DEFAULT_KEY:
+            return 0
+        why = f"iOS {BUILDS[DEFAULT_KEY]['version']} is the one that every install has, and only another one is set up beside it."
+    except Told as e:
+        why = ' '.join(e.args[:2])
+    print(f'install.sh: {why} Nothing was changed.', file=sys.stderr)
+    return 2
+
+
+# What a runtime takes on the disk beside the one that is here. MEASURED 12-23 on ext4 with iOS 27.2: 20.64 GB for files of 17.86 GB (many
+# are small and each fills whole blocks), then up to 2.1 GB for the prepared view that its first start makes.
+ON_DISK, FIRST_START_BYTES = 1.16, 2.1e9
+
+
+def room_beside(row: dict, cache: Path, keep_gb: float, ui: 'UI') -> None:
+    """Said before the first byte is fetched, and refused when it is not there: the room a runtime needs beside the default one."""
+    where = next(p for p in (cache, *cache.parents) if p.exists())
+    takes, free = (row['runtime_bytes'] * ON_DISK + FIRST_START_BYTES) / 1e9, free_bytes(where) / 1e9
+    if free < takes + keep_gb:
+        raise Told(f"Not enough free disk space for iOS {row['version']} beside iOS {BUILDS[DEFAULT_KEY]['version']}.",
+                   f'It takes about {takes:.0f} GB and leaves {keep_gb:.0f} GB free, and there are {free:.0f} GB on the disk that holds {where}. Nothing was changed.',
+                   Step('gc', '--dry-run', '--free-to', f'{takes + keep_gb + 1:.0f}', hint="what Frostline can give back; then set it up again",
+                        ways=[Step('setup', '--key', row['version'])]))
+    ui.say(f"iOS {row['version']} takes about {takes:.0f} GB on this disk, beside iOS {BUILDS[DEFAULT_KEY]['version']}, which stays the default. {free:.0f} GB are free.")
+
+
+def beside_command(home: str, row: dict, a: argparse.Namespace) -> Step:
+    """The one command that sets a runtime up beside the default on an installed machine (install.sh --runtime)."""
+    if (kits := Path(home).parent.name).endswith('-kits'):   # PREFIX-kits/ID is this kit's own folder: PREFIX is the name that outlives an update
+        home = str(Path(home).parent.with_name(kits.removesuffix('-kits')))
+    return Step('bash', f'{home}/install/install.sh', '--runtime', row['version'],
+                *(['--import-from', str(Path(a.import_from).expanduser().resolve())] if a.import_from else []), *(['--force'] if a.force else []), program='sudo')
+
+
+def roots_work(row: dict, a: argparse.Namespace) -> Told:
+    return Told(f"iOS {row['version']} is not set up on this machine for this kit yet.",
+                'Every account here reads one shared store, and only root writes it. Phones that are up stay up meanwhile.',
+                beside_command(os.environ['FROSTLINE_HOME'], row, a))
+
+
 def data_only(key: str) -> bool:
     """A partial runtime is installed as data only: no derive, no prewarm, the launch generation stays as it is (#1255
     review R4). An opt-in runtime is derived on request, beside the default (machine.json runtimes)."""
@@ -119,6 +187,12 @@ def data_only(key: str) -> bool:
 
 # what setup says of such a runtime before it downloads anything, in --list and at the end
 DATA_ONLY = 'laid down as data, this kit cannot start it yet'
+# the last lines of a setup that worked: an app every machine has, and how one's own goes
+def first_app(runtime: str | bool = '') -> list[str]:
+    """the last lines of a setup: the first phone, on RUNTIME when that is not the default one"""
+    step = Step('up', 'settings', *(('--runtime', str(runtime)) if runtime else ()), hint='for your own simulator build, give the path of its .app in place of settings')
+    said = step.said()
+    return [f"  Next:  {said['next']}", f"  Hint:  {said['hint']}"]
 
 
 def has_manifest(row: dict) -> bool:
@@ -325,7 +399,7 @@ def installer_command() -> str | None:
     home = os.environ.get('FROSTLINE_HOME')
     if not home or os.geteuid() == 0 or str(state_dir()) != STATE_TARGET:
         return None
-    return f'sudo bash {home}/install/install.sh --yes'
+    return shlex.join(['sudo', 'bash', f'{home}/install/install.sh', '--yes'])
 
 
 IMPORT_ONLY = ('this kit takes the iOS runtime only from your own copy: frostline setup --import-from PATH '
@@ -1007,7 +1081,7 @@ def cache_safe(cache: Path) -> None:
     why = why or others_can_write(str(cache), uid)
     if why:
         raise SetupError(f'setup does not trust the cache {cache}: {why}. Another account could have changed what is in it, so it '
-                         f'cannot be repaired in place: remove it (rm -rf {cache}) and run setup again, or pass --cache-dir with '
+                         f'cannot be repaired in place: remove it (rm -rf {shlex.quote(str(cache))}) and run setup again, or pass --cache-dir with '
                          'a new folder that only you can write')
 
 
@@ -1686,6 +1760,43 @@ def derive_with_progress(a, ui, key: str = DEFAULT_KEY):
     return last
 
 
+def derive_beside(a: argparse.Namespace, ui: 'UI') -> dict[str, str]:
+    """The launch inputs of every runtime that is set up beside the default, made again for this kit: the default's derive keeps only those of
+    its own kit, so without this each update would leave `up --runtime` refused. One that fails never stops the update: it is said, and that
+    runtime alone does not start. {setup key: 'derived' or why not}."""
+    cache, done = cache_root(a.cache_dir), {}
+    plain = argparse.Namespace(**dict(vars(a), xctest_platform=None, import_from=None, force=False))   # what this call named is the default's
+    for key, row in set_up_beside(cache):
+        if not derive_stale(key):
+            continue
+        try:
+            derive_with_progress(plain, ui, key)
+            done[key] = 'derived'
+        except SetupError as e:
+            done[key] = str(e)
+            ui.say(f"{ui.mark('warn')} iOS {row['version']} does not start with this kit yet, iOS {BUILDS[DEFAULT_KEY]['version']} does. "
+                   f"Once this is done: {beside_command(os.environ.get('FROSTLINE_HOME', ''), row, plain).said()['next']}")
+    return done
+
+
+# frostline_core.device_budget(uncached=True): a phone without a shared cache takes 2.5 GB and 1.0 stays free. A person's own start asks for as
+# much; the kit's quiet device is asked nothing there, and beside phones that fill the machine its start would cost one of them its memory.
+FIRST_START_RAM_GB = 3.5
+
+
+def free_ram_gb() -> float | None:
+    with contextlib.suppress(OSError, ValueError, StopIteration):
+        return int(next(line for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:')).split()[1]) / 2**20
+    return None
+
+
+def set_up_beside(cache: Path) -> Iterator[tuple[str, dict]]:
+    """The runtimes that are set up here beside the default one and can start a phone (one that is data only cannot)."""
+    for key, row in BUILDS.items():
+        if key != DEFAULT_KEY and not data_only(key) and layer_dir(cache, key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists():
+            yield key, row
+
+
 PROBES = ('Preferences.app',)   # Apple's own Settings app from the user's runtime: a probe that ships no file of ours
 
 
@@ -1771,13 +1882,12 @@ def cache_lines(asked: dict[str, Any] | None) -> list[str]:
     if asked is None or asked.get('state') in ('building', 'queued', 'admitted') or 'skipped' in asked:
         return []
     why = asked.get('note') or asked.get('error') or 'no answer'
-    first, _, then = str(asked.get('next') or 'frostline wait --for cache-ready').partition(', then ')
-    steps = [step.partition('   (')[0] for step in (first, then) if step.startswith('frostline ')]   # a command without its remark
-    remark = first.partition('   (')[2].removesuffix(')')
+    steps = [asked['next'], *(asked.get('or') or ())] if asked.get('next') else [] if asked.get('hint') else ['frostline wait --for cache-ready']
+    remark = asked.get('hint')
     means = ('  Phones work here, but each one starts slower and takes about four times the memory until the shared cache is there.' if asked.get('state') == 'unknown' else
              "  Phones work here, but each one starts slower and takes about four times the memory: the shared cache, one prepared copy of iOS's code for "
              'all phones, is missing.')
-    change = f'  To change it, {first}' + (', then:' if steps else '') if not first.startswith('frostline ') else f'  To change it ({remark}):' if remark else '  To change it:'
+    change = f'  To change it: {remark}' if remark else '  To change it:'
     return [means, f'  Why: {why}', change, *(f'    {step}' for step in steps)]
 
 
@@ -1866,6 +1976,7 @@ def prewarm(a, ui, layer):
                 ui.say(f'  {slow}. Starting it once more')
         out['up'] = {'ok': bool(first.get('ok') or first.get('proved_by')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
+        out['waited_s'] = first.get('waited_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
         out['screenshot'] = first.get('screenshot')
@@ -1873,7 +1984,7 @@ def prewarm(a, ui, layer):
         out['shared_cache'] = r.get('shared_cache')
         if first.get('ok') or first.get('proved_by'):
             if first.get('ok'):
-                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['waited_s'] or out['seconds']), ', on the second try' if slow else ''))
             else:
                 stg.ok(f"your own phone ({first['proved_by']}) started first, and it shows its first screen")
             if (out.get('shared_cache') or {}).get('state') == 'building':
@@ -1897,7 +2008,8 @@ def prewarm(a, ui, layer):
             stg.warn(f"{asked}; no first screen, and not for the kit: {str(out['up']['message']).rstrip('.')}; the first `frostline up` does this work"[:600])
         elif isinstance(first, dict) and first.get('refused'):   # fresh VM 12-15: refused before iOS starts, so every launch is refused the same way
             first_start_failed(f"iOS did not reach the home screen: {first['refused']}")
-            stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (first['refused'], first.get('next')))
+            stg.failed('Settings did not start: %s. Every launch is refused until it is put right: %s' % (
+                first['refused'], '; '.join(str(first[k]) for k in ('next', 'hint') if first.get(k)) or 'frostline doctor'))
         elif first.get('error') == 'timeout':
             first_start_failed(slow, slow=True)
             stg.warn(f"{slow}. The last start: {out['up']['message']}"[:450])
@@ -1905,6 +2017,54 @@ def prewarm(a, ui, layer):
             first_start_failed(f"iOS did not reach the home screen: {out['up']['message'] or 'the launch failed'}")
             stg.warn('no first screen (%s); run frostline doctor: when every row is ok, your apps may still start' % (out['up']['message'] or 'launch failed')[:450])   # 450: a unit's own last words fit (last_diagnostic_line's cap); 120 cut one to "refused: R"
     return out
+
+
+def first_starts_beside(a: argparse.Namespace, ui: 'UI', only: str | None = None) -> dict[str, dict[str, Any]]:
+    """The one-time work of a new kit for each runtime beside the default (or for ONLY), as prewarm() does it for the default: one start of its own
+    Settings. MEASURED 12-23 with iOS 27.2: the next `up --runtime` is ready in 13 s, not in 74, and each one after it in 13 s, not in 20: only a
+    start without saved data keeps the list of iOS's own apps. One that does not come up stops nothing: the first `up --runtime` does the work."""
+    home, kit, cache, done = os.environ.get('FROSTLINE_HOME'), _prewarm_kits()[0], cache_root(a.cache_dir), {}
+    if not home or not kit or a.no_prewarm:
+        return {}
+    marker = _prewarm_core()[0].with_name('prewarm-beside.json')
+    try:
+        noted = dict(json.loads(marker.read_text()))
+    except (OSError, ValueError, TypeError):
+        noted = {}
+    for key, row in set_up_beside(cache):
+        app = layer_dir(cache, key) / 'RuntimeRoot/Applications' / PROBES[0]
+        if (only and key != only) or (noted.get(key) == kit and not a.force) or derive_stale(key) or not (app / 'Info.plist').is_file():
+            continue
+        with ui.stage(f"First launch of iOS {row['version']} (Settings)", expect=80) as stg:
+            stg.note('one-time work of this kit: its view of iOS, and the list of the apps iOS has')
+            later = f"The first `frostline up --runtime {row['version']}` does this work"
+            free = free_ram_gb()
+            if free is not None and free < FIRST_START_RAM_GB:
+                done[key] = {'skipped': f'only {free:.1f} GB of memory is free and this start needs about {FIRST_START_RAM_GB} GB'}
+                stg.warn(f"{done[key]['skipped']}. {later}")
+                continue
+            argv = [sys.executable, '-B', f'{home}/stack/tools/frostline.py', '_prewarm', '--app', str(app), '--runtime', key, '--cache', 'off']
+            t = time.monotonic()
+            # on the device that the kit keeps for its own quiet starts (frostline_core.LS_DEVICE): a start without a device wants the whole
+            # machine, and phones may be up here (MEASURED 12-23: with one up this start was refused after 30 s)
+            env = dict(os.environ, FROSTLINE_OUTPUT='json', FROSTLINE_DEVICE='bgls')
+            p = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
+            try:
+                r: dict[str, Any] = json.loads(p.stdout.strip().splitlines()[-1])
+            except (ValueError, IndexError):
+                r = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+            first = (r.get('apps') or [{}])[0]
+            why = first.get('message') or r.get('message') or 'it did not come up'
+            done[key] = {'up': {'ok': bool(first.get('ok')), 'message': None if first.get('ok') else why}, 'first_frame_s': first.get('first_frame_s'),
+                         'seconds': round(time.monotonic() - t, 1)}
+            if first.get('ok'):
+                stg.ok(f"Settings reached its first screen in {_ht(first.get('first_frame_s') or done[key]['seconds'])}")
+                noted[key] = kit
+                with contextlib.suppress(OSError):
+                    marker.write_text(json.dumps(noted) + '\n')
+            else:
+                stg.warn(f"{why.rstrip('.')}. {later}"[:450])
+    return done
 
 
 # ------------------------------------------------------------------------------------------- export / import (canon4.24)
@@ -2201,7 +2361,7 @@ def run_import(a, ui):
         layer_root_private(rt)
         if layer_dir(cache, key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}
@@ -2443,7 +2603,7 @@ def run_import_image(a, ui):
         layer_root_private(rt)
         if final.exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
-                             % (row['version'], src))
+                             % (row['version'], shlex.quote(str(src))))
         t_start = time.monotonic()
         sampler = DiskSampler(cache)
         timings = {}
@@ -2658,55 +2818,60 @@ def status(a):
     return out
 
 
-ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voice; every error names the next command.
+INSTALLER = '/opt/frostline/install/install.sh'
+XCODE_HINT = ("give the installer's option --xctest-platform the path of an Xcode.app that was copied from a Mac (26.6 or later), as root")
+ERRORS = (   # SetupError text -> (what, why, next step; {cache} in its hint is the cache folder). COPY.md has the voice; every error names a way on.
     ('set up by root, in the shared store', "On this installed box, the installer sets up the iOS runtime.", None,
-     'sudo bash /opt/frostline/install/install.sh --yes --import FILE   (or --import-from PATH; with neither it downloads)'),
+     Step('bash', INSTALLER, '--yes', program='sudo', hint='it downloads the runtime; with --import and a file, or --import-from and a path, it takes yours')),
     ('does not trust the cache', 'Setup does not trust this cache: another account can change it.', None,
-     'rm -rf {cache}   (then frostline setup), or frostline setup --cache-dir DIR with a new folder only you can write'),
+     Step(hint='remove {cache} and run setup again, or give setup --cache-dir a new folder that only you can write')),
     # canon4.24: --import refusals (before 'sha256' and 'needs ': the export's own words)
-    ('the export', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
-    ('export file', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
-    ('zstd is missing', 'zstd is not installed.', None, 'sudo apt-get install zstd'),
+    ('the export', "That export file can't be used here.", None, Step('setup', hint='it downloads from Apple instead')),
+    ('export file', "That export file can't be used here.", None, Step('setup', hint='it downloads from Apple instead')),
+    ('zstd is missing', 'zstd is not installed.', None, Step('apt-get', 'install', 'zstd', program='sudo')),
     # canon4.26: runtime images
-    ('mksquashfs is missing', 'squashfs-tools is not installed.', None, 'sudo apt-get install squashfs-tools'),
+    ('mksquashfs is missing', 'squashfs-tools is not installed.', None, Step('apt-get', 'install', 'squashfs-tools', program='sudo')),
     ('not the one this kit pins', "That runtime image can't be used here.", None,
-     'frostline setup --export-image FILE on a set-up machine with this kit, or: frostline setup'),
-    ('pins no runtime image', 'This kit has no runtime image pin.', None, 'frostline setup   (download from Apple instead)'),
-    ('mount helper refused', 'The runtime image could not be mounted.', None, 'frostline doctor'),
-    ('nothing to export', 'There is no runtime to export on this machine.', None, 'frostline setup'),
+     Step('setup', hint='or make the image with setup --export-image on a set-up machine with this kit')),
+    ('pins no runtime image', 'This kit has no runtime image pin.', None, Step('setup', hint='it downloads from Apple instead')),
+    ('mount helper refused', 'The runtime image could not be mounted.', None, Step('doctor')),
+    ('nothing to export', 'There is no runtime to export on this machine.', None, Step('setup')),
     # lab 4 L4-0189: a path with no simulator platform inside (before 'needs ')
     ('holds no iPhoneSimulator platform', "That folder isn't an Xcode with the iOS simulator platform.", None,
-     'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/Xcode.app   (Xcode 26.6 or later, copied from a Mac)'),
+     Step('setup', '--help', hint=XCODE_HINT)),
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
-     None, 'sudo bash /opt/frostline/install/install.sh --yes --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
+     None, Step('setup', '--help', hint=XCODE_HINT)),
     ('this kit takes the iOS runtime only', 'This kit sets up the iOS runtime only from your own copy.', None,
-     'frostline setup --import-from PATH   (docs/install.md "Bring your own runtime" has the Mac steps)'),
+     Step('setup', '--help', hint='setup --import-from takes your own copy; docs/install.md "Bring your own runtime" has the Mac steps')),
     ('differs from the iOS', "Your runtime copy isn't the one this kit was tested with.", None,
-     'frostline setup --force --import-from PATH   (copy it again from Apple\'s .dmg, or with tar)'),
+     Step('setup', '--help', hint="copy it again from Apple's .dmg, or with tar; then setup --force --import-from takes the new copy")),
     ('could not prepare pinned setup tool', "A pinned setup tool couldn't be prepared.", None,
-     'frostline setup --tools-dir DIR   (for offline setup, see the tool path above)'),
-    ('needs ', 'Not enough free disk space.', None, 'df -h {cache}   (free some space, or: frostline setup --cache-dir /bigger/disk)'),
+     Step('setup', '--help', hint='for a setup without the network, --tools-dir takes the folder with the tool; the message has its path')),
+    ('needs ', 'Not enough free disk space.', None, Step('-h', program='df', hint='free some space on the disk of {cache}, or give setup --cache-dir a folder on a bigger one')),
     ('sha256', "The download didn't match Apple's published checksum.",
-     'Nothing was installed. This is usually a damaged transfer.', 'frostline setup --force'),
+     'Nothing was installed. This is usually a damaged transfer.', Step('setup', '--force')),
     ('another frostline setup holds', 'Another frostline setup is already running.', None,
-     'wait for it to finish (frostline setup --status)'),
+     Step('setup', '--status', hint='wait for it to finish')),
     ('verification failed', "Some unpacked files didn't match Apple's manifest.",
-     'Nothing was installed. The details are in the log.', 'frostline setup --force'),
-    ('derive failed', "Preparing this machine's launch inputs failed.", None, 'sudo bash /opt/frostline/install/install.sh --yes   (plus --xctest-platform DIR for XCTest)'),
-    ('not pinned', 'That iOS build is not one this kit knows.', None, 'frostline setup --list'),
+     'Nothing was installed. The details are in the log.', Step('setup', '--force')),
+    ('derive failed', "Preparing this machine's launch inputs failed.", None,
+     Step('bash', INSTALLER, '--yes', program='sudo', hint='with --xctest-platform and its folder for XCTest')),
+    ('not pinned', 'That iOS build is not one this kit knows.', None, Step('setup', '--list')),
 )
 
 
-def explain(msg, cache):
+def explain(msg: str, cache: object) -> tuple[str, str | None, dict[str, Any]]:
+    """(what, why, the next step's next, hint and or) for a SetupError"""
     rows = ERRORS
     if (HERE / 'frostline_fetch.py').is_file():   # the download kit: the download route's own messages first
         import frostline_fetch
         rows = frostline_fetch.ERRORS + ERRORS
-    for needle, what, why, nxt in rows:
+    for needle, what, why, step in rows:
         if needle in msg:
-            return what, why or msg, nxt.format(cache=cache)
-    return 'Setup stopped: ' + msg, None, 'frostline setup -v   (then: frostline doctor)'
+            said = step.said()
+            return what, why or msg, {**said, **({'hint': said['hint'].replace('{cache}', str(cache))} if 'hint' in said else {})}
+    return 'Setup stopped: ' + msg, None, {**Step('setup', '-v', ways=[Step('doctor')]).said()}
 
 
 def state_dir():
@@ -2759,7 +2924,7 @@ def refresh_base_layer_custody():
     spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
     bl_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bl_mod)
-    mods = blc.custody_modules(bl_mod, launch_module)   # #1255 review R6: the identity the custody writer stores
+    mods = blc.custody_modules(bl_mod, launch_module, rb_path)   # #1255 review R6: the identity the custody writer stores
     try:
         rec = blc._load(cpath) if cpath.is_file() else None
     except (OSError, EOFError, ValueError, TypeError):
@@ -2809,7 +2974,7 @@ def main(argv=None):
                '  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n')
     ap.add_argument('--build', help=argparse.SUPPRESS)   # omitted: the descriptor default (#1255 review R5)
     ap.add_argument('--arch', help=argparse.SUPPRESS)
-    ap.add_argument('--key', choices=sorted(BUILDS), help=argparse.SUPPRESS)
+    ap.add_argument('--key', metavar='VERSION', help=argparse.SUPPRESS)   # a runtime beside the default: its version, build or setup key (runtime_named)
     ap.add_argument('--cache-dir', help='where the runtime lives (default $FROSTLINE_STATE/cache on an installed box)')
     ap.add_argument('--tools-dir', help=argparse.SUPPRESS)
     ap.add_argument('--import-from', help='an existing runtime: .simruntime, RuntimeRoot or an Xcode .dmg (no download)')
@@ -2863,11 +3028,13 @@ def main(argv=None):
     except OSError:
         ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, out=out)
     try:
+        if a.key is not None:
+            a.key = runtime_named(a.key)
         if a.list:
             res = list_rows()
             ui.result(res, ['%s  iOS %s (%s) %s · %s%s%s' % (k, v['version'], v['build'], v['arch'],
                                                          '%s download' % _hb(v['archive_bytes']) if v['archive_bytes'] else 'import only',
-                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v.get('note') or v['status'], k),
+                                                                     '' if v['status'] == 'complete' else ' · %s: --key %s' % (v.get('note') or v['status'], v['version']),
                                                                      '' if v['available'] else ' · not in this kit')
                             for k, v in res.items()])
             return 0
@@ -2881,7 +3048,8 @@ def main(argv=None):
                     if e.get('verified'):
                         lines.append('  checked %s entries%s' % ('{:,}'.format(e['verified']['entries']), ', every file re-hashed' if e['verified']['deep'] else ''))
                 elif e.get('in_progress_stage'):
-                    lines.append('%s iOS %s: setup stopped during "%s". Run frostline setup to continue.' % (ui.mark('warn'), BUILDS[k]['version'], e['in_progress_stage']))
+                    lines.append('%s iOS %s: setup stopped during "%s". Run frostline setup%s to continue.' % (
+                        ui.mark('warn'), BUILDS[k]['version'], e['in_progress_stage'], '' if k == DEFAULT_KEY else ' --key ' + BUILDS[k]['version']))
                 elif e.get('old_folder'):
                     lines.append(f"{ui.mark('warn')} iOS {BUILDS[k]['version']} lies where an earlier Frostline put it, and this one cannot use it there. "
                                  f"Run: frostline setup --key {k}, then remove {e['old_folder']}")
@@ -2933,13 +3101,24 @@ def main(argv=None):
         if a.derive:
             if data_only(key := select(a)[0]):
                 raise SetupError(f'{key} is a partial runtime: data only, the kit derives no launch inputs for it')
+            if key != DEFAULT_KEY and installer_command():
+                raise roots_work(BUILDS[key], a)
             res = derive_with_progress(a, ui, key)
+            if key == DEFAULT_KEY and (others := derive_beside(a, ui)):
+                res['beside'] = others
             res['views_gc'] = gc_views_after_derive(res)   # canon4.34
             res['base_layer_custody'] = refresh_base_layer_custody()
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = select(a)
         installed = layer_dir(cache, key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
+        beside = key != DEFAULT_KEY   # a runtime somebody asked for by name, set up beside the default one
+        if beside and not installed and not a.import_state:
+            require_available(row)
+            if not (cache / 'work' / key / 'state.json').exists():   # one that goes on where it stopped has part of its room already
+                room_beside(row, cache, a.min_free_gb, ui)
+        if beside and installer_command() and (not installed or a.force or (not data_only(key) and derive_stale(key))) and not (a.import_state or a.import_image):
+            raise roots_work(row, a)
         if (not installed or a.force or a.import_state or a.import_from) and not a.import_image and (installer := installer_command()):
             raise SetupError(f'on this installed box the iOS runtime is set up by root, in the shared store every account reads: run {installer} '
                              '--import FILE (a frostline setup --export file), --import-from PATH (the runtime you got from Apple), or neither to download it')
@@ -2951,7 +3130,7 @@ def main(argv=None):
         if partial and (not installed or a.force):   # before the first byte is fetched, also where the intro is not shown (--json)
             ui.say(f"{ui.mark('warn')} iOS {row['version']} is only {DATA_ONLY}. For a runtime that starts apps: frostline setup")
         if not installed and not a.import_from and not a.import_state and not a.import_image and row['download']:
-            ui.intro(f"{'This gets' if partial else 'Frostline needs'} Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
+            ui.intro(f"{'This gets' if beside else 'Frostline needs'} Apple's iOS {row['version']} simulator runtime ({_hb(row['archive_bytes'])}). It comes straight from Apple, anonymously:\n"
                      f"no Apple ID, nothing uploaded. Every file is checked {'against a pinned manifest' if has_manifest(row) else 'by its pinned fingerprint'}.")
         if a.import_image:   # canon4.26: a kit-pinned runtime image (SETUP.md)
             prov = run_import_image(a, ui)
@@ -2983,6 +3162,8 @@ def main(argv=None):
         else:
             res['derive'] = derive_with_progress(a, ui, key) if (not prov.get('already') or a.force or derive_stale(key)) \
                 else {'skipped': 'already derived'}
+            if not beside and 'skipped' not in res['derive'] and (others := derive_beside(a, ui)):
+                res['beside'] = others
             res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
         if LAB2_VERIFY.get('run'):
             with ui.stage('Check the sealed runtime', expect=60) as stg:
@@ -3009,11 +3190,14 @@ def main(argv=None):
         # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)
         _, core_now, core_last = _prewarm_core()
         kit_now, kits_done = _prewarm_kits()
-        res['prewarm'] = {'skipped': STATUS[key] + ' runtime: not prewarmed'} if STATUS[key] != 'complete' else \
+        res['prewarm'] = {'skipped': STATUS[key] + ' runtime: not prewarmed'} if partial else \
+            first_starts_beside(a, ui, key).get(key) or {'skipped': 'not needed'} if beside else \
             prewarm(a, ui, prov.get('path') or str(layer_dir(cache, key))) if not prov.get('already') or a.force or \
             (core_now and core_now != core_last) or (kit_now and kit_now not in kits_done) else {'skipped': 'already set up'}
         if (res['prewarm'] or {}).get('skipped') == 'already set up':
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(layer_dir(cache, key)))   # canon4.24 (lab 3 v52)
+        if not beside and (res['prewarm'].get('up') or {}).get('ok', True) and (others := first_starts_beside(a, ui)):
+            res['prewarm_beside'] = others   # an update: each runtime that somebody set up beside the default is made ready with it
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
         prewarmed: dict[str, Any] = res['prewarm'] or {}
@@ -3026,7 +3210,7 @@ def main(argv=None):
                                             ('.' if uncached else '. Nothing to do.') if first.get('skipped') else
                                             ': first launch checked' if isinstance(up, dict) and up.get('ok') else ', but its first launch did not come up')]
             human += uncached
-            human += [] if partial else ['  Next: frostline up ./MyApp.app     (no app handy? frostline up settings)']
+            human += [] if partial else first_app(beside and row['version'])
         else:
             human = ['', '%s iOS %s is %s  %s' % (ui.mark('ok'), row['version'], DATA_ONLY if partial else 'ready',
                                                   ui.c('2', '(%s)' % U.human_time(res['seconds']))),
@@ -3035,17 +3219,14 @@ def main(argv=None):
             if shot:
                 human.append('  First screen: %s' % shot)
             human += uncached
-            human += [] if partial else [
-                '', '  Next:  frostline up ./MyApp.app         %s' % ui.c('2', 'install your simulator build and launch it'),
-                '         frostline up settings        %s' % ui.c('2', 'no app handy? open iOS Settings')]
+            human += [] if partial else ['', *first_app(beside and row['version'])]
         ui.result(res, human)
         return 0
     except SetupError as e:
-        what, why, nxt = explain(str(e), cache)
-        ui.fail(what, why, nxt)
+        ui.fail(*(e.args if isinstance(e, Told) else explain(str(e), cache)))
         return 2
     except KeyboardInterrupt:
-        ui.fail('Setup stopped (Ctrl-C).', 'Progress is kept.', 'frostline setup', log=False)
+        ui.fail('Setup stopped (Ctrl-C).', 'Progress is kept.', {**Step('setup').said()}, log=False)
         return 130
 
 

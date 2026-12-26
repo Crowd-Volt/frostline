@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,6 +13,8 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
+
+import frostline_errors as ERR
 
 from . import up_plan as plan
 from .host import Host
@@ -32,6 +35,27 @@ def _complete_failed_take(
     summary = {"frames": 0, "kept": 0, "failure": failure, **details}
     (out / "summary.json").write_text(json.dumps(redact(summary), indent=1))
     REC.complete_identity(out)
+
+
+def _ended_at_start(said: str, code: int) -> tuple[str, str, dict[str, ERR.Step]]:
+    """Why a detached recorder ended at its start: class, words and next step, from what it printed (SAID, the take's recorder.json)
+    and its exit CODE. Its own answer is a JSON line; its start check and the interpreter print a plain one."""
+    lines = [line.strip() for line in said.splitlines() if line.strip()]
+    for line in reversed(lines):
+        try:
+            answer = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(answer, dict) and answer.get("message"):
+            kind, following = answer.get("error"), ERR.step_of(answer)
+            return (
+                kind if kind in ERR.ERROR_CLASSES else "capture-start",
+                str(answer["message"]),
+                {"next": following} if following else {},
+            )
+    how = f"signal {-code}" if code < 0 else f"exit {code}"
+    words = lines[-1][-300:] if lines else "it printed nothing"
+    return "capture-start", f"the recorder ended at its start ({how}): {words}", {}
 
 
 def record(
@@ -151,7 +175,9 @@ def _record(
             raise host.Fail(
                 "usage",
                 str(e),
-                next="frostline record DIR --background   (without --owner)",
+                next=host.ERR.Step(
+                    hint="repeat the call without --owner: --background alone keeps the take until --stop"
+                ),
             ) from e
     s = session if session is not None else host.live_session()
     a.seconds = host.dur(duration, "--seconds", "s", n=host.session_time_scale(s))
@@ -236,15 +262,15 @@ def _record(
         needed = copies * a.max_mb + REC.DISK_RESERVE_MB
         if free < needed:
             budget = "--max-mb" if copies == 1 else f"{copies} × --max-mb"
-            next_hint = (
-                "frostline gc --dry-run, or a smaller --max-mb, or another directory"
-            )
+            smaller = "or record again with a smaller --max-mb or into another folder"
             if native_rate and (path == scratch or (path == out and copies == 2)):
-                next_hint = "frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2"
+                smaller = "it counts the raw frames of a killed native take too; or record again with a smaller --max-mb or --scale 2"
             raise host.Fail(
                 "disk",
                 f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
-                next=next_hint,
+                next=host.ERR.Step(
+                    "gc", "--dry-run", hint=f"what can be removed; {smaller}"
+                ),
             )
     if (
         a.video and not REC.ffmpeg()
@@ -264,7 +290,9 @@ def _record(
             "permission",
             f"cannot write the recording into {out} (permission denied)",
             path=str(out),
-            next="frostline record /tmp/take ...   (a directory you and Frostline can both write)",
+            next=host.ERR.Step(
+                hint="record into a folder that you and Frostline can both write, for example /tmp/take"
+            ),
         ) from None
     if (
         a.background
@@ -281,6 +309,19 @@ def _record(
         argv = [*cli, *entry, "_record-capture", "run", "--argv", json.dumps(words)]
         import frostline_guard as G
 
+        if lost := G.lost_groups():  # the recorder would refuse itself (worker_problem)
+            raise host.Fail(
+                "permission",
+                "the recorder cannot start: your account was taken out of a group while Frostline's service ran, and the service "
+                f"still holds it (group {', '.join(map(str, lost))})",
+                next=host.ERR.Step(
+                    "--user",
+                    "restart",
+                    "frostline-core",
+                    program="systemctl",
+                    hint="your devices stay up; then record again",
+                ),
+            )
         worker_env = G.worker_env(  # a worker of its own: dumpable, holding only its take (frostline_guard)
             "record",
             dict(
@@ -323,20 +364,23 @@ def _record(
             ):
                 break
             time.sleep(0.05)
+        # it ended already: a short take is whole (exit 0), else the reason is in what it printed and nowhere else
+        if code := p.poll():
+            said = (out / "recorder.json").read_text(errors="replace")
+            kind, message, extra = _ended_at_start(said, code)
+            raise host.Fail(kind, message, **extra)
         if crop and not (out / "capture-ready").exists():
             raise host.Fail(
                 "capture-start",
                 "region recorder did not become ready; stop this take to collect any evidence",
             )
         return {
-            "ok": p.poll() is None,
+            "ok": True,
             "pid": p.pid,
             "out": str(out),
-            "stop": f"frostline record --stop {out}",
-            "status": f"frostline record --status {out}   (frames written, last present age; also {out}/live.json)",
-            "error": None
-            if p.poll() is None
-            else (out / "recorder.json").read_text()[-300:],
+            "stop": f"frostline record --stop {shlex.quote(str(out))}",
+            "status": f"frostline record --status {shlex.quote(str(out))}   (frames written, last present age; also {out}/live.json)",
+            "error": None,
         }
     try:
         with (out / "recorder.pid").open("x") as pid_file:
@@ -370,7 +414,9 @@ def _record(
             raise host.Fail(
                 "usage",
                 "--region is not supported with --native",
-                next="frostline record DIR --native --seconds 5",
+                next=host.ERR.Step(
+                    hint="repeat the call without --region: a native take is the whole screen"
+                ),
             )
         # SEC-2525 A1: DisplayHost (inside the guest's Landlock domain) writes the take in <write root>/native, which the launch makes and
         # grants (R/tmp no longer is); the recorder reaches it only by descriptor (frostline_record.TakeDir)
@@ -511,19 +557,21 @@ def _record(
     except REC.NoFirstFrame as e:
         kind = "no-first-frame"
         message = str(e)
-        next_hint = host.NEXT_BY_KIND[kind]
+        step = host.NEXT_BY_KIND[kind]
         _complete_failed_take(
             out,
             host,
             redact,
-            {"kind": kind, "message": message, "next": next_hint},
+            {"kind": kind, "message": message, **step.said(host.DEVICE)},
         )
-        raise host.Fail(kind, message, next=next_hint) from e
+        raise host.Fail(kind, message, next=step) from e
     except REC.NativeUnsupported as e:
         raise host.Fail(
             "unsupported",
             str(e),
-            next="frostline update   (record --native needs a kit with the native recorder, #678)",
+            next=host.ERR.update_step(
+                "record --native needs a kit with the native recorder; without --native this kit records too"
+            ),
         ) from e
     finally:
         host.signal.signal(host.signal.SIGTERM, old)
@@ -582,7 +630,9 @@ def _record(
             summ["why"] = (
                 "ffmpeg is not installed. The frames and frames.ffconcat are kept. To encode video.mp4, install ffmpeg."
             )
-            summ["next"] = host.FFMPEG_INSTALL
+            summ.update(
+                host.ERR.Step("apt", "install", "ffmpeg", program="sudo").said()
+            )
         (out / "summary.json").write_text(json.dumps(redact(summ), indent=1))
     elif a.scale not in ("native", str(summ["scale"])):
         summ["scale_note"] = (
@@ -603,8 +653,8 @@ def _record(
             ok=False,
             error=failure["kind"],
             message=failure["message"],
-            next=host.NEXT_BY_KIND[failure["kind"]],
             out=str(out),
+            **host.NEXT_BY_KIND[failure["kind"]].said(host.DEVICE),
         )
     return dict(
         summ,

@@ -110,7 +110,11 @@ func clearFolder(path string) error {
 	return nil
 }
 
-// replaceTree puts a copy of src at dst, whole: a reader sees the old tree or the new one.
+// replaceTries is how often replaceTree gives way to another push that puts its app at the same path.
+const replaceTries = 100
+
+// replaceTree puts a copy of src at dst, whole: a reader sees the old tree or the new one. Another push (of another project, or under
+// another name: they share no lock) may write the same dst in the same moment: each puts a whole tree there, and the last one stays.
 func replaceTree(src, dst string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil { //nolint:gosec // the caller's output folder
 		return fmt.Errorf("rn push: %w", err)
@@ -125,10 +129,15 @@ func replaceTree(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err = os.Rename(dst, filepath.Join(hold, "old")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("rn push: %w", err)
+	for try := range replaceTries {
+		if err = os.Rename(dst, filepath.Join(hold, fmt.Sprintf("old%d", try))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err = os.Rename(fresh, dst); err == nil || !errors.Is(err, fs.ErrExist) { // ErrExist: the other push put its own there since
+			break
+		}
 	}
-	if err = os.Rename(fresh, dst); err != nil {
+	if err != nil {
 		return fmt.Errorf("rn push: %w", err)
 	}
 	return nil

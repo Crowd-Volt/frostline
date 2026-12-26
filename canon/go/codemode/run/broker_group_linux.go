@@ -86,7 +86,7 @@ func (b *Broker) lockMember(ctx context.Context, name string) map[string]any {
 		return nil
 	}
 	if refused, ok := b.opts.Caller.Call(ctx, []string{"--json", "--device", name, "status"}, CallOptions{MaxSeconds: custodyProbeS}).(map[string]any); ok && refused["error"] == "permission" {
-		return merged(map[string]any{"ok": false}, pick(refused, "error", "message", "refused_by", "next"))
+		return merged(map[string]any{"ok": false}, pick(refused, append(wayKeys(), "error", "message", "refused_by")...))
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

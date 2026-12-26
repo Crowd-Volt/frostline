@@ -229,7 +229,7 @@ func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.Dev
 	}
 	command := exec.CommandContext(ctx, app.self(), serverArgv...) // #nosec G204 -- the front starts its own MCP server
 	selfcall.Bound(command)
-	command.Stderr = app.stderr
+	command.Stderr = selfcall.Stream(app.stderr)
 	command.Env = serverEnv
 	command.Stdin = strings.NewReader(request.JSON(codemode.JSONStyle{Compact: true}) + "\n")
 	var stdout bytes.Buffer

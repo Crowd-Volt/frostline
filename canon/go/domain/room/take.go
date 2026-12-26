@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 )
 
 // TakeAsk is what a recording call says about how big its take can get, read from its arguments by the verb.
@@ -154,17 +155,18 @@ func (t *HeldTake) stopFrees() Usage {
 	return t.Coming.Minus(TarReserve(kept.Bytes, kept.Inodes, 0))
 }
 
-func (t *HeldTake) flag() string {
+// stop is the call that ends the take and hands it over. A take on the account's default device is stopped by a call that names none.
+func (t *HeldTake) stop() nextstep.Step {
 	if t.Device == "" {
-		return ""
+		return nextstep.Frostline("record", "--stop", t.Out)
 	}
-	return " --device " + t.Device
+	return nextstep.Frostline("--device", t.Device, "record", "--stop", t.Out)
 }
 
-// takesNext names the recordings that hold the most, and the command that frees the most of it: the stop of one that still records, or
-// the next start of a device, which removes the recordings of its last session (removes is then true, and the words say so). size is a
-// use in the unit that ran out, and shown its words.
-func takesNext(takes []HeldTake, size func(Usage) uint64, shown func(Usage) string) (named, next string, removes bool) {
+// freeTakes names the recordings that hold the most, and the way to free the most of it: the stop of one that still records, or the next
+// start of a device, which removes the recordings of its last session (removes is then true). That start ends what runs there now, which may
+// be another agent's, so it is said in words and is no command. size is a use in the unit that ran out, and shown its words.
+func freeTakes(takes []HeldTake, size func(Usage) uint64, shown func(Usage) string) (named string, step nextstep.Step, removes bool) {
 	sorted := slices.Clone(takes)
 	slices.SortStableFunc(sorted, func(a, b HeldTake) int { return cmp.Compare(size(b.Use), size(a.Use)) })
 	names := make([]string, 0, savedShown)
@@ -201,11 +203,14 @@ func takesNext(takes []HeldTake, size func(Usage) uint64, shown func(Usage) stri
 	}
 	switch {
 	case size(stopped) != 0 && size(stopped) >= size(started):
-		return named, fmt.Sprintf("frostline record --stop %s%s   (it ends the recording, hands it to you and frees about %s)",
-			lifecycle.ShellQuote(stop.Out), stop.flag(), shown(stopped)), false
+		return named, stop.stop().Hint("it ends the recording, hands it to you and frees about " + shown(stopped)), false
 	case size(started) != 0:
-		return named, fmt.Sprintf("frostline down%s, then frostline up APP%s   (frees %s: a device's next start removes the recordings of its "+
-			"last session, so first run frostline record --stop DIR for the ones you still need)", start.flag(), start.flag(), shown(started)), true
+		on := "your default device"
+		if start.Device != "" {
+			on = "device " + start.Device
+		}
+		return named, nextstep.Frostline("device", "list").Hint("the next start of " + on + " removes the recordings of its last session and frees " +
+			shown(started) + ": first collect the ones you still need with `record --stop`, then stop it and start it again when nobody works on it"), true
 	}
-	return named, "wait for your recordings in progress to end, then repeat", false
+	return named, nextstep.Words("wait for your recordings in progress to end, then repeat"), false
 }

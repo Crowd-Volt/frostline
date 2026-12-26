@@ -256,6 +256,9 @@ class NsdTick(unittest.TestCase):
 
         self.N = frostline_nsd
         self.none = os.path.join(tempfile.gettempdir(), "no-such-frostline-file")
+        copy = mock.patch.object(self.N, "RESOLVER_COPY", self.none)
+        copy.start()
+        self.addCleanup(copy.stop)
 
     def paths(self, cg: str, hist: str, slots: str) -> contextlib.ExitStack:
         stack = contextlib.ExitStack()
@@ -339,6 +342,8 @@ class NsdTick(unittest.TestCase):
             mock.patch.object(ARB, "reconcile", side_effect=OSError("apply_slice")),
             mock.patch.object(ARB, "pressure_due", return_value=True),
             mock.patch.object(ARB, "pressure_sweep") as sweep,
+            mock.patch.object(self.N, "guard_forwards"),
+            mock.patch.object(self.N, "keep_table"),
             contextlib.redirect_stderr(io.StringIO()) as err,
         ):
             self.N.tick_work(now=lambda: T0)
@@ -385,6 +390,7 @@ class NsdTick(unittest.TestCase):
                 self.paths(cg, hist, slots),
                 mock.patch.object(ARB, "reconcile"),
                 mock.patch.object(self.N, "forwards_guarded", return_value=False),
+                mock.patch.object(self.N, "keep_table"),
             ):  # box first: it sets paths too
                 write_slice(cg, T.ME, ev=1)
                 self.assertTrue(self.N.tick_due(now=lambda: T0))

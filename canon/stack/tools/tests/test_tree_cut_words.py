@@ -47,8 +47,9 @@ class Words(unittest.TestCase):
         self.assertIn("its 43 nodes are here", cut["note"])
         self.assertIn("may still be incomplete", cut["note"])
         self.assertIn("search this same cut list", cut["note"])
-        self.assertIn("look --out PATH", cut["next"])
-        self.assertIn("look lists only what is on screen", cut["next"])
+        said = cut["next"].said()
+        self.assertEqual(said["next"], "frostline look --out frostline-screen.png")
+        self.assertIn("look lists only what is on screen", said["hint"])
 
     def test_an_older_observer_says_the_frontmost_layer_may_be_missing(self) -> None:
         cut = H.tree_cut({"truncated": True})

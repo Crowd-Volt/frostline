@@ -433,7 +433,8 @@ func TestAKitWithoutTheViewOrItsCanvasKitIsRefused(t *testing.T) {
 		t.Fatalf("no CanvasKit: %v", err)
 	}
 	e.Kit = t.TempDir()
-	if _, err := Run(ctx, &Options{NoScene: true}, e); !errors.As(err, &refusal) || refusal.Next != "frostline update" {
+	if _, err := Run(ctx, &Options{NoScene: true}, e); !errors.As(err, &refusal) || refusal.Next.Said("").Next != "frostline update" ||
+		refusal.Next.Said("").Hint != "a person decides this" {
 		t.Fatalf("no live.py: %v", err)
 	}
 	if units.starts != 0 {
@@ -491,7 +492,7 @@ func TestALinkIsShownOnlyForAPortTheUnitsOwnProcessHolds(t *testing.T) {
 	if !errors.As(err, &refusal) || link.URL != "" || !strings.Contains(refusal.Message, "another process") {
 		t.Fatalf("a port held by another process: a link on %q, %v; want a refusal and no link", link.Listen, err)
 	}
-	if strings.Contains(refusal.Message+refusal.Next, strings.Repeat("s", 24)) {
+	if strings.Contains(refusal.Message+strings.Join(refusal.Next.Said("").Lines(), " "), strings.Repeat("s", 24)) {
 		t.Fatal("the refusal holds the token")
 	}
 	held := squatted(t, os.Getpid(), squatter.Addr().String()) // this test's process holds the listener

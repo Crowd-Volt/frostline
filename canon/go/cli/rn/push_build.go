@@ -14,6 +14,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"frostline/cli/selfcall"
 )
 
 const (
@@ -99,7 +101,8 @@ func (b *builder) build(ctx context.Context) error {
 func (b *builder) run(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // the project's exporter and compiler
 	cmd.Dir, cmd.Env = b.o.project, append(os.Environ(), "NODE_ENV=production")
-	cmd.Stdout, cmd.Stderr = b.env.IO.Stderr, b.env.IO.Stderr
+	out := selfcall.Stream(b.env.IO.Stderr)
+	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Run(); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {

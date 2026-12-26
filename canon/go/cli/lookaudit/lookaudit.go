@@ -15,19 +15,18 @@ import (
 
 	"frostline/cli/lookcall"
 	"frostline/cli/lookdiff"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/schema"
 )
-
-const helpNext = "frostline help look"
 
 // Handles lists the arguments of look an audit consumes.
 func Handles() []string { return []string{"audit"} }
 
 type report struct {
 	// Unchecked says why a part of the screen was not checked; an audit with one does not pass.
-	Unchecked string `json:"unchecked,omitempty"`
-	next      string // what to do about it
+	Unchecked string        `json:"unchecked,omitempty"`
+	next      nextstep.Step // what to do about it
 	unseen    []Unmeasured
 	Findings  []Finding `json:"findings"`
 	// Unmeasured are the first of the texts and controls whose contrast or size could not be measured. They are no findings.
@@ -93,7 +92,7 @@ func take(ctx context.Context, args schema.RawArgs, front *lookcall.Front) (*loo
 	picture, err := lookdiff.DecodePNG(data)
 	if err != nil {
 		return nil, &lookcall.Failure{Kind: lookcall.NoScreen, Message: fmt.Sprintf("the screen's PNG cannot be read (%d bytes): %v", len(data), err),
-			Next: "frostline look --out PATH --scale native", Code: 125}
+			Next: nextstep.Frostline("look", "--audit").Hint("again: the picture is taken anew"), Code: 125}
 	}
 	return picture, nil
 }
@@ -121,14 +120,14 @@ func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, befor
 	}
 	var seen labels
 	if err := json.Unmarshal(reply, &seen); err != nil {
-		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: "frostline look --all-labels --json", Code: 125}
+		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the look cannot be read: " + err.Error(), Next: nextstep.Frostline("look", "--all-labels", "--json"), Code: 125}
 	}
 	if reply, problem = lookcall.Look(ctx, front, args, Handles(), &schema.LookArgs{Raw: &yes}); problem != nil {
 		return &screen{}, problem
 	}
 	var all tree
 	if err := json.Unmarshal(reply, &all); err != nil || all.Screen[0] <= 0 || all.Screen[1] <= 0 {
-		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: "frostline look --raw --json", Code: 125}
+		return &screen{}, &lookcall.Failure{Kind: lookcall.NoScreen, Message: "the accessibility tree cannot be read", Next: nextstep.Frostline("look", "--raw", "--json"), Code: 125}
 	}
 	after, problem := take(ctx, args, front)
 	if problem != nil {
@@ -137,7 +136,7 @@ func read(ctx context.Context, args schema.RawArgs, front *lookcall.Front, befor
 	s := newScreen(&all, &seen, before, after)
 	s.last = last
 	if s.unread, s.next = all.unchecked(); s.unread == "" && seen.Truncated {
-		s.unread, s.next = notRead, auditAgain
+		s.unread, s.next = notRead, auditAgain()
 	}
 	return s, nil
 }
@@ -150,14 +149,14 @@ func refuse(args schema.RawArgs) *lookcall.Failure {
 		err = json.Unmarshal(data, &typed)
 	}
 	if err != nil {
-		return lookcall.Usage(helpNext, "invalid look arguments: "+err.Error())
+		return lookcall.Usage(nextstep.Help("look"), "invalid look arguments: "+err.Error())
 	}
 	given := lookcall.OtherReads(&typed)
 	if typed.Compare != nil || typed.DiffOut != nil || typed.Tolerance != nil || typed.Threshold != nil || typed.Mask != nil || typed.MaskLabel != nil {
 		given = strings.TrimPrefix(given+", --compare and its options", ", ")
 	}
 	if given != "" {
-		return lookcall.Usage(helpNext, "look --audit reads the tree and the pixels itself: leave out "+given)
+		return lookcall.Usage(nextstep.Help("look"), "look --audit reads the tree and the pixels itself: leave out "+given)
 	}
 	return nil
 }
@@ -166,20 +165,22 @@ func isSet(flag json.RawMessage) bool {
 	return !slices.Contains([]string{"", "null", "false", "0"}, string(flag))
 }
 
-const (
-	notRead    = "a part of the app was not read, because it answered too slowly or there was no time for it, so it was not checked"
-	auditAgain = "run frostline look --audit again; frostline look says which part it is"
-)
+const notRead = "a part of the app was not read, because it answered too slowly or there was no time for it, so it was not checked"
+
+func auditAgain() nextstep.Step {
+	return nextstep.Frostline("look", "--audit").Or(nextstep.Frostline("look")).Hint("a second audit may read it all; a plain look says which part is missing")
+}
 
 // unchecked says why a part of the screen is not in the tree, and what to do.
-func (t *tree) unchecked() (why, next string) {
+func (t *tree) unchecked() (why string, next nextstep.Step) {
 	switch {
 	case isSet(t.Truncated):
-		return "the screen has more elements than one read keeps, so a part of it was not checked", "close or shorten the long list, then run frostline look --audit again"
+		return "the screen has more elements than one read keeps, so a part of it was not checked",
+			nextstep.Frostline("look", "--audit").Hint("close or shorten the long list first")
 	case isSet(t.Skipped) || isSet(t.OutOfTime) || t.Note != "":
-		return notRead, auditAgain
+		return notRead, auditAgain()
 	}
-	return "", ""
+	return "", nextstep.Step{}
 }
 
 func (r *report) code() int {
@@ -208,8 +209,6 @@ func (r *report) summary() string {
 	}
 	return strings.Join(parts, ", ")
 }
-
-const fixNext = "fix the errors in the app, then run frostline look --audit again"
 
 func write(front *lookcall.Front, r *report) int {
 	mark := "✓"
@@ -251,7 +250,7 @@ func write(front *lookcall.Front, r *report) int {
 		}
 	}
 	if r.Unchecked != "" {
-		fmt.Fprintf(&out, "Not all was checked: %s.\n  %s\n", r.Unchecked, r.next)
+		fmt.Fprintf(&out, "Not all was checked: %s.\n%s\n", r.Unchecked, strings.Join(r.next.Said(front.Device).Lines(), "\n"))
 	}
 	if _, err := fmt.Fprint(front.Stdout, out.String()); err != nil {
 		_, _ = fmt.Fprintln(front.Stderr, "frostline:", err)
@@ -287,22 +286,24 @@ func writeJSON(front *lookcall.Front, r *report) int {
 		Command string  `json:"cmd"`
 		Error   string  `json:"error,omitempty"`
 		Message string  `json:"message,omitempty"`
-		Next    string  `json:"next,omitempty"`
-		Exit    int     `json:"exit,omitempty"`
-		OK      bool    `json:"ok"`
+		nextstep.Said
+		Exit int  `json:"exit,omitempty"`
+		OK   bool `json:"ok"`
 	}{Audit: r, Command: "look", Exit: r.code(), OK: r.code() == 0}
 	if r.Findings == nil {
 		r.Findings = []Finding{}
 	}
 	if !reply.OK {
-		reply.Error, reply.Message, reply.Next = "expectation", "the audit found "+r.summary(), fixNext // the class of a failed `expect`
+		reply.Error, reply.Message = "expectation", "the audit found "+r.summary() // the class of a failed `expect`
+		next := nextstep.Frostline("look", "--audit").Hint("fix the errors in the app first")
 		if r.Unchecked != "" {
 			reply.Message = r.Unchecked
 			if len(r.Findings) > 0 {
 				reply.Message += "; in the rest the audit found " + r.summary()
 			}
-			reply.Next = r.next
+			next = r.next
 		}
+		reply.Said = next.Said(front.Device)
 	}
 	encoder := json.NewEncoder(front.Stdout)
 	encoder.SetEscapeHTML(false)

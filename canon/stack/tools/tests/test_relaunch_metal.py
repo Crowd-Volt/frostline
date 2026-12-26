@@ -120,13 +120,13 @@ class MetalRefusedTest(unittest.TestCase):
     """first-run-metal 12-14: up refuses, before boot, an app launch.py's rule says needs Metal the host cannot give"""
 
     class Fail(Exception):
-        def __init__(self, code: str, message: str, **extra: str) -> None:
+        def __init__(self, code: str, message: str, **extra: object) -> None:
             super().__init__(message)
             self.code, self.extra = code, extra
 
     def setUp(self) -> None:
         self.d = Path(scratch_dir(self.addCleanup))
-        self.ns = _load({'metal_refused'})
+        self.ns = _load({'metal_refused', '_packages_next'})
         (self.d / 'core.json').write_text('{}')
         tree = ast.parse((HERE.parent.parent / 'runner' / 'launch.py').read_text())
         keep: list[ast.stmt] = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'metal_refusal')
@@ -137,16 +137,17 @@ class MetalRefusedTest(unittest.TestCase):
                      'detail': ['libLLVM.so.19.1']}
         fake = SimpleNamespace(metal_refusal=launch['metal_refusal'], expand=lambda r: r,
                                flutter_metal_auto=lambda d, r, app=None: self.rule)
-        self.ns.update(RECIPE=self.d / 'core.json', Fail=self.Fail, _launch_module=lambda: fake)
+        self.ns.update(RECIPE=self.d / 'core.json', Fail=self.Fail, _launch_module=lambda: fake, ERR=__import__('frostline_errors'))
 
     def test_refused_with_fix(self) -> None:
         with self.assertRaises(self.Fail) as e:
             self.ns['metal_refused'](str(self.d), 'device', 'Habo')
         self.assertEqual(e.exception.code, 'unsupported')
         self.assertIn('ready but draw blank', str(e.exception))
-        self.assertEqual(e.exception.extra['next'], 'sudo apt install libllvm19 libdrm2')
+        said = self.ns['ERR'].settled(dict(e.exception.extra))
+        self.assertEqual((said['next'], said['or']), ('sudo apt install libllvm19 libdrm2', ['frostline up Habo --variant noindiummetal']))
         self.assertEqual(e.exception.extra['why'], 'metal')
-        self.assertTrue(e.exception.extra['instead'].startswith('frostline up Habo --variant noindiummetal'))
+        self.assertTrue(str(e.exception.extra['instead']).startswith('frostline up Habo --variant noindiummetal'))
 
     def test_explicit_variant_and_usable_host_launch(self) -> None:
         self.ns['metal_refused'](str(self.d), 'device+noindiummetal', 'Habo')

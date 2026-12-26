@@ -76,10 +76,14 @@ A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expecta
 
 - Each MCP connection gets its own device. It goes down 120 s after the agent disconnects (`--grace` changes that),
   and so does the app data its runs made. Snapshots it saved stay.
+- A device that is up keeps the build it runs. After the `app` tool added a new one, a script says `d.down()`, then
+  `d.up`. A `d.up` alone answers `already: true`, with `build.same: false` while the device runs an older build.
 - `frostline mcp --device NAME` sends every call that names no device to `NAME`, so you and the agent can look at the
   same screen.
 - On your own box, a device you start from your shell without `--device` holds the whole box. End it
-  (`frostline down --all`) before an agent starts its own, or start yours with `--device NAME`.
+  (`frostline down`) before an agent starts its own, or start yours with `--device NAME`. An `up` beside it is refused and
+  says whose phone has the machine and until when; `frostline up MyApp --queue 600` waits in line and starts by itself when
+  that phone ends. `frostline status` says `free: true` or `false`.
 
 ## The skill
 
@@ -97,7 +101,7 @@ The same script runs without an agent:
 frostline run first.ts          # the script above, saved as first.ts
 ```
 
-Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it). `frostline help --json` describes every verb, option, exit code and example.
+Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
 
 ## Reference
 

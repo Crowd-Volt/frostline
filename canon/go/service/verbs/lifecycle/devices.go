@@ -13,6 +13,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
 	"frostline/schema"
@@ -56,7 +57,15 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	// every row asks who owns its device: one read of the agent session book for them all (#3410)
 	c.OwnersOnce()
 	accountLive := accountDevicesUp(all)
-	all = slices.DeleteFunc(all, func(s *stored) bool { _, _, mine := c.Holds(s.device()); return !mine }) // an agent lists its own
+	var hidden []*stored // private devices whose key the call does not hold: counted, never shown
+	all = slices.DeleteFunc(all, func(s *stored) bool {
+		reached := openSession(c, s.device(), s.doc)
+		if !reached {
+			hidden = append(hidden, s)
+		}
+		_, _, mine := c.Holds(s.device()) // an agent lists its own
+		return !reached || !mine
+	})
 	profiles, _ := h.Profiles()
 	extras := h.processFields(ctx, all)
 	var rows, kills []map[string]any
@@ -65,11 +74,17 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		if role, ends, _ := c.Holds(s.device()); role != "" {
 			row["role"], row["ends"] = role, nilIfEmpty(ends)
 		}
+		if c.Private(s.device()) {
+			row["private"] = true
+		}
 		peopleFields(c, s.device(), str(s.doc, "id"), row)
 		for k, v := range extras[s.key] {
 			row[k] = v
 		}
 		live := !terminal(str(s.doc, "state")) && s.alive && s.device() != bgDevice && s.device() != lsDevice
+		if live {
+			h.starterField(c, s, row)
+		}
 		if live && h.Paused != nil && h.Paused(ctx, s.device()) {
 			row["paused"] = pausedMark(s.device())
 		} else if live && h.Locked != nil && h.Locked(ctx, s.device()) { // a paused device's frames are not read
@@ -111,6 +126,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 			res["not_listed"] = fmt.Sprintf("%d ended or internal (--all lists them)", len(rows)-len(shown))
 		}
 		res["devices"] = nonNil(shown)
+	}
+	if err := h.privateCount(c, hidden, args != nil && isSet(args.Private), res); err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the private devices could not be read: "+err.Error())
 	}
 	if calls, ok := c.CallShare(); ok { // the core's own limits; the box's device cap is Python's (status config.resources)
 		res["limits"] = []service.Limit{calls}
@@ -183,13 +201,20 @@ func (h *Devices) statusFields(c *service.Request, all []*stored, res map[string
 	}
 	res["status"] = "empty"
 	if live > 0 {
-		res["status"] = "running"
-		if res["next"] == nil {
-			res["next"] = "frostline down --all --wait   (stops your devices and checks nothing is left)"
-		}
+		res["status"] = "running" // no next step: these may be another agent's phones, and nothing has to be done about them
 		return
 	}
 	(&Ps{Reads: h.Reads}).launchFailed(c, all, res)
+}
+
+// starterField adds who started a live device, and for an agent's call whether it is that agent's own.
+func (h *Devices) starterField(c *service.Request, s *stored, row map[string]any) {
+	if by := startedBy(c, s.device(), s.doc); by != nil {
+		row["started_by"] = by
+	}
+	if own, known := c.Owns(s.device()); known {
+		row["mine"] = own
+	}
 }
 
 // peopleFields adds who drives device to its row: held (a person has its controls: until when), needs (an agent's open ask: why
@@ -223,6 +248,8 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	shown := state
 	if !s.alive && !terminal(state) {
 		shown = "orphaned"
+	} else if h.answersSoon(s) {
+		shown = lifecycle.StateFirstUI // as status and wait say it
 	}
 	dname := s.device()
 	var device any
@@ -261,6 +288,10 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	if unclaimedStandby(s.doc, s.alive) { // status marks the same session by the same rule (reads.go)
 		row["standby"] = true
 	}
+	// the phone of a test: a page that shows phones leaves it alone (review/live/live.py)
+	if str(s.doc, "xct") != "" && s.alive && !terminal(state) {
+		row["test"] = true
+	}
 	if h.Usage != nil {
 		up, _ := s.doc["t_up"].(float64)
 		ended, _ := s.doc["ended"].(float64)
@@ -294,23 +325,9 @@ func memoryKill(s *stored, row map[string]any, now time.Time) map[string]any {
 	if a, ok := s.doc["app"].(map[string]any); ok {
 		app = strings.TrimSuffix(str(a, "app_name"), ".app") // the added app's name (its .app folder's or --name's)
 	}
-	up := "frostline "
-	if device != "" {
-		up += "--device " + lifecycle.ShellQuote(device) + " "
-	}
-	if pasteable(app) {
-		up += "up " + lifecycle.ShellQuote(app)
-	} else {
-		up += "up APP   (frostline app list shows your apps)"
-	}
-	return map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended),
-		"next": "frostline limits   (your memory), then " + up}
-}
-
-// pasteable says a name may go into a line to paste, quoted: not empty, no control character (a newline would end the line on a
-// terminal, an escape would move it), and no leading hyphen (a command would read it as an option).
-func pasteable(name string) bool {
-	return name != "" && !strings.HasPrefix(name, "-") && !strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	kill := map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended)}
+	sayNext(kill, service.AfterMemoryKill(app).Said(device)) // the row's own phone, not the call's
+	return kill
 }
 
 func positive(v float64) any {
@@ -463,10 +480,14 @@ func typeLines(types []lifecycle.DeviceType) []string {
 func deviceLines(res map[string]any) []string {
 	devs, _ := res["devices"].([]map[string]any)
 	lines := make([]string, 0, len(devs)+3)
-	if len(devs) == 0 {
-		lines = append(lines, "No devices running. Start one: frostline up APP   (frostline app list shows your apps)")
+	if n, _ := res["private"].(int); len(devs) == 0 && n == 0 {
+		lines = append(append(lines, "No devices running."), nextstep.Frostline("app", "list").Hint("up starts one of these names").Said("").Lines()...)
 	}
 	rows := [][]string{{"DEVICE", "STATE", "APP", "SCREEN"}}
+	starts := slices.ContainsFunc(devs, func(d map[string]any) bool { return d["started_by"] != nil })
+	if starts {
+		rows[0] = append(rows[0], "STARTED")
+	}
 	for _, d := range devs {
 		name := "solo"
 		if s, ok := d["device"].(string); ok {
@@ -486,11 +507,20 @@ func deviceLines(res map[string]any) []string {
 		if d["locked"] == true {
 			state += " (locked)"
 		}
-		rows = append(rows, []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])})
+		if d["private"] == true {
+			state += " (private)"
+		}
+		row := []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])}
+		if starts {
+			by, _ := d["started_by"].(map[string]any)
+			row = append(row, sayStarter(by))
+		}
+		rows = append(rows, row)
 	}
 	if len(rows) > 1 {
 		lines = append(lines, columns(rows)...)
 	}
+	lines = append(lines, privateListLines(res)...)
 	lines = append(lines, waitingLines(res)...)
 	if nl, ok := res["not_listed"].(string); ok {
 		lines = append(lines, "  "+nl)
@@ -509,7 +539,10 @@ func deviceLines(res map[string]any) []string {
 		if ended, ok := k["ended"].(float64); ok {
 			when = " on " + time.Unix(int64(ended), 0).UTC().Format("2006-01-02 15:04") + " UTC"
 		}
-		lines = append(lines, fmt.Sprintf("  Out of memory: %s was ended by the kernel%s, at its memory ceiling. Next: %s", name, when, k["next"]))
+		lines = append(lines, fmt.Sprintf("  Out of memory: %s was ended by the kernel%s, at its memory ceiling.", name, when))
+		for _, line := range saidNext(k).Lines() {
+			lines = append(lines, "  "+line)
+		}
 	}
 	bg, _ := res["background"].([]map[string]any)
 	for _, b := range bg {

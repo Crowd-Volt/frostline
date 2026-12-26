@@ -203,7 +203,7 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 		if message, isText := reply["message"].(string); isText {
 			reply["message"] = callerSpelling(message, b.area(root))
 		}
-		details := pick(reply, "image_reason", "image_attached", "image_error", "next")
+		details := pick(reply, append(wayKeys(), "image_reason", "image_attached", "image_error")...)
 		if kind == "expectation" {
 			for k, v := range runverbs.Project(pick(reply, "first_unmet", "screen")) {
 				details[k] = v

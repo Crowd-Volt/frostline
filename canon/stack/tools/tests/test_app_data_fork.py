@@ -188,8 +188,7 @@ class Command(unittest.TestCase):
             with self.assertRaises(F.Fail) as caught:
                 self.fork(source)
             self.assertEqual(caught.exception.kind, 'not-found')
-            self.assertIn('fork', caught.exception.extra['next'])
-            self.assertIn(f'frostline --device {source} fork NEW', caught.exception.extra['next'])
+            self.assertIn('fork', caught.exception.extra['hint'])
         self.assertFalse((self.store / 'home').exists())
         self.assertTrue((self.source / 'home').is_dir())   # the other device's data is untouched
 

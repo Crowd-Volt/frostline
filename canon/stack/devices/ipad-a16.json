@@ -1,0 +1,163 @@
+{
+  "schema": 1,
+  "id": "ipad-a16",
+  "name": "iPad (A16)",
+  "family": "ipad",
+  "idiom": "pad",
+  "default": false,
+  "status": "First iPad (2026-12-23). Screen from Apple's public specifications; capability answers: see NOTICE; no Apple file is copied. Not yet compared with an iPad simulator on a Mac: see unmeasured.",
+  "covers": [
+    {
+      "model": "iPad (A16)",
+      "spec": "https://support.apple.com/en-us/122240"
+    },
+    {
+      "model": "iPad (10th generation)",
+      "spec": "https://support.apple.com/en-us/111840"
+    },
+    {
+      "model": "iPad Air (4th generation)",
+      "spec": "https://support.apple.com/en-us/111905"
+    },
+    {
+      "model": "iPad Air (5th generation)",
+      "spec": "https://support.apple.com/en-us/111887"
+    },
+    {
+      "model": "iPad Air 11-inch (M2)",
+      "spec": "https://support.apple.com/en-us/119894"
+    },
+    {
+      "model": "iPad Air 11-inch (M3)",
+      "spec": "https://support.apple.com/en-us/122241"
+    }
+  ],
+  "screen": {
+    "points": [
+      820,
+      1180
+    ],
+    "scale": 2,
+    "pixels": [
+      1640,
+      2360
+    ],
+    "ppi": 264,
+    "diagonal_in": 10.9,
+    "source": "Apple tech-spec pages in covers (2360 x 1640 at 264 ppi); points = pixels / 2"
+  },
+  "chrome": {
+    "safe_area_portrait": {
+      "top": 24,
+      "bottom": 20
+    },
+    "safe_area_landscape": {
+      "left": 0,
+      "right": 0,
+      "bottom": 20
+    },
+    "status_bar_height": 24,
+    "home_affordance_allowance": 15,
+    "display_corner_radius": 25,
+    "source": "iOS 26.5 itself, with this device's record (MEASURED 2026-12-23): UIKitServices answers no inset at the top, 20 at the bottom and an allowance of 15; its status bar for this screen is 24 high upright and on its side, and that is the inset at the top. On its side: INFERRED to be the same. Corner radius: capability record"
+  },
+  "identity": {
+    "simulator_device_name": "iPad (A16)",
+    "model_identifier": "iPad15,7",
+    "product_class": "J481",
+    "marketing_name": "iPad (A16)",
+    "model_number": "A3354",
+    "artwork_subtype": 2360,
+    "memory_class": 6,
+    "graphics_feature_set_class": "APPLE8",
+    "graphics_feature_set_fallbacks": "APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
+    "main_screen_class": 23,
+    "device_corner_radius": 25,
+    "dynamic_island": false,
+    "home_button_type": 2,
+    "is_large_format_phone": false,
+    "has_thin_bezel": true,
+    "main_screen_pitch_at_scale_3": 396,
+    "source": "See NOTICE. main_screen_pitch_at_scale_3: 264 ppi / 2 x 3"
+  },
+  "capabilities": {
+    "artwork": {
+      "ArtworkDeviceIdiom": "pad",
+      "ArtworkDeviceScaleFactor": 2,
+      "ArtworkDisplayGamut": "sRGB"
+    },
+    "answers": {
+      "720p": true,
+      "ASTC": true,
+      "DeviceSupports3DImagery": true,
+      "DeviceSupports3DMaps": true,
+      "DeviceSupportsAdaptiveMapsUI": true,
+      "DeviceSupportsAdvancedMapRendering": true,
+      "DeviceSupportsElton": false,
+      "DeviceSupportsEnhancedMultitasking": false,
+      "DeviceSupportsHiResBuildings": true,
+      "DeviceSupportsSingleDisplayEnhancedMultitasking": false,
+      "FloatingLiveAppOverlay": true,
+      "GPSCapability": false,
+      "HEVCDecoder10bitSupported": true,
+      "HEVCDecoder12bitSupported": true,
+      "HEVCDecoder8bitSupported": true,
+      "HEVCEncodingCapability": true,
+      "MLEHW": false,
+      "OysterCapability": false,
+      "PiPOverlay": true,
+      "PiPPinned": true,
+      "RingerButtonCapability": false,
+      "SupportsForceTouch": false,
+      "accelerometer": true,
+      "accessibility": true,
+      "always-on-time": false,
+      "applicationInstallation": true,
+      "arm64": true,
+      "armv6": true,
+      "armv7": true,
+      "armv7s": true,
+      "bluetooth": true,
+      "contains-cellular-radio": false,
+      "device-name": "iPad Simulator",
+      "displayGamut": "sRGB",
+      "displayport": true,
+      "encrypted-data-partition": true,
+      "full-6": true,
+      "gamekit": true,
+      "gas-gauge-battery": true,
+      "graphicsClass": 3,
+      "hide-non-default-apps": true,
+      "hidpi": true,
+      "homescreen-wallpaper": true,
+      "idiom": "pad",
+      "international-settings": true,
+      "ipad": true,
+      "load-thumbnails-while-scrolling": true,
+      "location-services": true,
+      "magnetometer": true,
+      "metal": true,
+      "microphone": true,
+      "multitasking": true,
+      "opengles-1": true,
+      "opengles-2": true,
+      "pearl-id": false,
+      "peer-peer": true,
+      "reverse-zoom": false,
+      "ringer-switch": false,
+      "screenrecorder": true,
+      "sms": false,
+      "software-dimming-alpha": 0,
+      "stand-alone-contacts": true,
+      "telephony": false,
+      "touch-id": true,
+      "unified-ipod": false,
+      "watch-companion": false,
+      "wifi": true
+    },
+    "source": "See NOTICE: the whole record of the device type but its displays. Keys of the iPhone record that are not here are left out for this device"
+  },
+  "unmeasured": [
+    "chrome.safe_area_landscape"
+  ]
+}

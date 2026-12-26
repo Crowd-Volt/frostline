@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/limits"
@@ -18,7 +19,10 @@ import (
 // the kit's device profiles and release. What only the device runtime knows (the guest's frames, the forwards, the shared cache
 // and the background job, the processes and mounts of the launch) is asked of it (`_runtime state`) and merged over the
 // answer.
-type Status struct{ Reads }
+type Status struct {
+	Slots ports.SlotGate // a team box's device slots, for `free` (nil: a box with none)
+	Reads
+}
 
 // statusReply is the answer before the result envelope frostline_core.emit adds (the clock, and what the runtime reports).
 type statusReply struct {
@@ -80,6 +84,11 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		body, webgl = h.withWebGL(body, sess.Raw)
 	}
 	body = h.withCapture(ctx, c, body)
+	var raw []byte
+	if read.Found {
+		raw = sess.Raw
+	}
+	body = h.withRoom(ctx, c, body, device, raw)
 	ms := status.Round(float64(h.now().Sub(started).Microseconds())/1000, 1)
 	body = withClock(body, ms, timeScale)
 	if c.Reply == wire.ReplyTyped {
@@ -201,6 +210,105 @@ func (h *Status) withCapture(ctx context.Context, c *service.Request, body []byt
 		return body
 	}
 	return merged
+}
+
+// withRoom adds what a caller who waits for the machine asks: `free`, whether an `up` of this device would be let in now, and `holders`, the
+// phones that keep it out, and why_busy in words. A session that has ended stands under `last` alone, so nobody takes its name for a phone that runs; a live one
+// says who started it.
+func (h *Status) withRoom(ctx context.Context, c *service.Request, body []byte, device string, session []byte) []byte {
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(body, &answer) != nil || answer == nil {
+		return body
+	}
+	own := namedDevice(device)
+	state := rawText(answer, "state")
+	switch {
+	case session == nil || state == "none":
+	case terminal(state):
+		last := map[string]any{"state": state}
+		var doc map[string]any
+		if json.Unmarshal(session, &doc) == nil {
+			last["session"], last["app"] = nilIfEmpty(str(doc, "id")), nil
+			if app, _ := doc["app"].(map[string]any); str(app, "app_name") != "" {
+				last["app"] = strings.TrimSuffix(str(app, "app_name"), ".app")
+			}
+			if at := num(doc, "ended"); at > 0 {
+				last["ended"] = clockOf(time.Unix(int64(at), 0), h.now())
+			}
+		}
+		answer["last"], answer["session"] = mustRaw(last), json.RawMessage("null")
+	default:
+		for key, value := range h.starterFields(c, own, session) {
+			answer[key] = mustRaw(value)
+		}
+	}
+	if room := h.free(ctx, c, own); room != nil {
+		answer["free"] = mustRaw(room.free)
+		if len(room.holders) > 0 {
+			answer["holders"] = mustRaw(room.holders)
+		}
+		if room.why != "" {
+			answer["why_busy"] = mustRaw(room.why)
+		}
+	}
+	merged, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return merged
+}
+
+// namedDevice is a device as the session records' rows name it: "" for the phone without a name.
+func namedDevice(device string) string {
+	if device == soloKey || device == ports.SoloDevice {
+		return ""
+	}
+	return device
+}
+
+// vacancy is whether an `up` of a device would be let in now, and what keeps it out when not.
+type vacancy struct {
+	why     string           // in words
+	holders []map[string]any // the other phones that do
+	free    bool
+}
+
+// free is the room for device, nil when nobody can say.
+func (h *Status) free(ctx context.Context, c *service.Request, device string) *vacancy {
+	if h.Sessions == nil {
+		return nil
+	}
+	held, err := h.keepOut(ctx, device)
+	if err != nil {
+		return nil
+	}
+	all, err := h.load(ctx)
+	if err != nil {
+		return nil
+	}
+	for _, s := range all {
+		if s.device() == device && s.alive && !terminal(str(s.doc, "state")) && !unclaimedStandby(s.doc, s.alive) {
+			row := h.holder(c, s)
+			if row["mine"] == true { // the answer is about the caller's own phone, and says what runs there
+				return &vacancy{}
+			}
+			return &vacancy{why: sayHolder(row) + " runs here"}
+		}
+	}
+	if len(held) > 0 {
+		out := &vacancy{holders: make([]map[string]any, len(held))}
+		for i, s := range held {
+			out.holders[i] = h.holder(c, s)
+		}
+		out.why = sayHeld(out.holders, held[0].key == soloKey)
+		return out
+	}
+	if h.Slots != nil {
+		if refusal, rerr := h.Slots.Room(ctx); rerr == nil && refusal != nil {
+			return &vacancy{why: refusal.Message}
+		}
+	}
+	return &vacancy{free: true}
 }
 
 // withClock puts the wall time on the answer, and the app time it was under a time scale (frostline_core.emit).

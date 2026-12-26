@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"frostline/api/wire"
-	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 )
@@ -55,9 +55,9 @@ func (g *MemoryKillGate) Refusal(ctx context.Context, verb *Verb, device string)
 	if g.Now != nil {
 		now = g.Now
 	}
-	named, flag := "the device", ""
+	named := "the device"
 	if device != "" {
-		named, flag = "device "+device, "--device "+lifecycle.ShellQuote(device)+" "
+		named = "device " + device
 	}
 	when := ""
 	if !kill.Ended.IsZero() {
@@ -72,12 +72,8 @@ func (g *MemoryKillGate) Refusal(ctx context.Context, verb *Verb, device string)
 	}
 	f := Fail(ClassSession, fmt.Sprintf("the kernel ended %s at its memory ceiling%s%s. Every process of the device stopped with it, so %s cannot run on it; nothing was done",
 		named, when, size, verb.Name))
-	up := "frostline " + flag + "up APP"
-	if pasteableName(kill.App) {
-		up = "frostline " + flag + "up " + lifecycle.ShellQuote(kill.App)
-	}
-	f.Next = "frostline limits   (your memory), then " + up
-	f = f.WithText("reason", "out-of-memory")
+	f.Step = AfterMemoryKill(kill.App)
+	f = f.For(wire.DeviceID(device)).WithText("reason", "out-of-memory")
 	detail := map[string]any{"ended": nil, "peak_bytes": nil, "limit_bytes": nil, "app": nil, "session": nil}
 	if !kill.Ended.IsZero() {
 		detail["ended"] = float64(kill.Ended.UnixMilli()) / 1000
@@ -122,17 +118,13 @@ func agoText(d time.Duration) string {
 	return strconv.Itoa(int(d/(24*time.Hour))) + " days ago"
 }
 
-// pasteableName says a name may go into a line to paste, quoted: not empty, no control character, no leading hyphen.
-func pasteableName(name string) bool {
-	if name == "" || name[0] == '-' {
-		return false
+// AfterMemoryKill is the way on after the kernel ended a device at its memory ceiling: the account's memory, and the up that starts app again.
+func AfterMemoryKill(app string) nextstep.Step {
+	step := nextstep.Frostline("limits").Hint("limits shows your memory; then start the app again")
+	if nextstep.IsName(app) {
+		return step.Or(nextstep.Frostline("up", app))
 	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return false
-		}
-	}
-	return true
+	return step.Or(nextstep.Frostline("app", "list"))
 }
 
 // memoryKillRefusal is the memory-kill gate's answer for one well-formed call (serveCall, beside the pause gate).

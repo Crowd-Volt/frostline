@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -144,7 +145,7 @@ func (h Accessibility) Handle(ctx context.Context, c *service.Request) (service.
 		lines = append(lines, strings.ReplaceAll(name, "_", " ")+" "+has[name])
 	}
 	if asked["text_size"]+asked["contrast"]+asked["reduce_motion"] != "" {
-		res["next"] = "frostline look --out PATH   (the running app was told; it is so until the phone goes down)"
+		res["next"] = observe.SeeScreen().Hint("the running app was told; it is so until the phone goes down")
 	}
 	return h.reply(c, "device accessibility", started, res, func(m status.Marks) []string {
 		return []string{m.OK + " " + strings.Join(lines, ", ")}

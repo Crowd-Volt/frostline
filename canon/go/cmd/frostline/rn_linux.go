@@ -13,7 +13,10 @@ func (app *frontend) rnBoxCLI(device wire.DeviceID, jsonMode bool) (rn.CLI, stri
 	if !extensionCallerAllowed(os.Getuid(), os.Geteuid(), app.lookupEnv) {
 		return rn.CLI{}, "frostline rn runs as your Unix account, not as root"
 	}
-	wrapper := installedWrapper()
+	wrapper := app.boxFront
+	if wrapper == "" {
+		wrapper = installedWrapper()
+	}
 	environ := extensionEnv(wrapper, device, jsonMode)
 	return rn.CLI{Argv: []string{wrapper}, Env: environ}, ""
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"frostline/domain/nextstep"
 )
 
 type packed struct {
@@ -215,19 +217,26 @@ func TestInstallLineIsTheProjectsOwnTool(t *testing.T) {
 		if c[0] != "" {
 			writeFile(t, filepath.Join(top, c[0]), "")
 		}
-		if got := installLine(project); got != c[1] {
+		if got := installer(project) + " install"; got != c[1] {
 			t.Errorf("with %q: %s", c[0], got)
 		}
 	}
 }
 
-func TestUpLineIsTheWholeCommand(t *testing.T) {
-	e := &Env{Device: "second"}
-	got := e.upLine(&Options{App: "ExpoGo-58", Forward: []int{3000}, WaitFor: "it's up", Minutes: 90}, 8082)
-	if want := `frostline --device second rn up ExpoGo-58 --port 8082 --forward 3000 --wait-for 'it'\''s up' --minutes 90`; got != want {
-		t.Errorf("%s", got)
+func TestAnewIsTheWholeCommand(t *testing.T) {
+	e, o := &Env{Device: "second"}, &Options{App: "My App", Forward: []int{3000}, WaitFor: "it's up", Minutes: 90, Port: 8082}
+	const whole = `frostline --device second rn up 'My App' --port 8082 --forward 3000 --wait-for 'it'"'"'s up' --minutes 90`
+	if got := e.said(o, anew().Hint("first")); got.Next != whole || got.Hint != "first" {
+		t.Errorf("%+v", got)
 	}
-	if got = new(Env).upLine(&Options{Minutes: 60}, 8081); got != "frostline rn up" {
-		t.Errorf("%s", got)
+	if got := e.said(o, nextstep.Frostline("rn", "down").Or(anew(), nextstep.Frostline("rn", "up", "Other"))); got.Next != "frostline --device second rn down" ||
+		!slices.Equal(got.Or, []string{whole, "frostline --device second rn up Other"}) {
+		t.Errorf("%+v", got)
+	}
+	if got := e.said(nil, anew()); got.Next != "frostline --device second rn up" {
+		t.Errorf("%+v", got)
+	}
+	if got := new(Env).said(&Options{Minutes: 60, Port: 8081}, anew()); got.Next != "frostline rn up" {
+		t.Errorf("%+v", got)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"frostline/cli/machine"
 	"frostline/cli/mcpinstall"
 	"frostline/codemode"
+	"frostline/domain/nextstep"
 	"frostline/render"
 	"frostline/session"
 )
@@ -28,12 +29,12 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	words := tokens[1:]
 	options, problem := mcpinstall.ParseServe(words)
 	if problem != "" {
-		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage,
-			"through a context, frostline mcp takes --device, --session, --name, --keep, --grace and --folder ("+problem+")", "frostline mcp --help", 2)
+		return app.refuse("mcp", jsonMode, render.ClientUsage,
+			"through a context, frostline mcp takes --device, --session, --name, --keep, --grace and --folder ("+problem+")", nextstep.Help("mcp"), 2)
 	}
 	encoded, problem := options.RemoteArgs(app.getenv(session.Env))
 	if problem != "" {
-		return writeCommandError(app.stdout, app.stderr, "mcp", jsonMode, render.ClientUsage, problem, "frostline mcp --help", 2)
+		return app.refuse("mcp", jsonMode, render.ClientUsage, problem, nextstep.Help("mcp"), 2)
 	}
 	surface, err := codemode.Load(nil)
 	if err != nil {

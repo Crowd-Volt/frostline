@@ -226,8 +226,8 @@ frostline update                 # take the box's build now
 frostline update --rollback      # put the previous one back; it then stops updating itself until you run update
 ```
 
-On the box, `frostline update` is another thing: it [changes the kit](../canon/docs/ALPHA-UPDATE.md) to one you name with
-`--from`. To move the box to the newest release, run the install line again there.
+On the box, `frostline update` is another thing: it moves the box to the newest release, or to
+[a kit you name](../canon/docs/ALPHA-UPDATE.md) with `--from`.
 
 ## Limits
 

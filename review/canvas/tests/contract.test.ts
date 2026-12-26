@@ -1,0 +1,18 @@
+// node --test review/canvas/tests/contract.test.ts
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { testWords } from '../src/lib/contract.ts'
+
+test('a phone that runs a test is covered while the server sends nothing of it, for everybody alike', () => {
+  const words = 'This phone runs a test, so its screen is not shown. Click to see it and use it.'
+  const phone = { test: true }
+  assert.equal(testWords(phone, false, false, false), words)
+  assert.equal(testWords(phone, false, false, true), 'Not shown during a test') // the tile in the list
+  assert.equal(testWords(phone, false, true, false), 'Connecting…') // you just took the controls
+  // the pictures come once somebody holds the controls: whoever holds them, and a second person who only watches
+  for (const holds of [true, false]) for (const tile of [true, false]) assert.equal(testWords(phone, true, holds, tile), null)
+})
+
+test('a phone that runs no test is never covered by its words', () => {
+  for (const d of [{}, { test: false }]) for (const live of [true, false]) assert.equal(testWords(d, live, false, false), null)
+})

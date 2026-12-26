@@ -342,6 +342,8 @@ func ClassifyRead(err error) error {
 	switch {
 	case errors.Is(err, ErrNoControlSocket):
 		failure.Kind = ports.ReadNoSocket
+	case errors.As(err, &relaunch) && relaunch.Abandoned:
+		failure.Kind = ports.ReadRelaunchLeft
 	case errors.As(err, &relaunch):
 		failure.Kind = ports.ReadRelaunching
 	case errors.Is(err, ErrNoControlSession), code == "no-session":

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"frostline/domain/motion"
+	"frostline/domain/nextstep"
 	"frostline/render"
 )
 
@@ -54,13 +55,13 @@ type options struct {
 type refusal struct {
 	Kind    string
 	Message string
-	Next    string
+	Next    nextstep.Step
 }
 
 func (e *refusal) Error() string { return e.Message }
 
 func usage(message string) *refusal {
-	return &refusal{Kind: "usage", Message: message, Next: "frostline record analyze --help"}
+	return &refusal{Kind: "usage", Message: message, Next: nextstep.Help("record analyze")}
 }
 
 // parse reads the words after `record analyze`.
@@ -270,7 +271,7 @@ func (r *reply) write(w io.Writer) error {
 func run(o *options) (*reply, *refusal) {
 	mo, dir, navigation, err := load(o.Path)
 	if err != nil {
-		return nil, refused(err)
+		return nil, refused(err, dir)
 	}
 	r, problem := answer(mo, dir, o)
 	if r != nil && navigation != "" {
@@ -288,7 +289,7 @@ func answer(mo *motion.Export, dir string, o *options) (*reply, *refusal) {
 	}
 	id, err := mo.Resolve(o.Element)
 	if err != nil {
-		return nil, refused(err)
+		return nil, refused(err, dir)
 	}
 	if o.Timeline {
 		return timeline(mo, dir, id, o), nil
@@ -296,14 +297,15 @@ func answer(mo *motion.Export, dir string, o *options) (*reply, *refusal) {
 	return analyze(mo, dir, id, o)
 }
 
-func refused(err error) *refusal {
+// refused is what an export at dir did not answer.
+func refused(err error, dir string) *refusal {
 	var none *motion.ErrNoExport
 	var bad *motion.Error
 	switch {
 	case errors.As(err, &none):
-		return &refusal{Kind: "usage", Message: err.Error(), Next: "frostline record TAKE --seconds 3 --layers, then frostline record analyze TAKE"}
+		return &refusal{Kind: "usage", Message: err.Error(), Next: nextstep.Help("record").Hint("record into a new folder with --layers; that take can be analyzed")}
 	case errors.As(err, &bad):
-		return &refusal{Kind: "usage", Message: err.Error(), Next: "frostline record analyze " + "PATH   (the elements that moved, with their labels)"}
+		return &refusal{Kind: "usage", Message: err.Error(), Next: nextstep.Frostline("record", "analyze", dir).Hint("it lists the elements that moved, with their labels")}
 	}
 	return &refusal{Kind: "internal", Message: err.Error()}
 }
@@ -315,11 +317,21 @@ func listing(mo *motion.Export, dir string, top int) *reply {
 		return r.set("note", "nothing moved in the export")
 	}
 	first := moved[0]
-	name := strconv.Quote(first.String("label"))
-	if first.String("label") == "" {
+	name := first.String("label")
+	if name == "" {
 		name = "#" + strconv.FormatInt(first.Int("id"), 10)
 	}
-	return r.set("next", "frostline record analyze "+dir+" --element "+name)
+	return r.say(nextstep.Frostline("record", "analyze", dir, "--element", name))
+}
+
+// say adds a next step: an analysis of a take is about no device.
+func (r *reply) say(next nextstep.Step) *reply {
+	said := next.Said("")
+	r.set("next", said.Next)
+	if said.Hint != "" {
+		r.set("hint", said.Hint)
+	}
+	return r
 }
 
 func stutter(mo *motion.Export, dir, element string) (*reply, *refusal) {
@@ -327,12 +339,12 @@ func stutter(mo *motion.Export, dir, element string) (*reply, *refusal) {
 	if element != "" {
 		var err error
 		if id, err = mo.Resolve(element); err != nil {
-			return nil, refused(err)
+			return nil, refused(err, dir)
 		}
 	}
 	out, err := mo.Stutter(id, element != "", 0)
 	if err != nil {
-		return nil, refused(err)
+		return nil, refused(err, dir)
 	}
 	r := newReply()
 	for _, key := range out.Keys() {
@@ -365,17 +377,17 @@ func timeline(mo *motion.Export, dir string, id int64, o *options) *reply {
 func analyze(mo *motion.Export, dir string, id int64, o *options) (*reply, *refusal) {
 	moves, err := mo.Analyze(id, o.Channels)
 	if err != nil {
-		return nil, refused(err)
+		return nil, refused(err, dir)
 	}
 	r := newReply().set("ok", true).set("dir", dir).set("element", mo.Describe(id)).set("moves", moves)
 	if len(moves) == 0 {
 		return r.set("note", "this element did not move in the export").
-			set("next", "frostline record analyze "+dir+"   (the elements that moved)"), nil
+			say(nextstep.Frostline("record", "analyze", dir).Hint("it lists the elements that moved")), nil
 	}
 	if o.Plot != "" {
 		png, err := mo.Plot(id, motion.PlotPick(moves))
 		if err != nil {
-			return nil, refused(err)
+			return nil, refused(err, dir)
 		}
 		if err := os.WriteFile(o.Plot, png, 0o644); err != nil { //nolint:gosec // the caller's own file, under the caller's umask
 			return nil, &refusal{Kind: "permission", Message: "cannot write the plot: " + err.Error()}
@@ -387,7 +399,7 @@ func analyze(mo *motion.Export, dir string, id int64, o *options) (*reply, *refu
 
 // Route runs `frostline record analyze PATH` (and its help) when tokens are that command: refuse writes a refusal in the front's
 // envelope, fail an internal error. It answers on out: one JSON line with asJSON, else the same indented.
-func Route(tokens []string, out io.Writer, asJSON bool, refuse func(kind render.ClientErrorKind, message, next string, code int) int,
+func Route(tokens []string, out io.Writer, asJSON bool, refuse func(kind render.ClientErrorKind, message string, next nextstep.Step, code int) int,
 	fail func(error) int) (int, bool) {
 	if len(tokens) == 3 && tokens[0] == "help" && tokens[1] == "record" && tokens[2] == "analyze" {
 		_, _ = io.WriteString(out, Help)
@@ -411,7 +423,7 @@ func Route(tokens []string, out io.Writer, asJSON bool, refuse func(kind render.
 	case problem != nil && problem.Kind == "usage":
 		return refuse(render.ClientUsage, problem.Message, problem.Next, 2), true
 	case problem != nil && problem.Kind == "permission":
-		return refuse(render.ClientPermission, problem.Message, "name a PNG path you can write", 1), true
+		return refuse(render.ClientPermission, problem.Message, nextstep.Words("name a PNG path you can write"), 1), true
 	case problem != nil:
 		return fail(problem), true
 	}

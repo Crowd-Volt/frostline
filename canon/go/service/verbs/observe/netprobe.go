@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/internal/netprobe"
 	"frostline/ports"
@@ -15,8 +16,8 @@ import (
 	"frostline/service"
 )
 
-// adminNext is the way on for an origin only the box administrator can allow.
-const adminNext = "Only the box administrator can allow this origin: as root, add the line %s to /etc/frostline/probe-origins " +
+// adminWords is the way on for an origin only the box administrator can allow.
+const adminWords = "Only the box administrator can allow this origin: as root, add the line %s to /etc/frostline/probe-origins " +
 	"(a root-owned file in a root-owned directory, no group or world write). A tailnet host (100.64.0.0/10) is allowed " +
 	"that way and no other. The box's own tailnet addresses and 100.100.100.0/24 are never allowed."
 
@@ -24,7 +25,9 @@ const maxContainsBytes = 256
 
 var wholeNumber = regexp.MustCompile(`^-?[0-9]+$`)
 
-func adminNextFor(origin string) string { return strings.Replace(adminNext, "%s", origin, 1) }
+func adminAllows(origin string) nextstep.Step {
+	return nextstep.Words(strings.Replace(adminWords, "%s", origin, 1))
+}
 
 // netProbe makes one read-only HTTP(S) request inside the app, to an origin the app has reached on this device or the box
 // administrator listed, and answers with its stages. It never reaches metadata, Tailscale's services or this box's own addresses.
@@ -80,18 +83,18 @@ func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLD
 	own, err := v.Probe.OwnTailnet(ctx)
 	if err != nil {
 		// Fail closed: the device is told these addresses to refuse, so a box that cannot name them sends no probe.
-		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").With("next", encode("frostline doctor   (a host tool failed or is missing)"))
+		return nil, fail("tool-failed", "This box's own network addresses could not be read, so no probe was sent.").WithStep(nextstep.Frostline("doctor").Hint("a host tool failed or is missing"))
 	}
 	if own == nil {
 		own = []string{}
 	}
 	ip, isAddress := netprobe.Address(endpoint.Host)
 	if isAddress && netprobe.IsOwn(ip, own) {
-		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").With("next", encode("Run the backend where you run the client and use frostline net forward PORT."))
+		return nil, fail("usage", "A probe never reaches this box's own tailnet address.").WithStep(nextstep.Help("net forward").Hint("run the backend where you run the client: `net forward` brings its port to the device"))
 	}
 	_, admin := v.Probe.AdminOrigins(ctx)[target]
 	if class == netprobe.Restricted && !admin {
-		return nil, fail("usage", "The box administrator must authorize probes to this restricted origin.").With("next", encode(adminNextFor(target)))
+		return nil, fail("usage", "The box administrator must authorize probes to this restricted origin.").WithStep(adminAllows(target))
 	}
 	if !device.ObservedOrigin(ctx, target) {
 		return nil, fail("usage", "Probes require an origin observed on this device.")
@@ -120,12 +123,12 @@ func (v *Verbs) probe(ctx context.Context, c *service.Request, device ports.URLD
 	case "busy":
 		return nil, fail("busy", "A probe is already running in this app.")
 	case "refused":
-		return nil, fail("usage", "The device refused an address this origin resolves to: a private, loopback, link-local, tailnet or metadata address.").With("next", encode(adminNextFor(target)))
+		return nil, fail("usage", "The device refused an address this origin resolves to: a private, loopback, link-local, tailnet or metadata address.").WithStep(adminAllows(target))
 	case "invalid":
-		return nil, fail("usage", "The device could not use this probe request.").With("next", encode("Check the URL, --method and --contains."))
+		return nil, fail("usage", "The device could not use this probe request.").WithStep(nextstep.Words("check the URL, --method and --contains"))
 	case "done":
 	default:
-		return nil, fail("unsupported", "The observer did not complete the device probe.").With("next", encode("Use a kit with pinned device net probe support."))
+		return nil, fail("unsupported", "The observer did not complete the device probe.").WithStep(nextstep.Update("a newer kit has the pinned device net probe"))
 	}
 	httpOK := false
 	if text := string(bytes.TrimSpace(fields["http_status"])); wholeNumber.MatchString(text) {

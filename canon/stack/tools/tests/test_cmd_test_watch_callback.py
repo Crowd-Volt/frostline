@@ -57,6 +57,16 @@ class WatchCallback(unittest.TestCase):
                 f"watch() calls launch_failed() with no arguments; got {ast.unparse(value)}",
             )
 
+    def test_watch_is_told_whose_numbers_the_log_has(self) -> None:
+        """a walled device's log says the device's own process numbers (up --own-localhost)"""
+        tree = ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())
+        said = [
+            {kw.arg: ast.unparse(kw.value) for kw in node.keywords}.get("session")
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "ft.watch"
+        ]
+        self.assertEqual(said, ["host.read_session()"])
+
     def test_no_nested_helper_with_required_parameters_goes_to_watch(self) -> None:
         """#1341 turned _cmd_test's closures into helpers that take iname; watch() calls alive() and launch_failed() bare."""
         tree = ast.parse((TOOLS / "frostline_commands/lifecycle.py").read_text())

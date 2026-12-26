@@ -41,7 +41,7 @@ index 88ef148..2731dbf 100644
  		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
  			extern DynamicFunction<decltype(_name)> _name;
 diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
-index 0acc69d..52619dc 100644
+index a568314..81544e7 100644
 --- a/src/iridium/air.cpp
 +++ b/src/iridium/air.cpp
 @@ -1203,8 +1203,131 @@ static std::string typeText(LLVMTypeRef type) {
@@ -186,7 +186,7 @@ index 0acc69d..52619dc 100644
  	// Indium 0107: the function was made with constants of its own (newFunctionWithName:constantValues:), which its module declares
  	// like a stage function's
  	specializeFunctionConstants(other, definition, &function.constants, true);
-@@ -1241,66 +1365,150 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
+@@ -1241,7 +1365,7 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
  	const std::string name(declared, length), what = "stitched function " + stitched.name;
  	auto context = DynamicLLVM::LLVMGetModuleContext(module);
  	// each function the nodes call, linked once under a name of its own
@@ -195,7 +195,8 @@ index 0acc69d..52619dc 100644
  	for (auto& node: stitched.nodes) {
  		if (callees.count(node.function)) continue;
  		const Iridium::LinkedFunction* source = nullptr;
- 		for (auto& f: stitched.functions) if (f.name == node.function || f.symbol == node.function) { source = &f; break; }
+@@ -1251,59 +1375,143 @@ static void stitchFunction(LLVMModuleRef module, LLVMValueRef declaration, const
+ 		if (!source) for (auto& f: stitched.functions) if (f.symbol == node.function) { source = &f; break; }
  		if (!source) throw std::runtime_error(what + ": a node calls " + node.function + ", which is not one of its functions");
  		if (source->bitcode.empty()) throw std::runtime_error(what + ": a node calls the stitched function " + node.function);
 -		callees[node.function] = linkFunctionModule(module, *source, name + ".stitched." + node.function);
@@ -393,7 +394,7 @@ index e6bacb7..bd9d947 100644
  
      INDIUM_BUILD=... sh test/run-air-tests.sh linked-functions
 diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
-index a6c5cf2..3ec81d6 100644
+index fc136b0..8d83f75 100644
 --- a/test/linked-functions/linked-functions.cpp
 +++ b/test/linked-functions/linked-functions.cpp
 @@ -11,13 +11,17 @@
@@ -478,10 +479,10 @@ index a6c5cf2..3ec81d6 100644
 +			failures += !run(*device, *queue, makes->newFunction("call_make", {}, { make, turn }), "stitched functions called with structs",
 +				[](float x, float t) { return t - x * 2.0f + x * 4.0f + float(uint32_t(x)) * 1000.0f + 90000.0f; });
 +
- 			auto state = [](uint32_t y) {
- 				const uint32_t words[4] = { 1, y, 0, 0 };
- 				Indium::FunctionConstantValue c;
-@@ -214,6 +250,23 @@ int main(int, char** argv) {
+ 			// two variants of one library function among a graph's functions: a node names the one that was given that name, in whatever order
+ 			auto variant = [&](const char* name, float value) {
+ 				auto f = libraryFunction(*effects, "scaled", name);
+@@ -236,6 +272,23 @@ int main(int, char** argv) {
  			bool refused = !library->newFunction("call_linked", {}, { bad });
  			std::printf("%s malformed stitched graph refused\n", refused ? "PASS" : "FAIL");
  			failures += !refused;

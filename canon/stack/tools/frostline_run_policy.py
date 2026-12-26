@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Literal, Self
 
+from frostline_errors import Step
+
 DEVICE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{0,39}$")
 SCOPES = ("drive", "install", "admin")
 
@@ -506,7 +508,7 @@ def only_my_runs(out: bytes, device: str | None, limit: int) -> bytes:
         lines, r = last_json(out)
         rows = [x for x in r.get('runs') or [] if isinstance(x, dict) and _same_device(run_device(x.get('path')), device)
                 and run_device(x.get('path')) is not False][:limit]
-        r = {'ok': r.get('ok', True), 'runs': rows, 'count': len(rows), 'next': 'frostline run show NAME'}
+        r = {'ok': r.get('ok', True), 'runs': rows, 'count': len(rows), **(Step('run', 'show', rows[0]['run']).said(device) if rows and rows[0].get('run') else {})}
         lines[-1] = json.dumps(r)
         return '\n'.join(lines).encode()
     except (ValueError, IndexError, AttributeError):
@@ -536,20 +538,20 @@ def agent_runs(argv: list[str], device: str | None, cli: Callable[[list[str]], o
     ReachRun; logs_run.go runArg with RunOwnerOnly; go/service/verbs/observe/testdata/agent_runs.json): it names no run, its last
     run is its own session record's run, else not-found, and its run list is that run or none. -> the reply, in the core's words"""
     if argv[:2] == ['run', 'show'] and argv[2:]:
-        return {'ok': False, 'cmd': 'run', 'error': 'permission', 'refused_by': 'custody', 'next': 'run frostline run NAME from a shell',
+        return {'ok': False, 'cmd': 'run', 'error': 'permission', 'refused_by': 'custody', 'hint': 'run it by its name from a shell',
                 'message': "an agent session's call cannot use run NAME: it names a run, which may be another agent session's"}
     last = cli(['run', 'show'])
     if isinstance(last, dict) and last.get('ok') and last.get('found_by') != "this device's last session":   # frostline_runs.resolve
         mine = f'device {device}' if device and device != 'solo' else 'this session'
         last = {'ok': False, 'cmd': 'run', 'error': 'not-found', 'message': mine + ' has no run record of its own to read as its last run',
-                'next': 'frostline run list'}
+                **Step('run', 'list').said(device)}
     if argv[:2] == ['run', 'show'] or not isinstance(last, dict) or not last.get('ok') and last.get('error') != 'not-found':
         return last
     listed = cli(['run', 'list', f'--limit={RUN_LIST_SCAN}']) if last.get('ok') else {'ok': True, 'runs': []}
     if not isinstance(listed, dict) or not listed.get('ok'):
         return listed
     rows = [x for x in listed.get('runs') or [] if isinstance(x, dict) and x.get('run') == last.get('run')]
-    return {'ok': True, 'cmd': 'run', 'runs': rows, 'count': len(rows), 'next': 'frostline run show'}
+    return {'ok': True, 'cmd': 'run', 'runs': rows, 'count': len(rows), **Step('run', 'show').said(device)}
 
 
 def filter_output(rec: dict[str, Any], argv: list[str], device: str | None, out: bytes, want: int | None = None) -> bytes:

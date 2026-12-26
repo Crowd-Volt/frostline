@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/service"
@@ -16,22 +17,55 @@ import (
 
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
 	tapservice "frostline/service/tap"
 )
 
-// inputFailure answers a failure of an input call: the object the Python tap prints (in every output mode, and kept in the call log) and
-// the typed error that names the request, its error and its next step.
+// inputFailure answers a failure of an input call: the object the Python tap prints (the call log keeps it), in a terminal the sentence and the
+// next step, and the typed error that names the request, its error and its next step.
 func inputFailure(call *service.Request, f *service.Failure, body json.RawMessage) service.Reply {
-	f.Body, f.AsObject = body, true
+	f.Body, f.OnStdout = body, true
 	f.Data, _ = json.Marshal(struct {
 		ID    model.RequestID `json:"id"`
 		Error string          `json:"error"`
-		Next  string          `json:"next"`
-	}{call.RequestID, f.Public(), f.Next})
+		nextstep.Said
+	}{call.RequestID, f.Public(), f.For(call.Device).Said()})
 	return f.Reply(call, status.UnicodeMarks)
+}
+
+// sayNext writes a next step into a reply that is built key by key.
+func sayNext(set func(key string, value any), said nextstep.Said) {
+	if said.Next != "" {
+		set("next", said.Next)
+	}
+	if said.Hint != "" {
+		set("hint", said.Hint)
+	}
+	if len(said.Or) != 0 {
+		set("or", said.Or)
+	}
+}
+
+// notThere is the way on after a search for label that found nothing: see what is there, or wait for it.
+func notThere(label string, contains bool) nextstep.Step {
+	options := []string{"--timeout", "10"}
+	if contains {
+		options = append(options, "--contains")
+	}
+	return nextstep.OfKind("not-found", "").Or(observe.Asking("wait", label, options...))
+}
+
+// framesNext is the way on after a point that is not on the screen.
+func framesNext() nextstep.Step {
+	return nextstep.Frostline("look").Hint("the frames of what is on the screen, in points")
+}
+
+// inPoints is the call again after its numbers were read as pixels of a 3x picture.
+func inPoints(verb string, numbers []string, scale int) nextstep.Step {
+	return nextstep.Frostline(append([]string{verb}, numbers...)...).Hint(fmt.Sprintf("the pixels divided by %d; look gives points", scale))
 }
 
 // codeOf is the wire code of an input failure named kind: the few that are not a device failure.

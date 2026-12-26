@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/domain/nextstep"
 	"frostline/ports"
 )
 
@@ -52,9 +53,9 @@ func fatImage(arm64 []byte) []byte {
 
 func v(major, minor uint32) uint32 { return major<<16 | minor<<8 }
 
-// optIn is a machine record of the 26.5 default derived for kit recipe top, with an opt-in iOS 27.2 derived for kit recipe its.
-func optIn(top, its string) string {
-	return `{"kind": "frostline-machine", "kit_recipe_sha256": "` + top + `", "generation": {"runtime_version": "26.5"}, "runtimes": ` +
+// optIn is a machine record of the 26.5 default derived for kit recipe "k", with an opt-in iOS 27.2 derived for kit recipe its.
+func optIn(its string) string {
+	return `{"kind": "frostline-machine", "kit_recipe_sha256": "k", "generation": {"runtime_version": "26.5"}, "runtimes": ` +
 		`{"ios-27.2-24B8117-arm64": {"kit_recipe_sha256": "` + its + `", "generation": {"runtime_version": "27.2"}}}}`
 }
 
@@ -80,9 +81,9 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 		"a state that names no runtime":         {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), "", ""},
 		"a machine record without a generation": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), `{"kind": "frostline-machine"}`, ""},
 		// only the default runtime counts, which a plain up launches; no opt-in derived beside it widens app add
-		"an opt-in iOS 27.2 for this kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "k"),
+		"an opt-in iOS 27.2 for this kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k"),
 			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
-		"an opt-in iOS 27.2 for another kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("k", "old"),
+		"an opt-in iOS 27.2 for another kit": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), optIn("old"),
 			"Demo.app is built for iOS 27.0 or later; this Frostline runs iOS 26.5."},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -95,7 +96,7 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{})
+			_, err = s.Install(st, &ports.AppPlan{Source: "/x y/Demo.app", Start: startsUp})
 			if c.refused == "" {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -106,8 +107,13 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 			if e.Class != "usage" || e.What != c.refused {
 				t.Fatalf("got %+v, want %q", e, c.refused)
 			}
-			if !strings.Contains(e.Next, "IPHONEOS_DEPLOYMENT_TARGET") || !strings.Contains(e.Next, "26.5 or lower") {
-				t.Fatalf("next %q names no build setting", e.Next)
+			said := e.Step.Said("d3")
+			if c.machine == optIn("k") { // the iOS it needs is set up here
+				if said.Next != "frostline --device d3 up '/x y/Demo.app' --runtime 27.2" {
+					t.Fatalf("next %q", said.Next)
+				}
+			} else if said.Next != "" || !strings.Contains(said.Hint, "IPHONEOS_DEPLOYMENT_TARGET") || !strings.Contains(said.Hint, "26.5 or lower") {
+				t.Fatalf("%+v names no build setting", said)
 			}
 			if !strings.Contains(e.Why, "LC_BUILD_VERSION minos") {
 				t.Fatalf("why %q", e.Why)
@@ -116,6 +122,104 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 				t.Fatal("a refused bundle was filed")
 			}
 		})
+	}
+}
+
+// startsUp is what an up says to start its app on the iOS it needs.
+func startsUp(app string, flag ...string) nextstep.Step {
+	return nextstep.Frostline(append([]string{"up", app}, flag...)...)
+}
+
+// An `up --runtime` files an app that needs that runtime, and only that one: the default still refuses it, at the install and when it
+// is filed already.
+func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
+	const its = "ios-27.2-24B8117-arm64"
+	for name, c := range map[string]struct { //nolint:govet // a test table
+		minos   uint32
+		runtime string
+		refused string
+	}{
+		"for 27.2 on 27.2":                 {v(27, 2), its, ""},
+		"for 17 on 27.2":                   {v(17, 0), its, ""},
+		"for 28 on 27.2":                   {v(28, 0), its, "Demo.app is built for iOS 28.0 or later; --runtime chose iOS 27.2."},
+		"for 27.2 on the default":          {v(27, 2), "", "Demo.app is built for iOS 27.2 or later; this Frostline runs iOS 26.5."},
+		"a runtime this state never holds": {v(27, 2), "ios-99.0-99Z99-arm64", ""}, // up refused it before; nothing is known here
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			write(t, filepath.Join(s.State, "machine.json"), optIn("k"))
+			st, err := stage(t, s, tarOf(t, []entry{{name: "Info.plist", body: plistXML},
+				{name: "Demo", body: string(thinImage(cpuARM64, platformIOSSim, c.minos, v(27, 2))), mode: 0o755}}), "Demo.app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app", Start: startsUp})
+			if c.refused != "" {
+				next, hint := "", "Set the target's iOS Deployment Target"
+				if c.minos <= v(27, 2) { // the runtime it needs is set up here
+					next, hint = "frostline --device d3 up '/x y/Demo.app' --runtime 27.2", ""
+				}
+				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused || e.Step.Said("d3").Next != next || !strings.HasPrefix(e.Step.Said("d3").Hint, hint) {
+					t.Fatalf("got %+v, want %q, %q", e, c.refused, next)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			if e := s.CheckRuns("Demo", c.runtime, startsUp); e != nil {
+				t.Fatalf("filed and then refused: %+v", e)
+			}
+			if e := s.CheckRuns("Demo", "", startsUp); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Step.Said("").Next != "frostline up Demo --runtime 27.2") {
+				t.Fatalf("on the default: %+v", e)
+			}
+		})
+	}
+	if e := testStore(t).CheckRuns("Nothing", "", startsUp); e != nil {
+		t.Fatalf("an app that is not there: %+v", e)
+	}
+}
+
+// The copy that a launch made is measured by its own files, whatever is filed under its name now.
+func TestACopyIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
+	s := testStore(t)
+	write(t, filepath.Join(s.State, "machine.json"), optIn("k"))
+	dir := filepath.Join(s.State, "frostline-apps", "com.example.demo-0123456789ab")
+	app := filepath.Join(dir, "expanded", "Demo.app")
+	if err := os.MkdirAll(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(app, "Info.plist"), plistXML)
+	if err := os.WriteFile(filepath.Join(app, "Demo"), thinImage(cpuARM64, platformIOSSim, v(27, 2), v(27, 2)), 0o755); err != nil { //nolint:gosec // an executable
+		t.Fatal(err)
+	}
+	filed := filepath.Join(s.State, "apps", "Demo.app") // nothing lies there
+	if e := s.CopyRuns(dir, filed, "ios-27.2-24B8117-arm64", startsUp); e != nil {
+		t.Fatalf("on the runtime it needs: %+v", e)
+	}
+	if e := s.CopyRuns(dir, filed, "", startsUp); e == nil || e.Step.Said("").Next != "frostline up "+filed+" --runtime 27.2" {
+		t.Fatalf("on the default: %+v", e)
+	}
+}
+
+// The refusal names the oldest runtime set up here that the app runs on: the default one without a flag, never one another kit derived.
+func TestTheRuntimeAnAppRunsOn(t *testing.T) {
+	const beside = `{"kit_recipe_sha256": "k", "generation": {"runtime_version": "26.5"}, "runtimes": {` +
+		`"a": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "28.1"}}, "b": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "27.2"}},` +
+		`"c": {"kit_recipe_sha256": "old", "generation": {"runtime_version": "27.0"}}, "d": {"kit_recipe_sha256": "k", "generation": {"runtime_version": "x"}}}}`
+	s := testStore(t)
+	if flag, ok := runtimeFor(s.State, v(17, 0)); ok || flag != nil {
+		t.Fatalf("a state without a record: %q", flag)
+	}
+	write(t, filepath.Join(s.State, "machine.json"), beside)
+	for minos, want := range map[uint32]string{v(26, 5): "", v(27, 0): "--runtime 27.2", v(27, 2): "--runtime 27.2", v(28, 0): "--runtime 28.1"} {
+		if flag, ok := runtimeFor(s.State, minos); !ok || strings.Join(flag, " ") != want {
+			t.Errorf("%s: %q %v, want %q", dotted(minos), flag, ok, want)
+		}
+	}
+	if flag, ok := runtimeFor(s.State, v(29, 0)); ok {
+		t.Errorf("29.0: %q", flag)
 	}
 }
 

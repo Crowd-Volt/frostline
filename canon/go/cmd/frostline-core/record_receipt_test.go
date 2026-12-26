@@ -192,8 +192,8 @@ func TestAForegroundTakeThatDidNotArriveStays(t *testing.T) {
 				must(t, os.WriteFile(filepath.Join(dir, "frames"), nil, 0o600)) // a file where the take has a folder; a full disk ends the same way
 			}
 			said := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, tc.sink)
-			back := "frostline record --stop '" + dir + "' --device dev"
-			if said.written || !strings.HasPrefix(said.next, back+"   (") {
+			back := "record --stop '" + dir + "'"
+			if said.written || said.next != "frostline --device dev "+back {
 				t.Fatalf("the caller is told %q", said.next)
 			}
 			if left := b.takes(t); len(left) != 1 {
@@ -201,7 +201,7 @@ func TestAForegroundTakeThatDidNotArriveStays(t *testing.T) {
 			}
 			for _, device := range []string{"dev", "other"} { // the name is the caller's folder, whatever the device
 				again := b.front(t, device, map[string]any{"out": dir, "seconds": 1}, nil)
-				if again.code == 0 || !strings.Contains(again.out, `"next":"record into another folder. If the recording on the box is yours, `+back+` returns it"`) ||
+				if again.code == 0 || !strings.Contains(again.out, `"next":"frostline --device dev record --status '`+dir+`'"`) ||
 					!strings.Contains(again.out, "made "+time.Now().UTC().Format("2006-01-02 ")) || len(b.takes(t)) != 1 {
 					t.Fatalf("a repeat on %s: exit %d %s", device, again.code, again.out)
 				}
@@ -298,7 +298,7 @@ func TestARecordingInUseIsWaitedFor(t *testing.T) {
 			}
 		}, takeWait + time.Second},
 		"a repeat waits": {func(t *testing.T, b *takeBox, dir, _ string) {
-			if again := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); again.code != 1 || !strings.Contains(again.out, "If the recording on the box is yours") {
+			if again := b.front(t, "dev", map[string]any{"out": dir, "seconds": 1}, nil); again.code != 1 || !strings.Contains(again.out, "record --status "+dir) {
 				t.Fatalf("%+v", again)
 			}
 		}, takeWait / 4},

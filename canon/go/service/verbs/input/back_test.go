@@ -212,7 +212,7 @@ func TestABackThatDoesNotNavigateSaysWhetherTheScreenChanged(t *testing.T) {
 			[]string{`"error":"not-navigated"`, `"screen_changed":true`, `"how":"nav-back+nudge"`, `"changed_share":0.153`}},
 		// An app's only screen: one edge swipe, never a second one, and no nudge.
 		"no back control": {generalScreen(), 0, 15, 1, []string{`"error":"not-navigated"`, `"screen_changed":false`, `"how":"edge-swipe"`,
-			`"swipe":[2,437,276,437]`, `"orientation":1`, `nothing to go back to`, `"next":"frostline look   (what is on this screen)"`}},
+			`"swipe":[2,437,276,437]`, `"orientation":1`, `nothing to go back to`, `"hint":"what is on this screen"`, `"next":"frostline look"`}},
 	} {
 		b := newBox(t)
 		b.app = &appScreen{screens: [][]locator.Node{tc.screen}, repaint: tc.repaint}
@@ -341,8 +341,8 @@ func TestABackControlUnderASheetSendsNothingAndNamesTheSheet(t *testing.T) {
 		`"label":"Go back"`, `"cls":"RCTViewComponentView"`,
 		`"covered_by":[{"cls":"RCTViewComponentView","frame":[0,0,402,874],"label":"checkout-sheet-surface"}]`,
 		`"message":"the back control 'Go back' is covered by RCTViewComponentView 'checkout-sheet-surface', so a tap there would not reach it; nothing was sent"`,
-		`"next":"frostline look   (what covers it), then tap that sheet's own close or back control (tap NAME), or swipe it down; ` +
-			`key back --allow-occluded if nothing covers it"`} {
+		`"hint":"see what covers it, then tap that sheet's own close or back control, or swipe it down; --allow-occluded is for a control that you see uncovered"`,
+		`"next":"frostline look"`, `"or":["frostline key back --allow-occluded"]`} {
 		has(t, got, want)
 	}
 }

@@ -16,7 +16,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **Events:** `d.when("alert", e => e.tap("Allow"))`, also `"screen"`, `"log"`, `"crash"`: handlers run between calls; an alert-blocked wait reruns.
 - **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600.
 - **Type check:** a wrong method, option or name anywhere runs nothing (`// @ts-nocheck` skips).
-- **Failures:** a failed call throws a `FrostlineError` with `code`, `message`, `call`, `reply` and the evidence (`next`, `first_unmet`, `screen`). Catch `not-found`, `expectation`, `busy`, `no-effect`, `unsupported`, refusals and a verb's own timeout, and the run goes on: `try { d.tap("Skip") } catch (e) { if (e.code !== "not-found") throw e }`. A lost reply, a broken device, the run deadline or 2000 calls end the run; later calls throw `run-stopped`. Bad arguments throw a `TypeError` that prints the accepted shape.
+- **Failures:** a failed call throws a `FrostlineError` with `code`, `message`, `call`, `reply`, `next` (a command), `or`, `hint` and the evidence (`first_unmet`, `screen`). Catch `not-found`, `expectation`, `busy`, `no-effect`, `unsupported`, refusals and a verb's timeout, and go on: `try { d.tap("Skip") } catch (e) { if (e.code !== "not-found") throw e }`. A lost reply, a broken device, the run deadline or 2000 calls end the run; later calls throw `run-stopped`. Bad arguments: `TypeError` with the accepted shape.
 - **Expectations:** an unmet `d.expect` (or the `{expect: ...}` option) throws code `expectation` whose message names what was expected, the closest label on screen and the screen (`e.first_unmet`, `e.screen.labels`).
 - **Settling:** an action returns at its first effect; the next look or action waits for the screen to settle. `d.tap`, `d.type`, `d.swipe`, `d.key` answer `settled: false`, `first_effect_ms`; the next call carries it as `previous_input` (`effect.navigated`, `effect.covered`). `{settle: true}` (CLI `--settle`) waits and returns `effect`; `{expect}` checks in the call.
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
@@ -37,7 +37,7 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Build where you like, upload with `frostline app add PATH` (MCP: `app`), and launch with `frostline up APP`.
+1. Add each build (`frostline app add PATH`, MCP: `app`), `frostline down` if a device is up, then `frostline up APP`.
 2. Reach the target screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML in your checkout, ending in an assertion (`frostline help loop` has an example).
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
 4. Inspect what changed with `d.look({diff: true})`, or read the current screen with `frostline look`. Repeat from the screen you now see.

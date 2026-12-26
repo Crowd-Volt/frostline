@@ -274,10 +274,11 @@ sudo nft list table inet imds_guard     # the table and its rules, not "No such 
 
 ## Before a release is unlocked
 
-Two locks hold, and both must open:
+Two locks guard a release, and both must be open:
 
-- **The code lock.** `release_checks.LOCKED` names what is missing. While it is set, `release_cut.py --go` and the
-  workflow both refuse. Opening it is a reviewed pull request that sets it to `None`.
+- **The code lock.** `release_checks.LOCKED` names what is missing, or is `None` when it is open. While it names something,
+  `release_cut.py --go` and the workflow both refuse. Opening it is a reviewed pull request that sets it to `None`. A release is
+  cut from a checkout of its own commit, so the lock has to be open in that commit.
 - **The box lock.** `release_cut.py --go` also refuses unless `FROSTLINE_RELEASE_GO_UNLOCKED=1` is set in the release shell.
 
 Before the first release, both of these must be done:

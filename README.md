@@ -162,7 +162,7 @@ as your own account:
 curl -fsSL https://frostline.sh | bash               # about 6 to 12 minutes, mostly the download from Apple; asks for sudo
 frostline up settings                                # a device with the built-in Settings app
 frostline tap "General" --expect-visible "About"     # tap, and check that it worked
-frostline down --all                                 # stop the device
+frostline down                                       # stop it
 ```
 
 Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample-paritylab && frostline up ./ParityLab.app`
@@ -171,7 +171,7 @@ Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample
 If Claude Code, Codex or Cursor is set up on this machine, `frostline mcp install` adds Frostline to it. With none of
 them set up, it says so and exits with code 2; nothing is wrong with the install.
 
-`frostline --version` prints the build, not the release name: release 0.2.0 is build 4.38.48. `frostline doctor`'s
+`frostline --version` prints the build, not the release name: release 0.3.0 is build 4.38.49. `frostline doctor`'s
 "kit 4.12.0" is the kit's file format, not a version of Frostline.
 
 Or let your agent do the setup. Paste this into Claude Code, or another coding agent, on the machine:
@@ -183,7 +183,7 @@ Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.
 In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ```yaml
-      - uses: crowd-volt/frostline@v0.2.0
+      - uses: crowd-volt/frostline@v0.3.0
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows

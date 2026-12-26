@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"frostline/domain/nextstep"
 )
 
 const (
@@ -54,7 +56,7 @@ func (a *agentSaid) stderr() saidSink {
 }
 
 // reason is the agent's last words and its own hint for the next step ("" when it said nothing readable).
-func (a *agentSaid) reason() (why, next string) {
+func (a *agentSaid) reason() (why string, next nextstep.Said) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	lines := bytes.Split(bytes.TrimSpace(a.tail), []byte("\n"))
@@ -68,30 +70,35 @@ func (a *agentSaid) reason() (why, next string) {
 }
 
 // sayingOf reads one printed line: the JSON answer's message and next, else the line itself when it is plain text.
-func sayingOf(line []byte) (why, next string) {
+func sayingOf(line []byte) (why string, next nextstep.Said) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
-		return "", ""
+		return "", next
 	}
 	var answer struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 		Next    string `json:"next"`
+		Hint    string `json:"hint"`
 	}
 	if line[0] == '{' {
 		if json.Unmarshal(line, &answer) != nil || answer.Message == "" {
-			return "", ""
+			return "", next
 		}
 		why = answer.Message
 		if answer.Error != "" {
 			why = answer.Error + ": " + why
 		}
-		return clean(why), clean(answer.Next)
+		if len(answer.Next) <= saidMax { // half a command is worse than none
+			next.Next = clean(answer.Next)
+		}
+		next.Hint = clean(answer.Hint)
+		return clean(why), next
 	}
 	if strings.IndexFunc(string(line), func(r rune) bool { return !unicode.IsPrint(r) && r != '\t' }) >= 0 {
-		return "", "" // frame bytes, not words
+		return "", next // frame bytes, not words
 	}
-	return clean(string(line)), ""
+	return clean(string(line)), next
 }
 
 // clean keeps printable text only and bounds it: the agent's words go into an answer and a terminal.

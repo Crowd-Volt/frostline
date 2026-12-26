@@ -66,7 +66,8 @@ class LockFolder(unittest.TestCase):
         t = install_text()
         self.assertNotIn("/run/frostline-install.lock", t)
         self.assertEqual(len(re.findall(r"exec \{install_lock\}>>", t)), 1)
-        self.assertEqual(t.count("open_install_lock || exit"), 2)
+        # an install, --first-setup-again and --runtime
+        self.assertEqual(t.count("open_install_lock || exit"), 3)
 
 
 class WaitSaysOnWhom(unittest.TestCase):

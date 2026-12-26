@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"frostline/cli/lookcall"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -47,7 +49,7 @@ func (s *screenshotReply) write(app *frontend, code int, jsonMode bool) {
 	var failure struct {
 		Error   string
 		Message string
-		Next    string
+		nextstep.Said
 	}
 	raw := bytes.TrimSpace(s.output.Bytes())
 	if index := bytes.LastIndexByte(raw, '\n'); index != -1 {
@@ -57,21 +59,11 @@ func (s *screenshotReply) write(app *frontend, code int, jsonMode bool) {
 		_, _ = app.stdout.Write(s.output.Bytes())
 		return
 	}
-	if failure.Next == "" {
-		failure.Next = "frostline status"
+	if failure.Said.IsZero() { //nolint:staticcheck // the step's own question, not the answer's
+		failure.Said = nextstep.Frostline("status").Said(app.device)
 	}
-	writeScreenshotFailure(app, jsonMode, failure.Error, failure.Message, failure.Next, code)
+	lookcall.NotSaved(app.stdout, app.stderr, jsonMode, failure.Error, failure.Message, failure.Said, code)
 }
-
-func writeScreenshotFailure(app *frontend, jsonMode bool, kind, message, next string, code int) {
-	if jsonMode {
-		writeScreenshotError(app, kind, message, next, code)
-	} else {
-		_, _ = fmt.Fprintf(app.stderr, "x No look: %s\n  Next:  %s\n", message, next)
-	}
-}
-
-const screenshotDestinationNext = "frostline look --out PATH (choose a writable PNG path), or use - for stdout"
 
 // screenshotDestination checks, before anything is captured, that the caller can write the PNG to path. It returns the
 // failure class and message, or "" when the path will do.
@@ -96,11 +88,4 @@ func screenshotDestination(path string) (kind, message string) {
 		return "permission", "cannot write screenshot to " + path
 	}
 	return "", ""
-}
-
-func writeScreenshotError(app *frontend, kind, message, next string, code int) {
-	kindJSON, _ := json.Marshal(kind)
-	messageJSON, _ := json.Marshal(message)
-	nextJSON, _ := json.Marshal(next)
-	_, _ = fmt.Fprintf(app.stdout, `{"ok": false, "cmd": "look", "path": null, "error": %s, "message": %s, "next": %s, "exit": %d}`+"\n", kindJSON, messageJSON, nextJSON, code)
 }

@@ -15,7 +15,9 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/observe"
+	"frostline/domain/status"
 	"frostline/service"
 	tapservice "frostline/service/tap"
 )
@@ -41,11 +43,16 @@ func tapAppExited(ctx context.Context, call *service.Request, start time.Time, d
 }
 
 // tapGoneNext is the way on for an exit nothing else explains (frostline_runs.app_gone).
-const tapGoneNext = "frostline autopsy   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch"
+func tapGoneNext() nextstep.Step {
+	return nextstep.Frostline("autopsy").Hint("autopsy says why it exited, logs shows its last lines; then relaunch starts it again").
+		Or(nextstep.Frostline("logs", "--native", "--tail", "40"), nextstep.Frostline("relaunch"))
+}
 
 // tapWatchdogNext is the way on for an exit by the render watchdog (frostline_runs.WATCHDOG_NEXT).
-const tapWatchdogNext = "frostline device list   (fewer devices, takes or builds at once on this host), then frostline relaunch; " +
-	"frostline autopsy shows the evidence"
+func tapWatchdogNext() nextstep.Step {
+	return nextstep.Frostline("device", "list").Hint("run fewer devices, takes or builds at once on this machine, then relaunch; autopsy shows the evidence").
+		Or(nextstep.Frostline("relaunch"), nextstep.Frostline("autopsy"))
+}
 
 // tapGoneReply is the reply Python's Fail('gone', ...) makes: the answer's own keys first, then ok, cmd, error, message, ms.
 //
@@ -55,12 +62,12 @@ type tapGoneReply struct {
 	KilledBy string          `json:"killed_by,omitempty"`
 	PID      int64           `json:"pid"`
 	AppExit  json.RawMessage `json:"app_exit"`
-	Next     string          `json:"next"`
-	OK       bool            `json:"ok"`
-	Command  string          `json:"cmd"`
-	Error    string          `json:"error"`
-	Message  string          `json:"message"`
-	Millis   float64         `json:"ms"`
+	nextstep.Said
+	OK      bool    `json:"ok"`
+	Command string  `json:"cmd"`
+	Error   string  `json:"error"`
+	Message string  `json:"message"`
+	Millis  float64 `json:"ms"`
 }
 
 // tapGoneExit is the part of the supervisor's account of an exit that the answer words.
@@ -93,9 +100,10 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 	if how != "" {
 		detail = " (" + how + ")"
 	}
-	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Next: tapGoneNext, Command: commandOf(call), Error: "gone",
+	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Command: commandOf(call), Error: "gone",
 		Message: fmt.Sprintf("the app (pid %d) exited while the session stayed up%s", exit.PID, detail),
 		Millis:  float64(time.Since(start)) / float64(time.Millisecond)}
+	next := tapGoneNext()
 	reason := observe.AbortReason(record) // density-5: the abort's reason the supervisor recorded, said as Python's app_gone says it
 	if account.KilledBy == "render-watchdog" && account.Watchdog != nil {
 		budget := int64(25) // the calm budget, when the log named none
@@ -106,7 +114,7 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 		if account.Watchdog.Stall != nil {
 			stall = fmt.Sprintf(" (host stall %d%% when it was armed)", *account.Watchdog.Stall)
 		}
-		reply.KilledBy, reply.Next = "render-watchdog", tapWatchdogNext
+		reply.KilledBy, next = "render-watchdog", tapWatchdogNext()
 		reply.Message += fmt.Sprintf(": Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its "+
 			"%d s budget%s. The host was too busy (or a render hung)", budget, stall)
 		if reason != "" {
@@ -115,21 +123,15 @@ func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) s
 	} else if reason != "" {
 		reply.Message += ": " + observe.AbortedText(reason)
 	}
-	var row json.RawMessage
-	if raw, err := json.Marshal(&reply); err == nil {
-		row = raw // the call log keeps the reply the Python tap prints
-		if call.Reply == wire.ReplyText {
-			_, _ = fmt.Fprintln(call.Stdout, string(raw))
-		}
-	}
 	id, _ := json.Marshal(struct {
 		ID model.RequestID `json:"id"`
 	}{call.RequestID})
 	f := service.FailCode(wire.CodeStaleSession, reply.Message)
-	f.Class, f.Phase, f.Data = service.ClassGone, model.StagePlan.String(), id
-	reply2 := f.Outcome()
-	reply2.Row = row
-	return reply2
+	f.Class, f.Phase, f.Data, f.Step = service.ClassGone, model.StagePlan.String(), id, next
+	reply.Said = next.Said(string(call.Device))
+	f.Body, _ = json.Marshal(&reply) // the reply the Python tap prints; the call log keeps it
+	f.OnStdout = true
+	return f.Reply(call, status.UnicodeMarks)
 }
 
 // tapKeepAction writes the run's last-action record for the tap that was just sent (frostline_core.remember_action with

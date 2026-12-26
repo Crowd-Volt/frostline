@@ -19,13 +19,13 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
 	"frostline/codemode/takes"
+	"frostline/domain/nextstep"
 )
 
 // d.record's analysis (DESIGN-8d-record-analysis.md): at most recordElements elements and recordAnalysis for all of them.
 const (
 	recordElements = 5
-	readTake       = "frostline artifacts save %s take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR"
-	keepTake       = "record again with keep: true, then "
+	readTake       = "frostline artifacts save ID take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR"
 	recordAnalysis = 2 * time.Second
 )
 
@@ -55,7 +55,7 @@ func recordElementsOf(analyze any) ([]string, error) {
 	}
 	elements, _ := options["elements"].([]any)
 	if len(elements) > recordElements {
-		return nil, refuse("record analyzes at most %d elements; for more, record with keep: true, then %s --element LABEL", recordElements, fmt.Sprintf(readTake, "ID"))
+		return nil, refuse("record analyzes at most %d elements; for more, record with keep: true, then %s --element LABEL", recordElements, readTake)
 	}
 	channels, _ := options["channels"].([]any)
 	var names []string
@@ -234,9 +234,7 @@ func (b *Broker) recordCall(ctx context.Context, s *step, raw any) (map[string]a
 			message += ": " + said
 		}
 		reply := map[string]any{"ok": false, "error": code, "message": message, "_ends": takeEnds(raw)}
-		if next, isText := result["next"].(string); isObject && isText {
-			reply["next"] = next
-		}
+		copyKeys(reply, result, wayKeys()...)
 		return b.takeDone(s, reply), nil
 	}
 	return map[string]any{"ok": true}, nil
@@ -256,7 +254,7 @@ func (b *Broker) takeDone(s *step, result map[string]any) map[string]any {
 	if !runjson.IsFalse(result["ok"]) {
 		return result
 	}
-	extra := pick(result, "artifact", "next")
+	extra := pick(result, append(wayKeys(), "artifact")...)
 	if len(extra) == 0 {
 		extra = nil
 	}
@@ -402,11 +400,10 @@ func (b *Broker) takeAnswer(ctx context.Context, lease *take, raw, settled any, 
 		if !runjson.Truthy(stopped["message"]) {
 			message = "nothing moved during the take"
 		}
-		next := stopped["next"]
-		if !runjson.Truthy(next) {
-			next = "start the take before the interaction"
+		out := merged(map[string]any{"ok": false, "error": "still", "message": message, "_ends": false}, pick(stopped, wayKeys()...))
+		if !hasWay(out) {
+			way(out, nextstep.Words("start the take before the interaction"))
 		}
-		out := map[string]any{"ok": false, "error": "still", "message": message, "_ends": false, "next": next}
 		if handle != nil {
 			out["artifact"] = handle
 		}
@@ -577,10 +574,6 @@ func recordAnalysisOf(ctx context.Context, a *analysisJob) map[string]any {
 	}
 	refused := map[string]any{}
 	order := make([]string, 0, len(jobs))
-	later := keepTake + fmt.Sprintf(readTake, "ID")
-	if handle != nil {
-		later = fmt.Sprintf(readTake, pyStr(handle["id"]))
-	}
 	budget := fmt.Sprintf("past the %s s analysis budget", runjson.G(recordAnalysis.Seconds()))
 	deadline := time.Now().Add(recordAnalysis)
 	moves := result["moves"].(map[string]any) //nolint:forcetypeassert // set above
@@ -630,12 +623,20 @@ func recordAnalysisOf(ctx context.Context, a *analysisJob) map[string]any {
 				break
 			}
 		}
-		first := order[0]
-		if first == "--stutter" {
-			result["next"] = later + " --stutter"
-		} else {
-			result["next"] = later + " --element " + string(runjson.Encode(first))
-		}
+		way(result, readInFull(handle, order[0]))
 	}
 	return result
+}
+
+// readInFull reads the first refused part of an analysis from the take itself, which no budget bounds: handle is the kept take, nil for none.
+func readInFull(handle map[string]any, first string) nextstep.Step {
+	what := first
+	if first != "--stutter" {
+		what = "--element " + nextstep.ShellQuote(first)
+	}
+	unpack := "unpack take.tar into a folder and give that folder to `record analyze` with " + what
+	if handle == nil {
+		return nextstep.Words("record again with keep: true and save the take with `artifacts save`; then " + unpack)
+	}
+	return nextstep.Frostline("artifacts", "save", pyStr(handle["id"]), "take.tar").Hint("then " + unpack)
 }

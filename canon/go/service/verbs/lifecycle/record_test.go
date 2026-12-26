@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/domain/room"
 	"frostline/domain/status"
@@ -382,8 +383,8 @@ func TestAStillTakeIsKeptAndHandedOverWithExit17(t *testing.T) {
 	if reply.Code != 17 || obj["error"] != "still" || obj["out"] != callerPath || obj["kept"] != float64(17) || obj["ok"] != false {
 		t.Fatalf("exit %d: %v", reply.Code, obj)
 	}
-	if !strings.Contains(answerText(obj["next"]), "--start-on-motion") || h.takes.take.sent != 1 {
-		t.Fatalf("next %v sent %d", obj["next"], h.takes.take.sent)
+	if obj["next"] != nil || !strings.Contains(answerText(obj["hint"]), "--start-on-motion") || h.takes.take.sent != 1 {
+		t.Fatalf("next %v, hint %v, sent %d", obj["next"], obj["hint"], h.takes.take.sent)
 	}
 }
 
@@ -496,23 +497,23 @@ func TestARecordingThatDidNotArriveIsNamedWithItsCommand(t *testing.T) {
 	h.steps.answer = doc(t, map[string]any{"ok": true, "kept": 1})
 	h.takes.take.sendErr = errors.New("write " + h.takes.take.dir + "/artifact.tar: broken pipe")
 	_, _, errOut, _ := h.call(`{"out":"/caller/my take","seconds":2}`, wire.OutputHuman)
-	if !strings.Contains(errOut, "the recording is kept on the box: frostline record --stop '/caller/my take' --device d1 returns it") || strings.Contains(errOut, h.takes.take.dir) {
+	if !strings.Contains(errOut, "the recording is kept on the box: frostline --device d1 record --stop '/caller/my take' returns it") || strings.Contains(errOut, h.takes.take.dir) {
 		t.Fatalf("not sent: %s", errOut)
 	}
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
 	var said bytes.Buffer
 	reply, err := h.record.Handle(over, h.request(`{"out":"/caller/my take","seconds":2}`, wire.OutputHuman, io.Discard, &said))
-	if err != nil || reply.Err == nil || !strings.Contains(string(reply.Err.Data), `"next":"frostline record --stop '/caller/my take' --device d1"`) ||
+	if err != nil || reply.Err == nil || !strings.Contains(string(reply.Err.Data), `"next":"frostline --device d1 record --stop '/caller/my take'"`) ||
 		!strings.Contains(said.String(), "the call was interrupted; the recording is kept") {
 		t.Fatalf("its call was cancelled: %+v %v %s", reply, err, said.String())
 	}
 	made := time.Date(2026, 12, 22, 18, 31, 5, 0, time.UTC)
-	for device, want := range map[string]string{"": "'/caller/my take' returns it", "d2": "'/caller/my take' --device d2 returns it"} {
-		want = "record into another folder. If the recording on the box is yours, frostline record --stop " + want
+	for device, want := range map[string]string{"": "frostline --device d1 record --status '/caller/my take'", "d2": "frostline --device d2 record --status '/caller/my take'"} {
 		h.takes.beginErr = &TakeKeptError{Device: device, Made: made}
 		reply, _, _, obj := h.call(`{"out":"/caller/my take","seconds":2}`, wire.OutputJSON)
 		if next := answerText(obj["next"]); reply.Code == 0 || obj["error"] != "ownership" || next != want || !errors.Is(h.takes.beginErr, ErrTakeExists) ||
+			!strings.HasPrefix(answerText(obj["hint"]), "record into another folder. If the recording on the box is yours") ||
 			!strings.Contains(answerText(obj["message"]), "made 2026-12-22 18:31:05 UTC, and nothing said that it arrived. It may come from another machine") {
 			t.Errorf("the name is held on %q: exit %d %v", device, reply.Code, obj)
 		}
@@ -540,20 +541,19 @@ func TestATakeThatKeepsItsLayersHoldsRoomForThem(t *testing.T) {
 // way out a recording has (not an upload's "fewer --same-path folders") and why the disk need not be full. A stop refused room for
 // the take's tar keeps the take, to stop again, and is not told to record less: it is recorded.
 func TestARecordingRefusedRoomNamesTheShareItsUseAndTheAsk(t *testing.T) {
-	share := &room.Refusal{Cause: errors.New("archive would exceed caller or box storage limits"), Next: room.SmallerNext,
+	share := &room.Refusal{Cause: errors.New("archive would exceed caller or box storage limits"), Step: room.Smaller(),
 		What: "your account would hold more than its 20.0 GiB share of the box: recordings 18.0 GiB, this call 2.6 GiB"}
-	const pack = "frostline app remove NAME   (frostline app list names them; a new start of another device frees room too: it removes the " +
-		"recordings of that device's last session), then frostline record --stop " + callerPath + " --device d1"
+	const pack = "`app remove` with a name of the list frees room"
 	device := *share // the budget's way out could remove the very recording that is being stopped
-	device.Next, device.Removes = "frostline down --device d1, then frostline up APP --device d1", true
+	device.Step, device.Removes = nextstep.Words("a new start of d1 frees it"), true
 	for name, tc := range map[string]struct {
 		set               func(h *recordHarness, err error)
 		refused           *room.Refusal
-		body, words, next string
+		body, words, hint string
 	}{
 		"start": {func(h *recordHarness, err error) { h.takes.beginErr = err }, share,
 			`{"out":"` + callerPath + `","background":true}`, "there is no room for another recording of yours: your account would hold",
-			"a take that holds less: --seconds N or --max-mb MB"},
+			"record a take that holds less, with --seconds or --max-mb"},
 		"stop": {func(h *recordHarness, err error) { h.takes.take.sendErr = err }, share,
 			`{"out":"` + callerPath + `","seconds":2}`, "there is no room to pack the stopped recording for you (it is kept", pack},
 		"stop, the room is in recordings that ended": {func(h *recordHarness, err error) { h.takes.take.sendErr = err }, &device,
@@ -567,8 +567,11 @@ func TestARecordingRefusedRoomNamesTheShareItsUseAndTheAsk(t *testing.T) {
 			message := answerText(obj["message"])
 			if reply.Code != 9 || obj["error"] != "disk" || !strings.Contains(message, tc.words) ||
 				!strings.Contains(message, "recordings 18.0 GiB, this call 2.6 GiB") || strings.Contains(message, "on this box") ||
-				obj["next"] != tc.next || obj["why"] != recordRoomWhy {
+				!strings.HasPrefix(answerText(obj["hint"]), tc.hint) || obj["why"] != recordRoomWhy {
 				t.Fatalf("exit %d: %v", reply.Code, obj)
+			}
+			if or, _ := obj["or"].([]any); tc.hint == pack && (obj["next"] != "frostline app list" || len(or) != 1 || or[0] != "frostline --device d1 record --stop "+callerPath) {
+				t.Fatalf("the way to the kept recording: %v", obj)
 			}
 			if h.takes.discarded != 0 {
 				t.Fatal("a take refused room was let go")
@@ -588,19 +591,19 @@ func TestNoRecordingAtTheFolderIsNotFoundWithExit2(t *testing.T) {
 		h.takes.openErr = ErrTakeNone
 		reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","`+action+`":true}`, wire.OutputJSON)
 		if reply.Code != 2 || obj["error"] != "not-found" || obj["message"] != "no recording at /tmp/rb-none (no running take of yours, no finished one)" ||
-			obj["next"] != "frostline record DIR --background ..., then frostline record --stop DIR" {
+			obj["next"] != "frostline record --help" || !strings.Contains(answerText(obj["hint"]), "the same folder with --stop ends it") {
 			t.Fatalf("%s: exit %d: %v", action, reply.Code, obj)
 		}
 	}
 	h := newRecord(t, liveDocs())
 	h.takes.openErr = ErrTakeBusy
-	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" || obj["next"] != "try again in a few seconds" {
+	if reply, _, _, obj := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputJSON); reply.Err == nil || reply.Err.Code != wire.CodeBusy || obj["error"] != "busy" || obj["next"] != "frostline --device d1 record --status /tmp/rb-none" {
 		t.Fatalf("one in use: %+v %v", reply, obj)
 	}
 	h.takes.openErr = ErrTakeNone
 	_, _, errOut, _ := h.call(`{"out":"/tmp/rb-none","stop":true}`, wire.OutputHuman)
 	if !strings.Contains(errOut, "No recording at /tmp/rb-none (no running take of yours, no finished one)") || strings.Contains(errOut, "Nothing on screen") ||
-		!strings.Contains(errOut, "Next:  frostline record DIR --background ..., then frostline record --stop DIR") {
+		!strings.Contains(errOut, "\n  Next:  frostline record --help\n") {
 		t.Fatalf("human text %q", errOut)
 	}
 }
@@ -817,5 +820,40 @@ func TestARemoteCallerIsOfferedTheBoundedRecorder(t *testing.T) {
 	h.remote = false
 	if reply, _, _, obj := h.call(`{"out":"`+callerPath+`","seconds":2,"native":true}`, wire.OutputJSON); obj["error"] != nil && strings.Contains(answerText(obj["message"]), "remote caller") {
 		t.Fatalf("a caller at the box was refused as remote: exit %d %v", reply.Code, obj)
+	}
+}
+
+// The step works on a private folder and names it in its commands. The caller's folder comes into the words of the command, quoted for its own name.
+func TestTheCommandOfARecordingNamesTheCallersFolderAsOneWord(t *testing.T) {
+	for folder, word := range map[string]string{"/home/me/my take": "'/home/me/my take'", "/home/me/it's my take": `'/home/me/it'"'"'s my take'`, "/home/me/take": "/home/me/take"} {
+		args, _ := json.Marshal(map[string]any{"out": folder, "seconds": 2})
+		for _, refused := range []bool{false, true} {
+			h := newRecord(t, liveDocs())
+			private := h.output()
+			said := map[string]any{"next": "frostline --device d1 record analyze " + private + " --element Pay", "or": []string{"frostline app list", "ls " + private},
+				"note": "the take is in " + private}
+			if refused {
+				h.steps.err = &ports.StopFailure{Class: "disk", Message: "full", Fields: doc(t, said)}
+			} else {
+				said["ok"], said["kept"] = true, 1
+				h.steps.answer = doc(t, said)
+			}
+			_, _, _, obj := h.call(string(args), wire.OutputJSON)
+			or, _ := obj["or"].([]any)
+			if answerText(obj["next"]) != "frostline --device d1 record analyze "+word+" --element Pay" || len(or) != 2 || or[1] != "ls "+word || answerText(obj["note"]) != "the take is in "+folder {
+				t.Errorf("%s (refused: %v): next %v, or %v, note %v", folder, refused, obj["next"], or, obj["note"])
+			}
+		}
+	}
+}
+
+// What a run without a phone printed names the folders of the caller too.
+func TestTheStageShowsTheCallersFoldersInACommandAsOneWord(t *testing.T) {
+	t.Parallel()
+	s := &stage{shown: map[string]string{"/srv/stage/products": "/home/me/my products"}}
+	got := s.view(`{"message":"no /srv/stage/products/A.app","next":"frostline app add /srv/stage/products/A.app"}` + "\n  Next:  frostline app add /srv/stage/products/A.app\n")
+	want := `{"message":"no /home/me/my products/A.app","next":"frostline app add '/home/me/my products/A.app'"}` + "\n  Next:  frostline app add '/home/me/my products/A.app'\n"
+	if got != want {
+		t.Errorf("%s\nwant %s", got, want)
 	}
 }

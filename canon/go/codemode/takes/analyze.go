@@ -32,7 +32,7 @@ const (
 // tracking, timeout). codemode cannot import the front's cli/recordanalyze (archtest outer ring), so the front is started.
 func Analyzed(ctx context.Context, front, export string, timeout time.Duration, words ...string) (runjson.Object, error) {
 	if unix.Access(front, unix.X_OK) != nil {
-		return nil, refuse("unsupported", "the kit's front "+front+" is missing, and the take's moves are read with it (frostline update)")
+		return nil, refuse("unsupported", "the kit's front "+front+" is missing, and the take's moves are read with it (install the kit again: frostline update --from KIT.tar --sha256 HEX, or the install line; a person decides this)")
 	}
 	bounded, cancel := context.WithTimeout(ctx, max(timeout, 0))
 	defer cancel()

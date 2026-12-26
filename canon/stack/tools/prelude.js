@@ -109,6 +109,10 @@ function shaped(path, given) {
     if (path === "swipe" && given.length >= 4 && given.length <= 5) {
         return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
     }
+    if (path === "swipe" && given.length === 2 && plainObject(first) && plainObject(second)) {   // its options behind it, as of d.tap
+        for (const key of Object.keys(second)) if (Object.hasOwn(first, key)) throw usage(path, "received " + key + " twice");
+        return options(path, {...first, ...second});
+    }
     const leading = LEADING[path];
     const shortForm = leading && typeof first === "string";
     if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
@@ -147,7 +151,7 @@ class FrostlineError extends Error {
         this.code = typeof reply.error === "string" ? reply.error : "device-error";
         this.call = path;
         this.reply = reply;
-        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next"]) {
+        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next", "hint", "or"]) {
             if (Object.hasOwn(reply, key)) this[key] = reply[key];
         }
     }
@@ -162,8 +166,10 @@ function failureText(reply) {
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text = then(text, "Unmet: " + reply.first_unmet);
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
     if (labels && labels.length && !text.includes("Screen shows: ")) text = then(text, "Screen shows: " + labels.slice(0, 8).map(String).join(" | "));
-    if (typeof reply.next === "string" && reply.next) text = then(text, "Next: " + reply.next);
-    return text.slice(0, 1500);
+    if (typeof reply.hint === "string" && reply.hint) text = then(text, "Hint: " + reply.hint);
+    if (typeof reply.next !== "string" || !reply.next) return text.slice(0, 1500);
+    const next = "Next: " + reply.next;   // last, and whole, whatever stands before it: half a command is worse than none
+    return then(text.slice(0, 1498 - next.length), next);
 }
 
 function usageFailure(path, reply) {

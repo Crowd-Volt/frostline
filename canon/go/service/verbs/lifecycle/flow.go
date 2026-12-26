@@ -1,7 +1,9 @@
 package lifecycleverbs
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/domain/nextstep"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -38,6 +41,8 @@ type Flow struct {
 	Budget Budget
 	// Kept keeps each run's flow for `up --state RUN:STATE` (nil: no run is kept).
 	Kept ports.FlowRunStore
+	// Record reads a session's record, which names the build a kept run ran on (nil: the run does not know it).
+	Record func(ctx context.Context, key string) (doc []byte, found bool, err error)
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 }
@@ -84,6 +89,9 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if h.Kept != nil && plan != nil && held != nil {
 		run = flowRunOf(args, runBy(c), string(c.Device), plan, h.now())
 	}
+	if c.Private(string(c.Device)) { // a kept run is there for every up --state of the account
+		run = nil
+	}
 	stdout := c.Stdout
 	var tail *jsonTail
 	if run != nil && c.Output == wire.OutputJSON {
@@ -105,6 +113,9 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	runCtx, stop := context.WithTimeout(ctx, flowWallTime)
 	defer stop()
 	ran, err := h.Runs.Run(runCtx, step)
+	if run != nil {
+		run.Build = h.ranOn(ctx, run.Device)
+	}
 	if run != nil && (!ran.Started || held == nil || !keepFlowRun(ctx, h.Kept, run, held.tar)) {
 		run = nil
 	}
@@ -196,6 +207,19 @@ func (h *Flow) folder(c *service.Request, args *schema.TestFlowArgs, size int64)
 	return copier(cut), plan, held, ""
 }
 
+// ranOn is the build that device runs, by its record.
+func (h *Flow) ranOn(ctx context.Context, device string) ownBuild {
+	var rec struct {
+		App ownBuild `json:"app"`
+	}
+	if h.Record != nil {
+		if raw, found, err := h.Record(ctx, cmp.Or(device, soloKey)); err != nil || !found || json.Unmarshal(raw, &rec) != nil {
+			return ownBuild{}
+		}
+	}
+	return rec.App
+}
+
 func (h *Flow) now() time.Time {
 	if h.Now != nil {
 		return h.Now()
@@ -226,14 +250,14 @@ func flowNotStarted(err error) service.Reply {
 	}
 	slog.Warn("flow: the host's part failed", "err", err)
 	f := service.Fail(service.ClassInternal, "could not start the command: "+host.Message)
-	f.Effect, f.Next = wire.EffectNone, hostNext
+	f.Effect, f.Step = wire.EffectNone, nextstep.Words(hostHint)
 	return f.Outcome()
 }
 
 // handedOver is the reply of a flow whose output did not all arrive: the engine ran, so what it did is unknown.
 func handedOver(message string) service.Reply {
 	f := service.Fail(service.ClassInternal, message)
-	f.Effect, f.Started, f.Next = wire.EffectUnknown, true, service.InCoreLog
+	f.Effect, f.Started, f.Step = wire.EffectUnknown, true, nextstep.Words(service.InCoreLog)
 	return f.Outcome()
 }
 

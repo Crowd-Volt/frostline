@@ -71,6 +71,10 @@ func (f fakeSteps) AppPID(ctx context.Context, as ports.RunAs) (int, error) {
 	return stepReader(f.step).AppPID(ctx, as)
 }
 
+func (f fakeSteps) WayOut(ctx context.Context, as ports.RunAs, free, want uint64) (ports.WayOut, error) {
+	return stepReader(f.step).WayOut(ctx, as, free, want)
+}
+
 func (f fakeSteps) Doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
 	return stepReader(f.step).Doctor(ctx, as, q)
 }
@@ -364,7 +368,7 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	var out statusOut
 	c.Stdout = &out
 	if o, _ := h.Handle(t.Context(), through(&h.Reads, true, c)); o.Err != nil ||
-		out.String() != "No app is running.  Start one: frostline up NAME   (frostline app list lists them)\n" {
+		out.String() != "No app is running.\n  Next  frostline app list\n  Hint  up starts one of these names\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()

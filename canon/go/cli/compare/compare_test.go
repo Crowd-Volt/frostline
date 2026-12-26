@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/cli/lookdiff"
 )
 
 func TestSimpleYAMLApprovals(t *testing.T) {
@@ -136,7 +138,7 @@ func TestTheDeadlineIsCheckedBetweenPassesAndKeepsWhatRan(t *testing.T) {
 		}
 		return 0, Answer{OK: json.RawMessage("true")}
 	}
-	_, _, problem := Run(context.Background(), o, Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
+	_, _, problem := Run(context.Background(), o, &Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
 	if problem == nil || problem.Kind != "timeout" || problem.Code != 5 || calls != 2 {
 		t.Fatalf("problem = %+v after %d calls", problem, calls)
 	}
@@ -151,7 +153,7 @@ func TestInterruptStopsBetweenPasses(t *testing.T) {
 	o := mustParse(t, []string{"--base-app", "Base.app", "--head-app", "Head.app", "--flow", "login.yaml", "--out", "out"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, problem := Run(ctx, o, Env{Invoke: func(context.Context, []string) (int, Answer) { return 0, Answer{} }, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
+	_, _, problem := Run(ctx, o, &Env{Invoke: func(context.Context, []string) (int, Answer) { return 0, Answer{} }, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
 	if problem == nil || problem.Code != 130 {
 		t.Fatalf("problem = %+v", problem)
 	}
@@ -266,11 +268,11 @@ func TestAPictureOverTheCapIsNotReadWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = os.WriteFile(filepath.Join(obs, "001.png"), make([]byte, 9<<20), 0o644) // #nosec G306 -- staged/fixture files are readable by design
+	err = os.WriteFile(filepath.Join(obs, "001.png"), make([]byte, lookdiff.MaxPNGBytes+(1<<20)), 0o644) // #nosec G306 -- staged/fixture files are readable by design
 	if err != nil {
 		t.Fatal(err)
 	}
-	if step := ReadPass(dir)[1]; step == nil || len(step.PNG) > 8<<20+1 {
+	if step := ReadPass(dir)[1]; step == nil || len(step.PNG) > lookdiff.MaxPNGBytes+1 {
 		t.Errorf("the picture was read in full: %v", step)
 	}
 }
@@ -291,7 +293,7 @@ func TestACallCutByCtrlCIsInterruptedNotAnInfrastructureFailure(t *testing.T) {
 				}
 				return 0, Answer{OK: json.RawMessage("true")}
 			}
-			code, _, problem := Run(ctx, o, Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
+			code, _, problem := Run(ctx, o, &Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir()})
 			if problem == nil || problem.Kind != "interrupted" || problem.Code != 130 || code != 0 {
 				t.Fatalf("code %d, problem %+v", code, problem)
 			}
@@ -305,4 +307,21 @@ func asFlow(args []string) []string {
 		return args[1:]
 	}
 	return args
+}
+
+// A flow that fails before anything is compared is run by itself next, on the phone that the call named.
+func TestAFlowThatFailsNamesThePhoneOfTheCall(t *testing.T) {
+	root := t.TempDir()
+	makeApps(t, root)
+	o := mustParse(t, []string{"--base-app", "Base.app", "--head-app", "Head.app", "--flow", "login.yaml", "--out", "out"})
+	invoke := func(_ context.Context, args []string) (int, Answer) {
+		if args[0] == "test" {
+			return 11, Answer{Message: json.RawMessage(`"the label Buy is not there"`)}
+		}
+		return 0, Answer{}
+	}
+	code, result, problem := Run(t.Context(), o, &Env{Invoke: invoke, Say: func(string) {}, Cwd: root, Home: root, TempDir: t.TempDir(), Device: "d1"})
+	if problem != nil || code != 11 || result == nil || result.Verdict != RecipeFailed || !strings.HasPrefix(result.Next, "frostline --device d1 test flow ") {
+		t.Fatalf("exit %d, %+v, %v", code, result, problem)
+	}
 }

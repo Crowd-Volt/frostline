@@ -63,7 +63,9 @@ func (b *stopBox) OfDevice(_ context.Context, device string) ([]byte, bool, erro
 }
 
 func (b *stopBox) ForegroundLive(context.Context) (bool, error) { return b.fg, nil }
-func (b *stopBox) DeviceUp(context.Context) (bool, error)       { return b.fg, nil }
+
+func (b *stopBox) Starting(context.Context) (bool, error) { return b.fg, nil }
+func (b *stopBox) DeviceUp(context.Context) (bool, error) { return b.fg, nil }
 
 func (b *stopBox) write(path, text string) {
 	b.t.Helper()
@@ -185,7 +187,7 @@ func TestBeginRefusesBusyWhileThePoolLockIsHeld(t *testing.T) {
 	var refused *ports.StopFailure
 	if !errors.As(err, &refused) || refused.Class != "busy" ||
 		refused.Message != "this device's pool lock stayed held for 30.0 s (a refill, up or down is deciding); nothing was stopped" ||
-		string(refused.Fields["next"]) != `"frostline --device d1 down   (again)"` {
+		string(refused.Fields["next"]) != `"frostline --device d1 down"` {
 		t.Fatalf("err = %v (%+v)", err, refused)
 	}
 	if b.read(filepath.Join(b.d1(), "pool-epoch")) != "3" {

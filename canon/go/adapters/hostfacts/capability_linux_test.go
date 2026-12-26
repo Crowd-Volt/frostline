@@ -26,7 +26,7 @@ func TestXCTestFilesReadsMachineJSON(t *testing.T) {
 		}
 	}
 	write(`{"derived":{"base":{}}}`)
-	if f := xctestFiles(state); !f.Known || f.OK || !strings.Contains(f.Fix, "--xctest-platform") {
+	if f := xctestFiles(state); !f.Known || f.OK || !strings.Contains(f.Step.Said("").Hint, "--xctest-platform") {
 		t.Fatalf("no XCTest files: %+v", f)
 	}
 	write(`{"derived":{"additions-xct":{"xctest":{"version":"26.6"}}}}`)
@@ -52,7 +52,7 @@ func TestShaderToolsFactNamesWhatIsMissing(t *testing.T) {
 		}
 		return "/usr/bin/" + name, nil
 	}
-	if f := shaderToolsFact(noOpt); f.OK || !strings.Contains(f.Saw, "not installed: opt-19 ") || !strings.Contains(f.Fix, "clang-19 llvm-19") {
+	if f := shaderToolsFact(noOpt); f.OK || !strings.Contains(f.Saw, "not installed: opt-19 ") || f.Step.Said("").Next != "sudo apt install clang-19 llvm-19 llvm-19-dev" {
 		t.Fatalf("%+v", f)
 	}
 }

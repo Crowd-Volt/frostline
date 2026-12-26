@@ -1,10 +1,11 @@
 """Host tests (ASan/UBSan) for the kept names of system symbols: runtime/linux-ui-observer/fl_symbol_names.h (the table), symbol_names.m
 (where it finds Apple's function, and that the runner builds it in) and fl_entry_detour in entry_patch.h (the branch it puts there).
 
-1. The table: one entry for each symbol and language, the first answer stays, "no answer" is kept too, a full table keeps what it has,
-   and many threads at once get the same entry.
+1. The table: one entry for each symbol and language, the first answer stays, "no answer" is kept when it comes again a second later, a
+   full table keeps what it has, and many threads at once get the same entry.
 2. The function is found in the framework's own symbol table, and in no other image.
 3. The branch, run on an arm64 host: calls arrive in the new function, the old one still works, another entry is left as it was.
+4. The new function, its messages to strings written as calls: what it answers itself, what it passes on, what it keeps a reference to.
 On a phone only: that the names are Apple's (FROSTLINE_SYMBOL_NAMES=check), and what a look costs."""
 
 import platform
@@ -28,6 +29,9 @@ static int failed;
 TABLE = (
     EXPECT
     + r"""
+#include <stdint.h>
+static int64_t now = 1;
+#define FL_NAME_CLOCK() now
 #include "fl_symbol_names.h"
 static char answers[8][400];
 static const void *at[8][400];
@@ -53,7 +57,16 @@ int main(void) {
     EXPECT(!fl_name_find("de", "star") && fl_name_keep("de", "star", &b));
     EXPECT(fl_name_find("de", "star")->answer == &b && fl_name_find("en", "star")->answer == &a);
     EXPECT(!fl_name_find("ens", "tar") && !fl_name_find("e", "nstar") && !fl_name_find("en", "sta"));   /* where one name ends counts */
-    EXPECT(fl_name_keep("en", "none", NULL) && fl_name_find("en", "none") && !fl_name_find("en", "none")->answer);
+    /* nothing: asked again within the second, kept when it comes after it; a name that comes meanwhile stays */
+    EXPECT(fl_name_keep("en", "none", NULL) && !fl_name_find("en", "none"));
+    now += 999999999;
+    EXPECT(!fl_name_keep("en", "none", NULL) && !fl_name_find("en", "none"));
+    now += 1;
+    EXPECT(!fl_name_keep("en", "none", NULL) && fl_name_find("en", "none") && !fl_name_find("en", "none")->answer);
+    EXPECT(!fl_name_keep("en", "none", &a) && !fl_name_find("en", "none")->answer);
+    EXPECT(fl_name_keep("en", "late", NULL) && fl_name_keep("en", "late", &a) && fl_name_find("en", "late")->answer == &a);
+    now += 2000000000;
+    EXPECT(!fl_name_keep("en", "late", NULL) && !fl_name_keep("en", "late", &b) && fl_name_find("en", "late")->answer == &a);
     EXPECT(fl_name_keep("", "", &a) && fl_name_find("", "")->answer == &a);
     pthread_t t[8];
     for (long i = 0; i < 8; i++) pthread_create(&t[i], NULL, work, (void *)i);
@@ -66,7 +79,7 @@ int main(void) {
         snprintf(name, sizeof name, "%d", i);
         kept += fl_name_keep("en", name, &a);
     }
-    EXPECT(kept == FL_NAMES - 404 && fl_names == FL_NAMES);
+    EXPECT(kept == FL_NAMES - 406 && fl_names == FL_NAMES);
     EXPECT(!fl_name_keep("en", "one more", &a) && !fl_name_find("en", "one more") && fl_name_find("en", "star")->answer == &a);
     return failed;
 }
@@ -150,6 +163,100 @@ int main(void) {
 """
 )
 
+# symbol_names.m's own words for a string, as calls of this program
+MESSAGES = {
+    "[value isKindOfClass:[NSString class]]": "(value && value->string)",
+    "[value getCString:out maxLength:room encoding:NSUTF8StringEncoding]": "fits(value, out, room)",
+    "[value lengthOfBytesUsingEncoding:NSUTF8StringEncoding]": "value->length",
+    "[real(symbol, language) copy]": "real(symbol, language)",
+    "[answer isEqual:kept]": "(answer && kept && !strcmp(answer->bytes, kept->bytes))",
+    "[kept description].UTF8String": "words(kept)",
+    "[answer description].UTF8String": "words(answer)",
+    "(__bridge id)": "(id)",
+    "NSString *": "id ",
+}
+DESCRIBE = (
+    EXPECT
+    + r"""
+#include <stdint.h>
+static int64_t now = 1;
+#define FL_NAME_CLOCK() now
+#include "fl_symbol_names.h"
+typedef int BOOL;
+enum { NO, YES };
+typedef const struct { const char *bytes; size_t length; BOOL string; } *id;
+#define TEXT(s) (&(__typeof__(*(id)0)){s, sizeof(s) - 1, YES})
+static BOOL fits(id v, char *out, size_t room) {
+    if (v->length >= room) return NO;
+    memcpy(out, v->bytes, v->length + 1);
+    return YES;
+}
+static const char *words(id v) { return v ? v->bytes : "(null)"; }
+static int asked, held;
+static id next;
+static id apple(id symbol, id language) { (void)symbol; (void)language; asked++; return next; }
+static const void *CFBridgingRetain(id v) { held++; return v; }
+static void CFRelease(const void *v) { (void)v; held--; }
+static void *g_real = (void *)apple;
+static BOOL g_check;
+static FILE *said;
+#undef stderr
+#define stderr said
+@DESCRIBE@
+/* the answer when Apple's function would now say NEXT_, and whether it was asked */
+static id ask(id symbol, id language, id next_, int *was_asked) {
+    int before = asked;
+    next = next_;
+    id got = describe(symbol, language);
+    *was_asked = asked - before;
+    return got;
+}
+int main(void) {
+    char *line = NULL;
+    size_t length = 0;
+    said = open_memstream(&line, &length);
+    id star = TEXT("star"), en = TEXT("en"), one = TEXT("Favorite"), two = TEXT("Favorit");
+    int n;
+    EXPECT(ask(star, en, one, &n) == one && n == 1 && held == 1);
+    EXPECT(ask(TEXT("star"), TEXT("en"), two, &n) == one && n == 0 && held == 1);
+    EXPECT(ask(star, TEXT("de"), two, &n) == two && n == 1 && held == 2);
+    EXPECT(ask(star, en, two, &n) == one && n == 0);
+    /* passed on each time, and nothing of it is kept: no language, no string, a zero byte inside, longer than the buffers */
+    static char big[300];
+    memset(big, 'x', sizeof big - 1);
+    __typeof__(*(id)0) number = {"star", 4, NO}, front = {"star\0red", 8, YES}, most = {big + 44, 255, YES}, more = {big + 43, 256, YES},
+        tongue = {big + 236, 63, YES}, long_tongue = {big + 235, 64, YES};
+    struct { id symbol, language; } on[] = {{star, NULL}, {NULL, en}, {NULL, NULL}, {&number, en}, {star, &number}, {&front, en}, {star, &front}, {&more, en}, {star, &long_tongue}};
+    for (size_t i = 0; i < sizeof on / sizeof *on; i++)
+        for (int k = 0; k < 2; k++) EXPECT(ask(on[i].symbol, on[i].language, k ? one : two, &n) == (k ? one : two) && n == 1 && held == 2);
+    EXPECT(ask(&most, &tongue, one, &n) == one && n == 1 && held == 3 && ask(&most, &tongue, two, &n) == one && n == 0);
+    /* no name */
+    EXPECT(!ask(TEXT("none"), en, NULL, &n) && n == 1 && !ask(TEXT("none"), en, NULL, &n) && n == 1);
+    now += 1000000000;
+    EXPECT(!ask(TEXT("none"), en, NULL, &n) && n == 1 && !ask(TEXT("none"), en, one, &n) && n == 0 && held == 3);
+    /* =check: asked each time, its words are the answer, and a line for each that differs */
+    fflush(said);
+    EXPECT(!length);
+    g_check = YES;
+    EXPECT(ask(star, en, TEXT("Favorite"), &n) != one && n == 1 && fflush(said) == 0 && !length);
+    EXPECT(ask(star, en, two, &n) == two && n == 1 && held == 3);
+    EXPECT(!ask(star, en, NULL, &n) && n == 1);
+    EXPECT(!ask(TEXT("none"), en, NULL, &n) && n == 1);
+    fflush(said);
+    EXPECT(!strcmp(line, "frostline-symbol-names differs en star: kept Favorite, now Favorit\nfrostline-symbol-names differs en star: kept Favorite, now (null)\n"));
+    g_check = NO;
+    /* a table that is full: the answer is given, its reference goes back */
+    char name[16];
+    for (int i = 0; i < FL_NAMES; i++) {
+        snprintf(name, sizeof name, "%d", i);
+        fl_name_keep("en", name, one);
+    }
+    EXPECT(ask(TEXT("heart"), en, two, &n) == two && n == 1 && held == 3 && ask(TEXT("heart"), en, one, &n) == one && n == 1);
+    return failed;
+}
+"""
+)
+
 
 def cut(pattern: str) -> str:
     """The one piece of symbol_names.m that PATTERN names, as it is written there."""
@@ -211,6 +318,21 @@ class SymbolNames(unittest.TestCase):
             "@FRAMEWORK@", cut(r"^static const char framework\[\][^\n]*$")
         ).replace("@SEARCH@", cut(r"^static void \*in_framework\(.*?^\}$"))
         self.assertEqual(self.run_program(program), "")
+
+    def test_what_it_answers_itself_and_what_it_passes_on(self) -> None:
+        code = "\n".join(
+            cut(p)
+            for p in (
+                r"^typedef id \(\*DescribeFn\)[^\n]*$",
+                r"^static BOOL text\(.*?^\}$",
+                r"^static id describe\(.*?^\}$",
+            )
+        )
+        for message, call in MESSAGES.items():
+            self.assertIn(message, code)
+            code = code.replace(message, call)
+        self.assertNotRegex(code, r"\[[a-z]+ |__bridge")
+        self.assertEqual(self.run_program(DESCRIBE.replace("@DESCRIBE@", code)), "")
 
     @unittest.skipUnless(platform.machine() in ("aarch64", "arm64"), "arm64 code")
     def test_the_branch_leaves_the_function_usable(self) -> None:

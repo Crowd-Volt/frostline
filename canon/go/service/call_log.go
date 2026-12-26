@@ -1,7 +1,6 @@
 package service
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"strings"
@@ -10,28 +9,32 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/service/calllog"
 )
 
 // FailureDetail is what a failure reply carries beyond its message, as the data of its wire error: the public error name, the
 // next step and, for a read that timed out, where the time went.
 type FailureDetail struct {
-	QueuedMS  *int64 `json:"queued_ms,omitempty"`
-	WaitedMS  *int64 `json:"waited_ms,omitempty"`
-	Error     string `json:"error"`
-	Next      string `json:"next"`
+	QueuedMS *int64 `json:"queued_ms,omitempty"`
+	WaitedMS *int64 `json:"waited_ms,omitempty"`
+	Error    string `json:"error"`
+	Next     string `json:"next"`
+	// Hint and Or are the rest of the next step: words for a person, and other commands that are a way on.
+	Hint      string `json:"hint,omitempty"`
 	ReadState string `json:"read_state,omitempty"`
 	// Why names the step a read failed at when no better class fits (evidence-unavailable).
-	Why string `json:"why,omitempty"`
+	Why string   `json:"why,omitempty"`
+	Or  []string `json:"or,omitempty"`
 }
 
 // FailureReply is the CLI's JSON object for a failed call, and the detail it was built from.
 func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, FailureDetail) {
-	return failureReply(verb, failed, "")
+	return failureReply(verb, failed, nextstep.Said{})
 }
 
 // failureReply is FailureReply with the next step a failure that names none gets.
-func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (json.RawMessage, FailureDetail) {
+func failureReply(verb wire.VerbName, failed *wire.Error, standing nextstep.Said) (json.RawMessage, FailureDetail) {
 	name := string(failed.Code)
 	switch failed.Code { //nolint:exhaustive // codes with different public spellings
 	case wire.CodeStaleSession:
@@ -51,6 +54,10 @@ func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (j
 	if len(failed.Data) != 0 && json.Unmarshal(failed.Data, &detail) == nil && detail.Error != "" {
 		name = detail.Error
 	}
+	said := nextstep.Said{Next: detail.Next, Hint: detail.Hint, Or: detail.Or}
+	if said.IsZero() {
+		said = standing
+	}
 	reply, _ := json.Marshal(struct {
 		QueuedMS  *int64        `json:"queued_ms,omitempty"`
 		WaitedMS  *int64        `json:"waited_ms,omitempty"`
@@ -58,10 +65,12 @@ func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (j
 		Error     string        `json:"error"`
 		Message   string        `json:"message"`
 		Next      string        `json:"next,omitempty"`
+		Hint      string        `json:"hint,omitempty"`
 		ReadState string        `json:"read_state,omitempty"`
 		Why       string        `json:"why,omitempty"`
+		Or        []string      `json:"or,omitempty"`
 		OK        bool          `json:"ok"`
-	}{Command: verb, Error: name, Message: failed.Message, Next: cmp.Or(detail.Next, defaultNext), ReadState: detail.ReadState, Why: detail.Why,
+	}{Command: verb, Error: name, Message: failed.Message, Next: said.Next, Hint: said.Hint, Or: said.Or, ReadState: detail.ReadState, Why: detail.Why,
 		QueuedMS: detail.QueuedMS, WaitedMS: detail.WaitedMS})
 	return reply, detail
 }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -24,21 +25,24 @@ type Front struct {
 	// Look runs one look with args, writing to stdout and stderr, and returns its exit code.
 	Look func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int
 	// Refuse writes an error the way every command does and returns code.
-	Refuse func(kind, message, next string, code int) int
+	Refuse func(kind, message string, next nextstep.Said, code int) int
 	Stdout io.Writer
 	Stderr io.Writer
 	Home   string
+	Device string // the one of the call: a next step names it
 	JSON   bool
 }
 
 // Failure ends a call that has no result to report. One with no Kind was interrupted: there is nothing to say.
 type Failure struct {
-	Kind, Message, Next string
-	Code                int
+	Kind, Message string
+	Next          nextstep.Step
+	said          nextstep.Said // the next step of a look that failed, as the core wrote it
+	Code          int
 }
 
 // Usage is a failure of the call's own words.
-func Usage(next, message string) *Failure {
+func Usage(next nextstep.Step, message string) *Failure {
 	return &Failure{Kind: usageKind, Message: message, Next: next, Code: 2}
 }
 
@@ -47,7 +51,11 @@ func (f *Failure) End(front *Front) int {
 	if f.Kind == "" {
 		return f.Code
 	}
-	return front.Refuse(f.Kind, f.Message, f.Next, f.Code)
+	said := f.said
+	if said.IsZero() {
+		said = f.Next.Said(front.Device)
+	}
+	return front.Refuse(f.Kind, f.Message, said, f.Code)
 }
 
 // Look runs one look of the same call with the arguments in own taken out and those of set put in, and returns what it wrote to stdout.
@@ -61,7 +69,7 @@ func Look(ctx context.Context, front *Front, args schema.RawArgs, own []string, 
 		err = json.Unmarshal(given, &plain)
 	}
 	if err != nil {
-		return nil, Usage("frostline help look", "invalid look arguments: "+err.Error())
+		return nil, Usage(nextstep.Help("look"), "invalid look arguments: "+err.Error())
 	}
 	var stdout, stderr bytes.Buffer
 	code := front.Look(ctx, plain, &stdout, &stderr)
@@ -101,17 +109,14 @@ func lookFailure(code int, stdout, stderr []byte) *Failure {
 	var answer struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
-		Next    string `json:"next"`
+		nextstep.Said
 	}
 	last := bytes.TrimSpace(stdout)
 	if index := bytes.LastIndexByte(last, '\n'); index != -1 {
 		last = last[index+1:]
 	}
 	if code != 0 && json.Unmarshal(last, &answer) == nil && answer.Error != "" {
-		if answer.Next == "" {
-			answer.Next = "frostline status"
-		}
-		return &Failure{Kind: answer.Error, Message: answer.Message, Next: answer.Next, Code: code}
+		return &Failure{Kind: answer.Error, Message: answer.Message, Next: nextstep.Frostline("status"), said: answer.Said, Code: code}
 	}
 	message := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "frostline: ")
 	if code == 0 {
@@ -119,5 +124,5 @@ func lookFailure(code int, stdout, stderr []byte) *Failure {
 	} else if message == "" {
 		message = "the look failed with exit " + strconv.Itoa(code)
 	}
-	return &Failure{Kind: NoScreen, Message: message, Next: "frostline status", Code: code}
+	return &Failure{Kind: NoScreen, Message: message, Next: nextstep.Frostline("status"), Code: code}
 }

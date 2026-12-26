@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/domain/nextstep"
 	"frostline/internal/sampler"
 )
 
@@ -197,12 +198,31 @@ func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 	}
 }
 
+// A printed `rn up` is the one that was typed: in the project's folder nobody named Expo Go.
+func TestTheNextRnUpOfAProjectNamesNoApp(t *testing.T) {
+	quick(t)
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.dir, "wait-miss"), "")
+	t.Cleanup(func() { x.run(t, "down") })
+	want := fmt.Sprintf("frostline --device d1 rn up --port %d --wait-for 'Welcome to Expo'", x.port)
+	for _, app := range []string{"", "ExpoGo-58"} {
+		args := []string{"--wait-for", "Sign in"}
+		if app != "" {
+			args, want = append([]string{app}, args...), strings.Replace(want, "rn up", "rn up "+app, 1)
+		}
+		if result, code := x.up(t, args...); code != 1 || result["error"] != "not-ready" || text(result, "next") != want {
+			t.Errorf("rn up %q: next %q, want %q (%d)", app, text(result, "next"), want, code)
+		}
+		x.run(t, "down")
+	}
+}
+
 func TestRnUpNamesTheNativePackagesExpoGoDoesNotHave(t *testing.T) {
 	x := newFakeExpo(t)
 	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
 	result, code := x.up(t)
 	if code != 1 || result["error"] != "unsupported" || !strings.Contains(text(result, "message"), "native code of react-native-mmkv, and") ||
-		!strings.Contains(text(result, "next"), "frostline --device d1 rn up ExpoGo-58") || x.fetched != 0 {
+		text(result, "next") != "frostline --device d1 rn up ExpoGo-58" || !strings.Contains(text(result, "hint"), devBuildDocs) || x.fetched != 0 {
 		t.Fatalf("answer %v (%d), %d downloads", result, code, x.fetched)
 	}
 	if result, code = x.up(t, "ExpoGo-58"); code != 0 || !ok(result) { // named: opened anyway
@@ -227,7 +247,7 @@ func TestRnUpInExpoGoLeavesTheCallersOwnMetro(t *testing.T) {
 	other := httptest.NewServer(fakeProjectMetro(t.TempDir()))
 	t.Cleanup(other.Close)
 	x.port = portOf(t, other.Listener.Addr())
-	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "rn up ExpoGo-58 --port ") {
+	if result, code := x.up(t); code != 1 || result["error"] != "busy" || !strings.Contains(text(result, "next"), "rn up --port ") {
 		t.Fatalf("another project's Metro: %v (%d)", result, code)
 	}
 }
@@ -270,7 +290,8 @@ func TestRnUpNamesAMetroOnIPv6Only(t *testing.T) {
 	t.Cleanup(func() { _ = six.Close() })
 	x.port = portOf(t, six.Addr())
 	result, code := x.up(t)
-	if code != 1 || !strings.Contains(text(result, "message"), "[::1]:"+strconv.Itoa(x.port)+" only") || !strings.Contains(text(result, "next"), "npx expo start --go") {
+	if code != 1 || !strings.Contains(text(result, "message"), "[::1]:"+strconv.Itoa(x.port)+" only") || !strings.Contains(text(result, "hint"), "npx expo start --go") ||
+		!strings.HasPrefix(text(result, "next"), "frostline --device d1 rn up ") {
 		t.Fatalf("answer %v (%d)", result, code)
 	}
 }
@@ -316,21 +337,24 @@ func TestRnUpIsNotOkWhenNothingOfTheProjectShows(t *testing.T) {
 	const killMetro = "kill -9 $(cat $RN_FAKE_DIR/metro.pid)"
 	label := []string{"--wait-for", "Home"}
 	for _, c := range []struct {
-		name, setting, kind, message, next string
-		first                              []string
+		name, setting, kind, message, next, hint string
+		first                                    []string
 	}{
-		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "Why it ended: ", nil},
-		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "Why it ended: ", label},
-		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look says", nil},
-		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. Metro answered 500: JsonFileError: Error parsing app.json", "frostline --device d1 look says", nil},
+		{"Metro ends while the phone starts", "RN_FAKE_WHILE_UP=" + killMetro, "no-metro", "has ended", "frostline --device d1 rn down", "why Metro ended is in ", nil},
+		{"Metro ends while rn up waits for the label", "RN_FAKE_WHILE_WAITING=" + killMetro, "no-metro", "has ended", "frostline --device d1 rn down", "why Metro ended is in ", label},
+		{"Expo Go never asks for it", "RN_FAKE_ASKS=/status", "not-ready", "has not asked Metro for this project's JavaScript", "frostline --device d1 look", "Metro's output is in ", nil},
+		{"Expo Go gets an error for it", "RN_FAKE_ASKS=/?broken", "not-ready", "got an error, so nothing of the project shows. JsonFileError: Error parsing app.json (Metro answered 500)", "frostline --device d1 look", "Metro's output is in ", nil},
 	} {
 		x := withExpoGo(t)
 		x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_ASK_WAIT=300ms", c.setting)
-		again := "frostline --device d1 rn down, then frostline --device d1 rn up"
-		for _, args := range [][]string{c.first, nil, label} { // the first starts it, the others find it
+		for i, args := range [][]string{c.first, nil, label} { // the first starts it, the others find it
+			if i > 0 { // a session that was there may be somebody's work: it is looked at first
+				c.next = strings.Replace(c.next, "rn down", "rn status", 1)
+			}
 			result, code := x.up(t, args...)
 			if code != 1 || result["error"] != c.kind ||
-				!strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "next"), c.next) || !strings.Contains(text(result, "next"), again) {
+				!strings.Contains(text(result, "message"), c.message) || text(result, "next") != c.next || !strings.Contains(text(result, "hint"), c.hint) ||
+				!strings.Contains(text(result, "hint"), "run this again") {
 				t.Errorf("%s, rn up %v: %v (%d)", c.name, args, result, code)
 			}
 		}
@@ -370,27 +394,27 @@ func TestARefusalSaysWhatToType(t *testing.T) {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })
 	}
 	for _, c := range []struct {
-		change              func(t *testing.T, x *fakeExpo)
-		name, message, next string
+		change                    func(t *testing.T, x *fakeExpo)
+		name, message, hint, next string
 	}{
-		{name: "no network", message: "could not ask Expo", next: "check the network of this machine", change: func(t *testing.T, _ *fakeExpo) {
+		{name: "no network", message: "could not ask Expo", hint: "check the network of this machine", change: func(t *testing.T, _ *fakeExpo) {
 			t.Helper()
 			expoVersionsURL = "https://127.0.0.1:" + strconv.Itoa(freePort(t)) + "/"
 		}},
-		{name: "Expo's server is down", message: "503", next: "wait a little", change: func(t *testing.T, _ *fakeExpo) {
+		{name: "Expo's server is down", message: "503", hint: "wait a little", change: func(t *testing.T, _ *fakeExpo) {
 			t.Helper()
 			server := httptest.NewTLSServer(broken(http.StatusServiceUnavailable))
 			t.Cleanup(server.Close)
 			expoVersionsURL, expoClient = server.URL, server.Client()
 		}},
-		{name: "a proxy says no", message: "403", next: "in a browser", change: func(t *testing.T, _ *fakeExpo) {
+		{name: "a proxy says no", message: "403", hint: "in a browser", change: func(t *testing.T, _ *fakeExpo) {
 			t.Helper()
 			server := httptest.NewTLSServer(broken(http.StatusForbidden))
 			t.Cleanup(server.Close)
 			expoVersionsURL, expoClient = server.URL, server.Client()
 		}},
-		{name: "a network with its own certificate", message: "certificate", next: "update-ca-certificates", change: func(*testing.T, *fakeExpo) { expoClient = &http.Client{} }},
-		{name: "no packages installed", message: "not installed", next: "cd ", change: func(t *testing.T, x *fakeExpo) {
+		{name: "a network with its own certificate", message: "certificate", hint: "update-ca-certificates", change: func(*testing.T, *fakeExpo) { expoClient = &http.Client{} }},
+		{name: "no packages installed", message: "not installed", hint: "in the project, ", next: "npm install", change: func(t *testing.T, x *fakeExpo) {
 			t.Helper()
 			if err := os.RemoveAll(filepath.Join(x.env.Cwd, "node_modules")); err != nil {
 				t.Fatal(err)
@@ -401,29 +425,25 @@ func TestARefusalSaysWhatToType(t *testing.T) {
 		x := newFakeExpo(t)
 		c.change(t, x)
 		result, code := x.up(t)
-		next, line := text(result, "next"), "frostline --device d1 rn up --port "+strconv.Itoa(x.port)
-		if code != 1 || !strings.Contains(text(result, "message"), c.message) || !strings.Contains(next, c.next) || !strings.HasSuffix(next, line) {
+		if c.next == "" {
+			c.next = "frostline --device d1 rn up --port " + strconv.Itoa(x.port)
+		}
+		if code != 1 || !strings.Contains(text(result, "message"), c.message) || !strings.Contains(text(result, "hint"), c.hint) || text(result, "next") != c.next {
 			t.Errorf("%s: %v (%d)", c.name, result, code)
 		}
 	}
 }
 
-func TestTypedNamesTheDevice(t *testing.T) {
+func TestABoxesNextStepStaysAsItIs(t *testing.T) {
 	e, o := &Env{Device: "d1"}, &Options{Port: 8082}
-	for advice, want := range map[string]string{
-		"frostline rn up": "frostline --device d1 rn up --port 8082",
-		"frostline rn down, then frostline rn up. Why": "frostline --device d1 rn down, then frostline --device d1 rn up --port 8082. Why",
-		"run `frostline rn up` there":                  "run `frostline --device d1 rn up --port 8082` there",
-		"frostline rn up MyApp --wait-for X":           "frostline --device d1 rn up MyApp --wait-for X",
-		"frostline --device second rn up --port 9":     "frostline --device second rn up --port 9",
-		"frostline app list, or frostline rn push X":   "frostline app list, or frostline rn push X",
-	} {
-		if got := e.typed(o, advice); got != want {
-			t.Errorf("%s\n got %s", advice, got)
-		}
+	answer := map[string]any{"next": "frostline look", "or": []any{"frostline status"}}
+	e.settle(answer, o)
+	if got := nextIn(answer); got.Next != "frostline look" || !slices.Equal(got.Or, []string{"frostline status"}) {
+		t.Errorf("%+v", got)
 	}
-	if got := e.typed(nil, "frostline rn up"); got != "frostline --device d1 rn up" {
-		t.Error(got)
+	answer["next"] = nextstep.Words("mend it")
+	if e.settle(answer, o); len(answer) != 1 || answer["hint"] != "mend it" {
+		t.Errorf("%+v", answer)
 	}
 }
 

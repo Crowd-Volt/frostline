@@ -436,10 +436,26 @@ func (f *Front) refuse502(conn net.Conn, why string) {
 		strconv.Itoa(len(body)) + "\r\n\r\n" + body))
 }
 
+// errorBodyMax is how much of an answer's end is kept for its error: Metro's {"type", "message"} with the code frame and the stack, MEASURED at
+// 8,534 bytes for a module that is not there.
+const errorBodyMax = 64 << 10
+
+// unresolvedModule is the type of an error whose sentence ("Unable to resolve module ../ui/shape from ...") needs no name before it.
+const unresolvedModule = "UnableToResolveError"
+
+// metroSaid is an error answer of Metro in one line that begins with what is wrong.
+func metroSaid(code int, body []byte, what string) string {
+	said := "Metro answered " + statusText(code) + what
+	if why := strings.TrimRight(metroErrorText(body), ".: "); why != "" {
+		return why + " (" + said + ")"
+	}
+	return said
+}
+
 // metroErrorText is Metro's own sentence from an error answer (JSON {"type", "message"}), or the first line of the body.
 func metroErrorText(body []byte) string {
-	if len(body) > 8192 {
-		body = body[len(body)-8192:]
+	if len(body) > errorBodyMax {
+		body = body[len(body)-errorBodyMax:]
 	}
 	text := decodeUTF8(body)
 	i := strings.Index(text, `{"`)
@@ -453,8 +469,8 @@ func metroErrorText(body []byte) string {
 			if d, ok := v.(*odict); ok && truthy(d.get("message")) {
 				msg, _, _ := strings.Cut(ansiRE.ReplaceAllString(pyFormat(d.get("message")), ""), "\n\n")
 				msg = pyJoinFields(msg)
-				if truthy(d.get("type")) {
-					msg = pyFormat(d.get("type")) + ": " + msg
+				if kind := pyFormat(d.get("type")); truthy(d.get("type")) && kind != unresolvedModule {
+					msg = kind + ": " + msg
 				}
 				return cut(msg, 400)
 			}
@@ -485,6 +501,7 @@ func (f *Front) newTrack(kind string, path []byte) *track {
 	if kind == "bundle" {
 		f.app.bundle = t.rec
 		f.app.bundleActive++
+		f.noteBundle(string(path))
 		f.pulseBundle()
 		pw = f.app.prewarm.str("path")
 	} else {

@@ -46,6 +46,7 @@ ALLOWED_DYLD_MODES = frozenset({'optional', 'required', 'disabled'})
 # complete: offered and may be the default; opt-in: set up, derived and prewarmed only on request (--key), never the
 # default; partial: set up on request as data only (no derive, no launch)
 ALLOWED_STATUS = frozenset({'complete', 'opt-in', 'partial'})
+FONT_RELATIVE = 'System/Library/Fonts/Core/SFUI.ttf'   # the one file the resource view is asked for by name
 ALLOWED_PROBES = frozenset({'objc_class', 'objc_selector', 'feature_flag', 'plist_value', 'file', 'symbol', 'manual'})
 _CAP_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
@@ -327,8 +328,12 @@ def validate_descriptor(d: dict) -> list[str]:
             _need(p, 'dyld_cache.cache_stem', dyld.get('cache_stem'))
             if not isinstance(dyld.get('uuid'), str) or not re.fullmatch(r'[0-9a-f]{32}', dyld['uuid']):
                 p.append('dyld_cache.uuid: expected 32 lowercase hex chars (a runtime that brings its own cache pins it)')
-        elif 'uuid' in dyld:
-            p.append('dyld_cache.uuid: only a runtime that brings its own cache pins one (mode required)')
+            images = dyld.get('images')
+            if not isinstance(images, dict) or not images or not all(
+                    isinstance(k, str) and k.startswith('/') and isinstance(v, str) and re.fullmatch(r'[0-9a-f]{32}', v) for k, v in images.items()):
+                p.append('dyld_cache.images: expected {install path: UUID} of the libraries a launch identifies in the cache')
+        else:
+            p.extend('dyld_cache.%s: only a runtime that brings its own cache pins one (mode required)' % f for f in ('uuid', 'images') if f in dyld)
         caps = d.get('capabilities') if isinstance(d.get('capabilities'), dict) else {}
         cached_only = caps.get('libdyld_in_prebuilt_cache_only')
         cached_only = bool(cached_only.get('value')) if isinstance(cached_only, dict) else False
@@ -585,6 +590,11 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
                 if not isinstance(tr.get('size'), int) or isinstance(tr.get('size'), bool) or tr['size'] <= 0:
                     p.append('pins.additions.trampolines.size: expected a positive int')
 
+    font = pins.get('font')
+    if font is not None and not (isinstance(font, dict) and add is not None and font.get('relative') == FONT_RELATIVE
+                                 and _is_hex64(font.get('sha256', '')) and type(font.get('size')) is int and font['size'] > 0):
+        p.append('pins.font: expected {relative: %s, sha256, size} beside pins.additions, or no field' % FONT_RELATIVE)
+
     caps = d.get('capabilities')
     if not isinstance(caps, dict):
         p.append('capabilities: expected an object')
@@ -690,14 +700,14 @@ def setup_row(d: dict) -> dict:
     return row
 
 
-def own_cache(d: dict) -> dict[str, str] | None:
+def own_cache(d: dict) -> dict | None:
     """The library cache this runtime brings itself, or None. Its libraries exist nowhere else (``dyld_cache.mode`` required), so every
     process of a launch maps this cache, and a launch without it is refused. ``directory`` is below RuntimeRoot; ``uuid`` is the one
-    in the header of ``directory/stem``."""
+    in the header of ``directory/stem``; ``images`` names the libraries a launch identifies in it, by their UUIDs."""
     dyld = d['dyld_cache']
     if dyld['mode'] != 'required':
         return None
-    return {'directory': dyld['root_relative'], 'stem': dyld['cache_stem'], 'uuid': dyld['uuid']}
+    return {'directory': dyld['root_relative'], 'stem': dyld['cache_stem'], 'uuid': dyld['uuid'], 'images': dict(dyld['images'])}
 
 
 def layer_path(d: dict) -> str:
@@ -763,6 +773,11 @@ def base_layer_inventories() -> dict[str, tuple[str, str, str]]:
     return out
 
 
+def own_caches() -> dict[str, dict]:
+    """runtime build -> own_cache() of the runtimes that bring one (the default runtime does not)."""
+    return {d['runtime']['build']: row for d in all_descriptors() if (row := own_cache(d))}
+
+
 def additions_pins() -> dict[str, dict]:
     """runtime build -> additions.py pins (receipt chain + the libobjc trampolines file); null fields: no such record."""
     out = {}
@@ -777,6 +792,8 @@ def additions_pins() -> dict[str, dict]:
                 'trampolines_receipt_sha256': add['trampolines_receipt_sha256'],
                 'relative': tr['relative'], 'sha256': tr['sha256'], 'size': tr['size'],
             }
+            if d['pins'].get('font'):
+                out[d['runtime']['build']]['font'] = d['pins']['font']   # a runtime that brings its own (README, "pins.font")
     return out
 
 

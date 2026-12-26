@@ -17,6 +17,8 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
+import frostline_errors as ERR
+
 if TYPE_CHECKING:  # socket is imported where a channel is made, not before every verb
     import socket
 
@@ -141,14 +143,12 @@ class Expired(BaseException):   # not Exception: a verb's broad `except Exceptio
         return ('%s did not finish within %s (wall time) and was stopped; the device and its session were left as they are'
                 % (self.cmd, _secs(self.limit)))
 
-    def next(self):
+    def next(self) -> ERR.Step:
         longer = int(max(self.limit * 4, self.limit + 60))
         if self.given and self.waits:   # DOGFOOD-2 N7: --deadline 3 next to --expect-visible was meant for the check
-            return ('--deadline is the whole command\'s wall limit and it was shorter than what the command waits for '
-                    '(%s): drop it, or give a longer one: frostline %s ... --deadline %d'
-                    % (', '.join(self.waits), self.cmd, longer))
-        return ('frostline status   (is the app still up?); then retry, or allow longer: frostline %s ... --deadline %d'
-                % (self.cmd, longer))
+            return ERR.Step(hint="--deadline is the whole command's wall limit and it was shorter than what the command waits for (%s): repeat the call "
+                            'without it, or with a longer one: --deadline %d' % (', '.join(self.waits), longer))
+        return ERR.Step('status', hint=f'is the app still up? Then repeat the call, or allow it longer: --deadline {longer}')
 
 
 def waits_of(a):
@@ -255,6 +255,13 @@ def _fd_ids() -> dict[int, tuple[os.stat_result, str]]:
     return ids
 
 
+def lost_groups() -> list[int]:
+    """the groups this process holds that its account lacks now: the account was taken out of them after the process (or the service
+    it comes from) began. No process can give one back by itself: its service has to start again"""
+    account = pwd.getpwuid(os.getuid())
+    return sorted(set(os.getgroups()) - set(os.getgrouplist(account.pw_name, account.pw_gid)))
+
+
 def worker_problem(kind: str, env: Mapping[str, str] = os.environ) -> str | None:
     """what a worker holds that it must not (None when it holds nothing): checked at its exec, before anything runs"""
     if kind not in WORKERS:
@@ -285,8 +292,8 @@ def worker_problem(kind: str, env: Mapping[str, str] = os.environ) -> str | None
         return f'uid {uid} has no account'
     if uid == 0 or gid != account.pw_gid:
         return f'runs as uid {uid} gid {gid}, not as its account'
-    if extra := set(os.getgroups()) - set(os.getgrouplist(account.pw_name, account.pw_gid)):
-        return f'holds groups {sorted(extra)} its account lacks'
+    if extra := lost_groups():
+        return f'holds groups {extra} its account lacks'
     return None
 
 

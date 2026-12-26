@@ -15,7 +15,7 @@ const keepRuns = 10
 
 // resultKeys are what result.json keeps of a launch's answer: the whole of a successful `up` is several kilobytes of the
 // box's launch receipt, and the small private-file reader stops at 4 KiB.
-var resultKeys = []string{"ok", "error", "message", "next", "run", "forward_log", "front_log", "device_started", "session",
+var resultKeys = []string{"ok", "error", "message", "next", "hint", "or", "run", "forward_log", "front_log", "device_started", "session",
 	"device", "metro_url", "forwards", "failures", "session_kept"}
 
 // writeResult puts the launch's answer in its run folder. It is best effort: the answer is also printed.
@@ -80,7 +80,7 @@ func lastRun(dir string) map[string]any {
 			continue
 		}
 		out := map[string]any{"run": folder.path, "ok": ok(result), "at": folder.when.UTC().Format(time.RFC3339)}
-		for _, key := range []string{"error", "message", "next", "forward_log", "front_log", "device_started"} {
+		for _, key := range []string{"error", "message", "next", "hint", "or", "forward_log", "front_log", "device_started"} {
 			if value, found := result[key]; found {
 				out[key] = value
 			}

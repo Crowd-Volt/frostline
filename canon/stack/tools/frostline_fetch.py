@@ -44,6 +44,7 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
 
+from frostline_errors import Step
 from frostline_setup import (  # shared machinery of every route
     HERE,
     LAB2_VERIFY,
@@ -1357,23 +1358,26 @@ HOSTS = (
     "updates.cdn-apple.com",
 )  # what the download route reaches (frostline doctor checks them)
 
-ERRORS = (  # frostline_setup.explain: SetupError text -> (what, why, next command), the download route's own
+ERRORS = (  # frostline_setup.explain: SetupError text -> (what, why, next step), the download route's own
     (
         "downloaded runtime's fingerprint check failed",
         "The unpacked download isn't the runtime this kit was tested with.",
         None,
-        "frostline setup --force",
+        Step("setup", "--force"),
     ),
     (
         "gdmf.apple.com unreachable",
         "Couldn't reach Apple's asset server.",
         "Setup needs outbound HTTPS to gdmf.apple.com and updates.cdn-apple.com.",
-        "curl -sI https://gdmf.apple.com && frostline setup",
+        Step(
+            "setup",
+            hint="first see whether this machine reaches https://gdmf.apple.com",
+        ),
     ),
     (
         "download failed",
         "The download from Apple kept failing.",
         "The connection to updates.cdn-apple.com dropped too often. Progress is kept.",
-        "frostline setup",
+        Step("setup"),
     ),
 )

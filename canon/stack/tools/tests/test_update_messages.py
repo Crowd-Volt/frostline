@@ -37,7 +37,7 @@ class Messages(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('FROSTLINE_HOME=/home/me/c436 selects a lab tree', r['message'])
         self.assertIn('/opt/frostline', r['message'])
-        self.assertIn('unset FROSTLINE_HOME', r['next'])
+        self.assertIn('unset FROSTLINE_HOME', r['hint'])
 
     def test_no_install_at_all(self):
         with mock.patch.object(U, 'installed_home', return_value=None), \
@@ -46,7 +46,7 @@ class Messages(unittest.TestCase):
             os.environ.pop('FROSTLINE_HOME', None)
             rc, r = run(['--list'])
         self.assertIn('no installed Frostline kit on this box (no /etc/frostline/home)', r['message'])
-        self.assertIn('install-canon', r['next'])
+        self.assertIn('install-canon', r['hint'])
 
     def test_admin_path_unchanged(self):
         with mock.patch.object(U, 'installed_home', return_value=Path('/opt/frostline')), \

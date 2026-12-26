@@ -463,12 +463,14 @@ static NSArray *fl_vertex_attributes(id fn);   // lab 3 v64 (L3-0354), below
 // MTLFunctionConstantValues has no public getters: record what the app sets (calls Apple's implementation too).
 static const void *kFLConstKey = &kFLConstKey;
 // a scalar's size times the number of its elements: Metal numbers a scalar and its vectors one after another. Eight-byte constants were cut to four.
-static NSUInteger fl_data_type_size(MTLDataType t) {
+// STEP: from one value to the next where several are set at once; a vector of three takes the room of four there
+static NSUInteger fl_data_type_size(MTLDataType t, NSUInteger *step = nullptr) {
     static const struct { MTLDataType one; NSUInteger size; } scalars[] = {
         {MTLDataTypeFloat, 4}, {MTLDataTypeInt, 4}, {MTLDataTypeUInt, 4}, {MTLDataTypeHalf, 2}, {MTLDataTypeBFloat, 2}, {MTLDataTypeShort, 2}, {MTLDataTypeUShort, 2},
         {MTLDataTypeBool, 1}, {MTLDataTypeChar, 1}, {MTLDataTypeUChar, 1}, {MTLDataTypeLong, 8}, {MTLDataTypeULong, 8},
     };
-    for (auto& s : scalars) if (t >= s.one && t < s.one + 4) return s.size * (t - s.one + 1);
+    for (auto& s : scalars) if (t >= s.one && t < s.one + 4) { NSUInteger n = t - s.one + 1; if (step) *step = s.size * (n == 3 ? 4 : n); return s.size * n; }
+    if (step) *step = 4;
     return 4;
 }
 @interface FLIConstants : NSObject { @public fl_constant_list list; } @end
@@ -499,8 +501,8 @@ static void fl_fcv_set_name(id self, SEL _cmd, const void *v, MTLDataType t, NSS
     fl_fcv_name(self, _cmd, v, t, n);
 }
 static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NSRange r) {
-    NSUInteger sz = fl_data_type_size(t);
-    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) fl_consts(self).set(r.location + k, "", (const uint8_t *)v + k * sz, sz); }
+    NSUInteger step, sz = fl_data_type_size(t, &step);
+    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) fl_consts(self).set(r.location + k, "", (const uint8_t *)v + k * step, sz); }
     fl_fcv_range(self, _cmd, v, t, r);
 }
 // lab 3 v147: a copy of the values carries the recorded constants. MTLFunctionDescriptor.constantValues is a copy property, so
@@ -543,6 +545,12 @@ static std::vector<Indium::FunctionConstantValue> fl_constant_values(NSArray *co
         values.push_back(cv);
     }
     return values;
+}
+// the constants in the key of a specialised function, every byte: NSData's own description leaves out the middle of more than 24 (a long4)
+static NSString *fl_consts_key(NSArray *consts) {
+    NSMutableString *t = [NSMutableString string];
+    for (NSArray *c in consts) [t appendFormat:@"|%lu:%@:%@", (unsigned long)[c[0] unsignedIntegerValue], c[1], [c[2] base64EncodedStringWithOptions:0]];
+    return t;
 }
 // what a pipeline links for `f`: a stitched function's graph, or a library function's bitcode under its link name
 static bool fl_linked_function(id<MTLFunction> f, Indium::LinkedFunction& out) {
@@ -615,7 +623,7 @@ static FLIFunction *fl_linked_stage(FLIFunction *f, MTLLinkedFunctions *links);
         else FLLOG("link %s: %s is not a function this device can link", fn->_name.UTF8String, f.name.UTF8String);
     }
     NSMutableString *key = [NSMutableString stringWithFormat:@"%@|linked", fn->_name];
-    for (NSArray *c in fn->_consts) [key appendFormat:@"|%@:%@:%@", c[0], c[1], c[2]];
+    [key appendString:fl_consts_key(fn->_consts)];
     for (auto& l: linked) [key appendFormat:@"|%s:%016llx", l.name.c_str(), (unsigned long long)fl_link_hash(l)];
     @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; FLIFunction *f = _specialised[key]; if (f) return f; }
     std::shared_ptr<Indium::Function> lf; double t0 = fl_now_ms();
@@ -666,7 +674,7 @@ static FLIFunction *fl_linked_stage(FLIFunction *f, MTLLinkedFunctions *links);
     std::vector<Indium::FunctionConstantValue> values;
     NSMutableString *key = [NSMutableString stringWithFormat:@"%@|stagein=%@", name, layout];
     values = fl_constant_values(consts);
-    for (NSArray *c in consts) [key appendFormat:@"|%lu:%@:%@", (unsigned long)[c[0] unsignedIntegerValue], c[1], c[2]];
+    [key appendString:fl_consts_key(consts)];
     Indium::FunctionConstantValue sv; sv.name = "__frostline_stage_in"; const char *u = layout.UTF8String; sv.bytes.assign(u, u + strlen(u)); values.push_back(sv);
     @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; id f = _specialised[key]; if (f) return f; }
     std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
@@ -693,8 +701,7 @@ static FLIFunction *fl_linked_stage(FLIFunction *f, MTLLinkedFunctions *links);
     if (f) return f;
     if (consts.count) {
         std::vector<Indium::FunctionConstantValue> values = fl_constant_values(consts);
-        NSMutableString *key = [NSMutableString stringWithString:name];
-        for (NSArray *c in consts) [key appendFormat:@"|%lu:%@:%@", (unsigned long)[c[0] unsignedIntegerValue], c[1], c[2]];
+        NSString *key = [name stringByAppendingString:fl_consts_key(consts)];
         @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; f = _specialised[key]; }
         if (!f) {
             std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
@@ -735,6 +742,7 @@ static FLIFunction *fl_linked_stage(FLIFunction *f, MTLLinkedFunctions *links) {
     BOOL must = f->_pending || fl_links_constants(links);
     if (!must && !fl_links_others(f, links)) return f;
     id lib = f->_lib; FLIFunction *g = [lib fl_link:f with:links];
+    if (g && !must && g->_f->standIn()) g = nil;   // refused: it would draw nothing at all
     if (!g && !must) FLLOG("%s: a table entry of another library, or under a name of its own, answers 0", f->_name.UTF8String);
     return g ?: must ? nil : f;
 }

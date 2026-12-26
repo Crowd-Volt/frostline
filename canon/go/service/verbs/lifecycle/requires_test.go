@@ -86,7 +86,7 @@ func TestDoctorRequiresReadsTheBoxFacts(t *testing.T) {
 	var out statusOut
 	reply, _ := (&Doctor{Reads: reads}).Handle(t.Context(), memberCall(t, "doctor", `{"requires":"xctest"}`, "", &out, wire.OutputJSON))
 	caps, _ := jsonOut(t, &out)["capabilities"].([]any)
-	if x, _ := caps[0].(map[string]any); reply.Code != 12 || x["detail"] != "this box has no XCTest files" || x["next"] != "copy them" {
+	if x, _ := caps[0].(map[string]any); reply.Code != 12 || x["detail"] != "this box has no XCTest files" || x["next"] != nil || x["hint"] != "copy them" {
 		t.Fatalf("%+v %v", reply, caps)
 	}
 }

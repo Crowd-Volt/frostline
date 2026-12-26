@@ -120,7 +120,7 @@ func TestAnAnswerSaysWhatTheConditionsDoNotReach(t *testing.T) {
 	held := &heldConditions{now: ports.ConditionsNow{Outside: []string{"203.0.113.9:443"}}}
 	rig := conditionsRig(held)
 	got := rig.serve(t, "device conditions", `{"preset":"3G"}`)
-	if string(got.body["outside"]) != `["203.0.113.9:443"]` || !strings.HasPrefix(got.str("next"), "frostline relaunch") {
+	if string(got.body["outside"]) != `["203.0.113.9:443"]` || got.str("next") != "frostline --device d1 relaunch" || got.str("hint") == "" {
 		t.Errorf("%s", got.stdout)
 	}
 	if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, "At full speed all the same: 203.0.113.9:443") {
@@ -145,9 +145,9 @@ func TestARefusedPortIsNoPuzzle(t *testing.T) {
 		next, want string
 		refused    []conditions.Refused
 	}{
-		{&slow, "frostline device conditions --port 8443   (", "api.example.com:8443 was refused by these conditions, not by the server: these conditions do not carry port 8443",
+		{&slow, "frostline --device d1 device conditions --port 8443", "api.example.com:8443 was refused by these conditions, not by the server: these conditions do not carry port 8443",
 			[]conditions.Refused{at("api.example.com", 8443), at("img.example.com", 8443)}},
-		{&slow, "frostline device conditions --port 1 --port 2 --port 3 --port 4   (", "a.test:5 was refused",
+		{&slow, "frostline --device d1 device conditions --port 1 --port 2 --port 3 --port 4", "a.test:5 was refused",
 			[]conditions.Refused{at("a.test", 1), at("a.test", 2), at("a.test", 3), at("a.test", 4), at("a.test", 5)}},
 		{&full, "", "a.test:5 was refused", []conditions.Refused{at("a.test", 5)}},
 		{&slow, "", "a connection to port 443 was refused by these conditions, not by the server: it names none",
@@ -157,7 +157,7 @@ func TestARefusedPortIsNoPuzzle(t *testing.T) {
 		got := rig.serve(t, "device conditions", `{"preset":"status"}`)
 		var refused []conditions.Refused
 		if err := json.Unmarshal(got.body["refused"], &refused); err != nil || !slices.Equal(refused, c.refused) || string(got.body["ports"]) != "[80,443]" ||
-			!strings.HasPrefix(got.str("next"), c.next) || c.next == "" && got.str("next") != "" {
+			got.str("next") != c.next || c.next != "" && got.str("hint") == "" {
 			t.Errorf("%s", got.stdout)
 		}
 		if text := rig.serveHuman(t, "device conditions", `{}`); !strings.Contains(text, c.want) || !strings.Contains(text, c.next) {
@@ -217,7 +217,7 @@ func TestNoAnswerInTimeIsNotCalledNormal(t *testing.T) {
 	for _, call := range []string{`{"preset":"3G"}`, `{"preset":"off"}`} {
 		got := conditionsRig(&heldConditions{late: true}).serve(t, "device conditions", call)
 		if message := got.str("message"); got.flag("ok") || strings.Contains(message, "normal") || !strings.Contains(message, "not known yet") ||
-			got.str("next") != "frostline device conditions" {
+			got.str("next") != "frostline --device d1 device conditions" {
 			t.Errorf("%s: %s", call, got.stdout)
 		}
 	}

@@ -18,6 +18,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Never, TextIO, cast
 
+import frostline_errors as ERR
+import frostline_runs as FRU
+
 from . import app_only, up_effects
 from .host import Host
 from .schema import Result
@@ -29,14 +32,14 @@ from .specs import RelaunchArgs as RelaunchArgs
 from .specs import TestArgs as TestArgs
 
 
-def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
+def _ls_prep(host: Host, path: str) -> Result:
     """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
     device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
     (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline _ls-prep APP` first. The path is the app the
     core's own step just filed (nobody types `_warm-app`), so it needs no read check of a member's."""
     if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
         return {}
-    need = host._app_needs_services(path, bundle_id)
+    need = host._app_needs_services(path)
     if not need:
         return {}
     kept = host._ls_kept(path)
@@ -50,11 +53,27 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     One warm-up launch does the app's one-time work (skipped with --no-warm, or while the solo session runs), on a device of
     its own (#3334: never the whole box), then the LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
+    s = host.read_session()
+    if getattr(a, "own_localhost", False) or (
+        # `relaunch --app DIR` files the app that goes on in the device
+        s
+        and host.supervisor_alive(s)
+        and "ownlocalhost" in (s.get("variant") or "").split("+")
+    ):
+        up_effects.note_own_localhost(up_effects.localhost_note(host, a.app))
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
-    out.update(_ls_prep(host, a.app, a.bundle_id))
+    out.update(_ls_prep(host, a.app))
     return out
+
+
+def _as_typed(argv: list[str]) -> list[str]:
+    """the words of an `up` as somebody types them: the app first. The core writes it last, behind `--`, where one more option at the end of
+    a command that an answer prints would be read as a second app (MEASURED 2026-12-24: `... -- settings --json`)"""
+    if argv[-2:-1] == ["--"] and not argv[-1].startswith("-"):
+        return [argv[-1], *argv[:-2]]
+    return argv
 
 
 def _launch_args(
@@ -64,7 +83,8 @@ def _launch_args(
     folder the member uploaded is the registry app the verb installed (`--app-path`), else the name or registry path is the
     registry's to resolve"""
     ua = host.parser().parse_args([verb, *json.loads(a.argv)])
-    ua._typed_argv = json.loads(a.argv)
+    ua._typed_argv = _as_typed(json.loads(a.argv))
+    host.TYPED_UP[:] = [verb, *ua._typed_argv]
     ua._member_app_snapshot = None
     if (
         not registry
@@ -76,11 +96,13 @@ def _launch_args(
             raise host.Fail(
                 "usage",
                 "the app is not one of the registry's",
-                next="frostline app list",
+                next=host.ERR.Step("app", "list"),
             )
         ua.app = ua._member_app_snapshot = a.app_path
         if verb == "up":
             ua.target = None
+        if host.H.OWN_COPY:  # an app of the registry again: as `up NAME`, so the launch options saved for the name count
+            ua.target, ua.app = a.app_path, None
     elif verb == "up" and ua.app:
         ua.target, ua.app = ua.app, None
     return ua
@@ -91,8 +113,12 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
     supervisor), finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
     # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
     if a.phase == "run":
-        return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
+        ua = _launch_args(host, "up", a, registry=False)
+        ua._by_frostline = True
+        return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
+    ua._stands_in = getattr(a, "stands_in", False)
+    ua._started_by = getattr(a, "started_by", None)
     if a.phase == "check":
         return {}
     if a.phase == "finish":
@@ -147,7 +173,7 @@ def device_setting(method: str, spec: dict[str, Any], host: Host) -> Result:
 
 def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     """`_runtime up|relaunch|state|device`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
-    refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
+    refusal = host.Fail("usage", "unknown command _runtime", next=host.ERR.Step("help"))
     if not (host.CORE_STEP or host.GATED):  # before anything is read
         raise refusal
     try:
@@ -179,35 +205,49 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     path, launch = spec.get("app_path"), spec.get("launch")
     read_only: Any = spec.get("recipe_read_only", False)
     build: Any = spec.get("app_build") or ""
+    copy: Any = spec.get("app_copy") or ""
+    receipt: Any = spec.get("app_receipt") or ""
+    stands_in: Any = spec.get("stands_in", False)
+    starter: Any = spec.get("started_by")
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
         path or "",
         build,
+        copy,
+        receipt,
     ]
     if (
         not all(isinstance(v, str) for v in texts)
         or set(spec)
-        - {"words", "app_path", "app_build", "secrets", "launch", "recipe_read_only"}
+        - {"words", "app_path", "app_build", "app_copy", "app_receipt"}
+        - {"secrets", "launch", "recipe_read_only", "stands_in", "started_by"}
+        or bool(copy) != bool(receipt)
+        or copy
+        and (build or not path or method == "boot.relaunch")
         or not (
             launch is None
             or host.CORE_STEP  # only the core hands a launch its claim's token (#2089)
             and re.fullmatch(r"[0-9a-f]{32}", str(launch))
         )
         or not isinstance(read_only, bool)
-        or read_only
-        and not host.CORE_STEP  # only the core marks a script's up
+        or not isinstance(stands_in, bool)
+        or not isinstance(starter, dict | None)
+        or (read_only or stands_in or starter)
+        and not host.CORE_STEP  # only the core marks a script's up, or a device's, or says who asked
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
     if read_only:
         host.H.RECIPE_READ_ONLY = True
     host.H.FILED_BUILD = build if path else ""
+    host.H.OWN_COPY = (copy, receipt) if copy else None
     if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
         words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
     ns = argparse.Namespace(
         phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
     )
+    ns.stands_in, ns.started_by = stands_in, starter
     ns.carry, ns.running = (
         json.dumps(carried.get("token")),
         bool(carried.get("running")),
@@ -256,7 +296,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     ls_cold = bool(
         host.INSTALLED
         and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"
-        and host._app_needs_services(a.app, a.bundle_id)
+        and host._app_needs_services(a.app)
         and not host._ls_any_kept()
     )
     words = [
@@ -287,6 +327,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
     )
+    waited = round(host.time.time() - t, 1)
     try:
         r: dict = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -294,6 +335,8 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     w: dict = {
         "ok": bool(r.get("ok")),
         "message": r.get("message"),
+        # until the launch had answered; first_frame_s begins later, with the launch step's own program
+        "waited_s": waited,
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
@@ -350,16 +393,13 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
             "unsupported", "an overlay requires a fresh local up for every launch"
         )
     if s.get("state") not in ("ready", "relaunching") or not s.get("app_run"):
-        raise host.Fail(
-            "no-session",
-            "session is {}, not ready".format(s.get("state")),
-            state=s.get("state"),
-        )
+        said, why = host.ERR.no_session(s, True)
+        raise host.Fail("no-session", said, **why)
     if "norelaunch" in (s.get("variant") or "").split("+"):
         raise host.Fail(
             "unsupported",
             "this session runs variant norelaunch (no P70 generations)",
-            next="frostline down; frostline up APP",
+            next=host.ERR.start_again(),
         )
     if (
         s.get("bound_end")
@@ -369,7 +409,7 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
             "session",
             "the launch ends in %.0f s, too soon to relaunch"
             % (s["bound_end"] - host.time.time()),
-            next="frostline down; frostline up APP --minutes 30",
+            next=host.ERR.start_again("with --minutes for a longer session"),
         )
     host.expire_rows(s)
     app_run, fr = Path(s["app_run"]), host.frames(s)
@@ -381,7 +421,7 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail(
             "busy",
             "Another relaunch of this app is in progress. Wait for it to finish (a few seconds), then try again.",
-            next="frostline wait --still",
+            next=host.ERR.Step("wait", "--still"),
         ) from None  # L4-0247
     run = _RelaunchRun(s=s, fr=fr)
     try:
@@ -573,7 +613,7 @@ def _past(host: Host, end: float | None) -> bool:
 
 
 BUDGET_MSG = "the relaunch did not finish within the caller's time limit"
-ABANDONED_NEXT = "frostline relaunch   (or frostline down)"
+ABANDONED_NEXT = ERR.Step("relaunch", hint="or take the device down if you started it")
 EXIT_RECEIPT_S = (
     1.0  # the launcher writes how the app ended right after its process is gone
 )
@@ -607,7 +647,7 @@ def _record_relaunch(host: Host, cur: dict, fields: tuple[str, ...], t0: float) 
     if not host.write_session(
         cur, fields=fields, expect={"state": "relaunching", "relaunch_t0": t0}
     ):
-        raise host.Fail("session", SESSION_CHANGED_MSG, next="frostline status")
+        raise host.Fail("session", SESSION_CHANGED_MSG, next=host.ERR.Step("status"))
 
 
 def _restarted(host: Host, fr: Path, gen: int, within: float) -> bool:
@@ -723,6 +763,7 @@ def _relaunch(
             Path(s["app_data"]["store"]),
             keychain=host._clear_keychain(a),
             force=False,
+            in_use=True,
         )
         # the clear renamed the store aside: the device's tree is shown the store now at its name
         host.show_to_tree(s, host.claim_shown(None, Path(s["app_data"]["store"])))
@@ -795,11 +836,7 @@ def _relaunch(
     while host.time.time() < deadline:
         if "request_taken" not in phase and req.with_suffix(".taken").exists():
             phase["request_taken"] = round(host.time.time() - t0, 2)
-        if (
-            old
-            and "app_exit" not in phase
-            and not os.path.exists(f"/proc/{int(old):d}")
-        ):
+        if old and "app_exit" not in phase and FRU.pid_reaped(int(old), s):
             phase["app_exit"] = round(host.time.time() - t0, 2)
         if archive.exists():
             phase["frames_archived"] = round(host.time.time() - t0, 2)
@@ -1196,8 +1233,12 @@ def _cmd_test(
                 "usage",
                 "frostline test needs your Xcode's XCTest files on this machine (Xcode 26.6 or later, e.g. 27.2)",
                 why="They come from your Mac (Apple files are never in the kit).",
-                next="sudo bash /opt/frostline/install/install.sh --yes --xctest-platform /path/to/Xcode.app   (copied from a Mac; its "
-                "iPhoneSimulator.platform or that platform's Developer folder also work)",
+                next=host.ERR.Step(
+                    "setup",
+                    "--help",
+                    hint="copy Xcode.app from a Mac (its iPhoneSimulator.platform or that platform's Developer folder also work) and give its path to "
+                    "the installer's option --xctest-platform, as root",
+                ),
             )
     # the core staged the products and names the .xctestrun inside them
     xr = Path(str(a.xctestrun)).absolute()
@@ -1208,6 +1249,7 @@ def _cmd_test(
             return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
+    host.variant_refused(a.variant)  # before the products are copied
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")
@@ -1249,9 +1291,17 @@ def _cmd_test(
             "usage",
             str(e),
             why="frostline runs as its service user; a --same-path directory must be readable by it.",
-            next="chmod o+x every parent and chmod -R a+rX the folder, or copy it under /var/tmp and pass "
-            "--same-path COPY=ORIGINAL_PATH",
+            next=host.ERR.Step(
+                hint="let everybody read that folder and pass through every folder above it, or copy it under /var/tmp and give --same-path the copy and "
+                "the original path with = between them"
+            ),
         ) from e
+    try:
+        host._app_for_test(a, d, receipt)
+    except host.Fail:
+        if not getattr(a, "keep_products", False):
+            shutil.rmtree(d, ignore_errors=True)
+        raise
     assert out is not None
     name = out.stem
     ft.prepare_evidence_run(out, getattr(a, "replace", False), host.Fail)
@@ -1297,6 +1347,7 @@ def _cmd_test(
     # sessions merge into the one summary and JUnit file, as relaunches always did. Unset = one session, as before.
     plan = host._test_session_plan(a, ft, xr, cfg, skip, note)
     chunk = None
+    run_dirs = []
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
@@ -1339,6 +1390,11 @@ def _cmd_test(
                     "app_name": receipt["app_name"],
                     "config": str(cpath),
                     "mode": c["mode"],
+                    "under_test": {
+                        k: v
+                        for k, v in (c.get("ui_target") or {}).items()
+                        if k in ("app_name", "bundle_id", "executable")
+                    },
                 },
             )
         )
@@ -1379,6 +1435,7 @@ def _cmd_test(
                 pixels.poll()
                 host.time.sleep(1)
             pixels.poll()
+            run_dirs.append(ft.run_of(host.read_session(), iname))
             blocked = None
 
             def launch_failed(iname: str, app_run: Path | None) -> bool:
@@ -1422,11 +1479,14 @@ def _cmd_test(
                     note,
                     launch_failed=functools.partial(launch_failed, iname, app_run),
                     expect=chunk or cfg.get("only_identifiers"),
+                    session=host.read_session(),
                 )
         finally:
             pixels.close()
             note(f"iteration {iname} stop={stop} app_run={app_run}")
-            try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
+            # the Go core's `down`, through the front, for this iteration's session only: a runner that outlives its core (or a
+            # `down` and an `up` of somebody else) must not stop the phone that runs there next
+            try:
                 downed = host.subprocess.run(
                     host.via_front(
                         [sys.executable, "-B", str(Path(host.entry_file).resolve())]
@@ -1436,6 +1496,8 @@ def _cmd_test(
                             "--json",
                             "--timeout",
                             "300",
+                            "--session",
+                            iname,
                             "--why",
                             "test: the iteration is over",
                         ],
@@ -1472,8 +1534,13 @@ def _cmd_test(
                 failed_step="test launch",
                 failure_text=blocked[:900],
                 evidence=str(out / "test.log"),
-                next="frostline logs --run {} --launcher   (correct the launch error, then rerun the test{})".format(
-                    iname, " with --replace" if a.name else ""
+                next=host.ERR.Step(
+                    "logs",
+                    "--run",
+                    iname,
+                    "--launcher",
+                    hint="correct the launch error, then run the test again"
+                    + (" with --replace" if a.name else ""),
                 ),
             )
         st = ft.started(app_run) if app_run else []
@@ -1599,6 +1666,7 @@ def _cmd_test(
         if plan
         else (iterations[-1]["stop"] == "suite" if iterations else False),
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
+        **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))

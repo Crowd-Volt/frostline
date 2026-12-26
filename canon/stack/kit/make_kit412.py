@@ -638,6 +638,7 @@ for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')]:
 if _missing:
     raise SystemExit('make_kit: the kit misses canon tools that shipped code loads: ' + ', '.join(sorted(_missing)))
 put('stack/runner/launch.py', S / 'runner/launch.py')
+put('stack/runner/switches.json', S / 'runner/switches.json')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 runner_entries = put_runner_entrypoints()
 # device-sizes step 1: the device profiles launch.py resolves `devicetype.<id>` to (run.py --device-profile)
@@ -724,6 +725,7 @@ for _dest, _src in [('docs/' + n, C / 'docs' / n) for n in SHIPPED_DOCS] + [('do
     put(_dest, _src)
 if (S / 'kit/install.sh').is_file():
     put('install/install.sh', S / 'kit/install.sh', mode=0o755)
+put('install/get.sh', C.parent / 'get.sh', mode=0o755)   # `frostline update` alone asks it for the newest release
 put('install/userns-setup.sh', S / 'kit/userns-setup.sh', mode=0o755)   # tenancy P2: the host side of the launcher
 for unit in ('frostline-nsd.socket', 'frostline-nsd-root.socket', 'frostline-nsd.service'):   # tenancy P2 r2: the namespace service (system units)
     put('install/systemd/' + unit, S / 'kit/systemd' / unit)

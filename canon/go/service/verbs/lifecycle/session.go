@@ -37,6 +37,8 @@ type Store interface {
 	SwapSessions(ctx context.Context, a, b, idA, idB string) error
 	// MoveSession puts the live session id at key from under key to, which holds none live (up --state takes a paused copy).
 	MoveSession(ctx context.Context, to, from, id string) error
+	// ForgetSession takes the record at key away.
+	ForgetSession(ctx context.Context, key string) error
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// MovedSession is the record of session id under a key other than from (a swap or a move put it there): that key, the
@@ -56,6 +58,8 @@ type Store interface {
 	// AppRecords, PutAppLaunch: the app registry's records, which the Python `up` reads and writes through _session.
 	AppRecords(ctx context.Context) (map[string]ports.AppRecord, error)
 	PutAppLaunch(ctx context.Context, entry string, launch []byte) error
+	// FlowRunDocs is every kept flow run's document.
+	FlowRunDocs(ctx context.Context) ([]json.RawMessage, error)
 	// IsRecordError reports a refusal of a malformed key, run id or document (a usage error, not a store failure).
 	IsRecordError(err error) bool
 	// ValidRun reports whether run is a run id a record can name.
@@ -86,7 +90,7 @@ type Session struct {
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
+var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON]")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -108,6 +112,7 @@ func (h *Session) Native() service.Native {
 //	_session run-get RUN                 → {"doc": {...}|null}          the run's own copy of its session record
 //	_session run-recent N                → {"runs": [{"run": ID, "doc": {...}}]}   the N runs written last, newest first
 //	_session app-list                    → {"apps": {ENTRY: {"by": ACCOUNT|null, "launch": {...}|null}}}   the registry's records
+//	_session run-copies                  → {"copies": [{"dir": DIR, "receipt_sha256": SHA}]}   the launches' copies that kept flow runs name
 //	_session app-launch-put ENTRY --doc D → {"wrote": true}              replace an app's stored launch recipe (no doc clears it)
 //	_session prepared-take DEVICE --doc A → {"swapped": bool, "why"?: ...}  a launchApp's prepared device (Prepared.Take)
 //	_session prepared-refill DEVICE      → {"refill": bool}               prepare DEVICE's next prepared device (Prepared.Refill)
@@ -123,6 +128,11 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if *args.Action == "put" && h.newRun(ctx, key, deref(args.Doc)) {
 		if f := c.MarkLaunched(key); f != nil { // a launch the runtime publishes (a flow's cold launch) marks as up does
 			return f.Outcome(), nil
+		}
+	}
+	if *args.Action == "put" || *args.Action == "merge" { // before the record can be read
+		if err := markPrivateRun(c, key, deref(args.Doc)); err != nil {
+			return refusal(wire.CodeDeviceFailure, err), nil
 		}
 	}
 	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
@@ -148,6 +158,30 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 		return refusal(wire.CodeDeviceFailure, err), nil
 	}
 	return service.Reply{Code: 0, Started: true, Result: body}, nil
+}
+
+// markPrivateRun marks the run a record of device key names as a private device's (service.Caller.MarkPrivateRun). A record of a private
+// device that cannot be read is refused: its run would stay unmarked, and open. Any other is the store's to judge.
+func markPrivateRun(c *service.Request, key, doc string) error {
+	var next struct {
+		ID  string `json:"id"`
+		Run string `json:"run"`
+	}
+	if key == soloKey {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(doc), &next); err != nil && c.Private(key) {
+		return fmt.Errorf("the record of a private device names no run: %w", err)
+	}
+	for _, run := range []string{next.ID, filepath.Base(next.Run)} {
+		if run == "" || run == "." || run == "/" {
+			continue
+		}
+		if err := c.MarkPrivateRun(key, run); err != nil {
+			return err //nolint:wrapcheck // the book's own words
+		}
+	}
+	return nil
 }
 
 // newRun says a put publishes a new run of device key (a launch): the stored record names another run, or there is none. The
@@ -257,6 +291,8 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		return h.recentRuns(ctx, key)
 	case "app-list":
 		return h.appList(ctx)
+	case "run-copies":
+		return h.runCopies(ctx)
 	case "app-launch-put":
 		if err := store.PutAppLaunch(ctx, key, orNil(doc)); err != nil {
 			return nil, err
@@ -742,6 +778,32 @@ func (h *Session) appList(ctx context.Context) (any, error) {
 		out[entry] = map[string]any{"by": rec.AddedBy, "launch": rawOrNull(rec.Launch, rec.Launch != nil)}
 	}
 	return map[string]any{"apps": out}, nil
+}
+
+// runCopies is `run-copies`: the copies that kept flow runs name as the build they ran on, which `up --state` can start once more. `gc`
+// leaves them alone. A document it cannot read is an error: the caller must not take it for a run that names none.
+func (h *Session) runCopies(ctx context.Context) (any, error) {
+	docs, err := h.Store.FlowRunDocs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("flow runs: %w", err)
+	}
+	type runCopy struct {
+		Dir     string `json:"dir"`
+		Receipt string `json:"receipt_sha256"`
+	}
+	copies := []runCopy{}
+	for _, doc := range docs {
+		var run struct {
+			Build runCopy `json:"build"`
+		}
+		if err = json.Unmarshal(doc, &run); err != nil {
+			return nil, fmt.Errorf("flow runs: %w", err)
+		}
+		if run.Build.Dir != "" && !slices.Contains(copies, run.Build) {
+			copies = append(copies, run.Build)
+		}
+	}
+	return map[string]any{"copies": copies}, nil
 }
 
 // orNil is nil for an empty document: the record is cleared.

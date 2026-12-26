@@ -442,7 +442,7 @@ func TestTheReportIsOneLinePerFile(t *testing.T) {
 		"Claude Code skill: added (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: added frostline (~/.codex/config.toml)\n" +
 		"Cursor: updated frostline (~/.cursor/mcp.json)\n" +
-		"  Next:  restart the agents; they then have Frostline's tools\n"
+		"  Hint:  restart the agents; they then have Frostline's tools\n"
 	if out := l.ok(t); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -450,7 +450,7 @@ func TestTheReportIsOneLinePerFile(t *testing.T) {
 		"Claude Code skill: unchanged (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: unchanged (~/.codex/config.toml)\n" +
 		"Cursor: unchanged (~/.cursor/mcp.json)\n" +
-		"  Next:  nothing to change: the agents here already have this entry\n"
+		"  Hint:  nothing to change: the agents here already have this entry\n"
 	if out := l.ok(t); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
@@ -477,12 +477,13 @@ func TestADryRunWritesNothingAndShowsTheDiffOnlyWithDiff(t *testing.T) {
 		"Claude Code skill: would be added (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: frostline would be added (~/.codex/config.toml)\n" +
 		"Cursor: frostline would be added (~/.cursor/mcp.json)\n" +
-		"  Next:  run it without --dry-run to write these changes\n"
+		"  Next:  frostline --context box1 mcp install --device sam\n" +
+		"  Hint:  it writes these changes\n"
 	if out := l.ok(t, "--dry-run"); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 	out := l.ok(t, "--dry-run", "--diff")
-	for _, want := range []string{"Dry run: nothing is written.", "would be added", "+[mcp_servers.frostline]", "@@ mcp_servers.frostline @@", "@@ mcpServers.frostline @@", "without --dry-run"} {
+	for _, want := range []string{"Dry run: nothing is written.", "would be added", "+[mcp_servers.frostline]", "@@ mcp_servers.frostline @@", "@@ mcpServers.frostline @@", "it writes these changes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -524,7 +525,7 @@ func TestUsage(t *testing.T) {
 	l := newLaptop(t)
 	for _, args := range [][]string{{"--client", "vim"}, {"--client"}, {"--force"}, {"claude"}} {
 		var refusal *frontdocs.Refusal
-		if _, err := l.run(t, args...); !errors.As(err, &refusal) || refusal.Next != Usage {
+		if _, err := l.run(t, args...); !errors.As(err, &refusal) || refusal.Next.Said("").Next != "frostline mcp install --help" {
 			t.Errorf("%v: %v", args, err)
 		}
 	}

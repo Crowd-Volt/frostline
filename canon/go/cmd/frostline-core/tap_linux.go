@@ -128,7 +128,9 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
-		return tap.Call{}, &inputverbs.TapNoSession{Device: device}
+		reads := &hostfacts.LogReads{Book: n.store, State: n.state, UID: n.uid}
+		said, fields := (&observeverbs.Verbs{Logs: reads, Clock: observeverbs.RealClock()}).NoSession(ctx, call)
+		return tap.Call{}, &inputverbs.TapNoSession{Device: device, Message: said, Fields: fields}
 	}
 	if err != nil {
 		return tap.Call{}, fmt.Errorf("tap session: %w", err)

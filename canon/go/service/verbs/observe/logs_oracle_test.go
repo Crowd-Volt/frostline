@@ -315,7 +315,7 @@ func compareSuccess(got, want map[string]json.RawMessage, code int) (problem str
 		return fmt.Sprintf("exit %d, reply %v", code, got), false
 	}
 	for key, value := range want {
-		if key == "pattern" {
+		if key == "pattern" || key == "next" && sameWay(got, value) {
 			continue
 		}
 		if !sameJSON(got[key], value) {
@@ -327,11 +327,22 @@ func compareSuccess(got, want map[string]json.RawMessage, code int) (problem str
 		}
 	}
 	for key := range got {
-		if _, ok := want[key]; !ok && key != "cmd" && key != "ms" {
+		if _, ok := want[key]; !ok && key != "cmd" && key != "ms" && (key != "hint" || want["next"] == nil) {
 			return "extra key " + key + " " + string(got[key]), false
 		}
 	}
 	return "", hidMore
+}
+
+// sameWay says that an answer names the recorded next step. The recorded ones are one line, the words in brackets behind the command; an answer
+// has the command in next and the words in hint.
+func sameWay(got map[string]json.RawMessage, recorded json.RawMessage) bool {
+	var line, next, hint string
+	_ = json.Unmarshal(recorded, &line)
+	_ = json.Unmarshal(got["next"], &next)
+	_ = json.Unmarshal(got["hint"], &hint)
+	command, words, _ := strings.Cut(line, "   (")
+	return next == command && (words == "" || hint == strings.TrimSuffix(words, ")")) || next == "" && hint == line
 }
 
 func compareFailure(got map[string]json.RawMessage, c *oracleCase, code int) string {
@@ -342,6 +353,9 @@ func compareFailure(got map[string]json.RawMessage, c *oracleCase, code int) str
 		return fmt.Sprintf("answered %v (exit %d), want %s: %s", got, code, c.Want.Kind, c.Want.Message)
 	}
 	for key, value := range c.Want.Extra {
+		if key == "next" && sameWay(got, value) {
+			continue
+		}
 		if !sameJSON(got[key], value) {
 			return fmt.Sprintf("%s: got %.300s want %.300s", key, got[key], value)
 		}
@@ -372,6 +386,11 @@ func (h *refusingHost) Open(context.Context, model.GuestPath, string) (ports.Log
 
 func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (service.Reply, map[string]json.RawMessage) {
 	t.Helper()
+	return servedLogsOf(t, host, w, args, func(*Verbs) {})
+}
+
+func servedLogsOf(t *testing.T, host ports.LogHost, w *oracleWorld, args string, with func(*Verbs)) (service.Reply, map[string]json.RawMessage) {
+	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
@@ -392,7 +411,9 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 		Output: wire.OutputJSON,
 		Commit: func() error { return nil },
 	}
-	reply, _ := (&Verbs{Logs: host, Clock: clock}).handler("logs")(t.Context(), call)
+	verbs := &Verbs{Logs: host, Clock: clock}
+	with(verbs)
+	reply, _ := verbs.handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {
 		t.Fatalf("answer %q: %v", out.String(), err)

@@ -8,6 +8,7 @@ Host-only; the runner module is loaded from source."""
 
 import ast
 import contextlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -223,8 +224,18 @@ class Keeper(Seed):
                 self.assert_not_kept(rec, "registered first")
                 self.assert_marker(rec)
 
+    def during_the_copy(self, happens: Callable[[], None]) -> Any:
+        """HAPPENS once the first store file was copied"""
+        opened, left = runner.guest_open, [happens]
+
+        def guest_open(*a: Any, **k: Any) -> Any:
+            if str(a[1]) == STORES[1] and left:
+                left.pop()()
+            return opened(*a, **k)
+
+        return mock.patch.object(runner, "guest_open", guest_open)
+
     def test_a_registration_during_the_copy_discards_the_copy(self) -> None:
-        save = runner.lsd_store_save
         for name in (runner.LSD_REGISTERING, "lsregister.ready"):
             with self.subTest(name=name):
                 self.setUp()
@@ -232,20 +243,11 @@ class Keeper(Seed):
                 self.write_store()
                 self.booted()
 
-                def registering_save(
-                    anchor: Path,
-                    lsdb: Path,
-                    names: list[str],
-                    cdir: Path,
-                    meta: dict[str, str],
-                    name: str = name,
-                    rename: Any = None,
-                ) -> None:
-                    save(anchor, lsdb, names, cdir, meta, rename=rename)
+                def registers(name: str = name) -> None:
                     self.stamp(name, b"failed=0\n")
                     self.write_store(b" + a bundle's registration")
 
-                with mock.patch.object(runner, "lsd_store_save", registering_save):
+                with self.during_the_copy(registers):
                     rec = self.keep(record)
                 self.assert_not_kept(rec, "during the copy")
                 self.assert_marker(rec)
@@ -263,19 +265,15 @@ class Keeper(Seed):
             self.clock.t - t0, 120
         )  # the helper is released before the launcher's retry
 
-    def test_a_copy_that_ends_after_the_bound_is_removed_aside(self) -> None:
+    def test_a_copy_that_ends_after_the_bound_never_looks_kept(self) -> None:
         self.write_store()
         self.booted()
-        save = runner.lsd_store_save
 
-        def slow_save(
-            anchor: Path, lsdb: Path, names: list[str], cdir: Path, meta: dict[str, str], rename: Any = None
-        ) -> None:
-            save(anchor, lsdb, names, cdir, meta, rename=rename)
+        def slow() -> None:
             self.clock.t += 2 * runner.LSD_KEEP_MARGIN_S
 
         killed = mock.patch.object(runner.shutil, "rmtree", lambda *a, **k: None)
-        with mock.patch.object(runner, "lsd_store_save", slow_save), killed:
+        with self.during_the_copy(slow), killed:
             rec = self.keep(
                 self.record(), t0=self.clock.t - 120 + runner.LSD_KEEP_MARGIN_S + 3
             )
@@ -283,6 +281,54 @@ class Keeper(Seed):
             self.cdir.exists()
         )  # a removal that never ran leaves no folder that looks kept
         self.assertIn("during the copy", rec["kept"])
+        self.assert_marker(rec)
+
+    def test_two_that_start_at_once_keep_one_store_that_stays(self) -> None:
+        """each found none before it started; the one that is second leaves the first one's as it is, also under its readers' eyes"""
+        self.write_store()
+        self.booted()
+        self.cdir.parent.mkdir(parents=True)
+        real, inside, seen = runner.lsd_store_save, threading.Barrier(2, timeout=0.5), []
+
+        def save(*a: Any, **k: Any) -> None:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                inside.wait()  # both here at once, if anything lets them
+            real(*a, **k)
+            seen.append(os.stat(self.cdir).st_ino)
+
+        records = [{"lsd_system_store": {"source": "seed", "key": "k", "cache": str(self.cdir)}} for _ in range(2)]
+
+        def keep(record: dict[str, Any]) -> None:
+            frames = self.prefix / "frames"
+            assert frames.is_dir()
+            runner.lsd_system_store_keep(self.prefix, self.lsdb, record, runner.time.monotonic(), 120, threading.Event())
+
+        with mock.patch.object(runner, "lsd_store_save", save):
+            both = [threading.Thread(target=keep, args=(r,), daemon=True) for r in records]
+            for t in both:
+                t.start()
+            for t in both:
+                t.join(20)
+        self.assertEqual(
+            sorted(r["lsd_system_store"]["kept"] for r in records),
+            ["kept", "not kept: saved by another launch"],
+        )
+        self.assertEqual(seen, [os.stat(self.cdir).st_ino])
+        self.assertEqual([p.name for p in self.cdir.parent.iterdir()], ["k"])
+
+    def test_a_launch_that_was_stopped_with_the_stores_in_hand_holds_up_nobody(self) -> None:
+        self.write_store()
+        self.booted()
+        self.cdir.parent.mkdir(parents=True)
+        fd = os.open(self.cdir.parent, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        before = self.clock.t
+        rec = self.keep(
+            {"lsd_system_store": {"source": "seed", "key": "k", "cache": str(self.cdir)}}
+        )
+        self.assertEqual(rec["kept"], "not kept: another launch had the kept stores in hand")
+        self.assertLess(self.clock.t - before, 5)
         self.assert_marker(rec)
 
     def test_a_folder_left_without_complete_json_is_replaced(self) -> None:

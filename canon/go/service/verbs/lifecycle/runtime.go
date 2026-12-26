@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -20,7 +21,7 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 	for _, tok := range variantTokens(deref(a.Variant)) {
 		if strings.HasPrefix(tok, "runtime.") {
 			return cliFail("usage", "--variant takes no runtime. token: the runtime is chosen with --runtime.", map[string]any{
-				"next": "frostline up APP --runtime VERSION (frostline setup --list names the runtimes)"})
+				"next": nextstep.Frostline("setup", "--list").Hint("it names the runtimes: give the up one of them with --runtime")})
 		}
 	}
 	if a.Runtime == nil {
@@ -29,24 +30,24 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 	want := strings.TrimSpace(*a.Runtime)
 	if a.Standby != nil && *a.Standby { // a standby boots the default runtime, and no claim could take it to another
 		return cliFail("usage", "The warm pool boots the kit's default runtime only; drop --runtime from up --standby.", map[string]any{
-			"next": "frostline up APP --runtime " + want + " (a normal up)"})
+			"next": nextstep.Words("a normal up takes --runtime: leave out --standby")})
 	}
 	if r.Runtimes == nil {
 		return cliFail("unsupported", "This core reads no iOS runtimes, so it cannot launch on --runtime "+want+".", nil)
 	}
 	rts, err := r.Runtimes()
 	if err != nil {
-		return cliFail("unsupported", "The kit's iOS runtimes could not be read: "+err.Error(), map[string]any{"next": "frostline doctor"})
+		return cliFail("unsupported", "The kit's iOS runtimes could not be read: "+err.Error(), map[string]any{"next": nextstep.Frostline("doctor")})
 	}
 	rt, ok := lifecycle.PickRuntime(rts, want)
 	if !ok {
 		return cliFail("usage", fmt.Sprintf("This kit has no iOS runtime %q.", want), map[string]any{
-			"runtimes": runtimeNames(rts), "next": "frostline setup --list names this kit's runtimes"})
+			"runtimes": runtimeNames(rts), "next": nextstep.Frostline("setup", "--list").Hint("it names this kit's runtimes")})
 	}
 	label := fmt.Sprintf("iOS %s (%s)", rt.Version, rt.Build)
 	if rt.Status == "partial" {
 		return cliFail("unsupported", label+" is data only in this kit: it has no launch inputs for it.", map[string]any{
-			"runtime": rt.SetupKey, "next": "frostline setup --list names the runtimes this kit launches"})
+			"runtime": rt.SetupKey, "next": nextstep.Frostline("setup", "--list").Hint("it names the runtimes this kit launches")})
 	}
 	if f := r.deviceFloor(a, &rt, want); f != nil {
 		return f
@@ -56,8 +57,9 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 		return nil
 	}
 	if !rt.Derived {
+		setUp := []string{"setup", "--key", rt.Version} // a list, as the parser takes only this kit's keys and archtest tries others
 		return cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
-			"runtime": rt.SetupKey, "next": "frostline setup --key " + rt.SetupKey})
+			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...)})
 	}
 	key := rt.SetupKey
 	a.Runtime = &key
@@ -73,7 +75,7 @@ func (r *Reads) deviceFloor(a *schema.UpArgs, rt *lifecycle.Runtime, want string
 	types, err := r.Types()
 	if err != nil { // an unreadable list cannot say the floor is met, so --runtime is not admitted on it
 		return cliFail("unsupported", "The device types could not be read, so --runtime "+want+" cannot be checked against them: "+
-			err.Error(), map[string]any{"runtime": rt.SetupKey, "next": "frostline doctor"})
+			err.Error(), map[string]any{"runtime": rt.SetupKey, "next": nextstep.Frostline("doctor")})
 	}
 	dt := strings.TrimSpace(deref(a.DeviceType))
 	for i := range types {
@@ -87,7 +89,7 @@ func (r *Reads) deviceFloor(a *schema.UpArgs, rt *lifecycle.Runtime, want string
 		}
 		return cliFail("unsupported", fmt.Sprintf("The %s device type needs iOS %s or later; --runtime %s is iOS %s.", t.ID, floor, want,
 			rt.Version), map[string]any{"device_type": t.ID, "runtime": rt.SetupKey,
-			"next": fmt.Sprintf("frostline device types shows each type's iOS floor: give a --device-type that iOS %s runs, or a --runtime of iOS %s or later", rt.Version, floor)})
+			"next": nextstep.Frostline("device", "types").Hint(fmt.Sprintf("it shows each type's iOS floor: give a --device-type that iOS %s runs, or a --runtime of iOS %s or later", rt.Version, floor))})
 	}
 	return nil
 }

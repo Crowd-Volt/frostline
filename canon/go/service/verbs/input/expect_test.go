@@ -147,8 +147,8 @@ func TestADeviceStartedBeforeTheUpdateIsRefusedWithNothingSent(t *testing.T) {
 			string(got.outcome.Err.Effect) != "none" {
 			t.Fatalf("%v: plans %d, judge %+v, %+v %+v", argv, len(b.sent), b.judge, got.outcome, got.outcome.Err)
 		}
-		// MEASURED on lab 4: `relaunch` keeps the supervisor, so only down and up get past this.
-		has(t, got, `"next":"frostline down   (then frostline up APP; relaunch keeps the old supervisor)"`)
+		// MEASURED on lab 4: `relaunch` keeps the supervisor, so only down and up get past this. Who started the device is not known here.
+		has(t, got, `"next":"frostline status","hint":"only a new start changes this: take the device down if you started it, then start the app again (relaunch keeps the old supervisor)"`)
 		has(t, got, "started before this update")
 		has(t, got, "stop it and start it again")
 	}

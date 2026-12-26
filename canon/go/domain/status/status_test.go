@@ -159,7 +159,7 @@ func TestAFailedLaunchSaysWhatFailedAndWhatToDo(t *testing.T) {
 	t.Parallel()
 	answer := func(state string) map[string]json.RawMessage {
 		raw := `{"id":"s1","state":"` + state + `","supervisor_pid":0,"t_up":10,"reason":"this box already runs 4 devices",` +
-			`"failure_kind":"slots","failure_next":"frostline team ls --devices"}`
+			`"failure_kind":"slots","failure_next":"frostline team ls --devices","failure_hint":"who holds one","failure_or":["frostline device list"]}`
 		s, err := ParseSession([]byte(raw))
 		if err != nil {
 			t.Fatal(err)
@@ -179,7 +179,8 @@ func TestAFailedLaunchSaysWhatFailedAndWhatToDo(t *testing.T) {
 		t.Fatalf("failed: failure_kind %s next %s", failed["failure_kind"], failed["next"])
 	}
 	lines := strings.Join(HumanLines(UnicodeMarks, mustJSON(t, failed)), "\n")
-	if !strings.Contains(lines, "failed: this box already runs 4 devices.") || !strings.Contains(lines, "Next  frostline team ls --devices") {
+	if !strings.Contains(lines, "failed: this box already runs 4 devices.") ||
+		!strings.Contains(lines, "  Next  frostline team ls --devices\n  Or    frostline device list\n  Hint  who holds one") {
 		t.Fatalf("human: %q", lines)
 	}
 	for _, state := range []string{"ready", "ended"} { // a kind left in a record that did not fail is not this answer's

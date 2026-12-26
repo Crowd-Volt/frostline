@@ -88,7 +88,7 @@ class StallState(Frames):
             ("no-pickup", False, False, None),
         )
         self.assertIn("did not pick it up", r["why"])
-        self.assertIn("relaunch", r["next"])
+        self.assertEqual(r["next"].said()["next"], "frostline relaunch")
 
     def test_claimed_but_not_started_is_queued_on_the_main_thread(self) -> None:
         self.put("frostline-text-cmd-7.taken", "tree\nall")
@@ -101,8 +101,8 @@ class StallState(Frames):
             r["why"],
         )
         self.assertNotIn("CPU", r["why"], "nothing measures the host's load")
-        self.assertIn("longer timeout", r["next"])
-        self.assertIn("frostline relaunch", r["next"])
+        self.assertIn("longer --timeout", r["next"].said()["hint"])
+        self.assertIn("frostline relaunch", r["next"].said()["or"])
         self.assertEqual(r["waited_ms"], 5040)
 
     def test_started_is_walking_and_carries_the_observers_queue_time(self) -> None:
@@ -114,7 +114,7 @@ class StallState(Frames):
         )
         self.assertIn("started after 4.8 s in the main-thread queue", r["why"])
         self.assertIn("has not finished walking the tree after", r["why"])
-        self.assertIn("frostline relaunch", r["next"])
+        self.assertIn("frostline relaunch", r["next"].said()["or"])
 
     def test_two_commands_in_a_row_that_never_started_are_blocked_and_relaunch_comes_first(
         self,
@@ -124,7 +124,7 @@ class StallState(Frames):
         r = self.stall()
         self.assertEqual(r["state"], "blocked")
         self.assertIn("has not started this read or the one before it", r["why"])
-        self.assertTrue(r["next"].startswith("frostline relaunch"), r["next"])
+        self.assertEqual(r["next"].said()["next"], "frostline relaunch")
         self.assertNotIn("CPU", r["why"])
 
     def test_the_command_before_decides_blocked_only_when_it_too_is_stuck(self) -> None:
@@ -260,7 +260,7 @@ class TextCmdTimeout(Frames):
         )
         self.assertIn("the app's main thread has not started the read after", x.message)
         self.assertGreaterEqual(x.extra["waited_ms"], 300)
-        self.assertIn("longer timeout", x.extra["next"])
+        self.assertIn("longer --timeout", x.extra["hint"])
 
     def test_a_second_command_that_is_not_started_either_is_blocked(self) -> None:
         first = self.run_cmd(self.claim())

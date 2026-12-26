@@ -15,6 +15,8 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
+	"frostline/domain/observe"
 	"frostline/service"
 	observeverbs "frostline/service/verbs/observe"
 )
@@ -27,23 +29,23 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	}
 	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(c.Device, err)
 	}
 	frame := observeverbs.NowOf(ctx, c, session.Presented) // before the picture
 	started := time.Now()
 	sample, err := session.CapturePNG(ctx, opts, false)
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(c.Device, err)
 	}
 	png, valid := sample.Image.Value()
 	if !valid {
-		return captureFailure(errScreenshotArtifact)
+		return captureFailure(c.Device, errScreenshotArtifact)
 	}
 	if commitErr := c.Commit(); commitErr != nil {
 		return observeError(wire.CodeDenied, "look authorization changed")
 	}
 	if checkErr := session.Check(ctx); checkErr != nil {
-		return captureFailure(checkErr)
+		return captureFailure(c.Device, checkErr)
 	}
 	callerDestination := path != "" && path != "-"
 	if path == "" {
@@ -70,7 +72,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
-		return captureFailure(err)
+		return captureFailure(c.Device, err)
 	}
 	defer func() { answered.Row = data }() // the call log keeps what the CLI prints, a later failure too
 	if c.Reply == wire.ReplyText && path != "-" && c.Output == wire.OutputHuman {
@@ -88,7 +90,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	if c.Reply == wire.ReplyText && callerDestination {
 		quoted, marshalErr := json.Marshal(path)
 		if marshalErr != nil {
-			return captureFailure(marshalErr)
+			return captureFailure(c.Device, marshalErr)
 		}
 		if _, writeErr := fmt.Fprintf(c.Stdout, `{"ok": true, "cmd": "look", "path": %s, "message": null}`+"\n", quoted); writeErr != nil {
 			return artifactFailure(c, true, writeErr)
@@ -108,7 +110,8 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Reques
 	return service.Reply{Started: true, Result: data}
 }
 
-func captureFailure(err error) service.Reply {
+// captureFailure is the answer to a read of the screen that failed, for the device of the call.
+func captureFailure(device wire.DeviceID, err error) service.Reply {
 	var remote *ctrl.RemoteError
 	_ = errors.As(err, &remote)
 	var code string
@@ -119,22 +122,21 @@ func captureFailure(err error) service.Reply {
 	stall := observerStall(remote)
 	switch {
 	case errors.Is(err, hostfacts.ErrStandingNative):
-		return observeverbs.StandingNative()
+		return observeverbs.StandingNative(device)
 	case errors.Is(err, hostfacts.ErrNoControlSocket):
-		return observeNext(wire.CodeEvidenceUnavailable, "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)",
-			"evidence-unavailable", "frostline relaunch   (restarts the app and keeps its data)")
+		return observeNext(device, wire.CodeEvidenceUnavailable, "nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)",
+			"evidence-unavailable", nextstep.Frostline("relaunch").Hint("it restarts the app and keeps its data"))
 	case errors.As(err, &relaunch) && relaunch.Abandoned:
 		// The relaunch command ended without finishing and nothing will clear the record: say what to run.
-		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it",
-			"relaunch-abandoned", "frostline relaunch   (or frostline down)")
+		return observeNext(device, wire.CodeNoSession, observe.RelaunchLeftText, "relaunch-abandoned", observe.RelaunchLeftStep())
 	case errors.As(err, &relaunch):
-		return observeNext(wire.CodeNoSession, "the device is relaunching", "no-session", "frostline wait --still   (then try again)")
+		return observeNext(device, wire.CodeNoSession, observe.RelaunchingText, "no-session", observe.RelaunchingStep())
 	case errors.Is(err, hostfacts.ErrNoControlSession), code == "no-session":
-		return observeError(wire.CodeNoSession, "no current device session")
+		return observeNext(device, wire.CodeNoSession, "no current device session", "no-session", nextstep.OfKind("no-session", ""))
 	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
-		return observeError(wire.CodeStaleSession, "the device session changed while observing")
+		return observeNext(device, wire.CodeStaleSession, "the device session changed while observing", "stale-session", nextstep.OfKind("session", ""))
 	case code == "timeout" && stall != nil:
-		return observerStallOutcome(stall)
+		return observerStallOutcome(device, stall)
 	case errors.Is(err, context.DeadlineExceeded), code == "timeout":
 		return observeError(wire.CodeDeadline, "the observation timed out")
 	case code == "busy":
@@ -168,11 +170,11 @@ func evidenceWhy(err error) string {
 	return why.String()
 }
 
-// observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
-func observeNext(code wire.Code, message, name, next string) service.Reply {
-	f := service.FailCode(code, message)
-	f.Name, f.Next = name, next
-	return f.Outcome()
+// observeNext is observeError with the public error name and the next step, which the text and JSON replies show.
+func observeNext(device wire.DeviceID, code wire.Code, message, name string, step nextstep.Step) service.Reply {
+	f := service.FailCode(code, message).WithStep(step)
+	f.Name = name
+	return f.For(device).Outcome()
 }
 
 // stallReport is the part of a resident's timeout answer a reply uses (soak 11-25): the state of the read, and the numbers
@@ -207,26 +209,22 @@ func observerStall(remote *ctrl.RemoteError) *stallReport {
 
 // observerStallOutcome says why a read timed out: not picked up, not started by the app's main thread (busy or blocked), blocked
 // (two reads in a row not started) or started and not finished. It never says the host is busy: nothing here measures that.
-func observerStallOutcome(report *stallReport) service.Reply {
+func observerStallOutcome(device wire.DeviceID, report *stallReport) service.Reply {
 	if report == nil {
 		return observeError(wire.CodeDeadline, "the observation timed out")
 	}
-	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 	waited := report.WaitedMS / 1000
 	waitedMS := int64(math.Round(report.WaitedMS))
-	fields := &service.Failure{Class: service.ClassTimeout, Code: wire.CodeDeadline}
+	fields := &service.Failure{Class: service.ClassTimeout, Code: wire.CodeDeadline, Step: observe.StallStep(report.ReadState)}
 	fields.WithText("read_state", report.ReadState).SetInt("waited_ms", waitedMS)
 	var message string
 	switch report.ReadState {
 	case "no-pickup":
 		message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
-		fields.Next = "frostline look --out PATH (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
 	case "blocked":
 		message = "the app's main thread has not started this read or the one before it (blocked)"
-		fields.Next = "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"
 	case "queued":
 		message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
-		fields.Next = "retry in a moment (frostline status shows how busy the host is), or frostline wait LABEL --timeout 20, which waits longer; " + relaunch
 	default:
 		message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
 		if report.QueuedMS != nil {
@@ -234,10 +232,9 @@ func observerStallOutcome(report *stallReport) service.Reply {
 			fields.SetInt("queued_ms", queuedMS)
 			message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queuedMS)/1000, waited)
 		}
-		fields.Next = "retry in a moment, or frostline look to read less; " + relaunch
 	}
 	fields.Message = message
-	return fields.Outcome()
+	return fields.For(device).Outcome()
 }
 
 func observeError(code wire.Code, message string) service.Reply {
@@ -256,10 +253,7 @@ func renderObservationFailure(call *service.Request, outcome service.Reply) serv
 		if why := f.Text("why"); why != "" {
 			lines = append(lines, "  Why:   "+why)
 		}
-		if f.Next != "" {
-			lines = append(lines, "  Next:  "+f.Next)
-		}
-		return lines
+		return append(lines, f.Said().Lines()...)
 	}
 	f.Reply(call, status.ASCIIMarks)
 	return outcome

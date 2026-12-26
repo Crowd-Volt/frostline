@@ -15,7 +15,9 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -46,6 +48,8 @@ type Fork struct {
 	Up, Down service.Handler
 	// Records are the devices' session records (the parent's, and whether a fork name is free).
 	Records DownSessions
+	// Copies holds the parent's copy of its app until the fork has started from it (nil: nothing cleans up).
+	Copies ports.AppCopies
 	// DecodeUp and DecodeDown make the typed arguments of each fork's up and down.
 	DecodeUp, DecodeDown service.ArgsDecoder
 	// Owners is the account's agent session book as the core reads it, for a call's ctx (claims that still hold,
@@ -175,27 +179,37 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return service.Reply{}, failure(wire.CodeUsage, "fork takes no arguments of that kind")
 	}
 	parent := string(c.Device)
-	refuse := func(kind, message, next string) service.Reply {
-		return h.refuseLaunch(c, "fork", started, cliFail(kind, message, nextOf(next)))
+	refuse := func(kind, message string, next nextstep.Step) service.Reply {
+		return h.refuseLaunch(c, "fork", started, cliFail(kind, message, map[string]any{"next": next}))
 	}
 	if parent == "" || parent == "auto" {
-		return refuse("usage", "fork copies a running device: name it", "frostline --device NAME fork"), nil
+		return refuse("usage", "fork copies a running device: name it", nextstep.Frostline("device", "list").Hint("it has the names: give the fork the one to copy, with --device")), nil
 	}
 	given := deref(args.Name)
 	if problem := forkNameProblem(given, parent); problem != "" {
-		return refuse("usage", problem, ""), nil
+		return refuse("usage", problem, nextstep.Step{}), nil
 	}
 	rec := h.readUp(ctx, parent)
 	if rec == nil {
-		return refuse("no-session", "device "+parent+" is not running an app to fork", "frostline --device "+parent+" up APP"), nil
+		return refuse("no-session", "device "+parent+" is not running an app to fork", nextstep.Frostline("app", "list").Hint("start one of them on "+parent+" first, then fork it")), nil
 	}
 	app, bundle := forkApp(rec)
 	if app == "" || bundle == "" {
-		return refuse("no-session", "device "+parent+"'s record names no app to fork", "frostline --device "+parent+" status"), nil
+		return refuse("no-session", "device "+parent+"'s record names no app to fork", nextstep.Frostline("--device", parent, "status")), nil
+	}
+	own := recordedBuild(rec)
+	isOwn := own.filedIn(h.AppsDir)
+	if isOwn && h.Copies != nil {
+		letCopy, there := h.Copies.HoldCopy(ctx, own.Copy, own.Receipt)
+		if !there {
+			return refuse("not-found", "the build that device "+parent+" runs is not on this machine any more",
+				nextstep.Words("start what is filed as "+app+" now on a device of another name")), nil
+		}
+		defer letCopy()
 	}
 	if !h.mayFork(c, parent) { // DESIGN-multidev 4a.2: a person's device, or one no session owns, is not an agent's to copy
 		return refuse("permission", "an agent session forks only its own devices: "+parent+" is not agent session "+c.Session+"'s",
-			"fork a device this session started: d.fork()"), nil
+			nextstep.Words("fork a device this session started: d.fork()")), nil
 	}
 	ends := agentsession.EndsSession
 	if args.Ends != nil {
@@ -203,17 +217,18 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	run := deref(args.ForRun)
 	if ends == agentsession.EndsRun && run == "" {
-		return refuse("usage", "--ends run is a script's: a fork from a shell ends with the session", "frostline --device "+parent+" fork"), nil
+		return refuse("usage", "--ends run is a script's: a fork from a shell ends with the session",
+			nextstep.Help("fork").Hint("the same fork without --ends run ends with the session")), nil
 	}
 	var runEnd <-chan struct{}
 	if ends == agentsession.EndsRun { // the core stops the fork when the run ends, however it ends
 		var err error
 		if runEnd, err = h.Source.RunEnd(ctx, run, c.Session); err != nil {
-			return refuse("usage", err.Error(), ""), nil
+			return refuse("usage", err.Error(), nextstep.Step{}), nil
 		}
 	}
 	if args.Url != nil && h.OpenURL == nil {
-		return refuse("unsupported", "this core cannot open a deep link on a fork", ""), nil
+		return refuse("unsupported", "this core cannot open a deep link on a fork", nextstep.Step{}), nil
 	}
 	name, kind, refused, release := h.forkName(ctx, c, parent, bundle, given)
 	if refused != "" { // before the claim: nothing was copied or started
@@ -239,16 +254,28 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	undo := func() { // a claim no launch settled goes; one the session held from an earlier run of the name stays (#2017)
 		_ = c.Launched(name, "")
 	}
+	loosen, settled, failed := c.SharePrivate(parent, name, h.now()) // before the copy: no moment in which the copy is open
+	if failed != nil {
+		undo()
+		return h.refuseLaunch(c, "fork", started, failed), nil
+	}
+	defer settled()
 	before, _ := h.Source.Labels(ctx, model.DeviceID(parent)) // the landing check's reference; a fork without it reports no match
 	copied, held, copyErr := h.copyLive(ctx, parent, bundle, name)
 	if copyErr != nil {
+		h.dropPrivate(ctx, name, loosen)
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
+	start := ctx
+	if isOwn { // the parent's very build, whatever is filed under its name now
+		start = startingOwn(ctx, &own)
+	}
+	out := h.launch(start, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
+			h.dropPrivate(ctx, name, loosen)
 		}
 		undo() // a lent up that found the name running settled nothing: the claim never marks that device this fork's
 		if out.already {
@@ -385,7 +412,7 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 	prefix := base[:min(len(base), forkNameMax-len("-f64"))] + "-f"
 	for i := 1; i <= 64; i++ {
 		candidate := prefix + strconv.Itoa(i)
-		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) {
+		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) || c.Private(candidate) {
 			continue
 		}
 		unlock, err := h.names.lock(ctx, candidate, "the fork name "+candidate, holderOf(c))
@@ -518,29 +545,30 @@ func (h *Fork) copyLive(ctx context.Context, parent, bundle, name string) (ports
 		report, copyErr = h.Saved.CloneLive(copyCtx, &ports.LiveClone{Home: hold.Home(), From: parent, Into: ports.StoreRef{Key: dataKey(name), Bundle: bundle}})
 	}()
 	took, intact, releaseErr := hold.Release()
-	var saved *ports.SavedError
 	switch {
-	case errors.As(copyErr, &saved) && saved.Kind == "timeout" && saved.Next == "":
-		saved.Next = forkTooBigNext
-		return report, took, saved
 	case copyErr != nil:
 		return report, took, copyErr
 	case !intact:
 		h.dropStore(ctx, bundle, name) // published by this call, from a copy the hold did not cover
-		return report, took, &ports.SavedError{Kind: "timeout", Message: fmt.Sprintf("the copy outlived the parent's %s hold, so it was dropped", forkHoldMax),
-			Next: forkTooBigNext}
+		return report, took, &ports.SavedError{Kind: "timeout", Message: fmt.Sprintf("the copy outlived the parent's %s hold, so it was dropped", forkHoldMax)}
 	case releaseErr != nil:
 		return report, took, fmt.Errorf("thaw the parent: %w", releaseErr)
 	}
 	return report, took, nil
 }
 
-// forkTooBigNext is what to do when a live home cannot be copied within the hold.
-const forkTooBigNext = "free some of the app's data, or fork it while it is stopped: frostline state save NAME --app APP, then up --from NAME"
-
 // dropStore removes the store this call published for its fork (and nothing else: see Handle).
 func (h *Fork) dropStore(ctx context.Context, bundle, name string) {
 	_, _ = h.Saved.Clear(context.WithoutCancel(ctx), ports.StoreRef{Key: dataKey(name), Bundle: bundle}, false, false)
+}
+
+// dropPrivate lets the word this call gave a copy that did not start go (loosen, service.Caller.SharePrivate), once nothing of the copy
+// is saved.
+func (h *Fork) dropPrivate(ctx context.Context, name string, loosen func()) {
+	stores, err := h.Saved.Stores(context.WithoutCancel(ctx))
+	if err == nil && !slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == dataKey(name) }) {
+		loosen()
+	}
 }
 
 // downAtRunEnd stops a run's fork when the run has ended (DESIGN-multidev 2c): the device run its up made (run, its session
@@ -652,9 +680,21 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
-// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer.
-func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool) forkOut {
+// sameLocalhost gives the words of an up the localhost of a device with this launch variant.
+func sameLocalhost(words map[string]any, variant string) {
+	if word := lifecycle.LocalhostWord(variant); word != "" {
+		words[word] = true
+	}
+}
+
+// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's:
+// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen.
+func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
+	sameLocalhost(up, variant)
+	if kind := status.NamedDeviceType(variant); kind != "" {
+		up["device_type"] = kind
+	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}
@@ -663,7 +703,9 @@ func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string,
 	if err != nil {
 		return upOutcome(name, &service.Reply{}, err)
 	}
-	reply, err := h.Up(ctx, lentCall(c, name, "up", decoded))
+	sub := lentCall(c, name, "up", decoded)
+	sub.StandsIn = true
+	reply, err := h.Up(ctx, sub)
 	return upOutcome(name, &reply, err)
 }
 
@@ -741,9 +783,13 @@ func (h *Fork) forkFailed(c *service.Request, started time.Time, err error) (ser
 	var saved *ports.SavedError
 	switch {
 	case errors.As(err, &source):
-		return h.refuseLaunch(c, "fork", started, cliFail("no-session", source.Why, nextOf("frostline status"))), nil
+		return h.refuseLaunch(c, "fork", started, cliFail("no-session", source.Why, map[string]any{"next": nextstep.Frostline("status")})), nil
 	case errors.As(err, &saved):
-		return h.refuseLaunch(c, "fork", started, cliFail(saved.Kind, saved.Message, nextOf(saved.Next))), nil
+		f := cliFail(saved.Kind, saved.Message, nil)
+		if f.Step = saved.Step; saved.Kind == "timeout" { // a live home that cannot be copied within the hold
+			f.Default(nextstep.Words("free some of the app's data, or copy it while the app is stopped: `state save` keeps it under a name, and up takes that name with --from"))
+		}
+		return h.refuseLaunch(c, "fork", started, f), nil
 	}
 	return service.Reply{}, err
 }
@@ -760,11 +806,4 @@ func forkLines(res map[string]any) []string {
 		}
 	}
 	return lines
-}
-
-func nextOf(next string) map[string]any {
-	if next == "" {
-		return nil
-	}
-	return map[string]any{"next": next}
 }

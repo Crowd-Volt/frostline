@@ -57,6 +57,18 @@ class CmdTestDownsInFinally(unittest.TestCase):
             _says(fn.body, WHY), 1, "one way: no second down outside the finally"
         )
 
+    def test_the_down_names_the_iterations_own_session(self) -> None:
+        """MEASURED 12-23: the core was killed in a test, somebody did `down` and `up`, and the runner, which had outlived the
+        core, saw its phone gone and stopped the new one."""
+        (words,) = [
+            [ast.unparse(x) for x in n.elts]
+            for s in _watch_try(_cmd_test()).finalbody
+            for n in ast.walk(s)
+            if isinstance(n, ast.List)
+            and any(isinstance(x, ast.Constant) and x.value == WHY for x in n.elts)
+        ]
+        self.assertEqual(words[words.index("'--session'") + 1], "iname")
+
     def test_the_finally_reads_only_names_bound_before_the_try(self) -> None:
         """an error early in the watch block must not turn into a NameError in the finally, which would hide it."""
         fn = _cmd_test()

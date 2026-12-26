@@ -19,7 +19,7 @@ func TestGuestFirstCallUpOfAnAppThatIsNotAddedNamesTheAppAndWhatIs(t *testing.T)
 		"ok": false, "cmd": "up", "error": "not-found", "message": "no app called 'MotionProbe'",
 		"apps": []any{"TaskBoard", "alice/Bark", "bob/Pantry", "evil/../x/y"},
 	}
-	run := runGuest(t, "try { d.up({app: 'MotionProbe'}) } catch (e) { return {code: e.code, text: e.message, next: e.next} }",
+	run := runGuest(t, "try { d.up({app: 'MotionProbe'}) } catch (e) { return {code: e.code, text: e.message, next: e.next, hint: e.hint} }",
 		newDevice(map[string]guestReply{"up": missing}), nil)
 	said, _ := run.value(t).(runjson.Object)
 	if said["code"] != "not-found" {
@@ -28,8 +28,8 @@ func TestGuestFirstCallUpOfAnAppThatIsNotAddedNamesTheAppAndWhatIs(t *testing.T)
 	if text, _ := said["text"].(string); !strings.Contains(text, "no app called 'MotionProbe' is added. Added: TaskBoard, alice/Bark, bob/Pantry") {
 		t.Fatalf("text %q", text)
 	}
-	if next, _ := said["next"].(string); !strings.Contains(next, "frostline app add APP.app --name MotionProbe") {
-		t.Fatalf("next %q", next)
+	if hint, _ := said["hint"].(string); said["next"] != "frostline app add --help" || !strings.Contains(hint, "--name MotionProbe") {
+		t.Fatalf("next %q, hint %q", said["next"], hint)
 	}
 }
 

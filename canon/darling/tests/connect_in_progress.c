@@ -581,7 +581,7 @@ static void *changes(void *arg)
 }
 
 /* children of a program whose other thread changes registrations all the time: a lock that thread holds at the fork is never given
- * back in the child, so connect() and shutdown() there must not ask for it. (close() does: another fault, older than D389.) */
+ * back in the child, so connect(), shutdown() and close() there must not wait for it. (close() did until D390: fork_kqueue.c.) */
 static void forked_while_busy(void)
 {
     char detail[260];
@@ -602,7 +602,7 @@ static void forked_while_busy(void)
             poll(&w, 1, 1000);
             if (e && e != EINPROGRESS)
                 _exit(e);
-            _exit(shutdown(t, SHUT_WR) ? 100 + errno : 0);
+            _exit(shutdown(t, SHUT_WR) ? 100 + errno : close(t) || close(s) ? 200 : 0);
         }
         int status = -1;
         double from = now();
@@ -705,9 +705,18 @@ static void halves(void)
     shutdown(s, SHUT_WR);
     while (kevent(kq, NULL, 0, &k, 1, &(struct timespec){ 0, 200000000 }) == 1)
         closed |= (k.fflags & WRITECLOSED) != 0;
-    snprintf(detail, sizeof(detail), "told %d", closed);
-    row("shutdown for sending is told", closed, detail);
-    close(a), close(s), close(kq);
+    /* a unix socket, for which Linux wakes nobody at the end that shuts down: only our own shutdown() tells its watcher */
+    int u[2], unix_closed = 0;
+    socketpair(AF_UNIX, SOCK_STREAM, 0, u);
+    EV_SET(&k, u[0], FILTER_SOCK, EV_ADD | EV_CLEAR, READCLOSED | WRITECLOSED, 0, NULL);
+    kevent(kq, &k, 1, NULL, 0, NULL);
+    while (kevent(kq, NULL, 0, &k, 1, &(struct timespec){ 0, 100000000 }) == 1);
+    shutdown(u[0], SHUT_WR);
+    while (kevent(kq, NULL, 0, &k, 1, &(struct timespec){ 0, 200000000 }) == 1)
+        unix_closed |= k.ident == (uintptr_t)u[0] && (k.fflags & WRITECLOSED) != 0;
+    snprintf(detail, sizeof(detail), "told: TCP %d, unix %d", closed, unix_closed);
+    row("shutdown for sending is told", closed && unix_closed, detail);
+    close(a), close(s), close(u[0]), close(u[1]), close(kq);
     int t = socket(AF_INET, SOCK_STREAM, 0);
     start(t, &good, NULL);
     a = accept(g, NULL, NULL);

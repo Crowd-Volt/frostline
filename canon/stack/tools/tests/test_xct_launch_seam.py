@@ -30,6 +30,13 @@ from frostline_commands import up_effects  # noqa: E402
 run_folder_tmp()
 
 
+TARGET = {
+    "app_name": "Target.app",
+    "bundle_id": "example.target",
+    "executable": "Target",
+}
+
+
 class XctLaunchSeam(unittest.TestCase):
     def launch_args(self, root: Path, mode: str) -> Namespace:
         """the arguments lifecycle's `_test-step run` hands up_effects.execute for a run config of MODE"""
@@ -57,6 +64,8 @@ class XctLaunchSeam(unittest.TestCase):
             "1",
         ]
         cfg = {"blueprint": "Probe", "mode": mode, "app_receipt_sha256": "fixture"}
+        if mode == "hosted":  # as frostline_test.prepare gives a UI test's target
+            cfg["ui_target"] = TARGET | {"path": "/state/target/Target.app"}
         cmd_up = mock.Mock()
         with (
             mock.patch.multiple(
@@ -129,7 +138,7 @@ class XctLaunchSeam(unittest.TestCase):
                 return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""),
             )
         )
-        stack.enter_context(mock.patch.object(F, "write_session"))
+        self.written = stack.enter_context(mock.patch.object(F, "write_session"))
         stack.enter_context(
             mock.patch.object(
                 F.subprocess,
@@ -158,6 +167,10 @@ class XctLaunchSeam(unittest.TestCase):
                     args.xct["config"], str
                 )  # the run config's path: up_effects never reads it as a dict
                 refused = self.up(stack, root, args)
+                # the session's app is the runner; the core sends motion, camera and shake to the app it tests (undertest_linux.go)
+                app = self.written.call_args_list[0].args[0]["app"]
+                self.assertEqual(app["app_name"], "Sample")
+                self.assertEqual(app.get("under_test"), TARGET if hosted else None)
                 if hosted:
                     refused.assert_called_once_with(
                         args.xct["dir"], args.variant, "--app APP"

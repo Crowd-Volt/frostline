@@ -12,6 +12,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/nextstep"
 	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
@@ -156,7 +157,7 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 	reply, out := h.call(t, member, "alice", `{"app":"Probe","source":"/c/vault.kdbx"}`, wire.FDInFile, nil, wire.OutputJSON)
 	o := decode(t, out)
 	if reply.Code != 0 || o["ok"] != true || o["cmd"] != "state push" || o["app"] != "Probe.app" || o["bundle_id"] != "dev.test.probe" ||
-		o["device"] != "alice" || o["to"] != "documents" || o["running"] != false || o["next"] != "frostline up Probe (it finds the files in its home)" {
+		o["device"] != "alice" || o["to"] != "documents" || o["running"] != false || o["next"] != "frostline --device alice up Probe" || o["hint"] != "it finds the files in its home" {
 		t.Fatalf("exit %d, reply %v", reply.Code, o)
 	}
 	rows, _ := o["pushed"].([]any)
@@ -177,7 +178,7 @@ func TestAPushAnswersAsStockAnswered(t *testing.T) {
 		t.Fatalf("budget: reserved %v depths %v released %v", h.reserved, h.depths, h.released)
 	}
 	_, human := h.call(t, member, "alice", `{"app":"Probe","source":"/c/vault.kdbx"}`, wire.FDInFile, nil, wire.OutputHuman)
-	want := "Pushed 1 item into Probe.app on device alice\n  Documents/vault.kdbx\n  Next        frostline up Probe (it finds the files in its home)"
+	want := "Pushed 1 item into Probe.app on device alice\n  Documents/vault.kdbx\n  Next:  frostline --device alice up Probe\n  Hint:  it finds the files in its home"
 	if !strings.Contains(human, want) {
 		t.Fatalf("human text %q, want %q", human, want)
 	}
@@ -234,11 +235,11 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 		next    string
 	}{
 		"no such app":      {member, "alice", `{"app":"Ghost","source":"/c/f"}`, "", nil, 2, "usage", "no added app 'Ghost'", "frostline app list"},
-		"no bundle id":     {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, `<plist version="1.0"><dict></dict></plist>`, nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
-		"unreadable plist": {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, "not a plist", nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", pushNext},
+		"no bundle id":     {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, `<plist version="1.0"><dict></dict></plist>`, nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", "frostline state push --help"},
+		"unreadable plist": {member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, "not a plist", nil, 2, "usage", "cannot read the bundle id of /c/Foo.app", "frostline state push --help"},
 		"several sources": {member, "alice", `{"app":"Probe","source":"-","dest":"x"}`, "", []ports.PushEntry{{Name: "a"}, {Name: "b"}}, 2, "usage",
-			"several sources: DEST must be a folder (end it with /)", pushNext},
-		"nothing to push": {member, "alice", `{"app":"Probe","source":"-"}`, "", nil, 2, "usage", "nothing to push (plain files and folders only)", pushNext},
+			"several sources: DEST must be a folder (end it with /)", "frostline state push --help"},
+		"nothing to push": {member, "alice", `{"app":"Probe","source":"-"}`, "", nil, 2, "usage", "nothing to push (plain files and folders only)", "frostline state push --help"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &pushHarness{files: &fakeFiles{entries: c.entries}, apps: probeApps()}
@@ -266,7 +267,7 @@ func TestAPushReadsTheAppsBundleIDFromThePlistTheFrontSent(t *testing.T) {
 	h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps()}
 	reply, out := h.call(t, member, "alice", `{"app":"/c/Foo.app","source":"/c/f"}`, wire.FDInFile, plistFile(t, probePlist), wire.OutputJSON)
 	o := decode(t, out)
-	if reply.Code != 0 || o["app"] != "Foo.app" || o["bundle_id"] != "dev.test.probe" || o["next"] != "frostline up Foo (it finds the files in its home)" {
+	if reply.Code != 0 || o["app"] != "Foo.app" || o["bundle_id"] != "dev.test.probe" || o["next"] != "frostline --device alice up Foo" {
 		t.Fatalf("exit %d, reply %v", reply.Code, o)
 	}
 	// an app of the registry named by its folder is the caller's own or a shared one
@@ -287,7 +288,7 @@ func TestAPushThatCannotBeStagedOrPublishedFreesItsRoom(t *testing.T) {
 		"the input is refused":  {&ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive"}, nil, nil, 125, "stage", "could not stage app: invalid app input archive"},
 		"the destination fails": {nil, &ports.AppError{Class: "usage", What: "cannot write push-file destination: Not a directory"}, nil, 2, "usage", "cannot write push-file destination: Not a directory"},
 		"no room":               {nil, nil, errors.New("no room"), 125, "stage", "could not stage push-file: invalid input"},
-		"the budget says what holds the room": {nil, nil, &ports.RoomError{What: "your saved app data alone takes your share", Next: "frostline data clear com.example.big --device t3"},
+		"the budget says what holds the room": {nil, nil, &ports.RoomError{What: "your saved app data alone takes your share", Step: nextstep.Frostline("state", "list")},
 			125, "stage", "could not stage push-file: no room: your saved app data alone takes your share"},
 	} {
 		t.Run(name, func(t *testing.T) {

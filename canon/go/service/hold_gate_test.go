@@ -27,7 +27,7 @@ func TestAPersonsHoldRefusesTheAgentsCallsThatChangeTheDevice(t *testing.T) {
 	}
 	for _, verb := range []string{"tap", "type", "swipe", "key", "up", "relaunch", "down", "device home", "device rotate", "test", "state restore"} {
 		f := call(verb, "b", true)
-		if f == nil || f.Name != PersonDriving || f.Class != ClassBusy || f.Next == "" {
+		if f == nil || f.Name != PersonDriving || f.Class != ClassBusy || f.Said().IsZero() {
 			t.Fatalf("an agent's %s on a held device: %+v", verb, f)
 		}
 	}

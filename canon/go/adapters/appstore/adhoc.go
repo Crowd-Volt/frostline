@@ -234,8 +234,8 @@ func writeImage(src *os.File, img *deviceImage, dst io.Writer, plan signPlan) er
 	// command added): the source bytes it now covers must have been that padding.
 	if grown > 0 && (int64(grown) > room || len(pad) < grown || !allZero(pad[:grown])) {
 		return &machoRefusal{what: "has no room in its header for the simulator's load commands",
-			why:  "Its header must grow by a few bytes (to name the simulator or to hold a signature), and the linker left no padding for that.",
-			next: "sign it, or build it again with a current Xcode, then add it again"}
+			why:    "Its header must grow by a few bytes (to name the simulator or to hold a signature), and the linker left no padding for that.",
+			advice: "Sign it, or build it again with a current Xcode, then add it again."}
 	}
 	// The signature's size is known before the code is hashed, so the header that says it can be hashed with the code.
 	special := 2

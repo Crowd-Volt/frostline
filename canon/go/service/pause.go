@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/nextstep"
 )
 
 // PauseGate refuses a call on a paused device (`device pause`): the device's processes are stopped, so a call that reaches into
@@ -62,13 +63,13 @@ func (g *PauseGate) Refusal(ctx context.Context, verb *Verb, device string) *Fai
 	if g == nil || g.Paused == nil || !PauseApplies(verb) || !g.paused(ctx, device) {
 		return nil
 	}
-	resume, named := "frostline device resume", "the device"
+	named := "the device"
 	if device != "" {
-		resume, named = "frostline --device "+device+" device resume", "device "+device
+		named = "device " + device
 	}
 	f := Fail(ClassSession, named+" is paused (frostline device pause): its processes are stopped, so "+verb.Name+" cannot run on it; nothing was done")
-	f.Next = resume
-	return f.WithText("reason", "paused")
+	f.Step = nextstep.Frostline("device", "resume")
+	return f.For(wire.DeviceID(device)).WithText("reason", "paused")
 }
 
 func (g *PauseGate) paused(ctx context.Context, device string) bool {

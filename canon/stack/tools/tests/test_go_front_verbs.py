@@ -63,7 +63,7 @@ class PythonClient(unittest.TestCase):
                     answer["message"],
                     f"frostline {verb} runs in the frostline front, not this client",
                 )
-                self.assertEqual(answer["next"], f"frostline {verb}")
+                self.assertEqual(answer["hint"], "use the installed command")
 
 
 class ServiceAccount(unittest.TestCase):

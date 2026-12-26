@@ -198,7 +198,7 @@ type launchKey struct {
 func (r *preparedRecord) launchKey() launchKey {
 	words := map[string]any{}
 	for k, v := range r.UpWords.Words {
-		if k != "minutes" && k != "target" && k != "app" && !unset(v) {
+		if k != "minutes" && k != "target" && k != "app" && k != "own_localhost" && k != "machine_localhost" && !unset(v) { // (whose localhost: the variant says it)
 			words[k] = v
 		}
 	}
@@ -1013,6 +1013,12 @@ func (p *Prepared) handle(ctx context.Context, c *service.Request, action, devic
 	var ask preparedAsk
 	if doc != "" && json.Unmarshal([]byte(doc), &ask) != nil {
 		return nil, fmt.Errorf("%w: --doc is {\"clear_state\": BOOL, \"plain\": BOOL}", errSessionUsage)
+	}
+	if c.Private(device) { // a prepared device is a copy the runtime starts by itself, under a name nobody gave the key for
+		if action == "prepared-take" {
+			return map[string]any{"swapped": false, "why": "the device is private"}, nil
+		}
+		return map[string]any{"refill": false}, nil
 	}
 	if action == "prepared-take" {
 		return p.Take(ctx, c, device, ask), nil
