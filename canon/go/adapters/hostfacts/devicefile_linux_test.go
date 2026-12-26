@@ -18,7 +18,7 @@ import (
 // is asked about the same launch.stdout, made in each of the ways a device could plant it; only the plain file is read.
 
 // launchReader reads run/launch.stdout of run, a direct child of state/runs, as one product reader does, and says whether it
-// took the controller line ctl's and the WebGL line from it. limit is the reader's bound.
+// took the controller line ctl's, the WebGL line or the one about web pages from it. limit is the reader's bound.
 type launchReader struct {
 	read  func(t *testing.T, state, run string, uid uint32) bool
 	name  string
@@ -35,12 +35,15 @@ func launchReaders() []launchReader {
 			on, _ := WebGLApps{State: state, UID: uid}.LaunchWebGL(run)
 			return on
 		}},
+		{name: "launchLoadsPages", limit: maxRunRecordBytes, read: func(_ *testing.T, state, run string, uid uint32) bool {
+			return launchLoadsPages(&ControlSession{Run: run, Endpoint: ControlEndpoint{Root: state, UID: uid}}, uid)
+		}},
 	}
 }
 
-// launchText is a launcher's stdout every reader takes something from: the WebGL line, a unit and the controller ctl.
+// launchText is a launcher's stdout every reader takes something from: the lines about web pages and WebGL, a unit and the controller ctl.
 func launchText(ctl string) string {
-	return "webgl: WKWebView WebGL on (x)\n" + `{"controller": "` + ctl + `", "unit": "ios-linux-app-x"}` + "\n"
+	return "canon3 webkit bridge on: variant\nwebgl: WKWebView WebGL on (x)\n" + `{"controller": "` + ctl + `", "unit": "ios-linux-app-x"}` + "\n"
 }
 
 func TestEveryLaunchStdoutReaderKeepsTheGuestFileRules(t *testing.T) {

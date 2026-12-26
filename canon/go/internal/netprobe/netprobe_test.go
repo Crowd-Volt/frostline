@@ -72,7 +72,7 @@ func class(t *testing.T, url string) netprobe.Class {
 func TestMetadataAndServiceAddressesAreBlockedInEveryEncoding(t *testing.T) {
 	t.Parallel()
 	for _, url := range []string{"http://169.254.169.254/latest", "http://2852039166/", "http://0xa9fea9fe/", "http://169.254.43518/",
-		"http://0251.0376.0251.0376/", "http://[fd00:ec2::254]/", "http://[::ffff:169.254.169.254]/", "http://[64:ff9b::a9fe:a9fe]/",
+		"http://0251.0376.0251.0376/", "http://[fd00:ec2::254]/", "http://[fd20:ce::254]/", "http://[fd00:c1::a9fe:a9fe]/", "http://[::ffff:169.254.169.254]/", "http://[64:ff9b::a9fe:a9fe]/",
 		"http://100.100.100.200/", "http://100.100.100.100/", "http://100.100.100.0/", "http://100.100.100.255:8080/", "http://1684300900/",
 		"http://0x64646464/", "http://0144.0144.0144.0144/", "http://[fd7a:115c:a1e0::53]/", "http://[::ffff:100.100.100.100]/",
 		"http://[64:ff9b::6464:6464]/", "http://168.63.129.16/", "http://[ff02::1]/", "http://Metadata.Google.Internal./", "http://instance-data/",

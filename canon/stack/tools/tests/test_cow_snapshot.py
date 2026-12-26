@@ -1,6 +1,5 @@
 """App-data snapshot security, consistency and clone-mode coverage."""
 
-import argparse
 import concurrent.futures
 import errno
 import json
@@ -20,13 +19,7 @@ from unittest import mock
 from test_app_data_fork import BUNDLE, F, appdata, seed
 import frostline_cow as cow
 import frostline_gc as GC
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
+from _run_gc import run_gc
 
 # The check of record runs under the labs' umask (002). These tests never force one: a test that needs a mask sets its own.
 

@@ -219,9 +219,11 @@ class Installer(unittest.TestCase):
         mode: str = "install",
         fail: int = 0,
         late: bool = False,
+        gc: dict[str, Any] | None = None,
     ) -> str:
         """update_room against a disk whose answers change with each prune; prev: what the previous kit's cache would bring; fail: another
-        check has refused already; late: the answers change with each question after a prune that removed something"""
+        check has refused already; late: the answers change with each question after a prune that removed something; gc: its answer, in place
+        of RECORDS and CACHES"""
         with tempfile.TemporaryDirectory() as d:
             for n, answer in enumerate(answers):
                 Path(d, str(n)).write_text(json.dumps(answer) if answer else "")
@@ -230,7 +232,7 @@ class Installer(unittest.TestCase):
                 "would_free_gb": records + caches,
                 "shared_caches": {"gb": caches},
             }
-            Path(d, "gc").write_text(json.dumps(can) + "\n")
+            Path(d, "gc").write_text(json.dumps(gc or can) + "\n")
             script = (
                 f"cd {d}; MODE={mode} FAIL={fail} KIT_ID=new KIT=/kit.tar STATE=/s WRAP=w free_gb=13 D= N= GONE= FLOOR_BAD= LATE={int(late)}\n"
                 'sleep(){ echo "waits" >> asked; echo $(($(cat next) + 1)) > next; }; ask_floor(){ :; }\n'
@@ -282,7 +284,7 @@ class Installer(unittest.TestCase):
             "bad disk This update needs about 15.0 GB free and there are 13.0. Nothing was changed.",
             said,
         )
-        self.assertIn("next: frostline gc --yes --free-to 15,", said)
+        self.assertIn("next: frostline gc --free-to 15,", said)
         self.assertIn(
             "can: Can go: 3.3 GB old shared caches, 1.1 GB 3 records of ended sessions.\n",
             said,
@@ -297,6 +299,28 @@ class Installer(unittest.TestCase):
             "next: free 2.0 GB on the disk that holds /s, then this update", said
         )
         self.assertNotIn("gc --yes", said)
+
+    def test_a_gc_that_refuses_is_not_a_gc_with_nothing_to_free(self) -> None:
+        """what it says is the account's own word, and root's terminal repeats none of it"""
+        refusal = {"ok": False, "error": "error", "message": "MINE", "next": "MINE"}
+        for more, words in (
+            ({}, ""),
+            ({"unreadable": "MINE"}, ""),
+            (
+                {"unreadable": "gc-pins.json"},
+                ": /s/gc-pins.json, which names the runs to keep, cannot be read",
+            ),
+        ):
+            said = self.room([self.disk(13), self.disk(13)], gc={**refusal, **more})
+            self.assertIn(
+                f"can: What of Frostline can go could not be listed{words}.\n", said
+            )
+            self.assertIn(
+                "next: frostline gc --dry-run (it says why), then this update again\n",
+                said,
+            )
+            self.assertNotIn("MINE", said)
+            self.assertNotIn("nothing there", said)
 
     def test_the_kits_before_the_previous_one_make_room_first(self) -> None:
         said = self.room([self.disk(13), self.disk(16)])
@@ -701,7 +725,7 @@ class WayOut(unittest.TestCase):
             why,
             "Can go: 5.0 GB 1 run and launch records of ended sessions, 3.3 GB the shared cache of the kit before this one.",
         )
-        self.assertTrue(way.startswith("frostline gc --yes --free-to 12 "), way)
+        self.assertTrue(way.startswith("frostline gc --free-to 12 "), way)
 
     def test_the_kit_befores_cache_is_named_only_when_the_unused_ones_do_not_do(
         self,

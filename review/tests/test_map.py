@@ -63,7 +63,7 @@ class Fake:
             lo_fixed = self.scrolls[self.at].get('fixed_below', 0)
             rows = []
             for r in j['rows']:
-                if r['c'][1] < S.STATUS_BAR_PT or r['c'][1] < lo_fixed:
+                if r['c'][1] < S.status_bar(j) or r['c'][1] < lo_fixed:
                     rows.append(r)
                     continue
                 y = r['c'][1] - self.offset
@@ -71,7 +71,7 @@ class Fake:
                     rows.append({**r, 'c': [r['c'][0], y]})
             labels = []
             for lab in j['labels']:
-                y = lab['y'] - (self.offset if lab['y'] >= max(S.STATUS_BAR_PT, lo_fixed) else 0)
+                y = lab['y'] - (self.offset if lab['y'] >= max(S.status_bar(j), lo_fixed) else 0)
                 if lab['y'] < lo_fixed or lo_fixed <= y <= j['h']:
                     labels.append({**lab, 'y': y})
             j['rows'], j['labels'] = rows, labels
@@ -86,7 +86,7 @@ class Fake:
 
     def tap(self, x, y):
         self.calls += 1
-        if y < 50 and self.at in self.scrolls:      # the status bar: scroll to the top
+        if y < S.status_bar(self.screens[self.at]) - 9 and self.at in self.scrolls:      # the status bar: scroll to the top
             self.offset = 0.0
             return
         near = [lab for lab in self._look()['labels'] if abs(lab['x'] - x) <= lab.get('w', 44) / 2 and abs(lab['y'] - y) <= lab.get('h', 44) / 2]
@@ -236,8 +236,8 @@ class Ignore(Base):
     def test_text_that_changes_on_its_own_is_left_out_with_the_diff_s_own_ignore(self):
         d = self.dev()
         d.at, d.opened = 'tabs', 2
-        again = d.look()['rows']                                  # Tabs opened a second time
-        first = look_of('tabs')['rows']
+        again = d.look()                                          # Tabs opened a second time
+        first = look_of('tabs')
         self.assertNotEqual(P.key_of(first), P.key_of(again))
         self.assertEqual(P.key_of(first, [__import__('re').compile('#[0-9]+')]), P.key_of(again, [__import__('re').compile('#[0-9]+')]))
         m = self.crawl(self.dev(), out='b', ignore=['#[0-9]+'])
@@ -318,7 +318,7 @@ class Scroll(Base):
         mp = P.MapPlay.load(self.root / 'm')
         dev = self.dev()
         dev.drag(201, 600, 300)                                   # 290 points, after the slop
-        place = mp.locate(dev.look()['rows'])
+        place = mp.locate(dev.look())
         self.assertIsNotNone(place)
         self.assertAlmostEqual(place.offset, 290, delta=1)
         y = 140 + 60 * 10 - 290                                   # Item 10 on the screen now
@@ -359,6 +359,141 @@ class FieldsAndPriority(Base):
         here = P.Place(m['root'])
         self.assertEqual(mp.tap(here, 201, 80).kind, 'stay')     # the title
         self.assertEqual(mp.tap(here, 201, 260).why, 'unmapped-control')
+
+
+
+def on_an_ipad(name: str, tabs: tuple[str, ...], items: int = 0) -> dict:
+    """an iPad's screen as iOS 26 lays it out: the clock 12 points down, the tabs 45, where an iPhone's status bar still is"""
+    rows = [{'role': 'text', 'label': '9:41 AM', 'c': [40, 12]}, {'role': 'text', 'label': name, 'c': [100, 100]}]
+    rows += [{'role': 'tab', 'label': t, 'c': [300 + 80 * i, 45]} for i, t in enumerate(tabs)]
+    rows += [{'role': 'button', 'label': '%s %d' % (name, i), 'c': [410, 200 + 60 * i]} for i in range(items)]
+    labels = [{'label': r['label'], 'role': r['role'], 'x': r['c'][0], 'y': r['c'][1], 'w': 70, 'h': 36, 'button': r['role'] == 'button'} for r in rows]
+    return {'w': 820, 'h': 1180, 'rows': rows, 'labels': labels}
+
+
+class OnAnIPad(Base):
+    TABS = ('Home', 'Learn', 'Settings')
+
+    def dev(self) -> Fake:
+        return Fake({t: on_an_ipad(t, self.TABS, 30 if t == 'Home' else 0) for t in self.TABS}, {(a, b): b for a in self.TABS for b in self.TABS if a != b}, {}, 'Home',
+                    scroll={'Home': {'max': 200 + 60 * 29 + 30 - 1180, 'slop': 10, 'fixed_below': 60}})
+
+    def test_the_tabs_at_the_top_of_an_ipad_are_found_and_tapped(self) -> None:
+        m = self.crawl(self.dev())
+        self.assertEqual(len(m['nodes']), 3)                      # an iPhone's status bar, 59 points, would hide them: one
+        home = m['root']
+        self.assertEqual({e['input']['target']['label'] for e in m['edges'] if e['from'] == home and e['input']['verb'] == 'tap' and e['to'] != home}, {'Learn', 'Settings'})
+        self.assertEqual(m['key']['status_bar_pt'], S.PAD_STATUS_BAR_PT)
+        crawled = S.load(self.root / 'm')                         # the comparison comes to the same names
+        self.assertEqual({s.key for s in crawled.states}, {n['key'] for n in m['nodes']})
+
+    def test_a_page_of_the_map_shows_them_too_also_over_a_scrolled_list(self) -> None:
+        self.crawl(self.dev(), depth=1)
+        mp = P.MapPlay.load(self.root / 'm')
+        dev = self.dev()
+        dev.drag(410, 800, 500)
+        place = mp.locate(dev.look())
+        self.assertIsNotNone(place)
+        self.assertAlmostEqual(place.offset, 290, delta=1)
+        ans = mp.tap(place, 380, 45)                              # the tab Learn stands still while the list moves
+        self.assertEqual((ans.kind, ans.edge['input']['target']['label']), ('edge', 'Learn'))
+
+    def test_a_phone_on_its_side_has_no_status_bar(self) -> None:
+        turned = {'w': 874, 'h': 402, 'rows': [{'role': 'button', 'label': 'Done', 'c': [800, 24]}]}
+        self.assertEqual([r['label'] for r in M.controls(turned)], ['Done'])
+        self.assertEqual(M.controls({**turned, 'w': 402, 'h': 874}), [])   # upright it is the status bar's
+
+
+def with_labels(tree: dict) -> dict:
+    """a tree as `look` says it: its rows, and a label with a frame for each"""
+    return {**tree, 'labels': [{**({'id': r['id']} if r.get('id') else {}), 'label': r['label'], 'role': r.get('role') or 'text', 'x': r['c'][0], 'y': r['c'][1],
+                                'w': (r.get('size') or [44, 44])[0], 'h': (r.get('size') or [44, 44])[1], 'button': r.get('role') == 'button'} for r in tree['rows']]}
+
+
+class Taps(Fake):
+    """a device that remembers where it was tapped"""
+
+    def __init__(self, *a, **kw) -> None:
+        super().__init__(*a, **kw)
+        self.tapped: list[tuple[float, float]] = []
+
+    def tap(self, x, y) -> None:
+        self.tapped.append((x, y))
+        super().tap(x, y)
+
+
+class TheBarOfTheScreenThatIsShown(Base):
+    """each place that asks how far the status bar reaches, on a screen where 59 points would be wrong"""
+
+    def turned(self, items: int = 0) -> dict:
+        """ParityLab turned on its side, as recorded (kit 4.38.48, 2026-12-21): Home and Reset stand at its top edge"""
+        tree = json.loads((FIX / 'turned.tree.json').read_text())
+        more = [{'role': 'button', 'label': 'Row %d' % i, 'c': [437, 150 + 60 * i], 'size': [700, 40]} for i in range(items)]
+        return with_labels({**tree, 'rows': [r for r in tree['rows'] if not items or r['c'][1] < 100] + more})
+
+    def crawler(self, dev: Fake) -> M.Crawl:
+        c = M.Crawl(args(self.root / 'c'), dev)
+        c.log = lambda msg: None
+        return c
+
+    def test_a_list_on_a_phone_s_side_goes_to_its_top_without_a_tap_on_the_app(self) -> None:
+        reset = {'role': 'text', 'label': 'All is gone', 'c': [437, 200]}
+        screens = {'turned': self.turned(9), 'gone': with_labels({'w': 874, 'h': 402, 'rows': [reset]})}
+        dev = Taps(screens, {('turned', 'parity.nav.reset'): 'gone'}, {}, 'turned', scroll={'turned': {'max': 260, 'slop': 10, 'fixed_below': 100}})
+        dev.tap(201, 12)                                          # where the status bar of an upright phone is
+        self.assertEqual(dev.at, 'gone')
+        dev.relaunch()
+        dev.tapped.clear()
+        c = self.crawler(dev)
+        node, _ = c.record_node(dev.look(), [], scene=False)
+        c.sweep(node, c.trees[node])
+        self.assertIn('scroll', c.nodes[node])
+        dev.drag(437, 280, 80)
+        self.assertGreater(dev.offset, 0)
+        self.assertTrue(c.to_rest(node))
+        self.assertEqual((dev.at, dev.offset, dev.tapped), ('turned', 0.0, []))
+
+    def test_an_upright_list_still_goes_to_its_top_by_the_status_bar(self) -> None:
+        dev = Taps({'list': list_screen()}, {}, {}, 'list', scroll={'list': {'max': 1000, 'slop': 10, 'fixed_below': 110}})
+        c = self.crawler(dev)
+        node, _ = c.record_node(dev.look(), [], scene=False)
+        c.sweep(node, c.trees[node])
+        dev.drag(201, 800, 200)
+        drags = c.stats['drags']
+        self.assertTrue(c.to_rest(node))
+        self.assertEqual((dev.offset, c.stats['drags'], dev.tapped[-1]), (0.0, drags, (201, 12)))
+
+    def test_a_scrolled_ipad_list_shows_its_rows_up_to_the_ipad_s_bar(self) -> None:
+        dev = Fake({'list': on_an_ipad('List', (), 40)}, {}, {}, 'list', scroll={'list': {'max': 1000, 'slop': 10}})
+        root = self.crawl(dev, depth=0)['root']
+        mp = P.MapPlay.load(self.root / 'm')
+        place = P.Place(root, 395.0)                               # row 4, 440 points down the list, is 45 down the screen
+        ans = mp.tap(place, 410, 45)
+        self.assertEqual((ans.kind, ans.edge['input']['target']['label']), ('edge', 'List 4'))
+        self.assertEqual(mp.tap(P.Place(root, 420.0), 410, 20).kind, 'stay')   # under the clock
+
+    def test_a_row_the_list_reveals_at_an_ipad_s_top_is_a_control(self) -> None:
+        c = self.crawler(parity())
+        node, _ = c.record_node(M.screen_of(on_an_ipad('List', ())), [], scene=False)
+        c.nodes[node]['scroll'] = {'content': [{'role': 'button', 'label': 'Pulled down', 'c': [410, 45]}, {'role': 'button', 'label': '9:41 AM', 'c': [40, 12]}]}
+        self.assertEqual([r['label'] for r, _ in c.candidates(node)], ['Pulled down'])
+
+    def test_a_visitor_s_missed_tap_reaches_the_top_of_a_turned_screen(self) -> None:
+        import unittest.mock
+        bare = with_labels({'w': 874, 'h': 402, 'rows': [{'role': 'text', 'label': 'Nothing to tap', 'c': [437, 200]}]})
+        self.crawl(Fake({'bare': bare}, {}, {}, 'bare'), depth=0)
+        dev = Taps({'bare': bare}, {}, {}, 'bare')
+        with unittest.mock.patch.object(M.time, 'sleep'):
+            M.visit(argparse.Namespace(map=str(self.root / 'm'), device='fake', visitor='person', seed=1, steps=60, out=None), dev=dev)
+        top = [y for _, y in dev.tapped if y < S.STATUS_BAR_PT]
+        self.assertGreater(len(top), 3)
+        self.assertGreaterEqual(min(top), 10)
+
+    def test_a_map_of_an_app_that_turns_the_screen_names_both_bars(self) -> None:
+        up = with_labels({'w': 402, 'h': 874, 'rows': [{'role': 'button', 'label': 'Turn', 'c': [201, 300]}]})
+        m = self.crawl(Fake({'up': up, 'turned': self.turned()}, {('up', 'Turn'): 'turned'}, {'turned': 'up'}, 'up'), depth=0)
+        self.assertEqual((len(m['nodes']), m['key']['status_bar_pt']), (2, [0, S.STATUS_BAR_PT]))
+        self.assertEqual({s.key for s in S.load(self.root / 'm').states}, {n['key'] for n in m['nodes']})
 
 
 if __name__ == '__main__':

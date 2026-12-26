@@ -17,7 +17,7 @@ d.expect({gone: "Loading", allowUnread: true});
 d.wait({label: "Loading", gone: true, allowUnread: true});
 d.wait("Loading", {gone: true});
 `, "ts", device, nil, nil)
-	want := `[["expect" "--allow-unread" "--gone=Loading"] ["wait" "--allow-unread" "--gone" "Loading"] ["wait" "--gone" "Loading"]]`
+	want := `[["expect" "--allow-unread" "--gone=Loading"] ["wait" "--allow-unread" "--gone" "--" "Loading"] ["wait" "--gone" "--" "Loading"]]`
 	if got := fmt.Sprintf("%q", events); got != want {
 		t.Errorf("the calls were %s, want %s", got, want)
 	}

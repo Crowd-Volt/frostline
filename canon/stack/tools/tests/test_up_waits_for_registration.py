@@ -58,7 +58,7 @@ class Job(unittest.TestCase):
             INSTALLED=True,
             DEVICE=None,
             stored_sessions=lambda *_: {},
-            _app_needs_services=lambda *_: "learned",
+            _app_needs_services=lambda *_: "File Provider extension x.appex",
             _ls_kept=lambda *_: next(iter(self.kept), None),
         )
         patches.start()

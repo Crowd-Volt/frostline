@@ -50,28 +50,23 @@ type Unwithdrawn struct {
 }
 
 // StopAsk is the stop asked of one session. Changed is set when the device's record is no longer the session asked (Current
-// is the one it holds now); By is the stop record the session keeps as `stop_by`. Again is set when the session was
-// ending already (an earlier stop): AliveAtDown then says nothing about the app.
+// is the one it holds now); By is the stop record the session keeps as `stop_by`.
 type StopAsk struct {
 	Current      string
 	By           json.RawMessage
 	ExecsStopped json.RawMessage
 	Audio        json.RawMessage
 	Changed      bool
-	AliveAtDown  bool
-	Again        bool
 }
 
 // StopFinish is what the host needs to finish a stop once the supervisor is gone. It carries no session record and no
 // scope: the step reads the record from the store by the session's id, and takes who may be stopped from the caller it runs as.
 type StopFinish struct {
-	PoolEpoch   *int
-	Execs       json.RawMessage
-	Audio       json.RawMessage
-	Started     float64
-	Deadline    float64
-	AliveAtDown bool
-	Again       bool // the StopAsk's
+	PoolEpoch *int
+	Execs     json.RawMessage
+	Audio     json.RawMessage
+	Started   float64
+	Deadline  float64
 }
 
 // StopAnswer is a step's answer as the JSON object it printed (the steps that are not yet runtime phases answer with it).
@@ -141,10 +136,12 @@ type Stopper interface {
 type Job string
 
 // JobAfterDown is `frostline _cache-kick --after-down`: after a foreground stop that ended clean, outside a developer overlay, the
-// recordings an order-record pass left pending are noted as due, and the records' retention pass runs if one is due.
+// recordings an order-record pass left pending are noted as due.
 const JobAfterDown Job = "after-down"
 
-// JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started after a launch's answer when one is due.
+// JobRetention is `frostline _cache-kick --retention`: the records' retention pass, started when one is due after a launch or a stop and
+// no phone starts beside it. It also asks for the shared cache that a phone started with `--no-wait` runs without: that `up` had answered
+// before anybody could know.
 const JobRetention Job = "retention"
 
 // JobCacheBuild is `frostline _cache-kick --build`: the shared-cache build of the runtime's own Settings, which `wait --for
@@ -155,8 +152,9 @@ const JobCacheBuild Job = "cache-build"
 // starts if no device was used lately; else the job notes a later time.
 const JobOrderDue Job = "order-due"
 
-// DueStarter starts the hidden load-order recordings whose noted time has come (JobOrderDue). The core asks it once a minute, on a tick
-// it has anyway (HostWork): the recordings wait for a long pause, and no process runs and no lock is held for that wait.
+// DueStarter starts the hidden load-order recordings whose noted time has come (JobOrderDue) and the retention pass that was asked for
+// (JobRetention). The core asks it once a minute, on a tick it has anyway (HostWork): both wait for a pause, and no process runs and no lock
+// is held for that wait.
 type DueStarter interface {
 	StartDue(ctx context.Context)
 }
@@ -167,8 +165,8 @@ type HostWork interface {
 	Start(ctx context.Context, each func(ctx context.Context))
 }
 
-// AfterLaunch is what follows a launch's answer: the records' retention pass when one is due (JobRetention), started through the
-// same launcher, one job at a time with the one that follows a clean stop.
+// AfterLaunch is what follows a launch's answer: it asks for the records' retention pass (JobRetention), which starts later, when no phone
+// starts beside it.
 type AfterLaunch interface {
 	AfterUp(ctx context.Context, as RunAs)
 }
