@@ -7283,6 +7283,27 @@ def _refused_shared_cache() -> dict[str, Any] | None:
     return None
 
 
+def _cache_failure_is_over(rec: dict[str, Any], admitted: str) -> bool:
+    """A failed build that says nothing about the cache that launches take now: it never had its turn at it, or that cache was published after the
+    build ended, or a launch that began after it took the cache. `wait --for cache-ready` answered such a failure until the next `setup`, beside
+    phones that started with the cache. A build that published its cache and then failed is not over: its passes did not run."""
+    if _bb().was_busy((rec.get('result') or {}).get('dyld_cache') or {}):
+        return True
+    ended = rec.get('finished') or 0
+    if not ended:
+        return False
+    with contextlib.suppress(OSError):
+        if (CFG.protected / 'dyld' / admitted / 'receipt.json').stat().st_mtime > ended:
+            return True
+    for x in stored_sessions().values():
+        if x.get('device') in (BG_DEVICE, LS_DEVICE) or x.get('xct') or (x.get('t_up') or 0) <= ended:
+            continue
+        took = (_launch_caches(own_app_run(x)) or {}).get('dyld_cache') or {}
+        if (took.get('state'), took.get('key')) == ('admitted', admitted):
+            return True
+    return False
+
+
 def _cache_given_up(key: str) -> bool:
     """two builds of this generation on this kit gave no launch a cache: launches ask for no third"""
     return _cache_tries(dict(_bg_record())).get(key, 0) >= 2
@@ -7323,7 +7344,7 @@ def _shared_cache_state(s=None):
     out['build_queued'] = BG_WANT.exists()
     if admitted := _admitted_shared_cache():
         out.update(admitted_key=admitted, note='the shared cache is admitted for new launches')
-        if _legacy_duplicate_cache_failure(rec):
+        if _legacy_duplicate_cache_failure(rec) or (rec.get('state') == 'failed' and _cache_failure_is_over(rec, admitted)):
             out['background'] = 'superseded'
         if (miss := _uncached_views().get('xct')) is not None:   # the plain view's admission says nothing of XCUITest launches
             out.update(uncached=True, uncached_views={'xct': miss}, reason=str(miss.get('reason'))[:300], next=ERR.Step('test', 'xctest', '--help', hint='the next XCUITest launch tries again; its record keeps the reason'),
@@ -15100,7 +15121,8 @@ def cmd_warm_wait(a):
         pid, started = d.get('pid'), d.get('started') or 0
         # A queued request may see an earlier worker publish its failure after our first read.
         fresh = started > since - 5 and ((kick or {}).get('state') != 'queued' or started >= kicked_at)
-        if d.get('state') == 'failed' and d.get('kit') == str(CFG.home) and (pid, started) != stale and fresh:
+        comes_again = 0 < (d.get('cache_busy') or {}).get(str(CFG.home), 0) <= CACHE_BUSY_RETRIES
+        if d.get('state') == 'failed' and d.get('kit') == str(CFG.home) and (pid, started) != stale and fresh and not comes_again:
             return {'ok': False, 'state': 'failed', 'seconds': round(time.time() - t0, 1), 'kick': kick,
                     'message': _cache_failure(d)}
         # A different kit's worker may have held the lock, or a spawned worker may have lost the lock race.
@@ -15203,6 +15225,7 @@ def _bg_launch(argv, env, timeout, stdin=None, cancel=None):
 
 
 CORE_LOST_RETRIES = 2   # BUG-cache-build-under-load: automatic retries of a build that failed only because the core was unreachable
+CACHE_BUSY_RETRIES = 2   # ... and of one that never had the shared cache to itself (frostline_bgbuild.was_busy)
 
 
 def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
@@ -15435,7 +15458,11 @@ def cmd_cache_build(a):
             n = 0
         if n or lost:
             rec['core_lost'] = dict(lost, **({kit: n} if n else {}))
-        if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES:   # lab 4 t95: a stopped build is no try
+        waited = (rec.pop('cache_busy', None) or {}).get(kit, 0)
+        busy = waited + 1 if not (ok or oom or stopped or n) and _bb().was_busy(dc) else 0
+        if busy:
+            rec['cache_busy'] = {kit: busy}
+        if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES and not 0 < busy <= CACHE_BUSY_RETRIES:   # lab 4 t95: a stopped build is no try
             tries = _cache_tries(rec)   # one that was admitted counts only when no launch can take it (_cache_lazy)
             tries[dc['key']] = tries.get(dc['key'], 0) + 1
         if silent and not ok:
@@ -15444,6 +15471,10 @@ def cmd_cache_build(a):
             if n <= CORE_LOST_RETRIES and not BG_WANT.exists() and not _admitted_shared_cache():   # never over a queued build
                 _bg_want_write(a.app, a.variant, 'retry: frostline-core was unreachable during the last build')
             reason = '%s; %s' % ((reason or '').rstrip('. '), 'a build is queued' if n <= CORE_LOST_RETRIES else 'no retry left: frostline setup starts one')
+        if busy:   # it comes again, also when a cache is there by now: its start takes that one, and then the passes after a build run
+            if busy <= CACHE_BUSY_RETRIES and not BG_WANT.exists():
+                _bg_want_write(a.app, a.variant, 'retry: the shared cache was in use by another start for the whole of the last build')
+            reason = '%s; %s' % (reason, 'a build is queued' if busy <= CACHE_BUSY_RETRIES else 'no retry left: frostline setup starts one')
         rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
                    exit_status=0 if ok else EXIT['error'],
                    result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),

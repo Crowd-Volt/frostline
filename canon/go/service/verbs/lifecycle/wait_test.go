@@ -393,6 +393,13 @@ func TestWaitForCacheReadyRefusesAFailedBuildOverAnAdmittedKey(t *testing.T) {
 		!strings.Contains(msg, "the warm-up did not reach ready") || !strings.Contains(msg, "failed") {
 		t.Fatalf("%+v %q", o, text)
 	}
+	// 12-25, two machines: a failed build that says nothing about the cache of now (it never had its turn at it, or launches took the cache
+	// since) is "superseded", and the cache that is there is ready
+	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"superseded","admitted_key":"k1"}`))
+	r = newWaitRig(t, nil, os.ErrNotExist, steps)
+	if o, obj, text = r.run(t, `{"cond":["cache-ready"],"timeout":60}`); o.Err != nil || obj["ok"] != true {
+		t.Fatalf("%+v %q", o, text)
+	}
 	// no next from the runtime: the retry is named
 	setBackground(steps, "shared_cache", json.RawMessage(`{"background":"failed","admitted_key":"k1"}`))
 	r = newWaitRig(t, nil, os.ErrNotExist, steps)

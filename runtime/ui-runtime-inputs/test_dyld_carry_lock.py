@@ -109,6 +109,27 @@ class CarryLock(unittest.TestCase):
         self.assertEqual(self.admit(self.new, read_only=True)['key'], self.final.name)
         self.assertEqual(self.partials(), [])   # no staging folder, no lock file left
 
+    def test_a_build_waits_for_each_lock_that_it_takes(self):
+        """an admission that has to move a cache takes a second lock, and a carry one to publish"""
+        real, asked = cache._cache_lock, []
+
+        def lock(root, mode=cache.fcntl.LOCK_EX, *, timeout=None):
+            if mode == cache.fcntl.LOCK_EX and timeout:   # 0: a clean-up that is left out when somebody is there
+                asked.append(timeout)
+            return real(root, mode, timeout=timeout)
+        moved = [cache.MovedCache('moved'), {'key': 'k'}]
+        for wait_s, want in ((None, cache.LAUNCH_LOCK_WAIT_S), (cache.BUILD_LOCK_WAIT_S, cache.BUILD_LOCK_WAIT_S)):
+            with mock.patch.object(cache, '_cache_lock', lock), mock.patch.object(cache, '_admit', side_effect=list(moved)), mock.patch.object(cache, 'note_kit'):
+                cache.admit(self.root, self.new, None, None, [], self.view, lock_wait_s=wait_s)
+            self.assertEqual(asked, [want])
+            asked.clear()
+        for wait_s, want in ((None, cache.store_carry.PUBLISH_LOCK_WAIT_S), (cache.BUILD_LOCK_WAIT_S, cache.BUILD_LOCK_WAIT_S)):
+            gen = dict(self.new, view='view-%s' % want)
+            with xm.across(self.directory), mock.patch.object(cache, '_cache_lock', lock):
+                result = cache.carry(self.root, gen, cache._file_sha256, lambda *_: None, [], self.view, lock_wait_s=wait_s)
+            self.assertEqual((result['state'], asked), ('carried', [want]))
+            asked.clear()
+
     def test_a_plain_admission_during_a_carry_is_not_busy(self):
         self.start_carrier()
         started = time.monotonic()
@@ -381,6 +402,31 @@ class CarryLock(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'moved while it was leased'):
             cache.store_carry.lease_donor(self.directory, swapped, cache._instance)
         self.assertEqual(len(os.listdir('/proc/self/fd')), fds)
+
+    def test_a_builds_start_waits_for_the_lock_and_a_persons_does_not(self):
+        """MEASURED 12-25 on two machines: a build's start was refused as busy after half a second, and the build was a failed one"""
+        held, go = self.ctx.Event(), self.ctx.Event()
+
+        def hold():
+            with cache._cache_lock(self.root):   # as a start that repairs the cache, or root that moves it into the store
+                held.set()
+                go.wait(30)
+        holder = self.ctx.Process(target=hold)
+        holder.start()
+        self.addCleanup(holder.join, 20)
+        self.addCleanup(go.set)
+        self.assertTrue(held.wait(20))
+        started = time.monotonic()
+        with self.assertRaises(cache.CacheBusy):
+            self.admit()
+        self.assertLess(time.monotonic() - started, 5)
+        timer = threading.Timer(1.5, go.set)
+        timer.start()
+        self.addCleanup(timer.join)
+        started = time.monotonic()
+        self.assertEqual(self.admit(lock_wait_s=cache.BUILD_LOCK_WAIT_S)['key'], self.directory.name)
+        self.assertGreater(time.monotonic() - started, 1)   # it did wait
+        self.assertGreater(cache.BUILD_LOCK_WAIT_S, 60)
 
     def test_the_wait_switch(self):
         for value, want in (('0', 0.0), ('12.5', 12.5), ('-3', 0.0), ('soon', 180.0), ('inf', 180.0), ('nan', 180.0), ('9999', 600.0), ('', 180.0)):

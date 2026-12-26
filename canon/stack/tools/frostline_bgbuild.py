@@ -267,9 +267,20 @@ def as_a_person_sees(path: str | Path) -> str:
     )
 
 
+def was_busy(dyld_cache: dict[str, Any]) -> bool:
+    """The build's start never had the shared cache to itself (dyld_cache.CacheBusy, as the start recorded it): another start or a move into
+    the shared store held it for longer than the build waits. That says nothing about the cache, and nothing was built."""
+    said = [dyld_cache.get("reason")]
+    if dyld_cache.get("state") == "not-admitted":
+        said.append((dyld_cache.get("carry") or {}).get("reason"))
+    return any("CacheBusy" in str(reason) for reason in said)
+
+
 def explain(reason: str) -> str:
     """The builder's exit in words. -9 is how the builder ends when its own 900 s limit passes (dyld_cache.BUILD_SECONDS): the CI
     proof's 12-05 build ran 912 s on a box short of memory and said only `builder exited -9`."""
+    if "CacheBusy" in reason:
+        return f"{reason}: another start or an update had the shared cache in hand for longer than a build waits"
     if "builder exited -9" not in reason:
         return reason
     return (
