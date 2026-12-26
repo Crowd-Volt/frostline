@@ -89,8 +89,9 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 	if !in.OK || truthy(rec["dev_overlay"]) {
 		return
 	}
-	if s.Jobs != nil { // lab 4 L4-0122 + round 8: an order-record pass that left apps pending starts again, the retention pass runs
+	if s.Jobs != nil { // lab 4 L4-0122: an order-record pass that left apps pending starts again
 		s.StartJob(ctx, as, ports.JobAfterDown)
+		s.askTidy(as)
 	}
 	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
 		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
@@ -713,23 +714,20 @@ func (s *Stopper) warmKitID() string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// AfterUp implements ports.AfterLaunch: the records' retention pass, when its stamp says one is due (retentionDue). It needs no
-// device: the job runs as the caller, with the caller's environment.
-func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
-	if s.Jobs != nil && retentionDue(s.State, as.Env, s.now()) {
-		s.StartJob(ctx, ports.RunAs{Env: as.Env}, ports.JobRetention)
-	}
-}
+// AfterUp implements ports.AfterLaunch: it asks for the records' retention pass, which tidyUp starts when nobody starts a phone.
+func (s *Stopper) AfterUp(_ context.Context, as ports.RunAs) { s.askTidy(as) }
 
 // orderDueMax is the latest a recording is ever noted ahead (frostline_core.REORDER_QUIET_S is 300 s); past it the clock went back.
 const orderDueMax = time.Hour
 
-// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it
-// moves that time itself, by the pause the note asks for: the job would start a Python process only to do the same.
+// StartDue implements ports.DueStarter: the retention pass that was asked for (tidyUp), and the recordings whose noted time has come
+// (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it moves that time itself, by the pause the note asks for: the job
+// would start a Python process only to do the same.
 func (s *Stopper) StartDue(ctx context.Context) {
 	if s.Jobs == nil {
 		return
 	}
+	s.tidyUp(ctx)
 	path := filepath.Join(s.agent(), "bgcache.due")
 	due := readJSON(path)
 	if due == nil || due["at"] == nil {
@@ -753,13 +751,12 @@ func (s *Stopper) StartDue(ctx context.Context) {
 	s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
 }
 
-// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
-// at a time: while one runs, a second would find the same work (both run the retention pass), so it is skipped (the next stop or
-// launch asks again). The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
+// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, a due retention pass, ports.JobRetention, or a due
+// recording, ports.JobOrderDue), one at a time: while one runs, a second is skipped (false) and asked for again later. The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
 // bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
-func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
+func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) bool {
 	if !s.kicking.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	start := func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobStartTimeout)
@@ -782,5 +779,7 @@ func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
 		go start()
 	} else if !s.Background(start) {
 		s.kicking.Store(false)
+		return false
 	}
+	return true
 }

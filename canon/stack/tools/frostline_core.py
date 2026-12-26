@@ -2676,7 +2676,7 @@ def _bg_release_if_due():
 def auto_gc(budget_s=20.0, force=False):
     """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
     the oldest records past 4 GiB, and the saved data of ended agent sessions and proofs. At most once in 10 minutes, never on a caller's path: a
-    detached job the core starts after a launch's answer when one is due (`_cache-kick --retention`, ports.JobRetention) or after a clean stop's answer (_after_down); in a
+    detached job the core starts when one is due after a launch or a stop, and no phone starts beside it (`_cache-kick --retention`, ports.JobRetention); in a
     launch's preflight only when the state disk is below its floor. Never raises.
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
@@ -14548,7 +14548,7 @@ def cmd_views_gc(a):
 
 def cmd_cache_kick(a):
     """--app: setup on a set-up state started no build (canon4.24, lab 3 v52 item 5): _cache_kick_app. --after-down: _after_down.
-    --retention: the records' retention pass after a launch's answer (ports.JobRetention). --build: ports.JobCacheBuild.
+    --retention: the records' retention pass (ports.JobRetention). --build: ports.JobCacheBuild.
     --order-due: ports.JobOrderDue."""
     if [bool(a.app), bool(a.after_down), bool(a.retention), bool(a.build), bool(a.order_due)].count(True) != 1:
         raise Fail('usage', '_cache-kick takes one of --app APP, --after-down, --retention, --build or --order-due')
@@ -14579,8 +14579,8 @@ def _cache_ask(app: str, variant: str, why: str) -> dict[str, Any]:
 def _after_down():
     """go-port-lifecycle L5: what follows a clean foreground stop outside a developer overlay, started by the core after the stop's
     answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgjobs.log): an
-    order-record pass that left apps pending is due again (lab 4 L4-0122), and the records' retention pass runs if one is due (never
-    on the stop's path: `down` waits for the supervisor's exit). Advisory: it answers what it did and never fails."""
+    order-record pass that left apps pending is due again (lab 4 L4-0122). Not the records' retention pass: the next phone often starts at this
+    moment, so the core starts that one later (Stopper.tidyUp). Advisory: it answers what it did and never fails."""
     try:
         kick = _cache_reorder_kick()
     except Exception as error:   # noqa: BLE001 - advisory
@@ -14590,7 +14590,6 @@ def _after_down():
         out['order_records'] = kick
     if not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
         out['shared_cache'] = nxt
-    out['retention'] = auto_gc()
     return out
 
 
