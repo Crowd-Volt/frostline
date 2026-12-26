@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -219,6 +220,27 @@ class AnIPad(unittest.TestCase):
         self.assertEqual([y for _, y in change], [('--screen-scale', '2'), ('--device-profile', 'STACK/devices/ipad-a16.json')])
         self.assertEqual(change[0][0], ('--screen-scale', '3'))
         self.assertEqual((new['env'], new['child_env']), (old['env'], old['child_env']))
+
+
+class AnAppWithSDL2(unittest.TestCase):
+    """The device's scale, and SDL's own word that keeps the game's canvas at one pixel a point (launch.sdl2_canvas_env)."""
+    WORD = 'FROSTLINE_CHILD_ENV_SDL_VIDEO_HIGHDPI_DISABLED'
+
+    def plan(self, variant='', **asked):
+        with tempfile.TemporaryDirectory() as t:
+            kit = FakeKit(Path(t).resolve())
+            lib = b'/System/Library/Frameworks/OpenGLES.framework/OpenGLES\0'
+            size = (24 + len(lib) + 7) & ~7
+            head = struct.pack('<IiiIIIII', 0xfeedfacf, 0x0100000c, 0, 2, 1, size, 0, 0) + struct.pack('<IIIIII', 0xc, size, 24, 0, 0, 0)
+            put(kit.app / 'expanded/Plan.app/Plan', (head + lib).ljust(32 + size, b'\0') + b'SDL_VIDEO_HIGHDPI_DISABLED'.ljust(8192, b'\0'))
+            plan = kit.plan(variant, **asked)
+        return dict(r for r in rows(plan['argv']) if len(r) == 2)['--screen-scale'], (plan['child_env'] or {}).get(self.WORD)
+
+    def test_the_word_goes_with_the_scale_that_the_launch_chose(self):
+        self.assertEqual(self.plan(), ('3', '1'))
+        self.assertEqual(self.plan(**{self.WORD: '0'}), ('3', '0'))
+        self.assertEqual(self.plan('screenscale.3'), ('3', None))   # asked for: the game gets what it asks SDL for
+        self.assertEqual(self.plan('screenscale.1'), ('1', None))
 
 
 class ARuntimeThatBringsItsOwnCache(unittest.TestCase):

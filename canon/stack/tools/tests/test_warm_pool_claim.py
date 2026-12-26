@@ -63,7 +63,8 @@ class Refusal(unittest.TestCase):
         self.assertIsNone(NS['_standby_refusal'](self.PROF, dict(self.PROF)))
 
     def test_a_need_the_standby_lacks_is_refused(self):
-        for key, value in (('bridge', 'x.dylib'), ('services', 'fileprovider'), ('tcc', ['camera'])):
+        for key, value in (('bridge', 'x.dylib'), ('services', 'fileprovider'), ('tcc', ['camera']),
+                           ('sdl2', 'FROSTLINE_CHILD_ENV_X')):
             why = NS['_standby_refusal'](self.PROF, dict(self.PROF, **{key: value}))
             self.assertIn('started without it', why)
         self.assertIn('Metal', NS['_standby_refusal'](self.PROF, dict(self.PROF, metal=True)))
