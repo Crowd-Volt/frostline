@@ -1211,8 +1211,8 @@
     "digest": "0c816c6d63eb3d4c9d1b8be367fb09fd50c314cb0c39649312487744fd4bb6ac"
    },
    "version": {
-    "count": 1,
-    "digest": "f1cb89e24089bf500933282498fe5dc19535aac6eaec174e1cc78aaffb0ca946"
+    "count": 2,
+    "digest": "c8f88ecdbc539cc3923c7d51f46a9151c4c52a3dde134b338398b1909e7ab5a8"
    }
   },
   "runtime/indium-metal/build.sh": {
