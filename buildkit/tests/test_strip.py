@@ -6,6 +6,7 @@ import unittest
 
 import support
 from support import universal
+from test_ipa import GROUP, program
 
 sys.path.insert(0, str(support.ROOT / 'swb'))
 import linkedit  # noqa: E402
@@ -129,6 +130,14 @@ class Strip(support.Case):
         done = self.run_tool(self.front, '-S', self.dir / 'Library', code=1)
         self.assertRegex(done.stderr, 'strip: error: .*Library: broken')
         self.assertEqual((self.dir / 'Library').read_bytes(), data)
+
+    def test_an_extension_keeps_its_signature_on_its_way_into_the_app(self):
+        path, out = self.file('Share', program(claims=GROUP)), self.dir / 'App'
+        self.run_tool(self.front, '-D', '-S', path, '-o', out)
+        self.assertEqual((out.read_bytes(), self.said(self.tool)), (program(claims=GROUP), []))
+        self.run_tool(self.front, '-D', '-S', path)                                         # in its own place, before it is signed again
+        self.run_tool(self.front, '-D', '-S', self.file('Plain', program(claims=None)), '-o', out)
+        self.assertEqual(len(self.said(self.tool)), 2)
 
     def test_the_empty_first_page_of_a_program_is_no_such_segment(self):
         page = struct.pack('<II16sQQQQIIII', 0x19, 72, b'__PAGEZERO', 0, 1 << 32, 0, 0, 0, 0, 0, 0)

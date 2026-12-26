@@ -7,7 +7,10 @@ llvm-strip 18 has three faults that would spoil an app without a word:
   - With -T it takes away Swift symbols that the table of indirect symbols still names. They get the mark "referenced dynamically" first, and stay.
   - It can leave the names of the symbols at a place from which iOS 27 does not load the file (linkedit.py). They are moved.
 And it stops at two commands that only Apple's tools write: LC_ATOM_INFO, which is taken out before, and LC_REEXPORT_DYLIB in a file that has no debug symbols
-anyway, which is copied as it is."""
+anyway, which is copied as it is.
+
+swift-build strips what it copies into an app, but for what is signed. Whether something is signed it can ask only on a Mac, so an extension comes here too, on its way into the app.
+Without its signature its entitlements would be gone, so it is copied as it is."""
 import os
 import shutil
 import struct
@@ -18,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import linkedit  # noqa: E402
+import programs  # noqa: E402
 
 TOOL = str(Path(__file__).resolve().parents[2] / 'llvm18/bin/llvm-strip')
 FAT = {b'\xca\xfe\xba\xbe': ('>II', 20), b'\xca\xfe\xba\xbf': ('>QQ', 32)}
@@ -84,6 +88,8 @@ def strip(path, out, flags):
         return static(path, out)
     if not starts:
         os.execv('/usr/bin/strip', ['strip', *sys.argv[1:]])    # a program for this machine
+    if os.path.realpath(path) != os.path.realpath(out) and any(image.claims for _, _, image in programs.programs_of(path)):
+        return copy(path, out)
     if any(is_hollow(data, start) for start in starts):
         if any(has_debug_symbols(data, start) for start in starts):
             print('strip: warning: %s has a segment without sections, which llvm-strip would damage; its debug symbols stay' % path, file=sys.stderr)
