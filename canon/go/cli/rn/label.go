@@ -27,8 +27,10 @@ var labelWait = 60 * time.Second
 // stillFor is how long a screen without the label has to stand still. A variable so a test can lower it.
 var stillFor = 5 * time.Second
 
-// goesOnRx is a label of a screen that says itself that more is to come, though nothing on it may move. A field's "Search…" is none.
-var goesOnRx = regexp.MustCompile(`(?i)^(loading|please wait|one moment|just a moment|connecting|signing in|fetching|preparing)\b.{0,40}$`)
+// goesOnRx is a label of a screen that says itself that more is to come, though nothing on it may move: one of the usual first words, a loading
+// anywhere, or something that is being done, with dots at its end ("Setting up your account..."). A field's "Search…" is none.
+var goesOnRx = regexp.MustCompile(`(?i)^(loading|please wait|one moment|just a moment|connecting|signing in|fetching|preparing)\b.{0,40}$` +
+	`|^.{0,40}\bloading(…|\.\.\.)$|^\p{L}{2,}[^aeiou\P{L}]?ing\b.{0,40}(…|\.\.\.)$`)
 
 // labelAsk is a wait for a label.
 type labelAsk struct {

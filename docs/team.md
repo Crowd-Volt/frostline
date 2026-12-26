@@ -82,7 +82,8 @@ proportion to their device limit. Memory that nobody uses is lent to whoever nee
 sudo frostline team remove ana           # add --force if ana's devices are running: it ends them
 ```
 
-This stops Ana's service, ends Ana's access to devices, and stops Ana's logins from working. Ana's Linux account, home folder,
+This ends everything that Ana runs on the box, not only the devices (it says how many processes that is before it does it), ends
+Ana's access to devices, and stops Ana's logins from working. Ana's Linux account, home folder,
 apps and data stay, until you delete the account. If you add Ana to the team again, logins that have not expired work again, and the device
 limit is back at 6.
 

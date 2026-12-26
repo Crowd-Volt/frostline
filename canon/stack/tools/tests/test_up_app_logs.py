@@ -138,7 +138,9 @@ class AppLogs(unittest.TestCase):
             said["hint"].endswith("start the app again with --own-localhost")
         )
 
-    def refused(self, variant: str, bundle_id: str, *typed: str) -> Fail:
+    def refused(
+        self, variant: str, bundle_id: str, *typed: str, device: str | None = "d1"
+    ) -> Fail:
         """what `frostline --device d1 up TYPED` answers while com.example.demo is up; the core hands the app over as a path"""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -157,6 +159,11 @@ class AppLogs(unittest.TestCase):
         )
         host = self.host(variant)
         host.H.app_info = H.app_info
+        host.DEVICE = device
+        host.own_first_start.return_value = None
+        host.busy_solo_holds_box.side_effect = Fail("busy", "the machine is taken")
+        self.enterContext(mock.patch.object(F, "DEVICE", device))
+        self.enterContext(mock.patch.object(F, "TYPED_UP", ["up", *typed]))
         intent = up_effects.LaunchIntent(
             None, None, None, float("inf"), 0, None, {}, {}
         )
@@ -190,6 +197,48 @@ class AppLogs(unittest.TestCase):
                     F.ERR.settled(no.fields, "d1")["next"],
                     f"frostline --device d1 {way}",
                 )  # the phone of the call, and no other one
+
+    def test_the_app_that_has_the_machine_is_gone_on_with(self) -> None:
+        """A second `up` of the app on the device without a name would wait half an hour for the caller's own phone."""
+        demo = "com.example.demo"
+        no = self.refused("lean", demo, "Demo", device=None)
+        self.assertEqual(
+            no.message,
+            "Demo is already running (live). It has no device name, so it has the whole machine: another starts when it ends.",
+        )
+        said = F.ERR.settled(no.fields, None)
+        self.assertEqual(
+            (said["next"], said["or"]),
+            ("frostline look", ["frostline up Demo --queue 600"]),
+        )
+        for bundle_id, typed in (
+            (demo, ("Demo", "--queue", "60")),  # it asked for a place in line
+            ("com.example.other", ("Other",)),
+        ):
+            with self.subTest(typed):
+                no = self.refused("lean", bundle_id, *typed, device=None)
+                self.assertEqual(no.message, "the machine is taken")
+
+    def test_an_app_that_has_exited_is_not_called_running(self) -> None:
+        gone = {"why": "app-exited"}
+        for bundle_id, way in (
+            ("com.example.demo", "relaunch"),
+            ("com.example.other", "status"),
+        ):
+            with (
+                self.subTest(bundle_id),
+                mock.patch.object(up_effects.FRU, "app_gone", lambda _s: gone),
+            ):
+                no = self.refused("lean", bundle_id, "Demo")
+                self.assertTrue(
+                    no.message.startswith(
+                        "Demo has exited, and is still up on device d1 "
+                    ),
+                    no.message,
+                )
+                said = F.ERR.settled(no.fields, "d1")
+                self.assertEqual(said["next"], f"frostline --device d1 {way}")
+                self.assertEqual(said["holders"][0]["state"], "app-exited")
 
 
 if __name__ == "__main__":

@@ -822,6 +822,7 @@ func TestTheLookForLostCopiesWaitsForTheFirstUp(t *testing.T) {
 
 // The family tells its fork of its own up: after the first good answer, and the wait, the look runs.
 func TestTheFamilysFirstUpBeginsTheLookForLostCopies(t *testing.T) {
+	t.Setenv("FROSTLINE_STATE", t.TempDir()) // not the sessions of the account that runs the test: an agent may be at work there
 	synctest.Test(t, func(t *testing.T) {
 		w := newForkWorld()
 		ctx, end := context.WithCancel(t.Context())

@@ -225,7 +225,10 @@ def settled(answer: Any, device: str | None = None) -> Any:   # noqa: ANN401 - w
         if isinstance(step, str) and not isinstance(step, Command) and (answer.get('ok') is False or step.startswith('frostline ')):
             step = step_of(answer)
             answer.pop('next')
-        if isinstance(options := answer.get('next_options'), Step):   # 0.2.0's list of the other ways on, for the scripts that read it
+        # next_options: 0.2.0's name for `or`, in the four refusals that had it (a full box, a home that is not ready in time, a launch that ended
+        # early, a kit that differs from its manifest). It stands beside `or` for ONE release, so that a script of 0.2.0 goes on; the version
+        # after that one has it no more. docs/agents.md says so to whoever reads it; no new refusal gets it (tests/test_next_gate.py)
+        if isinstance(options := answer.get('next_options'), Step):
             answer['next_options'] = commands_of(options.said(device))
         if isinstance(step, Step):
             for key in ('next', 'hint', 'or'):
@@ -515,6 +518,20 @@ OWN_PHONE_FIRST = 'your own phone (%s) started first'
 # ended in 2.5 s was reported as "home not ready within 300 s ... Reached: cleanup-done").
 PREP_STEP_WORDS = {'runtime-before': ('the installed iOS runtime does not match its manifest, so every launch is refused before iOS '
                                       'starts', Step('doctor', hint='its "runtime tree" row says how to put it right'))}
+
+
+HELD_5353 = re.compile(r'UDP/5353 still held by this user:(?:[^\n]*?users:\(\("([\w.-]{1,40})",pid=(\d+))?')
+
+
+def bonjour_port_held(detail: str) -> tuple[str, Step] | None:
+    """runner/run.sh refuses a device without a name while a program of this user holds Bonjour's port, as the packager of a JavaScript app
+    may by default. -> (what happened, the way on); None for any other end. The first words are the constant held5353 in Go."""
+    if not (held := HELD_5353.search(detail)):
+        return None
+    who = f'{held[1]} (pid {held[2]})' if held[2] else 'a program'
+    return (f"UDP/5353 still held by this user: {who} has Bonjour's port, and a device without a name needs it for itself",
+            Step(hint='type the same line again with --device NAME: such a device starts beside it. Or end that program first, or start it '
+                      'without Bonjour (the packager of a JavaScript app has a switch for it)'))
 
 
 def variant_unknown(unknown: list[str], known: Iterable[str], saved_for: str | None = None) -> tuple[str, dict]:

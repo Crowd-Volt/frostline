@@ -726,15 +726,17 @@ func clientIn(book OwnerBook, device string) *session.Client {
 	return book.Client(device)
 }
 
-// fromShell says whether process pid is one the agent of caller's session started from a shell of its own. It is asked of /proc at most
-// once a call, and only by the few checks that need it.
-func (s *Server) fromShell(pid int32, caller string) func() bool {
-	return sync.OnceValue(func() bool {
+// fromShell is the record of caller's session when its agent started process pid from a shell of its own, else nil. It is asked of /proc at
+// most once a call, and only by the few checks that need it.
+func (s *Server) fromShell(pid int32, caller string) func() *session.Record {
+	return sync.OnceValue(func() *session.Record {
 		if s.cfg.ShellOf == nil || caller == "" {
-			return false
+			return nil
 		}
-		record := s.cfg.ShellOf(int(pid))
-		return record != nil && string(record.ID) == caller
+		if record := s.cfg.ShellOf(int(pid)); record != nil && string(record.ID) == caller {
+			return record
+		}
+		return nil
 	})
 }
 

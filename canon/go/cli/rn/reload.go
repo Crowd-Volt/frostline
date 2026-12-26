@@ -135,6 +135,10 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		}
 	}
 	out := map[string]any{"reload_sent": sentTo, "settle_wait_s": round(waited.Seconds(), 1)}
+	if waited >= time.Second {
+		out["waited"] = fmt.Sprintf("%d s, as another reload had just happened: a second one right after it can end the app (--settle SECONDS changes that)",
+			int(waited.Round(time.Second)/time.Second))
+	}
 	for {
 		status, serr := r.bundle(ctx, timeout)
 		if serr != nil {

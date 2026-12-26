@@ -67,6 +67,9 @@ func (r *Reads) holder(c *service.Request, s *stored) map[string]any {
 		row["device"], row["app"], row["private"] = nil, "an app", true
 		return row
 	}
+	if appExited(s.doc) {
+		row["state"] = "app-exited" // as the list of devices says it
+	}
 	app, _ := s.doc["app"].(map[string]any)
 	row["app"] = cmp.Or(strings.TrimSuffix(str(app, "app_name"), ".app"), "an app")
 	if strings.HasPrefix(str(s.doc, "id"), ownRun) {
@@ -134,6 +137,20 @@ func startedBy(c *service.Request, device string, doc map[string]any) map[string
 	return by
 }
 
+// keepFolders takes the folders out of the holders that the runtime's own refusal names, for a call that startedBy tells none.
+func keepFolders(c *service.Request, f *service.Failure) {
+	var rows []map[string]any
+	if slices.Contains(ownOrigins, c.Origin) || json.Unmarshal(f.Fields["holders"], &rows) != nil {
+		return
+	}
+	for _, row := range rows {
+		if by, ok := row["started_by"].(map[string]any); ok {
+			delete(by, "folder")
+		}
+	}
+	f.Set("holders", mustRaw(rows))
+}
+
 // starter is what the record of a launch says of who asked for it.
 func starter(c *service.Request, device string) *ports.Starter {
 	by := &ports.Starter{Folder: c.Cwd}
@@ -182,6 +199,9 @@ func sayHolder(row map[string]any) string {
 	if at := str(row, "ends_by"); at != "" {
 		bits = append(bits, "ends by "+at)
 	}
+	if str(row, "state") == "app-exited" {
+		bits = append(bits, "its app has exited")
+	}
 	if row["mine"] == true {
 		bits = append(bits, "yours")
 	}
@@ -225,6 +245,7 @@ func refusedForMachine(err error) *ports.StopFailure {
 // sayMachineBusy puts what this core knows into the refusal of an `up` of device that phones keep out: who they are and who started them.
 // The next step stays the runtime's: this same `up`, waiting in line or beside them.
 func (h *Up) sayMachineBusy(ctx context.Context, c *service.Request, f *service.Failure, device string, waited time.Duration) {
+	keepFolders(c, f)
 	if f.Text(machineWait) == "" {
 		return
 	}
@@ -326,18 +347,13 @@ func (h *Up) awaitMachine(ctx context.Context, c *service.Request, p *linePlace,
 		if remaining := end.Sub(h.now()); remaining <= 0 {
 			return false
 		}
-		why := "an up that came before this one goes first"
-		if len(held) > 0 {
-			why = sayHolder(h.holder(c, held[0]))
-			if len(held) > 1 {
-				why += fmt.Sprintf(" and %d more", len(held)-1)
-			}
-		}
+		says := func(c *service.Request) string { return h.sayAhead(c, held) }
+		why := says(c)
 		if why != said && prog != nil {
 			prog.say(fmt.Sprintf("frostline up: waits in line for the machine, at most until %s: %s", clockOf(end, h.now()), why))
 		}
 		said = why
-		row := inLine{asked: h.now(), reason: load.ReasonMachine, why: why}
+		row := inLine{asked: h.now(), reason: load.ReasonMachine, says: says} // whoever lists the phones may read less of them than this call
 		h.Line.wait(p.device, &row)
 		if !h.awaitLeft(ctx, held, min(inLineLook, max(end.Sub(h.now()), time.Millisecond)), left, off) {
 			return false
@@ -348,6 +364,18 @@ func (h *Up) awaitMachine(ctx context.Context, c *service.Request, p *linePlace,
 		default:
 		}
 	}
+}
+
+// sayAhead says what an up in line waits for, as far as the call c may read of it.
+func (h *Up) sayAhead(c *service.Request, held []*stored) string {
+	if len(held) == 0 {
+		return "an up that came before this one goes first"
+	}
+	why := sayHolder(h.holder(c, held[0]))
+	if len(held) > 1 {
+		why += fmt.Sprintf(" and %d more", len(held)-1)
+	}
+	return why
 }
 
 // awaitLeft waits for a change of one of the held sessions, the end of its supervisor, one of wakes, or d. false: ctx has ended.

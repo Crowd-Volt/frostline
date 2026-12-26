@@ -11,9 +11,13 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"os"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"frostline/api/https"
 	"frostline/api/invitecode"
@@ -85,6 +89,8 @@ type Env struct {
 	// Interfaces lists the box's interface addresses (servebox.SystemInterfaces).
 	Interfaces func() (map[string][]netip.Addr, error)
 	Admin      *servebox.Admin
+	// Processes is how many processes an account runs here (nil counts them).
+	Processes func(name string) int
 	// Origin is where the call was made from: only a direct shell (wire.OriginCLI) mints an owner's invite, and a gated
 	// origin (an MCP or Code Mode child, a forced ssh command, serve) neither changes nor lists a team.
 	Origin wire.Origin
@@ -364,7 +370,34 @@ func sinceText(t arbiter.Instant) string {
 	return "since " + t.UTC().Format("2006-01-02 15:04 MST")
 }
 
+// processesOf is how many processes the account runs on this machine, 0 where nobody can say.
+func processesOf(name string) int {
+	account, err := user.Lookup(name)
+	if err != nil {
+		return 0
+	}
+	folders, _ := filepath.Glob("/proc/[0-9]*") //nolint:errcheck // a fixed pattern
+	n := 0
+	for _, folder := range folders {
+		if info, err := os.Stat(folder); err == nil {
+			if owner, ok := info.Sys().(*syscall.Stat_t); ok && strconv.FormatUint(uint64(owner.Uid), 10) == account.Uid {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func (r *run) remove(ctx context.Context, call *teamCall) int {
+	count := r.Processes
+	if count == nil {
+		count = processesOf
+	}
+	running := count(call.name)
+	if running > 0 { // said before it is done: the devices are the smaller part of what ends
+		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: this ends everything that %s runs on this machine, not only devices: %d processes now\n",
+			call.name, call.name, running)
+	}
 	removed, err := r.asker.TeamRemove(ctx, call.name, call.force, false)
 	var busy *arbiter.Refusal
 	if errors.As(err, &busy) && busy.Code == arbiter.CodeTeamBusy { // REV-SEC-2532 L3: say why it waits, then wait
@@ -378,11 +411,13 @@ func (r *run) remove(ctx context.Context, call *teamCall) int {
 	if len(removed.Problems) > 0 { // off the team, but something of the account's is left on the box: the admin must hear it
 		code = 1
 	}
+	removed.Ended.Processes = running
 	if r.json {
 		_ = json.NewEncoder(r.Out).Encode(removed)
 		return code
 	}
-	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended, off the team (its home and state stay; tokens stay unusable until it is added again)\n", call.name, removed.Ended.Devices)
+	_, _ = fmt.Fprintf(r.Out, "%s: serve stopped, %d devices ended and with them all that it ran (%d processes), off the team (its home and state stay; tokens stay unusable until it is added again)\n",
+		call.name, removed.Ended.Devices, running)
 	for _, problem := range removed.Problems {
 		_, _ = fmt.Fprintf(r.Err, "frostline: team remove %s: left behind: %s\n", call.name, problem)
 	}

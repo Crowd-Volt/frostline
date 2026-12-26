@@ -21,8 +21,8 @@ type Caller struct {
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
 	release func(device string) error
-	// shell says that the call's process is one the agent of Session started from its own shell (Server.fromShell), set by serveCall.
-	shell func() bool
+	// shell is the record of Session when its agent started the call's process from its own shell, else nil (Server.fromShell), set by serveCall.
+	shell func() *session.Record
 	// joins is the launch token of the claim a fork made of the device its lent up launches (JoinClaim): that up's claim is the
 	// fork's, one launch, not a second launch of the device by the session (session.ErrLaunching).
 	joins string
@@ -100,12 +100,30 @@ func (c *Caller) SetCustody(holding func(device, caller string) (role, ends stri
 	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
 }
 
-// SetShell gives c the question whether its process is of its session's agent's own shell (serveCall gives Server.fromShell).
-func (c *Caller) SetShell(shell func() bool) { c.shell = shell }
+// SetShell gives c the question whose agent's own shell its process is of: its session's record, or nil (serveCall gives Server.fromShell).
+func (c *Caller) SetShell(shell func() *session.Record) { c.shell = shell }
 
 // FromShell says that the call comes from a shell of the agent whose session it carries, by the kernel's word on its process
 // (session.Store.ShellOf), never by what its environment says.
-func (c *Caller) FromShell() bool { return c.Session != "" && c.shell != nil && c.shell() }
+func (c *Caller) FromShell() bool { return c.shellSession() != nil }
+
+func (c *Caller) shellSession() *session.Record {
+	if c.Session == "" || c.shell == nil {
+		return nil
+	}
+	return c.shell()
+}
+
+// GoesWithSession says that device is the own one of the session whose agent's shell the call comes from, the one a command there means
+// when it names none: it goes down after the agent has left. DATA says that its saved app data goes then too, as it does for every session
+// that nobody gave a name (session.Teardown.Down).
+func (c *Caller) GoesWithSession(device string) (goes, data bool) {
+	record := c.shellSession()
+	if record == nil || device == "" || device != record.DeviceName() {
+		return false, false
+	}
+	return true, record.Anon
+}
 
 // Claims says whether what the call starts is its agent session's: an agent's call (RunOwnerOnly) that carries a session, and any
 // command of that agent's own shell.

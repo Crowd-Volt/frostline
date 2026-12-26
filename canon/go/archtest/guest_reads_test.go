@@ -149,6 +149,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/view/held_linux.go:socketsOf",                               // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
 		"cli/agentdevice/run.go:privateDir",                              // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
 		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
+		"cli/team/team.go:processesOf",                                   // host: the owners of the /proc folders, to say how many processes a removal ends
 		"cli/view/view.go:readPrivate",                                   // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder

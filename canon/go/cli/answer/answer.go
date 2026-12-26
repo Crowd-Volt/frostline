@@ -49,6 +49,10 @@ var (
 	quietWhile = map[string]string{"shutdown_resources": `"errors":[]`, "frame_budget": `"active":false`, "limits_hit": "0", "rn_session": `"ended"`}               //nolint:gochecknoglobals // a fixed table
 )
 
+// newsOfReady are the values of ready_by with which the app's own first screen is not what stands there. The short form then keeps ready_reason,
+// the one field that says so.
+var newsOfReady = []string{`"js-error"`, `"system-alert"`} //nolint:gochecknoglobals // a fixed table
+
 // Writer passes on what one of those commands prints, line by line as it comes (`rn up --attach` answers and goes on), each
 // answer in its form.
 type Writer struct {
@@ -133,6 +137,9 @@ func (a *Writer) shown(line []byte) []byte {
 // Every field that stays has its name, place and value of the whole answer.
 func (a *Writer) shorten(fields []field) []field {
 	bulk := bulky[a.command]
+	if slices.ContainsFunc(fields, func(f field) bool { return f.name == "ready_by" && slices.Contains(newsOfReady, string(f.value)) }) {
+		bulk = slices.DeleteFunc(slices.Clone(bulk), func(name string) bool { return name == "ready_reason" })
+	}
 	var short []field
 	said := map[string]string{} // the texts among them
 	is := map[string]bool{}     // the fields that are true

@@ -140,9 +140,10 @@ frostline app add MyApp.app --name MyApp
 A Release build does not work here: it shows the JavaScript inside it and never asks Metro. `rn up` says so. To change the
 JavaScript of a Release build, use [`rn push`](#release-builds-without-a-mac).
 
-Expo's Metro advertises itself over Bonjour on UDP 5353 unless you start it with `EXPO_UNSTABLE_BONJOUR=0`, as below. Where
-devices run as your own user, a device cannot start beside it: `rn up` fails with "UDP/5353 still held by this user" and says
-how to fix it, and the last step of `app add` fails (the app is still added). MEASURED 2026-12-18, kit 4.38.47, a lab VM, Expo SDK 58.
+Expo's Metro (SDK 55 and later) advertises itself over Bonjour on UDP 5353 unless you start it with `EXPO_UNSTABLE_BONJOUR=0`, as
+below. Where devices run as your own user, a device without a name cannot start beside it: `up` and `rn up` fail with "UDP/5353
+still held by this user" and say how to fix it, and the last step of `app add` fails (the app is still added). MEASURED 2026-12-18,
+kit 4.38.47, a lab VM, Expo SDK 58. A device with a name (`--device NAME`) starts beside it.
 
 You need a new build only when native code changes: a new native package or config plugin, an SDK upgrade, or a new icon.
 

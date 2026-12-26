@@ -79,4 +79,21 @@ func TestShellOfRealProcesses(t *testing.T) {
 	if got := store.ShellOf(pids[0]); got != nil {
 		t.Errorf("the server itself is a shell of session %s", got.ID)
 	}
+	var here string
+	names := func(ns string) {
+		if _, err := store.Update("real", func(r *Record) { here, r.PIDNS = r.PIDNS, ns }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names("pid:[1]")
+	if got := store.ShellOf(pids[1]); got != nil {
+		t.Errorf("a server with that number in another container: session %s", got.ID)
+	}
+	names(here)
+	if err := store.MarkLeft("real", pids[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.ShellOf(pids[1]); got != nil || store.Served() {
+		t.Errorf("the connection ended and its process still runs: session %v, served %v", got, store.Served())
+	}
 }

@@ -128,6 +128,21 @@ class ASupervisedStart(unittest.TestCase):
         self.assertEqual(self.session["failure_kind"], "launch-prefix-exit")
         self.assertTrue(self.told_before_the_stop)
 
+    def test_a_port_that_expo_holds_is_said_with_the_way_on(self) -> None:
+        held = (
+            "prefix=/p\nUDP/5353 still held by this user:\n"
+            'UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("node",pid=4242,fd=59))\n'
+        )
+        with mock.patch.object(shutdown, "wait_for_launch_stop", return_value=False):
+            self.assertEqual(self.supervise(log=held, runner=6), 8)
+        self.assertEqual(
+            self.session["reason"],
+            "UDP/5353 still held by this user: node (pid 4242) has Bonjour's port, and a device without a name needs it for itself",
+        )
+        self.assertIsNone(self.session.get("failure_next"))
+        self.assertIn("with --device NAME", self.session["failure_hint"])
+        self.assertIn("without Bonjour", self.session["failure_hint"])
+
     def test_an_app_that_ended_before_a_picture_while_its_device_stays_up(self) -> None:
         tail = mock.Mock(return_value=0)
         self.supervise(

@@ -11,7 +11,9 @@ import (
 	"frostline/render"
 	"net/netip"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -120,6 +122,33 @@ func newEnv(t *testing.T, euid int) (*Env, *fakeArbiter, *bytes.Buffer, *bytes.B
 
 func runTeam(env *Env, jsonMode bool, argv ...string) int {
 	return Run(context.Background(), env, argv, jsonMode)
+}
+
+// A removal ends everything the account runs, not only its devices: it says so, with the number, before it asks for it.
+func TestTeamRemoveSaysWhatItEndsBeforeItDoes(t *testing.T) {
+	env, fake, out, errOut := newEnv(t, 0)
+	env.Processes = func(name string) int {
+		if len(fake.calls) != 0 || name != "alice" {
+			t.Errorf("counted for %s after %v", name, fake.calls)
+		}
+		return 14
+	}
+	if code := runTeam(env, true, "remove", "alice"); code != 0 {
+		t.Fatalf("code %d: %s %s", code, out, errOut)
+	}
+	if said := errOut.String(); !strings.Contains(said, "ends everything that alice runs on this machine, not only devices: 14 processes now") {
+		t.Errorf("before: %q", said)
+	}
+	if !strings.Contains(out.String(), `"ended":{"devices":2,"processes":14}`) {
+		t.Errorf("answer %s", out)
+	}
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := processesOf(account.Username); runtime.GOOS == "linux" && n == 0 {
+		t.Error("this account runs a test, and no process was counted")
+	}
 }
 
 // REVIEW-2129 N1: what a removal could not end reaches the admin, and the command does not answer success.

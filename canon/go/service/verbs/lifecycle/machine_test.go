@@ -325,11 +325,12 @@ func TestTheRefusalNamesWhoHoldsTheMachine(t *testing.T) {
 		want                []string
 		queue               int
 		mine                bool
-		own                 bool
+		own, gone           bool
 	}{
 		{name: "a shell's phone", holds: soloKey, device: "d4", want: []string{"from a shell in /home/me/shop", "so it has the whole machine", "ends by"}},
 		{name: "an agent's phone", holds: soloKey, device: "d4", client: fern, session: "s2", want: []string{"by claude-code in fern"}},
 		{name: "the agent's own", holds: soloKey, device: "d4", client: fern, session: "s1", mine: true, want: []string{"yours"}},
+		{name: "its app has exited", holds: soloKey, device: "d4", gone: true, want: []string{"its app has exited"}},
 		{name: "phones with names", holds: "d1", device: "", want: []string{"a phone without a name needs the whole machine, and 1 phone runs: Settings on d1"}},
 		{name: "the kit's own first start", holds: soloKey, own: true, device: "d4", want: []string{"Frostline's own first start of a new kit (started ", "has the whole machine; it ends by itself within minutes"}},
 		{name: "the time in line is over", holds: soloKey, device: "d4", queue: 1, want: []string{"It waited 1 s in line"}},
@@ -337,6 +338,9 @@ func TestTheRefusalNamesWhoHoldsTheMachine(t *testing.T) {
 		p := newPhones(tc.holds)
 		if tc.own {
 			p.start(tc.holds, map[string]any{"id": "prewarm-20261224T233121-089f53"})
+		}
+		if tc.gone {
+			p.start(tc.holds, map[string]any{"app_exit": map[string]any{"pid": 41}})
 		}
 		h := p.up()
 		args := upArgs(t)
