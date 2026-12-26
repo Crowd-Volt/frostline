@@ -386,11 +386,28 @@ def geo_cache_flags(state, run_name, stored, env):
     """lab 2 t147: the runner's --geo-cache-dir, where geod's and trustd's caches are kept: a launch with saved data (STORED) uses
     the app's own folder in its store (FROSTLINE_GEO_CACHE_DIR, frostline up); a device launch without it (a test, --ephemeral, a
     standby before its claim) gets a throwaway folder of its own in its host-owned control folder, never seeded from or saved to
-    any store, which run.sh removes when the launch ends. A build device or an overlay (no FROSTLINE_DEVICE_DATA) keeps none."""
+    any store, which run.sh removes when the launch ends. A build device or an overlay (no FROSTLINE_DEVICE_DATA) keeps none, but for
+    the start that fetches the maps of this machine (map_flags): its throwaway is what it is for."""
     geo = env.get('FROSTLINE_GEO_CACHE_DIR') if stored else None
-    if not geo and env.get('FROSTLINE_DEVICE_DATA'):
+    if not geo and (env.get('FROSTLINE_DEVICE_DATA') or env.get('FROSTLINE_MAP_FILL') == '1'):
         geo = str(Path(state) / 'control' / run_name / 'geo-cache')
     return ['--geo-cache-dir', geo] if geo else []
+
+
+MAP_FILL_JOB = 'com.apple.Maps.mapspushd'   # Apple's own daemon that asks geod for them; an app's start never runs it
+
+
+def map_flags(protected, runtime, geo, env, scale):
+    """the runner's flags for the maps of this machine (tools/frostline_map_store.py): the read-only copy for RUNTIME (its receipt's sha256)
+    that a phone with a cache folder of its own (GEO, geo_cache_flags) starts with, --map-fill for the start that fetches it, or none:
+    nobody fetched it yet, it is for screens of another SCALE, or FROSTLINE_MAP_STORE=0"""
+    if env.get('FROSTLINE_MAP_FILL') == '1':   # frostline_core _map_fill
+        return ['--map-fill']
+    if not geo or not runtime or env.get('FROSTLINE_MAP_STORE', '1') == '0':
+        return []
+    import frostline_map_store as maps
+    kept = maps.current(protected, runtime)
+    return ['--map-store', str(kept)] if kept and maps.drawn_at(kept, scale) else []
 
 
 def held_store(state, flags):
@@ -1208,6 +1225,10 @@ def main():
     if 'lsd' in tokens:
         jobs = [j for j in ('com.apple.containermanagerd', 'com.apple.containermanagerd.system', 'com.apple.mobile.installd',
                             'com.apple.lsd', 'com.apple.pluginkit.pkd') if j not in jobs] + jobs
+    map_fill = os.environ.get('FROSTLINE_MAP_FILL') == '1'
+    if map_fill:
+        assert 'standby' in tokens, 'the maps of this machine are fetched on a phone without an app (up --standby)'
+        jobs = jobs + [MAP_FILL_JOB]
     if jobs:
         assert '--runtime-base-layer' in flags, 'launchd jobs need the runtime base layer (an --app launch, or rtbase)'
     for j in jobs:
@@ -1288,6 +1309,7 @@ def main():
         # lab 2 C58: pasted at arming: its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
         pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs else []
+        pw += ['mapspushd@0'] if map_fill else []
         # lab 2 C73: sharingd and lsd are demand jobs on the default route. lsd starts after the app's first UI (@ui) in both
         # profiles: warm for the first LaunchServices call. sharingd starts on its first lookup unless pwsharingd asks for the same
         # early start (sharingd_prewarm_requested).
@@ -1452,7 +1474,9 @@ def main():
         flags += ['--app-receipt-sha256', args.app_receipt_sha256]
     run_name = prepare_run(FL_STATE)
     flags += ['--run-name', run_name]   # both routes: the runner only checks what the host made
-    flags += [] if overlay_requested else geo_cache_flags(FL_STATE, run_name, stored, os.environ)
+    if not overlay_requested:
+        geo = geo_cache_flags(FL_STATE, run_name, stored, os.environ)
+        flags += geo + map_flags(pcfg.protected, flag_value(flags, '--runtime-base-layer-receipt'), geo, os.environ, flag_value(flags, '--screen-scale'))
     if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
         frozen = lab_runner_folder(worker)   # the runner writes its run to STATE/launch/r (prepare_run), the worker reads it there
         assert worker.count("ROOT/'%s/r'" % frozen) >= 1, 'the lab worker reads no run folder'

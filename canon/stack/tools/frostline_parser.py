@@ -135,6 +135,11 @@ def build_parser(
             help="canon4.21: the first-touch order record: right after the "
             "launch (now), or by the background job after the shared cache is built (later; setup)",
         )
+        pw.add_argument(
+            "--maps",
+            action="store_true",
+            help="instead: a phone without an app fetches the maps that every phone starts with",
+        )
         CU.budget_args(pw)  # lab 4 L4-0100
 
     def leaf(group: argparse._SubParsersAction, symbol: str, name: str) -> None:

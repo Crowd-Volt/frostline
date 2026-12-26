@@ -1500,6 +1500,7 @@ def standby_reset_frames(prefix, seeded):
     for name, data in seeded.items():
         guest_write(guest_root(prefix), frames / name, data)
 STANDBY_HOME_JOBS = {'securityd', 'trustd', 'containermanagerd'}
+LAUNCHD_JOB_FILES = {'com.apple.Maps.mapspushd': 'com.apple.Maps.pushdaemon'}   # a job whose file has another name than its label
 
 
 def jobs_started_again(standby_claim, trustd):
@@ -3548,7 +3549,7 @@ def _copy_fd(src_fd, dir_fd, name, mode, mtime, limit, read_counter):
     return tmp
 
 
-def device_cache_merge(src_fd, dst_fd, state):
+def device_cache_merge(src_fd, dst_fd, state, styles_since=0):
     """Copy into the dst directory (fd) what it lacks or holds older, reading the src tree WITHOUT EVER FOLLOWING A SYMLINK:
     directories come from os.fwalk (follow_symlinks=False, so a symlinked subfolder is never entered), every source file is opened
     O_NOFOLLOW relative to the walk's own descriptor and must be a regular file, and the dst subtree is created and written through
@@ -3560,7 +3561,8 @@ def device_cache_merge(src_fd, dst_fd, state):
     followed in either direction. `state` {'budget', 'deadline'} is shared across the whole geo_caches call so the three keys
     together, not each, are bounded in bytes read and wall time: a guest cannot keep the inline runner loop busy; state['room']
     is what the destination may still grow by (DEVICE_CACHE_QUOTA on the save into STATE). state['left'] is set when something
-    waits for the next save: a file written just now or changed under the copy, or all there was no time or budget for."""
+    waits for the next save: a file written just now or changed under the copy, or all there was no time or budget for.
+    STYLES_SINCE: the maps' styles and icons (Resources) from before this time stay where they are (geo_caches)."""
     n = 0
     for dirpath, dirnames, filenames, sfd in os.fwalk(dir_fd=src_fd):
         if state['budget'] <= 0 or time.monotonic() > state['deadline']:
@@ -3595,6 +3597,8 @@ def device_cache_merge(src_fd, dst_fd, state):
                     if st.st_size > DEVICE_CACHE_MAX_FILE or (wal is not None and wal.st_size > DEVICE_CACHE_MAX_FILE):
                         continue
                     new = max(st.st_mtime, wal.st_mtime if wal else st.st_mtime)
+                    if rel == 'Resources' and new < styles_since:
+                        continue
                     if time.time() - new < 2:
                         state['left'] = True
                         continue
@@ -3771,11 +3775,77 @@ def _guest_cache_refused(out, key, rel, opener):
         return None
 
 
-def geo_caches(users, cache_dir, seed=True, keys=None, left=None, dropped=None):
+def map_store_seed(base, guest, own):
+    """The maps this machine keeps for every phone (BASE, tools/frostline_map_store.py) come into the open, new GeoServices folder GUEST,
+    before the app's own: a link for each style and icon, as nobody may write there and geod only reads them or puts another in the place of
+    one, and its lists as copies, unless those the app has (the folder OWN) are later. -> files linked"""
+    maps, fds = _load_tool('frostline_map_store'), []
+    try:
+        fds.append(os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC))
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(maps.RESOURCES, 0o700, dir_fd=guest)
+        fds.append(os.open(maps.RESOURCES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=guest))
+        fds.append(os.open(maps.RESOURCES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[0]))
+        linked = 0
+        for name in sorted(os.listdir(fds[2])):
+            if (st := _stat_at(fds[2], name)) is None or not stat.S_ISREG(st.st_mode):
+                continue
+            if not st.st_mode & 0o400:   # geod reads it through the link
+                os.chmod(name, 0o400, dir_fd=fds[2])
+            with contextlib.suppress(FileExistsError):   # a home that has some already
+                os.symlink('/Volumes/SystemRoot%s/%s/%s' % (base, maps.RESOURCES, name), name, dir_fd=fds[1])
+                linked += 1
+        when = maps.came(Path(base))
+        if when >= max((st.st_mtime for n in maps.LISTS if (st := _stat_at(None, Path(own) / n))), default=0):   # as one set, with one time
+            for name in [n for n in maps.LISTS if (st := _stat_at(fds[0], n))]:
+                if not st.st_mode & 0o400:
+                    os.chmod(name, 0o400, dir_fd=fds[0])
+                fds.append(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[0]))
+                os.rename(_copy_fd(fds[-1], guest, name, 0o600, when, DEVICE_CACHE_MAX_FILE, [0]), name, src_dir_fd=guest, dst_dir_fd=guest)
+        return linked
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def map_fill_device(env, tags, screen):
+    """-> (env, tags) for the device host of the phone that fetches the maps of this machine (map_fill). It never has a generation, so the
+    device host runs the daemons that fetch them, and tells them the SCREEN of the phone (record's screen_scale), which a generation's
+    DisplayHost does otherwise: without it geod fetches every icon at a scale that no phone has."""
+    names = ('SIMULATOR_MAINSCREEN_WIDTH', 'SIMULATOR_MAINSCREEN_HEIGHT', 'SIMULATOR_MAINSCREEN_SCALE')
+    values = [*screen['display_px'], screen['app']] if screen else []
+    return dict(env, **{n: str(v) for n, v in zip(names, values)}), tags + ',mapspushd,geod,configd_sim'
+
+
+def map_fill(users, cache_dir, control, runtime, seconds=60, first=20):
+    """A phone on which no app runs fetches the maps of this machine (`frostline setup --maps`): Apple's own mapspushd, started with it, asks
+    geod for its tile group. CACHE_DIR, this start's own, gets them once geod has written the last list and nothing waits to be copied; then
+    CONTROL/map-fill.json says so, with the RUNTIME (its receipt's sha256) they are for. A machine without a way to Apple is known by the
+    FIRST seconds, in which nothing comes. -> what it says"""
+    t0, out, got = time.monotonic(), {'ok': False, 'runtime': runtime}, None
+    while time.monotonic() - t0 < seconds and not (control / 'teardown').exists():
+        left = []
+        got = geo_caches(users, cache_dir, seed=False, keys=['GeoServices'], left=left)
+        if not left and all((Path(cache_dir) / 'GeoServices' / n).is_file() for n in _load_tool('frostline_map_store').NEEDED):
+            out['ok'] = True
+            break
+        if time.monotonic() - t0 > first and not left and not (Path(cache_dir) / 'GeoServices').is_dir():
+            break
+        time.sleep(0.5)
+    out.update(seconds=round(time.monotonic() - t0, 1), last=got if not out['ok'] else None)
+    tmp = control / '.map-fill.json.tmp'
+    tmp.write_text(json.dumps(out) + '\n')
+    tmp.rename(control / 'map-fill.json')
+    return out
+
+
+def geo_caches(users, cache_dir, seed=True, keys=None, left=None, dropped=None, base=None):
     """DEVICE_CACHES (or `keys`): device -> home at launch (seed), home -> device during and after it. {name: files copied | 'none' | 'held'
     (on disk, one folder on both sides: hold_caches) | 'error ...'}
     LEFT: a list that gets an entry when the next save has something to do already (device_cache_merge).
-    DROPPED: a list that gets an entry for a held cache a save found too big and emptied (drop_held_cache)."""
+    DROPPED: a list that gets an entry for a held cache a save found too big and emptied (drop_held_cache).
+    BASE: the maps of this machine that a home gets before the app's own (map_store_seed), counted as 'maps'. Styles and icons that the app
+    fetched before those came are of no use beside them and stay in its store: some 46 MB that each start would hold in the phone's memory."""
     out = {}
     # One byte budget and wall deadline for the whole call, shared by all three keys, so a guest cannot keep the inline runner loop busy.
     state = {'budget': DEVICE_CACHE_MAX_BYTES, 'deadline': time.monotonic() + DEVICE_CACHE_MAX_SECONDS,
@@ -3792,19 +3862,29 @@ def geo_caches(users, cache_dir, seed=True, keys=None, left=None, dropped=None):
             # The guest-writable home side is a link-free fd; the device side (cache_dir, in STATE) is the box's own, not guest-writable.
             device = Path(cache_dir) / key
             if seed:
-                if not device.is_dir():   # nothing to seed -> create nothing in the home
+                first, since = base if key == 'GeoServices' else None, 0
+                if not device.is_dir() and first is None:   # nothing to seed -> create nothing in the home
                     out[key] = 'none'
                     continue
                 guest = _guest_cache_refused(out, key, rel, lambda: _guest_cache_dir(users, rel, fds, create=True))
                 if guest is None:
                     out[key] = 'none'
                     continue
+                if first is not None:
+                    try:
+                        out['maps'] = map_store_seed(first, guest, device)
+                        since = _load_tool('frostline_map_store').came(Path(first))
+                    except Exception as error:   # noqa: BLE001 - geod fetches what is not there; the app's own still come
+                        out['maps'] = 'error ' + repr(error)[:200]
+                    if not device.is_dir():
+                        out[key] = 0
+                        continue
                 dev_fd = os.open(device, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
                 fds.append(dev_fd)
                 if _same_entry(os.fstat(guest), os.fstat(dev_fd)):
                     out[key] = 'held'
                     continue
-                out[key] = device_cache_merge(dev_fd, guest, state)   # seed: device STATE -> guest home
+                out[key] = device_cache_merge(dev_fd, guest, state, since)   # seed: device STATE -> guest home
             else:
                 guest = _guest_cache_refused(out, key, rel, lambda: _guest_cache_dir(users, rel, fds, create=False))
                 if guest is None:
@@ -3914,15 +3994,15 @@ def empty_set_aside(store):
                 _load_tool('frostline_openat').remove_folder(Path(store) / name, rest=9)
 
 
-def hold_caches(channel, users, store, cache_dir, dropped):
+def hold_caches(channel, users, store, cache_dir, dropped, keys=tuple(HELD_CACHES)):
     """Before a process of the phone runs: the app's kept caches of HELD_CACHES become the folders its trustd and geod use, where they
     lie on disk (CACHE_DIR in the app's STORE), not a copy in the phone's memory (MEASURED: 118 of the 152 MiB of a phone's own folder).
     The supervisor of this launch makes the mounts; it is told a cache's name and nothing else (CHANNEL, frostline_tree.ViewMounts.hold).
     A kept folder that is not sound is emptied first (DROPPED). One that is not empty after a second is set aside whole and the phone gets a
     new one: no start waits for it, and nothing of it is mounted. A saved home from before this, or a copy of one, still has the caches in
-    it: they are copied out once. -> {key: 'held' | why not}; what is not held is copied in and out as before (geo_caches)."""
+    it: they are copied out once. -> {key of KEYS: 'held' | why not}; what is not held is copied in and out as before (geo_caches)."""
     out = {}
-    for key, (kept, rel, ask) in HELD_CACHES.items():
+    for key, (kept, rel, ask) in ((k, HELD_CACHES[k]) for k in keys):
         fds, place = [], Path(cache_dir).relative_to(store).parts + kept.parts
         try:
             fd = _cache_folder(store, place, fds, create=True)
@@ -3959,17 +4039,20 @@ def hold_caches(channel, users, store, cache_dir, dropped):
 def restore_saved(args, record, channel, prefix, users, seeded, geo_dir):
     """What the app saved comes to its new home USERS, before a process of the phone runs: the caches that stay on disk in their places
     (hold_caches), the saved home, then a copy of the caches that do not. After the first, CHANNEL, on which alone a mount can be asked
-    for, is closed. A phone claimed from the warm pool copies: its processes run already. SEEDED: the names the runner itself put there."""
-    held = []
+    for, is closed. A phone claimed from the warm pool copies: its processes run already. SEEDED: the names the runner itself put there.
+    With maps of this machine (--map-store) the phone's styles and icons are links to them, in a folder of its own: next to nothing to hold."""
+    held, maps = [], getattr(args, 'map_store', None) if geo_dir is not None else None
     if channel is not None:
         if (geo_dir is not None and args.app_data_store and not args.standby_claim and geo_dir == Path(args.app_data_store) / APP_GEO_CACHE
                 and fl_switch('FROSTLINE_HELD_CACHES') != '0'):
-            record['held_caches'] = hold_caches(channel, users, args.app_data_store, geo_dir, record.setdefault('held_caches_dropped', []))
+            record['held_caches'] = hold_caches(channel, users, args.app_data_store, geo_dir, record.setdefault('held_caches_dropped', []),
+                                                [k for k in HELD_CACHES if maps is None or k != 'GeoServices'])
             held = [home for ours, (_, home, _) in HELD_CACHES.items() if record['held_caches'].get(ours) == 'held']
             with contextlib.suppress(OSError):   # this start's, or one that an earlier phone did not finish
                 if any(name.startswith(SET_ASIDE) for name in os.listdir(args.app_data_store)):
                     threading.Thread(target=empty_set_aside, args=(args.app_data_store,), name='set-aside', daemon=True).start()
         channel.close()
+    held += [HELD_CACHES['GeoServices'][1]] if maps is not None else []   # its links are made anew, never restored
     if args.app_data_store:   # canon4.25 goal 1: after the seed is taken, so relaunch --clear-state still returns to the seed
         try:
             record['app_data'] = app_data_restore(users, args.app_data_store, seeded, prefix, held=held)
@@ -3977,7 +4060,7 @@ def restore_saved(args, record, channel, prefix, users, seeded, geo_dir):
             record['app_data'] = {'store': str(args.app_data_store), 'restore': 'skipped', 'why': repr(error)[:300]}
             guest_write(guest_root(prefix), Path(prefix) / '.frostline-appdata.json', json.dumps(record['app_data']) + '\n')
     if geo_dir is not None:   # lab 2 t147: geod's cache is the device's (MapKit attribution on a cleared or new app, and tests)
-        record['geo_cache'] = geo_caches(users, geo_dir)
+        record['geo_cache'] = geo_caches(users, geo_dir, base=maps)
 
 
 def geo_cache_dir(args, store=None):
@@ -6797,6 +6880,10 @@ def launch_parser(config):
     ap.add_argument('--geo-cache-dir', type=Path, help='lab 2 t147: the app\'s own GEO cache directory (geod\'s GeoServices '
                     'cache and trustd\'s valid database, kept in the app\'s saved-data store): seeds a home without one, refreshed '
                     'from a newer one')
+    ap.add_argument('--map-store', type=Path, help='the maps this machine keeps for every phone, read only (tools/frostline_map_store.py): '
+                    'a home gets them before the app\'s own')
+    ap.add_argument('--map-fill', action='store_true', help='with --standby-claim: a phone without an app that fetches those maps into '
+                    '--geo-cache-dir (map_fill)')
     ap.add_argument('--trust-roots', type=Path, help='lab 4 L4-0123: seed the device user trust store from the root certificates '
                     '(*.der) in this directory (frostline device trust)')
     ap.add_argument('--securityd-daemon', action='store_true', help='Run the genuine simulator securityd as a DisplayHost-owned '
@@ -7930,7 +8017,8 @@ def _generations(S):
             dcache = [] if overlay_mode or '--allow-output' not in host_argv else indium_cache_grant(   # SEC-3490 F1: host only
                 args.device_data, None, args.daemon_indium_cache, INDIUM_CACHE + '-daemon')
             host_argv = [*host_argv[:host_argv.index('--allow-output')], '--allow-output', *dcache, *host_argv[host_argv.index('--allow-output'):]] if dcache else host_argv
-            device = device_host_start(run, prefix, host_argv, dict(env, LINUX_DISPLAY_DAEMON_INDIUM_CACHE=dcache[0]) if dcache else env, DEVICE_HOST_TAGS, record, SRC,
+            env, dtags = map_fill_device(env, DEVICE_HOST_TAGS, record.get('screen_scale')) if getattr(args, 'map_fill', None) else (env, DEVICE_HOST_TAGS)
+            device = device_host_start(run, prefix, host_argv, dict(env, LINUX_DISPLAY_DAEMON_INDIUM_CACHE=dcache[0]) if dcache else env, dtags, record, SRC,
                                        bind=bool(args.standby_claim and standby_generation_supported(SRC)), standby=bool(args.standby_claim))   # lab 3 v194
             S['device'] = device
             integrity['device_session'] = device.pid
@@ -8013,6 +8101,8 @@ def _generations(S):
             tmp = control / ('.' + STANDBY_READY + '.tmp')
             tmp.write_text(json.dumps({'wall': time.time(), 'device_host_pid': device.pid, 'processes': procs}))
             os.rename(tmp, control / STANDBY_READY)
+            if geo_dir is not None and args.map_fill:
+                sb['map_fill'] = map_fill(users, geo_dir, control, args.runtime_base_layer_receipt)
             claim, why = standby_wait(control, device, max(0.0, args.seconds - (time.monotonic() - start) - 30), server_dead,
                                       _load_watch_module(), pre=standby_pre)
         sb.update(ended=why, end_wall=round(time.time(), 3))
@@ -8041,14 +8131,15 @@ def _generations(S):
             if store:
                 sb.setdefault('home_refused', []).extend(standby_prepare_home(guest_root(prefix), standby_seed, receipt['bundle_id'], bid))
                 seeded_files = {rel for rel, data in users_seed if data is not None}
-                restored = app_data_restore(standby_seed, Path(store), seeded_files, prefix, staged=True)
+                restored = app_data_restore(standby_seed, Path(store), seeded_files, prefix, staged=True,
+                                            held=[HELD_CACHES['GeoServices'][1]] if args.map_store else [])
                 claim_mark('restore_staged')
             exchange = restored is not None and restored['restore'] == 'restored'
             icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)
             if store:   # the claimed app's own caches take the place of the standby's empty throwaway
                 geo_dir = S['geo_dir'] = claim_geo_cache(args, store, geo_dir, control)
                 if geo_dir is not None:
-                    sb['geo_cache'] = geo_caches(standby_seed if exchange else users, geo_dir)   # into the home the app runs in
+                    sb['geo_cache'] = geo_caches(standby_seed if exchange else users, geo_dir, base=args.map_store)   # into the home the app runs in
                     claim_mark('geo_cache_seeded')
             # lab 3 v196: the claimed app's kept LaunchServices store goes in with the frozen tree, so the generation needs no
             # registration helper and no 1 s wait for it (MEASURED v195: lsregister.ready waited_ms=1000 after every bind)
@@ -8588,7 +8679,7 @@ def _generations(S):
                   guest_write(groot, users / rel, data)
           record['launch']['generations'][-1]['device_data'] = carried
           if geo_dir is not None and (missing := [key for key, how in carried.items() if how != 'carried']):   # as a launch seeds it
-              record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing)
+              record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing, base=args.map_store)
       record['launch']['generations'][-1].update(leftover_killed=leftover, frames_archive='frames.g%d' % generation,
                                                   seeded=sorted(seeded), cleared_state=cleared,
                                                   reset_paths=reset, state_from=state_from)
@@ -9907,7 +9998,7 @@ def main(config=DEFAULT_CONFIG):
             dev_plist = Path(args.runtime_base_layer) / 'RuntimeRoot/Developer/Library/LaunchDaemons' / ('%s.plist' % label)
             if not (Path(view) / jdir.lstrip('/') / ('%s.plist' % label)).exists() and dev_plist.is_file():
                 jdir, jplist = '/Developer/Library/LaunchDaemons', dev_plist
-            job = plistlib.loads((jplist or _view_host_path(view, '%s/%s.plist' % (jdir, label))).read_bytes())
+            job = plistlib.loads((jplist or _view_host_path(view, '%s/%s.plist' % (jdir, LAUNCHD_JOB_FILES.get(label, label)))).read_bytes())
             assert job.get('Label') == label, label
             program = job.get('Program') or job['ProgramArguments'][0]
             names = sorted(job.get('MachServices', {}))
