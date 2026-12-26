@@ -98,13 +98,13 @@ func TestAShareRefusalNamesWhatHoldsTheRoomAndTheCommandForTheBiggestPart(t *tes
 		t.Errorf("what %q next %q", full.What, full.Next)
 	}
 
-	// a box short of free disk is an admin's to clear
+	// a box short of free disk is the caller's own to clear when it is one account's
 	low := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor, inodes: archiveBoxInodes}, 4096, nil
 	}}
 	_, err = low.reserve(t.Context(), t.TempDir(), "alice", 1000, 512, -1)
-	if full = roomOf(t, err); !strings.Contains(full.What, "short of disk") || full.Next != room.AdminDiskNext {
-		t.Errorf("what %q next %q", full.What, full.Next)
+	if full = roomOf(t, err); !strings.Contains(full.What, "short of disk") || full.Free != archiveDiskFloor || full.Want <= full.Free || full.Next != room.DiskNext(full.Want) {
+		t.Errorf("what %q free %d want %d next %q", full.What, full.Free, full.Want, full.Next)
 	}
 }
 

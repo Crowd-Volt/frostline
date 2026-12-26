@@ -59,7 +59,8 @@ func TestAReadGoesOnWhenTheLastAppsExitIsWritten(t *testing.T) {
 	running := os.Getpid()
 	for name, tc := range map[string]struct {
 		change map[string]any // what is written into the session's record while the tree is read
-		app    int            // the app on the screen
+		moves  func(frames string) error
+		app    int // the app on the screen
 		stale  bool
 	}{
 		"nothing": {app: running},
@@ -67,6 +68,12 @@ func TestAReadGoesOnWhenTheLastAppsExitIsWritten(t *testing.T) {
 			change: map[string]any{"app_exit": map[string]any{"pid": ended, "exit_signal": "SIGKILL", "verified": true}}},
 		"the exit of the app on the screen": {app: ended, stale: true,
 			change: map[string]any{"app_exit": map[string]any{"pid": ended, "exit_signal": "SIGKILL", "verified": true}}},
+		"an exit, and nobody is named on the screen": {app: running, stale: true,
+			change: map[string]any{"app_exit": map[string]any{"pid": ended, "verified": true}},
+			moves:  func(frames string) error { return os.Truncate(filepath.Join(frames, "client-pid.txt"), 0) }},
+		"an exit, and the pictures' folder was moved just now": {app: running, stale: true,
+			change: map[string]any{"app_exit": map[string]any{"pid": ended, "verified": true}},
+			moves:  func(frames string) error { return os.Rename(frames, frames+".g1") }},
 		"another launch's folder":  {app: running, stale: true, change: map[string]any{"frames": "/elsewhere"}},
 		"another launch's process": {app: running, stale: true, change: map[string]any{"supervisor_pid": 124}},
 		"another folder, and the exit of the app before it": {app: running, stale: true,
@@ -94,6 +101,11 @@ func TestAReadGoesOnWhenTheLastAppsExitIsWritten(t *testing.T) {
 					record[key] = value
 				}
 				store.sessions["named"] = write()
+				if tc.moves != nil {
+					if moveErr := tc.moves(filepath.Join(f.state, "frames-a")); moveErr != nil {
+						t.Error(moveErr)
+					}
+				}
 			})}.Identify(t.Context())
 			if err != nil {
 				t.Fatal(err)

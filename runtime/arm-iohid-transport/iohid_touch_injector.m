@@ -180,6 +180,22 @@ static int context_on_unrotated_panel(uint32_t context) {
     if(!looked){looked=1;*(void **)&on=dlsym(RTLD_DEFAULT,"cv_gca_context_on_unrotated_panel");}
     return on?on(context):0;
 }
+/* The window a plan for CONTEXT goes to now (genuine_ca_output.m cv_gca_input_window, found as above): CONTEXT itself, the window the
+ * app of PID has instead of it, or 0 when that app has none on the screen. Injector thread. */
+static uint32_t input_window(uint32_t context, long pid) {
+    static uint32_t (*now)(uint32_t, long);static int looked;
+    if(!looked){looked=1;*(void **)&now=dlsym(RTLD_DEFAULT,"cv_gca_input_window");}
+    return now?now(context,pid):context;
+}
+/* whether the window CONTEXT, in which a finger went down, exists no more (genuine_ca_output.m cv_gca_window_gone). Injector thread. */
+static int window_gone(uint32_t context) {
+    static int (*gone)(uint32_t);static int looked;
+    if(!looked){looked=1;*(void **)&gone=dlsym(RTLD_DEFAULT,"cv_gca_window_gone");}
+    return gone&&gone(context);
+}
+/* run_plan's answers when nothing was sent, so that the next plan needs no pause after it: no window can take the plan, or a UI test
+ * holds its finger on the screen */
+enum { PLAN_NO_WINDOW = -1, PLAN_FINGER_DOWN = -2 };
 
 /* lab 2 C107: the window server's hit-test security analysis on every touch path, as backboardd attaches it
  * (BKSHIDEventDigitizerPathAttributes.securityAnalysis, built from CA's kCAWindowServerHitTestSecurityAnalysis* result). iOS 26's
@@ -628,6 +644,8 @@ static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
 #define CV_FIELD_DIGITIZER_TOUCH ((11u << 16) | 9u)
 static struct { BOOL on; long identity; double x, y; } synth_finger[CV_MAX_FINGERS];   /* lab 4 t129, under decoded_input_lock */
 static BOOL synth_multi;
+/* Whether the finger of a UI test is down now, and since when (mach time). Under decoded_input_lock. */
+static BOOL synth_touching;static uint64_t synth_touching_since;
 /* lab 2 t119: a system alert DisplayHost shows (arm-display/system_alert.m) is modal for XCTest's synthesized input too, as
  * SpringBoard's alert window is on a device: a contact that starts while an alert is up belongs to the alert (its down and
  * up points go to cv_system_alert_consume, which answers a tap on a button), and keys and text typed meanwhile reach no app.
@@ -643,7 +661,7 @@ static int synth_alert_modal(void) {
 int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
     if(!borrowed)return EINVAL;
     cv_iohid_router router=atomic_load(&injector_router);if(!router)return ENOSYS;
-    static struct cv_iohid_route contact;static BOOL touching;static double initial;
+    static struct cv_iohid_route contact;static double initial;
     static BOOL alert_contact;static double alert_x,alert_y;   /* lab 2 t119 */
     static unsigned rows;
     pthread_mutex_lock(&decoded_input_lock);
@@ -664,7 +682,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 if(count>CV_MAX_FINGERS){error=ENOTSUP;goto done;}
                 if(!synth_multi&&synth_alert_modal()){error=0;goto done;}   /* an alert is modal: the gesture reaches no app */
                 struct cv_finger f[CV_MAX_FINGERS];uint32_t n=0,seen=0,downs=0;double rx[CV_MAX_FINGERS],ry[CV_MAX_FINGERS];
-                if(!synth_multi&&touching){   /* a single contact became several: it keeps slot 0 (index 2, as make_touch's) */
+                if(!synth_multi&&synth_touching){   /* a single contact became several: it keeps slot 0 (index 2, as make_touch's) */
                     synth_finger[0].on=YES;synth_finger[0].identity=LONG_MIN;
                 }
                 for(CFIndex c=0;c<(count?count:1);++c){
@@ -691,7 +709,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 }
                 if(!n)goto done;
                 BOOL any_on=NO;for(int k=0;k<CV_MAX_FINGERS;++k)any_on|=synth_finger[k].on;
-                if(!any_on&&!touching){   /* the gesture's first frame: route at its first touch-down */
+                if(!any_on&&!synth_touching){   /* the gesture's first frame: route at its first touch-down */
                     uint32_t d=0;while(d<n&&f[d].phase!=0)++d;
                     if(d==n)goto done;
                     error=router(f[d].x,f[d].y,0,0,&contact);if(error)goto done;
@@ -723,7 +741,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                     synth_multi=NO;
                     for(uint32_t k=0;k<n;++k){uint32_t sl=f[k].slot;
                         synth_finger[sl].on=f[k].phase!=2;synth_finger[sl].x=rx[k];synth_finger[sl].y=ry[k];synth_multi|=synth_finger[sl].on;}
-                    touching=synth_multi;
+                    synth_touching=synth_multi;
                     if(rows<256)fprintf(stderr,"frostline-synth-input multitouch fingers=%u downs=%u active=%d\n",n,downs,(int)synth_multi);
                 }
                 goto done;
@@ -734,15 +752,15 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             if(fl_synth_point(x,y,&x,&y)){error=ERANGE;goto done;}
             BOOL active=IOHIDEventGetIntegerValue(source,(11<<16)|9)!=0;
             /* lab 2 t119: the alert's own contact (see synth_alert_modal) */
-            if(alert_contact||(active&&!touching&&synth_alert_modal())){
+            if(alert_contact||(active&&!synth_touching&&synth_alert_modal())){
                 phase=!active?2:alert_contact?1:0;
                 if(phase==0){alert_contact=YES;alert_x=x;alert_y=y;}
                 if(phase==2){alert_contact=NO;int taken=cv_system_alert_consume(alert_x,alert_y,x,y);
                     fprintf(stderr,"frostline-synth-input alert-tap down=%.0f,%.0f up=%.0f,%.0f taken=%d\n",alert_x,alert_y,x,y,taken);}
                 goto done;
             }
-            if(!active&&!touching)goto done;
-            phase=active?(touching?1:0):2;
+            if(!active&&!synth_touching)goto done;
+            phase=active?(synth_touching?1:0):2;
             if(phase==0){
                 error=router(x,y,0,0,&contact);if(error)goto done;
                 mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
@@ -802,13 +820,36 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             error=route.read_live_lease(route.lease_context,&audit,&generation);
             if(!error){input_activity();error=cv_iohid_transport_publish(route.transport,event,&audit,generation,&result);}
             if(!error&&result.ring_result)error=EIO;
-            if(!error&&type==11)touching=phase!=2;
+            if(!error&&type==11)synth_touching=phase!=2;
         }
     done:
+        if(!synth_touching)synth_touching_since=0;else if(!synth_touching_since)synth_touching_since=ticks;
         if(event)CFRelease(event);
         if(rows++<256)fprintf(stderr,"frostline-synth-input type=%u phase=%d pid=%ld context=%u result=%d\n",type,phase,route.pid,route.context_id,error);
     }
     pthread_mutex_unlock(&decoded_input_lock);return error;
+}
+
+
+/* A UI test's finger and a finger of ours are one finger to UIKit (both carry index 2). A touch that starts while the test's finger is
+ * down is therefore no new touch: it was sent, and nobody felt it (MEASURED beside a test that taps without a pause: 8 of 69, all of
+ * them 5 to 48 ms after the test's own touch-down). So it waits until the test lifts its finger: 0, or EBUSY when that takes longer
+ * than a tap. The time is counted by the clock and by the sleeps, whichever ends first: on a busy machine a sleep of 2 ms takes longer, and
+ * the sender gives up after 10 s; a frame-step take holds the clock. A finger that has been down for half a minute was left there by a
+ * test that ended: ours lifts it, as before. */
+enum { SYNTH_FINGER_WAIT_MS = 3000, SYNTH_FINGER_LEFT_S = 30 };
+static int wait_for_test_finger(void) {
+    mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
+    uint64_t began=mach_absolute_time();
+    for(int waited=0;;waited+=2) {
+        pthread_mutex_lock(&decoded_input_lock);
+        double down=synth_touching?(double)(mach_absolute_time()-synth_touching_since)*tb.numer/tb.denom/1e9:-1;
+        if(down>=SYNTH_FINGER_LEFT_S){synth_touching=NO;synth_touching_since=0;synth_multi=NO;memset(synth_finger,0,sizeof(synth_finger));}
+        pthread_mutex_unlock(&decoded_input_lock);
+        if(down<0||down>=SYNTH_FINGER_LEFT_S)return 0;
+        if(waited>=SYNTH_FINGER_WAIT_MS||(double)(mach_absolute_time()-began)*tb.numer/tb.denom/1e6>=SYNTH_FINGER_WAIT_MS)return EBUSY;
+        usleep(2000);
+    }
 }
 
 /* lab 2 C69: the plan's routing anchor: its first touch-down point (*key_only = 0), or none (*key_only = 1 when it has keys). */
@@ -889,6 +930,11 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     cv_iohid_router router = atomic_load(&injector_router);
     int touches, lifts;
     plan_touch_phases(plan, &touches, &lifts);
+    double px, py; int keys_only = 0;
+    if (plan_anchor(plan, &px, &py, &keys_only) && !keys_only && wait_for_test_finger()) {
+        record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"finger-down\"}", plan_index);
+        return PLAN_FINGER_DOWN;
+    }
     if (router) {
         double ax, ay; int key_only;
         struct cv_iohid_route route = {0};
@@ -917,6 +963,23 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"live-lease\",\"errno\":%d}",
                plan_index, lease_error ?: ESTALE);
         return lease_error ?: ESTALE;
+    }
+    if (i != &routed) {   /* a routed plan has its window from the hit test above */
+        /* a finger that is down stays with the window it went down in, as on a phone, and has none when that one is gone. A lift that was
+         * not sent keeps the number: whoever sends it again must hear the same, and not end up in another window */
+        static uint32_t down_window;
+        double x, y; int key_only = 0, down = plan_anchor(plan, &x, &y, &key_only) && !key_only;
+        uint32_t window = touches && !down && down_window ? (window_gone(down_window) ? 0 : down_window) : input_window(context, (long)audit.val[5]);
+        if (down) down_window = window;
+        if (lifts && window) down_window = 0;
+        if (!window) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"no-window\",\"context_id\":%u}", plan_index, context);
+            return PLAN_NO_WINDOW;
+        }
+        if (window != context) {
+            record(i, "{\"event\":\"frostline-plan-window\",\"plan\":%d,\"asked\":%u,\"context_id\":%u}", plan_index, context, window);
+            context = window;
+        }
     }
     mach_timebase_info_data_t timebase = {0};
     mach_timebase_info(&timebase);
@@ -1168,6 +1231,8 @@ static void *run(void *context) {
             continue;
         }
         int error = run_plan(i, index, plan);
+        if (error == PLAN_NO_WINDOW) { write_result(index, "no-window", ENXIO); continue; }
+        if (error == PLAN_FINGER_DOWN) { write_result(index, "finger-down", EBUSY); continue; }
         write_result(index, error ? "abort" : "done", error);
         if (error) usleep(500000);   /* e.g. a lease mid-renewal: back off, keep serving plans */
     }

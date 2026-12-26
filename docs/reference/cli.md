@@ -1300,7 +1300,8 @@ Flags
   --or-after S        with --still: give up after S seconds without failing
   --region X,Y,W,H    with --still: watch only this rectangle (repeatable)
   --ignore X,Y,W,H    with --still: ignore this rectangle (repeatable)
-  --for CONDITION...  a host condition: ready, device-gone, quiet, file PATH...
+  --for CONDITION...  a host condition: ready (exit 8: that start failed), device-gone, quiet,
+                      file PATH...
   --timeout SECONDS   seconds to wait (default 10; --still 15; --for 300)
   --hold SECONDS      with --for quiet: stay quiet this many seconds
 

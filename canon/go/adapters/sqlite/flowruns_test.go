@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
+	"frostline/domain/domaintest"
 	"frostline/ports"
 )
 
@@ -42,6 +43,7 @@ func TestFlowRunsKeepTheNewestAndRefuseWhatTheyNeverHold(t *testing.T) {
 
 // SEC-3252: the kept folders together stay under MaxFlowRunBytes: the oldest go first, and the newest always stays.
 func TestFlowRunsKeepTheirFoldersUnderAByteBound(t *testing.T) {
+	domaintest.NoneStarted(t)
 	now := time.Unix(1_800_000_000, 0)
 	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{Now: func() time.Time { now = now.Add(time.Millisecond); return now }})
 	ctx := t.Context()
