@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -18,8 +20,8 @@ import (
 // and another app may have its name (every Flutter app is a Runner.app).
 
 // runsApp is the context the run's app is started with: what is filed now under the name, when that is still the same app; the
-// run's very build, when another app has the name or none and a copy of it is left; else a refusal. The copy is measured here against
-// the runtime of this launch (a setup key, "" the default one), as the launch itself measures what has the name. release lets go of the
+// run's very build, when another app has the name or none and a copy of it is left; else a refusal. Either is measured here against
+// the runtime of this launch (a setup key, "" the default one), so that the refusal names this very up. release lets go of the
 // build once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by
 // the name.
 func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, took *reached) (start context.Context, release func(),
@@ -28,19 +30,27 @@ func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, 
 	if !own.filedIn(h.AppsDir) || own.Bundle == "" || h.Add == nil || h.Add.Store == nil {
 		return ctx, func() {}, nil
 	}
+	again := "frostline --device " + device + " up --state " + string(took.Run) + ":" + took.State
+	later := func(refusal *ports.AppError) *service.Failure {
+		return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+	}
 	there := ""
 	if now := h.Add.Store.HoldFiled(own.Path); now != nil {
 		if there = bundleOf(now.Info); there == own.Bundle {
+			name, _ := relOf(h.AppsDir, own.Path)
+			if refusal := h.Add.Store.CheckRuns(name, runtime, again); refusal != nil { // built again for a later iOS
+				letGo(now)
+				return nil, nil, later(refusal)
+			}
 			own.Filed = now.Build
 			return startingOwn(ctx, &own), func() { letGo(now) }, nil
 		}
 		letGo(now)
 	}
 	if letCopy, left := h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); left {
-		again := "frostline --device " + device + " up --state " + string(took.Run) + ":" + took.State
 		if refusal := h.Add.Store.CopyRuns(own.Copy, own.Path, runtime, again); refusal != nil { // the run was on a later iOS
 			letCopy()
-			return nil, nil, cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+			return nil, nil, later(refusal)
 		}
 		took.OwnCopy = ownCopySaid(&own, there)
 		return startingOwn(ctx, &own), letCopy, nil
@@ -102,6 +112,10 @@ func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.P
 	}
 	if step < 1 || !plan.StartsAnew(b.own.Bundle) || h.State.Relaunch == nil {
 		took.NewerBuild = b.runs + b.again(c)
+		return false, nil
+	}
+	if refusal := b.later(""); refusal != nil { // for a later iOS than the device's: asked before the app that runs is touched
+		took.NewerBuild = b.runs + ", which this device cannot be given (" + strings.TrimSuffix(refusal.What, ".") + ")" + b.afterDown(c)
 		return false, nil
 	}
 	f = h.State.relaunch(startingOwn(ctx, &b.own), c, b.name)

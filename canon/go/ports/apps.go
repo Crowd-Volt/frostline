@@ -133,8 +133,9 @@ type AppInstaller interface {
 	Kept(rel, sig string) *lifecycle.AppInfo
 	// SameBuild is the app filed as rel when its files are the staged ones (times aside), else nil.
 	SameBuild(rel string, st StagedApp) *AppAdded
-	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil.
-	CheckRuns(rel, runtime string) *AppError
+	// CheckRuns is why the app filed as rel cannot run on the runtime with that setup key ("" the default one), else nil. start is the
+	// command that starts it ("" is `frostline up` of its name), to which the refusal adds the runtime it needs.
+	CheckRuns(rel, runtime, start string) *AppError
 	// MarkAdded drops the upload mark of the app filed as rel.
 	MarkAdded(rel string)
 	// Stage copies the caller's input once into a private folder, unpacks it and finds the app.

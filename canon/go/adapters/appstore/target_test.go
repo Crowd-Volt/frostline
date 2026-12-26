@@ -161,15 +161,17 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
-			if e := s.CheckRuns("Demo", c.runtime); e != nil {
+			if e := s.CheckRuns("Demo", c.runtime, ""); e != nil {
 				t.Fatalf("filed and then refused: %+v", e)
 			}
-			if e := s.CheckRuns("Demo", ""); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Next != "frostline up Demo --runtime 27.2") {
-				t.Fatalf("on the default: %+v", e)
+			for start, next := range map[string]string{"": "frostline up Demo --runtime 27.2", "frostline down, then this up again": "frostline down, then this up again --runtime 27.2"} {
+				if e := s.CheckRuns("Demo", "", start); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Next != next) {
+					t.Fatalf("on the default: %+v", e)
+				}
 			}
 		})
 	}
-	if e := testStore(t).CheckRuns("Nothing", ""); e != nil {
+	if e := testStore(t).CheckRuns("Nothing", "", ""); e != nil {
 		t.Fatalf("an app that is not there: %+v", e)
 	}
 }

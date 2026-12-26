@@ -385,7 +385,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		defer letGo(filed)
 	}
 	if spec.AppCopy == "" { // the build a device ran starts from its copy, whatever has its name now
-		if f := h.runsThere(deref(args.Target), deref(spec.Runtime)); f != nil {
+		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), "frostline up "); f != nil {
 			return refuse(f), nil
 		}
 	}
@@ -796,6 +796,12 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if own, ok := ctx.Value(ownBuildKey{}).(ownBuild); ok { // an `up --state`: the build that is filed now
 		spec.AppPath, spec.AppBuild = own.Path, own.Filed
 	}
+	if c.InputFile == nil { // a folder is measured as it is filed
+		on := deviceWords(tgt.Device)
+		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), "frostline "+on+"down, then frostline "+on+"up "); f != nil {
+			return h.refuseUnstarted(c, "relaunch", started, f), nil // before the app that runs is touched
+		}
+	}
 	var ups *launches
 	if h.Down != nil {
 		ups = h.Down.ups
@@ -916,7 +922,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	defer func() { _ = staged.Close() }()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
-		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime)); refusal != nil { // for a later iOS than this launch's
+		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), ""); refusal != nil { // for a later iOS than this launch's
 			letGo(same)
 			return nil, uploadFailure(refusal)
 		}
@@ -936,21 +942,22 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	return added, nil
 }
 
-// runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one) cannot load it:
-// an `up --runtime` of a later iOS filed it. A name `up` resolves loosely is left to the launch, and one of iOS's own apps (settings,
-// safari) starts from the chosen runtime, whatever is filed under it.
-func (h *Up) runsThere(target, runtime string) *service.Failure {
+// runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one), or the one its
+// device runs, cannot load it: an `up --runtime` of a later iOS filed it. start is the command that starts it, without its name. A name
+// `up` resolves loosely is left to the launch, and one of iOS's own apps (settings, safari) starts from the chosen runtime, whatever is
+// filed under it.
+func (h *Add) runsThere(target, runtime, start string) *service.Failure {
 	name := strings.TrimSuffix(target, ".app")
 	if _, its := lifecycle.SystemBundle(target); its {
 		return nil
 	}
-	if h.Add == nil || h.Add.Store == nil || name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+	if h == nil || h.Store == nil || name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
 		return nil
 	}
-	if _, found := h.Add.Store.Existing(name); !found {
+	if _, found := h.Store.Existing(name); !found {
 		return nil
 	}
-	refusal := h.Add.Store.CheckRuns(name, runtime)
+	refusal := h.Store.CheckRuns(name, runtime, start+lifecycle.ShellQuote(name))
 	if refusal == nil {
 		return nil
 	}
@@ -970,7 +977,12 @@ func (h *Relaunch) runningOn(ctx context.Context, device string) *string {
 	if err != nil || !found || json.Unmarshal(raw, &session) != nil {
 		return nil
 	}
-	for _, tok := range variantTokens(session.Variant) {
+	return runtimeOf(session.Variant)
+}
+
+// runtimeOf is the setup key of the runtime that a session's variant names, nil for the default one.
+func runtimeOf(variant string) *string {
+	for _, tok := range variantTokens(variant) {
 		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
 			return &key
 		}
