@@ -501,6 +501,9 @@ func (f *Front) newTrack(kind string, path []byte) *track {
 	if kind == "bundle" {
 		f.app.bundle = t.rec
 		f.app.bundleActive++
+		if f.metroEnd != nil && !strings.Contains(t.rec.str("path"), "modulesOnly=true") { // the app's own first file, not a page that it loads later
+			f.loadedFrom = f.metroEnd()
+		}
 		f.noteBundle(string(path))
 		f.pulseBundle()
 		pw = f.app.prewarm.str("path")

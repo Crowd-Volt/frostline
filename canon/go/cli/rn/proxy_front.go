@@ -107,6 +107,7 @@ type frontApp struct {
 	changed                   chan struct{}     // closed, and replaced, whenever the bundle record changes: what a reload waits on
 	bundles                   map[string]string // the path asked for each bundle, by its name: what Metro knows its lines by (noteBundle)
 	lastBundle                string
+	debugger                  string // what the app calls itself to Metro's debugger (noteDebugger)
 	bundleActive              int
 }
 
@@ -116,6 +117,7 @@ type Front struct {
 	base           context.Context
 	random         io.Reader
 	peerUID        func(net.Conn) (uint32, bool)
+	metroEnd       func() int64 // where the log of a Metro of ours ends now; nil: nobody asks
 	now            func() time.Time
 	ready          *odict
 	upAnswering    *bool  // Python UPSTREAM_STATE['answering']: nil until the first connection attempt
@@ -137,6 +139,7 @@ type Front struct {
 	tun            tunables
 	wg             sync.WaitGroup
 	upstreamPort   int
+	loadedFrom     int64 // where Metro's log ended when the app last asked for its JavaScript
 	relayedMessage int
 	evN            int
 	logMu          sync.Mutex

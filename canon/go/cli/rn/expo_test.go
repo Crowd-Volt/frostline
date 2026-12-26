@@ -1,6 +1,7 @@
 package rn
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"frostline/domain/nextstep"
+	"frostline/internal/metrolog"
 	"frostline/internal/sampler"
 )
 
@@ -41,6 +43,7 @@ func fakeNode(dir string, args []string) int {
 			_, _ = os.Stderr.WriteString("ConfigError: Cannot parse app.json\n")
 			return 1
 		}
+		_, _ = os.Stdout.WriteString(os.Getenv("RN_FAKE_METRO_SAYS"))
 		root, _ := os.Getwd()
 		server := &http.Server{Addr: "127.0.0.1:" + args[len(args)-1], ReadHeaderTimeout: time.Second, Handler: fakeProjectMetro(root)}
 		_ = server.ListenAndServe()
@@ -144,10 +147,32 @@ func freePort(t *testing.T) int {
 	return portOf(t, listener.Addr())
 }
 
+// An app that died of a JavaScript error at its start is up all the same: the answer names the error, also when the session runs already, and
+// a person reads it.
+func TestRnUpNamesTheErrorThatMetroWasTold(t *testing.T) {
+	x := withExpoGo(t)
+	t.Setenv("RN_FAKE_METRO_SAYS", "iOS Bundled 8ms index.ts (1 module)\n ERROR  [TypeError: x is undefined] \n\nCall Stack\n  <global> (src/a.ts:4:2)\n")
+	x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_METRO_SAYS="+os.Getenv("RN_FAKE_METRO_SAYS"))
+	for _, already := range []any{nil, true} {
+		result, code := x.up(t)
+		said, _ := result["js_error"].(map[string]any)
+		if code != 0 || result["already"] != already || said["message"] != "TypeError: x is undefined" || said["at"] != "src/a.ts:4" {
+			t.Errorf("already %v: %v (%d)", already, result, code)
+		}
+	}
+	x.run(t, "down")
+	var errs bytes.Buffer
+	person := &Env{IO: IO{Stderr: &errs}, Getenv: func(string) string { return "" }}
+	person.humanSummary(map[string]any{"ok": true, "forwards": []any{map[string]any{"role": "metro"}}, "js_error": &metrolog.Error{Message: "TypeError: x is undefined", At: "src/a.ts:4"}})
+	if !strings.Contains(errs.String(), "The app has a JavaScript error: TypeError: x is undefined src/a.ts:4\n") {
+		t.Errorf("a person reads %s", errs.String())
+	}
+}
+
 // One command: Expo Go fetched and added, Metro started with what it needs, the phone up, and all of it ended by rn down.
 func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 	x := newFakeExpo(t)
-	x.env.CLI.Env = append(x.env.CLI.Env, "NODE_CHANNEL_FD=3")
+	x.env.CLI.Env = append(x.env.CLI.Env, "NODE_CHANNEL_FD=3", "RN_FAKE_METRO_SAYS=Starting Metro\n")
 	left := filepath.Join(os.Getenv("XDG_STATE_HOME"), "frostline", "rn", "expo-go-killed") // by an rn up that had no chance to
 	if err := os.MkdirAll(left, 0o700); err != nil {
 		t.Fatal(err)
@@ -184,7 +209,7 @@ func TestRnUpOpensAnExpoProjectInExpoGo(t *testing.T) {
 		t.Errorf("no metro_log in %v", result)
 	}
 	status, _ := x.run(t, "status")
-	if text(status, "metro_log") != text(result, "metro_log") {
+	if loaded, _ := status["metro_loaded"].(float64); text(status, "metro_log") != text(result, "metro_log") || loaded == 0 { // the app asked for its JavaScript
 		t.Errorf("status %v", status)
 	}
 	if again, c := x.up(t); c != 0 || again["already"] != true || x.fetched != 1 {

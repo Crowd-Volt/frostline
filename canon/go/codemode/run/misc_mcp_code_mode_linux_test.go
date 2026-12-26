@@ -19,6 +19,7 @@ import (
 
 	"frostline/codemode/runjson"
 	"frostline/codemode/typecheck"
+	"frostline/internal/metrolog"
 )
 
 // test_mcp_code_mode.py's broker routes, device scope and image budgets, against the Go broker; the worker cases run a script
@@ -243,10 +244,13 @@ func TestUnfitAndUntrustedPictureDataNeverReplacesTextOrReadsPaths(t *testing.T)
 
 // mcpDevice is a fake front for d2 that answers every inner call with reply(argv after --json --device d2) and keeps those argv.
 type mcpDevice struct {
-	t     *testing.T
-	reply func(argv []string) runjson.Object
-	calls [][]string
-	mu    sync.Mutex
+	places func(ctx context.Context, device string, log []byte) []byte // Env.Places
+	own    func(ctx context.Context, device string) []metrolog.Own     // Env.Printed
+	t      *testing.T
+	reply  func(argv []string) runjson.Object
+	other  func(argv []string) runjson.Object // answers a call for another phone or for none; nil: there is no such call
+	calls  [][]string
+	mu     sync.Mutex
 }
 
 func (d *mcpDevice) front(_ context.Context, argv, _ []string, _ []byte, stdout io.Writer) int {
@@ -254,6 +258,10 @@ func (d *mcpDevice) front(_ context.Context, argv, _ []string, _ []byte, stdout 
 		argv = argv[2:]
 	}
 	if len(argv) < 4 || !slices.Equal(argv[:3], []string{"--json", "--device", "d2"}) {
+		if d.other != nil {
+			_, _ = stdout.Write(append(runjson.Encode(d.other(argv)), '\n'))
+			return 0
+		}
 		d.t.Errorf("a call not for d2: %q", argv)
 		return 2
 	}
@@ -273,6 +281,17 @@ func (d *mcpDevice) made() [][]string {
 // mcpRun runs script on d2 as execute's run does (frostline run - --mcp-images when images), in the real worker.
 func mcpRun(t *testing.T, script string, token runjson.Object, images bool, device *mcpDevice) runjson.Object {
 	t.Helper()
+	return mcpRunOn(t, script, token, images, device, nil)
+}
+
+// mcpRunWith is mcpRun with the log that Metro writes for a device's app.
+func mcpRunWith(t *testing.T, script string, device *mcpDevice, console func(context.Context, string) metrolog.Source) runjson.Object {
+	t.Helper()
+	return mcpRunOn(t, script, nil, false, device, console)
+}
+
+func mcpRunOn(t *testing.T, script string, token runjson.Object, images bool, device *mcpDevice, console func(context.Context, string) metrolog.Source) runjson.Object {
+	t.Helper()
 	goru := hdWorker(t)
 	state := t.TempDir()
 	env := &Env{
@@ -282,6 +301,9 @@ func mcpRun(t *testing.T, script string, token runjson.Object, images bool, devi
 		Checked:   NewChecked(func(context.Context, *typecheck.Request) ([]byte, error) { return []byte(`{"reply": {}}`), nil }),
 		State:     state,
 		Policy:    filepath.Join(state, "no-policy"),
+		Console:   console,
+		Printed:   device.own,
+		Places:    device.places,
 	}
 	return Run(context.Background(), env, &Request{Script: script, Lang: "js", Device: "d2", Timeout: 60, OutTokens: DefaultOutTokens,
 		CaptureImages: images, Token: token})

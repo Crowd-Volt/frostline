@@ -206,7 +206,7 @@ func CapResult(result runjson.Object, limit int) runjson.Object {
 		omitted++
 		result["trace_omitted"] = omitted
 	}
-	for _, key := range []string{"screen", "first_unmet", "failed_call", "remaining_resources"} {
+	for _, key := range []string{"screen", "first_unmet", "failed_call", "unsure_js_error", "js_error", "remaining_resources"} {
 		if size() > limit {
 			delete(result, key)
 		}
@@ -265,6 +265,16 @@ func FormatHuman(out runjson.Object) string {
 		}
 		lines = append(lines, DisplaySafe("x "+message))
 	}
+	if said, _ := out["js_error"].(map[string]any); said != nil {
+		place := ""
+		if at := runjson.Text(said["at"]); at != "" {
+			place = " (" + at + ")"
+		}
+		lines = append(lines, DisplaySafe("  JavaScript error:  "+runjson.Text(said["message"])+place))
+	}
+	if other, _ := out["unsure_js_error"].(map[string]any); other != nil {
+		lines = append(lines, DisplaySafe("  JavaScript error, not surely of this step:  "+runjson.Text(other["message"])+" ("+runjson.Text(other["why_unsure"])+")"))
+	}
 	trace, _ := out["trace"].([]any)
 	omitted, _ := runjson.Int(out["trace_omitted"])
 	for i, raw := range trace {
@@ -288,7 +298,7 @@ func FormatHuman(out runjson.Object) string {
 			lines = append(lines, DisplaySafe("  Accepted:  "+accepted))
 		}
 		screen, _ := out["screen"].(map[string]any)
-		if labels, _ := screen["labels"].([]any); len(labels) != 0 && !strings.Contains(message, "Screen shows: ") {
+		if labels, _ := screen["labels"].([]any); len(labels) != 0 && !strings.Contains(message, screenHeads) {
 			shown := make([]string, 0, len(labels))
 			for _, label := range labels[:min(20, len(labels))] {
 				shown = append(shown, runjson.Text(label))

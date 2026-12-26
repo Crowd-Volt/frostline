@@ -22,6 +22,7 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/typecheck"
 	"frostline/domain/nextstep"
+	"frostline/internal/metrolog"
 )
 
 // ErrCancelled is the cause a run's context ends with when a signal stops the `frostline run` it is (coderun's Shell): the run tears
@@ -68,7 +69,9 @@ type Env struct {
 	Take       func(ctx context.Context, prelude string) (*Worker, error) // a worker started with prelude (codemode.KitPrelude)
 	DevicesUp  func() int
 	RunSession func(ctx context.Context, runID string) (runjson.Object, bool) // the core's copy of a run's session record
-	Console    func(ctx context.Context, device string) string                // BrokerOptions.Console
+	Console    func(ctx context.Context, device string) metrolog.Source       // BrokerOptions.Console
+	Printed    func(ctx context.Context, device string) []metrolog.Own        // BrokerOptions.Printed
+	Places     func(ctx context.Context, device string, log []byte) []byte    // BrokerOptions.Places
 	Project    ProjectCall                                                    // BrokerOptions.Project
 	Exec       *Exec
 	Checked    *Checked
@@ -134,7 +137,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 		return CapResult(BusyResult(req.Device, busy, env.Session), outCap)
 	}
 	defer locks.Release()
-	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Project: env.Project, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
+	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Printed: env.Printed, Places: env.Places, Project: env.Project, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
 		Session: env.Session, Front: env.Front, Kit: env.Kit, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
 		CaptureImages: req.CaptureImages, Each: req.Each, Environ: env.Exec.Inherited()})
 	if err != nil {
@@ -174,6 +177,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	if err != nil {
 		return failure("sandbox-unavailable", err.Error(), nil)
 	}
+	marked := broker.startMark(runCtx)
 	worker, err := env.Take(runCtx, prelude)
 	if err != nil {
 		return failure("sandbox-unavailable", err.Error(), nil)
@@ -189,6 +193,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	}
 	boot := &Boot{Script: codemode.GuestBody(req.Script), OriginMS: started.UnixMilli(), Lang: lang, WallMS: wall,
 		Output: launchOutput} // the error that a script dies of stands behind all it printed: finish cuts the script's own output
+	<-marked
 	pumped := make(chan Pumped, 1)
 	go func() { pumped <- Pump(runCtx, worker, boot, broker) }()
 	timedOut := Wait(runCtx, worker)
@@ -363,6 +368,9 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 				}
 			}
 		}
+		for field, said := range broker.jsError(ctx, outcome.FirstFailed) { // the app's own error is often why
+			result[field] = said
+		}
 		if first := outcome.FirstFailed; first != nil {
 			f.failedCall(result, first, broker.Uncaught(), died, broker.stepOf(first))
 		} else if kind == "script-error" {
@@ -431,7 +439,6 @@ func (f *finished) failedCall(result, first, uncaught map[string]any, died strin
 	}
 	result["failed_call"] = call
 	copyKeys(result, first, append(wayKeys(), "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen")...)
-	kind, message := runjson.Text(result["error"]), runjson.Text(result["message"])
 	rows, _ := first["rows"].([]any)
 	screen, unmet := result["screen"].(map[string]any)
 	switch {
@@ -445,7 +452,12 @@ func (f *finished) failedCall(result, first, uncaught map[string]any, died strin
 	if has(first, "teardown") {
 		result["teardown"], result["remaining_resources"] = first["teardown"], first["remaining_resources"]
 	}
+	if !f.req.Each {
+		besideTheStep(result)
+	}
 	screenWay(result, first)
+	upDied(result)
+	kind, message := runjson.Text(result["error"]), runjson.Text(result["message"])
 	if kind != "call-limit" && kind != "timeout" || runjson.Truthy(call["ms"]) {
 		result["message"] = failedStep(call, kind, message, step, lines)
 	}

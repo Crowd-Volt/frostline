@@ -75,6 +75,12 @@ A run attaches its first three pictures to the answer. Every picture is also a f
 A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expectation`, `scope` and so on) and a
 `message` that says what was on screen. The script can catch the ones it can act on.
 
+The answer of a run that failed begins with the step: its number, its line in the script, what was expected and what the
+screen says. If an app from Metro had a JavaScript error, `js_error` stands beside it, with the file and
+the line where the packager or the app names them. An error that need not be why the step failed is `unsure_js_error`, and
+its `why_unsure` says why: several phones show the project from one Metro and the error may be another phone's, it was there
+before the script began and no page of it covers the app, or it is one of the project's web page, Android app or server.
+
 ## Devices and sessions
 
 - Each MCP connection gets its own device. It goes down 120 s after the agent disconnects (`--grace` changes that),

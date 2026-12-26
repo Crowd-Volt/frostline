@@ -95,9 +95,8 @@ func (app *frontend) projects(p coderun.Projects) *coderun.Projects {
 	return &p
 }
 
-// nameLines is a `logs --js` answer with the project's own files and lines in its errors, when this account runs an RN session for the
-// device: rn.NameLines.
-func (app *frontend) nameLines(ctx context.Context, answer []byte, device wire.DeviceID) []byte {
+// nameLines is a `logs --js` answer with what this account's RN session for the device knows: rn.Tell.
+func (app *frontend) nameLines(ctx context.Context, answer []byte, device wire.DeviceID, args rn.Words) []byte {
 	if restrictedOrigin(app.lookupEnv) {
 		return answer
 	}
@@ -115,7 +114,7 @@ func (app *frontend) nameLines(ctx context.Context, answer []byte, device wire.D
 		}
 		env.CLI = boxCLI
 	}
-	return env.NameLines(ctx, answer)
+	return env.Tell(ctx, answer, args)
 }
 
 func (app *frontend) rnHome() (string, error) {

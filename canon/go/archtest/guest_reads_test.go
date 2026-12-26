@@ -191,6 +191,7 @@ func hostReadHelper(file, function string) bool {
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
 		"internal/lastwords/lastwords.go:Keep",                           // host: the core's own control directory, a temp file (O_EXCL, 0600) put in place by a rename
+		"internal/metrolog/metrolog.go:readTo",                           // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
 		"internal/lastwords/lastwords.go:read",                           // host: the same file, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
@@ -455,7 +456,6 @@ func commandReadHelper(file, function string) bool {
 		"codemode/run/admission_linux.go:readHolder",                 // host: a run's small holder record in the caller's run state folder
 		"codemode/run/admission_linux.go:writeRecord",                // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
 		"codemode/run/broker_generic_linux.go:writtenStamp",          // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
-		"codemode/run/broker_console_linux.go:readConsole",           // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
 		"codemode/run/broker_picture_linux.go:writePicture",          // host: creates a picture's file in the session's own area, O_EXCL 0600
 		"codemode/run/broker_picture_linux.go:dropPictures",          // host: lists the session's own pictures folder (names only), to keep the newest
 		"codemode/run/broker_record_linux.go:ownerSpec",              // host: /proc/self/stat of this process, for the recorder's --owner start time
