@@ -131,7 +131,7 @@ class Expectations(unittest.TestCase):
             fl.EXIT["not-navigated"], 15
         )  # canon4.37.5: two kinds never share an exit code
         self.assertIn("step 'search'", f.message)
-        self.assertIn("visible 'Factory Town'", f.message)
+        self.assertIn("expected 'Factory Town'", f.message)
         self.assertEqual(f.extra["unmet"], ["visible 'Factory Town'"])
         self.assertEqual(f.extra["visible"], ["Home", "Search"])
         self.assertTrue(Path(f.extra["screenshot"]).read_bytes().startswith(b"PNG"))
@@ -159,9 +159,8 @@ class Expectations(unittest.TestCase):
         self.assertEqual(
             failure.exception.message,
             (
-                "step 'save': expected visible 'Submit order' and visible 'Checkout' and gone 'Spinner' within 2 s of app time; "
-                "not met: visible 'Submit order' (closest on screen: 'Submit'), visible 'Checkout' (nothing close on screen), "
-                "gone 'Spinner' (still on screen). Screen shows: Home | Submit | Cancel | Spinner"
+                "step 'save': expected 'Submit order' and 'Checkout' and 'Spinner' to go: 'Submit order' is not there, the screen says 'Submit'; "
+                "the screen has nothing like 'Checkout'; 'Spinner' is still there. Waited 2 s. Screen shows: Home | Submit | Cancel | Spinner"
             ),
         )
 
@@ -173,7 +172,9 @@ class Expectations(unittest.TestCase):
         with self.assertRaises(fl.Fail) as failure:
             fl.Expect({"run": d.run}, visible=["Sign In!"], timeout=1).arm().check()
         message = failure.exception.message
-        self.assertIn("visible 'Sign In!' (closest on screen: 'Sign in')", message)
+        self.assertIn(
+            "expected 'Sign In!', the screen says 'Sign in'. Waited 1 s.", message
+        )
         self.assertIn(
             "Screen shows: Sign in | Row 0 | Row 1 | Row 2 | Row 3 | Row 4 | Row 5 | Row 6 (+5 more)",
             message,
@@ -301,7 +302,9 @@ class Expectations(unittest.TestCase):
             self.assertIn("--gone 'Pay `id`' --timeout", x.exception.extra["next"])
             with self.assertRaises(fl.Fail) as x:
                 fl.Expect({"run": d.run}, visible=["Buy"], timeout=1).arm().check()
-            self.assertIn(f"visible 'Buy' (not found, and {part})", x.exception.message)
+            self.assertIn(
+                f"expected 'Buy', it was not found, and {part}.", x.exception.message
+            )
             for mark in marks:
                 tree.pop(mark)
             fl.Expect({"run": d.run}, gone=["Loading"], timeout=1).arm().check()

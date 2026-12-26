@@ -171,7 +171,7 @@ const then = (text, more) => text.replace(/\.?\s*$/, "") + ". " + more;
 
 function failureText(reply) {
     let text = typeof reply.message === "string" && reply.message ? reply.message : String(reply.error || "call failed");
-    if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text = then(text, "Unmet: " + reply.first_unmet);
+    if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet) && !/\bexpected /.test(text)) text = then(text, "Unmet: " + reply.first_unmet);
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
     if (labels && labels.length && !text.includes("Screen shows: ")) text = then(text, "Screen shows: " + labels.slice(0, 8).map(String).join(" | "));
     if (typeof reply.hint === "string" && reply.hint) text = then(text, "Hint: " + reply.hint);

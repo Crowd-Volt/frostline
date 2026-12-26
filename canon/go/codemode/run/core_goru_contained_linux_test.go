@@ -77,7 +77,7 @@ func TestGoruContainedWorker(t *testing.T) {
 	goru := hdWorker(t)
 	t.Run("an uncaught error shows the script's frames and none of the prelude's boot", func(t *testing.T) {
 		out := hdRun(t, goru, "const f = () => {\n  null.x;\n};\nf();", "", 10, hdFront(hdOK))
-		if text := fmt.Sprint(out); out["ok"] != false || !strings.Contains(text, "at f (<run>:2:") || strings.Contains(text, "<cmdline>") {
+		if text := fmt.Sprint(out); out["ok"] != false || !strings.Contains(text, "Line 2 (called from line 4) failed: ") || strings.Contains(text, "<cmdline>") {
 			t.Fatalf("%v", out)
 		}
 	})

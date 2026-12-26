@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -130,6 +131,7 @@ type Broker struct {
 	appMS        float64
 	timeScale    int
 	calls        int
+	looks        int // the calls among them that the run made itself, to show the screen of its failure (diagnose)
 	probes       int
 	afterFailure int
 	takeSeq      int
@@ -203,7 +205,7 @@ func (b *Broker) Outcome() Outcome {
 	for i, entry := range b.trace {
 		trace[i] = runjson.Encode(entry)
 	}
-	return Outcome{Trace: trace, FirstFailed: b.firstFailure, Images: b.images, Calls: b.calls, LimitHit: b.limitHit}
+	return Outcome{Trace: trace, FirstFailed: b.firstFailure, Images: b.images, Calls: b.calls - b.looks, LimitHit: b.limitHit}
 }
 
 // ImageReasons are the notes on attached pictures that were shrunk or carry a reason.
@@ -211,6 +213,29 @@ func (b *Broker) ImageReasons() []runjson.Object {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.reasons
+}
+
+// stepOf is which row of the trace is a failure's call, from 1: a run is charged for more calls than its script made (a recording's ends,
+// the phones that a group asks for, the calls of fl.each), so the number of the call is not the number of the step. 0 when it is no row.
+func (b *Broker) stepOf(failure runjson.Object) int64 {
+	call, _ := failure["call"].(map[string]any)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return int64(slices.IndexFunc(b.trace, func(row map[string]any) bool {
+		return call != nil && reflect.ValueOf(row).Pointer() == reflect.ValueOf(call).Pointer()
+	}) + 1)
+}
+
+// refusedCall is the failure of the last call when the script died of its words (message has them): a call refused for its arguments is
+// the script's own TypeError, which carries no failure's number.
+func (b *Broker) refusedCall(message string) runjson.Object {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	last := b.failures[b.calls]
+	if said := runjson.Text(last["message"]); said == "" || !strings.Contains(message, said) {
+		return nil
+	}
+	return last
 }
 
 // Uncaught is the prelude's report of how the script ended, nil when it sent none.

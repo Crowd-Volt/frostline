@@ -144,6 +144,9 @@ func OutputBudget(value int) (int, bool) {
 	return value, value >= MinOutTokens && value <= MaxOutTokens
 }
 
+// keptLabels is how many labels of the screen an answer keeps that is over its limit.
+const keptLabels = 12
+
 // CapResult keeps the compact JSON result within cap bytes (frostline_run.cap_result).
 func CapResult(result runjson.Object, limit int) runjson.Object {
 	trace, _ := result["trace"].([]any)
@@ -186,6 +189,17 @@ func CapResult(result runjson.Object, limit int) runjson.Object {
 	source, _ := result["stdout"].(string)
 	if has(result, "stdout") {
 		result["stdout"] = ""
+	}
+	// The screen gets shorter before the calls go: the message and the hint speak of it.
+	screen, _ := result["screen"].(map[string]any)
+	labels, _ := screen["labels"].([]any)
+	total, counted := runjson.Int(screen["labels_total"])
+	if !counted {
+		total = int64(len(labels))
+	}
+	for len(labels) > keptLabels && size() > limit {
+		labels = labels[:len(labels)-1]
+		result["screen"] = merged(screen, map[string]any{"labels": labels, "labels_total": total})
 	}
 	for list, _ := result["trace"].([]any); len(list) > 0 && size() > limit; list, _ = result["trace"].([]any) {
 		result["trace"] = list[1:]
@@ -236,90 +250,55 @@ func DisplaySafe(text string) string {
 	})
 }
 
-// FormatHuman is a run's result for a person's terminal (frostline_run.format_run_human).
+// FormatHuman is a run's result for a person's terminal: what the script printed, how the run ended, and the calls it made.
 func FormatHuman(out runjson.Object) string {
 	var lines []string
 	if stdout, _ := out["stdout"].(string); stdout != "" {
 		lines = append(lines, DisplaySafe(strings.TrimRight(stdout, "\n")))
 	}
+	message := runjson.Text(out["message"])
+	if runjson.Truthy(out["ok"]) {
+		lines = append(lines, DisplaySafe(message))
+	} else {
+		if message == "" {
+			message = runjson.Text(out["error"])
+		}
+		lines = append(lines, DisplaySafe("x "+message))
+	}
 	trace, _ := out["trace"].([]any)
-	if len(trace) > 0 {
-		calls := len(trace)
-		if n, ok := runjson.Int(out["calls"]); ok {
-			calls = int(n)
+	omitted, _ := runjson.Int(out["trace_omitted"])
+	for i, raw := range trace {
+		call, _ := raw.(map[string]any)
+		state := "FAILED"
+		if runjson.Truthy(call["ok"]) {
+			state = ""
 		}
-		wall, _ := runjson.Number(out["wall_ms"])
-		lines = append(lines, fmt.Sprintf("--- trace (%d calls, %s ms) ---", calls, runjson.G(wall)))
-		for _, raw := range trace {
-			t, _ := raw.(map[string]any)
-			state := "FAIL"
-			switch {
-			case runjson.Truthy(t["settled"]):
-				state = "settled"
-			case runjson.Truthy(t["ok"]):
-				state = "ok"
-			}
-			ms, _ := runjson.Number(t["ms"])
-			target := clipRunes(runjson.Text(t["target"]), 30)
-			lines = append(lines, DisplaySafe(fmt.Sprintf("  %-8s %-30s %6.1fms  %s", pyStr(t["verb"]), target, ms, state)))
+		ms, _ := runjson.Number(call["ms"])
+		name := "d." + scriptPath(runjson.Text(call["verb"]))
+		if target := runjson.Text(call["target"]); target != "" && target != call["verb"] { // a look's target is its own name
+			name += " " + clipRunes(target, 30)
 		}
+		lines = append(lines, DisplaySafe(strings.TrimRight(fmt.Sprintf("  %3d  %-34s %7.2f s  %s", int(omitted)+i+1, name, ms/1000, state), " ")))
 	}
 	if runjson.Truthy(out["truncated"]) {
 		lines = append(lines, "Output truncated within the run budget.")
 	}
 	if !runjson.Truthy(out["ok"]) {
-		kind := "error"
-		if v, ok := out["error"]; ok {
-			kind = pyStr(v)
+		if accepted := runjson.Text(out["accepted"]); accepted != "" && !strings.Contains(message, accepted) {
+			lines = append(lines, DisplaySafe("  Accepted:  "+accepted))
 		}
-		message := ""
-		if v, ok := out["message"]; ok {
-			message = pyStr(v)
+		screen, _ := out["screen"].(map[string]any)
+		if labels, _ := screen["labels"].([]any); len(labels) != 0 && !strings.Contains(message, "Screen shows: ") {
+			shown := make([]string, 0, len(labels))
+			for _, label := range labels[:min(20, len(labels))] {
+				shown = append(shown, runjson.Text(label))
+			}
+			lines = append(lines, DisplaySafe("  Screen shows:  "+strings.Join(shown, " | ")))
 		}
-		lines = append(lines, DisplaySafe("x "+kind+": "+message))
-		rows, _ := out["rows"].([]any)
-		for _, row := range rows[:min(20, len(rows))] {
-			lines = append(lines, DisplaySafe(formatRow(row)))
+		paths, _ := out["image_paths"].([]any)
+		if len(paths) != 0 {
+			lines = append(lines, DisplaySafe("  Picture:  "+runjson.Text(paths[len(paths)-1])))
 		}
 	}
 	return strings.Join(lines, "\n")
-}
-
-// formatRow is one screen row as frostline_look.format_row prints it: `@e2 [button] "Get Started"`.
-func formatRow(raw any) string {
-	row, _ := raw.(map[string]any)
-	text := runjson.Text(row["desc"])
-	if label := runjson.Text(row["label"]); label != "" {
-		text = `"` + clipRunes(label, 40) + `"`
-	}
-	var tags []string
-	if runjson.Truthy(row["selected"]) {
-		tags = append(tags, "selected")
-	}
-	if checked, has := row["checked"]; has {
-		tags = append(tags, map[bool]string{true: "checked", false: "unchecked"}[runjson.Truthy(checked)])
-	}
-	if runjson.Truthy(row["heading"]) {
-		tags = append(tags, "heading")
-	}
-	if runjson.Truthy(row["keyboard"]) {
-		tags = append(tags, "keyboard")
-	}
-	if value := runjson.Text(row["value"]); value != "" {
-		tags = append(tags, "val="+pyRepr(clipRunes(value, 24)))
-	}
-	if placeholder := runjson.Text(row["placeholder"]); placeholder != "" {
-		tags = append(tags, "placeholder="+pyRepr(clipRunes(placeholder, 24)))
-	}
-	suffix := ""
-	if len(tags) > 0 {
-		suffix = "  [" + strings.Join(tags, ", ") + "]"
-	}
-	center, _ := row["c"].([]any)
-	x, y := 0.0, 0.0
-	if len(center) == 2 {
-		x, _ = runjson.Number(center[0])
-		y, _ = runjson.Number(center[1])
-	}
-	return fmt.Sprintf("  %-8s %-9s %-42s %s,%s%s", runjson.Text(row["ref"]), "["+runjson.Text(row["role"])+"]", text, runjson.G(x), runjson.G(y), suffix)
 }

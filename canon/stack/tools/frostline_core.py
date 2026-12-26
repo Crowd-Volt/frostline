@@ -297,7 +297,7 @@ NEXT_BY_KIND = {
     'device-failed': ERR.Step('status', ways=[ERR.Step('autopsy')], hint='is the app still up? Then repeat the call; autopsy says more when it fails again'),
     'disk': ERR.Step('doctor', hint='free disk space, then repeat the call: doctor lists what Frostline keeps'),
     'error': ERR.Step('autopsy'),
-    'expectation': ERR.Step('look', hint='the step before it did not do what the drive assumed: see what is on the screen now'),
+    'expectation': ERR.Step('look', hint='see what is on the screen now; what only comes later needs a longer timeout'),
     'flow-failed': ERR.Step('look', hint='the screen as the failing step left it'),
     'full': ERR.Step('device', 'list'),
     'gone': ERR.Step('autopsy', hint='autopsy says why the app exited; then start it again'),
@@ -8434,22 +8434,31 @@ def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[st
 
 
 def expectation_message(step: str | None, wanted: Sequence[str], timeout: float, unmet: Sequence[str],
-                        visible: Sequence[str], labels: Sequence[str], unread: str = '') -> str:
-    """what an unmet expectation wanted, what the screen had nearest to each missing label, and the screen itself"""
-    shown = []
-    for item in unmet:
+                        visible: Sequence[str], labels: Sequence[str], unread: str = '', scale: int = 1) -> str:
+    """what an unmet expectation wanted and what the screen says instead, each once, then the wait and the screen (Go's observe.Unmet)"""
+    alone = len(wanted) == 1
+    named = {'the screen changes': 'the screen to change', 'another screen (navigated)': 'another screen'}
+    expected = ' and '.join(item[8:] if item.startswith('visible ') else f'{item[5:]} to go' if item.startswith('gone ') else named.get(item, item)
+                            for item in wanted)
+
+    def instead(item: str) -> str:
         missing = next((v for v in visible if item == f'visible {v!r}'), None)
         if missing is not None:
-            near = closest_labels(missing, labels)
-            item += (f" (closest on screen: {', '.join(repr(n) for n in near)}{'; ' + unread if unread else ''})" if near else
-                     f' (not found, and {unread})' if unread else ' (nothing close on screen)')
-        elif item.startswith('gone ') and ' (not proven: ' not in item:
-            item += ' (still on screen)'
-        shown.append(item)
+            name = 'it' if alone else repr(missing)
+            if near := [n for n in closest_labels(missing, labels, len(labels) or 1) if 3 * len(n) >= len(missing)][:3]:
+                says = 'the screen says ' + ', '.join(map(repr, near))
+                return (says if alone else f'{name} is not there, {says}') + (f'; {unread}' if unread else '')
+            return f'{name} was not found, and {unread}' if unread else f'the screen has nothing like {name}'
+        if item.startswith('gone '):
+            name, unsure, why = item[5:].partition(' (not proven: ')
+            return f"nobody can say that {name} is gone: {why.removesuffix(')')}" if unsure else f"{'it' if alone else name} is still there"
+        return {'the screen changes': 'it did not', 'another screen (navigated)': 'it is the same screen'}.get(item, item)
+
+    found = ', ' + '; '.join([instead(unmet[0]), *unmet[1:]]) if alone and unmet else ': ' + '; '.join(map(instead, unmet))
     more = f' (+{len(labels) - 8} more)' if len(labels) > 8 else ''
     screen = ' | '.join(label[:60] for label in labels[:8]) + more if labels else 'no readable labels'
-    return (f"step {step!r}: expected {' and '.join(wanted)} within {timeout:g} s of app time; "
-            f"not met: {', '.join(shown)}. Screen shows: {screen}")
+    prefix = '' if step in (None, '', 'step', 'expect') else f'step {step!r}: '
+    return f"{prefix}expected {expected}{found}. Waited {timeout:g} s{' of app time' if scale > 1 else ''}. Screen shows: {screen}"
 
 
 def tree_diff(prev, cur):
@@ -10833,7 +10842,7 @@ class Expect:
             ev['forward_down'] = indicators
             unmet.extend(indicators)
         raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
-                                                      screen['labels'], unread),
+                                                      screen['labels'], unread, self.n),
             **({'truncated': True, 'next': unread_next(g)} if (g := next(
                 (g for g in self.gone if any(u.startswith(f'gone {g!r} (not proven: ') for u in unmet)), None)) is not None else {}),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,

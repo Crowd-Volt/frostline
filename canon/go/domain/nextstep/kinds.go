@@ -24,7 +24,7 @@ var byKind = map[string]Step{ //nolint:gochecknoglobals // a fixed table
 	"device-failed":     Frostline("status").Or(Frostline("autopsy")).Hint("is the app still up? Then repeat the call; autopsy says more when it fails again"),
 	"disk":              Frostline("doctor").Hint("free disk space, then repeat the call: doctor lists what Frostline keeps"),
 	"error":             Frostline("autopsy"),
-	"expectation":       Frostline("look").Hint("the step before it did not do what the drive assumed: see what is on the screen now"),
+	"expectation":       Frostline("look").Hint("see what is on the screen now; what only comes later needs a longer timeout"),
 	"flow-failed":       Frostline("look").Hint("the screen as the failing step left it"),
 	"full":              Frostline("device", "list"),
 	"gone":              Frostline("autopsy").Hint("autopsy says why the app exited; then start it again"),

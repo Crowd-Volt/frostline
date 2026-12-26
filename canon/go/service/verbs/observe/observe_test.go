@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -444,6 +445,27 @@ func TestWaitStableRefusesARegionThatLeavesNothingToWatch(t *testing.T) {
 	}
 }
 
+// How long the screen had stood still is asked of the phone at the end, and said whole, also when the wait was shorter. A phone that cannot
+// tell it (its clock runs at another rate) is not said to have moved, nor to have stood still.
+func TestAnUnmetExpectationSaysHowLongTheScreenStoodStill(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args, said string
+		age        time.Duration
+		stillAppS  float64
+	}{
+		{`{"visible":["Done"],"timeout":10}`, "Waited 10 s, for the last 4 s nothing on the screen moved.", 4 * time.Second, 4},
+		{`{"visible":["Done"],"timeout":0.5}`, "Waited 0.5 s, and nothing on the screen moved.", 12 * time.Second, 12},
+		{`{"visible":["Done"],"timeout":10}`, "Waited 10 s. ", 0, 0},
+	} {
+		got := serve(t, &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Home", 200, 100))}, age: c.age}, "expect", c.args)
+		field := fmt.Sprintf(`"still_app_ms":%d,`, int(c.stillAppS*1000))
+		if !strings.Contains(got.str("message"), c.said) || strings.Contains(got.stdout, `"still_app_ms"`) != (c.age != 0) || c.age != 0 && !strings.Contains(got.stdout, field) {
+			t.Errorf("%s after %v: %s", c.args, c.age, got.stdout)
+		}
+	}
+}
+
 func TestExpectNamesTheClosestLabelsAndKeepsEvidence(t *testing.T) {
 	t.Parallel()
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Settings", 200, 100), on(2, "General", 200, 300))}}
@@ -451,8 +473,8 @@ func TestExpectNamesTheClosestLabelsAndKeepsEvidence(t *testing.T) {
 	if got.str("error") != "expectation" || got.code != 16 || got.str("first_unmet") != "visible 'Genral'" {
 		t.Fatalf("answer %s", got.stdout)
 	}
-	if !strings.Contains(got.str("message"), "step 'open general': expected visible 'Genral' within 1 s of app time") ||
-		!strings.Contains(got.str("message"), "(closest on screen: 'General')") {
+	if got.str("message") != "step 'open general': expected 'Genral', the screen says 'General'. Waited 1 s. Screen shows: Settings | General" ||
+		!slices.Equal(got.list("closest"), []string{"General"}) {
 		t.Errorf("message %q", got.str("message"))
 	}
 	if got.str("image_reason") != "failed-expectation" || !strings.HasSuffix(got.str("screenshot"), "-open_general.png") ||
@@ -568,7 +590,7 @@ func TestALabelThatIsNotFoundInAPartOfTheScreen(t *testing.T) {
 		{"wait-for", `{"label":"Done","timeout":3}`, "no visible node labelled 'Done' after 3.0 s" + slow, `frostline wait Done --timeout 40`},
 		{"wait-for", `{"label":"Done","timeout":0}`, "no visible node labelled 'Done'" + slow, `frostline wait Done --timeout 40`},
 		{"expect", `{"visible":["9:41","Done"],"timeout":1}`,
-			"visible 'Done' (not found, and part of the app was not read: it answered too slowly)", `frostline wait Done --timeout 40`},
+			"expected '9:41' and 'Done': 'Done' was not found, and part of the app was not read: it answered too slowly. Waited 1 s.", `frostline wait Done --timeout 40`},
 	} {
 		got := serve(t, screen(part), tc.verb, tc.args)
 		if got.flag("ok") || !strings.Contains(got.str("message"), tc.message) || !strings.HasPrefix(got.str("next"), tc.next) || !got.flag("truncated") {
@@ -603,9 +625,9 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 		verb, args, message, next string
 		screen                    ports.Screen
 	}{
-		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `gone 'Load "x"' (not proven: ` + slow + "). Screen shows", `frostline expect --gone 'Load "x"' --timeout 40`, part},
+		{"expect", `{"gone":["Load \"x\""],"timeout":1}`, `expected 'Load "x"' to go, nobody can say that 'Load "x"' is gone: ` + slow + ". Waited 1 s. Screen shows", `frostline expect --gone 'Load "x"' --timeout 40`, part},
 		{"wait-for", `{"label":"Loading","gone":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + slow, `frostline wait Loading --gone --timeout 40`, part},
-		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "gone 'Loading' (not proven: " + big + ")", "frostline look --out frostline-screen.png", long},
+		{"expect", `{"gone":["Loading"],"contains":true,"timeout":1}`, "nobody can say that 'Loading' is gone: " + big, "frostline look --out frostline-screen.png", long},
 		{"wait-for", `{"label":"Loading","gone":true,"contains":true,"timeout":3}`, "cannot say that 'Loading' is gone after 3.0 s; " + big, "frostline look --out frostline-screen.png", long},
 	} {
 		got := serve(t, reads(tc.screen), tc.verb, tc.args)
@@ -629,7 +651,7 @@ func TestGoneNeedsTheWholeScreen(t *testing.T) {
 	}
 	// --allow-unread does not hide a label that is there.
 	for verb, args := range map[string]string{"expect": `{"gone":["9:41"],"allow_unread":true,"timeout":1}`, "wait-for": `{"label":"9:41","gone":true,"allow_unread":true,"timeout":1}`} {
-		if got := serve(t, reads(part), verb, args); got.flag("ok") || !strings.Contains(got.str("message"), "still on screen") {
+		if got := serve(t, reads(part), verb, args); got.flag("ok") || !strings.Contains(strings.Replace(got.str("message"), "it is still there", "still on screen", 1), "still on screen") {
 			t.Errorf("%s: %s", verb, got.stdout)
 		}
 	}

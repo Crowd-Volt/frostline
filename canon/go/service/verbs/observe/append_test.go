@@ -74,9 +74,9 @@ func TestAWaitEndsWithTheApp(t *testing.T) {
 		"wait LABEL --gone": {verb: "wait-for", args: `{"label":"Home","gone":true,"timeout":10}`, class: "timeout", code: 5, end: leftByItself(),
 			words: "nothing of it is on the screen any more, 'Home' neither"},
 		"expect --visible": {verb: "expect", args: `{"visible":["Done"],"timeout":10}`, class: "expectation", code: 16, end: leftByItself(),
-			words: "expected visible 'Done'; the app ended (exit status 0) after "},
+			words: "expected 'Done'; the app ended (exit status 0) after "},
 		"expect --gone": {verb: "expect", args: `{"gone":["Home"],"timeout":10}`, class: "expectation", code: 16, end: leftByItself(),
-			words: "expected gone 'Home'; the app ended (exit status 0) after "},
+			words: "expected 'Home' to go; the app ended (exit status 0) after "},
 	} {
 		for when, ends := range map[string]int{"while it waits": seen, "before it": before} {
 			t.Run(name+", "+when, func(t *testing.T) {
@@ -121,7 +121,7 @@ func TestExpectChangeEndsWithTheApp(t *testing.T) {
 	o := &fakeObserver{clock: &fakeClock{now: time.Unix(1000, 0)}, screens: []ports.Screen{screenOf()}}
 	o.life.Finish(leftByItself())
 	got := serve(t, o, "expect", `{"change":true,"timeout":10}`)
-	if got.str("error") != "expectation" || got.code != 16 || !strings.Contains(got.str("message"), "expected the screen changes; the app has ended (exit status 0)") ||
+	if got.str("error") != "expectation" || got.code != 16 || !strings.Contains(got.str("message"), "expected the screen to change; the app has ended (exit status 0)") ||
 		o.clock.now.Sub(time.Unix(1000, 0)) > time.Second {
 		t.Fatalf("after %v: %s", o.clock.now.Sub(time.Unix(1000, 0)), got.stdout)
 	}
@@ -147,7 +147,7 @@ func TestExpectNavigatedEndsWithTheApp(t *testing.T) {
 			}
 			got := serveOn(t, o, o.fakeObserver, "expect", `{"navigated":true,"timeout":10}`)
 			if got.str("error") != tc.class || got.code != tc.code || got.str("why") != "app-exited" ||
-				!strings.Contains(got.str("message"), "expected another screen (navigated); "+tc.words) {
+				!strings.Contains(got.str("message"), "expected another screen; "+tc.words) {
 				t.Errorf("exit %d: %s", got.code, got.stdout)
 			}
 			if took := o.clock.now.Sub(time.Unix(1000, 0)); took > 1500*time.Millisecond {

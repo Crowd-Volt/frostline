@@ -292,7 +292,7 @@
  ],
  "code_mode": {
   "surface": {
-   "saved_check_lifecycle": "In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
+   "saved_check_lifecycle": "In a saved check, the app already runs: omit d.up and d.down, and begin with d.relaunch().",
    "several_devices": "Several devices: d.all([d, d.on(\"b\")]).tap(\"Sign in\") taps each at once; fl.each(devices, (d, args) => { ... }) runs a script per device in parallel; d.fork() copies the app data to a new device.",
    "two_builds": "What did a change do? review.flow(\"Buy\", {before, after, meant}, (d) => { ... }) plays both builds.",
    "helper_keywords": {
@@ -524,7 +524,7 @@
     "Keep a check: save it as a file in the folder you were started in (checks/NAME.ts) and run that file, not a copy of it.",
     "  MCP: execute({file: \"checks/signin.ts\"})   CLI: frostline run checks/signin.ts   CI: frostline up App && frostline run checks/signin.ts",
     "The file's text is sent (up to 64 KiB); the Frostline machine never opens a path on your machine. Only files inside the folder you were started in, or one the person opened (frostline mcp install --folder DIR), are read, never through .git, .ssh and the like.",
-    "A check passes when its run is ok. In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
+    "A check passes when its run is ok. In a saved check, the app under test is already running: omit d.up and d.down. A check that has to begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app keeps a login; without it, a second run goes on where the first one ended.",
     "  d.tap({label: \"Sign in\"}); d.wait({label: \"Signed in as demo\", timeout: 20});   // a wait that times out fails the check",
     "Maestro flows (.yaml) run the same way and need their header: appId: <bundle id>, then a --- line."
    ]
@@ -17328,7 +17328,7 @@
    ],
    "cli": {
     "prog": "frostline run",
-    "description": "In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.",
+    "description": "In a saved check, the app under test is already running: omit d.up and d.down. A check that has to begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app keeps a login; without it, a second run goes on where the first one ended.",
     "epilog": "examples:\n  frostline run show --json            the last run of this device\n  frostline run list\n  frostline run checks/look.ts\n  frostline run - --timeout 600 --out-tokens 6000 < long-check.ts",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",

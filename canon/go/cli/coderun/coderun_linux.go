@@ -160,9 +160,12 @@ type printer struct{ c *Call }
 
 func (p printer) result(out map[string]any) {
 	if p.c.JSON {
-		_, _ = fmt.Fprintln(p.c.Stdout, string(runjson.Encode(out)))
+		_, _ = fmt.Fprintln(p.c.Stdout, string(run.EncodeAnswer(out)))
 	} else {
 		_, _ = fmt.Fprintln(p.c.Stdout, run.FormatHuman(out))
+		for _, line := range saidIn(out).Lines() {
+			_, _ = fmt.Fprintln(p.c.Stdout, run.DisplaySafe(line))
+		}
 	}
 }
 
@@ -173,7 +176,7 @@ func (p printer) refusal(out map[string]any) {
 		_, _ = fmt.Fprintln(p.c.Stderr, line)
 	}
 	if p.c.JSON {
-		_, _ = fmt.Fprintln(p.c.Stdout, string(runjson.Encode(out)))
+		_, _ = fmt.Fprintln(p.c.Stdout, string(run.EncodeAnswer(out)))
 	}
 }
 

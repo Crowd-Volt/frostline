@@ -1761,7 +1761,9 @@ Flags
 ```text
 Run a script, or show runs
 
-In a saved check, the app under test is already running: omit d.up, d.down and d.relaunch.
+In a saved check, the app under test is already running: omit d.up and d.down. A check that has to
+begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app
+keeps a login; without it, a second run goes on where the first one ended.
 
 Usage
   frostline run [flags] [ACTION] [NAME]

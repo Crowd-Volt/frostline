@@ -216,8 +216,8 @@ func TestHardTheFailureLookupIsChargedToTheCallBudget(t *testing.T) {
 	}}
 	b := hdBroker(t, failing, BrokerOptions{MaxCalls: 10})
 	hdHandle(t, b, `{"op": "tap", "args": {"label": "x"}}`)
-	if calls := b.Outcome().Calls; calls != 2 { // the call and the look it triggered
-		t.Fatalf("calls %d, want 2: %q", calls, failing.made())
+	if b.calls != 2 || b.Outcome().Calls != 1 { // the call and the look it triggered; the script made one
+		t.Fatalf("charged %d, told %d, want 2 and 1: %q", b.calls, b.Outcome().Calls, failing.made())
 	}
 }
 

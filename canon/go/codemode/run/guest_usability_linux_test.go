@@ -693,7 +693,7 @@ func TestGuestUsabilityResultCaughtMissGoesOnUncaughtFailsWithEvidence(t *testin
 	}
 	failed := runGuest(t, `d.tap("Definitely Not Here 123")`, newDevice(map[string]guestReply{"tap-label": missReply(), "look": screen}), nil).result(t, nil)
 	call, _ := failed["failed_call"].(map[string]any)
-	if failed["ok"] != false || failed["error"] != "not-found" || call["verb"] != "tap" || !jsonEqual(t, failed["rows"], []any{runjson.Object{"label": "Home"}}) {
+	if failed["ok"] != false || failed["error"] != "not-found" || call["verb"] != "tap" || !jsonEqual(t, failed["screen"], runjson.Object{"labels": []any{"Home"}}) {
 		t.Fatalf("failed %v", failed)
 	}
 	device := newDevice(map[string]guestReply{"tap-label": runjson.Object{"ok": false, "error": "timeout", "message": "lost"}})
