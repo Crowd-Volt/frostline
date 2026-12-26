@@ -139,7 +139,8 @@ step that must tell them apart reads `--json`: `error` is `unsupported` and `uns
 `frostline device list --json` marks internal runtime devices (such as a background shared-cache build) with
 `"internal": true`; every user device has `false`. An unclaimed warm-pool standby has `"standby": true` in every live state
 (also `booting` and `launching`, before its state reads `standby`); other rows have no `standby` field. `live` counts standbys
-too, so a CI step that waits for an idle box leaves out the rows with `standby: true`.
+too, so a CI step that waits for an idle box leaves out the rows with `standby: true`. The device of a running test has
+`"test": true`; other rows have no `test` field.
 
 A hosted run takes a device. With no `--device`, it runs on the default device, or on a device of its own (`t1`, `t2`, ...)
 when any other session is live.
