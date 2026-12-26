@@ -164,11 +164,11 @@ func TestAFullDiskSaysHowMuchIsMissingAndWhoMakesTheRoom(t *testing.T) {
 	const said = "the box is short of disk: 8.6 GB is free, this call and the others in progress need 1.6 GB and 10.7 GB must stay free after them, " +
 		"so 5.4 GB more has to be free"
 	const next = "frostline gc --free-to 14   (on the box itself: lists what can go and how much it frees; its last line is the command that deletes it)"
-	if refused == nil || refused.What != said || refused.Next != next || refused.Free != 8*gb || refused.Want != 11*gb+gb/2 {
+	if refused == nil || refused.What != said || refused.Next != next || refused.Free != 8*gb || refused.Want != 11*gb+gb/2 || refused.Admin {
 		t.Fatalf("alone on the box: %+v", refused)
 	}
 	limits.Team = true
-	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.What != said || refused.Next != AdminDiskNext || refused.Want != 0 {
+	if refused = Judge(use, limits, nil, ErrNoRoom); refused == nil || refused.What != said || refused.Next != AdminDiskNext || refused.Want != 11*gb+gb/2 || !refused.Admin {
 		t.Fatalf("on a team box: %+v", refused)
 	}
 	use.Free = Usage{Bytes: 100 * gb, Inodes: 55}

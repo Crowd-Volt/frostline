@@ -17,9 +17,11 @@ var ErrNoRoom = errors.New("no room to unpack the archive")
 type Refusal struct {
 	Cause      error
 	What, Next string
-	// Free and Want are the volume's free bytes and how many the call asks to find free, set only when the disk is what is short
-	// and the caller can make room on it (on a box of several accounts an admin does). What can go is not known here.
+	// Why is what can go from a disk that is too full. Judge does not know it: whoever asks the runtime sets it.
+	Why string
+	// Free and Want are the volume's free bytes and how many the call asks to find free, set only when the disk is what is short.
 	Free, Want uint64
+	Admin      bool // the room on the disk is an admin's to make (a box of several accounts)
 	Removes    bool // Next removes recordings: no advice for the stop of one
 }
 
@@ -194,11 +196,11 @@ func Judge(u *Use, l *Limits, saved func() []SavedStore, cause error) *Refusal {
 		need := peak.Bytes + peak.Beside
 		want := need + l.Floor.Bytes
 		gb := func(n uint64) float64 { return float64(n) / 1e9 }
-		refused := &Refusal{Cause: cause, Next: AdminDiskNext, What: fmt.Sprintf(
+		refused := &Refusal{Cause: cause, Next: AdminDiskNext, Free: u.Free.Bytes, Want: want, Admin: l.Team, What: fmt.Sprintf(
 			"the box is short of disk: %.1f GB is free, this call and the others in progress need %.1f GB and %.1f GB must stay free after them, so %.1f GB more has to be free",
 			gb(u.Free.Bytes), max(0.1, gb(need)), gb(l.Floor.Bytes), float64(freeTo(want))-gb(u.Free.Bytes))}
 		if !l.Team {
-			refused.Next, refused.Free, refused.Want = DiskNext(want), u.Free.Bytes, want
+			refused.Next = DiskNext(want)
 		}
 		return refused
 	case diskFiles:

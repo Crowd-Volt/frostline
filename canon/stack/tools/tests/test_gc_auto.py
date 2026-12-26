@@ -416,6 +416,18 @@ class RunnerLock(Box):
         self.assertTrue(d.exists())
         self.assertEqual(out["running_records"], 1)
 
+    def test_the_list_a_person_asks_for_leaves_a_live_runners_record_too(self) -> None:
+        """`gc` and `gc --free-to N`, for a phone that runs and whose session does not name this record"""
+        live = self.record(self.lr, "live", 200, size=MIB, finished=True)
+        done = self.record(self.lr, "done", 200, size=MIB, finished=True)
+        self.runner(live)
+        for need in (0, 10 * MIB):
+            pl = GC.plan(
+                self.runs, self.lr, [], set(), 72, 0, self.now, need_bytes=need
+            )
+            self.assertEqual([x["path"] for x in pl["remove"]], [str(done)])
+            self.assertEqual(pl["kept"]["in_use"], [str(live)])
+
     def test_a_killed_runners_record_is_finished_and_goes(self) -> None:
         d = self.record(
             self.lr, "killed", 5, size=MIB, finished=False
@@ -1236,7 +1248,55 @@ class Pass(Box):
         fd = os.open(self.root / "gc-auto.lock", os.O_WRONLY | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
-        self.assertEqual(self.auto()["skipped"], "another pass is running")
+        with mock.patch.object(GC.time, "sleep") as waits:
+            self.assertEqual(self.auto()["skipped"], "another pass is running")
+        waits.assert_not_called()
+
+    def joined(self, held_s: float, stamped: bool) -> tuple[dict, float, list[float]]:
+        """a pass with JOIN and 5 s, beside one that holds the lock for HELD_S -> (its answer, when it ended, the T_END it worked with)"""
+        stamp, at = self.root / GC.AUTO_STAMP, [0.0]
+        stamp.unlink(missing_ok=True)
+
+        def sleep(s: float) -> None:
+            at[0] += s
+            if at[0] >= held_s:
+                if stamped:
+                    stamp.write_text(json.dumps({"t": self.now}))
+                fcntl.flock(other, fcntl.LOCK_UN)
+
+        with (
+            open(self.root / "gc-auto.lock", "w") as other,
+            mock.patch.object(GC.time, "sleep", sleep),
+            mock.patch.object(GC, "trim_spills", return_value=[]) as trims,
+        ):
+            fcntl.flock(other, fcntl.LOCK_EX)
+            out = GC.auto(
+                self.root,
+                self.runs,
+                self.lr,
+                [],
+                [],
+                set(),
+                env={},
+                now=self.now,
+                budget_s=5.0,
+                clock=lambda: at[0],
+                join=True,
+            )
+        return out, at[0], [c.args[4] for c in trims.call_args_list]
+
+    def test_a_call_without_room_waits_for_the_pass_that_runs(self) -> None:
+        """within its own budget, and the wait counts to it: what it does itself ends when it would have ended alone"""
+        for held_s, stamped, said in (
+            (3, False, None),  # that pass ended without a word: this one runs
+            (3, True, "ran 0 s ago"),
+            (99, False, "another pass is running"),
+        ):
+            with self.subTest(held_s=held_s, stamped=stamped):
+                out, ended, worked_to = self.joined(held_s, stamped)
+                self.assertEqual((out["ran"], out.get("skipped")), (not said, said))
+                self.assertAlmostEqual(ended, min(held_s, 5.0), delta=0.06)
+                self.assertEqual(worked_to, [] if said else [5.0])
 
     def test_a_failure_inside_the_pass_is_reported_not_raised(self) -> None:
         with mock.patch.object(GC, "trim_spills", side_effect=RuntimeError("boom")):
@@ -1616,7 +1676,7 @@ class Wiring(unittest.TestCase):
         self,
     ) -> None:
         gc, popen = self.preflight([5.0, 50.0])
-        gc.assert_called_once_with(budget_s=5.0)
+        gc.assert_called_once_with(budget_s=5.0, join=True)
         popen.assert_not_called()
         self.assertEqual(self.free_after, 50.0)
 
@@ -1719,7 +1779,9 @@ class Wiring(unittest.TestCase):
         with mock.patch.object(GC, "auto", return_value={"ran": True}) as auto:
             with mock.patch.object(F, "stored_sessions", return_value={}):
                 self.assertEqual(F.auto_gc(budget_s=5.0), {"ran": True})
-        args, kw = auto.call_args
+                F.auto_gc(join=True)
+        self.assertEqual([c.kwargs["join"] for c in auto.call_args_list], [False, True])
+        args, kw = auto.call_args_list[0]
         self.assertEqual((args[0], args[1]), (F.R, F.RUNS))
         self.assertEqual(kw["budget_s"], 5.0)
 

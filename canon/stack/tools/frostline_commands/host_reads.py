@@ -111,14 +111,34 @@ def _threads(H: Host, seconds: float) -> Result:
 
 
 def _way_out_request(spec: dict[str, Any], H: Host) -> Result:
-    """`state.way-out`: what of Frostline's can go from a disk that is too full for a call, and the step that makes the room (only looks)."""
+    """`state.way-out`: the way out of a disk that is too full for a call. Old records go first, exactly as for a launch below its disk
+    floor (preflight): the same pass with the same limits, or the one that runs already, waited for. The disk is measured again whoever
+    cleared it: room that came meanwhile is the call's as well. Then what else can go, and the step that makes the room."""
     sizes = []
     for size in (spec.get("free_gb"), spec.get("want_gb")):
         if isinstance(size, bool) or not isinstance(size, (int, float)):
             raise H.Fail("usage", "state.way-out names two sizes in GB")
         sizes.append(float(size))
-    why, step = H._way_out(*sizes)
-    return {"why": why, "next": step}
+    was, want = sizes
+    cleared = _cleared(H.auto_gc(budget_s=5.0, join=True))
+    free = H._state_free_gb()
+    if not cleared and (free - was >= 0.05 or was < want <= free):
+        cleared = f"what another clean-up took ({free - was:.1f} GB)"
+    why, step = H._way_out(free, want)
+    return {"cleared": cleared, "why": why, "next": step}
+
+
+def _cleared(done: dict[str, Any]) -> str:
+    """what a pass over the old records took, in words; "" when it made no room"""
+    records, freed = done.get("removed_count") or 0, done.get("freed_bytes") or 0
+    sessions = (done.get("session_data") or {}).get("removed_count") or 0
+    parts = []
+    if freed or records:
+        what = f"{records} old run and launch records" if records else "old logs"
+        parts.append(f"{what} ({freed / 1e9:.1f} GB)")
+    if sessions:
+        parts.append(f"the saved data of {sessions} ended agent sessions")
+    return " and ".join(parts)
 
 
 def _doctor_request(spec: dict[str, Any], H: Host) -> Result:

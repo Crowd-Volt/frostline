@@ -442,8 +442,15 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return refuse(f), nil
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
+	tell := func(r ports.Report) map[string]any {
+		answer := saved.tell(plain(r))
+		if filed != nil {
+			tellCleared(answer, filed.Cleared)
+		}
+		return answer
+	}
 	if begun.Done != nil {
-		answer := saved.tell(plain(begun.Done))
+		answer := tell(begun.Done)
 		if f := wrongApp(answer, gave); f != nil {
 			return h.refuseLaunch(c, "up", started, f), nil
 		}
@@ -495,7 +502,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	answer := saved.tell(plain(finished))
+	answer := tell(finished)
 	if f := wrongApp(answer, gave); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
@@ -808,13 +815,14 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, nil)
+	cleared := "" // the old records that went to make room for the folder
 	if c.InputFile != nil {
 		upload := ports.BootSpec{App: args.App, Runtime: h.runningOn(ctx, tgt.Device)}
 		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
 		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
-		spec.AppPath, spec.AppBuild = filed.Path, filed.Build
+		spec.AppPath, spec.AppBuild, cleared = filed.Path, filed.Build, filed.Cleared
 		defer letGo(filed)
 	}
 	var sessions DownSessions
@@ -841,7 +849,9 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	if h.Add != nil {
 		h.stampLaunch(ctx, h.Add.Store, cmp.Or(tgt.Device, soloKey), "", spec.AppPath)
 	}
-	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, plain(res)), relaunchLines)
+	answer := plain(res)
+	tellCleared(answer, cleared)
+	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, answer), relaunchLines)
 }
 
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
@@ -900,7 +910,7 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
 	noRoom := func(err error) *service.Failure {
-		refused := h.noRoom(ctx, c, err)
+		refused := stageRoomRefusal(err)
 		said := map[string]any{"next": refused.Next}
 		if refused.Why != "" {
 			said["why"] = refused.Why
@@ -921,6 +931,11 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, uploadFailure(err)
 	}
 	defer func() { _ = staged.Close() }()
+	defer func() {
+		if filed != nil {
+			filed.Cleared = held.cleared
+		}
+	}()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
 		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), ""); refusal != nil { // for a later iOS than this launch's
 			letGo(same)

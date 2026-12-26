@@ -305,7 +305,7 @@ def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, ke
             age_h = (now - mt) / 3600.0
             if is_pinned(p, pin_names):
                 kept['pinned'].append(str(p))
-            elif str(p) in protected or str(p.resolve()) in protected:
+            elif str(p) in protected or str(p.resolve()) in protected or (kind == 'launch' and _runner_holds(p)):
                 kept['in_use'].append(str(p))
             elif spared < keep:
                 spared += 1
@@ -985,11 +985,12 @@ def put_off(state_dir: str | os.PathLike, why: str) -> None:
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
          clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = (),
-         icon_sets: str | os.PathLike | None = None) -> dict:
+         icon_sets: str | os.PathLike | None = None, join: bool = False) -> dict:
     """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
     then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
     and never raises: a record it cannot remove is reported and left. BUDGET_S bounds measuring and deleting together: what it did not
-    get to waits for the next pass (a minute later). -> {ran, spills, removed, refused, freed_bytes, deferred_count, ...}"""
+    get to waits for the next pass (a minute later). JOIN: a pass that runs already is waited for, within BUDGET_S: the caller has no room
+    and measures again afterwards. -> {ran, spills, removed, refused, freed_bytes, deferred_count, ...}"""
     cfg = auto_settings(env)
     if cfg['off']:
         return {'ran': False, 'skipped': 'FROSTLINE_GC_AUTO=0'}
@@ -1000,16 +1001,20 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
     except OSError as e:
         return {'ran': False, 'skipped': 'no lock: %s' % (e.strerror or e)}
     try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return {'ran': False, 'skipped': 'another pass is running'}
+        t_end = clock() + budget_s
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not join or clock() >= t_end:
+                    return {'ran': False, 'skipped': 'another pass is running'}
+                time.sleep(0.05)
         last, more = _stamp(state_dir)
         wait = AUTO_MORE_EVERY_S if more else cfg['every_s']   # a pass that left work behind is followed by one soon
         if not force and 0 <= now - last < wait:
             return {'ran': False, 'skipped': f'ran {int(now - last)} s ago'}
         more = False   # set again below only when this pass stops with work left
-        t_end = clock() + budget_s
         launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
         out: dict = {'ran': True,
                      'rule': {'older_than_h': cfg['older_than_h'], 'keep': cfg['keep'], 'max_gb': round(cfg['max_bytes'] / 1e9, 2)}}

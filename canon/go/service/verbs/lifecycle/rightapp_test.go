@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -58,8 +59,8 @@ func folderArgs(t *testing.T, verb, raw string) service.Args {
 }
 
 // folderLaunch calls verb with the caller's folder /x/Probe.app, and answers the exit, the answer and the builds the launches were
-// given. LOST: the registry could not keep the build that was filed for it.
-func folderLaunch(t *testing.T, verb string, lost bool, runs string) (code int, answer map[string]any, given []string) {
+// given. LOST: the registry could not keep the build that was filed for it. MORE changes the registry side before the call.
+func folderLaunch(t *testing.T, verb string, lost bool, runs string, more ...func(*Add)) (code int, answer map[string]any, given []string) {
 	t.Helper()
 	input, err := os.Create(t.TempDir() + "/in")
 	if err != nil {
@@ -69,6 +70,11 @@ func folderLaunch(t *testing.T, verb string, lost bool, runs string) (code int, 
 	store := &oneName{fakeStore: &fakeStore{}}
 	add := (&addHarness{store: store.fakeStore}).handler()
 	add.Store = store
+	for _, change := range more {
+		change(add)
+	}
+	verb, later := strings.CutSuffix(verb, " in two steps") // the launch begins, and its answer comes from Settle
+	var begun ports.Report
 	launch := func(path, build string) (ports.Report, error) {
 		if path != "/state/apps/Probe.app" {
 			t.Errorf("launched %q", path)
@@ -97,7 +103,14 @@ func folderLaunch(t *testing.T, verb string, lost bool, runs string) (code int, 
 				t.Errorf("a launch without its secrets: %v", spec.Secrets)
 			}
 			done, refused := launch(spec.AppPath, spec.AppBuild)
+			if later && refused == nil {
+				begun = done
+				return ports.Launch{Device: "d1", Session: "s1"}, nil
+			}
 			return ports.Launch{Done: done}, refused
+		},
+		SettleFn: func(ports.RunAs, *ports.BootSpec, *ports.Launch, ports.Observed) (ports.Report, error) {
+			return begun, nil
 		},
 		RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
 			return launch(spec.AppPath, spec.AppBuild)
@@ -106,7 +119,7 @@ func folderLaunch(t *testing.T, verb string, lost bool, runs string) (code int, 
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: member}, Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON,
 		InputFile: input, InputKind: wire.FDInDir, Args: folderArgs(t, verb, `{"app":"/x/Probe.app"}`), LaunchSecrets: map[string]string{"tok": "s"}}
-	handle := (&Up{Runtime: runtime, Add: add}).Handle
+	handle := (&Up{Runtime: runtime, Add: add, Sessions: emptySessions{}}).Handle
 	if verb == "relaunch" {
 		handle = (&Relaunch{Runtime: runtime, Add: add}).Handle
 	}
@@ -136,6 +149,32 @@ func TestALaunchOfAFolderStartsThatFolderOrNothing(t *testing.T) {
 		}
 		if code != service.ExitFor("busy") || o["ok"] != false || o["error"] != "busy" || o[replacedField] != "dev.test.other" || len(given) != 1 {
 			t.Errorf("%s whose build is gone: exit %d, %v, given %v", verb, code, o, given)
+		}
+	}
+}
+
+// Old records that went to make room for the folder are named in the launch's own answer.
+func TestALaunchSaysWhatWentForItsRoom(t *testing.T) {
+	const own, went = "dev.test.probe", "2 old records (0.5 GB)"
+	for _, verb := range []string{"up", "up in two steps", "relaunch"} {
+		full := func(add *Add) {
+			reserve, asked := add.Budget.Reserve, false
+			add.Budget.Reserve = func(ctx context.Context, account string, uid uint32, size int64, entries int) (uint64, error) {
+				if !asked {
+					return 0, &ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}
+				}
+				return reserve(ctx, account, uid, size, entries)
+			}
+			add.State = &fake.Runtime{WayOutFn: func(ports.RunAs, uint64, uint64) (ports.WayOut, error) {
+				asked = true
+				return ports.WayOut{Cleared: went}, nil
+			}}
+		}
+		if code, o, _ := folderLaunch(t, verb, false, own, full); code != 0 || o["ok"] != true || o["cleared"] != went {
+			t.Errorf("%s on a full disk: exit %d, %v", verb, code, o)
+		}
+		if code, o, _ := folderLaunch(t, verb, false, own); code != 0 || o["cleared"] != nil {
+			t.Errorf("%s with room: exit %d, %v", verb, code, o)
 		}
 	}
 }

@@ -2837,11 +2837,11 @@ def _bg_release_if_due():
 SERVICES_LEARNED_OLD = ('services-learned.json', 'services-learned-2.json')
 
 
-def auto_gc(budget_s=20.0, force=False):
+def auto_gc(budget_s=20.0, force=False, join: bool = False):
     """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
     the oldest records past 4 GiB, and the saved data of ended agent sessions and proofs. At most once in 10 minutes, never on a caller's path: a
     detached job the core starts when one is due after a launch or a stop, and no phone starts beside it (`_cache-kick --retention`, ports.JobRetention); in a
-    launch's preflight only when the state disk is below its floor. Never raises.
+    launch's preflight only when the state disk is below its floor. JOIN: such a caller waits for a pass that runs already, within its budget. Never raises.
     Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
     try:
         for old in SERVICES_LEARNED_OLD:   # one that cannot go holds no pass back
@@ -2862,7 +2862,7 @@ def auto_gc(budget_s=20.0, force=False):
             if alive or GC.keeps_data(k, s, pins):
                 devices.add(k.rsplit('@', 1)[-1])   # as a saved-data key names it
         return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, pins, budget_s=budget_s, force=force, appdata_root=APP_DATA, live_devices=devices,
-                       icon_sets=CFG.protected / 'icon-sets')
+                       icon_sets=CFG.protected / 'icon-sets', join=join)
     except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
         return {'ran': False, 'error': repr(e)[:200]}
 
@@ -2887,8 +2887,8 @@ def preflight():
     free_gb = _state_free_gb()
     need = FC.min_free_gb(CFG)
     if free_gb < need:   # a box at its floor gets its old records back before the launch is refused: only then in process
-        auto_gc(budget_s=5.0)
-        free_gb = _state_free_gb()
+        auto_gc(budget_s=5.0, join=True)
+        free_gb = _state_free_gb()   # whoever cleared it
     if free_gb < need or (not INSTALLED and os.statvfs('/').f_bavail * os.statvfs('/').f_frsize / 1e9 < 50):
         why, way = _way_out(free_gb, need)
         raise Fail('disk', f'{R} has {free_gb:.1f} GB free; a launch asks to find {need:g} GB free', why=why, next=way)

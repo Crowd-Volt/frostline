@@ -77,7 +77,9 @@ type AppAdded struct {
 	// Build names the filed build itself. Another may be filed at Path at any moment, so a launch that copies the app later is
 	// given Build too: it copies that one or refuses.
 	Build string
-	Bytes int64
+	// Cleared names the old records that went first because the disk was too full for the app ("": none).
+	Cleared string
+	Bytes   int64
 	// Shared is how many of Bytes are files another app of the account already held, the same bytes, now shared with it (hard links).
 	Shared int64
 }
