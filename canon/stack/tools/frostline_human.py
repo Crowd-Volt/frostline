@@ -127,11 +127,14 @@ def connect_host():
     return socket.gethostname()
 
 
-def runtime_layer(cfg):
+def runtime_layer(cfg, runtime: str | None = None):
+    """The sealed files of the default runtime, or of the one this state derived beside it under the setup key RUNTIME; never another's."""
     try:
         m = json.loads((cfg.state / 'machine.json').read_text())
-        return Path(m['runtime_base']['path'])
+        return Path((m['runtimes'][runtime] if runtime else m)['runtime_base']['path'])
     except (OSError, ValueError, KeyError):
+        if runtime:
+            return None
         try:
             key = _runtimes().default_setup_key()
         except SystemExit:
@@ -187,6 +190,8 @@ def app_info(path):
 
 RECIPE_GATED: bool = False
 FILED_BUILD: str = ''   # the build the core filed for this launch (app_build, lifecycle.serve): what stage_app copies, or nothing
+OWN_COPY: tuple[str, str] | None = None   # the copy (folder, its receipt's sha256) of the build another launch runs, when this one
+#                                         starts that very build (app_copy, app_receipt): a fork, a device that starts again
 RECIPE_READ_ONLY: bool = False   # a script's or an agent's up replays the person's recipe and never replaces it (SEC-2758 O4): the
 #                                  core's launch request says so (recipe_read_only, lifecycle.serve)
 
@@ -232,25 +237,25 @@ def norm(s):
     return re.sub(r'[^0-9a-z]+', '', s.casefold())
 
 
-def resolve_app(cfg, name, *, check_path=None):
+def resolve_app(cfg, name, *, check_path=None, runtime: str | None = None):
     """Resolve a literal .app or a registry name. Check filesystem results at the point they are selected."""
     p = Path(name).expanduser()
     if p.suffix == '.app' and p.is_dir():
         path = str(p.resolve())
         return check_path(path) if check_path is not None else path
-    return resolve_registry_app(cfg, name)
+    return resolve_registry_app(cfg, name, runtime)
 
 
-def resolve_registry_app(cfg, name):
+def resolve_registry_app(cfg, name, runtime: str | None = None):
     """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
     the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
-    returns came from the file system."""
+    returns came from the file system. RUNTIME is the setup key of an iOS runtime other than the default: then its own Settings app."""
     system_app = {
         'settings': SETTINGS_APP, 'preferences': SETTINGS_APP, 'iossettings': SETTINGS_APP,
         'safari': SAFARI_APP,
     }.get(norm(name))
     if system_app is not None:
-        layer = runtime_layer(cfg)
+        layer = runtime_layer(cfg, runtime)
         if layer and (layer / 'RuntimeRoot' / system_app / 'Info.plist').is_file():
             return str(layer / 'RuntimeRoot' / system_app)
         return None
@@ -355,7 +360,6 @@ RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 # recipe is read without them, and the next `up` writes it back without them. Go's lifecycle.DiagnosticWords and
 # DiagnosticPrefixes are the same; test_dj_launch_recipe classifies every runner token as one of these or a setting.
 DIAGNOSTIC_TOKENS = frozenset({
-    'frameprobe',   # lab 4 L4-0077/0078 probe
     'pacediag', 'diagverbs',   # diagnostic modes (pacing, verbs)
     'fullrecord',   # the full run record (L4-0129)
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
@@ -374,16 +378,16 @@ DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.', 'runtime.')
 # one; the runner can only run the default anyway. Go's lifecycle.RetiredWords is the same; a token taken out of the runner
 # joins it.
 RETIRED_TOKENS = frozenset({'admitfull', 'alertdeny', 'audio', 'audiowav', 'axswitch', 'car', 'cfprefsd', 'commitprobe',
-    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'glassoff', 'idonly',
-    'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes', 'monpng', 'noassistant',
-    'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls', 'nodemand', 'nodevenv',
-    'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord', 'nofileprovider', 'nofill',
-    'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs', 'nolocation', 'nolsappstore',
-    'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd', 'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm',
-    'nopwpasted', 'nosdfmemo', 'nosearchd', 'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool',
-    'notls', 'notrustd', 'nouikitmark', 'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100',
-    'period2000', 'photos', 'pwlsd', 'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial',
-    'ukmarkonly'})
+    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'frameprobe',
+    'glassoff', 'idonly', 'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes',
+    'monpng', 'noassistant', 'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls',
+    'nodemand', 'nodevenv', 'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord',
+    'nofileprovider', 'nofill', 'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs',
+    'nol3v25', 'nolocation', 'nolsappstore', 'nolsd', 'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd',
+    'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm', 'nopwpasted', 'nortbase', 'nosdfmemo', 'nosearchd',
+    'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool', 'notls', 'notrustd', 'nouikitmark',
+    'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100', 'period2000', 'photos', 'pwlsd',
+    'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial', 'ukmarkonly'})
 # and a retired token form: scr<NN>, the scene corner radius in points (no caller since #2769; the radius is the device
 # profile's). Go's lifecycle.RetiredPattern is the same.
 RETIRED_PATTERN = re.compile(r'scr[0-9]+')
@@ -659,6 +663,15 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
             lines.append('  %-7s %-52s %7.1f h  %9s' % (x['kind'], x['name'][:52], x.get('age_h') or 0, gb(x.get('bytes'))))
         if len(cands) > 30:
             lines.append('  ... %d more (--json for all)' % (len(cands) - 30))
+        raw, copies, saved = (o.get(k) or {} for k in ('native_raw', 'read_copies', 'snapshots'))
+        stages = saved.get('stages') or []
+        for n, size, what in ((raw.get('count'), raw.get('bytes'), 'raw frames whose recorder was killed'),
+                              (copies.get('count'), (copies.get('gb') or 0) * 1e9, 'private copies of folders whose call is gone'),
+                              (len(stages), sum(x.get('bytes') or 0 for x in stages), 'half-made snapshots of saved data')):
+            if n:   # `--yes` takes them too, so the list names them
+                lines.append(f'{what}: {n} can go, {gb(size)}')
+        if saved.get('stale_count'):
+            lines.append(f"old snapshots of saved data: {saved['stale_count']} " + (f"stay, {saved['next']}" if saved.get('next') else 'can go'))
     else:
         lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
         for x in (o.get('refused') or [])[:10]:

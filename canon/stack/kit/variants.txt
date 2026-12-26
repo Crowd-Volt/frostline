@@ -11,9 +11,6 @@ keepserver
 nokbhost
 noappgroup
 nol3v27
-# nol3v25 is not here on purpose: it turns off the tolerant input connection, and then an app ends itself before its first picture as
-# soon as the phone has the prepared iOS cache (MEASURED 12-23: 0 of 3 with the cache, 3 of 3 without). So its record depended on
-# whether the cache was ready. launch.py still knows the word; a kit has no parts for it and does not start it.
 norbstub
 nopace
 pace120

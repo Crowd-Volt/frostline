@@ -4,6 +4,7 @@ with a plain build of the same app, may go back: the check reads the start (up_d
 build running now. Every build here has the session's bundle id (`relaunch --app` takes only builds of the session's own app)."""
 
 import ast
+import hashlib
 import json
 import os
 import shutil
@@ -106,6 +107,7 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
             "bundle_id": BID,
             "executable": Path(app).stem,
             "embedded_js_bundle": None,
+            "entries": [],
         }
         return slot, "digest", rc, {}
 
@@ -113,10 +115,21 @@ class RelaunchBackToTheStartApp(unittest.TestCase):
         for f in fields:
             self.session[f] = cur.get(f)
 
+    def test_the_record_and_the_answer_name_the_new_build(self) -> None:
+        slot, *_ = self.stage(self.app("Plain"))
+        self.session = {
+            "variant": "device",
+            "app": {"dir": str(slot), "bundle_id": BID, "signature": "the old one"},
+        }
+        self.relaunch(self.app("Plain"))
+        empty = hashlib.sha256(b"").hexdigest()  # stage's receipt names no file
+        self.assertEqual(self.session["app"]["signature"], empty)
+        self.assertEqual(self.answer["app"]["signature"], empty)
+
     def relaunch(self, app: Path) -> None:
         a = type("A", (), {"app": str(app)})()
         staged = self.ns["_relaunch_stage_locked"](dict(self.session), a)
-        self.ns["_relaunch_after"](dict(self.session), staged)
+        self.answer = self.ns["_relaunch_after"](dict(self.session), staged)
 
     def test_a_webkit_build_may_give_way_to_a_plain_build_and_back(self) -> None:
         web, plain = self.app("WebHost"), self.app("Plain")

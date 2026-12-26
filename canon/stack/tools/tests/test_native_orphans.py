@@ -1,7 +1,6 @@
 """a killed native recorder (inbox/tooling/FROM-root-killed-recorder-raw-leak.md): the switch does not outlive its recorder, gc reclaims the
 scratch folder it left, status and doctor count it, and `record --stop` returns the video already encoded.
 Run: python3 -m unittest canon/stack/tools/tests/test_native_orphans.py"""
-import argparse
 import os
 import signal
 import subprocess
@@ -9,9 +8,9 @@ import sys
 import time
 import unittest
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
+from _run_gc import run_gc
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -20,15 +19,8 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-orphans-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
+import frostline_human  # noqa: E402
 import frostline_record as REC  # noqa: E402
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    import frostline_core as F
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 def dead_pid():
@@ -117,12 +109,36 @@ class Orphans(unittest.TestCase):
                 mock.patch.object(F, 'stored_sessions', lambda *_: {}):
             o = run_gc(p.parse_args(['gc']))
             self.assertEqual((o['native_raw']['count'], o['dry_run']), (1, True))
+            said = frostline_human.r_gc(F.UIO, o, None)
+            self.assertIn('raw frames whose recorder was killed: 1 can go, 2.1 MB', said)
             self.assertIn('frostline gc --yes', o['next'])
             self.assertTrue(gone.exists())
             o = run_gc(p.parse_args(['gc', '--yes']))
             self.assertEqual(o['native_raw_removed'], 1)
             self.assertFalse(gone.exists())
             self.assertNotIn('native_raw', run_gc(p.parse_args(['gc'])))
+
+    def test_the_list_names_all_that_yes_takes(self) -> None:
+        """`gc --yes` also removed copies and half-made snapshots that `gc` had shown only to a program (`--json`), without the command"""
+        import frostline_core as F
+        copy, stage = self.tmp / 'fl-read-1', self.t / 'appdata-snapshots' / 'm' / '.x.fork-new'
+        for folder in (copy, stage):
+            folder.mkdir(parents=True)
+            (folder / 'data').write_bytes(b'x' * (12 << 20))
+            os.utime(folder, (1, 1))
+        runs = self.t / 'runs'
+        runs.mkdir()
+        p = F.parser()
+        with mock.patch.object(F, 'RUNS', runs), mock.patch.object(F, 'R', self.t), \
+                mock.patch.object(F, 'stored_sessions', lambda *_: {}):
+            o = run_gc(p.parse_args(['gc']))
+            self.assertTrue(copy.exists() and stage.exists())
+            said = '\n'.join(frostline_human.r_gc(F.UIO, o, None))
+            self.assertIn('private copies of folders whose call is gone: 1 can go', said)
+            self.assertIn('half-made snapshots of saved data: 1 can go', said)
+            self.assertIn('Next:  frostline gc --yes   (removes exactly this list)', said)
+            run_gc(p.parse_args(['gc', '--yes']))
+            self.assertFalse(copy.exists() or stage.exists())
 
     def test_status_says_how_much_a_killed_take_left(self):
         import frostline_core as F

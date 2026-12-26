@@ -356,7 +356,7 @@ def heal_stale(
     if not dropped or (key and key not in dropped):
         why = str(reply.get("error") or "kept")[:200]
         print(
-            f"frostline: shared cache {mark[:12]}: the store prune dropped no stale generation of it ({why}); frostline gc --yes says why",
+            f"frostline: shared cache {mark[:12]}: the store prune dropped no stale generation of it ({why}); frostline gc --json says why",
             file=sys.stderr,
             flush=True,
         )
