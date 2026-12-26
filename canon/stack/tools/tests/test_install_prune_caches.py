@@ -1,6 +1,7 @@
 """install.sh runs the incoming kit's cache prune before an update's disk check and again once the retired kits are gone.
 Run: python3 -m unittest canon/stack/tools/tests/test_install_prune_caches.py"""
 
+import json
 import re
 import subprocess
 import tempfile
@@ -60,6 +61,20 @@ class PruneSharedCaches(unittest.TestCase):
                 "ok shared caches 2 no installed kit or running device uses removed, 6.1 GB",
                 self.run_it(tool, packed),
             )
+
+    def test_it_names_the_views_among_them(self) -> None:
+        for removed, said in (
+            (["a"], "5.2 GB (1 of them a view)"),
+            (["a", "b"], "5.2 GB (2 of them views)"),
+            ([], "5.2 GB"),
+        ):
+            accounts = [
+                {"removed": ["c"], "views": {"removed": removed}},
+                {"removed": []},
+            ]
+            answer = json.dumps({"count": 3, "gb": 5.2, "accounts": accounts})
+            out = self.run_it(f"def prune_published(): pass\nprint({answer!r})\n")
+            self.assertTrue(out.rstrip().endswith(f"removed, {said}"), out)
 
     def test_a_failure_never_stops_the_install(self) -> None:
         self.assertIn(

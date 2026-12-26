@@ -361,7 +361,7 @@ def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
                 yes,
                 "the shared cache of the kit before this one"
                 if before
-                else f"{caches['count']} shared caches no kit uses",
+                else GC.unused_words(caches),
                 caches["gb"],
             )
     return out
