@@ -1,5 +1,5 @@
 name: Frostline pull request preview
-description: Run the app at a pull request's base and head on an Arm64 Linux runner, compare their screens state by state, and publish a static page of what changed.
+description: Run the app at a pull request's base and head on an Arm64 Linux runner, and say what the pull request did to it, in one comment and on a static page with the pictures of both sides.
 inputs:
   version:
     description: Exact kit release tag. Defaults to the action tag for versioned releases.
@@ -33,6 +33,30 @@ inputs:
     description: With rn-shell, a Hermes compiler for this runner; on an arm64 runner the default runs React Native's x86-64 compiler under qemu-user
     required: false
     default: ''
+  compare:
+    description: changes plays the flows on both apps and says what was asked for, what is a surprise, what got slower and what only moved. states compares the screens that a flow names by their accessibility tree. auto takes changes when this release of Frostline has `frostline review` and none of device-types, forward, before-flow and keep-base is set, which only states knows
+    required: false
+    default: auto
+  flows:
+    description: With changes, the project's Maestro flow files or folders of them, one per line, from the base checkout (base-project, or the job's folder). Without any, the usual places are looked at (.maestro, e2e, flows), and then a crawler looks for the pages of the base's app
+    required: false
+    default: ''
+  minutes:
+    description: With changes, how long all flows together may take. The flows that share words with the change come first and are looked at with their movement; what is left out is named on the page
+    required: false
+    default: '10'
+  rounds:
+    description: With changes, further looks at each flow, separated by commas (dark, large-text). Each is one more play of both apps. auto takes them for the nearest flow only, when the change touches colours or the size of things; an empty value takes none
+    required: false
+    default: auto
+  built-by:
+    description: With changes, what the page says of who built the head's app, such as "Built by the pull request's own job."
+    required: false
+    default: ''
+  number:
+    description: With changes, the pull request, in a workflow that does not run on it (workflow_run). Its title, its text and its change say which flows come first; the job's token has to be allowed to read pull requests
+    required: false
+    default: ${{ github.event.pull_request.number }}
   base-flow:
     description: The base commit's Maestro flow file; each takeScreenshot step names a state. Default a smoke flow (the first screen)
     required: false
@@ -78,7 +102,7 @@ inputs:
     required: false
     default: 'true'
   fail-on-broken:
-    description: Fail the job when the head's flow breaks
+    description: Fail the job when the head's flow breaks, or its app crashes
     required: false
     default: 'true'
   install:
@@ -107,7 +131,7 @@ inputs:
     default: ${{ github.token }}
 outputs:
   verdict:
-    description: clean (no state changed), changed, or broken (the head's flow broke)
+    description: With changes, same (nothing changed), asked (only what the pull request names), slower, surprises, stopped (the head's app crashed, showed an error or did not get to the end), or none (no flow got to its end in the base's app). With states, clean (no state changed), changed, or broken (the head's flow broke)
     value: ${{ steps.run.outputs.verdict }}
   sentence:
     description: The result in one line
@@ -115,6 +139,12 @@ outputs:
   page-url:
     description: Link to the page's artifact (index.html, assets/, diff.json, summary.md)
     value: ${{ steps.page.outputs.artifact-url }}
+  evidence-artifact:
+    description: With changes, the name of the artifact that holds the evidence, for preview/say in another job of this run
+    value: ${{ steps.run.outputs.evidence != '' && format('{0}-evidence-{1}-{2}', inputs.artifact, github.job, github.run_attempt) || '' }}
+  evidence-number:
+    description: With changes, the evidence's number, the SHA-256 of its list of sums
+    value: ${{ steps.run.outputs.number }}
   bundles-url:
     description: Link to the two review bundles' artifact
     value: ${{ steps.bundles.outputs.artifact-url }}
@@ -177,6 +207,19 @@ runs:
         path: ${{ steps.kept.outputs.dir }}
         key: ${{ steps.kept.outputs.key }}
         restore-keys: ${{ steps.kept.outputs.key }}
+    - name: Read the pull request
+      if: inputs.compare != 'states' && inputs.number != ''
+      continue-on-error: true      # without it the flows are played in the order of their names
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_PULL_JS: ${{ github.action_path }}/../canon/ci/action/pull.cjs
+        FL_NUMBER: ${{ inputs.number }}
+        FL_FILE: ${{ runner.temp }}/frostline-pull.json
+        FL_PATCH: ${{ runner.temp }}/frostline-pull.patch
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          await require(process.env.FL_PULL_JS).pull({ github, context, number: Number(process.env.FL_NUMBER), file: process.env.FL_FILE, patch: process.env.FL_PATCH });
     - name: Run the base and the head, and compare them
       id: run
       shell: bash
@@ -206,7 +249,22 @@ runs:
         FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         FL_REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
-      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/preview.sh"
+        FL_COMPARE: ${{ inputs.compare }}
+        FL_FLOWS: ${{ inputs.flows }}
+        FL_MINUTES: ${{ inputs.minutes }}
+        FL_ROUNDS: ${{ inputs.rounds }}
+        FL_BUILT_HEAD: ${{ inputs.built-by }}
+        FL_PULL_FILE: ${{ runner.temp }}/frostline-pull.json
+        FL_PATCH_FILE: ${{ runner.temp }}/frostline-pull.patch
+        # the pull request's own words, in the environment only: compared and shown, never part of a command
+        FL_TITLE: ${{ github.event.pull_request.title }}
+        FL_BODY: ${{ github.event.pull_request.body }}
+        FL_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        if [[ $FL_COMPARE == states ]] || { [[ $FL_COMPARE == auto ]] && ! bash "$GITHUB_ACTION_PATH/../canon/ci/action/changes.sh" fits; }; then
+          exec bash "$GITHUB_ACTION_PATH/../canon/ci/action/preview.sh"
+        fi
+        exec bash "$GITHUB_ACTION_PATH/../canon/ci/action/changes.sh"
     - name: Keep the base
       if: always() && steps.run.outputs.kept-key != ''
       continue-on-error: true
@@ -230,10 +288,52 @@ runs:
         name: ${{ inputs.artifact }}-bundles-${{ github.job }}-${{ github.run_attempt }}
         path: ${{ steps.run.outputs.bundles }}
         retention-days: 14
+    - name: Upload the evidence
+      if: always() && steps.run.outputs.evidence != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}-evidence-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ steps.run.outputs.evidence }}
+        retention-days: 30
+        include-hidden-files: true
+    - name: Upload the recordings
+      if: always() && steps.run.outputs.recordings != ''
+      continue-on-error: true
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}-recordings-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ steps.run.outputs.recordings }}
+        retention-days: 7
+        compression-level: 1
+    - name: Write the comment
+      id: words
+      if: always() && steps.run.outcome != 'skipped'
+      shell: bash
+      env:
+        FL_OUT: ${{ runner.temp }}/frostline-preview
+        FL_PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+        FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/changes.sh" words
+    - name: Say what the change did
+      if: >-
+        always() && inputs.comment == 'true' && steps.words.outputs.comment != '' && github.event.pull_request.number &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_COMMENT: ${{ steps.words.outputs.comment }}
+        FL_JOB: ${{ github.job }}
+        FL_HEAD: ${{ inputs.head-revision }}
+        FL_PULL_JS: ${{ github.action_path }}/../canon/ci/action/pull.cjs
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const text = require('fs').readFileSync(process.env.FL_COMMENT, 'utf8');
+          await require(process.env.FL_PULL_JS).comment({ github, context, core, number: context.payload.pull_request.number, head: process.env.FL_HEAD,
+            marker: `frostline-preview:${process.env.FL_JOB}`, text });
     - name: Comment on the pull request
       # a fork's pull request gets a read-only token and no secrets: its summary stays in the job summary and the artifact
       if: >-
-        always() && inputs.comment == 'true' && steps.run.outputs.verdict != '' && github.event.pull_request.number &&
+        always() && inputs.comment == 'true' && steps.run.outputs.verdict != '' && steps.words.outputs.comment == '' && github.event.pull_request.number &&
         github.event.pull_request.head.repo.full_name == github.repository
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
@@ -257,7 +357,8 @@ runs:
           const body = `${marker}\n${summary}${tail}`;
           const issue_number = context.payload.pull_request.number;
           const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number });
-          const mine = comments.find((c) => c.body.startsWith(marker));
+          // only a comment that this token's own account wrote is renewed
+          const mine = comments.find((c) => c.user && c.user.login === 'github-actions[bot]' && c.body.startsWith(marker));
           if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
           else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
     - name: Write the job summary
@@ -272,6 +373,6 @@ runs:
         FL_ERRORS: ${{ runner.temp }}/frostline-preview/error.txt
       run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/summary.sh"
     - name: Fail on a broken flow
-      if: inputs.fail-on-broken == 'true' && steps.run.outputs.verdict == 'broken'
+      if: inputs.fail-on-broken == 'true' && (steps.run.outputs.verdict == 'broken' || steps.run.outputs.verdict == 'stopped')
       shell: bash
-      run: echo "::error::The head's flow broke; see the job summary and the page" && exit 1
+      run: echo "::error::The head's flow did not get to its end; see the job summary and the page" && exit 1
