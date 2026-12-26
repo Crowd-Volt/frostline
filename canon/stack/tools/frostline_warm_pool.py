@@ -125,6 +125,7 @@ def _standby_decisions(
         ),
         "tcc": L.app_tcc_prompt_need(str(probe), set(), True, None),
         "scale": L.screen_scale_auto(Path(app_path))[0],
+        "sdl2": L.sdl2_canvas_env(Path(app_path)),
     }
     try:
         out["metal"] = bool(
@@ -171,6 +172,7 @@ def _standby_refusal(
         ("services", "the optional services"),
         ("bridge", "the WebKit / view-service bridge"),
         ("tcc", "the genuine tccd (permission prompts)"),
+        ("sdl2", "SDL's canvas at one pixel a point"),
     ):
         if want.get(key) and not prof.get(key):
             return f"the app needs {name} ({want[key]}) and this standby started without it"

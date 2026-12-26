@@ -997,6 +997,8 @@ def main():
         if native < screen_scale:   # an iPad's screen is 2x
             screen_scale, why = native, "the device's own"
         print('lab 3 v126 launch: screen scale %d (%s; frostline up --scale 1|2|3 overrides)' % (screen_scale, why), flush=True)
+        if subject and screen_scale > 1 and (name := sdl2_canvas_env(subject)):
+            os.environ.setdefault(name, '1')   # goes with the caller's FROSTLINE_CHILD_ENV_ names, below
     flags += ['--screen-scale', str(screen_scale)]
     flags += ['--device-profile', str(device_profile)]   # device-sizes step 1
     # lab 2 C180: a UI test's app under test (xct ui_target, run.py's uitarget UIKitApplication job) is its own process, not the
@@ -1638,6 +1640,10 @@ def _python_mapkit_users(app):
 
 
 GAME_CANVAS_LINKS = (b'/SpriteKit.framework/', b'/GLKit.framework/', b'/OpenGLES.framework/')
+GAME_CANVAS_CLASSES = tuple(b'\x00_OBJC_CLASS_$_%s\x00' % c for c in (b'SKView', b'SKScene', b'GLKView', b'GLKViewController', b'EAGLContext'))
+MONOGAME = 'MonoGame.Framework.dll'   # its view's CAEAGLLayer is as many pixels as the screen says (iOSGameView.cs: ContentsScale = Window.Screen.Scale)
+# SDL 2's word for "no canvas at the screen's own scale" (SDL_hints.h SDL_HINT_VIDEO_HIGHDPI_DISABLED, read from the environment). SDL 3 has none.
+SDL2_CANVAS_AT_ONE = b'SDL_VIDEO_HIGHDPI_DISABLED'
 
 
 DEVICE_TYPE_DEFAULT = 'iphone-17'   # device-sizes step 1: 402 x 874 pt, today's device
@@ -1675,7 +1681,8 @@ def screen_scale_auto(app):
     first UI +0.19 s median over 16 apps, composite +1.1-1.4 ms per frame, 3-4 % fewer frames while scrolling). An app whose
     whole screen is one GPU canvas sizes that drawable by the scale too (9x the pixels at 3x: SceneKit on Metal 60 -> 17 fps,
     lab 3 v125), so it is told 1x when that is certain from the bundle: it embeds Flutter, or its own code (the main executable
-    and its top-level dylibs) links SpriteKit, GLKit or OpenGLES in an image that does not link SwiftUI. An App Store games
+    and its top-level dylibs) links SpriteKit, GLKit or OpenGLES in an image that does not link SwiftUI, does not link all three
+    unused (.NET) and does not leave OpenGL ES to SDL 2 (sdl2_canvas). An App Store games
     category is NOT enough (parity-ui 12-06, MEASURED lab 4): an app told 1x sees a 402 x 874 px screen, and one that sizes its UI
     from physical pixels draws it differently from the Mac (RetroArch picks 163 dpi below 2208 px, 81 above: its whole UI 2x,
     6 board steps); Gearboy and Moonlight are UIKit screens that cost the same at 3x (0.6 % CPU at either scale). Compose (Skiko) is 3x (MEASURED lab 3 r10, 7 apps). Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
@@ -1694,14 +1701,37 @@ def screen_scale_auto(app):
     script_stack = _images_containing(own, stack_classes) if stack_classes else None
     # lab 3 r10: a SwiftUI image's OpenGLES/GLKit/SpriteKit link is one view's (Yattee's player): 1x only without the SwiftUI link
     for im in own:
+        # .NET links every framework of the SDK into an app that its linker did not trim, these three among them (two .NET MAUI
+        # apps of the board, plain UIKit pages). All three linked and no canvas class of theirs used: the list says nothing. A game
+        # written in .NET names its canvas in its assemblies, where this does not look: MonoGame's is known by its own file
+        if (all(_image_links(im, (lib,)) for lib in GAME_CANVAS_LINKS) and not _images_containing([im], GAME_CANVAS_CLASSES)
+                and not any(any(app.glob(where + MONOGAME)) for where in ('', '.*/', '.*/*/'))):
+            continue
         for lib in GAME_CANVAS_LINKS:
-            if lib == b'/OpenGLES.framework/' and script_stack:
-                continue
             if _image_links(im, (lib,)):
-                if _image_links(im, (b'/SwiftUI.framework/',)):
+                if _image_links(im, (b'/SwiftUI.framework/',)) or lib == b'/OpenGLES.framework/' and (script_stack or sdl2_canvas(im)):
                     continue
                 return 1, 'whole-screen GPU canvas: %s links %s' % (im.name, lib.decode().strip('/'))
     return 3, 'draws with UIKit/SwiftUI/WebKit' + (' (a script stack)' if script_stack else '')
+
+
+def sdl2_canvas(im):
+    """whether IM holds SDL 2. Its OpenGL ES canvas has the scale the game asks SDL for and not the screen's: one pixel a point, or the
+    screen's with SDL_WINDOW_ALLOW_HIGHDPI, which sdl2_canvas_env switches off. So such an app is told the device's scale, its canvas
+    costs what it did, and what UIKit draws is sharp (Moonlight: UIKit pages, SDL for sound and game controllers only)."""
+    return _images_containing([im], (SDL2_CANVAS_AT_ONE,)) is not None
+
+
+def sdl2_canvas_env(app):
+    """the name of the app's environment that keeps an SDL 2 canvas over OpenGL ES at one pixel a point, or None: no such app. Only for
+    the scale this file chose: `up --scale 3` gives the game what it asks for, and so does the name set to 0 by the caller. A UI test's
+    app under test has an environment of its own and does not get it.
+    MEASURED 2026-12-26, 8 CPUs, an SDL 2.30.10 game that asks for the screen's scale, pictures a second: 85 on a 1x screen, 10.5 at 3x,
+    84 at 3x with this name set; a game that does not ask: 84 at 3x."""
+    app = Path(app)
+    if any(x.parent == app and _image_links(x, (b'/OpenGLES.framework/',)) and sdl2_canvas(x) for x in _bundle_execs(app)):
+        return 'FROSTLINE_CHILD_ENV_' + SDL2_CANVAS_AT_ONE.decode()
+    return None
 
 
 def _images_containing(images, needles):
