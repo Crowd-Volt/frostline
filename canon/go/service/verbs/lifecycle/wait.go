@@ -643,6 +643,14 @@ func startFailed(s *waitSession) *waitStop {
 	if reason, _ := s.doc["reason_ui"].(string); reason != "" {
 		stop.message = reason
 	}
+	if own := str(s.doc, "own_check"); own != "" { // Frostline's own check of its files ended it: no end of the app, whatever is known of its process
+		stop.extra = map[string]any{"why": "own-check", "own_check": own}
+		if picture := str(s.doc, "last_picture"); picture != "" {
+			stop.extra["last_picture"] = picture
+		}
+		stop.step = nextstep.Frostline("doctor").Hint("take the device down if you started it, then start the app again; if it ends so again, doctor looks at the files")
+		return stop
+	}
 	switch exit, ended := s.doc["app_exit"].(map[string]any); {
 	case truthy(s.doc["app_exited_before_ui"]):
 		stop.extra["why"], stop.step = "app-exited", nextstep.Frostline("autopsy")
@@ -1029,7 +1037,7 @@ func (h *Wait) stopped(c *service.Request, started time.Time, cond, arg string, 
 	switch why {
 	case "never-started", "down", "minutes", "app-ended", "launch-failed", "ended", "standby", "supervisor-gone", "relaunch-abandoned":
 		class = "no-session"
-	case "app-exited", "no-ui", "kit":
+	case "app-exited", "no-ui", "kit", "own-check":
 		class = "launch-failed" // as `up` answers it
 	case "stalled":
 		class = "stalled"

@@ -357,7 +357,7 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	}
 	busy := &nextError{msg: "an RN session is already active for this device",
 		next: nextstep.Frostline("rn", "status").Hint("it describes that session; when it is yours, rn down ends it")}
-	if status, serr := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second); serr == nil {
+	if status, serr := s.deviceStatus(ctx); serr == nil { // the spare of a `down` that starts now is nobody's session
 		if inUse(status) {
 			_ = file.Close()
 			return nil, busy

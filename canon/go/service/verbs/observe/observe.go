@@ -127,8 +127,8 @@ func (v *Verbs) appGone(ctx context.Context, c *service.Request, verb string) (r
 		return service.Reply{}, ctx, stop, false // the read itself says it: an answer written here would be the first of two
 	}
 	r.scale = obs.TimeScale()
-	if exited, reason := obs.AppExited(ctx); exited {
-		return r.failed(appGone("the app exited while the session stayed up", reason)), ctx, stop, true
+	if exited, record := obs.AppExited(ctx); exited {
+		return r.failed(appGone("the app exited while the session stayed up", record)), ctx, stop, true
 	}
 	if hold := obs.Scene(ctx); hold != ports.SceneShown {
 		return r.failed(inBackground(hold)), ctx, stop, true

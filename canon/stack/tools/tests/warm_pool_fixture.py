@@ -44,6 +44,8 @@ def load(
     namespace.setdefault("Path", Path)
     namespace.setdefault("SS", import_module("frostline_sessions"))
     namespace.setdefault("ERR", import_module("frostline_errors"))
+    for name in ("G", "GUARD"):  # as frostline_core and frostline_warm_pool import it
+        namespace.setdefault(name, import_module("frostline_guard"))
     # the member cap is test_member_devices' subject: a claim here holds no lock
     namespace.setdefault(
         "_member_cap_held", lambda _dev: import_module("contextlib").nullcontext()

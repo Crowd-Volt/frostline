@@ -142,6 +142,26 @@ func TestWaitSaysThatTheKitRefusedTheStart(t *testing.T) {
 	}
 }
 
+// Frostline's own check of its files ended the start, and `up` says so (frostline_errors.own_check_ended). After `up --no-wait` this wait is
+// who says it, and does not call it an end of the app. It may not have started the phone, so its step does not end it.
+func TestWaitSaysThatFrostlinesOwnCheckEndedTheStart(t *testing.T) {
+	t.Parallel()
+	said := "app exited before first UI: Frostline ended it: its own check of the files a phone starts from failed: a file differs"
+	for _, cond := range []string{"ready", "first-ui"} {
+		for _, exit := range []any{nil, map[string]any{"pid": 41, "verified": true}} { // the supervisor may have seen the process go
+			record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0, "boot_id": "b",
+				"ui": false, "app_exited_before_ui": 950.5, "own_check": "a file differs", "reason_ui": said, "app_exit": exit,
+				"last_picture": "/state/runs/s1/last-picture.png"}
+			o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["`+cond+`"],"timeout":60}`)
+			if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != "own-check" || obj["own_check"] != "a file differs" ||
+				obj["message"] != said || obj["next"] != "frostline doctor" || obj["app_exit"] != nil ||
+				obj["last_picture"] != "/state/runs/s1/last-picture.png" {
+				t.Errorf("%s: %+v %q", cond, o, text)
+			}
+		}
+	}
+}
+
 // After `up --no-wait` this wait is who says that the app ended at its start: the kept session is no app that is ready.
 func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
 	t.Parallel()

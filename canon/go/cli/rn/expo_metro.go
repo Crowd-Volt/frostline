@@ -412,7 +412,7 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 		return nil, nil //nolint:nilnil // an app of the caller's own
 	}
 	o.App, o.Project, o.picked = expoGoPrefix+p.sdk, p.dir, checked
-	if live, err := e.liveSession(ctx, dir); err == nil && ok(live) {
+	if e.running(ctx, dir) != nil {
 		return nil, nil //nolint:nilnil // a session runs: rn up answers for it (adopt)
 	}
 	root, _ := metroAt(ctx, o.Port)

@@ -181,9 +181,9 @@ func (v *Verbs) askObserverBy(ctx context.Context, c *service.Request, r *run, n
 		return refused, true
 	}
 	defer device.Close()
-	if exited, reason := device.AppExited(ctx); exited { // no observer left to ask: asking would only time out
+	if exited, record := device.AppExited(ctx); exited { // no observer left to ask: asking would only time out
 		session := device.Session()
-		return r.failed(urlAppGone(&session, reason)), true
+		return r.failed(urlAppGone(&session, record)), true
 	}
 	reply, err := ask(device)
 	var own *askFailure

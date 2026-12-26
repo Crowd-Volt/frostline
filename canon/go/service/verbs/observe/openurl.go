@@ -216,8 +216,8 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		}
 		defer device.Close()
 	}
-	if exited, reason := device.AppExited(ctx); exited { // no observer left to hand the link to: asking would only time out
-		return r.failed(urlAppGone(session, reason)), nil
+	if exited, record := device.AppExited(ctx); exited { // no observer left to hand the link to: asking would only time out
+		return r.failed(urlAppGone(session, record)), nil
 	}
 	scheme := observe.LinkScheme(url)
 	if scheme == "" {
@@ -250,8 +250,8 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(fail("unsupported", message).With("delivered", encode(delivered)).With("url_schemes", encode(session.Schemes)).WithStep(step)), nil
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, web, wait, args.InlinePng != nil && *args.InlinePng)
-	if exited, reason := device.AppExited(ctx); frame == nil && exited {
-		return r.failed(urlAppGone(session, reason)), nil
+	if exited, record := device.AppExited(ctx); frame == nil && exited {
+		return r.failed(urlAppGone(session, record)), nil
 	}
 	if err := device.Check(ctx); err != nil {
 		return r.failed(readFailure(err)), nil
@@ -344,8 +344,8 @@ func (v *Verbs) universalLink(ctx context.Context, device ports.URLDevice, sessi
 // trusting the app's own entitlement). The reply is open-url's, with universal_link and the entry that matched.
 func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDevice, session *ports.URLSession, url string, target *universalTarget, wait float64, inline bool) service.Reply {
 	link := target.link
-	if exited, reason := device.AppExited(ctx); exited {
-		return r.failed(urlAppGone(session, reason))
+	if exited, record := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(session, record))
 	}
 	returned, f := inFront(ctx, r.clock, device)
 	if f != nil {
@@ -368,8 +368,8 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 			With("applink", encode(link.Entry)).With("outcome", encode(state.Outcome)).WithStep(step))
 	}
 	frame := v.frameAfter(ctx, device, before, haveBefore, false, wait, inline)
-	if exited, reason := device.AppExited(ctx); frame == nil && exited {
-		return r.failed(urlAppGone(session, reason))
+	if exited, record := device.AppExited(ctx); frame == nil && exited {
+		return r.failed(urlAppGone(session, record))
 	}
 	if err := device.Check(ctx); err != nil {
 		return r.failed(readFailure(err))
@@ -450,8 +450,9 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	return next, &current, nil
 }
 
-// urlAppGone is frostline_errors.app_gone: an abort's reason the supervisor recorded is the message (density-5), as in Python.
-func urlAppGone(session *ports.URLSession, abortReason string) *service.Failure {
+// urlAppGone is frostline_errors.app_gone: when Frostline itself ended the app the answer says so, and an abort's reason the supervisor
+// recorded is the message (density-5), as in Python.
+func urlAppGone(session *ports.URLSession, record []byte) *service.Failure {
 	name, runText := "the app", "None"
 	var run any
 	if session.Name != "" {
@@ -460,7 +461,11 @@ func urlAppGone(session *ports.URLSession, abortReason string) *service.Failure 
 	if session.Run != "" {
 		run, runText = session.Run, session.Run
 	}
-	if abortReason != "" {
+	if end := observe.ReadAppEnd(record); end.KilledBy != "" {
+		return fail("gone", fmt.Sprintf("%s is not running: %s (run record %s)", name, end.Text("its process exited while the session stayed up"), runText)).
+			With("why", encode("app-exited")).With("killed_by", encode(end.KilledBy)).With("run", encode(run)).WithStep(end.Next)
+	}
+	if abortReason := observe.AbortReason(record); abortReason != "" {
 		return fail("gone", fmt.Sprintf("%s is not running: %s (run record %s)", name, observe.AbortedText(abortReason), runText)).With("why", encode("app-exited")).
 			With("abort_reason", encode(abortReason)).With("run", encode(run)).WithStep(afterExit)
 	}

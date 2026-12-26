@@ -5,6 +5,7 @@ polled on to its deadline (240 s) and wrote the failed start's pages over the ap
 
 import marshal
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -165,7 +166,12 @@ class ASupervisedStart(unittest.TestCase):
         app_run = Path(scratch_dir(self.addCleanup, dir=run_folder_tmp()))
         (app_run / "stderr.log").write_text(ERR.KIT_ROW + "iOS build T1: a row\n")
         self.session |= {"app_run": str(app_run), "ui_timeout": 60}
-        with mock.patch.object(core.G, "channel_fd", return_value=7):
+        mine, cores = (
+            socket.socketpair()
+        )  # open to its end: a start asks whether its core is still there (channel_lost)
+        self.addCleanup(mine.close)
+        self.addCleanup(cores.close)
+        with mock.patch.object(core.G, "channel_fd", return_value=mine.fileno()):
             self.supervise(
                 runner=None,
                 timeline=lambda _run: {"marker:kit-row": 5.0},

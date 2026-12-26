@@ -26,12 +26,20 @@ func watchdogNext() nextstep.Step {
 // RenderWatchdog is the killed_by of an app that Frostline's own watchdog took down.
 const RenderWatchdog = "render-watchdog"
 
+// OwnCheck is the killed_by of an app that Frostline's own check of the files a device starts from ended (frostline_runs.OWN_CHECK).
+const OwnCheck = "own-check"
+
+// ownCheckNext is the way on after it (frostline_runs.OWN_CHECK_NEXT).
+func ownCheckNext() nextstep.Step {
+	return nextstep.Frostline("doctor").Hint("take the device down if you started it, then start the app again; if it ends so again, doctor looks at the files")
+}
+
 // AppEnd is an exit as a reply words it.
 type AppEnd struct {
 	// How is " (exit status 0)" or " (SIGTRAP)", and Why ": " and what is known of the reason. Either is "" when nothing says it.
 	How string
 	Why string
-	// KilledBy is RenderWatchdog when that was it, and Next the way on.
+	// KilledBy is RenderWatchdog or OwnCheck when that was it, and Next the way on.
 	KilledBy string
 	Next     nextstep.Step
 }
@@ -50,6 +58,7 @@ func ReadAppEnd(record []byte) *AppEnd {
 		Signal   string `json:"exit_signal"`
 		FaultAt  string `json:"fault_at"` // "at HelloWorld+0x735e4", when the log says where
 		KilledBy string `json:"killed_by"`
+		OwnCheck string `json:"own_check"` // what the check found
 	}
 	end := &AppEnd{Next: appEndNext()}
 	if len(record) == 0 || json.Unmarshal(record, &account) != nil {
@@ -60,6 +69,11 @@ func ReadAppEnd(record []byte) *AppEnd {
 		end.How = fmt.Sprintf(" (exit status %d)", *account.Status)
 	case account.Signal != "":
 		end.How = " (" + strings.TrimSpace(account.Signal+" "+account.FaultAt) + ")"
+	}
+	if account.KilledBy == OwnCheck { // frostline_errors.own_check_text
+		end.KilledBy, end.Next = OwnCheck, ownCheckNext()
+		end.Why = ": Frostline ended it: its own check of the files a phone starts from failed: " + account.OwnCheck
+		return end
 	}
 	reason := AbortReason(record) // density-5: the abort's reason the supervisor recorded, said as Python's app_gone says it
 	if account.KilledBy != RenderWatchdog || account.Watchdog == nil {

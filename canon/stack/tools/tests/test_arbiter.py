@@ -1936,6 +1936,31 @@ class Teardown(unittest.TestCase):
             self.assertFalse(os.path.lexists(f"{d}/acct"))
             self.assertTrue(os.path.isdir(other))
 
+    def test_the_service_s_own_files_go_with_the_accounts_folder(self) -> None:
+        # MEASURED on a lab: walk, walk.now and root-wait.0 stayed, so `team remove` answered "left: the namespace service's folder"
+        # (exit 1) for every member that had run a device
+        uid = ME + 50
+        names = ["lock", "core", "walk", "walk.now", "walk.now.new", "walk.held"]
+        names += [f"root-wait.{i}" for i in range(N.ROOT_WAITERS)]
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            os.makedirs(f"{d}/acct")
+            for name in names:
+                Path(d, "acct", name).write_text("")
+            self.assertEqual(ARB.end_member(uid, "gone"), [])
+            self.assertFalse(os.path.lexists(f"{d}/acct"))
+
+    def test_a_walk_that_does_not_end_keeps_its_files_and_is_named(self) -> None:
+        uid = ME + 50
+        with box(doc({MYNAME: member()})) as d, self.removal(d):
+            os.makedirs(f"{d}/acct")
+            Path(d, "acct", "walk").write_text("")
+            N.note_held(os.getpid(), uid)  # a process that lives
+            self.assertEqual(
+                ARB.end_member(uid, "gone"),
+                [f"left: the namespace service's folder ({d}/acct)"],
+            )
+            self.assertTrue(Path(d, "acct", "walk").exists())
+
     def test_a_run_folder_that_still_holds_a_file_stays_and_is_named(self) -> None:
         uid = ME + 50
         with box(doc({MYNAME: member()})) as d, self.removal(d):

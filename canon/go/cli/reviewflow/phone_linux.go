@@ -93,6 +93,7 @@ func (b *bounded) Write(p []byte) (int, error) {
 // failedError is a command of Frostline that said no.
 type failedError struct {
 	doing, code, message string
+	why                  string
 	next                 nextstep.Step
 }
 
@@ -107,6 +108,7 @@ func noRoom(err error) bool {
 type reply struct {
 	OK      *bool  `json:"ok"`
 	Message string `json:"message"`
+	Why     string `json:"why"`
 	nextstep.Said
 	Error json.RawMessage `json:"error"`
 }
@@ -128,7 +130,7 @@ func ask(ctx context.Context, front Front, doing string, out any, stdin string, 
 		return &failedError{doing: doing, message: "Frostline gave no answer (exit " + strconv.Itoa(code) + ")"}
 	}
 	if code != 0 || r.OK != nil && !*r.OK {
-		return &failedError{doing: doing, code: r.code(), message: review.Plain(r.Message, 600), next: r.Step()}
+		return &failedError{doing: doing, code: r.code(), why: r.Why, message: review.Plain(r.Message, 600), next: r.Step()}
 	}
 	if out != nil && json.Unmarshal(last, out) != nil {
 		return &failedError{doing: doing, message: "Frostline's answer could not be read"}
@@ -152,7 +154,7 @@ type status struct {
 	Exit  struct {
 		Reason   string `json:"abort_reason"`
 		Signal   string `json:"exit_signal"`
-		KilledBy string `json:"killed_by"` // not by itself: the phone's own watchdog did it
+		KilledBy string `json:"killed_by"` // not by itself: the phone's own watchdog did it, or Frostline's own check of its files
 	} `json:"app_exit"`
 	Type struct {
 		Name   string     `json:"name"`
@@ -208,7 +210,8 @@ func (p *phone) start(ctx context.Context, app, round string) (*status, error) {
 		p.stop(ctx)
 		err = p.open(ctx, app, round)
 	}
-	if errors.As(err, &failed) && failed.code == "launch-failed" && strings.Contains(failed.message, "exited") {
+	// a start that Frostline's own check of its files ended says nothing of the build
+	if errors.As(err, &failed) && failed.code == "launch-failed" && failed.why != "own-check" && strings.Contains(failed.message, "exited") {
 		return nil, &endsAtStartError{says: failed.message}
 	}
 	if err != nil {

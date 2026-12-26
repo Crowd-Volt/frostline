@@ -274,6 +274,14 @@ func (r *Registry) Dial(ctx context.Context, id ID) (net.Conn, error) {
 	return conn, nil
 }
 
+// Holds says whether the core holds id's channel. A held channel is a living supervisor's: its end closes with it, and the channel is
+// dropped then.
+func (r *Registry) Holds(id ID) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.byID[id] != nil
+}
+
 // Stored is one descriptor a restarted core was handed back from the fd store, with its FDNAME (the same type as
 // local.Stored, which hands them over).
 type Stored = struct {

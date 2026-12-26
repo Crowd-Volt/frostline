@@ -129,6 +129,7 @@ func TestAKilledSessionsMetroIsStillOurs(t *testing.T) {
 		pid, _ := result["keeper_pid"].(float64)
 		_ = syscall.Kill(int(pid), syscall.SIGKILL)
 		untilTrue(t, func() bool { return ended(int(pid)) })
+		_ = os.Remove(filepath.Join(x.dir, "app-up")) // its device is down by now
 		if !sameFolder(x.serves(t), x.env.Cwd) {
 			t.Fatal("this test needs the Metro that a killed session leaves")
 		}

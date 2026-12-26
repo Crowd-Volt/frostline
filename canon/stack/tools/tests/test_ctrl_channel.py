@@ -303,6 +303,7 @@ class ControlChannel(unittest.TestCase):
 
         host, intent, reservation, staged = self.launch(held)
         a = argparse.Namespace(no_wait=True, _locks=[], _trace_stop_unrecorded="STOP")
+        a._pending_launch_secrets = "SECRETS"
         try:
             with (
                 mock.patch.object(up_effects.subprocess, "Popen", popen),
@@ -327,6 +328,8 @@ class ControlChannel(unittest.TestCase):
         host.write_session.assert_not_called()
         # nobody else will: the refused up's own clean-up (begin) ends the tracer it started
         self.assertEqual(a._trace_stop_unrecorded, "STOP")
+        # and deletes the secrets file, which nobody reads now
+        self.assertEqual(a._pending_launch_secrets, "SECRETS")
 
     def test_the_up_spawn_site_passes_the_channel_and_returns_its_end(self) -> None:
         core, step = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

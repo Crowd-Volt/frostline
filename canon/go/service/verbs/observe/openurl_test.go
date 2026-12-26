@@ -66,7 +66,7 @@ type fakeDevice struct {
 	png          []byte
 	presented    []ports.Presented // one per read; the last stays
 	retargeted   []uint32          // each RetargetInput's context, in order
-	abortReason  string            // the abort's reason the supervisor recorded with the exit
+	exit         []byte            // the supervisor's record of the exit
 	asked        []string
 	activities   []string             // each ContinueActivity's bundle and link, in order
 	specs        []string             // each SceneRegions spec, in order
@@ -288,7 +288,7 @@ func (d *fakeDevice) AwaitPresent(ctx context.Context, _ uint64, wait time.Durat
 }
 func (d *fakeDevice) PNG(context.Context) ([]byte, error)                  { return d.png, nil }
 func (d *fakeDevice) ObservedOrigin(_ context.Context, origin string) bool { return d.observed[origin] }
-func (d *fakeDevice) AppExited(context.Context) (bool, string)             { return d.exited, d.abortReason }
+func (d *fakeDevice) AppExited(context.Context) (bool, []byte)             { return d.exited, d.exit }
 func (d *fakeDevice) Check(context.Context) error                          { return d.checkErr }
 func (d *fakeDevice) Close()                                               { d.closed++ }
 
@@ -738,10 +738,11 @@ func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T)
 		t.Fatalf("an app that died on the link: %s", dead.stdout)
 	}
 	// density-5 (REPRO cv-openlink-exit): an abort the supervisor recorded is the message, in frostline_errors.app_gone's words
-	device.abortReason = "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError"
+	reason := "libc++abi: terminating due to uncaught exception of type facebook::jsi::JSError"
+	device.exit = []byte(`{"abort_reason":"` + reason + `"}`)
 	aborted := newRig(device).serve(t, "device open-url", `{"url":"toy://x","wait":"0.2"}`)
 	if !strings.HasPrefix(aborted.str("message"), "Toy is not running: its log says it aborted: \"libc++abi: terminating due to uncaught exception of type "+
-		"facebook::jsi::JSError\" (run record ") || aborted.str("abort_reason") != device.abortReason || aborted.code != 6 {
+		"facebook::jsi::JSError\" (run record ") || aborted.str("abort_reason") != reason || aborted.code != 6 {
 		t.Fatalf("an app that aborted on the link: %s", aborted.stdout)
 	}
 }
@@ -765,7 +766,11 @@ func TestAnOpenURLGoneAnswerSaysWhatPythonSays(t *testing.T) {
 			continue
 		}
 		n++
-		if got := urlAppGone(&ports.URLSession{Name: m.App, Run: m.Run}, m.Reason).Message; got != m.Want {
+		record, err := json.Marshal(map[string]any{"abort_reason": m.Reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := urlAppGone(&ports.URLSession{Name: m.App, Run: m.Run}, record).Message; got != m.Want {
 			t.Errorf("%+v: %q", m, got)
 		}
 	}

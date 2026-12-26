@@ -106,10 +106,10 @@ func (v *Verbs) sceneDevice(ctx context.Context, c *service.Request, r *run, nam
 	if !ok {
 		return nil, refused, false
 	}
-	if exited, reason := device.AppExited(ctx); exited {
+	if exited, record := device.AppExited(ctx); exited {
 		session := device.Session()
 		device.Close()
-		return nil, r.failed(urlAppGone(&session, reason)), false
+		return nil, r.failed(urlAppGone(&session, record)), false
 	}
 	return device, service.Reply{}, true
 }

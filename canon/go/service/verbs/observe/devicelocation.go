@@ -162,8 +162,8 @@ func (v *Verbs) location(ctx context.Context, c *service.Request) (service.Reply
 	}
 	defer device.Close()
 	session := device.Session()
-	if exited, reason := device.AppExited(ctx); exited {
-		return r.failed(urlAppGone(&session, reason)), nil
+	if exited, record := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(&session, record)), nil
 	}
 	state, err := device.Location(ctx, change, send, locationEvery, locationWait)
 	if err != nil {

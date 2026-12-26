@@ -390,6 +390,10 @@ func TestAnAppThatDiedUnderItsRunnerIsGone(t *testing.T) {
 	if exit, gone = ReadAppExit(t.Context(), &f.session); !gone || exit.PID != int64(pid) || exit.Record != f.session.AppExit {
 		t.Fatalf("exit %+v, %v", exit, gone)
 	}
+	// The reads are handed the whole record: it says who ended the app.
+	if exited, record := (observer{session: &ObservationSession{session: f.session}}).AppExited(t.Context()); !exited || string(record) != f.session.AppExit {
+		t.Fatalf("a read is told %v and %q", exited, record)
+	}
 	// A zombie of the wrong runner, or inside another launch unit, is not the app.
 	f.session.RunShPID = 4194300 // no process of ours has it above it
 	if _, gone = ReadAppExit(t.Context(), &f.session); gone {

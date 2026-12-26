@@ -189,6 +189,30 @@ func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
 	}
 }
 
+// The table is that of look, wait and status (observeverbs.TestEveryReadSaysWhoEndedTheApp).
+func TestATapSaysWhoEndedTheApp(t *testing.T) {
+	var ends []struct {
+		Name     string          `json:"name"`
+		KilledBy string          `json:"killed_by"`
+		Says     string          `json:"says"`
+		Next     string          `json:"next"`
+		Record   json.RawMessage `json:"record"`
+	}
+	decodeJSONFile(t, filepath.Join("..", "..", "..", "domain", "observe", "testdata", "app-ends.json"), &ends)
+	for _, end := range ends {
+		run := recordedTap(t, &fakeTapRecords{exit: &tap.AppExit{PID: 70, Record: end.Record}}, namedScreen("Email"))
+		var got struct {
+			Message  string `json:"message"`
+			KilledBy string `json:"killed_by"`
+			Next     string `json:"next"`
+		}
+		if err := json.Unmarshal([]byte(run.stdout), &got); err != nil || run.reply.Code != 6 || got.KilledBy != end.KilledBy || !strings.Contains(got.Message, end.Says) ||
+			end.KilledBy == "" && strings.Contains(got.Message, "Frostline") || !strings.HasSuffix(got.Next, strings.TrimPrefix(end.Next, "frostline")) {
+			t.Errorf("an app ended %s: %v %s", end.Name, err, run.stdout)
+		}
+	}
+}
+
 func TestTheRenderWatchdogIsNamedInTheGoneAnswer(t *testing.T) {
 	records := &fakeTapRecords{exit: &tap.AppExit{PID: 9, Record: json.RawMessage(
 		`{"pid":9,"killed_by":"render-watchdog","watchdog":{"budget_s":40,"stall_pct":70,"pid":9},"verified":true}`)}}

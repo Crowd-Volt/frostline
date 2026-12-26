@@ -342,6 +342,23 @@ def channel_fd() -> int | None:
     return _CTRL[0] if _CTRL else None
 
 
+CHANNEL_LOST = "unreached: Frostline's service was stopped while this phone started, and nothing could have asked it anything"
+
+
+def channel_lost() -> bool:
+    """whether the core's end of this supervisor's control channel is closed for good: the core stopped before it had taken it from
+    the step that started this supervisor. No look, no tap and no live view would ever be answered, and nothing can give a running
+    supervisor another channel. A core that only starts again keeps the end in its unit's descriptor store: not lost. False without
+    a channel (no core step started this one)."""
+    fd = channel_fd()
+    if fd is None:
+        return False
+    import select
+    poll = select.poll()
+    poll.register(fd, 0)   # a closed peer is always reported (POLLHUP); a message that waits is not asked for
+    return bool(poll.poll(0))
+
+
 def new_channel() -> tuple[socket.socket, socket.socket] | None:
     """(core end, supervisor end) of a new control channel, both close-on-exec, when this step can return one to the core
     (a core step); None otherwise: the supervisor then runs without a control server"""

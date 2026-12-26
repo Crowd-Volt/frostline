@@ -52,6 +52,9 @@ func fakeFront(args []string) int {
 		if answer, found := nextAnswer(filepath.Join(dir, "status")); found {
 			return say(answer)
 		}
+		if _, err := os.Stat(filepath.Join(dir, "app-up")); err == nil {
+			return say(`{"ok":true,"supervisor_alive":true,"state":"ready","session":"s-1"}`)
+		}
 		return say(`{"ok":true,"supervisor_alive":false}`)
 	case "net":
 		return say(`{"ok":true,"address":"127.150.2.3","forwards":[]}`)
@@ -65,6 +68,7 @@ func fakeFront(args []string) int {
 				`"next":"frostline report --run agent-1 --out ."}`)
 		}
 		if _, err := os.Stat(filepath.Join(dir, "up-baked")); err == nil { // an app with main.jsbundle inside
+			_ = os.WriteFile(filepath.Join(dir, "app-up"), nil, 0o600) //nolint:gosec // the test's own file
 			return say(`{"ok":true,"session":"s-1","app":{"embedded_js_bundle":true}}`)
 		}
 		if script := os.Getenv("RN_FAKE_WHILE_UP"); script != "" { // what happens while the phone starts
@@ -73,6 +77,7 @@ func fakeFront(args []string) int {
 		if answer, found := nextAnswer(filepath.Join(dir, "up-says")); found {
 			return say(answer)
 		}
+		_ = os.WriteFile(filepath.Join(dir, "app-up"), nil, 0o600) //nolint:gosec // the test's own file
 		return say(`{"ok":true,"session":"s-1"}`)
 	case "look":
 		if answer, found := nextAnswer(filepath.Join(dir, "looks")); found { // before what stays there
@@ -135,6 +140,7 @@ func fakeFront(args []string) int {
 	case "down":
 		_ = appendFile(filepath.Join(dir, "down.log"), strings.Join(args, " ")+"\n")
 		_ = os.Remove(filepath.Join(dir, "spare"))
+		_ = os.Remove(filepath.Join(dir, "app-up"))
 		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
 		for _, name := range entries {
 			data, _ := os.ReadFile(name) //nolint:gosec // the test's own file
@@ -675,6 +681,98 @@ func TestRunRecordKeepsTheShortAnswerOfALongOne(t *testing.T) {
 	data, err := readPrivateText(filepath.Join(run, "result.json"))
 	if err != nil || strings.Contains(data, "xxxx") {
 		t.Fatalf("result.json %q: %v", data, err)
+	}
+}
+
+// `frostline down` answers before the keeper of the device's session has seen its forwards close. An rn up in that moment starts the
+// app again: it does not answer ok for the session that is ending (MEASURED 2026-12-25, 0.03 s after a down).
+func TestUpRightAfterDownStartsTheAppAgain(t *testing.T) {
+	for name, after := range map[string]string{
+		"nothing on the device":                          `{"ok":true,"supervisor_alive":false,"state":"ended","session":"s-1"}`,
+		"its next spare":                                 `{"ok":true,"supervisor_alive":true,"standby":true,"session":"spare-2"}` + "\n" + `{"ok":true,"supervisor_alive":false}`,
+		"its next spare starts":                          `{"ok":true,"state":"orphaned","session":"spare-2"}` + "\n" + `{"ok":true,"supervisor_alive":false}`,
+		"its next spare still starts at the second look": strings.Repeat(`{"ok":true,"state":"orphaned","session":"spare-2"}`+"\n", 2) + `{"ok":true,"supervisor_alive":false}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			box := newFakeBox(t, false)
+			port := strconv.Itoa(box.metroTCP)
+			first, code := box.run(t, "up", "MyApp", "--port", port)
+			if code != 0 || !ok(first) {
+				t.Fatalf("the first up: %v (%d)", first, code)
+			}
+			// the device's down has answered, its forwards are still to close
+			if err := os.WriteFile(filepath.Join(box.dir, "status"), []byte(after), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(box.dir, "app-up")); err != nil {
+				t.Fatal(err)
+			}
+			pid, _ := strconv.Atoi(readAll(filepath.Join(box.dir, "agent-"+port+".pid")))
+			closes := time.AfterFunc(300*time.Millisecond, func() { _ = syscall.Kill(pid, syscall.SIGTERM) })
+			defer closes.Stop()
+			again, code := box.run(t, "up", "MyApp", "--port", port)
+			if code != 0 || !ok(again) || again["already"] == true || again["keeper_pid"] == first["keeper_pid"] {
+				t.Fatalf("rn up after a down answered for the ended session: %v (%d)", again, code)
+			}
+			if launches := readAll(filepath.Join(box.dir, "up.log")); strings.Count(launches, "up ") != 2 {
+				t.Fatalf("the app was not started again: %q", launches)
+			}
+			_ = os.Remove(filepath.Join(box.dir, "status"))
+			if down, code := box.run(t, "down"); code != 0 {
+				t.Fatalf("down %v", down)
+			}
+		})
+	}
+}
+
+// A session whose app still starts is the running one, though its device is not up yet: a second rn up starts nothing beside it.
+func TestUpFindsTheSessionThatStillStarts(t *testing.T) {
+	box := newFakeBox(t, false)
+	old := lockWait
+	lockWait = 200 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	box.env.CLI.Env = append(box.env.CLI.Env, `RN_FAKE_WHILE_UP=while [ ! -e "$RN_FAKE_DIR/go" ]; do sleep 0.05; done`)
+	port := strconv.Itoa(box.metroTCP)
+	done := make(chan int, 1)
+	go func() {
+		env := *box.env
+		env.IO.Stdout = io.Discard
+		code, _ := Run(t.Context(), &env, []string{"up", "MyApp", "--port", port})
+		done <- code
+	}()
+	waitFile(t, filepath.Join(box.dir, "up.log"), "up ")
+	second, code := box.run(t, "up", "MyApp", "--port", port)
+	if err := os.WriteFile(filepath.Join(box.dir, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if first := <-done; first != 0 {
+		t.Fatalf("the first up: %d", first)
+	}
+	if code != 0 || second["already"] != true || strings.Count(readAll(filepath.Join(box.dir, "up.log")), "up ") != 1 {
+		t.Fatalf("a second rn up while the first starts: %v (%d)", second, code)
+	}
+	if down, code := box.run(t, "down"); code != 0 {
+		t.Fatalf("down %v", down)
+	}
+}
+
+// A device that does not say its state leaves the session's own word standing, as before.
+func TestUpBelievesTheSessionWhenTheDeviceSaysNothing(t *testing.T) {
+	box := newFakeBox(t, false)
+	port := strconv.Itoa(box.metroTCP)
+	first, code := box.run(t, "up", "MyApp", "--port", port)
+	if code != 0 || !ok(first) {
+		t.Fatalf("the first up: %v (%d)", first, code)
+	}
+	if err := os.WriteFile(filepath.Join(box.dir, "status"), []byte(`{"ok":false,"error":"timeout"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, code := box.run(t, "up", "MyApp", "--port", port)
+	if code != 0 || again["already"] != true || again["keeper_pid"] != first["keeper_pid"] {
+		t.Fatalf("the running session was not taken: %v (%d)", again, code)
+	}
+	if down, code := box.run(t, "down"); code != 0 {
+		t.Fatalf("down %v", down)
 	}
 }
 

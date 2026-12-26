@@ -152,3 +152,58 @@ func TestAMergeThatClaimsAStandbyStartsItsLaunchBoost(t *testing.T) {
 		t.Fatalf("the claim's later writes told the boost %v, want only the claim's [d1]", got)
 	}
 }
+
+// A phone kept ready whose supervisor this core does not reach (the core was stopped while the phone started, and the supervisor's
+// control channel went with it) is not given to anybody: it would come up, and look, tap and the live view would get no answer. The
+// claim is refused as a stale session and nothing is written; the same claim of one the core reaches is written. Only a claim asks.
+func TestAClaimOfAStandbyThisCoreDoesNotReachIsRefused(t *testing.T) {
+	t.Parallel()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{"standby", "launching"} { // ready, and still booting
+		free := `{"id":"s1","state":"` + state + `","standby":{"idle_s":1800},"supervisor_pid":7,"supervisor_ino":8}`
+		store := &mergeStore{docs: map[string][]byte{"d1": []byte(free)}}
+		reached, asked := false, []string{}
+		h := &Session{Store: store, State: t.TempDir(), Reached: func(_ context.Context, record []byte) bool {
+			asked = append(asked, string(record))
+			return reached
+		}}
+		merge := func(doc, fields string) service.Reply {
+			t.Helper()
+			raw, merr := json.Marshal(map[string]string{"action": "merge", "device": "d1", "doc": doc, "fields": fields})
+			if merr != nil {
+				t.Fatal(merr)
+			}
+			args, derr := service.NativeDecoders(&cat)["_session"](raw)
+			if derr != nil {
+				t.Fatal(derr)
+			}
+			reply, herr := h.Handle(t.Context(), &service.Request{Args: args})
+			if herr != nil {
+				t.Fatal(herr)
+			}
+			return reply
+		}
+		claim := `{"id":"s1","state":"launching","standby":{"idle_s":1800,"claimed_at":1700000000.5}}`
+		reply := merge(claim, `["state","standby"]`)
+		if reply.Code != 20 || reply.Err == nil || reply.Err.Code != wire.CodeStaleSession || !strings.Contains(reply.Err.Message, "does not answer") {
+			t.Fatalf("%s: the claim of an unreached standby: %+v (%+v)", state, reply, reply.Err)
+		}
+		if got := string(store.docs["d1"]); got != free {
+			t.Fatalf("%s: a refused claim wrote %s", state, got)
+		}
+		if len(asked) != 1 || asked[0] != free {
+			t.Fatalf("%s: asked about %q, want the standby's own record once", state, asked)
+		}
+		merge(`{"id":"s1","state":"`+state+`","standby":{"idle_s":1800,"ready_s":2}}`, `["state","standby"]`) // the supervisor's own write
+		if len(asked) != 1 {
+			t.Fatalf("%s: a write that claims nothing asked too", state)
+		}
+		reached = true
+		if reply := merge(claim, `["state","standby"]`); reply.Code != 0 || !strings.Contains(string(store.docs["d1"]), "claimed_at") {
+			t.Fatalf("%s: the claim of a reached standby: %+v, record %s", state, reply, store.docs["d1"])
+		}
+	}
+}

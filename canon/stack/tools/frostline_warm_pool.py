@@ -18,6 +18,7 @@ from types import ModuleType
 from typing import Any
 
 import frostline_errors as ERR
+import frostline_guard as GUARD
 
 Record = dict[str, Any]
 
@@ -265,8 +266,10 @@ def _standby_expire(
             return None
         cur = fl.read_session() or {}
         states = ("standby",) + (
-            STANDBY_BOOTING if why.startswith(("memory", "host")) else ()
-        )  # pressure, capacity: booting too
+            STANDBY_BOOTING
+            if why.startswith(("memory", "host")) or why == GUARD.CHANNEL_LOST
+            else ()
+        )  # pressure, capacity, a lost core: booting too
         if (
             cur.get("id") != s.get("id")
             or cur.get("state") not in states
@@ -375,6 +378,8 @@ def _supervise_standby(
                 ):  # lab 3 v197: an unclaimed standby yields its memory under pressure (v198: booting too)
                     ok, mem = fl._pool_memory(0.0)
                     pressure = None if ok else mem["why"]
+                    if GUARD.channel_lost():  # it would come up and answer nobody
+                        pressure = GUARD.CHANNEL_LOST
                     if pressure is None and fl._pool_should_yield(
                         fl.read_session() or s
                     ):  # lab 3 v198 (P1-1): the host needs the slot
@@ -790,7 +795,8 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
     }
     if not out["ok"]:
         why = (
-            s.get("runner_error")
+            (s.get("own_check") and s.get("reason_ui"))
+            or s.get("runner_error")
             or s.get("reason_ui")
             or s.get("reason")
             or "see frostline status"
@@ -812,12 +818,14 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         extra = {
             k: v for k, v in out.items() if k not in ("kind", "ok")
         }  # lab 3 v194: fl.Fail's own first argument is `kind`
+        extra.update(ERR.own_check_ended(s))
+        said = str(why)  # the check's words stand first, a runner's long line after
         raise fl.Fail(
             "launch-failed"
             if s.get("state") in ("failed", "ended", "ready")
             else "timeout",
             "the claimed app did not get ready ({}): {}".format(
-                s.get("state"), str(why)[-300:]
+                s.get("state"), said[:300] if s.get("own_check") else said[-300:]
             ),
             **extra,
         )

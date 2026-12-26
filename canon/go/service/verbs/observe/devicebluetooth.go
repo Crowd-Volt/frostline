@@ -128,8 +128,8 @@ func (v *Verbs) bluetooth(ctx context.Context, c *service.Request) (service.Repl
 	}
 	defer device.Close()
 	session := device.Session()
-	if exited, reason := device.AppExited(ctx); exited {
-		return r.failed(urlAppGone(&session, reason)), nil
+	if exited, record := device.AppExited(ctx); exited {
+		return r.failed(urlAppGone(&session, record)), nil
 	}
 	state, err := device.Bluetooth(ctx, change, body, bluetoothWait)
 	if err != nil {

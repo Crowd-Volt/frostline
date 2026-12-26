@@ -303,12 +303,9 @@ func (o observer) KeepEvidence(name string, body []byte) (string, error) {
 
 func (o observer) App() ports.AppLife { return o.app }
 
-func (o observer) AppExited(ctx context.Context) (exited bool, abortReason string) {
+func (o observer) AppExited(ctx context.Context) (exited bool, record []byte) {
 	exit, exited := ReadAppExit(ctx, &o.session.session)
-	if !exited {
-		return false, ""
-	}
-	return true, observe.AbortReason([]byte(exit.Record))
+	return exited, []byte(exit.Record)
 }
 
 func (o observer) Check(ctx context.Context) error {
