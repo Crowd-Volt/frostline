@@ -320,7 +320,8 @@ func TestPushRefusesWhatIsNoReleaseShellOrProject(t *testing.T) {
 	if code, answer := f.run("push", "--shell", f.project, "--out", out); code != 1 || !strings.Contains(msgOf(answer["message"]), "is not a simulator build") {
 		t.Errorf("a folder: %d %v", code, answer)
 	}
-	if code, answer := f.run("push", "Never"); code != 1 || !strings.Contains(msgOf(answer["message"]), "no native build of Never yet") {
+	if code, answer := f.run("push", "Never Built"); code != 1 || !strings.Contains(msgOf(answer["message"]), "no native build of Never Built yet") ||
+		!strings.Contains(msgOf(answer["message"]), "frostline rn push 'Never Built' --shell") {
 		t.Errorf("no shell: %d %v", code, answer)
 	}
 	write(t, filepath.Join(f.shell, bundleName), "var a;", 0o644)

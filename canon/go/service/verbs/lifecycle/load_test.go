@@ -80,6 +80,39 @@ func TestDoctorShowsTheLoadReadoutAndNeverWarnsForIt(t *testing.T) {
 	}
 }
 
+// A build under a CPU limit beside idle CPUs: the row shows the box's pressure and says that it holds no device.
+func TestDoctorSaysWhichPressureHoldsNoDevice(t *testing.T) {
+	obj, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {
+		return load.Sample{Host: load.Host{VCPUs: 16, WindowS: 1, Busy: 0.33, CPUSome: 85, DevicesCPUSome: 0.04, MemTotal: 62 << 30, MemAvailable: 40 << 30}}, nil
+	})
+	saw, _ := row["saw"].(string)
+	l, _ := obj["load"].(map[string]any)
+	if !strings.Contains(saw, "psi cpu some 85 (knee 83); busy 0.33") || !strings.Contains(saw, "that pressure holds no device") ||
+		strings.Contains(saw, "over the knee") || l["under_knee"] != true || l["cpu_pressure"] != 0.04 {
+		t.Fatalf("%q\n%v", saw, l)
+	}
+}
+
+// The row says how many CPUs the devices may use, and the limit when these are not all.
+func TestDoctorSaysHowManyCPUsTheDevicesMayUse(t *testing.T) {
+	for name, tc := range map[string]struct {
+		why, want, not string
+		cpus           float64
+	}{
+		"under a limit": {cpus: 1.5, why: "a CPU limit: this container may use 1.5 of 16 CPUs",
+			want: "at the knee of 1.5 CPUs; psi", not: "of 16 CPUs; psi"},
+		"all of them": {cpus: 16, want: "at the knee of 16 CPUs; psi", not: "limit"},
+	} {
+		_, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {
+			return load.Sample{Host: load.Host{VCPUs: 16, CPUs: tc.cpus, CPUsWhy: tc.why, WindowS: 1, MemTotal: 62 << 30, MemAvailable: 40 << 30}}, nil
+		})
+		saw, _ := row["saw"].(string)
+		if !strings.Contains(saw, tc.want) || !strings.Contains(saw, tc.why) || strings.Contains(saw, tc.not) {
+			t.Errorf("%s: %q", name, saw)
+		}
+	}
+}
+
 // A reading that fails is said in the row, with no readout, and is no fault either.
 func TestDoctorSaysWhenTheLoadCannotBeRead(t *testing.T) {
 	obj, row := doctorLoad(t, func(context.Context, []load.Unit) (load.Sample, error) {

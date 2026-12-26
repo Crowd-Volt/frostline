@@ -44,6 +44,10 @@ func (f stepReader) AppPID(_ context.Context, _ ports.RunAs) (int, error) {
 	return pid, nil
 }
 
+func (f stepReader) WayOut(_ context.Context, _ ports.RunAs, _, _ uint64) (ports.WayOut, error) {
+	return ports.WayOut{}, nil
+}
+
 func (f stepReader) RunDone(_ context.Context, _ ports.RunAs, run string) (ports.RunEnd, error) {
 	obj, err := f("run-done", []string{"--arg=" + run})
 	if err != nil {

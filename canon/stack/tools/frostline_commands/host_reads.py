@@ -38,6 +38,7 @@ STATE_METHODS = {
     "state.run-done": {"run"},
     "state.threads": {"seconds"},
     "state.doctor": set(),
+    "state.way-out": {"free_gb", "want_gb"},
 }
 
 
@@ -54,6 +55,8 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     H = host
     if method == "state.doctor":
         return _doctor_request(spec, H)
+    if method == "state.way-out":
+        return _way_out_request(spec, H)
     if method == "state.status":
         return status.extras(H)
     if method == "state.background":
@@ -107,6 +110,17 @@ def _threads(H: Host, seconds: float) -> Result:
     )
 
 
+def _way_out_request(spec: dict[str, Any], H: Host) -> Result:
+    """`state.way-out`: what of Frostline's can go from a disk that is too full for a call, and the step that makes the room (only looks)."""
+    sizes = []
+    for size in (spec.get("free_gb"), spec.get("want_gb")):
+        if isinstance(size, bool) or not isinstance(size, (int, float)):
+            raise H.Fail("usage", "state.way-out names two sizes in GB")
+        sizes.append(float(size))
+    why, step = H._way_out(*sizes)
+    return {"why": why, "next": step}
+
+
 def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
     """`state.doctor`: the machine check, run for the caller (it takes no words)."""
     return doctor(argparse.Namespace(), H)
@@ -134,7 +148,11 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     launch_r = GC.launch_roots(
         host.R
     )  # tooling r8: both spellings (STATE/launch/r, STATE/launch/r), each once
-    names = GC.pins(host.R)
+    try:
+        names = GC.pins(host.R)
+    except GC.PinsUnreadable as e:
+        # the installer reads `unreadable`
+        raise host.Fail("error", str(e), next=e.next, unreadable="gc-pins.json") from e
     st = os.statvfs(host.R if host.R.exists() else "/")
     free = st.f_bavail * st.f_frsize / 1e9
     floor = 50.0 if not host.INSTALLED else FC.min_free_gb(host.CFG)

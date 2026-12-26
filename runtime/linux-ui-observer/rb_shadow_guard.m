@@ -10,8 +10,10 @@
  * per draw, -7.8e-5 = one draw from 0.63 to 6+ GB in 7 s (rsswatch saw 20.3 GB and an OOM kill on 4.37.2). On a Mac the
  * simulator's RenderBox draws on the host GPU and never builds that mask.
  * Here RBDrawingStateAddShadowStyle{,2,3} and RBDrawingStateAddBlurFilter return without adding the style when the state's
- * smallest scale (smaller singular value of RBDrawingStateGetCTM) is below FROSTLINE_RB_MIN_SCALE (default 0.005): a
+ * smallest scale (smaller singular value of RBDrawingStateGetCTM) is below FROSTLINE_RB_MIN_SCALE (default 0.005, 1/200): a
  * shape drawn there is sub-pixel (a 200 pt shape is 1 pt), so the frame is the same within a level.
+ * It asks the drawing's smaller scale only, never how large the shape is. So a Canvas that draws in large units of its own (scaled
+ * to 1/201, a shape 40,000 units wide: 200 pt on the screen) has no shadow here although iOS shows one.
  *
  * Mechanism: SwiftUICore's symbol pointers for those four functions are rebound to trampolines that save the argument
  * registers, ask rbg_skip(state) and then return or tail-branch to RenderBox (signatures need not be known).
