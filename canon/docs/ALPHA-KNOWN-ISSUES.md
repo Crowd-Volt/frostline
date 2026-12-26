@@ -17,14 +17,24 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 `frostline up APP --requires keychain,maps` refuses to launch, with the same reasons, when its launch lacks one (a
 `--variant` such as `noliveact` switches its capability off, also one the app's saved recipe replays). The names:
 
-- supported: audio, background-transfers, bluetooth-le (`frostline device bluetooth set` gives apps virtual peripherals to scan, connect and read), camera (`frostline device camera set` shows apps a picture, a QR code or a test pattern), contacts, contacts-seeding, deep-links, files, files-recents, keyboard,
+- supported: audio, background-transfers, bluetooth-le (`frostline device bluetooth set` gives apps virtual peripherals to scan, connect and read), calendar, camera (`frostline device camera set` shows apps a picture, a QR code or a test pattern), contacts, contacts-seeding, deep-links, files, files-recents, health, keyboard,
   keyboard-extensions, keychain, live-activities, local-notifications, location, maps,
   metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), motion (`frostline device motion set` moves the device), pasteboard, photo-library, photo-seeding,
-  privacy-prompts, safari-view, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
-- partial: metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload, and content-available wakes the app; no notification service extension yet),
+  privacy-prompts, safari-view, secure-enclave, share-sheet, webkit, xctest (needs your Xcode's XCTest files on the box)
+- partial: calls (incoming and outgoing ones; no call screen),
+  game-center,
+  metal, push (`frostline device push APP payload.json` delivers a simulated APNs payload, and content-available wakes the app; no notification service extension yet),
+  sign-in (nobody is signed in to iCloud on the device),
+  storekit (the App Store answers product requests over the internet; nothing can be bought),
+  translation,
   universal-links (an https link the app's `applinks:` entitlement claims opens in the app; no apple-app-site-association fetch),
   webgl
-- unsupported: background-tasks, biometrics, storekit
+- unsupported: background-tasks, biometrics
+
+Calendar, calls, game-center, health, secure-enclave, sign-in, storekit and translation are answered by iOS's own services, which start when an
+app asks for them. Once an app asks StoreKit or Game Center, iOS's store services connect to Apple by themselves, to its usage reporting
+(`xp.apple.com`) too. On a machine that lets nothing out, a product request or a subscription's status waits 30 s or longer, also where the firewall
+refuses at once. `--variant noappsvc` starts none of these services. Tests that run inside the app (`frostline test xctest` without an app under test) do not have them yet.
 
 ## Apps
 

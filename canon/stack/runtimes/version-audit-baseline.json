@@ -57,8 +57,8 @@
     "digest": "763c10ed8234a59eb10f453c6f1206d11b5ee38c97ced710436e357ed9d12ef9"
    },
    "version": {
-    "count": 3,
-    "digest": "179b22150fb1920361f7307c044ed02af31c4d2aea821a6b432fe990c3a2f368"
+    "count": 4,
+    "digest": "c7f5fcdd55b8b78d99371391ba906a5c99989c5ca9d54f5e3738c2843b60fae9"
    }
   },
   "canon/stack/scoreboard/run.py": {
@@ -289,8 +289,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 33,
-    "digest": "46ec3688fa7887d1fe39e2b023e1446d927cfa43f7fc150ad2677bf826c16541"
+    "count": 34,
+    "digest": "658f22eef14819baea2d6570311303fe84a96f584958338517f275076d53ef3f"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -369,6 +369,10 @@
    "offset": {
     "count": 4,
     "digest": "c64ea7c9528bb658267ae0377af9b0d37400b3211de34187ea4ce4ed72dd28ed"
+   },
+   "version": {
+    "count": 1,
+    "digest": "de1bd1cd07c22bf75e38ca835d8003286b20d6b390e50557bebed3d2f4b44b86"
    }
   },
   "runtime/arm-display/ca_display_info.h": {
@@ -459,6 +463,10 @@
    "offset": {
     "count": 2,
     "digest": "0fc619c95518ab2223fbda302d4252fdedf8baf427b5ee8da61c95e0b7926878"
+   },
+   "version": {
+    "count": 1,
+    "digest": "b2f81343d4d2f5b87c69283d2e53fc25525b59ecba67c70d104e2346924156d5"
    }
   },
   "runtime/arm-display/linux_child.c": {
@@ -487,8 +495,8 @@
   },
   "runtime/arm-display/runningboard_stub.m": {
    "version": {
-    "count": 5,
-    "digest": "d3370329d307c81470ae3f55a38d06303772d0d739fccb53778095cc8d7c7092"
+    "count": 6,
+    "digest": "b69d5bf620523ab27e7cd85a47d37b6617a63c76d3710062ea53028c7b9142e4"
    }
   },
   "runtime/arm-display/screen_geometry.h": {
@@ -513,8 +521,8 @@
   },
   "runtime/arm-display/system_alert.m": {
    "version": {
-    "count": 1,
-    "digest": "e8fccbc9110b96e56dab2f078d8c3d901676bab60dd94f7a729f6149b81d7735"
+    "count": 2,
+    "digest": "6c6aefecc0ad1eacee1f4a665302c3d563ebf3c823de65fda4c6210d9bf8e8ef"
    }
   },
   "runtime/arm-display/tccd_stub.c": {

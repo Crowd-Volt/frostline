@@ -196,7 +196,12 @@ static inline uint32_t bootstrap_registry_lookup(const char *name) {
  * its first check-in-style lookup; every other peer gets a send right, so
  * messages queue until the owner services them. Independent of the six
  * hardcoded names above. */
-#define BOOTSTRAP_RESERVED_MAX 256   /* lab 2 L2-LS-0007: was 24; lsd alone owns 14 MachServices (MEASURED ls08: 11 of them reserve-refused); the dynamic org.frostline.webkit.* names have their own table below, issue #3287) */
+/* Room for every name of the runtime's job list at once (iOS 26.5: 350 jobs with 1,412 names, and the view services), so that one more hosted service never
+ * takes the place of another. At 256 about 17 were free: a trial list of 18 more services had 64 names refused, most of them of iOS's own
+ * view services, which are reserved last, and the phone came up without them and without a word (MEASURED). Only the entries in use are
+ * touched, so the size costs nothing. A launch whose list does not fit ends (launcher.c, run.py job_name_room). The dynamic
+ * org.frostline.webkit.* names have their own table below, issue #3287. */
+#define BOOTSTRAP_RESERVED_MAX 2048
 /* lab 2 C74: failed_until = CLOCK_MONOTONIC second until which the name answers 124 (its job crash-looped or exited for good;
  * 0 = serving, LONG_MAX = for the rest of the launch). orphan_deaths = job deaths while callers waited on the name unchecked-in. */
 struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; long failed_until; int orphan_deaths; };

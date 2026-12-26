@@ -229,9 +229,14 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
                 RB_LOG("daemon-bundle pid=%d bundle=%s\n", pid, dbid.UTF8String);
             }
         }
+        /* An application is a reported process (manageFlags 2), as runningboardd's own are: +[RBSProcessBKSLegacyPredicate] takes those alone, and
+         * with it BKSApplicationStateMonitor looks for an app. Without it every service that asks so was told that the app does not run
+         * (MEASURED iOS 26.5, callservicesd: 24 of 24 lookups "no such process"). Off: LINUX_DISPLAY_RB_REPORTED=0. */
+        const char *reported = getenv("LINUX_DISPLAY_RB_REPORTED");
+        NSNumber *flags = bundleID && source && !(reported && !strcmp(reported, "0")) ? @2 : @0;
         if (token)
             handle = rb_invoke(alloc, "initWithInstance:auditToken:bundleData:manageFlags:beforeTranslocationBundlePath:executablePath:cache:",
-                               @[instance, token, source ?: (id)[NSNull null], @0, [NSNull null], exe ?: [NSNull null], @NO]);
+                               @[instance, token, source ?: (id)[NSNull null], flags, [NSNull null], exe ?: [NSNull null], @NO]);
     }
     RB_LOG("handle pid=%d bundle=%s identity=%s handle=%s\n", pid, bundleID.UTF8String ?: "-",
            [[ident description] UTF8String] ?: "nil", [[handle description] UTF8String] ?: "nil");

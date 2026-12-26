@@ -6504,6 +6504,27 @@ def release_free_heap():
         return False
 
 
+# Names of the app services that the start of every app looks up by itself: UIKit's keyboard asks the password service whether to offer a saved
+# password. The lookup alone starts nothing (it costs 86 MB a phone, MEASURED on iOS 26.5); once the job runs, the name is served.
+APP_JOB_QUIET_NAMES = ('com.apple.AuthenticationServices.AutoFill',)
+
+# Names that a running phone adds by itself: an extension job checks in the services of its bundle (display.c extension-checkin-reserve).
+JOB_NAMES_SPARE = 128
+
+
+def job_name_room(daemons, header):
+    """How many MachServices the launch's jobs name, and how many the phone's name table holds (HEADER: the text of
+    arm-display/bootstrap_wire.h). A list that does not fit ends the launch here, with the numbers: a phone that came up all the same
+    would lack the services that are reserved last, iOS's own view services among them, and nothing would say so."""
+    names = {n for e in daemons for f in e.split('|')[1:2] if f.startswith('=') for n in f[1:].split(',') if n}
+    most = int(re.search(r'(?m)^#define BOOTSTRAP_RESERVED_MAX (\d+)', header).group(1))
+    if len(names) + JOB_NAMES_SPARE > most:
+        raise RuntimeError("the phone's services do not fit into its name table: %d jobs name %d services, the table holds %d and %d of them "
+                           'stay free for extensions (BOOTSTRAP_RESERVED_MAX, runtime/arm-display/bootstrap_wire.h)'
+                           % (len(daemons), len(names), most, JOB_NAMES_SPARE))
+    return {'names': len(names), 'table': most}
+
+
 def fl_switch(name, default='1'):
     """canon4.28: a runner off switch from the runner's env or, on the installed route (launch.py gives run.py a fixed env and
     forwards only the caller's FROSTLINE_CHILD_ENV_<NAME>), from --child-env FROSTLINE_CHILD_ENV_<name>=V; as the C94 switches."""
@@ -6710,6 +6731,9 @@ def launch_parser(config):
     ap.add_argument('--launchd-demand-start', action='store_true', help='lab 2 C16: launchd on-demand start. A --launchd-job whose '
                     'plist sets neither RunAtLoad nor KeepAlive is not spawned at launch: its MachServices are reserved and the first '
                     'lookup of one starts it (launchd semantics); jobs with RunAtLoad/KeepAlive start at launch as before.')
+    ap.add_argument('--app-service-job', action='append', default=[], metavar='LABEL', help='a runtime launchd job behind a framework that an '
+                    'app calls (calendar, purchases, ...): a --launchd-demand-job that only a question of the app starts, not one of the phone\'s own '
+                    'background jobs (launcher.c linux_display_job_start_wanted). A label that this runtime does not have is left out and recorded.')
     ap.add_argument('--framework-xpc-service', action='append', default=[], metavar='XPC', help='lab 2 C53: host a framework XPC '
                     'service of the runtime (path of the .xpc bundle from the runtime root, e.g. /System/Library/Frameworks/Speech.framework/'
                     'XPCServices/localspeechrecognition.xpc) as a demand job with the XPC-service role library, as C17 hosts extensionkitservice; '
@@ -8857,6 +8881,7 @@ def main(config=DEFAULT_CONFIG):
     guard_guest_launch = args.software_display
     guest_guard = INFRA / 'arm-cpu-query/source_guard.py'
     # lab 2 C16: a demand-only job is a hosted launchd job like any other (prefix /Volumes, SIMULATOR_ARCHS, ...).
+    args.launchd_demand_job = args.launchd_demand_job + [j for j in args.app_service_job if j not in args.launchd_demand_job]
     args.launchd_job = list(args.launchd_job) + [j for j in args.launchd_demand_job if j not in args.launchd_job]
     if args.extensionkit_service:   # lab 2 C17: the genuine discovery service replaces the empty-registry STOPGAP
         args.extension_registry = False
@@ -9998,7 +10023,14 @@ def main(config=DEFAULT_CONFIG):
             dev_plist = Path(args.runtime_base_layer) / 'RuntimeRoot/Developer/Library/LaunchDaemons' / ('%s.plist' % label)
             if not (Path(view) / jdir.lstrip('/') / ('%s.plist' % label)).exists() and dev_plist.is_file():
                 jdir, jplist = '/Developer/Library/LaunchDaemons', dev_plist
-            job = plistlib.loads((jplist or _view_host_path(view, '%s/%s.plist' % (jdir, LAUNCHD_JOB_FILES.get(label, label)))).read_bytes())
+            try:
+                jplist = jplist or _view_host_path(view, '%s/%s.plist' % (jdir, LAUNCHD_JOB_FILES.get(label, label)))
+            except AssertionError:   # its word for "the view has no such name": an app's service that this iOS lacks is left out
+                if label not in args.app_service_job:
+                    raise
+                record.setdefault('app_service_jobs_absent', []).append(label)
+                continue
+            job = plistlib.loads(jplist.read_bytes())
             assert job.get('Label') == label, label
             program = job.get('Program') or job['ProgramArguments'][0]
             names = sorted(job.get('MachServices', {}))
@@ -10206,6 +10238,7 @@ def main(config=DEFAULT_CONFIG):
                     daemons[k] = '|'.join(f)
             record['device_identifiers'] = {'seed_file': str(seedf), 'service': sorted(did_names), 'vendor': 'bundle id without its last component'}
         if daemons:
+            record['job_name_room'] = job_name_room(daemons, (SRC / 'arm-display/bootstrap_wire.h').read_text())
             env['LINUX_DISPLAY_DAEMONS'] = ':'.join(daemons)
             if job_labels:
                 # lab 2 C16: launchd exports each job's Label as XPC_SERVICE_NAME (BaseBoard's -[NSProcessInfo bs_jobLabel]). MEASURED
@@ -10253,6 +10286,11 @@ def main(config=DEFAULT_CONFIG):
                 env['LINUX_DISPLAY_JOB_SOCKETS'] = ','.join(job_sockets)
                 record['launchd_job_sockets'] = {'sockets': job_sockets, 'path': '/private/tmp/com.apple.launchd.fl/<name>',
                                                  'rule': 'Unix Sockets of a hosted job: created on its first launch_activate_socket'}
+            app_jobs = [record['launchd_jobs'][j]['tag'] for j in args.app_service_job if j in record.get('launchd_jobs', {})]
+            if app_jobs:   # started by an app's question alone (launcher.c linux_display_job_start_wanted)
+                env['LINUX_DISPLAY_APP_JOBS'] = ','.join(app_jobs)
+                env['LINUX_DISPLAY_APP_JOB_QUIET_NAMES'] = ','.join(APP_JOB_QUIET_NAMES)
+                record['app_service_jobs'] = {'tags': app_jobs, 'quiet_names': list(APP_JOB_QUIET_NAMES)}
             if demand_tags:   # lab 2 C16 (demand jobs always relaunch, as launchd's)
                 env['LINUX_DISPLAY_JOB_DEMAND_TAGS'] = ','.join(demand_tags)
                 record['launchd_demand_start'] = {'tags': demand_tags, 'rule': 'plist without RunAtLoad/KeepAlive: first MachServices lookup starts it'}
