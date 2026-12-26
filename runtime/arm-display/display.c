@@ -3451,6 +3451,11 @@ int linux_display_start(const char *path) {
      int rb_rc=cv_runningboard_stub_start(uis_copy_listener_port,&rb);
      if(rb_rc)fprintf(stderr,"linux-display runningboard start-failed rc=%d\n",rb_rc);
      else bootstrap_admit_runningboard(rb);
+     { /* which apps this one may take data from, asked of profiled (runningboard_stub.m FrostlineOpenInAnswers) */
+      extern int cv_open_in_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+      mach_port_t oi=MACH_PORT_NULL; int oi_rc=cv_open_in_service_start?cv_open_in_service_start(uis_copy_listener_port,&oi):-1;
+      if(oi_rc||bootstrap_registry_add("com.apple.managedconfiguration.profiled.public",oi))fprintf(stderr,"linux-display open-in start-failed rc=%d\n",oi_rc);
+     }
      /* lab 2 C61: LaunchServices' device identifier service (identifierForVendor), run.py --device-identifiers */
      if(getenv("LINUX_DISPLAY_DEVICE_ID_SEED")){
       extern int cv_device_identifier_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
