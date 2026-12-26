@@ -56,6 +56,7 @@ PROBES = (
     "mach_msg2_large_receive",
     "connect_in_progress",
     "fork_kqueue",
+    "open_files_limit",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
