@@ -26,6 +26,9 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
+	needs      map[string]string // an app filed as KEY runs only on the runtime with that setup key
+	copies     map[string]string // the launches' copies: folder to receipt
+	let        []string          // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -53,7 +56,15 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) AddedVia(string) string                  { return "" }
+func (s *fakeStore) CheckRuns(rel, runtime string) *ports.AppError {
+	if needs := s.needs[rel]; needs != "" && needs != runtime {
+		return &ports.AppError{Class: "usage", What: rel + " needs " + needs, Why: "it is too new", Next: "a lower target"}
+	}
+	return nil
+}
+func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
+	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
+}
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
@@ -330,10 +341,14 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 func TestHumanLines(t *testing.T) {
 	bid, ver := "dev.test.probe", "1.0"
 	res := map[string]any{"name": "carol/Probe", "display": "SheetProbe", "version": &ver, "bundle_id": &bid, "bytes": int64(51438),
-		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
+		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"waited_s":24.2,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
 	got := strings.Join(addLines(status.UnicodeMarks, res), "\n")
 	// the screenshot is a file on the box, so only --json names it
-	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 24 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+		t.Fatalf("lines:\n%s", got)
+	}
+	res["warm"] = json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60}`) // no word of the wait: the whole step, never the launch's own clock
+	if got = strings.Join(addLines(status.UnicodeMarks, res), "\n"); !strings.Contains(got, "First launch done in 1m 00s;") {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)
@@ -471,6 +486,55 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 	}
 	if full.store.plan != nil || full.held != 0 {
 		t.Fatalf("a refused folder was installed (%v) or kept its room (%d)", full.store.plan, full.held)
+	}
+}
+
+// On a disk that is too full the runtime says what can go, or that nothing can, and `add` and the launch that sends the folder
+// answer with its words. When it cannot say, the budget's own step stands; on another refusal it is not asked.
+func TestAFullDiskIsToldWithWhatCanGo(t *testing.T) {
+	const why, free = "Nothing of Frostline's can go without a loss: the rest of the disk is yours.", "free 3.0 GB, then retry"
+	for name, tc := range map[string]struct {
+		err       error
+		out       ports.WayOut
+		why, next string
+		full      ports.RoomError
+		asked     int
+	}{
+		"the runtime says":         {nil, ports.WayOut{Why: why, Next: free}, why, free, ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+		"the runtime cannot say":   {errors.New("no runtime"), ports.WayOut{}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+		"a share, or an admin's":   {nil, ports.WayOut{Why: why, Next: free}, "", "ask", ports.RoomError{What: "short", Next: "ask"}, 0},
+		"an answer without a step": {nil, ports.WayOut{Why: why}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+	} {
+		asked := 0
+		handler := func() *Add {
+			h := (&addHarness{store: &fakeStore{entries: 300}, fits: &tc.full}).handler()
+			h.State = &fake.Runtime{WayOutFn: func(_ ports.RunAs, free, want uint64) (ports.WayOut, error) {
+				if asked++; free != 8 || want != 11 {
+					t.Errorf("%s: asked for %d of %d", name, want, free)
+				}
+				return tc.out, tc.err
+			}}
+			return h
+		}
+		c, out := folderCall(t, 1<<20)
+		reply, err := handler().Handle(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := decode(t, out.String())
+		if said, _ := o["why"].(string); reply.Code == 0 || o["message"] != "could not stage app: no room: short" || said != tc.why || o["next"] != tc.next || asked != tc.asked {
+			t.Errorf("%s: add: code %d, asked %d, %v", name, reply.Code, asked, o)
+		}
+		c.Origin = wire.OriginServe // from another machine
+		out.Reset()
+		if _, err = handler().Handle(t.Context(), c); err != nil || asked != tc.asked || decode(t, out.String())["next"] != tc.full.Next {
+			t.Errorf("%s: from another machine: asked %d, %v %s", name, asked, err, out)
+		}
+		c, _ = folderCall(t, 1<<20)
+		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+		if failed == nil || failed.Text("why") != tc.why || failed.Next != tc.next || asked != 2*tc.asked {
+			t.Errorf("%s: up: asked %d, %+v", name, asked, failed)
+		}
 	}
 }
 

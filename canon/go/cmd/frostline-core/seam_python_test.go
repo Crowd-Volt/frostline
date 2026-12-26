@@ -341,6 +341,10 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Threads(ctx, as, 0.1)
 			return run(err)
 		}},
+		"Runtime.WayOut": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			_, err := runtime(s).WayOut(ctx, as, 8_600_000_000, 12_000_000_000)
+			return run(err)
+		}},
 		"Runtime.Doctor": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			_, err := runtime(s).Doctor(ctx, as, &ports.DoctorQuery{})
 			return run(err)

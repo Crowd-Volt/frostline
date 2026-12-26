@@ -153,11 +153,12 @@ static int install(const char *mode) {
     put(image, &fl_anchor_cvvb_branch[ios]); put(image, &fl_anchor_cvvb_case[ios]); put(image, &fl_anchor_cvcs_case[ios]);
     uint16_t *t = (uint16_t *)(image + table_at[ios]);
     memcpy(t, real_cases[ios], sizeof real_cases[ios]);
-    if (!strcmp(mode, "downsampled")) { t[26] = t[27] = t[28] = 0; }   /* cvmin_cases_install ran first */
+    if (!strcmp(mode, "downsampled")) { t[26] = t[27] = t[28] = t[43] = 0; }   /* cvmin_cases_install ran first */
     if (!strcmp(mode, "word")) image[fl_anchor_cvvb_case[ios].offset + 9] ^= 1;
     if (!strcmp(mode, "branch")) image[fl_anchor_cvvb_branch[ios].offset + 16] ^= 1;
     if (!strcmp(mode, "uuid")) image[40] ^= 1;
     if (!strcmp(mode, "drawn")) t[cvvb_frames[ios].function - 1] = 0x047b;   /* the function has a case of its own: not the pinned table */
+    if (!strcmp(mode, "cut")) t[CVCS_FUNCTION - 1] = 0x047b;   /* the cut-out shadow's has one */
     uint16_t was[60]; memcpy(was, t, sizeof was);
     uint32_t *br = (uint32_t *)(image + fl_anchor_cvvb_branch[ios].offset + 16), br_was = *br;
     int rc = cvvb_install(image);
@@ -320,7 +321,7 @@ class SwVibrantTest(unittest.TestCase):
 
     def test_any_mismatch_changes_nothing(self):
         for ios in ((), (27,)):
-            for mode in ('word', 'branch', 'uuid', 'drawn'):
+            for mode in ('word', 'branch', 'uuid', 'drawn', 'cut'):
                 rc, calls, _length, branched, untouched, _tail, same, _fn = self.install(mode, *ios)
                 self.assertEqual((rc != 0, calls, branched, untouched, same), (True, 0, 0, 1, 1), (ios, mode))
 

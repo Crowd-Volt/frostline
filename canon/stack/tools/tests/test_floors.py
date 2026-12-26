@@ -151,10 +151,10 @@ class UpdateFloor(unittest.TestCase):
         root = TOOLS.parents[2]
         launch = (root / 'canon/stack/runner/launch.py').read_text()
         self.assertIn("os.environ['FROSTLINE_MIN_FREE_GB'] = '%g' % FC.min_free_gb(pcfg)", launch)
-        self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in sorted(runner_switches('))
+        self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in runner_switches('))
         sys.path.insert(0, str(TOOLS.parent / 'runner'))
         L = importlib.import_module('launch')
-        self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches(root / 'runtime/app-runner/run.py'))   # so it reaches the cache's code
+        self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches())   # so it reaches the cache's code
         carry = (root / 'runtime/ui-runtime-inputs/dyld_store_carry.py').read_text()
         self.assertIn("FLOOR_ENV = 'FROSTLINE_MIN_FREE_GB'", carry)
         self.assertNotRegex(carry + (root / 'runtime/ui-runtime-inputs/dyld_cache.py').read_text(), r'(?m)^\w*FLOOR\w* = [\d(]')
@@ -210,13 +210,19 @@ class SelfTestGate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             block = self.members_block(top)
             Path(top, 'team.json').write_text('{}')
-            env = f'PHASE=apply TEAM=0 PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w\n'
+            env = f'PHASE=apply TEAM=0 PREFIX={top}/kit BOX_SLOTS=24 ACCOUNT=a WRAP=w WORK={top}\n'
             passed = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
+            Path(top, 'silent').write_text('m2, m3')
+            silent = self.run_block(block, env + 'SELFTEST_FAILED=0\n')
+            Path(top, 'silent').write_text('')
             failed = self.run_block(block, env + 'SELFTEST_FAILED=1\n')
             Path(top, 'team.json').unlink()
             fresh = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=1\n')
             fresh_ok = self.run_block(block, env.replace(' TEAM=0', ' TEAM=1') + 'SELFTEST_FAILED=0\n')
         self.assertIn("DOIT The members' cores and serves", passed.stdout, passed.stderr)
+        self.assertNotIn('WARN', passed.stdout)
+        self.assertEqual(silent.returncode, 0, silent.stderr)
+        self.assertIn('WARN team members: the systemd of m2, m3 did not answer', silent.stdout)
         self.assertEqual(failed.returncode, 0, failed.stderr)
         self.assertNotIn('DOIT', failed.stdout)
         self.assertIn('WARN team members: their running cores and serves are not restarted on this kit', failed.stdout)

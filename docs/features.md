@@ -273,7 +273,8 @@ frostline --device two up MyApp
 
 A snapshot does not go over data that is already there: run `frostline state clear MyApp` first.
 
-**Fork a running device.** The new device starts with the app data of the first one, as it is now.
+**Fork a running device.** The new device starts with the app data of the first one, as it is now, and with the same build of the
+app, whatever was added under its name since.
 
 ```sh
 frostline fork two

@@ -458,7 +458,6 @@
    "test_launch_record_untrusted": 0.1,
    "test_launch_reenter": 0.0,
    "test_launch_unit": 1.1,
-   "test_learned_clear": 0.4,
    "test_limit_hits": 0.1,
    "test_liveactivities_jobs": 0.0,
    "test_look": 0.1,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -296,4 +297,46 @@ func TestReadsDoNotWaitForAHeldWrite(t *testing.T) {
 	if doc, _, _, err := store.Session(ctx, "bob"); err != nil || string(doc) != `{"id":"b","state":"booting"}` {
 		t.Fatalf("the read after the write sees it: %q %v", doc, err)
 	}
+}
+
+// A reader that keeps what it read of all session records is told each one that changed since: a put, a merge that wrote and both
+// sides of a swap. A merge that wrote nothing is no change.
+func TestSessionsChangedSince(t *testing.T) {
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	put := func(key, id string) {
+		t.Helper()
+		if _, err := store.PutSession(t.Context(), key, []byte(`{"id":"`+id+`","state":"launching","device":"`+key+`"}`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mark uint64
+	want := func(what string, keys ...string) {
+		t.Helper()
+		var got []string
+		got, mark = store.SessionsChangedSince(mark)
+		slices.Sort(got)
+		if !slices.Equal(got, keys) {
+			t.Fatalf("%s: changed %q, want %q", what, got, keys)
+		}
+	}
+	want("a store nobody wrote to")
+	put("a", "1")
+	put("b", "2")
+	want("two puts", "a", "b")
+	want("nothing since")
+	if wrote, _, err := store.MergeSession(t.Context(), "a", []byte(`{"id":"1","unit":"u"}`), []string{"unit"}, nil); err != nil || !wrote {
+		t.Fatalf("merge: %v %v", wrote, err)
+	}
+	if wrote, _, err := store.MergeSession(t.Context(), "b", []byte(`{"id":"other","unit":"u"}`), []string{"unit"}, nil); err != nil || wrote {
+		t.Fatalf("a merge of another session: %v %v", wrote, err)
+	}
+	want("a merge that wrote and one that did not, not the last one told before", "a")
+	if err := store.SwapSessions(t.Context(), "a", "b", "1", "2"); err != nil {
+		t.Fatal(err)
+	}
+	want("a swap", "a", "b")
 }
