@@ -35,12 +35,12 @@ interface FrostlineRecord extends FrostlineResult {
     image: { w: number; h: number; pixel_scale: number; claude_tokens: number };
     motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };
     ended_where_expected: boolean | null };
-  image_attached?: boolean; image_reason?: string;
+  image_attached?: boolean; image_path?: string; image_reason?: string;
 }
 type FrostlineLogSource = "js" | "native" | "app-stdout";
 interface FrostlineJsLog { message: string; kind?: string; level?: string }
 interface FrostlineRefusedPort { port: number; protocol: string; message: string; next: string }
-type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: "js"; lines: FrostlineJsLog[] } | { source: "native" | "app-stdout"; lines: string[] });
+type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: "js"; lines: FrostlineJsLog[]; console?: { level: string; message: string }[]; console_log?: string } | { source: "native" | "app-stdout"; lines: string[] });
 interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
@@ -49,7 +49,7 @@ interface FrostlineGroupFailure { ok: false; error: string; message: string; nex
 interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; next?: string; hint?: string; or?: string[]; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
-interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
 interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
 interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
 interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
@@ -399,9 +399,9 @@ interface FrostlineDeviceGroup {
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";
-interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
+interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number; /** every method whole, not only the best match */ verbose?: boolean }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
-interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
+interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null; note?: string }
 declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;
 
 interface FrostlineSelection<T> extends ReadonlyArray<T> { readonly items: T[]; readonly total: number; readonly omitted: number; readonly complete: boolean }

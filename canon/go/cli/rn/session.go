@@ -127,12 +127,17 @@ func privateDirectory(path string, parent bool) (string, error) {
 	return path, nil
 }
 
+// accountState is the account's own state folder.
+func (e *Env) accountState() string {
+	if state := e.getenv("XDG_STATE_HOME"); state != "" {
+		return state
+	}
+	return filepath.Join(e.Home, ".local", "state")
+}
+
 // stateDirectory is this context's and device's private RN state folder.
 func (e *Env) stateDirectory() (string, error) {
-	state := e.getenv("XDG_STATE_HOME")
-	if state == "" {
-		state = filepath.Join(e.Home, ".local", "state")
-	}
+	state := e.accountState()
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		return "", fmt.Errorf("rn: %w", err)
 	}
@@ -143,6 +148,11 @@ func (e *Env) stateDirectory() (string, error) {
 	if base, err = privateDirectory(filepath.Join(base, "rn"), false); err != nil {
 		return "", err
 	}
+	return privateDirectory(filepath.Join(base, e.stateName()), false)
+}
+
+// stateName is the name of that folder.
+func (e *Env) stateName() string {
 	scope := e.CLI.Getenv("FROSTLINE_CONTEXT")
 	if scope == "" {
 		scope = e.CLI.Getenv("FROSTLINE_HOST")
@@ -152,7 +162,7 @@ func (e *Env) stateDirectory() (string, error) {
 		device = "default"
 	}
 	sum := sha256.Sum256([]byte(scope + ":" + device))
-	return privateDirectory(filepath.Join(base, hex.EncodeToString(sum[:])[:12]), false)
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 func ok(answer map[string]any) bool {

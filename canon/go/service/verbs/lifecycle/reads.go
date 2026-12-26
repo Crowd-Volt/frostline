@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,6 +124,28 @@ func (r *Reads) now() time.Time {
 // round1 is Python's round(x, 1).
 func round1(x float64) float64 { return math.Round(x*10) / 10 }
 
+// headFirst is res as JSON with the keys of head, those it has, before the others.
+func headFirst(res map[string]any, head []string) ([]byte, error) {
+	rest, out := maps.Clone(res), []byte("{")
+	for _, key := range head {
+		value, has := rest[key]
+		if !has {
+			continue
+		}
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s: %w", key, err)
+		}
+		out = append(append(append(out, strconv.Quote(key)+":"...), raw...), ',')
+		delete(rest, key)
+	}
+	raw, err := json.Marshal(rest)
+	if err != nil {
+		return nil, fmt.Errorf("encode the rest: %w", err)
+	}
+	return append(out, raw[1:]...), nil
+}
+
 // reply writes a read verb's answer as frostline_core.emit does: the result with cmd and ms, as JSON, as the typed reply, or
 // as the human lines.
 func (r *Reads) reply(c *service.Request, cmd string, started time.Time, res map[string]any, human func(status.Marks) []string) (service.Reply, error) {
@@ -130,6 +154,9 @@ func (r *Reads) reply(c *service.Request, cmd string, started time.Time, res map
 	res["cmd"] = cmd
 	res["ms"] = round1(float64(r.now().Sub(started).Microseconds()) / 1000)
 	body, err := json.Marshal(res)
+	if err == nil && res["starts"] == false {
+		body, err = headFirst(res, addHead)
+	}
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not encode "+cmd)
 	}

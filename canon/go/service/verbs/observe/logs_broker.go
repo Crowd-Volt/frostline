@@ -61,7 +61,7 @@ func (l *logsCall) broker(ctx context.Context, _ *record, dir model.GuestPath, n
 		a.Grep != nil && (grep == "" || utf8.RuneCountInString(grep) > grepMax) {
 		return nil, fail("usage", "bounded logs need a tail from 1 to 100 and an optional literal filter")
 	}
-	tail := int(*a.Tail)
+	tail, wanted := int(*a.Tail), logs.Filter(grep)
 	var previous *[3]uint64
 	if raw != "" {
 		var cursor [3]uint64
@@ -159,7 +159,7 @@ func (l *logsCall) broker(ctx context.Context, _ *record, dir model.GuestPath, n
 					}
 				}
 			}
-			if message, _ := stringField(entry, "message"); a.Grep == nil || strings.Contains(message, grep) {
+			if message, _ := stringField(entry, "message"); a.Grep == nil || wanted(message) {
 				rows = append(rows, entry)
 			}
 		}
@@ -183,7 +183,7 @@ func (l *logsCall) broker(ctx context.Context, _ *record, dir model.GuestPath, n
 		if a.Grep != nil {
 			kept := make([]string, 0, len(text))
 			for _, line := range text {
-				if strings.Contains(line, grep) {
+				if wanted(line) {
 					kept = append(kept, line)
 				}
 			}

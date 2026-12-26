@@ -68,6 +68,7 @@ type Env struct {
 	Take       func(ctx context.Context, prelude string) (*Worker, error) // a worker started with prelude (codemode.KitPrelude)
 	DevicesUp  func() int
 	RunSession func(ctx context.Context, runID string) (runjson.Object, bool) // the core's copy of a run's session record
+	Console    func(ctx context.Context, device string) string                // BrokerOptions.Console
 	Exec       *Exec
 	Checked    *Checked
 	State      string // StateDir
@@ -132,7 +133,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 		return CapResult(BusyResult(req.Device, busy, env.Session), outCap)
 	}
 	defer locks.Release()
-	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
+	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
 		Session: env.Session, Front: env.Front, Kit: env.Kit, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
 		CaptureImages: req.CaptureImages, Each: req.Each, Environ: env.Exec.Inherited()})
 	if err != nil {
@@ -145,6 +146,9 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 		}
 	}()
 	refused, typed, checkMS := check(ctx, env, broker, req, lang)
+	if req.Lang != "" {
+		lang = req.Lang // the check found types in it
+	}
 	if refused != nil {
 		if env.Journal {
 			row := map[string]any{"ts": nowSeconds(), "kind": "run", "run_id": runID, "device": nullable(req.Device), "calls": 0,
@@ -221,7 +225,7 @@ var namesDevices = regexp.MustCompile(`\bon\s*\(|\bd\s*\??\.\s*all\s*\(`)
 
 // check is the type check of the whole script before its first call (frostline_run.type_check): the refused run's fields, or
 // what the run's reply gains, and for a check this run made (not a cached answer) how long each stage of it took, for the journal.
-// A check that cannot be made never blocks the run.
+// A check that cannot be made never blocks the run. req.Lang becomes the language that the check found the script to be in.
 func check(ctx context.Context, env *Env, broker *Broker, req *Request, lang string) (refused, reply, stages map[string]any) {
 	request := &typecheck.Request{Script: req.Script, Lang: lang, Device: req.Device}
 	if namesDevices.MatchString(req.Script) {
@@ -236,6 +240,9 @@ func check(ctx context.Context, env *Env, broker *Broker, req *Request, lang str
 	decoded, ok := runjson.DecodeObject(answer)
 	if !ok {
 		return nil, map[string]any{"typecheck": "unavailable", "typecheck_reason": "the broker could not ask: ValueError"}, nil
+	}
+	if found, isText := decoded["lang"].(string); isText && found != "" {
+		req.Lang = found
 	}
 	if fresh {
 		stages, _ = decoded["stages_ms"].(map[string]any)
@@ -359,6 +366,13 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 			list[i] = r
 		}
 		result["image_reasons"] = list
+	}
+	if paths := broker.ImagePaths(); len(paths) > 0 {
+		list := make([]any, len(paths))
+		for i, path := range paths {
+			list[i] = path
+		}
+		result["image_paths"] = list
 	}
 	for k, v := range f.typed {
 		result[k] = v

@@ -62,7 +62,7 @@ var (
 		Sections: []argparse.Section{{Title: "Commands", Rows: []argparse.Row{
 			{Label: "add", Text: "add a Linux account to the team and print its install line"},
 			{Label: "invite", Text: "a new install line for a member, or withdraw an unused one"},
-			{Label: "remove", Text: "take a member off the box"},
+			{Label: "remove", Text: "take a member off the box; it ends everything that account runs there"},
 			{Label: "set", Text: "how many devices a member may run, and whether they may read the lists"},
 			{Label: "box", Text: "the box's total of devices; makes a personal box a team box"},
 			{Label: "ls", Text: "the members, or with --devices who runs what"},

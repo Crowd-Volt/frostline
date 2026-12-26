@@ -76,7 +76,7 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 		"a newer SDK, an older target":          {thinImage(cpuARM64, platformIOSSim, v(17, 0), v(27, 2)), runtime, ""},
 		"no LC_BUILD_VERSION":                   {thinImage(cpuARM64, 0, 0, 0), runtime, ""},
 		"another platform (macOS)":              {thinImage(cpuARM64, 1, v(27, 0), v(27, 0)), runtime, ""},
-		"no arm64 image":                        {thinImage(0x01000007, platformIOSSim, v(27, 0), v(27, 0)), runtime, ""},
+		"no processor we know":                  {thinImage(0x01000063, platformIOSSim, v(27, 0), v(27, 0)), runtime, ""},
 		"not a Mach-O":                          {[]byte("binary"), runtime, ""},
 		"a state that names no runtime":         {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), "", ""},
 		"a machine record without a generation": {thinImage(cpuARM64, platformIOSSim, v(27, 0), v(27, 2)), `{"kind": "frostline-machine"}`, ""},
@@ -128,6 +128,64 @@ func TestAnAppBuiltForANewerIOSThanTheRuntimeIsRefused(t *testing.T) {
 // startsUp is what an up says to start its app on the iOS it needs.
 func startsUp(app string, flag ...string) nextstep.Step {
 	return nextstep.Frostline(append([]string{"up", app}, flag...)...)
+}
+
+// A build with no arm64 code is refused before the start, naming what it is built for and what runs here: by the add,
+// and by a launch of one that is filed already.
+func TestABuildWithoutARM64CodeIsRefused(t *testing.T) {
+	const x86, i386 = 0x01000007, 7
+	intel := thinImage(x86, platformIOSSim, v(17, 0), v(26, 0))
+	both := fatImage(intel)
+	binary.BigEndian.PutUint32(both[16:], 256)
+	binary.BigEndian.PutUint32(both[20:], uint32(len(intel))) //nolint:gosec // a test image
+	binary.BigEndian.PutUint32(both[8:], i386)
+	binary.BigEndian.PutUint32(both[28:], x86)
+	universal := fatImage(thinImage(cpuARM64, platformIOSSim, v(17, 0), v(26, 0)))
+	binary.BigEndian.PutUint32(universal[20:], 8)
+	for name, c := range map[string]struct {
+		only string
+		exe  []byte
+	}{
+		"Intel only":                 {only: "x86_64", exe: intel},
+		"two Intel processors":       {only: "i386 and x86_64", exe: both},
+		"Intel and arm64":            {exe: universal},
+		"arm64":                      {exe: thinImage(cpuARM64, platformIOSSim, v(17, 0), v(26, 0))},
+		"no Mach-O":                  {exe: []byte("#!/bin/sh\n")},
+		"a Java class's magic":       {exe: []byte{0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 1, 2, 3}},
+		"a header cut in the middle": {exe: intel[:6]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testStore(t)
+			st, err := stage(t, s, tarOf(t, []entry{{name: "Info.plist", body: plistXML}, {name: "Demo", body: string(c.exe), mode: 0o755}}), "Demo.app")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			_, err = s.Install(st, &ports.AppPlan{})
+			if c.only == "" {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			want := "Demo.app is built for " + c.only + " only; this device runs arm64."
+			if e := refusal(t, err); e.Class != "usage" || e.What != want || !strings.Contains(e.Step.Said("").Hint, "ARCHS=arm64") {
+				t.Fatalf("got %+v, want %q", e, want)
+			}
+			if _, ok := s.Existing("Demo"); ok {
+				t.Fatal("a build that cannot run was filed")
+			}
+			filed := filepath.Join(s.apps(), "Old.app") // one an earlier build filed
+			if err := os.MkdirAll(filed, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(filed, "Info.plist"), plistXML)
+			write(t, filepath.Join(filed, "Demo"), string(c.exe))
+			if e := s.CheckRuns("Old", "", startsUp); e == nil || !strings.HasPrefix(e.What, "Old.app is built for "+c.only) {
+				t.Fatalf("a launch of the filed one: %+v", e)
+			}
+		})
+	}
 }
 
 // An `up --runtime` files an app that needs that runtime, and only that one: the default still refuses it, at the install and when it

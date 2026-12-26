@@ -180,6 +180,7 @@ func serve(args []string) error {
 	bridge.blobs = blobs
 	cfg := service.Config{
 		Admission: local.NewAdmission(uid, account).WithHidden(facts.Facts), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
+		ShellOf:  session.AccountBook().ShellOf,
 		Private:  private.Open(*state),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: workspace.Notifier(os.Getenv("NOTIFY_SOCKET")),

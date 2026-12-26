@@ -333,7 +333,7 @@ func (b *Broker) eachCall(ctx context.Context, raw any) (map[string]any, error) 
 	delete(reply, "images")
 	for _, raw := range images {
 		image, _ := raw.(map[string]any)
-		b.captureImage(image["data"], "fl.each on "+pyStr(image["device"]), nativeImageBytes)
+		b.captureImage(nil, image["data"], "fl.each on "+pyStr(image["device"]), nativeImageBytes)
 	}
 	return reply, nil
 }

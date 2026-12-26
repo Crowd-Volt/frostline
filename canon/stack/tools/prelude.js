@@ -115,8 +115,11 @@ function shaped(path, given) {
     }
     const leading = LEADING[path];
     const shortForm = leading && typeof first === "string";
-    if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
-    const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
+    // options given in two objects are one: d.wait({label: "Spinner", gone: true}, {timeout: 15})
+    const halves = given.length === 2 && plainObject(first) && plainObject(second);
+    if (given.length > (shortForm || halves ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
+    if (halves) for (const key of Object.keys(second)) if (Object.hasOwn(first, key)) throw usage(path, "received " + key + " twice");
+    const args = shortForm ? withLeading(path, leading, first, second) : options(path, halves ? {...first, ...second} : first);
     if (path === "wait") {
         alias(path, args, "or_after", "orAfter");
         alias(path, args, "text", "label");
@@ -199,6 +202,20 @@ const failures = (() => {
     };
 })();
 const bridge = call;
+
+// What a script prints: an object, and a list that holds one, as JSON, as it is returned (the worker's own console says [object Object]);
+// what has words of its own, a string, an Error, a Date, a list of plain values ("1,2"), in these: a check may read them.
+const print = console.log.bind(console);
+function printed(value) {
+    if (value === null || typeof value !== "object") return String(value);
+    const members = value instanceof Map || value instanceof Set;
+    const words = Array.isArray(value) ? value.every(item => item === null || typeof item !== "object") : value.toString !== Object.prototype.toString;
+    if (words && !members) return String(value);
+    try { return JSON.stringify(members ? [...value] : value) ?? String(value); } catch (_) { return String(value); }   // a loop, a BigInt
+}
+for (const name of ["log", "info", "debug", "warn", "error"]) {
+    Object.defineProperty(console, name, {writable: true, configurable: true, value: (...values) => print(values.map(printed).join(" "))});
+}
 
 // The end of the script, reported to the broker over the bridge (the one structured channel: stdout is the script's own).
 // __flUncaught is the rejection handler guest_body chains on the script; __flValue prints a returned value.
@@ -706,8 +723,8 @@ const d = makeDevice(null);
 const search = (query = {}) => {
     const reply = rpc("search", typeof query === "string" ? {query} : query);
     if (!reply.ok) throw new TypeError(reply.message || "invalid search options");
-    const {items, remaining, next} = reply;
-    return {items, remaining, next};
+    const {items, remaining, next, note} = reply;
+    return {items, remaining, next, ...(note ? {note} : {})};
 };
 
 const artifactAccess = Object.freeze({

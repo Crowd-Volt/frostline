@@ -59,13 +59,25 @@ func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Repl
 		return r.failed(fail("usage", "invalid logs arguments")), nil
 	}
 	l := v.runCall(c, r)
-	l.args = args
+	l.args = bySource(args)
 	if f := logsLimits(args); f != nil {
 		return r.failed(f), nil
 	}
 	out := l.answer(ctx)
 	out.RowBare = l.bare
 	return out, nil
+}
+
+// bySource is the arguments with --source NAME, the word a script uses, as the switch of that name.
+func bySource(args *schema.LogsArgs) *schema.LogsArgs {
+	named, yes := *args, true
+	switch deref(args.Source) {
+	case "native":
+		named.Native = &yes
+	case "app-stdout":
+		named.AppStdout = &yes
+	}
+	return &named
 }
 
 // answer reads the log and renders the call's outcome.

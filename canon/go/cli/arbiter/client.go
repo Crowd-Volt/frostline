@@ -250,6 +250,8 @@ type Removed struct {
 	Problems []string `json:"problems,omitempty"`
 	Ended    struct {
 		Devices int `json:"devices"`
+		// Processes are all that the account ran, counted by the caller just before: the removal ends them too.
+		Processes int `json:"processes"`
 	} `json:"ended"`
 }
 

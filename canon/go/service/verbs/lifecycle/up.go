@@ -187,12 +187,13 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 // claimStarted makes a device an agent's call starts its session's before the launch (service.Caller.ClaimStarted), so it is
 // never a device of no session; a refusal when another session owns it. A device already running is left to whoever owns it: the
 // call only reaches it (custody said it may), and its session's end does not stop it. `auto` is the launch's to resolve, and the
-// device it takes is the session's own (its record's). LAUNCH is the claim's launch token, for the launch's run record (#2089).
+// device it takes is the session's own (its record's). A command of the agent's own shell claims as its scripts do
+// (service.Caller.Claims). LAUNCH is the claim's launch token, for the launch's run record (#2089).
 func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string) (claimed bool, launch string, f *service.Failure) {
 	if failed := c.MarkUsed(device); failed != nil { // every launch, a person's too: a session whose device starts is not unused
 		return false, "", failed
 	}
-	if device == "auto" || !c.RunOwnerOnly || c.Session == "" {
+	if device == "auto" || !c.Claims() || device == "" && c.FromShell() {
 		return false, "", nil
 	}
 	if device == "" {
@@ -208,6 +209,9 @@ func (h *Up) claimStarted(ctx context.Context, c *service.Request, device string
 		return false, "", nil
 	}
 	if launch, f = c.ClaimStarted(device, h.holdsData(ctx, device)); f != nil {
+		if !c.RunOwnerOnly { // a plain command of the agent's shell starts what a person's does: what it cannot claim it leaves as it was
+			return false, "", nil
+		}
 		return false, "", f
 	}
 	return true, launch, nil

@@ -36,6 +36,7 @@ func (v *Verbs) serveAutopsy(ctx context.Context, c *service.Request) (service.R
 	if human != nil {
 		r.lines = human
 	}
+	reply.before("verdict", "run") // a reader that cuts the answer has what killed the run
 	if deref(args.Run) == "" {
 		v.withThreads(ctx, c, l, reply) // a live device's autopsy carries what `snapshot` captured: its threads
 	}

@@ -340,6 +340,9 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         "first_frame_s": (r.get("boot") or {}).get("first_frame"),
         "run": r.get("run"),
     }
+    if not w["ok"] and r.get("error"):
+        # launch-failed is the app's own; any other word (busy, box-full) says nothing about whether it starts
+        w["error"] = r["error"]
     device = host.DEVICE or r.get("device")  # the slot `auto` took
     if device:
         cli += ["--device", device]

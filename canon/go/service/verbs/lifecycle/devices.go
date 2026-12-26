@@ -246,10 +246,13 @@ func nonNil(r []map[string]any) []map[string]any {
 func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any {
 	state := str(s.doc, "state")
 	shown := state
-	if !s.alive && !terminal(state) {
+	switch {
+	case !s.alive && !terminal(state):
 		shown = "orphaned"
-	} else if h.answersSoon(s) {
+	case h.answersSoon(s):
 		shown = lifecycle.StateFirstUI // as status and wait say it
+	case s.alive && appExited(s.doc):
+		shown = "app-exited" // as status says it: the device is up and shows nothing
 	}
 	dname := s.device()
 	var device any
@@ -301,6 +304,35 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		}
 	}
 	return row
+}
+
+// appExited says whether the app of a session that is ready has ended, by its record: a device that stays up for its logs, or for the
+// minute the runner waits for a relaunch. An end that a relaunch followed is not this app's.
+func appExited(doc map[string]any) bool {
+	if str(doc, "state") != "ready" {
+		return false
+	}
+	relaunches, _ := doc["relaunches"].([]any)
+	exit, ended := doc["app_exit"].(map[string]any)
+	if !ended {
+		return truthy(doc["app_exited_before_ui"]) && len(relaunches) == 0
+	}
+	if len(relaunches) == 0 {
+		return true
+	}
+	last, _ := relaunches[len(relaunches)-1].(map[string]any)
+	if last["pid"] == exit["pid"] {
+		return true
+	}
+	for _, r := range relaunches {
+		if again, _ := r.(map[string]any); again["from_pid"] == exit["pid"] {
+			return false
+		}
+	}
+	// a relaunch of an app that had ended by itself names no process it came from (from_pid is null): the times say that it came after
+	seen, err := time.Parse("2006-01-02T15:04:05Z", str(exit, "observed_at"))
+	began, _ := last["t0"].(float64)
+	return err != nil || began <= float64(seen.Unix())
 }
 
 // oomReason begins the reason a session takes when the kernel ended its whole device at a memory ceiling (frostline_runs.OOM_REASON).

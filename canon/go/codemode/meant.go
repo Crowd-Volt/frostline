@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"frostline/schema"
 )
@@ -138,6 +139,17 @@ func nearestNames(name string, paths []string) []string {
 		}
 	}
 	return near
+}
+
+// Nearest is the candidate a mistyped name most likely meant, or "".
+func Nearest(name string, candidates []string) string {
+	best, score := "", max(1, utf8.RuneCountInString(name)/3)+1
+	for _, candidate := range candidates {
+		if d := Distance(name, candidate); d < score {
+			best, score = candidate, d
+		}
+	}
+	return best
 }
 
 // Distance is the Levenshtein distance between two ASCII names.

@@ -441,7 +441,9 @@ func TestTheReportIsOneLinePerFile(t *testing.T) {
 	want := "Claude Code: added frostline (~/.claude.json)\n" +
 		"Claude Code skill: added (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: added frostline (~/.codex/config.toml)\n" +
+		"Codex skill: added (~/.codex/skills/frostline/SKILL.md)\n" +
 		"Cursor: updated frostline (~/.cursor/mcp.json)\n" +
+		"Claude Code and Codex have Frostline's tools and skill; Cursor has the tools only.\n" +
 		"  Hint:  restart the agents; they then have Frostline's tools\n"
 	if out := l.ok(t); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
@@ -449,10 +451,37 @@ func TestTheReportIsOneLinePerFile(t *testing.T) {
 	want = "Claude Code: unchanged (~/.claude.json)\n" +
 		"Claude Code skill: unchanged (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: unchanged (~/.codex/config.toml)\n" +
+		"Codex skill: unchanged (~/.codex/skills/frostline/SKILL.md)\n" +
 		"Cursor: unchanged (~/.cursor/mcp.json)\n" +
+		"Claude Code and Codex have Frostline's tools and skill; Cursor has the tools only.\n" +
 		"  Hint:  nothing to change: the agents here already have this entry\n"
 	if out := l.ok(t); out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// Every agent that reads skills gets the skill, wherever its config folder is, and the answer says who has it.
+func TestEveryAgentThatReadsSkillsGetsTheSkill(t *testing.T) {
+	l := newLaptop(t)
+	l.env["CODEX_HOME"] = filepath.Join(l.home, "elsewhere")
+	if out := l.ok(t, "--client", "claude", "--client", "codex"); !strings.Contains(out, "\nClaude Code and Codex have Frostline's tools and skill.\n") {
+		t.Fatalf("%s", out)
+	}
+	for _, skill := range []string{".claude/skills/frostline/SKILL.md", "elsewhere/skills/frostline/SKILL.md"} {
+		if l.get(t, skill) != schema.AgentSkillText() {
+			t.Errorf("%s is not the skill", skill)
+		}
+	}
+	other := newLaptop(t) // one that cannot be written does not stop the tools, and is not claimed
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(other.home, ".codex"), 0o755); err != nil { //nolint:gosec // as an agent makes it
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(other.home, ".codex", "skills")); err != nil {
+		t.Fatal(err)
+	}
+	if out := other.ok(t, "--client", "codex"); !strings.Contains(out, "\nCodex has the tools only.\n") || !strings.Contains(out, "Codex skill: skipped ") {
+		t.Fatalf("%s", out)
 	}
 }
 
@@ -476,6 +505,7 @@ func TestADryRunWritesNothingAndShowsTheDiffOnlyWithDiff(t *testing.T) {
 		"Claude Code: frostline would be added (~/.claude.json)\n" +
 		"Claude Code skill: would be added (~/.claude/skills/frostline/SKILL.md)\n" +
 		"Codex: frostline would be added (~/.codex/config.toml)\n" +
+		"Codex skill: would be added (~/.codex/skills/frostline/SKILL.md)\n" +
 		"Cursor: frostline would be added (~/.cursor/mcp.json)\n" +
 		"  Next:  frostline --context box1 mcp install --device sam\n" +
 		"  Hint:  it writes these changes\n"
@@ -491,7 +521,7 @@ func TestADryRunWritesNothingAndShowsTheDiffOnlyWithDiff(t *testing.T) {
 	if l.get(t, ".codex/config.toml") != "model = \"x\"\n" {
 		t.Fatal("written")
 	}
-	l.missing(t, ".claude.json", ".claude/skills", ".cursor/mcp.json")
+	l.missing(t, ".claude.json", ".claude/skills", ".codex/skills", ".cursor/mcp.json")
 }
 
 func TestADryRunWithNoAgentConfigShowsEveryAgent(t *testing.T) {

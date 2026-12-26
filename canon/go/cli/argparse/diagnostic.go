@@ -119,6 +119,16 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 			result.Usage = Usage(spec, p.options.Columns, p.options.Advanced)
 		}
 	}
+	if hint := p.guessedFlag(failure.parser, args); hint != nil {
+		// an option of another name leaves its value behind as a word, and the parser may complain of that word first
+		result.Suggestions = []Suggestion{*hint}
+		result.Message, result.Next = "unrecognized arguments: "+hint.Flag+": "+hint.Hint, nextstep.Frostline("--help")
+		if result.Verb != "" {
+			result.Next = nextstep.Help(result.Verb)
+		}
+		result.Next = result.Next.Hint(withoutOurName(hint.Hint))
+		return result
+	}
 	switch {
 	case strings.HasPrefix(failure.message, "argument cmd: invalid choice:"):
 		name := first
@@ -208,6 +218,27 @@ func deviceName(word string) bool {
 		}
 	}
 	return word != "" && len(word) <= 16
+}
+
+// guessedFlag is the catalog's word for the first option in args that the command does not have but somebody may write (flag_guesses), or nil.
+func (p *parser) guessedFlag(command *schema.Grammar, args []string) *Suggestion {
+	if command == nil || command == &p.catalog.Root { // the root complains of a word that no command took
+		given := words(args)
+		for n := min(2, len(given)); n > 0 && (command == nil || command == &p.catalog.Root); n-- {
+			command = p.catalog.Parser(strings.Join(given[:n], " "))
+		}
+		if command == nil {
+			return nil
+		}
+	}
+	verb, own := strings.TrimPrefix(command.Prog, "frostline "), flags(command, true, true)
+	for _, arg := range args {
+		flag, _, _ := strings.Cut(arg, "=")
+		if hint := p.catalog.Root.FlagHints[verb+" "+flag]; strings.HasPrefix(flag, "--") && hint != "" && !slices.Contains(own, flag) {
+			return &Suggestion{Flag: flag, Hint: hint}
+		}
+	}
+	return nil
 }
 
 func (p *parser) flagSuggestions(verbs []string, verb, unknown string) []Suggestion {

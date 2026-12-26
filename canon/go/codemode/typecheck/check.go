@@ -65,6 +65,7 @@ type Report struct {
 	Stages      map[string]float64
 	Verdict     Verdict
 	Reason      string // why the check was unavailable
+	Lang        string // "ts" for a script that was given as JavaScript and holds what only TypeScript has: it runs as TypeScript
 	Diagnostics []Diagnostic
 	Warnings    []Diagnostic
 }
@@ -95,7 +96,7 @@ func Check(ctx context.Context, request *Request, surface *Surface, compiler Com
 	}
 	report, err := check(ctx, request, surface, compiler)
 	if err != nil {
-		return Report{Verdict: Unavailable, Reason: clip(err.Error(), 200)}
+		return Report{Verdict: Unavailable, Reason: clip(err.Error(), 200), Lang: report.Lang}
 	}
 	return report
 }
@@ -132,6 +133,9 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 		found, warmErr := warm.diagnose(bounded, files)
 		cancel()
 		if warmErr == nil {
+			if typesInJavaScript(request, found) {
+				return checkTyped(ctx, request, surface, compiler)
+			}
 			return verdict(ctx, request, devices, known, surface, found), nil
 		}
 		// a check the warm checker could not make is made cold
@@ -148,7 +152,25 @@ func check(ctx context.Context, request *Request, surface *Surface, compiler Com
 	if status < 0 || status > 2 || (status == 0) != (len(strings.TrimSpace(string(output))) == 0) || status != 0 && len(found) == 0 {
 		return report, fmt.Errorf("%w: status %d", errStatus, status)
 	}
+	if typesInJavaScript(request, found) {
+		return checkTyped(ctx, request, surface, compiler)
+	}
 	return verdict(ctx, request, devices, known, surface, found), nil
+}
+
+// typesInJavaScript says that the compiler refused a script given as JavaScript for syntax that only TypeScript has: a type annotation
+// (TS8010), an assertion (TS8016), an interface (TS8006) and their like.
+func typesInJavaScript(request *Request, found []finding) bool {
+	return request.Lang != "ts" && slices.ContainsFunc(found, func(f finding) bool { return f.code >= 8002 && f.code <= 8017 || f.code == 8037 })
+}
+
+// checkTyped checks the script as the TypeScript it is.
+func checkTyped(ctx context.Context, request *Request, surface *Surface, compiler Compiler) (Report, error) {
+	typed := *request
+	typed.Lang = "ts"
+	report, err := check(ctx, &typed, surface, compiler)
+	report.Lang = typed.Lang
+	return report, err
 }
 
 // runCold writes files in a new check folder and runs the compiler on them with args.
@@ -224,12 +246,16 @@ type annotation struct {
 // Broker is the report as the script broker reads it: {"refused": the failed run's fields} or {"reply": what the run's
 // reply gains}.
 func (r *Report) Broker(lang string) ([]byte, error) {
+	if r.Lang != "" {
+		lang = r.Lang
+	}
 	var answer struct {
 		Refused *refusal           `json:"refused,omitempty"`
 		Reply   *annotation        `json:"reply,omitempty"`
 		Stages  map[string]float64 `json:"stages_ms,omitempty"`
+		Lang    string             `json:"lang,omitempty"`
 	}
-	answer.Stages = r.Stages
+	answer.Lang, answer.Stages = r.Lang, r.Stages
 	switch r.Verdict {
 	case Refused:
 		count := "1 type error"

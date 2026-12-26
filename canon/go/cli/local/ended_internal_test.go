@@ -28,18 +28,23 @@ func TestWhyTheCoreEnded(t *testing.T) {
 	}
 	const silent = "it ended before it could say why (exit-code, status 1)"
 	for name, c := range map[string]struct{ show, want string }{
-		"it failed and said why":             {show("failed", "today", "999000000"), "the disk is full"},
-		"the words are of an earlier start":  {show("failed", "another", "999000000"), silent},
-		"systemd names no start":             {show("failed", "", "999000000"), silent},
-		"it failed as long ago as counts":    {show("failed", "today", "910000000"), "the disk is full"},
-		"it failed before this call":         {show("failed", "today", "909000000"), ""},
-		"it runs":                            {show("active", "today", "999000000"), ""},
-		"it was stopped":                     {show("inactive", "today", "999000000"), ""},
-		"it starts":                          {show("activating", "today", "999000000"), ""},
-		"systemd does not say when":          {show("failed", "today", "0"), ""},
-		"systemd says something else":        {"Failed to connect to bus\n", ""},
-		"systemd says nothing":               {"", ""},
-		"the same in another order of lines": {strings.Join([]string{"InvocationID=today", "ActiveState=failed", "InactiveEnterTimestampMonotonic=999000000"}, "\n"), "the disk is full"},
+		"it failed and said why":            {show("failed", "today", "999000000"), "the disk is full"},
+		"the words are of an earlier start": {show("failed", "another", "999000000"), silent},
+		"systemd names no start":            {show("failed", "", "999000000"), silent},
+		"it failed as long ago as counts":   {show("failed", "today", "910000000"), "the disk is full"},
+		"its program is not there": {"ActiveState=failed\nResult=start-limit-hit\nExecMainStatus=203\nInvocationID=x\nInactiveEnterTimestampMonotonic=999000000\n",
+			"it cannot be started: its program is not there or does not run on this machine, as after an install that did not finish (status 203)"},
+		"it failed long ago and its socket is given up": {show("failed", "today", "9000000") + "\nResult=service-start-limit-hit\nActiveState=failed\n", "the disk is full"},
+		"it failed long ago, its socket listens":        {show("failed", "today", "9000000") + "\nResult=success\nActiveState=active\n", ""},
+		"its socket is given up, it runs again":         {show("active", "today", "9000000") + "\nActiveState=failed\n", ""},
+		"it failed before this call":                    {show("failed", "today", "909000000"), ""},
+		"it runs":                                       {show("active", "today", "999000000"), ""},
+		"it was stopped":                                {show("inactive", "today", "999000000"), ""},
+		"it starts":                                     {show("activating", "today", "999000000"), ""},
+		"systemd does not say when":                     {show("failed", "today", "0"), ""},
+		"systemd says something else":                   {"Failed to connect to bus\n", ""},
+		"systemd says nothing":                          {"", ""},
+		"the same in another order of lines":            {strings.Join([]string{"InvocationID=today", "ActiveState=failed", "InactiveEnterTimestampMonotonic=999000000"}, "\n"), "the disk is full"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got := whyEnded(c.show, now, words); got != c.want {

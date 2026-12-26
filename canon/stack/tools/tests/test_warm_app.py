@@ -106,6 +106,39 @@ class WarmApp(unittest.TestCase):
         self.assertIsNone(warm["screenshot"])  # never another session's screen
         host.frame_bytes.assert_not_called()
 
+    def test_a_failed_warm_up_says_whether_it_was_the_app(self) -> None:
+        """The core tells "this app does not start" from "no device was free" by the launch's own error code (add.go doesNotStart)."""
+        for error, message in (
+            ("launch-failed", "app exited before first UI: dyld: Library not loaded"),
+            ("busy", "every device is in use"),
+        ):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as d:
+                host = _host(Path(d), [])
+                host.down_own.side_effect = None
+                host.down_own.return_value = None
+                host.subprocess.run.side_effect = None
+                host.subprocess.run.return_value = SimpleNamespace(
+                    stdout=json.dumps(
+                        {"ok": False, "error": error, "message": message, "run": "/r"}
+                    ),
+                    stderr="",
+                    returncode=1,
+                )
+                got = lifecycle.warm_app(
+                    argparse.Namespace(
+                        app="/s/apps/alice/X.app",
+                        name="alice/X",
+                        bundle_id="b.x",
+                        no_warm=False,
+                    ),
+                    host,
+                )
+            warm = cast("dict[str, Any]", got["warm"])
+            self.assertEqual(
+                (warm["ok"], warm["error"], warm["message"], warm["run"]),
+                (False, error, message, "/r"),
+            )
+
     def test_no_warm_asks_only_for_the_services_prep(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             runs: list[tuple[list[str], dict[str, Any]]] = []

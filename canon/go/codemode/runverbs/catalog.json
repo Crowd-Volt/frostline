@@ -227,6 +227,7 @@
     "--tail",
     "--head",
     "--grep",
+    "--source",
     "--deadline"
    ],
    "rule": {

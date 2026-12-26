@@ -15,14 +15,72 @@ const (
 	DefaultSearchLimit = 20
 	MaxSearchLimit     = 50
 	maxQueryRunes      = 120
+	briefBytes         = 2600    // what the answer of a search may hold before the methods behind the best one are cut to a line
+	briefRunes         = 140     // that line
 	hugeInteger        = 1 << 40 // larger than any page arithmetic needs, small enough not to overflow it
 )
 
 // SearchPage is one page of search results.
 type SearchPage struct {
 	Next      *int    `json:"next"`
+	Note      string  `json:"note,omitempty"` // of a brief page: how to read a method whole
 	Items     []Entry `json:"items"`
 	Remaining int     `json:"remaining"`
+	first     bool    // the best match of a query stands first
+	verbose   bool    // the caller asked for every method whole
+}
+
+// Brief is the page as a caller reads it without a word more: the best match whole, and as many of the others as fit briefBytes; the rest
+// by name and first sentence. A search for "rn" gave 22,000 characters, a dozen whole descriptions, for one that was asked for. In a script
+// an item keeps its signature, which a script may read. verbose: true leaves the page as it is.
+func (p SearchPage) Brief(script bool) SearchPage {
+	if p.verbose {
+		return p
+	}
+	cut := make([]Entry, len(p.Items))
+	size := 0
+	for i, entry := range p.Items {
+		cut[i] = Entry{Path: entry.Path, Description: firstSentence(entry.Description), Group: entry.Group}
+		if script {
+			cut[i].Signature, cut[i].Types = entry.Signature, entry.Types
+		}
+		size += cut[i].size()
+	}
+	short := 0
+	for i, entry := range p.Items {
+		grown := size - cut[i].size() + entry.size()
+		if grown <= briefBytes || i == 0 && p.first {
+			cut[i], size = entry, grown
+			continue
+		}
+		if cut[i] != entry {
+			short++
+		}
+	}
+	p.Items = cut
+	if short > 0 {
+		p.Note = "search one name for its whole text, or pass verbose: true"
+	}
+	return p
+}
+
+func (e *Entry) size() int {
+	return len(e.Path) + len(e.Description) + len(e.Signature) + len(e.Types) + len(e.Group) + len(`{"path":"","description":""},`)
+}
+
+// firstSentence is the start of a method's documentation, one line of at most briefRunes.
+func firstSentence(text string) string {
+	text, _, _ = strings.Cut(text, "\n")
+	for i := range len(text) {
+		if (text[i] == '.' || text[i] == ':') && (i+1 == len(text) || text[i+1] == ' ') {
+			text = text[:i+1]
+			break
+		}
+	}
+	if runes := []rune(text); len(runes) > briefRunes {
+		text = string(runes[:briefRunes-3]) + "..."
+	}
+	return text
 }
 
 // SearchError is a refused search argument. Its text is shown to the caller.
@@ -32,7 +90,7 @@ func (e *SearchError) Error() string { return e.message }
 
 func searchError(message string) error { return &SearchError{message: message} }
 
-var errSearchShape = searchError("search takes a query string or query, namespace, limit and offset options")
+var errSearchShape = searchError("search takes a query string or query, namespace, limit, offset and verbose options")
 
 // Search finds documented methods by their names, other names (keywords), declared types and documentation.
 // args is the JSON a script or the MCP tool sent: a string, or an object of query, namespace, limit and offset.
@@ -52,7 +110,7 @@ func (s *Surface) Search(args []byte) (SearchPage, error) {
 	}
 	for _, m := range options.members {
 		switch m.key {
-		case "query", "namespace", "limit", "offset":
+		case "query", "namespace", "limit", "offset", "verbose":
 		default:
 			return SearchPage{}, errSearchShape
 		}
@@ -79,7 +137,16 @@ func (s *Surface) Search(args []byte) (SearchPage, error) {
 	if !ok || offset < 0 {
 		return SearchPage{}, searchError("offset must be a non-negative integer")
 	}
-	return s.search(query, namespace, limit, offset), nil
+	verbose := false
+	if raw, given := options.lookup("verbose"); given {
+		if raw.kind != kindBool {
+			return SearchPage{}, searchError("verbose must be true or false")
+		}
+		verbose = raw.boolean
+	}
+	page := s.search(query, namespace, limit, offset)
+	page.verbose, page.first = verbose, offset == 0 && strings.TrimSpace(query) != ""
+	return page, nil
 }
 
 func (s *Surface) search(query, namespace string, limit, offset int) SearchPage {
@@ -245,8 +312,10 @@ func (p SearchPage) PythonJSON(compact, asciiOnly bool) string {
 		item := &value{kind: kindObject, members: []member{
 			{key: "path", value: &value{kind: kindString, str: entry.Path}},
 			{key: "description", value: &value{kind: kindString, str: entry.Description}},
-			{key: "signature", value: &value{kind: kindString, str: entry.Signature}},
 		}}
+		if entry.Signature != "" {
+			item.members = append(item.members, member{key: "signature", value: &value{kind: kindString, str: entry.Signature}})
+		}
 		if entry.Group != "" {
 			item.members = append(item.members, member{key: "group", value: &value{kind: kindString, str: entry.Group}})
 		}
@@ -264,6 +333,9 @@ func (p SearchPage) PythonJSON(compact, asciiOnly bool) string {
 		{key: "remaining", value: &value{kind: kindNumber, str: strconv.Itoa(p.Remaining)}},
 		{key: "next", value: next},
 	}}
+	if p.Note != "" {
+		page.members = append(page.members, member{key: "note", value: &value{kind: kindString, str: p.Note}})
+	}
 	if compact {
 		return page.pythonCompact(asciiOnly)
 	}

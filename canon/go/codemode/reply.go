@@ -21,7 +21,7 @@ func AnswerSearch(out io.Writer, kit, args string, devices func() *[]string) err
 	case err != nil:
 		return err
 	default:
-		reply = page.PythonJSON(true, false)
+		reply = page.Brief(true).PythonJSON(true, false)
 	}
 	if _, err = fmt.Fprintln(out, reply); err != nil {
 		return fmt.Errorf("print the search reply: %w", err)

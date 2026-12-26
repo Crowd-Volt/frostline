@@ -14,10 +14,12 @@ type verdictInput struct {
 	syms        *symbolTable
 	ev          *evidence
 	sess        *Obj
+	loader      string // what the loader said when it ended the app before its first picture (loaderWords)
 	timelineEnd *Row
 	lastCall    *callTimeout
 	timelineRel string
 	phone       string // the device a command names
+	run         string // the run's own name
 	reaps       []StageReap
 	// cuts are where the scan for a death stopped reading (Budget.Cut), as they stood when the logs were all read
 	cuts []Cut
@@ -358,6 +360,12 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			"summary", summary,
 			"signal", NewObj("number", int64(9), "name", "SIGKILL", "code", nil), "exit_code", int64(137))
 
+	case in.loader != "":
+		// the supervisor read these words in the app's log when the app had ended before its first picture: in quotes, as they are the app's
+		v.cite("session.json", 1, "loader_line="+strconv.Quote(in.loader))
+		v.update("kind", "abort", "severity", "fatal", "summary", "The app did not start, its loader ended it: "+strconv.Quote(head(in.loader, 400))+".",
+			"abort_reason", in.loader, "faulting_process", processObj("app", nil, "app"))
+
 	case len(ev.nativeFaults) > 0:
 		nf := ev.nativeFaults[0]
 		frames := symbolizeNativeFault(nf, in.syms)
@@ -681,7 +689,7 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		line, _ := a.Get("line").(int64)
 		v.cite(a.Str("file"), int(line), firstTruthy(a.Get("excerpt"), a.Get("detail")))
 	}
-	if reap == nil {
+	if reap == nil && in.loader == "" { // the stage ends with the app that the loader ended
 		// SEC-2595-delta D3: a failed bootstrap-stage line with no host record is shown as what it is, the app-writable log's claim,
 		// beside whatever the verdict is; it never becomes it
 		if se := unrecordedStage(ev); se != nil && !tellsTheSameEnd(se, v.verdict) {
@@ -718,6 +726,15 @@ func appExitFailed(sess *Obj) bool {
 		return false
 	}
 	return truthy(ae.Get("exit_signal")) || !isNoneOrZero(ae.Get("exit_status"))
+}
+
+// loaderWords are the loader's own words for an app that it ended before its first picture, by the session's record; "" for any other.
+func loaderWords(sess *Obj) string {
+	if !truthy(sess.Get("app_exited_before_ui")) || len(sess.List("relaunches")) > 0 {
+		return ""
+	}
+	line, _ := sess.Get("loader_line").(string)
+	return line
 }
 
 // leftByItself says the app of a start that failed had ended with exit status 0, by the supervisor's record.

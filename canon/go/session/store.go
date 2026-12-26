@@ -146,7 +146,7 @@ type Record struct {
 
 // Started is one device a session's run started (DESIGN-multidev 4a.1). Ends says what ends it: "session", the session's end
 // (the keeper's teardown), or "run", the end of the script run Script names (a fork's, which the core stops; the keeper too, at
-// the session's end). Run is the device session its launch made ("" while the launch is under way): the claim holds only while
+// the session's end), or "down", no end of the agent's (EndsDown). Run is the device session its launch made ("" while the launch is under way): the claim holds only while
 // that run is the device's newest, and only that run is ever stopped by it (REVIEW-2017 K1, K2; REVIEW-2028b G1, G2). Parent
 // is the device a fork was copied from.
 type Started struct {
@@ -178,10 +178,14 @@ const MaxStarted = 64
 // run (the core stopped mid-launch) leaves no lasting claim.
 const launchWindow = 10 * time.Minute
 
-// What ends a started device: the session's end, or the end of the script run that started it (a fork's).
+// What ends a started device: the session's end, the end of the script run that started it (a fork's), or neither.
 const (
 	EndsSession = "session"
 	EndsRun     = "run"
+	// EndsDown is a device the agent's own shell started under a name (`frostline --device NAME up`): the session owns it while the agent
+	// is there, and neither its end nor a run's stops the device or clears its data. It stays up as a person's does, until a down or
+	// its own time limit, and is then no session's.
+	EndsDown = "down"
 )
 
 // holds says whether a started device's claim still holds: its launch is under way (no run yet, within launchWindow) or the
@@ -220,6 +224,9 @@ func (s *Store) holds(r *Record, d *Started) bool {
 		return live && s.launchingNow(r.ID, d.Name)
 	}
 	connected, _ := Connected(r)
+	if d.Ends == EndsDown {
+		return live && connected // it was no session's before its agent's shell started it, and is none's again after either
+	}
 	return live || connected || r.Keep || r.GoneAt != nil || r.PID > 0 // a watched record its keeper has not marked yet holds too (REVIEW-2180 F7)
 }
 

@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"frostline/api/wire"
@@ -66,6 +67,10 @@ const custodyRule = "custody"
 // the markers come from the caller's environment, so a shell-capable agent of the same account is not isolated by it; that is
 // the tenancy model's job.
 //
+// A shell of an agent is told by its process (session.Store.ShellOf: the kernel's word on who started it), and its calls carry that
+// agent's session: a script it runs (`frostline run`) reaches the session's devices as an execute does, and what it starts is the
+// session's (Caller.Claims). Its plain commands stay a person's to every device: nothing they reached is closed to them.
+//
 // Before that, and for every caller: a private device (frostline up --private) is reached with its key alone (privateRefusal).
 func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *Denied {
 	if d := privateRefusal(c, w, verb); d != nil {
@@ -119,7 +124,7 @@ func (s *Server) custodyRefusal(c *Caller, w *wire.Call, verb *Verb) *Denied {
 		}
 	}
 	if argSolo || callSolo && !byArgument {
-		if d := s.soloRefusal(w); d != nil {
+		if d := s.soloRefusal(c, w); d != nil {
 			return d
 		}
 	}
@@ -584,9 +589,10 @@ const soloStoreKey = "@solo"
 // soloRefusal is why a call of an agent (RunOwnerOnly) may not reach the session started without --device, or nil. An agent
 // session's call reaches it only while that session names it (frostline mcp --device solo: role "session" in the book; an agent
 // never starts it, so it never holds it as started). A call of no agent session is the person's own script run from a shell (every
-// MCP and serve path carries a session), which reaches it while no agent session names it, as on a device no session owns.
-func (s *Server) soloRefusal(w *wire.Call) *Denied {
-	if w.Session == "" && s.ownerless(ports.SoloDevice) {
+// MCP and serve path carries a session), which reaches it while no agent session names it, as on a device no session owns. So does a
+// script the agent's own shell runs (Caller.FromShell): it reached it before the core knew whose shell it is.
+func (s *Server) soloRefusal(c *Caller, w *wire.Call) *Denied {
+	if (w.Session == "" || c.FromShell()) && s.ownerless(ports.SoloDevice) {
 		return nil
 	}
 	if w.Session != "" && s.cfg.AgentSessions != nil {
@@ -718,6 +724,18 @@ func clientIn(book OwnerBook, device string) *session.Client {
 		return nil
 	}
 	return book.Client(device)
+}
+
+// fromShell says whether process pid is one the agent of caller's session started from a shell of its own. It is asked of /proc at most
+// once a call, and only by the few checks that need it.
+func (s *Server) fromShell(pid int32, caller string) func() bool {
+	return sync.OnceValue(func() bool {
+		if s.cfg.ShellOf == nil || caller == "" {
+			return false
+		}
+		record := s.cfg.ShellOf(int(pid))
+		return record != nil && string(record.ID) == caller
+	})
 }
 
 // claim records a device as started by caller's session (AgentSessions.ClaimStarted); nil without a book or a session.

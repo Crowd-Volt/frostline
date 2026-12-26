@@ -20,6 +20,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/webgl"
+	agentsession "frostline/session"
 )
 
 // DownSessions is the session records `down` reads and writes: the core's own store, written as the core (the same write as
@@ -277,8 +278,9 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}
 	// No standby takes the place of an agent's device, nor of a device an agent session holds: a standby is a newer run, which
 	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1). A private device has none either:
-	// a standby is nobody's, and it would run on a private name.
-	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device)) || c.Private(string(c.Device))
+	// a standby is nobody's, and it would run on a private name. A session's own a-ID ends often from the agent's shell; once the
+	// session has gone nobody would ever take a standby under that name.
+	opts.noRefill = opts.noRefill || c.RunOwnerOnly || agentsession.IsSessionDevice(string(c.Device)) || c.AgentOwned(string(c.Device)) || c.Private(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	// also after a refusal: a device already over may have left some. What --timeout has left bounds the wait
 	left := h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))

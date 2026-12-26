@@ -294,14 +294,14 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 
 	var timelineEnd *Row
-	firstUI := false
+	firstUI := sess.Get("ui") == true // the record of a device that came up says so; a native app's timeline does not
 	timelineRel := ""
 	for _, r := range roots {
 		for _, cand := range []string{"run/timeline.jsonl", "timeline.jsonl"} {
 			for _, row := range r.ReadJSONL(cand) {
 				timelineRel = r.Display(cand)
 				ev := row.Doc.Get("event")
-				if ev == "first-ui" || ev == "first_ui" || ev == "ui-ready" {
+				if ev == "first-ui" || ev == "first-ui-frame" || ev == "first_ui" || ev == "ui-ready" {
 					firstUI = true
 				}
 				if ev == "end" || truthy(row.Doc.Get("reason")) {
@@ -390,8 +390,8 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	cuts, cutsDropped := budget.Cuts()
 	samples, samplesDropped := budget.Samples()
-	in := &verdictInput{phone: src.Phone, syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
-		trustedControl: controller != nil, reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
+	in := &verdictInput{phone: src.Phone, run: src.Name, syms: syms, ev: ev, sess: sess, timelineEnd: timelineEnd, timelineRel: timelineRel, lastCall: lastCall, firstUI: firstUI,
+		trustedControl: controller != nil, loader: loaderWords(sess), reaps: src.StageReaps, cuts: cuts, sampled: samples, sampledDropped: samplesDropped}
 	verdict, hints := buildVerdict(in, s)
 
 	// Phase 7: the UI at death and the last frames

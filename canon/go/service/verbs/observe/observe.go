@@ -13,6 +13,7 @@ import (
 	"frostline/domain/status"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -171,6 +172,14 @@ func (o *object) set(key string, v any) *object {
 	}
 	o.values[key] = raw
 	return o
+}
+
+// before moves key to where other stands, when both are there and key stands behind it.
+func (o *object) before(key, other string) {
+	from, to := slices.Index(o.keys, key), slices.Index(o.keys, other)
+	if to >= 0 && from > to {
+		o.keys = slices.Insert(slices.Delete(o.keys, from, from+1), to, key)
+	}
 }
 
 func (o *object) has(key string) bool { return o != nil && o.values[key] != nil }

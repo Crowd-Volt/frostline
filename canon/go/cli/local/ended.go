@@ -94,10 +94,14 @@ func coreFailed(since time.Time) string { return lastwords.Since(StateDir(), sin
 // again, because it failed StartLimitBurst times within the StartLimitIntervalSec of its unit (60 s).
 const lately = 90 * time.Second
 
-// CoreEnded is why the account's core is not there: "" unless systemd says that it failed just now.
+// coreSocket is the unit that starts the core for a call. systemd gives it up with a core that failed too often: then no call starts one,
+// however long ago that was.
+const coreSocket = "frostline-core.socket"
+
+// CoreEnded is why the account's core is not there: "" unless systemd says that it failed just now, or failed and is not started again.
 func CoreEnded(ctx context.Context) string {
 	out, err := exec.CommandContext(ctx, "systemctl", "--user", "show", //nolint:gosec // a fixed command
-		"--property=ActiveState,Result,ExecMainStatus,InvocationID,InactiveEnterTimestampMonotonic", CoreUnit).Output()
+		"--property=ActiveState,Result,ExecMainStatus,InvocationID,InactiveEnterTimestampMonotonic", CoreUnit, coreSocket).Output()
 	if err != nil {
 		return ""
 	}
@@ -137,17 +141,33 @@ func lastLine(log []byte, start string) string {
 }
 
 func whyEnded(show string, now time.Duration, words func(start string) string) string {
-	said := map[string]string{}
-	for line := range strings.Lines(show) {
+	core, socket, _ := strings.Cut(show, "\n\n") // systemctl leaves a line free between two units
+	said, givenUp := map[string]string{}, false
+	for line := range strings.Lines(core) {
 		name, value, _ := strings.Cut(strings.TrimSpace(line), "=")
 		said[name] = value
 	}
+	for line := range strings.Lines(socket) {
+		givenUp = givenUp || strings.TrimSpace(line) == "ActiveState=failed"
+	}
 	at, err := strconv.ParseInt(said["InactiveEnterTimestampMonotonic"], 10, 64)
-	if said["ActiveState"] != "failed" || err != nil || now-time.Duration(at)*time.Microsecond > lately {
+	if said["ActiveState"] != "failed" || err != nil || !givenUp && now-time.Duration(at)*time.Microsecond > lately {
 		return ""
 	}
 	if why := words(said["InvocationID"]); why != "" {
 		return why
 	}
+	status, _ := strconv.Atoi(said["ExecMainStatus"])
+	if why := notStarted[status]; why != "" { // systemd never got as far as the core's own words
+		return fmt.Sprintf("it cannot be started: %s (status %d)", why, status)
+	}
 	return fmt.Sprintf("it ended before it could say why (%s, status %s)", said["Result"], said["ExecMainStatus"])
+}
+
+// notStarted are systemd's own exit statuses (systemd.exec(5)) for a program it could not start, in words.
+var notStarted = map[int]string{ //nolint:gochecknoglobals // a fixed table
+	200: "its working folder is not there",
+	203: "its program is not there or does not run on this machine, as after an install that did not finish",
+	217: "its account is not there",
+	226: "the kernel refused the folders it runs with",
 }

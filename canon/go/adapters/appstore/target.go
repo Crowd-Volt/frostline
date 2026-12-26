@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -218,16 +219,71 @@ func executablePath(app, executable string) (string, bool) {
 	return exe, err == nil
 }
 
-// checkTarget refuses an app whose executable needs a newer iOS than the runtime: dyld would refuse to load it, and the run would
-// end in an autopsy instead of this line. An executable without LC_BUILD_VERSION, a platform other than iOS, or a state that does
-// not name its runtime refuses nothing. key is the runtime `up --runtime` chose, "" the default one; start is what the refusal advises for
-// the app the caller knows as given, when the runtime it needs is set up here.
+// otherCPUs names what a Mach-O file is built for when it has no arm64 image; none when it has one, or is no Mach-O at all.
+func otherCPUs(exe string) []string {
+	f, st, err := openStaged(exe)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var cpus []uint32
+	switch kind := machoKind(f); kind {
+	case machMagic64, machMagic32:
+		var head [8]byte
+		if _, err := f.ReadAt(head[:], 0); err != nil {
+			return nil
+		}
+		cpus = []uint32{binary.LittleEndian.Uint32(head[4:])}
+	case fatMagic, fatMagic64:
+		archs, err := fatTable(f, kind == fatMagic64, st.Size())
+		if err != nil {
+			return nil
+		}
+		for _, arch := range archs {
+			cpus = append(cpus, arch.cpu)
+		}
+	}
+	names := make([]string, 0, len(cpus))
+	for _, cpu := range cpus {
+		name := map[uint32]string{7: "i386", 0x01000007: "x86_64", cpuARM: "armv7", cpuARM64_32: "arm64_32", cpuARM64: ""}[cpu]
+		if name == "" { // arm64, or a processor this list does not know: nothing is then said, and nothing refused
+			return nil
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// checkCPU refuses an app whose executable holds no arm64 code, before anything starts: the loader's own sentence, after a whole
+// launch, names neither processor.
+func checkCPU(app, exe string) *ports.AppError {
+	cpus := otherCPUs(exe)
+	if len(cpus) == 0 {
+		return nil
+	}
+	only := strings.Join(cpus, " and ")
+	return usage(fmt.Sprintf("%s is built for %s only; this device runs arm64.", filepath.Base(app), only),
+		"Its executable holds no arm64 code, so iOS would not load it.",
+		"build it for arm64 (xcodebuild -destination 'generic/platform=iOS Simulator' ARCHS=arm64, and no arm64 in EXCLUDED_ARCHS), then add the .app")
+}
+
+// checkTarget refuses an app that could not load here: one with no arm64 code (checkCPU), or whose executable needs a newer iOS than the
+// runtime. dyld would refuse to load it, and the run would end in an autopsy instead of this line. An executable without LC_BUILD_VERSION, a
+// platform other than iOS, or a state that does not name its runtime refuses nothing. key is the runtime `up --runtime` chose, "" the default
+// one; start is what the refusal advises for the app the caller knows as given, when the runtime it needs is set up here.
 func (s Store) checkTarget(app string, info *lifecycle.AppInfo, key, given string, start ports.Starting) *ports.AppError {
-	runtime, ok := packedVersion(runtimeVersion(s.State, key))
-	if !ok || info == nil || info.Executable == nil {
+	if info == nil || info.Executable == nil {
 		return nil
 	}
 	exe, ok := executablePath(app, *info.Executable)
+	if !ok {
+		return nil
+	}
+	if refusal := checkCPU(app, exe); refusal != nil {
+		return refusal
+	}
+	runtime, ok := packedVersion(runtimeVersion(s.State, key))
 	if !ok {
 		return nil
 	}

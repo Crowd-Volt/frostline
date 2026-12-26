@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,6 +174,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		res[k] = v
 	}
 	res["ok"] = true
+	doesNotStart(res)
 	prog.done()
 	return h.reply(c, "app add", started, res, func(m status.Marks) []string { return addLines(m, res) })
 }
@@ -383,6 +385,39 @@ func (h *Add) warm(ctx context.Context, c *service.Request, in WarmApp) map[stri
 	return out
 }
 
+// warmUp is what the runtime's warm-up launch answered (frostline_commands.lifecycle._warm_launch).
+type warmUp struct {
+	Message string  `json:"message"`
+	Error   string  `json:"error"`
+	Run     string  `json:"run"`
+	Waited  float64 `json:"waited_s"` // until the launch had answered; Seconds is with the picture taken and the phone stopped
+	Seconds float64 `json:"seconds"`
+	OK      bool    `json:"ok"`
+}
+
+func warmOf(o map[string]any) (warm warmUp) {
+	if raw, ok := o["warm"].(json.RawMessage); ok {
+		_ = json.Unmarshal(raw, &warm)
+	}
+	return warm
+}
+
+// doesNotStart marks the answer for an app that was added and whose first launch then failed: `starts` false and `why`, which the
+// answer shows before the app's own facts (addHead). A warm-up that had no phone, or was skipped, says nothing of the app.
+func doesNotStart(res map[string]any) {
+	warm := warmOf(res)
+	if warm.OK || warm.Error != "launch-failed" || warm.Message == "" {
+		return
+	}
+	res["starts"], res["why"] = false, strings.TrimSuffix(warm.Message, ". The warm-up session has ended.")
+	if warm.Run != "" {
+		res["next"] = nextstep.Frostline("autopsy", "--run", filepath.Base(warm.Run))
+	}
+}
+
+// addHead are the keys of an add's answer that a reader must not miss: they stand before the rest, which is in the order of the names.
+var addHead = []string{"ok", "starts", "why", "next", "hint"} //nolint:gochecknoglobals // a fixed list
+
 // refused answers an error of the install: a refusal of the caller's app, else a failure of the service.
 func (h *Add) cliFail(c *service.Request, started time.Time, err error) (service.Reply, error) {
 	var refusal *ports.AppError
@@ -421,16 +456,14 @@ func addLines(m status.Marks, o map[string]any) []string {
 		named += " " + v
 	}
 	lines := []string{fmt.Sprintf("%s Added %s  (%s, %s)", m.OK, named, deref0(bundle), size)}
-	var warm struct {
-		Message string  `json:"message"`
-		Waited  float64 `json:"waited_s"` // until the launch had answered; Seconds is with the picture taken and the phone stopped
-		Seconds float64 `json:"seconds"`
-		OK      bool    `json:"ok"`
-	}
-	if raw, ok := o["warm"].(json.RawMessage); ok {
-		_ = json.Unmarshal(raw, &warm)
-	}
+	warm := warmOf(o)
 	switch {
+	case o["starts"] == false:
+		lines[0] = m.Warn + strings.TrimPrefix(lines[0], m.OK)
+		lines = append(lines, "  It does not start: "+fmt.Sprint(o["why"]))
+		lines = append(lines, saidNext(o).Lines()...)
+		lines = append(append(lines, copiesLines(o)...), jsLoopLines(o)...)
+		return slices.Concat(lines, expiredLines(o))
 	case warm.OK:
 		took := warm.Waited
 		if took == 0 {

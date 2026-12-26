@@ -16,6 +16,8 @@ func processStat(int) (string, int64, bool) { return "", 0, false }
 
 func pidNamespace(int) string { return "" }
 
+func readProcess(int) (process, bool) { return process{}, false }
+
 // watcher is never asked to wait: an unwatched session ends the keeper before it waits.
 type watcher struct{}
 

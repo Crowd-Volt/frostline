@@ -1467,6 +1467,9 @@ Flags
   --tail N         the last N lines
   --head N         with --run: the first N lines
   --grep GREP      only lines matching this regular expression
+  --source {js,native,app-stdout}
+                   which log, by the name a script gives it: the same as --js, --native or
+                   --app-stdout
 
 See also
   frostline autopsy
@@ -1955,7 +1958,7 @@ Examples
 Commands
   add          add a Linux account to the team and print its install line
   invite       a new install line for a member, or withdraw an unused one
-  remove       take a member off the box
+  remove       take a member off the box; it ends everything that account runs there
   set          how many devices a member may run, and whether they may read the lists
   box          the box's total of devices; makes a personal box a team box
   ls           the members, or with --devices who runs what

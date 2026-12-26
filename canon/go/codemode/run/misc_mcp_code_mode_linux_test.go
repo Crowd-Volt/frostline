@@ -299,7 +299,8 @@ func TestExecuteAttachesThreeBoundedImagesAndKeepsTextSmall(t *testing.T) {
 	result := mcpRun(t, `
 		const attached = [];
 		for (let i = 0; i < 4; i++) {
-			try { attached.push(d.look({image: true}).image_attached); } catch (e) { attached.push(e.code); }
+			const seen = d.look({image: true});
+			attached.push(seen.image_attached ? true : seen.image_reason);
 		}
 		attached.push(d.look().ok);
 		console.log(JSON.stringify(attached));
@@ -307,14 +308,14 @@ func TestExecuteAttachesThreeBoundedImagesAndKeepsTextSmall(t *testing.T) {
 	if result["ok"] != true {
 		t.Fatalf("run %s", runjson.Encode(result))
 	}
-	if got := strings.TrimSpace(runjson.Text(result["stdout"])); got != `[true,true,true,"image-budget",true]` {
+	if got := strings.TrimSpace(runjson.Text(result["stdout"])); got != `[true,true,true,"`+imageInFile+`",true]` {
 		t.Fatalf("stdout %q", got)
 	}
 	var inline []bool
 	for _, argv := range device.made() {
 		inline = append(inline, slices.Contains(argv, "--inline-png"))
 	}
-	if !slices.Equal(inline, []bool{true, true, true, false}) {
+	if !slices.Equal(inline, []bool{true, true, true, true, false}) {
 		t.Fatalf("--inline-png per call %v", inline)
 	}
 	blocks, _ := result["_images"].([]any)

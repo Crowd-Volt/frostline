@@ -64,7 +64,7 @@ as `not-found`, `expectation` or `scope`.
 
 - **Which device.** With `--device NAME` every call that names no device goes there, so you and the agent can look at the
   same screen. Without it, each connection gets its own device, which goes down 120 s after the agent disconnects.
-- **The skill.** `mcp install` gives it to Claude Code. For another agent: `frostline mcp skill --install --dir DIR`, or
+- **The skill.** `mcp install` gives it to Claude Code and Codex. For another agent: `frostline mcp skill --install --dir DIR`, or
   `frostline mcp skill --print`. The server also serves its own build's skill (resource `skill://frostline/SKILL.md`,
   prompt `frostline`) and names its version in its instructions. `frostline update` on a laptop, and each `frostline mcp`
   start, bring the copies in your agents' `skills/frostline` folders (Claude Code's, Codex's, `~/.claude-NAME`, `~/.agents`,

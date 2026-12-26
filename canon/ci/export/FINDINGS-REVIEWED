@@ -215,3 +215,4 @@ own private-key-header de6b29657bcdaf096494d186e7d2969aa2b225ccfe39353969dfef93a
 own email-not-reviewed b86d664eb0bdf28b5c970d4e6ccbd4b5dcb2dabd7904e9bbb5322b85c79ce7f9 the systemd unit name `user@1.service` (uid 1's user manager) in a cgroup path fixture (#2603), not an email
 own email-not-reviewed 45ee9eda6969d93c7fd8857f708465d9585944880c8d8087fe7b7028fbc6649c the CIPD tag `version:2@1.12.1.chromium.4` of ninja that Skia's DEPS pins (fetch_canvaskit NINJA), not an email
 gitleaks generic-api-key 8b77ded09dbf6e588714ff2bb2f0a3b593953fd9b18894b2bf99ee0de5469182 the fake runtime setup key `ios-98.0-98Z98-arm64` in an up --runtime admission test (a version name, not a secret)
+gitleaks generic-api-key 27f2e815052f6658f7d324d593d15b38d6dc6da411b1c406cbfa5e6a30b43c45 the key of a shared cache in two examples of a `status` answer (a sum over the files it was built from), not a secret

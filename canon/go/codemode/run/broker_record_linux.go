@@ -118,9 +118,6 @@ func (b *Broker) recordCall(ctx context.Context, s *step, raw any) (map[string]a
 	if err != nil {
 		return nil, err
 	}
-	if b.opts.CaptureImages && target != nil && !b.imageRoom() {
-		return nil, &takes.RegionError{Code: "image-budget", Message: "execute may attach at most three images"}
-	}
 	rec := b.opts.Token
 	if b.scoped && rec != nil {
 		device := devicePtr(b.deviceOf(s.c))
@@ -424,9 +421,12 @@ func (b *Broker) takeAnswer(ctx context.Context, lease *take, raw, settled any, 
 			}
 		}
 		result["region"] = strip
-		result["image_attached"] = b.opts.CaptureImages && b.captureImage(base64.StdEncoding.EncodeToString(png), "record", maxRunImageBytes)
+		room := b.imageRoom()
+		result["image_attached"] = b.opts.CaptureImages && b.captureImage(result, base64.StdEncoding.EncodeToString(png), "record", maxRunImageBytes)
 		if !b.opts.CaptureImages {
 			result["image_reason"] = noImageChannel
+		} else if !room {
+			b.fileOnly(result, base64.StdEncoding.EncodeToString(png))
 		}
 	}
 	if lease.analyze != nil {

@@ -19,6 +19,8 @@ import (
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/cli/agentshell"
+	"frostline/cli/answer"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/coderun"
@@ -47,6 +49,7 @@ type frontend struct {
 	stdout        io.Writer
 	stderr        io.Writer
 	remote        remoteCaller
+	shell         *agentshell.Session // the agent session whose own shell this command runs in, nil for a person's
 	lookupEnv     func(string) (string, bool)
 	uid           func() int
 	getenv        func(string) string
@@ -221,6 +224,16 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {
+		app.shell = agentshell.Of(ctx, &agentshell.Command{Name: command, Origin: origin, Getenv: app.getenv, Client: &app.client,
+			Remote: func() bool { return app.remote != nil || app.contextChosen(contextName) }})
+		if device == "" && !solo {
+			device = app.shell.Device(tokens)
+		}
+		short := app.shell.Reads() && !opts.AskedJSON(argv) && !argparse.AskedVerbose(argv)
+		if shown := answer.For(app.stdout, tokens, device, short); shown != nil && jsonMode {
+			app.stdout = shown
+			defer func() { shown.Flush(); app.stdout = shown.Out }()
+		}
 		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
 			return code
 		}
@@ -292,14 +305,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return app.forwardOnBox(ctx, tokens, device, jsonMode)
 	}
 	if !dispatchOnly && app.remote == nil && command == "rn" {
-		_, words, extDevice, extJSON := extensionCommand(raw)
-		if extDevice == "" {
-			extDevice = device
-		}
-		if extDevice == "" {
-			extDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
-		}
-		return app.rnCommand(ctx, words, nil, extDevice, jsonMode || extJSON)
+		_, words, _, extJSON := extensionCommand(argv) // --device is out of argv, wherever it stood
+		return app.rnCommand(ctx, words, nil, device, jsonMode || extJSON)
 	}
 	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
@@ -437,7 +444,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
 		Env: callerio.KeptEnv(ctx, catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv),
 		Pinned: callerio.PinnedAuthority(app.lookupEnv), FDs: transfer.Specs,
-		Session: app.getenv(session.Env), DeviceKey: deviceKey,
+		Session: app.shell.SessionID(app.getenv(session.Env)), DeviceKey: deviceKey,
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)
