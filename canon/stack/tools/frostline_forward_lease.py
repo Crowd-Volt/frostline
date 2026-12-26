@@ -22,6 +22,7 @@ ARBITER.md) and uses this module's Firewall.
 
 import fcntl
 import glob
+import hashlib
 import itertools
 import json
 import os
@@ -58,10 +59,22 @@ APP_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/*.servi
 DEVICE_UNITS = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/app-frostline.slice/*.service'   # launch.py DEVICE_SLICE
 
 
+def plain_cgroup(cgroup: object) -> bool:
+    """whether CGROUP is an absolute cgroup path of names as systemd makes them. An account names the folders below its own manager as it likes."""
+    return (isinstance(cgroup, str) and len(cgroup) <= 1024 and re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255}){1,32}', cgroup) is not None
+            and not {'.', '..'} & set(cgroup.split('/')))
+
+
+def nft_cgroup(path: str) -> str:
+    """PATH, below the cgroup root, as a rule names it: the only place that writes one into a script. nft takes no number for a cgroup."""
+    if not plain_cgroup('/' + path):
+        raise Refused('forward-firewall', 'no rule can name this cgroup')
+    return f'"{path}"'
+
+
 def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
     """(relative path, level) of a cgroup the caller owns; refused otherwise. Walked from the cgroup root with O_NOFOLLOW."""
-    if (not isinstance(cgroup, str) or not cgroup.startswith('/') or len(cgroup) > 1024
-            or not re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255})+', cgroup) or any(p in ('.', '..') for p in cgroup.split('/'))):
+    if not plain_cgroup(cgroup):
         raise Refused('forward-firewall', 'cgroup must be an absolute cgroup path (letters, digits, @ _ . : \\ -)')
     parts = cgroup.strip('/').split('/')
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -277,7 +290,7 @@ class Firewall:
                 for family, handle, group in owned if group in pending]
 
     def attach_localhost(self, tag: str, cgroup: str, cgroup_id: int, addr: str, port: int, high: int) -> str:
-        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} "{cgroup}"'
+        selector = f'socket cgroupv2 level {len(cgroup.split("/"))} {nft_cgroup(cgroup)}'
         guard = f'fwd-local:{cgroup_id}:{port}'
         fd = self._locked()
         try:
@@ -336,6 +349,110 @@ class Firewall:
             script = ''.join('delete rule ip %s %s handle %d\n' % (TABLE, c, h) for c, h, comment in rules if comment == tag)
             if script:
                 self.run(['-f', '-'], script)
+        finally:
+            os.close(fd)
+
+
+# Where the big clouds answer any process of a machine as that machine: its identity, its start-up data, often its credentials. No app needs
+# them. The conditions relay and the net probe refuse the same ones (go/internal/netprobe/policy.go; a test holds the two lists together).
+CLOUD_TABLE = 'frostline_cloud'
+CLOUD_V4 = ('100.100.100.200',    # Alibaba
+            '168.63.129.16',      # Azure's platform address
+            '169.254.169.254',    # AWS, Azure, Google, Oracle and most others
+            '169.254.170.2',      # AWS, a container's credentials (ECS)
+            '169.254.170.23')     # AWS, a pod's credentials (EKS)
+CLOUD_V6 = ('fd00:c1::a9fe:a9fe',   # Oracle
+            'fd00:ec2::/32',        # AWS
+            'fd20:ce::254')         # Google
+DEVICE_SLICE = 'app-frostline.slice'   # runner/launch.py DEVICE_SLICE
+DEVICE_SLICES = CG_ROOT + '/user.slice/user-*.slice/user@*.service/app.slice/' + DEVICE_SLICE
+
+
+def device_group(cgroup: str) -> str:
+    """The cgroup whose processes are devices, for the one a tree starts in: the account's device slice, else the unit itself."""
+    head, found, _ = cgroup.partition('/' + DEVICE_SLICE + '/')
+    return head + '/' + DEVICE_SLICE if found else cgroup
+
+
+class CloudGuard(Firewall):
+    """A table of its own that refuses every device the metadata addresses, at once: a TCP connection is reset, a datagram fails in the
+    sender's own call. Port 53 stays open: on Google's, Oracle's and Azure's machines the DNS server has the same address.
+    One pair of rules for each account's device slice, by its cgroup (a device cannot leave it), so the account's own programs are not
+    touched. A slice may be stopped and come back as another cgroup: the rules follow at each device's start and on every tick.
+    A device that starts outside the slice has a pair for its own cgroup, which the table itself remembers until that cgroup is gone.
+    The table goes with the last device: an older kit, or none, would not know it and leave it there."""
+
+    @staticmethod
+    def inhabited(group: str) -> bool:
+        """whether a process lives in the cgroup or below it: a slice stays, empty, after its last unit has ended. Yes when nobody can say."""
+        try:
+            with open(group + '/cgroup.events') as f:
+                return 'populated 0' not in f.read().splitlines()
+        except OSError:
+            return True
+
+    @classmethod
+    def groups(cls, starting: str | None = None, held: dict[int, str] | None = None) -> dict[int, str]:
+        """{id: path below the cgroup root} of the device slices with somebody in them, of the one a device starts in, and of those HELD that
+        still are"""
+        paths = {p for p in glob.glob(DEVICE_SLICES) if cls.inhabited(p)} | ({CG_ROOT + device_group(starting)} if starting else set())
+        still = {i: p for i, p in (held or {}).items() if FWD.cgroup_id(CG_ROOT + '/' + p) == i and cls.inhabited(CG_ROOT + '/' + p)}
+        return still | {i: os.path.relpath(p, CG_ROOT) for p in paths if (i := FWD.cgroup_id(p)) is not None}
+
+    @staticmethod
+    def table(groups: dict[int, str]) -> str:
+        t = 'inet ' + CLOUD_TABLE
+        out = [f'add table {t}', f'delete table {t}', f'add table {t}',   # replaced whole, in one transaction
+               f'add set {t} v4 {{ type ipv4_addr; elements = {{ {", ".join(CLOUD_V4)} }}; }}',
+               f'add set {t} v6 {{ type ipv6_addr; flags interval; elements = {{ {", ".join(CLOUD_V6)} }}; }}',
+               f'add chain {t} refuse',
+               f'add rule {t} refuse meta l4proto {{ tcp, udp }} th dport 53 accept',
+               f'add rule {t} refuse meta l4proto tcp reject with tcp reset',
+               f'add rule {t} refuse reject with icmpx port-unreachable',
+               # before address translation (-100): the agent of a container service redirects its address to a port of the machine
+               f'add chain {t} out {{ type filter hook output priority -150; policy accept; }}']
+        mark = hashlib.sha256('\n'.join(out).encode()).hexdigest()[:12]   # another kit's table is another mark: it is replaced
+        for i, path in sorted(groups.items()):
+            who = f'add rule {t} out socket cgroupv2 level {path.count("/") + 1} {nft_cgroup(path)}'
+            out += [f'{who} ip daddr @v4 jump refuse comment "cloud:{mark}:{i}:4"', f'{who} ip6 daddr @v6 jump refuse comment "cloud:{mark}:{i}:6"']
+        return '\n'.join(out) + '\n'
+
+    def there(self) -> tuple[bool, dict[str, str]] | None:
+        """(whether `refuse` has its rules, {comment: cgroup path} of the rules that send a device to it), or None without the table"""
+        if not any((x.get('table') or {}).get('name') == CLOUD_TABLE for x in self._listing(['-j', 'list', 'tables'])):
+            return None
+        rows = [x['rule'] for x in self._listing(['-j', 'list', 'table', 'inet', CLOUD_TABLE]) if 'rule' in x]
+        rules = {}
+        for r in rows:
+            if r.get('chain') == 'out':   # its first expression is the cgroup (a number when that is gone); a rule somebody else put here has another
+                match = (r.get('expr') or [{}])[0].get('match') or {}
+                rules[r.get('comment') or ''] = str(match.get('right'))
+        return sum(r.get('chain') == 'refuse' for r in rows) == 3, rules
+
+    def hold(self, starting: str | None = None) -> bool:
+        """Every device slice there is, and the one a device is about to start in, is refused the addresses; without a device there is no
+        table. -> whether the kernel's table was changed. A slice that ends between the look and the rules fails the whole transaction: looked
+        at again, twice."""
+        fd = self._locked()
+        try:
+            for left in (2, 1, 0):
+                there = self.there()
+                whole, rules = there or (False, {})
+                groups = self.groups(starting, {int(m[1]): p for c, p in rules.items() if (m := re.fullmatch(r'cloud:\w+:(\d+):[46]', c))})
+                script = self.table(groups)
+                as_wanted = whole and set(rules) == set(re.findall(r'comment "([^"]+)"', script)) if groups else there is None
+                if as_wanted:
+                    return False
+                try:
+                    if groups:
+                        self.run(['-f', '-'], script)
+                    else:
+                        self.run(['delete', 'table', 'inet', CLOUD_TABLE])
+                    return True
+                except Refused:
+                    if not left:
+                        raise
+            return False
         finally:
             os.close(fd)
 

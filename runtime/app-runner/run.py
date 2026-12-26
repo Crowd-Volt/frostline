@@ -80,7 +80,9 @@ class LaunchConfig:
 
 
 PROVIDER_ENTRYPOINT = Path(__file__).resolve()
-LAB_INPUTS = Path('~/work/ios-linux-lab').expanduser()   # the lab tree's inputs (an installed kit reads home/infra/ios-linux-lab)
+# The lab tree's inputs (an installed kit reads home/infra/ios-linux-lab). os.path's expanduser leaves the `~` for an account without a home;
+# Path's raises, and a device tree has no HOME and may not reach the service that knows the account (a socket in /run: homed, LDAP, AD).
+LAB_INPUTS = Path(os.path.expanduser('~/work/ios-linux-lab'))
 DEFAULT_CONFIG = LaunchConfig(PROVIDER_ENTRYPOINT.parent.parent, PROVIDER_ENTRYPOINT.parent.parent,
                               LAB_INPUTS, PROVIDER_ENTRYPOINT)
 APP_RECEIPT = '20890445808f029310d559c0592806deaf43236e344be2036db70fd5ca508716'
@@ -367,6 +369,9 @@ def _view_host_path(view, guest):
             if not p.is_symlink():
                 break
             t = os.readlink(p)
+            through = Path(os.path.normpath(p.parent / t)).parent
+            if through.parent == Path(view) / '.d':   # an escape through a folder link of the view (resource_view.FOLDERS)
+                t = os.readlink(through) + '/' + os.path.basename(t)
             if t.startswith('/Volumes/SystemRoot/'):
                 p = Path(t[len('/Volumes/SystemRoot'):])
             elif t.startswith('/'):
@@ -411,7 +416,10 @@ def prebuilt_unnorm_arg(a, roots):
 APP_CODE_PIECES = {'log_objects.m': ['-fobjc-arc', '-fblocks', '-O2'], 'swift_deadline.m': ['-fblocks', '-O0']}
 # Pieces for what a process shows or what a look reads of it: in FrostlineHostedTree.dylib only, which every process with a screen loads, an extension too.
 APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradient_space.m': ['-fobjc-arc', '-fblocks', '-O2'],
-                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2']}
+                     'rb_shadow_guard.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     # on a phone without Metal: Core Image on the CPU, large OpenGL textures, OpenGL at the edge of the screen
+                     'ci_context.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gl_clip_edge.m': ['-fobjc-arc', '-fblocks', '-O2'],
+                     'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations']}
 
 
 def observer_addition_sources(src):
@@ -639,18 +647,18 @@ def verify_app(app, receipt, anchor=None):
 # Manager registers one complete deferring category per client as PENDING (hid_rule_registration.inc).
 HID_SOURCE_PINS = {
     'hid_delivery.h': '7e8d09d84097157c4341a39dbb7ea78b2972bbdc9ec2717b86be8778bd453c6c',
-    'hid_delivery.m': '57172ec776ee45f1d9f3fc9d816a7d8fcb2f29cb18b030daafe7f8461e4ecbfa',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_delivery.m': '87add35903b04a2f7b96dde73466694779f261d29a53aa7bf2f14bc5296acedc',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
     'hid_rule_inspector.inc': '58cbf6a3eeb16f966cac907223f09293b7d0b6c93a20bc05fbe535cb459919e5',
     'pinned-getters.inc': '0f9b0ce5ab518c9ab97f5c6d18da908bc9257241e213f10d808a7e4e2d5cccbe',
     'hid_rule_registration.inc': 'c063cbf292a98f1a27cf1f209f3d1fb19f60eaac5e10c3f49a426099adeab48f',
     'hid_observer.h': '845d038798e4ba19850d30432a990c5eb0a10884fc22fb8b8a0e672b280d50a6',
-    'hid_observer.m': 'cd2b995acd2ecab93dad287f7b22c01811585529af79a435e826256c3df80e6a',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
+    'hid_observer.m': '850d54011efbf1e0514e67326f3266cda39c2bbd081635dad47fbcdfef883be7',  # lab 3 0177 (CV_HID_TOLERANT, default off); lab 4 L4-0141 reopen (app-only)
 }
 
 
 KEYBOARD_SOURCE_PINS = {
     'keyboard_service.h': 'c289d3dd50e6323a38e20a8efc78842f5504f5d65609dffe8768369a5b4a00c0',
-    'keyboard_service.m': '3cf6aec4ad97fe1b9168557e2767a2e2a1b3144322f1d9c9909f1e0583f12593',   # lab 4 L4-0141 reopen (app-only)
+    'keyboard_service.m': '0bf3e9bd4d43f2eb51e2abe1feeea657dd45b1f51dba879473c65db281748edd',   # lab 4 L4-0141 reopen (app-only)
     'keyboard_store.h': '4f6f2602e819c7ccc433dd12ce0adba21932aef676cecfadf5a0e04c7430a8b5',
     'keyboard_store.c': '11c97179bfa901f49353ac7bffe555fd498755143ecb87564e14d6c167fd90a9',
 }
@@ -1483,6 +1491,14 @@ def standby_reset_frames(prefix, seeded):
     for name, data in seeded.items():
         guest_write(guest_root(prefix), frames / name, data)
 STANDBY_HOME_JOBS = {'securityd', 'trustd', 'containermanagerd'}
+
+
+def jobs_started_again(standby_claim, trustd):
+    """The daemons that come back when they have ended, as launchd brings them back (launcher.c, LINUX_DISPLAY_JOB_RELAUNCH_TAGS): after a clean
+    end the next lookup or message starts them. trustd is one on every phone that has it. When it finds its list of revoked certificates
+    damaged it leaves a mark and ends, with status 0, to make a new list at its next start; without that start every secure connection of
+    the phone failed from then on (MEASURED). A claim from the warm pool stops the daemons that hold the home itself."""
+    return sorted((STANDBY_HOME_JOBS | {'containermanagerd_system'} if standby_claim else set()) | ({'trustd'} if trustd else set()))
 
 
 def standby_home_handles(pid, users):
@@ -3523,17 +3539,20 @@ def reset_device_time_env(env):
         os.environ[key] = ''
 
 
-def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
+def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20, look_s=0.05, quick=1000):
     """canon4.33 goal 3 (cold launch): the runner's preparation walks several trees one entry at a time: the runtime composition
     (the runtime-before verdict's tree identity, ~1,000 entries), the additions tree (additions.verify hashes every resource),
     the app bundle and its saved data. On a cold page cache each walk waits for one disk read at a time (MEASURED canon4.33,
     settled D4ps_v6 VMs, kits 4.31 and 4.32 alike: launch start -> app process 4.8-5.2 s cold vs 1.6 s warm; under strace the
-    runtime composition alone took 1.5 s). This walks the same roots in parallel worker threads at the start of preparation,
-    so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
+    runtime composition alone took 1.5 s). This walks the same roots at the start of preparation, in parallel worker threads when the
+    disk is slow, so the later sequential walks find their metadata cached: lstat only, never following links; roots marked advise also get
     POSIX_FADV_WILLNEED readahead for their regular files (bounded). It reads nothing the runner does not read anyway, changes
-    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs)."""
+    nothing and is never waited for. FROSTLINE_COLD_PREFETCH=0 = off. Returns its live stats dict (filled in as it runs).
+    One thread begins. Every LOOK_S it is asked how far it came: fewer than QUICK entries since the last time are a disk that is waited
+    for, and the other workers start. In memory one thread does the whole walk in that time, and sixteen only waited for each other's
+    interpreter lock, at every warm start (MEASURED on 8 CPUs: 0.30 s of CPU with sixteen, 0.03 with one)."""
     import queue
-    stats = {'roots': [str(r) for r, _ in roots], 'workers': workers, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
+    stats = {'roots': [str(r) for r, _ in roots], 'workers': 1, 'dirs': 0, 'entries': 0, 'advised_bytes': 0,
              'errors': 0, 'seconds': None, 'truncated': False}
     if fl_switch('FROSTLINE_COLD_PREFETCH') == '0':
         stats['off'] = True
@@ -3580,14 +3599,26 @@ def cold_prefetch(roots, workers=16, max_entries=60000, max_advise=256 << 20):
             finally:
                 q.task_done()
 
+    def begin(count):
+        for _ in range(count):
+            threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+
     def coordinate():
+        seen = 0
+        while stats['workers'] < workers:
+            with q.all_tasks_done:
+                if not q.unfinished_tasks or q.all_tasks_done.wait(look_s):
+                    break
+            if stats['entries'] - seen < quick:
+                stats['workers'] = workers
+                begin(workers - 1)
+            seen = stats['entries']
         q.join()
         stats['seconds'] = round(time.monotonic() - t0, 3)
-        for _ in range(workers):
+        for _ in range(stats['workers']):
             q.put(None)
 
-    for _ in range(workers):
-        threading.Thread(target=work, name='cold-prefetch', daemon=True).start()
+    begin(1)
     threading.Thread(target=coordinate, name='cold-prefetch-join', daemon=True).start()
     return stats
 
@@ -5928,6 +5959,9 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_RB_MIN_SCALE', '0', ('app', 'hosted')),   # rb_shadow_guard.m: every shadow is drawn, however small its shape
     ('FROSTLINE_SW_BENT', '0', ('DisplayHost',)),   # sw_minify.h: content under displacementMap (a glass tab bar's moving drop) is dropped
     ('FROSTLINE_SW_OPACITY_PAIR', '0', ('DisplayHost',)),   # sw_opacity_pair.h: a layer under opacityPair (the pill of a glass tab bar) is dropped
+    ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
+    ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
+    ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.
@@ -6013,8 +6047,9 @@ def launch_parser(config):
     ap.add_argument('--app-receipt-sha256', default=APP_RECEIPT, help='lab 2 wave 1 (P75): the app input receipt digest; default '
                     'the baseline product of the lab. A generic receipt (kind frostline-generic-simulator-app-input, written by '
                     '`frostline up --app`) names any simulator .app by its Info.plist bundle id and executable.')
-    ap.add_argument('--runtime-composition', type=Path, required=True)
-    ap.add_argument('--runtime-receipt', required=True)
+    ap.add_argument('--runtime-composition', type=Path, help='the composed runtime. Left out for a runtime that brings its own library '
+                    'cache, and only for one: it runs from its sealed layer (--runtime-base-layer)')
+    ap.add_argument('--runtime-receipt', help='with --runtime-composition: sha256 of DIR/receipt.json')
     ap.add_argument('--runtime-additions', type=Path)
     ap.add_argument('--runtime-additions-receipt')
     ap.add_argument('--runtime-base-layer', type=Path, help='lab 2 wave 1b (P77): a sealed read-only base layer of the genuine 23F77 '
@@ -6185,7 +6220,7 @@ def launch_parser(config):
     ap.add_argument('--displayhost-dyld-cache', action='store_true', help='lab 2 t176 (launch.py passes it by default since '
                     '4.38.1; token nodhcache or FROSTLINE_DISPLAYHOST_CACHE=0 turns it off): DisplayHost itself (its bootstrap parent and provider) maps the admitted simulator '
                     'shared cache too, when ui-runtime-inputs/dh_cache_pins.py proves every DisplayHost pin on the cache files for this '
-                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time).')
+                    'runtime; any mismatch keeps DisplayHost uncached (result.json displayhost_cache; state uncached-retry when launcher.c dropped it at run time, refused when it ended there).')
     ap.add_argument('--no-displayhost-dyld-cache', action='store_true', help='lab 2 t176 (token nodhcache, or '
                     'FROSTLINE_DISPLAYHOST_CACHE=0): DisplayHost loads its images uncached (wins over --displayhost-dyld-cache).')
     ap.add_argument('--full-record', action='store_true', help='lab 4 L4-0129 (diagnostic; token fullrecord): result.json keeps the '
@@ -6587,6 +6622,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
             failed_shaders, dh_retries = c['failed'], c['dh_retries']   # REVIEW-1675 #1: launcher.c dropped DisplayHost's cache at run time and restarted it uncached
             if line.startswith('frostline-dhcache uncached retry') and len(dh_retries) < 16:
                 dh_retries.append(line.strip()[len('frostline-dhcache uncached retry '):][:200])
+            if line.startswith('frostline-dhcache refused '):   # launcher.c, a cache that DisplayHost may not run without: it ended there
+                c['dh_refused'] = line.strip()[len('frostline-dhcache refused '):][:200]
             c['metal'] += line.strip() == 'frostline-metal-pipeline-failed' or ('Indium: compute pipeline ' in line and 'was not created (VkResult ' in line)
             c['metal_shader'] += line.startswith('FLIndiumMetal: newLibraryWithSource:') and ' failed after ' in line
             failed = re.search(r'frostline-gl-shader-build-failed pid=\d+ failure=\d+ shader_sha256=([0-9a-f]{64}|unavailable) flags=(0x[0-9a-f]+) rc=(\d+)', line)
@@ -6623,6 +6660,8 @@ def record_writer(record, args, run, launch_secrets, prefix_fn):
         if dh_retries and isinstance(dh, dict) and dh.get('state') in ('mapped', 'uncached-retry'):
             # the stderr line can come from any process in the run: it only ever downgrades this run's own claim
             record['displayhost_cache'] = dict(dh, state='uncached-retry', retried=dh_retries)
+        if c.get('dh_refused') and isinstance(dh, dict) and dh.get('state') in ('mapped', 'refused'):   # the same: a downgrade only
+            record['displayhost_cache'] = dict(dh, ok=False, state='refused', reason=c['dh_refused'])
         try:
             counters = {k: record.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active', 'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', *cvms_stages)}
             guest_write(guest_root(prefix_fn()), Path(prefix_fn()) / 'frames/shader-counters.json', json.dumps(counters))
@@ -6667,6 +6706,37 @@ def asked_since_pause(asked_at, last_pass, now):
     fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment"""
     return now if now - last_pass > PAUSED_S else asked_at
 _RESUME_SEEN = {}   # #1212 review 2: the resume record as far as it was read, for the failure path
+
+
+def own_cache_row(args, SRC):
+    """The descriptor's row of the library cache that this launch's runtime brings itself, by the build its sealed layer names; None
+    for a runtime whose libraries are files. Asked only when no composed runtime was given."""
+    if args.runtime_base_layer is None:
+        return None
+    receipt = args.runtime_base_layer / 'receipt.json'
+    assert sha(receipt) == args.runtime_base_layer_receipt, 'base layer receipt differs from its launch pin'
+    pins = load('runtime_pins', SRC / 'ui-runtime-inputs/runtime_pins.py')
+    return pins.OWN_CACHES.get(json.loads(receipt.read_text())['runtime_build'])
+
+
+def sealed_runtime(args):
+    """The runtime of a launch whose libraries exist only in the runtime's own cache: nothing is composed, the sealed layer is the whole
+    runtime and its inventory names every file of it. The layer itself is verified where every launch verifies it (base_layer.py)."""
+    layer = args.runtime_base_layer.resolve(strict=True)
+    inventory = json.loads((layer / 'receipt.json').read_text())['inventory_sha256']
+    return {'receipt_sha256': args.runtime_base_layer_receipt, 'manifest_sha256': inventory, 'tree': str(layer),
+            'runtime_root': str(layer / 'RuntimeRoot'), 'manifest': {}, 'composition_directory': None}
+
+
+def cached_frameworks(own_cache, cache, row, names):
+    """{name: input} of the frameworks DisplayHost opens, for a runtime that has them in its own cache only: the path is the install
+    name, which dyld answers from the cache, and the identity is the image's UUID, which the build's row must name."""
+    inputs = {}
+    for name in names:
+        install = '/System/Library/%s/%s.framework/%s' % ('Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks', name, name)
+        uuid = row['images'].get(install)
+        inputs[name] = {'path': own_cache.image(cache, install, uuid), 'uuid': uuid, 'cache': cache['uuid']}
+    return inputs
 
 
 class IntegrityRevoke:
@@ -8055,8 +8125,14 @@ def _generations(S):
             'files_max': uis_files_max, 'bytes_per_file_max': uis_file_bytes_max}
         record['uis_initialization']['outputs'] = guest_digests(guest_root(prefix), Path(prefix) / 'frames', 'uis-', uis_file_bytes_max,
                                                                 uis_files_max)
-        for framework in record['uis_initialization']['framework_inputs'].values():
-            assert sha(framework['path']) == framework['sha256']
+        inputs = record['uis_initialization']['framework_inputs']
+        if args.runtime_composition is None:   # the cache is read again: the file that was mapped still says what it said
+            row = own_cache_row(args, SRC)
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            assert inputs == cached_frameworks(own_cache, own_cache.admit(base_layer['root'], row), row, inputs), 'the library cache changed'
+        else:
+            for framework in inputs.values():
+                assert sha(framework['path']) == framework['sha256']
     if record.get('resource_view') and args.textinputui_input is None:
         record['resource_view'] = view_record_after(record['resource_view'], resource_view.after, run, args.full_record)
     if record.get('runtime_additions'):
@@ -8070,9 +8146,10 @@ def _generations(S):
     for a in build['artifacts'].values():
         assert sha(a['path']) == a['sha256']
     assert sha(args.core_record) == args.core_sha256
-    command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
-                             'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
-                             '--out', run / 'runtime-after.json'])
+    if args.runtime_composition is not None:   # a runtime that is not composed is its layer, checked above
+        command('runtime-after', [os.sys.executable, '-B', '-I', INFRA / 'ui-runtime-inputs/inputs.py',
+                                 'verify', '--directory', args.runtime_composition, '--receipt', args.runtime_receipt,
+                                 '--out', run / 'runtime-after.json'])
     record['status'] = 'diagnostic-complete-ui-unpassed'
 
 
@@ -8232,6 +8309,11 @@ def main(config=DEFAULT_CONFIG):
         ap.error('runtime base layer directory and receipt are required together')
     if args.runtime_base_layer is not None and args.font_input is None:
         ap.error('the runtime base layer requires the font resource view')
+    if (args.runtime_composition is None) != (args.runtime_receipt is None):
+        ap.error('composed runtime directory and receipt are required together')
+    own_row = own_cache_row(args, SRC) if args.runtime_composition is None else None
+    if args.runtime_composition is None and own_row is None:
+        ap.error('--runtime-composition and --runtime-receipt are required: only a runtime that brings its own library cache runs without')
     if (args.language is None) != (args.locale is None):
         ap.error('language and locale are required together')
     dns_args = (args.dns_sd_build, args.dns_sd_sha256, args.dns_sd_serve, args.dns_sd_serve_sha256)
@@ -8611,7 +8693,7 @@ def main(config=DEFAULT_CONFIG):
             overlay_paths = overlay.validate_images(args.dev_overlay_snapshot, overlay_doc, artifact_flags, macho)
             record['dev_overlay'] = overlay_doc
         try:   # canon4.33 goal 3: parallel cold-cache prefetch of the trees preparation walks (FROSTLINE_COLD_PREFETCH=0 = off)
-            roots = [(args.runtime_composition, False)]
+            roots = [(args.runtime_composition, False)] if args.runtime_composition is not None else []   # else: early_layer_cache's own
             if args.runtime_additions is not None:
                 roots.append((args.runtime_additions, True))
             roots.append((args.app_directory, False))
@@ -8681,7 +8763,11 @@ def main(config=DEFAULT_CONFIG):
                 verified = json.loads(out.read_text())
                 if verified.get('pass') is True and verified.get('receipt_sha256') == args.runtime_receipt:
                     record['steps'][-1]['verdict_recorded'] = _VERDICTS.tree_record('runtime-before', binding, directory, before, out.read_bytes())
-        runtime = u.selected_runtime(args, h, run, command)
+        if own_row is None:
+            runtime = u.selected_runtime(args, h, run, command)
+        else:
+            runtime = sealed_runtime(args)
+            integrity['runtime_tree'] = 'sealed:' + runtime['manifest_sha256']
         if _VERDICTS is not None:
             command = runtime_command
         record['runtime'] = {'receipt_sha256': runtime['receipt_sha256'], 'runtime_root': runtime['runtime_root']}
@@ -8905,6 +8991,11 @@ def main(config=DEFAULT_CONFIG):
             else:
                 base_layer = base_layer_module.verify(args.runtime_base_layer, args.runtime_base_layer_receipt)
             record['runtime_base_layer'] = {k: v for k, v in base_layer.items() if k != 'entries'}
+        own_cache = runtime_cache = None
+        if own_row is not None:   # its libraries are in no file: a launch without this cache stops here, with the reason
+            own_cache = load('runtime_own_cache', SRC / 'ui-runtime-inputs/own_cache.py')
+            record['own_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/own_cache.py')
+            runtime_cache = own_cache.admit(base_layer['root'], own_row)
         preparation_stage('base-authenticated')
         if args.font_input is not None:
             resource_view = load('resource_view', SRC / 'ui-runtime-inputs/resource_view.py')
@@ -9168,7 +9259,7 @@ def main(config=DEFAULT_CONFIG):
                 args.launchd_job = [j for j in args.launchd_job if j not in dropped]
             record['location_services'] = {'hosted': bool(loc_keys) or args.prebuilt_record is not None, 'usage_keys': loc_keys,
                                            'rule': 'hosted only for an app that declares NSLocation*UsageDescription'}
-        relaunch_tags = sorted(STANDBY_HOME_JOBS | {'containermanagerd_system'}) if args.standby_claim else []
+        relaunch_tags = jobs_started_again(args.standby_claim, args.trustd_daemon)
         demand_tags = []   # lab 2 C16
         job_sockets = []   # lab 2 C104
         job_users = []   # lab 2 C105: tag=uid for jobs whose plist UserName is not root
@@ -9606,15 +9697,18 @@ def main(config=DEFAULT_CONFIG):
                 })
             if args.hid_delivery_transport_refusal:
                 framework_pins['BackBoardServices'] = '3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab'
-            framework_inputs = {}
+            framework_inputs, host = {}, '/Volumes/SystemRoot'   # where a process of the device sees a file of this machine
+            if runtime_cache is not None:
+                host = ''   # an install name: dyld answers it from the cache
+                framework_inputs, framework_pins = cached_frameworks(own_cache, runtime_cache, own_row, framework_pins), {}
             for name, digest in framework_pins.items():
                 directory = 'Frameworks' if name == 'QuartzCore' else 'PrivateFrameworks'
                 path = Path(runtime['runtime_root']) / 'System/Library' / directory / (name + '.framework') / name
                 assert path.is_file() and sha(path) == digest, name + ' differs from the pinned UIS input'
                 framework_inputs[name] = {'path': str(path), 'sha256': digest, 'bytes': path.stat().st_size}
             env.update(LINUX_DISPLAY_UIS_INITIALIZATION='1',
-                       LINUX_DISPLAY_UIS_BOARD_SERVICES='/Volumes/SystemRoot' + framework_inputs['BoardServices']['path'],
-                       LINUX_DISPLAY_UIS_UIKIT_SERVICES='/Volumes/SystemRoot' + framework_inputs['UIKitServices']['path'])
+                       LINUX_DISPLAY_UIS_BOARD_SERVICES=host + framework_inputs['BoardServices']['path'],
+                       LINUX_DISPLAY_UIS_UIKIT_SERVICES=host + framework_inputs['UIKitServices']['path'])
             if args.frontboard_host_scene:
                 env['LINUX_DISPLAY_FRONTBOARD_HOST_SCENE'] = '1'
                 # lab 3 v75 (L3-0387): the initialization context names the host's legacy scene (defaultSceneToken), as
@@ -9624,7 +9718,7 @@ def main(config=DEFAULT_CONFIG):
                 record['default_scene_token'] = env.get('LINUX_DISPLAY_DEFAULT_SCENE_TOKEN', '1') != '0'
                 for name, key in {'BaseBoard': 'BASEBOARD', 'FrontBoardServices': 'FRONTBOARDSERVICES',
                                   'QuartzCore': 'QUARTZCORE', 'UIKitCore': 'UIKITCORE'}.items():
-                    env['LINUX_DISPLAY_FB_' + key] = '/Volumes/SystemRoot' + framework_inputs[name]['path']
+                    env['LINUX_DISPLAY_FB_' + key] = host + framework_inputs[name]['path']
                 if args.genuine_ca_server:
                     env['LINUX_DISPLAY_GENUINE_CA'] = '1'
                     if args.screen_scale != 1:   # lab 3 v126: DisplayHost's virtual display is WN x HN (screen_geometry.h)
@@ -9652,7 +9746,7 @@ def main(config=DEFAULT_CONFIG):
                         'actual_input': False, 'ui_credit': False}
                 if args.hid_delivery_transport_refusal:
                     env['LINUX_DISPLAY_HID_DELIVERY_REFUSAL'] = '1'
-                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = '/Volumes/SystemRoot' + framework_inputs['BackBoardServices']['path']
+                    env['LINUX_DISPLAY_HID_BACKBOARDSERVICES'] = host + framework_inputs['BackBoardServices']['path']
                     record['hid_delivery_transport_refusal'] = {'requested': True, 'hid_delivery_implemented': False,
                         'service': 'BKHIDEventDeliveryManager', 'mach_name': 'com.apple.backboard.hid-services.xpc',
                         'domain': 'org.ios-linux-lab.owned-hid-delivery-refusal',
@@ -9879,7 +9973,18 @@ def main(config=DEFAULT_CONFIG):
         dyld_cache_leases = []
         dyld_cache_pending = None
         # Explicit disable dominates carry/generation switches, including direct runner callers.
-        if args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
+        if runtime_cache is not None:   # every process maps this one: the app, the daemons, and DisplayHost with room for its hooks
+            directory = '/Volumes/SystemRoot' + runtime_cache['directory']
+            pins = load('dh_cache_pins', SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            record['dh_cache_pins_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dh_cache_pins.py')
+            env.update(LINUX_CHILD_DYLD_CACHE_DIR=directory, LINUX_DAEMON_DYLD_CACHE='1', DYLD_SHARED_CACHE_DIR=directory,
+                       DYLD_SHARED_REGION='private', LINUX_DISPLAYHOST_DYLD_CACHE='required',
+                       LINUX_DISPLAYHOST_ISLANDS=pins.own_islands(runtime_cache['directory']))
+            record['dyld_cache'] = {'state': 'admitted', 'own': True, 'key': runtime_cache['uuid'], 'directory': runtime_cache['directory'],
+                                    'files': runtime_cache['files'], 'images': len(runtime_cache['images']), 'daemons': True}
+            record['displayhost_cache'] = {'ok': True, 'state': 'mapped', 'islands': env['LINUX_DISPLAYHOST_ISLANDS']}
+            preparation_stage('dyld-cache-admitted')
+        elif args.dyld_cache_root is not None and fl_switch('FROSTLINE_DYLD_CACHE', 'on') != 'off':
             dyld_cache = load('runtime_dyld_cache', SRC / 'ui-runtime-inputs/dyld_cache.py')
             record['dyld_cache_source_sha256'] = sha(SRC / 'ui-runtime-inputs/dyld_cache.py')
             # lab 3 v75 (L3-0385): dyld_cache reads its switches from os.environ; on the installed route they come as
@@ -11302,9 +11407,10 @@ def main(config=DEFAULT_CONFIG):
             record['display_provider']['sources']['arm-display/glass/glass_cpu.h'] = sha(SRC / 'arm-display/glass/glass_cpu.h')
             record['display_provider']['sources'].update({'arm-display/glass/' + h: sha(SRC / 'arm-display/glass' / h) for h in ['native_space.h', 'sdf_grid.h', 'sdf_grid_cache.h']})   # glass-artifact; np1 2a (glass_hint.m's too)
             record['display_provider']['sources']['arm-genuine-ca/dh_image.h'] = sha(SRC / 'arm-genuine-ca/dh_image.h')   # lab 2 t176
+            record['display_provider']['sources']['arm-genuine-ca/cached_images.h'] = sha(SRC / 'arm-genuine-ca/cached_images.h')
             if args.genuine_ca_server:
                 genuine_sources = SRC / 'arm-genuine-ca'
-                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'dh_image.h']:
+                for name in ['genuine_ca_startup.h', 'genuine_ca_output.h', 'genuine_ca_output.m', 'sw_fill18.h', 'sw_raster_pool.h', 'sw_sdf_memo.h', 'sw_hidden_skip.h', 'sw_secure_display.h', 'sw_ignore_alpha.h', 'sw_minify.h', 'sw_surface_clear.h', 'sw_backdrop_luma.h', 'display_scale.h', 'dh_image.h']:
                     record['display_provider']['sources']['arm-genuine-ca/' + name] = sha(genuine_sources / name)
                 record['display_provider']['sources']['arm-ca-fixture/fixture/ca_fixture_api.h'] = sha(SRC / 'arm-ca-fixture/fixture/ca_fixture_api.h')
                 obj = run / 'genuine-ca-output.o'

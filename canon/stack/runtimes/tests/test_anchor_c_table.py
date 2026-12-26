@@ -135,7 +135,11 @@ class GeneratedBlocksMatchDescriptors(unittest.TestCase):
 
     def test_a_later_build_only_adds_lines_of_its_own_to_the_c(self):
         alone, together = S.c_blocks([RD.load_descriptor(KEY)]), S.c_blocks(descriptors())
-        self.assertEqual(set(together), set(alone))
+        its_own = set(together) - set(alone)   # a place that only a later build has: no row of the default is in such a file
+        self.assertEqual(its_own, {'runtime/arm-genuine-ca/display_scale.h'})
+        self.assertEqual(set(alone) - set(together), set())
+        for file in its_own:
+            self.assertNotIn('{"%s"' % KEY, together.pop(file))
         names = [n for d in descriptors() if d['key'] != KEY for n in ('{"%s"' % d['key'], '_%s =' % d['runtime']['build'])]
         self.assertTrue(names)
         for file, block in together.items():
