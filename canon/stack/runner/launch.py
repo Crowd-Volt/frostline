@@ -137,57 +137,10 @@ def verified_runner(entry, installed_home):
     return runner, digest, implementation
 
 
-def runner_switches(runner_path, unresolved=None):
-    """lab 2 t140: the run-time switches the runner reads, from its source (ast): fl_switch('NAME', ...), fl_switch(var) inside
-    `for var in ('NAME', ...)` (or `for var, x in (('NAME', ...), ...)`), and the 'FROSTLINE_CHILD_ENV_NAME' lookups of FROSTLINE_ /
-    DARLING names (not DYLD_*: the caller's loader variables stay out). launch.py forwards a caller's plain NAME for each (the
-    installed route gives run.py a fixed environment). An unreadable runner gives none (the FROSTLINE_CHILD_ENV_ form still
-    works). `unresolved` (a list) collects fl_switch calls whose name this cannot see (the unit test keeps it empty).
-    lab 3 v176: also the first element of every row of a module-level `<NAME>_SWITCHES = ((...), ...)` table (run.py's
-    ROLLBACK_SWITCHES, which run.py reads through fl_switch in project_rollback_switches)."""
-    try:
-        tree = ast.parse(Path(runner_path).read_text(errors='replace'))
-    except (OSError, SyntaxError, ValueError):
-        return set()
-    names, seen = set(), set()
-    for st in tree.body:   # lab 3 v176: module-level switch tables
-        if isinstance(st, ast.Assign) and isinstance(st.value, (ast.Tuple, ast.List)) and \
-                any(isinstance(t, ast.Name) and t.id.endswith('_SWITCHES') for t in st.targets):
-            for e in st.value.elts:
-                e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
-                if isinstance(e, ast.Constant) and isinstance(e.value, str):
-                    names.add(e.value)
-
-    def is_switch(n):
-        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'fl_switch' and n.args
-
-    for loop in ast.walk(tree):
-        if not isinstance(loop, ast.For) or not isinstance(loop.iter, (ast.Tuple, ast.List)):
-            continue
-        var = loop.target if isinstance(loop.target, ast.Name) else \
-            (loop.target.elts[0] if isinstance(loop.target, ast.Tuple) and isinstance(loop.target.elts[0], ast.Name) else None)
-        if var is None:
-            continue
-        calls = [c for st in loop.body for c in ast.walk(st) if is_switch(c) and isinstance(c.args[0], ast.Name) and c.args[0].id == var.id]
-        if not calls:
-            continue
-        for e in loop.iter.elts:
-            e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
-            if isinstance(e, ast.Constant) and isinstance(e.value, str):
-                names.add(e.value)
-        seen.update(id(c) for c in calls)
-    for n in ast.walk(tree):
-        if is_switch(n):
-            a = n.args[0]
-            if isinstance(a, ast.Constant) and isinstance(a.value, str):
-                names.add(a.value)
-            elif id(n) not in seen and unresolved is not None:
-                unresolved.append(getattr(n, 'lineno', 0))
-        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith('FROSTLINE_CHILD_ENV_'):
-            k = n.value[len('FROSTLINE_CHILD_ENV_'):]
-            if k.startswith(('FROSTLINE_', 'DARLING')) and re.fullmatch(r'[A-Z][A-Z0-9_]+', k):
-                names.add(k)
-    return {k for k in names if re.fullmatch(r'[A-Z][A-Z0-9_]+', k)}
+def runner_switches():
+    """The run-time switches the runner reads, which this file forwards. gen_switches.py writes the list from the runner's source when a
+    switch comes or goes (test_switch_forward.py compares the two): parsing that source here took 0.33 s of CPU at every start (MEASURED)."""
+    return json.loads(Path(__file__).with_name('switches.json').read_text())
 
 
 def sha(path):
@@ -1149,9 +1102,9 @@ def main():
     # lab 2 t50: run.py's run-time switches it reads as FROSTLINE_<NAME> or FROSTLINE_CHILD_ENV_FROSTLINE_<NAME>. This route hands run.py
     # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these in child-env form.
-    # lab 2 t140: the names come from the runner's own source (runner_switches), not a hand list: the list missed every switch added
+    # lab 2 t140: the names come from the runner's own source (gen_switches.py), not a hand list: the list missed every switch added
     # after it (MEASURED t139: FROSTLINE_GLASS_NATIVE=0 exported, DisplayHost kept native glass, record glass_switches {}).
-    for k in sorted(runner_switches(runner_source)):
+    for k in runner_switches():
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(SWITCH_VALUE, os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331

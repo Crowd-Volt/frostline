@@ -5,37 +5,67 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 from _names import RUNNER_PY
 
 HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('launch_under_test', HERE.parent / 'launch.py')
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
+spec = importlib.util.spec_from_file_location('gen_switches', HERE.parent / 'gen_switches.py')
+gen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gen)
 RUNNER = HERE.parents[3] / RUNNER_PY
 
 
 class RunnerSwitches(unittest.TestCase):
+    def test_the_list_is_the_one_the_runner_s_source_gives(self):
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        self.assertEqual((HERE.parent / 'switches.json').read_text(), gen.listing(RUNNER),
+                         'a switch came or went: run python3 canon/stack/runner/gen_switches.py')
+        self.assertEqual(gen.RUNNER, RUNNER)
+
+    def test_a_launch_does_not_parse_the_runner(self):
+        with mock.patch('ast.parse', side_effect=AssertionError('a launch parsed a source file')):
+            self.assertGreater(len(launch.runner_switches()), 100)
+
+    def test_the_kit_carries_the_list(self):
+        self.assertIn("put('stack/runner/switches.json', S / 'runner/switches.json')\n", (HERE.parents[1] / 'kit/make_kit412.py').read_text())
+
+    def test_a_kit_without_the_list_says_so(self):
+        with mock.patch.object(launch, '__file__', '/nonexistent/launch.py'), self.assertRaisesRegex(FileNotFoundError, 'switches.json'):
+            launch.runner_switches()
+
     def test_glass_switches_are_forwarded(self):
         if not RUNNER.is_file():
             self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
-        names = launch.runner_switches(RUNNER)
+        names = launch.runner_switches()
         for k in ('FROSTLINE_GLASS_NATIVE', 'FROSTLINE_GLASS_DIAG_DIR', 'FROSTLINE_GLASS_LENS', 'FROSTLINE_GLASS_DIAG',
                   'FROSTLINE_HOST_HOME', 'FROSTLINE_UITEST_TARGET_JOB', 'DARLINGSERVER_NOFILE', 'FROSTLINE_PACING_GRID'):
             self.assertIn(k, names)
+
+    def test_the_tab_bar_s_drawing_switches_are_forwarded(self):
+        # both came into the runner's table (#297) while the list was already made: they must be in the list a kit carries, not only in the source
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        for k in ('FROSTLINE_SW_BENT', 'FROSTLINE_SW_OPACITY_PAIR'):
+            self.assertIn(k, gen.runner_switches(RUNNER))
+            self.assertIn(k, launch.runner_switches())
 
     def test_the_accessibility_seed_veto_is_forwarded(self):
         # fix-ax-usable: #2184's FROSTLINE_UITEST_AX_SEED=0 was read from os.environ only, so a caller's veto never reached
         # run.py through `frostline up` on an installed kit (MEASURED ax-ab-spacequest)
         if not RUNNER.is_file():
             self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
-        self.assertIn('FROSTLINE_UITEST_AX_SEED', launch.runner_switches(RUNNER))
+        self.assertIn('FROSTLINE_UITEST_AX_SEED', launch.runner_switches())
 
     def test_every_fl_switch_name_is_visible(self):
         if not RUNNER.is_file():
             self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
         # a switch read through a name launch.py cannot see would be dropped on the installed route (the t139 glass case)
         unresolved = []
-        names = launch.runner_switches(RUNNER, unresolved)
+        names = gen.runner_switches(RUNNER, unresolved)
         self.assertEqual(unresolved, [], 'fl_switch calls with a name launch.py cannot read (run.py lines)')
         for k in ('DARLINGSERVER_STRICT', 'DARLING_EXPORT_STALE_RETIRE', 'DARLING_TIMER_CANCEL_REARM', 'FROSTLINE_DYLD_HEAL',
                   'FROSTLINE_UITEST_TERMINATE', 'FROSTLINE_EXTENSION_PREWARM'):
@@ -48,9 +78,8 @@ class RunnerSwitches(unittest.TestCase):
                          "z = env.get('FROSTLINE_CHILD_ENV_FROSTLINE_B')\nfor k in ('DARLING_C', 'DARLING_D'):\n    v = fl_switch(k)\n"
                          "for k, w in (('FROSTLINE_E', 1),):\n    v = fl_switch(k)\nv = fl_switch(other)\n")
             unresolved = []
-            self.assertEqual(launch.runner_switches(r, unresolved), {'FROSTLINE_A', 'FROSTLINE_B', 'DARLING_C', 'DARLING_D', 'FROSTLINE_E'})
+            self.assertEqual(gen.runner_switches(r, unresolved), {'FROSTLINE_A', 'FROSTLINE_B', 'DARLING_C', 'DARLING_D', 'FROSTLINE_E'})
             self.assertEqual(unresolved, [8])
-            self.assertEqual(launch.runner_switches(Path(d) / 'missing.py'), set())
 
     def test_switch_values(self):
         ok = ('0', '1x', '/Volumes/SystemRoot/run/x/gd', '10,20,30,40,5', 'com.apple.A.Service')
@@ -133,7 +162,7 @@ class DarlingserverSwitches(unittest.TestCase):
         self.assertNotIn('DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE', env)
 
     def test_every_name_is_forwarded_and_the_runner_projects_into_its_own_environment(self):
-        names = launch.runner_switches(RUNNER)
+        names = launch.runner_switches()
         for name, _default in self.ns['DARLINGSERVER_SWITCHES']:
             self.assertIn(name, names, name + ': launch.py would not forward the plain name')
         # darlingserver inherits the runner's environment (h.Server), so the projection targets os.environ
@@ -156,7 +185,7 @@ class RollbackSwitches(unittest.TestCase):
         self.runtime = HERE.parents[3] / 'runtime'
 
     def test_every_switch_is_discovered_and_projected_plain(self):
-        names = launch.runner_switches(RUNNER)
+        names = launch.runner_switches()
         self.assertTrue(self.table)
         for name, value, consumers in self.table:
             self.assertIn(name, names, name + ': launch.py would not forward the plain name')
@@ -318,7 +347,7 @@ class DyldCacheSwitches(unittest.TestCase):
     def test_every_switch_dyld_cache_reads_is_forwarded_and_copied(self):
         self.assertGreaterEqual(self.switches, {'FROSTLINE_DYLD_CARRY', 'FROSTLINE_DYLD_CARRY_LINEAGE', 'FROSTLINE_ROLLBACK_KIT_PATHS',
                                                 'FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', 'FROSTLINE_DYLD_HEAL'})
-        forwarded = launch.runner_switches(RUNNER)
+        forwarded = launch.runner_switches()
         for name in sorted(self.switches):
             self.assertIn(name, forwarded, name + ': launch.py would not forward the plain name')
             self.assertEqual(self.copy(['--child-env', 'FROSTLINE_CHILD_ENV_%s=0' % name]), {name: '0'}, name)

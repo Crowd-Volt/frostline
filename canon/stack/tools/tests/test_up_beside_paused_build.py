@@ -83,16 +83,14 @@ class PausedBuild(unittest.TestCase):
         self.assertEqual(self.wait("frostline-bgcache.service", **{SWITCH: "20"}), "20")
 
     def test_the_switch_reaches_the_runner(self) -> None:
-        # launch.py hands the runner a fixed environment and forwards the switches it finds in the runner's source
+        # launch.py hands the runner a fixed environment and forwards the switches the runner's source names
         spec = importlib.util.spec_from_file_location(
             "launch_paused_build", TOOLS.parent / "runner" / "launch.py"
         )
         assert spec and spec.loader
         launch = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(launch)
-        self.assertIn(
-            SWITCH, launch.runner_switches(ROOT / "runtime/app-runner/run.py")
-        )
+        self.assertIn(SWITCH, launch.runner_switches())
 
 
 if __name__ == "__main__":
