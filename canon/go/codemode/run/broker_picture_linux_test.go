@@ -67,8 +67,9 @@ func TestAnAttachedPictureIsAFileThatOpens(t *testing.T) {
 func TestAPictureThatIsNotAttachedIsAFileToo(t *testing.T) {
 	state, shot := t.TempDir(), mcpPNG(t, 4, 4, []byte{230, 20, 60, 255})
 	script := fmt.Sprintf(`const seen = [];
-for (let i = 0; i < %d; i++) { const r = d.look({image: true}); seen.push([r.image_attached, r.image_path?.split("-").pop() ?? "none", r.image_reason === undefined ? "shown" : r.image_reason.endsWith("in the file image_path") ? "file" : "neither"].join(" ")); }
-return [...new Set(seen)].join("\n");`, maxRunPictureFiles+1)
+for (let i = 1; i <= %d; i++) { const r = d.look({image: true}), number = r.image_path?.split("-").pop();
+  seen.push((r.image_attached ? "+" : "-") + (r.image_reason === undefined ? "shown" : r.image_reason.endsWith("in the file image_path") ? "file" : "neither")[0] + (number === i + ".png" ? "" : number ?? "0")); }
+return seen.join(" ");`, maxRunPictureFiles+1) // few letters: the answer has the path of every picture too, and how long those are is the machine's
 	result := pictureScript(t, script, state, shot, nil)
 	paths, _ := result["image_paths"].([]any)
 	images, _ := result["_images"].([]any)
@@ -80,15 +81,15 @@ return [...new Set(seen)].join("\n");`, maxRunPictureFiles+1)
 		if data, err := os.ReadFile(runjson.Text(path)); err != nil || !bytes.Equal(data, shot) {
 			t.Errorf("picture %d: %v", i, err)
 		}
-		reason := "shown"
+		said := "+s"
 		if i >= maxRunImages {
-			reason = "file"
+			said = "-f"
 		}
-		want = append(want, fmt.Sprintf("%v %d.png %s", i < maxRunImages, i+1, reason))
+		want = append(want, said)
 	}
-	want = append(want, "false none neither")
-	if got := strings.TrimSpace(runjson.Text(result["stdout"])); got != strings.Join(want, "\n") {
-		t.Errorf("the looks say\n%s\nwant\n%s", got, strings.Join(want, "\n"))
+	want = append(want, "-n0")
+	if got := strings.TrimSpace(runjson.Text(result["stdout"])); got != strings.Join(want, " ") {
+		t.Errorf("the looks say\n%s\nwant\n%s", got, strings.Join(want, " "))
 	}
 }
 
