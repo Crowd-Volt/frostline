@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Make Swift's two modules for C++, Cxx and CxxStdlib, for the iOS simulator.
+"""Make Swift's two modules for C++, Cxx and CxxStdlib, for the platform of the SDK (platforms.py).
 
 A compiler that is told to read C++ (-cxx-interoperability-mode) imports them by itself: String(std::string) and std.vector as a Swift collection are theirs.
 Swift's archive for Linux has them for Linux alone. Here they are compiled from Swift's own source, at the version of the compiler, with the user's SDK, into
 the place where the compiler and the linker look:
-    KIT/darwin-resource/iphonesimulator/{Cxx,CxxStdlib}.swiftmodule, libswift{Cxx,CxxStdlib}.a and the module map of the C++ library
+    KIT/darwin-resource/PLATFORM/{Cxx,CxxStdlib}.swiftmodule, libswift{Cxx,CxxStdlib}.a and the module map of the C++ library
 
 usage: cxx-modules.py KIT SDK SOURCE FLAGS
 SOURCE is a checkout of Swift; FLAGS are those that Swift gives its whole standard library (stdlib/cmake/modules/SwiftSource.cmake), from versions.env."""
@@ -15,7 +15,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-MODULE = 'arm64-apple-ios-simulator.swiftmodule'
+sys.path[:0] = [str(one / 'swb') for one in Path(__file__).resolve().parents[1:3]]       # in the kit, or in the source
+import platforms  # noqa: E402
+
 SHIMS = 'libcxxshim.h', 'libcxxstdlibshim.h', 'libcxxshim.modulemap'
 
 
@@ -35,9 +37,9 @@ def availability(macros):
 
 def main():
     kit, sdk, source = (Path(one).resolve() for one in sys.argv[1:4])
-    code, resources = source / 'stdlib/public/Cxx', kit / 'darwin-resource'
-    out, work = resources / 'iphonesimulator', source / 'made'
-    common = ['-parse-as-library', '-target', 'arm64-apple-ios13.0-simulator', '-sdk', sdk, '-resource-dir', resources, '-I', resources / 'shims',
+    platform, code, resources = platforms.of(sdk), source / 'stdlib/public/Cxx', kit / 'darwin-resource'
+    out, work = resources / platform.name, source / 'made'
+    common = ['-parse-as-library', '-target', 'arm64-apple-ios13.0' + platform.end, '-sdk', sdk, '-resource-dir', resources, '-I', resources / 'shims',
               '-emit-module', '-emit-object', '-whole-module-optimization', '-static', '-swift-version', '5', '-O', '-cxx-interoperability-mode=default',
               *(word for one in LIKE_APPLE for word in ('-Xcc', one)), '-runtime-compatibility-version', 'none', *sys.argv[4].split(), *availability(source / 'utils/availability-macros.def')]
     out.mkdir(parents=True, exist_ok=True)
@@ -57,7 +59,7 @@ def main():
         subprocess.run([kit / 'swift/usr/bin/llvm-ar', 'rcs', archive, work / f'{name}.o'], check=True)
         shutil.rmtree(module, ignore_errors=True)
         module.mkdir()
-        shutil.copyfile(work / f'{name}.swiftmodule', module / MODULE)
+        shutil.copyfile(work / f'{name}.swiftmodule', module / ('arm64-apple-ios%s.swiftmodule' % platform.end))
 
 
 if __name__ == '__main__':

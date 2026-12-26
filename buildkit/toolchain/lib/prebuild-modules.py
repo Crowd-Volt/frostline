@@ -4,6 +4,7 @@
 An SDK has its Swift modules as text (.swiftinterface). A compiler that meets one compiles it first, which costs the first build minutes. Xcode comes with
 all of them compiled; here setup.sh does it with the user's SDK. They go to the place in the kit's resource folder where the compiler looks by itself:
     KIT/darwin-resource/iphonesimulator/prebuilt-modules/VERSION/NAME.swiftmodule/arm64-apple-ios-simulator.swiftmodule
+or, for the SDK of an iPhone, iphoneos and arm64e-apple-ios.swiftmodule: that SDK describes its modules for arm64e alone, and the compiler takes those for arm64 too.
 Each module records its inputs by content and not by time, so it stays good when the SDK is copied. Swift has a tool for this (swift-build-sdk-interfaces),
 which starts 128 compilers at once and takes no resource folder.
 
@@ -14,15 +15,19 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 
-INTERFACE = 'arm64-apple-ios-simulator.swiftinterface'
+sys.path[:0] = [str(one / 'swb') for one in Path(__file__).resolve().parents[1:3]]       # in the kit, or in the source
+import platforms  # noqa: E402
+
+INTERFACES = {'iphonesimulator': ('arm64-apple-ios-simulator.swiftinterface',), 'iphoneos': ('arm64-apple-ios.swiftinterface', 'arm64e-apple-ios.swiftinterface')}
 
 
-def names(sdk):
-    return sorted({Path(folder).name.removesuffix('.swiftmodule') for folder, _, files in os.walk(sdk) if INTERFACE in files})
+def names(sdk, interfaces):
+    return sorted({Path(folder).name.removesuffix('.swiftmodule') for folder, _, files in os.walk(sdk) if set(interfaces) & set(files)})
 
 
 def scan(frontend, common, target, work, modules):
@@ -42,7 +47,7 @@ def scan(frontend, common, target, work, modules):
 
 def compile_one(frontend, common, out, name, interface):
     """None, or what the compiler said"""
-    module = out / f'{name}.swiftmodule' / INTERFACE.replace('.swiftinterface', '.swiftmodule')
+    module = out / f'{name}.swiftmodule' / Path(interface).with_suffix('.swiftmodule').name
     module.parent.mkdir(parents=True, exist_ok=True)
     pending = module.with_suffix(f'.{os.getpid()}')
     ran = subprocess.run([frontend, '-compile-module-from-interface', interface, '-module-name', name, '-o', pending, *common,
@@ -85,14 +90,14 @@ def main():
     parser.add_argument('--jobs', type=int, default=4)
     args = parser.parse_args()
     version = json.loads((args.sdk / 'SDKSettings.json').read_text())['Version']
-    resources = args.kit / 'darwin-resource'
-    out = resources / 'iphonesimulator/prebuilt-modules' / version
+    platform, resources = platforms.of(args.sdk), args.kit / 'darwin-resource'
+    out = resources / platform.name / 'prebuilt-modules' / version
     frontend = args.kit / 'swift/usr/bin/swift-frontend'
     begun = time.time()
     with tempfile.TemporaryDirectory(prefix='buildkit-modules-') as folder:
         work = Path(folder)
         common = ['-sdk', args.sdk, '-resource-dir', resources, '-I', resources / 'shims', '-module-cache-path', work / 'cache']
-        graph = scan(frontend, common, f'arm64-apple-ios{version}-simulator', work, names(args.sdk))
+        graph = scan(frontend, common, f'arm64-apple-ios{version}{platform.end}', work, names(args.sdk, INTERFACES[platform.name]))
         out.mkdir(parents=True, exist_ok=True)
         wrong = build(graph, args.jobs, lambda name: compile_one(frontend, common, out, name, graph[name][0]))
     shutil.copy(args.sdk / 'System/Library/CoreServices/SystemVersion.plist', out)

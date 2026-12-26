@@ -49,7 +49,7 @@ case "$cmd" in
     # The simulator's flags go into a toolset, which SwiftPM uses for the target only. Given as -Xswiftc they would reach the package's macros and
     # plugin tools too, which are Linux programs. The file is named by its content, so builds with the same flags share it.
     toolset=$(python3 -I -B "$KIT/lib/toolset.py" "$CACHE/spm-toolsets" "${SWIFT_COMPILE_FLAGS[@]:4}" "${SWIFT_LINK_FLAGS[@]}" "${target_swiftc[@]}" \
-      -- -fixup_chains -F"$SDK/System/Library/SubFrameworks" "$IOSSIM_RT" "${target_linker[@]}" -- "${LIKE_APPLE[@]}")
+      -- ${FIXUPS[@]:+-fixup_chains} -F"$SDK/System/Library/SubFrameworks" "$IOSSIM_RT" "${target_linker[@]}" -- "${LIKE_APPLE[@]}")
     # A manifest asks this machine what it is built for (#if os(macOS)): it gets the answer of a Mac.
     export SWIFT_EXEC_MANIFEST="$KIT/swb/manifest-swiftc" SPM_CUDA=0        # swb/packages.py says what the second is for
     # SwiftPM 6.4's own default, its swiftbuild system, finds no simulator from these flags.

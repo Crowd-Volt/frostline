@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""xip_sdk.py XCODE.xip FOLDER: take the iOS simulator SDK and the files that tests need out of an Xcode download and nothing else.
+"""xip_sdk.py XCODE.xip FOLDER [iPhoneSimulator] [iPhoneOS]: take the iOS simulator SDK and the files that
+tests need out of an Xcode download, or the SDK of an iPhone, or both, and nothing else.
 
-You fetch the .xip from Apple yourself. This program reads it on this machine and contacts nobody. It writes FOLDER/iPhoneSimulator.sdk,
-FOLDER/tests (XCTest and Swift Testing, which lie beside the SDK) and FOLDER/from.json (which Xcode it was, by the SDK's own files). What is
-there already is replaced only when the new one is complete.
+You fetch the .xip from Apple yourself. This program reads it on this machine and contacts nobody. It writes FOLDER/iPhoneSimulator.sdk and
+beside it FOLDER/tests (XCTest and Swift Testing), FOLDER/iPhoneOS.sdk, and FOLDER/from.json (which Xcode they are of, by the SDKs' own files).
+What is there already is replaced only when all that is new is complete.
 
 A .xip is a XAR archive (a header, a compressed table of contents in XML, then the data) with one large member, Content: a "pbzx" stream,
 which is a row of XZ chunks, and in it a cpio archive in the old portable form ("odc"). All three are read here from their descriptions.
@@ -27,9 +28,10 @@ import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 
+SDK = 'Contents/Developer/Platforms/%s.platform/Developer/SDKs/%s.sdk/'
 TOP = 'Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/'
-SDK = TOP + 'SDKs/iPhoneSimulator.sdk/'
-PARTS = {SDK: 'iPhoneSimulator.sdk/', TOP + 'Library/': 'tests/Library/', TOP + 'usr/': 'tests/usr/'}
+TESTS = {TOP + 'Library/': 'tests/Library/', TOP + 'usr/': 'tests/usr/'}
+NAMES = {'iPhoneSimulator': ('iphonesimulator', 'iOS simulator SDK'), 'iPhoneOS': ('iphoneos', "SDK for an iPhone")}
 APP = re.compile(r'Xcode[A-Za-z0-9_.+-]*\.app')
 SUMS = ('sha1', 'sha256', 'sha512')
 MAX_TOC, MAX_CHUNK, MAX_FILES, MAX_BYTES = 16 << 20, 64 << 20, 300_000, 12 << 30
@@ -153,8 +155,14 @@ def entries(stream):
         yield name, mode, (device, inode), links, int(head[48:59], 8), int(head[65:76], 8)
 
 
-def inside(name):
-    """NAME's path below the folder that is made: in the SDK, or in the test files. None for everything else in Xcode."""
+def places(wanted):
+    """{folder in Xcode: its place in the folder that is made}, for the SDKs of WANTED and, with the simulator's, the test files"""
+    sdks = {SDK % (one, one): one + '.sdk/' for one in wanted}
+    return {**sdks, **TESTS} if 'iPhoneSimulator' in wanted else sdks
+
+
+def inside(name, taken):
+    """NAME's path below the folder that is made, by the places TAKEN; None for everything else in Xcode."""
     name = name.removeprefix('./')
     parts = name.split('/')
     if name in ('', '.') or not APP.fullmatch(parts[0]):
@@ -162,7 +170,7 @@ def inside(name):
     if '..' in parts or '' in parts or '.' in parts or len(parts) > 64:
         raise Refused('a name in the archive leads elsewhere: %r' % name)
     rest = '/'.join(parts[1:]) + '/'
-    return next((made + rest[len(top):-1] for top, made in PARTS.items() if rest.startswith(top) and rest != top), None)
+    return next((made + rest[len(top):-1] for top, made in taken.items() if rest.startswith(top) and rest != top), None)
 
 
 def stays(path, target):
@@ -171,19 +179,20 @@ def stays(path, target):
     return bool(target) and not os.path.isabs(target) and at.split('/')[0] == path.split('/')[0]
 
 
-def take(stream, folder):
-    """Write the SDK and the test files into the new, empty FOLDER. Returns how many files the SDK has."""
-    links, whole, empty, total = {}, {}, collections.defaultdict(list), 0
-    known = {''}
-    count = mine = 0
+def take(stream, folder, wanted):
+    """Write the SDKs WANTED (and the test files with the simulator's) into the new, empty FOLDER. Returns {folder there: how many files}."""
+    links, whole, empty, total = {}, {}, collections.defaultdict(list), collections.Counter()
+    known, taken, count = {''}, places(wanted), collections.Counter()
     for name, mode, group, many, when, size in entries(stream):
-        path = inside(name)
+        path = inside(name, taken)
         if path is None:
             for _ in stream.pieces(size, name):
                 pass
             continue
-        count, total, mine = count + 1, total + size, mine + path.startswith('iPhoneSimulator.sdk/')
-        if count > MAX_FILES or total > MAX_BYTES:
+        top = path.split('/')[0]
+        count[top] += 1
+        total[top] += size
+        if count[top] > MAX_FILES or total[top] > MAX_BYTES:
             raise Refused('the SDK in this archive is larger than any known one')
         out = os.path.join(folder, path)
         if stat.S_ISDIR(mode):
@@ -226,40 +235,47 @@ def take(stream, folder):
             raise Refused('the link %s leads out of the SDK' % path)
         os.symlink(target, os.path.join(folder, path))
     for path in links:                      # and with all of them there: one may lead through another
-        if not os.path.realpath(os.path.join(folder, path)).startswith(os.path.join(os.path.realpath(folder), path.split('/')[0], '')):
+        top = os.path.join(os.path.realpath(folder), path.partition('/')[0], '')
+        if not os.path.realpath(os.path.join(folder, path)).startswith(top):
             raise Refused('the link %s leads out of the SDK' % path)
-    return mine
+    return count
 
 
-def install(xip, folder):
+def install(xip, folder, wanted=('iPhoneSimulator',)):
+    """[what is known of each SDK of WANTED], after they lie in FOLDER"""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='.sdk-', dir=folder))
+    new = work / 'new'
     try:
-        new, tests = work / 'new/iPhoneSimulator.sdk', work / 'new/tests'
-        new.mkdir(mode=0o755, parents=True)
+        for one in wanted:
+            (new / (one + '.sdk')).mkdir(mode=0o755, parents=True)
         with open(xip, 'rb') as f:
             offset, size, name, want = content(f)
             f.seek(offset)
             seen, stream = hashlib.new(name), None
             stream = Stream(chunks(f, size, seen.update))
-            count = take(stream, new.parent)
+            count = take(stream, new, wanted)
             while stream.read(1 << 20):          # to the end, for the checksum
                 pass
         if seen.hexdigest() != want:
             raise Refused('Content does not match its checksum: is the download complete?')
-        try:
-            settings = json.loads((new / 'SDKSettings.json').read_text())
-            made = dict(sdk=settings['CanonicalName'], version=settings['Version'], files=count, xip=os.path.basename(xip))
-        except (OSError, ValueError, KeyError):
-            raise Refused('there is no iOS simulator SDK in this archive')
+        made = []
+        for one in wanted:
+            try:
+                settings = json.loads((new / (one + '.sdk') / 'SDKSettings.json').read_text())
+                made.append(dict(sdk=settings['CanonicalName'], version=settings['Version'], files=count[one + '.sdk'], xip=os.path.basename(xip)))
+            except (OSError, ValueError, KeyError):
+                settings = {}
+            if not settings.get('CanonicalName', '').startswith(NAMES[one][0]):
+                raise Refused('there is no %s in this archive' % NAMES[one][1])
         (work / 'from.json').write_text(json.dumps(made, indent=1) + '\n')
-        for made_now in (new, tests):
-            old = folder / made_now.name
+        for one in [each + '.sdk' for each in wanted] + ['tests'] * ('iPhoneSimulator' in wanted):
+            old = folder / one
             if old.exists():
-                old.rename(work / ('before-' + old.name))
-            if made_now.exists():
-                made_now.rename(old)
+                old.rename(work / ('before-' + one))
+            if (new / one).exists():
+                (new / one).rename(old)
         (work / 'from.json').replace(folder / 'from.json')
         return made
     finally:
@@ -267,10 +283,11 @@ def install(xip, folder):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
-        sys.exit('usage: xip_sdk.py XCODE.xip FOLDER')
+    if len(sys.argv) < 3 or not set(sys.argv[3:]) <= set(NAMES):
+        sys.exit('usage: xip_sdk.py XCODE.xip FOLDER [iPhoneSimulator] [iPhoneOS]')
     try:
-        result = install(*sys.argv[1:])
+        result = install(sys.argv[1], sys.argv[2], tuple(dict.fromkeys(sys.argv[3:])) or ('iPhoneSimulator',))
     except (Refused, OSError, lzma.LZMAError, zlib.error, ET.ParseError, UnicodeDecodeError, ValueError) as error:
         sys.exit('xip_sdk.py: %s: %s' % (sys.argv[1], error))
-    print('the iOS %(version)s simulator SDK, %(files)d files, out of %(xip)s' % result)
+    for one in result:
+        print('%(sdk)s, %(files)d files, out of %(xip)s' % one)

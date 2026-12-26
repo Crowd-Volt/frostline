@@ -34,6 +34,10 @@ class Before(Case):
         self.setup('--sdk', self.dir, why='not an iOS simulator SDK')
         self.setup('--from-xip', self.dir / 'no.xip', why='no such file')
         self.setup('--from-xip', 'a.xip', '--sdk', 'b', why='not both')
+        sdk = self.sdk('iPhoneSimulator.sdk')
+        self.setup('--sdk', sdk, '--iphone', why='--iphone goes with --from-xip Xcode.xip')
+        self.setup('--sdk', sdk, '--iphone-sdk', sdk, why='not the SDK of an iPhone (iPhoneOS.sdk)')
+        self.setup('--sdk', self.sdk('iPhoneOS.sdk', 'iPhoneOS'), why='not an iOS simulator SDK')
         old = self.file('old/SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator26.5', 'Version': '26.5'})).parent
         self.setup('--sdk', old, '--accept-sdk-notice', why='needs an iOS 27 SDK, this one is 26.5')
 
@@ -178,9 +182,12 @@ if sys.argv[1] == 'new':
 fcntl.fcntl(os.open(%r, os.O_RDONLY), fcntl.F_OFD_SETLK, struct.pack('@hh4xqqi4x', fcntl.F_RDLCK, 0, 0, 0, 0))      # as bkit does, which waits for it
 sys.exit(not os.path.isdir(sys.argv[2]))
 ''' % (str(ROOT / 'flb'), str(lock)))
-        self.function('checks', 'exec 8<>"$PREFIX.install.lock"; python3 "$HERE/lib/kit_install_lock.py" exclusive 8; CHECKS=1 NICE=() JOBS=1; checks',
-                      PREFIX=str(self.dir / 'kit'), HERE=str(SETUP.parent), BUILDKIT=str(ROOT), LOG=str(self.dir), TMPDIR=str(self.dir))
-        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Pages'), ('build', 'Shelf')])
+        for_the_simulator = [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Pages'), ('build', 'Shelf')]
+        for sdk, built in (('', for_the_simulator), (str(self.dir), [*for_the_simulator, ('ipa', 'Counter')])):
+            self.function('checks', 'exec 8<>"$PREFIX.install.lock"; python3 "$HERE/lib/kit_install_lock.py" exclusive 8; CHECKS=1 NICE=() JOBS=1; checks',
+                          PREFIX=str(self.dir / 'kit'), HERE=str(SETUP.parent), BUILDKIT=str(ROOT), LOG=str(self.dir), TMPDIR=str(self.dir), IPHONE_IN=sdk)
+            self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], built)
+            os.unlink(str(flb) + '.said')
 
 
 class Built(Case):

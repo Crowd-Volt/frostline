@@ -53,10 +53,21 @@ class Bkit(support.Case):
         self.assertEqual(env['SWIFT_EXEC_MANIFEST'], str(self.at / 'swb/manifest-swiftc'))
         self.assertEqual(env['SPM_CUDA'], '0')                                      # as in swb/packages.py
 
-    def test_another_sdk_than_a_simulators_is_refused(self):
-        other = self.file('Other.sdk/SDKSettings.json', json.dumps({'CanonicalName': 'iphoneos27.3', 'Version': '27.3'})).parent
+    def test_with_the_sdk_of_an_iphone_everything_is_made_for_one(self):
+        swiftc, clang = self.stand_in(self.at / 'swift/usr/bin/swiftc'), self.stand_in(self.at / 'swb/bin/fl-clang')
+        sdk = self.sdk('iPhoneOS.sdk', 'iPhoneOS')
+        self.env['BKIT_SDK'] = str(sdk)
+        for words in (self.words(swiftc, 'swiftc', 'a.swift'), self.words(clang, 'clang', 'a.c', '-o', 'a')):
+            self.assertEqual(words[words.index('-target') + 1], 'arm64-apple-ios27.3')
+            self.assertIn(str(sdk), words)
+            self.assertIn(str(self.at / 'sdk/iphoneos27.3/libclang_rt.ios.a'), words)
+            self.assertNotIn('-fixup_chains', words, 'an iPhone before iOS 13.4 reads none; the linker knows')
+            self.assertNotIn('simulator', ' '.join(words).lower())
+
+    def test_an_sdk_that_is_not_for_ios_is_refused(self):
+        other = self.file('Other.sdk/SDKSettings.json', json.dumps({'CanonicalName': 'watchos27.3', 'Version': '27.3'})).parent
         done = self.run_tool(self.bkit, 'swiftc', 'a.swift', env=dict(self.env, BKIT_SDK=str(other)), code=1)
-        self.assertIn('is not an iOS simulator SDK', done.stderr)
+        self.assertIn('is no SDK for iOS', done.stderr)
 
 
 if __name__ == '__main__':
