@@ -1,0 +1,689 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Thu, 24 Dec 2026 18:02:14 +0000
+Subject: [PATCH] feat(indium): a texture over the memory of a buffer
+
+Device::newTextureWithBuffer makes a 2D texture whose rows are the bytes of a buffer: the caller says where the first row begins and how far
+apart the rows are. Nothing is copied, so what is written through one is read through the other, also between the encoders of one command
+buffer. There was no such call, a Metal layer above could only answer nil, and MetalPerformanceShaders' box, tent and small Gaussian filters
+then ask for temporary heaps without end.
+
+VK_IMAGE_TILING_LINEAR lets the driver choose the row pitch, so the image has an explicit linear DRM modifier layout with the caller's pitch
+and offset, bound to the buffer's own memory. lavapipe advertises the extension only where DMA-BUFs can be made, but takes the layout
+everywhere; the pitch the image got is asked for and compared, so a driver that does not take it is refused and not believed.
+
+Rows that do not fit into the buffer are refused with their numbers. So is a render target whose rows are no whole blocks of 4x4 texels:
+lavapipe writes the texels at the edge of such a block back as it read them, and they may be another row's.
+
+Test: test/buffer-textures.
+---
+ include/indium/device.hpp                     |  11 +
+ private-include/indium/buffer.private.hpp     |   5 +
+ private-include/indium/device.private.hpp     |   7 +
+ private-include/indium/texture.private.hpp    |  21 +-
+ src/indium/device.cpp                         |  26 +++
+ src/indium/texture.cpp                        |  98 ++++++++-
+ test/buffer-textures/README.md                |  18 ++
+ test/buffer-textures/buffer-textures.cpp      | 201 ++++++++++++++++++
+ .../shadersrc/buffer-textures.ll              |  79 +++++++
+ 9 files changed, 454 insertions(+), 12 deletions(-)
+ create mode 100644 test/buffer-textures/README.md
+ create mode 100644 test/buffer-textures/buffer-textures.cpp
+ create mode 100644 test/buffer-textures/shadersrc/buffer-textures.ll
+
+diff --git a/include/indium/device.hpp b/include/indium/device.hpp
+index 46c1a28..c513220 100644
+--- a/include/indium/device.hpp
++++ b/include/indium/device.hpp
+@@ -190,6 +190,17 @@ namespace Indium {
+ 		 * cannot import the buffer with this format, size, usage and layout.
+ 		 */
+ 		virtual std::shared_ptr<Texture> newTextureWithDMABuf(const TextureDescriptor& descriptor, int fd, uint64_t offset, uint64_t bytesPerRow) = 0;
++
++		/**
++		 * Creates a single-level 2D color texture over the memory of `buffer`: row y starts
++		 * `offset + y * bytesPerRow` bytes into it. Nothing is copied, so what is written through one is
++		 * read through the other, also between the encoders of one command buffer. The texture keeps the
++		 * buffer alive and has its storage mode, whatever the descriptor says.
++		 *
++		 * Throws std::runtime_error, with the reason, if the rows do not fit into the buffer, if the format
++		 * has no known texel size, or if the device takes no image with a row pitch of the caller's choice.
++		 */
++		virtual std::shared_ptr<Texture> newTextureWithBuffer(const TextureDescriptor& descriptor, const std::shared_ptr<Buffer>& buffer, size_t offset, size_t bytesPerRow) = 0;
+ 		virtual std::shared_ptr<SamplerState> newSamplerState(const SamplerDescriptor& descriptor) = 0;
+ 		virtual std::shared_ptr<DepthStencilState> newDepthStencilState(const DepthStencilDescriptor& descriptor) = 0;
+ 
+diff --git a/private-include/indium/buffer.private.hpp b/private-include/indium/buffer.private.hpp
+index c85f252..4a11c9d 100644
+--- a/private-include/indium/buffer.private.hpp
++++ b/private-include/indium/buffer.private.hpp
+@@ -29,6 +29,11 @@ namespace Indium {
+ 
+ 		virtual uint64_t gpuAddress() override;
+ 
++		StorageMode storageMode() const { return _storageMode; }
++
++		// where the buffer lies in its memory; the bytes reserved for it are more than its length
++		const MemoryPool::Allocation& allocation() const { return _allocation; }
++
+ 		INDIUM_PROPERTY(VkBuffer, b, B,uffer) = VK_NULL_HANDLE;
+ 		INDIUM_PROPERTY(VkDeviceMemory, m, M,emory) = VK_NULL_HANDLE;
+ 
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index 5444461..35713fb 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -135,6 +135,7 @@ namespace Indium {
+ 		virtual std::shared_ptr<Texture> newTexture(const TextureDescriptor& descriptor) override;
+ 		virtual bool supportsDMABufImport() const override;
+ 		virtual std::shared_ptr<Texture> newTextureWithDMABuf(const TextureDescriptor& descriptor, int fd, uint64_t offset, uint64_t bytesPerRow) override;
++		virtual std::shared_ptr<Texture> newTextureWithBuffer(const TextureDescriptor& descriptor, const std::shared_ptr<Buffer>& buffer, size_t offset, size_t bytesPerRow) override;
+ 		virtual std::shared_ptr<SamplerState> newSamplerState(const SamplerDescriptor& descriptor) override;
+ 		virtual std::shared_ptr<DepthStencilState> newDepthStencilState(const DepthStencilDescriptor& descriptor) override;
+ 
+@@ -185,6 +186,12 @@ namespace Indium {
+ 		// vkCmdSetPrimitiveTopology may change the topology class of the bound pipeline (one pipeline per render PSO)
+ 		bool dynamicTopologyUnrestricted() const { return _dynamicTopologyUnrestricted; }
+ 		bool occlusionQueryPrecise() const { ensureLogicalDevice(); return _occlusionQueryPrecise; }
++		/**
++		 * Whether an image can have a row pitch of the caller's choice, by an explicit DRM format modifier
++		 * layout. lavapipe advertises VK_EXT_image_drm_format_modifier only where it can import and export
++		 * DMA-BUFs (/dev/udmabuf), but takes the layout, which needs none of that, everywhere.
++		 */
++		bool takesRowPitch() const;
+ 		// the kernel of visibility-resolve.ll, made on first use
+ 		std::shared_ptr<ComputePipelineState> visibilityResolvePipeline();
+ 		// drops the objects the device keeps for itself, which hold references to it
+diff --git a/private-include/indium/texture.private.hpp b/private-include/indium/texture.private.hpp
+index 1640f1b..5986c35 100644
+--- a/private-include/indium/texture.private.hpp
++++ b/private-include/indium/texture.private.hpp
+@@ -10,6 +10,7 @@
+ #include <unordered_map>
+ 
+ namespace Indium {
++	class PrivateBuffer;
+ 	class PrivateCommandBuffer;
+ 
+ 	/**
+@@ -174,6 +175,9 @@ namespace Indium {
+ 		StorageMode _storageMode;
+ 		MemoryPool::Allocation _allocation;
+ 		VkImageTiling _tiling = VK_IMAGE_TILING_OPTIMAL;
++		// the buffer whose memory this texture's texels are (then `_memory` is the buffer's)
++		std::shared_ptr<PrivateBuffer> _buffer;
++		size_t _bufferOffset = 0, _bufferBytesPerRow = 0;
+ 
+ 	public:
+ 		// A linear image in a Linux DMA-BUF to use as the texture's storage.
+@@ -183,13 +187,21 @@ namespace Indium {
+ 			uint64_t bytesPerRow;
+ 		};
+ 
+-		// With `import`, the texture's storage is imported instead of allocated, and every failure
+-		// to create it throws std::runtime_error.
+-		ConcreteTexture(std::shared_ptr<PrivateDevice> device, const TextureDescriptor& descriptor, const DMABufImport* import = nullptr);
++		// Rows in the memory of a buffer to use as the texture's storage.
++		struct BufferRows {
++			std::shared_ptr<PrivateBuffer> buffer;
++			size_t offset;
++			size_t bytesPerRow;
++		};
++
++		// With `import` or `rows`, the texture's storage is imported or the buffer's instead of
++		// allocated, and every failure to create it throws std::runtime_error.
++		ConcreteTexture(std::shared_ptr<PrivateDevice> device, const TextureDescriptor& descriptor, const DMABufImport* import = nullptr, const BufferRows* rows = nullptr);
+ 		virtual ~ConcreteTexture();
+ 
+ 	private:
+ 		bool importMemory(const DMABufImport& import, const VkMemoryRequirements& reqs);
++		void checkRows(const BufferRows& rows) const;
+ 
+ 	public:
+ 
+@@ -204,6 +216,9 @@ namespace Indium {
+ 		virtual bool framebufferOnly() const override;
+ 		virtual bool allowGPUOptimizedContents() const override;
+ 		virtual bool hostMapping(size_t mipmapLevel, size_t slice, TextureHostMapping& mapping) override;
++		virtual std::shared_ptr<Buffer> buffer() const override;
++		virtual size_t bufferOffset() const override;
++		virtual size_t bufferBytesPerRow() const override;
+ 		virtual bool shareable() const override;
+ 		virtual TextureSwizzleChannels swizzle() const override;
+ 
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index b006dd2..e11ef6a 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -1144,6 +1144,32 @@ std::shared_ptr<Indium::Texture> Indium::PrivateDevice::newTextureWithDMABuf(con
+ 	}
+ };
+ 
++bool Indium::PrivateDevice::takesRowPitch() const {
++	if (!!(_features & Feature::ImageDRMFormatModifier)) {
++		return true;
++	}
++	VkPhysicalDeviceDriverProperties driver {};
++	driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
++	VkPhysicalDeviceProperties2 properties {};
++	properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++	properties.pNext = &driver;
++	DynamicVK::vkGetPhysicalDeviceProperties2(_physicalDevice, &properties);
++	return driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE;
++};
++
++std::shared_ptr<Indium::Texture> Indium::PrivateDevice::newTextureWithBuffer(const TextureDescriptor& descriptor, const std::shared_ptr<Buffer>& buffer, size_t offset, size_t bytesPerRow) {
++	ensureLogicalDevice();
++	auto privateBuffer = std::dynamic_pointer_cast<PrivateBuffer>(buffer);
++	if (!privateBuffer || privateBuffer->device().get() != this) {
++		throw std::runtime_error("A texture over a buffer needs a buffer of the same device");
++	}
++	if (!takesRowPitch()) {
++		throw std::runtime_error("The device takes no image with a row pitch of the caller's choice");
++	}
++	ConcreteTexture::BufferRows rows { privateBuffer, offset, bytesPerRow };
++	return std::make_shared<ConcreteTexture>(shared_from_this(), descriptor, nullptr, &rows);
++};
++
+ std::shared_ptr<Indium::SamplerState> Indium::PrivateDevice::newSamplerState(const SamplerDescriptor& descriptor) {
+ 	ensureLogicalDevice();
+ 	return std::make_shared<PrivateSamplerState>(shared_from_this(), descriptor);
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 49278c9..3aaa783 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -380,11 +380,11 @@ bool Indium::PrivateTexture::needsExportablePresentationSemaphore() const {
+ // DRM_FORMAT_MOD_LINEAR from the Linux kernel's drm_fourcc.h: no tiling, rows one after another.
+ static constexpr uint64_t drmFormatModifierLinear = 0;
+ 
+-Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device, const TextureDescriptor& descriptor, const DMABufImport* import):
++Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device, const TextureDescriptor& descriptor, const DMABufImport* import, const BufferRows* rows):
+ 	PrivateTexture(device),
+ 	_descriptor(descriptor)
+ {
+-	_storageMode = static_cast<StorageMode>((static_cast<size_t>(_descriptor.resourceOptions) >> 4) & 0xf);
++	_storageMode = rows ? rows->buffer->storageMode() : static_cast<StorageMode>((static_cast<size_t>(_descriptor.resourceOptions) >> 4) & 0xf);
+ 
+ 	bool isCube = _descriptor.textureType == TextureType::eCube || _descriptor.textureType == TextureType::eCubeArray;
+ 
+@@ -457,6 +457,29 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		info.pNext = &externalInfo;
+ 	}
+ 
++	// The rows of a texture over a buffer are where the caller put them. VK_IMAGE_TILING_LINEAR lets the
++	// driver choose the pitch; the explicit modifier layout takes the caller's. The memory is bound where
++	// the buffer starts, which is aligned as an image needs it, and the layout's offset holds the rest.
++	if (rows) {
++		if (_descriptor.textureType != TextureType::e2D || !isColor || !canBeLinear || _descriptor.arrayLength != 1 || _descriptor.depth != 1) {
++			throw std::runtime_error("A texture over a buffer must be a single-level 2D color texture");
++		}
++		checkRows(*rows);
++
++		info.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++
++		planeLayout.offset = rows->offset;
++		planeLayout.size = 0;
++		planeLayout.rowPitch = rows->bytesPerRow;
++
++		modifierInfo.sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT;
++		modifierInfo.drmFormatModifier = drmFormatModifierLinear;
++		modifierInfo.drmFormatModifierPlaneCount = 1;
++		modifierInfo.pPlaneLayouts = &planeLayout;
++
++		info.pNext = &modifierInfo;
++	}
++
+ 	constexpr auto knownUsage = TextureUsage::ShaderRead | TextureUsage::ShaderWrite | TextureUsage::RenderTarget | TextureUsage::PixelFormatView;
+ 	if ((static_cast<uint32_t>(descriptor.usage) & ~static_cast<uint32_t>(knownUsage)) != 0) {
+ 		throw std::runtime_error("Unsupported texture usage flags");
+@@ -495,7 +518,7 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	info.pQueueFamilyIndices = nullptr;
+ 	info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+ 
+-	if (import) {
++	if (import || rows) {
+ 		VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierQuery {};
+ 		modifierQuery.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT;
+ 		modifierQuery.drmFormatModifier = drmFormatModifierLinear;
+@@ -508,7 +531,7 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 
+ 		VkPhysicalDeviceImageFormatInfo2 query {};
+ 		query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
+-		query.pNext = &externalQuery;
++		query.pNext = import ? static_cast<const void*>(&externalQuery) : &modifierQuery;
+ 		query.format = info.format;
+ 		query.type = info.imageType;
+ 		query.tiling = info.tiling;
+@@ -520,14 +543,15 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 
+ 		VkImageFormatProperties2 properties {};
+ 		properties.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2;
+-		properties.pNext = &externalProperties;
++		properties.pNext = import ? &externalProperties : nullptr;
+ 
+ 		auto status = DynamicVK::vkGetPhysicalDeviceImageFormatProperties2(_device->physicalDevice(), &query, &properties);
+ 		if (status != VK_SUCCESS
+-			|| !(externalProperties.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
++			|| (import && !(externalProperties.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT))
+ 			|| properties.imageFormatProperties.maxExtent.width < info.extent.width
+ 			|| properties.imageFormatProperties.maxExtent.height < info.extent.height) {
+-			throw std::runtime_error("The device cannot import a linear DMA-BUF image with this format and usage");
++			throw std::runtime_error(import ? "The device cannot import a linear DMA-BUF image with this format and usage"
++				: "The device has no linear image with this format, size and usage");
+ 		}
+ 	} else {
+ 		VkImageFormatProperties properties {};
+@@ -548,6 +572,18 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 			" format " + std::to_string(static_cast<int>(info.format)) + " usage " + std::to_string(info.usage));
+ 	}
+ 
++	if (rows) {
++		// a driver that does not know the explicit layout makes an image with rows of its own
++		VkImageSubresource subresource {};
++		subresource.aspectMask = !!(_device->features() & PrivateDevice::Feature::ImageDRMFormatModifier) ? VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT : VK_IMAGE_ASPECT_COLOR_BIT;
++		VkSubresourceLayout taken {};
++		DynamicVK::vkGetImageSubresourceLayout(_device->device(), _image, &subresource, &taken);
++		if (taken.rowPitch != rows->bytesPerRow) {
++			DynamicVK::vkDestroyImage(_device->device(), _image, nullptr);
++			throw std::runtime_error("The device did not take the row pitch of a texture over a buffer");
++		}
++	}
++
+ 	VkMemoryRequirements reqs;
+ 
+ 	DynamicVK::vkGetImageMemoryRequirements(_device->device(), _image, &reqs);
+@@ -560,6 +596,12 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 			DynamicVK::vkDestroyImage(_device->device(), _image, nullptr);
+ 			throw std::runtime_error("The DMA-BUF could not be imported");
+ 		}
++	} else if (rows) {
++		_buffer = rows->buffer;
++		_bufferOffset = rows->offset;
++		_bufferBytesPerRow = rows->bytesPerRow;
++		_memory = _buffer->allocation().memory;
++		memoryOffset = _buffer->allocation().offset;
+ 	} else {
+ 		size_t targetIndex = _device->findMemoryType(reqs.memoryTypeBits, _storageMode);
+ 
+@@ -674,6 +716,32 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	_sampledImageView = createSampledImageView(_device->device(), info2);
+ };
+ 
++// Throws unless the rows lie inside the buffer and a pass that draws into them stays inside them.
++void Indium::ConcreteTexture::checkRows(const BufferRows& rows) const {
++	const size_t texel = pixelFormatToByteCount(_descriptor.pixelFormat);
++	if (texel == 0) {
++		throw std::runtime_error("A texture over a buffer needs a pixel format with a texel of known size");
++	}
++	const auto fits = [&](size_t width, size_t height, size_t size) {
++		size_t rowBytes, before, end;
++		return !__builtin_mul_overflow(width, texel, &rowBytes) && rows.bytesPerRow >= rowBytes
++			&& !__builtin_mul_overflow(height - 1, rows.bytesPerRow, &before) && !__builtin_add_overflow(before, rowBytes, &end)
++			&& end <= size && rows.offset <= size - end;
++	};
++	if (_descriptor.width == 0 || _descriptor.height == 0 || rows.offset % texel != 0 || rows.bytesPerRow % texel != 0
++		|| !fits(_descriptor.width, _descriptor.height, rows.buffer->length())) {
++		throw std::runtime_error("The rows of a texture over a buffer do not fit into it (" + std::to_string(_descriptor.width) + "x" + std::to_string(_descriptor.height) +
++			", " + std::to_string(rows.bytesPerRow) + " bytes a row, offset " + std::to_string(rows.offset) + ", buffer " + std::to_string(rows.buffer->length()) + ")");
++	}
++	// lavapipe draws in blocks of 4x4 texels, and at the right and lower edge it writes the texels outside the
++	// texture back as it read them. Those must not be another row's, which another thread draws at the same
++	// time, and not another resource's.
++	if ((_descriptor.usage & TextureUsage::RenderTarget) != TextureUsage::Unknown
++		&& !fits((_descriptor.width + 3) & ~static_cast<size_t>(3), (_descriptor.height + 3) & ~static_cast<size_t>(3), rows.buffer->allocation().size)) {
++		throw std::runtime_error("A texture over a buffer that is drawn into needs rows of whole blocks of 4 texels");
++	}
++};
++
+ // Imports the DMA-BUF as the dedicated memory of `_image` (VK_KHR_external_memory_fd,
+ // VK_EXT_external_memory_dma_buf). The image is created with VK_IMAGE_LAYOUT_UNDEFINED, as external
+ // images must be, and moved to the general layout like every other texture. With the linear
+@@ -740,8 +808,8 @@ Indium::ConcreteTexture::~ConcreteTexture() {
+ 	DynamicVK::vkDestroyImage(_device->device(), _image, nullptr);
+ 	if (_allocation.memory != VK_NULL_HANDLE) {
+ 		_device->memoryPool().free(_device->device(), _allocation);
+-	} else if (_memory != VK_NULL_HANDLE) {
+-		// imported DMA-BUF memory (importMemory), not from the pool
++	} else if (_memory != VK_NULL_HANDLE && !_buffer) {
++		// imported DMA-BUF memory (importMemory), not from the pool; a buffer's memory goes with the buffer
+ 		DynamicVK::vkFreeMemory(_device->device(), _memory, nullptr);
+ 	}
+ };
+@@ -823,6 +891,18 @@ bool Indium::ConcreteTexture::hostMapping(size_t mipmapLevel, size_t slice, Text
+ 	return true;
+ };
+ 
++std::shared_ptr<Indium::Buffer> Indium::ConcreteTexture::buffer() const {
++	return _buffer;
++};
++
++size_t Indium::ConcreteTexture::bufferOffset() const {
++	return _bufferOffset;
++};
++
++size_t Indium::ConcreteTexture::bufferBytesPerRow() const {
++	return _bufferBytesPerRow;
++};
++
+ bool Indium::ConcreteTexture::shareable() const {
+ 	return false;
+ };
+diff --git a/test/buffer-textures/README.md b/test/buffer-textures/README.md
+new file mode 100644
+index 0000000..9cebda7
+--- /dev/null
++++ b/test/buffer-textures/README.md
+@@ -0,0 +1,18 @@
++# buffer-textures
++
++A texture over the memory of a buffer (`Device::newTextureWithBuffer`, Indium 0111): the caller says where the first row begins and how far
++apart the rows are, and nothing is copied. A 7x5 texture lies in rows of 12 floats, from the buffer's byte 32 on.
++
++- what the CPU wrote into the buffer is read through the texture;
++- what a kernel writes through the texture is in the buffer, and the bytes before, between and after the rows are as they were;
++- in one command buffer a kernel writes the buffer and the next one reads the texture, and the other way round;
++- a pass that draws into the texture changes the buffer inside the rows only; one whose rows are too short for whole blocks of 4x4 texels
++  is refused, because lavapipe writes the texels at the edge back as it read them;
++- a view of the texture reads the same bytes, and the texture keeps the buffer's memory;
++- rows that do not fit into the buffer, a row pitch or an offset that is no whole number of texels, and a texture with levels are refused.
++
++## Provenance of the module
++
++No Metal compiler was used. `shadersrc/buffer-textures.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh buffer-textures
+diff --git a/test/buffer-textures/buffer-textures.cpp b/test/buffer-textures/buffer-textures.cpp
+new file mode 100644
+index 0000000..1df8002
+--- /dev/null
++++ b/test/buffer-textures/buffer-textures.cpp
+@@ -0,0 +1,201 @@
++// Copyright (C) 2026 Frostline
++//
++// A texture over the memory of a buffer (Indium 0111). Every byte of the buffer is compared after each step, so a row that begins
++// at the wrong place, a write outside the rows and a copy that is not brought back are seen.
++// Prints SKIP and exits 0 without a Vulkan device.
++
++#include "buffer-textures.h"
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <functional>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void check(const std::string& what, const std::function<bool()>& body) {
++	bool ok = false;
++	try { ok = body(); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); }
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++constexpr size_t width = 7, height = 5, rowFloats = 12, firstFloat = 8, floats = firstFloat + rowFloats * 8;
++constexpr float untouched = -1.0f;
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(buffer_textures_metallib, buffer_textures_metallib_len);
++		if (!library) throw std::runtime_error("the library does not load");
++
++		using Usage = Indium::TextureUsage;
++		auto descriptor = [&](Usage usage) {
++			Indium::TextureDescriptor d {};
++			d.textureType = Indium::TextureType::e2D;
++			d.pixelFormat = Indium::PixelFormat::R32Float;
++			d.width = width;
++			d.height = height;
++			d.usage = usage;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			return d;
++		};
++		auto buffer = [&](size_t n = floats) {
++			std::vector<float> all(n, untouched);
++			return device->newBuffer(all.data(), n * 4, Indium::ResourceOptions::StorageModeShared);
++		};
++		auto over = [&](const std::shared_ptr<Indium::Buffer>& b, Usage usage) { return device->newTextureWithBuffer(descriptor(usage), b, firstFloat * 4, rowFloats * 4); };
++		auto at = [&](const std::shared_ptr<Indium::Buffer>& b) { return static_cast<float*>(b->contents()); };
++		// `inside` at each texel, everything else in the buffer untouched
++		auto holds = [&](const std::shared_ptr<Indium::Buffer>& b, const std::function<float(size_t x, size_t y)>& inside) {
++			unsigned wrong = 0;
++			for (size_t k = 0; k < floats; ++k) {
++				const size_t y = (k - firstFloat) / rowFloats, x = (k - firstFloat) % rowFloats;
++				const float want = k >= firstFloat && y < height && x < width ? inside(x, y) : untouched;
++				if (at(b)[k] != want && ++wrong <= 4) std::printf("  float %zu: %g, expected %g\n", k, at(b)[k], want);
++			}
++			return !wrong;
++		};
++		auto numbers = [&](const std::shared_ptr<Indium::Buffer>& b, float first) {
++			unsigned wrong = 0;
++			for (size_t k = 0; k < width * height; ++k) if (at(b)[k] != first + k && ++wrong <= 4) std::printf("  texel %zu: %g, expected %g\n", k, at(b)[k], first + k);
++			return !wrong;
++		};
++		auto kernel = [&](const std::shared_ptr<Indium::CommandBuffer>& commandBuffer, const char* name, const std::function<void(Indium::ComputeCommandEncoder*)>& bind) {
++			auto function = library->newFunction(name);
++			auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++			if (!pipeline) throw std::runtime_error(std::string(name) + " did not load");
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			bind(encoder.get());
++			encoder->dispatchThreadgroups(Indium::Size { 1, 1, 1 }, Indium::Size { width * height, 1, 1 });
++			encoder->endEncoding();
++		};
++		auto run = [&](const std::function<void(const std::shared_ptr<Indium::CommandBuffer>&)>& record) {
++			auto commandBuffer = queue->commandBuffer();
++			record(commandBuffer);
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++		};
++		auto refused = [&](const char* what, const std::function<std::shared_ptr<Indium::Texture>()>& make) {
++			check(std::string("refused: ") + what, [&] {
++				try { return !make(); } catch (const std::runtime_error& e) { std::printf("  %s\n", e.what()); return true; }
++			});
++		};
++
++		check("the texture reads what the CPU wrote into the buffer", [&] {
++			auto b = buffer(), out = buffer();
++			auto t = over(b, Usage::ShaderRead);
++			for (size_t k = 0; k < width * height; ++k) at(b)[firstFloat + k / width * rowFloats + k % width] = float(k + 1);
++			run([&](auto& c) { kernel(c, "from_texture", [&](auto* e) { e->setTexture(t, 0); e->setBuffer(out, 0, 0); }); });
++			return numbers(out, 1);
++		});
++
++		check("what a kernel writes through the texture is in the buffer, and nothing else is changed", [&] {
++			auto b = buffer();
++			auto t = over(b, Usage::ShaderWrite);
++			run([&](auto& c) { kernel(c, "into_texture", [&](auto* e) { e->setTexture(t, 0); }); });
++			return holds(b, [&](size_t x, size_t y) { return float(1000 + y * width + x); });
++		});
++
++		check("one command buffer: a kernel writes the buffer, the next reads the texture", [&] {
++			auto b = buffer(), out = buffer();
++			auto t = over(b, Usage::ShaderRead);
++			run([&](auto& c) {
++				kernel(c, "into_buffer", [&](auto* e) { e->setBuffer(b, firstFloat * 4, 0); });
++				kernel(c, "from_texture", [&](auto* e) { e->setTexture(t, 0); e->setBuffer(out, 0, 0); });
++			});
++			return numbers(out, 500);
++		});
++
++		check("one command buffer: a kernel writes the texture, a copy reads the buffer", [&] {
++			auto b = buffer(), out = buffer();
++			auto t = over(b, Usage::ShaderWrite);
++			run([&](auto& c) {
++				kernel(c, "into_texture", [&](auto* e) { e->setTexture(t, 0); });
++				auto copy = c->blitCommandEncoder();
++				copy->copy(b, 0, out, 0, floats * 4);
++				copy->endEncoding();
++			});
++			return holds(out, [&](size_t x, size_t y) { return float(1000 + y * width + x); });
++		});
++
++		check("a pass that draws into the texture changes the rows and nothing else, before the next encoder reads the buffer", [&] {
++			auto b = buffer(), out = buffer();
++			auto t = over(b, Usage::RenderTarget);
++			run([&](auto& c) {
++				Indium::RenderPassDescriptor pass {};
++				Indium::RenderPassColorAttachmentDescriptor color {};
++				color.texture = t;
++				color.loadAction = Indium::LoadAction::Clear;
++				color.storeAction = Indium::StoreAction::Store;
++				color.clearColor = Indium::ClearColor(42, 0, 0, 0);
++				pass.colorAttachments.push_back(color);
++				c->renderCommandEncoder(pass)->endEncoding();
++				auto copy = c->blitCommandEncoder();
++				copy->copy(b, 0, out, 0, floats * 4);
++				copy->endEncoding();
++			});
++			return holds(b, [](size_t, size_t) { return 42.0f; }) && holds(out, [](size_t, size_t) { return 42.0f; });
++		});
++
++		check("a view of the texture, and the buffer's memory after the buffer's own handle is gone", [&] {
++			auto out = buffer();
++			std::shared_ptr<Indium::Texture> view;
++			{
++				auto b = buffer();
++				for (size_t k = 0; k < width * height; ++k) at(b)[firstFloat + k / width * rowFloats + k % width] = float(k + 7);
++				view = over(b, Usage::ShaderRead)->newTextureView(Indium::PixelFormat::R32Float);
++			}
++			std::vector<std::shared_ptr<Indium::Buffer>> others;   // would take the memory if it were free
++			for (int k = 0; k < 64; ++k) others.push_back(buffer());
++			run([&](auto& c) { kernel(c, "from_texture", [&](auto* e) { e->setTexture(view, 0); e->setBuffer(out, 0, 0); }); });
++			return numbers(out, 7);
++		});
++
++		check("the texture names its buffer", [&] {
++			auto b = buffer();
++			auto t = over(b, Usage::ShaderRead);
++			return t->buffer() == b && t->bufferOffset() == firstFloat * 4 && t->bufferBytesPerRow() == rowFloats * 4 && !device->newTexture(descriptor(Usage::ShaderRead))->buffer();
++		});
++
++		auto b = buffer();
++		const auto read = Usage::ShaderRead;
++		refused("a row shorter than the texture is wide", [&] { return device->newTextureWithBuffer(descriptor(read), b, 0, 6 * 4); });
++		refused("a last row that ends behind the buffer", [&] { return device->newTextureWithBuffer(descriptor(read), b, (floats - 4 * rowFloats - width + 1) * 4, rowFloats * 4); });
++		refused("an offset near the end of the numbers", [&] { return device->newTextureWithBuffer(descriptor(read), b, ~size_t(0) - 3, rowFloats * 4); });
++		refused("a pitch near the end of the numbers", [&] { return device->newTextureWithBuffer(descriptor(read), b, 0, ~size_t(0) - 3); });
++		refused("an offset inside a texel", [&] { return device->newTextureWithBuffer(descriptor(read), b, 2, rowFloats * 4); });
++		refused("a pitch that ends inside a texel", [&] { return device->newTextureWithBuffer(descriptor(read), b, 0, rowFloats * 4 + 2); });
++		refused("levels", [&] { auto d = descriptor(read); d.mipmapLevelCount = 2; return device->newTextureWithBuffer(d, b, 0, rowFloats * 4); });
++		refused("drawing into rows of 7 texels", [&] { return device->newTextureWithBuffer(descriptor(Usage::RenderTarget), b, 0, 7 * 4); });
++		check("reading from rows of 7 texels, up to the buffer's last byte", [&] { return !!device->newTextureWithBuffer(descriptor(read), b, (floats - width * height) * 4, 7 * 4); });
++
++		polling = false;
++		device->wakeupEventLoop();
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+diff --git a/test/buffer-textures/shadersrc/buffer-textures.ll b/test/buffer-textures/shadersrc/buffer-textures.ll
+new file mode 100644
+index 0000000..9762538
+--- /dev/null
++++ b/test/buffer-textures/shadersrc/buffer-textures.ll
+@@ -0,0 +1,79 @@
++; Hand-written AIR (no Metal compiler): kernels that read and write a 7 texel wide texture over a buffer, and one that writes the buffer
++; itself (Indium 0111). buffer-textures.cpp runs each and compares every byte of the buffer.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios18.0.0-simulator"
++
++; out[id] = t.read((id % 7, id / 7)).x
++define void @from_texture(ptr addrspace(1) nocapture %t, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %x = urem i32 %id, 7
++  %y = udiv i32 %id, 7
++  %c0 = insertelement <2 x i32> zeroinitializer, i32 %x, i64 0
++  %c = insertelement <2 x i32> %c0, i32 %y, i64 1
++  %r = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> %c, <2 x i32> zeroinitializer, i32 0, i32 1)
++  %v = extractvalue { <4 x float>, i8 } %r, 0
++  %f = extractelement <4 x float> %v, i64 0
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %out, i64 %idx
++  store float %f, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++; t.write(1000 + id, (id % 7, id / 7))
++define void @into_texture(ptr addrspace(1) nocapture %t, i32 %id) local_unnamed_addr #0 {
++entry:
++  %x = urem i32 %id, 7
++  %y = udiv i32 %id, 7
++  %c0 = insertelement <2 x i32> zeroinitializer, i32 %x, i64 0
++  %c = insertelement <2 x i32> %c0, i32 %y, i64 1
++  %n = add i32 %id, 1000
++  %v = uitofp i32 %n to float
++  %w = insertelement <4 x float> <float 0.0, float 0.0, float 0.0, float 1.0>, float %v, i64 0
++  call void @air.write_texture_2d.v4f32(ptr addrspace(1) %t, <2 x i32> %c, <4 x float> %w, i32 0, i32 2)
++  ret void
++}
++
++; the buffer, bound where the texture's first row begins, 12 floats a row: b[(id / 7) * 12 + id % 7] = 500 + id
++define void @into_buffer(ptr addrspace(1) noalias nocapture %b, i32 %id) local_unnamed_addr #0 {
++entry:
++  %x = urem i32 %id, 7
++  %y = udiv i32 %id, 7
++  %row = mul i32 %y, 12
++  %at = add i32 %row, %x
++  %n = add i32 %id, 500
++  %v = uitofp i32 %n to float
++  %idx = zext i32 %at to i64
++  %p = getelementptr inbounds float, ptr addrspace(1) %b, i64 %idx
++  store float %v, ptr addrspace(1) %p, align 4
++  ret void
++}
++
++declare void @air.write_texture_2d.v4f32(ptr addrspace(1), <2 x i32>, <4 x float>, i32, i32)
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10, !11, !12}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++
++!10 = !{ptr @from_texture, !3, !20}
++!20 = !{!21, !22, !23}
++!21 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.read", !"air.arg_type_name", !"texture2d<float, read>", !"air.arg_name", !"t"}
++!22 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"out"}
++!23 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
++!11 = !{ptr @into_texture, !3, !30}
++!30 = !{!31, !32}
++!31 = !{i32 0, !"air.texture", !"air.location_index", i32 0, i32 1, !"air.write", !"air.arg_type_name", !"texture2d<float, write>", !"air.arg_name", !"t"}
++!32 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}
++
++!12 = !{ptr @into_buffer, !3, !40}
++!40 = !{!41, !32}
++!41 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"float", !"air.arg_name", !"b"}
+-- 
+2.43.0
+
