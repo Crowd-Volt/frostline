@@ -569,6 +569,12 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
 		return ""
 	}
+	variant, _ := rec["variant"].(string)
+	for tok := range strings.FieldsFuncSeq(variant, func(r rune) bool { return r == '+' || r == ',' }) {
+		if strings.HasPrefix(tok, "runtime.") { // up --runtime: a standby boots the default iOS, which this app was not started on
+			return ""
+		}
+	}
 	app, _ := rec["app"].(map[string]any)
 	dir, _ := app["dir"].(string)
 	name, _ := app["app_name"].(string)

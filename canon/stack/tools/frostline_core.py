@@ -3598,6 +3598,18 @@ def _pool_slot_why():   # root 12-13: a refill never takes the box's last device
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
 
 
+def _pool_store_why(s: dict[str, Any]) -> str | None:
+    """a standby starts lsd from the kept LaunchServices store and never makes one (run.py --standby-claim), so a refill asks whether the phone
+    before it (S) started from a kept one or left one. A phone whose record names no store says nothing: None"""
+    import frostline_runs as FRU
+    app_run = s.get('app_run') or own_app_run(s)
+    store = ((FRU.read_guest_json(Path(app_run) / 'result.json') if app_run else None) or {}).get('lsd_system_store')
+    key = store.get('key') if isinstance(store, dict) else None
+    if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{24}', key) or (Path(FC.protected_dir(CFG, 'lsd-store')) / key / 'complete.json').is_file():
+        return None
+    return "the list of iOS's own apps is not kept here yet, and a standby cannot make it"
+
+
 def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, uncached: bool = False):
     """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the administrator's count (HARD=False: any
     reason), naming who holds which device. lab 3 v197: free warm-pool standbys yield first (EVICT; never for a standby's own boot)."""
@@ -4709,7 +4721,7 @@ def _warm_cli():
         DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LAUNCH_LOCK=LAUNCH_LOCK, LS_DEVICE=LS_DEVICE,
         PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
-        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _room_why=_room_why,
+        _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _pool_store_why=_pool_store_why, _room_why=_room_why,
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _learned_all=_learned_all, _learned_forget=_learned_forget, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
@@ -4719,7 +4731,7 @@ def _warm_cli():
         _pool_decision_why=_pool_decision_why, _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,
         _pool_line_why=_pool_line_why, _pool_refill_once=_pool_refill_once, _pool_request_path=_pool_request_path,
         _pool_should_yield=_pool_should_yield, _pool_staged_app=_pool_staged_app, _pool_standbys=_pool_standbys,
-        _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
+        _pool_wait_gone=_pool_wait_gone, _pool_wait_standby=_pool_wait_standby, _pool_withdraw=_pool_withdraw, _proc_start_wall=_proc_start_wall,
         _process_age_s=_process_age_s, _resolve_caller_app=_resolve_caller_app, _session_bound_end=_session_bound_end,
         _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
         _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
@@ -4748,14 +4760,14 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 (_claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
  _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_line_why, _pool_lock, _pool_memory, _pool_psi_some10,
  _pool_reclaim_path, _pool_refill, _pool_refill_decision, _pool_refill_once, _pool_request_path, _pool_should_yield, _pool_staged_app,
- _pool_standbys, _pool_up, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
+ _pool_standbys, _pool_up, _pool_wait_gone, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
  _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
  _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
     '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
     '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_line_why', '_pool_lock', '_pool_memory',
     '_pool_psi_some10', '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_once', '_pool_request_path',
-    '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_standby',
+    '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_gone', '_pool_wait_standby',
     '_pool_withdraw', '_proc_start_wall', '_process_age_s', '_session_bound_end', '_standby_decisions', '_standby_expire',
     '_standby_idle_s', '_standby_lock', '_standby_profile_decisions', '_standby_refusal', '_standby_rules_key',
     '_standby_stop', '_standby_variant_refused', '_supervise_standby', '_up_warm', '_warm_env_settings', '_warm_given',

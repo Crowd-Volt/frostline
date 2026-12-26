@@ -784,6 +784,16 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             "stop_by"
         ):  # REVIEW-1286 F9: a claim ended by a stop says who asked for it
             out["stopped_by"] = fl.stop_by_brief(s["stop_by"])
+        elif (s.get("state") in ("failed", "ended") or not fl.supervisor_alive(s)) and (
+            _ctl / "frostline-claim.req"
+        ).exists():
+            # the request still lies there: the standby ended by itself before it took the app, so nothing of the app ran and
+            # nothing of its data was touched. _pool_up starts it plain
+            raise fl.Fail(
+                "no-session",
+                f"the standby ended before it took this app: {str(why)[-300:]}",
+                state=s.get("state"),
+            )
         extra = {
             k: v for k, v in out.items() if k not in ("kind", "ok")
         }  # lab 3 v194: fl.Fail's own first argument is `kind`
@@ -1102,7 +1112,13 @@ def _pool_discard(
         return round(
             time.time() - t, 2
         )  # a claim took it first (or it ended): not the pool's to wait for
-    deadline = time.time() + timeout
+    return fl._pool_wait_gone(s, timeout)
+
+
+def _pool_wait_gone(fl: ModuleType, s: dict[str, Any], timeout: float = 30.0) -> float:
+    """wait until the standby S, which is ending, has left the device; returns the seconds it took"""
+    t = time.time()
+    deadline = t + timeout
     while time.time() < deadline and fl.supervisor_alive(s):
         time.sleep(0.1)
     cur = fl.read_session() or s
@@ -1222,7 +1238,8 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
             ):  # after publication: the claim's own failure
                 error.extra["warm"] = dict(warm, path="warm", why=None)
                 raise
-            why = f"{error.kind}: {error}"  # refused before publication (expired, incompatible app, too late)
+            # refused before publication (expired, incompatible app, too late), or the standby ended with the claim still untaken
+            why = f"{error.kind}: {error}"
         else:
             warm.update(path="warm", claim_s=round(time.time() - t0, 2))
             out["warm"] = warm
@@ -1238,6 +1255,11 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
         warm["discard_s"] = fl._pool_discard(
             cur, why
         )  # stops it if still free; waits for it to end either way
+    elif cur.get("id") == s.get("id") and (
+        cur.get("state") in ("ended", "failed") or not fl.supervisor_alive(cur)
+    ):
+        # it ended by itself, claimed or not. One that lives on is another up's by now and is left alone
+        warm["discard_s"] = fl._pool_wait_gone(cur)
     return None
 
 
@@ -1535,7 +1557,7 @@ def _pool_refill_decision(
         return why, req
     if req.get("kit") != fl._warm_kit_id():
         return "the kit changed since the down", req
-    return None, req
+    return fl._pool_store_why(s), req
 
 
 def _pool_reclaim_path(fl: ModuleType) -> Path:
