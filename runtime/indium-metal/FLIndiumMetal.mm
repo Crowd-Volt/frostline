@@ -219,6 +219,8 @@ static NSError *fl_err(NSInteger code, NSString *what) {
 // accounting and the memory stays the resource's until it is released (Metal leaves aliased contents undefined, so this
 // is one valid outcome). FROSTLINE_INDIUM_HEAPS=0: newHeapWithDescriptor: answers nil again (v75 behaviour).
 static void fl_heap_return(id heap, NSUInteger bytes);
+@class FLIBuffer;
+static id<MTLTexture> fl_buffer_texture(FLIBuffer *b, MTLTextureDescriptor *d, NSUInteger offset, NSUInteger bytesPerRow);
 
 // Buffers ---------------------------------------------------------------------------------------------------------
 @interface FLIBuffer : FLIObject <MTLBuffer>
@@ -244,6 +246,11 @@ static void fl_heap_return(id heap, NSUInteger bytes);
 - (id<MTLHeap>)heap { return _heap; }
 - (NSUInteger)heapOffset { return _heapOffset; }
 - (void)makeAliasable { if (_heap && !_aliasable.exchange(true)) fl_heap_return(_heap, _heapBytes); }
+// A texture whose texels are the buffer's own bytes (Indium 0111): what one writes the other reads, nothing is copied. Without it the answer was nil, and
+// MetalPerformanceShaders' box, tent and small Gaussian filters asked for temporary heaps without end (over 20 GB, until the phone was killed).
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow {
+    FLHIT(); return fl_buffer_texture(self, d, offset, bytesPerRow);
+}
 - (void)addDebugMarker:(NSString *)marker range:(NSRange)range {}
 - (void)removeAllDebugMarkers {}
 @end
@@ -279,6 +286,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     @public MTLTextureSwizzleChannels _swz; BOOL _hasSwz;   // lab 3 v151: the descriptor's swizzle (identity when unset)
     @public std::atomic<uint32_t> _seed;   // metal-batch 12-07: the IOSurface seed this texture's contents were last synced at
     @public std::atomic<int> _painting;   // committed command buffers whose kernels write this texture and whose copy into the surface is not made yet
+    @public FLIBuffer *_buffer; NSUInteger _bufferOffset, _bufferBytesPerRow;   // the buffer whose bytes the texels are
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
 // lab 3 v139 (Iridium 0063): bindless textures: the slot a shader reads from a buffer (texture2d<T> stored in device memory)
@@ -308,8 +316,9 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 - (BOOL)isAliasable { return _parent ? [_parent isAliasable] : (BOOL)_aliasable; }
 - (id<MTLTexture>)parentTexture { return _parent; }
 - (id<MTLTexture>)rootResource { return _parent; }
-- (id<MTLBuffer>)buffer { return nil; }
-- (NSUInteger)bufferBytesPerRow { return 0; }
+- (id<MTLBuffer>)buffer { return _parent ? [_parent buffer] : _buffer; }
+- (NSUInteger)bufferOffset { return _parent ? [_parent bufferOffset] : _bufferOffset; }
+- (NSUInteger)bufferBytesPerRow { return _parent ? [_parent bufferBytesPerRow] : _bufferBytesPerRow; }
 - (IOSurfaceRef)iosurface { return _parent ? _parent.iosurface : _surface; }
 - (NSUInteger)iosurfacePlane { return _parent ? _parent.iosurfacePlane : _plane; }
 - (MTLTextureSwizzleChannels)swizzle { return _hasSwz ? _swz : MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha); }
@@ -370,7 +379,8 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 // the texture over an IOSurface that t is, or is a view of (or a view of a view); nil for any other
 static FLITexture *fl_over_surface(FLITexture *t) { while (t && !t->_surface) t = t->_parent; return t; }
 
-static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) {
+// OVER: the texels are the bytes of this buffer, the first row OFFSET bytes into it, the next one BYTESPERROW further on
+static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false, FLIBuffer *over = nil, NSUInteger offset = 0, NSUInteger bytesPerRow = 0) {
     Indium::TextureDescriptor td {};
     td.textureType = fl_cast<Indium::TextureType>(d.textureType);
     td.pixelFormat = fl_cast<Indium::PixelFormat>(d.pixelFormat);
@@ -402,10 +412,10 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
     td.resourceOptions = static_cast<Indium::ResourceOptions>((size_t)sm << 4);
     if (linear) td.allowGPUOptimizedContents = false;   // linear rows in host-coherent memory (Texture::hostMapping)
     MTLTextureUsage u = d.usage;
-    if (u == MTLTextureUsageUnknown) u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    if (u == MTLTextureUsageUnknown) u = MTLTextureUsageShaderRead | (over ? MTLTextureUsageShaderWrite : MTLTextureUsageRenderTarget);   // over a buffer a render target needs rows of whole blocks
     td.usage = static_cast<Indium::TextureUsage>(u & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView));
     FLITexture *t = [FLITexture new];
-    try { FLLOCK; t->_t = fl_idev->newTexture(td); }
+    try { FLLOCK; t->_t = over ? fl_idev->newTextureWithBuffer(td, over->_b, offset, bytesPerRow) : fl_idev->newTexture(td); }
     catch (const std::exception& e) {
         FLLOG("newTexture fmt=%lu %lux%lu samples=%lu usage=%lu storage=%lu: %s", (unsigned long)d.pixelFormat, (unsigned long)d.width,
               (unsigned long)d.height, (unsigned long)td.sampleCount, (unsigned long)u, (unsigned long)sm, e.what());
@@ -413,12 +423,15 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
     }
     if (!t->_t) return nil;
     t->_type = d.textureType; t->_fmt = d.pixelFormat; t->_w = td.width; t->_h = td.height; t->_d = td.depth; t->_mips = td.mipmapLevelCount;
-    t->_array = td.arrayLength; t->_samples = td.sampleCount; t->_usage = d.usage; t->_storage = d.storageMode;
+    t->_array = td.arrayLength; t->_samples = td.sampleCount; t->_usage = d.usage; t->_storage = over ? over.storageMode : d.storageMode;
+    t->_buffer = over; t->_bufferOffset = offset; t->_bufferBytesPerRow = bytesPerRow;
     t->_swz = sw; t->_hasSwz = YES;
     if (fl_plog_state.load() == 1) fl_plog_line("newTexture %p fmt=%lu %lux%lu samples=%lu usage=%lu storage=%lu mips=%lu", (__bridge void *)t, (unsigned long)d.pixelFormat, (unsigned long)d.width,
         (unsigned long)d.height, (unsigned long)td.sampleCount, (unsigned long)d.usage, (unsigned long)d.storageMode, (unsigned long)td.mipmapLevelCount);
     return t;
 }
+
+static id<MTLTexture> fl_buffer_texture(FLIBuffer *b, MTLTextureDescriptor *d, NSUInteger offset, NSUInteger bytesPerRow) { return d ? fl_new_texture(d, false, b, offset, bytesPerRow) : nil; }
 
 // Samplers, depth/stencil, functions, pipelines -----------------------------------------------------------------
 @interface FLISampler : FLIObject <MTLSamplerState>
@@ -2107,7 +2120,9 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 - (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier1; }
 - (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
 - (BOOL)supportsSeparateDepthStencil { return NO; }   // lab 3 v76: answered (was the missing-API 0); Indium has no separate depth/stencil
-- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
+// rows of whole blocks of 4 texels, so that a texture over a buffer can also be drawn into (Indium 0111)
+static size_t fl_surface_bpe(MTLPixelFormat f);
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f { return MAX(16, 4 * fl_surface_bpe(f)); }
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
 // lab 3 v131: texture size limits (newer MTLDevice properties) as Apple GPUs answer them, inside lavapipe's own
 // (maxImageDimension2D 16384); unanswered they were 0 and DemoApp trapped sizing a texture from them.
