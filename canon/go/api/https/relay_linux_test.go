@@ -270,6 +270,59 @@ func TestFirstInterruptCancelsSecondDisconnects(t *testing.T) {
 	}
 }
 
+// A call that ends while its client still sends input: the reason and the exit code arrive, also when serve finds the core gone before it has
+// read them. The core says enough here that serve is busy passing it on when its next frame of input finds nobody.
+func TestACallThatEndsWhileItsClientStillSendsKeepsItsExitCode(t *testing.T) {
+	const lines, line = 40, 32 << 10
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"},
+		script: func(t *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {
+			if _, _, err := conn.Recv(); err != nil { // the client has begun to send
+				t.Errorf("no input: %v", err)
+			}
+			_ = conn.Unix().SetWriteBuffer(4 << 20)
+			for range lines {
+				mustSend(t, conn, wire.Out{B64: make([]byte, line)})
+			}
+			mustSend(t, conn, wire.Exit{Code: 7})
+		}})
+	for range 5 {
+		var out bytes.Buffer
+		exit, err := h.client.Call(context.Background(), testCall("alice"), nil,
+			Streams{Stdin: io.LimitReader(zeros{}, 64<<20), Stdout: &out}, nil, nil)
+		if err != nil || exit.Code != 7 || out.Len() != lines*line {
+			t.Fatalf("exit %+v after %d of %d bytes: %v", exit, out.Len(), lines*line, err)
+		}
+	}
+}
+
+// The same on the connection alone: the core said its exit code and is gone when the next input comes.
+func TestInputToACoreThatIsGoneLeavesItsLastWords(t *testing.T) {
+	input, err := wire.AppendFrame(nil, wire.Stdin{B64: []byte("more")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unread := range []bool{false, true} {
+		serve, core := socketPair(t)
+		if unread {
+			mustSend(t, serve, wire.Stdin{B64: []byte("never read")})
+		}
+		mustSend(t, core, wire.Exit{Code: 7})
+		if err := core.Close(); err != nil {
+			t.Fatal(err)
+		}
+		pumpClient(t.Context(), bytes.NewReader(input), serve)
+		frame, _, err := serve.Recv()
+		if exit, ok := frame.(wire.Exit); err != nil || !ok || exit.Code != 7 {
+			t.Errorf("unread input %v: %+v, %v", unread, frame, err)
+		}
+		_ = serve.Close()
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { clear(b); return len(b), nil }
+
 func TestCoreEndingWithoutExitIsAnError(t *testing.T) {
 	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"},
 		script: func(t *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {

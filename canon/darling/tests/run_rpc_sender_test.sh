@@ -29,6 +29,7 @@ struct bitmap { int next; };
 static struct bitmap socket_bitmap = { 900 };
 static int socket_bitmap_get_unused(struct bitmap* b) { return b->next++; }
 static void socket_bitmap_put(struct bitmap* b, int fd) { (void)b; (void)fd; }
+static int rpc_socket_above(int pre_fd) { (void)pre_fd; return -1; } // D392: only when no slot is free
 #include "create.inc"
 
 static int fails = 0;

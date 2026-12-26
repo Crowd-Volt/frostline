@@ -65,6 +65,12 @@ func callBudget(req *ctrlRequest) time.Duration {
 	return ctrlCallBudget + time.Duration(await)*time.Millisecond
 }
 
+// planNoWindow is the injector's status for a plan no window on the screen could take (iohid_touch_injector.m).
+const (
+	planNoWindow = "no-window"
+	noWindowSays = "nothing took the input: the window it was for is not on the screen (frostline look shows what is there)"
+)
+
 // logged publishes steps for the request ID of p, at most once: the ID enters the log before its plan can be written. With
 // awaitFor 0 it returns as soon as the plan is published ("queued": a frame-step take holds the device clock and runs it at
 // its next step); otherwise it waits for the injector's "done".
@@ -111,6 +117,8 @@ func (d *ctrlDevice) logged(cur map[string]any, fr string, gen int, p map[string
 		return nil, outcomeUnknown(err, n, status)
 	case err != nil:
 		return nil, err
+	case status == planNoWindow: // the device's word, so still no proof that nothing was sent (H3)
+		return nil, cfail("outcome-unknown", noWindowSays, map[string]any{"plan": n, "guest_status": status, "not_taken": true})
 	case status != "done":
 		return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
 	}

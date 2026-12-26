@@ -41,7 +41,8 @@ FIXTURE = r'''
     static const struct { const char *what; size_t len; } ISLAND_NAME(__LINE__) __attribute__((used, section("declared"))) = {id, size}
 extern const struct { const char *what; size_t len; } __start_declared[], __stop_declared[];
 struct dh_img { char why[8]; };
-static int dh_img_for(struct dh_img *im, const void *base) { (void)im; (void)base; return 0; }
+static int dh_row_27(const char *runtime) { return !strncmp(runtime, "ios-27.", 7); }
+static int dh_img_row(struct dh_img *im, const void *base, const char *runtime) { (void)im; (void)base; (void)runtime; return 0; }
 static void *dh_img_addr(const struct dh_img *im, uint64_t rel, size_t len) { (void)im; (void)rel; (void)len; return 0; }
 static int dh_code_write(uintptr_t at, const void *code, size_t len) { memcpy((void *)at, code, len); return 0; }
 static unsigned char *island; static size_t island_len; static int no_room;
@@ -153,7 +154,7 @@ class SwOpacityPairTest(unittest.TestCase):
     def setUpClass(cls):
         work = tempfile.TemporaryDirectory()
         cls.addClassCleanup(work.cleanup)
-        cases = re.search(r'real_cases\[59\] = \{([^}]*)\}', (Path(__file__).parent / 'test_sw_cut_shadow.py').read_text()).group(1)   # 23F77's case table
+        cases = re.search(r'real_cases\[2\]\[60\] = \{\{([^}]*)\}', (Path(__file__).parent / 'test_sw_cut_shadow.py').read_text()).group(1)   # 23F77's case table
         src = Path(work.name) / 'sw_opacity_pair_test.c'
         src.write_text(FIXTURE.replace('REAL_CASES', cases))
         cls.exe = Path(work.name) / 'sw_opacity_pair_test'

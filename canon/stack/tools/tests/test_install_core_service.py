@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -385,7 +386,7 @@ class CoreService(unittest.TestCase):
         # /etc/frostline (root's: the lock and the admin's switches) exists before the lock is made
         self.assertLess(
             hold.index("install -d -o root -g root -m 0755 /etc/frostline"),
-            hold.index(f"install -o root -g root -m 0644 /dev/null {LOCK}"),
+            hold.index(f'install -o "$1" -g root -m 0644 /dev/null {LOCK}'),
         )
         # the lock first, then stopped, socket included, whether it was running or not (no is-active condition)
         stop = shell_function("hold_core")
@@ -520,6 +521,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         team: dict[str, list[dict[str, object]] | str] | None = None,
         units_up: bool = False,
         registry: str | None = None,
+        alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
     ) -> tuple[int, list[str], str]:
@@ -527,7 +529,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
         empty), the account's session records hold DOCS -> (rc, the front's argv and HOLD for the hold, stderr). TEAM: the
         team registry's other members, each one's `device list` answering its rows (then nothing); their calls are logged
-        "MEMBER: argv". REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
+        "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
+        REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
         left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
 
@@ -561,14 +564,17 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             registry_file = Path(d, "team.json")
             if team is not None:
                 registry_file.write_text(json.dumps({"members": ["me", *team]}))
-                for member, member_rows in team.items():
-                    Path(d, member).mkdir()
-                    Path(d, member, "list0").write_text(
-                        member_rows
-                        if isinstance(member_rows, str)
-                        else json.dumps({"devices": member_rows})
-                    )
-                    Path(d, member, "list1").write_text("")
+            Path(d, "others").write_text(
+                "".join(f"{n}\t2000\t{d}/home-{n}/s\n" for n in alone or ())
+            )
+            for member, member_rows in {**(team or {}), **(alone or {})}.items():
+                Path(d, member).mkdir()
+                Path(d, member, "list0").write_text(
+                    member_rows
+                    if isinstance(member_rows, str)
+                    else json.dumps({"devices": member_rows})
+                )
+                Path(d, member, "list1").write_text("")
             if registry is not None:
                 registry_file.write_text(registry)
             if docs is not None:
@@ -606,7 +612,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
                 'doit() { shift; "$@" || exit 1; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
-                "STANDBY_SETTLE_S=0\n"
+                "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
+                'others_here() { cat "$DIR/others"; }\n'
                 + shell_function("guard_accounts")
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
@@ -1276,12 +1283,28 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(calls[-1], "HOLD")
 
+    def test_without_a_team_the_other_accounts_devices_refuse_it_too(self) -> None:
+        """12-23, release 0.2.0: a second account's install did not see the first one's phone, and took its store file away under it"""
+        up: list[dict[str, object]] = [
+            {"device": "d1", "session": "s1", "standby": False}
+        ]
+        rc, calls, err = self.stop([], alone={"ana": up})
+        self.assertEqual(rc, 1)
+        self.assertIn(
+            "1 device is up (device/session ana:d1/s1): as ana run frostline down --all, then this installer again",
+            err,
+        )
+        self.assertFalse([c for c in calls if "HOLD" in c or " down " in c], calls)
+        rc, calls, _ = self.stop([], alone={"ana": []})
+        self.assertEqual(rc, 0)
+        self.assertTrue([c for c in calls if c.startswith("ana: ")], calls)
+
     def test_an_unreadable_registry_refuses(self) -> None:
         for text in ("{", json.dumps({"members": ["me", "m 2;x"]})):
             rc, calls, err = self.stop([], registry=text)
             self.assertEqual(rc, 1, text)
             self.assertNotIn("HOLD", calls)
-            self.assertIn("the members' devices could not be counted", err)
+            self.assertIn("their devices could not be counted", err)
 
     def test_the_devices_check_runs_before_anything_is_changed(self) -> None:
         """`frostline update` runs the active kit's installer with --devices-check (as root) before it hands off: that mode is
@@ -1466,7 +1489,7 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
                     "ACCOUNT_UID": str(os.getuid() if uid is None else uid),
                     "CORE_SETTLE_S": str(settle),
                     "CORE_END_S": "5",
-                    "CORE_HOLD_SH": f"touch {lock}",
+                    "CORE_HOLD_SH": f'touch {lock}; echo "the lock is of $1"',
                     "CORE_JOBS_PY": code_of("CORE_JOBS_PY"),
                 },
                 stdin=subprocess.DEVNULL,
@@ -1489,6 +1512,8 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertEqual(job.wait(timeout=10), -15)  # SIGTERM, by its pidfd
         self.assertIn(f"ended the core job left in its unit: {job.pid}", out)
         self.assertNotIn("start frostline-core.socket", ctl)
+        # the front asks the lock whose core is stopped (canon/go/cli/local Client.held)
+        self.assertIn(f"the lock is of {os.getuid()}\n", out)
 
     def test_the_cores_detached_cache_job_left_in_its_unit_is_ended(self) -> None:
         """12-23: `_cache-build` waits up to 30 minutes for a quiet machine to record what is left; nothing of a switch waits for it"""
@@ -1573,6 +1598,117 @@ class CoreJobsLeftAtTheHold(unittest.TestCase):
         self.assertTrue(held)
         self.assertEqual(trace.wait(timeout=10), -15)
         self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+
+    def recorder(
+        self, d: str, up: int, seconds: int = 120, before: list[str] | None = None
+    ) -> subprocess.Popen[bytes]:
+        """a page recorder that UP started, as frostline_core.readahead_start makes it; it ends by itself after SECONDS"""
+        p = subprocess.Popen(
+            [
+                *(before or []),
+                *(sys.executable, "-c", f"import time; time.sleep({seconds})"),
+                "/opt/frostline-kits/k/stack/tools/readahead.py",
+                *(
+                    "trace",
+                    f"{d}/o1.order.marshal",
+                    f"{d}/.trace-1-ab.stop",
+                    f"{d}/v1.marshal",
+                ),
+            ],
+            stdin=subprocess.DEVNULL,
+            env={**CLEAN_ENV, "FROSTLINE_READAHEAD_TRACE_PID": str(up)},
+        )
+        self.addCleanup(lambda: (p.poll() is None and p.kill(), p.wait()))
+        threading.Thread(target=p.wait, daemon=True).start()
+        return p
+
+    def ended_up(self) -> int:
+        """the number of an `up` that has ended"""
+        up = subprocess.Popen(["true"], stdin=subprocess.DEVNULL)
+        up.wait()
+        return up.pid
+
+    def test_the_recorder_of_a_phone_that_is_gone_is_ended_at_once(self) -> None:
+        """12-23: an update stopped the core 8 s into somebody's `up`; its recorder held the switch for CORE_SETTLE_S, and the
+        same `up` typed again was refused for half a minute"""
+        with tempfile.TemporaryDirectory() as d:
+            trace = self.recorder(d, self.ended_up())
+            began = time.monotonic()
+            rc, _, out, held = self.hold(trace, settle=20)
+            took = time.monotonic() - began
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), -15)
+        self.assertIn(f"ended the core job left in its unit: {trace.pid}", out)
+        self.assertLess(took, 10)
+
+    def test_the_recorder_of_a_phone_that_runs_is_waited_for(self) -> None:
+        """the `up` still runs, a supervisor started after the recorder, or the first screen was there (STOP): it ends by itself"""
+        for phone in ("up", "supervisor", "first screen"):
+            with self.subTest(phone), tempfile.TemporaryDirectory() as d:
+                up = self.spawn("up").pid if phone == "up" else self.ended_up()
+                trace = self.recorder(d, up, seconds=3)
+                if phone == "supervisor":
+                    self.spawn("/k/stack/tools/frostline.py", "_supervise", "s-1")
+                if phone == "first screen":
+                    Path(d, ".trace-1-ab.stop").touch()
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0)  # not signalled
+                self.assertNotIn("ended the core job", out)
+
+    def test_the_stop_file_is_looked_for_where_the_recorder_sees_it(self) -> None:
+        """an installed kit mounts the account's state folder in the account's namespace only: from the installer's side the
+        recorder's folder is empty (the reader of #338 found it)"""
+        apart = ["unshare", "-Urm", "sh", "-c"]
+        if subprocess.run([*apart, "true"], capture_output=True).returncode:
+            self.skipTest("no user namespace here")
+        for first_screen in (True, False):
+            with (
+                self.subTest(first_screen=first_screen),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                real, seen = Path(d, "real"), Path(d, "seen")
+                real.mkdir()
+                seen.mkdir()
+                if first_screen:
+                    (real / ".trace-1-ab.stop").touch()
+                trace = self.recorder(
+                    str(seen),
+                    self.ended_up(),
+                    seconds=4,
+                    before=[
+                        *(*apart, 'mount --bind "$0" "$1"; shift; exec "$@"'),
+                        *(str(real), str(seen)),
+                    ],
+                )
+                line = Path(f"/proc/{trace.pid}/cmdline")
+                while not line.read_bytes().startswith(sys.executable.encode()):
+                    time.sleep(0.02)  # until it is the recorder
+                rc, _, out, held = self.hold(trace, settle=20)
+                self.assertEqual((rc, held), (0, True), out)
+                self.assertEqual(trace.wait(timeout=10), 0 if first_screen else -15)
+
+    def test_a_recorder_whose_folder_cannot_be_seen_is_waited_for(self) -> None:
+        trace = self.recorder("/no/such/folder", self.ended_up(), seconds=3)
+        rc, _, out, held = self.hold(trace, settle=20)
+        self.assertEqual((rc, held), (0, True), out)
+        self.assertEqual(trace.wait(timeout=10), 0)
+
+    def test_nothing_else_is_ended_before_the_wait_is_over(self) -> None:
+        """beside a gone phone's recorder: a cache job, and a recorder that does not say which `up` made it"""
+        code, k = "import time; time.sleep(4)", "/k/stack/tools"
+        kick = [sys.executable, "-c", code, f"{k}/frostline.py", "_cache-kick"]
+        old = [sys.executable, "-c", code, f"{k}/readahead.py", "trace", "/r", "/s"]
+        with tempfile.TemporaryDirectory() as d:
+            others = [subprocess.Popen(c, env=CLEAN_ENV) for c in (kick, old)]
+            for p in others:
+                threading.Thread(target=p.wait, daemon=True).start()
+            gone = self.recorder(d, self.ended_up())
+            rc, _, out, _ = self.hold(gone, *others, settle=20)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([p.wait(timeout=10) for p in others], [0, 0])
+        self.assertEqual(out.count("ended the core job"), 1, out)
+        self.assertEqual(gone.wait(timeout=10), -15)
 
     def test_another_readahead_command_or_another_program_is_never_signalled(
         self,
