@@ -31,15 +31,16 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from types import ModuleType
 from typing import Any, Protocol
 
+import frostline_cgroup
 import frostline_nsproto as proto
 
 REGISTRY = "/etc/frostline/team.json"
-NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
+DEVICE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 MAX_REGISTRY = 64 << 10
 OWNER = 0  # who must own the registry (root; the unit tests name themselves)
 FIRST_PORT, LAST_PORT = 7401, 7499
@@ -350,6 +351,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
         except OSError:
             continue
         for n in names:
+            if n.endswith(".new"):  # a slot being written (_write_slot)
+                continue
             try:
                 with open(os.path.join(dirpath, u, n)) as f:
                     e = json.load(f)
@@ -364,7 +367,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
 
 
 def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
-    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way)."""
+    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way). A slot being written (_write_slot)
+    belongs to its writer while that process lives."""
     out: list[dict[str, Any]] = []
     dirpath = dirpath or SLOTS_DIR
     try:
@@ -379,6 +383,12 @@ def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
             continue
         for n in names:
             path = os.path.join(d, n)
+            if n.endswith(".new"):
+                pid, _, start = n.removesuffix(".new").partition(".")
+                if not pid.isdigit() or str(N.start_time(int(pid))) != start:
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                continue
             try:
                 with open(path) as f:
                     e = json.load(f)
@@ -730,7 +740,7 @@ def _record_slot(
     d = os.path.join(dirpath, str(peer.uid))
     os.makedirs(d, mode=0o700, exist_ok=True)
     path = os.path.join(d, str(os.getpid()))
-    _write_entry(
+    _write_slot(
         path,
         {
             "uid": peer.uid,
@@ -1080,11 +1090,17 @@ def _unit_of(cgroup: str) -> str:
     return last if last.startswith("ios-linux-app-") else ""
 
 
-def _write_entry(path: str, entry: dict[str, Any]) -> None:
-    tmp = path + ".new"
+def _write_entry(path: str, entry: dict[str, Any], half: str = "") -> None:
+    tmp = half or path + ".new"
     with open(tmp, "w") as f:
         json.dump(entry, f)
     os.replace(tmp, path)
+
+
+def _write_slot(path: str, entry: dict[str, Any]) -> None:
+    """(by the worker whose slot it is) The half carries the writer's start time beside its pid: when a writer ended in the middle, its
+    pid may be another process's by the time the half is found (_entries)"""
+    _write_entry(path, entry, f"{path}.{N.start_time(os.getpid())}.new")
 
 
 def slot_child(path: str | None, pid: int) -> None:
@@ -1094,7 +1110,7 @@ def slot_child(path: str | None, pid: int) -> None:
         with open(path) as f:
             e = json.load(f)
         e["child"], e["child_start"] = pid, N.start_time(pid)
-        _write_entry(path, e)
+        _write_slot(path, e)
     except (OSError, ValueError):
         pass
 
@@ -3203,23 +3219,45 @@ def op_team_sync(
     started, except the cleanup timer, which members who joined before MEMBER_UNITS had it lack. A core of another kit waits for
     its devices only; one of this kit waits for its own jobs (internal_work), and keeps its units while a device is up. Who waits
     is "deferred": the service's tick restarts it then (team_sync_waiting). "silent" is a member whose manager did not answer: the
-    tick tries it again, and the installer names it."""
+    tick tries it again, and the installer names it. Without a team: the ACCOUNTS the installer names, each with its own Frostline here."""
     team = load_team()
     out: dict[str, list[str]] = {
         k: [] for k in ("restarted", "skipped", "deferred", "silent")
     }
-    if team is None:
-        return {"ok": True, **out}
+    named = req.get("accounts") or []
+    if team is None and not (
+        isinstance(named, list) and all(isinstance(n, str) for n in named)
+    ):
+        raise refused("accounts is a list of account names", "bad-request")
     with locked(TEAM_SYNC_LOCK):
         due = _sync_due()
-        for name in sorted(team["members"]):
-            uid = team["members"][name]["uid"]
+        for name in sorted(team["members"] if team else set(named)):
+            uid = _uid_here(name, team)
+            if uid is None:
+                out["skipped"].append(name)
+                continue
             limit = (
                 SILENT_S if len(out["silent"]) < 3 else 1.0
             )  # twenty that hang: half a minute
             result = sync_member(name, uid, time.time(), due.get(uid), limit)
             out[result].append(name)
+    if team is None:
+        return {"ok": True, **out}
     return {"ok": True, **out, "processes": hide_processes()}
+
+
+def _uid_here(name: str, team: dict[str, Any] | None) -> int | None:
+    """Whose core a sync may restart: a member's uid; without a team, the uid of an account that has a view of the shared store
+    (STORE.a/UID.name, root's, names it), which each account's own install made."""
+    if team is not None:
+        return (team["members"].get(name) or {}).get("uid")
+    root = N.store_root()
+    try:
+        uid = pwd.getpwnam(name).pw_uid
+        with open(f"{root}.a/{uid}.name") as f:
+            return uid if root and f.read(256).strip() == name else None
+    except (KeyError, OSError):
+        return None
 
 
 def team_sync_waiting(now: float | None = None) -> list[str]:
@@ -3230,11 +3268,7 @@ def team_sync_waiting(now: float | None = None) -> list[str]:
     installer's own sync, which comes after the self-test. Returns the members restarted."""
     with locked(TEAM_SYNC_LOCK, wait=False) as free:
         due = _sync_due() if free and not _kit_goes_in() else {}
-        names = (
-            {e["uid"]: n for n, e in ((load_team() or {}).get("members") or {}).items()}
-            if due
-            else {}
-        )
+        names = _names_of(due) if due else {}
         return [
             names[uid]
             for uid, since in sorted(due.items())
@@ -3252,6 +3286,18 @@ def _kit_goes_in() -> bool:
     except OSError:
         ours = False  # none: a kit from before this file wrote the list
     return not ours or os.path.lexists(SWITCH_LOCK)
+
+
+def _names_of(uids: Iterable[int]) -> dict[int, str]:
+    """{uid: name} of the members; without a team, of those of UIDS that are accounts"""
+    team = load_team()
+    if team is not None:
+        return {e["uid"]: n for n, e in team["members"].items()}
+    names = {}
+    for uid in uids:
+        with contextlib.suppress(KeyError):
+            names[uid] = pwd.getpwuid(uid).pw_name
+    return names
 
 
 def _sync_due() -> dict[int, float]:
@@ -3366,7 +3412,7 @@ def _sync_member(
     # after its teardown (it waits for this one attach, then detaches)
     with locked(TEAM_LOCK):
         team = load_team()
-        if team is None or (team["members"].get(name) or {}).get("uid") != uid:
+        if _uid_here(name, team) != uid:
             return "skipped"
         try:
             attached = root_run(
@@ -3435,9 +3481,10 @@ def _sync_member(
             "frostline-forward-broker.service",
             timeout=60,
         )
-        start_first_setup(
-            pw
-        )  # the new kit's views and shared cache, built by the member's own account in the background
+        if team is not None:
+            # the new kit's views and shared cache, built by the member's own account in the background. Without a team nothing makes
+            # the builds take turns (the build lease is a team's), so an account's cache is built after its own next phone
+            start_first_setup(pw)
     except N.Refused:
         return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
     return "restarted"
@@ -3522,11 +3569,7 @@ def gone(peer: PeerLike, conn: socket.socket, seconds: float) -> bool:
 
 def boost_tokens() -> int:
     """the box's launch-boost tokens: one per 8 CPUs this service may use, at least one"""
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except OSError:
-        cpus = os.cpu_count() or 1
-    return max(1, cpus // 8)
+    return max(1, int(frostline_cgroup.cpus_allowed()[0]) // 8)
 
 
 def _lock_now(path: str) -> int | None:

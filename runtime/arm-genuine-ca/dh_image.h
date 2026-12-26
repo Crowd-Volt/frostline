@@ -195,6 +195,28 @@ DH_FN int dh_img_for(struct dh_img *im, const void *base) {
     return dh_img_open(im, base, di.dli_fname);
 }
 
+/* A library that a runtime has only in Apple's shared cache: there is no file to compare with, and its rows are offsets in that
+ * cache, so the loaded layout is the layout. Only for a caller whose row (by LC_UUID) says so: a runtime that has files goes the
+ * way of dh_img_for. 0 ok. */
+DH_FN int dh_img_cache_only(struct dh_img *im, const void *base) {
+    memset(im, 0, sizeof(*im)); im->base = (uintptr_t)base; unsigned n = 0; unsigned char u[16];
+    static struct dh_sect live[DH_MAX_SECT]; static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)base;
+    if (!mh || !(mh->flags & DH_MH_DYLIB_IN_CACHE)) { snprintf(im->why, sizeof(im->why), "not from the shared cache"); return -1; }
+    pthread_mutex_lock(&lock); int bad = dh_parse((const unsigned char *)base, sizeof(*mh) + mh->sizeofcmds, im, live, &n, u, 0); pthread_mutex_unlock(&lock);
+    if (bad) { snprintf(im->why, sizeof(im->why), "loaded header malformed"); return -1; }
+    for (unsigned i = 0; i < im->nseg; i++) { im->seg[i].disk_rel = im->seg[i].live_rel; im->seg[i].disk_size = im->seg[i].live_size; }
+    im->cached = 1; im->ok = 1; return 0;
+}
+
+/* does a row belong to an iOS 27? runtime: the row's own name, found by the LC_UUID of the image that is mapped */
+DH_FN int dh_row_27(const char *runtime) { return !strncmp(runtime, "ios-27.", 7); }
+
+/* the image a patch's row was measured in: the loaded one on iOS 27, which has no file of a library, else the file (dh_img_for). 0 ok. */
+DH_FN int dh_img_row(struct dh_img *im, const void *base, const char *runtime) {
+    return dh_row_27(runtime) ? dh_img_cache_only(im, base) : dh_img_for(im, base);
+}
+
 DH_FN int dh_is_cached(const void *base) {
     return base && (((const struct mach_header_64 *)base)->flags & DH_MH_DYLIB_IN_CACHE) != 0;
 }

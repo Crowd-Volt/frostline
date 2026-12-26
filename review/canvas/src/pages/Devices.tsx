@@ -11,7 +11,7 @@ import { notify } from '../components/Toast'
 import { ArrowLeft, Copy, Link as LinkIcon, More, Plus, Rotate, Stop } from '../components/ui/icons'
 import { Button, cx, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Tip } from '../components/ui/primitives'
 import type { DeviceRow } from '../lib/contract'
-import { agentClient, appName, isAgent } from '../lib/contract'
+import { agentClient, appName, isAgent, testWords } from '../lib/contract'
 import type { Host, Starting } from '../lib/host'
 import * as Popover from '@radix-ui/react-popover'
 import { useHashDevice, useHost, useNow, useViewport, useWatch } from '../lib/hooks'
@@ -41,6 +41,7 @@ function statusOf(d: DeviceRow, host: Host, act: Activity, now: number): { text:
   if (d.needs) return { text: `Needs you · ${d.needs.why}`, tone: 'needs' }
   if (host.holds(d.name) && isAgent(d)) return { text: controlWord(d), tone: 'control' }
   if (d.driven === 'other' || (d.driven === true && !host.holds(d.name))) return { text: 'Someone else is driving', tone: 'quiet' }
+  if (d.test && !host.holds(d.name)) return { text: 'Runs a test', tone: 'quiet' }
   if (d.paused) return { text: d.label ? `Paused · ${d.label}` : 'Paused', tone: 'quiet' }
   if (act.background) return { text: 'The app is in the background', tone: 'quiet' }
   if (act.failing >= 2) return { text: `${act.failing} calls failed in a row`, tone: 'failing' }
@@ -322,6 +323,7 @@ function Tile({ host, d, w, hidden, isFocus, twin, now, onOpen }: { host: Host; 
             host={host}
             device={d.name}
             ring={ring}
+            instead={testWords(d, host.isLive(d.name), host.holds(d.name), true)}
             className="transition-[filter] duration-200 [@media(hover:hover)]:group-hover:brightness-[1.06]"
           />
         )}
@@ -406,14 +408,15 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
   }
 
   // the first touch takes control. On an agent's device it does only that: nothing reaches the screen, so a stray click
-  // never disturbs the agent's work. Elsewhere the touch goes through at once.
+  // never disturbs the agent's work; nor on a phone that runs a test, whose screen shows only then. Elsewhere the touch
+  // goes through at once.
   const takeControl = useCallback(async (): Promise<boolean> => {
     if (d.replay || host.replay) {
       say1('This is a recording: it plays back, and can’t be driven.')
       return false
     }
     const r = await host.claim(d.name)
-    if (r.ok) return !isAgent(d)
+    if (r.ok) return !isAgent(d) && !d.test
     if (r.why === 'replay') say1('This is a recording: it plays back, and can’t be driven.')
     else if (r.why === 'in-use') say1('Someone else has this device right now. You can watch.')
     else if (r.why === 'scope') say1('This link doesn’t reach this device.')
@@ -526,6 +529,7 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
               device={d.name}
               drive
               ring={holds && agent ? 'blue' : d.needs ? 'orange' : null}
+              instead={testWords(d, host.isLive(d.name), holds, false)}
               onFirstTouch={takeControl}
               wheelTakes={!agent && !replay}
               inputLabel={replay ? 'Recorded device screen: it plays back and can’t be driven' : agent && !holds ? 'The agent’s device screen: click to take over' : undefined}

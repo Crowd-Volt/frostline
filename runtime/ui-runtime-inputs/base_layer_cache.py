@@ -590,21 +590,21 @@ def after(module, module_path, record, cache_dir):
 
 
 
-def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info):
-    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime)."""
+def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switched_off=()):
+    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime, thrown kill switches)."""
     def plan(base, layer, branches=(), ls_bundles=False):   # lab 2 L2-LS-0019: ls_bundles keys its own plan
         t0 = time.monotonic()
         h = hashlib.sha256()
         h.update(('%s\n%s\n%s\n' % (verify_key, _sha(view_module_path), Path(base))).encode())
-        base_dirs = {''}
+        h.update(''.join('off %s\n' % name for name in switched_off).encode())   # none as a rule: the name is then what it was
+        base_dirs, cut = {''}, len(os.path.join(base, ''))
         for parent, dirs, files in os.walk(base, followlinks=False):
-            rel = os.path.relpath(parent, base)
-            base_dirs.add('' if rel == '.' else rel)
+            base_dirs.add(parent[cut:])
             dirs.sort()
             for name in sorted(dirs + files):
                 p = os.path.join(parent, name)
                 s = os.lstat(p)
-                h.update(('%s\0%o\0%d\0%d\0%d\n' % (os.path.relpath(p, base), s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)).encode())
+                h.update(('%s\0%o\0%d\0%d\0%d\n' % (p[cut:], s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)).encode())
         path = Path(cache_dir) / (h.hexdigest() + ('.lsb.plan' if ls_bundles else '.plan'))
         branch_key = hashlib.sha256(repr(sorted(branches)).encode()).hexdigest()[:16]
         compact_path = path.with_suffix('.compact-v2-' + branch_key + '.plan')

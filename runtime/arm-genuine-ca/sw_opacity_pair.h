@@ -1,18 +1,23 @@
-/* The software renderer draws a layer that fades as one of a pair (Apple's opacityPair filter).
+/* The software renderer draws a glass drop while it settles (texture function 0x55, the filter opacityPair).
  *
- * MEASURED (iOS 26.5 23F77 sim QuartzCore, read from its code; the draws of a tab change counted on a phone):
- *   - Two layers that show the same thing hand over to each other: one fades in, the other out. opacityPair, on the one that goes, takes
- *     care that both together are as strong as one alone. Its amount a is 0 at rest and 1 when the other has taken over. A glass tab bar has it on
- *     the pill under the chosen tab while the drop comes to rest.
- *   - CA::OGL::render_opacity_pair_filter puts a into the draw's constant (state +0x18) and draws with texture function 0x55. Apple's GPU shader
- *     gives texel x (1 - a) / (1 - a x the texel's alpha). CA::OGL::SW::scanline draws nothing for 0x55, as for nearly every number above its
- *     table: the pill and its icon were gone from 420 to 620 ms after the tap, and popped back when a was 0 again.
- * Rule: the filter draws with function 8, which has a case: the constant's share of the texel over the vertex colour. The colour is
- * clear and the constant 1 - a x a, so it gives texel x (1 - a x a). NOT Apple's formula: exact at a = 0 and 1. Between them, both layers
- * together (calculated): a full pixel is at worst 85 % as strong as it should be (a = 2/3), a thin one up to a quarter stronger (a = 1/2).
- * Its quads have to go through emit_filter_quads_color, because emit_filter_quads leaves whatever colour the vertices had before.
- * Seven words of one stretch of 13, all pinned with the function that is called instead; all are written or none (one log line).
- * FROSTLINE_SW_OPACITY_PAIR=0 turns it off. */
+ * MEASURED (iOS 26.5 23F77, a tap on another tab of the system's glass tab bar) and READ (QuartzCore's code, its general GPU shader):
+ *   - UIKit's _UILiquidLensView, the moving drop with the chosen icon in it, carries the filter opacityPair. Its amount leaves 0 and 1
+ *     only while the drop lifts off (about 50 ms) and while it settles (from about 0.33 to 0.61 s after the tap). A menu that grows out of
+ *     its button hands the button over to its words the same way.
+ *   - CA::OGL::render_opacity_pair_filter draws the drop's picture with texture function 0x55 and leaves the amount in the graphics
+ *     state's colour, all four floats alike. Above 0.998 it draws nothing at all.
+ *   - CA::OGL::SW::scanline has no case for 0x55. It is above the case table (0x3b); of those functions only 0x4a and 0x4c have a case,
+ *     all others take the no-draw case. So the drop and the icon were not there until the amount was 0 again: the chosen tab was empty.
+ * Rule, as the shader has it: picture x (1 - a) / (1 - a x alpha), a the amount and alpha the picture's own, all in premultiplied
+ * colour. What is opaque stays whole, what is translucent goes. The amount is read where scanline's own case for function 8 reads its.
+ * scanline's first word for the functions above the table becomes a branch to an island: 0x55 goes to the case here, every other function
+ * runs the word that was there and goes on behind it. Every pinned word is checked before the write; any mismatch leaves QuartzCore
+ * unchanged (one log line). Off with FROSTLINE_SW_OPACITY_PAIR=0. Cost: only spans that CA draws with 0x55.
+ *
+ * iOS 27 (READ in 24B8117): the function is 0x63, because more came in below it, and 0x55 is another one there. The filter, its limit and the
+ * shader's rule are the same. scanline keeps its frame and the span's length elsewhere (sw_vibrant.h, cvvb_frames). All numbers above are
+ * iOS 26.5's. The number is read for each build (cvop_functions): an iOS that is not in the table keeps its scanline as it is.
+ * MEASURED there (a tab bar whose drop settles, filmed): the chosen icon was gone for 362 to 405 ms without the row, 0 ms with it. */
 /* BEGIN GENERATED runtime anchors (canon/stack/runtimes/runtime_anchor_scan.py emit-c): do not edit, rescan. */
 #ifndef FL_ANCHOR_ROW_DEFINED
 #define FL_ANCHOR_ROW_DEFINED 1
@@ -51,67 +56,107 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 }
 #define FL_ANCHOR(name, header) fl_anchor_find(fl_anchor_##name, (unsigned)(sizeof(fl_anchor_##name) / sizeof(fl_anchor_##name[0])), (header))
 #endif
-/* quartzcore.filter.quads-with-colour: CA::OGL::emit_filter_quads_color in QuartzCore.framework/QuartzCore */
-enum { fl_anchor_cvop_colour_23F77 = 0x1ecc30 };   /* compile-time only: the dh cache pin declaration asserts against it */
-static const fl_anchor_row fl_anchor_cvop_colour[] __attribute__((unused)) = {
-    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x1ecc30, 8, {0xd10303ff,0x6d0623e9,0xa90767fa,0xa9085ff8,0xa90957f6,0xa90a4ff4,0xa90b7bfd,0x9102c3fd}, 0, {0}},
+/* quartzcore.swcontext.scanline-plain-amount-case: CA::OGL::SW::scanline +0x12f0 in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvop_amount_23F77 = 0x107224 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvop_amount_24B8117 = 0x145664 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvop_amount[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x107224, 8, {0xd10123a8,0xf8500108,0xbd401900,0x52a87008,0x1e270101,0x1e2c1002,0x1f010800,0x1e390003}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x145664, 8, {0xd10143a8,0xf8500108,0xbd401900,0x52a87008,0x1e270101,0x1e2c1002,0x1f010800,0x1e390003}, 0, {0}},
 };
-/* quartzcore.opacity-pair.draw: CA::OGL::render_opacity_pair_filter +0x6c in QuartzCore.framework/QuartzCore */
-enum { fl_anchor_cvop_draw_23F77 = 0xd209c };   /* compile-time only: the dh cache pin declaration asserts against it */
-static const fl_anchor_row fl_anchor_cvop_draw[] __attribute__((unused)) = {
-    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0xd209c, 8, {0x3d8003e1,0x94046ab3,0xf9400a68,0x52800aa9,0x39004109,0xf9400a68,0x3dc003e0,0x4e040400}, 0, {0}},
-};
-/* quartzcore.opacity-pair.quads: CA::OGL::render_opacity_pair_filter +0x8c in QuartzCore.framework/QuartzCore */
-enum { fl_anchor_cvop_quads_23F77 = 0xd20bc };   /* compile-time only: the dh cache pin declaration asserts against it */
-static const fl_anchor_row fl_anchor_cvop_quads[] __attribute__((unused)) = {
-    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0xd20bc, 5, {0x3c818100,0xaa1303e0,0xaa1403e1,0x4ea81d00,0x94046b42}, 0, {0}},
+/* quartzcore.swcontext.scanline-late-functions: CA::OGL::SW::scanline +0xae8 in QuartzCore.framework/QuartzCore */
+enum { fl_anchor_cvop_late_23F77 = 0x106a1c };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvop_late_24B8117 = 0x144e50 };   /* compile-time only: the dh cache pin declaration asserts against it */
+static const fl_anchor_row fl_anchor_cvop_late[] __attribute__((unused)) = {
+    {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x106a1c, 4, {0x7101291f,0x54008140,0x7101311f,0x54ffe8e1}, 0, {0}},
+    {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144e50, 4, {0x7101611f,0x54008320,0x7101691f,0x54ffe821}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
-/* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
-DH_CACHE_TEXT("sw-opacity-pair.draw", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_draw_23F77, 0xd209c, 32);
-DH_CACHE_TEXT("sw-opacity-pair.quads", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_quads_23F77, 0xd20bc, 20);
-DH_CACHE_TEXT("sw-opacity-pair.quads-with-colour", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_colour_23F77, 0x1ecc30, 32);
+#include <stdlib.h>
+DH_CACHE_TEXT("sw-opacity-pair.late-functions", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_late_23F77, 0x106a1c, 16);
+DH_CACHE_TEXT("sw-opacity-pair.amount", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_amount_23F77, 0x107224, 32);
+DH_CACHE_ISLAND("sw-opacity-pair", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", fl_anchor_cvop_late_23F77, 64, 0x106a1c);
 
-enum { CVOP_FUNCTION = 8, CVOP_WORDS = 13 };
+/* scanline's frame (x29) slots the case reads: ScanState (function 8's case above: its colour is at +0x18) and unit 0's span
+ * (sw_cut_shadow.h's anchor); on iOS 27 both lie cvcs_slots further below x29 */
+enum { CVOP_STATE = 0x148, CVOP_COLOUR = 0x18, CVOP_UNIT0 = 0x170 };
+/* what render_opacity_pair_filter asks for in that build (READ in both); no other code of QuartzCore asks for it */
+static const struct { const char *runtime; uint8_t function; } cvop_functions[] = {{"ios-26.5-23F77", 0x55}, {"ios-27.2-24B8117", 0x63}};
+static unsigned cvop_function(const char *runtime) {
+    for (unsigned k = 0; k < sizeof cvop_functions / sizeof cvop_functions[0]; k++) if (!strcmp(cvop_functions[k].runtime, runtime)) return cvop_functions[k].function;
+    return 0;
+}
+#define CVOP_MOST 0.998039186f   /* render_opacity_pair_filter's own limit; under it 1 - a x alpha is never less than 0.0019 */
 
-/* Apple's 13 words w (draw's 8, then quads' 5) become ours. to_colour: from the last word to emit_filter_quads_color, in bytes */
-static void cvop_words(uint32_t *w, int64_t to_colour) {
-    w[0] = 0x1e204029u;    /* fmov  s9, s1              was str q1, [sp]: the amount a (the function saves and restores d9) */
-    w[3] = 0x52800009u | CVOP_FUNCTION << 5;   /* mov w9, #8      was #0x55 */
-    w[5] = 0x1e2e1000u;    /* fmov  s0, #1.0            was ldr x8, [x19, #16]: x8 still holds the state */
-    w[6] = 0x1f098120u;    /* fmsub s0, s9, s9, s0      was ldr q0, [sp] */
-    w[7] = 0xbd001900u;    /* str   s0, [x8, #24]       was dup v0.4s, v0.s[0]: function 8 reads one float */
-    w[8] = 0xd2800002u;    /* mov   x2, #0              was stur q0, [x8, #24]: a clear colour */
-    w[12] = 0x94000000u | ((uint32_t)(to_colour >> 2) & 0x03ffffffu);   /* bl emit_filter_quads_color   was emit_filter_quads */
+static void cvop_span(uint32_t *out, const uint32_t *picture, float amount, uint64_t n) {
+    float a = amount > 0.f ? amount < CVOP_MOST ? amount : CVOP_MOST : 0.f;   /* no number: 0 */
+    uint32_t alpha = 256, share = 0;   /* the share in 1/65536, kept while the alpha stays the same */
+    for (uint64_t i = 0; i < n; i++) {
+        uint32_t w = picture[i], v = 0;
+        if (w >> 24 == 255 || !w) { out[i] = w; continue; }
+        if (w >> 24 != alpha) { alpha = w >> 24; share = (uint32_t)((1.f - a) / (1.f - a * (float)alpha / 255.f) * 65536.f + .5f); }
+        for (int b = 0; b < 32; b += 8) v |= ((w >> b & 255) * share + 32768 >> 16) << b;
+        out[i] = v;
+    }
 }
 
-/* after cvmin_cases_install (the same case table: function 8 has a case in it) */
+static uintptr_t cvop_tail;   /* the no-draw case: where every case continues (scanline's blend of the span) */
+/* the island's call: scanline's frame, its span buffer and span length; returns where scanline continues */
+static uintptr_t cvop_case(const unsigned char *fp, uint32_t *out, uint64_t n) {
+    fp -= cvcs_slots;
+    const unsigned char *state = *(const unsigned char *const *)(fp - CVOP_STATE);
+    float amount;
+    memcpy(&amount, state + CVOP_COLOUR, 4);
+    cvop_span(out, *(const uint32_t *const *)(fp - CVOP_UNIT0), amount, n);
+    return cvop_tail;
+}
+
+static int cvop_words(const char *what, const fl_anchor_row *at, const void *qcBase) {
+    if (at && !memcmp((const void *)((uintptr_t)qcBase + at->offset), at->words, 4 * at->nwords)) return 0;
+    fprintf(stderr, "frostline-sw-opacity-pair refused: %s\n", at ? what : "no anchor for this QuartzCore LC_UUID");
+    return EPROTO;
+}
+
+/* after cvvb_install; needs nothing of it but its and sw_cut_shadow.h's pins of the frame slots */
 static int cvop_install(const void *qcBase) {
     const char *off = getenv("FROSTLINE_SW_OPACITY_PAIR");   /* the runner forwards it (run.py ROLLBACK_SWITCHES) */
     if (off && !strcmp(off, "0")) { fprintf(stderr, "frostline-sw-opacity-pair off (FROSTLINE_SW_OPACITY_PAIR=0)\n"); return 0; }
-    const fl_anchor_row *draw = FL_ANCHOR(cvop_draw, qcBase), *quads = FL_ANCHOR(cvop_quads, qcBase), *colour = FL_ANCHOR(cvop_colour, qcBase);
-    if (!draw || !quads || !colour) {
-        fprintf(stderr, "frostline-sw-opacity-pair refused: no anchor for this QuartzCore LC_UUID\n");
+    const fl_anchor_row *late = FL_ANCHOR(cvop_late, qcBase);
+    if (cvop_words("the way for late functions differs", late, qcBase) || cvop_words("function 8's case differs", FL_ANCHOR(cvop_amount, qcBase), qcBase) ||
+        cvop_words("the function's load differs", FL_ANCHOR(cvvb_load, qcBase), qcBase) || cvop_words("unit 0's slot differs", FL_ANCHOR(cvcs_case, qcBase), qcBase))
         return EPROTO;
-    }
-    const unsigned char *base = qcBase;
-    if (draw->nwords + quads->nwords != CVOP_WORDS || quads->offset != draw->offset + 4 * draw->nwords ||
-        memcmp(base + draw->offset, draw->words, 4 * draw->nwords) || memcmp(base + quads->offset, quads->words, 4 * quads->nwords) ||
-        memcmp(base + colour->offset, colour->words, 4 * colour->nwords)) {
-        fprintf(stderr, "frostline-sw-opacity-pair refused: the filter's draw differs\n");
-        return EPROTO;
-    }
-    uint16_t *cases; uintptr_t at;
-    if (cvmin_case_table(qcBase, &cases, &at)) return EPROTO;
-    if (cases[CVOP_FUNCTION - 1] == cases[CVMIN_NOOP_FIRST - 1]) {
-        fprintf(stderr, "frostline-sw-opacity-pair refused: function 8 has no case\n");
-        return EPROTO;
-    }
-    uint32_t w[CVOP_WORDS];
-    memcpy(w, base + draw->offset, sizeof w);
-    cvop_words(w, (int64_t)colour->offset - (int64_t)(draw->offset + 4 * (CVOP_WORDS - 1)));
-    int e = dh_code_write((uintptr_t)base + draw->offset, w, sizeof w);
+    const unsigned function = cvop_function(late->runtime);
+    if (!function) { fprintf(stderr, "frostline-sw-opacity-pair refused: opacityPair's function is not known for %s\n", late->runtime); return EPROTO; }
+    uint16_t *cases; uintptr_t base;
+    if (cvmin_case_table(qcBase, &cases, &base)) return EPROTO;
+    cvvb_choose(late->runtime);   /* the frame of this build, as cvvb_install sets it: the case needs it also where that one refused */
+    uint32_t *site = (uint32_t *)((uintptr_t)qcBase + late->offset);
+    /* the last word (b.ne) goes to the no-draw case: the same place by the table and by the branch */
+    cvop_tail = (uintptr_t)&site[3] + (uintptr_t)(((int64_t)((uint64_t)(late->words[3] >> 5 & 0x7ffff) << 45) >> 45) * 4);
+    if (cvop_tail != base + 4u * cases[CVMIN_NOOP_FIRST - 1]) { fprintf(stderr, "frostline-sw-opacity-pair refused: two no-draw cases\n"); return EPROTO; }
+    uint32_t code[16] = {
+        0x7101551fu,      /* cmp  w8, #0x55 */
+        0x54000080u,      /* b.eq 1f */
+        late->words[0],   /* the original first word (cmp w8, #0x4a on 23F77, #0x58 on 24B8117; not PC-relative); the next word reads its flags */
+        0x58000130u,      /* ldr  x16, 2f                 behind it */
+        0xd61f0200u,      /* br   x16 */
+        0x58000130u,      /* 1: ldr x16, 3f               cvop_case */
+        0xaa1d03e0u,      /* mov  x0, x29                 scanline's frame */
+        0xaa1703e1u,      /* mov  x1, x23                 the span's colour buffer */
+        0xaa1a03e2u,      /* mov  x2, x26                 the span's length */
+        0xd63f0200u,      /* blr  x16                     the case: returns the tail */
+        0xd61f0000u,      /* br   x0 */
+        0xd503201fu,      /* nop                          (the literals 8-byte aligned) */
+        0, 0, 0, 0};      /* 2: .quad the site's second word  3: .quad cvop_case */
+    /* the two words that differ by iOS; 26.5's come out as they stand above */
+    code[0] = 0x7100011fu | function << 10; code[8] = 0xaa0003e2u | (uint32_t)cvvb_at->length << 16;
+    uintptr_t to[2] = {(uintptr_t)&site[1], (uintptr_t)&cvop_case};
+    memcpy(code + 12, to, sizeof to);
+    char why[120];
+    void *island = dh_island(qcBase, (uintptr_t)site, (uintptr_t)site, 0x3fc0000u, 16, code, sizeof(code), why, sizeof(why));
+    if (!island) { fprintf(stderr, "frostline-sw-opacity-pair refused: %s\n", why); return ENOMEM; }
+    uint32_t b = 0x14000000u | ((uint32_t)(((intptr_t)island - (intptr_t)site) >> 2) & 0x03ffffffu);
+    int e = dh_code_write((uintptr_t)site, &b, 4);
     if (e) { fprintf(stderr, "frostline-sw-opacity-pair: write failed (%d)\n", e); return e; }
-    fprintf(stderr, "MEASURED frostline-sw-opacity-pair installed (SW draws the opacityPair filter with function 8)\n");
+    fprintf(stderr, "MEASURED frostline-sw-opacity-pair installed (SW draws opacityPair, function 0x%x: a glass drop that settles)\n", function);
     return 0;
 }

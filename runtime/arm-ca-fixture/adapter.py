@@ -23,7 +23,7 @@ import time
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 
-FROZEN = Path('~/work/ios-linux-lab').expanduser() / 'arm-hello/tool/015d75f57f53'   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
+FROZEN = Path(os.path.expanduser('~/work/ios-linux-lab')) / 'arm-hello/tool/015d75f57f53'   # the running account's lab work tree (<LAB_WORK>, as hello.py resolves it)
 HELPER = FROZEN / 'runtime/arm-hello/hello.py'
 HELPER_SHA = 'e5ebad97262665f94bed4a0c756f325bb14def4a5d2def78c2d3aa7086749315'
 FORMAL = FROZEN.parents[1] / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'

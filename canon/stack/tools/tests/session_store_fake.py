@@ -35,6 +35,9 @@ class FakeSessions:
         self.apps: dict[
             str, dict[str, Any]
         ] = {}  # the app registry's records: entry -> {'by': ..., 'launch': ...}
+        self.run_copies: list[
+            dict[str, str]
+        ] = []  # the launches' copies that kept flow runs name
         self.rev: dict[str, int] = {}
         self.calls: list[tuple[str, str | None]] = []
         self.fail = False  # the core does not answer
@@ -183,6 +186,8 @@ class FakeSessions:
             return {"runs": [{"run": r, "doc": copy.deepcopy(d)} for r, d in newest]}
         if action == "app-list":
             return {"apps": copy.deepcopy(self.apps)}
+        if action == "run-copies":
+            return {"copies": copy.deepcopy(self.run_copies)}
         if action == "app-launch-put":
             rec = self.apps.setdefault(device, {"by": None, "launch": None})
             rec["launch"] = copy.deepcopy(arg.get("doc"))

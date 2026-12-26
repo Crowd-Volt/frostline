@@ -80,6 +80,7 @@ static BOOL quartzCorePinned(const struct fl_cached_image *image,NSString *path)
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
 #include "sw_hidden_skip.h"   /* lab 2 C93 */
+#include "display_scale.h"
 #include <fcntl.h>
 #include <stdio.h>
 
@@ -100,9 +101,9 @@ static void CVGCAPublishOrientation(long long o) {
 #include "sw_surface_clear.h"  /* np1 r4: recycled SW surfaces start clear */
 #include "sw_backdrop_luma.h"  /* glass 12-16: SWContext measures backdrop luma (uses sw_surface_clear.h's vtable anchor) */
 #include "sw_minify.h"         /* sharp-1x: area filter for minified samples */
-#include "sw_opacity_pair.h"   /* SW draws a layer that fades as one of a pair (uses sw_minify.h's case table) */
 #include "sw_cut_shadow.h"     /* SW draws shadows that are cut out under their layer (sw_vibrant.h installs it) */
 #include "sw_vibrant.h"        /* glass-2 12-16: SW draws backdrop-aware vibrancy (uses sw_minify.h's case table) */
+#include "sw_opacity_pair.h"   /* SW draws a layer that fades as one of a pair (uses sw_minify.h's case table, the pins of the two above) */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -1155,6 +1156,7 @@ static unsigned long long cvAxHitN,cvAxCtxN;
 #define CV_AXCTX_MAGIC 0x43484146u   /* "FAHC" */
 static uint32_t cvHostedBuilt[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBuiltN;static int cvHostedBuiltOrient=1;
 static uint32_t cvHostedBound[CVGCAOwnedPortraitMaxLayers];static NSUInteger cvHostedBoundN;static int cvHostedBoundOrient=1;
+static double cvHostedBuiltLevel[CVGCAOwnedPortraitMaxLayers],cvHostedBoundLevel[CVGCAOwnedPortraitMaxLayers];
 static int cv_gca_context_orientation(uint32_t context,int *orientation);   /* defined with cvPanelBound */
 /* SEC-2618 F1: the whole request or answer within CV_AXHIT_DEADLINE_MS, else the client is closed. The server is one thread for
  * every client: a blocking recv on a client that sent part of a request (or a send to one that never reads its answers) held it,
@@ -1524,6 +1526,7 @@ static int cvNativeRecording(void) {
     _appScale=fl_screen_app_scale();
     if(!_appScale)return fail(error,EINVAL,@"Malformed LINUX_DISPLAY_SCREEN_SCALE.");
     uint32_t dw=w*_appScale,dh=h*_appScale;
+    int scaleError=cvds_install(_base);if(scaleError)return fail(error,scaleError,@"The display's scale function is not where this build has it.");
     _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(dw),
         /* Pinned customer-build QuartzCore query_displays (0x17f00..0x1816c) makes only a display
          * named "LCD" main ("CAVirtualMainDisplay" only on internal builds); our display is created
@@ -1667,6 +1670,7 @@ static void cvPanelPublishBuilt(void) {
     pthread_mutex_lock(&cvPanelLock);
     memcpy(cvPanelBound,cvPanelBuilt,sizeof(cvPanelBound));cvPanelBoundN=cvPanelBuiltN;
     memcpy(cvHostedBound,cvHostedBuilt,sizeof(cvHostedBound));cvHostedBoundN=cvHostedBuiltN;cvHostedBoundOrient=cvHostedBuiltOrient;
+    memcpy(cvHostedBoundLevel,cvHostedBuiltLevel,sizeof(cvHostedBoundLevel));
     pthread_mutex_unlock(&cvPanelLock);
 }
 static int cv_gca_context_on_unrotated_panel_locked(uint32_t context) {
@@ -1680,6 +1684,30 @@ int cv_gca_context_on_unrotated_panel(uint32_t context) {
     int on=cv_gca_context_on_unrotated_panel_locked(context);
     pthread_mutex_unlock(&cvPanelLock);
     return on;
+}
+/* Whose windows IDS are, for the injector (its one thread): 0 = not known, -1 = the window is gone. NO when nobody can say. */
+static BOOL cvWindowOwners(const uint32_t *ids,int *pids,NSUInteger n) {
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static int (*ctxPid)(void *);static int looked;
+    if(!cvHitImage)return NO;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+    if(!byId||!rel||!ctxPid)return NO;
+    for(NSUInteger k=0;k<n;k++){void *c=byId(ids[k]);pids[k]=c?ctxPid(c):-1;if(c)rel(c);}
+    return YES;
+}
+/* Whether the window a finger went down in is gone. One that is only hidden is not: it still gets the end of its touch. */
+__attribute__((visibility("default"))) int cv_gca_window_gone(uint32_t context);
+int cv_gca_window_gone(uint32_t context) {int pid=0;return cvWindowOwners(&context,&pid,1)&&pid==-1;}
+/* The window an input plan for ASKED goes to now, for the injector: fl_input_window over what the bound tree hosts.
+ * PID is the app that holds the input lease; 0 = it has no window on the screen. */
+__attribute__((visibility("default"))) uint32_t cv_gca_input_window(uint32_t asked,long pid);
+uint32_t cv_gca_input_window(uint32_t asked,long pid) {
+    uint32_t ids[CVGCAOwnedPortraitMaxLayers];int pids[CVGCAOwnedPortraitMaxLayers];double levels[CVGCAOwnedPortraitMaxLayers];NSUInteger n;
+    pthread_mutex_lock(&cvPanelLock);
+    n=cvHostedBoundN;memcpy(ids,cvHostedBound,sizeof(ids));memcpy(levels,cvHostedBoundLevel,sizeof(levels));
+    pthread_mutex_unlock(&cvPanelLock);
+    if(!cvWindowOwners(ids,pids,n))return asked;
+    return fl_input_window(asked,pid,ids,pids,levels,(unsigned)n);
 }
 static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int rc=ENOENT;*orientation=1;
@@ -2002,6 +2030,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
             if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
+            cvHostedBuiltLevel[cvHostedBuiltN]=levels[order[k]];
             CALayer *dest=container;cvHostedBuilt[cvHostedBuiltN++]=ids[order[k]];
             if(fl_host_on_unrotated_panel(container!=root,pass==1,levels[order[k]])) {
                 dest=root;cvPanelBuilt[cvPanelBuiltN++]=ids[order[k]];}
@@ -2477,8 +2506,9 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
     if(glassScale)glassScale((int)n);
     atomic_store(&cvdmg.ask,(uint64_t)W<<32|H);
+    atomic_store(&cvbl_hold,1);   /* the app hears no brightness from it (sw_backdrop_luma.h) */
     BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
-    atomic_store(&cvdmg.ask,0);
+    atomic_store(&cvbl_hold,0);atomic_store(&cvdmg.ask,0);
     if(glassScale)glassScale(1);
     if(!ok)*why="render failed";
     return ok;
@@ -2794,7 +2824,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
     if(probe){unsigned n=0;if(_context.contextId)cvProbeIds[n++]=_context.contextId;
         for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)cvProbeIds[n++]=_portraitRecords[i].context_id;cvProbeCount=n;}
     int mode=cvPacingMode();
-    if(!mode || !_pcReady)return YES;
+    if(!mode || !_pcReady){if(cvbl_look_again(nowNS()))cvdmg.settleFull=1;return YES;}   /* no clock: every tick draws, and what is kept goes out all the same */
     uint64_t wakeGen=atomic_load(&cvWakeGen);   /* lab 3 v171: before the flush and the seed read (see cvQuietWake) */
     [CATransaction flush];
     uint64_t now=nowNS(),h=0,commits=0;
@@ -2843,6 +2873,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
      * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
     if(cvdmg.mode && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}   /* a page that turned black: is it black still (sw_backdrop_luma.h) */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
@@ -2874,7 +2905,7 @@ static void cvst_settle_walk(void *s){[(__bridge CVGenuineCAOutput *)s sceneTapT
         cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
         /* lab 3 v171: nothing to do now and nothing can change without an event the quiet clock is woken by */
         cvPace.calmGen=wakeGen;
-        cvPace.calm=cvQuietEnabled() && !want && !damage && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
+        cvPace.calm=cvQuietEnabled() && !want && !damage && !cvbl_kept && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
             !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));
