@@ -223,6 +223,8 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 	shown := state
 	if !s.alive && !terminal(state) {
 		shown = "orphaned"
+	} else if h.answersSoon(s) {
+		shown = lifecycle.StateFirstUI // as status and wait say it
 	}
 	dname := s.device()
 	var device any

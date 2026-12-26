@@ -457,6 +457,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 				answer["newer_build"] = older
 			}
 		} else if ok, _ := answer["ok"].(bool); ok {
+			if f := h.awaitAnswers(ctx, answersGrace, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session")); f != nil {
+				return h.refuseLaunch(c, "up", started, f), nil
+			}
 			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, uploaded, len(c.LaunchSecrets))
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
@@ -497,6 +500,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
 	if ok, _ := answer["ok"].(bool); ok {
+		if f := h.awaitAnswers(ctx, answersGrace, key, begun.Session); f != nil {
+			return h.refuseLaunch(c, "up", started, f), nil
+		}
 		h.keepUp(ctx, key, begun.Session, args, uploaded, len(c.LaunchSecrets))
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)

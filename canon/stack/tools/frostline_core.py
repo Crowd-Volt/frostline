@@ -5208,7 +5208,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
         if watch.reason:
             boot['ready_reason'] = watch.reason
     update(state='ready', ui=True, ready_at=time.time(), home_wall=home_wall, home_sha=watch.sha, boot=boot,
-           context=ctx, ready_confirm_until=None,
+           context=ctx, ready_confirm_until=None, **_control_due(s),
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
     SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, None)
@@ -5374,7 +5374,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         s = read_session() or s
         boot = boot_breakdown(s, None)
         loader = early_exit_loader_line(s) if s.get('app_exited_before_ui') else early_exit_loader_line(s, ERR.kit_row_line)   # tooling r8: dyld's own words
-        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=ERR.no_first_ui(s, loader[0]),
+        update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=ERR.no_first_ui(s, loader[0]), **_control_due(s),
                **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
         SS.boot_write(run.name, boot)
@@ -5544,12 +5544,17 @@ def _control_session_key(s, pid):
     return json.dumps([s['id'], s.get('boot_id'), s.get('t_up'), pid], separators=(',', ':'))
 
 
+def _controlled(s: dict[str, Any]) -> bool:
+    """whether a control server is to come for this session: only the core's control channel carries one"""
+    return bool(INSTALLED and s.get('frames') and G.channel_fd() is not None)
+
+
 def _control_record(s):
     """The device control server the parked Go supervisor runs for this session (resident-worker ctrlserver.go), or None.
     It serves only the core's control channel (the park record's ctrl_fd, handed to this supervisor at spawn): no endpoint,
     no peer reads. A
     supervisor no core step started has no channel and no server. The key carries this PID, which the exec keeps."""
-    if not INSTALLED or not s.get('frames') or G.channel_fd() is None:
+    if not _controlled(s):
         return None
     try:
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
@@ -5561,6 +5566,13 @@ def _control_record(s):
             'session_key': (SUPERVISED[0] == s['id'] and SUPERVISED[1]) or SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
             'screen_w': w, 'screen_h': h}
+
+
+def _control_due(s: dict[str, Any]) -> dict[str, Any]:
+    """What a ready record says of the server that answers `look` and `tap`: it starts when this supervisor parks, about half a second
+    after the app is ready, and the core calls the phone ready once that server serves (domain/status EffectiveState). Nothing for a
+    supervisor that never serves; a kit before this line wrote none, and its record reads as it always did."""
+    return {'control_due': True} if _controlled(s) else {}
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
@@ -5711,6 +5723,8 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                 why = _park_supervisor(s, proc, stop_file, run, psave, (app_pfd, state_watch, runsh_pfd))
                 if why:
                     print('frostline-resident: supervisor stays in Python: %s' % why, flush=True)
+                    if s.get('control_due'):   # nothing will answer look and tap: whoever waits for this phone is told so now
+                        update(control_due=False, control_why=why)
             _tail_wait(5.0)
             continue
         if time.time() < late and (watch.pixel is None or watch.tree is None):
