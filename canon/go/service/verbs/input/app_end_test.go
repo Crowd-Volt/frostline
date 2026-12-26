@@ -2,6 +2,7 @@ package inputverbs
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,7 +114,9 @@ func TestAnAppThatRunsOnIsWatchedAsBefore(t *testing.T) {
 	screen := screenOf(map[string]float64{"Plain": 500})
 	with := (&waitingRun{before: screen, after: screen, show: drawsLate(9, 3), life: &fake.AppLife{}}).run(t)
 	without := (&waitingRun{before: screen, after: screen, show: drawsLate(9, 3)}).run(t)
-	if a, b := with.clock.Now(), without.clock.Now(); a != b || strings.Join(with.log, " ") != strings.Join(without.log, " ") {
+	slices.Sort(with.log) // the tree and the first look at the picture are read side by side: which comes first is chance
+	slices.Sort(without.log)
+	if a, b := with.clock.Now(), without.clock.Now(); a != b || !slices.Equal(with.log, without.log) {
 		t.Fatalf("%d ns against %d ns\n%v\n%v", a, b, with.log, without.log)
 	}
 }
