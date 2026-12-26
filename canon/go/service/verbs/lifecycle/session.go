@@ -4,6 +4,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -24,6 +25,7 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
+	agentsession "frostline/session"
 )
 
 // Store is the session API of the core's state store (adapters/sqlite): the only authority for a device's session
@@ -82,6 +84,10 @@ type Session struct {
 	// Prepared keeps the devices' prepared devices (prepared-take, prepared-refill); nil refuses them (a core that cannot fork
 	// or pause devices).
 	Prepared *Prepared
+	// ShellOf is the agent session whose agent started a process from its own shell (session.Store.ShellOf); nil knows none.
+	ShellOf func(pid int) *agentsession.Record
+	// Typed says that the agent itself typed the command that process is (session.Store.Typed); nil says no.
+	Typed func(pid int) bool
 	// State is the state folder: runs/ID under it receives the projections.
 	State string
 	mu    sync.Mutex // guards lists
@@ -90,7 +96,7 @@ type Session struct {
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON]")
+var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -116,6 +122,8 @@ func (h *Session) Native() service.Native {
 //	_session app-launch-put ENTRY --doc D → {"wrote": true}              replace an app's stored launch recipe (no doc clears it)
 //	_session prepared-take DEVICE --doc A → {"swapped": bool, "why"?: ...}  a launchApp's prepared device (Prepared.Take)
 //	_session prepared-refill DEVICE      → {"refill": bool}               prepare DEVICE's next prepared device (Prepared.Refill)
+//	_session mine                        → {"session": ID, "device": DEVICE, "means": DEVICE|"", "idle": bool, "typed": bool} the agent session
+//	                                       whose own shell the calling process is of, {} for none (Session.mine)
 //
 // DEVICE is a device name or "@solo". The core's own account calls it (the steps the core runs, and the front). After a put or a
 // merge the core keeps the run's own copy of the record (run-get, run-recent): `run show`, report and doctor read it, never as authority.
@@ -138,7 +146,9 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 	own := []lifecycle.BoxState{lifecycle.BoxState(h.State)}
 	var result any
 	var err error
-	if action := *args.Action; (action == "prepared-take" || action == "prepared-refill") && h.Prepared != nil {
+	if *args.Action == "mine" {
+		result, err = h.mine(ctx, c)
+	} else if action := *args.Action; (action == "prepared-take" || action == "prepared-refill") && h.Prepared != nil {
 		result, err = h.Prepared.handle(ctx, c, action, key, deref(args.Doc))
 	} else {
 		result, err = h.run(ctx, action, key, args, own)
@@ -159,6 +169,61 @@ func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply
 	}
 	return service.Reply{Code: 0, Started: true, Result: body}, nil
 }
+
+// mine is who the calling process belongs to, for the front: an agent's own shell works on its session's device, so that a command that
+// names no device, `frostline run` and the session's scripts all mean one device. Device is the session's own ("" when that is the one
+// started without --device), which a command that starts one takes. Means is the one a command that names none means now: the
+// session's own while it is up, else "" while a device a person started without a name is up, as before there was a session, else the
+// one of the two that ran last. Idle says that none of them is up.
+func (h *Session) mine(ctx context.Context, c *service.Request) (any, error) {
+	if h.ShellOf == nil {
+		return map[string]any{}, nil
+	}
+	record := h.ShellOf(int(c.Principal.PID))
+	if record == nil {
+		return map[string]any{}, nil
+	}
+	typed := h.Typed != nil && h.Typed(int(c.Principal.PID))
+	device := cmp.Or(record.Named, record.DeviceName())
+	if device == ports.SoloDevice {
+		return map[string]any{"session": record.ID, "typed": typed}, nil
+	}
+	all, err := h.Store.Sessions(ctx)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the store's own words
+	}
+	var own, plain ran
+	for key, doc := range all {
+		var now struct {
+			State string  `json:"state"`
+			Up    float64 `json:"t_up"`
+			Moved bool    `json:"plain_moved"` // a plain up's device that took a name (keepPlainMoved)
+		}
+		if json.Unmarshal(doc, &now) != nil {
+			continue
+		}
+		up := !terminal(now.State) && (h.Gone == nil || !h.Gone(doc))
+		switch {
+		case key == device:
+			own.add(up, now.Up)
+		case key == soloKey, now.Moved && up:
+			plain.add(up, now.Up)
+		}
+	}
+	means := ""
+	if own.up || !plain.up && own.since > plain.since {
+		means = device
+	}
+	return map[string]any{"session": record.ID, "device": device, "means": means, "idle": !own.up && !plain.up, "typed": typed}, nil
+}
+
+// ran is whether a device runs, and when its last run began (0 for one that never ran).
+type ran struct {
+	since float64
+	up    bool
+}
+
+func (r *ran) add(up bool, since float64) { r.up, r.since = r.up || up, max(r.since, since) }
 
 // markPrivateRun marks the run a record of device key names as a private device's (service.Caller.MarkPrivateRun). A record of a private
 // device that cannot be read is refused: its run would stay unmarked, and open. Any other is the store's to judge.

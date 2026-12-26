@@ -298,13 +298,7 @@ func (s *script) groupMessage(message, scope, name string) string {
 
 // nearest is the candidate a mistyped name most likely meant, or "".
 func nearest(name string, candidates []string) string {
-	best, score := "", max(1, utf8.RuneCountInString(name)/3)+1
-	for _, candidate := range candidates {
-		if d := codemode.Distance(name, candidate); d < score {
-			best, score = candidate, d
-		}
-	}
-	return best
+	return codemode.Nearest(name, candidates)
 }
 
 // clip cuts text to at most n bytes on a rune boundary.

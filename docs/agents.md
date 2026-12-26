@@ -69,6 +69,9 @@ console.log(d.look().labels?.map((l) => l.label)); // what is on screen
 Each connection starts with an empty device, so a script starts with `d.up`. If a device you started from your shell
 is still up, `d.up` answers `busy`: see [Devices and sessions](#devices-and-sessions).
 
+A run attaches its first three pictures to the answer. Every picture is also a file: `image_path` in the look's reply,
+`image_paths` in the run's.
+
 A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expectation`, `scope` and so on) and a
 `message` that says what was on screen. The script can catch the ones it can act on.
 
@@ -84,11 +87,16 @@ A call that fails throws a `FrostlineError` with a `code` (`not-found`, `expecta
   (`frostline down`) before an agent starts its own, or start yours with `--device NAME`. An `up` beside it is refused and
   says whose phone has the machine and until when; `frostline up MyApp --queue 600` waits in line and starts by itself when
   that phone ends. `frostline status` says `free: true` or `false`.
+- On the box, the agent's own shell belongs to its session: a command there that names no device goes to the session's
+  device, and a device the shell starts is one its scripts can drive too. While an agent is connected, such a device
+  belongs to its session, and scripts of other sessions no longer drive it; your own typed command still does. Frostline
+  tells the shell by its process, so your own terminal is never taken for the agent's, and nobody else's device becomes the
+  agent's.
 
 ## The skill
 
 The skill is a short guide that tells an agent how to use Frostline well: wait on conditions instead of sleeping,
-check each step, read failures. `frostline mcp install` puts it in Claude Code's skills. For another agent:
+check each step, read failures. `frostline mcp install` puts it in Claude Code's and Codex's skills. For another agent:
 `frostline mcp skill --install --dir DIR`, or `frostline mcp skill --print`. The MCP server also serves it as the
 resource `skill://frostline/SKILL.md`. The text: [SKILL.md](../canon/docs/agent/SKILL.md); a short version for an
 `AGENTS.md`: [AGENTS.md](../canon/docs/agent/AGENTS.md).
@@ -102,6 +110,10 @@ frostline run first.ts          # the script above, saved as first.ts
 ```
 
 Every command prints one JSON object when its output is piped (check `ok`; when there is a `next`, run it: it is one whole command; `or` lists other commands that are a way on too, and `hint` says the rest in words, sometimes alone). A step whose `hint` says that a person decides, or to ask a person, is for them: do not run it unasked. `frostline help --json` describes every verb, option, exit code and example.
+
+When an agent with a Frostline MCP server types `frostline up`, `rn up`, `status`, `down` or `autopsy` in its shell, a good
+answer is short: the app, the device (or what ended the app) and the commands that go on and print the rest. With `--json` or `--verbose`
+it has every field, as it always has for you, for CI and for every script, also one the agent runs.
 
 ## Reference
 

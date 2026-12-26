@@ -61,9 +61,9 @@ func (s *Surface) declarations(header, extra, interfaces []string, omit string) 
 	}
 	lines = append(lines,
 		"type FrostlineNamespace = "+strings.Join(quoted, " | ")+";",
-		"interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }",
+		"interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number; /** every method whole, not only the best match */ verbose?: boolean }",
 		`interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }`,
-		"interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }",
+		"interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null; note?: string }",
 		"declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;",
 		"",
 	)

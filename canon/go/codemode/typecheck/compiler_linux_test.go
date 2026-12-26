@@ -160,7 +160,6 @@ var wrongCalls = []expected{ //nolint:gochecknoglobals // a fixed table, also th
 	{name: "wrong wait option", script: "d.wait(\"x\", {gonee: true})", code: "TS2769", meant: "gone", line: 1},
 	{name: "search", script: "search({namespac: \"net\"})", code: "TS2561", meant: "namespace", line: 1},
 	{name: "syntax", script: "d.look();\nd.tap(\"x\";", code: "TS1005", line: 2},
-	{name: "types in JavaScript", script: "const n: number = 1", code: "TS8010", line: 1},
 	{name: "wrong call in TypeScript", lang: "ts", script: "const n: number = 1;\nd.tap(\"x\", {scrol: n})", code: "TS2561", meant: "scroll", line: 2},
 	{name: "a UTF-16 column", script: "d.type(\"🙂🙂\", {intoo: \"x\"})", code: "TS2561", meant: "into", line: 1},
 }

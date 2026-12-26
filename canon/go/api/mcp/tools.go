@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -118,9 +119,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	if name == codemode.ToolExecute && s.ClientFiles {
 		allowed = append(allowed, "source")
 	}
-	for key := range args {
+	for _, key := range slices.Sorted(maps.Keys(args)) {
 		if !slices.Contains(allowed, key) {
-			return toolError("usage", "unexpected tool argument")
+			return toolError("usage", wrongArgument(name, key, allowed))
 		}
 	}
 	var result toolResult
@@ -146,6 +147,38 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	}
 }
 
+// otherWords are the words that agents write for an argument of execute and search that has another name (39 sessions of agents,
+// 12-24): the refusal then names the right one. A word that no list holds is compared by its letters.
+var otherWords = map[string]map[string]string{ //nolint:gochecknoglobals // a constant table
+	codemode.ToolExecute: {
+		"code": "script", "source": "script", "js": "script", "ts": "script", "body": "script", "text": "script", "content": "script", "program": "script",
+		"command": "script", "path": "file", "filename": "file", "file_path": "file", "language": "lang", "name": "device", "session": "device",
+		"timeout_ms": "timeout", "timeoutMs": "timeout", "seconds": "timeout", "max_tokens": "out_tokens",
+	},
+	codemode.ToolSearch: {
+		"q": "query", "text": "query", "term": "query", "keyword": "query", "keywords": "query", "search": "query", "name": "query", "max": "limit",
+		"count": "limit", "page": "offset", "full": "verbose",
+	},
+}
+
+// wrongArgument names the argument that tool does not have and the one that was most likely meant.
+func wrongArgument(tool, key string, allowed []string) string {
+	message := strconv.Quote(clip(key, 40)) + " is not an argument of " + tool
+	meant := otherWords[tool][key]
+	if meant == "" {
+		if near := codemode.Nearest(key, allowed); near != "" {
+			meant = near
+		}
+	}
+	switch meant {
+	case "":
+		return message + ": it takes " + strings.Join(allowed, ", ")
+	case "script":
+		return message + ": the text of the script goes into script"
+	}
+	return message + ": did you mean " + meant + "?"
+}
+
 // machineTool is a tool that acts on the machine the agent runs on (rn, net). The front there answers it before it reaches
 // the box; a call that arrives here came through a front that does not carry it.
 func (s *Server) machineTool(ctx context.Context, name string, args map[string]any) toolResult {
@@ -163,13 +196,13 @@ func (s *Server) machineTool(ctx context.Context, name string, args map[string]a
 func (s *Server) search(ctx context.Context, args map[string]any) (toolResult, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
-		return toolResult{}, usage("search takes a query string or query, namespace, limit and offset options")
+		return toolResult{}, usage("search takes a query string or query, namespace, limit, offset and verbose options")
 	}
 	page, err := s.Surface.SearchFor(raw, func() *[]string { return s.liveDevices(ctx) })
 	if err != nil {
 		return toolResult{}, usage(err.Error())
 	}
-	record, err := codemode.ParseRecord([]byte(page.PythonJSON(true, false)))
+	record, err := codemode.ParseRecord([]byte(page.Brief(false).PythonJSON(true, false)))
 	if err != nil {
 		return toolResult{}, usage(err.Error())
 	}

@@ -174,6 +174,18 @@ const addAnswer = `{"name":"MyApp","path":"/var/lib/frostline/apps/alice/MyApp.a
 	`"older_copies":{"bundle_id":"com.example.my","removed":["MyApp-old"],"kept":[],"running":[],"launched_recently":[],"not_removed":[]},` +
 	`"warm":{"ok":true,"seconds":3.1},"ok":true,"next":"frostline up MyApp"}`
 
+// An app that was added and does not start says that first, and is not offered to be started again.
+func TestAnAddedAppThatDoesNotStart(t *testing.T) {
+	p := newPlace(t)
+	makeApp(t, filepath.Join(p.project, "MyApp.app"))
+	front, _ := addFront(t, `{"ok":true,"starts":false,"why":"app exited before first UI: dyld: Library not loaded: K",`+
+		`"next":"frostline autopsy --run r-1","name":"MyApp","path":"/var/lib/frostline/apps/alice/MyApp.app","warm":{"ok":false}}`)
+	got := newSession(front, p.folders()).Call(t.Context(), codemode.ToolApp, raw(addArgs("MyApp.app"))).JSON(codemode.JSONStyle{Compact: true})
+	if want := `{"ok":true,"starts":false,"why":"app exited before first UI: dyld: Library not loaded: K","name":"MyApp"}`; got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
 func newSession(front string, folders *codemode.Folders) *Runner {
 	return New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return "/conf", nil }, "", folders)
 }

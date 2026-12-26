@@ -1,6 +1,7 @@
 package autopsy
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
@@ -40,9 +41,9 @@ func (in *verdictInput) action(layer, text string, step nextstep.Step, evidence 
 	return NewObj("layer", layer, "action", text, "command", step.Said(in.phone).Next, "evidence", ev)
 }
 
-// lastRunLog is a call that reads the log of the phone's last run.
-func lastRunLog(options ...string) nextstep.Step {
-	return nextstep.Frostline(append([]string{"logs", "--run", "last"}, options...)...)
+// runLog is a call that reads a log of this run, by its name: the phone may have had another one since.
+func (in *verdictInput) runLog(options ...string) nextstep.Step {
+	return nextstep.Frostline(append([]string{"logs", "--run", cmp.Or(in.run, "last")}, options...)...)
 }
 
 // classifyHints is _classify_hints: the layer the failure is in (the app, the runtime, a daemon, a limit, a timeout), how sure that
@@ -70,6 +71,15 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 	action, deeper := in.action, nextstep.Frostline("autopsy", "--json")
 	signal := asObj(verdict.Get("signal"))
 	switch {
+	case in.loader != "":
+		layer, confidence = "app", "high"
+		rationale = "The build does not load on this device: the loader ended it before a line of its own code ran."
+		what, _ := in.sess.Get("loader_next").(string)
+		if what == "" {
+			what = "Read what the loader looked for and where."
+		}
+		next = append(next, action("app", what, in.runLog("--native", "--grep", "dyld"), citations))
+
 	case kind == "oom" || kind == "resource-limit":
 		layer, confidence = "resource-limit", "high"
 		switch {
@@ -96,7 +106,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 				refs = citations
 			}
 			next = append(next, action("resource-limit", fmt.Sprintf("Report Frostline limit %s (owner: %s) or stay below limit %s.", lim.Name, owner, pyInt(lim.Limit)),
-				lastRunLog("--native", "--grep", "frostline-limit-hit"), refs))
+				in.runLog("--native", "--grep", "frostline-limit-hit"), refs))
 		}
 
 	case kind == "daemon-crash-loop":
@@ -107,7 +117,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 			service = n
 		}
 		next = append(next, action("daemon", "Inspect the daemon stderr log and restart the device cleanly with frostline down.",
-			lastRunLog("--service", service, "--tail", "40"), citations))
+			in.runLog("--service", service, "--tail", "40"), citations))
 
 	case kind == "timeout" || kind == "hang" || sigID == "startup-stall" || sigID == "input-stall" || sigID == "render-watchdog":
 		layer, confidence = "timeout", "medium"
@@ -133,7 +143,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		layer, confidence = "app", "medium"
 		rationale = "The app's own code ended it: it called exit(0), or its main() returned."
 		next = append(next, action("app", "Look for exit() and for a main() that returns; the app's last lines say how far it came.",
-			lastRunLog("--native", "--tail", "40"), citations))
+			in.runLog("--native", "--tail", "40"), citations))
 
 	case kind == "crash" || kind == "abort" || kind == "exit-nonzero":
 		switch {
@@ -147,7 +157,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 			layer, confidence = "unknown", "low"
 			rationale = "The process was ended by SIGKILL, which comes from outside it; no record says who sent it."
 			next = append(next, action("unknown", "Read the run's native logs and the runner's record for who sent the SIGKILL.",
-				lastRunLog("--native", "--tail", "40"), citations))
+				in.runLog("--native", "--tail", "40"), citations))
 		default:
 			layer = "app"
 			confidence = "low"
@@ -156,7 +166,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 			}
 			rationale = "Fault originated in application code or an uncaught app exception."
 			next = append(next, action("app", "Inspect the top application stack frame / exception reason and reproduce with native logs.",
-				lastRunLog("--native", "--tail", "40"), citations))
+				in.runLog("--native", "--tail", "40"), citations))
 		}
 
 	case kind == "ok":
@@ -170,7 +180,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 		next = append(next, action("unknown", "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.", deeper, citations))
 	}
 
-	if layer != "runtime" && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] > 0) {
+	if layer != "runtime" && in.loader == "" && (counts["enosys_syscall"] > 0 || counts["mach_xpc_miss"] > 0) {
 		var cites []string
 		for _, a := range ev.anomalies {
 			if k := a.Str("kind"); k == "enosys_syscall" || k == "mach_xpc_miss" {
@@ -188,7 +198,7 @@ func classifyHints(verdict *Obj, in *verdictInput, evidence []value) *Obj {
 
 	if se := in.unrecorded; se != nil {
 		// SEC-2595-delta D3: the stage line is the app-writable log's claim, listed as that (evidence_sources trust), never the layer
-		next = append(next, action("runtime", unrecordedText(se, in.reaps), lastRunLog("--native", "--grep", "bootstrap-stage"),
+		next = append(next, action("runtime", unrecordedText(se, in.reaps), in.runLog("--native", "--grep", "bootstrap-stage"),
 			[]string{fmt.Sprintf("%s:%d", se.file, se.line)}))
 	}
 

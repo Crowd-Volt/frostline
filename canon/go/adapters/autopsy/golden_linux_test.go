@@ -172,7 +172,9 @@ func runCase(t *testing.T, dir, name string) {
 	readJSON(t, filepath.Join(dir, "case.json"), &c)
 	state := filepath.Join(t.TempDir(), "state")
 	build(t, dir, &c, state)
-	want, err := domain.ParseObject(string(mustRead(t, filepath.Join(dir, "want.json"))))
+	// the recorded calls read the log of the phone's last run; since then a call names the run the answer is about
+	recorded := strings.ReplaceAll(string(mustRead(t, filepath.Join(dir, "want.json"))), " logs --run last ", " logs --run "+filepath.Base(c.Run)+" ")
+	want, err := domain.ParseObject(recorded)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -186,6 +186,14 @@ func TestALoneNumberIsTapsLabelAndTwoAreAPoint(t *testing.T) {
 
 // 12-16 onboarding agents: `frostline --version` off a terminal printed the whole JSON source offer. JSON is asked for by
 // name (--json before any --, or FROSTLINE_OUTPUT=json); stdout being no terminal does not ask for it.
+func TestAskedVerbose(t *testing.T) {
+	for line, want := range map[string]bool{"up X": false, "up X --verbose": true, "-v up X": true, "up X -- --verbose": false, "up -- -v": false} {
+		if got := AskedVerbose(strings.Fields(line)); got != want {
+			t.Errorf("%s: %v", line, got)
+		}
+	}
+}
+
 func TestAskedJSONIsNamedNotImplied(t *testing.T) {
 	env := func(mode string) func(string) string {
 		return func(key string) string {

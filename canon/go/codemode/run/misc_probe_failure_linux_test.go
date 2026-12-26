@@ -28,7 +28,7 @@ func TestANetProbeRefusalKeepsItsReason(t *testing.T) {
 		{map[string]any{"ok": false, "error": "tool-failed", "message": "read /home/someone/.cache/x: no such file"},
 			"net_probe failed (tool-failed)", ""},
 	} {
-		out := privateFailure("net_probe", map[string]any{"url": "https://api.test"}, c.res)
+		out := privateFailure("net_probe", map[string]any{"url": "https://api.test"}, c.res, false)
 		hint, _ := out["hint"].(string)
 		if out["message"] != c.message || hint != c.hint || out["next"] != nil || out["error"] != c.res["error"] {
 			t.Errorf("%v became %v", c.res, out)

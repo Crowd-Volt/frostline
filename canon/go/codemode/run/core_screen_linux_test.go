@@ -81,20 +81,22 @@ func TestBkScopedRepeatedReadsAndImageExhaustionNeverPersistAPNG(t *testing.T) {
 	var attached []any
 	for range 4 {
 		r := handled(t, b, `{"op": "look", "args": {"image": true}}`)
-		if got, has := r["image_attached"]; has {
-			attached = append(attached, got)
-		} else {
-			attached = append(attached, r["error"])
+		if r["ok"] != true {
+			t.Fatalf("a look with a picture: %s", runjson.Encode(r))
+		}
+		attached = append(attached, r["image_attached"])
+		if has(r, "image_reason") && r["image_reason"] != imagesSpent {
+			t.Fatalf("image_reason %v", r["image_reason"])
 		}
 	}
-	if !slices.Equal(attached, []any{true, true, true, "image-budget"}) {
+	if !slices.Equal(attached, []any{true, true, true, false}) {
 		t.Fatalf("attached %v", attached)
 	}
 	if r := handled(t, b, `{"op": "look"}`); r["ok"] != true {
 		t.Fatalf("a look past the image budget: %s", runjson.Encode(r))
 	}
 	made := caller.made()
-	if n := bkInline(t, made); n != 3 || len(made) != 24 {
+	if n := bkInline(t, made); n != 3 || len(made) != 25 {
 		t.Fatalf("%d calls, %d with a picture", len(made), n)
 	}
 	for _, argv := range made {

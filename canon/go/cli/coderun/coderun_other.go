@@ -11,7 +11,9 @@ import (
 )
 
 // Runner is `frostline run` where no run can start: Code Mode runs on the Frostline machine.
-type Runner struct{}
+type Runner struct {
+	Console func(ctx context.Context, device string) string // no run asks it
+}
 
 // NewRunner is a runner that refuses every run here.
 func NewRunner(string, string, Front, []string, int, bool) *Runner { return &Runner{} }

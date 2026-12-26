@@ -1809,6 +1809,13 @@ class LogsArgs:
         help='a Python regular expression (a|b for "a or b"). With --run the whole file is searched and the answer '
         "says how many lines matched (matches) and how many it does not show (not_shown)",
     )
+    source: str | None = flag(
+        None,
+        "--source",
+        group="source",
+        choices=("js", "native", "app-stdout"),
+        help="which log, by the name a script gives it: the same as --js, --native or --app-stdout",
+    )
 
 
 LOGS = Command[LogsArgs, Host, Result](

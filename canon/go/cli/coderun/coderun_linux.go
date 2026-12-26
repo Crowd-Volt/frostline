@@ -38,6 +38,7 @@ import (
 type Runner struct {
 	Front   run.Front
 	Devices func(ctx context.Context, exec *run.Exec) int
+	Console func(ctx context.Context, device string) string // run.Env.Console
 	pool    *run.Pool
 	checked *run.Checked
 	// prepareCheck starts the session's warm type checker and stopCheck ends it; nil without one.
@@ -312,7 +313,7 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 		sessionID = id
 	}
 	env := &run.Env{Exec: exec, State: state, Kit: r.Kit, Front: r.Self, Session: sessionID, Policy: run.PolicyFile, Checked: r.checked,
-		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession}
+		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession, Console: r.Console}
 	maxCalls := 0
 	if share, given := r.Lookup(each.CallsEnv); given {
 		maxCalls, _ = strconv.Atoi(share)

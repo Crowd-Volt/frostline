@@ -174,7 +174,7 @@ Example: d.expect({visible: ["About", "Keyboard"]})
 d.logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs
 ```
 
-Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read.
+Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read. grep is a text the line holds, or with | or .* in it a pattern. For an app whose console has a log of its own, `lines` are its warnings and errors and `console` is what it printed with console.log.
 Example: d.logs({source: "native", grep: "error", tail: 20})
 
 ### `d.autopsy`

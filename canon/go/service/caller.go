@@ -21,6 +21,8 @@ type Caller struct {
 	launched func(device, caller, run string) error
 	// release ends every agent session's ended claim of a device a person's call wrote (Server.release).
 	release func(device string) error
+	// shell says that the call's process is one the agent of Session started from its own shell (Server.fromShell), set by serveCall.
+	shell func() bool
 	// joins is the launch token of the claim a fork made of the device its lent up launches (JoinClaim): that up's claim is the
 	// fork's, one launch, not a second launch of the device by the session (session.ErrLaunching).
 	joins string
@@ -58,12 +60,17 @@ func (c *Caller) Foreign(owner string) bool {
 
 // Holds says whether an agent's call lists device as its session's (DESIGN-multidev 4a.6), with its role ("session", "started")
 // and what ends it: an agent session lists only its own devices, and a run of no session only those no session owns. Every
-// device is held, with no role, for a call that is not an agent's.
+// device is held, with no role, for a call that is not an agent's. A script the agent's own shell runs lists both: its session's
+// devices, and those no session owns, as before the core knew whose shell it is.
 func (c *Caller) Holds(device string) (role, ends string, mine bool) {
 	if !c.RunOwnerOnly || c.holding == nil {
 		return "", "", true
 	}
-	return c.holding(device, c.Session)
+	role, ends, mine = c.holding(device, c.Session)
+	if !mine && c.FromShell() {
+		_, _, mine = c.holding(device, "")
+	}
+	return role, ends, mine
 }
 
 // Owns says whether device is the call's own agent session's, its own or one that it started; known is false for a call that carries no
@@ -92,6 +99,17 @@ func (c *Caller) SetCustody(holding func(device, caller string) (role, ends stri
 	launched func(device, caller, run string) error, release func(device string) error) {
 	c.holding, c.claim, c.launched, c.release = holding, claim, launched, release
 }
+
+// SetShell gives c the question whether its process is of its session's agent's own shell (serveCall gives Server.fromShell).
+func (c *Caller) SetShell(shell func() bool) { c.shell = shell }
+
+// FromShell says that the call comes from a shell of the agent whose session it carries, by the kernel's word on its process
+// (session.Store.ShellOf), never by what its environment says.
+func (c *Caller) FromShell() bool { return c.Session != "" && c.shell != nil && c.shell() }
+
+// Claims says whether what the call starts is its agent session's: an agent's call (RunOwnerOnly) that carries a session, and any
+// command of that agent's own shell.
+func (c *Caller) Claims() bool { return c.Session != "" && (c.RunOwnerOnly || c.FromShell()) }
 
 // SetUse gives c the marking of the sessions a launch starts something of (serveCall gives Server.markUsed; a handler's test its own).
 func (c *Caller) SetUse(used func(device, caller string) error) { c.used = used }
@@ -162,18 +180,21 @@ func (c *Caller) LeaveCustody() { c.claim, c.launched = nil, nil }
 // failed, whose claim is dropped so the name is not held (REVIEW-2017 K1, K2). A failure to record is said, never fatal to the
 // launch: the claim then lapses after its launch window.
 func (c *Caller) Launched(device, run string) error {
-	if !c.RunOwnerOnly || c.Session == "" || c.launched == nil { // "" is the session started without --device (custody.go bookName)
+	if !c.Claims() || c.launched == nil { // "" is the session started without --device (custody.go bookName)
 		return nil
 	}
 	return c.launched(device, c.Session, run)
 }
 
 // ClaimStarted makes device its session's before an agent's call starts it (DESIGN-multidev 4a.1): the session owns it from now
-// on and its end stops it. It answers the claim's launch token, which the launch writes into its run's record ("" for none:
+// on and its end stops it; one that the agent's own shell starts stays up after it (session.EndsDown). It answers the claim's launch token, which the launch writes into its run's record ("" for none:
 // session.Store.ClaimStarted), and nil for a call that is not an agent session's; the custody refusal when another session owns
 // the device, and a session failure when the record could not take it. FOUND says the device already held saved app data.
 func (c *Caller) ClaimStarted(device string, found bool) (string, *Failure) {
 	started := &session.Started{Name: device, Ends: session.EndsSession, Found: found, Launch: c.joins}
+	if c.FromShell() {
+		started.Ends = session.EndsDown
+	}
 	if f := c.Claim(started); f != nil {
 		return "", f
 	}
@@ -187,7 +208,7 @@ func (c *Caller) Claim(started *session.Started) *Failure {
 	if f := c.MarkUsed(device); f != nil {
 		return f
 	}
-	if !c.RunOwnerOnly || c.Session == "" || c.claim == nil { // "" is the session started without --device (custody.go bookName)
+	if !c.Claims() || c.claim == nil { // "" is the session started without --device (custody.go bookName)
 		return nil
 	}
 	if err := c.claim(c.Session, started); errors.Is(err, session.ErrOwned) {

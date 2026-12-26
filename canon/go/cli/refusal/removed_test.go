@@ -30,6 +30,8 @@ func TestOldNamesRewriteTheCallersCommand(t *testing.T) {
 		{[]string{"find", "Done"}, "frostline wait Done --timeout 0", ""},
 		{[]string{"find", "Done", "--wait", "3"}, "frostline wait Done --timeout 3", ""},
 		{[]string{"screenshot", "x.png", "--native"}, "frostline look --out x.png --scale native", ""},
+		{[]string{"screenshot", "--native", "--out", "x.png"}, "frostline look --scale native --out x.png", ""}, // the new flag on the old name
+		{[]string{"screenshot", "--out=x.png"}, "frostline look --out x.png", ""},
 		{[]string{"ui-tree", "--all"}, "frostline look --raw", ""},
 		{[]string{"screenshot", "x.png", "--native", "--alpha"}, "frostline look --help", ""}, // --alpha has no successor: next is the help, dropped names it
 		{[]string{"stats", "--seconds", "5"}, "frostline frame stats --seconds 5", ""},

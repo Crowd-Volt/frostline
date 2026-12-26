@@ -300,6 +300,8 @@ func hostReadHelper(file, function string) bool {
 		"session/keeper.go:dropEndedMarks",                               // host: lists the caller's own session store (names only)
 		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
 		"session/proc_linux.go:pidNamespace",                             // host: a numeric /proc path of the caller's own process
+		"session/proc_linux.go:statFields",                               // host: /proc/PID/stat, by number: who started a command, and when
+		"session/proc_linux.go:readProcess",                              // host: a process's /proc/PID/cmdline and fd/0, by number, only compared (is it a shell, does a terminal stand before it)
 		"session/store.go:open",                                          // host: opens a record of the account's own session store (readRecord)
 		"session/store.go:lockFile",                                      // host: a lock in the account's own session store
 		"session/store.go:list",                                          // host: lists the account's own session store and its scopes folder (names only; readIn opens each)
@@ -344,6 +346,9 @@ func hostReadHelper(file, function string) bool {
 		"codemode/run/admission_linux.go:readHolder",                     // host: a run's small holder record in the caller's run state folder
 		"codemode/run/admission_linux.go:writeRecord",                    // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
 		"codemode/run/broker_generic_linux.go:writtenStamp",              // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
+		"codemode/run/broker_console_linux.go:readConsole",               // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
+		"codemode/run/broker_picture_linux.go:writePicture",              // host: creates a picture's file in the session's own area, O_EXCL 0600
+		"codemode/run/broker_picture_linux.go:dropPictures",              // host: lists the session's own pictures folder (names only), to keep the newest
 		"codemode/run/broker_record_linux.go:ownerSpec",                  // host: /proc/self/stat of this process, for the recorder's --owner start time
 		"codemode/run/results_linux.go:AppendJournal",                    // host: the caller's own usage journal, O_APPEND|O_NOFOLLOW 0600
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store

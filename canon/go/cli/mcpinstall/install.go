@@ -85,7 +85,7 @@ type change struct {
 
 type agent struct {
 	edit   func([]byte, *entry) (change, error)
-	skill  *file // Claude Code also gets the agent skill
+	skill  *file // where it reads the agent skill; Cursor reads none
 	name   string
 	title  string
 	table  string // what the diff's hunk is about
@@ -97,7 +97,8 @@ type agent struct {
 //
 //   - Claude Code, user scope: .claude.json in CLAUDE_CONFIG_DIR, else in HOME; the older .config.json in its config folder
 //     wins when it exists (checked against claude 2.1.332).
-//   - Codex: config.toml in CODEX_HOME, else ~/.codex (checked against codex-cli 0.172.0).
+//   - Codex: config.toml in CODEX_HOME, else ~/.codex, and skills/NAME/SKILL.md there (checked against codex-cli 0.172.0 and,
+//     for the skill, 0.177.4).
 //   - Cursor, editor and CLI: ~/.cursor/mcp.json (cursor.com/docs/context/mcp).
 func agents(getenv func(string) string) ([]agent, error) {
 	home := getenv("HOME")
@@ -136,7 +137,7 @@ func agents(getenv func(string) string) ([]agent, error) {
 			skill: &file{folder: claudeDir, name: skillName},
 			here:  exists(claudeDir) || exists(claude.path())},
 		{name: "codex", title: "Codex", table: codexTable + "." + serverName, edit: editTOML,
-			config: file{folder: codexDir, name: "config.toml"}, here: exists(codexDir)},
+			config: file{folder: codexDir, name: "config.toml"}, skill: &file{folder: codexDir, name: skillName}, here: exists(codexDir)},
 		{name: "cursor", title: "Cursor", table: serversKey + "." + serverName, edit: editJSON,
 			config: file{folder: cursorDir, name: "mcp.json"}, here: exists(cursorDir)},
 	}, nil
@@ -577,8 +578,41 @@ func (r *result) line(home string, dryRun bool) string {
 	return label + ": " + what + " (" + path + ")\n"
 }
 
+// whoHas says which agent has what after the install: the tools and the skill, or the tools alone.
+func whoHas(results []result) string {
+	var both, tools []string
+	for i := range results {
+		if results[i].Kind != "config" {
+			continue
+		}
+		if i+1 < len(results) && results[i+1].Kind == "skill" && results[i+1].Change != "skipped" {
+			both = append(both, results[i].title)
+		} else {
+			tools = append(tools, results[i].title)
+		}
+	}
+	var said []string
+	for _, group := range []struct {
+		what  string
+		names []string
+	}{{"Frostline's tools and skill", both}, {"the tools only", tools}} {
+		if n := len(group.names); n > 0 {
+			names, have := strings.Join(group.names, ", "), " has "
+			if n > 1 {
+				names, have = strings.Join(group.names[:n-1], ", ")+" and "+group.names[n-1], " have "
+			}
+			said = append(said, names+have+group.what)
+		}
+	}
+	return strings.Join(said, "; ")
+}
+
 func (m *Machine) report(results []result, o options, changes bool) error {
 	dryRun := o.dryRun
+	message := whoHas(results)
+	if dryRun {
+		message = "" // nobody has anything yet
+	}
 	step := nextstep.Words("restart the agent, or reload its MCP servers; it then has Frostline's execute and search")
 	switch {
 	case !changes:
@@ -594,13 +628,14 @@ func (m *Machine) report(results []result, o options, changes bool) error {
 		enc.SetEscapeHTML(false)
 		if err := enc.Encode(struct {
 			Command string `json:"cmd"`
+			Message string `json:"message,omitempty"`
 			Context string `json:"context"`
 			Device  string `json:"device,omitempty"`
 			nextstep.Said
 			Files  []result `json:"files"`
 			DryRun bool     `json:"dry_run"`
 			OK     bool     `json:"ok"`
-		}{"mcp install", m.Context, m.Device, next, results, dryRun, true}); err != nil {
+		}{"mcp install", message, m.Context, m.Device, next, results, dryRun, true}); err != nil {
 			return fmt.Errorf("print the result: %w", err)
 		}
 		return nil
@@ -621,6 +656,9 @@ func (m *Machine) report(results []result, o options, changes bool) error {
 	}
 	if changes && !dryRun {
 		next = nextstep.Words("restart the agents; they then have Frostline's tools").Said("")
+	}
+	if message != "" {
+		out.WriteString(message + ".\n")
 	}
 	out.WriteString(strings.Join(next.Lines(), "\n") + "\n")
 	if _, err := io.WriteString(m.Out, out.String()); err != nil {

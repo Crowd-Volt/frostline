@@ -102,8 +102,8 @@ func (r *Runner) callApp(ctx context.Context, args map[string]any) *codemode.Rec
 }
 
 // addReplyFields are what an add's answer keeps (service/verbs/lifecycle/add.go row and kept): the app, and whether the build
-// was kept as it is (unchanged) or older copies replaced. The registry path and everything else stay out.
-var addReplyFields = []string{"ok", "name", "display", "bundle_id", "version", "unchanged", "older_copies"}
+// was kept as it is (unchanged) or older copies replaced; starts and why when its first launch failed. The registry path and everything else stay out.
+var addReplyFields = []string{"ok", "starts", "why", "name", "display", "bundle_id", "version", "unchanged", "older_copies"}
 
 // addReply is the agent's view of what the front answered: a small whitelist on success with the launch in words (it is a call of a script,
 // and the command for it would start the app on the person's own device), and on failure
@@ -124,7 +124,7 @@ func addReply(answer *codemode.Record) *codemode.Record {
 			out.SetRecord(key, answer.Get(key))
 		}
 	}
-	if name := answer.Text("name"); name != "" {
+	if name := answer.Text("name"); name != "" && !answer.Has("starts") { // one that does not start says why instead
 		quoted, _ := json.Marshal(name)
 		up := "d.up(" + string(quoted) + ")"
 		sayNext(out, nextstep.Words(up+" in a script starts it; a device that is up keeps the build it runs until d.down(); "+up))

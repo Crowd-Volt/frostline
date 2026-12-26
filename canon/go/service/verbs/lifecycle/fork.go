@@ -212,6 +212,9 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 			nextstep.Words("fork a device this session started: d.fork()")), nil
 	}
 	ends := agentsession.EndsSession
+	if c.FromShell() {
+		ends = agentsession.EndsDown
+	}
 	if args.Ends != nil {
 		ends = *args.Ends
 	}
@@ -246,7 +249,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refuseLaunch(c, "fork", started, cliFail("busy", "device "+name+" is starting or running: a fork needs a device that is stopped", nil)), nil
 	}
 	claim := &agentsession.Started{Name: name, Ends: ends, Parent: parent, Script: run}
-	if failed := c.Claim(claim); failed != nil {
+	if failed := c.Claim(claim); failed != nil && (c.RunOwnerOnly || !c.FromShell()) { // as up (claimStarted): a plain command forks unclaimed
 		return h.refuseLaunch(c, "fork", started, failed), nil
 	}
 	// the lent up's claim is this one: one launch
@@ -437,10 +440,10 @@ func (h *Fork) busy(ctx context.Context, device string) bool {
 
 // mayFork says whether the caller may copy parent: an agent session only its own device (its a-ID, or one its runs started whose
 // run is still the device's newest: a later up under the name, a person's, is not the session's, REVIEW-2028b G1); a script of
-// no session only a device no session owns; a person any device of the account.
+// no session only a device no session owns; one that the agent's own shell runs, both; a person any device of the account.
 func (h *Fork) mayFork(c *service.Request, parent string) bool {
 	role, _, mine := c.Holds(parent)
-	if c.RunOwnerOnly && c.Session != "" {
+	if c.RunOwnerOnly && c.Session != "" && !c.FromShell() {
 		return role != ""
 	}
 	return mine

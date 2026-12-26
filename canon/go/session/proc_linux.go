@@ -29,23 +29,66 @@ func pidNamespace(pid int) string {
 
 // processStat reads a process's state letter and start time (clock ticks since boot) from /proc.
 func processStat(pid int) (string, int64, bool) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") // #nosec G304 -- a numeric /proc path
-	if err != nil {
-		return "", 0, false
-	}
-	end := bytes.LastIndexByte(data, ')')
-	if end < 0 {
-		return "", 0, false
-	}
-	fields := strings.Fields(string(data[end+1:]))
-	if len(fields) < 20 {
-		return "", 0, false
-	}
-	started, err := strconv.ParseInt(fields[19], 10, 64)
-	if err != nil {
+	_, fields, started, ok := statFields(pid)
+	if !ok {
 		return "", 0, false
 	}
 	return fields[0], started, true
+}
+
+// statFields are a process's name, the fields of its /proc stat line after the name (its state first) and its start time.
+func statFields(pid int) (comm string, fields []string, started int64, ok bool) {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat") // #nosec G304 -- a numeric /proc path
+	if err != nil {
+		return "", nil, 0, false
+	}
+	begin, end := bytes.IndexByte(data, '('), bytes.LastIndexByte(data, ')')
+	if begin < 0 || end < begin {
+		return "", nil, 0, false
+	}
+	fields = strings.Fields(string(data[end+1:]))
+	if len(fields) < 20 {
+		return "", nil, 0, false
+	}
+	started, err = strconv.ParseInt(fields[19], 10, 64)
+	return string(data[begin+1 : end]), fields, started, err == nil
+}
+
+// readProcess reads what ShellOf asks of one process; a zombie is gone.
+func readProcess(pid int) (process, bool) {
+	comm, fields, started, ok := statFields(pid)
+	if !ok || fields[0] == "Z" || fields[0] == "X" {
+		return process{}, false
+	}
+	p := process{comm: comm, pid: pid, started: started}
+	for i, number := range []*int{1: &p.parent, 3: &p.leader, 4: &p.tty} {
+		if number == nil {
+			continue
+		}
+		var err error
+		if *number, err = strconv.Atoi(fields[i]); err != nil {
+			return process{}, false
+		}
+	}
+	at := "/proc/" + strconv.Itoa(pid)
+	var owner unix.Stat_t
+	words, err := os.ReadFile(at + "/cmdline") // #nosec G304 -- a numeric /proc path
+	if err != nil || unix.Stat(at, &owner) != nil {
+		return process{}, false
+	}
+	p.uid, p.argv = int(owner.Uid), strings.Split(strings.TrimRight(string(words), "\x00"), "\x00")
+	if stdin, err := os.Readlink(at + "/fd/0"); err == nil {
+		p.piped = !strings.HasPrefix(stdin, "/dev/pts/") && !strings.HasPrefix(stdin, "/dev/tty")
+	}
+	if again, ok := startOf(pid); !ok || again != started { // the reads above were of this process
+		return process{}, false
+	}
+	return p, true
+}
+
+func startOf(pid int) (int64, bool) {
+	_, _, started, ok := statFields(pid)
+	return started, ok
 }
 
 // watcher is what the keeper waits on: the sessions folder (a record written or removed: a reconnect, keep or end) and, while

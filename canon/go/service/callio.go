@@ -10,7 +10,8 @@ import (
 	"frostline/api/wire"
 )
 
-var errFileSlot = errors.New("invalid input descriptor slot for this command")
+// errFileSlot is a file or folder that the command does not take. The client refuses what a person can type in its own words first.
+var errFileSlot = errors.New("this command does not take the file or folder that was sent with it")
 
 // errTwoApps is a launch that names its app twice.
 var errTwoApps = errors.New("name the app once: pass NAME or --app PATH, not both; nothing ran")

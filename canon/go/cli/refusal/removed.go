@@ -241,7 +241,7 @@ func rewrite(rw *rewriting, args []string) ([]string, []string) {
 			continue
 		}
 		flag, value, inline := strings.Cut(token, "=")
-		takes := slices.Contains(rw.Valued, flag)
+		takes := slices.Contains(rw.Valued, flag) || slices.Contains(rw.Pos, flag) // a flag that a word becomes now has a value: `screenshot --out FILE`
 		if takes && !inline && i+1 < len(args) {
 			value, inline = args[i+1], true
 			i++

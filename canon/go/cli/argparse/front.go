@@ -19,6 +19,14 @@ func (o Options) AskedJSON(argv []string) bool {
 	return o.JSONSet || at >= 0 && (dashes < 0 || at < dashes)
 }
 
+// AskedVerbose reports whether the call asks for every field of its answer (--verbose, -v).
+func AskedVerbose(argv []string) bool {
+	if dashes := slices.Index(argv, "--"); dashes >= 0 {
+		argv = argv[:dashes]
+	}
+	return slices.Contains(argv, "--verbose") || slices.Contains(argv, "-v")
+}
+
 // JSONOutput reports whether a front answers in JSON: as FROSTLINE_OUTPUT (mode) says, else whenever stdout is not a terminal.
 func JSONOutput(stdoutTTY bool, mode string) bool {
 	switch strings.ToLower(mode) {

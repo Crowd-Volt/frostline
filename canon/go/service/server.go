@@ -152,6 +152,9 @@ type Config struct {
 	// AgentSessions is the account's agent session book: which session owns a device (custody.go). Without it a Code Mode call is
 	// checked by the a-ID name alone.
 	AgentSessions AgentSessions
+	// ShellOf is the agent session whose agent started a process from a shell of its own, nil for none (session.Store.ShellOf). Without
+	// it no call is known to come from one.
+	ShellOf func(pid int) *session.Record
 	// Private is the account's book of private devices, which the custody check asks at every call (custody.go); nil: a core that
 	// keeps none.
 	Private *private.Book
@@ -749,6 +752,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	made := NewCaller(p, w.Origin, w.RunOwnerOnly, w.Pinned, w.Session) // the caller of this call, made once, here
 	made.SetCustody(s.holding, s.claim, s.launched, s.release)
 	made.SetUse(s.markUsed)
+	made.SetShell(s.fromShell(p.PID, w.Session))
 	made.SetKey(s.cfg.Private, w.DeviceKey)
 	w.DeviceKey = "" // from here on only the custody check's own words hold it
 	made.SetShare(func() Limit { return s.callShare(p.UID) })

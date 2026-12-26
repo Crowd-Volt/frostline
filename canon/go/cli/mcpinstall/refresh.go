@@ -86,11 +86,8 @@ func skillCopies(getenv func(string) string) ([]file, error) {
 	}
 	var copies []file
 	for _, a := range all {
-		switch {
-		case a.skill != nil:
+		if a.skill != nil {
 			copies = append(copies, *a.skill)
-		case a.name == "codex":
-			copies = append(copies, file{folder: a.config.folder, name: skillName})
 		}
 	}
 	home := getenv("HOME")

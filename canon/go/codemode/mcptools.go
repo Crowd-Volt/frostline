@@ -53,7 +53,8 @@ func (s *Surface) mcpTools() []*value {
 		field("file", obj(field("type", str("string")), field("description", str("Instead of script: a check file on your machine "+
 			"(.ts, .js, or a .yaml Maestro flow). Its text is sent, up to 64 KiB. Save checks this way so the file you ran is the "+
 			"check CI runs. The app under test is already running in a saved check.")))),
-		field("lang", obj(field("type", str("string")), field("enum", strs([]string{"js", "ts"})), field("default", str("js")))),
+		field("lang", obj(field("type", str("string")), field("enum", strs([]string{"js", "ts"})),
+			field("description", str("Not needed: types are recognised. ts for a script with types under // @ts-nocheck")))),
 		field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device.")))),
 		field("timeout", obj(field("type", str("number")), field("description", str(timeoutDescription)), field("minimum", num("0.5")), field("maximum", num("600.0")))),
 		field("wait", obj(field("type", str("number")), field("minimum", num("0")), field("maximum", num("600.0")))),
@@ -64,6 +65,7 @@ func (s *Surface) mcpTools() []*value {
 		field("namespace", obj(field("type", str("string")), field("enum", strs(s.Namespaces())))),
 		field("limit", obj(field("type", str("integer")), field("minimum", num("1")), field("maximum", num("50")))),
 		field("offset", obj(field("type", str("integer")), field("minimum", num("0")))),
+		field("verbose", obj(field("type", str("boolean")), field("description", str("Every method whole, not only the best match")))),
 	)
 	return []*value{
 		obj(field("name", str(ToolExecute)), field("description", str(s.ExecuteDescription())), field("inputSchema", execute)),

@@ -376,19 +376,20 @@ func TestAKilledRunnersSessionIsEndedAfterItsTeardown(t *testing.T) {
 // session holds may refill as before.
 func TestADownLeavesNoStandbyOnAnAgentsDevice(t *testing.T) {
 	for _, c := range []struct {
-		why          string
+		why, device  string
 		agent, owned bool
 		refill       bool
 	}{
-		{"a person's down of a device no agent session holds", false, false, true},
-		{"an agent's down", true, false, false},
-		{"a person's down of a device an agent session holds", false, true, false},
+		{"a person's down of a device no agent session holds", "d1", false, false, true},
+		{"an agent's down", "d1", true, false, false},
+		{"a person's down of a device an agent session holds", "d1", false, true, false},
+		{"a plain down of a session's own device, as its agent's shell types it", "a-7d2f0c1e", false, false, false},
 	} {
 		t.Run(c.why, func(t *testing.T) {
-			h := newDown(t, map[string]string{"d1": liveDoc})
+			h := newDown(t, map[string]string{c.device: liveDoc})
 			var out bytes.Buffer
 			req := &service.Request{Caller: service.Caller{Principal: member, RunOwnerOnly: c.agent, Session: map[bool]string{true: "sessa"}[c.agent]},
-				Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: "d1"}
+				Stdout: &out, Output: wire.OutputJSON, Args: downArgs(t, `{}`), Device: wire.DeviceID(c.device)}
 			req.SetCustody(func(string, string) (string, string, bool) { return "", "", !c.owned }, nil, nil, nil)
 			if _, err := h.down().Handle(t.Context(), req); err != nil {
 				t.Fatal(err)

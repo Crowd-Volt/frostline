@@ -917,6 +917,7 @@ var mayEnd = map[string]string{
 	"service/verbs/lifecycle/up.go:wrongApp":                "this up started the phone, with another app on it",
 	"service/verbs/lifecycle/privatedevice.go:openAfterAll": "this up started the phone, and it is not private",
 	"service/verbs/lifecycle/privatedevice.go:endPrivate":   "only for a device whose session is over: what it left running",
+	"cli/answer/answer.go:shorten":                          "only for a phone that this up started, or that `status` calls the caller's own",
 	"cli/rn/line.go:refusal":                                "only for a phone that `status` calls the caller's own",
 	"cli/rn/session.go:fail":                                "this rn up started the phone",
 	"cli/rn/session.go:hold":                                "this rn up started the session",

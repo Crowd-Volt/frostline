@@ -10,7 +10,7 @@
 // Limits. A script stops after 300 s of host time by default: pass --timeout N to frostline run, or timeout to execute, up to 600 s. A run that runs out of time fails with error timeout, and its message gives the timeout it had. A run makes at most 2000 calls.
 // Settling. An action returns when it took effect; the next look or action waits for the screen to settle; settle: true to wait inside the call. d.tap, d.type, d.swipe and d.key answer at the input's first effect (settled: false, first_effect_ms), and the screen settles in the background; the next d.look, d.tap, d.wait or other call on that device waits for it, and its reply carries the previous input's effect as previous_input (cmd, settled, settle_ms, effect.navigated, effect.screen_changed, effect.covered). So the screen is never read or tapped while it moves, and the settle overlaps with your own time between calls. Pass settle: true to wait in the call and get effect in its reply, or expect to check the screen in the call. A tap that is not followed by a read in the same script never says whether it did anything: read the next call's previous_input, or pass settle: true.
 // Typing. d.type types key by key by default only when the text is lower-case letters, digits, spaces and -; its time grows with the length of the text. Any other text (capitals, punctuation, emoji, accents) is set in one step through via: "text". For a masked or formatted field (a password, an e-mail address, a phone number with brackets) pass via: "hid" to type it key by key.
-// Images. d.look({ image: true }) and d.record with a target attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.record still returns its measurements.
+// Images. d.look({ image: true }) and d.record with a target attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.record still returns its measurements. A run attaches at most three; a fourth look answers without its picture and says so in image_reason. image_path is the attached picture as a file, to show a person.
 type DeviceName = string;
 type EventName = "alert" | "screen" | "log" | "crash";
 type EventHandler = (e: FrostlineEvent) => void;
@@ -48,12 +48,12 @@ interface FrostlineRecord extends FrostlineResult {
     image: { w: number; h: number; pixel_scale: number; claude_tokens: number };
     motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };
     ended_where_expected: boolean | null };
-  image_attached?: boolean; image_reason?: string;
+  image_attached?: boolean; image_path?: string; image_reason?: string;
 }
 type FrostlineLogSource = "js" | "native" | "app-stdout";
 interface FrostlineJsLog { message: string; kind?: string; level?: string }
 interface FrostlineRefusedPort { port: number; protocol: string; message: string; next: string }
-type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: "js"; lines: FrostlineJsLog[] } | { source: "native" | "app-stdout"; lines: string[] });
+type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: "js"; lines: FrostlineJsLog[]; console?: { level: string; message: string }[]; console_log?: string } | { source: "native" | "app-stdout"; lines: string[] });
 interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
 interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
@@ -62,7 +62,7 @@ interface FrostlineGroupFailure { ok: false; error: string; message: string; nex
 interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; next?: string; hint?: string; or?: string[]; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
-interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
 interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
 interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
 interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
@@ -183,7 +183,7 @@ interface FrostlineDevice {
   wait(options: { still: true; ms?: number; or_after?: number; timeout?: number; whole?: boolean; region?: string[]; ignore?: string[] }): FrostlineWait;
   /** Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. gone fails when a part of the app was not read (it answered too slowly, or the screen is too big), because the label may be there; allowUnread accepts that. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. pixel: a colour test for screens without labels, "X,Y=RRGGBB" or "X,Y,W,H=RRGGBB@P" (~T tolerance, != for is not). */
   expect(options: { visible?: string | string[]; gone?: string | string[]; allowUnread?: boolean; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number; pixel?: string[] }): FrostlineAction;
-  /** Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read. */
+  /** Read a bounded, redacted window of device logs. sinceLast reads only the lines after this script's last read. grep is a text the line holds, or with | or .* in it a pattern. For an app whose console has a log of its own, `lines` are its warnings and errors and `console` is what it printed with console.log. */
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs;
   /** Summarize the last device failure with redacted diagnostics. */
   autopsy(): FrostlineAutopsy;
@@ -591,9 +591,9 @@ interface FrostlineDeviceGroup {
 }
 
 type FrostlineNamespace = "frame" | "net" | "state" | "device" | "test" | "artifacts" | "app" | "run";
-interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
+interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number; /** every method whole, not only the best match */ verbose?: boolean }
 interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
-interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
+interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null; note?: string }
 declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;
 
 interface FrostlineSelection<T> extends ReadonlyArray<T> { readonly items: T[]; readonly total: number; readonly omitted: number; readonly complete: boolean }

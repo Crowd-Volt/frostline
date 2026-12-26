@@ -358,7 +358,7 @@ func TestSixElementsAreRefusedBeforeTheTake(t *testing.T) {
 	}
 }
 
-func TestRecordPermissionAndFourthImageAreCheckedBeforeStart(t *testing.T) {
+func TestRecordPermissionIsCheckedBeforeStartAndAFourthImageDoesNotStopIt(t *testing.T) {
 	caller := &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{"ok": true} }}
 	request := `{"op": "record", "args": {"action": "start", "target": "Card"}}`
 	installOnly, err := NewBroker(&BrokerOptions{Caller: caller, RunID: "rec", Device: "fake", CaptureImages: true, State: t.TempDir(),
@@ -374,14 +374,14 @@ func TestRecordPermissionAndFourthImageAreCheckedBeforeStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if !b.captureImage(base64.StdEncoding.EncodeToString(mcpPNG(t, 2, 2, []byte{1, 2, 3, 255})), "", maxRunImageBytes) {
+		if !b.captureImage(nil, base64.StdEncoding.EncodeToString(mcpPNG(t, 2, 2, []byte{1, 2, 3, 255})), "", maxRunImageBytes) {
 			t.Fatal("the budget's images were not taken")
 		}
 	}
-	if out := mcpHandle(t, b, request); out["error"] != "image-budget" {
-		t.Fatalf("a fourth image: %v", out)
-	}
 	if len(caller.made()) != 0 {
 		t.Fatalf("calls %q", caller.made())
+	}
+	if out := mcpHandle(t, b, request); out["error"] == "image-budget" || len(caller.made()) == 0 {
+		t.Fatalf("a recording after three pictures: %v, calls %q", out, caller.made())
 	}
 }

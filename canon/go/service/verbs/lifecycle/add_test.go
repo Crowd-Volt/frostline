@@ -332,6 +332,36 @@ func TestAWarmUpIsAskedForUnlessSkippedAndItsFailureIsNotTheAddsFailure(t *testi
 	}
 }
 
+// An app that was added and then died at its first start: a reader of the answer's beginning knows it, by its words and not by a
+// field inside `warm`. The add itself went well, so ok and the exit stay.
+func TestAnAppThatDoesNotStartSaysSoFirst(t *testing.T) {
+	const why = "app exited before first UI: dyld: Library not loaded: @rpath/GreensKit.framework/GreensKit"
+	h := &addHarness{store: &fakeStore{}, warmOut: map[string]json.RawMessage{"warm": json.RawMessage(
+		`{"ok":false,"error":"launch-failed","message":"` + why + `. The warm-up session has ended.","run":"/state/runs/r-1","seconds":9}`)}}
+	reply, out, _ := h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputJSON)
+	if head := `{"ok":true,"starts":false,"why":"` + why + `","next":"frostline autopsy --run r-1",`; reply.Code != 0 || !strings.HasPrefix(out, head) {
+		t.Fatalf("exit %d, the answer begins %.240s", reply.Code, out)
+	}
+	if o := decode(t, out); o["name"] != "alice/Probe" && o["name"] != "Probe" || o["warm"] == nil || o["cmd"] != "app add" {
+		t.Fatalf("the app's own facts are gone: %v", o)
+	}
+	_, out, _ = h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputHuman)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if !strings.HasPrefix(lines[0], "! Added ") || lines[1] != "  It does not start: "+why || lines[2] != "  Next:  frostline autopsy --run r-1" || strings.Contains(out, "Launch it") {
+		t.Fatalf("lines:\n%s", out)
+	}
+	for name, warm := range map[string]string{
+		"no phone was free": `{"ok":false,"error":"busy","message":"every device is in use"}`,
+		"it was skipped":    `{"skipped":"another app is running"}`,
+		"it started":        `{"ok":true,"seconds":9}`,
+	} {
+		h.warmOut["warm"] = json.RawMessage(warm)
+		if _, out, _ := h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputJSON); strings.Contains(out, `"starts"`) {
+			t.Errorf("%s: %s", name, out)
+		}
+	}
+}
+
 func TestARefusedBundleIsTheCallersToFixAndNothingStaysStaged(t *testing.T) {
 	h := &addHarness{store: &fakeStore{installErr: &ports.AppError{Class: "usage", What: "NoExec.app doesn't look like a complete app.", Why: "Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside."}}}
 	reply, out, errOut := h.call(t, member, `{"source":"/x/NoExec.app","name":"X"}`, wire.OutputJSON)

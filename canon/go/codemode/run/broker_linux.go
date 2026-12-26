@@ -50,6 +50,8 @@ const (
 	maxKeptFailures   = 64
 	clockMinInterval  = 500 * time.Microsecond
 	noImageChannel    = "no-image-channel"
+	imagesSpent       = "one execute carries three pictures and their places are taken: look again in the next execute for this one"
+	imageInFile       = "one execute carries three pictures: this one is in the file image_path"
 	custodyProbeS     = 15.0
 	waitForS          = 300.0
 	waitForSpareS     = 5.0
@@ -82,6 +84,8 @@ type BrokerOptions struct {
 	Session    string // the agent session the run acts for
 	Front      string // the kit's front, for _each
 	Kit        string // the kit folder, for search()
+	// Console is the file with what a device's app prints with console.log (rn.Env.ConsoleLog), "" for none; nil: not asked.
+	Console func(ctx context.Context, device string) string
 	// Environ is the run's environment, which `_each` starts with (its session and markers), never this process's.
 	Environ       []string
 	Timeout       float64
@@ -112,6 +116,7 @@ type Broker struct {
 	firstFailure runjson.Object
 	uncaught     runjson.Object
 	logCursors   map[string]string
+	consoleAt    map[string]int64 // how far the console of each device was read (withConsole)
 	lastPresent  *pictures.Presented
 	activeTake   *take
 	each         *eachRun
@@ -119,6 +124,7 @@ type Broker struct {
 	trace        []runjson.Object
 	images       []json.RawMessage
 	reasons      []runjson.Object
+	imagePaths   []string // where the run's pictures lie as files (keepPicture)
 	opts         BrokerOptions
 	afterAction  pictures.Action
 	appMS        float64
@@ -163,7 +169,7 @@ func NewBroker(opts *BrokerOptions) (*Broker, error) {
 	now := time.Now()
 	return &Broker{opts: *opts, started: now, stamped: now, timeScale: 1,
 		memberStops: map[string]map[string]any{}, memberLocks: map[string]*Locks{}, memberCalls: map[string]int{},
-		failures: map[int]map[string]any{}, logCursors: map[string]string{},
+		failures: map[int]map[string]any{}, logCursors: map[string]string{}, consoleAt: map[string]int64{},
 		scoped: opts.Token != nil && !runpolicy.IsAdmin(opts.Token)}, nil
 }
 

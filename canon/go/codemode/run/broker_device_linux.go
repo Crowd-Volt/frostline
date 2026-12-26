@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -61,13 +62,10 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 		maxSeconds = timeout + waitForSpareS
 	}
 	if s.kind == "look" {
-		if b.opts.CaptureImages && (runjson.Truthy(args["image"]) || has(args, "zoom") && args["zoom"] != nil || runjson.Truthy(args["diff"])) && !b.imageRoom() {
-			return b.reject(s.c, op, s.seq, s.t0, "execute may attach at most three images", "image-budget", nil, false, nil)
-		}
 		if b.opts.CaptureImages || runjson.Truthy(args["diff"]) {
 			argv = append(argv, "--remember-frame")
 		}
-		if runjson.Truthy(args["image"]) && b.opts.CaptureImages {
+		if runjson.Truthy(args["image"]) && b.opts.CaptureImages && (b.imageRoom() || b.keepsPictures()) { // past both the look answers without its picture
 			argv = append(argv, "--inline-png")
 		}
 		if args["scale"] != nil && (b.opts.CaptureImages || !runjson.Truthy(args["image"])) {
@@ -119,6 +117,9 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 			tail = runLogLines
 		}
 		res = b.logsReply(s.c, res, s.target, int(tail))
+		if s.target == "js" {
+			b.withConsole(ctx, s.c, args, res, int(tail))
+		}
 	}
 	if runjson.Truthy(res["ok"]) && s.kind == "device" {
 		if rows, isList := res["devices"].([]any); b.scoped && op == "device_list" && isList {
@@ -136,18 +137,17 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 		fromVerb = false
 	}
 	if !runjson.Truthy(res["ok"]) && privateFailureOp(op) {
-		res = privateFailure(op, args, res)
+		res = privateFailure(op, args, res, b.scoped)
+	}
+	if res["error"] == "no-session" && !b.scoped {
+		b.notUp(ctx, s.c, res)
 	}
 	b.expectImage(res)
 	if s.kind == "look" && runjson.Truthy(res["ok"]) && !b.opts.CaptureImages && (runjson.Truthy(args["image"]) || args["zoom"] != nil) {
 		res["image_attached"], res["image_reason"] = false, noImageChannel
 	}
 	if s.kind == "look" && runjson.Truthy(res["ok"]) {
-		if issue := b.lookReply(res, args); issue != "" {
-			out := b.reject(s.c, op, s.seq, s.t0, issue, "image-budget", nil, false, nil)
-			out["image_reason"] = res["image_reason"]
-			return out
-		}
+		b.lookReply(res, args)
 	}
 	if s.kind == "action" {
 		b.noteAction(res)
@@ -198,6 +198,24 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 		}
 	}
 	return res
+}
+
+// notUp adds to a call's "no current device session" which device it drove and which of the caller's are up: an agent that started its
+// device under another name would otherwise read that nothing runs, and start a second one.
+func (b *Broker) notUp(ctx context.Context, c *call, res map[string]any) {
+	device := b.deviceOf(c)
+	message, _ := res["message"].(string)
+	if device == "" || message == "" || strings.Contains(message, device) {
+		return
+	}
+	up := slices.DeleteFunc(b.deviceNames(ctx), func(name string) bool { return name == "" || name == device })
+	message = strings.TrimSuffix(message, ".") + ": this call drives " + device + ", which is not up"
+	if len(up) > 0 {
+		message += fmt.Sprintf(". Your devices that are up: %s; d.on(%q) drives it from this script", strings.Join(up[:min(len(up), 8)], ", "), up[0])
+	} else {
+		message += ". d.up({app: NAME}) starts it"
+	}
+	res["message"] = message
 }
 
 func sameMap(a, b map[string]any) bool {
@@ -283,10 +301,17 @@ var probeReasons = map[string]string{ //nolint:gochecknoglobals // a constant ta
 // probeHints are the ways on a script may read after a kept probe reason (the collapsed refusals keep none: each one's step differs).
 var probeHints = map[string]bool{"check the URL, --method and --contains": true} //nolint:gochecknoglobals // a constant set
 
+// startFailedRunes bounds the words of a failed start that a script reads.
+const startFailedRunes = 1200
+
+// machinePathRE is the folder part of a path into the kit's own store, as the loader prints it.
+var machinePathRE = regexp.MustCompile(`(?:/Volumes/SystemRoot)?/var/lib/frostline/(?:[^/\s'":,]+/)*`)
+
 // privateFailure rewords a session op's failure in the broker's words (the PRIVATE_FAILURE_OPS branch of Broker._handle).
 // A busy up keeps the verb's own message and next step when they name no path or URL; a net probe keeps only a reason of probeReasons
-// (#3333, SEC-3339).
-func privateFailure(op string, args, res map[string]any) map[string]any {
+// (#3333, SEC-3339). A start that failed says why to the account's own run (not delegated) as it does to its shell: the loader's line, the
+// device that stays up and the next step, without this machine's folders.
+func privateFailure(op string, args, res map[string]any, delegated bool) map[string]any {
 	raw := res
 	kind, _ := res["error"].(string)
 	if !errorWord.MatchString(kind) {
@@ -300,6 +325,16 @@ func privateFailure(op string, args, res map[string]any) map[string]any {
 		schemes, schemesListed = res["url_schemes"].([]any)
 	}
 	out := map[string]any{"ok": false, "error": kind, "message": fmt.Sprintf("%s failed (%s)", op, kind)}
+	if kind == "launch-failed" && !delegated { // why the app did not start is the one thing the script needs of it
+		read := func(value any) (string, bool) {
+			text, ok := value.(string)
+			return clipRunes(machinePathRE.ReplaceAllString(text, ""), startFailedRunes), ok && text != "" && printable(text)
+		}
+		if message, ok := read(res["message"]); ok {
+			out["message"] = message
+		}
+		keepWay(out, res, read)
+	}
 	if op == "down" {
 		for k, v := range teardownReply(res) {
 			out[k] = v
@@ -570,8 +605,9 @@ func (b *Broker) imageRoomLocked() bool {
 	return len(b.images)+held < maxRunImages
 }
 
-// captureImage attaches one base64 PNG, shrunk to fit cap, when the run has room (Broker._capture_image).
-func (b *Broker) captureImage(encoded any, reason string, limit int) bool {
+// captureImage attaches one base64 PNG, shrunk to fit cap, when the run has room (Broker._capture_image), and names its file in result
+// (nil: nowhere).
+func (b *Broker) captureImage(result map[string]any, encoded any, reason string, limit int) bool {
 	text, isText := encoded.(string)
 	if !isText || !b.imageRoom() {
 		return false
@@ -590,6 +626,7 @@ func (b *Broker) captureImage(encoded any, reason string, limit int) bool {
 		return false
 	}
 	b.images = append(b.images, pictures.ImageBlock(fitted))
+	b.keepPicture(result, png)
 	scaled, shrunk := note["scaled_to"].([]any)
 	if reason != "" || shrunk {
 		why := reason
@@ -601,8 +638,10 @@ func (b *Broker) captureImage(encoded any, reason string, limit int) bool {
 	return true
 }
 
-// lookReply decides a look's picture: the one asked for, or the one the screen's change earns (Broker._look_reply).
-func (b *Broker) lookReply(result, args map[string]any) string {
+// lookReply decides a look's picture: the one asked for, or the one the screen's change earns (Broker._look_reply). A run that has
+// attached its three answers the look all the same, names the picture's file, and says why it is not attached: what the script read before
+// stays its own.
+func (b *Broker) lookReply(result, args map[string]any) {
 	current := pictures.TakePresented(result)
 	explicit := runjson.Truthy(args["image"]) || args["zoom"] != nil || runjson.Truthy(args["diff"])
 	room := b.imageRoom()
@@ -622,8 +661,10 @@ func (b *Broker) lookReply(result, args map[string]any) string {
 	b.mu.Lock()
 	b.lastPresent, b.afterAction = current, pictures.NoAction
 	b.mu.Unlock()
-	if b.opts.CaptureImages && !room && runjson.Truthy(result["image_reason"]) {
-		return "execute may attach at most three images"
+	if b.opts.CaptureImages && !room && (explicit || runjson.Truthy(result["image_reason"])) {
+		b.fileOnly(result, inline)
+		delete(result, "path")
+		return
 	}
 	if b.opts.CaptureImages && (runjson.Truthy(inline) || png != nil || runjson.Truthy(args["image"]) || args["zoom"] != nil) {
 		encoded := inline
@@ -638,14 +679,13 @@ func (b *Broker) lookReply(result, args map[string]any) string {
 			limit = nativeImageBytes
 		}
 		reason, _ := result["image_reason"].(string)
-		attached := b.captureImage(encoded, reason, limit)
+		attached := b.captureImage(result, encoded, reason, limit)
 		result["image_attached"] = attached
 		if !attached {
 			result["image_error"] = "unavailable"
 		}
 	}
 	delete(result, "path")
-	return ""
 }
 
 // expectImage attaches the screen of an unmet expectation (Broker._expect_image).
@@ -658,7 +698,7 @@ func (b *Broker) expectImage(result map[string]any) {
 		result["image_error"] = "budget"
 		return
 	}
-	result["image_attached"] = b.captureImage(result["png_b64"], "failed-expectation", maxRunImageBytes)
+	result["image_attached"] = b.captureImage(result, result["png_b64"], "failed-expectation", maxRunImageBytes)
 }
 
 // expectTimeout says which timeout a met expectation had and, past half of it, that it was slow (Broker._expect_timeout).

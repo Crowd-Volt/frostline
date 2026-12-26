@@ -55,8 +55,8 @@ func TestOldFailurePicturesGo(t *testing.T) {
 	if globErr != nil || len(left) == 0 {
 		t.Fatalf("no picture is left: %v", globErr)
 	}
-	if len(left) != failurePictures-1 || filepath.Base(left[0]) != "flow-failure-20261201-000006.png" || filepath.Dir(next) != dir {
-		t.Errorf("%d left, the first is %s", len(left), left[0])
+	if len(left) == 0 || len(left) != failurePictures-1 || filepath.Base(left[0]) != "flow-failure-20261201-000006.png" || filepath.Dir(next) != dir {
+		t.Errorf("%d left: %s", len(left), left)
 	}
 	if _, err := os.Stat(mine); err != nil {
 		t.Error(err)
