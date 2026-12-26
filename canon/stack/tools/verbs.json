@@ -232,6 +232,7 @@
   "FROSTLINE_UITARGET_*",
   "FROSTLINE_CHILD_ENV_*",
   "FROSTLINE_DEVICE",
+  "FROSTLINE_DEVICE_KEY",
   "FROSTLINE_DEVICE_SLOTS",
   "FROSTLINE_EXEC_SLOTS",
   "FROSTLINE_BOOTSTRAP_EVIDENCE_DIR",
@@ -1109,6 +1110,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a private device: only commands with the key in FILE reach it (your file, mode 0600; make one: (umask 077; head -c 32 /dev/urandom | base64 > FILE)). Later commands name the file in FROSTLINE_DEVICE_KEY. What its apps save stays private after down, until state clear --all --private. It keeps out other pages, scripts and mistakes, not a program that runs as your account",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "take_over_data",
      "flags": ["--take-over-data"],
      "action": "store",
@@ -1480,7 +1495,7 @@
        47,
        48,
        49,
-       50, 51, 52, 53, 54
+       50, 51, 52, 53, 54, 55
       ]
      }
     ],
@@ -1565,6 +1580,7 @@
      "--secret-env": "secret values must never pass through agent-written code or its run journal",
      "--secret-arg": "secret values must never pass through agent-written code or its run journal",
      "--take-over-data": "ends another session to take its app data: the person decides that",
+     "--private": "a private device is the person's to start, with a key an agent's script never sees",
      "--cpus": "the host's CPU split is the person's call, not one script's",
      "--slots": "the host's CPU split is the person's call, not one script's",
      "--machine-localhost": "a script does not undo what the person set for every launch of the account; anybody at a shell can",
@@ -6246,6 +6262,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --all: end a private device (up --private) and erase all it saved, with its key or without; no key opens the records of its runs any more",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -6270,7 +6300,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5]}
     ],
     "mutex": []
    },
@@ -6286,7 +6316,10 @@
     "positionals": ["app"],
     "overloads": ["app: string"],
     "options": {"keepKeychain": "keep-keychain"},
-    "cli_only_flags": {"--all": "clears every app's data on the device; a script names the app it clears"}
+    "cli_only_flags": {
+     "--all": "clears every app's data on the device; a script names the app it clears",
+     "--private": "ends a private device with --all: the person who started it decides that"
+    }
    },
    "routes": {
     "state-clear": {
@@ -9865,6 +9898,20 @@
      "reach": "none"
     },
     {
+     "name": "private",
+     "flags": ["--private"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "also the names, states and ages of private devices (up --private), which are only counted otherwise; their key shows the rest",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -9889,7 +9936,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3]}
     ],
     "mutex": []
    },
@@ -9902,7 +9949,8 @@
     "reply": "FrostlineDevices",
     "direct": "device_list",
     "overloads": ["options?: { all?: boolean }"],
-    "options": {"all": "all"}
+    "options": {"all": "all"},
+    "cli_only_flags": {"--private": "the names of private devices are for the person who started them; a script reads how many there are"}
    },
    "routes": {"device-list": {"cli": ["device", "list"], "scope": "drive", "pos": [], "flags": {"--all": "F"}}},
    "guesses": [

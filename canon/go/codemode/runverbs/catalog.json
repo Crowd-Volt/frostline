@@ -161,6 +161,7 @@
     "-h",
     "--help",
     "--all",
+    "--private",
     "--deadline"
    ],
    "rule": {
@@ -292,6 +293,7 @@
     "--force",
     "--from",
     "--label",
+    "--private",
     "--take-over-data",
     "--clear-state",
     "--exec-host",

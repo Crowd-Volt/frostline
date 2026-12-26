@@ -416,7 +416,7 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, run *flowRun, key
 		answer["app"] = app
 		took.OtherBuild = otherBuild(run, app)
 	}
-	reply, _ := h.answerUp(c, started, answer)
+	reply, _ := h.answerUp(ctx, c, started, answer)
 	return reply, ""
 }
 
@@ -661,7 +661,7 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	if took.build != nil {
 		answer["build"] = took.build
 	}
-	return h.answerUp(c, started, answer)
+	return h.answerUp(ctx, c, started, answer)
 }
 
 // stateDevice is the caller's device running the run's app: the answer of the up that started it (live false), or of the device

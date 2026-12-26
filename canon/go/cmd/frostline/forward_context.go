@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/cli/callerio"
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
 	"frostline/render"
@@ -121,6 +122,9 @@ func (app *frontend) forwardFrom(ctx context.Context, args []string, contextName
 	environ := lforward.Environ(confDir)
 	if session := os.Getenv("FROSTLINE_SESSION"); session != "" && contextName == onBox { // the device may be the session's own
 		environ = append(environ, "FROSTLINE_SESSION="+session)
+	}
+	if contextName == onBox { // its box end asks for the key of a private device
+		environ = append(environ, callerio.KeyEnviron(os.Getenv)...)
 	}
 	daemon := lforward.Detached(executable, []string{forwardDaemonCommand, string(payload)}, environ)
 	state, failure := lforward.Start(ctx, store, contextName, string(device), spec, daemon, lforward.StartTimeout)

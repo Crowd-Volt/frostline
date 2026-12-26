@@ -40,6 +40,7 @@ type downHarness struct {
 	exitHook func(ctx context.Context, pid int, within time.Duration) (bool, error)
 	changed  func(key string) <-chan struct{}
 	clock    func() time.Time
+	keyed    func(*service.Request) // gives the call its key (SetKey)
 	claimErr error
 	log      []string
 	words    []ports.StopSpec
@@ -316,6 +317,9 @@ func (h *downHarness) callCtx(ctx context.Context, p principal.Principal, device
 	h.t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Caller: service.Caller{Principal: p}, Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Device: wire.DeviceID(device)}
+	if h.keyed != nil {
+		h.keyed(c)
+	}
 	reply, err := h.down().Handle(ctx, c)
 	if err != nil {
 		h.t.Fatal(err)

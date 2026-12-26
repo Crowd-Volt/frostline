@@ -29,7 +29,8 @@ func TestNetForwardOnTheBoxItself(t *testing.T) {
 	state := filepath.Join(r.conf, "forward", "_box.d1.3000.json")
 	doc, _ := json.Marshal(lforward.State{ID: "3000", Context: onBox, Device: "d1", Address: "127.100.0.2", Reach: "localhost:3000", To: "localhost:3000", Port: 3000, LocalhostMapped: true})
 	t.Setenv("FROSTLINE_SESSION", "s-1")
-	r.app.executable = fakeFront(t, "umask 077\nprintf '%s' \"$2\" > "+payload+"\nprintf '%s' \"$FROSTLINE_SESSION\" > "+payload+".session\nprintf '%s' '"+string(doc)+"' > "+state+"\nsleep 2\n")
+	t.Setenv("FROSTLINE_DEVICE_KEY", "my.key")
+	r.app.executable = fakeFront(t, "umask 077\nprintf '%s' \"$2\" > "+payload+"\nprintf '%s' \"$FROSTLINE_SESSION\" > "+payload+".session\nprintf '%s' \"$FROSTLINE_DEVICE_KEY\" > "+payload+".key\nprintf '%s' '"+string(doc)+"' > "+state+"\nsleep 2\n")
 	if code := r.run(t, "--device", "d1", "net", "forward", "3000", "--localhost"); code != 0 {
 		t.Fatalf("%d %s %s", code, r.stdout, r.stderr)
 	}
@@ -44,6 +45,10 @@ func TestNetForwardOnTheBoxItself(t *testing.T) {
 	if session, _ := os.ReadFile(payload + ".session"); string(session) != "s-1" { //nolint:gosec // the test's own file
 		t.Fatalf("the daemon was given the session %q", session)
 	}
+	here, _ := os.Getwd()
+	if key, _ := os.ReadFile(payload + ".key"); string(key) != filepath.Join(here, "my.key") { //nolint:gosec // the test's own file
+		t.Fatalf("the daemon was given the key's file %q", key)
+	}
 	if code := r.run(t, "--device", "d1", "net", "forward", "3001", "--end", "--json"); code != 2 || !strings.Contains(r.stdout.String(), "no forward 3001 from this machine") {
 		t.Fatalf("end: %d %s", code, r.stdout)
 	}
@@ -54,7 +59,8 @@ func TestForwardDaemonOnTheBoxCallsTheFrontWithoutAContext(t *testing.T) {
 	r := onBoxRig(t)
 	hello := helloFrames(t, t.TempDir(), "s1")
 	log := filepath.Join(t.TempDir(), "log")
-	r.app.boxFront = fakeFront(t, "echo \"$@ device=$FROSTLINE_DEVICE config=$FROSTLINE_CONFIG\" >> "+log+"\ncat "+hello+"\ncat > /dev/null\n")
+	t.Setenv("FROSTLINE_DEVICE_KEY", "/the/key")
+	r.app.boxFront = fakeFront(t, "echo \"$@ device=$FROSTLINE_DEVICE config=$FROSTLINE_CONFIG key=$FROSTLINE_DEVICE_KEY\" >> "+log+"\ncat "+hello+"\ncat > /dev/null\n")
 	payload, _ := json.Marshal(forwardDaemonSpec{Context: onBox, Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "3000", Port: 3000, To: "localhost:3000", Localhost: true}})
 	store := lforward.Store{Root: r.conf}
 	done := make(chan int, 1)
@@ -71,7 +77,7 @@ func TestForwardDaemonOnTheBoxCallsTheFrontWithoutAContext(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	got, _ := os.ReadFile(log) //nolint:gosec // the test's own log
-	if want := "--device d1 _forward-agent --id 3000 --port 3000 --localhost device=d1 config=\n"; string(got) != want {
+	if want := "--device d1 _forward-agent --id 3000 --port 3000 --localhost device=d1 config= key=/the/key\n"; string(got) != want {
 		t.Fatalf("the box end was run as %q, want %q", got, want)
 	}
 }

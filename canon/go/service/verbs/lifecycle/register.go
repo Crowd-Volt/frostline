@@ -181,6 +181,7 @@ func (d *Deps) Family() service.Family {
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")
+		up.Stop, up.DecodeDown = down.Handle, relaunch.DecodeDown
 	}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
@@ -196,7 +197,11 @@ func (d *Deps) Family() service.Family {
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Line: line, Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
-	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
+	state := &State{Reads: reads, Saved: d.Saved, Stop: down.Handle, DecodeDown: relaunch.DecodeDown}
+	if d.Sessions != nil && d.Sessions.Store != nil {
+		state.Forget = d.Sessions.Store.ForgetSession
+	}
+	verbs = append(verbs, state.Natives()...)
 	verbs = append(verbs, (&Hold{Reads: reads}).Natives()...)
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)

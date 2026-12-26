@@ -35,6 +35,7 @@ import (
 	"frostline/domain/principal"
 	"frostline/internal/lastwords"
 	"frostline/internal/sampler"
+	"frostline/private"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
@@ -179,6 +180,7 @@ func serve(args []string) error {
 	bridge.blobs = blobs
 	cfg := service.Config{
 		Admission: local.NewAdmission(uid, account).WithHidden(facts.Facts), Verbs: verbs, Decoders: decoders, AgentSessions: session.AccountBook(),
+		Private:  private.Open(*state),
 		Sessions: &hostfacts.DeviceScope{Book: store}, Reads: newStatusDeps(*home, *state, store),
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: workspace.Notifier(os.Getenv("NOTIFY_SOCKET")),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),

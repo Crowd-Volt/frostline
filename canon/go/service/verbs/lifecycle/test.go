@@ -544,6 +544,9 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 		}
 		return h.reply(c, "test", started, shown, func(m status.Marks) []string { return okLine(m, shown, "target", "ui", "bundle", "count") })
 	}
+	if err = c.MarkPrivateRun(tgt.Device, name+".test"); err != nil { // RUNS/NAME.test: names, failures and logs, before the first is written
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the results of a test on a private device could not be kept from others, so it was not started")
+	}
 	res, err := h.Runner.Run(ctx, tgt, in)
 	if err != nil {
 		f := failureOf(err)

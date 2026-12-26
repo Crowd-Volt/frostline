@@ -252,9 +252,16 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	undo := func() { // a claim no launch settled goes; one the session held from an earlier run of the name stays (#2017)
 		_ = c.Launched(name, "")
 	}
+	loosen, settled, failed := c.SharePrivate(parent, name, h.now()) // before the copy: no moment in which the copy is open
+	if failed != nil {
+		undo()
+		return h.refuseLaunch(c, "fork", started, failed), nil
+	}
+	defer settled()
 	before, _ := h.Source.Labels(ctx, model.DeviceID(parent)) // the landing check's reference; a fork without it reports no match
 	copied, held, copyErr := h.copyLive(ctx, parent, bundle, name)
 	if copyErr != nil {
+		h.dropPrivate(ctx, name, loosen)
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
@@ -266,6 +273,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
+			h.dropPrivate(ctx, name, loosen)
 		}
 		undo() // a lent up that found the name running settled nothing: the claim never marks that device this fork's
 		if out.already {
@@ -402,7 +410,7 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 	prefix := base[:min(len(base), forkNameMax-len("-f64"))] + "-f"
 	for i := 1; i <= 64; i++ {
 		candidate := prefix + strconv.Itoa(i)
-		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) {
+		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) || c.Private(candidate) {
 			continue
 		}
 		unlock, err := h.names.lock(ctx, candidate, "the fork name "+candidate, holderOf(c))
@@ -558,6 +566,15 @@ const forkTooBigNext = "free some of the app's data, or fork it while it is stop
 // dropStore removes the store this call published for its fork (and nothing else: see Handle).
 func (h *Fork) dropStore(ctx context.Context, bundle, name string) {
 	_, _ = h.Saved.Clear(context.WithoutCancel(ctx), ports.StoreRef{Key: dataKey(name), Bundle: bundle}, false, false)
+}
+
+// dropPrivate lets the word this call gave a copy that did not start go (loosen, service.Caller.SharePrivate), once nothing of the copy
+// is saved.
+func (h *Fork) dropPrivate(ctx context.Context, name string, loosen func()) {
+	stores, err := h.Saved.Stores(context.WithoutCancel(ctx))
+	if err == nil && !slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == dataKey(name) }) {
+		loosen()
+	}
 }
 
 // downAtRunEnd stops a run's fork when the run has ended (DESIGN-multidev 2c): the device run its up made (run, its session

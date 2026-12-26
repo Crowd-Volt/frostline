@@ -12,6 +12,46 @@ import (
 
 // bet2: a prepared device's session takes over a device's key; the used one moves to the prepared key, and a supervisor that
 // still writes under the key its session started with reaches its own record (merge follows the session id).
+// A forgotten session is one that never was: a supervisor's late write brings nothing back, and the next up starts over.
+func TestForgetSession(t *testing.T) {
+	t.Parallel()
+	s := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	put := func(key, doc string) {
+		t.Helper()
+		if _, err := s.PutSession(ctx, key, []byte(doc), func([]byte) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("mine", `{"id":"r1","state":"booting"}`)
+	put("yours", `{"id":"r2","state":"booting"}`)
+	changed := s.SessionsChanged("mine")
+	if err := s.ForgetSession(ctx, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Error("nobody who waits on the record hears that it is gone")
+	}
+	if wrote, _, err := s.MergeSession(ctx, "mine", []byte(`{"id":"r1","state":"ended"}`), []string{"state"}, nil); wrote || err != nil {
+		t.Errorf("a late write: %v %v", wrote, err)
+	}
+	if _, _, found, err := s.Session(ctx, "mine"); found || err != nil {
+		t.Errorf("found %v %v", found, err)
+	}
+	if _, _, found, err := s.Session(ctx, "yours"); !found || err != nil {
+		t.Errorf("another device's record went too: %v", err)
+	}
+	if err := s.ForgetSession(ctx, "mine"); err != nil {
+		t.Errorf("no record is no error: %v", err)
+	}
+	if err := s.ForgetSession(ctx, "../mine"); err == nil {
+		t.Error("no name of a device")
+	}
+	put("mine", `{"id":"r3","state":"booting"}`)
+}
+
 func TestSwapSessionsExchangesKeysAndMergesFollowTheID(t *testing.T) {
 	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
 	ctx := t.Context()

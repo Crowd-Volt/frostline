@@ -87,6 +87,7 @@ var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed tab
 	"service/verbs/lifecycle/down.go:rows":                          {"text: the row's launch prefix, matched against processes", 1},
 	"service/verbs/lifecycle/down.go:allEnd":                        {"text: compared with the rows' prefixes", 1},
 	"service/verbs/lifecycle/ps.go:table":                           {"text: matched against each process's recorded prefix", 1},
+	"service/verbs/lifecycle/privatedevice.go:hideProcs":            {"text: matched against each process's recorded prefix", 2},
 	"service/verbs/lifecycle/push.go:live":                          {"open: the store's live prefix, as text in ports.PushHomes.Live, is written below by path", 2},
 	"service/verbs/lifecycle/stats.go:statsLines":                   {"text: a frame count", 1},
 	"service/verbs/lifecycle/wait.go:probe":                         {"text: whether the session has frames yet", 2},

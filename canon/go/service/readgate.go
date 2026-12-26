@@ -64,5 +64,8 @@ func (g *ReadGate) Admit(ctx context.Context, c *Request) {
 		device = ports.SoloDevice
 	}
 	access := g.Read(ctx, device)
+	if access.Found && !c.ReachesRun(access.Session.ID) { // a private device's last session, whose word has ended (custody.go)
+		access.Found, access.Session = false, ports.StatusSession{}
+	}
 	c.Read = &access
 }

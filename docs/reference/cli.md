@@ -232,6 +232,12 @@ Flags
   --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
+  --private FILE                a private device: only commands with the key in FILE reach it
+                                (your file, mode 0600; make one: (umask 077; head -c 32
+                                /dev/urandom | base64 > FILE)). Later commands name the file in
+                                FROSTLINE_DEVICE_KEY. What its apps save stays private after down,
+                                until state clear --all --private. It keeps out other pages,
+                                scripts and mistakes, not a program that runs as your account
   --take-over-data SESSION      end the session that holds the app's data, then start
   --clear-state                 erase this app's saved data first (a fresh install)
   --location LOCATION           simulated location LAT,LON (default: none)
@@ -522,7 +528,9 @@ Examples
   frostline down --all --wait
 
 Flags
-  --all  also ended and failed sessions and the runtime's own background device
+  --all      also ended and failed sessions and the runtime's own background device
+  --private  also the names, states and ages of private devices (up --private), which are only
+             counted otherwise; their key shows the rest
 ```
 
 #### `frostline device location`
@@ -858,6 +866,8 @@ Arguments
 Flags
   --all            every app's data on this device
   --keep-keychain  keep the app's keychain items (as a Mac simulator reinstall does)
+  --private        with --all: end a private device (up --private) and erase all it saved, with
+                   its key or without; no key opens the records of its runs any more
 ```
 
 #### `frostline state list`

@@ -66,9 +66,10 @@ type keptUp struct {
 }
 
 // onceWords are the words of an `up` that must not be done a second time, or that name this launch alone: a snapshot or
-// another device's data copied in, a clear, a session name (single use), and how the call itself waited.
+// another device's data copied in, a clear, a session name (single use), the key's file of a device that is private by now, and how
+// the call itself waited.
 var onceWords = []string{"from_device", "take_over_data", "clear_state", "force", "keychain", "keep_keychain", "name", //nolint:gochecknoglobals // a fixed list
-	"no_wait", "standby", "standby_idle", "deadline"}
+	"no_wait", "standby", "standby_idle", "deadline", "private"}
 
 // sessionFacts is what of a session record the restart reads.
 type sessionFacts struct {

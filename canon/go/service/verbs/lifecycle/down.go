@@ -281,8 +281,9 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refuse(c, started, cliFail("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
 	}
 	// No standby takes the place of an agent's device, nor of a device an agent session holds: a standby is a newer run, which
-	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1).
-	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device))
+	// would end the session's claim and hand its saved data to the next `up` (REVIEW-2180 F1). A private device has none either:
+	// a standby is nobody's, and it would run on a private name.
+	opts.noRefill = opts.noRefill || c.RunOwnerOnly || c.AgentOwned(string(c.Device)) || c.Private(string(c.Device))
 	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
 	// also after a refusal: a device already over may have left some. What --timeout has left bounds the wait
 	left := h.Prepared.Retire(ctx, c, string(c.Device), time.Duration(opts.timeout*float64(time.Second))-h.now().Sub(started))
@@ -292,6 +293,7 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if len(left) > 0 {
 		res["prepared_left"] = left
 	}
+	hideStop(c, res, ask.Session)
 	return h.answer(c, started, res)
 }
 
@@ -660,6 +662,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
 	}
+	hideDown(c, stopped, ended.live, late)
 	stoppedOK := true
 	for _, s := range stopped {
 		stoppedOK = stoppedOK && s["ok"] == true
@@ -699,6 +702,7 @@ func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time
 		}
 		meanwhile = append(meanwhile, d)
 	}
+	hideDown(c, nil, meanwhile)
 	if len(meanwhile) > 0 {
 		slices.Sort(meanwhile)
 		out["started_meanwhile"] = meanwhile

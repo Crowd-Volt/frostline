@@ -686,6 +686,12 @@ class DevicesArgs:
         action="store_true",
         help="also ended and failed sessions and the runtime's own background device",
     )
+    private: bool = flag(
+        False,
+        "--private",
+        action="store_true",
+        help="also the names, states and ages of private devices (up --private), which are only counted otherwise; their key shows the rest",
+    )
 
 
 DEVICES = Command[DevicesArgs, Host, Result](
@@ -1269,6 +1275,12 @@ class StateClearArgs:
         "--keep-keychain",
         action="store_true",
         help="keep the app's keychain items (as a Mac simulator reinstall does)",
+    )
+    private: bool = flag(
+        False,
+        "--private",
+        action="store_true",
+        help="with --all: end a private device (up --private) and erase all it saved, with its key or without; no key opens the records of its runs any more",
     )
 
 
@@ -2132,6 +2144,12 @@ class UpArgs:
         "--label",
         metavar="NAME",
         help="a name shown beside the device name in devices and status, for this session only (it never selects a device)",
+    )
+    private: str | None = flag(
+        None,
+        "--private",
+        metavar="FILE",
+        help="a private device: only commands with the key in FILE reach it (your file, mode 0600; make one: (umask 077; head -c 32 /dev/urandom | base64 > FILE)). Later commands name the file in FROSTLINE_DEVICE_KEY. What its apps save stays private after down, until state clear --all --private. It keeps out other pages, scripts and mistakes, not a program that runs as your account",
     )
     take_over_data: str | None = flag(
         None,

@@ -3373,8 +3373,8 @@ def cmd_order_check(a):
 
 
 def _auto_names():
-    """the names `--device auto` tries: d1..d16"""
-    return ['d%d' % n for n in range(1, DEVICE_MAX + 1)]
+    """the names `--device auto` tries: d1..d16, never a private device's, which nobody is handed without its key"""
+    return [name for n in range(1, DEVICE_MAX + 1) if not _has_word(name := 'd%d' % n)]
 
 
 def _another_device_text():
@@ -3426,10 +3426,83 @@ def _session_dir(key):
     return AGENT_ROOT if key == SS.SOLO else AGENT_ROOT / 'devices' / key
 
 
+PRIVATE_DEVICE = 'a private device'
+
+
+def _has_word(device: str) -> bool:
+    """whether DEVICE is a private one (`up --private`): the core keeps a word for it (canon/go/private). One that cannot be looked for counts"""
+    try:
+        os.lstat(R / 'private' / 'devices' / f'{device}.json')
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+def _reaches(device: str | None) -> bool:
+    """whether a command that the core did not see reaches DEVICE: an ordinary one, or one whose key it holds"""
+    import frostline_runs as FRU
+    return not device or not _has_word(device) or FRU.opens(R, device)
+
+
+def _shut_name(name: str) -> bool:
+    """whether NAME, a word of an answer or a part of a path, is a private device's that a command the core did not see does not reach"""
+    return bool(re.fullmatch(DEVICE_RE, name)) and not _reaches(name)
+
+
+# The front hands every command that the core does not serve to this process (cmd/frostline: CoreRoute is not "public"), so nobody has asked for the
+# key of a private device yet. It is asked here (_ask_key), of each of them but these, which say why. The core's own table is keyFree (service/custody.go).
+KEY_FREE = {
+    'run': 'show and list ask for each run (frostline_runs.hidden_runs); a script asks the core',
+    'gc': 'counts and removes what private devices left as any other does, and names none of them',
+    'artifacts': 'what scripts published, no device',
+    'help': 'no device', 'mcp': 'the front serves it, and its calls ask the core', 'token': 'the front serves it, no device',
+    'setup': 'the runtime, no device', 'update': 'the kit, no device', '_shot': "the first screen of an app's own warm-up, no device",
+    '_cache-build': "the runtime's own files, on a device of its own", '_cache-kick': "the runtime's own files", '_warm-wait': "the runtime's own files",
+    '_views-gc': "the kits' own files", '_ls-prep': "the runtime's own files, on a device of its own",
+    '_supervise': 'the start it belongs to was let through; it answers nobody',
+    **dict.fromkeys(NAMES.CORE_STEPS, "the core's own steps: nobody can type them, and the core has asked"),
+}
+
+
+def _ask_key(argv: Sequence[str]) -> None:
+    """end this command when it names a private device (--device, FROSTLINE_DEVICE) and does not hold its key"""
+    verb = verb_path(argv)
+    if CORE_STEP or GATED or verb in KEY_FREE or _reaches(DEVICE):   # GATED: a child of a command that was let through
+        return
+    if verb in json.loads(Path(__file__).with_name('core-dispatch.json').read_text(encoding='utf-8'))['verbs']:
+        return   # the core asked before it handed this here
+    no = {'ok': False, 'cmd': verb or 'overview', 'error': 'permission', 'refused_by': 'private',
+          'message': f'device {DEVICE} is private: only a call with its key reaches it',
+          'next': "FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key's file it was started with; without the key only its saved data "
+                  f'can be thrown away: frostline --device {DEVICE} state clear --all --private'}
+    if verb == '_forward-agent':   # its answers are frames, and so is this one: whoever started it reads the reason there
+        import frostline_forward as FWD
+        FWD.Mux(sys.stdin.buffer, sys.stdout.buffer).send(FWD.BYE, 0, no)
+    else:
+        emit(no)
+    sys.exit(EXIT['permission'])
+
+
+def _private(device: str | None) -> bool:
+    """whether DEVICE is a private one and not this command's own. The core alone decides who reaches one (service/custody.go);
+    here a message or a record that somebody else reads does not name it."""
+    return bool(device) and device != DEVICE and _has_word(device)
+
+
+def _said(device: str | None) -> str | None:
+    """a device as another device's message may name it"""
+    return PRIVATE_DEVICE if _private(device) else device
+
+
 def _holder(key, x):
-    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device"""
+    """one live session for a busy message: device (None = solo), app, state, started, minutes up and ends by; KEY: a stored key or device.
+    A private device is counted and says until when it runs, never its name or its app."""
     key, t = SS.key(key), x.get('t_up')
-    row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+    hidden = _private(_session_device(key))
+    row = {'device': _said(_session_device(key)), 'app': 'an app' if hidden else Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+           **({'private': True} if hidden else {}),
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
     if isinstance(x.get('exec_host'), dict) and (left := exec_idle_left(x, _session_dir(key))) is not None:   # #3073: its idle end
@@ -3455,7 +3528,7 @@ def _run_text(cmd):
 def _down_cmd(h):
     if h.get('device') is None:
         return 'frostline down'
-    return 'frostline --device %s down' % h['device']
+    return 'frostline device list --private' if h.get('private') else 'frostline --device %s down' % h['device']
 
 
 def _next_down(h):
@@ -3573,7 +3646,8 @@ def busy_another_launch(name, pid):
         cmd = _down_cmd(h)
         raise Fail('busy', 'A launch that did not shut down cleanly is still running (%s %s, its %s process %s pid %s). '
                    'Clean it up: %s, then try again.' % (
-                       'device ' + h['device'] if h['device'] else 'the solo session', x.get('id'), name, 'is', pid, _run_text(cmd)),
+                       h['device'] if h.get('private') else 'device ' + h['device'] if h['device'] else 'the solo session',
+                       'whose name is not said' if h.get('private') else x.get('id'), name, 'is', pid, _run_text(cmd)),
                    holders=[h], pid=int(pid), why='Its processes outlived the session; down reaps them.', next=_next_down(h))
     raise Fail('busy', 'Another launch is running on this box that this Frostline does not know about (%s pid %s%s%s). It may '
                'belong to another install or to lab work. See what it is with `ps -o pid,user,lstart,args -p %s`; when it has '
@@ -3709,7 +3783,7 @@ def _holders():
         if not d or d == DEVICE or d in (BG_DEVICE, LS_DEVICE):
             continue
         row = _holder(path, x)
-        row['device'] = d
+        row['device'] = _said(d)
         row['up_for_min'] = round((time.time() - x.get('t_up', time.time())) / 60, 1)
         if x.get('exec_host'):
             row['exec_host'] = True
@@ -3894,12 +3968,12 @@ def allocate_cpus(want, slots):
             for k, (path, x) in enumerate(auto):
                 b = blocks[k % len(blocks)]
                 if sorted(x['cpus']) != b:
-                    moved[x.get('device')] = repin_device(path, x, b, len(auto))
+                    moved[_said(x.get('device'))] = repin_device(path, x, b, len(auto))
         for path, x in share:   # off this device's CPUs: the list it runs on now, less them (or every free CPU left)
             now = sorted(x['cpus']) if x.get('cpus') else ([c for c in _cpu_set(app_cpus_stated(x).get('cpus')) if c in host] or host)
             b = [c for c in now if c not in cpus] or rest
             if b != now:
-                moved[x.get('device')] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
+                moved[_said(x.get('device'))] = repin_device(path, x, b, (x.get('cpu_budget') or {}).get('slots'))
         return cpus, {'mode': 'count', 'count': n, 'cpus': cpu_text(cpus), 'pool_cpus': n, 'host': cpu_text(host), 'moved': moved}
     if want and want not in ('auto', 'share'):
         if not CPU_LIST_RX.fullmatch(want):
@@ -3920,7 +3994,7 @@ def allocate_cpus(want, slots):
         if dedicated and not shared:
             raise Fail('full', '--cpus share: every host CPU is dedicated to a --cpus N device (%s); --cpus all shares them' % cpu_text(dedicated))
         # density-5 R3: a device that starts alone gets the runner's default list (the host's reserved CPUs: best-effort at start, not a guarantee); beside other devices every CPU (a test app at 8 devices ran 9 % slower on the default list), and share devices still on that list move onto them. Nothing narrows a re-pinned device back: it keeps every CPU until it goes down
-        moved = {x.get('device'): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
+        moved = {_said(x.get('device')): repin_device(path, x, shared, n) for path, x in _sessions_reserving() if x.get('device') not in (None, '', DEVICE) and (x.get('cpu_budget') or {}).get('mode') == 'share' and not x.get('cpus')}
         return (shared, dict(rec, cpus=cpu_text(shared), pool_cpus=min(share, len(shared)), dedicated=cpu_text(dedicated), moved=moved)) if dedicated or live else (None, rec)
     # auto: live auto devices that already hold one of the new blocks keep it; the others are moved (re-pinned) to free
     # blocks; this device takes a free block (the largest left). Fixed pins (LIST) are only counted as used CPUs.
@@ -3929,7 +4003,7 @@ def allocate_cpus(want, slots):
         if not x.get('cpus') or x.get('device') == DEVICE or (x.get('cpu_budget') or {}).get('mode') != 'auto':
             continue
         if sorted(x['cpus']) in free:
-            free.remove(sorted(x['cpus'])); keep.append(x.get('device'))
+            free.remove(sorted(x['cpus'])); keep.append(_said(x.get('device')))
         else:
             move.append((path, x))
     fixed = {c for x in others if (x.get('cpu_budget') or {}).get('mode') not in ('auto', 'share', 'all') for c in x['cpus']}
@@ -3940,12 +4014,12 @@ def allocate_cpus(want, slots):
             break
         # L4-0245: the block that keeps most of this device's CPUs (it shrinks in place rather than moving to new CPUs)
         b = min(free, key=lambda b: (-len(set(b) & set(x['cpus'])),) + by_use(b)); free.remove(b)
-        moved[x.get('device')] = repin_device(path, x, b, n)
+        moved[_said(x.get('device'))] = repin_device(path, x, b, n)
     held = lambda b: sum(1 for x in others if set(x['cpus']) & set(b))
     pick = min(free, key=by_use) if free else min(blocks, key=lambda b: (held(b),) + by_use(b))   # more devices than blocks
     return pick, {'mode': 'auto', 'cpus': cpu_text(pick), 'pool_cpus': len(pick), 'host': cpu_text(host), 'slots': n,
                   'blocks': [cpu_text(b) for b in blocks], 'kept': keep, 'moved': moved,
-                  'others': {x.get('device'): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
+                  'others': {_said(x.get('device')): cpu_text(x['cpus']) for x in others}, 'shared_with_fixed': len(fixed & set(pick))}
 
 
 _CPU_ENV = ('FROSTLINE_CPUS', 'FROSTLINE_RESERVED_CPUS', 'FROSTLINE_RESERVE_ON_8', 'FROSTLINE_DEVICE_SLOTS', 'FROSTLINE_CPU_LIST')
@@ -7105,7 +7179,7 @@ def _refused_shared_cache() -> dict[str, Any] | None:
         if (not rec.get('variant') and _bg_record_is_current(rec) and (rec.get('finished') or 0) > (x.get('t_up') or 0)
                 and ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted'):
             return None
-        return {'device': x.get('device'), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
+        return {'device': _said(x.get('device')), 'at': x.get('t_up'), 'key': dc['key'], 'reason': _cache_refusal(dc),
                 **({'given_up': True} if _cache_given_up(dc['key']) else {})}
     return None
 
@@ -9363,20 +9437,23 @@ def _run_source(run, current=None):
     return saved, {**(saved or {}), 'run': str(actual), 'device': device or 'solo'}
 
 
-def _run_arg(name):
-    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it."""
+def _run_arg(name, *, keyed: bool = False):
+    """The run NAME names (the newest for none or `last`), the way it was found, and the session record that made it.
+    KEYED: the core did not see this command, so a private device's run is asked for its key here (frostline_runs.hidden_runs)."""
     import frostline_runs as FRU
     current = read_session()
-    d, how = FRU.resolve(name, RUNS, current)
+    d, how = FRU.resolve(name, RUNS, current, mine=DEVICE, keyed=keyed)
+    if d is None and how.endswith(FRU.SHUT_RUN):
+        raise Fail('permission', how, next='FROSTLINE_DEVICE_KEY=FILE before the command, FILE being the key\'s file; or frostline run list')
     if d is None:
         raise Fail('not-found', how, next='frostline run list')
     saved, _ = _run_source(d, current)
     return FRU, d.resolve(), how, saved
 
 
-def _list_runs(limit, internal=False):
+def _list_runs(limit, internal=False, *, keyed: bool = False):
     import frostline_runs as FRU
-    return FRU.list_runs(RUNS, limit, internal=internal)
+    return FRU.list_runs(RUNS, limit, internal=internal, mine=DEVICE, keyed=keyed)
 
 
 def cmd_run(a):
@@ -14280,13 +14357,20 @@ SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '
 def cmd_scrub(a):
     """lab 4 L4-0151 (hidden): redact the scoreboard's secret values in this state's own run dirs, as the CLI's user. An installed
     kit's runs are its service user's (mode 0700), so the caller's scrub could not read them (the build stream's run.py crashed
-    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused."""
+    there, canon4.25). stdin: {"paths": [...], "values": [...]}; values never leave this process. Paths outside the state are refused,
+    and so are those of a private device whose key this command does not hold."""
     try:
         req = json.loads(sys.stdin.read() or '{}')
     except ValueError:
         raise Fail('usage', 'stdin: {"paths": [...], "values": [...]}')
     vals = sorted({str(v).encode() for v in req.get('values') or [] if str(v)}, key=len, reverse=True)
     root = R.resolve()
+    import frostline_runs as FRU
+    hidden = FRU.hidden_runs(RUNS, DEVICE, keyed=True)
+
+    @_cache
+    def shut(part: str) -> bool:
+        return hidden(part) or _shut_name(part)
     done, refused, unreadable, checked, redacted = [], [], 0, 0, 0
     for raw in req.get('paths') or []:
         try:
@@ -14294,13 +14378,13 @@ def cmd_scrub(a):
         except (OSError, RuntimeError):
             refused.append(raw)
             continue
-        if p != root and root not in p.parents:
+        if p != root and root not in p.parents or any(map(shut, p.relative_to(root).parts)):
             refused.append(raw)
             continue
         files = [p] if p.is_file() else [Path(d) / n for d, _, ns in os.walk(p) for n in ns] if p.is_dir() else []
         anchor, ok = root, True   # SEC-H2: read and written by descriptor below the state root (never swappable), no link followed
         for f in files:
-            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink():
+            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink() or any(map(shut, f.relative_to(root).parts)):
                 continue
             try:
                 limit = (1 << 30) if f.suffix == '.log' else (64 << 20)
@@ -14481,11 +14565,11 @@ def _phone_of_this_kit(limit_s: float) -> str | None:
         phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
                   and not _free_standby(s) and s.get('ui') is not False]
         if done := next((s for s in phones if s.get('state') == 'ready'), None):
-            return str(done.get('device'))
+            return str(_said(done.get('device')))
         if not phones or time.monotonic() >= end:
             return None
         if not said:
-            print(ERR.OWN_PHONE_FIRST % phones[0].get('device') + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
+            print(ERR.OWN_PHONE_FIRST % _said(phones[0].get('device')) + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
             said = True
         time.sleep(1)
 
@@ -16691,6 +16775,7 @@ def main(*, headless_tree=None):
     if removed := CU.removed_box_command(argv):
         emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
         sys.exit(EXIT['usage'])
+    _ask_key(argv)
     spawning = argv[:2] == ['device', 'spawn']
     if headless_tree is not None and not (spawning or argv[:1] == ['test'] and '--headless' in argv):
         sys.exit(EXIT['usage'])

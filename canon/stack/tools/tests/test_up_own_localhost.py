@@ -351,7 +351,7 @@ class OwnLocalhost(unittest.TestCase):
                 )
 
     def test_a_flow_does_not_open_another_app_of_the_same_name(self) -> None:
-        """A ran on the device and ended; since then B was filed as Runner.app too. The flow starts B, and the ended device's word was about A."""
+        """What was said for a device that ended counts for the app it ran, not for another one that has its name by now."""
         name = self.home / "Runner.app"
         name.mkdir()
         (name / "Info.plist").write_text(

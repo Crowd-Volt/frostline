@@ -88,6 +88,9 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if h.Kept != nil && plan != nil && held != nil {
 		run = flowRunOf(args, runBy(c), string(c.Device), plan, h.now())
 	}
+	if c.Private(string(c.Device)) { // a kept run is there for every up --state of the account
+		run = nil
+	}
 	stdout := c.Stdout
 	var tail *jsonTail
 	if run != nil && c.Output == wire.OutputJSON {

@@ -40,6 +40,10 @@ type Up struct {
 	Saved ports.SavedData
 	// Stopper is down's: an `up --queue` whose caller went away while its launch waited in line asks that launch to stop (nil: none).
 	Stopper ports.Stopper
+	// Stop is the core's `down`, and DecodeDown makes its words: it ends the device of an `up --private` that is not private at the end
+	// (nil: the answer says to do so).
+	Stop       service.Handler
+	DecodeDown service.ArgsDecoder
 	// After is what follows a launch's answer: the records' retention pass when one is due (nil: nothing, the lab route).
 	After ports.AfterLaunch
 	// State serves --state RUN:STATE (nil: a core that keeps no flow runs refuses it).
@@ -315,6 +319,12 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
+	if args.Private != nil && args.State != nil {
+		return h.refuseUnstarted(c, "up", started, stateUsage("--private starts a device from its own data: --state starts from a flow's copies, which are open", "")), nil
+	}
+	if args.Private != nil && isSet(args.ExecHost) {
+		return h.refuseUnstarted(c, "up", started, cliFail("usage", "a private device is no tool device: "+service.ExecHostIsOpen, nil)), nil
+	}
 	if args.State != nil {
 		return h.handleState(ctx, c, args, started)
 	}
@@ -394,6 +404,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if h.ups.wasCancelled(pending) {
 		return refuse(stoppedBeforeLaunch()), nil
 	}
+	settled, f := h.holdStart(ctx, c, tgt.Device, args.Private != nil)
+	if f != nil {
+		return refuse(f), nil
+	}
+	defer settled()
 	claimed, launch, f := h.claimStarted(ctx, c, tgt.Device)
 	if f != nil {
 		return refuse(f), nil
@@ -472,7 +487,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
-		return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, tgt.Device, answer)))
+		return h.answerUp(ctx, c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, tgt.Device, answer)))
 	}
 	made = begun.Session
 	if r := h.read(ctx, tgt.Device); claimed && made != "" && r != nil && str(r.doc, "id") == made {
@@ -515,7 +530,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
-	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
+	return h.answerUp(ctx, c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
 // letGo tells the registry that the launch needs the build it filed no longer (nil: it filed none).
@@ -721,9 +736,21 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 }
 
 // answerUp is `up`'s answer, worded for where the call came from.
-func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	waited := h.now().Sub(h.typed(c, started))
-	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin, waited) })
+func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
+	device, waited := string(c.Device), h.now().Sub(h.typed(c, started))
+	if f := h.openAfterAll(ctx, c, res); f != nil {
+		return h.refuseLaunch(c, "up", started, f), nil
+	}
+	if c.Private(device) && res["ok"] == true {
+		res["private"] = true
+	}
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string {
+		lines := upLines(m, o, c.Origin, waited)
+		if o["private"] == true {
+			lines = append(lines, privateLines(device)...)
+		}
+		return lines
+	})
 }
 
 const mcpInstall = "frostline mcp install"

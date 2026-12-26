@@ -217,15 +217,82 @@ def is_internal(name):
     return name.startswith(INTERNAL)
 
 
-def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
-    """the run records under RUNS, newest first: [{run, path, started, internal}]"""
+PRIVATE_RUN = 'a run of a private device'
+DEVICE_RUN = re.compile(r'agent-\d{8}T\d{6}-\d+-(.+)')
+
+
+SHUT_RUN = 'is a private device\'s: only a call with its key reaches it, and none after its word has ended'
+
+
+def _key_sum() -> str:
+    """the sum of the key this command holds (FROSTLINE_DEVICE_KEY names its file, as canon/go/cli/callerio/device_key.go reads it), '' for
+    none: a file of ours that nobody else can read, with one line of 32 to 256 plain characters"""
+    try:
+        fd = os.open(os.path.expanduser(os.environ.get('FROSTLINE_DEVICE_KEY') or ''), os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return ''
+    with os.fdopen(fd, 'rb') as f:
+        at = os.fstat(fd)
+        if not stat.S_ISREG(at.st_mode) or at.st_uid != os.geteuid() or at.st_mode & 0o077:
+            return ''
+        key = f.read(4096).removesuffix(b'\n').removesuffix(b'\r')
+    if not re.fullmatch(rb'[!-~]{32,256}', key):
+        return ''
+    import hashlib  # here, not at the start: every command imports this module (test_cli_dispatch_budget)
+
+    return hashlib.sha256(key).hexdigest()
+
+
+def opens(state: 'str | os.PathLike[str]', device: str) -> bool:
+    """whether the key this command holds is that of the private DEVICE, for a command that the core did not see"""
+    word, key = _json(Path(state) / 'private' / 'devices' / f'{device}.json'), _key_sum()
+    return bool(key and isinstance(word, dict) and word.get('sum') == key)
+
+
+def hidden_runs(runs_dir: 'str | os.PathLike[str]', mine: str | None = None, *, keyed: bool = False) -> Callable[[str], bool]:
+    """whether a run, by its name, was made by a private device (`up --private`) other than MINE, the device this command was let through
+    to. The core alone decides who reaches one (service/custody.go); here a list, or a choice of the newest, leaves it out. The core keeps
+    the words and the marks in STATE/private (canon/go/private); one that cannot be read hides its run.
+    KEYED: the core did not see this command (`run` runs in the caller's own process), so nobody let it through to MINE: the key it
+    holds decides, for every device."""
+    book = Path(runs_dir).parent / 'private'
+    key = _key_sum() if keyed else ''
+
+    def names(folder: str) -> set[str]:
+        try:
+            return set(os.listdir(book / folder))
+        except FileNotFoundError:
+            return set()
+
+    words, marks = {n[:-5] for n in names('devices') if n.endswith('.json')}, names('runs')
+
+    def ours(device: object) -> dict[str, object] | None:
+        """the word of DEVICE when this command reaches it"""
+        if device not in words or not keyed and device != mine:
+            return None
+        word = _json(book / 'devices' / f'{device}.json')
+        return word if word and (not keyed or key and word.get('sum') == key) else None   # two sums, of a file of ours: no secret to time
+
+    def hidden(run: str) -> bool:
+        if run in marks:
+            mark = _json(book / 'runs' / run)
+            word = ours(mark.get('device')) if mark else None
+            return not (mark and word and mark.get('id') == word.get('id'))
+        made = DEVICE_RUN.fullmatch(run)
+        return bool(made) and made[1] in words and (ours(made[1]) is None if keyed else made[1] != mine)
+    return hidden
+
+
+def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None, mine: str | None = None, *, keyed: bool = False):
+    """the run records under RUNS, newest first: [{run, path, started, internal}], without those of a private device other than MINE"""
     out = []
+    hidden = hidden_runs(runs_dir, mine, keyed=keyed)
     try:
         dirs = [d for d in Path(runs_dir).iterdir() if d.is_dir() and not d.name.startswith('.')]
     except OSError:
         dirs = []
     for d in dirs:
-        if is_internal(d.name) and not internal:
+        if is_internal(d.name) and not internal or hidden(d.name):
             continue
         if owner is not None and read_owner is not None and read_owner(d) != owner:
             continue
@@ -238,15 +305,16 @@ def list_runs(runs_dir, limit=20, internal=False, owner=None, read_owner=None):
             for t, d in out[:limit]]
 
 
-def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
+def resolve(name, runs_dir, session=None, owner=None, read_owner=None, mine: str | None = None, *, keyed: bool = False):
     """the run directory NAME means: 'last' (or nothing) = this device's last session, else the newest record that is not
     one of the kit's own launches; a run name; or a path under RUNS. -> (Path or None, how)"""
     runs_dir = Path(runs_dir)
     if name in (None, '', 'last'):
         if session and session.get('run') and Path(session['run']).is_dir() and not is_internal(Path(session['run']).name) and \
+                not hidden_runs(runs_dir, mine, keyed=keyed)(Path(session['run']).name) and \
                 (owner is None or read_owner is None or read_owner(Path(session['run'])) == owner):   # never the kit's own launch
             return Path(session['run']), 'this device\'s last session'
-        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner)
+        rows = list_runs(runs_dir, 1, owner=owner, read_owner=read_owner, mine=mine, keyed=keyed)
         return (Path(rows[0]['path']), 'the newest run record') if rows else (None, 'no run records yet')
     p = Path(name)
     if not p.is_absolute():
@@ -255,6 +323,8 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
         ok = p.is_dir() and p.resolve().parent == runs_dir.resolve()
     except OSError:
         ok = False
+    if ok and keyed and hidden_runs(runs_dir, mine, keyed=True)(p.resolve().name):   # the core refuses it by itself (custody.go reachRun)
+        return None, f'the run {p.resolve().name} {SHUT_RUN}'
     return (p, 'named') if ok else (None, 'no run named %s' % name)
 
 

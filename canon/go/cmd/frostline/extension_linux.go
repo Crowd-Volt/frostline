@@ -9,6 +9,7 @@ import (
 
 	"frostline/adapters/extension"
 	"frostline/api/wire"
+	"frostline/cli/callerio"
 	"frostline/render"
 )
 
@@ -94,12 +95,12 @@ func extensionCallerAllowed(uid, effectiveUID int, lookup func(string) (string, 
 }
 
 func extensionEnv(wrapper string, device wire.DeviceID, jsonMode bool) []string {
-	session := os.Getenv("FROSTLINE_SESSION")
+	session, key := os.Getenv("FROSTLINE_SESSION"), callerio.KeyEnviron(os.Getenv)
 	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
 		name, _, _ := strings.Cut(entry, "=")
 		return strings.HasPrefix(name, "FROSTLINE_")
 	})
-	env = append(env, "FROSTLINE_BIN="+wrapper, "FROSTLINE_EXTENSION_CHILD=1")
+	env = append(append(env, key...), "FROSTLINE_BIN="+wrapper, "FROSTLINE_EXTENSION_CHILD=1")
 	if device != "" {
 		env = append(env, "FROSTLINE_DEVICE="+string(device))
 	}

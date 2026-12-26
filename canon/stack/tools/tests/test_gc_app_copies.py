@@ -157,6 +157,30 @@ class WhatGoes(Copies):
         hashes = {d.name for d in self.there() if d.name.startswith(".")}
         self.assertEqual(hashes, {f".{d.name}.ids.json" for d in left})
 
+    def test_the_edit_copy_of_a_private_phone_names_neither_it_nor_its_app(
+        self,
+    ) -> None:
+        """`up --private`: the copy goes as any other does, and only who holds the key hears whose it is"""
+        words, key = self.state / "private" / "devices", self.state / "key"
+        words.mkdir(parents=True)
+        key.write_text("k" * 43)
+        key.chmod(0o600)
+        word = {"id": "w1", "sum": hashlib.sha256(b"k" * 43).hexdigest()}
+        (words / "hush-1.json").write_text(json.dumps(word))
+        slot = self.started(self.app("com.example.whisper"), "hush-1")
+        other = self.started(self.app("com.example.edited"), "d2")
+        with mock.patch.dict(os.environ, {"FROSTLINE_DEVICE_KEY": str(key)}):
+            self.assertEqual(self.listed(), {slot, other})
+        with mock.patch.object(F, "_take_copy", lambda *_: None):  # needed by now
+            left = self.gc("--yes")
+        for out in (self.gc(), left, self.gc("--yes")):
+            said = json.dumps(out) + "\n".join(frostline_human.r_gc(F.UIO, out, None))
+            self.assertNotIn("hush", said)
+            self.assertNotIn("hisper", said)
+            self.assertIn("a private device", said)
+            self.assertIn("com.example.edited", said)
+        self.assertEqual({d for d in self.there() if d.is_dir()}, set())
+
     def test_a_running_phone_keeps_its_slot_whatever_it_runs(self) -> None:
         """a `relaunch --app` has the new slot before the session names it"""
         app = self.app("com.example.edited")

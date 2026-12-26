@@ -161,7 +161,31 @@ def _typed(a: GcArgs | argparse.Namespace) -> str:
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
-    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes"""
+    """tooling lane (audit row 12): what can go from this state and how much it frees; removes it only with --yes. What private devices
+    left is counted and removed as any other, and the answer does not name it. `gc` runs in the caller's own process: the key it holds decides"""
+    import frostline_runs as FRU
+
+    hidden = FRU.hidden_runs(host.RUNS, host.DEVICE, keyed=True)
+
+    def said(value: object) -> object:
+        if isinstance(value, str):
+            parts = value.split("/")
+            if any(map(hidden, parts)):  # a take's scratch folder lies in its run's
+                return FRU.PRIVATE_RUN
+            device = parts[-1].rpartition("-live-")[2]  # an app's edit copy
+            return host.PRIVATE_DEVICE if host._shut_name(device) else value
+        if isinstance(value, dict):
+            whose = value.get("device")
+            if isinstance(whose, str) and host._shut_name(whose):
+                why = f"the edit copy of {host.PRIVATE_DEVICE}, which is down"
+                value = dict(value, app="an app", bundle_id="not said", why=why)
+            return {k: said(v) for k, v in value.items()}
+        return [said(v) for v in value] if isinstance(value, list) else value
+
+    return {k: said(v) for k, v in _gc(a, host).items()}
+
+
+def _gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
     import frostline_gc as GC
 
     protected = GC.held_records(host.stored_sessions())
