@@ -558,6 +558,17 @@ static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
     return m && !strcmp(method_getTypeEncoding(m),types) && at((const void *)method_getImplementation(m),base,offset);
 }
 static int cvPacingMode(void);
+/* A method that the pacing reads is not at its place (initializeImage: a wrong row in cached_images.h). Nothing says then which picture is
+ * new, so no tick is left out and each picture is drawn whole. On the paced clock that is sixty a second for whoever looks at the screen,
+ * and sixty prepared updates a second when nobody does. So the host's sample chain (host_scene.m CVFramePacingOn) asks here and keeps the
+ * clock of a phone that was started without pacing.
+ * MEASURED (iOS 27.2, Settings at rest, one row wrong on purpose, processor seconds a minute): 8.3 to 9.0 on the paced clock, 4.2 to 4.3
+ * now, 12.7 to 13.0 without pacing; with a recording 64.5, 26.8 and 15.2.
+ * The mode stays what was asked for: with it the display draws on demand, so a phone that nobody looks at draws nothing. With the mode off
+ * as well it drew twenty whole pictures a second for nobody: 24.2. */
+static _Atomic int cvPacingRefused;
+__attribute__((visibility("default"))) int cv_gca_pacing_refused(void);
+int cv_gca_pacing_refused(void) {return atomic_load(&cvPacingRefused);}
 /* L4-0027 phase lock: the host's sample chain asks when to sample next (host_scene.m, by symbol). After a render: one
  * period after that render started (cap = the refresh rate). After a miss while frames are flowing (damage within 150 ms):
  * a quarter period, so the next render lands just after the app's next commit instead of beating against a fixed grid
@@ -1456,7 +1467,8 @@ static int cvNativeRecording(void) {
     *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
     _pcReady=atOptional((const void *)_pcById,_base,0xa7e08) && atOptional((const void *)_pcChanged,_base,0xa7e84) &&
         atOptional((const void *)_pcCommit,_base,0xa7e7c) && atOptional((const void *)_pcRelease,_base,0xa7d30);
-    if(!_pcReady)fprintf(stderr,"frostline-pacing refused: a render context function is not at its place (every picture is drawn whole)\n");
+    if(!_pcReady){atomic_store(&cvPacingRefused,1);   /* before the host's sample chain asks */
+        fprintf(stderr,"frostline-pacing refused: a render context function is not at its place (this phone takes the clock of one without pacing, and every picture is drawn whole)\n");}
     /* lab 3 v171 quiet tick: the commit wake. CARenderNotificationAddObserver(name, object, callback, context) at its pinned
      * 23F77 offset (+0xa83f0: mov w4,#0; b CA::Render::add_observer); a NULL object observes every context. Refused: the
      * every-period clock stays. */

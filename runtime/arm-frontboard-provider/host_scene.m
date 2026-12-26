@@ -227,6 +227,12 @@ static const uint64_t CVLaterFrameOffsets[]={300,420,540};
 #define CV_HOST_REQUEST_RESUME 16
 #endif
 static const double CV_HOST_THROTTLED_SAMPLE_S=0.1;
+/* the paced clock: damage pacing was asked for and the genuine CA output has not refused it (genuine_ca_output.m cvPacingRefused, decided before the first frame) */
+static BOOL CVFramePacingOn(void) {
+    const char *v=getenv("FROSTLINE_FRAME_PACING");
+    int (*refused)(void)=(int (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_refused");
+    return v && !strcmp(v,"damage") && !(refused && refused());
+}
 #ifdef ARM_GENUINE_CA_EARLY_CLOCKS
 /* F14 (lab 2): the early clock no longer ends with its table (first copy + 590 s). Sample i is due at the table's
  * first offset + i periods, unbounded in count; P07's chain schedules each from the previous one. */
@@ -238,8 +244,7 @@ static double CVLaterFramePeriodS(void) {
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         /* L4-0027: with damage pacing the period is the display refresh (run.py: 1e6/Hz us), floor 8 ms. Only the
          * owned-portrait sample path has the damage gate, so other sampling modes keep the canon period. */
-        const char *us=getenv("FROSTLINE_FRAME_PACING") && !strcmp(getenv("FROSTLINE_FRAME_PACING"),"damage") ?
-            getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US") : NULL;
+        const char *us=CVFramePacingOn() ? getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US") : NULL;
         if (us) { long u=strtol(us,NULL,10); if (u<8000) u=8000; if (u>10000000) u=10000000; period=(double)u/1e6; }
 #endif
     }
@@ -3398,7 +3403,7 @@ static void CVHostPacingKick(void) {
     double due=CV_LATER_OFFSET_S(i)-(double)(hostNowNS()-_firstCopyNS)/1e9;
     /* L4-0027: with damage pacing the genuine CA output's phase-locked clock picks the delay (looked up in this image) */
     static double (*pacedDelay)(_Atomic int *); static int pacedLooked;
-    if (!pacedLooked) { pacedLooked=1; if (getenv("FROSTLINE_FRAME_PACING") && !strcmp(getenv("FROSTLINE_FRAME_PACING"),"damage"))
+    if (!pacedLooked) { pacedLooked=1; if (CVFramePacingOn())
         pacedDelay=(double (*)(_Atomic int *))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_next_delay_q");
         cvQuietClear=pacedDelay ? (int (*)(_Atomic int *))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_quiet_clear") : NULL;
         void (*setKick)(void (*)(void))=cvQuietClear ? (void (*)(void (*)(void)))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_set_kick") : NULL;
