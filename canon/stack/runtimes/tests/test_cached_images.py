@@ -313,7 +313,7 @@ class TheSources(unittest.TestCase):
         self.assertEqual(re.findall(r'atOptional\(\(const void \*\)(\w+)', text), ['_pcById', '_pcChanged', '_pcCommit', '_pcRelease', 'addObs'])
         self.assertEqual(text.count('fl_cached_there('), 1)
         checked = r'_pcReady=(?:atOptional\(\(const void \*\)_pc\w+,_base,0x\w+\)(?: &&\s+|;)){4}'   # on by the four checks alone, and its refusal is in the log
-        self.assertRegex(text, checked + r'\n\s*if\(!_pcReady\)fprintf\(stderr,"frostline-pacing refused: ')
+        self.assertRegex(text, checked + r'\n\s*if\(!_pcReady\)\{[^\n]*\n\s*fprintf\(stderr,"frostline-pacing refused: ')
         for source in (C.SCENE, C.CLIENT, *C.LOADS, C.LISTENER, C.BRIDGE):
             self.assertNotIn('fl_cached_there(', (REPO / 'runtime' / source).read_text(), source)
 
