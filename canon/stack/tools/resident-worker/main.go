@@ -17,7 +17,7 @@ func logf(format string, args ...any) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | ns-hold")
+	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | ns-hold | clock-hold PAGE_FD CONTROL_FD LOCK_FD NOTE_DIR")
 	return 2
 }
 
@@ -96,6 +96,8 @@ func main() {
 		os.Exit(0)
 	case "ns-hold":
 		os.Exit(nsHoldMain(os.Args[2:]))
+	case "clock-hold":
+		os.Exit(clockHoldMain(os.Args[2:]))
 	case "version":
 		fmt.Println("frostline-resident 1")
 		os.Exit(0)
