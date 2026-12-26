@@ -9,21 +9,32 @@ close_fds=False (the worst a careless spawn could do)."""
 
 import argparse
 import array
+import contextlib
+import fcntl
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import frostline_guard as G
 import frostline_sessions as SS
+from frostline_commands import up_effects
 
 TOOLS = Path(G.__file__).resolve().parent
+
+# in a supervisor's place: it has started a child, which holds what it was given, and waits
+WITH_A_CHILD = """import subprocess, sys, time
+child = subprocess.Popen(["sleep", "60"], close_fds=False)
+open(sys.argv[1], "w").close()
+time.sleep(60)"""
 
 SOCKETS = """
 def sockets():
@@ -232,9 +243,92 @@ class ControlChannel(unittest.TestCase):
         self.assertEqual(G.adopt_channel(str(c.fileno())), c.fileno())
         self.assertFalse(os.get_inheritable(c.fileno()))
 
-    def test_the_up_spawn_site_passes_the_channel_and_returns_its_end(self) -> None:
-        from frostline_commands import up_effects
+    def launch(self, lock_fd: int) -> tuple[mock.Mock, mock.Mock, mock.Mock, mock.Mock]:
+        """host, intent, reservation and staged launch of an up on d1 that holds lock_fd"""
+        run = self.root / "run"
+        run.mkdir()
+        host = mock.Mock(
+            DEVICE="d1",
+            BG_DEVICE="bg",
+            LS_DEVICE="ls",
+            entry_file=str(self.root / "frostline.py"),
+        )
+        host.APP_DATA = self.root
+        host.app_data_device.return_value = "d1"
+        host._webgl_saved.return_value = ""
+        host._bg_processes.return_value = []
+        host._bg_freeze.return_value = None
+        host._cache_launch_warning.return_value = None
+        staged = mock.Mock(
+            session={"id": "sid1"}, sid="sid1", run=run, launch_secrets_file=None
+        )
+        intent = mock.Mock(overlay_source=None, overlay_expected=None, replayed={})
+        reservation = mock.Mock(lock_fd=lock_fd, host_fd=None, bg_stopped=None)
+        return host, intent, reservation, staged
 
+    def test_a_supervisor_no_core_can_reach_is_ended_and_frees_the_device(self) -> None:
+        """the core stopped while its refill was starting a phone (a down, then the core started again at once): the refill failed
+        with a broken pipe and left the phone running, which no record named and which held the device's LAUNCH.lock"""
+        core, step = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.addCleanup(step.close)
+        self.addCleanup(lambda: G._RETURN.clear())
+        G._RETURN[:] = [step]
+        core.close()  # the core is gone
+        lock = self.root / "LAUNCH.lock"
+        held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        started: list[subprocess.Popen] = []
+        spawn = subprocess.Popen
+
+        def popen(
+            argv: list[str],
+            *,
+            env: dict[str, str],
+            pass_fds: tuple[int, ...],
+            start_new_session: bool,
+            **_kw: object,
+        ) -> subprocess.Popen:
+            started.append(
+                spawn(
+                    [sys.executable, "-c", WITH_A_CHILD, str(self.root / "child")],
+                    env=env,
+                    pass_fds=pass_fds,
+                    start_new_session=start_new_session,
+                )
+            )
+            deadline = time.monotonic() + 30
+            while not (self.root / "child").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return started[-1]
+
+        host, intent, reservation, staged = self.launch(held)
+        a = argparse.Namespace(no_wait=True, _locks=[], _trace_stop_unrecorded="STOP")
+        try:
+            with (
+                mock.patch.object(up_effects.subprocess, "Popen", popen),
+                self.assertRaises(BrokenPipeError),
+            ):
+                up_effects.start_supervisor(a, host, intent, reservation, staged)
+            self.assertEqual(started[0].poll(), -signal.SIGKILL)
+            # what the supervisor had started goes with it: that child holds the lock too
+            deadline = time.monotonic() + 10
+            while True:
+                with open(lock) as again:  # the device is free for the next up
+                    try:
+                        fcntl.flock(again, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        self.assertLess(time.monotonic(), deadline, "still held")
+                time.sleep(0.01)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(started[0].pid, signal.SIGKILL)
+            started[0].wait()
+        host.write_session.assert_not_called()
+        # nobody else will: the refused up's own clean-up (begin) ends the tracer it started
+        self.assertEqual(a._trace_stop_unrecorded, "STOP")
+
+    def test_the_up_spawn_site_passes_the_channel_and_returns_its_end(self) -> None:
         core, step = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self.addCleanup(core.close)
         self.addCleanup(lambda: G._RETURN.clear())
@@ -255,27 +349,8 @@ class ControlChannel(unittest.TestCase):
             seen["held"] = os.dup(int(env[G.CTRL_ENV]))  # the supervisor's copy
             return Proc()
 
-        run = self.root / "run"
-        run.mkdir()
-        host = mock.Mock(
-            DEVICE="d1",
-            BG_DEVICE="bg",
-            LS_DEVICE="ls",
-            entry_file=str(self.root / "frostline.py"),
-        )
-        host.APP_DATA = self.root
-        host.app_data_device.return_value = "d1"
-        host._learned_all.return_value = {}
-        host._webgl_saved.return_value = ""
-        host._bg_processes.return_value = []
-        host._bg_freeze.return_value = None
-        host._cache_launch_warning.return_value = None
-        staged = mock.Mock(
-            session={"id": "sid1"}, sid="sid1", run=run, launch_secrets_file=None
-        )
-        intent = mock.Mock(overlay_source=None, overlay_expected=None, replayed={})
-        reservation = mock.Mock(
-            lock_fd=os.open(os.devnull, os.O_RDONLY), host_fd=None, bg_stopped=None
+        host, intent, reservation, staged = self.launch(
+            os.open(os.devnull, os.O_RDONLY)
         )
         with mock.patch.object(up_effects.subprocess, "Popen", popen):
             up_effects.start_supervisor(

@@ -53,7 +53,6 @@ class RuntimeReachesTheLaunch(unittest.TestCase):
             )
             host.APP_DATA = Path(tmp)
             host.app_data_device.return_value = "d1"
-            host._learned_all.return_value = {}
             host._webgl_saved.return_value = ""
             host._bg_processes.return_value = []
             host._bg_freeze.return_value = None

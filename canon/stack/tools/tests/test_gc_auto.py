@@ -1316,7 +1316,12 @@ class Index(Box):
         d = self.record(self.lr, "f0", 2, size=1000, finished=True)
         self.record(self.lr, "f1", 3, size=1000, finished=True)
         self.passes(1)
-        (d / "more.log").write_bytes(b"x" * 5000)
+        seen = d.stat().st_ctime_ns
+        while (
+            d.stat().st_ctime_ns == seen
+        ):  # the index tells a change by it, and its clock ticks every 1 to 10 ms
+            (d / "more.log").unlink(missing_ok=True)
+            (d / "more.log").write_bytes(b"x" * 5000)
         _, again = self.passes(1) + self.passes(1)
         index = json.loads((self.root / GC.INDEX_FILE).read_text())["records"]
         self.assertEqual(
@@ -1716,6 +1721,22 @@ class Wiring(unittest.TestCase):
         args, kw = auto.call_args
         self.assertEqual((args[0], args[1]), (F.R, F.RUNS))
         self.assertEqual(kw["budget_s"], 5.0)
+
+    def test_what_an_older_version_learned_of_the_services_goes(self) -> None:
+        agent = Path(scratch_dir(self.addCleanup))
+        (agent / "services-learned.json").mkdir()  # one that cannot go
+        (agent / "services-learned-2.json").write_text('{"com.demo": {"state": "on"}}')
+        (agent / "bgcache.due").write_text("{}")
+        with (
+            mock.patch.object(F, "AGENT_ROOT", agent),
+            mock.patch.object(F, "stored_sessions", return_value={}),
+            mock.patch.object(GC, "auto", return_value={"ran": True}),
+        ):
+            self.assertEqual(F.auto_gc(), {"ran": True})
+        self.assertEqual(
+            sorted(p.name for p in agent.iterdir()),
+            ["bgcache.due", "services-learned.json"],
+        )
 
     def test_live_sessions_are_passed_as_live_and_every_session_as_protected(
         self,

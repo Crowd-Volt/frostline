@@ -167,7 +167,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
 		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"adapters/appstore/target.go:readBuildVersion",                   // host: the staged app's executable, O_NOFOLLOW|O_NONBLOCK, regular, its load commands bounded
-		"adapters/appstore/target.go:runtimeVersion",                     // host: the state's machine.json, the runtime version it was derived for
+		"adapters/appstore/target.go:readMachine",                        // host: the state's machine.json, the runtime versions it was derived for
 		"adapters/appstore/device.go:deviceFiles",                        // host: walks the staged app under the private staging folder, no link followed
 		"adapters/appstore/devicemacho.go:openStaged",                    // host: a file of the staged app, O_NOFOLLOW|O_NONBLOCK, regular (callers bound the read)
 		"adapters/appstore/extract.go:writeEntry",                        // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
@@ -283,7 +283,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
-		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
+		"adapters/hostfacts/run_records_linux.go:readAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readLaunchRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
@@ -437,7 +437,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/stophost.go:refillRequests",                  // host: the names of the pool's refill requests in the core's own agent folder
 		"adapters/hostfacts/stophost.go:generating",                      // host: the names in protected/dyld (a cache generation's staging folder)
 		"adapters/hostfacts/stophost.go:readJSON",                        // host: the background build's pause and build records in the agent folder
-		"adapters/hostfacts/stoptail_linux.go:learnedAll",                // host: the agent folder's services-learned.json (the launch reads it)
 		"adapters/hostfacts/stoptail_linux.go:traceAbort",                // host: a session's first-touch tracer stop file, lstat; its .abort made O_NOFOLLOW
 		"adapters/hostfacts/stoptail_linux.go:readPoolPolicy",            // host: /etc/frostline/pool/warm-pool (nsd binds the folder read-only), lstat-checked with its folder (root's or ours, not writable by others)
 		"adapters/hostfacts/stoptail_linux.go:readEpoch",                 // host: a device's pool-epoch counter in the core's own agent folder

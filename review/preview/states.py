@@ -25,7 +25,9 @@ import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-STATUS_BAR_PT = 59      # a phone without a home button has 20; rows whose centre is above it are the status bar's
+STATUS_BAR_PT = 59      # an upright phone's; rows whose centre is above it are the status bar's
+PAD_STATUS_BAR_PT = 29  # an iPad's, upright and on its side: its bar is 24 high, and a phone's 54
+PAD_SHORT_PT = 744      # the short side of the smallest iPad. The widest phone, unfolded, has 669
 GRID_PT = 4             # centres and sizes are rounded to this grid
 
 # Self-changing text, replaced by a token before hashing. Order matters: a timestamp before the date and the time in it.
@@ -48,6 +50,17 @@ STATUS_LABEL = re.compile(r'(\bWi-?Fi bars?\b|\bcellular\b|\bsignal\b|\bbattery\
 SPACES = re.compile(r'[\s\u00a0\u202f\u2009]+')
 # a list's scroll indicator: in the tree for a second or two after any scroll ("Vertical scroll bar, 2 pages", value "0%")
 SCROLL_BAR = re.compile(r'^(Vertical|Horizontal) scroll bar\b', re.I)
+
+
+def status_bar(tree) -> int:
+    """How far down the status bar reaches on the screen a tree is of, by the tree's own size (`w` and `h`). A phone on its side shows
+    none: its first row is the app's. A tree that does not say its size is an upright phone's."""
+    w, h = (tree.get('w'), tree.get('h')) if isinstance(tree, dict) else (None, None)
+    if not all(isinstance(v, (int, float)) and v > 0 for v in (w, h)):
+        return STATUS_BAR_PT
+    if min(w, h) >= PAD_SHORT_PT:
+        return PAD_STATUS_BAR_PT
+    return 0 if w > h else STATUS_BAR_PT
 
 
 def norm_text(text, ignore: list[re.Pattern] = ()) -> str:
@@ -100,11 +113,11 @@ def norm_rows(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = 
     return out
 
 
-def tokened(rows: list, ignore: list[re.Pattern] = ()) -> list[tuple[str, str]]:
+def tokened(rows: list, ignore: list[re.Pattern] = (), status_bar_pt: float = STATUS_BAR_PT) -> list[tuple[str, str]]:
     """(the normalised row as a line, its text as the app drew it) for each row whose text had a token put in"""
     out = []
     for r in rows if isinstance(rows, list) else []:
-        for row in norm_rows([r], ignore):
+        for row in norm_rows([r], ignore, status_bar_pt):
             said = [SPACES.sub(' ', t).strip() for t in (r.get('label'), r.get('value')) if isinstance(t, str) and t.strip()]
             if row['role'] != 'keyboard' and said != [t for t in (row['label'], row.get('value')) if t]:
                 out.append((row_line(row), ' = '.join(said)))
@@ -163,6 +176,7 @@ class State:
     step: str | None = None
     shot: Path | None = None     # the lossless picture, and the tree's width in points: what cover.py reads
     width: float | None = None
+    bar: float = STATUS_BAR_PT   # how far down its status bar reaches
     lines: list[str] = field(init=False, repr=False)   # each row as text, to look rows up by
 
     def __post_init__(self):
@@ -204,19 +218,19 @@ def _inside(root: Path, rel) -> Path | None:
     return p if p.is_file() and not p.is_symlink() else None
 
 
-def _read_tree(root: Path, rel) -> tuple[list, float | None]:
-    """its rows, and its width in points"""
+def _read_tree(root: Path, rel) -> tuple[list, float | None, int]:
+    """its rows, its width in points, and how far down its status bar reaches"""
     p = _inside(root, rel)
     if p is None:
-        return [], None
+        return [], None, STATUS_BAR_PT
     try:
         t = json.loads(p.read_text())
     except (ValueError, OSError):
-        return [], None
+        return [], None, STATUS_BAR_PT
     if not isinstance(t, dict):
-        return [], None
+        return [], None, STATUS_BAR_PT
     w = t.get('w')
-    return t.get('rows', []), w if isinstance(w, (int, float)) and 0 < w < 10_000 else None
+    return t.get('rows', []), w if isinstance(w, (int, float)) and 0 < w < 10_000 else None, status_bar(t)
 
 
 def _verb_target(a: dict) -> str:
@@ -239,11 +253,11 @@ def load_bundle(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
     for i, cp in enumerate(b.get('checkpoints') or []):
         if not isinstance(cp, dict) or not isinstance(cp.get('id'), str):
             continue
-        raw, width = _read_tree(root, cp.get('tree'))
-        rows = norm_rows(raw, ignore)
+        raw, width, bar = _read_tree(root, cp.get('tree'))
+        rows = norm_rows(raw, ignore, bar)
         states.append(State(key=tree_hash(rows), name=cp['id'], label=cp.get('label') or cp['id'], order=i, rows=rows,
                             raw_rows=raw, image=_inside(root, cp.get('view')) or _inside(root, cp.get('image')),
-                            into=into.get(cp['id'], []), step=cp.get('step'), shot=_inside(root, cp.get('image')), width=width))
+                            into=into.get(cp['id'], []), step=cp.get('step'), shot=_inside(root, cp.get('image')), width=width, bar=bar))
     flow = b.get('flow') if isinstance(b.get('flow'), dict) else {}
     declared = [d.get('id') for d in flow.get('declared') or [] if isinstance(d, dict) and isinstance(d.get('id'), str)] or None
     broken = None
@@ -254,7 +268,8 @@ def load_bundle(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
         broken = {'error': 'the flow failed (this bundle has no flow record of where)'}
     src = b.get('source') or {}
     meta = {'app': (b.get('app') or {}).get('name'), 'revision': src.get('revision'), 'label': src.get('label'),
-            'repo': src.get('repo'), 'title': b.get('title'), 'flow': flow.get('file'), 'scale': (b.get('viewport') or {}).get('scale')}
+            'repo': src.get('repo'), 'title': b.get('title'), 'flow': flow.get('file'), 'scale': (b.get('viewport') or {}).get('scale'),
+            'device': (b.get('viewport') or {}).get('device')}
     return StateSet('bundle', root, states, declared, broken, flow.get('steps_total'), flow.get('steps_run'), meta)
 
 
@@ -277,14 +292,15 @@ def load_map(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
             into.setdefault(e['to'], []).append(line)
     states = []
     for i, n in enumerate(nodes):
-        raw, width = _read_tree(root, n.get('tree'))
-        rows = norm_rows(raw, ignore)
+        raw, width, bar = _read_tree(root, n.get('tree'))
+        rows = norm_rows(raw, ignore, bar)
         nid = n.get('key') if isinstance(n.get('key'), str) else None
         states.append(State(key=tree_hash(rows), name=n.get('name') if isinstance(n.get('name'), str) else None,
                             label=n.get('label') or n.get('name') or ('state %s' % (nid or i)), order=i, rows=rows, raw_rows=raw,
                             image=_inside(root, n.get('view')) or _inside(root, n.get('image')), into=into.get(nid or '', []),
-                            shot=_inside(root, n.get('image')), width=width))
+                            shot=_inside(root, n.get('image')), width=width, bar=bar))
     meta = {k: m.get(k) for k in ('app', 'revision', 'label', 'repo', 'title')}
+    meta['device'] = m['device'].get('id') if isinstance(m.get('device'), dict) else None
     return StateSet('map', root, states, None, broken, None, None, meta)
 
 
@@ -297,5 +313,5 @@ def load(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
     else:
         raise FileNotFoundError('%s holds neither bundle.json (a review bundle) nor map.json (a state map)' % root)
     for s in found.states:
-        s.tokened = tokened(s.raw_rows, ignore)
+        s.tokened = tokened(s.raw_rows, ignore, s.bar)
     return found

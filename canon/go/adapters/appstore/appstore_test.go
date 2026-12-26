@@ -293,9 +293,19 @@ func TestAMachOLongerThanItsSignatureIsRefused(t *testing.T) {
 			}
 			continue
 		}
-		if e := refusal(t, err); e.What != want || !strings.Contains(e.Next, "stat -c %s Demo") {
+		if e := refusal(t, err); e.What != want || !strings.Contains(e.Next, "stat -c %s Demo)") {
 			t.Fatalf("got %+v", e)
 		}
+	}
+	app := []entry{{name: "Info.plist", body: plistXML}, {name: "Demo", body: string(macho(0)), mode: 0o755}, {name: "Plug In", body: string(macho(7)), mode: 0o755}}
+	st, err := stage(t, s, tarOf(t, app), "Demo.app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Install(st, &ports.AppPlan{Alias: ptr("sig2")})
+	_ = st.Close()
+	if e := refusal(t, err); !strings.Contains(e.Next, "stat -c %s 'Plug In')") {
+		t.Fatalf("got %+v", e)
 	}
 }
 

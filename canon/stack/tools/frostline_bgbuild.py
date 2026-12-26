@@ -184,27 +184,33 @@ NO_ROOM = (
     "no room for the shared cache"  # how dyld_store_carry.leaves_room's refusal begins
 )
 CACHE_BYTES = 3_300_000_000  # MEASURED 12-23, iOS 26.5: 3.28 GB; install.sh reads it, as text, for the room an update needs
+# What a build has to find: it copies its input first, and the finished cache takes the place of the copies. MEASURED 12-23: 5.5 GB. While
+# only CACHE_BYTES was asked for, each `up` with 13.3 to 15.5 GB free started a build that refused itself after a minute. install.sh reads
+# this one first, and the finished size only from a kit that does not have it.
+CACHE_BUILD_BYTES = 5_600_000_000
 
 
 def no_room(protected: Path, floor_gb: float) -> str | None:
-    """Why no shared cache is made here now, or None: beside one (3.3 GB) the disk would hold less than every launch asks to find
-    free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    """Why no shared cache is made here now, or None: beside a build (5.6 GB, and 3.3 of them stay) the disk would hold less than every
+    launch asks to find free, and no phone would start any more. A launch without the cache is slow; a refused one is none."""
+    # it may lie on another disk than the state (canon/docs/DEV-BOX.md, "A container")
+    own = protected / "dyld"
     try:
-        st = os.statvfs(protected)
+        st = os.statvfs(own if own.is_dir() else protected)
     except OSError:
         return None
     free = st.f_bavail * st.f_frsize
-    if free - CACHE_BYTES >= floor_gb * 1e9:
+    if free - CACHE_BUILD_BYTES >= floor_gb * 1e9:
         return None
     return (
-        f"{NO_ROOM}: it takes {CACHE_BYTES / 1e9:.1f} GB, {free / 1e9:.1f} GB are free, and every launch asks to find "
+        f"{NO_ROOM}: its build takes {CACHE_BUILD_BYTES / 1e9:.1f} GB, {free / 1e9:.1f} GB are free, and every launch asks to find "
         f"{floor_gb:g} GB free"
     )
 
 
 def make_room(floor_gb: float) -> str:
     """What a person does about no_room: the command that frees what is Frostline's, then the wait for the cache."""
-    to = int(floor_gb + CACHE_BYTES / 1e9 + 1)
+    to = int(floor_gb + CACHE_BUILD_BYTES / 1e9 + 1)
     return (
         f"frostline gc --free-to {to}   (lists the oldest run records that can go, and how to delete them), "
         "then frostline wait --for cache-ready"

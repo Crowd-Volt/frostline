@@ -13,7 +13,33 @@ import (
 // that is held is moved aside when another is filed over it, instead of deleted, so each launch copies its own.
 type holds struct {
 	wanted map[string]int
+	signed map[string]string // the signatures that were read, by build
 	mu     sync.Mutex
+}
+
+// maxSigned bounds signed: a machine has few apps, and each build of one is filed anew.
+const maxSigned = 64
+
+// signature is what was read of build before, "" when nothing was.
+func (h *holds) signature(build string) string {
+	if h == nil || build == "" {
+		return ""
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.signed[build]
+}
+
+func (h *holds) sign(build, sig string) {
+	if h == nil || build == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.signed == nil || len(h.signed) >= maxSigned {
+		h.signed = map[string]string{}
+	}
+	h.signed[build] = sig
 }
 
 // aside is where a held build goes when it loses its name: a folder beside dest that no listing shows, called after the build
