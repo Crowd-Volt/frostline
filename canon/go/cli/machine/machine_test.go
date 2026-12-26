@@ -466,3 +466,17 @@ func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
 		t.Fatalf("the front ran %q, want %q", all, want)
 	}
 }
+
+// A call that took too long is named so that a person can run it: each of its words is one word there.
+func TestACallThatDidNotFinishIsNamedWhole(t *testing.T) {
+	front := filepath.Join(t.TempDir(), "front")
+	if err := os.WriteFile(front, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil { //nolint:gosec // a test script
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	run := &Runner{Executable: front, Context: "evalbox", ConfigDir: "/conf", Environ: []string{"PATH=/usr/bin:/bin"}}
+	if got := run.run(ctx, "d1", []string{"app", "add", "/a folder/My App.app"}).Text("next"); got != "frostline app add '/a folder/My App.app'   (run it yourself to watch it)" {
+		t.Fatalf("next %q", got)
+	}
+}

@@ -10,10 +10,10 @@ import (
 // readThroughMax is the largest store that is read through before it is opened: 2 to 3 s of an ordinary cloud disk.
 const readThroughMax = 256 << 20
 
-// readThrough reads the file at path once from front to back, so that it is in memory when the store is opened. An open decodes
-// every operation that is kept, and they lie all over the file: on a disk nothing has read since the machine started, each few of
-// them are a read of their own (MEASURED on a cloud disk of 500 reads a second, 106 MB, 61,216 operations: 6.5 s; front to back 1.2 s,
-// then 0.1 s). Only the time of the open depends on it, so what it cannot read is left to the open to say.
+// readThrough reads the file at path once from front to back, so that it is in memory when the store is opened. A start reads the
+// document of every device that is kept, and they lie all over the file: on a disk nothing has read since the machine started, each few
+// of them are a read of their own (MEASURED on a cloud disk, 106 MB, 1,466 documents, twice each way: 2.9 and 3.0 s; front to back
+// first, 1.1 s with everything). Only the time of the start depends on it, so what it cannot read is left to the open to say.
 //
 // Open calls it before anything else (Options.ReadThrough), and this process must not have the store open yet: closing any descriptor
 // of a file drops all the locks the process holds on it (fcntl), SQLite's too.

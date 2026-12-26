@@ -28,6 +28,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/internal/teambox"
 	"frostline/ports"
@@ -476,6 +477,9 @@ func (s *Stopper) poolDefault() map[string]any {
 		"from": fmt.Sprintf("default (MemTotal %.1f GiB >= %g GiB)", gib, warmPoolMinMemGB)}
 }
 
+// TeamBox is whether this is a box of several accounts (teambox.Is on its own records).
+func TeamBox() bool { return teambox.Is(teambox.NamespaceRecord, teambox.File) }
+
 // hostPoolFacts is frostline_core._mem_total_gb (physical memory in GiB) and frostline_config.team_box() (an unreadable
 // record says team).
 func hostPoolFacts() (float64, bool) {
@@ -484,7 +488,7 @@ func hostPoolFacts() (float64, bool) {
 	if unix.Sysinfo(&info) == nil {
 		gib = float64(info.Totalram) * float64(info.Unit) / (1 << 30)
 	}
-	return gib, teambox.Is(teambox.NamespaceRecord, teambox.File)
+	return gib, TeamBox()
 }
 
 func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
@@ -513,7 +517,7 @@ func readPoolPolicy(path string) (*string, string) {
 		return nil, dir + " is not a folder"
 	case st.Nlink == 0: // a bind follows the inode: an admin's rm -r and mkdir left the namespace the deleted folder
 		return nil, dir + " was replaced after the core's namespace was made, which still shows the old, deleted one: " +
-			"restart the core (systemctl --user restart frostline-core.service)"
+			"restart the core (" + kithome.RestartCore + ")"
 	case st.Mode&0o022 != 0:
 		return nil, fmt.Sprintf("%s is writable by group or others (mode %03o)", dir, st.Mode&0o777)
 	case st.Uid != 0 && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid
@@ -567,6 +571,12 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	}
 	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
 		return ""
+	}
+	variant, _ := rec["variant"].(string)
+	for tok := range strings.FieldsFuncSeq(variant, func(r rune) bool { return r == '+' || r == ',' }) {
+		if strings.HasPrefix(tok, "runtime.") { // up --runtime: a standby boots the default iOS, which this app was not started on
+			return ""
+		}
 	}
 	app, _ := rec["app"].(map[string]any)
 	dir, _ := app["dir"].(string)

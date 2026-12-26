@@ -59,6 +59,7 @@ probes=(
     run_mig_object_guard_test.py
     run_proc_peer_stat_test.sh
     run_tpidrro_cached_reprotect_test.sh
+    run_tpidrro_file_uuid_test.sh
     run_dserver_fatal_altstack_test.sh
     run_fork_wait_dead_parent_test.sh
     run_dserver_kernel_sync_test.sh

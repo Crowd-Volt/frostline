@@ -19,6 +19,7 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
 	"frostline/codemode/takes"
+	"frostline/domain/observe"
 )
 
 // d.record's analysis (DESIGN-8d-record-analysis.md): at most recordElements elements and recordAnalysis for all of them.
@@ -634,7 +635,7 @@ func recordAnalysisOf(ctx context.Context, a *analysisJob) map[string]any {
 		if first == "--stutter" {
 			result["next"] = later + " --stutter"
 		} else {
-			result["next"] = later + " --element " + string(runjson.Encode(first))
+			result["next"] = later + " --element " + observe.ShellQuote(first)
 		}
 	}
 	return result
