@@ -4651,6 +4651,8 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             box(doc({MYNAME: member(slots=6)})),
             mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "pressure_due", return_value=False),
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N, "keep_table"),
         ):
             self.assertFalse(N.tick_due())
             Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): 1.0}))

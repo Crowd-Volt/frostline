@@ -53,6 +53,7 @@ mount the service recorded as trusted.
 | `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it; `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it. It replaces and detaches nothing | an account, root |
 | `store.prune {dry_run?, active_only?, uid?}` | the account's published shared caches that no installed kit admitted and no running device leases or maps (`frostline_store.py prune`): listed, and removed only with `dry_run: false`. `frostline gc` asks it | an account, root (names the uid) |
 | `facts {pid, ino, view?}` | the cgroup, `NoNewPrivs` (any thread) and all four uids and gids of the asker's own task (a process or a thread), named by its pidfs inode, read as root: the core's admission asks it for a caller `hidepid=invisible` hides from the core (a non-dumpable core step or supervisor). With `view` it adds what the core's check of device threads reads of a hidden thread: its process id, state letter, process start time and mount table (at most 48 KiB). Any process that is not the asker's, or ended, is one refusal. The connection stays open: the core keeps one, and each further request on it is read afresh (no answer is kept) after the asker is classified again; another operation, an asker that is no longer an account process, 300 s idle, or a service stopped or restarted since (its workers outlive it: `KillMode=process`) ends it, and the core dials again (once per question; then it refuses the caller) | an account, not a device process |
+| `localhost.asked {unit}` | whether the device of this launch unit has a localhost of its own, and the ports of the machine that it was refused although a program listens there, once each, without the ones a forward has opened since. `frostline logs` asks it | an account, about its own devices |
 | `ns.selftest` | make a throwaway namespace, mount in it, drop to the account, check no capability is left (the installer's check) | an account |
 | `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components), run by a child that has become the account (no supplementary group) with `CAP_SYS_ADMIN` only, so every path is opened with the account's own file rights, never as root | an account or a device unit's process |
 | `spawn {kind, argv, env, nfds}` | start a process in the account's namespace, as the account; the connection is its handle (below) | see the kinds |
@@ -212,21 +213,68 @@ reach. One more entry needs its reason in the table there and a line in `tests/t
 
 What it still shares with the account:
 
-- **The network.** The device shares the host network namespace (it needs Metro and the forwards on 127.0.0.1): it can connect to the
-  account's other localhost services and to other accounts' (a browser debugging port, a dev server). **Decision for 0.1: shared**, documented here.
-  Options for P3 (the service is root, so each is now possible): (a) a network namespace per device with a veth pair and a forward through the
-  arbiter (the forward lease already owns the `127.100.x.y` addresses); every device then sees only its own loopback and the forwards it was
-  given; Metro and the DNS front move to the veth address. Cost: the forward and DNS-front plumbing changes, app network latency to
-  measure. (b) Landlock network rules (ABI 4): they allow or refuse TCP ports, not addresses, so they cannot say "only Metro's port" for apps that
-  connect to arbitrary ports; not usable as an allowlist. (c) an nftables rule on the device cgroup (`socket cgroupv2`) refusing loopback
-  except the leased addresses: the forward guard's family; no plumbing change, nothing for UDP/abstract sockets. Recommendation: (a) with the arbiter.
-  **One thing is refused today: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
+- **The network.** The device shares the host network namespace, so it reaches the internet, the networks around the machine and the machine's own
+  services as the account does, and two devices cannot both listen on one port. **Decision: `localhost` is the machine unless a launch asks
+  otherwise**, because in Apple's Simulator it is the developer's machine and apps under development count on it.
+  **A localhost of its own** is for an app that nobody here vouches for: `up --own-localhost` for one launch, the file
+  `~/.config/frostline/own-localhost` for every launch of the account (`own_localhost` in `frostline_config.py` decides, in one place;
+  `OWN_LOCALHOST` there is the default). What listens on the machine is then refused to the device: on `127.0.0.1`, on `::1` and at the machine's
+  other addresses, TCP and UDP, also a port that a container publishes. The namespace service holds an nftables table of its own for this,
+  `inet frostline_local` (`LocalWall` in `frostline_forward_lease.py`). It gives each such launch unit a number, marks the unit's calls
+  to the machine with it, and at the receiving end lets through the ones below. Every call and every datagram is judged, also one that the kernel
+  counts to an earlier connection: a device's call to itself leaves a record, and a server of the machine may start at that port later.
+  - the device's own servers (an app and its test runner, a server inside the app);
+  - the forwards' own listeners at `127.100.0.0` to `127.199.255.255`, known by their socket mark, and so also the device's own `localhost:PORT`,
+    where each forward of such a device is as well;
+  - port 53, because the machine's resolver is often at `127.0.0.53`.
+
+  Everything else is refused at once, never left hanging, also an address that the machine translates to itself (a cluster's service address, a
+  proxy that takes every connection). A datagram to everybody (broadcast, multicast) goes out to the network and to no program here, the
+  device's own included; only Bonjour's names pass. The account's other programs still reach the machine, and they still reach a device's
+  servers. The table is made sure of before a device's first code runs and every 30 seconds. **A start that asks for it tries it first** (`LocalWall.prove`): a
+  process of the service in the device's cgroup must fail to reach a server that the service opens, and must reach one of its own. When the wall
+  cannot be had (no nftables, the kernel refuses the rules, the machine's firewall keeps no record of loopback connections or writes over their
+  marks), the launch is refused with the reason and the app does not start. A device that is up when such a `notrack` rule comes loses its own
+  servers too, and gains nothing. The first word about a device stands for its life: it cannot open its own
+  wall by asking the service for another tree, and a device that began without one gets none. Where no launch asks, there is no table and a tick
+  does nothing for it.
+  - **Whoever starts a device for somebody else's app** (a hosted device, a preview of a fork's pull request, an editor that runs a stranger's
+    project) asks with that one word, `--own-localhost`, or sets the file for the account that does nothing else. The session
+    record says it (`ownlocalhost` in `variant`), whoever decided it. What copies a device or takes its place has the same: a fork, a restart
+    for a WebGL setting, Safari for a web link (`LocalhostWord` in `domain/lifecycle`), a flow's `launchApp`, also when the device has ended, and
+    `up --state`, which takes no paused copy that has another one. The core marks such a launch (`StandsIn`), and it changes nothing about the
+    app. A new `up` that somebody types is a new word. `frostline test`, `suite`, `compare` and `agent-device` start devices of their own and
+    have no option for it: they follow the account's file.
+  - **Frostline starts apps by itself too:** to record the order of their files, for a new shared cache, for the LaunchServices store, and once at
+    `app add`. Such a launch gives an app no more than the last launch did that somebody asked for: a wall is noted with the app
+    (`localhost_note` in `up_effects.py`, below the state's `protected`), and `app add APP --own-localhost` says it for an app that nobody has
+    started yet.
+  - **The phone that a `down` leaves ready** (the warm pool) has the localhost of the one that ended, decided before anybody's app runs in it. An
+    `up` takes it only when it has what that `up` would give (`_claim_localhost`); else it is ended and a device starts as if there were none.
+  - **The person reads it where they look:** the table remembers, once a port, what a device was refused although a program listens there.
+    `localhost.asked` gives that list and `frostline logs` says it, with the command that opens the port.
+  - **`up --machine-localhost`** is the way out for one launch where the account asks for all. Code mode refuses it to scripts; anybody at a shell
+    of the account can pass it, and can take the file away.
+  - **`device conditions`** carries an app's connections from beside the device, so its relay refuses such a device everything that ends at this
+    machine by the kernel's routes, and `device conditions` lists it. It cannot tell an address that the machine only translates to itself.
+  - **The service remembers** what each device was told in `/run/frostline-nsd/local-wall.json`. When the file is lost or damaged, the next tick
+    learns it from the kernel's table, and the other way round. When both are lost within one tick (30 seconds), nobody can tell any more, and
+    the device is open until its next start.
+  - **What stays open:** a container at its own address, other machines on the private network, and a proxy that takes the machine's connections by
+    routing (TPROXY) instead of by translation. Shutting those needs a network namespace for each device (a veth pair, NAT, and a new place
+    for Metro, the forwards and the DNS relay). And one port at a time: when a program of the machine asked a server in the device by UDP, the device
+    can go on answering at that program's port as long as it never pauses, also when another program has the port by then. And while a program
+    of the machine shares its UDP port with the device (`SO_REUSEADDR`, in practice Bonjour's 5353) and sends from it to the same server, some of
+    the device's datagrams reach that server too.
+
+  **Also refused: the addresses where a cloud answers any process of a machine as that machine** (AWS, Azure, Google, Oracle,
   Alibaba; IPv4 and IPv6; `CLOUD_V4` and `CLOUD_V6` in `frostline_forward_lease.py`). The namespace service holds an nftables table of its own,
   `inet frostline_cloud`, that matches the account's device slice, so the account's other programs still reach them. A connection is reset at
   once. Port 53 stays open, because the DNS server of some clouds has the same address. The service makes sure of the table before each
   device starts and every 30 seconds. It takes the table away when no device is left, and looks once more when it is stopped, so an older kit
-  finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
-  the addresses, and `journalctl -u frostline-nsd` says so with the reason at each start. There is no setting to allow them.
+  that is installed while no device is up finds nothing of it. **It needs nftables:** without `/usr/sbin/nft`, or when the kernel refuses the rules, devices start and can reach
+  the addresses. `frostline doctor` says so, and `journalctl -u frostline-nsd` has the reason at each start. There is no setting to allow
+  the cloud's addresses.
 - **`/proc`.** Each tree mounts a procfs of its own with `hidepid=invisible`, so a device lists and reads only the processes it may ptrace
   (its own Landlock domain's and the ones nested in it), not another account's, a sibling device's or the host's. The tree shares the host's
   PID namespace; a PID namespace per tree is possible (the service is root), changes every pid the runtime reports across the boundary and

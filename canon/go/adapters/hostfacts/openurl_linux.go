@@ -43,7 +43,7 @@ func (d *urlDevice) Close() {}
 
 func (d *urlDevice) Session() ports.URLSession {
 	schemes, _ := d.session.URLRoutes(context.Background())
-	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, WebPages: launchLoadsPages(&d.session.session, d.logs.UID), Schemes: schemes, Lineage: lineage(d.session.session.Lineage),
+	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, WebPages: launchLoadsPages(&d.session.session, d.logs.UID), Schemes: schemes, Lineage: lineage(d.session.session.Lineage),
 		DeviceType: sessionDeviceType(d.session.session.Variant, d.session.session.DeviceType)}
 }
 

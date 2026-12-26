@@ -160,9 +160,15 @@ Add `--forward PORT` for each server the app talks to, up to seven:
 frostline rn up MyApp --forward 3000 --forward 4000 --wait-for "Home"
 ```
 
-The device's own `localhost` is not the machine your backend runs on, even when both are on the box. The app must use the
-device address that `rn up` prints for each port, such as `127.150.2.3:3000`. The address stays the same for a device name, so
-you can read it first and give it to the app's configuration:
+The app's `localhost` is the box, as Apple's Simulator has it be the Mac. When the backend runs on the box itself, the app finds
+it at `localhost:3000` without `--forward`. When the backend runs on another machine, `--forward 3000` brings it to the device
+address that `rn up` prints, such as `127.150.2.3:3000`, and the app must use that address.
+
+An app that you do not trust can have a `localhost` of its own instead: with `--up-option=--own-localhost` it reaches only the
+ports you forward, each at `localhost:PORT` too. When it asks for another one, `frostline logs` says so once, with the command
+that opens it.
+
+The device address stays the same for a device name, so you can read it first and give it to the app's configuration:
 
 ```sh
 ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
@@ -179,7 +185,7 @@ reaches those hosts itself.
 An app that must ask for `localhost:3000` itself, because its address is built in, gets the machine's port there too:
 
 ```sh
-frostline --device my-device net forward 3000 --localhost      # where the backend runs: on the box, or on your laptop
+frostline --device my-device net forward 3000 --localhost      # where the backend runs: on your laptop, or on the box for an app with a localhost of its own
 frostline --device my-device net forward 3000 --end            # end it
 ```
 

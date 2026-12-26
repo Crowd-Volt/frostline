@@ -50,6 +50,14 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
     One warm-up launch does the app's one-time work (skipped with --no-warm, or while the solo session runs), on a device of
     its own (#3334: never the whole box), then the LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
     out: Result = {}
+    s = host.read_session()
+    if getattr(a, "own_localhost", False) or (
+        # `relaunch --app DIR` files the app that goes on in the device
+        s
+        and host.supervisor_alive(s)
+        and "ownlocalhost" in (s.get("variant") or "").split("+")
+    ):
+        up_effects.note_own_localhost(up_effects.localhost_note(host, a.app))
     host._order_launches(a.app)  # w2-prewarm-order: an add counts as a launch
     if not a.no_warm:
         out["warm"] = _warm_launch(a, host)
@@ -93,8 +101,11 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
     supervisor), finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
     # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
     if a.phase == "run":
-        return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
+        ua = _launch_args(host, "up", a, registry=False)
+        ua._by_frostline = True
+        return up_effects.execute(ua, host)
     ua = _launch_args(host, "up", a)
+    ua._stands_in = getattr(a, "stands_in", False)
     if a.phase == "check":
         return {}
     if a.phase == "finish":
@@ -183,6 +194,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     build: Any = spec.get("app_build") or ""
     copy: Any = spec.get("app_copy") or ""
     receipt: Any = spec.get("app_receipt") or ""
+    stands_in: Any = spec.get("stands_in", False)
     texts = [
         *(words if isinstance(words, list) else [None]),
         *secrets.values(),
@@ -195,7 +207,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         not all(isinstance(v, str) for v in texts)
         or set(spec)
         - {"words", "app_path", "app_build", "app_copy", "app_receipt"}
-        - {"secrets", "launch", "recipe_read_only"}
+        - {"secrets", "launch", "recipe_read_only", "stands_in"}
         or bool(copy) != bool(receipt)
         or copy
         and (build or not path or method == "boot.relaunch")
@@ -205,8 +217,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
             and re.fullmatch(r"[0-9a-f]{32}", str(launch))
         )
         or not isinstance(read_only, bool)
-        or read_only
-        and not host.CORE_STEP  # only the core marks a script's up
+        or not isinstance(stands_in, bool)
+        or (read_only or stands_in)
+        and not host.CORE_STEP  # only the core marks a script's up, or a device's
     ):
         raise host.Fail("usage", f"{method} is not asked with those values")
     # SEC-2758 O4: a script's or an agent's up replays the saved launch options, never replaces them
@@ -219,6 +232,7 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     ns = argparse.Namespace(
         phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
     )
+    ns.stands_in = stands_in
     ns.carry, ns.running = (
         json.dumps(carried.get("token")),
         bool(carried.get("running")),

@@ -18,7 +18,10 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from frostline_config import Config
 
 
 # canon4.37.9 (setup 5): the memory floors of kit/install.sh (FLOOR_MEM_MIB, WARN_MEM_MIB there; tests/test_floors.py compares
@@ -331,6 +334,35 @@ def launch_namespace_check(cfg):
         return _check('launch namespace', 'fail', f"Landlock ABI {abi}: every device refuses, because ABI 6 (Linux 6.12) is what stops "
                       "a device from signalling, or reaching the abstract sockets of, processes outside it", kernel_upgrade(platform.release()))
     return _check('launch namespace', 'ok', f"the account's own namespace (no capability in a device tree). Landlock ABI {abi} scopes signals.")
+
+
+NFT = '/usr/sbin/nft'
+WALLS = {'local-wall.why': "this machine's local services (databases, dev servers, debug ports), though it asked for a localhost of its own",   # frostline_nsd.py LOCAL_WHY
+         'cloud-guard.why': "the addresses where a cloud answers with this machine's identity"}      # CLOUD_WHY
+
+
+def device_walls_check(cfg: 'Config', run: str = '/run/frostline-nsd') -> dict[str, Any] | None:
+    """Whether the namespace service keeps the devices from what is the machine's own (frostline_forward_lease.py LocalWall, CloudGuard), and
+    whose localhost this account's devices have."""
+    if not cfg.installed:
+        return None
+    import frostline_config as FC
+    if not os.access(NFT, os.X_OK):
+        return _check('device walls', 'warn', f'nftables is not installed: a device can reach {WALLS["cloud-guard.why"]}, and up --own-localhost starts nothing',
+                      'sudo apt install nftables, then start the devices again')
+    broken = {}
+    for name in WALLS:
+        try:
+            broken[name] = Path(run, name).read_text().strip()
+        except OSError:   # never written: nothing has failed
+            continue
+    broken = {name: why for name, why in broken.items() if why}
+    if broken:
+        return _check('device walls', 'warn', '; '.join(f'a device can reach {WALLS[name]}: {why[:300]}' for name, why in broken.items()),
+                      'journalctl -u frostline-nsd; put the reason right, then start the devices again')
+    whose = (f'your account gives every launch a localhost of its own ({FC.OWN_LOCALHOST_FILE})' if FC.account_own_localhost() else
+             "an app's localhost is this machine, as in Apple's simulator (frostline up --own-localhost shuts it for an app you do not trust)")
+    return _check('device walls', 'ok', "a device does not reach a cloud's metadata addresses; " + whose)
 
 
 TEAM_JSON = '/etc/frostline/team.json'
@@ -720,9 +752,7 @@ def run(cfg, read_session=None):
         ok = False
     out.append(_check('systemd --user', 'ok' if ok else 'fail', 'reachable' if ok else 'not reachable for %s' % svc,
                       None if ok else 'sudo loginctl enable-linger %s' % svc))
-    namespace = launch_namespace_check(cfg)
-    if namespace:
-        out.append(namespace)
+    out += [check for check in (launch_namespace_check(cfg), device_walls_check(cfg)) if check]
     # canon4.35.1 (root: team box doctor FAILED "no gcc" on a fresh 4.34 install while launches worked): since canon4.15 the kit
     # carries the DNS-SD daemon prebuilt (prebuilt-dnssd, dnssd_reuse.py --kit-store) and launches use it with no compiler; gcc
     # is only the fallback when the kit template does not fit. The installer adds build-essential after the install.

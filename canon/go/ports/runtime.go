@@ -122,6 +122,10 @@ type BootSpec struct {
 	Variant         *string  `json:"variant,omitempty"`
 	// Runtime is the setup key of the opt-in runtime `up --runtime` admitted (the launch's runtime.<key> token); nil: the default.
 	Runtime *string `json:"runtime,omitempty"`
+	// OwnLocalhost: the launch has a localhost of its own (its ownlocalhost token, frostline_config.own_localhost). MachineLocalhost: it has
+	// the machine's although the account asks for one of its own for every launch.
+	OwnLocalhost     *bool `json:"own_localhost,omitempty"`
+	MachineLocalhost *bool `json:"machine_localhost,omitempty"`
 	// InstantNavigation keeps the backlight level at 0, so pushes, pops and zooms land at once (the launch's instantnav token).
 	InstantNavigation *bool `json:"instant_navigation,omitempty"`
 	// Launch is the launch token of the agent session's claim this launch settles, which the runtime writes into the run's record
@@ -137,6 +141,9 @@ type BootSpec struct {
 	// RecipeReadOnly says the launch replays the app's saved launch options but never replaces them: a script's or an agent's up
 	// (a run-owner-only call, SEC-2758 O4). The core sets it, never a caller's words.
 	RecipeReadOnly bool `json:"recipe_read_only,omitempty"`
+	// StandsIn says the launch starts what stands in for a device (its fork, its restart, the Safari that takes its place): its words say
+	// whose localhost that device had, and they are nobody's word about the app. The core sets it, never a caller's words.
+	StandsIn bool `json:"stands_in,omitempty"`
 }
 
 // RelaunchSpec is one `relaunch`.
@@ -175,12 +182,14 @@ type Observed struct {
 }
 
 // WarmSpec is what `add` leaves to the launch machinery once an app is filed: its path and name, its bundle id, and whether its
-// first (warm-up) launch is asked for (not with --no-warm).
+// first (warm-up) launch is asked for (not with --no-warm). OwnLocalhost: the launch that files the app gives it a localhost of its own, so
+// the launches that Frostline makes of it by itself do too.
 type WarmSpec struct {
-	Path     string
-	Name     string
-	BundleID string
-	Warm     bool
+	Path         string
+	Name         string
+	BundleID     string
+	Warm         bool
+	OwnLocalhost bool
 }
 
 // AppWarmer is the runtime's warm-up of a filed app: one warm-up launch and the LaunchServices prep, answered as the "warm" and

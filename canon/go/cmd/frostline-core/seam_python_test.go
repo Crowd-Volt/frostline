@@ -357,9 +357,9 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Rotate(ctx, as, "portrait")
 			return run(err)
 		}},
-		"Runtime.WarmApp": {parsed: [][]string{{"_warm-app", "--app=/p/Demo.app", "--name=-Demo", "--bundle-id=-com.example.demo", "--no-warm"}},
+		"Runtime.WarmApp": {parsed: [][]string{{"_warm-app", "--app=/p/Demo.app", "--name=-Demo", "--bundle-id=-com.example.demo", "--no-warm", "--own-localhost"}},
 			call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-				_, err := runtime(s).WarmApp(ctx, as, &ports.WarmSpec{Path: "/p/Demo.app", Name: "-Demo", BundleID: "-com.example.demo"})
+				_, err := runtime(s).WarmApp(ctx, as, &ports.WarmSpec{Path: "/p/Demo.app", Name: "-Demo", BundleID: "-com.example.demo", OwnLocalhost: true})
 				return run(err)
 			}},
 	}

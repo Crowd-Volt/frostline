@@ -122,6 +122,47 @@ class WarmApp(unittest.TestCase):
         self.assertEqual(got, {"ls_prep": {"state": "queued", "why": "learned"}})
         self.assertEqual(runs, [])
 
+    def test_the_word_for_a_localhost_of_its_own_is_noted_before_anything_starts(
+        self,
+    ) -> None:
+        """Its own launch and the LaunchServices prep, queued here, read the note (test_up_own_localhost)."""
+        walled = {"state": "ready", "variant": "lean+ownlocalhost"}
+        for own, device, want in (
+            (False, None, []),
+            (True, None, ["key"]),
+            (False, walled, ["key"]),  # relaunch --app DIR: the device goes on
+            (False, {"state": "ready", "variant": "lean"}, []),
+            (False, {"state": "ended", "variant": "ownlocalhost"}, []),
+        ):
+            with (
+                self.subTest(own=own, device=device),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                host = _host(Path(d), [], needs="learned")
+                host.CFG.protected = Path(d)
+                host.readahead_key.return_value = "key"
+                host.read_session.return_value = device
+                host.supervisor_alive.return_value = (
+                    device is not None and device["state"] == "ready"
+                )
+                noted: list[str] = []
+                host._bg_ls_queue.side_effect = lambda *_a, d=d, noted=noted: (
+                    noted.extend(p.name for p in Path(d).glob("own-localhost/*"))
+                    or {"state": "queued"}
+                )
+                lifecycle.warm_app(
+                    argparse.Namespace(
+                        app="/s/apps/alice/X.app",
+                        name="alice/X",
+                        bundle_id="b.x",
+                        no_warm=True,
+                        own_localhost=own,
+                    ),
+                    host,
+                )
+                host._bg_ls_queue.assert_called_once()
+                self.assertEqual(noted, want)
+
     def test_warm_launches_the_registry_app_as_its_caller_then_ends_its_own_session(
         self,
     ) -> None:

@@ -73,6 +73,7 @@ var onceWords = []string{"from_device", "take_over_data", "clear_state", "force"
 // sessionFacts is what of a session record the restart reads.
 type sessionFacts struct {
 	Kept    *keptUp  `json:"up_words"`
+	Variant string   `json:"variant"`
 	App     ownBuild `json:"app"`
 	AppData struct {
 		Store string `json:"store"`
@@ -224,6 +225,7 @@ func (h *Relaunch) restartFor(ctx context.Context, c *service.Request, args *sch
 			words["variant"] = variant
 		}
 	}
+	sameLocalhost(words, facts.Variant)
 	if args.ClearState != nil && *args.ClearState {
 		words["clear_state"] = true
 	}
@@ -265,7 +267,7 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 			return nil, cliFail("internal", "relaunch could not make its own "+verb+": "+err.Error(), nil)
 		}
 		sub := lentCall(c, device, verb, args)
-		sub.Reply, sub.Env = wire.ReplyTyped, c.Env
+		sub.Reply, sub.Env, sub.StandsIn = wire.ReplyTyped, c.Env, true
 		if plan.guest {
 			sub.LeaveCustody()
 		}

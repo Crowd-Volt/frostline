@@ -133,8 +133,8 @@ Live data makes every screen look changed. Run the backend, or a mock of it, on 
           # ... the app and the flows, as above
 ```
 
-- **`forward`** is needed because a device has its own `localhost`. The app's requests to `localhost:PORT` go to `127.0.0.1:PORT` on
-  the runner, for each port you name. The job starts the servers before the action. **Release 0.2.0 cannot map the
+- **`forward`** sends the app's requests to `localhost:PORT` to `127.0.0.1:PORT` on the runner, for each port you name. An app that has a
+  `localhost` of its own ([below](#fork-pull-requests-and-the-comment)) reaches only these. The job starts the servers before the action. **Release 0.2.0 cannot map the
   app's `localhost`** (0.3.0 can). With it the app reaches the ports at the device's own address, which the action prints (`127.150.2.3:3000`), and
   the app must be built to ask there.
 - **`before-flow`** runs before each run of a flow: the base's, the head's, a second try of either, and each device's. Without it, what the base's
@@ -225,6 +225,16 @@ still declares but never reached, because the run broke first, is **not reached*
 The workflow runs on `pull_request`, never `pull_request_target`, and uses no secrets. For a fork's pull request, GitHub
 makes the token read-only. The fork's code (its `npm ci`, its JavaScript and its flows) runs only on the runner, with
 nothing to steal.
+
+On a runner of your own, other programs may listen on `localhost`, and an app reaches them as it does in Apple's Simulator. Give
+the fork's app a `localhost` of its own, in a step before the action. Then it reaches only the ports in `forward`:
+
+```yaml
+      - run: mkdir -p ~/.config/frostline && touch ~/.config/frostline/own-localhost
+```
+
+It needs nftables on the runner (`frostline doctor` says so when it is missing) and a kit whose `frostline up --help` names
+`--own-localhost`. An older kit ignores the file and says nothing.
 
 The action comments only when the pull request comes from a branch of the same repository. For a fork's pull request the
 result is the job summary, plus the page artifact on the run.

@@ -413,7 +413,8 @@
    "}",
    "type FrostlineLogSource = \"js\" | \"native\" | \"app-stdout\";",
    "interface FrostlineJsLog { message: string; kind?: string; level?: string }",
-   "type FrostlineLogs = FrostlineResult & { truncated: boolean } & ({ source: \"js\"; lines: FrostlineJsLog[] } | { source: \"native\" | \"app-stdout\"; lines: string[] });",
+   "interface FrostlineRefusedPort { port: number; protocol: string; message: string; next: string }",
+   "type FrostlineLogs = FrostlineResult & { truncated: boolean; localhost_refused?: FrostlineRefusedPort[] } & ({ source: \"js\"; lines: FrostlineJsLog[] } | { source: \"native\" | \"app-stdout\"; lines: string[] });",
    "interface FrostlineProbePhase { state: string; ms?: number }",
    "interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }",
    "interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }",
@@ -993,6 +994,34 @@
      "reach": "none"
     },
     {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "give the app a localhost of its own, for an app you do not trust: it reaches no server of this machine (databases, dev servers, debug ports), only what frostline net forward PORT --localhost opens to it (this launch only; for every launch of your account, and the only way for frostline test: touch ~/.config/frostline/own-localhost; default: localhost is this machine, as in Apple's simulator)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "machine_localhost",
+     "flags": ["--machine-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "the app's localhost is this machine for this launch, where your account asks for a localhost of its own for every launch",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "instant_navigation",
      "flags": ["--instant-navigation"],
      "action": "storetrue",
@@ -1451,17 +1480,17 @@
        47,
        48,
        49,
-       50, 51, 52
+       50, 51, 52, 53, 54
       ]
      }
     ],
-    "mutex": []
+    "mutex": [{"required": false, "members": [30, 31]}]
    },
    "agent": {
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: on a full team box, wait up to that many seconds (1-240) in line for a slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (for an app you do not trust: its localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
     "keywords": "launch start open app boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1483,6 +1512,7 @@
      "statusBar941?": "boolean",
      "autoAllowAlerts?": "boolean",
      "appLogs?": "boolean",
+     "ownLocalhost?": "boolean",
      "instantNavigation?": "boolean",
      "posture?": ["\"closed\"", "\"half\"", "\"open\""],
      "profile?": ["\"warm\"", "\"lean\""],
@@ -1496,7 +1526,7 @@
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1517,6 +1547,7 @@
      "statusBar941": "status-bar-941",
      "autoAllowAlerts": "auto-allow-alerts",
      "appLogs": "app-logs",
+     "ownLocalhost": "own-localhost",
      "instantNavigation": "instant-navigation",
      "posture": "posture",
      "profile": "profile",
@@ -1536,6 +1567,7 @@
      "--take-over-data": "ends another session to take its app data: the person decides that",
      "--cpus": "the host's CPU split is the person's call, not one script's",
      "--slots": "the host's CPU split is the person's call, not one script's",
+     "--machine-localhost": "a script does not undo what the person set for every launch of the account; anybody at a shell can",
      "--variant": "diagnostic launch variants for bisecting the runtime, not for checks (park: false sends the one token nopark)"
     }
    },
@@ -1560,6 +1592,7 @@
       "--status-bar-time": "W",
       "--auto-allow-alerts": "F",
       "--app-logs": "F",
+      "--own-localhost": "F",
       "--instant-navigation": "F",
       "--clear-state": "F",
       "--keychain": "F",
@@ -1585,7 +1618,7 @@
       "--profile": "W"
      },
      "writes": true,
-     "admin_flags": {"--from": "W", "--take-over-data": "F", "--variant": "W"}
+     "admin_flags": {"--from": "W", "--machine-localhost": "F", "--take-over-data": "F", "--variant": "W"}
     }
    },
    "guesses": [
@@ -11494,6 +11527,20 @@
      "reach": "none"
     },
     {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "for an app you do not trust: its first launch, and those that Frostline makes of it by itself, have a localhost of their own, as with frostline up --own-localhost",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "replace",
      "flags": ["--replace"],
      "action": "storetrue",
@@ -11616,7 +11663,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]}
+     {"title": "options", "description": null, "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]}
     ],
     "mutex": []
    },
@@ -11625,7 +11672,7 @@
      "cli": ["app", "add"],
      "scope": "install",
      "pos": ["PI"],
-     "flags": {"--name": "W", "--no-warm": "F", "--replace": "F", "--keep": "W"},
+     "flags": {"--name": "W", "--no-warm": "F", "--own-localhost": "F", "--replace": "F", "--keep": "W"},
      "writes": true,
      "required_flags": ["--name"],
      "min_pos": 1,
@@ -13333,6 +13380,20 @@
      "metavar": null,
      "const": true,
      "reach": "none"
+    },
+    {
+     "name": "own_localhost",
+     "flags": ["--own-localhost"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": null,
+     "metavar": null,
+     "const": true,
+     "reach": "none"
     }
    ],
    "cli": {
@@ -13345,7 +13406,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5]}
     ],
     "mutex": []
    }

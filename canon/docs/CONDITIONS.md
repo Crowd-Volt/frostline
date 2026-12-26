@@ -107,7 +107,7 @@ device's launch unit.
 - **Ports.** Only your request takes a lease. Once a second the keeper reads what is new in the log the runtime keeps of a React Native
   app's requests, for what the app could not connect to.
 - **What the relay lets through.** Connections from the device's own cgroup only, to hosts the device looked up, never to a metadata
-  address. It dials from outside the device, so what keeps devices out on this machine (`agent-device`, the device hub, `frostline serve`,
+  address, and for a device with a `localhost` of its own (`up --own-localhost`) to nothing of this machine. It dials from outside the device, so what keeps devices out on this machine (`agent-device`, the device hub, `frostline serve`,
   the core's socket, the Metro front) refuses a `frostline-conditions-*` unit as it refuses a device (`devicecg.ActsForDevice`).
 - **CPU.** `CPUQuota` on the device's unit: 100/N percent of one CPU, and 5 for the device's upkeep, in periods of 20 ms with one
   period's burst.

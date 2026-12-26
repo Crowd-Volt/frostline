@@ -262,7 +262,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if isOwn { // the parent's very build, whatever is filed under its name now
 		start = startingOwn(ctx, &own)
 	}
-	out := h.launch(start, c, app, name, ends == agentsession.EndsRun)
+	out := h.launch(start, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
@@ -669,9 +669,17 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
-// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer.
-func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool) forkOut {
+// sameLocalhost gives the words of an up the localhost of a device with this launch variant.
+func sameLocalhost(words map[string]any, variant string) {
+	if word := lifecycle.LocalhostWord(variant); word != "" {
+		words[word] = true
+	}
+}
+
+// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's.
+func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
+	sameLocalhost(up, variant)
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}
@@ -680,7 +688,9 @@ func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string,
 	if err != nil {
 		return upOutcome(name, &service.Reply{}, err)
 	}
-	reply, err := h.Up(ctx, lentCall(c, name, "up", decoded))
+	sub := lentCall(c, name, "up", decoded)
+	sub.StandsIn = true
+	reply, err := h.Up(ctx, sub)
 	return upOutcome(name, &reply, err)
 }
 
