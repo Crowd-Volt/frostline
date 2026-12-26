@@ -100,7 +100,7 @@ func TestRegionsAreGridBlocksLargestFirstAndMasksAreLeftOut(t *testing.T) {
 	}
 }
 
-// The iPhone 17's masks are the ones it always had; another device's go by its own screen, and a phone on its side shows no status bar.
+// The iPhone 17's masks are the ones it always had; another device's go by its own screen, and only an iPad shows a status bar on its side.
 func TestBarsAreTheScreensOwn(t *testing.T) {
 	if got, want := Bars(402, 874), []Mask{{HomeIndicator, 0, 840, 402, 34}, {StatusBar, 0, 0, 402, 59}}; !slices.Equal(got, want) {
 		t.Errorf("iPhone 17: %+v, want %+v", got, want)
@@ -110,7 +110,11 @@ func TestBarsAreTheScreensOwn(t *testing.T) {
 			{StatusBar, 0, 0, s.Width, s.StatusBar + 5}}; !slices.Equal(got, want) {
 			t.Errorf("%s: %+v, want %+v", s.ID, got, want)
 		}
-		if got, want := Bars(s.Height, s.Width), []Mask{{HomeIndicator, 0, s.Width - s.HomeIndicatorSide, s.Height, s.HomeIndicatorSide}}; !slices.Equal(got, want) {
+		want := []Mask{{HomeIndicator, 0, s.Width - s.HomeIndicatorSide, s.Height, s.HomeIndicatorSide}}
+		if s.Pad {
+			want = append(want, Mask{StatusBar, 0, 0, s.Height, s.StatusBar + 5})
+		}
+		if got := Bars(s.Height, s.Width); !slices.Equal(got, want) {
 			t.Errorf("%s on its side: %+v, want %+v", s.ID, got, want)
 		}
 	}

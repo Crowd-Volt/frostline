@@ -146,7 +146,7 @@ func (l *logsCall) newestRun(ctx context.Context) (string, *service.Failure) {
 		return "", fail("device-failed", "the run records could not be listed; nothing was done")
 	}
 	for _, r := range runs {
-		if internalRun(r.Name) {
+		if internalRun(r.Name) || !l.c.ReachesRun(r.Name) {
 			continue
 		}
 		return r.Name, nil

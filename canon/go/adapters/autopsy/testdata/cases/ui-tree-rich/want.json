@@ -216,7 +216,7 @@
  "human": [
   "Autopsy run-001 [ok / none]: Run is ready with no crash, hang, OOM, or limit failure detected.",
   "  Anomalies 0 total (0 shown): none",
-  "  UI        nodes=12 alerts=5 focused=Sign in frames=0",
+  "  UI        nodes=12 alerts=5 focused=\"Sign in\" frames=0",
   "  Suspect   none (high): No fatal fault or resource exhaustion observed.",
   "  Next      Run looks healthy; inspect native logs if unexpected app behavior occurred.",
   "  Command   frostline run show --json"

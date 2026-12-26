@@ -439,13 +439,10 @@ func LabelHints(nodes []Node, label string, contains bool) (near []string, next 
 	if len(near) == 0 {
 		return nil, ""
 	}
-	var quoted, first bytes.Buffer
-	WritePyString(&quoted, label)
-	WritePyString(&first, near[0])
 	if len(extensions) != 0 {
-		return near, "frostline wait " + quoted.String() + " --contains"
+		return near, "frostline wait " + ShellQuote(label) + " --contains"
 	}
-	return near, "frostline wait " + first.String()
+	return near, "frostline wait " + ShellQuote(near[0])
 }
 
 // PlainSpaces is a label as a person types it: the spaces FoldLabel reads as a space (no-break, figure, thin and narrow

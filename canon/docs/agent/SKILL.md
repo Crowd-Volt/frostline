@@ -37,7 +37,7 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Build where you like, upload with `frostline app add PATH` (MCP: `app`), and launch with `frostline up APP`.
+1. Add each build (`frostline app add PATH`, MCP: `app`), `frostline down` if a device is up, then `frostline up APP`.
 2. Reach the target screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML in your checkout, ending in an assertion (`frostline help loop` has an example).
 3. Act and check in one call, for example `d.tap("Open", {expect: {visible: "Details"}})`.
 4. Inspect what changed with `d.look({diff: true})`, or read the current screen with `frostline look`. Repeat from the screen you now see.

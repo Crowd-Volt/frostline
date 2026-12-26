@@ -26,6 +26,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -122,9 +123,10 @@ def tool_spec(program: str, args: list[str], *, session: dict | None, tree: tupl
 
 
 def tool_device(fl):
-    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None"""
+    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None. Never a private one:
+    a command without --device was let through to none"""
     for key, x in fl.live_sessions():
-        if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO:
+        if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO and not fl._has_word(key):
             return key
     return None
 
@@ -156,7 +158,7 @@ def device_session(fl, up_app):
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
         if r.returncode != 0:
             raise ExecError(EXIT_EXEC, 'could not start a device (frostline up %s exited %d): %s'
-                            % (up_app, r.returncode, (r.stdout or '').strip()[-300:]))
+                            % (shlex.quote(str(up_app)), r.returncode, (r.stdout or '').strip()[-300:]))
         if own:
             try:
                 fl.set_device(json.loads(r.stdout.strip().splitlines()[-1])['device'])

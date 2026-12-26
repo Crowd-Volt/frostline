@@ -102,6 +102,24 @@ func (r Runtime) Threads(ctx context.Context, as ports.RunAs, seconds float64) (
 	}{seconds}))
 }
 
+// WayOut implements ports.Reader.
+func (r Runtime) WayOut(ctx context.Context, as ports.RunAs, free, want uint64) (ports.WayOut, error) {
+	obj, err := r.state(ctx, as, "state.way-out", struct {
+		FreeGB float64 `json:"free_gb"`
+		WantGB float64 `json:"want_gb"`
+	}{float64(free) / 1e9, float64(want) / 1e9})
+	if err != nil {
+		return ports.WayOut{}, err
+	}
+	var out ports.WayOut
+	for name, to := range map[string]*string{"cleared": &out.Cleared, "why": &out.Why} {
+		if err := field(obj, name, to); err != nil {
+			return ports.WayOut{}, err
+		}
+	}
+	return out, field(obj, "next", &out.Next)
+}
+
 // teamRecords are the namespace record and the host's membership record that tell a team box (a test points them elsewhere).
 var teamRecords = [2]string{teambox.NamespaceRecord, teambox.File} //nolint:gochecknoglobals // a test points them elsewhere
 

@@ -21,12 +21,13 @@ import (
 
 // WarmApp is what `add` leaves to the launch machinery once an app is filed: the first launch that does its one-time work
 // and the LaunchServices prep. They are the Python CLI's (`_warm-app`) until `up` is Go. Warm is false for a build that was
-// kept as it was, or when the caller asked for no warm-up.
+// kept as it was, or when the caller asked for no warm-up. OwnLocalhost is ports.WarmSpec's.
 type WarmApp struct {
-	Path     string
-	Name     string
-	BundleID string
-	Warm     bool
+	Path         string
+	Name         string
+	BundleID     string
+	Warm         bool
+	OwnLocalhost bool
 }
 
 // Warmer runs WarmApp as the caller and answers the keys it adds to the reply ("warm", "ls_prep"): at most those two.
@@ -54,7 +55,7 @@ type Budget struct {
 func stageRoomRefusal(err error) *ports.AppError {
 	var full *ports.RoomError
 	if errors.As(err, &full) {
-		return &ports.AppError{Class: "stage", What: "could not stage app: no room: " + full.What, Next: full.Next}
+		return &ports.AppError{Class: "stage", What: "could not stage app: no room: " + full.What, Why: full.Why, Next: full.Next}
 	}
 	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
 }
@@ -117,7 +118,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		keep = lifecycle.NamespacedApp(keep, "", shared)
 		if kept := h.Store.Kept(keep, sig); kept != nil {
 			h.Store.MarkAdded(keep)
-			return h.kept(ctx, c, started, kept)
+			return h.kept(ctx, c, started, kept, isSet(args.OwnLocalhost))
 		}
 	}
 	hold, err := h.reserve(ctx, c)
@@ -144,6 +145,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.cliFail(c, started, err)
 	}
 	res := h.row(added)
+	tellCleared(res, hold.cleared)
 	older := h.retireCopies(ctx, added, keepCopies)
 	older.into(res)
 	bakedJS(res, added.Path)
@@ -155,7 +157,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	} else {
 		prog.at(stepReady)
 	}
-	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: warm})
+	extra := h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), Warm: warm, OwnLocalhost: isSet(args.OwnLocalhost)})
 	for k, v := range extra {
 		res[k] = v
 	}
@@ -175,7 +177,9 @@ func (h *Add) progress(ctx context.Context, c *service.Request, src string) *add
 // run on), and ending it frees this hold only (the second review, B3).
 type hold struct {
 	h        *Add
+	c        *service.Request
 	ctx      context.Context
+	cleared  string // the old records that went to make this room
 	account  string
 	handle   uint64
 	file     int64
@@ -194,18 +198,58 @@ func (h *Add) reserve(ctx context.Context, c *service.Request) (*hold, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat the input: %w", err)
 	}
-	k := &hold{h: h, ctx: ctx, account: c.Principal.Account, file: st.Size(), entries: -1}
+	k := &hold{h: h, c: c, ctx: ctx, account: c.Principal.Account, file: st.Size(), entries: -1}
 	if c.InputKind == wire.FDInDir {
 		// A folder's entries are counted before one is written (admit). Until then it holds what staging itself takes: at the worst
 		// its size allows (50,016 files from 800 KB up) an account could not start four devices at once from a small app's folder.
 		k.entries = stageEntries
 	}
-	handle, err := h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file, k.entries)
-	if err != nil {
+	if err := k.take(func() (err error) {
+		k.handle, err = h.Budget.Reserve(ctx, k.account, c.Principal.UID, k.file, k.entries)
+		return err //nolint:wrapcheck // take's caller wraps it
+	}); err != nil {
 		return nil, fmt.Errorf("reserve staging room: %w", err)
 	}
-	k.handle = handle
 	return k, nil
+}
+
+// take asks the budget for room. On a disk that is too full the runtime clears old records once, as it does for a launch by name,
+// and the budget is asked again. A refusal then says what went and what else can go, in the runtime's words. Where the runtime
+// cannot say, for a room that is an admin's to make, and for a caller on another machine, whose gc does not reach this disk, the
+// budget's own next step stands.
+func (k *hold) take(ask func() error) error {
+	for {
+		err := ask()
+		var full *ports.RoomError
+		if k.h.State == nil || !errors.As(err, &full) || full.Want == 0 {
+			return err
+		}
+		out, asked := k.h.State.WayOut(k.ctx, k.h.asker(k.c), full.Free, full.Want)
+		if asked != nil {
+			return err
+		}
+		if out.Cleared != "" && k.cleared == "" {
+			if k.cleared = out.Cleared; k.c.Stderr != nil {
+				_, _ = fmt.Fprintf(k.c.Stderr, "frostline: the disk was too full, so this went first: %s\n", out.Cleared)
+			}
+			continue
+		}
+		said := *full
+		if !full.Admin && k.c.Origin != wire.OriginServe && out.Why != "" && out.Next != "" {
+			said.Why, said.Next = out.Why, out.Next
+		}
+		if k.cleared != "" {
+			said.Why = strings.TrimSpace("Cleared already: " + k.cleared + ". " + said.Why)
+		}
+		return &said
+	}
+}
+
+// tellCleared puts what went for a call's room into its answer; a person has read it when it went (take).
+func tellCleared(answer map[string]any, cleared string) {
+	if cleared != "" {
+		answer["cleared"] = cleared
+	}
 }
 
 func (k *hold) release() { k.h.Budget.Release(k.handle) }
@@ -225,13 +269,12 @@ func (k *hold) admit(entries int) error {
 
 func (k *hold) widen() error {
 	size := max(k.file, (k.file+k.unpacked+1)/2)
-	var err error
-	if k.entries < 0 {
-		err = k.h.Budget.Resize(k.ctx, k.account, k.handle, size)
-	} else {
-		err = k.h.Budget.Fit(k.ctx, k.account, k.handle, size, k.entries)
-	}
-	if err != nil {
+	if err := k.take(func() error {
+		if k.entries < 0 {
+			return k.h.Budget.Resize(k.ctx, k.account, k.handle, size)
+		}
+		return k.h.Budget.Fit(k.ctx, k.account, k.handle, size, k.entries)
+	}); err != nil {
 		if ctxErr := k.ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("make room to unpack the archive: %w", ctxErr)
 		}
@@ -273,7 +316,7 @@ func (h *Add) launch(path string) json.RawMessage {
 }
 
 // kept answers an add of a build already filed and untouched: the registry's own row, no copy and no warm-up.
-func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo) (service.Reply, error) {
+func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, info *lifecycle.AppInfo, ownLocalhost bool) (service.Reply, error) {
 	res := map[string]any{"name": info.Name, "path": info.Path, "bundle_id": info.BundleID, "version": info.Version, "display": info.Display,
 		"platforms": info.Platforms, "executable": info.Executable, "ok": true, "unchanged": true}
 	if launch := h.launch(info.Path); launch != nil {
@@ -282,7 +325,7 @@ func (h *Add) kept(ctx context.Context, c *service.Request, started time.Time, i
 	bakedJS(res, info.Path)
 	prog := h.progress(ctx, c, info.Path)
 	prog.at(stepReady)
-	extra := h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID)})
+	extra := h.warm(ctx, c, WarmApp{Path: info.Path, Name: info.Name, BundleID: deref0(info.BundleID), OwnLocalhost: ownLocalhost})
 	prog.done()
 	for k, v := range extra {
 		res[k] = v
@@ -345,19 +388,19 @@ func addLines(m status.Marks, o map[string]any) []string {
 	}
 	lines := []string{fmt.Sprintf("%s Added %s  (%s, %s)", m.OK, named, deref0(bundle), size)}
 	var warm struct {
-		FirstFrame *float64 `json:"first_frame_s"`
-		Message    string   `json:"message"`
-		Seconds    float64  `json:"seconds"`
-		OK         bool     `json:"ok"`
+		Message string  `json:"message"`
+		Waited  float64 `json:"waited_s"` // until the launch had answered; Seconds is with the picture taken and the phone stopped
+		Seconds float64 `json:"seconds"`
+		OK      bool    `json:"ok"`
 	}
 	if raw, ok := o["warm"].(json.RawMessage); ok {
 		_ = json.Unmarshal(raw, &warm)
 	}
 	switch {
 	case warm.OK:
-		took := warm.Seconds
-		if warm.FirstFrame != nil && *warm.FirstFrame != 0 {
-			took = *warm.FirstFrame
+		took := warm.Waited
+		if took == 0 {
+			took = warm.Seconds
 		}
 		lines = append(lines, m.OK+" First launch done in "+status.HumanTime(took)+"; the next one is a normal cold start.")
 	case warm.Message != "":

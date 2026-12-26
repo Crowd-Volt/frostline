@@ -84,7 +84,8 @@ func NewRunner(wrapper, home, state string) (*Runner, error) {
 // Without this, an up's step, which runs in sudo's reset environment, read none of them (canary 11-30: typing at 8 devices ran
 // against the default cap, then 5 per 8 CPUs).
 func Knobs(environ []string) map[string]string {
-	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS"}
+	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS",
+		"FROSTLINE_GC_AUTO", "FROSTLINE_GC_PIN", "FROSTLINE_RUNS_MAX_GB", "FROSTLINE_RUNS_MAX_AGE_H"}
 	out := map[string]string{}
 	for _, entry := range environ {
 		name, value, _ := strings.Cut(entry, "=")
@@ -205,6 +206,7 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 		return Result{}, fmt.Errorf("start %s: %w", r.Wrapper, err)
 	}
 	returns.started()
+	r.receive(returns)
 	pgid := cmd.Process.Pid
 	if stdin != nil {
 		go func() {
@@ -257,7 +259,8 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 // returnSocket is a call's return socket: the process's end is cmd's fd 3 (ReturnEnv), the core keeps the other.
 type returnSocket struct {
 	step *os.File
-	core int
+	core *os.File
+	read chan struct{} // closed when receive reads no more
 }
 
 func (r *Runner) returnSocket(cmd *exec.Cmd) (*returnSocket, error) {
@@ -268,7 +271,9 @@ func (r *Runner) returnSocket(cmd *exec.Cmd) (*returnSocket, error) {
 	if err != nil {
 		return nil, fmt.Errorf("return socket: %w", err)
 	}
-	rs := &returnSocket{core: fds[0], step: os.NewFile(uintptr(fds[1]), "return-socket")}
+	_ = syscall.SetNonblock(fds[0], true) // os.NewFile then waits for it without a thread, and a deadline ends the wait
+	rs := &returnSocket{core: os.NewFile(uintptr(fds[0]), "return-socket"), step: os.NewFile(uintptr(fds[1]), "return-socket"),
+		read: make(chan struct{})}
 	cmd.ExtraFiles = []*os.File{rs.step}
 	return rs, nil
 }
@@ -280,13 +285,40 @@ func (rs *returnSocket) started() {
 	}
 }
 
-// collect binds every channel the process returned (it has exited) and closes the core's end.
+// receive binds each channel when the process returns it. A test's process runs as long as its phone does: a channel bound only
+// at its exit would leave the phone out of every command's reach for the whole test.
+func (r *Runner) receive(rs *returnSocket) {
+	if rs == nil {
+		return
+	}
+	go func() {
+		defer close(rs.read)
+		r.readReturns(rs, false)
+	}()
+}
+
+// collect binds what the process returned last (it has exited) and closes the core's end.
 func (r *Runner) collect(rs *returnSocket) {
 	if rs == nil {
 		return
 	}
-	r.Channels.ReadReturns(rs.core)
-	_ = syscall.Close(rs.core)
+	_ = rs.core.SetReadDeadline(time.Unix(1, 0)) // receive ends
+	<-rs.read
+	_ = rs.core.SetReadDeadline(time.Time{})
+	r.readReturns(rs, true)
+	_ = rs.core.Close()
+}
+
+// readReturns reads the return socket once, or again each time something arrives until its deadline.
+func (r *Runner) readReturns(rs *returnSocket, once bool) {
+	conn, err := rs.core.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = conn.Read(func(fd uintptr) bool {
+		r.Channels.ReadReturns(int(fd)) //nolint:gosec // a descriptor
+		return once
+	})
 }
 
 // StartRefill starts device's warm-pool refill for token as the core's own step, with env; ctx's end does not end it.
@@ -310,7 +342,7 @@ func (r *Runner) refill(ctx context.Context, argv []string, env map[string]strin
 func (rs *returnSocket) close() {
 	if rs != nil {
 		_ = rs.step.Close()
-		_ = syscall.Close(rs.core)
+		_ = rs.core.Close()
 	}
 }
 

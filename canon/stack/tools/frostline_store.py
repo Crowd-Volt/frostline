@@ -201,8 +201,22 @@ def build(args: argparse.Namespace) -> int:
     if rc:
         die(f"setup failed (rc {rc})", rc)
     normalize(store)
+    refresh_live_namespaces()
     print(json.dumps({"ok": True, "store": str(store)}))
     return 0
+
+
+def refresh_live_namespaces() -> None:
+    """The derive wrote machine.json anew. Every live namespace still binds the file before it, which no device can start from, so
+    each gets the new one: not only that of the account the installer runs for (MEASURED 12-23: a second account's install stopped the
+    first one's phones). One of another kit is left as it is; its core starts again on this one (the arbiter's team.sync)."""
+    import frostline_nsproto
+
+    with contextlib.suppress(OSError):  # no service on this machine yet: no namespace
+        for uid in sorted(
+            int(n) for n in os.listdir(frostline_nsproto.RUN_DIR) if n.isdigit()
+        ):
+            refresh_namespace(uid)
 
 
 def normalize(store: Path) -> None:
@@ -1608,6 +1622,7 @@ def prune_published(
     works; its first phone then starts without a cache, or makes it again."""
     top = Path(f"{store}.a")
     accounts: list[dict[str, object]] = []
+    broken: list[list[os.stat_result]] = []
     if top.is_dir():
         layout = kit_layout(prefix, kits)
         lock = os.open(
@@ -1618,9 +1633,14 @@ def prune_published(
             (top / ".stage").mkdir(mode=0o700, exist_ok=True)
             stagefd = os.open(top / ".stage", DIRFLAGS)
             try:
-                if not dry_run:
-                    for leftover in os.listdir(stagefd):
-                        remove_tree(stagefd, leftover)
+                # what a removal or a publish left that broke off (MEASURED 12-23: a whole cache after a power cut). It counts, or a
+                # full machine is told that nothing can go
+                for leftover in os.listdir(stagefd):
+                    files: list[os.stat_result] = []
+                    with contextlib.suppress(OSError):
+                        files = tree_files(stagefd, leftover)
+                    if dry_run or remove_tree(stagefd, leftover):
+                        broken.append(files)
                 found = (
                     [only]
                     if only is not None
@@ -1666,8 +1686,10 @@ def prune_published(
     return {
         "ok": True,
         "dry_run": dry_run,
-        "count": sum(len(cast("list[str]", b["removed"])) for b in parts),
-        "gb": round(sum(int(str(b["bytes"])) for b in parts) / 1e9, 2),
+        "count": len(broken) + sum(len(cast("list[str]", b["removed"])) for b in parts),
+        "gb": round(
+            (freed_bytes(broken) + sum(int(str(b["bytes"])) for b in parts)) / 1e9, 2
+        ),
         "accounts": accounts,
     }
 

@@ -57,6 +57,11 @@ flmslc.py serve <cache>                          (host process, outside the app)
   the others' results only when it reads the folder again (after at most 64 MiB or 256 keys of its own), so with N of them
   the cache can reach 512 + (N − 1) × 64 MiB and 16384 + (N − 1) × 256 keys, plus the results being written at that moment
   (two services, 4 MiB results: 570 MiB at the peak, measured).
+- **An idle service sleeps** (`_sleep`). It holds 20 MiB for each phone, and most phones compile nothing after their first
+  minute. After `SLEEP_AFTER` (60 s) without a request it execs into the kit's Go helper (`frostline-resident msl-hold`), in
+  the same process, which waits for a file in `req/` and execs back into `serve`. The phones share `req/`, so one sleeper puts
+  down a mark (`tmp/wake-<key>`) and wakes; the others look again after a second, in case its phone is paused or gone. A
+  service that has just woken takes the request 0.1 to 0.2 s later than one that is awake.
 - **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
   and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
   every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and

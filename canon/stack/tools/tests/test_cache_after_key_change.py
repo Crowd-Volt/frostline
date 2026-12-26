@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from test_wait import F
@@ -16,6 +17,7 @@ from test_wait import F
 BB = F._bb()  # frostline_bgbuild, imported the way the CLI does
 
 KEY = "ab" * 32
+NOT_ADMITTED = {"dyld_cache": {"state": "not-admitted", "key": KEY}}
 
 
 class UpStartsTheBuild(unittest.TestCase):
@@ -39,9 +41,7 @@ class UpStartsTheBuild(unittest.TestCase):
             BG_LOCK=root / "bgcache.lock",
             INSTALLED=True,
             own_app_run=lambda s: "/run",
-            _launch_caches=lambda run: {
-                "dyld_cache": {"state": "not-admitted", "key": KEY}
-            },
+            _launch_caches=lambda run: NOT_ADMITTED,
             _bg_building=lambda: False,
         )
         p.start()
@@ -85,6 +85,56 @@ class UpStartsTheBuild(unittest.TestCase):
         )
         self.assertEqual((F._cache_lazy({}, None) or {})["state"], "uncached")
         self.assertEqual(len(self.spawned), 1)
+
+    def quiet_minute(
+        self, sessions: dict[str, dict[str, object]], *, admitted: bool = False
+    ) -> dict[str, Any]:
+        """what the core's job in a quiet minute answers with these session records"""
+        job = F.argparse.Namespace(
+            app=None, after_down=False, retention=True, build=False, order_due=False
+        )
+        with mock.patch.multiple(
+            F,
+            stored_sessions=lambda *_: sessions,
+            supervisor_alive=lambda s: s.get("alive", True),
+            own_app_run=lambda s: s,
+            _launch_caches=lambda s: s.get("caches", NOT_ADMITTED),
+            _admitted_shared_cache=lambda: admitted,
+            auto_gc=lambda: {"ran": False},
+        ):
+            return F.cmd_cache_kick(job)
+
+    def test_the_quiet_minute_asks_for_the_cache_that_a_start_without_waiting_did_not(
+        self,
+    ) -> None:
+        """`up --no-wait` answers before its phone is ready: nobody asked, and a machine whose phones all start that way never got a cache"""
+        last: dict[str, object] = {"state": "ready", "ready_at": 5, "variant": "last"}
+        phones: dict[str, dict[str, object]] = {
+            "a": last,
+            "b": {"state": "ready", "ready_at": 1, "variant": "before"},
+            "c": {"state": "ready", "ready_at": 98, "alive": False},
+            "d": {"state": "booting", "t_up": 99},
+            # ready later, and no word of a cache: a phone of another iOS, a copy of a phone
+            "e": {"state": "ready", "ready_at": 97, "caches": {}},
+            F.BG_DEVICE: {"state": "ready", "ready_at": 100},
+        }
+        with mock.patch.object(F, "_cache_lazy", wraps=F._cache_lazy) as asked:
+            out = self.quiet_minute(phones)
+        self.assertEqual(asked.call_args.args[0], last)
+        self.assertEqual(out["shared_cache"]["state"], "building")
+        self.assertEqual(len(self.spawned), 1)
+
+    def test_the_quiet_minute_asks_for_nothing_with_a_cache_or_after_the_down(
+        self,
+    ) -> None:
+        up: dict[str, dict[str, object]] = {"a": {"state": "ready", "ready_at": 9}}
+        self.assertNotIn("shared_cache", self.quiet_minute(up, admitted=True))
+        self.assertNotIn("shared_cache", self.quiet_minute({"a": {"state": "ended"}}))
+        self.assertEqual(self.spawned, [])
+        with mock.patch.object(F, "_cache_lazy", side_effect=OSError("no record")):
+            out = self.quiet_minute(up)
+        self.assertIn("no record", out["shared_cache"]["error"])
+        self.assertEqual(out["retention"], {"ran": False})
 
     def test_no_runtime_no_build(self) -> None:
         (self.root / "machine.json").unlink()

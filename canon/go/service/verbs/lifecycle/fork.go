@@ -15,6 +15,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -46,6 +47,8 @@ type Fork struct {
 	Up, Down service.Handler
 	// Records are the devices' session records (the parent's, and whether a fork name is free).
 	Records DownSessions
+	// Copies holds the parent's copy of its app until the fork has started from it (nil: nothing cleans up).
+	Copies ports.AppCopies
 	// DecodeUp and DecodeDown make the typed arguments of each fork's up and down.
 	DecodeUp, DecodeDown service.ArgsDecoder
 	// Owners is the account's agent session book as the core reads it, for a call's ctx (claims that still hold,
@@ -193,6 +196,16 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	if app == "" || bundle == "" {
 		return refuse("no-session", "device "+parent+"'s record names no app to fork", "frostline --device "+parent+" status"), nil
 	}
+	own := recordedBuild(rec)
+	isOwn := own.filedIn(h.AppsDir)
+	if isOwn && h.Copies != nil {
+		letCopy, there := h.Copies.HoldCopy(ctx, own.Copy, own.Receipt)
+		if !there {
+			return refuse("not-found", "the build that device "+parent+" runs is not on this machine any more", "frostline --device NAME up "+
+				lifecycle.ShellQuote(app)+"   (what is filed under the name now)"), nil
+		}
+		defer letCopy()
+	}
 	if !h.mayFork(c, parent) { // DESIGN-multidev 4a.2: a person's device, or one no session owns, is not an agent's to copy
 		return refuse("permission", "an agent session forks only its own devices: "+parent+" is not agent session "+c.Session+"'s",
 			"fork a device this session started: d.fork()"), nil
@@ -239,16 +252,28 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	undo := func() { // a claim no launch settled goes; one the session held from an earlier run of the name stays (#2017)
 		_ = c.Launched(name, "")
 	}
+	loosen, settled, failed := c.SharePrivate(parent, name, h.now()) // before the copy: no moment in which the copy is open
+	if failed != nil {
+		undo()
+		return h.refuseLaunch(c, "fork", started, failed), nil
+	}
+	defer settled()
 	before, _ := h.Source.Labels(ctx, model.DeviceID(parent)) // the landing check's reference; a fork without it reports no match
 	copied, held, copyErr := h.copyLive(ctx, parent, bundle, name)
 	if copyErr != nil {
+		h.dropPrivate(ctx, name, loosen)
 		undo()
 		return h.forkFailed(c, started, copyErr)
 	}
-	out := h.launch(ctx, c, app, name, ends == agentsession.EndsRun)
+	start := ctx
+	if isOwn { // the parent's very build, whatever is filed under its name now
+		start = startingOwn(ctx, &own)
+	}
+	out := h.launch(start, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
 			h.dropStore(ctx, bundle, name)
+			h.dropPrivate(ctx, name, loosen)
 		}
 		undo() // a lent up that found the name running settled nothing: the claim never marks that device this fork's
 		if out.already {
@@ -385,7 +410,7 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 	prefix := base[:min(len(base), forkNameMax-len("-f64"))] + "-f"
 	for i := 1; i <= 64; i++ {
 		candidate := prefix + strconv.Itoa(i)
-		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) {
+		if _, named := agentsession.NamedOwner(candidate); named || busy(candidate) || !h.reachable(ctx, c, candidate) || keeps(candidate) || c.Private(candidate) {
 			continue
 		}
 		unlock, err := h.names.lock(ctx, candidate, "the fork name "+candidate, holderOf(c))
@@ -543,6 +568,15 @@ func (h *Fork) dropStore(ctx context.Context, bundle, name string) {
 	_, _ = h.Saved.Clear(context.WithoutCancel(ctx), ports.StoreRef{Key: dataKey(name), Bundle: bundle}, false, false)
 }
 
+// dropPrivate lets the word this call gave a copy that did not start go (loosen, service.Caller.SharePrivate), once nothing of the copy
+// is saved.
+func (h *Fork) dropPrivate(ctx context.Context, name string, loosen func()) {
+	stores, err := h.Saved.Stores(context.WithoutCancel(ctx))
+	if err == nil && !slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == dataKey(name) }) {
+		loosen()
+	}
+}
+
 // downAtRunEnd stops a run's fork when the run has ended (DESIGN-multidev 2c): the device run its up made (run, its session
 // record's id) and no other. A later device under the name (a person's up) has another id and is left alone, and down itself
 // stops only that run (--session). A fork that is still starting (a core ended during its up) is waited for until it is ready or
@@ -652,9 +686,21 @@ func (h *Fork) sweepRuns(ctx context.Context) {
 	}
 }
 
-// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer.
-func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool) forkOut {
+// sameLocalhost gives the words of an up the localhost of a device with this launch variant.
+func sameLocalhost(words map[string]any, variant string) {
+	if word := lifecycle.LocalhostWord(variant); word != "" {
+		words[word] = true
+	}
+}
+
+// launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's:
+// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen.
+func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
+	sameLocalhost(up, variant)
+	if kind := status.NamedDeviceType(variant); kind != "" {
+		up["device_type"] = kind
+	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes
 	}
@@ -663,7 +709,9 @@ func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string,
 	if err != nil {
 		return upOutcome(name, &service.Reply{}, err)
 	}
-	reply, err := h.Up(ctx, lentCall(c, name, "up", decoded))
+	sub := lentCall(c, name, "up", decoded)
+	sub.StandsIn = true
+	reply, err := h.Up(ctx, sub)
 	return upOutcome(name, &reply, err)
 }
 
