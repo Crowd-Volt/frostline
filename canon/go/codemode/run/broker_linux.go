@@ -87,6 +87,7 @@ type BrokerOptions struct {
 	Kit        string // the kit folder, for search()
 	// Console is the file with what a device's app prints with console.log (rn.Env.ConsoleLog), "" for none; nil: not asked.
 	Console func(ctx context.Context, device string) string
+	Project ProjectCall // opens the project of d.up({project}); nil: this run opens none
 	// Environ is the run's environment, which `_each` starts with (its session and markers), never this process's.
 	Environ       []string
 	Timeout       float64

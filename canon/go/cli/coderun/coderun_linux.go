@@ -39,8 +39,10 @@ type Runner struct {
 	Front   run.Front
 	Devices func(ctx context.Context, exec *run.Exec) int
 	Console func(ctx context.Context, device string) string // run.Env.Console
-	pool    *run.Pool
-	checked *run.Checked
+	// Projects opens the project of d.up({project}); nil: a run here opens none.
+	Projects *Projects
+	pool     *run.Pool
+	checked  *run.Checked
 	// prepareCheck starts the session's warm type checker and stopCheck ends it; nil without one.
 	prepareCheck func(context.Context)
 	stopCheck    func()
@@ -317,6 +319,11 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 	}
 	env := &run.Env{Exec: exec, State: state, Kit: r.Kit, Front: r.Self, Session: sessionID, Policy: run.PolicyFile, Checked: r.checked,
 		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession, Console: r.Console}
+	if r.Projects != nil && token == nil {
+		env.Project = func(ctx context.Context, device, folder string, words []string) runjson.Object {
+			return r.Projects.open(ctx, r.Self, device, folder, words)
+		}
+	}
 	maxCalls := 0
 	if share, given := r.Lookup(each.CallsEnv); given {
 		maxCalls, _ = strconv.Atoi(share)

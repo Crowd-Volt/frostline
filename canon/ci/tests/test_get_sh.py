@@ -149,6 +149,8 @@ PY""")
         first = self.run_as_a_first_install().stdout
         self.assertIn('arm64 iOS simulator build', first)
         self.assertLess(first.index('arm64 iOS simulator build'), first.index('Downloading'))
+        self.assertIn('an Expo project may need no build', first)   # `frostline rn up` opens it in Expo Go
+        self.assertNotIn('only Xcode', first)
         self.write_stub('frostline', 'exit 1')   # a machine that has Frostline: an update asks nobody for a build
         self.assertNotIn('arm64 iOS simulator build, which', self.run_get().stdout)
 

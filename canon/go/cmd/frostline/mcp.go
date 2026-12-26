@@ -106,6 +106,7 @@ func (app *frontend) inner(ctx context.Context, argv, environ []string, stdin []
 func (app *frontend) codeRun(ctx context.Context, kit string, words []string, device wire.DeviceID, jsonMode bool) int {
 	runner := coderun.NewRunner(kit, app.self(), app.inner, app.shell.Environ(os.Environ()), app.euid(), false)
 	runner.Console = rn.Consoles(app.rnHome)
+	runner.Projects = app.projects(coderun.Projects{Environ: app.shell.Environ(os.Environ()), Own: true})
 	return runner.Shell(ctx, &coderun.Call{Stdin: app.stdin, Stdout: app.stdout, Stderr: app.stderr, Words: words, JSON: jsonMode}, string(device))
 }
 
@@ -160,16 +161,19 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		}
 		return session.DeviceOf(record.ID)
 	}
-	env := replaceEnv(replaceEnv(os.Environ(), session.Env, string(record.ID)), "FROSTLINE_MCP_CHILD", "1")
-	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
+	own := replaceEnv(os.Environ(), session.Env, string(record.ID))
+	own = slices.DeleteFunc(own, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
+	env := replaceEnv(own, "FROSTLINE_MCP_CHILD", "1")
 	runner := coderun.NewRunner(kit, app.self(), app.inner, env, app.euid(), true)
 	runner.Console = rn.Consoles(app.rnHome)
+	folders := options.Open(app.getenv)
+	runner.Projects = app.projects(coderun.Projects{Environ: own, Folders: folders})
 	defer runner.Warm(ctx)() // warm until it returns
 	invoker := coderun.Invoker{Runner: runner, Else: selfcall.Invoker{Path: app.self(), Env: env, Timeout: mcpInvokeTimeout}}
 	server := &mcp.Server{
 		Report: report, Custody: store.ForeignTo(record.ID),
 		Surface: surface, Invoker: invoker, Journal: mcp.NewJournal(app.getenv),
-		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles, Folders: options.Open(app.getenv),
+		Device: currentDevice, Version: codemode.KitRelease(kit), ClientFiles: options.ClientFiles, Folders: folders,
 		Delegated: app.getenv("FROSTLINE_MCP_RUN_AUTH"), BeforeRun: connection.BeforeRun,
 		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}

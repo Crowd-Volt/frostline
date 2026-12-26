@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"frostline/api/wire"
+	"frostline/cli/coderun"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
 	"frostline/domain/nextstep"
@@ -83,6 +84,15 @@ func (app *frontend) rnCommand(ctx context.Context, words []string, rc *remote.R
 		return 130
 	}
 	return code
+}
+
+// projects is how the runs of this front open a project for d.up({project}): as p says for a shell or an agent of the account's own on
+// this machine, which could run `frostline rn up` itself, and nil for a caller that `frostline rn` refuses (a token's, a forced command's, a run's).
+func (app *frontend) projects(p coderun.Projects) *coderun.Projects {
+	if restrictedOrigin(app.lookupEnv) {
+		return nil
+	}
+	return &p
 }
 
 // nameLines is a `logs --js` answer with the project's own files and lines in its errors, when this account runs an RN session for the

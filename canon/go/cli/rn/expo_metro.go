@@ -195,7 +195,7 @@ func (s *session) projectMetro(ctx context.Context, o *Options) (stop func(), er
 			next: anew().Hint("stop it first: this command starts Metro itself. Or start your own with: " + metroLine("--go", o.Port))}
 	}
 	if o.RunningMetro {
-		return nil, startsPrograms(o.Project)
+		return nil, startsPrograms(o.Project, noMetro(o))
 	}
 	return s.startMetro(ctx, o, seat)
 }
@@ -206,9 +206,13 @@ func (s *session) portServes(ctx context.Context, o *Options, what string) error
 
 // startsPrograms is the answer to a caller that may open a project but not run its programs: an agent's rn tool. The agent may have
 // no shell, and Expo's tools run the project's own files, which such an agent can write: starting them for it would be one.
-func startsPrograms(project string) error {
-	return &nextError{kind: "unsupported", msg: "this tool opens an Expo project only when its Metro runs and its Expo Go is here: it starts none of the project's programs",
-		next: anew().Hint("in a shell in the project, " + project)}
+// missing is what is not ready.
+func startsPrograms(project, missing string) error {
+	return &nextError{kind: "unsupported", msg: missing + ", and this tool starts none of the project's programs", next: anew().Hint("in a shell in the project, " + project)}
+}
+
+func noMetro(o *Options) string {
+	return fmt.Sprintf("no Metro of this project runs on port %d", o.Port)
 }
 
 // freePortAfter is the next port of this machine that nothing listens on and this call does not forward.
@@ -419,11 +423,11 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 	served := sameFolder(root, p.dir)
 	if o.RunningMetro { // the check and the download are the shell's too: this caller opens what is ready
 		if !served {
-			return nil, startsPrograms(p.dir)
+			return nil, startsPrograms(p.dir, noMetro(o))
 		}
 		there, err := e.hasApp(ctx, o.App)
 		if err == nil && !there {
-			err = startsPrograms(p.dir)
+			err = startsPrograms(p.dir, o.App+" is not an added app here")
 		}
 		return nil, err
 	}

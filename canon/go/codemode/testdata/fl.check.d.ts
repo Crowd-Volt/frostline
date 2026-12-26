@@ -116,7 +116,6 @@ interface FrostlineRunShow extends FrostlineResult { run: string; device: string
 interface FrostlineAppRemoved extends FrostlineResult { removed: string; note?: string }
 interface FrostlineReport extends FrostlineResult { session: string; size_mb: number; bytes?: number; screenshots: number; ips: number; ui_tree?: { source?: string }; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
-type UpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean };
 type UpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean };
 type DownOptions = { wait?: boolean; timeout?: number };
 type ForkOptions = { name?: string; url?: string; ends?: ForkEnds; wait?: number };
@@ -182,7 +181,6 @@ type ArtifactsReadOptions = { range?: { offset?: number; length?: number } };
 type AppRemoveArguments = { name: string };
 type RunListOptions = { limit?: number };
 type RunShowOptions = { name?: string };
-type GroupUpArguments = { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean };
 type GroupUpOptions = { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean };
 type GroupDownOptions = { wait?: boolean; timeout?: number };
 type GroupRelaunchOptions = { clearState?: boolean; until?: "first-ui" | "ready"; timeout?: number };
@@ -226,7 +224,7 @@ type GroupDeviceConditionsOptions = { delay?: number; jitter?: number; down?: nu
 type GroupDeviceHomeOptions = { for?: number };
 
 interface FrostlineDevice {
-  up(app: UpArguments | string, options?: UpOptions): FrostlineLifecycle;
+  up(app: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean } | { project: string; app?: string; port?: number; minutes?: number } | string, options?: UpOptions): FrostlineLifecycle;
   down(options?: DownOptions): FrostlineTeardown;
   fork(options?: ForkOptions): FrostlineFork;
   relaunch(options?: RelaunchOptions): FrostlineLifecycle;
@@ -340,7 +338,7 @@ interface FrostlineRunNamespace {
 
 interface FrostlineGroup {
   readonly members: FrostlineDevice[];
-  up(app: GroupUpArguments | string, options?: GroupUpOptions): FrostlineGroupResult<FrostlineLifecycle>;
+  up(app: { app: string; minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: "closed" | "half" | "open"; profile?: "warm" | "lean"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean } | { project: string; app?: string; port?: number; minutes?: number } | string, options?: GroupUpOptions): FrostlineGroupResult<FrostlineLifecycle>;
   down(options?: GroupDownOptions): FrostlineGroupResult<FrostlineTeardown>;
   relaunch(options?: GroupRelaunchOptions): FrostlineGroupResult<FrostlineLifecycle>;
   status(options?: Record<string, never>): FrostlineGroupResult<FrostlineLifecycle>;

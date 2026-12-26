@@ -155,8 +155,9 @@ main() {
 
   # said before the first large download, once: a person without a build found out after 9 GB
   if ! command -v frostline > /dev/null; then
-    say "To run your own app you need its arm64 iOS simulator build, which only Xcode makes. Without one, Settings and our"
-    say "sample app still run. How to make it: https://github.com/$REPO/blob/main/docs/getting-started.md#4-your-app"
+    say "Your own app: an Expo project may need no build (Expo Go). Any other app needs its arm64 iOS simulator build, which"
+    say "Xcode makes, on a Mac or a macOS CI runner. Without one, Settings and our sample app still run."
+    say "How to: https://github.com/$REPO/blob/main/docs/getting-started.md#4-your-app"
   fi
 
   # the folder holds this release's files only

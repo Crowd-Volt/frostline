@@ -47,6 +47,9 @@ For that, `rn up` without an app name does three things:
 another port: `frostline --device second rn up --port 8082`. To see one project on two devices, name only the device: both use
 the same Metro, and it stops with the last of them.
 
+A script opens the project too: `d.up({project: "."})` in `frostline run` or in an agent's `execute`, while a Metro of the project
+runs, yours or the one that `rn up` started. It starts none of the project's programs itself.
+
 **What it starts on the phone.** Expo Go asks for the App Store, the calendar and the reminders when it starts, so iOS's own services for
 them run on the phone too. On a machine that lets them out, the App Store's connect to Apple by themselves, to its usage reporting too.
 `frostline rn up --up-option=--variant=noappsvc` starts none of these services.
