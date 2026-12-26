@@ -2134,6 +2134,40 @@ static size_t fl_surface_bpe(MTLPixelFormat f);
 - (NSUInteger)maxTextureDepth3D { return 2048; }
 - (NSUInteger)maxTextureDimensionCube { return 16384; }
 - (NSUInteger)maxTextureArrayLayers { return 2048; }
+// What Apple's frameworks ask of a device beside the public properties. The values are those of Apple's simulator device: its feature profile is the
+// constant 1, and Metal's own -initFeatureQueries and -initLimits give the rest for that profile (read on iOS 26.5). Not answered they were 0:
+// MetalPerformanceShaders took the maxTextureLayers for 0 and ended the app at an image of more than 4 channels, and MetalKit laid the vertex
+// buffers of a mesh on top of each other for want of an alignment. A limit that nobody asks for has no method here.
+- (NSUInteger)featureProfile { return 1; }
+- (unsigned)maxTextureLayers { return 2048; }
+- (unsigned)maxColorAttachments { return 8; }
+- (unsigned)maxFragmentTextures { return 31; }
+- (unsigned)maxFragmentSamplers { return 16; }
+- (unsigned)maxComputeTextures { return 31; }
+- (unsigned)maxComputeSamplers { return 16; }
+- (unsigned)maxComputeThreadgroupMemory { return 16384; }
+- (unsigned)maxViewportCount { return 1; }
+- (unsigned)maxVertexAmplificationCount { return 1; }
+- (float)maxLineWidth { return 16; }
+- (float)maxPointSize { return 511; }
+- (unsigned)minConstantBufferAlignmentBytes { return 256; }
+- (unsigned)minBufferNoCopyAlignmentBytes { return 4096; }
+- (unsigned)deviceLinearTextureAlignmentBytes { return 64; }
+- (unsigned)iosurfaceTextureAlignmentBytes { return 16; }
+- (unsigned)iosurfaceReadOnlyTextureAlignmentBytes { return 16; }
+- (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
+- (BOOL)supportsMemorylessRenderTargets { return YES; }   // made as private ones
+- (BOOL)supportsTextureSwizzle { return YES; }
+- (BOOL)supportsTextureWriteRoundingMode:(NSUInteger)mode { return mode == 0; }   // the device's own way, the only one
+- (NSString *)vendorName { return @"Apple"; }
+- (NSString *)productName { return @"simulator"; }
+- (NSString *)familyName { return @"iOS"; }
+- (void)getDefaultSamplePositions:(MTLSamplePosition *)positions count:(NSUInteger)n {   // Metal's tables, and Vulkan's standard places
+    static const MTLSamplePosition one[] = {{0.5f, 0.5f}}, two[] = {{0.75f, 0.75f}, {0.25f, 0.25f}}, four[] = {{0.375f, 0.125f}, {0.875f, 0.375f}, {0.125f, 0.625f}, {0.625f, 0.875f}},
+        eight[] = {{0.5625f, 0.3125f}, {0.4375f, 0.6875f}, {0.8125f, 0.5625f}, {0.3125f, 0.1875f}, {0.1875f, 0.8125f}, {0.0625f, 0.4375f}, {0.6875f, 0.9375f}, {0.9375f, 0.0625f}};
+    const MTLSamplePosition *from = n == 1 ? one : n == 2 ? two : n == 4 ? four : n == 8 ? eight : nullptr;
+    if (from && positions) memcpy(positions, from, n * sizeof *from);
+}
 - (id<MTLCommandQueue>)newCommandQueue { FLHIT(); FLICommandQueue *q = [FLICommandQueue new]; q->_q = fl_idev->newCommandQueue(); return q; }
 - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n { return [self newCommandQueue]; }
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d { return [self newCommandQueue]; }
@@ -2731,6 +2765,9 @@ static id<MTLFunction> fl_compute_function(MTLComputePipelineDescriptor *d) {
     id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:fl_compute_function(d) error:e];
     if (r) *r = p ? fl_compute_reflection(d.computeFunction) : nil;   // lab 3 v62 (L3-0345)
     return p;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)e {   // not public: MPSCore, QuartzCore
+    return [self newComputePipelineStateWithFunction:fl_compute_function(d) error:e];
 }
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
     FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:fl_compute_function(d) error:&e]; h(p, p ? fl_compute_reflection(d.computeFunction) : nil, e);
