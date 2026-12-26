@@ -1,6 +1,7 @@
 package argparse
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -93,6 +94,24 @@ func (p *parser) guessed(verbs []string, line string) nextstep.Step {
 	return nextstep.Frostline(path...)
 }
 
+// rnWords are words of the project that `rn` opens, which people and agents try as a verb. They stand here and not in the catalog, whose table
+// the installed tools hold: those know no framework by name (tests/test_rn_core_boundary.py). rn has a parser of its own, too.
+var rnWords = []string{"expo", "metro", "react-native", "reactnative"}
+
+// NamesRN reports a word that is no verb and means rn.
+func NamesRN(word string) bool { return slices.Contains(rnWords, word) }
+
+// hinted is the way on for a word that is no verb and that the table knows.
+func (p *parser) hinted(verbs []string, word string) (step nextstep.Step, ok bool) {
+	if NamesRN(word) {
+		return nextstep.Help("rn").Hint("React Native and Expo: rn up opens the project of this folder, rn reload shows an edit"), true
+	}
+	if line := p.catalog.Root.VerbHints[word]; line != "" {
+		return p.guessed(verbs, line), true
+	}
+	return nextstep.Step{}, false
+}
+
 // wantsMore says that a verb does not run without an argument.
 func (p *parser) wantsMore(verb string) bool {
 	g := p.catalog.Parser(verb)
@@ -133,8 +152,8 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 	case strings.HasPrefix(failure.message, "argument cmd: invalid choice:"):
 		name := first
 		result.Message = "no verb " + repr(name)
-		if line := p.catalog.Root.VerbHints[name]; line != "" {
-			result.Next = p.guessed(verbs, line)
+		if step, ok := p.hinted(verbs, name); ok {
+			result.Next = step
 		} else {
 			choices := make([]string, 0, len(verbs)+len(p.catalog.Root.ExtraVerbs))
 			choices = append(choices, verbs...)
@@ -145,6 +164,11 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 			} else {
 				result.Next = discover()
 			}
+		}
+	case verb == "swipe" && strings.HasPrefix(failure.message, "argument x1: "):
+		if side := p.sideMeant(args); side != "" {
+			result.Message = "swipe takes points, and a side as an option: did you mean --toward " + side + "?"
+			result.Next = nextstep.Frostline("swipe", "--toward", side).Hint(wayOfTheFinger)
 		}
 	case failure.message == "the following arguments are required: cmd":
 		result.Message = "no verb given"
@@ -178,6 +202,24 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 		}
 	}
 	return result
+}
+
+// wayOfTheFinger says what a side means (frostline_cliux.WAY_OF_THE_FINGER).
+const wayOfTheFinger = "the way the finger goes: up scrolls down"
+
+// sideMeant is the side of the screen in `frostline swipe up`, which `d.swipe("up")` takes in a script: "" where the first word is none that
+// --toward takes (frostline_cliux._side_meant).
+func (p *parser) sideMeant(args []string) string {
+	given, spec := words(args), p.catalog.Parser("swipe")
+	if len(given) < 2 || spec == nil {
+		return ""
+	}
+	for _, a := range spec.Arguments {
+		if slices.Contains(a.Flags, "--toward") && slices.ContainsFunc(a.Choices, func(choice json.RawMessage) bool { return literal(choice) == given[1] }) {
+			return given[1]
+		}
+	}
+	return ""
 }
 
 // onOneDevice are the verbs that work on one device and take no word of their own (frostline_cliux.ON_ONE_DEVICE). `gc all` means no device.

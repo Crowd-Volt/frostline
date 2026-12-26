@@ -1180,6 +1180,8 @@ Examples
   frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s
   # two fingers scroll
   frostline swipe 200 600 200 200 --fingers 2
+  # scroll down by most of a page
+  frostline swipe --toward up
 
 Arguments
   X1                         start x
@@ -1193,6 +1195,10 @@ Flags
   --hold-ms N                hold still this long at X1 Y1 first (a drag)
   --after DUR                with --hold-ms: keep the finger at X2 Y2 this long before lifting
   --fingers 2|3              2 or 3 fingers (default 1)
+  --toward {down,left,right,up}
+                             the way the finger goes, in place of the points: up, down, left or
+                             right through the middle of the screen, slowing to a stop, so that a
+                             list moves by most of a page
   --settle                   wait in the call for the screen to settle
 
 Expect
@@ -1363,7 +1369,8 @@ Flags
   --change           the screen changes (pixels) from now
   --navigated        another screen than now: most visible labels are different
   --contains         labels match as substrings
-  --timeout SECONDS  app seconds (default 10); wall:SECONDS = host seconds
+  --timeout SECONDS  app seconds (default 10), waited to their end also on a screen that stands
+                     still; wall:SECONDS = host seconds
   --step STEP        a name for this step in the failure
 
 See also
@@ -2432,14 +2439,15 @@ Flags
   --port PORT          Metro's port on this machine's 127.0.0.1 (default 8081)
   --forward PORT       a backend on 127.0.0.1 the app calls, at the device address rn up prints
                        (repeat up to 7 times)
-  --wait-for LABEL     return once LABEL is on screen, or, with what is there instead, once the
-                       screen without it stands still for 5 s
-  --timeout SECONDS    up: wait this long for that LABEL, also on a screen that stands still (a
-                       slow answer is to come)
+  --wait-for LABEL     up: return once LABEL is on screen: it waits 60 s for it, in an agent's
+                       shell only until the screen without it stands still, as with --timeout
+  --timeout SECONDS    up: at most this long for that LABEL: over sooner when the screen without
+                       it stands still for 10 s, or for 2 s with a label like it
   --queue SECONDS      up: another phone has the machine or this device: wait in line until it
                        ends, and start then (at most 1800)
   --attach             up: hold the session in this process (default: return once ready)
-  --expect LABEL       reload: wait for LABEL after reloading
+  --expect LABEL       reload: wait for LABEL after reloading, up to 120 s, and in an agent's
+                       shell as --wait-for does
   --settle SECONDS     reload: how long after the reload before it (default 20; a second one right
                        after the first can end the app)
   --shell PATH.app     push: the release build to start from (default: the one the last push of

@@ -9,5 +9,5 @@ func Mistyped(catalog *schema.Catalog, word string) bool {
 		return false
 	}
 	verbs := (&parser{catalog: catalog}).publicVerbs()
-	return catalog.Root.VerbHints[word] != "" || len(closest(word, append(verbs, catalog.Root.ExtraVerbs...), 3)) > 0
+	return catalog.Root.VerbHints[word] != "" || NamesRN(word) || len(closest(word, append(verbs, catalog.Root.ExtraVerbs...), 3)) > 0
 }

@@ -256,6 +256,9 @@ func (b *Broker) typedEnvelope(ctx context.Context, raw any, s *step) (map[strin
 	if shape == nil {
 		return nil, malformed("operation is not allowed by the run broker")
 	}
+	if _, toward := args["toward"]; toward && path == "swipe" {
+		shape = runverbs.TowardShape()
+	}
 	if bad, mismatched := runverbs.Mismatch(options, shape); mismatched {
 		key := "options"
 		if bad != "" {

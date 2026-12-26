@@ -1055,7 +1055,7 @@ func (s *nextShell) some(words []string, open []int) error {
 		return s.parses(words)
 	}
 	var first error
-	for _, value := range []string{"Don't Gr\u00f6\u00dfe", "7", "d2"} {
+	for _, value := range []string{"Don't Gr\u00f6\u00dfe", "7", "d2", "up"} {
 		words = slices.Clone(words)
 		words[open[0]] = value
 		err := s.some(words, open[1:])

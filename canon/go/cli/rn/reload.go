@@ -16,6 +16,9 @@ import (
 // `rn reload`: the app fetches its JavaScript anew. With --expect it is proved: a new bundle that Metro served, the label on the screen, and
 // the screen standing still. It looks at the phone while it waits, because the app may not be there to take a reload: Expo Go lays a page of
 // its own over an app that failed at its start, and only that page's button opens the project again.
+//
+// In an agent's shell a reload that brings nothing is over as soon as the screen says so. Outside one it waits as long as it did in 0.2.0,
+// whatever the screen does (Env.patient): 120 s for the bundle, 15 s when the label was there before, and for the label what is left of them.
 
 func (e *Env) runReload(ctx context.Context, args []string) (int, error) {
 	flags, err := parseWords(args, []string{"--expect", "--settle"}, nil)
@@ -73,6 +76,8 @@ const (
 	// reloadControlWait bounds the control 'reload' call: the front's POST /reload (10 s answer) and then its message-socket
 	// fallback (3 s answer), each after its own dial.
 	reloadControlWait = 45 * time.Second
+	// reloadLabelLeast is what a patient wait for the label has at the least, however long the bundle took.
+	reloadLabelLeast = 5 * time.Second
 	// notReloaded is the error of a reload --expect that fetched no new bundle while the label was on screen before and after;
 	// rn reload exits exitNotReloaded for it.
 	notReloaded     = "not-reloaded"
@@ -87,16 +92,21 @@ var (
 	reloadQuiet = 5 * time.Second        // from here without a request the screen has to be moving
 	reloadStill = 400 * time.Millisecond // how long the screen stands still before a reload is over
 	reloadCalm  = 4 * time.Second        // for an app that never does
+	// reloadOnScreenWait is how long a patient reload waits for a new bundle when the --expect label was on screen before it.
+	reloadOnScreenWait = 15 * time.Second
 )
 
 // reloading is one reload with its proof.
 type reloading struct {
+	until  time.Time      // the end of a patient reload
+	over   map[string]any // what the box says of an app that has ended before it asked for its new JavaScript
 	e      *Env
 	dir    string
-	t0     float64 // Unix seconds: a bundle request from here on is this reload's
-	fatal  float64 // errors up to here in the app's log are old
-	expo   bool    // the app is Expo Go, whose error page is known
-	tapped bool    // "Try again" on that page
+	t0     float64       // Unix seconds: a bundle request from here on is this reload's
+	fatal  float64       // errors up to here in the app's log are old
+	least  time.Duration // how long a bundle is waited for whatever the screen does: 0 in an agent's shell
+	expo   bool          // the app is Expo Go, whose error page is known
+	tapped bool          // "Try again" on that page
 }
 
 // reloadWithProof reloads through the front and proves it: a fresh bundle request after the reload, its successful response,
@@ -122,7 +132,14 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 	// after one (MEASURED 2026-12-19, an flb-built Expo SDK 58 debug build: 2 reloads sent, no fetch in 120 s). A label on screen
 	// does not prove the edit (it may predate it), so no fetch is still a failure, with its own exit code.
 	onScreen := expect != "" && e.labelOnScreen(ctx, expect, 0)
-	r.t0 = unixNow()
+	r.t0, r.until = unixNow(), time.Now().Add(timeout)
+	switch {
+	case !e.patient(0):
+	case onScreen:
+		r.least = min(timeout, reloadOnScreenWait)
+	default:
+		r.least = timeout
+	}
 	began, sentTo := r.t0, any(nil)
 	if !r.tryAgain(ctx) {
 		sent, serr := e.controlWithin(ctx, dir, "reload", reloadControlWait)
@@ -143,6 +160,10 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		status, serr := r.bundle(ctx, timeout)
 		if serr != nil {
 			return nil, serr
+		}
+		if r.over != nil {
+			maps.Copy(out, appEnded(r.over, "its new JavaScript"))
+			return out, nil
 		}
 		if status == nil {
 			if werr := r.remember(lastFile, onScreen && e.labelOnScreen(ctx, expect, 5)); werr != nil {
@@ -188,16 +209,26 @@ func (r *reloading) shown(ctx context.Context, out map[string]any, expect string
 		out["tapped"], out["message"] = expoTryAgain, tappedSentence
 	}
 	if expect != "" {
-		seen := e.awaitLabel(ctx, &labelAsk{label: expect, after: r.fatal, place: place, moving: func() bool { return e.bundleInFlight(ctx, r.dir, r.t0) }})
+		ask := &labelAsk{label: expect, after: r.fatal, place: place, moving: func() bool { return e.bundleInFlight(ctx, r.dir, r.t0) }}
+		if r.least > 0 {
+			ask.most = max(reloadLabelLeast, time.Until(r.until))
+		}
+		seen := e.awaitLabel(ctx, ask)
 		switch {
 		case seen.broken != nil:
 			r.broken(out, seen.broken)
 			return false, nil
+		case seen.gone:
+			maps.Copy(out, appEnded(seen.box, strconv.Quote(expect)))
+			return false, ctx.Err()
 		case !seen.found && r.tryAgain(ctx):
 			return true, nil
 		case !seen.found:
-			out["ok"], out["error"], out["message"] = false, "not-ready", "The app loaded its new JavaScript. "+seen.missing(expect)
+			out["ok"], out["error"], out["message"] = false, "not-ready", "The app loaded its new JavaScript. "+seen.missing(expect)+seen.ended(labelWait, seen.near())
 			out["labels"] = append([]string{}, seen.labels...)
+			if seen.early {
+				e.withNext(out, nil, waitOn(expect, 0).Hint(waitsOn))
+			}
 			return false, ctx.Err()
 		}
 		out["ready_s"] = round(unixNow()-began, 3)
@@ -223,7 +254,8 @@ func (r *reloading) remember(file string, reached bool) error {
 	return writePrivateText(file, strconv.FormatFloat(unixNow(), 'f', 6, 64))
 }
 
-// bundle waits for the end of a bundle request of this reload, at most limit: nil when the app asked for none and its screen stands still.
+// bundle waits for the end of a bundle request of this reload, at most limit: nil when the app asked for none and its screen stands still, in a
+// patient reload once its time is over, and when the app has ended (over).
 func (r *reloading) bundle(ctx context.Context, limit time.Duration) (map[string]any, error) {
 	e, began := r.e, time.Now()
 	quiet := began // since when nothing was done that would make the app ask
@@ -240,7 +272,7 @@ func (r *reloading) bundle(ctx context.Context, limit time.Duration) (map[string
 		case text(status, "error") != "timeout":
 			return nil, fmt.Errorf("the session refused the bundle wait: %s", text(status, "error"))
 		}
-		if time.Since(began) >= limit {
+		if r.over = e.appOver(ctx); r.over != nil || time.Since(began) >= limit {
 			return nil, nil //nolint:nilnil // no bundle, and no error of this call
 		}
 		if e.bundleInFlight(ctx, r.dir, r.t0) { // SEC-3510 F2: a fetch that began after the reload is still running
@@ -249,6 +281,11 @@ func (r *reloading) bundle(ctx context.Context, limit time.Duration) (map[string
 		if r.tryAgain(ctx) {
 			quiet = time.Now()
 			continue
+		}
+		if since := time.Since(began); since < r.least {
+			continue
+		} else if r.least > 0 {
+			return nil, nil //nolint:nilnil // as above
 		}
 		if time.Since(quiet) >= reloadQuiet && e.standsStill(ctx, stillFor, 0) && !e.bundleInFlight(ctx, r.dir, r.t0) {
 			if status, err = e.awaitBundle(ctx, r.dir, r.t0, time.Millisecond); err != nil || !ok(status) {

@@ -63,7 +63,10 @@ func TestAnUpSaysThatTheDeviceEndsWithTheSession(t *testing.T) {
 					said = str(answer, "ends_with_session")
 				}
 				ends, app, way := strings.Contains(said, "ends with your agent session"), strings.Contains(said, "app data"), strings.Contains(said, "--device NAME")
-				if ends != tc.says || way != tc.says || app != tc.saysOfApp {
+				_, then, _ := strings.Cut(said, "--device NAME")
+				_, then, _ = strings.Cut(then, ". ")
+				tells := strings.Contains(then, "take it down or tell the person") && len(strings.Fields(strings.SplitN(then, "\n", 2)[0])) <= 12
+				if ends != tc.says || way != tc.says || app != tc.saysOfApp || tells != tc.says {
 					t.Errorf("%s reads %q", output, said)
 				}
 			}

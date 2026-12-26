@@ -20,6 +20,7 @@ import (
 	"frostline/domain/domaintest"
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -355,6 +356,11 @@ func TestAnOptionOnlyThePythonVerbHadIsRefusedBeforeTheDevice(t *testing.T) {
 func TestUsageErrorsComeBeforeTheDevice(t *testing.T) {
 	for want, argv := range map[string][]string{
 		"swipe takes X1 Y1 X2 Y2":                                                     {"swipe", "200", "700"},
+		"--toward goes through the middle of the screen by itself":                    {"swipe", "--toward", "up", "--curve", "ease"},
+		"no points, duration, curve or hold with it":                                  {"swipe", "200", "700", "200", "300", "--toward", "up"},
+		"by itself: no points, duration, curve or hold":                               {"swipe", "--toward", "up", "--after", "1s"},
+		"the middle of the screen by itself: no points":                               {"swipe", "--toward", "up", "--hold-ms", "500"},
+		"the screen by itself: no points, duration":                                   {"swipe", "300", "--toward", "up"},
 		"--after goes with --hold-ms":                                                 {"swipe", "1", "2", "3", "4", "--after", "1s"},
 		"a drag after --hold-ms moves at constant speed: no --curve":                  {"swipe", "1", "2", "3", "4", "--hold-ms", "1000", "--curve", "pan"},
 		"gesture drag takes X1 Y1 X2 Y2":                                              {"gesture", "drag", "1", "2", "3"},
@@ -385,6 +391,61 @@ func TestASwipeAtATimeScaleCarriesAppTimeAndTheHostWaitsForAllOfIt(t *testing.T)
 	has(t, got, `"time_scale":16`)
 	if strings.Contains(got.raw, `"effect"`) || b.awaits[0] < 64*time.Second {
 		t.Fatalf("await %s: %s", b.awaits[0], got.raw)
+	}
+}
+
+// The finger goes the way that the word says, through the middle of the screen, and stays clear of the edges: 402 x 874 upright, 874 x 402 on
+// its side. It slows to a stop, so that a list moves as far as the finger does.
+func TestASwipeTowardASide(t *testing.T) {
+	for toward, want := range map[string][2]string{
+		"up":    {`"from":[201.0,699.0],"to":[201.0,175.0]`, `"from":[437.0,322.0],"to":[437.0,80.0]`},
+		"down":  {`"from":[201.0,175.0],"to":[201.0,699.0]`, `"from":[437.0,80.0],"to":[437.0,322.0]`},
+		"left":  {`"from":[322.0,437.0],"to":[80.0,437.0]`, `"from":[699.0,201.0],"to":[175.0,201.0]`},
+		"right": {`"from":[80.0,437.0],"to":[322.0,437.0]`, `"from":[175.0,201.0],"to":[699.0,201.0]`},
+	} {
+		for i, orientation := range []model.Orientation{model.Portrait, model.LandscapeRight} {
+			b := newBox(t)
+			b.screen.Orientation = orientation
+			got := b.run("s", "swipe", "--toward", toward)
+			if len(b.sent) != 1 || !strings.Contains(got.raw, want[i]) || !strings.Contains(got.raw, `"duration_ms":500,"ease":"ease-out"`) {
+				t.Errorf("%s at orientation %v: %d plans, %s", toward, orientation, len(b.sent), got.raw)
+			}
+		}
+	}
+	b := newBox(t)
+	if got := b.run("s", "swipe", "--toward", "up", "--fingers", "2"); len(b.sent) != 1 || !strings.Contains(got.raw, `"fingers":2`) {
+		t.Errorf("two fingers: %s", got.raw)
+	}
+}
+
+// MEASURED 2026-12-25 on a phone: with the keyboard up the finger came down on its keys at 699 and nothing moved. The swipe stays above it.
+func TestASwipeTowardASideStaysAboveTheKeyboard(t *testing.T) {
+	view := func(class string, y, height float64) observe.Node {
+		node := pt(1, "", class, 201, y+height/2)
+		node.Frame = []float64{0, y, 402, height}
+		return node
+	}
+	keyboard := view("UIKeyboardLayout", 583, 233)
+	for name, c := range map[string]struct {
+		want  string
+		nodes []observe.Node
+	}{
+		"up, over the keyboard":             {`"from":[201.0,431.0],"to":[201.0,108.0]`, []observe.Node{view("UIInputSetHostView", 539, 335), keyboard}},
+		"no keyboard":                       {`"from":[201.0,699.0],"to":[201.0,175.0]`, []observe.Node{view("UIScrollView", 539, 335)}},
+		"one that is hidden under the edge": {`"from":[201.0,699.0],"to":[201.0,175.0]`, []observe.Node{view("UIInputSetHostView", 874, 335)}},
+		"an empty host":                     {`"from":[201.0,699.0],"to":[201.0,175.0]`, []observe.Node{view("UIInputSetHostView", 0, 874), view("UIInputSetHostView", 0, 100)}},
+	} {
+		b, _ := labelBox(t, c.nodes)
+		if got := b.run("s", "swipe", "--toward", "up"); len(b.sent) != 1 || !strings.Contains(got.raw, c.want) {
+			t.Errorf("%s: %s", name, got.raw)
+		}
+	}
+	b, _ := labelBox(t, []observe.Node{view("UIInputSetHostView", 539, 335)})
+	if got := b.run("s", "swipe", "--toward", "left"); !strings.Contains(got.raw, `"from":[322.0,270.0],"to":[80.0,270.0]`) {
+		t.Errorf("left: %s", got.raw)
+	}
+	if got := b.run("t", "swipe", "200", "700", "200", "300"); !strings.Contains(got.raw, `"from":[200.0,700.0],"to":[200.0,300.0]`) {
+		t.Errorf("points stay as they were given: %s", got.raw)
 	}
 }
 

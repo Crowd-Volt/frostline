@@ -312,7 +312,7 @@ class WaitArgs:
         None,
         "--timeout",
         convert=Converter.DURATION,
-        help="seconds. LABEL: app time (default 10; 0 answers from the screen now); --still: app time (default 15); "
+        help="seconds. LABEL: app time (default 10; 0 answers from the screen now), waited to its end also on a screen that stands still; --still: app time (default 15); "
         "--for: wall seconds (default 300), on timeout exit 5 and the last thing seen; wall:SECONDS = host seconds",
     )
     hold: float | None = flag(
@@ -395,7 +395,7 @@ class ExpectArgs:
         None,
         "--timeout",
         convert=Converter.DURATION,
-        help=f"app seconds (default {EXPECT_TIMEOUT_S:g}); wall:SECONDS = host seconds",
+        help=f"app seconds (default {EXPECT_TIMEOUT_S:g}), waited to their end also on a screen that stands still; wall:SECONDS = host seconds",
     )
     step: str | None = flag(None, "--step", help="a name for this step in the failure")
 
@@ -883,6 +883,13 @@ class SwipeArgs:
         help="2 or 3 fingers side by side, 50 points apart across the travel (default: one finger)",
         convert=int,
     )
+    toward: str | None = flag(
+        None,
+        "--toward",
+        choices=("down", "left", "right", "up"),
+        help="the way the finger goes, in place of the points: up, down, left or right through the middle of the screen, slowing to a stop, so that a list moves "
+        "by most of a page",
+    )
     settle: bool = flag(
         False,
         "--settle",
@@ -900,6 +907,7 @@ SWIPE = Command[SwipeArgs, Host, Result](
         "frostline swipe 200 700 200 200   (scroll down)",
         "frostline swipe 105 165 186 110 500 --hold-ms 300 --after 15s   (hold, drag, then keep it there)",
         "frostline swipe 200 600 200 200 --fingers 2   (two fingers scroll)",
+        "frostline swipe --toward up   (scroll down by most of a page)",
     ),
 )
 

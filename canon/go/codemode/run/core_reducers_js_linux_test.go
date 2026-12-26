@@ -415,6 +415,22 @@ console.log(JSON.stringify([travel.ms ?? null, said]));`, nil, nil)
 	tySame(t, result, `[null, "d|TypeError"]`)
 }
 
+// d.swipe("up") was the first thing that six of fifty fresh agents typed to move a list.
+func TestASwipeTakesTheWayTheFingerGoes(t *testing.T) {
+	result, events := tyExecute(t, `d.swipe("up");
+d.swipe("left", {fingers: 2, settle: true});
+const said = [];
+for (const wrong of [["upwards"], ["up", 300], ["up", {}, 1]]) {
+    try { d.swipe(...wrong); said.push("taken"); } catch (error) { said.push(error.name + ": " + error.message.split(". ")[0]); }
+}
+console.log(JSON.stringify(said));`, nil, nil)
+	if len(events) != 2 || !slices.Equal(events[0], []string{"swipe", "--toward", "up"}) || !slices.Equal(events[1], []string{"swipe", "--settle", "--toward", "left", "--fingers", "2"}) {
+		t.Fatalf("device calls %q", events)
+	}
+	tySame(t, result, `["TypeError: d.swipe takes \"up\", \"down\", \"left\" or \"right\" as its first word, the way the finger goes",
+		"TypeError: d.swipe takes a named options object", "TypeError: d.swipe takes a direction and optional options"]`)
+}
+
 func TestReducersScrollChecksTheInitialFrameThenStopsOnAMatch(t *testing.T) {
 	screen := []any{402, 874}
 	initial := tyTree([]runjson.Object{tyNode(1, "Top")}, "screen", screen)

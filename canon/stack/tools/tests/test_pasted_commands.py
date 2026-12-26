@@ -441,7 +441,7 @@ class StepsInTheCode(unittest.TestCase):
                 verb = 2 if words[0] == "--device" else 0
                 if words[verb] is None:  # the verb itself is a value
                     continue
-                values = itertools.product(("Don't Größe", "7", "d2"), repeat=words.count(None))  # fmt: skip
+                values = itertools.product(("Don't Größe", "7", "d2", "up"), repeat=words.count(None))  # fmt: skip
                 said = [refused(["frostline", *(str(next(v) if w is None else w) for w in words)]) for v in map(iter, values)]  # fmt: skip
                 self.assertIn(None, said, where)
         self.assertGreater(steps, 30)

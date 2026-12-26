@@ -2,6 +2,7 @@ package rn
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -39,6 +40,7 @@ func fakeFront(args []string) int {
 		return 2
 	}
 	say := func(text string) int { _, _ = os.Stdout.WriteString(text + "\n"); return 0 }
+	_ = appendFile(filepath.Join(dir, "asked.log"), args[0]+"\n")
 	switch args[0] {
 	case "status":
 		if _, err := os.Stat(filepath.Join(dir, "spare")); err == nil {
@@ -92,19 +94,28 @@ func fakeFront(args []string) int {
 		return say(`{"ok":true}`)
 	case "wait":
 		if len(args) > 1 && args[1] == "--still" {
+			_ = appendFile(filepath.Join(dir, "still.log"), strings.Join(args[2:], " ")+"\n")
 			if _, err := os.Stat(filepath.Join(dir, "moving")); err == nil {
 				return say(`{"ok":false,"error":"timeout"}`)
 			}
+			if data, err := os.ReadFile(filepath.Join(dir, "still-says")); err == nil { //nolint:gosec // the test's own file
+				return say(string(data))
+			}
 			return say(`{"ok":true}`)
 		}
+		_ = appendFile(filepath.Join(dir, "wait.log"), strings.Join(args[1:], " ")+"\n")
 		if script := os.Getenv("RN_FAKE_WHILE_WAITING"); script != "" {
 			_ = exec.Command("sh", "-c", script).Run() //nolint:gosec,noctx // the test's own words
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, "wait-takes")); err == nil { //nolint:gosec // the test's own file
+			takes, _ := time.ParseDuration(string(data))
+			time.Sleep(takes)
 		}
 		if os.Remove(filepath.Join(dir, "wait-once")) == nil { // the label is there for this one look only
 			return say(`{"ok":true}`)
 		}
-		if _, err := os.Stat(filepath.Join(dir, "wait-miss")); err == nil {
-			return say(`{"ok":false,"error":"timeout","near_matches":["Welcome to Expo"]}`)
+		if data, err := os.ReadFile(filepath.Join(dir, "wait-miss")); err == nil { //nolint:gosec // the test's own file
+			return say(cmp.Or(string(data), `{"ok":false,"error":"timeout","near_matches":["Welcome to Expo"]}`))
 		}
 		return say(`{"ok":true}`)
 	case "fake-node":
@@ -291,7 +302,8 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		environ = append(environ, "RN_FAKE_PROBE=1")
 	}
 	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort,
-		env: &Env{JSON: true, Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
+		// the shell of an agent, whose waits end early; patient_test.go has the other one
+		env: &Env{JSON: true, AgentShell: true, Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
 			CLI: CLI{Argv: []string{os.Args[0], "--device", "d1"}, Env: environ}}}
 }
 
@@ -680,8 +692,9 @@ func TestMissedWaitForKeepsTheSessionForTheNextUp(t *testing.T) {
 	if code == 0 || ok(result) || result["session_kept"] != true || result["error"] != "not-ready" || result["keeper_pid"] == nil {
 		t.Fatalf("missed label: %v (%d)", result, code)
 	}
-	if next := text(result, "next"); next != "frostline --device d1 rn up MyApp --port "+port+" --wait-for 'Welcome to Expo'" {
-		t.Fatalf("next: %q", next)
+	if said := nextIn(result); said.Next != "frostline --device d1 wait --timeout 60 Welcome" ||
+		!slices.Equal(said.Or, []string{"frostline --device d1 rn up MyApp --port " + port + " --wait-for 'Welcome to Expo'"}) {
+		t.Fatalf("next: %+v", said)
 	}
 	if said := text(result, "message"); !strings.Contains(said, `no "Welcome" on it`) || !strings.Contains(said, "Fern, Continue.") {
 		t.Fatalf("message: %q", said)

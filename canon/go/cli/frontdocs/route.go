@@ -188,6 +188,7 @@ func VerbHelp(catalog *schema.Catalog, tokens []string, opts argparse.Options) s
 // --help and the value options --deadline and --timeout), the same error the catalog's parser gives any verb's unknown flag;
 // nil for every other line. canary r24: the line was answered with the top page here and the catalog (ok) behind the front.
 // The CLI behind the front refuses the same options (frostline_core.py, the help branch): keep the two lists equal.
+// `help expo` and its like are refused here with the way to rn: the CLI behind the front knows no framework by name.
 func HelpRefusal(catalog *schema.Catalog, tokens []string, opts argparse.Options) *argparse.UsageError {
 	if len(tokens) == 0 || tokens[0] != "help" {
 		return nil
@@ -203,11 +204,16 @@ func HelpRefusal(catalog *schema.Catalog, tokens []string, opts argparse.Options
 			bad = append(bad, arg)
 		}
 	}
-	if len(bad) == 0 {
+	line, words := append([]string{"help"}, bad...), helpWords(tokens[1:])
+	switch {
+	case len(bad) != 0:
+	case len(words) != 0 && argparse.NamesRN(words[0]):
+		line = words[:1]
+	default:
 		return nil
 	}
 	var usage *argparse.UsageError
-	if _, err := argparse.Parse(catalog, append([]string{"help"}, bad...), opts); errors.As(err, &usage) {
+	if _, err := argparse.Parse(catalog, line, opts); errors.As(err, &usage) {
 		return usage
 	}
 	return nil

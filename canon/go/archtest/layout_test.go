@@ -124,7 +124,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline/receipt.go":                  1425, // the word that a recording arrived, on the route its call took; what it says is cli/callerio.Receipt; +91: a next step is a nextstep.Step here
 	"cmd/frostline/refusals.go":                 845,
 	"cmd/frostline/remote.go":                   18120, // +169: connect and _connect behind the same refusals as login, and context rm revokes a connected token; +317: logins and context changes need a direct shell; `context ls` stays readable (T-14)
-	"cmd/frostline/rn.go":                       4103,  // +730: which box and device rn.NameLines asks for a `logs --js` +75: a next step is a nextstep.Step here
+	"cmd/frostline/rn.go":                       4135,  // +730: which box and device rn.NameLines asks for a `logs --js` +75: a next step is a nextstep.Step here
 	"cmd/frostline/rn_linux.go":                 685,   // +48: the box's front, for which a test can put another
 	"cmd/frostline/rn_other.go":                 325,
 	"cmd/frostline/routes.go":                   9612, // +497: namingContext: the writers that put the context into the commands (cli/remote.StepWriter); +404: a next step is a nextstep.Step here

@@ -234,6 +234,39 @@ func TestDeviceNameBeforeAndBehindEveryCommand(t *testing.T) {
 	}
 }
 
+// Whose shell typed `rn up` goes with the process that waits for the label: the wait of an agent ends early, a person's does not (cli/rn).
+func TestRnUpSaysThatAnAgentsShellTypedIt(t *testing.T) {
+	const agents = `{"session":"shell","device":"a-shell","means":"a-shell","idle":false,"typed":false}`
+	for name, c := range map[string]struct {
+		mine      string
+		connected bool
+		agent     bool
+	}{
+		"an agent's shell, or a script in it":   {mine: agents, connected: true, agent: true},
+		"a person's shell beside an agent":      {mine: `{}`, connected: true},
+		"a machine where no agent is connected": {mine: agents},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			app := shellFront(t, newShellCore(t, c.mine), c.connected, map[string]string{"HOME": dir})
+			app.boxFront = fakeFront(t, "echo \"$*\" >> "+dir+"/calls\necho '{\"ok\":true}'\n")
+			app.home = func() (string, error) { return dir, nil }
+			_ = app.run(t.Context(), []string{"rn", "up", "MyApp", "--port", "9", "--wait-for", "Home"})
+			calls, _ := os.ReadFile(dir + "/calls") //nolint:gosec // the test's own folder
+			keeper := ""
+			for line := range strings.Lines(string(calls)) {
+				if strings.Contains(line, " --keeper") {
+					keeper = line
+				}
+			}
+			if keeper == "" || strings.Contains(keeper, " --agent-shell") != c.agent {
+				t.Errorf("the keeper is %q of %q: %s%s", keeper, calls, app.stdout, app.stderr)
+			}
+		})
+	}
+}
+
 func TestDeviceNameBeforeAndBehindRN(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

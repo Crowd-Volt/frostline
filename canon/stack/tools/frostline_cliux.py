@@ -327,6 +327,16 @@ def _name_after_verb(p: argparse.ArgumentParser, verb: str, name: str) -> dict[s
                        'without a name', 'next': ERR.Step('--device', name, verb)}
 
 
+WAY_OF_THE_FINGER = 'the way the finger goes: up scrolls down'
+
+
+def _side_meant(p: argparse.ArgumentParser, argv: list[str]) -> str:
+    """the side of the screen in `frostline swipe up`, which `d.swipe("up")` takes in a script: '' where the first word is none that --toward takes"""
+    given = [x for x in argv if not x.startswith('-')]
+    sides = [x for a in public_verbs(p)['swipe']._actions if '--toward' in a.option_strings for x in a.choices or ()]
+    return given[1] if len(given) > 1 and given[1] in sides else ''
+
+
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
@@ -335,6 +345,9 @@ def usage_extra(p, argv, message):
             word = message.split("'")[1] if "'" in message else verb
             msg, nxt = suggest_verb(p, word)
             return {'message': msg, 'next': nxt}
+        if verb == 'swipe' and message.startswith('argument x1: ') and (side := _side_meant(p, argv)):
+            return {'message': f'swipe takes points, and a side as an option: did you mean --toward {side}?',
+                    'next': ERR.Step('swipe', '--toward', side, hint=WAY_OF_THE_FINGER)}
         if message.startswith('unrecognized arguments:'):
             unexpected = message.partition(': ')[2]
             if verb == 'look' and (
