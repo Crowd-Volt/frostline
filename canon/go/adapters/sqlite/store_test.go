@@ -275,9 +275,10 @@ func TestCorruptRecordsAreUnavailableNotGuessed(t *testing.T) {
 	}
 }
 
-// TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune is review finding 4: a row whose phase is unknown (written
-// past the CHECK constraint) must stop the store from opening, and must never be skipped or pruned.
-func TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune(t *testing.T) {
+// TestCorruptPhaseIsNeverPrunedNorSentAgain is review finding 4: a row whose phase is unknown (written past the CHECK
+// constraint) is never pruned, and its request id is never taken again. It is not among the pending ones, so it does not
+// stop the open: whoever asks for it is told (TestADamagedSettledRecordCostsOnlyItself).
+func TestCorruptPhaseIsNeverPrunedNorSentAgain(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state.sqlite")
 	store, openErr := sqlite.Open(ctx, path, sqlite.Options{})
@@ -295,8 +296,8 @@ func TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune(t *testing.T) {
 	raw := rawDB(t, path)
 	exec(t, raw, "PRAGMA ignore_check_constraints = ON")
 	exec(t, raw, "UPDATE operations SET phase = 'teleported'")
-	if _, err := store.PendingOperations(ctx); !errors.Is(err, sqlite.ErrCorruptRecord) {
-		t.Errorf("reconcile skipped a corrupt row: %v", err)
+	if ok, err := store.CompareAndSwapOperation(ctx, nil, request.IntentRecordedState{Op: o}); ok || !errors.Is(err, sqlite.ErrCorruptRecord) {
+		t.Errorf("the id of a corrupt row was taken again: %v %v", ok, err)
 	}
 	reset, _, resetErr := lifecycle.Transition(snap, lifecycle.Reset{Session: snap.Session, AppEpoch: snap.AppEpoch})
 	if resetErr != nil {
@@ -315,8 +316,9 @@ func TestCorruptPhaseFailsClosedAcrossReopenReconcileAndPrune(t *testing.T) {
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sqlite.Open(ctx, path, sqlite.Options{}); !errors.Is(err, sqlite.ErrCorruptRecord) {
-		t.Fatalf("a store with a corrupt row opened: %v", err)
+	again := open(t, path, sqlite.Options{})
+	if _, _, err := again.Operation(ctx, ports.KeyOf(&o)); !errors.Is(err, sqlite.ErrCorruptRecord) {
+		t.Fatalf("a corrupt row was read as something: %v", err)
 	}
 }
 

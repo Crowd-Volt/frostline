@@ -30,6 +30,8 @@ interface Props {
   wheelTakes?: boolean
   onInputRefused?: () => void
   children?: ReactNode
+  /** words in the screen's place, over the last picture too: nothing comes of it now */
+  instead?: string | null
   dim?: boolean
   ring?: 'blue' | 'orange' | null
   label?: string
@@ -121,7 +123,11 @@ export function Phone(p: Props) {
         <canvas ref={canvas} className="absolute inset-0 size-full" style={{ opacity: hasFrame ? 1 : 0 }} />
       )}
       {p.host?.drawn && p.device && !p.still && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
-      {!p.still && !hasFrame && slow ? (
+      {p.instead ? (
+        <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] text-center text-fg-2', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
+          {p.instead}
+        </div>
+      ) : !p.still && !hasFrame && slow ? (
         <div className="absolute inset-0 grid place-items-center text-meta text-fg-3">Connecting…</div>
       ) : null}
       {p.dim ? <div className="pointer-events-none absolute inset-0 bg-black/45" /> : null}

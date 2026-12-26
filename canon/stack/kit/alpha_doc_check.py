@@ -285,8 +285,7 @@ class CLI:
             # The laptop transport creates and removes listeners: check the documented laptop forms
             # (go/cmd/frostline/forward_context.go forwardUsage).
             words = toks[2:]
-            if '--end' in words:
-                words = [w for w in words if w != '--end']
+            words = [w for w in words if w not in ('--end', '--localhost')]
             while '--to' in words:
                 i = words.index('--to')
                 if not (i + 1 < len(words) and re.fullmatch(r'[A-Za-z0-9._\[\]:-]+:[0-9]{1,5}', words[i + 1])):
@@ -294,7 +293,7 @@ class CLI:
                 del words[i:i + 2]
             if len(words) == 1 and re.fullmatch(r'([A-Za-z0-9.-]+:)?[0-9]{1,5}', words[0]):
                 return None if 1 <= int(words[0].rsplit(':', 1)[-1]) <= 65535 else 'net forward needs a port from 1 to 65535'
-            return 'net forward PORT [--to localhost:PORT] [--end]'
+            return 'net forward PORT [--to localhost:PORT] [--localhost] [--end]'
         if cmd == 'test' and toks[1:2] == ['xctest'] and '--headless' in toks:   # a logic bundle through exec: its own parser
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.test_main(toks[2:], self.fl))

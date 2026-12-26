@@ -136,6 +136,13 @@ def profile_for_size(w, h, devices=None):
     return None
 
 
+def scale_for_size(w: int, h: int, devices: str | Path | None = None) -> int:
+    """How many pixels a point has in a full picture (--scale native) of a screen of W x H points, upright or on its side: the device's
+    own number, else the default device's."""
+    p = profile_for_size(min(w, h), max(w, h), devices)
+    return int(p['screen']['scale']) if p else DEFAULT_SCALE
+
+
 def size_for_bytes(nbytes, devices=None):
     """If NBYTES equals W * H * 4 for a known device profile, return (W, H); else None."""
     if not isinstance(nbytes, int) or nbytes <= 0 or nbytes % 4 != 0:

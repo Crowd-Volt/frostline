@@ -96,8 +96,8 @@ func TestASaveNeedsForceToReplaceAndStaysUnderTheQuota(t *testing.T) {
 	if d := Save(rows, "c", "App", false, q); d.Refusal != nil || d.Replace || d.Left != 2<<20 {
 		t.Errorf("new: %+v", d)
 	}
-	if d := Save(rows, "a", "App", false, q); d.Refusal == nil || d.Refusal.Class != "usage" || d.Refusal.Message != "snapshot a already exists" ||
-		d.Refusal.Next != "frostline state save a --app App --replace   (replaces it), or frostline state rm a" {
+	if d := Save(rows, "a", "My App", false, q); d.Refusal == nil || d.Refusal.Class != "usage" || d.Refusal.Message != "snapshot a already exists" ||
+		d.Refusal.Next != "frostline state save a --app 'My App' --replace   (replaces it), or frostline state rm a" {
 		t.Errorf("exists: %+v", d)
 	}
 	if d := Save(rows, "a", "App", true, q); d.Refusal != nil || !d.Replace || d.Left != 8<<20 {

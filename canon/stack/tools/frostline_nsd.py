@@ -40,11 +40,13 @@ import pwd
 import re
 import resource
 import select
+import shutil
 import signal
 import socket
 import stat
 import struct
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Generator
 from pathlib import Path
@@ -116,6 +118,7 @@ LANDLOCK_SCOPES_ABI = (
 )
 MOUNT_ATTR_RDONLY, AT_RECURSIVE, AT_FDCWD = 1, 1 << 15, -100
 SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
+SYS_PIVOT_ROOT = 41
 OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
 MOVE_MOUNT_BENEATH = 0x200  # Linux 6.5: under the mount open on the target, which stays on top until it is detached
 MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
@@ -149,9 +152,6 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
 STORE_FILES = ("machine.json",)
 STORE_KEYED = ("protected/views", "protected/dyld")
-HIDE_DEVICE_DIRS = (
-    ("/run", ("frostline-nsd",)),
-)  # a device tree must not reach this service (the supervisor's namespace keeps it)
 MAX_WORKERS_PER_UID, MAX_WORKERS = 96, 2048
 SIGNALS = {
     signal.SIGTERM,
@@ -1001,6 +1001,19 @@ def attach_clone(src: str, tfd: int, beneath: bool = False) -> None:
         os.close(tree)
 
 
+def own_folders(state: str, rel: str) -> None:
+    """STATE/REL and each folder on the way, made 0700 where missing. (os.makedirs gives its mode to the last one only: protected/views
+    became 0755, which the launcher refuses, so no device of the account started.)"""
+    at = state
+    for part in rel.split("/"):
+        at = os.path.join(at, part)
+        try:
+            os.mkdir(at, 0o700)
+        except FileExistsError:
+            if not os.path.isdir(at):
+                raise
+
+
 def prepare_as_account(
     uid: int, gid: int, name: str, state_arg: str, parts: list[tuple[str, str]]
 ) -> str:
@@ -1033,7 +1046,7 @@ def prepare_as_account(
                         raise Refused(f"{dst} is in the way of the store file")
                     open(dst, "a").close()
                 else:
-                    os.makedirs(dst, mode=0o700, exist_ok=True)
+                    own_folders(state, rel)
             os.write(w, b"R" + state.encode())
             status = 0
         except BaseException as e:  # noqa: BLE001
@@ -2255,7 +2268,7 @@ def tree_argv(worker: list[str]) -> list[str]:
 
 
 def tree_environment(raw: object) -> dict[str, str]:
-    """The environment the caller asks for its worker (over the service's default `PATH` and `LANG`; its own `FROSTLINE_NSGUARD*`
+    """The environment the caller asks for its worker (over the service's defaults, tree_env; its own `FROSTLINE_NSGUARD*`
     markers always win): names only, no loader variable and nothing that names a sudo caller, a bounded number and size."""
     if raw is None:
         return {}
@@ -2276,6 +2289,22 @@ def tree_environment(raw: object) -> dict[str, str]:
     if size > MAX_TREE_ENV_BYTES:
         raise Refused("tree_env is too large")
     return dict(raw)
+
+
+def tree_env(
+    name: str, home: str, asked: dict[str, str], extra: dict[str, str]
+) -> dict[str, str]:
+    """The worker's environment. It names the account: a tree cannot ask who it is where the answer comes over a socket in /run
+    (systemd-homed, LDAP, Active Directory)."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C",
+        "HOME": home,
+        "USER": name,
+        "LOGNAME": name,
+        **asked,
+        **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
+    }
 
 
 def mask(path: str, flags: int = MS_RDONLY) -> None:
@@ -2316,43 +2345,375 @@ def hide_state_and_home(home: str, real_state: str, tree: bool = False) -> None:
         set_ro_recursive(home)
 
 
-# The device keeps no supplementary group (setgroups([]) before the switch), so these cover what an unconfined root-run daemon of
-# the host could still offer to ANY process of the account: sockets the group database does not decide.
-GROUP_SOCKETS = (("/run", ("docker.sock",)),)
-GROUP_DIRS = (
-    ("/dev", ("input",)),
-    ("/run", ("containerd",)),
-    ("/run", ("libvirt",)),
-    ("/run", ("podman",)),
+# What a device tree sees of the machine's /run and /dev: the entries below and nothing else (show_only). A daemon's socket is for every
+# process of the machine that may open it, and a device is one: a list of what is hidden missed each one nobody had thought of, and
+# each one made after the device started. An entry is here only with the reason a device needs it.
+RESOLVER = "/etc/resolv.conf"  # the device's DNS daemon and its network state read the machine's DNS servers; often a link into /run
+TREE_DEV_NODES = {
+    "null": "every program",
+    "zero": "the runner links these four into the device's own /dev (run.py prefix_dev): an app opens them by name",
+    "random": "as zero",
+    "urandom": "as zero",
+}
+TREE_DEV_LINKS = {
+    "fd": "/proc/self/fd",  # a process's own descriptors by name (bash <(...), ffmpeg's input in a take)
+    "stdin": "/proc/self/fd/0",
+    "stdout": "/proc/self/fd/1",
+    "stderr": "/proc/self/fd/2",
+    "ptmx": "pts/ptmx",  # the tree's own terminals
+}
+TREE_DEV_DIRS = ("mqueue", "pts", "shm")  # empty: the tree mounts its own on them
+Shown = tuple[
+    str, str, str
+]  # (kind, name in the place, source): file | node | folder | link (source: its target) | dir (empty)
+
+
+def run_entries(path: str, run: str = "/run") -> list[Shown]:
+    """What `path`, a file of /etc, needs of `run`: each link on its way there and the file at its end; nothing when it does not lead
+    there. A way that ends nowhere is said in the service's journal: the device starts without DNS servers."""
+    out: list[Shown] = []
+    here = path
+    for _ in range(8):
+        here = os.path.join(
+            os.path.realpath(os.path.dirname(here)), os.path.basename(here)
+        )
+        below = os.path.relpath(here, run) if here.startswith(run + "/") else None
+        if os.path.islink(here):
+            target = os.readlink(here)
+            if below:
+                out.append(("link", below, target))
+            here = os.path.join(os.path.dirname(here), target)
+        elif not os.path.isfile(here):
+            break
+        elif below:
+            return [*out, ("file", below, here)]
+        else:
+            return out
+    print(
+        f"frostline-nsd: {path} leads to {here}, which is no file: this device has no DNS servers",
+        file=sys.stderr,
+        flush=True,
+    )
+    return []
+
+
+def show_only(place: str, entries: list[Shown]) -> None:
+    """Cover the folder `place` with an empty read-only one that holds `entries` and nothing else. A name made in the folder below after
+    this, or a mount made there, is under the cover and never seen. Each source is opened before the cover is there and must be what
+    its kind says, no link followed: a socket is never put back."""
+    kinds = {"file": stat.S_ISREG, "node": stat.S_ISCHR, "folder": stat.S_ISDIR}
+    held: dict[str, int] = {}
+    try:
+        for kind, name, source in entries:
+            if kind in kinds:
+                fd = os.open(source, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+                held[name] = fd
+                if not kinds[kind](os.fstat(fd).st_mode):
+                    raise Refused(f"{source} is not a {kind}: no device sees it")
+        mount(
+            "frostline-shown",
+            place,
+            "tmpfs",
+            MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            "size=64k,nr_inodes=64,mode=0755",
+        )
+        for kind, name, source in entries:
+            target = os.path.join(place, name)
+            os.makedirs(
+                target if kind in ("dir", "folder") else os.path.dirname(target),
+                exist_ok=True,
+            )
+            if kind == "link":
+                os.symlink(source, target)
+            elif kind in kinds:
+                if kind != "folder":
+                    os.close(
+                        os.open(target, os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o644)
+                    )
+                mount(f"/proc/self/fd/{held[name]}", target, None, MS_BIND)
+        set_ro_recursive(place)
+    finally:
+        for fd in held.values():
+            os.close(fd)
+
+
+# The machine replaces its resolver file when its DNS servers change (a VPN, another network). A mount of the file would stay the old one, so a
+# device sees a folder of the service's with a copy in it, and the service replaces the copy: before each device starts and on every tick.
+RESOLVER_COPY = os.path.join(proto.RUN_DIR, "resolver", "resolv.conf")
+RESOLVER_PLACE = "frostline-resolver"  # that folder in a device's /run
+RESOLVER_SETTLES = 0.05  # seconds between the two reads that must say the same
+
+
+def resolver_text(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read(1 << 16)
+    except OSError:
+        return None
+
+
+def resolver_moved() -> bool:
+    """Whether the copy that a start has made is behind the machine's file."""
+    copy, now = resolver_text(RESOLVER_COPY), resolver_text(RESOLVER)
+    return copy is not None and now is not None and now != copy
+
+
+def follow_resolver(starting: bool = False) -> None:
+    """The copy says what the machine's file says. A device's start makes the first one. A file that is gone for a moment, or that a program is
+    writing anew in its place (two reads differ), leaves the copy as it is until the next tick."""
+    if not starting and not resolver_moved():
+        return
+    now = None
+    for _ in range(5 if starting else 1):
+        now = resolver_text(RESOLVER)
+        if now is None or now == resolver_text(RESOLVER_COPY):
+            return
+        time.sleep(RESOLVER_SETTLES)
+        if now == resolver_text(RESOLVER):
+            break
+    else:
+        return
+    os.makedirs(os.path.dirname(RESOLVER_COPY), mode=0o755, exist_ok=True)
+    new = f"{RESOLVER_COPY}.{os.getpid()}"
+    try:
+        with open(new, "wb") as f:
+            os.fchmod(f.fileno(), 0o644)
+            f.write(now)
+        os.replace(new, RESOLVER_COPY)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(new)
+        raise
+
+
+def through_copy(entries: list[Shown]) -> list[Shown]:
+    """The resolver file of `entries` as a link into the service's folder."""
+    out: list[Shown] = []
+    for kind, name, source in entries:
+        if kind == "file" and os.path.isfile(RESOLVER_COPY):
+            folder, copy = os.path.split(RESOLVER_COPY)
+            up = os.path.relpath(RESOLVER_PLACE, os.path.dirname(name) or ".")
+            out += [
+                ("folder", RESOLVER_PLACE, folder),
+                ("link", name, os.path.join(up, copy)),
+            ]
+        else:
+            out.append((kind, name, source))
+    return out
+
+
+def show_tree_places(uid: int, walled: bool = False) -> list[str]:
+    """/run and /dev of a device tree -> the covered places. The empty /run/user/UID is how a kit tool in the tree tells that it is in one
+    (frostline_nsguard.inside). WALLED: its root folder has a resolver file of its own, which leads to the service's copy (root_entries)."""
+    copies = os.path.dirname(RESOLVER_COPY)
+    if not walled:
+        resolver = through_copy(run_entries(RESOLVER))
+    else:
+        resolver = [("folder", RESOLVER_PLACE, copies)] if os.path.isdir(copies) else []
+    show_only("/run", [("dir", f"user/{uid}", ""), *resolver])
+    show_only(
+        "/dev",
+        [
+            *(("node", name, f"/dev/{name}") for name in TREE_DEV_NODES),
+            *(("link", name, target) for name, target in TREE_DEV_LINKS.items()),
+            *(("dir", d, "") for d in TREE_DEV_DIRS if os.path.isdir(f"/dev/{d}")),
+        ],
+    )
+    return ["/run", "/dev"]
+
+
+# A walled device (`up --own-localhost`: an app that nobody here trusts) has a root folder of its own. It holds these places of the machine, read-only,
+# what root_entries adds (the kit, the state folder, the home folder's cover, /run, /dev, /proc, /tmp), and nothing else: the machine's other
+# folders are not there. An entry is here only with the reason a device needs it.
+WALLED_PLACES = {
+    "/usr": "the machine's Python and libraries: the runner runs on them and the kit's programs load them",
+    "/bin": "a link into /usr, where a script's first line looks",
+    "/lib": "a link into /usr: every program names its loader in it",
+    "/lib64": "as /lib, on a machine that has one",
+    "/sbin": "a link into /usr",
+    "/etc/alternatives": "where some names in /usr lead to",
+    "/etc/ld.so.cache": "where the loader finds the libraries in /usr",
+    "/etc/localtime": "the machine's time zone",
+    "/etc/ssl/openssl.cnf": "Python's hashes and ssl read it",
+    "/sys/devices/system/cpu": "the processors: how many there are, and which one can do what",
+    "/sys/kernel/mm/transparent_hugepage": "whether memory comes in large pages: a program's allocator asks",
+}
+# What it gets in place of the machine's own file, which names the machine and its neighbours or asks daemons that a device does not see
+WALLED_FILES = {
+    "/etc/hosts": "127.0.0.1 localhost\n::1 localhost\n",
+    "/etc/nsswitch.conf": "passwd: files\ngroup: files\nhosts: files dns\n",
+}
+WALLED_NAME = "iphone"  # the machine's name, as a walled device sees it
+# The empty root folders, one for each list of entries, next to the store. On a disk: with a root folder in a tmpfs an app came up 0.2 s later
+# (MEASURED 12-25). They are never changed and never removed by the service: a device that runs stands on its folder, and a name taken out of
+# it takes away what is mounted there.
+WALLED_ROOTS = "/var/lib/frostline-store.roots"
+
+
+def root_entries(home: str, real_state: str) -> list[Shown]:
+    """What a walled device's root folder holds, sorted by path: (link, path, where it leads) | (made, path, its text) | (file | folder, path, "")
+    for a place of the machine's or of the tree's that is mounted there | (theirs, path, "") for the account's own two folders. A place that this
+    machine does not have is left out. Of the account's two only that is asked: they are folders (account_state, the home folder's cover), root
+    may not be let into them, and what lies at their names is the account's to change."""
+    kits = os.path.dirname(KIT)
+    own = [ETC, KIT, STATE_TARGET, "/proc", "/dev", "/run", "/tmp", "/var/tmp"]
+    own += ["/sys/fs/cgroup", home, real_state]
+    if kits.endswith("-kits"):
+        own.append(kits.removesuffix("-kits"))  # the active kit's name, a link
+    with contextlib.suppress(OSError), open(os.path.join(ETC, "native-build")) as f:
+        own.append(os.path.normpath(f.read().strip()))  # admin_files checked it
+    out: list[Shown] = [("made", path, text) for path, text in WALLED_FILES.items()]
+    out.append(
+        ("link", RESOLVER, f"/run/{RESOLVER_PLACE}/{os.path.basename(RESOLVER)}")
+    )
+    folders: list[str] = []
+    for path in sorted({p for p in (*WALLED_PLACES, *own) if p != "/"}):
+        if any(path.startswith(top + "/") for top in folders):
+            continue  # it comes with the folder it lies in
+        if path in (home, real_state):
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                continue  # an account may have no home folder
+            except OSError:
+                pass  # it is there, and root is not let in (a FUSE mount, a network folder)
+            folders.append(path)
+            out.append(("theirs", path, ""))
+            continue
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            out.append(("link", path, os.readlink(path)))
+        elif stat.S_ISDIR(mode):
+            folders.append(path)
+            out.append(("folder", path, ""))
+        elif stat.S_ISREG(mode):
+            out.append(("file", path, ""))
+        else:
+            raise Refused(f"{path} is no file and no folder: no device sees it")
+    return sorted(out, key=lambda entry: entry[1])
+
+
+HALF_MADE_S = 60  # a folder that nobody holds and that was last changed so long ago was left by a start that ended
+
+
+def sweep_half_made(roots: str) -> None:
+    """Take away the root folders that a start had begun when it was ended: it works in the account's cgroup, which the account ends as it likes.
+    Whoever makes one holds a lock on it."""
+    for name in os.listdir(roots):
+        if not name.startswith(".new-"):
+            continue
+        at = os.path.join(roots, name)
+        with contextlib.suppress(OSError):
+            fd = os.open(at, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if time.time() - os.fstat(fd).st_mtime > HALF_MADE_S:
+                    shutil.rmtree(at)
+            finally:
+                os.close(fd)
+
+
+def root_folder(entries: list[Shown], roots: str = WALLED_ROOTS) -> str:
+    """The empty root folder for ENTRIES, made (as root) when this machine has none: a folder or an empty file wherever something is mounted."""
+    links = [path for kind, path, _ in entries if kind == "link"]
+    # what is made here is made here, never where a link leads
+    for _, path, _ in entries:
+        if any(path.startswith(link + "/") for link in links):
+            raise Refused(f"{path} lies below a link: no device sees it")
+    place = os.path.join(
+        roots, hashlib.sha256(json.dumps(entries).encode()).hexdigest()[:16]
+    )
+    umask = os.umask(0o022)
+    held = -1
+    try:
+        os.makedirs(roots, exist_ok=True)
+        check_root_path(roots, owners=(0, os.getuid()))
+        if not os.path.isdir(place):
+            # not to be listed: the names in there say where each account has its folders
+            os.chmod(roots, 0o711)
+            sweep_half_made(roots)
+            new = tempfile.mkdtemp(prefix=".new-", dir=roots)
+            held = os.open(new, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            fcntl.flock(held, fcntl.LOCK_EX)
+            os.chmod(new, 0o755)
+            for kind, path, text in entries:
+                at, folder = new + path, kind in ("folder", "theirs")
+                os.makedirs(at if folder else os.path.dirname(at), exist_ok=True)
+                if kind == "link":
+                    os.symlink(text, at)
+                elif not folder:
+                    with open(at, "x") as f:
+                        f.write(text)
+                        f.flush()
+                        os.fsync(f.fileno())  # a power cut would leave it empty
+            try:
+                os.rename(new, place)
+            except OSError:  # another start was first
+                shutil.rmtree(new)
+                if not os.path.isdir(place):
+                    raise
+    finally:
+        os.umask(umask)
+        if held >= 0:
+            os.close(held)
+    return place
+
+
+def enter_root(folder: str, entries: list[Shown]) -> None:
+    """ENTRIES at their places in FOLDER (root_folder), and FOLDER is this namespace's / from here, read-only; the machine's root folder is gone
+    from it. Each place comes with what is mounted below it, and keeps on taking what the launch mounts there later."""
+    mount(folder, folder, None, MS_BIND)
+    for kind, path, _ in entries:
+        # held before it is mounted: its name could lead elsewhere by then
+        if kind == "theirs":
+            fd = pin_below("/", path.strip("/"), want_dir=True)
+            try:
+                mount(f"/proc/self/fd/{fd}", folder + path, None, MS_BIND | MS_REC)
+            finally:
+                os.close(fd)
+        elif kind in ("file", "folder"):
+            mount(path, folder + path, None, MS_BIND | MS_REC)
+            if path in WALLED_PLACES:
+                set_ro_recursive(folder + path)
+    os.chdir(folder)
+    if _libc.syscall(ctypes.c_long(SYS_PIVOT_ROOT), b".", b".") != 0:
+        raise _err("pivot_root")
+    if _libc.umount2(b".", MNT_DETACH) != 0:  # the machine's, under the new one
+        raise _err("detach the machine's root folder")
+    os.chdir("/")
+    mount(None, "/", None, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV)
+    if (there := set(os.listdir("/"))) != {p.split("/")[1] for _, p, _ in entries}:
+        raise Refused(f"a walled device's root folder holds {sorted(there)}")
+
+
+# Outside /run and /dev a daemon's folder is still hidden by its name: /var holds too much that a device needs to be shown by a list.
+HIDDEN_DIRS = (
     ("/var/snap/lxd/common", ("lxd",)),
     ("/var/lib", ("lxd",)),
     ("/var/lib", ("incus",)),
-) + HIDE_DEVICE_DIRS
-INACCESSIBLE_SOCK = "/run/systemd/inaccessible/sock"
+)
 
 
-def hide_group_access(ng: ModuleType) -> list[str]:
+def hide_dirs(ng: ModuleType) -> list[str]:
     covered = []
-    for kind, targets in (("sock", GROUP_SOCKETS), ("dir", GROUP_DIRS)):
-        for base, parts in targets:
-            fd = ng.open_target(base, parts, None, kind == "dir")
-            if fd is None:
-                continue
-            try:
-                target = f"/proc/self/fd/{fd}"
-                if kind == "dir":
-                    mount(
-                        "frostline-nsguard",
-                        target,
-                        "tmpfs",
-                        MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
-                        "size=4k,nr_inodes=2,mode=0555",
-                    )
-                else:
-                    mount(INACCESSIBLE_SOCK, target, None, MS_BIND)
-                covered.append(os.path.join(base, *parts))
-            finally:
-                os.close(fd)
+    for base, parts in HIDDEN_DIRS:
+        fd = ng.open_target(base, parts, None, True)
+        if fd is None:
+            continue
+        try:
+            mount(
+                "frostline-nsguard",
+                f"/proc/self/fd/{fd}",
+                "tmpfs",
+                MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                "size=4k,nr_inodes=2,mode=0555",
+            )
+            covered.append(os.path.join(base, *parts))
+        finally:
+            os.close(fd)
     return covered
 
 
@@ -2367,8 +2728,6 @@ def mount_private_ptys() -> None:
         MS_NOSUID | MS_NOEXEC,
         "newinstance,ptmxmode=0666,mode=0620",
     )
-    if os.path.exists("/dev/ptmx") and not os.path.islink("/dev/ptmx"):
-        mount("/dev/pts/ptmx", "/dev/ptmx", None, MS_BIND)
 
 
 def mount_tree_proc(proc: str) -> None:
@@ -2389,11 +2748,25 @@ def mount_tree_proc(proc: str) -> None:
         os.close(kept)
 
 
+class Walls:
+    """What a walled device's tree gets beside the hides of every tree: a root folder of its own, its unit's cgroup alone, a name of its own"""
+
+    def __init__(self, unit: str, home: str, real_state: str) -> None:
+        """As root, in the tree's namespaces (mounts, and the machine's name)."""
+        self.unit = unit.strip("/")
+        self.entries = root_entries(home, real_state)
+        self.root = root_folder(self.entries)
+        socket.sethostname(WALLED_NAME)
+
+
 def prepare_tree(
-    uid: int, home: str, grant: list[tuple[str, tuple[str, ...]]] | None = None
+    uid: int,
+    home: str,
+    grant: list[tuple[str, tuple[str, ...]]] | None = None,
+    walls: Walls | None = None,
 ) -> list[str]:
     """In the tree's own mount namespace, as the account with CAP_SYS_ADMIN: hide what a device must not see, show the state folder
-    as only the shared content and the device's own entries (`grant`, its supervisor's), scope the domain.
+    as only the shared content and the device's own entries (`grant`, its supervisor's), scope the domain. WALLS: a walled device's.
     -> the hidden paths (the tree's environment names them). The caller clears the capabilities and sets no_new_privs after."""
     lc = ng.libc()
     abi = ng.landlock_abi(lc)
@@ -2421,13 +2794,16 @@ def prepare_tree(
     # finds darlingserver, which runs outside the guard's domain, by a pidfd (D314), not by /proc. Not the host's mount: on a
     # team box that one carries the core's group (gid=frostline-proc), which nothing in a device holds. Before the hides below.
     mount_tree_proc("/proc")
-    hidden = ng.hide(
+    ng.hide(
         lc, uid, home, ""
-    )  # the state folder: confined below, nothing of it is hidden one by one
+    )  # a mount namespace of its own; the state folder is confined below, nothing of it is hidden one by one
     ng.confine_state(
         lc, STATE_TARGET, uid, tree_state_entries(grant), masks=("core-io",)
     )
-    hidden = hidden + [STATE_TARGET] + hide_group_access(ng)
+    if walls is None:
+        hidden = [STATE_TARGET, *show_tree_places(uid), *hide_dirs(ng)]
+    else:  # the folders that hide_dirs covers are not in its root folder
+        hidden = [STATE_TARGET, *show_tree_places(uid, walled=True)]
     mount_private_ptys()
     for private in (
         "/tmp",
@@ -2442,16 +2818,18 @@ def prepare_tree(
                 MS_NOSUID | MS_NODEV,
                 "size=64m,mode=1777",
             )
-    homed = home == "/" or any(point == home for point, _, _, _ in mountinfo_rows())
-    required = {f"/run/user/{uid}", STATE_TARGET, proto.RUN_DIR}
-    if required - set(hidden) or not homed:
-        raise Refused(
-            f"the tree's hides are incomplete: {sorted(required - set(hidden))} home hidden: {homed}"
-        )
+    if home != "/" and not any(point == home for point, _, _, _ in mountinfo_rows()):
+        raise Refused(f"the tree's hides are incomplete: {home} is not covered")
     # no cgroup file is writable in a device tree: it could not move itself out of its unit's cgroup (where the core's admission
     # and the device-process checks look for it) or make cgroups of its own. This does not stop clone3 with CLONE_INTO_CGROUP, which
     # starts a child in another cgroup without writing a file: the system-call filter refuses clone3 (frostline_seccomp.py)
-    set_ro_recursive("/sys/fs/cgroup")
+    if walls is None:
+        set_ro_recursive("/sys/fs/cgroup")
+    else:
+        # its own unit's folder at its own path, and no other: the machine's services and the processes of other devices are not listed. No
+        # cgroup namespace: the runner knows its unit by that path (its processes, their time, their memory)
+        show_only("/sys/fs/cgroup", [("folder", walls.unit, cgroup_dir(walls.unit))])
+        enter_root(walls.root, walls.entries)
     ng.isolate(lc, abi, abstract_sockets=True)
     return hidden
 
@@ -2531,6 +2909,7 @@ def place_fds(fds: list[int], errfd: int) -> None:
 class Spawn:
     """One validated `spawn` request, the process it will start and what that process gets."""
 
+    walled_unit = ""  # a tree whose device is walled (`up --own-localhost`): its launch unit's path (op_spawn)
     grant: list[
         tuple
     ] = []  # a supervisor's own state entries (parse_grant), a tree's from its supervisor
@@ -2639,13 +3018,16 @@ class Spawn:
             mount(
                 "none", "/", None, MS_REC | MS_SLAVE
             )  # the launch's mounts reach this namespace; nothing made here goes back
+            real_state, walls = str(rec["real_state"]), None
+            if self.walled_unit:
+                os.unshare(os.CLONE_NEWUTS)
+                walls = Walls(self.walled_unit, os.path.realpath(home), real_state)
             become(uid, gid, name, groups=False, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
-            real_state = str(rec["real_state"])
             hide_state_and_home(
                 os.path.realpath(home), real_state, tree=self.kind == "tree"
             )
             if self.kind == "tree":
-                hidden = prepare_tree(uid, os.path.realpath(home), self.grant)
+                hidden = prepare_tree(uid, os.path.realpath(home), self.grant, walls)
                 extra.update(
                     FROSTLINE_NSGUARD="1", FROSTLINE_NSGUARD_HIDDEN=":".join(hidden)
                 )
@@ -2666,12 +3048,7 @@ class Spawn:
         place_fds(self.fds, errfd)
         env = clean_env(self.env, extra)
         if self.kind == "tree":
-            env = {
-                "PATH": "/usr/bin:/bin",
-                "LANG": "C",
-                **self.tree_env,
-                **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
-            }
+            env = tree_env(name, home, self.tree_env, extra)
         for var in ("LISTEN_PID", "WATCHDOG_PID"):
             if var in env:
                 env[var] = str(
@@ -2695,6 +3072,28 @@ class Spawn:
 # ---- the operations -------------------------------------------------------------------------------------------------------------
 
 Reply = dict[str, Any]
+
+
+def fork_apart() -> int:
+    """os.fork for a walled device's tree: the child is the first process of a numbering of its own (a pid namespace). It and what it starts see
+    no process outside and can name none, and when it ends the kernel ends them all. The number answered here, its pidfd, its cgroup and the
+    machine's /proc are the machine's, as for any child. What such a device writes down as a process's number is its own: whoever reads that
+    out here asks frostline_runs.process_of."""
+    here = os.open("/proc/self/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        try:
+            os.unshare(os.CLONE_NEWPID)
+            pid = os.fork()
+        except OSError as e:  # user.max_pid_namespaces, or no process to spare
+            raise Refused(
+                f"the app was not started: this machine cannot give its device process numbers of its own: {e.strerror}",
+                "own-localhost",
+            ) from e
+        if pid:
+            os.setns(here, os.CLONE_NEWPID)
+        return pid
+    finally:
+        os.close(here)
 
 
 def account_of(peer: Peer) -> tuple[int, int, str, str]:
@@ -2852,7 +3251,7 @@ def op_mount(
     if (
         not isinstance(argv, list)
         or not argv
-        or argv[0] not in ("mount", "tmpfs", "umount", "show")
+        or argv[0] not in ("mount", "tmpfs", "umount", "show", "hold")
         or len(argv) > 8
         or not all(isinstance(a, str) and "\0" not in a for a in argv)
     ):
@@ -2925,10 +3324,10 @@ def op_mount(
 
 def undoable(argv: list[str]) -> bool:
     """whether what a mount verb attached is its request's own, to undo for an asker that left: a launch's own runtime view and its
-    prefix's tmpfs are. The shared stable view (sr-*) and a shown folder are not: a later walk takes either as already in place and
-    is answered ok, and an undo would pull it from under that launch. mount_verb refuses a target that is not
+    prefix's tmpfs are, and a cache held in its home. The shared stable view (sr-*) and a shown folder are not: a later walk takes either
+    as already in place and is answered ok, and an undo would pull it from under that launch. mount_verb refuses a target that is not
     canonical, so a verb that attached anything was given its real path"""
-    if argv[0] == "tmpfs":
+    if argv[0] in ("tmpfs", "hold"):
         return True
     return argv[0] == "mount" and not frostline_mount.SR8.fullmatch(
         Path(argv[-1]).parent.parent.name
@@ -3008,6 +3407,9 @@ def op_spawn(
         pass
     else:
         raise Refused(f"unknown kind {kind!r}")
+    localhost = req.get("localhost")
+    if localhost not in (None, "own"):
+        raise Refused("localhost is own, or absent", "protocol")
     if kind == "tree" and CORE_UNIT in peer.cgroup.split("/"):
         # the headless listener (frostline_tree.py) admits the account's processes in the core's cgroup, so no device tree is
         # started there (its real asker is the supervisor's child in a launch unit). peer.cgroup, read once at connect, is the
@@ -3016,6 +3418,16 @@ def op_spawn(
             "the core may not ask for a device tree: no tree is started in the core's cgroup",
             "permission",
         )
+    if kind == "tree":
+        import frostline_forward_lease as FL
+
+        if not FL.plain_cgroup(
+            peer.cgroup
+        ):  # no rule could name it, so none would hold
+            raise Refused(
+                "a device starts in a unit of your systemd, not in a cgroup with a name of its own",
+                "cgroup",
+            )
     if peer.device:  # a process of a device unit
         if kind == "tree":
             pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has
@@ -3082,6 +3494,17 @@ def op_spawn(
             (k, tuple(p), *(tuple(m) if isinstance(m, list) else m for m in more))
             for k, p, *more in parent.get("grant") or ()
         ]
+    if kind == "tree":  # before any code of the device runs
+        refuse_cloud(peer.cgroup)
+        try:
+            follow_resolver(starting=True)
+        except OSError as e:  # it starts with the older copy, which a tick renews, or without one with the machine's own file
+            print(
+                f"frostline-nsd: the machine's DNS servers were not copied for a device: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+        spawn.walled_unit = wall_localhost(peer.cgroup, own=localhost == "own")
     vouch = kind in ("supervise", "enter") or parent is not None
     vouched = (
         register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
@@ -3092,7 +3515,12 @@ def op_spawn(
         os.unlink(vouched)
         vouched = None
     errr, errw = os.pipe2(os.O_CLOEXEC)
-    pid = os.fork()
+    try:
+        pid = fork_apart() if spawn.walled_unit else os.fork()
+    except Refused:  # a walled device's: nothing started, so nobody stands in for it
+        if vouched:
+            os.unlink(vouched)
+        raise
     if pid == 0:
         status = 127
         try:
@@ -3362,6 +3790,33 @@ def _not_root(p: Peer) -> bool:
     return p.uid != 0
 
 
+def op_localhost_asked(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    """The ports of this machine that a device of the asker's was refused, though a program listens there: `frostline logs` names them."""
+    unit = req.get("unit")
+    if not isinstance(unit, str) or not re.fullmatch(
+        r"ios-linux-app-[A-Za-z0-9_.@-]{1,200}\.service", unit
+    ):
+        raise Refused("localhost.asked takes unit, a launch unit's name", "protocol")
+    walled, ports = asked_locally(peer.uid, unit)
+    return {"ok": True, "walled": walled, "ports": ports}
+
+
+def asked_locally(uid: int, unit: str) -> tuple[bool, list[tuple[str, int, str]]]:
+    if not forwards_guarded():
+        return False, []
+    import frostline_forward_lease as FL
+    import frostline_fwlease as FW
+
+    try:
+        return FL.LocalWall().asked(
+            FW.unit_cgroup_dir(uid, unit).removeprefix(FL.CG_ROOT)
+        )
+    except FL.Refused:  # the table is gone until the next tick: nothing to tell
+        return False, []
+
+
 OPS: dict[str, Op] = {
     "hello": Op(op_hello, lambda p: True),
     "facts": Op(op_facts, lambda p: _not_root(p) and not p.device),
@@ -3372,6 +3827,7 @@ OPS: dict[str, Op] = {
     "store.prune": Op(op_store_prune, lambda p: p.uid == 0 or not p.device),
     "mount": Op(op_mount, _not_root),
     "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn
+    "localhost.asked": Op(op_localhost_asked, lambda p: _not_root(p) and not p.device),
 }
 OPS.update(
     ARB.rows(Op, lambda p: not p.device, lambda p: p.uid == 0)
@@ -3392,6 +3848,8 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
     """One connection, in its own worker process. ROOT_SOCKET: it came in on the root socket (0600): root's operations are asked here
     and nowhere else, and nothing but root may use it."""
     fds: list[int] = []
+    peer: Peer | None = None
+    asked = "a request"
     try:
         try:
             peer = peer_of(conn)
@@ -3410,6 +3868,7 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
             op = OPS.get(str(req.get("op")))
             if op is None:
                 raise Refused(f"unknown operation {req.get('op')!r}", "protocol")
+            asked = str(req["op"])
             if root_socket and peer.uid != 0:
                 raise Refused("the root socket is for root", "permission")
             if req["op"] in ARB.ROOT_OPS and not root_socket:
@@ -3447,15 +3906,20 @@ def handle(conn: socket.socket, root_socket: bool = False) -> None:
                         {"ok": False, "err": str(e), "code": e.code}
                         | ({"kind": e.kind} if hasattr(e, "kind") else {}),
                     )
-        except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
-            pass
+        except (EOFError, proto.ProtocolError, TimeoutError):
+            pass  # the connection: it ended, or nothing came over it
         except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)
+            if isinstance(e, OSError) and peer and ARB.gone(peer, conn, 0):
+                return  # the caller left meanwhile, and what the operation read of it with it
+            # any other system error is the operation's own (a missing file, no room): taken for a lost connection, it ended a start
+            # without a word to the caller or here. What failed, and on which path, is said here alone: the path may be another member's
             print(
-                f"frostline-nsd: worker error: {type(e).__name__}: {e}",
+                f"frostline-nsd: worker error in {asked}: {type(e).__name__}: {e}",
                 file=sys.stderr,
                 flush=True,
             )
             try:
+                conn.settimeout(QUEUE_SEND_S)
                 proto.send_frame(
                     conn,
                     {
@@ -3545,6 +4009,96 @@ def guard_forwards() -> None:
         print(f"frostline-nsd: forward guard: {e}", file=sys.stderr, flush=True)
 
 
+CLOUD_WHY = os.path.join(
+    proto.RUN_DIR, "cloud-guard.why"
+)  # why the last call could not: each start and each tick is a process of its own
+
+
+def refuse_cloud(starting: str | None = None) -> None:
+    """No device reaches a cloud's metadata addresses (frostline_forward_lease.CloudGuard)"""
+    keep_table(
+        lambda FL: FL.CloudGuard().hold(starting),
+        CLOUD_WHY,
+        "devices are not refused the cloud's metadata addresses",
+        starting,
+    )
+
+
+LOCAL_WHY = os.path.join(proto.RUN_DIR, "local-wall.why")
+
+
+def wall_localhost(starting: str | None = None, own: bool = False) -> str:
+    """A device whose launch asks for it (OWN: `up --own-localhost`) has a localhost of its own (frostline_forward_lease.LocalWall): before its
+    tree starts in the cgroup `starting`, and on every tick. Asked for and not to be had, the device does not start: whoever asked does not
+    trust its app. -> the launch unit of a device that is walled, "" for any other: the first word about a device stands for all its trees."""
+    if starting is None:
+        keep_table(
+            lambda FL: FL.LocalWall().hold(),
+            LOCAL_WHY,
+            "a device that asked for a localhost of its own can reach this machine's local services",
+            None,
+        )
+        return ""
+    import frostline_forward_lease as FL
+
+    try:
+        if own and not forwards_guarded():
+            raise FL.Refused(
+                "own-localhost",
+                f"{FORWARD_NFT} is missing (sudo apt install nftables)",
+            )
+        wall = FL.LocalWall()
+        wall.hold(starting, own)
+        if own:
+            wall.prove(starting)
+        return wall.walled(starting)
+    except Exception as e:  # noqa: BLE001  (whatever it is, nobody is told that a wall is there which is not)
+        has = ""
+        # nobody can say: as for a device that has none
+        with contextlib.suppress(Exception):
+            has = FL.LocalWall().walled(starting)
+        # a second tree of a walled device says nothing of it, and never starts without its walls
+        if own or has:
+            raise Refused(
+                f"the app was not started: it was to have a localhost of its own, and this machine cannot give it one: {e}",
+                "own-localhost",
+            ) from e
+        print(
+            f"frostline-nsd: not noted whose localhost a device has: {type(e).__name__}: {e}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return ""
+
+
+def keep_table(
+    hold: Callable[[Any], bool], why_file: str, said: str, starting: str | None
+) -> None:
+    """HOLD (it takes frostline_forward_lease) makes sure of an nftables table before a device's tree starts in the cgroup `starting`, and on
+    every tick. When it cannot, the journal says so and why, and the device starts: a machine without nftables runs devices too.
+    A start says it each time, a tick once for each reason."""
+    why = last = ""
+    if not forwards_guarded():
+        why = (
+            f"{FORWARD_NFT} is missing (sudo apt install nftables)" if starting else ""
+        )
+    else:
+        try:
+            import frostline_forward_lease as FL
+
+            hold(FL)
+        except Exception as e:  # noqa: BLE001  (whatever it is, it stops no device)
+            why = f"{type(e).__name__}: {e}"
+    with contextlib.suppress(OSError), open(why_file) as f:
+        last = f.read()
+    if why != last:
+        with contextlib.suppress(OSError), open(why_file, "w") as f:
+            os.fchmod(f.fileno(), 0o644)  # `frostline doctor` reads it, as the account
+            f.write(why)
+    if why and (starting or why != last):
+        print(f"frostline-nsd: {said}: {why}", file=sys.stderr, flush=True)
+
+
 def require_forward_guard() -> None:
     """a team box makes no namespace (no core, no device) while the device-range guard is not confirmed: one more try, then a
     refusal that says why, so a failed assertion at boot or on a tick, or no nft at all, leaves no member's device reachable by another
@@ -3578,6 +4132,7 @@ def tick_due(force: bool = False, now: Callable[[], float] = time.time) -> bool:
         or os.path.exists(ARB.BUILD_LEASE)
         or ARB.pressure_due(now())
         or os.path.exists(ARB.TEAM_SYNC_DUE)
+        or resolver_moved()
     )
 
 
@@ -3586,6 +4141,9 @@ def tick_work(force: bool = False, now: Callable[[], float] = time.time) -> None
     sampling (whose stamp would then never be touched, so every tick would fork)."""
     for name, step in (
         ("forward guard", guard_forwards),
+        ("metadata addresses", refuse_cloud),
+        ("resolver file", follow_resolver),
+        ("devices' localhost", wall_localhost),
         ("reconcile", lambda: ARB.reconcile(force)),
         ("pressure", lambda: ARB.pressure_due(now()) and ARB.pressure_sweep(now())),
         ("team sync", lambda: ARB.team_sync_waiting(now())),
@@ -3648,6 +4206,18 @@ def tick(workers: dict[int, int], force: bool = False) -> None:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
 
 
+def leave(*_signal_args: object) -> NoReturn:
+    """The service is stopped or restarted, perhaps for another kit or none: one last look, so that a table no device needs any more does
+    not outlive the kit that knows it. With a device up it stays."""
+    signal.signal(
+        signal.SIGTERM, signal.SIG_IGN
+    )  # a second one would wait for the lock that this look holds
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # nft runs as a child of this process
+    refuse_cloud()
+    wall_localhost()
+    sys.exit(0)
+
+
 def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
@@ -3673,7 +4243,7 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
 
     guard_forwards()  # before the first request and before reap(): nft runs as a child of this process here
     signal.signal(signal.SIGCHLD, reap)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGTERM, leave)
     print(f"frostline-nsd: serving kit {KIT}", flush=True)
     next_tick = time.monotonic()  # the first tick is at once
     next_short = next_tick + FAST_S

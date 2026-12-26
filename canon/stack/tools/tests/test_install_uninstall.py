@@ -31,6 +31,7 @@ DEVICE = [
     "frostline-helper-20261211T134209Z-7293d7-run.scope",
 ]
 
+HOLD = "core-switch.lock"
 FAKE_SYSTEMCTL = r"""
 user_ctl() {   # a user manager with systemd's rules, its state in $UNITS (present units) and $ACTIVE (active ones)
   local verb=$1; shift
@@ -67,20 +68,28 @@ def function() -> str:
 
 class Uninstall(unittest.TestCase):
     def run_uninstall(
-        self, active: Sequence[str], present: Sequence[str] = PRESENT
+        self,
+        active: Sequence[str],
+        present: Sequence[str] = PRESENT,
+        others: str = "true",
+        hold: bool = False,
     ) -> tuple[str, list[str], list[str]]:
+        """OTHERS: what others_here runs, the other accounts that have Frostline on this machine. HOLD: an install did not finish"""
         t = Path(self.enterContext(tempfile.TemporaryDirectory()))
         units, act, calls, left = t / "units", t / "active", t / "calls", t / "left"
         units.write_text("".join(u + "\n" for u in list(present) + DEVICE))
         act.write_text("".join(u + "\n" for u in active))
         calls.write_text("")
         left.write_text("")
+        if hold:
+            (t / HOLD).write_text("")
         script = (
             "set -euo pipefail\n"
             f"UNITS={units} ACTIVE={act} CALLS={calls} LEFT={left}\n"
             "ACCOUNT=alice ACCOUNT_UID=1001 PREFIX=/opt/frostline STATE=/home/alice/.local/state/frostline\n"
             + FAKE_SYSTEMCTL
-            + function()
+            + f"others_here() {{ {others}; }}\n"
+            + function().replace("/etc/frostline/core-switch.lock", str(t / HOLD))
             + "uninstall_account\n"
         )
         r = subprocess.run(
@@ -100,6 +109,30 @@ class Uninstall(unittest.TestCase):
             self.assertIn("disable " + u, calls)
             self.assertIn("rm -f /etc/systemd/user/" + u, calls)
         self.assertNotIn("still running", out)
+
+    def test_the_unit_files_stay_while_another_account_has_frostline(self) -> None:
+        """/etc/systemd/user is the machine's: without its files the other account's core never starts again"""
+        two = r"printf 'ana\t1002\t/home/ana/s\ncy\t1003\t/home/cy/s\n'"
+        for others, named in ((two, "ana, cy"), ("return 1", "could not be read")):
+            out, still, calls = self.run_uninstall(PRESENT[:2] + DEVICE, others=others)
+            self.assertEqual(still, [])
+            for u in PRESENT:
+                self.assertIn("disable " + u, calls)
+            self.assertEqual(
+                [c for c in calls if c.startswith("rm ")],
+                [],  # nor the hold of an install that did not finish: it keeps the others' cores off a half-switched kit
+            )
+            self.assertRegex(out, f"the unit files stay for .*{named}")
+            self.assertNotIn("did not finish", out)  # no hold is there
+
+    def test_the_hold_of_an_unfinished_install_stays_for_the_others(self) -> None:
+        one = r"printf 'ana\t1002\t/home/ana/s\n'"
+        for others, stays in ((one, True), ("true", False)):
+            out, _, calls = self.run_uninstall(PRESENT[:2], others=others, hold=True)
+            hold = [c for c in calls if "core-switch.lock" in c]
+            self.assertEqual(hold == [], stays, calls)
+            said = "nobody's phones start until one does: ana can run it again"
+            self.assertEqual(said in out, stays, out)
 
     def test_a_box_without_some_units_still_stops_the_rest(self) -> None:
         """a box installed before readahead, serve or the brokers existed has no such unit files: one call naming all of

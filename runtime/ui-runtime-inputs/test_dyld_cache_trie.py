@@ -227,6 +227,8 @@ class TrieAllocation(unittest.TestCase):
             p.write_bytes(b'host fixture')
         sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
         gen = {'host': {n: sha(prefix / rel) for n, rel in zip(cache.HOST, cache.HOST_REL)}}
+        leases = []
+        self.addCleanup(cache.store_carry.release, leases)
         def inputs(view, destination, *_):
             destination.mkdir()
             return {'/image': (1, 2, 3)}, [('/alias', '/image')], {}
@@ -243,7 +245,8 @@ class TrieAllocation(unittest.TestCase):
              patch.object(cache, 'identity_problems', return_value=([], 0, 0)):
             result = cache.generate(self.root / 'generations', gen, sha, lambda *a: None, [],
                                     prefix, self.root / 'view', self.root / 'tools',
-                                    'not-executed', {}, self.root / 'log')
+                                    'not-executed', {}, self.root / 'log', lease_fds=leases)
+        self.assertEqual(len(leases), 1)   # the build's own lock is off what it published: a launch leases it at once
         published = Path(result['directory'])
         receipt = json.loads((published / 'receipt.json').read_text())
         self.assertEqual(receipt['aliases'], [['/alias', '/image']])

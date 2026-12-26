@@ -398,7 +398,7 @@
   "  #0        0xced63a9c (raw)",
   "  #1        0x7ddda828 (raw)",
   "  Anomalies 10 total (10 shown): mach_xpc_miss=10",
-  "  UI        nodes=4 alerts=2 focused=<redacted> frames=3",
+  "  UI        nodes=4 alerts=2 focused=\"<redacted>\" frames=3",
   "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:3, stderr.log:3, stderr.log:3, stderr.log:15, stderr.log:17, stderr.log:19]",
   "  Next      Review 10 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [stderr.log:15, stderr.log:17, stderr.log:19, stderr.log:20]",

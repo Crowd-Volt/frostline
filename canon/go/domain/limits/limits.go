@@ -89,6 +89,9 @@ var registry = map[string]known{
 		"shader functions Frostline cannot translate yet (Iridium; the line names function, stage, reason)",
 		"that function was replaced by a stub that draws or computes nothing: what it draws is missing, the app keeps running " +
 			"(FROSTLINE_INDIUM_STUB=0: nil, as before)"},
+	"metal-shader-slow": {"lab 3",
+		"seconds one shader function takes to translate (Iridium; the line names it and says wait or done)",
+		"the app waits for that shader, and what it draws or computes comes that much later"},
 	"metal-drawables-in-flight": {"lab 3", "drawables the app may hold at once (Metal layer)",
 		"nextDrawable waited a second and gave up: a dropped frame"},
 	"unit-pids":         {"canon", "threads and processes of the whole device (#9)", "the device hit its task budget: thread creation fails"},

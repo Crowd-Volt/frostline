@@ -42,7 +42,7 @@ type coreWait struct {
 // sayWaiting tells the caller of an `up`, on its stderr, that it waits for the core, until stop is called with whether the
 // core answered; a second call of that does nothing. Another sentence for the caller meanwhile goes to said: it is printed on a
 // clear line, and the wait's comes after it.
-func (c Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Writer) (said io.Writer, stop func(answered bool)) {
+func (c *Client) sayWaiting(ctx context.Context, call *wire.Call, stderr io.Writer) (said io.Writer, stop func(answered bool)) {
 	if call.Verb != "up" || stderr == nil || call.Env["FROSTLINE_NO_PROGRESS"] != "" {
 		return stderr, func(bool) {}
 	}

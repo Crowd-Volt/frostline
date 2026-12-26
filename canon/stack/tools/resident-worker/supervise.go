@@ -73,6 +73,7 @@ type supervisor struct {
 	appGone     bool
 	appVerified bool
 	appUnit     string
+	ownNumbers  bool   // a walled device: it numbers its own processes, and its receipt says such a number (processOf)
 	unitRecord  string // the launch unit's stop record (unit-cgroup.json), written by its ExecStopPost
 	unitSeen    bool   // the unit's cgroup was there once: its end may then be read from the journal
 	journalRead int    // journal reads for a unit that ended with no record (at most journalReads)
@@ -187,7 +188,7 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 		session: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), receipt: rStr(rec, "receipt"), appStderr: rStr(rec, "app_stderr"),
 		repairReal: rStr(rec, "repair_real"), timeline: rStr(rec, "timeline"), device: rBool(rec, "device"),
 		stepArgv: rStrs(rec, "step_argv"), resumeArgv: resume, keepFds: rInts(rec, "keep_fds"), runsh: rInt(rec, "runsh_pid"),
-		runshPfd: -1, inotify: -1, appPfd: -1, tlSeen: map[string]bool{}, appUnit: rStr(rec, "app_unit"),
+		runshPfd: -1, inotify: -1, appPfd: -1, tlSeen: map[string]bool{}, appUnit: rStr(rec, "app_unit"), ownNumbers: rBool(rec, "own_numbers"),
 		unitRecord: rStr(rec, "unit_record")}
 	if s.stopFile == "" || s.stateDir == "" || s.runsh <= 1 || len(s.stepArgv) < 2 || !filepath.IsAbs(s.stepArgv[0]) {
 		return nil
@@ -285,7 +286,11 @@ func (s *supervisor) adoptApp(a map[string]any) {
 			fdPid, _ = strconv.Atoi(strings.TrimSpace(v))
 		}
 	}
-	if err != nil || (fdPid != pid && fdPid != -1) || (fdPid == pid && startTicks(pid) >= 0 && startTicks(pid) != ticks) {
+	here := pid // a walled device's own number: the process behind the fd says that it is called so
+	if names := pidNames(fdPid); s.ownNumbers && len(names) > 0 && names[len(names)-1] == pid {
+		here = fdPid
+	}
+	if err != nil || (fdPid != here && fdPid != -1) || (fdPid == here && startTicks(here) >= 0 && startTicks(here) != ticks) {
 		_ = syscall.Close(fd)
 		return
 	}
@@ -783,6 +788,52 @@ func (s *supervisor) belowSession(pid int) bool {
 	return false
 }
 
+// processOf is frostline_runs.process_of for a live PID: this machine's number of the process that the device calls pid, 0 when its launch
+// has none. A walled device (up --own-localhost) numbers its own processes: the last number of a process's NSpid line is the device's.
+func (s *supervisor) processOf(pid int) int {
+	if !s.ownNumbers {
+		if s.belowSession(pid) {
+			return pid
+		}
+		return 0
+	}
+	unit, dir, ok := unitProcs(s.appUnit, s.appCgroup)
+	if !ok {
+		return 0
+	}
+	s.appCgroup = dir
+	same := 0
+	for _, candidate := range unit {
+		switch names := pidNames(candidate); {
+		case len(names) == 0 || names[len(names)-1] != pid:
+		case len(names) > 1:
+			return candidate
+		default:
+			same = candidate // a process of the launch outside the device, or of a device that numbers none
+		}
+	}
+	return same
+}
+
+// pidNames is what process pid is called, this machine's number first (frostline_unit.numbers).
+func pidNames(pid int) []int {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	if err != nil {
+		return nil
+	}
+	var names []int
+	for _, line := range strings.Split(string(b), "\n") {
+		if rest, ok := strings.CutPrefix(line, "NSpid:"); ok {
+			for _, f := range strings.Fields(rest) {
+				if n, err := strconv.Atoi(f); err == nil {
+					names = append(names, n)
+				}
+			}
+		}
+	}
+	return names
+}
+
 // appCheck: the receipt names the app PID; a verified PID's pidfd reports its death at once (before the generation's
 // teardown moves frames/), and the step records it for that PID. An unverified receipt falls back to Python's own
 // reading of the receipt (FRU.dead_app_pid) when the PID is gone. Binding follows _bind_app_pfd (#1184 review 5): a changed
@@ -820,7 +871,11 @@ func (s *supervisor) appCheck() {
 	if s.appVerified || s.appPid < 1 || s.appGone {
 		return
 	}
-	st := procState(s.appPid)
+	here := s.appPid
+	if s.ownNumbers {
+		here = s.processOf(s.appPid) // 0, which has no state: it is gone
+	}
+	st := procState(here)
 	if st != "" && st != "Z" && st != "X" {
 		return
 	}
@@ -852,14 +907,18 @@ func (s *supervisor) bindApp() {
 		}
 		s.appVerified = false
 	}
-	if pid <= 1 || !s.belowSession(pid) {
+	here := 0 // this machine's number of the app; pid is the device's, which every record and log keeps
+	if pid > 1 {
+		here = s.processOf(pid)
+	}
+	if here == 0 {
 		unbind()
 		if pid > 1 && pid != s.appPid {
 			s.appPid, s.appDone, s.appGone, s.appTicks = pid, false, false, -1
 		}
 		return
 	}
-	t := startTicks(pid)
+	t := startTicks(here)
 	if t < 0 {
 		unbind()
 		return
@@ -869,11 +928,11 @@ func (s *supervisor) bindApp() {
 	}
 	unbind()
 	s.appPid, s.appDone, s.appGone, s.appTicks = pid, false, false, t
-	pfd, err := pidfdOpen(pid)
+	pfd, err := pidfdOpen(here)
 	if err != nil {
 		return
 	}
-	if startTicks(pid) != t || !s.belowSession(pid) {
+	if startTicks(here) != t || s.processOf(pid) != here {
 		_ = syscall.Close(pfd)
 		return
 	}

@@ -36,13 +36,12 @@ class Gate(unittest.TestCase):
 
     def test_third_party_apps_only(self):
         command = body(self.src, 'fl_camera_command')
-        self.assertIn('getenv("LINUX_UI_OBSERVER_BUNDLE")', command)
-        self.assertIn('!strncmp(bundle, "com.apple.", 10)', command)
+        self.assertIn('if (!fl_app_is_theirs())', command)   # fl_app_name.h: test_motion_sim.py
         self.assertLess(command.index('g_off = "apple-app"'), command.index('camera_ready(&why)'))
         ready = body(self.src, 'camera_ready')
         self.assertLess(ready.index('if (g_off)'), ready.index('patch_session_class()'))
-        # the environment is read for the bundle id only: no switch turns the camera on or off
-        self.assertEqual(re.findall(r'getenv\("([A-Z_]+)"\)', self.src), ['LINUX_UI_OBSERVER_BUNDLE'])
+        # the environment is read for the bundle id only, and that is fl_app_name.h's: no switch turns the camera on or off
+        self.assertNotIn('getenv(', self.src)
 
     def test_session_class_version_checked_before_patching(self):
         patch = body(self.src, 'patch_session_class')
@@ -89,7 +88,7 @@ class Wiring(unittest.TestCase):
         self.assertIn('dlsym(lib, "fl_camera_command")', route)
         self.assertIn('result[@"off"] = @"no-library"', route)
         # Apple's apps never load it: the bundle is checked before the dlopen
-        self.assertLess(route.index('!strncmp(bundle, "com.apple.", 10)'), route.index('dlopen('))
+        self.assertLess(route.index('if (!fl_app_is_theirs())'), route.index('dlopen('))
 
     def test_credit_and_no_other_name_shown(self):
         notice = (REPO / 'NOTICE').read_text()

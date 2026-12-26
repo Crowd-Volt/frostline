@@ -1,7 +1,8 @@
 package main
 
 // launch-worker: the installed launch worker (canon/stack/runner/launch.py INSTALLED_WORKER), same files, same order, same
-// exit rules, without a resident Python. launch.py keeps worker.py when the plan starts the MSL compile service (Python).
+// exit rules, without a resident Python. When the plan has the Metal source compiler, worker.py starts it and then execs this
+// worker, which keeps it as a child and ends it after the runner.
 
 import (
 	"bytes"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -24,7 +26,6 @@ type launchPlan struct {
 	Env        map[string]string `json:"env"`
 	Timeout    float64           `json:"timeout"`
 	OutputRoot string            `json:"output_root"`
-	Flmsl      json.RawMessage   `json:"flmsl"`
 }
 
 // selfDigestOK: the unit names the pin; a substituted binary refuses to act as the worker.
@@ -173,6 +174,9 @@ func launchWorkerMain(args []string) int {
 		logf("refused: this binary's digest is not the launch's pin")
 		return 2
 	}
+	if pid, err := strconv.Atoi(argStr(args, "--shader-service")); err == nil && pid > 1 {
+		defer stopShaderService(pid)
+	}
 	run, err := os.Getwd()
 	if err != nil {
 		logf("cwd: %v", err)
@@ -187,10 +191,6 @@ func launchWorkerMain(args []string) int {
 	if err := json.Unmarshal(raw, &plan); err != nil {
 		logf("launch.json: %v", err)
 		return 1
-	}
-	if len(plan.Flmsl) > 0 && string(plan.Flmsl) != "null" {
-		logf("refused: this plan starts the MSL service; launch.py runs worker.py for it")
-		return 2
 	}
 	if len(plan.Argv) == 0 {
 		logf("launch.json: empty argv")
@@ -211,42 +211,10 @@ func launchWorkerMain(args []string) int {
 	for k, v := range plan.Env {
 		env = append(env, k+"="+v)
 	}
-	prog := lookPath(plan.Argv[0], plan.Env["PATH"])
-	if prog == "" {
-		logf("%s: not found", plan.Argv[0])
-		return 1
-	}
-	devnull, _ := os.Open(os.DevNull)
-	stdin := devnull
-	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
-		stdin = os.Stdin
-	}
-	proc, err := os.StartProcess(prog, plan.Argv, &os.ProcAttr{
-		Env:   env,
-		Files: []*os.File{stdin, out, errf},
-		Sys:   &syscall.SysProcAttr{Setsid: true},
-	})
-	_ = out.Close()
-	_ = errf.Close()
-	if devnull != nil {
-		_ = devnull.Close()
-	}
-	if stdin == os.Stdin {
-		_ = os.Stdin.Close()
-	}
-	if err != nil {
-		logf("start: %v", err)
-		return 1
-	}
-	pid := proc.Pid
-	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
+	code, ok := runRunner(plan, env, out, errf)
 	if !ok {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		code, ok = waitPidfd(pid, 10*time.Second)
-		if !ok {
-			logf("the runner did not exit 10 s after SIGKILL")
-			return 1
-		}
+		logf("the runner did not exit 10 s after SIGKILL")
+		return 1
 	}
 	root := plan.OutputRoot + "/launch/r/"
 	var paths []string
@@ -273,6 +241,60 @@ func launchWorkerMain(args []string) int {
 	}
 	_, _ = os.Stdout.Write(append(pyJSON(keys, vals, false), '\n'))
 	return 0
+}
+
+// runRunner starts the runner in its own session, with none of this process's other descriptors, waits for its end, no longer than the
+// plan's time, and says its exit code. One that cannot be started counts as ended with 2, and the app's stderr says why.
+func runRunner(plan launchPlan, env []string, out, errf *os.File) (int, bool) {
+	_, _, _ = syscall.RawSyscall(sysCloseRange, 3, uintptr(^uint32(0)), closeRangeCloexec)
+	stdin, err := os.Open(os.DevNull)
+	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
+		_ = stdin.Close()
+		stdin, err = os.Stdin, nil
+	}
+	pid := 0
+	if err == nil {
+		if prog := lookPath(plan.Argv[0], plan.Env["PATH"]); prog == "" {
+			err = syscall.ENOENT
+		} else {
+			pid, _, err = syscall.StartProcess(prog, plan.Argv, &syscall.ProcAttr{Env: env, Files: []uintptr{stdin.Fd(), out.Fd(), errf.Fd()}, Sys: &syscall.SysProcAttr{Setsid: true}})
+		}
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(errf, "frostline: %s: %v\n", plan.Argv[0], err)
+	}
+	_ = out.Close()
+	_ = errf.Close()
+	_ = stdin.Close()
+	if err != nil {
+		return 2, true
+	}
+	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
+	if !ok {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		code, ok = waitPidfd(pid, 10*time.Second)
+	}
+	return code, ok
+}
+
+const ( // close_range(2), the same number on every machine
+	sysCloseRange     = 436
+	closeRangeCloexec = 4
+)
+
+// stopShaderService ends the Metal source compiler that worker.py started before it execed this worker (flmsl_service.start: our
+// child, the leader of its own session) as flmsl_service.stop does: SIGTERM to the group, 5 s, SIGKILL. While it is not reaped its
+// PID is nobody else's.
+func stopShaderService(pid int) {
+	var ws syscall.WaitStatus
+	if p, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid || err != nil {
+		return // it has ended, or it is no child of ours
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	if _, ended := waitPidfd(pid, 5*time.Second); !ended {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		_, _ = waitPidfd(pid, 5*time.Second)
+	}
 }
 
 // readAppStdout is the first appStdoutCut bytes of the app's stdout (#2631: the app writes it, so its size is the app's choice),

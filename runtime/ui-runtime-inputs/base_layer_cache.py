@@ -73,18 +73,20 @@ FINGERPRINT_VERSION = 2
 CUSTODY_DEPTH = 2
 
 
-def _module_id(module, module_path):
-    """The module's identity in cache keys: its file hash, plus the digest of the runtime pins it reads from the runtime
-    descriptors when it has one (iOS-version-as-data), so a verdict never outlives a change of either."""
-    pins = getattr(module, 'PINS_DIGEST', None)
+def _module_id(module, module_path, directory):
+    """The module's identity in cache keys for the layer in DIRECTORY: its file hash, plus the digest of the pins of that layer's own runtime
+    (the receipt names it, and the receipt's digest is in every key), so a verdict never outlives a change of either."""
     digest = _sha(module_path)
-    return digest if not pins else hashlib.sha256(('%s\n%s' % (digest, pins)).encode()).hexdigest()
+    if not hasattr(module, 'pins_digest'):
+        return digest
+    build = json.loads((Path(directory) / 'receipt.json').read_text()).get('runtime_build')
+    return hashlib.sha256(('%s\n%s' % (digest, module.pins_digest(build))).encode()).hexdigest()
 
 
-def custody_modules(module, module_path):
+def custody_modules(module, module_path, directory):
     """The module identities a custody record stores (base_layer with its pins digest, this file); the writer and
     frostline setup's install-time refresh both use this (#1255 review R6)."""
-    return (_module_id(module, module_path), _sha(__file__))
+    return (_module_id(module, module_path, directory), _sha(__file__))
 
 
 def _sha(path):
@@ -500,7 +502,7 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False, 
     if not read_only:
         cache_dir.mkdir(parents=True, exist_ok=True)
     (fk, nd), early_s = _fast(directory)
-    module_sha = _module_id(module, module_path)
+    module_sha = _module_id(module, module_path, directory)
     info = {'fast_key': fk, 'fast_dirs': nd, 'fast_s': round(time.monotonic() - t0, 2), 'fast_prefetched_s': early_s}
     seal_path = cache_dir / (fk + '.seal')
     if not read_only and force_full and seal_path.is_file():
@@ -579,7 +581,7 @@ def after(module, module_path, record, cache_dir):
                             after_mode='fast', after_slice=k, after_s=round(time.monotonic() - t0, 2),
                             background_check=(__import__('json').loads(bg.read_text()) if bg.is_file() else None))
     fp, _ = fingerprint(record['directory'])
-    key = hashlib.sha256(('%s\n%s\n%s\n' % (record['receipt_sha256'], _module_id(module, module_path), fp)).encode()).hexdigest()
+    key = hashlib.sha256(('%s\n%s\n%s\n' % (record['receipt_sha256'], _module_id(module, module_path, record['directory']), fp)).encode()).hexdigest()
     if (cache_dir / (key + '.verify')).is_file():
         again = _load(cache_dir / (key + '.verify'))
         assert again['stat_digest'] == record['stat_digest'], 'base layer changed during the launch'
@@ -590,21 +592,21 @@ def after(module, module_path, record, cache_dir):
 
 
 
-def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info):
-    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime)."""
+def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switched_off=()):
+    """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime, thrown kill switches)."""
     def plan(base, layer, branches=(), ls_bundles=False):   # lab 2 L2-LS-0019: ls_bundles keys its own plan
         t0 = time.monotonic()
         h = hashlib.sha256()
         h.update(('%s\n%s\n%s\n' % (verify_key, _sha(view_module_path), Path(base))).encode())
-        base_dirs = {''}
+        h.update(''.join('off %s\n' % name for name in switched_off).encode())   # none as a rule: the name is then what it was
+        base_dirs, cut = {''}, len(os.path.join(base, ''))
         for parent, dirs, files in os.walk(base, followlinks=False):
-            rel = os.path.relpath(parent, base)
-            base_dirs.add('' if rel == '.' else rel)
+            base_dirs.add(parent[cut:])
             dirs.sort()
             for name in sorted(dirs + files):
                 p = os.path.join(parent, name)
                 s = os.lstat(p)
-                h.update(('%s\0%o\0%d\0%d\0%d\n' % (os.path.relpath(p, base), s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)).encode())
+                h.update(('%s\0%o\0%d\0%d\0%d\n' % (p[cut:], s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)).encode())
         path = Path(cache_dir) / (h.hexdigest() + ('.lsb.plan' if ls_bundles else '.plan'))
         branch_key = hashlib.sha256(repr(sorted(branches)).encode()).hexdigest()[:16]
         compact_path = path.with_suffix('.compact-v2-' + branch_key + '.plan')
@@ -702,7 +704,7 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
     verdicts = _verdicts_module()
     t0 = time.monotonic()
     refused = [r for r in (verdicts.protected(p, guest_roots) for p in (directory, cache_dir, verdict_dir)) if r]
-    module_digests = custody_modules(module, module_path)
+    module_digests = custody_modules(module, module_path, directory)
     path = _custody_path(verdict_dir, digest)
     record = None
     if not refused and not force_full:

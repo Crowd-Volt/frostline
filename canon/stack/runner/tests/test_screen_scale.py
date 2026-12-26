@@ -4,6 +4,7 @@ import plistlib
 import struct
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -69,7 +70,7 @@ class ScreenScaleAuto(unittest.TestCase):
             self.assertEqual(launch.screen_scale_auto(app)[0], 3)
 
     def test_games_category_with_gl_link_is_1x(self):
-        """the GL link decides, not the category (Moonlight: OpenGLES, no SwiftUI)"""
+        """the GL link decides, not the category"""
         with tempfile.TemporaryDirectory() as d:
             app = bundle(d, macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES']))
             (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'X', 'LSApplicationCategoryType': 'public.app-category.games'}))
@@ -132,6 +133,60 @@ class ScreenScaleAuto(unittest.TestCase):
             app = bundle(d, macho(['/System/Library/Frameworks/GLKit.framework/GLKit']))
             (app / 'Other.dylib').write_bytes(macho(['/System/Library/Frameworks/SwiftUI.framework/SwiftUI']))
             self.assertEqual(launch.screen_scale_auto(app)[0], 1)
+
+
+FW = '/System/Library/Frameworks/%s.framework/%s'
+ALL_THREE = [FW % (f, f) for f in ('UIKit', 'SpriteKit', 'GLKit', 'OpenGLES')]
+SDL2 = b'\x00SDL_VIDEO_HIGHDPI_DISABLED\x00'
+
+
+class ALinkIsNoCanvas(unittest.TestCase):
+    """Two .NET MAUI apps and Moonlight, pages of UIKit, were drawn at one pixel a point because of a link alone (board 2026-12-25)."""
+
+    def app(self, *exe):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        return bundle(d.name, macho(*exe))
+
+    def test_dotnet_links_all_three_and_uses_none(self):
+        self.assertEqual(launch.screen_scale_auto(self.app(ALL_THREE))[0], 3)
+
+    def test_a_canvas_class_among_all_three_is_a_canvas(self):
+        for name in (b'SKView', b'GLKViewController', b'EAGLContext'):
+            with self.subTest(name):
+                self.assertEqual(launch.screen_scale_auto(self.app(ALL_THREE, b'\x00_OBJC_CLASS_$_' + name + b'\x00'))[0], 1)
+
+    def test_a_monogame_app_is_a_canvas_though_its_image_names_none(self):
+        for where in ('', '.xamarin/iossimulator-arm64'):   # an app for one kind of processor, and one for two
+            with self.subTest(where):
+                app = self.app(ALL_THREE)
+                (app / where).mkdir(parents=True, exist_ok=True)
+                (app / where / 'MonoGame.Framework.dll').write_bytes(b'MZ')
+                self.assertEqual(launch.screen_scale_auto(app)[0], 1)
+
+    def test_only_an_image_that_links_opengl_es_is_searched_for_sdl(self):
+        app, searched = self.app([FW % ('UIKit', 'UIKit')], SDL2), []
+        with unittest.mock.patch.object(launch, 'sdl2_canvas', side_effect=lambda im: searched.append(im.name)):
+            self.assertEqual(launch.screen_scale_auto(app)[0], 3)
+        self.assertEqual(searched, [])
+
+    def test_two_of_the_three_are_still_a_canvas(self):
+        for gone in ALL_THREE[1:]:
+            with self.subTest(gone):
+                self.assertEqual(launch.screen_scale_auto(self.app([x for x in ALL_THREE if x != gone]))[0], 1)
+
+    def test_sdl2_scales_its_own_canvas(self):
+        app = self.app([FW % ('OpenGLES', 'OpenGLES')], SDL2 + b'_OBJC_CLASS_$_EAGLContext\x00')
+        self.assertEqual(launch.screen_scale_auto(app)[0], 3)
+        self.assertEqual(launch.sdl2_canvas_env(app), 'FROSTLINE_CHILD_ENV_SDL_VIDEO_HIGHDPI_DISABLED')
+
+    def test_sdl2_says_nothing_about_a_spritekit_view(self):
+        self.assertEqual(launch.screen_scale_auto(self.app([FW % (f, f) for f in ('OpenGLES', 'SpriteKit')], SDL2))[0], 1)
+
+    def test_the_word_is_for_sdl2_over_opengl_es_only(self):
+        for name, app in (('no SDL', self.app([FW % ('OpenGLES', 'OpenGLES')])), ('Metal', self.app([FW % ('Metal', 'Metal')], SDL2))):
+            with self.subTest(name):
+                self.assertIsNone(launch.sdl2_canvas_env(app))
 
 
 class ScreenScaleSubject(unittest.TestCase):

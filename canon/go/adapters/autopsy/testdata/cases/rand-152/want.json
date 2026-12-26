@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "app fatal error: Disconnect with invalid receive port",
+   "summary": "app fatal error: \"Disconnect with invalid receive port\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -114,7 +114,7 @@
   "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [crash / runtime]: app fatal error: Disconnect with invalid receive port",
+  "Autopsy run-001 [crash / runtime]: app fatal error: \"Disconnect with invalid receive port\"",
   "  Anomalies 0 total (0 shown): none",
   "  UI        nodes=0 alerts=0 focused=none frames=3",
   "  Suspect   runtime (medium): Matched known Frostline/Darling runtime signature libxpc-invalid-recv-port.",

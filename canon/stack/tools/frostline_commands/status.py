@@ -17,12 +17,14 @@ def extras(host: Host) -> Result:
     s = host.read_session()
     out: dict = {"config": host.cmd_status_config()}
     try:  # raw frames a killed native take left behind (advisory: it never fails a status)
+        import frostline_gc as GC
+
         o = host.native_raw_orphans()
         if o["count"]:
             out["orphaned_raw"] = {
                 "count": o["count"],
                 "gb": o["gb"],
-                "next": "frostline gc --yes",
+                "next": f"frostline gc   ({GC.LISTS_FIRST})",
             }
     except Exception:  # noqa: BLE001
         pass
@@ -71,6 +73,11 @@ def extras(host: Host) -> Result:
     if s.get("frames"):
         pid = host.app_pid(s)
         out["app_pid"] = pid
+        import frostline_runs as FRU
+
+        # app_pid is what the device and its logs call it, and another program's number on this machine
+        if FRU.walled(s):
+            out["app_pid_on_this_machine"] = host.app_process(s)
         out["app_alive"] = bool(pid)
         from frostline_record import dev_clock_ns, frame_budget
 
@@ -114,9 +121,7 @@ def extras(host: Host) -> Result:
             k: rb.get(k)
             for k in ("runtime_build", "receipt_sha256", "complete", "entries")
         }
-        out["runtime_base_in_use"] = bool(rb) and "nortbase" not in (
-            s.get("variant") or ""
-        ).split("+")
+        out["runtime_base_in_use"] = bool(rb)
     except (OSError, ValueError):
         pass
     if s.get("app"):

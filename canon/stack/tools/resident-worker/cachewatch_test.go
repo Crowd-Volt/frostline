@@ -127,3 +127,72 @@ func TestRequestsWakeOnlyWhoAnswersThem(t *testing.T) {
 		t.Fatalf("both pending: %q, want the relaunch", got)
 	}
 }
+
+// A cache the device writes in the store itself has nothing to copy: a change in it wakes nobody, only its size does, and a link in it
+// or in its place counts for nothing.
+func TestHeldCachesWakeOnlyWhenTheyAreTooBig(t *testing.T) {
+	home, _ := cacheHome(t)
+	store := t.TempDir()
+	list, maps := filepath.Join(store, "trustd"), filepath.Join(store, "GeoServices", "Resources")
+	for _, d := range []string{filepath.Join(list, "private"), maps} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := newCacheWatch(map[string]any{"home": home, "folders": []any{"Library/Caches/geod"}, "look_monotonic": 10.0, "look_s": 5.0,
+		"held": []any{list, maps, filepath.Join(store, "gone")}, "held_max": 1000.0})
+	put(t, filepath.Join(list, "valid.sqlite3"), strings.Repeat("a", 600))
+	if c.changed(10) || c.changed(15) || c.changed(20) {
+		t.Fatal("a held cache within its bound woke run.py")
+	}
+	outside := t.TempDir()
+	put(t, filepath.Join(outside, "big"), strings.Repeat("a", 5000))
+	if err := os.Symlink(filepath.Join(outside, "big"), filepath.Join(maps, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(store, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	if c.changed(25) {
+		t.Fatal("what a link names was counted")
+	}
+	put(t, filepath.Join(maps, "tiles"), strings.Repeat("a", 401))
+	if !c.changed(30) {
+		t.Fatal("two held caches over their bound together did not wake run.py")
+	}
+}
+
+// A device can close a folder of a cache it holds, and what is in it is not seen: run.py is woken to empty it.
+func TestAHeldFolderThatIsClosedWakes(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root enters a closed folder")
+	}
+	home, _ := cacheHome(t)
+	store := t.TempDir()
+	list := filepath.Join(store, "trustd")
+	inner := filepath.Join(list, "more")
+	if err := os.MkdirAll(inner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := newCacheWatch(map[string]any{"home": home, "folders": []any{"Library/Caches/geod"}, "look_monotonic": 10.0, "look_s": 5.0,
+		"held": []any{list}, "held_max": 1000.0})
+	now := 10.0
+	for _, folder := range []string{inner, list} {
+		if c.changed(now) {
+			t.Fatal("woke with nothing closed")
+		}
+		chmod(t, folder, 0)
+		if !c.changed(now + 5) {
+			t.Fatalf("%s is closed and nobody was woken", filepath.Base(folder))
+		}
+		chmod(t, folder, 0o700)
+		now += 10
+	}
+}
+
+func chmod(t *testing.T, path string, mode os.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}

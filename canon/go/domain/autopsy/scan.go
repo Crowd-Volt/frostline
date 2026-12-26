@@ -417,7 +417,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 	// 0) The launcher's lines, first: they match as read (rawLine; the shared grammar takes the stamp and a CRLF end itself) and are
 	// anchored at the line's end, so no real line is both one of them and any pattern below. The app can leave text shaped like an
 	// abort or a limit hit unterminated and crash: the receipt glued to it must still be read before that text claims the line
-	// 
+	//
 	if m := rxLaunched.FindStringSubmatch(rawLine); m != nil {
 		e.pidTags[m[1]] = "app"
 		e.launchSeen = true
@@ -702,7 +702,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 		}
 		e.fatals = append(e.fatals, &fatalLine{who: who, reason: e.s.text(line, 200), file: disp, line: ln, excerpt: e.s.text(line, excerptMax)})
 		if procHint == "" {
-			e.appReason(st, e.s.text(line, 200))
+			e.appReason(st, e.s.text(line, 200), ln)
 		}
 		return
 	}
@@ -715,7 +715,7 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 			reason = line
 		}
 		e.fatals = append(e.fatals, &fatalLine{who: "app", reason: e.s.text(reason, 200), file: disp, line: ln, excerpt: e.s.text(line, excerptMax), layer: "app"})
-		e.appReason(st, e.s.text(reason, 200))
+		e.appReason(st, e.s.text(reason, 200), ln)
 	}
 }
 

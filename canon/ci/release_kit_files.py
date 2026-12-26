@@ -47,6 +47,7 @@ PLACES = (
 RENAMED = {
     'LICENSE': 'canon/stack/legal/LICENSE',
     'THIRD-PARTY-NOTICES': 'canon/stack/legal/THIRD-PARTY-NOTICES',
+    'install/get.sh': 'get.sh',
     'libexec/frostline-client/install.sh': 'canon/stack/kit/client-install.sh',
     'libexec/frostline/frostline-matrix': 'canon/stack/tools/frostline_matrix.py',
     'libexec/frostline/frostline-limits': 'canon/stack/tools/frostline_limits.py',

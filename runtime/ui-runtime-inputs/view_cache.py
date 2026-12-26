@@ -196,11 +196,13 @@ def _kinds(root):
     return out
 
 
-def _lineage(new_root, donor, donor_links, new_links, key_doc):
+def _lineage(new_root, donor, donor_links, new_links, key_doc, folders):
     """the delta between a view built with a donor and that donor, by what the dyld cache's alias walk depends on: the tree's
     shape (directories, links and their text), the files shared with the runtime (device, inode), and where single-link copies
-    are (their bytes are checked per cached image by the carry's digest test)."""
-    a, b = _kinds(new_root), _kinds(donor / 'runtime-resources')
+    are (their bytes are checked per cached image by the carry's digest test). Links are compared by their whole text
+    (resource_view.whole_texts), so the folder links (`folders`) are no part of it."""
+    a, b = ({rel: kind for rel, kind in _kinds(top).items() if rel.partition('/')[0] != folders}
+            for top in (new_root, donor / 'runtime-resources'))
     for rel, kind in a.items():
         if kind[0] == 'l':
             a[rel] = ('l', new_links.get(rel))
@@ -218,21 +220,24 @@ def _lineage(new_root, donor, donor_links, new_links, key_doc):
             'files': files[:5000], 'files_n': len(files)}
 
 
-def _view_pins(view_source):
-    """The runtime pins digest the view's verifiers read (runtime_pins.py beside resource_view.py), or '' before them."""
+def _view_pins(view_source, install_args):
+    """The digest of the runtime pins that the view's verifiers read (runtime_pins.py beside resource_view.py), or '' before them: the rows of
+    the runtime that the view's inputs name in their receipts, which the verifiers look up by the same name."""
     p = Path(view_source).with_name('runtime_pins.py')
     if not p.is_file():
         return ''
+    inputs = [v for k, v in install_args.items() if (k == 'directory' or k.endswith('_directory')) and v is not None]
+    builds = sorted({str(json.loads((Path(d) / 'receipt.json').read_text()).get('runtime_build')) for d in inputs})
     import importlib.util
     spec = importlib.util.spec_from_file_location('frostline_runtime_pins_vc', p)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
-    return m.PINS_DIGEST
+    return m.pins_digest_of(builds)
 
 
 def key(view_source, install_args, runtime_root, runtime_tree_identity, base_key, additions_receipt, prefix):
     namespace = Path(prefix).parent.parent
-    doc = {'version': VERSION, 'view_source': _sha(view_source), 'view_pins': _view_pins(view_source),   # #1255 review R7
+    doc = {'version': VERSION, 'view_source': _sha(view_source), 'view_pins': _view_pins(view_source, install_args),   # #1255 review R7
            'install': {k: (str(v) if isinstance(v, Path) else v) for k, v in sorted(install_args.items())},
            'runtime_root': str(runtime_root), 'runtime_tree': runtime_tree_identity, 'base_key': base_key,
            'additions_receipt': additions_receipt, 'namespace': str(namespace), 'identity': IDENTITY_KIND}   # lab 2 C15
@@ -356,7 +361,8 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
                     for rel, kind in _kinds(build_prefix / 'runtime-resources').items():
                         if kind[0] == 'l' and rel not in new_links:
                             new_links[rel] = os.readlink(build_prefix / 'runtime-resources' / rel)
-                    lineage = _lineage(build_prefix / 'runtime-resources', donor, d['links'], new_links, key_doc)
+                    lineage = _lineage(build_prefix / 'runtime-resources', donor, resource_view.whole_texts(d['links']), new_links, key_doc,
+                                       resource_view.FOLDERS)
                     info['reuse'].update(lineage_s=round(time.monotonic() - t_lin, 2), structure=lineage['structure'], hard=lineage['hard'],
                                          files=lineage['files_n'])
                 except (OSError, ValueError) as error:

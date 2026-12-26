@@ -116,7 +116,7 @@ func TestLimitsMatchThePythonReader(t *testing.T) {
 	var everyLimit []string // more than NoteMax characters of hits: the note is cut
 	for _, name := range []string{"mach-msg2-refused", "workqueue-threads", "workqueue-request-queue", "workloop-table", "uis-daemon-clients",
 		"ulock-waiter-table", "objc-thread-scan-snapshot", "scene-layers", "view-service-hid-slots", "live-scenes",
-		"metal-drawable-pool", "metal-msl-compile-wait", "metal-drawables-in-flight", "unit-pids", "unit-memory"} {
+		"metal-drawable-pool", "metal-msl-compile-wait", "metal-shader-slow", "metal-drawables-in-flight", "unit-pids", "unit-memory"} {
 		everyLimit = append(everyLimit, "name="+name+" n=1 value=2 limit=1 proc=App")
 	}
 	fixed = append(fixed, everyLimit)
