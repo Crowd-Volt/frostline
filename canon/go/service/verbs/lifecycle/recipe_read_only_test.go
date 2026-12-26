@@ -70,7 +70,7 @@ func TestAScriptsUpNeverReplacesTheSavedLaunchOptions(t *testing.T) {
 			f := &Fork{Up: up.Handle, DecodeUp: service.SchemaDecoder(&cat, "up")}
 			c := &service.Request{Caller: service.NewCaller(person, wire.OriginCLI, agent, false, ""), Output: wire.OutputJSON,
 				Stdout: &strings.Builder{}, Stderr: &strings.Builder{}}
-			if out := f.launch(t.Context(), c, "Demo", "fork-1", agent); !out.OK {
+			if out := f.launch(t.Context(), c, "Demo", "fork-1", agent, ""); !out.OK {
 				t.Fatalf("the fork's up: %+v", out)
 			}
 			for i, got := range marks(t, rt) {
@@ -80,4 +80,22 @@ func TestAScriptsUpNeverReplacesTheSavedLaunchOptions(t *testing.T) {
 			}
 		}
 	})
+}
+
+// An up that another verb makes for a device in another's place is marked for the runtime, so its words are nobody's about the app; one that
+// somebody asks for is not.
+func TestAnUpSaysWhetherItStandsInForADevice(t *testing.T) {
+	t.Parallel()
+	for _, standsIn := range []bool{false, true} {
+		rt := &fake.Runtime{}
+		h := &Up{Runtime: rt, Sessions: emptySessions{}}
+		h.Judge = func() service.Judge { return service.Judge{} }
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &strings.Builder{}, Stderr: &strings.Builder{}, Args: upArgs(t), StandsIn: standsIn}
+		if _, err := h.Handle(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if calls := rt.Calls(); len(calls) == 0 || calls[0].Boot == nil || calls[0].Boot.StandsIn != standsIn {
+			t.Errorf("standing in %v: the runtime was asked %+v", standsIn, calls)
+		}
+	}
 }

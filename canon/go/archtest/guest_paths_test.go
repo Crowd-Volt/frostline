@@ -79,7 +79,7 @@ var guestKeyTexts = map[string]struct { //nolint:gochecknoglobals // a fixed tab
 	"adapters/sqlite/runlaunch.go:recordLaunch":                     {"host: compared, and only its name below STATE/launch/r is kept (childOf)", 3},
 	"domain/autopsy/analyze.go:Analyze":                             {"text: the UI summary's frames, no folder", 1},
 	"domain/autopsy/analyze.go:traceFromObj":                        {"text: a crash trace's stack frames", 1},
-	"domain/autopsy/human.go:RenderHuman":                           {"text: the UI summary's frames", 2},
+	"domain/autopsy/human.go:RenderHuman":                           {"text: the UI summary's frames", 3},
 	"domain/autopsy/ips.go:parseIPS":                                {"text: a crash report's stack frames", 2},
 	"service/verbs/input/tap_label.go:clearOfKeyboard":              {"text: the refusal's frames member", 1},
 	"service/verbs/input/tap_label_reply.go:underBar":               {"text: the refusal's frames member", 1},

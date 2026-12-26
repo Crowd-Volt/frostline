@@ -22,7 +22,7 @@ var frontFiles = []string{
 	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/remote/ssh.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/expo.go", "cli/rn/forward.go", "cli/rn/forward_refusal.go",
 	"cli/rn/push.go", "cli/rn/session.go", "cli/serve/forwardbroker.go", "cli/serve/forwardpipe.go", "cli/serve/mcpbroker.go", "cli/serve/mcppipe.go",
 	"cmd/frostline/compare.go", "cmd/frostline/forward_context.go", "cmd/frostline/mcp.go", "cmd/frostline/rn.go", "session/keeper.go",
-	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go",
+	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go", "cli/lforward/processes.go",
 }
 
 // hostPrograms are the other files that start a process, each with what it starts: never a Frostline command line.
@@ -35,6 +35,7 @@ var hostPrograms = map[string]string{
 	"cli/agentdevice/run.go":                 "the caller's own agent-device client, as typed after --",
 	"cli/lforward/owner_darwin.go":           "lsof",
 	"cli/local/call.go":                      "systemctl",
+	"cli/local/ended.go":                     "systemctl",
 	"cli/view/units_linux.go":                "systemctl and systemd-run: the account's own user manager, for the view's unit",
 	"cli/rn/proxy_peer.go":                   "systemctl",
 	"adapters/hostfacts/fork_linux.go":       "systemctl (show FreezerState)",

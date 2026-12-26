@@ -3,6 +3,7 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +20,8 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/waitcond"
+	"frostline/internal/kithome"
 	"frostline/internal/sampler"
 )
 
@@ -54,14 +58,23 @@ type Client struct {
 	Booted func() time.Time
 	// AfterBoot tells an `up` that waits if a boot is the reason: it gives the reason only then.
 	AfterBoot func(ctx context.Context) bool
-	Socket    string
+	// Runs is whether the account's own core runs (nil: not asked). It is asked only under a lock that stops another account's core.
+	Runs func(ctx context.Context) bool
+	// Ended says why the core is not there when it ended with an error, "" when it did not (nil: not asked).
+	Ended func(ctx context.Context) string
+	// Failed says why the core ended with an error after since, "" when it did not (nil: not asked). A call asks it while it waits.
+	Failed func(since time.Time) string
+	Socket string
 	// Switch is the lock an installer holds the core down with while it puts another kit in ("" is none): a call that meets it waits
 	// for the new core (afterSwitch), as the kit is in after some seconds.
 	Switch string
+	// Account is whose client this is (0: not said, and every lock counts).
+	Account int
 }
 
 // SwitchLock is where install.sh holds every core of the box down for a switch (canon/stack/kit/install.sh CORE_HOLD_SH). It stays when
-// an install failed after the point of no return.
+// an install failed after the point of no return. It belongs to the account whose core the installer stops: the cores of the other accounts
+// of the box run on, and only one that does not run cannot start under it. An older installer's lock is root's and does not say.
 const SwitchLock = "/etc/frostline/core-switch.lock"
 
 const (
@@ -70,29 +83,81 @@ const (
 	switchStale = 2 * time.Minute // a lock this old belongs to an install that did not finish
 )
 
+// installedFront is the command as install.sh puts it in (WRAP).
+const installedFront = "/usr/local/bin/frostline"
+
 // ErrSwitching is a call that no core could answer because another kit is going in.
 var ErrSwitching = errors.New("another kit is going in")
 
-// switching is since when an installer holds the cores down, and whether one does.
-func switching(lock string) (time.Time, bool) {
+// switching is since when the lock is there, whose core its installer stops (0: it does not say), and whether there is one.
+func switching(lock string) (since time.Time, account int, there bool) {
 	info, err := os.Stat(lock)
 	if err != nil {
+		return time.Time{}, 0, false
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); ok {
+		account = int(owner.Uid)
+	}
+	return info.ModTime(), account, true
+}
+
+// another reports a lock that stops the core of another account.
+func (c *Client) another(account int) bool {
+	return account != 0 && c.Account != 0 && account != c.Account
+}
+
+// startsNoPhone are the commands that look at a phone that runs or touch it. They alone go on while another account's update runs: a phone
+// that starts then takes its files from the kit that is being switched, and keeps this account's core on the kit before. A command that is
+// not here waits: down too, after which the core gets the next phone ready, and device open-url, which starts Safari for a link that the app
+// does not take.
+var startsNoPhone = map[wire.VerbName]bool{
+	"look": true, "tap": true, "type": true, "swipe": true, "key": true, "gesture": true, "wait": true, "expect": true, "logs": true, "status": true,
+	"live": true, "scene": true, "autopsy": true, "record": true, "version": true, "app list": true, "state list": true,
+	"device list": true, "device types": true, "device rotate": true, "device posture": true, "device appearance": true,
+	"device clipboard": true, "device push": true, "device keyboard": true, "device accessibility": true,
+	"device media": true, "device location": true, "device privacy": true, "device shake": true, "device motion": true,
+	"device camera": true, "device bluetooth": true, "device conditions": true, "device home": true, "device foreground": true,
+	"device lock": true, "device unlock": true, "device hold": true, "device release": true, "device ask": true,
+}
+
+// goesOn reports a call that starts no phone. A wait for the shared cache starts its build when none runs, and that is a hidden phone.
+func goesOn(call *wire.Call) bool {
+	return startsNoPhone[call.Verb] && (call.Verb != "wait" || !waitsForCache(call.Args))
+}
+
+// waitsForCache reads the condition as the core's wait does, which knows cache-ready by a short name too.
+func waitsForCache(args json.RawMessage) bool {
+	var said struct {
+		Cond []string `json:"cond"`
+	}
+	if json.Unmarshal(args, &said) != nil {
+		return true // nobody can say what it waits for
+	}
+	cond, _, _, _ := waitcond.Parse(said.Cond)
+	return cond == "cache-ready"
+}
+
+// held is whether a call has to wait for an installer: it is at work, and stops this account's core, or keeps it from starting, or the call
+// could start a phone.
+func (c *Client) held(ctx context.Context, call *wire.Call) (time.Time, bool) {
+	since, account, there := switching(c.Switch)
+	if !there || c.unfinished(since) || c.another(account) && goesOn(call) && c.Runs != nil && c.Runs(ctx) {
 		return time.Time{}, false
 	}
-	return info.ModTime(), true
+	return since, true
 }
 
 // unfinished reports a lock that no running installer can hold.
-func (c Client) unfinished(since time.Time) bool {
+func (c *Client) unfinished(since time.Time) bool {
 	return time.Since(since) > switchStale || c.Booted != nil && since.Before(c.Booted())
 }
 
 // dial connects to the core, or to the next one while another kit goes in. An installer takes the lock first and stops the core a moment
 // later: a call that looked at the lock only when nothing answers could still reach that core, and was cut off there (MEASURED 12-23: one
 // of ten).
-func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
-	if since, held := switching(c.Switch); held && !c.unfinished(since) {
-		return c.afterSwitch(ctx, since, said, interrupts)
+func (c *Client) dial(ctx context.Context, call *wire.Call, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+	if since, held := c.held(ctx, call); held {
+		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
 	var dialer net.Dialer
 	socket, err := dialer.DialContext(ctx, "unix", c.Socket)
@@ -104,14 +169,14 @@ func (c Client) dial(ctx context.Context, said io.Writer, interrupts <-chan os.S
 	if err == nil {
 		return socket, nil
 	}
-	if since, held := switching(c.Switch); held {
-		return c.afterSwitch(ctx, since, said, interrupts)
+	if since, _, there := switching(c.Switch); there {
+		return c.afterSwitch(ctx, call, since, said, interrupts)
 	}
-	return nil, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit)
+	return nil, c.ended(ctx, fmt.Errorf("connect to Frostline core: %w (it runs as your user service: systemctl --user status %s)", err, CoreSocketUnit))
 }
 
 // afterSwitch waits for the core of the kit that is going in and dials it. Nothing was sent yet, so the first interrupt ends it.
-func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
+func (c *Client) afterSwitch(ctx context.Context, call *wire.Call, since time.Time, said io.Writer, interrupts <-chan os.Signal) (net.Conn, error) {
 	stuck := fmt.Errorf("no answer from Frostline's service since %s: %w, or an install did not finish. Wait for the install that runs, or run the same install command again (it resumes)",
 		since.Local().Format("15:04"), ErrSwitching)
 	if c.unfinished(since) {
@@ -135,13 +200,16 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 	}()
 	var socket net.Conn
 	err := sampler.Until(ctx, sampler.Retry, switchLook, func(ctx context.Context) (bool, error) {
-		if _, held := switching(c.Switch); held {
+		if _, held := c.held(ctx, call); held {
 			return false, nil
 		}
 		var dialer net.Dialer
 		var err error
 		if socket, err = dialer.DialContext(ctx, "unix", c.Socket); err != nil && c.Wake != nil {
 			_ = c.Wake(ctx) // the installer starts the socket itself a moment later; the next look dials again
+		}
+		if at, _, there := switching(c.Switch); err != nil && there && c.unfinished(at) {
+			return false, stuck // its installer died while this call waited: nothing takes the lock away, and no core starts under it
 		}
 		return err == nil, nil
 	})
@@ -162,7 +230,15 @@ func (c Client) afterSwitch(ctx context.Context, since time.Time, said io.Writer
 
 // DefaultClient is the account's own front to its core: the socket in its runtime directory, woken through systemd.
 func DefaultClient() Client {
-	return Client{Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot}
+	return Client{
+		Socket: CoreSocketPath(), Wake: StartCoreSocket, Switch: SwitchLock, Booted: booted, AfterBoot: AfterBoot,
+		Account: os.Getuid(), Runs: coreRuns, Ended: CoreEnded, Failed: coreFailed,
+	}
+}
+
+// coreRuns asks systemd whether the account's core runs.
+func coreRuns(ctx context.Context) bool {
+	return exec.CommandContext(ctx, "systemctl", "--user", "is-active", "--quiet", CoreUnit).Run() == nil //nolint:gosec // a fixed command
 }
 
 // booted is when the kernel started, the zero time when it does not say. In a container that is the host's start: a lock from before the
@@ -206,12 +282,14 @@ func firstStart(ctx context.Context, up time.Duration) bool {
 // Call returns the terminal server frame. The first interrupt requests
 // cancellation and the second disconnects even if the server has stopped reading.
 // While the call waits for another kit to go in, the first one ends it.
-func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
+func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal, artifacts ArtifactSink) (wire.Exit, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	said, heard := c.sayWaiting(ctx, call, streams.Stderr)
+	said, answered := c.sayWaiting(ctx, call, streams.Stderr)
+	silent := c.sayFailures(ctx, said, failLook)
+	heard := func(core bool) { silent(); answered(core) }
 	defer heard(false)
-	socket, err := c.dial(ctx, said, interrupts)
+	socket, err := c.dial(ctx, call, said, interrupts)
 	if err != nil {
 		return wire.Exit{}, err
 	}
@@ -251,19 +329,31 @@ func (c Client) Call(ctx context.Context, call *wire.Call, files []*os.File, str
 		if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
 			return wire.Exit{}, fmt.Errorf("send Frostline call: %w", err)
 		}
-		return c.whole(receive(ctx, conn, streams, artifacts, heard))
+		exit, lost := receive(ctx, conn, streams, artifacts, heard)
+		return c.whole(ctx, exit, lost, streams.Stderr)
 	}
 	go pumpInput(done, streams.Stdin, send, conn)
-	return c.whole(receive(ctx, conn, streams, artifacts, heard))
+	exit, err := receive(ctx, conn, streams, artifacts, heard)
+	return c.whole(ctx, exit, err, streams.Stderr)
 }
 
 // errCut is a connection that ended before the call's exit frame.
 var errCut = errors.New("call ended before exit")
 
-// whole names the reason when an installer stopped the core under a call that ran.
-func (c Client) whole(exit wire.Exit, err error) (wire.Exit, error) {
-	if _, held := switching(c.Switch); held && errors.Is(err, errCut) {
+// whole names the reason when an installer stopped the core under a call that ran: the call was cut off, or it ended in time but with the
+// words of the step that was stopped with the core (MEASURED 12-23: "The boot.launch step failed: exit 137"). With no installer at work it
+// names the reason when the core ended with an error: systemd holds the socket, so a call reaches a core that does not start as well, and
+// is cut when systemd gives up.
+func (c *Client) whole(ctx context.Context, exit wire.Exit, err error, said io.Writer) (wire.Exit, error) {
+	since, account, there := switching(c.Switch)
+	updating := there && !c.unfinished(since) && !c.another(account)
+	switch cut := errors.Is(err, errCut); {
+	case cut && updating:
 		return exit, fmt.Errorf("an update of Frostline cut this command off in the middle. Look at what it did already, then run it again: it waits for the new kit (%w)", err)
+	case cut:
+		return exit, c.ended(ctx, err)
+	case err == nil && updating && exit.Code != 0 && said != nil:
+		_, _ = fmt.Fprintln(said, "frostline: an update of Frostline began while this command ran, and probably ended it. Look at what it did already, then run it again: it waits for the new kit")
 	}
 	return exit, err
 }
@@ -346,7 +436,7 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			}
 			err = deliverArtifact(ctx, artifacts, value, files[0])
 		case wire.Exit:
-			return value, nil
+			return value, sayOtherVersion(streams.Stderr, value.Error)
 		case wire.Call, wire.Stdin, wire.StdinEOF, wire.Cancel, wire.Chunk:
 			err = fmt.Errorf("%w: unexpected local frame %s", wire.ErrProtocol, frame.Type())
 		}
@@ -354,6 +444,32 @@ func receive(ctx context.Context, conn *wire.Conn, streams Streams, artifacts Ar
 			return wire.Exit{}, err
 		}
 	}
+}
+
+// anotherVersion is how a core refuses a command or an argument that it does not know (service.schemaPath, schema.DecodeArgs, serveCall).
+// This front checked the call against its own grammar before it sent it, so a core that refuses one by name is of another version.
+var anotherVersion = regexp.MustCompile(`^(invalid arguments: unknown ([a-z][a-z -]* argument|command) "|unknown command [a-z])`)
+
+// sayOtherVersion adds what that refusal means and the way on: the core's own words name an argument that the person never typed.
+func sayOtherVersion(stderr io.Writer, refused *wire.Error) error {
+	if refused == nil || refused.Code != wire.CodeUsage || stderr == nil || !anotherVersion.MatchString(refused.Message) {
+		return nil
+	}
+	self, _ := os.Executable()
+	return writeBytes(stderr, []byte("  The Frostline service that runs for you is of another version than this `frostline`, so nothing ran.\n"+
+		wayToOneVersion(self, kithome.Dir("", kithome.File))))
+}
+
+// wayToOneVersion is what a person does about it. A front of the installed kit meets the core of the kit before when an update could not
+// restart it yet: frostline_arbiter.py (_sync_member) decides when it does, so no time is named here. After an update whose self-test
+// failed the installer leaves the others' cores where they are, and nothing that this account may read says so. Any other front (one built
+// from a clone, one left behind) is not the one that fits the core, and no update need fit it either: the installed one does.
+func wayToOneVersion(self, prefix string) string {
+	if kit, err := filepath.EvalSymlinks(prefix); err == nil && strings.HasPrefix(self, kit+"/") {
+		return "  After an update it moves to the new version by itself, as soon as your phones are down.\n" +
+			"  Next:  " + kithome.RestartCore + "   (if you cannot wait; not after an update that failed)\n"
+	}
+	return "  Next:  " + installedFront + "   (the installed one; this one comes from elsewhere)\n"
 }
 
 func writeBytes(out io.Writer, data []byte) error {

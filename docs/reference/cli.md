@@ -116,15 +116,18 @@ Examples
   frostline app add MyApp.app --name my-r3 --keep all
 
 Arguments
-  SOURCE       MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
-               simulator build, or a device build not encrypted by the App Store)
+  SOURCE           MyApp.app, a .zip/.tar.gz holding one, an .ipa, or an .xcarchive (an arm64 iOS
+                   simulator build, or a device build not encrypted by the App Store)
 
 Flags
-  --name NAME  the name to launch it by (default: the .app name)
-  --no-warm    skip the warm-up launch
-  --keep N     older copies to keep for rollback (default 2)
-  --force      copy it again even when this build is already added unchanged
-  --shared     refused on a team box: every member adds their own apps
+  --name NAME      the name to launch it by (default: the .app name)
+  --no-warm        skip the warm-up launch
+  --own-localhost  for an app you do not trust: its first launch, and those that Frostline makes
+                   of it by itself, have a localhost of their own, as with frostline up
+                   --own-localhost
+  --keep N         older copies to keep for rollback (default 2)
+  --force          copy it again even when this build is already added unchanged
+  --shared         refused on a team box: every member adds their own apps
 
 See also
   frostline app add --help-all (every flag in full)
@@ -217,6 +220,15 @@ Flags
                                 logs --native, and its print lines at once in logs --app-stdout,
                                 as Xcode's console shows them (default: only NSLog lines come at
                                 once; the system log is off in the app)
+  --own-localhost               give the app a localhost of its own, for an app you do not trust:
+                                it reaches no server of this machine (databases, dev servers,
+                                debug ports), only what frostline net forward PORT --localhost
+                                opens to it (this launch only; for every launch of your account,
+                                and the only way for frostline test: touch
+                                ~/.config/frostline/own-localhost; default: localhost is this
+                                machine, as in Apple's simulator)
+  --machine-localhost           the app's localhost is this machine for this launch, where your
+                                account asks for a localhost of its own for every launch
   --instant-navigation          pushes, pops and zooms land at once; not for motion
   --from SNAPSHOT               start with a named app-data snapshot
   --label NAME                  a name shown beside the device, this session only
@@ -1300,7 +1312,8 @@ Flags
   --or-after S        with --still: give up after S seconds without failing
   --region X,Y,W,H    with --still: watch only this rectangle (repeatable)
   --ignore X,Y,W,H    with --still: ignore this rectangle (repeatable)
-  --for CONDITION...  a host condition: ready, device-gone, quiet, file PATH...
+  --for CONDITION...  a host condition: ready (exit 8: that start failed), device-gone, quiet,
+                      file PATH...
   --timeout SECONDS   seconds to wait (default 10; --still 15; --for 300)
   --hold SECONDS      with --for quiet: stay quiet this many seconds
 
@@ -2316,6 +2329,7 @@ Arguments
 Flags
   --to localhost:P  the target on this machine's loopback (default: localhost:PORT)
   --end             end the forward of PORT
+  --localhost       the running app reaches it at its own localhost:PORT too
 ```
 
 #### `frostline net probe`

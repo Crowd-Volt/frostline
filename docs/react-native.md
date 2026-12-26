@@ -160,9 +160,15 @@ Add `--forward PORT` for each server the app talks to, up to seven:
 frostline rn up MyApp --forward 3000 --forward 4000 --wait-for "Home"
 ```
 
-The device's own `localhost` is not the machine your backend runs on, even when both are on the box. The app must use the
-device address that `rn up` prints for each port, such as `127.150.2.3:3000`. The address stays the same for a device name, so
-you can read it first and give it to the app's configuration:
+The app's `localhost` is the box, as Apple's Simulator has it be the Mac. When the backend runs on the box itself, the app finds
+it at `localhost:3000` without `--forward`. When the backend runs on another machine, `--forward 3000` brings it to the device
+address that `rn up` prints, such as `127.150.2.3:3000`, and the app must use that address.
+
+An app that you do not trust can have a `localhost` of its own instead: with `--up-option=--own-localhost` it reaches only the
+ports you forward, each at `localhost:PORT` too. When it asks for another one, `frostline logs` says so once, with the command
+that opens it.
+
+The device address stays the same for a device name, so you can read it first and give it to the app's configuration:
 
 ```sh
 ADDR=$(frostline --device my-device net status --json | sed -n 's/.*"address": *"\([^"]*\)".*/\1/p')
@@ -175,6 +181,15 @@ frostline --device my-device rn up MyApp --forward 3000 --wait-for "Home"
 `EXPO_PUBLIC_BASE_URL` is an example: use the variable your app reads. A device name you have not used before works: `rn up`
 creates the device. A backend that is already on your private network or the internet needs no `--forward`; the device
 reaches those hosts itself.
+
+An app that must ask for `localhost:3000` itself, because its address is built in, gets the machine's port there too:
+
+```sh
+frostline --device my-device net forward 3000 --localhost      # where the backend runs: on your laptop, or on the box for an app with a localhost of its own
+frostline --device my-device net forward 3000 --end            # end it
+```
+
+Start it when the device is up, or at most two minutes before. Leave out `--forward 3000` then: a device takes each port once.
 
 Before it touches the device, `rn up` checks that Metro and every `--forward` port answer on `127.0.0.1`. If one does not, it
 stops and names the port. It carries only your own servers: the listener must belong to your account, or be a port that

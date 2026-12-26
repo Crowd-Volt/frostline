@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "Foo Bar crashed with SIGSEGV at main + 1 (Foo).",
+   "summary": "\"Foo Bar\" crashed with SIGSEGV at main + 1 (Foo).",
    "signal": {
     "number": 11,
     "name": "SIGSEGV",
@@ -120,8 +120,8 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [crash / app]: Foo Bar crashed with SIGSEGV at main + 1 (Foo).",
-  "  Death     signal=SIGSEGV exit_code=139 process=Foo Bar",
+  "Autopsy run-001 [crash / app]: \"Foo Bar\" crashed with SIGSEGV at main + 1 (Foo).",
+  "  Death     signal=SIGSEGV exit_code=139 process=\"Foo Bar\"",
   "  #0        main + 1 (crash-log)",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",

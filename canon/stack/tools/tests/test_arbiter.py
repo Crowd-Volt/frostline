@@ -16,7 +16,7 @@ import time
 import unittest
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -115,6 +115,9 @@ def box(team: dict[str, Any] | None) -> Generator[str]:
                     more.enter_context(mock.patch.object(ARB, name, value))
                 more.enter_context(
                     mock.patch.object(N, "STANDIN_DIR", os.path.join(d, "standin"))
+                )
+                more.enter_context(
+                    mock.patch.object(N, "RESOLVER_COPY", os.path.join(d, "conf"))
                 )
                 more.enter_context(
                     mock.patch.object(N, "forwards_guarded", return_value=False)
@@ -1014,6 +1017,95 @@ class Slots(unittest.TestCase):
             self.assertEqual(ARB.counts(ME), (6, 6))
             self.end(workers)  # every holder ended: no slot outlives its worker
             self.assertEqual(ARB.counts(ME), (0, 0))
+
+    @contextlib.contextmanager
+    def written_while(self, look: Callable[[], object]) -> Generator[list[object]]:
+        """each slot written in here stands half written (still empty) while another process runs LOOK, as the worker of
+        another command does -> what LOOK gave, in order"""
+        real, seen = json.dump, []
+
+        def dump(entry: object, f: TextIO) -> None:
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:  # pragma: no cover - the child
+                out: object = None
+                try:
+                    out = look()
+                except BaseException as e:  # noqa: BLE001 - said, so the test shows it
+                    out = repr(e)
+                finally:
+                    os.write(w, json.dumps(out).encode())
+                    os._exit(0)
+            os.close(w)
+            with os.fdopen(r) as answer:
+                seen.append(json.loads(answer.read()))
+            os.waitpid(pid, 0)
+            real(entry, f)
+
+        with mock.patch.object(ARB.json, "dump", dump):
+            yield seen
+
+    def test_a_status_asked_during_a_start_does_not_cost_the_start(self) -> None:
+        class Asked(Exception):
+            pass
+
+        def status() -> object:
+            # up to the first lock it takes (the start holds it): what it does to the table is done by then
+            with (
+                mock.patch.object(ARB, "locked", side_effect=Asked),
+                contextlib.suppress(Asked),
+            ):
+                ARB.op_slot_status(None, peer(), {}, [])
+            return ARB.counts(ME)
+
+        with box(doc({MYNAME: member(slots=2)}, box=8)) as d:
+            self.worker(d, os.getppid())  # a device that is up
+            with self.written_while(status) as seen:
+                path, _ = ARB.take_slot(peer(), "second")
+                ARB.slot_child(path, os.getppid())
+            self.assertEqual(
+                seen, [[1, 1], [2, 2]]
+            )  # the half-written slot is no device, and does not count twice once it is one
+            assert path is not None
+            slot = json.loads(Path(path).read_text())
+            self.assertEqual((slot["device"], slot["child"]), ("second", os.getppid()))
+            self.assertEqual(ARB.counts(ME), (2, 2))
+
+    def test_a_half_written_slot_goes_with_its_writer(self) -> None:
+        with box(doc({MYNAME: member()})) as d:
+            mine = os.path.join(d, "slots", str(ME))
+            os.makedirs(mine)
+            me, start = os.getpid(), N.start_time(os.getpid())
+            whole = {"uid": ME, "pid": me, "start": start}
+            # the last three: its writer ended, its number is another process's now, no number at all
+            for name in (
+                f"{me}",
+                f"{me}.{start}.new",
+                f"0.{start}.new",
+                f"{me}.1.new",
+                "x.new",
+            ):
+                Path(mine, name).write_text(json.dumps(whole))
+            self.assertEqual(
+                len(ARB._entries_read()), 1
+            )  # a slot written again is one slot
+            self.assertEqual(len(ARB._entries()), 1)
+            self.assertEqual(
+                sorted(os.listdir(mine)),
+                [f"{me}", f"{me}.{start}.new"],
+            )
+
+    def test_a_half_written_slot_is_no_used_place_whoever_has_its_number(self) -> None:
+        other = os.getppid()
+        for start in (1, N.start_time(other)):  # its writer ended, or writes it now
+            with box(doc({MYNAME: member(slots=1)}, box=1)) as d:
+                mine = Path(d, "slots", str(ME))
+                mine.mkdir(parents=True)
+                whole = {"uid": ME, "pid": other, "start": N.start_time(other)}
+                (mine / f"{other}.{start}.new").write_text(json.dumps(whole))
+                self.assertEqual(ARB.counts(ME), (0, 0))
+                self.assertIsNotNone(ARB.take_slot(peer(), "first")[0])
+                self.assertEqual(ARB.counts(ME), (1, 1))
 
     def test_the_box_cap(self) -> None:
         with box(doc({MYNAME: member(slots=5)}, box=1)) as d:
@@ -2496,6 +2588,81 @@ class Add(unittest.TestCase):
         self.assertEqual(reply["restarted"], [MYNAME], reply)
         enabled = [c for c in calls if c.endswith("enable --now frostline-gc.timer")]
         self.assertEqual(len(enabled), 1, calls)
+
+    def sync_alone(
+        self, accounts: object, marked: str | None = MYNAME
+    ) -> tuple[dict[str, Any], list[str], mock.Mock]:
+        """team.sync on a machine without a team, for the ACCOUNTS the installer names; STORE.a/UID.name says MARKED"""
+        calls: list[str] = []
+
+        def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
+            calls.append(" ".join(argv))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            box(None) as d,
+            mock.patch.object(ARB, "TEAM_SYNC_DUE", os.path.join(d, "due.json")),
+            mock.patch.object(ARB, "TEAM_SYNC_LOCK", os.path.join(d, "due.lock")),
+            mock.patch.object(N, "store_root", return_value=f"{d}/store"),
+            mock.patch.object(ARB, "root_run", side_effect=fake),
+            mock.patch.object(
+                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
+            ),
+            mock.patch.object(ARB, "counts", return_value=(0, 0)),
+            mock.patch.object(ARB, "internal_work", return_value=self.work) as work,
+            mock.patch.object(ARB, "hide_processes") as hide,
+            mock.patch.object(ARB.os.path, "exists", return_value=True),
+        ):
+            os.mkdir(f"{d}/store.a")
+            if marked is not None:
+                Path(f"{d}/store.a/{ME}.name").write_text(marked + "\n")
+            reply = ARB.op_team_sync(
+                None, peer(uid=0), {"accounts": accounts} if accounts else {}, []
+            )
+            if reply["deferred"]:
+                work.return_value = (0, False)
+                reply["later"] = ARB.team_sync_waiting(time.time() + 1)
+        return reply, calls, hide
+
+    work = (0, False)
+
+    def test_without_a_team_the_accounts_named_move_to_the_new_kit(self) -> None:
+        reply, calls, hide = self.sync_alone([MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        self.assertTrue([c for c in calls if c.endswith(f"attach --account {MYNAME}")])
+        self.assertTrue([c for c in calls if "try-restart frostline-core" in c], calls)
+        self.assertFalse([c for c in calls if "MemoryMin" in c], calls)
+        self.assertFalse([c for c in calls if "first-setup" in c], calls)  # no turns
+        hide.assert_not_called()  # /proc is hidden between the members of a team only
+        self.assertNotIn("processes", reply)
+
+    def test_without_a_team_one_whose_own_jobs_run_is_restarted_when_they_end(
+        self,
+    ) -> None:
+        self.work = (1, False)
+        reply, calls, _ = self.sync_alone([MYNAME])
+        self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]))
+        self.assertEqual(reply["later"], [MYNAME])
+
+    def test_without_a_team_only_an_account_with_a_view_is_touched(self) -> None:
+        nobody: dict[str, list[str]] = {
+            k: [] for k in ("restarted", "skipped", "deferred", "silent")
+        }
+        self.assertEqual(self.sync_alone(None)[:2], ({"ok": True, **nobody}, []))
+        # what counts is root's own note of the name; how a name looks is no reason to refuse the others
+        reply, _, _ = self.sync_alone(["first.last", "DOM ana", MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME])
+        for accounts, marked in (
+            ([MYNAME], None),
+            ([MYNAME], "somebody"),
+            (["no-such-account"], MYNAME),
+            (["../ana"], MYNAME),
+        ):
+            reply, calls, _ = self.sync_alone(accounts, marked)
+            self.assertEqual((reply["skipped"], calls), (accounts, []))
+        for bad in ("ana", [1], [["ana"]]):
+            with self.assertRaises(N.Refused):
+                self.sync_alone(bad)
 
     def test_a_kit_switch_protects_every_members_manager_devices_up_or_not(
         self,
@@ -4334,7 +4501,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             mock.patch.object(FLL, "ask", return_value=reply),
             contextlib.redirect_stdout(io.StringIO()) as said,
         ):
-            self.assertEqual(FLL.op_sync(), 0)
+            self.assertEqual(FLL.op_sync([]), 0)
         self.assertEqual(json.loads(said.getvalue())["silent"], [MYNAME])
 
     def test_a_manager_that_never_answers_is_given_up(self) -> None:
@@ -4484,6 +4651,8 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             box(doc({MYNAME: member(slots=6)})),
             mock.patch.object(ARB, "limits_due", return_value=False),
             mock.patch.object(ARB, "pressure_due", return_value=False),
+            mock.patch.object(N, "forwards_guarded", return_value=False),
+            mock.patch.object(N, "keep_table"),
         ):
             self.assertFalse(N.tick_due())
             Path(ARB.TEAM_SYNC_DUE).write_text(json.dumps({str(ME): 1.0}))

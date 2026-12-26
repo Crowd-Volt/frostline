@@ -281,7 +281,7 @@ func bootSpec(a *schema.UpArgs) ports.BootSpec {
 		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType,
 		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FromDevice: a.FromDevice,
 		Idle: a.Idle, InstantNavigation: a.InstantNavigation, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
-		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
+		Location: a.Location, MachineLocalhost: a.MachineLocalhost, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm, OwnLocalhost: a.OwnLocalhost,
 		Posture: a.Posture, Profile: a.Profile, Queue: a.Queue, Runtime: a.Runtime,
 		Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
 		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
@@ -353,7 +353,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	pending := h.ups.begin(string(c.Device), began)
 	defer h.ups.finish(pending, false)
-	prog := h.progress(c, args, started)
+	prog := h.progress(c, args, h.typed(c, started))
 	prepared := prog.busy(ctx, h.now)
 	defer prepared()
 	refuse := func(f *service.Failure) service.Reply { // printed on a clear line
@@ -371,20 +371,22 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	spec := bootSpec(args)
 	// a script's or an agent's up (fork's and fl.each's included) replays the person's saved launch options and never replaces
 	// them; only the person's own up saves them
-	spec.RecipeReadOnly = c.RunOwnerOnly
-	var filed *ports.AppAdded // the build the caller's folder was filed as
-	file := func() *service.Failure {
-		check := spec
-		check.Secrets = nil
-		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &check, deref(args.App), deref(args.Target))
-		if failed == nil {
-			filed, spec.AppPath, spec.AppBuild = added, added.Path, added.Build
-		}
-		return failed
-	}
+	spec.RecipeReadOnly, spec.StandsIn = c.RunOwnerOnly, c.StandsIn
+	gave := ownInto(ctx, &spec) // the bundle id of the app this up was given, "" for a name
+	var filed *ports.AppAdded   // the build the caller's folder was filed as
+	uploaded := ""
 	if c.InputFile != nil {
-		if failed := file(); failed != nil {
+		added, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
+		if failed != nil {
 			return refuse(failed), nil
+		}
+		filed, spec.AppPath, spec.AppBuild = added, added.Path, added.Build
+		gave, uploaded = bundleOf(added.Info), added.Path
+		defer letGo(filed)
+	}
+	if spec.AppCopy == "" { // the build a device ran starts from its copy, whatever has its name now
+		if f := h.Add.runsThere(deref(args.Target), deref(spec.Runtime), "frostline up "); f != nil {
+			return refuse(f), nil
 		}
 	}
 	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
@@ -411,13 +413,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if prog != nil {
 		spec.Say = prog.say
 	}
+	asked := cmp.Or(spec.AppPath, deref(args.App), deref(args.Target))
 	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
-	if filed != nil && buildReplaced(err) && file() == nil { // once: a build replaced again is refused
-		if h.ups.wasCancelled(pending) {
-			return refuse(stoppedBeforeLaunch()), nil
-		}
-		begun, err = h.Runtime.Boot(ctx, tgt, &spec)
-	}
+	letGo(filed) // the launch has its copy, or starts nothing
 	prepared()
 	if err == nil { // before a down that waits for this launch step reads the record
 		h.keepContinued(ctx, cmp.Or(begun.Device, soloKey), begun.Session)
@@ -430,18 +428,46 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	h.ups.finish(pending, err == nil && begun.Done == nil)
 	if err != nil {
-		return refuse(launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")), nil
+		f := launchFailure(err, cmp.Or(deref(args.App), deref(args.Target)), deviceWords(tgt.Device)+"up ")
+		if f.Class == service.ClassBusy {
+			both, older := h.sayBuild(ctx, c, tgt.Device, asked)
+			if both != nil {
+				f.Set("build", mustRaw(both))
+			}
+			if older != "" {
+				f.Message += " " + older + "."
+				f.Set("newer_build", mustRaw(older))
+			}
+		}
+		return refuse(f), nil
 	}
 	saved := h.saveWebGL(ctx, c, deref(args.Variant), tgt.Device, &begun)
+	tell := func(r ports.Report) map[string]any {
+		answer := saved.tell(plain(r))
+		if filed != nil {
+			tellCleared(answer, filed.Cleared)
+		}
+		return answer
+	}
 	if begun.Done != nil {
-		answer := saved.tell(plain(begun.Done))
-		if f := wrongApp(answer, filed); f != nil {
+		answer := tell(begun.Done)
+		if f := wrongApp(answer, gave); f != nil {
 			return h.refuseLaunch(c, "up", started, f), nil
 		}
 		if already, _ := answer["already"].(bool); already {
 			answer = h.sayMissingWebGL(ctx, h.Sessions, tgt.Device, answer)
+			both, older := h.sayBuild(ctx, c, cmp.Or(str(answer, "device"), tgt.Device), asked)
+			if both != nil {
+				answer["build"] = both
+			}
+			if older != "" {
+				answer["newer_build"] = older
+			}
 		} else if ok, _ := answer["ok"].(bool); ok {
-			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, spec.AppPath, len(c.LaunchSecrets))
+			if f := h.awaitAnswers(ctx, answersGrace, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session")); f != nil {
+				return h.refuseLaunch(c, "up", started, f), nil
+			}
+			h.keepUp(ctx, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), args, uploaded, len(c.LaunchSecrets))
 			h.keepPlainMoved(ctx, c, cmp.Or(str(answer, "device"), begun.Device, soloKey), str(answer, "session"), answer)
 			h.afterLaunch(ctx, tgt)
 		}
@@ -476,20 +502,30 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	answer := saved.tell(plain(finished))
-	if f := wrongApp(answer, filed); f != nil {
+	answer := tell(finished)
+	if f := wrongApp(answer, gave); f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
 	if ok, _ := answer["ok"].(bool); ok {
-		h.keepUp(ctx, key, begun.Session, args, spec.AppPath, len(c.LaunchSecrets))
+		if f := h.awaitAnswers(ctx, answersGrace, key, begun.Session); f != nil {
+			return h.refuseLaunch(c, "up", started, f), nil
+		}
+		h.keepUp(ctx, key, begun.Session, args, uploaded, len(c.LaunchSecrets))
 		h.keepPlainMoved(ctx, c, key, begun.Session, answer)
 		h.afterLaunch(ctx, tgt)
 	}
 	return h.answerUp(c, started, h.withPressure(ctx, h.sayRefusedWebGL(ctx, h.Sessions, key, answer)))
 }
 
-// replacedField is the field of the runtime's refusal of a launch whose filed build was replaced before it was copied: the bundle
-// id of what lies there now (frostline_appstage.require_build). Nothing was started.
+// letGo tells the registry that the launch needs the build it filed no longer (nil: it filed none).
+func letGo(filed *ports.AppAdded) {
+	if filed != nil && filed.Release != nil {
+		filed.Release()
+	}
+}
+
+// replacedField is the field of the runtime's refusal of a launch whose filed build is neither under its name nor aside
+// (frostline_appstage.filed_tree): the bundle id of what lies under the name now. Nothing was started.
 const replacedField = "filed_now"
 
 // buildReplaced says whether err is that refusal.
@@ -510,19 +546,26 @@ func launchFailure(err error, folder, verb string) *service.Failure {
 	return f
 }
 
-// wrongApp is the last guard of an `up PATH`: the refusal of a launch that says ok while the device runs an app of another bundle
-// id than the folder it was given (nil: the same, or an answer that names no app). The launch copies the build that was filed for
-// it or refuses, so this speaks only when that is broken.
-func wrongApp(answer map[string]any, filed *ports.AppAdded) *service.Failure {
-	if filed == nil || filed.Info == nil || answer["ok"] != true {
+func bundleOf(info *lifecycle.AppInfo) string {
+	if info == nil {
+		return ""
+	}
+	return deref0(info.BundleID)
+}
+
+// wrongApp is the last guard of an `up PATH`, a fork and a restart: the refusal of a launch that says ok while the device runs an
+// app of another bundle id than GAVE, the one of the build it was given (nil: the same, or an answer that names no app; "" is a
+// launch by name). The launch copies that very build or refuses, so this speaks only when that is broken.
+func wrongApp(answer map[string]any, gave string) *service.Failure {
+	if gave == "" || answer["ok"] != true {
 		return nil
 	}
 	app, _ := answer["app"].(map[string]any)
-	runs, gave := str(app, "bundle_id"), deref0(filed.Info.BundleID)
-	if runs == "" || gave == "" || runs == gave {
+	runs := str(app, "bundle_id")
+	if runs == "" || runs == gave {
 		return nil
 	}
-	return cliFail("launch-failed", "the device runs "+runs+", but the folder this up was given is "+gave,
+	return cliFail("launch-failed", "the device runs "+runs+", but the app this up was given is "+gave,
 		map[string]any{"session": str(answer, "session"), "next": "frostline " + deviceWords(str(answer, "device")) + "down, then the same up again"})
 }
 
@@ -678,14 +721,16 @@ func awaitRecord(ctx context.Context, d time.Duration, cur *record, changed <-ch
 
 // answerUp is `up`'s answer, worded for where the call came from.
 func (h *Up) answerUp(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
-	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin) })
+	waited := h.now().Sub(h.typed(c, started))
+	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string { return upLines(m, o, c.Origin, waited) })
 }
 
 const mcpInstall = "frostline mcp install"
 
 // upLines is what a person reads of a launch (no colour): what is on screen, what needs their attention and what to type next.
-// The timings and the cache's admission are the JSON's alone.
-func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
+// Its seconds are the ones they waited, from the command to this answer. The launch's own timings and the cache's admission are the
+// JSON's alone.
+func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Duration) []string {
 	app, _ := o["app"].(map[string]any)
 	name := str(app, "display")
 	if name == "" {
@@ -694,16 +739,19 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin) []string {
 			name = "the app"
 		}
 	}
-	shown := 0.0
-	if boot, ok := o["boot"].(map[string]any); ok {
-		shown, _ = boot["first_frame"].(float64)
-	}
-	if shown == 0 {
-		shown, _ = o["up_s"].(float64)
-	}
-	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(shown) + ")"}
+	lines := []string{m.OK + " " + name + " is on screen  (" + status.HumanTime(waited.Seconds()) + ")"}
 	if o["state"] == "booting" {
 		lines[0] = m.OK + " Device is booting · frostline wait --for ready"
+	}
+	if at, ok := o["reached"].(*reached); ok {
+		for _, note := range []string{at.OwnCopy, at.NewerBuild, at.OtherBuild} {
+			if note != "" {
+				lines = append(lines, "  Build       "+note)
+			}
+		}
+	}
+	if older := str(o, "newer_build"); older != "" {
+		lines = append(lines, "  Build       "+older)
 	}
 	if shot := str(o, "screenshot"); shot != "" {
 		lines = append(lines, "  Screenshot  "+shot)
@@ -752,24 +800,30 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	}
 	tgt := launchTarget(c)
 	spec := relaunchSpec(args)
+	if own, ok := ctx.Value(ownBuildKey{}).(ownBuild); ok { // an `up --state`: the build that is filed now
+		spec.AppPath, spec.AppBuild = own.Path, own.Filed
+	}
+	if c.InputFile == nil { // a folder is measured as it is filed
+		on := deviceWords(tgt.Device)
+		if f := h.Add.runsThere(deref(args.App), deref(h.runningOn(ctx, tgt.Device)), "frostline "+on+"down, then frostline "+on+"up "); f != nil {
+			return h.refuseUnstarted(c, "relaunch", started, f), nil // before the app that runs is touched
+		}
+	}
 	var ups *launches
 	if h.Down != nil {
 		ups = h.Down.ups
 	}
 	mark := ups.restarting(tgt.Device) // from here a `down` of the device calls a restart off
 	defer ups.restarted(mark, nil)
-	file := func() *service.Failure {
-		upload := ports.BootSpec{App: args.App}
-		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
-		if failed == nil {
-			spec.AppPath, spec.AppBuild = filed.Path, filed.Build
-		}
-		return failed
-	}
+	cleared := "" // the old records that went to make room for the folder
 	if c.InputFile != nil {
-		if failed := file(); failed != nil {
+		upload := ports.BootSpec{App: args.App, Runtime: h.runningOn(ctx, tgt.Device)}
+		filed, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
+		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
+		spec.AppPath, spec.AppBuild, cleared = filed.Path, filed.Build, filed.Cleared
+		defer letGo(filed)
 	}
 	var sessions DownSessions
 	if h.Down != nil {
@@ -789,16 +843,15 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		return h.restart(ctx, c, started, tgt.Device, plan, mark)
 	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
-	if c.InputFile != nil && buildReplaced(err) && file() == nil { // once, as up
-		res, err = h.Runtime.Relaunch(ctx, tgt, &spec)
-	}
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, launchFailure(err, deref(args.App), deviceWords(tgt.Device)+"relaunch --app ")), nil
 	}
 	if h.Add != nil {
 		h.stampLaunch(ctx, h.Add.Store, cmp.Or(tgt.Device, soloKey), "", spec.AppPath)
 	}
-	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, plain(res)), relaunchLines)
+	answer := plain(res)
+	tellCleared(answer, cleared)
+	return h.answerLaunch(c, "relaunch", started, h.sayHeldWebGL(ctx, sessions, tgt.Device, held, answer), relaunchLines)
 }
 
 // relaunchLines is frostline_human.RENDER.relaunch (no colour).
@@ -856,10 +909,13 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, cliFail("usage", "could not install the selected app: "+problem, map[string]any{"next": addNext})
 	}
 	rel := lifecycle.NamespacedApp(stem, "", false)
-	_, exists := h.Store.Existing(rel)
 	noRoom := func(err error) *service.Failure {
 		refused := stageRoomRefusal(err)
-		return cliFail(refused.Class, refused.What, map[string]any{"next": refused.Next})
+		said := map[string]any{"next": refused.Next}
+		if refused.Why != "" {
+			said["why"] = refused.Why
+		}
+		return cliFail(refused.Class, refused.What, said)
 	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
@@ -875,19 +931,79 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		return nil, uploadFailure(err)
 	}
 	defer func() { _ = staged.Close() }()
+	defer func() {
+		if filed != nil {
+			filed.Cleared = held.cleared
+		}
+	}()
 	if same := h.Store.SameBuild(rel, staged); same != nil { // this build is installed already, however it got there
+		if refusal := h.Store.CheckRuns(rel, deref(spec.Runtime), ""); refusal != nil { // for a later iOS than this launch's
+			letGo(same)
+			return nil, uploadFailure(refusal)
+		}
 		return same, nil
 	}
-	if exists && h.Store.AddedVia(rel) != "upload" { // REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload
+	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected})
+	if errors.Is(err, ports.ErrAddedApp) {
 		return nil, cliFail("usage", "could not install the selected app: an app named "+rel+" was added with different files, and a launch does not replace an added app; nothing was launched",
 			map[string]any{"next": "frostline app add " + lifecycle.ShellQuote(selected) + "   (replace it with this build), then the same up again; or rename the .app bundle"})
 	}
-	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload"})
 	if err != nil {
 		return nil, uploadFailure(err)
 	}
-	_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID)}) // the LaunchServices prep, not the warm-up launch
+	if deref(spec.Runtime) == "" { // that prep starts the app on the default runtime, which this one may not run on
+		// the LaunchServices prep, not the warm-up launch
+		_ = h.warm(ctx, c, WarmApp{Path: added.Path, Name: added.Name, BundleID: deref0(added.Info.BundleID), OwnLocalhost: isSet(spec.OwnLocalhost)})
+	}
 	return added, nil
+}
+
+// runsThere refuses the registry app the call names exactly when the chosen runtime (a setup key, "" the default one), or the one its
+// device runs, cannot load it: an `up --runtime` of a later iOS filed it. start is the command that starts it, without its name. A name
+// `up` resolves loosely is left to the launch, and one of iOS's own apps (settings, safari) starts from the chosen runtime, whatever is
+// filed under it.
+func (h *Add) runsThere(target, runtime, start string) *service.Failure {
+	name := strings.TrimSuffix(target, ".app")
+	if _, its := lifecycle.SystemBundle(target); its {
+		return nil
+	}
+	if h == nil || h.Store == nil || name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "..") {
+		return nil
+	}
+	if _, found := h.Store.Existing(name); !found {
+		return nil
+	}
+	refusal := h.Store.CheckRuns(name, runtime, start+lifecycle.ShellQuote(name))
+	if refusal == nil {
+		return nil
+	}
+	return cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+}
+
+// runningOn is the setup key of the runtime the device's session runs, nil for the default one or no session: a relaunch brings its
+// app to that runtime.
+func (h *Relaunch) runningOn(ctx context.Context, device string) *string {
+	if h.Down == nil || h.Down.Sessions == nil {
+		return nil
+	}
+	raw, found, err := h.Down.Sessions.Get(ctx, cmp.Or(device, soloKey))
+	var session struct {
+		Variant string `json:"variant"`
+	}
+	if err != nil || !found || json.Unmarshal(raw, &session) != nil {
+		return nil
+	}
+	return runtimeOf(session.Variant)
+}
+
+// runtimeOf is the setup key of the runtime that a session's variant names, nil for the default one.
+func runtimeOf(variant string) *string {
+	for _, tok := range variantTokens(variant) {
+		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
+			return &key
+		}
+	}
+	return nil
 }
 
 // uploadFailure is an error of the install as the launch says it: the refusal of the caller's app in its class, else a

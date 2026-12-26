@@ -151,10 +151,10 @@ class UpdateFloor(unittest.TestCase):
         root = TOOLS.parents[2]
         launch = (root / 'canon/stack/runner/launch.py').read_text()
         self.assertIn("os.environ['FROSTLINE_MIN_FREE_GB'] = '%g' % FC.min_free_gb(pcfg)", launch)
-        self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in sorted(runner_switches('))
+        self.assertLess(launch.index("os.environ['FROSTLINE_MIN_FREE_GB'] ="), launch.index('for k in runner_switches('))
         sys.path.insert(0, str(TOOLS.parent / 'runner'))
         L = importlib.import_module('launch')
-        self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches(root / 'runtime/app-runner/run.py'))   # so it reaches the cache's code
+        self.assertIn('FROSTLINE_MIN_FREE_GB', L.runner_switches())   # so it reaches the cache's code
         carry = (root / 'runtime/ui-runtime-inputs/dyld_store_carry.py').read_text()
         self.assertIn("FLOOR_ENV = 'FROSTLINE_MIN_FREE_GB'", carry)
         self.assertNotRegex(carry + (root / 'runtime/ui-runtime-inputs/dyld_cache.py').read_text(), r'(?m)^\w*FLOOR\w* = [\d(]')

@@ -127,6 +127,9 @@ type Request struct {
 	Caller
 	TTY    wire.TTY
 	Remote bool
+	// StandsIn marks an `up` that another verb makes for a device that stands in for another: its fork, its restart, the Safari that takes
+	// its place (ports.BootSpec.StandsIn).
+	StandsIn bool
 }
 
 // LegacyRunner runs a verb through the Python CLI (adapters/pyruntime, wired by cmd/frostline-core).
