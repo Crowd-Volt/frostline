@@ -512,6 +512,7 @@ static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
 _Static_assert(offsetof(mach_port_destroyed_notification_t,trailer)==40,"port-destroyed notification: header, body, one descriptor");
 void (*linux_display_job_demand_hook)(long old_owner);
+extern int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*is)(long,long));   /* launcher.c */
 /* launchd starts an on-demand job from the first message on one of its rights, not only from a lookup: a client that kept
  * its connection (its send right) sends again and never looks the name up. Each returned right of a job whose names are
  * demand-armed (owner -pid) joins job_demand_set; the first message on it (left queued, MACH_RCV_LARGE) takes the right out
@@ -713,8 +714,10 @@ static int display_reserve_name(const char *name) {
  return rc;
 }
 /* Called by the launcher (same image) before a job is spawned. */
-void linux_display_reserve_service(const char *name) {
- if(!display_reserve_name(name))fprintf(stderr,"linux-display reserved-service name=%s\n",name);
+int linux_display_reserve_service(const char *name) {
+ int rc=display_reserve_name(name);
+ if(!rc)fprintf(stderr,"linux-display reserved-service name=%s\n",name);
+ return rc;
 }
 /* canon4.2 (lab 3 verdict15 0124) diagnosticd stub (LINUX_DISPLAY_DIAGNOSTICD_STUB=1, launcher.c). No diagnosticd
  * runs under Frostline. The simulator's libsystem_trace streams every os_log of a process that has OS_ACTIVITY_MODE unset
@@ -2012,8 +2015,13 @@ static void *registry_main(void *unused) {
     * with the provider-held send right; messages queue on the returned receive right until the job checks in). */
    if(!error&&decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {   /* lab 2 C74: not while failed */
     struct bootstrap_reserved_entry *de=bootstrap_service_find(request.name);
-    if(de&&de->owner<0){ long old=-de->owner; fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld\n",de->name,old);
-     linux_display_job_demand_hook(old); }
+    if(de&&de->owner<0){ long old=-de->owner,asker=(long)sender.val[5];
+     /* a job of the device host asks through the device host: the phone's own, as DisplayHost itself */
+     if(!linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match)){ error=124;
+      static unsigned long long quiet; if(ld_reply_due(++quiet))   /* a job may ask without pause */
+       fprintf(stderr,"linux-display job-demand-quiet name=%s sender=%ld answered=124 n=%llu\n",de->name,asker,quiet); }
+     else { fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld sender=%ld\n",de->name,old,asker);
+      linux_display_job_demand_hook(old); } }
    }
   }
 #ifdef ARM_UIS_INITIALIZATION

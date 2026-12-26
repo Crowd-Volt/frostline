@@ -383,7 +383,7 @@ class Diagnostics(unittest.TestCase):
 RECIPE_SETTINGS = frozenset(
     """alertallow appgroup assistant axlazy axrt demand device dhcache dszc extkit framestep guestroot hostedtree indiummetal
     keepserver ksm lean location lsd noappgroup noaxlazy noaxserver nodevice nodhcache nodyldcache noframestep
-    nohostedtree noindiummetal nokbhost noksm nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
+    noappsvc nohostedtree noindiummetal nokbhost noksm nol3v27 nolc noliveact nonetstate nopace noprewarmui nopwkbd
     nopwloc nopwnet norbstub norelaunch nosecd noshadercache nosysd notccd notccprompt notestmanagerd
     notestparity notifyd nouisysd nowebgl nowebkit pace120 pace30 pace60 pasted pwkbd pwloc pwpicker pwsharingd rtbase
     sbdemo sdfmemo sharesheet sharingd speechxpc standby swkbd swpool tccdjob testparity timescalelive viewsvc webgl

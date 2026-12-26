@@ -64,14 +64,14 @@ func TestParse(t *testing.T) {
 
 func TestCheck(t *testing.T) {
 	box := Box{FactXCTest: {Known: true, OK: true}, FactShaderTools: {Known: true, Saw: "clang-19 is not installed", Step: nextstep.Program("sudo", "apt", "install", "clang-19")}}
-	rep := Check([]string{"keychain", "metal", "storekit", "metal-runtime-shaders", "xctest"}, Launch{}, box)
-	want := map[string]Status{"keychain": Supported, "metal": Partial, "storekit": Unsupported, "metal-runtime-shaders": Unsupported, "xctest": Supported}
+	rep := Check([]string{"keychain", "metal", "background-tasks", "metal-runtime-shaders", "xctest"}, Launch{}, box)
+	want := map[string]Status{"keychain": Supported, "metal": Partial, "background-tasks": Unsupported, "metal-runtime-shaders": Unsupported, "xctest": Supported}
 	for _, r := range rep.Results {
 		if r.Status != want[r.Name] {
 			t.Errorf("%s: %s, want %s", r.Name, r.Status, want[r.Name])
 		}
 	}
-	if rep.OK || !slices.Equal(rep.Unsupported, []string{"storekit", "metal-runtime-shaders"}) {
+	if rep.OK || !slices.Equal(rep.Unsupported, []string{"background-tasks", "metal-runtime-shaders"}) {
 		t.Fatalf("report: ok %v, unsupported %v", rep.OK, rep.Unsupported)
 	}
 	if r := rep.Results[3]; r.Detail != "clang-19 is not installed" || r.Next != "sudo apt install clang-19" {
@@ -82,6 +82,10 @@ func TestCheck(t *testing.T) {
 	if off.OK || off.Results[0].Status != Unsupported || !strings.Contains(off.Results[0].Detail, "--variant noliveact") ||
 		off.Results[1].Status != Supported {
 		t.Fatalf("a variant token switches its capability off, and only it: %+v", off)
+	}
+	behind := []string{"calendar", "calls", "game-center", "health", "secure-enclave", "sign-in", "storekit", "translation"}
+	if none := Check(append(behind, "contacts"), Launch{Variant: []string{"noappsvc"}}, nil); !slices.Equal(none.Unsupported, behind) {
+		t.Fatalf("noappsvc switches off what the app services answer, and only it: %v", none.Unsupported)
 	}
 	replayed := Check([]string{"webkit"}, Launch{Recipe: []string{"nowebkit"}}, nil)
 	if r := replayed.Results[0]; r.Status != Unsupported || !strings.Contains(r.Detail, "saved variant") || !strings.Contains(r.Hint, "--no-recipe") {
@@ -99,12 +103,12 @@ func TestCheck(t *testing.T) {
 
 func TestLines(t *testing.T) {
 	marks := map[Status]string{Supported: "ok", Partial: "~", Unsupported: "x"}
-	rep := Check([]string{"keychain", "storekit"}, Launch{}, nil)
+	rep := Check([]string{"keychain", "background-tasks"}, Launch{}, nil)
 	got := strings.Join(Lines(&rep, marks), "\n")
-	want := "ok keychain  supported: kept with the app's data; up --clear-state erases it unless --keep-keychain\n" +
-		"x storekit  unsupported: the StoreKit service (storekitd) is not hosted, and there is no StoreKit test configuration\n" +
+	want := "ok keychain          supported: kept with the app's data; up --clear-state erases it unless --keep-keychain\n" +
+		"x background-tasks  unsupported: the background task scheduler (dasd) is not hosted, and no command runs a scheduled task\n" +
 		"\n" +
-		"x Not available here: storekit."
+		"x Not available here: background-tasks."
 	if got != want {
 		t.Fatalf("lines:\n%s\nwant:\n%s", got, want)
 	}

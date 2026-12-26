@@ -38,6 +38,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'nopwnet',   # configd_sim's @ui prewarm off (network state ready before the first keyboard)
                       'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and the per-service prewarm opt-ins
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
+                      'noappsvc',   # none of APP_SERVICE_JOBS
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
                       'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
@@ -591,9 +592,42 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # <id>" with both hosted; 4.37.8 board steps S7-SwiftPizza 04/05). Demand jobs: started by the first lookup of
                       # their names. noliveact = off
                       'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd')  # medialibraryd: About (ML3)
+# iOS's own services behind the frameworks an ordinary app calls, each from the runtime's own launchd job. Without its service such a call
+# ends with "Domain is tearing down" (NSCocoaErrorDomain 4099) or an error of the framework that says nothing.
+APP_SERVICE_JOBS = ('com.apple.calaccessd', 'com.apple.remindd',   # EventKit
+                    # HealthKit; without sleepd healthd looks its name up without pause (0.8 of a processor)
+                    'com.apple.healthd', 'com.apple.sleepd',
+                    'com.apple.ctkd',   # keys in the Secure Enclave, CryptoTokenKit
+                    'com.apple.accountsd', 'com.apple.akd', 'com.apple.AuthenticationServicesCore.AuthenticationServicesAgent',   # sign-in, passkeys
+                    # StoreKit; storekitd asks the others
+                    'com.apple.storekitd', 'com.apple.appstored', 'com.apple.amsaccountsd', 'com.apple.itunesstored',
+                    # one framework each
+                    'com.apple.translationd', 'com.apple.gamed', 'com.apple.devicecheckd', 'com.apple.videosubscriptionsd', 'com.apple.shazamd',
+                    # Screen Time; without dmd ScreenTimeAgent looks its name up without pause (0.85 of a processor), DeviceActivity asks the third
+                    'com.apple.ScreenTimeAgent', 'com.apple.dmd', 'com.apple.UsageTrackingAgent',
+                    # MarketplaceKit, the App Intents of widgets and shortcuts
+                    'com.apple.managedappdistributiond', 'com.apple.linkd', 'com.apple.siriactionsd',
+                    'com.apple.telephonyutilities.callservicesd')   # CallKit, LiveCommunicationKit
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
+
+
+def is_settings(app_directory):
+    """iOS's own Settings. At every start it asks five of APP_SERVICE_JOBS for rows of its first list (the Apple Account, Siri's shortcuts,
+    screen time), and nobody opens Settings here for those: MEASURED on iOS 26.5, 90 MB more of its own memory and a process that never rests."""
+    try:
+        return json.loads((Path(app_directory) / 'receipt.json').read_bytes()).get('bundle_id') == 'com.apple.Preferences'
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def app_service_jobs(tokens, app_directory):
+    """Which of APP_SERVICE_JOBS this phone gets: all, or none with noappsvc and in Settings' own phone. A warm phone (up --standby) starts with
+    Settings unless an app is named, and whatever app claims it later asks for them: it has them whatever it starts with."""
+    if 'noappsvc' in tokens or ('standby' not in tokens and is_settings(app_directory)):
+        return ()
+    return APP_SERVICE_JOBS
 
 
 def launch_secrets_flags(env):
@@ -1272,6 +1306,8 @@ def main():
             if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and 'noliveact' in tokens:   # lab 2 C183
                 continue
             flags += ['--launchd-demand-job', j]
+        for j in app_service_jobs(tokens, args.app_directory):
+            flags += ['--app-service-job', j]
         flags += ['--bluetooth-service']   # steal-shims: Bluetooth LE for apps (runtime/linux-bluetooth), a demand job; off with nosysd
     # lab 2 t143: the simulator's network state. configd_sim (NetworkInformation_sim, DNSConfiguration_sim) was never hosted, so
     # every app saw lo0 only (no en0, no IPv4, no DNS): NWPathMonitor and AFNetworkAvailability said no Wi-Fi/wired, the keyboard's
@@ -1921,19 +1957,22 @@ def metal_readahead(paths):
 def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
     """Select genuine TCC for eligible apps with a usage description for an interactive prompt.
 
-    XCTest uses the Contacts policy for the app under test. Explicit jobs and opt-outs retain precedence.
+    XCTest uses the policy of Contacts, calendars and reminders for the app under test. Explicit jobs and opt-outs retain precedence.
     """
     if (not app_directory or not base_layer_default or
             tokens & {'tccdjob', 'services', 'noservices', 'noautoservices', 'notccd', 'nol3v27', 'notccprompt'}):
         return None
     import plistlib
     root = Path(app_directory)
-    keys = ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription', 'NSContactsUsageDescription')
+    # a daemon asks for the app (its audit token): only the genuine tccd asks the user then, and knows whose question it is
+    stores = ('NSContactsUsageDescription', 'NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription',
+              'NSCalendarsWriteOnlyAccessUsageDescription', 'NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription')
+    keys = ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription') + stores
     ui_target = None
     if xct is not None:
         if xct.get('mode') not in ('hosted', 'ui') or not test_route_parity(xct['mode'], tokens):
             return None
-        keys = ('NSContactsUsageDescription',)
+        keys = stores
         ui_target = xct.get('ui_target')
     if ui_target is not None:
         name = ui_target.get('app_name') if isinstance(ui_target, dict) else None

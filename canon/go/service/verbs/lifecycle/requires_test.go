@@ -44,18 +44,18 @@ func TestDoctorRequiresAnswersEachCapabilityWithoutTheMachineCheck(t *testing.T)
 	}
 
 	out.Reset()
-	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"storekit,keychain"}`, "alice", &out, wire.OutputJSON))
+	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"background-tasks,keychain"}`, "alice", &out, wire.OutputJSON))
 	if err != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || reply.Err == nil {
 		t.Fatalf("unsupported: %+v %v", reply, err)
 	}
-	if obj := jsonOut(t, &out); obj["ok"] != false || fmt.Sprint(obj["unsupported"]) != "[storekit]" || obj["error"] != "unsupported" {
+	if obj := jsonOut(t, &out); obj["ok"] != false || fmt.Sprint(obj["unsupported"]) != "[background-tasks]" || obj["error"] != "unsupported" {
 		t.Fatalf("%v", obj)
 	}
 
 	out.Reset()
-	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"storekit"}`, "alice", &out, wire.OutputHuman)); err != nil ||
-		!strings.Contains(out.String(), "storekit  unsupported: the StoreKit service (storekitd) is not hosted") ||
-		!strings.Contains(out.String(), "Not available here: storekit.") {
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"background-tasks"}`, "alice", &out, wire.OutputHuman)); err != nil ||
+		!strings.Contains(out.String(), "background-tasks  unsupported: the background task scheduler (dasd) is not hosted") ||
+		!strings.Contains(out.String(), "Not available here: background-tasks.") {
 		t.Fatalf("%v %q", err, out.String())
 	}
 }
@@ -71,7 +71,7 @@ func TestDoctorRequiresRefusesAnUnknownNameListingTheKnownOnes(t *testing.T) {
 	}
 	obj := jsonOut(t, &out)
 	if msg, _ := obj["message"].(string); obj["error"] != "usage" || !strings.Contains(msg, "unknown capability nfc") ||
-		!strings.Contains(msg, "storekit") {
+		!strings.Contains(msg, "background-tasks") {
 		t.Fatalf("%v", obj)
 	}
 }
@@ -122,7 +122,7 @@ func TestUpRequiresRefusesBeforeTheLaunch(t *testing.T) {
 	for _, tc := range []struct {
 		name, args, lacks string
 	}{
-		{"kit", `{"target":"Demo","requires":"keychain,storekit"}`, "storekit"},
+		{"kit", `{"target":"Demo","requires":"keychain,background-tasks"}`, "background-tasks"},
 		{"variant", `{"target":"Demo","requires":"live-activities","variant":"lean+noliveact"}`, "live-activities"},
 	} {
 		boot := &bootRecorder{}

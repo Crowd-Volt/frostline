@@ -25,10 +25,13 @@ class PermissionJobs(unittest.TestCase):
         return LAUNCH.app_tcc_prompt_need(self.root, set(tokens), base, xct)
 
     def test_interactive_permission_declarations(self):
-        for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription'):
+        stores = ('NSContactsUsageDescription', 'NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription',
+                  'NSCalendarsWriteOnlyAccessUsageDescription', 'NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription')
+        for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription') + stores:
             with self.subTest(key=key):
                 self.write_info({key: 'Synthetic permission request'})
                 self.assertEqual(self.need(), (key,))
+                self.assertEqual(self.need(xct={'mode': 'hosted'}), (key,) if key in stores else None)
         self.write_info({'NSMicrophoneUsageDescription': 'Synthetic microphone',
                          'NSMotionUsageDescription': 'Synthetic motion'})
         self.assertEqual(self.need(), ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription'))

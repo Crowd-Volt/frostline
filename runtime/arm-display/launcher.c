@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <time.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -151,7 +152,7 @@ static void trustd_stop(void) {
   trustd_pid=0;
  }
 }
-extern void linux_display_reserve_service(const char *);
+extern int linux_display_reserve_service(const char *);
 extern void linux_display_reserve_owner(const char *,long);
 static int reserve_plist_impl(const char *plist,long owner) {
  FILE *f=fopen(plist,"r"); if(!f)return -1;
@@ -176,28 +177,30 @@ static int reserve_plist_impl(const char *plist,long owner) {
  return count;
 }
 static int reserve_plist(const char *plist){return reserve_plist_impl(plist,0);}
+#define JOB_NAMES_BYTES 8192   /* a job's record keeps as many (daemon_spec): a name it cuts off would be reserved and never get its owner */
 /* "=a,b,c": reserve exactly these MachServices names. The byte scan above also picks up
  * LaunchEvents / activity names (e.g. com.apple.xpc.activity), which would then answer
- * lookups with a right nobody ever services, so a daemon spec can name its services. */
+ * lookups with a right nobody ever services, so a daemon spec can name its services.
+ * Returns how many; -1 when one of them could not be reserved (no room, no port, a list longer than the buffer). */
 static int reserve_names(const char *list,long owner) {
- char nb[2048]; int count=0; char *save=NULL;
+ char nb[JOB_NAMES_BYTES]; int count=0,refused=0; char *save=NULL;
  if(snprintf(nb,sizeof(nb),"%s",list)>=(int)sizeof(nb))return -1;
  for(char *nm=strtok_r(nb,",",&save);nm;nm=strtok_r(NULL,",",&save)) {
   if(!*nm)continue;
-  if(owner>0)linux_display_reserve_owner(nm,owner); else linux_display_reserve_service(nm);
+  if(owner>0)linux_display_reserve_owner(nm,owner); else refused+=linux_display_reserve_service(nm)!=0;
   count++;
  }
- return count;
+ return refused?-1:count;
 }
 #define DAEMON_OPT_ARGS_MAX 256   /* lab 2 C153: launch-option bounds per open request */
 #define DAEMON_OPT_ENV_MAX 128
 #define DAEMON_OPT_BYTES 65536
-#define MAX_DAEMONS 160   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
+#define MAX_DAEMONS 256   /* was 160: the runtime's own background services on demand (launch.py) came to about 100 jobs of `up` */   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
                                  * test jobs and stopped at the bound with a bare exit 13 (MEASURED FSNotes, home-t148B). */   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
 static unsigned long long daemon_instance_seq;   /* review of #1137: the last instance number handed out */
 static int daemon_count;
-static char daemon_status_paths[MAX_DAEMONS][4096];
+static const char *daemon_status_paths[MAX_DAEMONS];
 static int daemons_stopping;   /* lab 2 L2-LS-0018 */
 #define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L   /* lab 2 C16: owner of a never-started demand job's names */
 static void daemons_stop(void) {
@@ -209,7 +212,16 @@ static void daemons_stop(void) {
 }
 /* lab 2 L2-LS-0018: one hosted daemon spawn from its stored spec (first launch and relaunches share it). */
 static const char *daemon_image, *daemon_prefix;
-struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
+/* A text of a job's record, as long as it is: as arrays of 4 KB they took 27 KB a job in every phone's DisplayHost, about 120 jobs. The text it
+ * had before stays: another thread may still read it (only an extension that starts again has one, some 100 bytes each time).
+ * 0, or -1: too long, or no memory; the field keeps what it had. */
+#define DAEMON_TEXT_BYTES (JOB_NAMES_BYTES+1)
+static int daemon_text(const char **field,const char *fmt,...) {
+ char b[DAEMON_TEXT_BYTES]; va_list a; va_start(a,fmt); int n=vsnprintf(b,sizeof(b),fmt,a); va_end(a);
+ char *s=n>=0&&n<(int)sizeof(b)?strdup(b):NULL; if(!s)return -1;
+ __atomic_store_n(field,s,__ATOMIC_RELEASE); return 0;
+}
+struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; const char *plist,*d_out,*d_err;   /* daemon_text */
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
                      int crashes, loops; long started; unsigned long long started_ms;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s; lab 3 v196: and ms) */
                      int ext; char xpcname[256]; char extenv[2048]; long prev_pid;
@@ -426,6 +438,11 @@ static long daemon_spawn(int idx) {
         if((!off||strcmp(off,"0"))&&denv_set(&e,"FROSTLINE_SCENE_CLIENT_UITARGET","1")){goto env_fail;} }
       const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){goto env_fail;}
+      /* An app without a scene manifest ends its launch when its first scene comes (-[_UISceneLifecycleMultiplexer
+       * lifecycleWantsUnnecessaryDelayForSceneDelivery]). SpringBoard's launch gives a view service of that kind one; here only the app that
+       * asks could, and it waits for the service's listener, which starts at the end of the launch: Health's permission sheet never came.
+       * UIKit's own flag for view services ends the launch at once. The ones with a scene manifest never waited. */
+      if(!strncmp(tag,"vs_",3)&&denv_set(&e,"FEATUREFLAGS_ENABLED","UIKit/app_viewservices_independence")){goto env_fail;}
       /* lab 2 t122: and a UI test's app under test (top_ui), unless LINUX_DISPLAY_UITEST_GLASS=0 (run.py FROSTLINE_UITEST_GLASS=0). That app
        * is the app: its glass hints are what the app child's observer writes in a normal launch. Without them DisplayHost drew no glass
        * for it: no keyboard backdrop or key caps, no glass buttons (MEASURED lab 4 t93 preview 41d68afd + lab 2 t121a, Ice Cubes: the
@@ -736,6 +753,31 @@ unsigned long long linux_display_job_instance(long pid) {
  }
  return 0;
 }
+/* iOS's services behind the frameworks an app calls (launch.py APP_SERVICE_JOBS): LINUX_DISPLAY_APP_JOBS lists their tags,
+ * LINUX_DISPLAY_APP_JOB_QUIET_NAMES those of their names that every app's start looks up by itself. */
+static int tag_listed(const char *list,const char *s) {
+ size_t sl=strlen(s);
+ for(const char *q=list;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);
+  if(n==sl&&!strncmp(q,s,n))return 1;
+  q=e?e+1:NULL; }
+ return 0;
+}
+/* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no. A service of an app
+ * starts when an app asks: the app, its extensions, a view service that draws for it, or a service that an app started before. The phone's
+ * own background jobs ask for some of them too (MEASURED on iOS 26.5: securityd for accountsd in every start), and so does the app's
+ * keyboard for the password service; those lookups get the answer they had without the job, so an app that uses none of these services
+ * runs none. IS tells whether a process is another or one of its descendants (display.c pid_owner_match). */
+int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*is)(long,long)) {
+ const char *jobs=getenv("LINUX_DISPLAY_APP_JOBS"); int job=-1;
+ if(!jobs||!*jobs)return 1;
+ for(int i=0;i<daemon_count&&job<0;i++)if(daemon_pids[i]==owner)job=i;
+ if(job<0||!tag_listed(jobs,daemon_specs[job].tag))return 1;
+ if(tag_listed(getenv("LINUX_DISPLAY_APP_JOB_QUIET_NAMES"),name)||sender==(long)getpid())return 0;
+ for(int i=0;i<daemon_count;i++){ const struct daemon_spec *sp=&daemon_specs[i]; long p=daemon_pids[i];
+  if(p<=0||p>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)||!is(sender,p))continue;
+  return sp->ext||!strncmp(sp->tag,"vs_",3)||daemon_tag_is_top_app(sp->tag)||tag_listed(jobs,sp->tag); }
+ return 1;
+}
 /* review of #1137: open a hosted VIEW SERVICE on behalf of a restricted caller (the XCTest target's view-service-only open). The
  * job is resolved once, from the bundle id, to its registered record and accepted by that record's kind, not by a label prefix
  * alone: an extension (`vs_x_*` or the launcher's ext flag) or a top-level application is refused even if its label looks right.
@@ -861,14 +903,12 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
  if(idx<0){
   if(daemon_count>=MAX_DAEMONS){ pthread_mutex_unlock(&ext_spawn_lock); fprintf(stderr,"linux-display extension-spawn tag=%s refused=full\n",tag); return -3; }
   idx=daemon_count; struct daemon_spec *sp=&daemon_specs[idx]; memset(sp,0,sizeof(*sp));
-  snprintf(sp->prog,sizeof(sp->prog),"/%s",host_path); snprintf(sp->ppath,sizeof(sp->ppath),"%s",host_path);
   snprintf(sp->tag,sizeof(sp->tag),"%s",tag);
-  if(snprintf(sp->plist,sizeof(sp->plist),"=%s",names_csv?names_csv:"")>=(int)sizeof(sp->plist)||
-     snprintf(sp->d_out,sizeof(sp->d_out),"%s/frames/%s.stdout",daemon_prefix,tag)>=(int)sizeof(sp->d_out)||
-     snprintf(sp->d_err,sizeof(sp->d_err),"%s/frames/%s.stderr",daemon_prefix,tag)>=(int)sizeof(sp->d_err)||
-     snprintf(daemon_status_paths[idx],sizeof(daemon_status_paths[0]),"%s/frames/%s-status.txt",daemon_prefix,tag)>=(int)sizeof(daemon_status_paths[0])){
+  if(daemon_text(&sp->prog,"/%s",host_path)||daemon_text(&sp->ppath,"%s",host_path)||daemon_text(&sp->plist,"=%s",names_csv?names_csv:"")||
+     daemon_text(&sp->d_out,"%s/frames/%s.stdout",daemon_prefix,tag)||daemon_text(&sp->d_err,"%s/frames/%s.stderr",daemon_prefix,tag)||
+     daemon_text(&daemon_status_paths[idx],"%s/frames/%s-status.txt",daemon_prefix,tag)){
    pthread_mutex_unlock(&ext_spawn_lock); return -4; }
-  sp->dargv[0]=(char *)daemon_image; sp->dargv[1]=sp->ppath; sp->dargv[2]=NULL;
+  sp->dargv[0]=(char *)daemon_image; sp->dargv[1]=(char *)sp->ppath; sp->dargv[2]=NULL;
   sp->ext=1; snprintf(sp->xpcname,sizeof(sp->xpcname),"%s",xpc_name?xpc_name:"");
   daemon_pids[idx]=0; __atomic_store_n(&daemon_count,daemon_count+1,__ATOMIC_RELEASE);
  }
@@ -877,9 +917,8 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
  if(old>0&&old<DAEMON_DEMAND_PLACEHOLDER){ linux_display_job_reclaim(old,0,0); __atomic_store_n(&daemon_pids[idx],0,__ATOMIC_RELEASE); } else old=sp->prev_pid;   /* reaped already: its names were reclaimed */
  /* each start writes its own output (the reaper of the previous one may still be running) */
  sp->relaunches++;
- if(snprintf(sp->d_out,sizeof(sp->d_out),"%s/frames/%s.%d.stdout",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(sp->d_out)||
-    snprintf(sp->d_err,sizeof(sp->d_err),"%s/frames/%s.%d.stderr",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(sp->d_err)||
-    snprintf(daemon_status_paths[idx],sizeof(daemon_status_paths[0]),"%s/frames/%s.%d-status.txt",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(daemon_status_paths[0])){
+ if(daemon_text(&sp->d_out,"%s/frames/%s.%d.stdout",daemon_prefix,tag,sp->relaunches)||daemon_text(&sp->d_err,"%s/frames/%s.%d.stderr",daemon_prefix,tag,sp->relaunches)||
+    daemon_text(&daemon_status_paths[idx],"%s/frames/%s.%d-status.txt",daemon_prefix,tag,sp->relaunches)){
    pthread_mutex_unlock(&ext_spawn_lock); return -4; }
  snprintf(sp->extenv,sizeof(sp->extenv),"%s",env_lines?env_lines:"");
  if(names_csv&&*names_csv)fprintf(stderr,"linux-display extension-names tag=%s names=%s count=%d\n",tag,names_csv,reserve_names(names_csv,0));
@@ -983,8 +1022,9 @@ static void *daemon_reaper(void *arg) {
  int status=0;
  pid_t w=waitpid(pid,&status,0);
  if(__atomic_load_n(&daemon_specs[idx].instance,__ATOMIC_ACQUIRE)==reaped_instance)__atomic_store_n(&daemon_specs[idx].live,0,__ATOMIC_RELEASE);   /* gone: its pid names nothing */
- int fd=daemon_status_paths[idx][0]?open(daemon_status_paths[idx],O_WRONLY|O_CREAT|O_EXCL,0600):-1;
- if(fd<0&&daemon_status_paths[idx][0]){ char alt[4200]; snprintf(alt,sizeof(alt),"%s.%d",daemon_status_paths[idx],(int)pid); fd=open(alt,O_WRONLY|O_CREAT|O_EXCL,0600); }
+ const char *said=__atomic_load_n(&daemon_status_paths[idx],__ATOMIC_ACQUIRE);
+ int fd=said?open(said,O_WRONLY|O_CREAT|O_EXCL,0600):-1;
+ if(fd<0&&said){ char alt[4200]; snprintf(alt,sizeof(alt),"%s.%d",said,(int)pid); fd=open(alt,O_WRONLY|O_CREAT|O_EXCL,0600); }
  if(fd>=0){dprintf(fd,"pid=%d waited=%d exit=%d signaled=%d signal=%d code=%d\n",(int)pid,(int)w,
   WIFEXITED(status)?WEXITSTATUS(status):-1,WIFSIGNALED(status),WIFSIGNALED(status)?WTERMSIG(status):0,
   WIFEXITED(status)?WEXITSTATUS(status):-1);close(fd);}
@@ -1163,9 +1203,12 @@ static int spawn_daemons(char **argv) {
     char d_out[4096],d_err[4096];
     if(snprintf(d_out,sizeof(d_out),"%s/frames/%s.stdout",argv[4],tag)>=(int)sizeof(d_out)||
        snprintf(d_err,sizeof(d_err),"%s/frames/%s.stderr",argv[4],tag)>=(int)sizeof(d_err)||
-       snprintf(daemon_status_paths[daemon_count],sizeof(daemon_status_paths[0]),"%s/frames/%s-status.txt",argv[4],tag)>=(int)sizeof(daemon_status_paths[0]))return 13;
+       daemon_text(&daemon_status_paths[daemon_count],"%s/frames/%s-status.txt",argv[4],tag))return 13;
     { char plbuf[4096]; const char *pl=NULL;
-      if(plist[0]=='=')fprintf(stderr,"linux-display reserve-names tag=%s names=%s count=%d\n",tag,plist+1,reserve_names(plist+1,0));
+      if(plist[0]=='=') { int rn=reserve_names(plist+1,0);
+       fprintf(stderr,"linux-display reserve-names tag=%s names=%s count=%d\n",tag,plist+1,rn);
+       /* a phone that lacks a service it was asked for ends here with the reason, it does not come up without it */
+       if(rn<0){ fprintf(stderr,"linux-display daemon-list refused=names tag=%s (the reserve-refused lines above say why; the table: bootstrap_wire.h BOOTSTRAP_RESERVED_MAX)\n",tag); return 13; } }
       else {
       if(plist[0]&&snprintf(plbuf,sizeof(plbuf),"/Volumes/SystemRoot%s/runtime-resources%s",argv[4],plist)<(int)sizeof(plbuf))pl=plbuf;
       fprintf(stderr,"linux-display reserve-plist tag=%s path=%s count=%d\n",tag,pl?pl:"(null)",pl?reserve_plist(pl):-2); } }
@@ -1175,10 +1218,10 @@ static int spawn_daemons(char **argv) {
       if(!getenv("IPHONE_SIMULATOR_ROOT"))setenv("IPHONE_SIMULATOR_ROOT",rr,1);
       if(!getenv("DYLD_ROOT_PATH"))setenv("DYLD_ROOT_PATH",rr,1); }
     { struct daemon_spec *sp=&daemon_specs[daemon_count];
-      snprintf(sp->prog,sizeof(sp->prog),"%s",prog); snprintf(sp->ppath,sizeof(sp->ppath),"%s",ppath);
-      snprintf(sp->tag,sizeof(sp->tag),"%s",tag); snprintf(sp->plist,sizeof(sp->plist),"%s",plist);
-      snprintf(sp->d_out,sizeof(sp->d_out),"%s",d_out); snprintf(sp->d_err,sizeof(sp->d_err),"%s",d_err);
-      for(int k=0;k<12;k++){ sp->dargv[k]=dargv[k]; if(!dargv[k])break; } sp->dargv[1]=sp->ppath;
+      snprintf(sp->tag,sizeof(sp->tag),"%s",tag);
+      if(daemon_text(&sp->prog,"%s",prog)||daemon_text(&sp->ppath,"%s",ppath)||daemon_text(&sp->plist,"%s",plist)||
+         daemon_text(&sp->d_out,"%s",d_out)||daemon_text(&sp->d_err,"%s",d_err))return 13;
+      for(int k=0;k<12;k++){ sp->dargv[k]=dargv[k]; if(!dargv[k])break; } sp->dargv[1]=(char *)sp->ppath;
       /* lab 2 L2-LS-0018: LINUX_DISPLAY_JOB_RELAUNCH_TAGS lists the hosted launchd jobs that get launchd's relaunch semantics. */
       { const char *rt=getenv("LINUX_DISPLAY_JOB_RELAUNCH_TAGS"); size_t tl=strlen(tag);
         for(const char *q=rt;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);

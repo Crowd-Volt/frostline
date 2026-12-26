@@ -47,6 +47,10 @@ For that, `rn up` without an app name does three things:
 another port: `frostline --device second rn up --port 8082`. To see one project on two devices, name only the device: both use
 the same Metro, and it stops with the last of them.
 
+**What it starts on the phone.** Expo Go asks for the App Store, the calendar and the reminders when it starts, so iOS's own services for
+them run on the phone too. On a machine that lets them out, the App Store's connect to Apple by themselves, to its usage reporting too.
+`frostline rn up --up-option=--variant=noappsvc` starts none of these services.
+
 **Who it is not for.** Expo Go contains a fixed set of native packages: most of Expo's own, and well-known ones such as
 Reanimated, Gesture Handler, Screens, SVG, Maps and Skia. A project with other native code (`react-native-mmkv`, Firebase, your own
 module) needs a [development build](#before-the-first-run), which a Mac or a macOS CI runner makes once. You do not have to

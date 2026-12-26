@@ -100,18 +100,20 @@ func runtimeServices(t *testing.T) (services map[string]bool, launcher string, t
 		t.Fatal(err)
 	}
 	launcher = string(data)
-	_, jobs, found := strings.Cut(launcher, "\nSYSTEM_DEMAND_JOBS = (")
-	if !found {
-		t.Fatal("launch.py has no SYSTEM_DEMAND_JOBS tuple")
-	}
 	quoted := regexp.MustCompile(`'(com\.apple\.[A-Za-z0-9.]+)'`)
-	for line := range strings.Lines(jobs) { // the tuple's lines, comments left out, to the line that closes it
-		code, _, _ := strings.Cut(line, "#")
-		for _, m := range quoted.FindAllStringSubmatch(code, -1) {
-			services[m[1]] = true
+	for _, tuple := range []string{"SYSTEM_DEMAND_JOBS", "APP_SERVICE_JOBS"} {
+		_, jobs, found := strings.Cut(launcher, "\n"+tuple+" = (")
+		if !found {
+			t.Fatalf("launch.py has no %s tuple", tuple)
 		}
-		if strings.HasSuffix(strings.TrimSpace(code), ")") {
-			break
+		for line := range strings.Lines(jobs) { // the tuple's lines, comments left out, to the line that closes it
+			code, _, _ := strings.Cut(line, "#")
+			for _, m := range quoted.FindAllStringSubmatch(code, -1) {
+				services[m[1]] = true
+			}
+			if strings.HasSuffix(strings.TrimSpace(code), ")") {
+				break
+			}
 		}
 	}
 	tokens = map[string]bool{}

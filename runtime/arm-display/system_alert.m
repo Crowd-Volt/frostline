@@ -455,6 +455,30 @@ static void sa_handle(mach_msg_header_t *h) {
     pthread_mutex_unlock(&sa_lock);
 }
 
+/* Whether a button's title is tccd's refusal ("Don't Allow"), by tccd's own words in any of the runtime's languages. Read only for a policy's
+ * answer to a prompt of an Alternate and an Other button. */
+static BOOL sa_refuses(NSString *title) {
+    const char *root = getenv("SIMULATOR_ROOT") ?: getenv("IPHONE_SIMULATOR_ROOT");
+    NSString *tcc = [(root ? @(root) : @"") stringByAppendingString:@"/System/Library/PrivateFrameworks/TCC.framework"];
+    for (NSString *language in [NSFileManager.defaultManager contentsOfDirectoryAtPath:tcc error:nil]) {
+        if (![language hasSuffix:@".lproj"]) continue;
+        NSDictionary *words = [NSDictionary dictionaryWithContentsOfFile:[NSString stringWithFormat:@"%@/%@/Localizable.strings", tcc, language]];
+        for (NSString *key in words)
+            if (([key hasPrefix:@"REQUEST_ACCESS_DENY"] || [key hasPrefix:@"REQUEST_ACCESS_DONT_ALLOW"]) && [title isEqual:words[key]]) return YES;
+    }
+    return NO;
+}
+
+/* Button roles: with an Other button, Other is the positive answer and the refusal is Default when present
+ * (tccd photos: Default "Don't Allow") else Alternate (tccd camera/contacts); without one, Default/Alternate
+ * are OK/Cancel. Policy 10 (allow) = the positive, 11 (deny) = the refusal (cancel when there is none); a raw choice answers as named.
+ * TURNED: the two are the other way round, as for the whole calendar (MEASURED iOS 26.5: Alternate "Allow Full Access", Other "Don't Allow"). */
+static int sa_policy_answer(int policy, int def, int alt, int oth, int turned) {
+    if (policy == 10) return turned ? 1 : oth ? 2 : 0;
+    if (policy == 11) return turned ? 2 : oth && def ? 0 : alt ? 1 : 3;
+    return policy;
+}
+
 static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_name_t rtype, pid_t pid, int token, BOOL update) {
     if (update && token == sa_cur.token && MACH_PORT_VALID(sa_cur.reply)) {
         if (MACH_PORT_VALID(reply)) mach_port_deallocate(mach_task_self(), reply);   /* the update keeps the original reply right */
@@ -489,11 +513,8 @@ static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_nam
            sa_cur.nbuttons, def.UTF8String ?: "", alt.UTF8String ?: "", oth.UTF8String ?: "", preferred, sa_cur.icon.UTF8String ?: "-");
     sa_write_state("visible", -1);
     if (sa_policy >= 0) {
-        /* Button roles: with an Other button, Other is the positive answer and the refusal is Default when present
-         * (tccd photos: Default "Don't Allow") else Alternate (tccd camera/contacts); without one, Default/Alternate
-         * are OK/Cancel. allow = the positive, deny = the refusal (cancel when there is none). Raw choices answer as named. */
-        int r = sa_policy == 10 ? (oth ? 2 : 0) : sa_policy == 11 ? (oth ? (def ? 0 : alt ? 1 : 3) : (alt ? 1 : 3)) : sa_policy;
-        sa_answer_locked(r, "policy");
+        BOOL turned = sa_policy >= 10 && !def && alt && oth && sa_refuses(oth) && !sa_refuses(alt);
+        sa_answer_locked(sa_policy_answer(sa_policy, def != nil, alt != nil, oth != nil, turned), "policy");
     }
 }
 
