@@ -385,7 +385,7 @@
   "Autopsy run-001 [crash / app]: app crashed with signal at 0x7993950e.",
   "  #0        0x7993950e (raw)",
   "  Anomalies 5 total (5 shown): mach_xpc_miss=4, enosys_syscall=1",
-  "  UI        nodes=5 alerts=5 focused=<redacted> frames=2",
+  "  UI        nodes=5 alerts=5 focused=\"<redacted>\" frames=2",
   "  Suspect   app (low): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stdout.log:2, stdout.log:2, stdout.log:6, stdout.log:7, x.stacks:6, x.stacks:7]",
   "  Next      Review 4 Mach/XPC miss(es) and 1 ENOSYS syscall(s) recorded before failure. [stdout.log:6, stdout.log:7, x.stacks:6, x.stacks:7]",

@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: Fatal error: from okdir",
+   "summary": "app fatal error: \"Fatal error: from okdir\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -143,7 +143,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: from okdir",
+  "Autopsy run-001 [abort / app]: app fatal error: \"Fatal error: from okdir\"",
   "  Anomalies 1 total (1 shown): enosys_syscall=1",
   "  UI        nodes=0 alerts=0 focused=none frames=1",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",

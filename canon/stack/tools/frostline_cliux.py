@@ -12,6 +12,8 @@ import difflib
 import re
 from typing import Any
 
+import frostline_names as NAMES
+
 # L4-0183: the `up` readiness budget. `--timeout` (default 240) is the whole-launch host budget and `--ui-timeout`
 # (default 300) is the first-screen wait. The supervisor decides a launch that never shows a first screen at ui_timeout
 # (state -> ready with ui=false), so the CLI budget must reach at least ui_timeout, or a larger --ui-timeout is silently
@@ -135,7 +137,7 @@ def session_limit(stack):
             if "'--seconds'" in text and SESSION_OLD_RANGE in text:
                 out = {'max': 60, 'also': [MINUTES_MAX],
                        'why': 'on this kit a session of 61 to %d minutes fails at start: the per-device DNS daemon takes up to 60 '
-                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update)' % (MINUTES_MAX - 1, MINUTES_MAX)}
+                              'minutes, or exactly %d (24 h). A later kit lifts this (frostline update; a person decides this)' % (MINUTES_MAX - 1, MINUTES_MAX)}
             break
         _SESSION_LIMIT[key] = out
     return _SESSION_LIMIT[key]
@@ -281,6 +283,20 @@ def suggest_flags(p, verb, unknown):
     return out
 
 
+# the verbs that work on one device and take no word of their own (canon/go/cli/argparse onOneDevice): `gc all` means no device
+ON_ONE_DEVICE = ('autopsy', 'down', 'logs', 'relaunch', 'report', 'status')
+
+
+def _name_after_verb(p: argparse.ArgumentParser, verb: str, name: str) -> dict[str, str]:
+    """`frostline down phone1`: what was meant (canon/go/cli/argparse nameAfterVerb). `down all` is the verb's own option, no device called all"""
+    for action in public_verbs(p)[verb]._actions:
+        if f'--{name}' in action.option_strings and action.help is not argparse.SUPPRESS:
+            return {'message': f'{verb} takes no name ({name}): did you mean --{name}?',
+                    'next': f"frostline {verb} --{name if action.nargs == 0 else 'help'}"}
+    return {'message': f'{verb} takes no name ({name}): a device is named before the verb. `frostline {verb}` alone means the one you started '
+                       'without a name', 'next': f'frostline --device {name} {verb}'}
+
+
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
@@ -299,6 +315,8 @@ def usage_extra(p, argv, message):
                     'message': 'look saves a file only with --out: `frostline look --out PATH` (or `look --image` for inline JSON)',
                     'next': 'frostline look --out PATH',
                 }
+            if verb in ON_ONE_DEVICE and [x for x in argv if not x.startswith('-')] == [verb, unexpected] and re.fullmatch(NAMES.DEVICE_RE, unexpected):
+                return _name_after_verb(p, verb, unexpected)
             unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:
@@ -317,7 +335,7 @@ def usage_extra(p, argv, message):
 # verbs handled before the argparse parser (their own programs); listed so an agent sees the whole surface
 EXTRA_VERBS = {
     'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
-    'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
+    'update': 'move to the newest release or a kit you name, or roll back   (frostline update --help)',
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents; frostline mcp skill installs the agent skill)',
 }
 
@@ -339,7 +357,7 @@ EXAMPLES = {
     'key': ['frostline key return', 'frostline key back', 'frostline key back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
     'setup': ['frostline setup --status --json', 'frostline setup --verify'],
-    'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
+    'update': ['frostline update', 'frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'version': ['frostline --version'],
 }

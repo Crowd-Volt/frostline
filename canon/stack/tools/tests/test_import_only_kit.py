@@ -218,6 +218,7 @@ class TheImportOnlyKitsSetup(unittest.TestCase):
                     {"frostline_ui": mock.Mock(UI=mock.Mock(return_value=ui))},
                 ),
                 mock.patch.object(S, "select", return_value=(key, row("a" * 64))),
+                mock.patch.object(S, "DEFAULT_KEY", key),
                 mock.patch.object(S, "require_available"),
                 mock.patch.object(S, "image_layer"),
                 mock.patch.object(
@@ -715,6 +716,15 @@ class TheVariant(unittest.TestCase):
                 "stack/runtimes/ios-27.2-24B8117.json: pins no fingerprint, so no import can use it (kit_variant drops it)"
             ],
         )
+
+    def test_a_descriptor_ships_exactly_the_hashes_its_row_allows(self) -> None:
+        """a font pinned for 27.2 without its row: only the check of a packed kit said so, after the whole pack"""
+        allow, _ = KV.allowances(KV.ALLOW)
+        recorded = KV.recorded_pins()
+        for p in sorted((self.stage / "stack/runtimes").glob("ios-*.json")):
+            with self.subTest(p.name):
+                held = {h.lower() for h in KV.HEX64.findall(p.read_bytes())} & recorded
+                self.assertEqual(held, allow.get("stack/runtimes/" + p.name, set()))
 
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
         self.assertEqual(list(self.stage.rglob("__pycache__")), [])

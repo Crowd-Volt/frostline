@@ -675,6 +675,7 @@ func (d Data) CloneLive(ctx context.Context, req *ports.LiveClone) (ports.CloneR
 	if ctx.Err() != nil { // a copy that outlived its hold is torn: never published
 		return ports.CloneReport{}, timedOut
 	}
+	carryCaches(ctx, "", stage, limit, &report)
 	report.Method = "copy"
 	if report.CloneMode == "reflink" {
 		report.Method = "reflink"
@@ -816,6 +817,7 @@ func fork(ctx context.Context, src, dst string, limit int64, snapshotBundle, ses
 		}
 		return ports.CloneReport{}, &forkError{kind: kindCopyFailed, msg: err.Error()}
 	}
+	carryCaches(ctx, src, stage, limit, &report)
 	report.Method = "copy"
 	if report.CloneMode == "reflink" {
 		report.Method = "reflink"

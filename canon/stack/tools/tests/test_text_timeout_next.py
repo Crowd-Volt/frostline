@@ -116,7 +116,7 @@ class TextTimeoutNext(unittest.TestCase):
         with mock.patch.object(F, 'read_session_raw', return_value=s), mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
                 mock.patch.object(FRU, 'app_exit', side_effect=OverflowError('C int')), \
                 mock.patch.object(F, 'app_exit_scrubber', return_value=None):
-            self.assertEqual(F._record_dead_app(s, lambda **kw: updates.append(kw)), 4242)
+            self.assertEqual(F._record_dead_app(s, lambda expect=None, **kw: updates.append(kw)), 4242)
         self.assertEqual(updates, [{'app_exit': {'pid': 4242, 'read_error': 'OverflowError', 'verified': True}}])
 
     def test_a_clean_line_the_app_wrote_before_it_died_never_hides_the_real_end(self) -> None:

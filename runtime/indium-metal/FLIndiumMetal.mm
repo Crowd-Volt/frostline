@@ -25,12 +25,14 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <sys/mman.h>
 #include "fl_webgl.h"
+#include "fl_constant_list.h"
 #include <atomic>
 #include <string.h>
 #include <stdio.h>
@@ -465,25 +467,36 @@ static NSUInteger fl_data_type_size(MTLDataType t) {
         default: return 4;
     }
 }
-static NSMutableArray *fl_consts(id values) {
-    NSMutableArray *a = objc_getAssociatedObject(values, kFLConstKey);
-    if (!a) { a = [NSMutableArray array]; objc_setAssociatedObject(values, kFLConstKey, a, OBJC_ASSOCIATION_RETAIN); }
+@interface FLIConstants : NSObject { @public fl_constant_list list; } @end
+@implementation FLIConstants @end
+// the list of VALUES; the caller holds VALUES' lock
+static fl_constant_list &fl_consts(id values) {
+    FLIConstants *c = objc_getAssociatedObject(values, kFLConstKey);
+    if (!c) { c = [FLIConstants new]; objc_setAssociatedObject(values, kFLConstKey, c, OBJC_ASSOCIATION_RETAIN); }
+    return c->list;
+}
+// what is set on VALUES now: {index or NSNotFound, name or "", bytes} each
+static NSArray *fl_consts_set(id values) {
+    NSMutableArray *a = [NSMutableArray array]; if (!values) return a;
+    @synchronized (values) {
+        for (auto &c : fl_consts(values).all) [a addObject:@[@(c.index == SIZE_MAX ? NSNotFound : (NSInteger)c.index), [NSString stringWithUTF8String:c.name.c_str()] ?: @"", [NSData dataWithBytes:c.bytes.data() length:c.bytes.size()]]];
+    }
     return a;
 }
 static void (*fl_fcv_index)(id, SEL, const void *, MTLDataType, NSUInteger);
 static void (*fl_fcv_name)(id, SEL, const void *, MTLDataType, NSString *);
 static void (*fl_fcv_range)(id, SEL, const void *, MTLDataType, NSRange);
 static void fl_fcv_set_index(id self, SEL _cmd, const void *v, MTLDataType t, NSUInteger i) {
-    @synchronized (self) { [fl_consts(self) addObject:@[@(i), @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    @synchronized (self) { fl_consts(self).set(i, "", v, fl_data_type_size(t)); }
     fl_fcv_index(self, _cmd, v, t, i);
 }
 static void fl_fcv_set_name(id self, SEL _cmd, const void *v, MTLDataType t, NSString *n) {
-    @synchronized (self) { [fl_consts(self) addObject:@[@(NSNotFound), n ?: @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    @synchronized (self) { fl_consts(self).set(SIZE_MAX, n.UTF8String, v, fl_data_type_size(t)); }
     fl_fcv_name(self, _cmd, v, t, n);
 }
 static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NSRange r) {
     NSUInteger sz = fl_data_type_size(t);
-    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) [fl_consts(self) addObject:@[@(r.location + k), @"", [NSData dataWithBytes:(const uint8_t *)v + k * sz length:sz]]]; }
+    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) fl_consts(self).set(r.location + k, "", (const uint8_t *)v + k * sz, sz); }
     fl_fcv_range(self, _cmd, v, t, r);
 }
 // lab 3 v147: a copy of the values carries the recorded constants. MTLFunctionDescriptor.constantValues is a copy property, so
@@ -492,10 +505,11 @@ static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NS
 static id (*fl_fcv_copy)(id, SEL, NSZone *);
 static id fl_fcv_copy_with_zone(id self, SEL _cmd, NSZone *z) {
     id c = fl_fcv_copy(self, _cmd, z);
-    if (c && c != self) { NSArray *a = nil; @synchronized (self) { a = [objc_getAssociatedObject(self, kFLConstKey) copy]; }
-        if (a.count) @synchronized (c) { [fl_consts(c) addObjectsFromArray:a]; } }
+    if (c && c != self) { fl_constant_list a; @synchronized (self) { a = fl_consts(self); } @synchronized (c) { fl_consts(c) = a; } }
     return c;
 }
+static void (*fl_fcv_reset)(id, SEL);
+static void fl_fcv_reset_all(id self, SEL _cmd) { @synchronized (self) { fl_consts(self).reset(); } fl_fcv_reset(self, _cmd); }
 static void fl_record_constants(void) {
     Class c = [[MTLFunctionConstantValues new] class];   // the concrete class of the cluster
     FLLOG("recording function constants on %s", class_getName(c));
@@ -504,6 +518,7 @@ static void fl_record_constants(void) {
     Method d = class_getInstanceMethod(c, @selector(setConstantValues:type:withRange:)); if (d) fl_fcv_range = (void (*)(id, SEL, const void *, MTLDataType, NSRange))method_setImplementation(d, (IMP)fl_fcv_set_range);
     Method k = class_getInstanceMethod(c, @selector(copyWithZone:)); if (k) fl_fcv_copy = (id (*)(id, SEL, NSZone *))method_setImplementation(k, (IMP)fl_fcv_copy_with_zone);
     else FLLOG("function constants: %s has no copyWithZone:", class_getName(c));
+    Method e = class_getInstanceMethod(c, @selector(reset)); if (e) fl_fcv_reset = (void (*)(id, SEL))method_setImplementation(e, (IMP)fl_fcv_reset_all);
 }
 
 @interface FLILibrary : FLIObject <MTLLibrary>
@@ -648,7 +663,7 @@ static uint64_t fl_link_hash(const Indium::LinkedFunction& l, uint64_t h = 0xcbf
 }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v error:(NSError **)e {
     FLHIT();
-    NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
+    NSArray *consts = fl_consts_set(v);
     id<MTLFunction> f = nil;
     if (consts.count) {
         std::vector<Indium::FunctionConstantValue> values = fl_constant_values(consts);
@@ -2934,6 +2949,7 @@ static id<MTLDevice> fl_device(void) {
     return fl_shared;
 }
 #include "fl_qc_scope.h"   // np1 (re-land of #2242): which QuartzCore call gets this device
+#include "fl_metal_entry.h"   // the same rule where Metal has no file (iOS 27)
 static id<MTLDevice> fl_system_device(void) {
     static id<MTLDevice> sys; static dispatch_once_t once;
     dispatch_once(&once, ^{ sys = MTLCreateSystemDefaultDevice(); FLLOG("system default device: %s", sys ? [[sys description] UTF8String] : "nil"); });
@@ -3127,6 +3143,27 @@ extern "C" __attribute__((visibility("default"))) int FLIndiumMetalProvidesDevic
     if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) return fl_scope_all || fl_system_renderer(path);
     return 1;
 }
+// iOS 27: Metal is in Apple's shared cache only, and so are the frameworks that ask it; no slot is theirs to rebind. Metal's own
+// function is replaced, by the same rule (fl_metal_entry.h). Nothing happens where Metal is a file.
+static void *fl_metal_entry(void) {
+    uintptr_t lr = (uintptr_t)__builtin_return_address(0); Dl_info who = {};
+    const char *path = dladdr((void *)lr, &who) ? who.dli_fname : NULL;
+    const bool yes = fl_me_gives_device(path, lr, FLIndiumMetalProvidesDevice(path), fl_me_ours(path), fl_scope_all, fl_qc_layer_return);
+    static std::atomic<long> n{0};
+    if (++n <= 6) FLLOG("Metal's entry: %s +0x%lx: %s", path ? (strrchr(path, '/') ?: path) : "?", path ? (unsigned long)(lr - (uintptr_t)who.dli_fbase) : 0ul, yes ? "this device" : "nil");
+    return yes ? fl_MTLCreateSystemDefaultDevice() : NULL;
+}
+static void fl_metal_entry_install(void) {
+    void *entry = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice"); Dl_info m = {};
+    if (!entry || !dladdr(entry, &m) || !m.dli_fname || m.dli_saddr != entry || !strstr(m.dli_fname, "/Metal.framework/Metal")) return;
+    if (!fl_me_needed(((const struct mach_header_64 *)m.dli_fbase)->flags, access(m.dli_fname, F_OK) == 0)) return;
+    const fl_me_jump jump = fl_me_jump_to((uintptr_t)(void *)fl_metal_entry);
+    const uintptr_t page = (uintptr_t)getpagesize(), lo = (uintptr_t)entry & ~(page - 1), hi = ((uintptr_t)entry + sizeof jump + page - 1) & ~(page - 1);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC)) { FLLOG("Metal's entry: not replaced (errno %d): system frameworks get no device", errno); return; }
+    memcpy(entry, &jump, sizeof jump); sys_icache_invalidate(entry, sizeof jump);
+    if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC)) FLLOG("Metal's entry: page protection not restored (errno %d)", errno);
+    FLLOG("Metal's entry replaced (it is in the shared cache only)");
+}
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
@@ -3210,6 +3247,7 @@ __attribute__((constructor)) static void fl_init(void) {
     fl_record_constants();
     fl_renderers_init();
     _dyld_register_func_for_add_image(fl_image_added);
+    fl_metal_entry_install();
     std::string rl; for (auto &r : *fl_renderers) rl += (rl.empty() ? "" : ",") + r.substr(1, r.size() - 12);
     FLLOG("loaded (scope=%s%s%s trace=%d present=%s pool_cool=%ldf/%.0fms)", fl_scope_all ? "all" : "app", rl.empty() ? "" : "+", rl.c_str(), fl_trace, fl_present_readback ? "readback" : "linear", fl_cool_frames, fl_cool_ms);
 }

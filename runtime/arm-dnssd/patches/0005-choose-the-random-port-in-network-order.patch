@@ -1,0 +1,11 @@
+--- a/mDNSPosix/mDNSPosix.c
++++ b/mDNSPosix/mDNSPosix.c
+@@ -257,7 +257,7 @@
+ 
+                 while (times++ < 1000)
+                 {
+-                    *pport = 0xC000 + mDNSRandom(0x3FFF);
++                    *pport = htons(0xC000 + mDNSRandom(0x3FFF));    // the socket address holds it in network order
+                     if (bind(sock, (struct sockaddr *)&from, fromlen) >= 0)
+                     {
+                         src->port.NotAnInteger = *pport;

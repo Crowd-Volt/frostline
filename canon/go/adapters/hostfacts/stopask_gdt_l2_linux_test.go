@@ -175,6 +175,10 @@ func (r *gdtL2Records) ForegroundLive(ctx context.Context) (bool, error) {
 	return r.inner.ForegroundLive(ctx) //nolint:wrapcheck // the fixture passes its inner store through
 }
 
+func (r *gdtL2Records) Starting(ctx context.Context) (bool, error) {
+	return r.inner.Starting(ctx) //nolint:wrapcheck // the fixture passes its inner store through
+}
+
 func (r *gdtL2Records) DeviceUp(ctx context.Context) (bool, error) {
 	return r.inner.DeviceUp(ctx) //nolint:wrapcheck // the fixture passes its inner store through
 }

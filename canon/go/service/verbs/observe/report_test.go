@@ -154,10 +154,11 @@ func reportWorld() *oracleWorld {
 			`{"t":2,"argv":["type","my password text"],"result":{"ok":true}}` + "\n" +
 			`{"t":3,"argv":["ui-tree","--all"],"result":{"cmd":"ui-tree","nodes":[{"secure":true,"value":"hunter2"}]}}` + "\n" +
 			`{"t":4,"argv":["test","flow","a.yaml"],"result":{"ok":false,"cmd":"flow"}}` + "\n",
-		"runs/r-live/supervisor.log": "line one\ntoken=" + secretToken + "\nmail bob@corp.io from 8.8.8.8\n",
-		"runs/r-live/run-sh.log":     "app-runner started\n",
-		"runs/r-live/run/extra.log":  "extra\n",
-		"runs/r-live/shots/a.png":    "PNGA", "runs/r-live/shots/b.png": "PNGB", "runs/r-live/shots/c.png": "PNGC",
+		"runs/r-live/supervisor.log":   "line one\ntoken=" + secretToken + "\nmail bob@corp.io from 8.8.8.8\n",
+		"runs/r-live/run-sh.log":       "app-runner started\n",
+		"runs/r-live/run/extra.log":    "extra\n",
+		"runs/r-live/last-picture.png": "PNGL", // the screen an app left when it ended at its start: a bundle does not take it
+		"runs/r-live/shots/a.png":      "PNGA", "runs/r-live/shots/b.png": "PNGB", "runs/r-live/shots/c.png": "PNGC",
 		"runs/r-live/flow-1.json":   `{"step":1}`,
 		"runs/r-live/sub/crash.ips": "ips " + secretToken + "\n",
 		"launch-live":               "/", "launch-live/stderr.log": "app err " + secretToken + "\n", "launch-live/stdout.log": "app out\n",

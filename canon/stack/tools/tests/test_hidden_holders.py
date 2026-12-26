@@ -130,6 +130,23 @@ class HiddenHolders(unittest.TestCase):
                 ):
                     self.assertEqual(F._bg_processes(), {1, 21, 22}, recorded)
 
+    def test_a_quiet_start_on_bgls_is_the_kits_own_too(self) -> None:
+        """a solo up looks for leftover launches: neither the shared-cache build nor a quiet start is one. Only the build is moved
+        between CPUs"""
+        pids = {"bgcache": 11, "bgls": 12}
+        with (
+            mock.patch.object(
+                F.SS,
+                "read",
+                side_effect=lambda d: {"state": "ready", "supervisor_pid": pids[d]},
+            ),
+            mock.patch.object(F, "supervisor_alive", return_value=True),
+            mock.patch.object(F, "_descendants", side_effect=lambda p: [p]),
+            mock.patch.object(F, "launch_unit", return_value=None),
+        ):
+            self.assertEqual(F._bg_processes(), {11, 12})
+            self.assertEqual(F._bg_processes((F.BG_DEVICE,)), {11})
+
 
 if __name__ == "__main__":
     unittest.main()

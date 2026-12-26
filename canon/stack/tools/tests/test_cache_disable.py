@@ -279,8 +279,10 @@ class CacheDisable(unittest.TestCase):
             trees = [block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'view_tree_flags'),
                      block(LAUNCH, lambda n: isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'VIEW_TREES' for t in n.targets))]
             exec(compile(ast.Module(body=trees, type_ignores=[]), '<view_tree_flags>', 'exec'), helper)
+            held = [block(LAUNCH, lambda n, name=name: isinstance(n, ast.FunctionDef) and n.name == name) for name in ('flag_value', 'held_store')]
+            exec(compile(ast.Module(body=held, type_ignores=[]), '<held_store>', 'exec'), helper)
             ctx: dict[str, Any] = dict(os=os, Path=Path, json=json, time=time, secrets=secrets, stat=stat, child_env_to_file=helper['child_env_to_file'],
-                       launch_names=helper['launch_names'], view_tree_flags=helper['view_tree_flags'],
+                       launch_names=helper['launch_names'], view_tree_flags=helper['view_tree_flags'], held_store=helper['held_store'],
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
                        launch_prefix=launch_prefix,
                        args=NS(app_directory='fake.app', app_seconds=1, build_record=str(build_record),

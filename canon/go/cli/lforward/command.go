@@ -13,6 +13,9 @@ import (
 	"time"
 )
 
+// notAllowed is the kind of a Failure that a rule gave: the front calls it a permission.
+const notAllowed = "not-allowed"
+
 // Failure is a typed refusal the front prints: the error kind, what to do next, and the exit code.
 type Failure struct {
 	Kind    string
@@ -76,12 +79,12 @@ const StartTimeout = 30 * time.Second
 // the box end is listening (or why it is not). The device then reaches the address the state names.
 func Start(ctx context.Context, store Store, contextName, device string, spec Spec, launch Launch, wait time.Duration) (State, *Failure) {
 	if !Loopback(spec.To) {
-		return State{}, &Failure{Kind: "not-allowed", Code: 3,
+		return State{}, &Failure{Kind: notAllowed, Code: 3,
 			Message: spec.To + " is not on this machine's loopback: a forward carries the device to a backend you run here (localhost:PORT)",
 			Next:    "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT"}
 	}
 	if err := CheckTarget(ctx, spec.To); err != nil {
-		return State{}, &Failure{Kind: "not-allowed", Code: 3,
+		return State{}, &Failure{Kind: notAllowed, Code: 3,
 			Message: spec.To + " is another account's or the system's: a forward carries the device only to servers you run yourself " +
 				"and the ports Docker publishes",
 			Next: "frostline net forward " + strconv.Itoa(spec.Port) + " --to localhost:PORT   (a server of your own)"}
@@ -122,7 +125,11 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 				Error, Message, Next string
 			}
 			_ = json.Unmarshal(data, &info)
-			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")), Next: Clean(info.Next), Code: 1}
+			code := 1
+			if info.Error == notAllowed {
+				code = 2 // as each other command that the device's box refuses
+			}
+			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")), Next: Clean(info.Next), Code: code}
 		}
 		select {
 		case <-changed:

@@ -837,7 +837,8 @@ func cutOutcome(ctx context.Context) string {
 }
 
 // pumpClient forwards stdin, stdin_eof and cancel frames. A malformed frame or a send failure closes the core connection,
-// which cancels the call. It returns when the body or the connection is closed.
+// which cancels the call. It returns when the body or the connection is closed. A core that takes no more has ended the call: what it said
+// before, the exit code last, may still lie unread in the connection, and closing it would drop that (relay reads on to the end).
 func pumpClient(ctx context.Context, body io.Reader, conn *wire.Conn) {
 	for ctx.Err() == nil {
 		frame, err := wire.ReadFrame(body, wire.FromClient, false)
@@ -848,7 +849,9 @@ func pumpClient(ctx context.Context, body io.Reader, conn *wire.Conn) {
 			return
 		}
 		if err := conn.Send(frame); err != nil {
-			_ = conn.Close()
+			if !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) { // (a reset: it went away during this write)
+				_ = conn.Close()
+			}
 			return
 		}
 	}

@@ -168,8 +168,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   (`pins.base_layer.inventory_sha256`, `52e92045…`). It is the digest `kit_verify` already checks on every `up`, so the
   sealed import is the runtime every kit is tested with.
 - what it cannot say: which file differs, when one does (the kit has no hash of Apple's files to compare with), and anything about
-  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 289 single file-identity hashes
-  of 51 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
+  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 297 single file-identity hashes
+  of 52 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins its fingerprint too, and both kits can check and lay it down. Its libraries are no files: setup
   looks at the UUID of the library cache it brings instead. It is laid down as data, no kit starts it yet, and `setup` says so
@@ -237,8 +237,7 @@ Setup's own verify also matched all 524,052 files against the pinned manifest.
 
 The kit build's inputs file names the layer: its `runtime` key is the `RuntimeRoot` `frostline setup` made.
 `seal.py seal --inputs FILE` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
-and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` by default for `frostline up APP` launches.
-`nortbase` turns the layer off.
+and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` for every `frostline up APP` launch.
 
 The resource view never serves the layer's `private/var`: that is the simulator's per-device data area. A launch-time
 cache (`$FROSTLINE_STATE/protected/layercache`, variant `nolc` turns it off) keys the full verify and the view plan by a
@@ -257,13 +256,31 @@ additions pins (`additions.RUNTIME_PINS`) are generated from it; nothing in the 
 - `pins` (base layer manifest; additions receipts and the libobjc trampolines file) and `capabilities` (named
   behavioural differences such as `scene_regions`, each with MEASURED/INFERRED evidence and a scanner probe);
 - `status`: `partial` until the patch anchors are scanned (`runtime_anchor_scan.py verify --image ...`), then `complete`.
-  `opt-in` sits between them: the runtime pins its fingerprint and the kit carries its launch-input spec
-  (`derive/runtimes/KEY`), so `frostline setup --key KEY` sets it up and derives it beside the default runtime
-  (machine.json `runtimes.KEY`; the top level stays the default's). It is never the default.
+  `opt-in` sits between them: the runtime pins its fingerprint and the kit can make its launch inputs, so
+  `frostline setup --key VERSION` sets it up beside the default runtime (next section). It is never the default.
 
 Then add the build's full manifest (made once from a verified tree, for example a first `--import-from`) to
 `stack/setup/manifests/`. A partial runtime is set up only on request (`frostline setup --key KEY`) and is listed by
 `--status` only once installed. Validate with `python3 canon/stack/runtimes/runtime_descriptor.py validate --key KEY`.
+
+## A second iOS beside the default (`setup --key VERSION`)
+
+`frostline setup --key 27.2` sets up a runtime whose status is `opt-in`, beside the one that every install has. The version, the build and
+the setup key all name it; a name that matches none is refused with the ones the kit knows. `frostline up --runtime 27.2` starts a phone on it.
+
+- **Room.** Setup says how much disk the runtime takes before it asks for the first byte, and refuses when that is not there: for iOS 27.2
+  about 23 GB (MEASURED on ext4: 20.6 GB for Apple's files, then up to 2.1 GB for the view that a first start makes).
+- **On an installed machine** the runtime goes into the shared store, which only root writes. `setup --key` prints the one command:
+  `sudo bash /opt/frostline/install/install.sh --runtime 27.2`. This mode lays the runtime down, makes its launch inputs and shows them to
+  every account. It unpacks no kit, restarts no core, and phones that are up stay up. Beside `--runtime` only `--yes`, `--import-from`,
+  `--force`, `--no-prewarm`, `--user` and `--prefix` are taken; every other option and the default iOS are refused before anything is written.
+- **Its first start** is made by setup, as the default's is: Settings on that iOS, once a kit. It runs beside phones that are up, on
+  a device that only Frostline uses, and it is left out while less than 3.5 GB of memory is free. Without it the first `up --runtime` does that work, and later ones keep doing a part of it: `up` keeps
+  the list of iOS's own apps only from a phone without saved app data.
+- **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,
+  names the runtime that does not start yet, and gives the command.
+
+In machine.json the runtime is `runtimes.KEY`; the top level stays the default's.
 
 ## Licensing (INFERRED)
 

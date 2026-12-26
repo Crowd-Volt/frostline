@@ -37,6 +37,8 @@ export interface DeviceRow {
   /** v1: true while any browser holds the lease. Later (S3): who drives */
   driven: boolean | 'you' | 'agent' | 'other'
   needs?: Needs | null
+  /** it runs a test: its screen is sent only while somebody holds its controls, so that a page nobody looks at takes nothing from the test */
+  test?: boolean
   /** only from the dev replay server: this device replays a recorded run */
   replay?: { recorded: string | null; driver: { kind: string; title?: string; file?: string | null } | null } | null
 }
@@ -95,6 +97,14 @@ export function appName(d: Pick<DeviceRow, 'app' | 'name' | 'display'>): string 
 
 export function isAgent(d: DeviceRow): boolean {
   return !!d.agent
+}
+
+/** what stands in a phone's screen while it runs a test and the server sends nothing of it, or null when its pictures come. Once
+ *  somebody holds its controls they come to everybody who watches: so it asks whether they come (Host.isLive), not who holds it */
+export function testWords(d: Pick<DeviceRow, 'test'>, live: boolean, holds: boolean, tile: boolean): string | null {
+  if (!d.test || live) return null
+  if (holds) return 'Connecting…'
+  return tile ? 'Not shown during a test' : 'This phone runs a test, so its screen is not shown. Click to see it and use it.'
 }
 
 /** what the agent says it is, for an agent's device only: "says Claude Code 2.1 · ignite". The client names itself, so the

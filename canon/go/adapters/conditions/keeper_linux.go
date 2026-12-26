@@ -63,6 +63,8 @@ type Want struct {
 	// Scale is how many times slower than the box's the device's clocks run (up --time-scale): conditions are in the app's time.
 	Scale int  `json:"scale,omitempty"`
 	Off   bool `json:"off,omitempty"`
+	// OwnLocalhost: the device has a localhost of its own, so the relay takes it to nothing of this machine.
+	OwnLocalhost bool `json:"own_localhost,omitempty"`
 }
 
 // Now is what is in force, written by the keeper.
@@ -389,6 +391,11 @@ func (k *keeper) network(ctx context.Context) error {
 	if k.relay == nil {
 		k.relay, k.log = NewRelay(), k.newLog(uint32(os.Getuid())) //nolint:gosec // an account
 	}
+	var machine func() ([]netip.Prefix, error)
+	if k.want.OwnLocalhost {
+		machine = thisMachine
+	}
+	k.relay.Wall(machine) // once: the relay may be serving
 	if err := k.openPorts(ctx); err != nil {
 		return err
 	}

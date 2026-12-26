@@ -138,7 +138,7 @@ func unreadType(err error) *typeFailure {
 			out.message = "the session changed while type ran"
 		case ports.ReadStalled, ports.ReadTimedOut:
 			out.kind, out.class, out.next = "timeout", service.ClassTimeout, "frostline look --out PATH, then frostline wait --still --timeout 20"
-		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadRelaunching:
+		case ports.ReadFailed, ports.ReadNoSocket, ports.ReadRelaunching, ports.ReadNoTarget:
 		}
 	}
 	var typed model.CommandError
