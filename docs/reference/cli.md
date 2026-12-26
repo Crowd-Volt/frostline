@@ -660,10 +660,11 @@ Arguments
   CHANGE   grant (allowed), revoke (denied) or reset (not determined: the app asks again) One of:
            grant, revoke, reset.
   BUNDLE   the bundle id of the app that is up
-  SERVICE  the permission, or all: calendar, camera, contacts, media-library, microphone, motion,
-           notifications, photos, photos-add, reminders, siri, speech, tracking One of: all,
-           calendar, camera, contacts, media-library, microphone, motion, notifications, photos,
-           photos-add, reminders, siri, speech, tracking.
+  SERVICE  the permission, or all: calendar, camera, contacts, location, location-always,
+           media-library, microphone, motion, notifications, photos, photos-add, reminders, siri,
+           speech, tracking One of: all, calendar, camera, contacts, location, location-always,
+           media-library, microphone, motion, notifications, photos, photos-add, reminders, siri,
+           speech, tracking.
 ```
 
 #### `frostline device push`

@@ -254,7 +254,7 @@ only while it draws with Metal.
 | rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
-| grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` |
+| grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` (`location` and `location-always` too) |
 | deliver a push notification | `frostline device push com.example.myapp payload.json` |
 | open a URL or a deep link | `frostline device open-url myapp://settings` |
 | read or set the clipboard | `frostline device clipboard --set "hello"` |

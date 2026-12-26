@@ -24,8 +24,8 @@ _REGISTERED_NAMES = {
 
 PRIVACY_ACTIONS = ("grant", "revoke", "reset")
 PRIVACY_SERVICES = (
-    "all calendar camera contacts media-library microphone motion notifications photos"
-    " photos-add reminders siri speech tracking"
+    "all calendar camera contacts location location-always media-library microphone motion"
+    " notifications photos photos-add reminders siri speech tracking"
 ).split()
 NET_PROBE_HELP = """origins the probe reaches:
   public hosts the app has already reached, with no setup.

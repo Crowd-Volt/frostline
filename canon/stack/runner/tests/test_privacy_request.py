@@ -153,13 +153,15 @@ class PrivacyRequestParserTest(unittest.TestCase):
         self.assertEqual(self.parse('0~revoke a notifications~'), ['1', '0', '0', 'a', 'notifications'])
         self.assertEqual(self.parse('18446744073709551615~grant A-b.c photos-add~'),
                          ['1', '18446744073709551615', '2', 'A-b.c', 'photos-add'])
+        self.assertEqual(self.parse('1~grant a location~'), ['1', '1', '2', 'a', 'location'])
+        self.assertEqual(self.parse('2~revoke a location-always~'), ['1', '2', '0', 'a', 'location-always'])
 
     def test_everything_else_is_refused(self):
         for request in ('18446744073709551616~grant a camera~', '1~grant  a camera~', '1~grant a camera', '1~grant^a camera~',
                         '1~grant a camera ~', '1~ grant a camera~', '1~grant .a camera~', '1~grant -a camera~',
                         '1~grantgrantgrantgrant a camera~', '1~grant a cameracameracameracameracameracamera~', '1~~grant a camera~',
                         '~grant a camera~', '1~grant a camera~~', '1~grant a/b camera~', '1~grant a%n camera~', '1`~grant a camera~',
-                        '1~grant a camera`~', '-1~grant a camera~', '+1~grant a camera~', '1~GRANT a camera~', '1~grant a location~',
+                        '1~grant a camera`~', '-1~grant a camera~', '+1~grant a camera~', '1~GRANT a camera~', '1~grant a locations~',
                         '1~grant a camera~2~grant a camera~', ''):
             with self.subTest(request=request):
                 self.assertEqual(self.parse(request), ['0'])
@@ -205,6 +207,8 @@ class DisplayHostEntitlementsTest(unittest.TestCase):
             out = subprocess.run([str(exe)], capture_output=True, timeout=30, check=True).stdout
         xml, names = out.split(b'\0', 1)
         ents = plistlib.loads(xml)
+        # the app's right to the place: locationd takes it from a caller with this one (Settings has it)
+        self.assertIs(ents.pop('com.apple.locationd.authorizeapplications'), True)
         self.assertEqual(sorted(ents), ['com.apple.private.tcc.manager.access.delete', 'com.apple.private.tcc.manager.access.modify'])
         table = names.decode().split()
         self.assertEqual(len(table), 12)
