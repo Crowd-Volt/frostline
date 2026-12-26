@@ -28,6 +28,8 @@ OTHER_LICENCE_DIRS = {
     'canon/darling/tests/': {'0BSD'},
     'canon/valtools/lab3-v58/fixture/': {'MIT'},
     'canon/stack/scoreboard/fixtures/': {'CC0'},
+    'canon/go/cli/reviewflow/wrapper.js': {'MIT'},
+    'canon/go/review': {'MIT'},
 }
 # Files whose header names a third-party component's licence, not their own.
 MENTIONS = {

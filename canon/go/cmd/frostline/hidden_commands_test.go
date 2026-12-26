@@ -20,6 +20,7 @@ var earlyRoutes = map[string]string{
 	"app.unitCommand":       "the member's unit commands: see the cli/serve rows",
 	"coderun.Hidden":        "the Code Mode helpers: see the cli/coderun and codemode/brokercmd rows",
 	"each.Front":            "fan-out over devices: each child is the front again, with the caller's markers",
+	"app.reviewJob":         "a review's job and a script's review calls: see the cli/reviewflow rows",
 	"frontdocs.HelpRefusal": "`help` with an option it does not take, or with a word that means rn: the catalog's usage error (refused.Print), nothing else",
 	"refused.Print":         "frontdocs.HelpRefusal's row",
 	"frontdocs.HelpTeam":    "`help team`: prints the fixed team guide",
@@ -90,7 +91,7 @@ var earlyWords = []string{"argv", "raw", "tokens", "command", "key", "os.Args"}
 
 // earlyArgvTakers are the calls the early span may hand argv (or an element or tail of it) or a word taken from it to.
 var earlyArgvTakers = []string{
-	"session.Command", "app.forwardDaemon", "app.unitCommand", "coderun.Hidden", "each.Front", "argparse.AnswerVersion", "app.legacy",
+	"session.Command", "app.forwardDaemon", "app.unitCommand", "coderun.Hidden", "each.Front", "app.reviewJob", "argparse.AnswerVersion", "app.legacy",
 	"argparse.TakeSolo", "takeContext", "callerio.TakeDevice", "callerTokens", "frontdocs.JSONAsked", "opts.AskedJSON", "callerio.SoloServedByFront",
 	"app.refuse", "deviceProblem", "frontdocs.HelpRefusal", "slices.Equal", "app.routeContextInfo", "app.routeContexts",
 	"app.routeUpdate", "team.StrangerHelp", "frontdocs.Help", "refusal.Command", "renamed.Write", "exposesAppURL", "strings.Cut", "nextstep.Help",
@@ -112,6 +113,9 @@ var dispatchers = map[string]struct {
 	"cli/coderun/hidden_other.go":      {"Hidden", []string{"brokercmd.Run"}},
 	"codemode/brokercmd/brokercmd.go":  {"Run", []string{"jailArguments", "typecheck.Jail"}},
 	"cli/each/front.go":                {"Front", []string{"takeDevices"}},
+	"cmd/frostline/review_linux.go":    {"reviewJob", []string{"reviewflow.Hidden"}},
+	"cmd/frostline/review_other.go":    {"reviewJob", nil},
+	"cli/reviewflow/front_linux.go":    {"Hidden", []string{"Play"}},
 }
 
 // dispatcherCalls are the calls the dispatchers' bodies make, as "FILE CALL": a call no row names fails, as in the early span.
@@ -161,6 +165,10 @@ var dispatcherCalls = map[string]string{
 	"cli/each/front.go Exec":                                       "each.Front's row: each child is the front with the caller's environment",
 	"cli/each/front.go os.Environ":                                 "each.Front's row: each child is the front with the caller's environment",
 	"cli/each/front.go exitCode":                                   "each.Front's row",
+	"cmd/frostline/review_linux.go reviewflow.Hidden":              "app.reviewJob's row",
+	"cmd/frostline/review_linux.go app.reviewHost":                 "app.reviewJob's row: the streams, the front's own path and the caller's environment",
+	"cli/reviewflow/front_linux.go Call":                           "app.reviewJob's row: reads one request from stdin; each command it runs is the front again, with the caller's markers",
+	"cli/reviewflow/front_linux.go Play":                           "app.reviewJob's row: plays only a folder in the caller's own state (TestPlayTakesNoOtherFolder); each command is the front with the caller's markers",
 }
 
 // textCalls only measure, print or shape text: a dispatcher may call them with no row.
@@ -209,6 +217,7 @@ var hiddenCommands = map[string]string{
 	"cli/coderun/hidden_linux.go SandboxCheckCommand": "starts the contained worker once as the caller with one fixed script that makes no device call, keeps no journal row and reads nothing of argv (doctor's row)",
 	"codemode/brokercmd/brokercmd.go JailCommand":     "runs only the check's own compiler and folders (TestJailRunsNoProgramItIsNamed)",
 	"cli/each/front.go Command":                       "each.Front's row",
+	"cli/reviewflow/front_linux.go Command":           "app.reviewJob's row",
 	`cli/each/front.go tokens[0] "run"`:               "each.Front's row: `run` on two or more devices",
 }
 

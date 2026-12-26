@@ -357,6 +357,27 @@ frostline matrix --app MyApp.app --flow home.yaml --appearances light,dark --loc
 
 ## Review a change
 
+**Ask what a change did.** `review` plays the same steps on the old and the new build and sorts what differs: what you asked for,
+what is a surprise, what only moved, what got slower. Each difference comes with the pictures of both sides, and the answer names
+both builds and keeps the recordings it was read from. It also sees a crash, an error, a tap that does nothing, a movement that
+changed and a picture that flashes by.
+
+```sh
+frostline review MyAppOld MyApp --flow buy.yaml --meant "Pay"
+```
+
+An agent asks the same in a script: `review.flow("Buy", {before: "MyAppOld", after: "MyApp", meant: ["Pay"]}, (d) => { ... })`, or
+`review.compare(a, b)` for two recordings it made itself.
+
+Whoever gets the folder can see for themselves whether it is true: `--check` makes the answer again from its recordings, without a
+phone, and compares the two builds' files with those the phones ran.
+
+```sh
+frostline review --check answer/ old/MyApp.app new/MyApp.app
+```
+
+Limit: it knows only the screens the steps come by.
+
 **Compare two builds.** Frostline runs one flow on both and reports what changed, step by step. The old build runs twice, so
 that its own noise is left out.
 

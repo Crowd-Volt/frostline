@@ -134,6 +134,7 @@
   "connect",
   "_connect",
   "compare",
+  "review",
   "agent-device",
   "_device-hub",
   "appium",

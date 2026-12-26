@@ -25,7 +25,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **CLI only:** `artifacts save`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
-To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar` (`source: "native"` is `--source native`), `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two carry more than their name:
+To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar` (`source: "native"` is `--source native`), `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two need more:
 
 - `d.wait`: `d.wait("Home")`, `d.wait({label: "Spinner", gone: true})`, `d.wait({still: true})`, `d.wait({ms: 500})` (app time; refused past the run's end), `d.wait(() => cond, {timeout, every})` for a condition you compute (`.value`: first truthy result; timeout error's `last`: final one), `d.wait({for: "quiet"})` (a box condition).
 - `key back` (`d.key("back")`) presses the nav bar's back button, else the edge swipe; `d.key("escape")` closes a sheet.
@@ -37,10 +37,11 @@ Examples: `frostline status`, `frostline tap "Settings"`, `frostline up "Ice Cub
 
 ## The loop
 
-1. Add each build (`frostline app add PATH`, MCP: `app`), `frostline down` if a device is up, then `frostline up APP`.
-2. Reach the screen with a flow (`frostline test flow PATH`) or a script. Save repeatable paths as Maestro YAML, ending in an assertion (example: `frostline help loop`).
+1. Add each build (`frostline app add PATH`, MCP: `app`), `frostline down` if a device is up, `frostline up APP`.
+2. Reach the screen with a flow (`frostline test flow PATH`) or a script. Save paths as Maestro YAML, ending in an assertion (`frostline help loop`).
 3. Act and check in one call: `d.tap("Open", {expect: {visible: "Details"}})`.
-4. See what changed with `d.look({diff: true})`; repeat from the screen you now see.
+4. See what changed: `d.look({diff: true})`.
+5. What else changed: `frostline review OLD NEW --flow FILE --meant "Open"` (`review.flow` in a script). Mend surprises or report them.
 
 ```sh
 frostline tap "Open" --expect-visible "Details"
@@ -48,7 +49,7 @@ frostline tap "Open" --expect-visible "Details"
 
 ## A saved check
 
-Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI on the box with `frostline run checks/sign-in.ts`. The app is already running, and the check ends in an assertion:
+Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI on the box with `frostline run checks/sign-in.ts`. The app is running already; end in an assertion:
 
 ```ts
 // checks/sign-in.ts: starts on the phone number screen.
@@ -65,13 +66,13 @@ Teammate and laptop setup: `frostline help team`.
 
 ## State, network, React Native
 
-Stop the app before `frostline state save NAME --app APP` or `state restore NAME` (`d.state.save`, `d.state.restore`); restore before launch to skip login. `d.fork()` (`frostline --device A fork B`) starts B with A's app data of now. Photos, contacts and other files go in with `frostline state push` (`frostline help media`).
-React Native cells often have no label of their own: tap them by point, `d.tap(x, y)`. For a cell's frame, take a labelled text inside it (`labels[i].frame` of `d.look()` is `[x, y, w, h]` in points), read it off `d.look({image: true})` (one pixel is one point), or find the view in `frostline look --raw --json` (`cls`, frame `f`). App text often has no-break spaces: match it with `contains` or a regex.
+Stop the app before `frostline state save NAME --app APP` or `state restore NAME` (`d.state.save`, `d.state.restore`); restore before launch to skip login. `d.fork()` (`frostline --device A fork B`) starts B with A's app data of now. Photos, contacts and files go in with `frostline state push` (`frostline help media`).
+React Native cells often have no label of their own: tap by point, `d.tap(x, y)`. For a cell's frame, take a labelled text inside it (`labels[i].frame` of `d.look()` is `[x, y, w, h]` in points), read it off `d.look({image: true})` (one pixel is one point), or find the view in `frostline look --raw --json` (`cls`, frame `f`). App text often has no-break spaces: match with `contains` or a regex.
 In an Expo project, plain `frostline rn up` opens it in Expo Go, with no build.
 For a development build, `frostline rn up MyApp --port 8081 --forward 3000 --wait-for Home` where Metro runs, or with no shell the MCP tool `rn({action: "up", app: "MyApp", port: 8081, forward: [3000], waitFor: "Home"})`. `--forward` ports are backends on your machine; `frostline net status` (`d.net.status()`) gives the address the app uses for them (read it before you start Metro). Start Metro first. Forwards stay until `rn down`.
 Any other backend: `net forward PORT` where it runs, with your server's own port (MCP tool `net({action: "forward", port: 3000})`; no `d.net.forward` in scripts; `--end` or `end: true` stops it). Probe from the device with `frostline net probe URL` or `d.net.probe`.
 
 ## When something breaks
 
-`frostline autopsy` summarizes a failure, `frostline logs` has detail (React Native's `console.log`: `d.logs().console`), `frostline doctor` diagnoses launch and host problems. File a bug with `frostline report --out /tmp` and the reproduction steps.
+`frostline autopsy` summarizes a failure, `frostline logs` has detail (React Native's `console.log`: `d.logs().console`), `frostline doctor` checks launch and host. File a bug with `frostline report --out /tmp` and the steps.
 A device's host CPU and memory are in its unit, `unit` in `frostline status --json`.

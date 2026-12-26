@@ -26,6 +26,7 @@ var deviceStarts = map[string]string{ //nolint:gochecknoglobals // the rule's ta
 	"service/verbs/observe/safari.go Switch":         "TestSafariHasTheLocalhostOfTheAppItReplaces",
 	"cli/agentdevice/commands.go cmdOpen":            "",
 	"cli/compare/run.go launch":                      "",
+	"cli/reviewflow/phone_linux.go open":             "",
 	"cli/rn/session.go hold":                         "",
 	"cli/suite/run.go bringUp":                       "",
 }

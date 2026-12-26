@@ -385,6 +385,8 @@ var jsonState = map[string]int{
 	// writers move into one artifacts adapter. The autopsy engine writes nothing (it only reads a run), so this is not its entry.
 	"service/verbs/observe/report_collect.go": 5,
 	"service/verbs/observe/expect.go":         1,
+	// No state: the parts of a recording's archive, drawn in memory for the tests of a review.
+	"review/reviewtest/reviewtest.go": 2,
 }
 
 func TestNoJSONStateOutsideArtifactsRuntimeAndClients(t *testing.T) {

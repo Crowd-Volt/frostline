@@ -22,7 +22,7 @@ var frontFiles = []string{
 	"cli/agentdevice/group.go", "cli/compare/run.go", "cli/each/each.go", "cli/selfcall/selfcall.go", "cli/suite/run.go", "cli/machine/machine.go", "cli/remote/update.go", "cli/remote/ssh.go", "cli/rn/cli.go", "cli/rn/command.go", "cli/rn/expo.go", "cli/rn/forward.go", "cli/rn/forward_refusal.go",
 	"cli/rn/push.go", "cli/rn/session.go", "cli/serve/forwardbroker.go", "cli/serve/forwardpipe.go", "cli/serve/mcpbroker.go", "cli/serve/mcppipe.go",
 	"cmd/frostline/compare.go", "cmd/frostline/forward_context.go", "cmd/frostline/mcp.go", "cmd/frostline/rn.go", "session/keeper.go",
-	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go", "cli/lforward/processes.go",
+	"codemode/takes/analyze.go", "cli/coderun/invoke.go", "codemode/run/broker_group_linux.go", "cli/lforward/processes.go", "cli/reviewflow/phone_linux.go",
 }
 
 // hostPrograms are the other files that start a process, each with what it starts: never a Frostline command line.
@@ -38,6 +38,7 @@ var hostPrograms = map[string]string{
 	"cli/local/ended.go":                     "systemctl",
 	"cli/view/units_linux.go":                "systemctl and systemd-run: the account's own user manager, for the view's unit",
 	"cli/rn/proxy_peer.go":                   "systemctl",
+	"cli/reviewflow/front_linux.go":          "systemd-run and systemctl --user: the unit of a review's own job, which is this front again (`_review FOLDER`)",
 	"adapters/hostfacts/fork_linux.go":       "systemctl (show FreezerState)",
 	"adapters/conditions/host_linux.go":      "systemd-run: the unit of a device's conditions keeper",
 	"adapters/conditions/keeper_linux.go":    "systemctl --user (is-active; set-property of a device unit's CPUQuota)",
@@ -57,6 +58,7 @@ var frontOnly = map[string]string{
 	"version":         "the front's own",
 	"_forward-daemon": "the front's own detached child",
 	"_dispatch":       "the front's own pass-through",
+	"_review":         "the front's own: the process of a review's job",
 }
 
 // notCommands are lists in those files that read like a command line and are none: file and the first two words.

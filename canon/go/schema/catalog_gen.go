@@ -1799,6 +1799,7 @@ var operationWords = map[string]bool{
 	"record":          true,
 	"relaunch":        true,
 	"report":          true,
+	"review":          true,
 	"run":             true,
 	"scene":           true,
 	"serve":           true,
