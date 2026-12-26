@@ -125,8 +125,9 @@ func cutAfterLast(s, sep string) (before string, after string, found bool) {
 	return "", s, false
 }
 
-func isSafariWebKit(session *ports.URLSession) bool {
-	return session.BundleID == safariBundle && slices.Contains(strings.Split(session.Variant, "+"), "webkit")
+// loadsPages says that the app is Safari, started so that it loads web pages.
+func loadsPages(session *ports.URLSession) bool {
+	return session.BundleID == safariBundle && session.WebPages
 }
 
 // waitSeconds is --wait as host seconds, refused before anything is opened when it is not 0.1 to 20 s of app time.
@@ -217,7 +218,7 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	if scheme == "" {
 		return r.failed(fail("usage", "Use a URL with a scheme and no literal whitespace (at most 4096 bytes).").With("delivered", encode(false))), nil
 	}
-	if !slices.Contains(session.Schemes, scheme) && (!web || !isSafariWebKit(session)) {
+	if !slices.Contains(session.Schemes, scheme) && (!web || !loadsPages(session)) {
 		return r.failed(fail("usage", "The installed app does not register this URL scheme.").With("url_schemes", encode(session.Schemes)).With("delivered", encode(false))), nil
 	}
 	returned, f := inFront(ctx, r.clock, device)
@@ -399,7 +400,7 @@ func inFront(ctx context.Context, clock Clock, device ports.URLDevice) (returned
 func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device ports.URLDevice, session *ports.URLSession, url string) (ports.URLDevice, *ports.URLSession, *service.Failure) {
 	safari := session.BundleID == safariBundle
 	switch {
-	case safari && isSafariWebKit(session):
+	case loadsPages(session):
 		return device, session, nil
 	case !safari && slices.Contains(session.Schemes, observe.LinkScheme(url)):
 		return device, session, nil
