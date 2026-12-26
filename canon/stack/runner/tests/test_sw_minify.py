@@ -9,6 +9,7 @@ swap the table only when every pinned entry matches.
 from pathlib import Path
 import os
 import platform
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,7 +49,7 @@ FIXTURE = r'''
 #define DH_CACHE_TEXT(id, install, expr, off, len) _Static_assert((expr) == (off), "pin " id)
 struct dh_img { char why[8]; };
 static uintptr_t *fake_table;
-static int dh_img_for(struct dh_img *im, const void *base) { (void)im; (void)base; return 0; }
+static int dh_img_row(struct dh_img *im, const void *base, const char *runtime) { (void)im; (void)base; (void)runtime; return 0; }
 static void *dh_img_addr(const struct dh_img *im, uint64_t rel, size_t len) { (void)im; (void)rel; (void)len; return fake_table; }
 static int dh_code_write(uintptr_t at, const void *code, size_t len) { memcpy((void *)at, code, len); return 0; }
 #include "sw_minify.h"
@@ -96,17 +97,20 @@ static int span(int argc, char **argv) {
 }
 
 /* install MODE: a fake QuartzCore image (header + LC_UUID) and table; prints rc, then whether the table was swapped */
-static int install(const char *mode) {
-    static unsigned char image[4096];
+static int install(const char *mode, const char *build) {
+    static unsigned char image[4096]; int fake_build = -1;
+    for (unsigned i = 0; i < sizeof cvmin_targets / sizeof *cvmin_targets; i++)
+        if (!strcmp(cvmin_targets[i].runtime, build) && !strcmp(fl_anchor_cvmin_table[i].runtime, build)) fake_build = (int)i;
+    if (fake_build < 0) return 2;
     uint32_t h[8] = {0xfeedfacfu, 0, 0, 0, 1, 24}, lc[2] = {0x1b, 24};
     memcpy(image, h, sizeof h); memcpy(image + 32, lc, sizeof lc);
-    memcpy(image + 40, fl_anchor_cvmin_table[0].uuid, 16);
+    memcpy(image + 40, fl_anchor_cvmin_table[fake_build].uuid, 16);
     if (!strcmp(mode, "uuid")) image[40] ^= 1;
     size_t page = (size_t)getpagesize(), bytes = CVMIN_FORMATS * 16 * sizeof(uintptr_t);
     fake_table = mmap(0, (bytes / page + 2) * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     for (int i = 0; i < CVMIN_FORMATS * 16; i++) fake_table[i] = 0x1000 + (uintptr_t)i;
     for (int r = 0; r < CVMIN_ROWS; r++)
-        for (int i = 0; i < 16; i++) fake_table[cvmin_format[r] * 16 + i] = (uintptr_t)image + cvmin_target[r][i];
+        for (int i = 0; i < 16; i++) fake_table[cvmin_format[r] * 16 + i] = (uintptr_t)image + cvmin_targets[fake_build].at[r][i];
     if (!strcmp(mode, "entry")) fake_table[cvmin_format[CVMIN_ROWS - 1] * 16 + 15] += 4;   /* the last one checked */
     static uintptr_t was[CVMIN_FORMATS * 16]; memcpy(was, fake_table, bytes);
     int rc = cvmin_install(image), swapped = 0, other = 0, kept = 0;
@@ -148,7 +152,7 @@ static int cases(const char *mode) {
 
 int main(int argc, char **argv) {
     if (argc > 2 && !strcmp(argv[1], "cases")) return cases(argv[2]);
-    if (argc > 2 && !strcmp(argv[1], "install")) return install(argv[2]);
+    if (argc > 3 && !strcmp(argv[1], "install")) return install(argv[2], argv[3]);
     if (argc > 9 && !strcmp(argv[1], "span")) return span(argc - 2, argv + 2);
     return 2;
 }
@@ -271,16 +275,26 @@ class SwMinifyTest(unittest.TestCase):
         self.assertEqual(calls, 4)
 
     def test_table_swap_needs_every_pinned_entry(self):
-        def install(mode):
-            run = subprocess.run([str(self.exe), 'install', mode], capture_output=True, text=True, timeout=60)
+        def install(mode, build):
+            run = subprocess.run([str(self.exe), 'install', mode, build], capture_output=True, text=True, timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
             return [int(v) for v in run.stdout.split()]
-        rc, swapped, kept, other, entries = install('match')
-        self.assertEqual((rc, swapped, kept, other), (0, entries, entries, 0))
-        for mode in ('entry', 'uuid'):
-            rc, swapped, _, other, _ = install(mode)
-            self.assertNotEqual(rc, 0, mode)
-            self.assertEqual((swapped, other), (0, 0), mode)
+        for build in ('ios-26.5-23F77', 'ios-27.2-24B8117'):
+            with self.subTest(build=build):
+                rc, swapped, kept, other, entries = install('match', build)
+                self.assertEqual((rc, swapped, kept, other), (0, entries, entries, 0))
+                for mode in ('entry', 'uuid'):
+                    rc, swapped, _, other, _ = install(mode, build)
+                    self.assertNotEqual(rc, 0, mode)
+                    self.assertEqual((swapped, other), (0, 0), mode)
+
+    def test_every_build_with_a_table_has_its_samplers(self):
+        text = HEADER.read_text()
+        table = text.split('fl_anchor_cvmin_table[] ', 1)[1].split('\n};', 1)[0]
+        samplers = text.split('} cvmin_targets[] = {', 1)[1].split('\n};', 1)[0]
+        builds = re.findall(r'\{"(ios-[^"]+)"', table)
+        self.assertEqual(builds, re.findall(r'\{"(ios-[^"]+)"', samplers))
+        self.assertGreater(len(builds), 1)
 
     def cases(self, mode, **env):
         """[rc, cases 1 / 27 / 28 / 29 / 44, whether every other case is unchanged], and what the install said"""

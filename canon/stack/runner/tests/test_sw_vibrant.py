@@ -64,7 +64,7 @@ FIXTURE = r'''
 #define DH_CACHE_TEXT(id, install, expr, off, len) _Static_assert((expr) == (off), "pin " id)
 #define DH_CACHE_ISLAND(id, install, expr, size, site, ...) _Static_assert((expr) == (site), "island " id)
 struct dh_img { char why[8]; };
-static int dh_img_for(struct dh_img *im, const void *base) { (void)im; (void)base; return 0; }
+static int dh_img_row(struct dh_img *im, const void *base, const char *runtime) { (void)im; (void)base; (void)runtime; return 0; }
 static void *dh_img_addr(const struct dh_img *im, uint64_t rel, size_t len) { (void)im; (void)rel; (void)len; return 0; }
 static int dh_code_write(uintptr_t at, const void *code, size_t len) { memcpy((void *)at, code, len); return 0; }
 static unsigned char island_mem[4096] __attribute__((aligned(16)));

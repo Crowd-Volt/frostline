@@ -114,6 +114,10 @@ int main(int argc, char **argv) {
     struct dh_img im;
     int rc = dh_img_open(&im, region, PATH);
     printf("open rc=%d cached=%d why=%s\n", rc, im.cached, im.why);
+    /* the same image asked for by a patch's row: of an iOS 27, which has no file, and of 26.5 */
+    struct dh_img r27, r26; int c27 = dh_img_row(&r27, region, "ios-27.2-24B8117"), c26 = dh_img_row(&r26, region, "ios-26.5-23F77");
+    printf("row27 rc=%d at=%+ld why=%s\n", c27, c27 ? 0L : (long)(dh_img_addr(&r27, 10 * PG + 0x10, 8) - R), r27.why);
+    printf("row26 rc=%d at=%+ld why=%s\n", c26, c26 ? 0L : (long)(dh_img_addr(&r26, uncached ? 10 * PG + 0x10 : 0x3010, 8) - R), r26.why);
     if (rc) return 0;
     printf("text 0x500 -> %+ld\n", (long)(dh_img_addr(&im, 0x500, 8) - R));
     printf("data 0x3010 -> %+ld\n", (long)(dh_img_addr(&im, 0x3010, 8) - R));
@@ -288,6 +292,19 @@ class DhImage(unittest.TestCase):
         self.assertEqual(out['open'], 'rc=0 cached=0 why=')
         page = os.sysconf('SC_PAGE_SIZE')
         self.assertEqual(out['data2'], '%+d' % (10 * page + 0x10))   # the loaded layout is the layout
+
+    def test_a_row_of_ios_27_is_an_offset_in_the_cache_and_asks_for_no_file(self):
+        there = 'rc=0 at=%+d why=' % (10 * os.sysconf('SC_PAGE_SIZE') + 0x10)
+        for mode in ('ok', 'nofile', 'moved', 'uuid'):   # whatever lies at the library's path: iOS 27 has nothing there
+            self.assertEqual(self.run_mode(mode)['row27'], there, mode)
+        self.assertEqual(self.run_mode('uncached')['row27'], 'rc=-1 at=+0 why=not from the shared cache')
+
+    def test_a_row_of_26_5_is_still_checked_against_the_file(self):
+        there = 'rc=0 at=%+d why=' % (10 * os.sysconf('SC_PAGE_SIZE') + 0x10)
+        self.assertEqual(self.run_mode('ok')['row26'], there)
+        self.assertEqual(self.run_mode('uncached')['row26'], there)
+        for mode in ('moved', 'uuid', 'nofile'):
+            self.assertTrue(self.run_mode(mode)['row26'].startswith('rc=-1 '), mode)
 
 
 if __name__ == '__main__':

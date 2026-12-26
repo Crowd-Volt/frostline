@@ -663,8 +663,8 @@
     "digest": "c26125a9f6267b45c82dd5a57caf13327018b5a0019d005c306a16e9c2335939"
    },
    "version": {
-    "count": 2,
-    "digest": "c357bc956b39a7ba715ee01fad681714c947a628012b824ad77da23c2565630d"
+    "count": 3,
+    "digest": "b2ac09a7e13b804971f7e99351d5a7f840c6c91663fd9a573449680572f6a63b"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {
@@ -709,12 +709,12 @@
   },
   "runtime/arm-genuine-ca/sw_minify.h": {
    "offset": {
-    "count": 23,
-    "digest": "922e0c0f4a8ae748a0011febd87e869e0bd3f4e4404efe6fa5fee068367685c1"
+    "count": 33,
+    "digest": "db4fd04edb6a49a6c4fc02a2b1c2bdb40fb873b43a0ea1bb8e893eb57973ee2e"
    },
    "version": {
     "count": 2,
-    "digest": "c6c5a77de505a793e3aa6216085e73479e9979ea9b57ca07f9a3771c3927c075"
+    "digest": "37f6f4cb4729e22a1d69520d8180e8ecca36b5c7253e2230cd4408b2413b5089"
    }
   },
   "runtime/arm-genuine-ca/sw_opacity_pair.h": {
