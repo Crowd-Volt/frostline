@@ -22,6 +22,7 @@ from types import ModuleType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import frostline_cliux as CU
+import frostline_errors as ERR
 from frostline_config import Config
 
 if TYPE_CHECKING:
@@ -126,11 +127,14 @@ def connect_host():
     return socket.gethostname()
 
 
-def runtime_layer(cfg):
+def runtime_layer(cfg, runtime: str | None = None):
+    """The sealed files of the default runtime, or of the one this state derived beside it under the setup key RUNTIME; never another's."""
     try:
         m = json.loads((cfg.state / 'machine.json').read_text())
-        return Path(m['runtime_base']['path'])
+        return Path((m['runtimes'][runtime] if runtime else m)['runtime_base']['path'])
     except (OSError, ValueError, KeyError):
+        if runtime:
+            return None
         try:
             key = _runtimes().default_setup_key()
         except SystemExit:
@@ -233,25 +237,25 @@ def norm(s):
     return re.sub(r'[^0-9a-z]+', '', s.casefold())
 
 
-def resolve_app(cfg, name, *, check_path=None):
+def resolve_app(cfg, name, *, check_path=None, runtime: str | None = None):
     """Resolve a literal .app or a registry name. Check filesystem results at the point they are selected."""
     p = Path(name).expanduser()
     if p.suffix == '.app' and p.is_dir():
         path = str(p.resolve())
         return check_path(path) if check_path is not None else path
-    return resolve_registry_app(cfg, name)
+    return resolve_registry_app(cfg, name, runtime)
 
 
-def resolve_registry_app(cfg, name):
+def resolve_registry_app(cfg, name, runtime: str | None = None):
     """NAME among what the registry itself holds for this caller, never a path on disk: the runtime's Settings app, the caller's own apps,
     the shared ones, an exact OWNER/NAME. A result of this function is the registry's answer for the caller; any other path resolve_app
-    returns came from the file system."""
+    returns came from the file system. RUNTIME is the setup key of an iOS runtime other than the default: then its own Settings app."""
     system_app = {
         'settings': SETTINGS_APP, 'preferences': SETTINGS_APP, 'iossettings': SETTINGS_APP,
         'safari': SAFARI_APP,
     }.get(norm(name))
     if system_app is not None:
-        layer = runtime_layer(cfg)
+        layer = runtime_layer(cfg, runtime)
         if layer and (layer / 'RuntimeRoot' / system_app / 'Info.plist').is_file():
             return str(layer / 'RuntimeRoot' / system_app)
         return None
@@ -356,7 +360,6 @@ RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 # recipe is read without them, and the next `up` writes it back without them. Go's lifecycle.DiagnosticWords and
 # DiagnosticPrefixes are the same; test_dj_launch_recipe classifies every runner token as one of these or a setting.
 DIAGNOSTIC_TOKENS = frozenset({
-    'frameprobe',   # lab 4 L4-0077/0078 probe
     'pacediag', 'diagverbs',   # diagnostic modes (pacing, verbs)
     'fullrecord',   # the full run record (L4-0129)
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
@@ -375,16 +378,16 @@ DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.', 'runtime.')
 # one; the runner can only run the default anyway. Go's lifecycle.RetiredWords is the same; a token taken out of the runner
 # joins it.
 RETIRED_TOKENS = frozenset({'admitfull', 'alertdeny', 'audio', 'audiowav', 'axswitch', 'car', 'cfprefsd', 'commitprobe',
-    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'glassoff', 'idonly',
-    'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes', 'monpng', 'noassistant',
-    'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls', 'nodemand', 'nodevenv',
-    'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord', 'nofileprovider', 'nofill',
-    'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs', 'nolocation', 'nolsappstore',
-    'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd', 'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm',
-    'nopwpasted', 'nosdfmemo', 'nosearchd', 'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool',
-    'notls', 'notrustd', 'nouikitmark', 'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100',
-    'period2000', 'photos', 'pwlsd', 'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial',
-    'ukmarkonly'})
+    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'frameprobe',
+    'glassoff', 'idonly', 'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes',
+    'monpng', 'noassistant', 'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls',
+    'nodemand', 'nodevenv', 'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord',
+    'nofileprovider', 'nofill', 'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs',
+    'nol3v25', 'nolocation', 'nolsappstore', 'nolsd', 'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd',
+    'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm', 'nopwpasted', 'nortbase', 'nosdfmemo', 'nosearchd',
+    'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool', 'notls', 'notrustd', 'nouikitmark',
+    'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100', 'period2000', 'photos', 'pwlsd',
+    'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial', 'ukmarkonly'})
 # and a retired token form: scr<NN>, the scene corner radius in points (no caller since #2769; the radius is the device
 # profile's). Go's lifecycle.RetiredPattern is the same.
 RETIRED_PATTERN = re.compile(r'scr[0-9]+')
@@ -806,7 +809,7 @@ def overview(ui, cfg, read_session):
     elif not apps:
         steps = [('frostline app add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
     else:
-        steps = [('frostline up %s' % (apps[0]['name'] if ' ' not in apps[0]['name'] else json.dumps(apps[0]['name'])), 'launch an app'),
+        steps = [(f"frostline up {ERR.shell_word(apps[0]['name'])}", 'launch an app'),
                  ('frostline look --out PATH', 'save what is on screen'), ('frostline tap "Settings"', 'tap by label')]
     w = max(len(c) for c, _ in steps)
     lines += ['  %s  %s' % (ui.c('1', c.ljust(w)), _dim(ui, d)) for c, d in steps]

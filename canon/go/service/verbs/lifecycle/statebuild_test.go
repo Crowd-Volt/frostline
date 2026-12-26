@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -30,6 +31,14 @@ func filedAs(bundle string, at int64) *fakeStore {
 			Release: func() { s.let = append(s.let, "filed-now") }}}
 	}
 	return s
+}
+
+func (s *fakeStore) CopyRuns(dir, _, runtime, start string) *ports.AppError {
+	refusal := s.CheckRuns(dir, runtime)
+	if refusal != nil {
+		refusal.Next = start + " --runtime " + s.needs[dir]
+	}
+	return refusal
 }
 
 // buildWorld is a stateWorld whose run ran on mine, with the signature sigThen, and a registry.
@@ -119,6 +128,33 @@ func TestUpStateRefusesAnotherAppUnderTheRunsName(t *testing.T) {
 	}
 }
 
+// The run was on a later iOS, and another app has its name by now: its own copy is asked which iOS it needs before anything starts.
+func TestUpStateAsksWhichIOSTheRunsCopyNeeds(t *testing.T) {
+	for words, boots := range map[string]bool{"": false, `,"runtime":"26.5"`: false, `,"runtime":"99.0"`: true} {
+		store := filedAs("dev.test.other", 1)
+		store.copies, store.needs = map[string]string{mine.Copy: mine.Receipt}, map[string]string{mine.Copy: later}
+		w, h := buildWorld(t, store)
+		w.screens["mia-3"] = &fakeScreen{labels: []string{"Trail running shoes"}}
+		h.Runtimes, h.Types = kitRuntimes, kitTypes
+		booted := false
+		h.Runtime = &stateBoot{Runtime: &fake.Runtime{}, boot: func(spec *ports.BootSpec) {
+			if booted = true; deref(spec.Runtime) != later {
+				t.Errorf("started on %q", deref(spec.Runtime))
+			}
+			w.put("mia-3", rec("fresh", map[string]any{"device": "mia-3", "app": appOf(mine.Bundle, sigThen)}))
+		}}
+		var out bytes.Buffer
+		_, reply := stateCall(t, h, "mia-3", `{"state":"0123456789ab:success"`+words+`}`, func(c *service.Request) { c.Stdout = io.MultiWriter(c.Stdout, &out) })
+		if booted != boots || (reply.Err == nil) != boots || !slices.Contains(store.let, mine.Copy) {
+			t.Fatalf("%s: started %v, let go %v, %+v", words, booted, store.let, reply.Err)
+		}
+		if next := `"frostline --device mia-3 up --state 0123456789ab:success --runtime ` + later + `"`; !boots &&
+			(reply.Err.Message != mine.Copy+" needs "+later || !strings.Contains(out.String(), next)) {
+			t.Fatalf("%s: %s", words, out.String())
+		}
+	}
+}
+
 // A device that runs already keeps its app: one that runs another app is refused, one that runs another build of it is told.
 func TestUpStateOnARunningDeviceGoesByItsApp(t *testing.T) {
 	w, h := buildWorld(t, filedAs(mine.Bundle, 1))
@@ -200,11 +236,14 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 		want             string // reached.newer_build
 		variant          string // what the device was started with
 		started, dropped bool   // the new build was started; the flow is run without its own launch
+		script           bool   // a script's call
 	}{
 		"built again":                     {flow: parityFlow, filed: mine.Bundle, sig: sigNow, started: true, dropped: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"a launch with words of its own":  {flow: cleared, filed: mine.Bundle, sig: sigNow, started: true, want: "mia-1 ran build aaaaaaaaaaaa of Runner; started bbbbbbbbbbbb, which is filed now"},
 		"the flow starts nothing":         {flow: noLaunch, filed: mine.Bundle, sig: sigNow, want: runs + "; to start that one: frostline --device mia-1 down, then this up again"},
 		"the same with --dev":             {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "instantnav+device", want: runs + "; to start that one: frostline --device mia-1 relaunch --app Runner"},
+		"a script, on one with --dev":     {flow: noLaunch, filed: mine.Bundle, sig: sigNow, variant: "device", script: true, want: runs + "; to start that one: d.down(), then this up again"},
+		"a script, no device host":        {flow: parityFlow, filed: mine.Bundle, sig: sigNow, script: true, refuses: "no device host", class: "usage", want: runs + "; a device takes a new build while it is up only when it was started with --dev; to start that one: d.down(), then this up again"},
 		"the flow starts another app":     {flow: other, filed: mine.Bundle, sig: sigNow, variant: "services", want: runs + "; to start that one: frostline --device mia-1 relaunch --app Runner"},
 		"the device cannot be given it":   {flow: parityFlow, filed: mine.Bundle, sig: sigNow, refuses: "no device host", class: "usage", want: runs + "; a device takes a new build while it is up only when it was started with --dev; to start that one: frostline --device mia-1 down, then this up again"},
 		"the build cannot be read":        {flow: parityFlow, filed: mine.Bundle, sig: sigNow, variant: "device", refuses: "no executable", class: "usage", want: runs + ", which this device cannot be given (no executable); to start that one: frostline --device mia-1 down, then this up again"},
@@ -244,7 +283,7 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 				return fake.ReportOf(`{"ok":true}`), nil
 			}}}
 			h.State.Relaunch, h.State.DecodeRelaunch = relaunch.Handle, w.up().State.DecodeRelaunch
-			answer, reply := stateCall(t, h, "mia-1", `{"state":"0123456789ab:success"}`, nil)
+			answer, reply := stateCall(t, h, "mia-1", `{"state":"0123456789ab:success"}`, func(c *service.Request) { c.RunOwnerOnly = tc.script })
 			if tc.class == "launch-failed" {
 				if reply.Err == nil || reply.Err.Message != tc.want || w.engine.got != nil || len(store.let) != 1 {
 					t.Fatalf("%+v, let go %v", reply.Err, store.let)
@@ -258,13 +297,19 @@ func TestUpStateGivesARunningDeviceTheBuildThatIsFiledNow(t *testing.T) {
 			if str(r, "newer_build") != tc.want || started != tc.started {
 				t.Fatalf("started %v, reached %v", started, r)
 			}
+			known := tc.filed == mine.Bundle && tc.sig != ""
+			on := map[bool]string{true: tc.sig, false: sigThen}[tc.started]
+			if got, _ := answer["build"].(map[string]any); (got != nil) != known ||
+				known && (got["runs"] != on || got["filed"] != tc.sig || got["same"] != (on == tc.sig)) {
+				t.Fatalf("build %v", got)
+			}
 			if (str(r, "other_build") != "") != tc.started {
 				t.Fatalf("the run's build: %v", r)
 			}
 			if ran := tarFile(t, []byte(w.engine.tree), "states.yaml"); strings.Contains(ran, "- launchApp") == (tc.dropped || tc.flow == noLaunch) {
 				t.Fatalf("the flow that ran: %s", ran)
 			}
-			if len(store.let) != len(store.now) {
+			if len(store.let) != store.held {
 				t.Fatalf("let go: %v", store.let)
 			}
 		})

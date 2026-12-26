@@ -6,13 +6,10 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
-	"frostline/domain/lifecycle"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -21,9 +18,12 @@ import (
 // and another app may have its name (every Flutter app is a Runner.app).
 
 // runsApp is the context the run's app is started with: what is filed now under the name, when that is still the same app; the
-// run's very build, when another app has the name or none and a copy of it is left; else a refusal. release lets go of the build
-// once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by the name.
-func (h *Up) runsApp(ctx context.Context, run *flowRun, took *reached) (start context.Context, release func(), f *service.Failure) {
+// run's very build, when another app has the name or none and a copy of it is left; else a refusal. The copy is measured here against
+// the runtime of this launch (a setup key, "" the default one), as the launch itself measures what has the name. release lets go of the
+// build once the launch has it; took says when that is not what lies under the name. A run that names no build (an older core's) goes by
+// the name.
+func (h *Up) runsApp(ctx context.Context, device, runtime string, run *flowRun, took *reached) (start context.Context, release func(),
+	f *service.Failure) {
 	own := run.Build
 	if !own.filedIn(h.AppsDir) || own.Bundle == "" || h.Add == nil || h.Add.Store == nil {
 		return ctx, func() {}, nil
@@ -37,6 +37,11 @@ func (h *Up) runsApp(ctx context.Context, run *flowRun, took *reached) (start co
 		letGo(now)
 	}
 	if letCopy, left := h.Add.Store.HoldCopy(ctx, own.Copy, own.Receipt); left {
+		again := "frostline --device " + device + " up --state " + string(took.Run) + ":" + took.State
+		if refusal := h.Add.Store.CopyRuns(own.Copy, own.Path, runtime, again); refusal != nil { // the run was on a later iOS
+			letCopy()
+			return nil, nil, cliFail(refusal.Class, refusal.What, map[string]any{"why": refusal.Why, "next": refusal.Next})
+		}
 		took.OwnCopy = ownCopySaid(&own, there)
 		return startingOwn(ctx, &own), letCopy, nil
 	}
@@ -77,7 +82,7 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 	if there := bundleOf(now.Info); there != app.Bundle {
 		return "", ownCopySaid(&app, there)
 	}
-	if !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) || app.Signature != "" && h.Add.Store.Signature(app.Path) == app.Signature {
+	if !now.At.After(time.UnixMicro(int64(rec.Up*1e6))) || app.Signature != "" && h.Add.Store.Signature(now) == app.Signature {
 		return "", ""
 	}
 	return appName(app.Path) + " was filed again since it was launched", ""
@@ -87,51 +92,33 @@ func (h *Up) outdated(rec *atStateRecord) (why, own string) {
 // that one wants to see it at the state. A flow that starts the app anew anyway gets it, as by `relaunch --app`: taken, the app was just
 // started. Else the device keeps its build, as somebody may be in the middle of something. Never silently (reached.newer_build).
 func (h *Up) takeFiled(ctx context.Context, c *service.Request, plan *flowplan.Plan, step int, took *reached) (taken bool, f *service.Failure) {
-	device := string(c.Device)
-	r := h.read(ctx, device)
-	if r == nil || h.Add == nil || h.Add.Store == nil {
+	b := h.compare(ctx, string(c.Device), "")
+	if b == nil {
 		return false, nil
 	}
-	own := recordedBuild(r.doc)
-	if !own.filedIn(h.AppsDir) || own.Signature == "" {
+	defer letGo(b.now)
+	if took.build = &b.builds; b.builds.Same {
 		return false, nil
 	}
-	now := h.Add.Store.HoldFiled(own.Path)
-	if now == nil {
+	if step < 1 || !plan.StartsAnew(b.own.Bundle) || h.State.Relaunch == nil {
+		took.NewerBuild = b.runs + b.again(c)
 		return false, nil
 	}
-	defer letGo(now)
-	filed := h.Add.Store.Signature(own.Path)
-	if bundleOf(now.Info) != own.Bundle || filed == "" || filed == own.Signature {
-		return false, nil
-	}
-	name, _ := relOf(h.AppsDir, own.Path)
-	runs := device + " runs build " + shortSignature(own.Signature) + " of " + name + ", and " + shortSignature(filed) + " is filed now"
-	again := "; to start that one: frostline --device " + device + " down, then this up again"
-	tokens := strings.Split(str(r.doc, "variant"), "+")
-	dev := slices.Contains(tokens, "device") || slices.Contains(tokens, "services")
-	if step < 1 || !plan.StartsAnew(own.Bundle) || h.State.Relaunch == nil {
-		if dev {
-			again = "; to start that one: frostline --device " + device + " relaunch --app " + lifecycle.ShellQuote(name)
-		}
-		took.NewerBuild = runs + again
-		return false, nil
-	}
-	own.Filed = now.Build
-	f = h.State.relaunch(startingOwn(ctx, &own), c, name)
+	f = h.State.relaunch(startingOwn(ctx, &b.own), c, b.name)
 	switch {
 	case f == nil:
-		took.NewerBuild = device + " ran build " + shortSignature(own.Signature) + " of " + name + "; started " + shortSignature(filed) + ", which is filed now"
+		took.build = &builds{Runs: b.builds.Filed, Filed: b.builds.Filed, Same: true}
+		took.NewerBuild = b.device + " ran build " + shortSignature(b.own.Signature) + " of " + b.name + "; started " + b.filed + ", which is filed now"
 		return true, nil
-	case f.Class == service.ClassUsage && !dev: // no device host: its services go down with the app
-		took.NewerBuild = runs + "; a device takes a new build while it is up only when it was started with --dev" + again
+	case f.Class == service.ClassUsage && !b.dev: // no device host: its services go down with the app
+		took.NewerBuild = b.runs + "; a device takes a new build while it is up only when it was started with --dev" + b.afterDown(c)
 		return false, nil
 	case f.Class == service.ClassUsage || f.Class == service.ClassUnsupported || f.Public() == "metal-mismatch": // refused as well, before anything was touched
-		took.NewerBuild = runs + ", which this device cannot be given (" + f.Message + ")" + again
+		took.NewerBuild = b.runs + ", which this device cannot be given (" + f.Message + ")" + b.afterDown(c)
 		return false, nil
 	}
-	return false, cliFail("launch-failed", "build "+shortSignature(filed)+" of "+name+", which is filed now, did not start on "+device+": "+f.Message,
-		map[string]any{"device": device, "next": cmp.Or(f.Next, "frostline --device "+device+" look")})
+	return false, cliFail("launch-failed", "build "+b.filed+" of "+b.name+", which is filed now, did not start on "+b.device+": "+f.Message,
+		map[string]any{"device": b.device, "next": cmp.Or(f.Next, "frostline --device "+b.device+" look")})
 }
 
 // relaunch is `relaunch --app` of the caller's device with the build that ctx names.

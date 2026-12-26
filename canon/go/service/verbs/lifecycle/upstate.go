@@ -111,6 +111,7 @@ func (u *UpState) forget(device string) {
 
 // reached is the answer's `reached`.
 type reached struct {
+	build    *builds         // the answer's `build`, of a device that was up
 	Bits     *int            `json:"bits,omitempty"`
 	Run      ports.FlowRunID `json:"run"`
 	State    string          `json:"state"`
@@ -647,6 +648,9 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	took.MS = sinceMS(t0, u.now())
 	answer["reached"] = took
+	if took.build != nil {
+		answer["build"] = took.build
+	}
 	return h.answerUp(c, started, answer)
 }
 
@@ -684,6 +688,9 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	sub := *args
 	sub.State, sub.Paused, sub.Target, sub.App = nil, nil, &run.App, nil
+	if f := h.runtimeChoice(&sub); f != nil {
+		return nil, false, f
+	}
 	raw, err := json.Marshal(&sub)
 	var decoded service.Args
 	if err == nil {
@@ -692,7 +699,7 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	if err != nil {
 		return nil, false, failureOf(err)
 	}
-	start, release, f := h.runsApp(ctx, run, took)
+	start, release, f := h.runsApp(ctx, device, deref(sub.Runtime), run, took)
 	if f != nil {
 		return nil, false, f
 	}
