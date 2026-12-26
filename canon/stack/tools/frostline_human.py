@@ -358,7 +358,6 @@ RECIPE_KEYS = ('variant', 'minutes', 'timezone')
 # recipe is read without them, and the next `up` writes it back without them. Go's lifecycle.DiagnosticWords and
 # DiagnosticPrefixes are the same; test_dj_launch_recipe classifies every runner token as one of these or a setting.
 DIAGNOSTIC_TOKENS = frozenset({
-    'frameprobe',   # lab 4 L4-0077/0078 probe
     'pacediag', 'diagverbs',   # diagnostic modes (pacing, verbs)
     'fullrecord',   # the full run record (L4-0129)
     'cpu45', 'cpuall',   # CPU pinning A/B arms that beat the per-device budget (users pass --cpus)
@@ -377,16 +376,16 @@ DIAGNOSTIC_PREFIXES = ('logs.', 'debuglogs.', 'core-', 'job.', 'runtime.')
 # one; the runner can only run the default anyway. Go's lifecycle.RetiredWords is the same; a token taken out of the runner
 # joins it.
 RETIRED_TOKENS = frozenset({'admitfull', 'alertdeny', 'audio', 'audiowav', 'axswitch', 'car', 'cfprefsd', 'commitprobe',
-    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'glassoff', 'idonly',
-    'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes', 'monpng', 'noassistant',
-    'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls', 'nodemand', 'nodevenv',
-    'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord', 'nofileprovider', 'nofill',
-    'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs', 'nolocation', 'nolsappstore',
-    'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd', 'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm',
-    'nopwpasted', 'nosdfmemo', 'nosearchd', 'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool',
-    'notls', 'notrustd', 'nouikitmark', 'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100',
-    'period2000', 'photos', 'pwlsd', 'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial',
-    'ukmarkonly'})
+    'cpu47', 'daemoncache', 'daemondiag', 'dmgoff', 'dmgon', 'dmgprobe', 'dmgverify', 'ffretry', 'frameprobe',
+    'glassoff', 'idonly', 'iosurfemu', 'iosurfremote', 'jobroot', 'kbhost', 'l3v25', 'l3v27', 'maphost', 'monframes',
+    'monpng', 'noassistant', 'noaudio', 'noaxneg', 'nocar', 'nocc', 'nocfprefsd', 'nodaemoncache', 'nodaemontls',
+    'nodemand', 'nodevenv', 'nodeviceids', 'nodszc', 'noearly', 'noedge', 'noextkit', 'nofbact', 'nofilecoord',
+    'nofileprovider', 'nofill', 'nogeod', 'nogotls', 'noguards', 'nogz', 'noicons', 'noiosurfremote', 'nojobs',
+    'nol3v25', 'nolocation', 'nolsappstore', 'nolsd', 'nolsretry', 'nomcdef', 'nonotifications', 'nonotifyd',
+    'noophold0', 'noprefixdev', 'noprewarm', 'nopwcm', 'nopwpasted', 'nortbase', 'nosdfmemo', 'nosearchd',
+    'nosecurecontrol', 'noskiaraster', 'nospeechxpc', 'nostatusbar', 'noswpool', 'notls', 'notrustd', 'nouikitmark',
+    'noverdict', 'noviewsvc', 'ntdiag', 'pasteallow', 'pastedlogs', 'period100', 'period2000', 'photos', 'pwlsd',
+    'pwsearchd', 'scenelaunchactive', 'skiaraster', 'softmetal', 'swserial', 'ukmarkonly'})
 # and a retired token form: scr<NN>, the scene corner radius in points (no caller since #2769; the radius is the device
 # profile's). Go's lifecycle.RetiredPattern is the same.
 RETIRED_PATTERN = re.compile(r'scr[0-9]+')
