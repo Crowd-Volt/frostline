@@ -27,6 +27,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #import <objc/message.h>
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 #define dladdr cvMemoDladdr
 #endif
 
@@ -324,6 +325,8 @@ static BOOL signatureUncached(id object, SEL selector, const char *types) {
 static BOOL pinnedImage(const char *className, NSString *expected) {
     Class cls=objc_getClass(className); Dl_info info={0};
     if (!cls || !dladdr((__bridge const void *)cls,&info) || !info.dli_fname) return NO;
+    const struct fl_cached_image *cached=fl_cached_image_at(info.dli_fbase);   /* no file: known by its UUID */
+    if (cached) return fl_cached_is(cached,expected.UTF8String);
     int fd=open(info.dli_fname,O_RDONLY);
     if (fd<0 && info.dli_fname[0]=='/') {
         NSString *mapped=[@"/Volumes/SystemRoot" stringByAppendingString:@(info.dli_fname)];
@@ -386,7 +389,7 @@ static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintp
     IMP implementation=method ? method_getImplementation(method) : NULL;
     return implementation && dladdr((const void *)implementation,&methodInfo) &&
         dladdr((__bridge const void *)cls,&classInfo) && methodInfo.dli_fbase==classInfo.dli_fbase &&
-        (uintptr_t)implementation-(uintptr_t)methodInfo.dli_fbase==offset;
+        fl_cached_at(methodInfo.dli_fbase,offset,(const void *)implementation);
 }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 /* FrontBoardServices a24a988d: FBSSceneSettingsCore -setInterfaceOrientation:
@@ -420,7 +423,7 @@ static BOOL ownedFBSDispatch(id object, SEL selector, const char *types, uintptr
         impInfo.dli_fbase!=coreInfo.dli_fbase) return NO;
     uintptr_t delta=(uintptr_t)imp-(uintptr_t)impInfo.dli_fbase;
     if (actualOffset) *actualOffset=delta;
-    return !offset || delta==offset;
+    return !offset || fl_cached_at(impInfo.dli_fbase,offset,(const void *)imp);
 }
 static NSArray *ownedRectArray(CGRect r) {
     return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];
@@ -843,7 +846,10 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     if (!ownedFBSDispatch(settings,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,&setter))
         return fail(EPROTO,@"Live setInterfaceOrientation: does not resolve to the pinned FBSSceneSettingsCore IMP.");
     IMP imp=class_getMethodImplementation(object_getClass(settings),@selector(setInterfaceOrientation:));
-    if (!dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))   /* lab 2 t176 */
+    const void *image=(const void *)((uintptr_t)imp-setter);   /* ownedFBSDispatch: SETTER is the offset in the image that has IMP */
+    const struct fl_cached_image *cached=fl_cached_image_at(image);
+    if (!(cached ? fl_cached_code_same(image,CVOwnedOrientationSetterOffset,(const void *)imp) :
+          dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode))))   /* lab 2 t176 */
         return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
     id<CVPinnedOwnedPortraitSettings> typed=settings;
     long launchOrientation=[self launchOrientation];
@@ -865,7 +871,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         @"setter_image_offset":[NSString stringWithFormat:@"0x%lx",(unsigned long)setter],@"setter_code32_matched":@YES,
         @"getter_image_offsets":@{@"interfaceOrientation":[NSString stringWithFormat:@"0x%lx",(unsigned long)getter],
             @"frame":[NSString stringWithFormat:@"0x%lx",(unsigned long)framed],@"bounds":[NSString stringWithFormat:@"0x%lx",(unsigned long)bounded]},
-        @"image_sha256":CVOwnedFBSImage,@"readback_orientation":@(orientation),
+        cached ? @"library_cache_build" : @"image_sha256":cached ? @(cached->build) : CVOwnedFBSImage,@"readback_orientation":@(orientation),
         @"readback_frame":ownedRectArray(frame),@"readback_bounds":ownedRectArray(bounds),@"application_state_written":@NO};
     return nil;
 }

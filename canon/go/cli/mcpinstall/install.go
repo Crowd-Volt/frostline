@@ -20,6 +20,7 @@ import (
 
 	"frostline/cli/frontdocs"
 	"frostline/codemode"
+	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -463,7 +464,7 @@ func plan(chosen []agent, want *entry) ([]result, []write, error) {
 func planSkill(client string, to file) (result, *write) {
 	r := result{Agent: client, Kind: "skill", Path: to.path(), Change: "unchanged"}
 	skip := func(why string) (result, *write) {
-		r.Change, r.Note = "skipped", why+"; install it there yourself with frostline mcp skill --install --dir "+filepath.Dir(to.path())
+		r.Change, r.Note = "skipped", why+"; install it there yourself with frostline mcp skill --install --dir "+observe.ShellQuote(filepath.Dir(to.path()))
 		return r, nil
 	}
 	old, err := to.read()

@@ -10,8 +10,8 @@ iPhoneSimulator platform (--xctest-platform; optional, needed only by `frostline
 machine's receipt (its tree path); every other tree reproduces the kit-pinned content receipt byte for byte. It also fetches
 the pinned mDNSResponder source archive (Apple open source; sha256-pinned) into CACHE/upstream. Writes STATE/machine.json.
 """
-import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shutil, stat, sys, time, urllib.request
-from pathlib import Path
+import argparse, contextlib, errno, fcntl, hashlib, json, lzma, os, re, shlex, shutil, stat, sys, time, urllib.request
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
@@ -138,14 +138,24 @@ def layer_linkable(rel, src):
         return False
 
 
+def inside(rel: str, links: set[tuple[str, ...]]) -> tuple[str, ...]:
+    """REL, a row's place in its tree. Refused when a file written there would lie elsewhere: an absolute path, a `..`, or a way
+    through one of LINKS, the links that the rows before it made"""
+    parts = PurePosixPath(rel).parts
+    if not parts or rel.startswith('/') or '..' in parts or any(parts[:n] in links for n in range(1, len(parts) + 1)):
+        raise SystemExit(f'derive: {json.dumps(rel)} names a place outside its tree')
+    return parts
+
+
 def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, linked=None):
     tmp = dest.with_name('.%s.%d' % (dest.name, os.getpid()))
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir(parents=True)
-    dirs = []
+    dirs, links = [], set()
     n = 0
     for e in layout['entries']:
         rel = e.get('p') or e['path']
+        place = inside(rel, links)
         kind = e.get('k') or {'dir': 'd', 'file': 'f', 'symlink': 'l'}[e['type']]
         mode = e.get('m') if 'm' in e else stat.S_IMODE(e['mode'])
         mtime = e.get('t_ns') if 't_ns' in e else e['mtime_ns']
@@ -157,6 +167,7 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
         p.parent.mkdir(parents=True, exist_ok=True)
         if kind == 'l':
             os.symlink(e['target'], p)
+            links.add(place)
             os.utime(p, ns=(mtime, mtime), follow_symlinks=False)
             continue
         digest = e.get('h') or e['sha256']
@@ -167,6 +178,7 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
                 raise SystemExit(f'derive: {source} does not hash as pinned ({digest})')
             target = os.path.relpath(os.path.realpath(source), os.path.realpath(p.parent))   # the state may be behind a link
             os.symlink(target, p)
+            links.add(place)
             if not os.path.samefile(p, source):
                 raise SystemExit(f'derive: the link {rel} -> {target} does not reach {source}')
             os.utime(p, ns=(mtime, mtime), follow_symlinks=False)
@@ -347,7 +359,7 @@ def xctest_platform_files(arg, layout):
     if not os.access(root, os.R_OK | os.X_OK):   # canon4.17: setup runs as the service user (installed kit)
         import getpass
         raise SystemExit('derive: --xctest-platform %s is not readable by the %s user that runs Frostline; copy it where that '
-                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), arg))
+                         'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), shlex.quote(str(arg))))
     if not root.is_dir():
         raise SystemExit('derive: --xctest-platform %s is not a directory' % arg)
     root = platform_developer(root, arg)
@@ -488,10 +500,10 @@ def main():
         raise SystemExit('derive: the runtime layer at %s is incomplete or not the kit pin %s (frostline setup --verify)' % (layer, pin[:12]))
     out = STATE / 'derived' / ('runtimes/' + RUNTIME if other else '')
     if not os.access(next(p for p in (out, *out.parents) if p.exists()), os.W_OK):   # an installed account: the store is root's
-        store = f'sudo python3 -B {HOME}/stack/tools/frostline_store.py'   # ios27 R1c e2e: an opt-in is the store build's
+        store = f"sudo python3 -B {shlex.quote(f'{HOME}/stack/tools/frostline_store.py')}"   # ios27 R1c e2e: an opt-in is the store build's
         raise SystemExit('derive: this install keeps its launch inputs in the shared store, which only root writes: ' + (
             f'{store} build -- --key {RUNTIME} --derive, then {store} attach --account $USER' if other else
-            f'sudo bash {HOME}/install/install.sh --yes{f" --xctest-platform {a.xctest_platform.resolve()}" if a.xctest_platform else ""}'))
+            shlex.join(['sudo', 'bash', f'{HOME}/install/install.sh', '--yes', *(['--xctest-platform', str(a.xctest_platform.resolve())] if a.xctest_platform else [])])))
     out.mkdir(parents=True, exist_ok=True)
     root = layer / 'RuntimeRoot'
     xcode = None
@@ -565,6 +577,8 @@ def main():
     derived['runtime-transfer'] = runtime_transfer(out / 'runtime-transfer')
     # the pinned DNS-SD upstream source
     up = recipe['dns_upstream']
+    if not re.fullmatch('[0-9a-f]{40}', up['commit']):   # it is part of a file name
+        raise SystemExit(f'derive: the DNS-SD source names no commit: {json.dumps(up["commit"])}')
     arch = CACHE / 'upstream' / ('mDNSResponder-%s.tar.gz' % up['commit'])
     if not arch.is_file() or sha(arch) != up['archive_sha256']:
         arch.parent.mkdir(parents=True, exist_ok=True)

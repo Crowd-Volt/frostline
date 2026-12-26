@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
 	"frostline/codemode"
+	"frostline/domain/observe"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -303,10 +303,8 @@ func shellWords(words []string, rw *rewriting, secret bool) string {
 		switch {
 		case secret && !isFlag && !afterValued && !slices.Contains(rw.Add, word):
 			b.WriteString("…")
-		case word == "" || strings.ContainsAny(word, " \t\"'\\$`*?;&|<>(){}[]#~!"):
-			b.WriteString(strconv.Quote(word))
 		default:
-			b.WriteString(word)
+			b.WriteString(observe.ShellQuote(word))
 		}
 		afterValued = isFlag
 	}

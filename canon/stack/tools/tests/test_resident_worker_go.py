@@ -23,7 +23,7 @@ class ResidentWorkerGoTests(unittest.TestCase):
         env = dict(
             os.environ,
             GOTOOLCHAIN="local",
-            GOFLAGS="-mod=mod",
+            GOFLAGS="-mod=mod -trimpath",  # one build for all checkouts (check.py go_env)
             GOPROXY="off",
             CGO_ENABLED="1",
             GOCACHE=GOCACHE,

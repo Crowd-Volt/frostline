@@ -511,6 +511,8 @@ class InstallerSingleOwner(unittest.TestCase):
         link_text: str = "keep\n",
         special: str = "",
         timeout: int = 30,
+        others: str = "true",
+        team: bool = False,
     ) -> str:
         import subprocess
 
@@ -548,11 +550,14 @@ class InstallerSingleOwner(unittest.TestCase):
                 "import sys\nprint('KSM', *sys.argv[1:])\n"
                 + f"sys.exit({{'enable': {enable_rc}, 'disable': {disable_rc}}}[sys.argv[1]])\n"
             )
+            if team:
+                (root / "team.json").write_text("{}")
             (bin_ / "chown").write_text("#!/bin/sh\nexit 0\n")
             (bin_ / "chown").chmod(0o755)
             script = (
                 'set +e\ndoit() { echo "DOIT $1"; shift; "$@" || exit 1; }\nwarn() { echo "WARN $1: $2"; }\n'
-                + f"SINGLE_OWNER={single}; PREFIX={root / 'kit'}\n"
+                + f"SINGLE_OWNER={single}; PREFIX={root / 'kit'}; ACCOUNT_UID=1002; TEAM_JSON={root / 'team.json'}\n"
+                + f"set -o pipefail; others_here() {{ {others}; }}\n"
                 + "".join(
                     self.function(n)
                     for n in ("etc_put", "ksm_on", "ksm_off", "ksm_policy")
@@ -614,6 +619,31 @@ class InstallerSingleOwner(unittest.TestCase):
         self.assertIn("file=single-owner 0o644", out)
         self.assertIn("left=['ksm']", out)  # etc_put: no .partial left (SEC-3482 FU-1)
 
+    def test_a_second_persons_frostline_turns_page_merging_off(self) -> None:
+        """root's ruling for #314: merging is for a machine one person owns; the timing of a merged page is a side channel"""
+        two = r"printf 'ana\t1001\t/s\nDOM cy\t1003\t/s\n'"
+        for others, who in ((two, "ana, DOM cy"), ("false", "who could not be read")):
+            for single, now, file in (
+                ('""', "single-owner", "shared"),
+                (1, "single-owner", "shared"),
+                (1, None, "none"),
+            ):
+                with self.subTest(others=others, single=single, now=now):
+                    out = self.run_block(single, now, others=others)
+                    self.assertIn("WARN page merging: off here: somebody else", out)
+                    self.assertIn(f"({who})", out)
+                    self.assertNotIn("KSM enable", out)
+                    self.assertEqual("KSM disable" in out, now is not None)
+                    self.assertIn(f"file={file} ", out)
+                    self.assertIn("install goes on", out)
+            for single, now in (('""', None), ('""', "shared"), (0, "shared")):
+                with self.subTest(others=others, single=single, now=now):
+                    self.assertNotIn("WARN", self.run_block(single, now, others=others))
+        with self.subTest("a team has a rule of its own (team-allow)"):
+            out = self.run_block('""', "single-owner", others=two, team=True)
+            self.assertNotIn("WARN", out)
+            self.assertIn("file=single-owner", out)
+
     def test_a_failed_enable_leaves_no_single_owner_file(self) -> None:
         # SEC-3482 FU-3: the file only once merging is on; a real failure still stops, as doit does (SEC-3499 F2: under
         # the installer's set +e, so the `&&` in ksm_on is what keeps the file unwritten)
@@ -674,7 +704,7 @@ class InstallerSingleOwner(unittest.TestCase):
 
     def test_no_single_owner_turns_it_off(self) -> None:
         out = self.run_block(0, "single-owner")
-        self.assertIn("DOIT Page merging off (--no-single-owner)", out)
+        self.assertIn("DOIT Page merging off", out)
         self.assertIn("KSM disable --no-persist", out)
         self.assertIn("file=shared 0o644", out)
         self.assertNotIn("DOIT", self.run_block(0))

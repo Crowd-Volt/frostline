@@ -36,6 +36,7 @@ STATE_METHODS = {
     "state.run-done": {"run"},
     "state.threads": {"seconds"},
     "state.doctor": set(),
+    "state.way-out": {"free_gb", "want_gb"},
 }
 
 
@@ -52,6 +53,8 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     H = host
     if method == "state.doctor":
         return _doctor_request(spec, H)
+    if method == "state.way-out":
+        return _way_out_request(spec, H)
     if method == "state.status":
         return status.extras(H)
     if method == "state.background":
@@ -103,6 +106,17 @@ def _threads(H: Host, seconds: float) -> Result:
         "thread snapshots need root and are not available: Frostline runs as your account",
         next="frostline autopsy",
     )
+
+
+def _way_out_request(spec: dict[str, Any], H: Host) -> Result:
+    """`state.way-out`: what of Frostline's can go from a disk that is too full for a call, and the step that makes the room (only looks)."""
+    sizes = []
+    for size in (spec.get("free_gb"), spec.get("want_gb")):
+        if isinstance(size, bool) or not isinstance(size, (int, float)):
+            raise H.Fail("usage", "state.way-out names two sizes in GB")
+        sizes.append(float(size))
+    why, step = H._way_out(*sizes)
+    return {"why": why, "next": step}
 
 
 def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
