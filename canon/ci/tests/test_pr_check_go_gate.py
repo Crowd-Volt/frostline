@@ -791,7 +791,7 @@ class Gate(unittest.TestCase):
             self.assertIn(f'skips: 1 of {1 + sum(map(len, self.G.worker_tests().values()))} tests of the real worker did not run: 1 x {words}', self.said)
 
     def test_the_workers_tests_are_found_through_the_helpers_of_their_package(self):
-        self.assertEqual(sum(len(names) for names in self.G.worker_tests().values()), 29)
+        self.assertEqual(sum(len(names) for names in self.G.worker_tests().values()), 42)
         folder = self.tmp / 'go/a/b'
         folder.mkdir(parents=True)
         (folder / 'one_test.go').write_text('package b\n\nfunc short() int { return 1 }\n\nfunc TestReads(t *testing.T) {\n\tos.Getenv("FROSTLINE_TEST_GORU")\n}\n\n'

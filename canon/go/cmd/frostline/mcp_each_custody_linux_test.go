@@ -158,7 +158,7 @@ return [fl.each(["solo"], tap), fl.each([d], tap)].flatMap(r => r.devices.map(x 
 			t.Fatalf("%q: taps past custody %q, want only the session's own device; response %s", named, taps, response)
 		}
 		// solo is refused by the rule for the person's own device; the session's own device is never refused by custody
-		if !strings.Contains(response, `[\"solo\",false,\"the device started without --device (solo) is the person's, and this call is agent session agent2's`) ||
+		if !strings.Contains(response, `[\"solo\",false,\"Step 1 (line 1) failed: d.tap: the device started without --device (solo) is the person's, and this call is agent session agent2's`) ||
 			!strings.Contains(response, `[\"a-agent2\",`) || strings.Contains(response, "another agent session") {
 			t.Fatalf("%q: fl.each rows: %s", named, response)
 		}

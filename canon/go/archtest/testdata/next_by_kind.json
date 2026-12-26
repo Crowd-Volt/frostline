@@ -33,7 +33,7 @@
  },
  "expectation": {
   "next": "frostline --device d1 look",
-  "hint": "the step before it did not do what the drive assumed: see what is on the screen now"
+  "hint": "see what is on the screen now; what only comes later needs a longer timeout"
  },
  "flow-failed": {
   "next": "frostline --device d1 look",

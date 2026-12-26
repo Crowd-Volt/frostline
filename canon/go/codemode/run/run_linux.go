@@ -186,7 +186,8 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	if wall < 1 {
 		return failure("timeout", "the run used up its "+timeoutAdviceS(req.Timeout)+" during startup", nil)
 	}
-	boot := &Boot{Script: codemode.GuestBody(req.Script), OriginMS: started.UnixMilli(), Lang: lang, WallMS: wall, Output: outCap}
+	boot := &Boot{Script: codemode.GuestBody(req.Script), OriginMS: started.UnixMilli(), Lang: lang, WallMS: wall,
+		Output: launchOutput} // the error that a script dies of stands behind all it printed: finish cuts the script's own output
 	pumped := make(chan Pumped, 1)
 	go func() { pumped <- Pump(runCtx, worker, boot, broker) }()
 	timedOut := Wait(runCtx, worker)
@@ -318,13 +319,23 @@ type finished struct {
 // finish is the run's reply: its output, its calls and how it ended (the end of frostline_run.run_script).
 func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[string]any {
 	wall := runjson.Round1(float64(time.Since(f.started)) / 1e6)
-	text := strings.ReplaceAll(strings.ToValidUTF8(string(f.stdout), ""), "Possibly unhandled promise rejection: ", "")
+	printed := strings.ToValidUTF8(string(f.stdout), "")
+	text, died := printed, ""
+	if f.status != 0 {
+		text, died = lastWords(printed)
+	}
+	if len(text) > f.outCap {
+		text, f.truncated = strings.ToValidUTF8(text[:f.outCap], ""), true
+	}
 	outcome := broker.Outcome()
 	if f.status != 0 && !f.ranOut() && !outcome.LimitHit {
 		broker.AdoptUncaught(ctx)
 		outcome = broker.Outcome()
 	}
-	kind, message := ending(f, outcome, text)
+	kind, message := ending(f, outcome, printed)
+	if said := thrown(died); kind == "script-error" && said != "" {
+		message = said // it stands nowhere else: the script's output has it no longer
+	}
 	ok := kind == ""
 	trace := make([]any, len(outcome.Trace))
 	for i, row := range outcome.Trace {
@@ -332,7 +343,9 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 	}
 	result := map[string]any{"ok": ok, "cmd": "run", "run_id": f.runID, "stdout": text, "truncated": f.truncated,
 		"calls": outcome.Calls, "trace": trace, "wall_ms": wall}
-	if !ok {
+	if ok {
+		result["message"] = stepsText(max(len(trace), min(outcome.Calls, 1)), wall)
+	} else {
 		result["error"] = unsafeKind.ReplaceAllString(clipRunes(kind, 40), "-")
 		result["message"] = message
 		result = withSandboxNext(result)
@@ -350,17 +363,16 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 			}
 		}
 		if first := outcome.FirstFailed; first != nil {
-			result["failed_call"] = first["call"]
-			copyKeys(result, first, append(wayKeys(), "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen")...)
-			if first["rows"] != nil {
-				result["rows"] = first["rows"]
+			f.failedCall(result, first, broker.Uncaught(), died, broker.stepOf(first))
+		} else if kind == "script-error" {
+			var refused map[string]any
+			if result["error"] == "usage" {
+				refused = broker.refusedCall(message)
 			}
-			if has(first, "teardown") {
-				result["teardown"], result["remaining_resources"] = first["teardown"], first["remaining_resources"]
-			}
+			f.scriptFailed(result, message, died, len(trace), refused, broker.stepOf(refused))
 		}
 	}
-	if reasons := broker.ImageReasons(); len(reasons) > 0 {
+	if reasons := broker.ImageReasons(); len(reasons) > 1 || len(reasons) == 1 && reasons[0]["reason"] != result["image_reason"] {
 		list := make([]any, len(reasons))
 		for i, r := range reasons {
 			list[i] = r
@@ -398,6 +410,84 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 		result["_images"] = images
 	}
 	return result
+}
+
+// failedCall tells of the call that ended the run: result["message"] begins with it.
+func (f *finished) failedCall(result, first, uncaught map[string]any, died string, step int64) {
+	call, _ := first["call"].(map[string]any)
+	failure, _ := runjson.Int(first["id"])
+	if step == 0 { // a call that was never made, past the run's limit
+		step = failure
+	}
+	call = merged(call, map[string]any{"step": step})
+	// The line is known when the script died of this very call; of one that it caught, or that ended the run by itself, it is not.
+	var lines []int
+	if id, reported := runjson.Int(uncaught["failure_id"]); reported && id == failure {
+		lines = scriptLines(died, f.req.Script)
+	}
+	if len(lines) != 0 {
+		call["line"] = lines[0]
+	}
+	result["failed_call"] = call
+	copyKeys(result, first, append(wayKeys(), "image_reason", "image_attached", "image_error", "argument", "accepted", "did_you_mean", "first_unmet", "screen")...)
+	kind, message := runjson.Text(result["error"]), runjson.Text(result["message"])
+	rows, _ := first["rows"].([]any)
+	screen, unmet := result["screen"].(map[string]any)
+	switch {
+	case f.req.Each: // the parent run hands both on, in the child's error
+		copyKeys(result, first, "rows")
+	case unmet: // what the call added to the screen stands among its labels
+		result["screen"] = pick(screen, "labels")
+	case len(rows) != 0:
+		result["screen"] = screenOf(rows)
+	}
+	if has(first, "teardown") {
+		result["teardown"], result["remaining_resources"] = first["teardown"], first["remaining_resources"]
+	}
+	screenWay(result, first)
+	if kind != "call-limit" && kind != "timeout" || runjson.Truthy(call["ms"]) {
+		result["message"] = failedStep(call, kind, message, step, lines)
+	}
+}
+
+// scriptFailed tells of an error of the script's own: its line stands first. A call that was refused for its arguments is one too, a
+// TypeError, and then refused is that call's failure: its step says more than the line.
+func (f *finished) scriptFailed(result map[string]any, message, died string, calls int, refused map[string]any, step int64) {
+	lines := scriptLines(died, f.req.Script)
+	if found := messageAt.FindStringSubmatchIndex(message); found != nil {
+		if line, err := strconv.Atoi(message[found[2]:found[3]]); err == nil && len(lines) == 0 {
+			lines = []int{line}
+		}
+		message = message[:found[0]]
+	}
+	if accepted := runjson.Text(result["accepted"]); accepted != "" { // it has a field of its own
+		message = strings.Replace(message, ". Accepted: "+accepted, "", 1)
+		result["message"] = message
+	}
+	if len(lines) != 0 {
+		result["line"] = lines[0]
+	}
+	if refused != nil {
+		call, _ := refused["call"].(map[string]any)
+		call = merged(call, map[string]any{"step": step})
+		if len(lines) != 0 {
+			call["line"] = lines[0]
+		}
+		result["failed_call"] = call
+		result["message"] = failedStep(call, "usage", strings.TrimPrefix(message, "TypeError: "), step, lines)
+		return
+	}
+	if len(lines) == 0 {
+		return
+	}
+	at, after := strconv.Itoa(lines[0]), ""
+	if len(lines) > 1 {
+		at += " (" + strings.TrimPrefix(calledFrom(lines), ", ") + ")"
+	}
+	if calls > 0 {
+		after = fmt.Sprintf(" after step %d", calls)
+	}
+	result["message"] = "Line " + at + " failed" + after + ": " + message
 }
 
 // ranOut says the run ended at its deadline: the wait killed it, the worker said so (124), or a kill came once it was over.

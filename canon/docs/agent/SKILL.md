@@ -49,10 +49,11 @@ frostline tap "Open" --expect-visible "Details"
 
 ## A saved check
 
-Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI on the box with `frostline run checks/sign-in.ts`. The app is running already; end in an assertion:
+Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI with `frostline run checks/sign-in.ts`. The app is up; end in an assertion:
 
 ```ts
-// checks/sign-in.ts: starts on the phone number screen.
+// checks/sign-in.ts
+d.relaunch(); // {clearState: true} if the app keeps its login
 const t0 = Date.now();
 d.tap("Phone number");
 d.type("2125550142", {via: "text"});

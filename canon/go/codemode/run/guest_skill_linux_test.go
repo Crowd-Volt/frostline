@@ -69,7 +69,7 @@ func TestGuestSkillSavedCheckRunsAsWritten(t *testing.T) {
 	for i, words := range device.seen {
 		verbs[i] = words[0]
 	}
-	if !slices.Equal(verbs, []string{"tap", "type", "key", "look", "expect"}) {
+	if !slices.Equal(verbs, []string{"relaunch", "tap", "type", "key", "look", "expect"}) {
 		t.Fatalf("calls %q", device.seen)
 	}
 	last := strings.Join(device.seen[len(device.seen)-1], " ")

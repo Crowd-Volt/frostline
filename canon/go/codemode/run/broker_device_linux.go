@@ -184,6 +184,7 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 			for k, v := range runverbs.Project(pick(res, "first_unmet", "screen")) {
 				failure[k] = v
 			}
+			copyKeys(failure, res, "closest", "still_app_ms")
 		}
 		if op == "down" && has(res, "teardown") {
 			failure["teardown"], failure["remaining_resources"] = res["teardown"], res["remaining_resources"]
@@ -715,9 +716,13 @@ func (b *Broker) lookReply(result, args map[string]any) {
 	delete(result, "path")
 }
 
-// expectImage attaches the screen of an unmet expectation (Broker._expect_image).
+// expectImage attaches the screen of an unmet expectation (Broker._expect_image). A caller that takes no picture gets its file.
 func (b *Broker) expectImage(result map[string]any) {
-	if !b.opts.CaptureImages || result["error"] != "expectation" {
+	if result["error"] != "expectation" {
+		return
+	}
+	if !b.opts.CaptureImages {
+		b.expectFile(result)
 		return
 	}
 	result["image_reason"] = "failed-expectation"
@@ -726,6 +731,23 @@ func (b *Broker) expectImage(result map[string]any) {
 		return
 	}
 	result["image_attached"] = b.captureImage(result, result["png_b64"], "failed-expectation", maxRunImageBytes)
+}
+
+// expectFile names the picture of an unmet expectation among the run's files: the one that the expectation kept, else one of its own.
+func (b *Broker) expectFile(result map[string]any) {
+	encoded, _ := result["png_b64"].(string)
+	png, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if kept, _ := result["screenshot"].(string); kept != "" {
+		if b.keepsPicturesLocked() {
+			b.imagePaths = append(b.imagePaths, kept)
+		}
+		return
+	}
+	if err == nil && len(png) != 0 {
+		b.keepPicture(nil, png)
+	}
 }
 
 // expectTimeout says which timeout a met expectation had and, past half of it, that it was slow (Broker._expect_timeout).
@@ -760,7 +782,8 @@ func (b *Broker) diagnose(ctx context.Context, c *call, op string, res map[strin
 	rows, hasRows := res["rows"]
 	if !b.scoped && (!hasRows || rows == nil) && !privateFailureOp(op) && op != "rows" && op != "logs" && op != "autopsy" {
 		b.mu.Lock()
-		b.calls++
+		b.calls++ // the limit counts it, the answer does not
+		b.looks++
 		over := b.calls > b.opts.MaxCalls
 		b.mu.Unlock()
 		late := !b.opts.Deadline.IsZero() && !time.Now().Before(b.opts.Deadline)

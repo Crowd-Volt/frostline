@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode"
 
 	"frostline/codemode"
 	"frostline/codemode/artifacts"
@@ -205,6 +205,7 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 			for k, v := range runverbs.Project(pick(reply, "first_unmet", "screen")) {
 				details[k] = v
 			}
+			copyKeys(details, reply, "closest", "still_app_ms")
 		}
 		rejected := b.reject(s.c, name, s.seq, s.t0, failureMessage(name, kind, reply), kind, nil, has(reply, "cmd"), details)
 		return merged(rejected, kept), nil
@@ -333,10 +334,21 @@ func callerSpelling(text string, area runverbs.Area) string {
 	return strings.ReplaceAll(text, area.Root, "files")
 }
 
-// failureMessage is the verb's own words for a failure (bounded, printable), else NAME failed (ERROR).
+// failureRunes bounds the words of a failed verb that a script reads: an expectation's carry the screen's labels.
+const failureRunes = 1200
+
+// failureMessage is the verb's own words for a failure (cut at failureRunes, printable), else NAME failed (ERROR). The spaces of a label
+// that are not the plain one, as in the status bar's "9:41 PM", are no reason to lose them.
 func failureMessage(name, kind string, reply map[string]any) string {
-	if said, ok := reply["message"].(string); ok && said != "" && utf8.RuneCountInString(said) <= 400 && printable(said) {
-		return said
+	said, _ := reply["message"].(string)
+	plain := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Zs, r) {
+			return ' '
+		}
+		return r
+	}, said)
+	if plain != "" && printable(plain) {
+		return clipRunes(plain, failureRunes)
 	}
 	return fmt.Sprintf("%s failed (%s)", name, kind)
 }

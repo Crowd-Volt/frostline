@@ -281,6 +281,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	var baseline []observe.Node
 	var unmet []string
 	var screen ports.Screen
+	var still time.Duration // for how long nothing on the display had changed at the end
 	haveScreen := false
 	seen := newObject()
 	watched, stop := e.obs.App().While(ctx)
@@ -363,6 +364,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			return out, nil
 		}
 		if !clock.Now().Before(deadline) || ctx.Err() != nil {
+			if age, told := e.obs.LastChangeAge(ctx); told {
+				still = age
+			}
 			break
 		}
 		remaining := deadline.Sub(clock.Now())
@@ -377,7 +381,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 			}
 		}
 	}
-	f := e.failure(ctx, t0, nodes, baseline, unmet, screen.Cut, ownerOnly, needTree)
+	f := e.failure(ctx, t0, nodes, baseline, unmet, screen.Cut, ownerOnly, needTree, still)
 	e.tell(f, unmet, screen.Cut)
 	return nil, f
 }
@@ -393,7 +397,8 @@ func (e *expectation) appEnded(end *ports.AppEnd, t0 time.Time, nodes []observe.
 		unmet = slices.DeleteFunc(unmet, func(w string) bool { return w == screenChanges })
 	}
 	unmet = append(unmet, observe.ReadAppEnd(end.Record).Text("the app ended"))
-	f := fail("expectation", fmt.Sprintf("step %s: expected %s; %s", observe.PyRepr(e.step), strings.Join(e.wanted(), " and "), endedText(end, appS))).
+	said := observe.Unmet{Step: e.step, Wanted: e.wanted()}
+	f := fail("expectation", said.Ended(endedText(end, appS))).
 		With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).
 		With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(newObject().set("labels", []string{}).set("diff", nil))).
 		With("waited_app_ms", encode(int64(math.RoundToEven(appS*1000)))).With("waited_wall_ms", encode(waited.Milliseconds())).
@@ -406,8 +411,8 @@ func (e *expectation) appEnded(end *ports.AppEnd, t0 time.Time, nodes []observe.
 }
 
 const (
-	navigatedWanted = "another screen (navigated)"
-	screenChanges   = "the screen changes"
+	navigatedWanted = observe.WantsNavigated
+	screenChanges   = observe.WantsChange
 )
 
 // notMoved is the unmet entry of --navigated when screen is not another one than the one armed on, or "". A part of either that
@@ -449,7 +454,7 @@ var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
 // failure is the failed expectation: what was wanted, what was not met with the labels nearest to it, the screen, and its picture.
 func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline []observe.Node, unmet []string, cut *observe.TreeCut,
-	ownerOnly, needTree bool) *service.Failure {
+	ownerOnly, needTree bool, still time.Duration) *service.Failure {
 	r, clock := e.run, e.run.clock
 	if !needTree {
 		nodes = nil
@@ -492,7 +497,18 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 	// A forward that is down is the likeliest reason a screen did not turn up: it is named, and counts as unmet.
 	down := e.obs.ForwardsDown(ctx)
 	unmet = append(unmet, down...)
-	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels, cut)).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).With("time_scale", encode(r.scale))
+	said := observe.Unmet{Step: e.step, Wanted: e.wanted(), Items: unmet, Visible: e.visible, Labels: labels, Cut: cut, WaitedS: e.timeout,
+		StillS: still.Seconds() / float64(r.scale), Scale: r.scale}
+	f := fail("expectation", said.Message()).With("step", encode(e.step)).With("expected", encode(e.wanted())).With("unmet", encode(unmet)).
+		With("first_unmet", encode(truncateText(unmet[0], 120))).With("screen", encode(screenObject)).
+		With("waited_app_ms", encode(int64(math.RoundToEven(e.timeout*1000)))).With("waited_wall_ms", encode(clock.Now().Sub(t0).Milliseconds())).
+		With("time_scale", encode(r.scale))
+	if closest := said.Closest(); len(closest) != 0 {
+		f.Set("closest", encode(closest))
+	}
+	if still > 0 {
+		f.Set("still_app_ms", encode(int64(math.RoundToEven(said.StillS*1000))))
+	}
 	e.evidence(ctx, f, nodes, labels, ownerOnly)
 	if len(down) != 0 {
 		f.Set("forward_down", encode(down))

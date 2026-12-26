@@ -225,8 +225,7 @@ func TestGuestFriction2TheClockAdvancesWithoutCalls(t *testing.T) {
 
 func TestGuestFriction5AScriptSeesWhatWasExpectedTheClosestLabelAndTheScreen(t *testing.T) {
 	// the core message (test_expect.py pins its text) reaches the script whole, with the screen named once
-	message := "step 'expect': expected visible 'Submit order' within 2 s of app time; not met: visible 'Submit order' " +
-		"(closest on screen: 'Submit'). Screen shows: Home | Submit | Cancel"
+	message := "expected 'Submit order', the screen says 'Submit'. Waited 2 s. Screen shows: Home | Submit | Cancel"
 	device := newDevice(map[string]guestReply{"expect": runjson.Object{"ok": false, "cmd": "expect", "error": "expectation", "message": message,
 		"first_unmet": "visible 'Submit order'", "screen": runjson.Object{"labels": []any{"Home", "Submit", "Cancel"}}}})
 	run := runGuest(t, `try { d.expect({visible: "Submit order", timeout: 2}) } catch (e) { return {code: e.code, message: e.message} }`, device, nil)
