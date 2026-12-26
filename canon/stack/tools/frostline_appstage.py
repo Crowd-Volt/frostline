@@ -1,5 +1,6 @@
 """Build and stage the generic app inventory used by stock and overlay launches."""
 
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -7,8 +8,7 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Protocol, TypedDict
@@ -92,18 +92,6 @@ def require_build(path: str | Path, build: str, fail: Callable[..., Exception]) 
     )
 
 
-@contextmanager
-def one_at_a_time(staging: Path) -> Generator[None]:
-    """only one launch at a time puts a copy in place under STAGING or takes one away. The lock is on the folder itself: it
-    leaves no file, it ends with its holder, and it covers every name, because `remove` also clears what dead launches left."""
-    fd = os.open(staging, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
-
-
 def stage_app(
     path: str | Path,
     staging: Path,
@@ -114,8 +102,7 @@ def stage_app(
     """lab 2 wave 1 (H11): stage a simulator .app as a generic app input for the runner (P75): APPS/<bundle id>-<digest>/
     receipt.json + expanded/<Name>.app (a copy; the source is only read). The receipt lists every entry (path, kind, mode,
     bytes, sha256, symlink target) the way the lab fixture's receipt does; bundle id and executable come from
-    Info.plist. An existing staging dir with the same inventory is reused, also when another launch put it there while this
-    one was still copying: a phone may have started from it already, so a whole copy is never replaced."""
+    Info.plist. An existing staging dir with the same inventory is reused."""
     src = Path(path).resolve(strict=True)
     if not src.is_dir() or src.suffix != ".app":
         raise fail("usage", f"--app must name a .app directory: {src}")
@@ -187,41 +174,83 @@ def stage_app(
     digest = hashlib.sha256(body).hexdigest()
     safe_bundle = re.sub(r"[^0-9A-Za-z.-]", "_", bid)
     d = staging / f"{safe_bundle}-{digest[:12]}"
-
-    def in_place() -> bool:
-        try:
-            body_there = (d / "receipt.json").read_bytes()
-        except OSError:
-            return False
-        return hashlib.sha256(body_there).hexdigest() == digest
-
-    if in_place():
+    if holds(d, digest):  # read once: a cleanup may take it between a look and a read
         remember(d, digest)
         return d, digest, receipt
     import frostline_sessions as SS
 
-    # named by pid and pidfs inode: frostline_core.rmtree_staged judges a stager live by a pidfd, never by /proc (#2134 B')
+    # named by pid and pidfs inode, by which a kit before the lock judges a stager live (a pidfd, never /proc: #2134 B')
     tmp = staging / f".stage-{os.getpid()}-{SS.pidfs_inode(os.getpid()) or 0}"
-    if tmp.exists():
-        remove(tmp)
-    (tmp / "expanded").mkdir(parents=True)
-    shutil.copytree(
-        src,
-        tmp / "expanded" / src.name,
-        symlinks=True,
-        copy_function=shutil.copy2,
-        ignore=shutil.ignore_patterns("._*", ".DS_Store"),
-    )  # canon4.10: as in the receipt
-    for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
-        q = tmp / "expanded" / src.name / e["path"]
-        assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
-    (tmp / "receipt.json").write_bytes(body)
-    with one_at_a_time(staging):
-        if in_place():  # another launch of the same new app was first
+    making = lock_folder(tmp, remove)
+    try:
+        (tmp / "expanded").mkdir()
+        shutil.copytree(
+            src,
+            tmp / "expanded" / src.name,
+            symlinks=True,
+            copy_function=shutil.copy2,
+            ignore=shutil.ignore_patterns("._*", ".DS_Store"),
+        )  # canon4.10: as in the receipt
+        for e in entries:  # copytree keeps modes; re-check the inventory against the receipt before it is used
+            q = tmp / "expanded" / src.name / e["path"]
+            assert stat.S_IMODE(q.lstat().st_mode) == e["mode"], e["path"]
+        (tmp / "receipt.json").write_bytes(body)
+        over = put_copy(tmp, d, digest)
+    except BaseException:
+        with contextlib.suppress(OSError):  # a full disk gets its room back
             remove(tmp)
-        else:
-            if d.exists():
-                remove(d)
-            os.rename(tmp, d)
+        raise
+    finally:
+        # before the slow part: the lock went with the folder to D, where the launches that share the copy want to hold it
+        fcntl.flock(making, fcntl.LOCK_UN)
+        os.close(making)
+    if over.exists():
+        with contextlib.suppress(FileNotFoundError):  # a sweep was first
+            remove(over)
     remember(d, digest)
     return d, digest, receipt
+
+
+def lock_folder(tmp: Path, remove: Callable[[Path], None]) -> int:
+    """Make TMP and lock it for as long as a copy is made in it: what ended launches left behind is swept by others
+    (frostline_core._sweep_unfinished), and a lock tells the two apart on every kernel. Answers the lock's descriptor."""
+    while True:
+        if tmp.exists():
+            remove(tmp)
+        tmp.mkdir(parents=True)
+        fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with contextlib.suppress(FileNotFoundError):  # a sweep came between the two
+            if os.path.samestat(os.fstat(fd), os.stat(tmp)):
+                return fd
+        os.close(fd)
+
+
+def holds(d: Path, digest: str) -> bool:
+    """whether the copy at D is there and is the one whose receipt has this sha256"""
+    try:
+        body = (d / "receipt.json").read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(body).hexdigest() == digest
+
+
+def put_copy(tmp: Path, d: Path, digest: str) -> Path:
+    """Move the finished copy TMP to its place D. Launches of one build finish theirs together: the first stays and the others use it.
+    A copy that holds is never touched, as another launch's device starts from it. One that does not (its receipt was lost) is moved
+    out of the way whole, never emptied in its place. One launch at a time does this, for as long as two renames take. Answers what is
+    left to remove: TMP, or where the broken copy is now."""
+    gone = tmp.with_name(tmp.name + "-old")
+    place = os.open(d.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(place, fcntl.LOCK_EX)
+        if holds(d, digest):
+            return tmp
+        if d.exists():
+            os.rename(d, gone)
+        os.rename(tmp, d)
+        return gone
+    finally:
+        # not by the close alone: a process that was forked meanwhile has the descriptor too
+        fcntl.flock(place, fcntl.LOCK_UN)
+        os.close(place)
