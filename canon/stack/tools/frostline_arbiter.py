@@ -31,7 +31,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from types import ModuleType
 from typing import Any, Protocol
 
@@ -3204,23 +3204,45 @@ def op_team_sync(
     started, except the cleanup timer, which members who joined before MEMBER_UNITS had it lack. A core of another kit waits for
     its devices only; one of this kit waits for its own jobs (internal_work), and keeps its units while a device is up. Who waits
     is "deferred": the service's tick restarts it then (team_sync_waiting). "silent" is a member whose manager did not answer: the
-    tick tries it again, and the installer names it."""
+    tick tries it again, and the installer names it. Without a team: the ACCOUNTS the installer names, each with its own Frostline here."""
     team = load_team()
     out: dict[str, list[str]] = {
         k: [] for k in ("restarted", "skipped", "deferred", "silent")
     }
-    if team is None:
-        return {"ok": True, **out}
+    named = req.get("accounts") or []
+    if team is None and not (
+        isinstance(named, list) and all(isinstance(n, str) for n in named)
+    ):
+        raise refused("accounts is a list of account names", "bad-request")
     with locked(TEAM_SYNC_LOCK):
         due = _sync_due()
-        for name in sorted(team["members"]):
-            uid = team["members"][name]["uid"]
+        for name in sorted(team["members"] if team else set(named)):
+            uid = _uid_here(name, team)
+            if uid is None:
+                out["skipped"].append(name)
+                continue
             limit = (
                 SILENT_S if len(out["silent"]) < 3 else 1.0
             )  # twenty that hang: half a minute
             result = sync_member(name, uid, time.time(), due.get(uid), limit)
             out[result].append(name)
+    if team is None:
+        return {"ok": True, **out}
     return {"ok": True, **out, "processes": hide_processes()}
+
+
+def _uid_here(name: str, team: dict[str, Any] | None) -> int | None:
+    """Whose core a sync may restart: a member's uid; without a team, the uid of an account that has a view of the shared store
+    (STORE.a/UID.name, root's, names it), which each account's own install made."""
+    if team is not None:
+        return (team["members"].get(name) or {}).get("uid")
+    root = N.store_root()
+    try:
+        uid = pwd.getpwnam(name).pw_uid
+        with open(f"{root}.a/{uid}.name") as f:
+            return uid if root and f.read(256).strip() == name else None
+    except (KeyError, OSError):
+        return None
 
 
 def team_sync_waiting(now: float | None = None) -> list[str]:
@@ -3231,11 +3253,7 @@ def team_sync_waiting(now: float | None = None) -> list[str]:
     installer's own sync, which comes after the self-test. Returns the members restarted."""
     with locked(TEAM_SYNC_LOCK, wait=False) as free:
         due = _sync_due() if free and not _kit_goes_in() else {}
-        names = (
-            {e["uid"]: n for n, e in ((load_team() or {}).get("members") or {}).items()}
-            if due
-            else {}
-        )
+        names = _names_of(due) if due else {}
         return [
             names[uid]
             for uid, since in sorted(due.items())
@@ -3253,6 +3271,18 @@ def _kit_goes_in() -> bool:
     except OSError:
         ours = False  # none: a kit from before this file wrote the list
     return not ours or os.path.lexists(SWITCH_LOCK)
+
+
+def _names_of(uids: Iterable[int]) -> dict[int, str]:
+    """{uid: name} of the members; without a team, of those of UIDS that are accounts"""
+    team = load_team()
+    if team is not None:
+        return {e["uid"]: n for n, e in team["members"].items()}
+    names = {}
+    for uid in uids:
+        with contextlib.suppress(KeyError):
+            names[uid] = pwd.getpwuid(uid).pw_name
+    return names
 
 
 def _sync_due() -> dict[int, float]:
@@ -3367,7 +3397,7 @@ def _sync_member(
     # after its teardown (it waits for this one attach, then detaches)
     with locked(TEAM_LOCK):
         team = load_team()
-        if team is None or (team["members"].get(name) or {}).get("uid") != uid:
+        if _uid_here(name, team) != uid:
             return "skipped"
         try:
             attached = root_run(
@@ -3436,9 +3466,10 @@ def _sync_member(
             "frostline-forward-broker.service",
             timeout=60,
         )
-        start_first_setup(
-            pw
-        )  # the new kit's views and shared cache, built by the member's own account in the background
+        if team is not None:
+            # the new kit's views and shared cache, built by the member's own account in the background. Without a team nothing makes
+            # the builds take turns (the build lease is a team's), so an account's cache is built after its own next phone
+            start_first_setup(pw)
     except N.Refused:
         return "skipped"  # a manager that does not answer is that member's, not the install's, to fix
     return "restarted"

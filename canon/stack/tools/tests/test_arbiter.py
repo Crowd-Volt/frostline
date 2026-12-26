@@ -2497,6 +2497,81 @@ class Add(unittest.TestCase):
         enabled = [c for c in calls if c.endswith("enable --now frostline-gc.timer")]
         self.assertEqual(len(enabled), 1, calls)
 
+    def sync_alone(
+        self, accounts: object, marked: str | None = MYNAME
+    ) -> tuple[dict[str, Any], list[str], mock.Mock]:
+        """team.sync on a machine without a team, for the ACCOUNTS the installer names; STORE.a/UID.name says MARKED"""
+        calls: list[str] = []
+
+        def fake(argv: list[str], timeout: float = 0) -> mock.Mock:
+            calls.append(" ".join(argv))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with (
+            box(None) as d,
+            mock.patch.object(ARB, "TEAM_SYNC_DUE", os.path.join(d, "due.json")),
+            mock.patch.object(ARB, "TEAM_SYNC_LOCK", os.path.join(d, "due.lock")),
+            mock.patch.object(N, "store_root", return_value=f"{d}/store"),
+            mock.patch.object(ARB, "root_run", side_effect=fake),
+            mock.patch.object(
+                ARB, "as_member", side_effect=lambda pw, argv, *a, **k: fake(argv)
+            ),
+            mock.patch.object(ARB, "counts", return_value=(0, 0)),
+            mock.patch.object(ARB, "internal_work", return_value=self.work) as work,
+            mock.patch.object(ARB, "hide_processes") as hide,
+            mock.patch.object(ARB.os.path, "exists", return_value=True),
+        ):
+            os.mkdir(f"{d}/store.a")
+            if marked is not None:
+                Path(f"{d}/store.a/{ME}.name").write_text(marked + "\n")
+            reply = ARB.op_team_sync(
+                None, peer(uid=0), {"accounts": accounts} if accounts else {}, []
+            )
+            if reply["deferred"]:
+                work.return_value = (0, False)
+                reply["later"] = ARB.team_sync_waiting(time.time() + 1)
+        return reply, calls, hide
+
+    work = (0, False)
+
+    def test_without_a_team_the_accounts_named_move_to_the_new_kit(self) -> None:
+        reply, calls, hide = self.sync_alone([MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME], reply)
+        self.assertTrue([c for c in calls if c.endswith(f"attach --account {MYNAME}")])
+        self.assertTrue([c for c in calls if "try-restart frostline-core" in c], calls)
+        self.assertFalse([c for c in calls if "MemoryMin" in c], calls)
+        self.assertFalse([c for c in calls if "first-setup" in c], calls)  # no turns
+        hide.assert_not_called()  # /proc is hidden between the members of a team only
+        self.assertNotIn("processes", reply)
+
+    def test_without_a_team_one_whose_own_jobs_run_is_restarted_when_they_end(
+        self,
+    ) -> None:
+        self.work = (1, False)
+        reply, calls, _ = self.sync_alone([MYNAME])
+        self.assertEqual((reply["restarted"], reply["deferred"]), ([], [MYNAME]))
+        self.assertEqual(reply["later"], [MYNAME])
+
+    def test_without_a_team_only_an_account_with_a_view_is_touched(self) -> None:
+        nobody: dict[str, list[str]] = {
+            k: [] for k in ("restarted", "skipped", "deferred", "silent")
+        }
+        self.assertEqual(self.sync_alone(None)[:2], ({"ok": True, **nobody}, []))
+        # what counts is root's own note of the name; how a name looks is no reason to refuse the others
+        reply, _, _ = self.sync_alone(["first.last", "DOM ana", MYNAME])
+        self.assertEqual(reply["restarted"], [MYNAME])
+        for accounts, marked in (
+            ([MYNAME], None),
+            ([MYNAME], "somebody"),
+            (["no-such-account"], MYNAME),
+            (["../ana"], MYNAME),
+        ):
+            reply, calls, _ = self.sync_alone(accounts, marked)
+            self.assertEqual((reply["skipped"], calls), (accounts, []))
+        for bad in ("ana", [1], [["ana"]]):
+            with self.assertRaises(N.Refused):
+                self.sync_alone(bad)
+
     def test_a_kit_switch_protects_every_members_manager_devices_up_or_not(
         self,
     ) -> None:
@@ -4334,7 +4409,7 @@ class SyncWaitsForTheMembersOwnJobs(unittest.TestCase):
             mock.patch.object(FLL, "ask", return_value=reply),
             contextlib.redirect_stdout(io.StringIO()) as said,
         ):
-            self.assertEqual(FLL.op_sync(), 0)
+            self.assertEqual(FLL.op_sync([]), 0)
         self.assertEqual(json.loads(said.getvalue())["silent"], [MYNAME])
 
     def test_a_manager_that_never_answers_is_given_up(self) -> None:

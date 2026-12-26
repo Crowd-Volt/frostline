@@ -1104,10 +1104,11 @@ def op_tree(args: list[str]) -> int:
     return run_through_service("tree", args[i + 1 :], tree_env=env)
 
 
-def op_sync() -> int:
+def op_sync(accounts: list[str]) -> int:
     """The installer's (root): a team box's members pick up the kit that is now active, and /proc is hidden between them; a
-    /proc that could not be hidden is said on stderr and fails the call (the box would show each member the others' processes)."""
-    reply = ask("team.sync")
+    /proc that could not be hidden is said on stderr and fails the call (the box would show each member the others' processes).
+    Without a team: the ACCOUNTS named, which installed Frostline for themselves, and /proc stays as it is."""
+    reply = ask("team.sync", **({"accounts": accounts} if accounts else {}))
     processes = str(reply.get("processes") or "")
     print(
         json.dumps(
@@ -1174,7 +1175,7 @@ def main(argv: list[str]) -> int:
         if op == "supervise":
             return op_supervise(args)
         if op == "sync":
-            return op_sync()
+            return op_sync(args)
         if op == "enter":
             return op_enter(args)
         if op == "tree":
