@@ -1038,6 +1038,24 @@ def on_disk(path):
     finally:
         os.close(fd)
 
+# no_release: a kit that says it is none (a clone under trial, clone_on_phone.py). While a release is the way back it stays the way back:
+# a second trial, or an update from one, would else prune the only release on the machine
+def no_release(kit):
+    try:
+        with open(os.path.join(kit, "stack", "KIT-RELEASE.json"), "rb") as f:
+            return "not_a_release" in json.load(f)
+    except (OSError, ValueError, TypeError):
+        return False
+
+# release: a whole kit that does not say it is none. What a clean-up or a power cut left of one is no way back
+def release(kit):
+    try:
+        with open(os.path.join(kit, "stack", "KIT-FILES.json"), "rb") as f:
+            files = json.load(f)["files"]
+        return bool(files) and all(os.path.lexists(os.path.join(kit, name)) for name in files) and not no_release(kit)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
 def flip(link, target):
     tmp = link + ".new"
     if os.path.lexists(tmp):
@@ -1204,7 +1222,9 @@ elif cmd == "activate":      # activate PREFIX KITS ID OWNER: remember the activ
             fail("restore: previous kit %s is not a checked kit directory" % retained)
         flip(prevlink, retained)
     elif old and old != dest:
-        flip(prevlink, old)
+        kept = os.path.realpath(prevlink) if os.path.islink(prevlink) else None
+        if not (no_release(old) and kept != dest and kept in kit_dirs(kits, owner) and release(kept)):
+            flip(prevlink, old)
     flip(prefix, dest)
     out.update(active=dest, prev=os.path.realpath(prevlink) if os.path.islink(prevlink) else None)
 elif cmd == "prev-id":       # prev-id KITS OWNER: remember a checked rollback target before activation
@@ -1221,6 +1241,7 @@ elif cmd == "prune":         # prune PREFIX KITS KEEP_PREV OWNER [KEEP_ID]: remo
     active = os.path.realpath(prefix)
     prevlink = os.path.join(kits, "prev")
     prev = os.path.realpath(prevlink) if os.path.islink(prevlink) else None
+    keep_prev = keep_prev or bool(prev) and no_release(active) and release(prev)   # a trial leaves the release, whoever asks
     removed, in_use, failed = [], {}, {}
     for path in kit_dirs(kits, owner):
         if os.path.dirname(path) != kits or path in (active, staged) or (keep_prev and path == prev):
