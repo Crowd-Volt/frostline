@@ -2075,7 +2075,9 @@ cpus_allowed() {
   done
   echo "$n"
 }
-ncpu=$(nproc --all); mcpu=$(cpus_allowed /sys/fs/cgroup /proc/self/cgroup "$ncpu")
+ncpu=$(nproc --all); mcpu=$(cpus_allowed /sys/fs/cgroup /proc/self/cgroup "$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc)")   # nproc: those this process may run on
+# and a limit somebody set on the phones' own group (canon/docs/DEV-BOX.md); no such group yet: no limit of its own
+mcpu=$(cpus_allowed /sys/fs/cgroup <(echo "0::/user.slice/user-$ACCOUNT_UID.slice/user@$ACCOUNT_UID.service/app.slice/app-frostline.slice") "$mcpu")
 if [ "$ncpu" -ge 2 ] && [ "$mcpu" -lt "$ncpu" ] && [ "$mcpu" -lt 4 ]; then warn "cpus" "$mcpu of the $ncpu this machine shows, a CPU limit (works; launches are faster with 4+)"
 elif [ "$ncpu" -ge 4 ]; then ok "cpus" "$mcpu"
 elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
@@ -2362,7 +2364,7 @@ elif [ "$FAIL" -gt 0 ]; then
   [ "$MODE" = install ] && [ "$FORCE" = 0 ] && { echo "    ${D}Next:${N} fix them and run the installer again (or --force for an unsupported experiment)"; exit 1; }
 fi
 CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2;exit}')
-[ "$FAIL" = 0 ] && echo "  ${G}${OKM}${N} This machine is ready  ${D}(arm64 · ${PRETTY_NAME:-Linux} · kernel ${kv%%-*} · ${ncpu} CPUs · ${mem} GiB · ${free_gb} GB free)${N}"
+[ "$FAIL" = 0 ] && echo "  ${G}${OKM}${N} This machine is ready  ${D}(arm64 · ${PRETTY_NAME:-Linux} · kernel ${kv%%-*} · ${mcpu} CPUs · ${mem} GiB · ${free_gb} GB free)${N}"
 if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
   echo
   echo "  It will install Frostline ${KIT_VER} into $PREFIX, keep its state in $STATE (account \"$ACCOUNT\"),"
