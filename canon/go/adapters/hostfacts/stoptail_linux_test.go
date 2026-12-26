@@ -404,6 +404,9 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 		"the caller is off":           {edit: func(map[string]any) {}, ok: true, epoch: 3, policy: "2\n", env: "0", want: "pool off (FROSTLINE_WARM_POOL)"},
 		"a stop that was not clean":   {edit: func(map[string]any) {}, epoch: 3, policy: "2\n"},
 		"an unclaimed standby":        {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1} }, ok: true, epoch: 3, policy: "2\n"},
+		"a phone of another iOS":      {edit: func(r map[string]any) { r["variant"] = "lean+runtime.ios-99.0-99Z99-arm64" }, ok: true, epoch: 3, policy: "2\n"},
+		"a phone of the default iOS with another variant": {edit: func(r map[string]any) { r["variant"] = "lean+runtimes" }, ok: true, epoch: 3,
+			policy: "2\n", want: "requested"},
 		"an app not staged here": {edit: func(r map[string]any) {
 			r["app"] = map[string]any{"bundle_id": "com.demo", "dir": "/tmp/x1", "app_name": "Demo.app"}
 		}, ok: true, epoch: 3, policy: "2\n"},

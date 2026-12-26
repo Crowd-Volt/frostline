@@ -668,6 +668,21 @@ def islands_env(verdict):
     return ';'.join('%s>%s@0x%x+0x%x' % (r['site'], r['host'], r['rel'], r['len']) for r in verdict['reservations'])
 
 
+OWN_ISLANDS = ('/System/Library/Frameworks/QuartzCore.framework/QuartzCore', '/System/Library/Frameworks/IOSurface.framework/IOSurface')
+
+
+def own_islands(cache_dir, installs=OWN_ISLANDS):
+    """LINUX_DISPLAYHOST_ISLANDS for a cache that a runtime brings itself: room on each patched image's own last page, by the rule of
+    reservation(). There is no file to compare such an image with: DisplayHost checks every site by its row for the image's UUID.
+    An image without room is refused: a hook that finds none stays off, and nobody would know."""
+    cache = Cache(cache_dir)
+    spans, rows = occupied(cache), []
+    for install in installs:
+        start, limit = reservation(cache, install, spans)
+        rows.append({'site': install, 'host': install, 'rel': start - cache.image(install), 'len': limit - start})
+    return islands_env({'reservations': rows})
+
+
 def survey(cache_dir, view_root):
     """the layout rule over every cache image that has an on-disk file (lab evidence, not run at launch)"""
     cache = Cache(cache_dir)
