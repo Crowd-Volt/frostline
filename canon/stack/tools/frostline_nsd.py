@@ -4373,6 +4373,12 @@ def main(argv: list[str]) -> int:
                 raise Refused("fair-shares runs as root")
             ARB.fair_shares()
             return 0
+        if argv == ["team-off"]:  # docs/install.md, Uninstall: the last member has left
+            if os.geteuid() != 0:
+                raise Refused("team-off runs as root")
+            for left in (problems := ARB.team_off()):
+                print(f"frostline-nsd: team-off: left: {left}", file=sys.stderr)
+            return 1 if problems else 0
         if (
             argv == ["forward-guard"]
         ):  # the team box's boot unit: the device range refuses before any account starts
@@ -4386,7 +4392,7 @@ def main(argv: list[str]) -> int:
                 raise Refused(f"forward guard: {e}") from e
             return 0
         print(
-            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]] | fair-shares | forward-guard",
+            "usage: frostline_nsd.py serve [--socket PATH [--root-socket PATH]] | fair-shares | forward-guard | team-off",
             file=sys.stderr,
         )
         return 2

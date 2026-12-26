@@ -21,7 +21,7 @@ var (
 	// ErrEnrollCode is a code that is unknown, expired, already used or minted for another uid. The four are one answer: a
 	// caller learns nothing about which.
 	ErrEnrollCode = errors.New("sqlite: the invite code is not valid for this account")
-	// ErrEnrollLimit is a uid that already holds MaxLiveEnrollCodes live invites.
+	// ErrEnrollLimit is a uid that already holds MaxLiveEnrollCodes live invites (cli/team knows it by these words: they come through the arbiter).
 	ErrEnrollLimit = errors.New("sqlite: too many unredeemed invites for this account")
 	// ErrEnrollTaken is a fresh code that equals a live one: the caller draws another.
 	ErrEnrollTaken = errors.New("sqlite: that invite code is already live")
@@ -79,8 +79,14 @@ func newEnrollID() (string, error) {
 
 const enrollIDLen = 12
 
-// ValidEnrollID reports whether id has the shape EnrollID returns.
+// EveryEnrollID stands for every live code in a withdrawal (this store is one account's).
+const EveryEnrollID = "all"
+
+// ValidEnrollID reports whether id has the shape a mint returns, or is EveryEnrollID.
 func ValidEnrollID(id string) bool {
+	if id == EveryEnrollID {
+		return true
+	}
 	if len(id) != enrollIDLen {
 		return false
 	}
@@ -92,12 +98,12 @@ func ValidEnrollID(id string) bool {
 	return true
 }
 
-// RevokeEnrollCode deletes the live code with this id and says how many it deleted (0 or 1).
+// RevokeEnrollCode deletes the live code with this id, or every one (EveryEnrollID), and says how many it deleted.
 func (s *Store) RevokeEnrollCode(ctx context.Context, id string) (int, error) {
 	if !ValidEnrollID(id) {
 		return 0, fmt.Errorf("sqlite: revoke invite: %w", ErrEnrollCode)
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM enroll_codes WHERE id = ?`, id)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM enroll_codes WHERE id = ? OR ? = ?`, id, id, EveryEnrollID)
 	if err != nil {
 		return 0, fmt.Errorf("sqlite: revoke invite: %w", err)
 	}

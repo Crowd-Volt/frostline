@@ -871,12 +871,21 @@ case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!'
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
 
+# team_add_command ACCOUNT: the command that takes it into the team of this machine, whole. `team add` names in its invite the address
+# that the members' services listen on: the administrator's in serve-listen, else the tailnet's. Where that is 127.0.0.1 alone (a laptop
+# comes over ssh), it ends with 2 and changes nothing unless --host says so.
+team_add_command() {
+  local listen=""
+  [ ! -r "${TEAM_JSON%/*}/serve-listen" ] || read -r listen < "${TEAM_JSON%/*}/serve-listen" || true
+  [ -n "$listen" ] || listen=$(ip -o addr show 2>/dev/null | awk '$2 ~ /^tailscale/ && $4 ~ /^(100[.]|fd7a:115c:a1e0:)/ { sub("/.*", "", $4); print $4; exit }') || true
+  case "$listen" in (""|127.*|::1) echo "sudo frostline team add $1 --host 127.0.0.1" ;; (*) echo "sudo frostline team add $1" ;; esac
+}
 # On a team machine an account outside the team starts no phone (the arbiter refuses it), so its own install says what gives it a place.
 # One that has Frostline here already goes on: this is its update.
 if [ "$MODE" = install ] && [ -f "$TEAM_JSON" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$TEAM_JSON" 2>/dev/null) \
    && ! grep -qxF -- "$ACCOUNT" <<< "$members" && [ ! -L "$ACCOUNT_HOME/.config/systemd/user/sockets.target.wants/frostline-core.socket" ]; then
   echo "  ${R}${BADM}${N} ${B}$ACCOUNT is not on this machine's team${N}. Nothing was changed."
-  echo "    ${D}Next:${N} sudo frostline team add $ACCOUNT   (docs/team.md)"
+  echo "    ${D}Next:${N} $(team_add_command "$ACCOUNT")   (docs/team.md)"
   exit 1
 fi
 

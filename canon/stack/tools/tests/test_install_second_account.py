@@ -51,6 +51,14 @@ class SeveralAccounts(unittest.TestCase):
         self.users[name] = (uid, str(home))
         return f"{home}/{STATE}"
 
+    def addresses(self, listing: str) -> None:
+        """what `ip -o addr show` says of this machine"""
+        tools = self.t / "bin"
+        tools.mkdir(exist_ok=True)
+        (tools / "ip").write_text(f"#!/bin/sh\necho {shlex.quote(listing)}\n")
+        (tools / "ip").chmod(0o755)
+        self.path = f"{tools}:/usr/bin:/bin"
+
     def run_lines(self, *lines: str) -> tuple[int, str, str]:
         listing = part(
             "TEAM_MEMBERS_PY='", "# The runner's state folder is STATE/launch"
@@ -336,9 +344,7 @@ class SeveralAccounts(unittest.TestCase):
                 self.assertEqual((rc, out, err), want)
 
     def outside_the_team(self, me: str, mode: str = "install") -> tuple[int, str]:
-        refusal = part(
-            "# On a team machine an account outside the team", "# The state, wrappers"
-        )
+        refusal = part("# team_add_command ACCOUNT", "# The state, wrappers")
         rc, out, err = self.run_lines(
             f"MODE={mode} ACCOUNT={me} ACCOUNT_HOME={self.users[me][1]}",
             refusal,
@@ -350,6 +356,7 @@ class SeveralAccounts(unittest.TestCase):
     def test_on_a_team_machine_a_new_account_is_sent_to_team_add(self) -> None:
         self.account("ana", 1001)
         self.account("bo", 1002, installed=False)
+        self.addresses("3: tailscale0    inet 100.101.102.103/32 scope global")
         self.assertEqual(self.outside_the_team("bo"), (0, "went-on\n"))  # no team
         self.team.write_text('{"members": {"ana": {}}}')
         self.assertEqual(
@@ -364,6 +371,30 @@ class SeveralAccounts(unittest.TestCase):
         self.assertEqual(self.outside_the_team("bo", "check"), (0, "went-on\n"))
         self.team.write_text('{"members": {"ana": {}, "bo": {}}}')
         self.assertEqual(self.outside_the_team("bo"), (0, "went-on\n"))
+
+    def test_the_command_it_names_works_on_this_machine(self) -> None:
+        """`team add` without --host ends with 2 where the members' services listen on 127.0.0.1 alone"""
+        self.account("bo", 1002, installed=False)
+        self.team.write_text('{"members": {"ana": {}}}')
+        lan = "2: eth0    inet 192.0.2.3/24 brd 192.0.2.255 scope global eth0"
+        plain, over_ssh = "team add bo", "team add bo --host 127.0.0.1"
+        for addresses, listen, wanted in (
+            (lan, None, over_ssh),
+            (lan + "\n3: tailscale0    inet6 fe80::1/64 scope link", None, over_ssh),
+            (lan + "\n3: tailscale0    inet 100.101.102.103/32", None, plain),
+            (lan + "\n3: tailscale0    inet6 fd7a:115c:a1e0::53/128", None, plain),
+            (lan, "192.0.2.3", plain),
+            (lan + "\n3: tailscale0    inet 100.101.102.103/32", "127.0.0.1", over_ssh),
+        ):
+            with self.subTest(addresses=addresses, listen=listen):
+                self.addresses(addresses)
+                (self.t / "serve-listen").unlink(missing_ok=True)
+                if listen:
+                    (self.t / "serve-listen").write_text(listen + "\n")
+                said = self.outside_the_team("bo")[1].splitlines()[1]
+                self.assertEqual(
+                    said, f"    Next: sudo frostline {wanted}   (docs/team.md)"
+                )
 
     def test_one_that_had_frostline_before_the_team_updates(self) -> None:
         self.account("bo", 1002)

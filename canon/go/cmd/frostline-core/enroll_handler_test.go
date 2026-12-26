@@ -170,6 +170,21 @@ func TestEnrollRevoke(t *testing.T) {
 	if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "revoke", minted.ID); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":0`) {
 		t.Fatalf("a second revoke: %+v %s", out, out.Result)
 	}
+	// a member's unused invites all at once: the ninth mint, which the cap refused, goes through again
+	for range sqlite.MaxLiveEnrollCodes {
+		if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "mint", "alice"); out.Code != 0 {
+			t.Fatalf("mint: %+v", out)
+		}
+	}
+	if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "mint", "alice"); out.Code == 0 {
+		t.Fatal("a mint past the cap")
+	}
+	if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "revoke", "all"); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":8`) {
+		t.Fatalf("revoke all: %+v %s", out, out.Result)
+	}
+	if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginCLI), "mint", "alice"); out.Code != 0 {
+		t.Fatalf("mint after revoke all: %+v", out)
+	}
 	// serve itself may redeem but never mint
 	if out = enrollServe(t.Context(), store, member, nil, asCaller(admin, wire.OriginServe), "mint", "alice"); out.Code == 0 {
 		t.Fatal("serve minted")
