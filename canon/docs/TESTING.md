@@ -53,6 +53,17 @@ with the tests not yet run (`--max-iterations`, default 6):
 A test's result line may follow text the process wrote without a newline (`…status -1✔ Test x() passed after …`): it is
 still counted. A Swift Testing display name may itself contain `"`.
 
+A hosted bundle needs one line in its `.xctestrun`, else nothing loads XCTest into the app and no test starts: under
+`TestingEnvironmentVariables`, `DYLD_INSERT_LIBRARIES` =
+`__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/libXCTestBundleInject.dylib`. Xcode writes it itself. To a file that
+you or a build tool wrote without it, `frostline test xctest` adds it and says so in `note`. It adds nothing when the file inserts
+another library, or when a binary of the app names XCTest itself: such an app may start its tests on its own. Only if no
+test runs then, `note` names the line.
+
+The phone takes commands while it runs a hosted bundle: `frostline look` shows where a test hangs, and `frostline device …`,
+`frostline tap` or a page that shows the phone may change what the test sees. The run says so in `note`, and `done_by_others` in
+`summary.json` has each command that changed something, with its time in UTC. Not what was typed, and not what only looked.
+
 A hosted run copies the products into the runtime's state (`frostline-apps/xct-*`). The copy is removed when
 the run ends; `--keep-products` keeps it (its path is `products_copy` in `summary.json`).
 
@@ -128,7 +139,8 @@ step that must tell them apart reads `--json`: `error` is `unsupported` and `uns
 `frostline device list --json` marks internal runtime devices (such as a background shared-cache build) with
 `"internal": true`; every user device has `false`. An unclaimed warm-pool standby has `"standby": true` in every live state
 (also `booting` and `launching`, before its state reads `standby`); other rows have no `standby` field. `live` counts standbys
-too, so a CI step that waits for an idle box leaves out the rows with `standby: true`.
+too, so a CI step that waits for an idle box leaves out the rows with `standby: true`. The device of a running test has
+`"test": true`; other rows have no `test` field.
 
 A hosted run takes a device. With no `--device`, it runs on the default device, or on a device of its own (`t1`, `t2`, ...)
 when any other session is live.
@@ -189,6 +201,9 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
 - Each session of a run ends at its `--minutes` (default 10, up to 1440). Split long suites with
   `--max-tests-per-session N` or `--max-tests-per-session auto`.
 - `--clear-state` erases app data and keychain items before the run (`--keep-keychain` keeps the keychain).
+- The app under test has the motion sensors that an app has after `frostline up`: a phone that lies still. While it runs,
+  `frostline device motion`, `device camera` and `device shake` go to it, not to the test's runner; between two launches of
+  the app they answer `gone`. What they set lasts as long as that launch of the app.
 - Variant tokens: `notestmanagerd` leaves the test daemons out; `noaxserver` leaves the accessibility servers out.
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same
   for the system-wide accessibility server.

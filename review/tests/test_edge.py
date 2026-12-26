@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,7 +28,7 @@ LIVE = Path(__file__).resolve().parents[1] / 'live' / 'live.py'
 # pr_check gives each job its own HOME, inside the check's 1 GB scratch: without this the standard library (race-built and plain)
 # is built again into it in every check. The account's own Go build cache is the one the Go gate fills (and pool_janitor.py trims).
 GOCACHE = os.environ.get('GOCACHE') or str(Path(pwd.getpwuid(os.getuid()).pw_dir) / '.cache/go-build')
-GO_ENV = {'GOFLAGS': '-mod=mod', 'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOCACHE': GOCACHE}
+GO_ENV = {'GOFLAGS': '-mod=mod -trimpath', 'GOTOOLCHAIN': 'local', 'GOWORK': 'off', 'GOCACHE': GOCACHE}
 
 # The Go tests run one after another and take about 200 s of a pull request's check, so they are dealt to three tests that can run beside
 # each other. These are the seconds of the long ones, to deal them evenly; a test that is not here is dealt like any other.
@@ -311,11 +313,35 @@ class EdgeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         token = 'h' * 43
         upstream, at = self.live_and_edge(tmp, '-token-file', str(tmp / 'token'))
-        codes = [self.ask_proof(upstream, upstream, token, os.urandom(16).hex())[0] for _ in range(80)]
-        self.assertIn(429, codes)                                  # the pages' budget is spent
+        spent, until = [], time.monotonic() + 60
+        with ThreadPoolExecutor(8) as pages:                       # faster than the budget fills up again, also on a busy machine
+            while 429 not in spent and time.monotonic() < until:
+                spent = list(pages.map(lambda _: self.ask_proof(upstream, upstream, token, os.urandom(16).hex())[0], range(80)))
+        self.assertIn(429, spent)                                  # the pages' budget is spent
         auth = [('Authorization', 'Bearer ' + token)]
         got = [self.call(at, 'GET', '/v1/devices', headers=auth)[0] for _ in range(100)]
         self.assertEqual(got, [200] * 100)
+
+    def test_the_edge_and_live_py_read_a_token_the_same_way(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        upstream, at = self.live_and_edge(tmp, '-token-file', str(tmp / 'token'))
+        tok = (tmp / 'token').read_text()
+
+        def code(to, fields):
+            host, _, port = to.rpartition(':')
+            with socket.create_connection((host, int(port)), timeout=10) as c:
+                c.sendall(('GET /v1/devices HTTP/1.1\r\nHost: %s\r\n%sConnection: close\r\n\r\n' % (to, fields)).encode())
+                return int((c.makefile('rb').readline().split() + [0, 0])[1])   # (0: it was hung up on without a word)
+        good = 'Authorization: Bearer %s\r\n' % tok
+        for fields, want in ((good, 200), ('authorization:Bearer %s\r\n' % tok, 200), ('Authorization: Bearer %s\r\n' % ('x' * 32), 401),
+                             ('', 401), ('Authorization: Bearer  %s\r\n' % tok, 401), ('Authorization: Bearer %s \r\n' % tok, 401),
+                             ('Authorization: Bearer\t%s\r\n' % tok, 401), ('Authorization: bearer %s\r\n' % tok, 401), (good + good, 401),
+                             ('Authorization: Bearer other\r\n' + good, 401)):
+            self.assertEqual((code(upstream, fields), code(at, fields)), (want, want), fields)
+        # a line or a head that the two would end at different places goes no further than the edge
+        for fields in ('X-Other: a\r' + good + 'Authorization: Bearer other\r\n', 'Bad Name: x\r\n' + good):
+            self.assertEqual(code(at, fields), 0, fields)
 
     def test_the_pages_proof_passes_through_the_edge_only_with_the_token_file(self):
         tmp = Path(tempfile.mkdtemp())

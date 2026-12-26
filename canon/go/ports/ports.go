@@ -21,6 +21,20 @@ var ErrJournalFull = errors.New("operation journal is full")
 // ErrJournalUnavailable means a durable operation record could not be read or committed.
 var ErrJournalUnavailable = errors.New("operation journal is unavailable")
 
+// DamagedRecord means the stored record of one operation does not decode. All it still says is that its request id was used:
+// a store never admits that id again, and never guesses what became of it.
+type DamagedRecord struct {
+	Err error
+	Key OperationKey
+}
+
+func (e *DamagedRecord) Error() string {
+	return fmt.Sprintf("the record of request %q (device %s, launch %d, owner %s) is damaged: %v",
+		e.Key.RequestID, e.Key.Session.DeviceID, e.Key.Session.Generation, e.Key.Owner, e.Err)
+}
+
+func (e *DamagedRecord) Unwrap() error { return e.Err }
+
 // ErrStaleGeneration means the store refused an intent, or the Injected record before a send, because the device's
 // live snapshot is not the operation's generation and app epoch in phase Ready. It is checked in the same transaction
 // as the write, so a reset that publishes a newer generation first can never be overtaken.
@@ -169,8 +183,8 @@ type OperationStore interface {
 	// the tombstone bound, it returns ErrJournalFull, which the journal answers with Busy. Nothing is ever forgotten
 	// in a way that would admit the same request id twice.
 	CompareAndSwapOperation(ctx context.Context, expected, replacement request.State) (bool, error)
-	// PendingOperations lists every IntentRecorded and Injected record, for restart reconciliation. A record that
-	// does not decode fails the call: corruption is never skipped.
+	// PendingOperations lists every IntentRecorded and Injected record, for restart reconciliation, and reads no other.
+	// One of them that does not decode fails the call with a DamagedRecord: it is never skipped.
 	PendingOperations(ctx context.Context) ([]request.State, error)
 	// PruneOperations deletes the settled records and tombstones of the device's generations older than its live
 	// snapshot, read in the same transaction, and returns how many it deleted. Pending records are never pruned, and

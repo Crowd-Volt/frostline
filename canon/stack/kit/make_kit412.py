@@ -230,6 +230,24 @@ def release_fields(series, release):
     return {'release': None, 'not_a_release': series.get('not_a_release') or 'not a release: the seal made no release claim'}
 
 
+def build_fields(series, head, clean_at, status_now):
+    """what the kit says about the tree it was built from, beside its release mark in stack/KIT-RELEASE.json: a release seal's
+    kit (SERIES with a `release`) names the provider commit HEAD, and build_tree_clean is true only when build.sh --release
+    found the checkout clean at that same commit (FROSTLINE_KIT_TREE_CLEAN, CLEAN_AT) AND this script found it clean again
+    itself when it wrote the mark (STATUS_NOW, the output of `git status --porcelain --untracked-files=all`, '' when clean,
+    None when git failed). The environment alone never makes a kit clean. release_cut.py refuses a kit that does not name
+    the commit it releases, built clean. Every other kit says nothing here."""
+    if not isinstance(series, dict) or not series.get('release'):
+        return {}
+    return {'build_commit': head, 'build_tree_clean': bool(head) and clean_at == head and status_now == ''}
+
+
+def tree_status(provider):
+    """`git status --porcelain --untracked-files=all` of PROVIDER now ('' when clean), None when git cannot tell"""
+    p = subprocess.run(['git', '-C', str(provider), 'status', '--porcelain', '--untracked-files=all'], capture_output=True, text=True)
+    return p.stdout if p.returncode == 0 else None
+
+
 def kit_darling_tree(digest, series, darling_tree):
     """the kit recipe's darling_tree, from the sealed recipe's fields: its core entry's series DIGEST, the one the seal
     computed from the tree it sealed (both routes: core_public.py parity compares a public build of a release series with
@@ -620,6 +638,7 @@ for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')]:
 if _missing:
     raise SystemExit('make_kit: the kit misses canon tools that shipped code loads: ' + ', '.join(sorted(_missing)))
 put('stack/runner/launch.py', S / 'runner/launch.py')
+put('stack/runner/switches.json', S / 'runner/switches.json')
 put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
 runner_entries = put_runner_entrypoints()
 # device-sizes step 1: the device profiles launch.py resolves `devicetype.<id>` to (run.py --device-profile)
@@ -785,14 +804,40 @@ def vendored_infra_files(v10, from_tree):
     return out
 
 
+# The helper scripts a kit carries changed: {path: ((the text in the tree, the text in the kit), ...)}, each text there exactly once.
+# Plain values and not code, because canon/ci/release_kit_files.py reads these three out of a release's commit, makes the scripts
+# again and compares them with the kit's. The order: LAB_LINE, INFRA_EDITS, and TREE_EDITS in a kit from the tree alone.
+# the frozen reader names the lab account's work tree, whoever runs this build
+LAB_LINE = (r"(?m)^LAB = Path\('/home/[^/']+/work/ios-linux-lab'\)$", "LAB = Path('<LAB_WORK>')")
+INFRA_EDITS = {
+    # the private output root may be FROSTLINE_STATE (still owned and 0700)
+    'arm-cpu-query/workspace.py': ((
+        "def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n    return (",
+        "def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n"
+        "    if os.environ.get('FROSTLINE_STATE'):   # canon4.10 kit: an installed box's state root (owned, 0700)\n"
+        "        return (Path(os.environ['FROSTLINE_STATE']),)\n    return ("),),
+    # the harness from the kit; no git in the kit
+    'ui-frame-probe/run.py': (
+        ("LAB = Path('<LAB_WORK>')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit\n"),
+        ("'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),",
+         "'source_commit': os.environ.get('FROSTLINE_PROVIDER_HEAD', 'kit'),")),
+    'ui-runtime-inputs/inputs.py': ((
+        "    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()\n",
+        "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n"),),
+}
+TREE_EDITS = {
+    'ui-runtime-inputs/inputs.py': ((
+        "             HERE.parent / 'arm-inputs/acquire.py', HERE.parent / 'arm-bootstrap/closure.py',\n",
+        "             HERE.parent / 'arm-bootstrap/closure.py',   # tree kit: the verifier only, no acquire.py\n"),),
+}
+
+
 def tree_kit_inputs(text, from_tree):
     """ui-runtime-inputs/inputs.py as a kit vendors it. tool() hashes the arm-inputs helpers on every run (the runner's
     runtime-after verify); a kit built from the tree ships the verifier only, so its copy stops naming acquire.py."""
     if not from_tree:
         return text
-    return sub(text, [("             HERE.parent / 'arm-inputs/acquire.py', HERE.parent / 'arm-bootstrap/closure.py',\n",
-                       "             HERE.parent / 'arm-bootstrap/closure.py',   # tree kit: the verifier only, no acquire.py\n")],
-               'inputs tree')
+    return sub(text, TREE_EDITS['ui-runtime-inputs/inputs.py'], 'inputs tree')
 
 
 def tree_receipt_template(text, vendored):
@@ -817,26 +862,9 @@ for rel in V10_FILES:
     put('infra/runtime-verdict10/' + rel, V10 / rel)
 (STAGE / 'infra/runtime-verdict10/app-runner').mkdir(parents=True, exist_ok=True)
 put('infra/runtime-verdict10/app-runner/README', text='canon4.10 kit: the runner\'s HERE (launch infrastructure lives in its parent).\n')
-# kitify: the private output root may be FROSTLINE_STATE (still owned and 0700); FORMAL from the kit; no git in the kit
-w = (V10 / 'arm-cpu-query/workspace.py').read_text()
-w = sub(w, [("def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n    return (",
-             "def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n"
-             "    if os.environ.get('FROSTLINE_STATE'):   # canon4.10 kit: an installed box's state root (owned, 0700)\n"
-             "        return (Path(os.environ['FROSTLINE_STATE']),)\n    return (")], 'workspace')
-put('infra/runtime-verdict10/arm-cpu-query/workspace.py', text=w)
-u = (V10 / 'ui-frame-probe/run.py').read_text()
-# the frozen reader names the lab account's work tree, whoever runs this build
-u, n = re.subn(r"^LAB = Path\('/home/[^/']+/work/ios-linux-lab'\)\n", "LAB = Path('<LAB_WORK>')\n", u, flags=re.M)
-assert n == 1, ('ui-frame-probe', 'LAB', n)
-u = sub(u, [("LAB = Path('<LAB_WORK>')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit\n"),
-            ("'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),",
-             "'source_commit': os.environ.get('FROSTLINE_PROVIDER_HEAD', 'kit'),")], 'ui-frame-probe')
-put('infra/runtime-verdict10/ui-frame-probe/run.py', text=u)
-i = (V10 / 'ui-runtime-inputs/inputs.py').read_text()
-i = sub(i, [("    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()\n",
-             "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n")], 'inputs')
-i = tree_kit_inputs(i, FROM_TREE)
-put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
+for rel, _edits in INFRA_EDITS.items():
+    _text = sub(re.sub(*LAB_LINE, (V10 / rel).read_text()), _edits, rel)
+    put('infra/runtime-verdict10/' + rel, text=tree_kit_inputs(_text, FROM_TREE) if rel in TREE_EDITS else _text)
 # the runner's harness, which it loads by this kit path (the frozen tool's name, which the runner and ui-frame-probe use),
 # from the same root as the launch inputs that pin it: the provider tree's runtime/, or the lab's harness folder (`harness`)
 HELLO = PROVIDER / 'runtime' if FROM_TREE else Path(INPUTS['harness'])
@@ -996,7 +1024,11 @@ kit = {
     'provider_head': head, 'metro_bundle_sha256': recipe_lab.get('metro_bundle_sha256'),
 }
 # the release mark inside the content digest: editing a pin file alone never removes it (release_check.py reads both)
-put('stack/KIT-RELEASE.json', text=json.dumps(release_fields(SERIES, RELEASE), sort_keys=True) + '\n')
+_build = build_fields(SERIES, head, os.environ.get('FROSTLINE_KIT_TREE_CLEAN'), tree_status(PROVIDER))
+if _build and not _build['build_tree_clean']:
+    raise SystemExit('make_kit: a release kit builds from a clean checkout at the commit build.sh found clean: %s is not '
+                     '(git status --porcelain --untracked-files=all, HEAD %s)' % (PROVIDER, head[:12]))
+put('stack/KIT-RELEASE.json', text=json.dumps(dict(release_fields(SERIES, RELEASE), **_build), sort_keys=True) + '\n')
 files = {}
 for p in sorted(STAGE.rglob('*')):
     if p.is_file():

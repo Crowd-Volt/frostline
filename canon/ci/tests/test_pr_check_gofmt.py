@@ -1,9 +1,11 @@
 """pr_check's fast pre-check runs gofmt over the changed Go files (a formatting slip reached main through #2028): an unformatted
 file fails it before any queue, vendored and deleted files are not read, and a missing toolchain is CANNOT RUN, never a pass. Then
 golangci-lint over the packages those files belong to (a refused test global reached main through #2687): a refusal fails the fast
-check, a linter that cannot run is CANNOT RUN, and a change with no Go file runs no linter."""
+check, a linter that cannot run is CANNOT RUN, and a change with no Go file runs no linter. Then the files written from the command
+catalog, when the change touches one: a help text changed in verbs.json alone passed here and failed in the Go gate."""
 import importlib.util
 import os
+import re
 import stat
 import tempfile
 import time
@@ -120,6 +122,65 @@ class GofmtCheck(unittest.TestCase):
         self.assertIn('CANNOT RUN', self.said[0])
         (self.root / 'bin/gofmt').unlink()
         self.assertEqual(PC.gofmt_check(['canon/go/a/ok.go'], time.monotonic() + 15), 2)
+
+    def catalog(self, changed, *answers):
+        """fast_check over CHANGED, the catalog's commands answering ANSWERS in turn: its exit, and which were asked"""
+        self.write(PC.CATALOG, '{}')
+        tools = SimpleNamespace(cache_dir=lambda env: self.root, toolchain=lambda cache: cache / 'bin', go_env=lambda go: dict(os.environ))
+        with patch.object(PC, 'go_tools', return_value=tools), patch.object(PC.subprocess, 'run', side_effect=answers) as run:
+            rc = self.fast(changed)
+        return rc, [' '.join(call.args[0][1:]) for call in run.call_args_list]
+
+    def test_a_help_text_changed_without_the_files_written_from_it_fails_and_names_the_commands(self):
+        ok = SimpleNamespace(returncode=0, stdout='', stderr='')
+        stale = SimpleNamespace(returncode=1, stdout='', stderr='schema/catalog_gen.go is stale; run go run ./cmd/schemagen\nexit status 1\n')
+        rc, asked = self.catalog([PC.CATALOG], ok, stale)
+        self.assertEqual((rc, asked), (1, ['-B generate_cli_reference.py --check', 'run ./cmd/schemagen -check']))
+        self.assertIn('PR-CHECK FAIL fast catalog: a generated file is not current: schema/catalog_gen.go is stale; '
+                      'run go run ./cmd/schemagen', self.said)
+        self.assertIn('go run ./cmd/schemagen && go test ./codemode ./cli/frontdocs', self.said[-2])
+        self.assertTrue(self.said[-1].startswith('PR-CHECK FAIL fast'), self.said)
+        page = SimpleNamespace(returncode=1, stderr='', stdout='--- FAIL: TestReferenceFileIsCurrent (0.01s)\n    reference_test.go:36: '
+                               'Reference() differs from docs/reference/cli.md (go test ./cli/frontdocs -run ReferenceFile -update)\nFAIL\n')
+        rc, asked = self.catalog([PC.CATALOG, 'canon/stack/tools/core-dispatch.json'], ok, ok, page)
+        self.assertEqual((rc, len(asked)), (1, 3))
+        self.assertIn(' -count=1 ', asked[-1])   # a kept answer does not know that the page changed
+        self.assertTrue(any('not current: reference_test.go:36: Reference() differs from docs/reference/cli.md' in s for s in self.said), self.said)
+
+    def test_every_text_that_is_written_into_the_go_code_is_asked_about(self):
+        """prelude.js, fl.js or the agent skill changed alone passed here (a reader's finding); removed_verbs.json started no Go check at all"""
+        ok = SimpleNamespace(returncode=0, stdout='', stderr='')
+        main = (CI.parents[1] / 'canon/go/cmd/schemagen/main.go').read_text()
+        table = re.search(r'range \[\]\[2\]string\{(.*?)\}\} \{', main, re.S)[1]
+        read = [os.path.normpath('canon/stack/tools/' + name) for name in re.findall(r'\{"\w+", "([^"]+)"', table)]
+        self.assertIn('canon/docs/agent/SKILL.md', read)
+        self.assertGreaterEqual(len(read), 4)
+        for path in read:
+            self.assertIn(path, PC.GO_CODE_MODE_INPUTS)
+            self.assertEqual(len(self.catalog([path], ok, ok, ok)[1]), 3, path)
+
+    def test_go_that_does_not_build_is_not_called_a_stale_file(self):
+        ok = SimpleNamespace(returncode=0, stdout='', stderr='')
+        broken = SimpleNamespace(returncode=1, stdout='', stderr='# frostline/schema\nschema/verbs.go:12:2: undefined: stale\n')
+        self.assertEqual(self.catalog([PC.CATALOG], ok, broken)[0], 1)
+        said = '\n'.join(self.said)
+        self.assertIn('PR-CHECK FAIL fast catalog: canon/go does not build: schema/verbs.go:12:2: undefined: stale', said)
+        self.assertNotIn('not current', said)
+        self.assertNotIn('  fix:', said)
+        other = SimpleNamespace(returncode=1, stdout='', stderr='verbs.json code_mode: unexpected end of JSON input\n')
+        self.assertEqual(self.catalog([PC.CATALOG], ok, other)[0], 1)
+        self.assertIn('PR-CHECK FAIL fast catalog: in canon/go, run ./cmd/schemagen -check ended with 1: verbs.json code_mode', '\n'.join(self.said))
+
+    def test_the_catalog_is_asked_only_when_one_of_its_files_changed_and_cannot_run_is_never_a_pass(self):
+        ok = SimpleNamespace(returncode=0, stdout='', stderr='')
+        self.assertEqual(self.catalog([PC.CATALOG], ok, ok, ok)[0], 0)
+        self.assertEqual(self.catalog(['notes.md']), (0, []))
+        self.assertEqual(self.catalog(['docs/reference/cli.md'], OSError('no go'))[0], 2)
+        self.assertIn('CANNOT RUN', self.said[-1])
+
+    def test_the_catalogs_files_are_where_the_check_looks_for_them(self):
+        repo = CI.parents[1]
+        self.assertEqual([p for p in PC.CATALOG_FILES if not (repo / p).is_file()], [])
 
 
 if __name__ == '__main__':

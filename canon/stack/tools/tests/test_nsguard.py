@@ -31,9 +31,8 @@ class Targets(unittest.TestCase):
     def test_hide_list_is_fixed(self):
         h = ns.hide_list(999, '/var/lib/frostline', '/var/lib/frostline')
         paths = [os.path.join(b, *p) for _, b, p, _ in h]
-        self.assertIn('/run/user/999', paths)
-        self.assertIn('/run/dbus', paths)
-        self.assertIn('/run/frostline', paths)   # the core's socket is never reachable from a guarded tree
+        # /run and /dev are not hidden name by name: a tree sees a short list of them (test_nsd.TreePlaces)
+        self.assertEqual([p for p in paths if p.startswith(('/run', '/dev'))], [])
         self.assertIn('/var/lib/frostline/dispatch', paths)
         self.assertIn('/var/lib/frostline/control-socket', paths)   # every device's control socket (REVIEW-1422 M1)
         self.assertTrue(all('..' not in x for x in paths))

@@ -92,7 +92,8 @@ class ExportImport(unittest.TestCase):
                                                            for n, b in tools.items()})
         self.key = 'test-key'
         self.saved = (dict(S.BUILDS), S.SETUP_DATA)
-        S.BUILDS[self.key] = self.row
+        S.BUILDS[self.key] = self.row   # with its status, as a descriptor gives both
+        S.STATUS[self.key] = 'complete'
         S.SETUP_DATA = setup
         self.files, self.links, self.tools = files, links, tools
         self.bl = str(t / 'base_layer.py')
@@ -120,6 +121,7 @@ class ExportImport(unittest.TestCase):
     def tearDown(self):
         S.BUILDS.clear()
         S.BUILDS.update(self.saved[0])
+        S.STATUS.pop(self.key)
         S.SETUP_DATA = self.saved[1]
         for p in Path(self.t.name).rglob('*'):
             if p.is_dir() and not p.is_symlink():
@@ -352,6 +354,33 @@ class ExportImport(unittest.TestCase):
                 self.run_main(self.a_cache, '--import', str(self.export), home='')
         already.assert_called_once()
         run_import.assert_not_called()
+
+    def test_a_runtime_in_apples_folders_is_found_exported_and_not_replaced(self) -> None:
+        # a runtime whose libraries exist only in Apple's cache lies deeper (S.layer_dir); looked for in the plain folder it would
+        # be fetched again (9 GB) at every setup
+        folder = f'{self.key}.simruntime/Contents/Resources'
+        self.enterContext(mock.patch.dict(S.LAYERS, {self.key: folder}))
+        plain, layer = self.a_cache / 'runtimes' / self.key, self.a_cache / 'runtimes' / folder
+        layer.parent.mkdir(parents=True)
+        for suffix in ('', '.tools'):
+            old = Path(f'{plain}{suffix}')
+            old.chmod(0o755)
+            old.rename(f'{layer}{suffix}')
+        self.do_export()
+        b = Path(self.t.name) / 'b'
+        self.do_import(b)
+        self.assertEqual((b / 'runtimes' / folder / 'RuntimeRoot/etc/x.txt').read_bytes(), b'hello\n')
+        self.assertFalse((b / 'runtimes' / self.key).exists())
+        with self.assertRaisesRegex(S.SetupError, 'already set up here'):
+            self.do_import(b)
+        with mock.patch.object(S, 'already_set_up', side_effect=SystemExit('already')) as already, \
+                mock.patch.object(S, 'run_import') as run_import, mock.patch.object(S, 'run_setup') as run_setup:
+            for argv in ([], ['--import', str(self.export)]):
+                with self.assertRaises(SystemExit):
+                    self.run_main(b, *argv, home='')
+        self.assertEqual(already.call_count, 2)
+        run_import.assert_not_called()
+        run_setup.assert_not_called()
 
 
 if __name__ == '__main__':

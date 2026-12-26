@@ -256,7 +256,8 @@ class HeldManifest(Front):
         self.assertEqual(json.loads(body)['extra']['expoClient']['slug'], 'fwdrn-a')
         self.assertGreaterEqual(self.wait_hits(m, 2), 2)           # ...and revalidated behind it
         self.assertTrue(self.wait_log('manifest revalidated'), 'the revalidation did not settle')
-        self.assertIn('the app got the held manifest', open(self.log).read())
+        # the answer's own line: the front writes it beside the revalidation, so it can come after that one's
+        self.assertTrue(self.wait_log('the app got the held manifest'), 'the held answer was not said')
         before = m.manifest_hits
         head, body = request(port, self.device_headers())
         self.assertEqual(json.loads(body)['extra']['expoClient']['slug'], 'fwdrn-a')

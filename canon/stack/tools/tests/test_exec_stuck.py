@@ -1,4 +1,5 @@
 """lab 4 t86: exec's default timeout, and `down` ending a stuck exec by exact PID (real processes, no device)."""
+import contextlib
 import json
 import os
 import subprocess
@@ -54,7 +55,8 @@ class StuckExec(unittest.TestCase):
         self.assertEqual(rows[0]['program'], 'stuck-tool')
         holder.wait(5)
         time.sleep(0.1)
-        self.assertFalse(Path('/proc/%d' % tool).exists() and open('/proc/%d/stat' % tool).read().split()[2] != 'Z')
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):   # reaped before the open, or between it and the read (ESRCH)
+            self.assertEqual(Path('/proc/%d/stat' % tool).read_text().rsplit(')', 1)[1].split()[0], 'Z')
 
     def test_record_of_another_process_is_not_trusted(self):
         holder, tool = self.start_holder()

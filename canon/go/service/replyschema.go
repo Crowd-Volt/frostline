@@ -24,6 +24,7 @@ type stamped struct {
 	w       io.Writer
 	opening []byte // `{"schema":"frostline.<verb>/1"`
 	line    []byte // the object line held back
+	last    []byte // the object line that went out last
 	through bool   // in a line that passes through
 }
 
@@ -72,9 +73,21 @@ func (s *stamped) Flush() error {
 		return nil
 	}
 	line := s.line
-	s.line = nil
+	s.line, s.last = nil, line
 	_, err := s.w.Write(s.stamp(line))
 	return err //nolint:wrapcheck // the caller's own stream
+}
+
+// good reports whether the answer so far ends with a whole object that says "ok": true.
+func (s *stamped) good() bool {
+	last := s.last
+	if len(s.line) > 0 {
+		last = s.line
+	}
+	var said struct {
+		OK bool `json:"ok"`
+	}
+	return len(last) > 0 && json.Unmarshal(last, &said) == nil && said.OK
 }
 
 // stamp is line with the schema first, or line as it is when it is not one JSON object or already names a schema.

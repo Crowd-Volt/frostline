@@ -4,6 +4,7 @@ JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds L
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
 import fcntl
 import io
+import json
 import os
 import subprocess
 import sys
@@ -11,7 +12,8 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from typing import IO
+from types import SimpleNamespace
+from typing import IO, cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -23,10 +25,11 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-busy-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import frostline_exec as FX  # noqa: E402
 import frostline_human as H  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
-from frostline_commands.up_effects import share_the_box  # noqa: E402
+from frostline_commands.up_effects import OWN_FIRST_START_S, share_the_box  # noqa: E402
 
 
 def clock(t: float, now: float) -> str:
@@ -111,12 +114,17 @@ class SoloRefusedWhileOthersRun(_Box):
         try:
             # A just-started process can show an empty /proc/PID/environ for a moment (seen on GitHub's runner, kernel 7.0:
             # 0 bytes on the first read, the full environment 0.2 s later). A real stray mldr has been running for a while.
+            named = b'__mldr_vchroot=' + s['prefix'].encode()
+
+            def environ() -> list[bytes]:
+                return Path('/proc/%d/environ' % p.pid).read_bytes().split(b'\0')
             t_end = time.time() + 5
-            while time.time() < t_end and not Path('/proc/%d/environ' % p.pid).read_bytes():
+            while time.time() < t_end and named not in environ():
                 time.sleep(0.05)
             f = self.refusal(F.busy_another_launch, 'mldr', str(p.pid))
+            now = environ()   # red once in 400 runs of the check (12-23), never in 4900 repeats: this says what was there
             self.assertIn('A launch that did not shut down cleanly is still running (device d3 S-d3, its mldr process is pid %d)'
-                          % p.pid, f.message)
+                          % p.pid, f.message, f'{len(now)} names in its environ, the prefix among them: {named in now}')
             self.assertIn('run `frostline --device d3 down`', f.message)
             self.assertEqual(f.extra['next'], 'frostline --device d3 down')
         finally:
@@ -139,6 +147,88 @@ class SoloRefusedWhileOthersRun(_Box):
         finally:
             p.kill()
             p.wait()
+
+
+class APrivateDevice(_Box):
+    """a phone started with `up --private` is counted like any other and says until when it runs; no message or record of another
+    device names it or its app"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        words = self.root / 'private' / 'devices'
+        words.mkdir(parents=True)
+        (words / 'hush-1.json').write_text('{}')   # the word itself is the core's (canon/go/private)
+        self.patch = mock.patch.object(F, 'R', self.root)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def silent(self, said: object) -> str:
+        text = json.dumps(said, default=str)
+        self.assertNotIn('hush', text)
+        self.assertNotIn('Whisper', text)
+        return text
+
+    def test_a_refusal_counts_it_and_does_not_name_it(self) -> None:
+        self.session('hush-1', app='Whisper.app')
+        self.session('d2', app='Maps.app')
+        f = self.refusal(F.busy_if_devices)
+        self.silent([f.message, f.extra])
+        self.assertIn('2 device sessions are running on this box', f.message)
+        self.assertIn('on a private device an app (started', f.message)
+        self.assertIn('run `frostline device list --private`', f.message)
+        self.assertIn('on d2 Maps', f.message)
+
+    def test_a_full_box_does_not_name_it(self) -> None:
+        self.session('hush-1', app='Whisper.app')
+        rows = [('hush-1', dict(F.stored_sessions()['hush-1'], device='hush-1'))]
+        with mock.patch.object(F, 'DEVICE', 'd2'), mock.patch.object(F, '_sessions_reserving', lambda: rows), \
+                mock.patch.object(F, 'device_budget', lambda *_a: {'max_devices': 1, 'device_ram_gb': 1.0, 'ram_needed_gb': 2.0}), \
+                mock.patch.object(F, '_capacity_why', lambda *_a, **_k: 'no memory'), self.assertRaises(F.Fail) as c:
+            F.capacity_check()
+        f = c.exception
+        self.silent([f.message, f.extra])
+        self.assertEqual((f.kind, len(f.extra['holders']), f.extra['next']), ('full', 1, 'frostline device list --private'))
+
+    def test_a_stray_process_of_it_does_not_name_it(self) -> None:
+        s = self.session('hush-1', app='Whisper.app', alive=False, state='failed')
+        with mock.patch.object(F, '_proc_launch', lambda _pid: ('hush-1', s)):
+            f = self.refusal(F.busy_another_launch, 'mldr', str(os.getpid()))
+        self.silent([f.message, f.extra])
+        self.assertIn('(a private device whose name is not said, its mldr process is pid', f.message)
+
+    def test_the_cpus_another_start_moves_do_not_name_it(self) -> None:
+        def rows(mode: str) -> list:
+            return [('hush-1', {'device': 'hush-1', 'cpus': [0, 1, 2, 3], 'cpu_budget': {'mode': mode}, 't_up': 1.0})]
+        for want, mode in (('2', 'auto'), ('2', 'share'), ('auto', 'auto')):
+            with mock.patch.object(F, 'DEVICE', 'd2'), mock.patch.object(F, 'host_cpus', lambda: [0, 1, 2, 3]), \
+                    mock.patch.object(F, '_sessions_reserving', lambda mode=mode: rows(mode)), \
+                    mock.patch.object(F, 'repin_device', lambda *_a: {'cpus': '0-1'}):
+                _, budget = F.allocate_cpus(want, None)
+            self.assertIn(F.PRIVATE_DEVICE, self.silent(budget), (want, mode))
+
+    def test_no_command_is_handed_it_by_itself(self) -> None:
+        """a command that names no device was let through to no private one: neither `up --device auto` nor a tool without --device gets one"""
+        words = self.root / 'private' / 'devices'
+        self.assertIn('d1', F._auto_names())
+        (words / 'd1.json').write_text('{}')
+        self.assertEqual(F._auto_names()[0], 'd2')
+        tools = [(name, {'exec_host': {'idle_s': 600}, 'state': 'ready', 'device': name}) for name in ('hush-1', 'd2')]
+        with mock.patch.object(F, 'live_sessions', lambda: tools):
+            self.assertEqual(FX.tool_device(F), 'd2')
+            tools.pop()
+            self.assertIsNone(FX.tool_device(F))
+
+    def test_a_name_nobody_can_look_up_counts_as_private(self) -> None:
+        words = self.root / 'private' / 'devices'
+        words.rename(words.with_name('away'))
+        words.write_text('')   # no folder: every look fails, for root too
+        self.assertEqual(F._auto_names(), [])
+        self.assertEqual(F._said('d2'), F.PRIVATE_DEVICE)
+
+    def test_its_own_command_names_it(self) -> None:
+        with mock.patch.object(F, 'DEVICE', 'hush-1'):
+            self.assertEqual(F._said('hush-1'), 'hush-1')
+        self.assertEqual([F._said(d) for d in (None, 'd2', 'hush-1')], [None, 'd2', F.PRIVATE_DEVICE])
 
 
 class BackgroundBuildStarting(_Box):
@@ -275,6 +365,56 @@ class ADeviceBesideASoloSession(_Box):
         f = self.refusal(share_the_box, Host(vars(F)), self.fd)
         self.assertEqual(self.calls, [0, 30])
         self.assertIn('A solo launch is starting or stopping', f.message)
+
+    def test_the_kits_own_first_start_is_waited_for_and_said(self) -> None:
+        """12-23: a person's `up` 6 s into an update's first start read "A solo session of Settings ... run `frostline down`": the
+        advice ended the update's own first start"""
+        self.session(id='prewarm-20261223T040041-0a1b2c')
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        real = F._launch_lock
+
+        def ends(fd: int, mode: int, timeout: float = 30) -> None:
+            if timeout:
+                fcntl.flock(self.held, fcntl.LOCK_UN)
+            real(fd, mode, timeout)
+
+        with mock.patch.object(F, '_launch_lock', ends), mock.patch('sys.stderr', io.StringIO()) as said:
+            waited = share_the_box(Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0, OWN_FIRST_START_S])
+        self.assertGreater(waited, 0)
+        self.assertIn('Frostline is updating', said.getvalue())
+        self.assertIn('goes on by itself', said.getvalue())
+
+    def test_every_second_waited_is_answered(self) -> None:
+        """the first start outlasts its wait and ends a moment later: the seconds of both waits, not 0"""
+        clock, asked = [1000.0], []
+
+        def lock(_fd: int, _mode: int, timeout: float = 30) -> None:
+            asked.append(timeout)
+            clock[0] += 5 if len(asked) == 3 else timeout
+            if len(asked) < 3:
+                raise BlockingIOError
+
+        host = SimpleNamespace(_launch_lock=lock, own_first_start=lambda: {'id': 'prewarm-20261223T040041-0a1b2c'}, live_sessions=list)
+        with mock.patch('time.monotonic', lambda: clock[0]), mock.patch('sys.stderr', io.StringIO()):
+            self.assertEqual(share_the_box(cast(Host, host), 0), OWN_FIRST_START_S + 5)
+        self.assertEqual(asked, [0, OWN_FIRST_START_S, 30])
+
+    def test_a_first_start_that_does_not_end_is_named_and_never_ended_by_a_person(self) -> None:
+        for name in ('prewarm-20261223T040041-0a1b2c', 'prewarm-order-cde0fb0d-1797278938', 'prewarm-order-again-cde0fb0d-1797278938'):
+            self.session(id=name)
+            fcntl.flock(self.held, fcntl.LOCK_EX)
+            with mock.patch('sys.stderr', io.StringIO()):
+                f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+            self.assertIn('Frostline is updating', f.message)
+            self.assertNotIn('down', f.message + str(f.extra))
+
+    def test_a_persons_session_that_only_starts_like_it_is_refused_at_once(self) -> None:
+        self.session(id='prewarm-mine')
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+        f = self.refusal(share_the_box, Host(vars(F)), self.fd)
+        self.assertEqual(self.calls, [0])
+        self.assertIn('run `frostline down`', f.message)
 
     def test_a_box_devices_share_is_shared_at_the_first_try(self):
         self.session('d1')

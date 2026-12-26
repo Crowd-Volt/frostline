@@ -55,7 +55,7 @@ def builder_function(name, *helpers):
     # The kit builder stages a kit at import time, so only these functions (and the module values they read) are loaded.
     tree = ast.parse((STACK / 'kit/make_kit412.py').read_text())
     keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in (name,) + helpers]
-    values = [n for n in tree.body if isinstance(n, ast.Assign) and [getattr(t, 'id', None) for t in n.targets] == ['V10_DIRS']]
+    values = [n for n in tree.body if isinstance(n, ast.Assign) and [getattr(t, 'id', None) for t in n.targets] in (['V10_DIRS'], ['TREE_EDITS'])]
     tree.body = values + keep
     scope = {'json': json, '_seal': seal()}   # the builder's seal module: one kit_evidence rule
     exec(compile(tree, 'make_kit412.py', 'exec'), scope)

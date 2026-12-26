@@ -119,7 +119,7 @@ _Setup check_
 ```sh
 frostline doctor --json      # this machine: CPU, disk floor, runtime, kit, systemd --user, every host tool a verb needs; read nested *.usable fields in `selftest`, not only top-level ok
 frostline device list --json                 # what is up: devices, apps, time left, leftover processes; a row with standby: true is a warm-pool standby, not yours
-frostline gc --dry-run              # disk: what can be removed (old run records); gc --yes removes exactly that list
+frostline gc                        # disk: lists what can be removed (old run records); its last line is the command that removes it
 frostline setup --status --json     # iOS runtime installed?
 frostline status --json             # a session running? state, run dir, remaining_s
 frostline app list --json               # apps you can `up` by name
@@ -144,7 +144,7 @@ frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; pri
 ```
 
 - Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `autopsy` or `doctor`.
-- `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
+- `error: disk` (exit 9, free space is under the floor `doctor` shows): `frostline gc` lists what can go and ends with the command that deletes exactly that (`touch RUN/PINNED` keeps a run).
 - `autopsy` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
 - A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. `--deadline` is the whole command's host-seconds limit and the only option of its kind (it is not listed in each verb's help); on verbs that wait for a condition (`expect`, `wait`) `--timeout` is that condition's own limit. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait`.

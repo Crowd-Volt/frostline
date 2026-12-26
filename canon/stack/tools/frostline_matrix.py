@@ -20,7 +20,7 @@ import threading
 import time
 
 DEFAULT_SIZE = 'iPhone-17'
-SIZES = ('iPhone-16', DEFAULT_SIZE, 'iPhone-Air', 'iPhone-16-Plus', 'iPhone-17-Pro-Max')
+SIZES = ('iPhone-16', DEFAULT_SIZE, 'iPhone-Air', 'iPhone-16-Plus', 'iPhone-17-Pro-Max', 'iPad-A16')
 FULL_SIZES = ('iPhone-16', DEFAULT_SIZE, 'iPhone-17-Pro-Max')
 APPEARANCES = ('light', 'dark')
 TYPE_SIZES = ('default', 'AX3')

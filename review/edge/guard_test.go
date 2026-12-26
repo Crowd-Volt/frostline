@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,83 @@ func TestOnlyAGoodTokenTrustsAConnection(t *testing.T) {
 	if v := reply.header.Values(authedField); len(v) != 0 {
 		t.Errorf("the browser saw %s: %v", authedField, v)
 	}
+}
+
+// A token has one spelling: any other is refused here, on every kind of connection, before the canvas server is asked or a connection is
+// counted by it.
+func TestATokenHasOneSpelling(t *testing.T) {
+	c, s, at := start(t)
+	good := "Authorization: Bearer " + token + "\r\n"
+	kinds := map[string]string{
+		"a file":          "GET / HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"a call":          "GET /v1/devices HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"an input":        "POST /v1/d/phone/input HTTP/1.1\r\nHost: %s\r\n%sContent-Length: 2\r\n\r\n{}",
+		"a page's stream": "GET /v1/stream?d=phone:frames&tiles=1 HTTP/1.1\r\nHost: %s\r\n%s\r\n",
+		"a WebSocket": "GET /v1/pictures HTTP/1.1\r\nHost: %[1]s\r\n%[2]sOrigin: http://%[1]s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: YWJj\r\n\r\n",
+	}
+	for name, fields := range map[string]string{
+		"a blank more":               "Authorization: Bearer  " + token + "\r\n",
+		"a tab":                      "Authorization: Bearer\t" + token + "\r\n",
+		"a blank after it":           "Authorization: Bearer " + token + " \r\n",
+		"another case":               "Authorization: bearer " + token + "\r\n",
+		"in quotes":                  "Authorization: Bearer \"" + token + "\"\r\n",
+		"no token":                   "Authorization: Bearer \r\n",
+		"only a token":               "Authorization: " + token + "\r\n",
+		"on a second line":           "Authorization: Bearer\r\n " + token + "\r\n",
+		"twice":                      good + good,
+		"twice, the other one first": "Authorization: Bearer other\r\n" + good,
+	} {
+		for kind, raw := range kinds {
+			reply, conn := ask(t, at, fmt.Sprintf(raw, at, fields))
+			if h, _ := heldOf(s, conn); reply.code != http.StatusUnauthorized || h.trusted {
+				t.Errorf("%s, %s: %d, trusted %v", name, kind, reply.code, h.trusted)
+			}
+		}
+	}
+	// the canvas server's parser ends a line at a carriage return, and the head at a field name with a blank: these get no answer at all
+	for name, fields := range map[string]string{
+		"inside another field":       "X-Other: a\r" + good + "Authorization: Bearer other\r\n",
+		"a carriage return after it": "Authorization: Bearer " + token + "\r\r\n",
+		"after a name with a blank":  "Bad Name: x\r\n" + good,
+		"a blank after its name":     "Authorization : Bearer " + token + "\r\n",
+	} {
+		for kind, raw := range kinds {
+			conn, err := net.Dial("tcp", at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprintf(conn, raw, at, fields)
+			said, err := io.ReadAll(conn)
+			_ = conn.Close()
+			if errors.Is(err, os.ErrDeadlineExceeded) || len(said) != 0 {
+				t.Errorf("%s, %s: answered %q, %v", name, kind, said, err)
+			}
+		}
+	}
+	if n := c.asked(); n != 0 {
+		t.Errorf("the canvas server was asked %d times", n)
+	}
+	for _, fields := range []string{good, "authorization:Bearer " + token + "\r\n", "Authorization:  \t Bearer " + token + "\r\n"} { // what is no part of a value
+		reply, conn := ask(t, at, fmt.Sprintf(kinds["a call"], at, fields))
+		if h, _ := heldOf(s, conn); reply.code != http.StatusOK || !h.trusted || h.key != "Bearer "+token {
+			t.Errorf("%q: %d, trusted %v as %q", fields, reply.code, h.trusted, h.key)
+		}
+	}
+}
+
+// The first message of a page's other connections names the token too: in the very letters its stream was opened with.
+func TestAPagesConnectionSpellsTheTokenAsItsStream(t *testing.T) {
+	_, s, at := start(t)
+	p := open(t, at)
+	for _, spelled := range []string{" " + token, token + " ", "\t" + token, token + "\r", "Bearer " + token, token + "="} {
+		if _, err := hear(p.dial(p.hello.Viewer, spelled, false)); err == nil || counted(s) != 0 {
+			t.Errorf("%q joined the page", spelled)
+		}
+	}
+	p.dial(p.hello.Viewer, token, false)
+	eventually(t, "the page's own connection", func() bool { return counted(s) == 1 })
 }
 
 // A stream the canvas server did not say it found the token good for is passed through: it is no page others may join.

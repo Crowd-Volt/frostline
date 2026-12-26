@@ -233,7 +233,7 @@ func notTyped(kind string, class service.Class, next, format string, args ...any
 func (e *typeFailure) searched(cut *observe.TreeCut, label string) *typeFailure {
 	if cut != nil {
 		e.message += cut.But()
-		e.next = cut.SearchNext(quoted(label))
+		e.next = cut.SearchNext(observe.ShellQuote(label))
 		e.extra = append(e.extra, member{"truncated", true})
 	}
 	return e

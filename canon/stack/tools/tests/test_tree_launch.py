@@ -279,6 +279,16 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             with self.assertRaises(ValueError, msg=argv):
                 tree.test_request(dict(doc, argv=argv))
 
+    def test_a_headless_command_gets_its_account_from_the_tree(self) -> None:
+        """nobody in a tree can be asked who an account is when the answer is behind a socket in /run"""
+        doc = {"session": "s-1", "env": {}, "cwd": "/", "argv": ["test", "--headless"]}
+        who = {"HOME": "/home/ana", "USER": "ana", "LOGNAME": "ana"}
+        with (
+            mock.patch.dict(os.environ, who, clear=True),
+            mock.patch("pwd.getpwuid", side_effect=KeyError("uid not found")),
+        ):
+            self.assertEqual(tree.test_request(doc)[2], who)
+
     def test_a_spawn_env_leaves_the_loaders_and_the_devices_words_alone(self) -> None:
         reserved = frostline_exec.RESERVED_SPAWN_ENV
         for name in (
@@ -471,19 +481,41 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
                     state, state, pin, "base", "additions", "rules"
                 )
 
+    def test_a_runtime_not_composed_is_named_by_its_inventory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+
+            def key(receipt: dict[str, object]) -> str:
+                raw = json.dumps(receipt).encode()
+                (state / "receipt.json").write_bytes(raw)
+                pin = hashlib.sha256(raw).hexdigest()
+                return tree.launch_stable_view_key(
+                    state, state, pin, "base", "additions", "rules"
+                )
+
+            self.assertEqual(
+                key({"inventory_sha256": "a" * 64}), key({"manifest_sha256": "a" * 64})
+            )
+            self.assertNotEqual(
+                key({"inventory_sha256": "a" * 64}), key({"inventory_sha256": "b" * 64})
+            )
+            with self.assertRaisesRegex(ValueError, "invalid manifest hash"):
+                key({"complete": True})
+
     def test_host_mount_authority_comes_from_start_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             prefix = state / "dn-12345678/p"
             with mock.patch.object(tree, "host", return_value=0) as host:
-                self.assertEqual(
-                    tree.main(["host", str(state), str(prefix), "a" * 64, "/bin/true"]),
-                    0,
-                )
+                start = ["host", str(state), str(prefix), "a" * 64]
+                self.assertEqual(tree.main([*start, "-", "/bin/true"]), 0)
+                self.assertIsNone(host.call_args.args[2].store)
+                self.assertEqual(tree.main([*start, "dev1/com.a", "/bin/true"]), 0)
             passed_state, _, views, command = host.call_args.args
             self.assertEqual(passed_state, state)
             self.assertEqual(views.target, prefix / "runtime-resources")
             self.assertEqual(views.stable, state / "sr-aaaaaaaa/p/runtime-resources")
+            self.assertEqual((views.store, views.device), ("dev1/com.a", "dn-12345678"))
             self.assertEqual(command, ["/bin/true"])
 
     def test_refuses_to_enter_if_no_new_privileges_cannot_be_set(self) -> None:

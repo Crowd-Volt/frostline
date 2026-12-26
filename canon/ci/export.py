@@ -1732,66 +1732,116 @@ def check_formats(files, allowed):
 
 HOSTED_LABEL = re.compile(r'^(ubuntu-(latest|\d\d\.\d\d)(-arm)?|windows-(latest|\d{4})|macos-(latest|\d+)(-(large|xlarge|intel))?)$')
 ALLOWED_PERMISSIONS = {'contents', 'pull-requests'}      # and only as `read` (or `none`)
+# the one workflow that may write: the release signer (canon/ci/RELEASE.md, "Who can sign, then"). These two write permissions
+# pass in this file alone, and only while it is byte for byte the one that was reviewed. A change to it changes this line too.
+SIGN_WORKFLOW = '.github/workflows/release-sign.yml'
+SIGN_WORKFLOW_SHA256 = 'e14106a9b301df047582393c4599cc77494417141efd62265d5394f8c5eaed7e'
+SIGN_PERMISSIONS = {('id-token', 'write'), ('contents', 'write')}
+SIGN_ENVIRONMENT = 'release'
 
 
-def _yaml_text(data):
-    """The workflow text without comments (a quoted # is rare in workflows and a miss here only makes the check stricter)."""
-    out = []
-    for line in data.decode('utf-8', 'replace').split('\n'):
-        out.append(re.sub(r'(^|\s)#.*$', '', line).rstrip())
-    return out
+def yaml_nodes(data):
+    """The YAML document of a workflow file as its parser's own nodes, every value the text it was written as and its line. As text
+    the same key has many spellings ("id-token", id-token :, a flow mapping, an anchor used twice), and a rule that looks for one
+    of them misses the others. ValueError: not one UTF-8 YAML document, or one whose meaning depends on who reads it."""
+    import yaml   # here alone: the rest of the export needs nothing but Python
+    try:
+        root = yaml.compose(data.decode('utf-8-sig'), Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, UnicodeDecodeError, RecursionError) as e:
+        raise ValueError('it is not one YAML document in UTF-8 (%s)' % type(e).__name__) from None
+    if not isinstance(root, yaml.MappingNode):
+        raise ValueError('it is not a mapping')
+    return root
+
+
+def yaml_walk(node, above=()):
+    """(the keys above it in small letters, the node itself) for NODE and all below it. A key is a node too: it comes with its value,
+    as (keys, value node, key node), and with None in the place of the key node when the node is no mapping's value."""
+    todo, seen_nodes = [(above, node, None)], 0
+    while todo:
+        keys, n, key = todo.pop()
+        seen_nodes += 1
+        if seen_nodes > 100_000:   # anchors make a short file endless
+            raise ValueError('it is too large')
+        yield keys, n, key
+        if n.id == 'mapping':
+            seen = set()
+            for k, v in n.value:
+                if k.id != 'scalar' or k.value == '<<' or k.value.casefold() in seen:
+                    raise ValueError('line %d has a key twice, a merged mapping, or a key that is no text' % (k.start_mark.line + 1))
+                seen.add(k.value.casefold())
+                todo.append(((*keys, k.value.strip().casefold()), v, k))
+        elif n.id == 'sequence':
+            todo += [(keys, v, None) for v in n.value]
+
+
+def _labels(node):
+    """the texts under NODE, for `runs-on`: one label or a list of them; anything else is no label"""
+    if node.id == 'scalar':
+        return [node.value.strip()]
+    if node.id == 'sequence' and node.value and all(n.id == 'scalar' for n in node.value):
+        return [n.value.strip() for n in node.value]
+    return ['(a runner group, or nothing)']
 
 
 def check_workflows(files):
     """Check 6: no exported workflow can reach a self-hosted runner or hand a fork more than read access. Conservative: what it cannot
-    prove safe it refuses. Refused: a runner that is not a plain GitHub-hosted label (self-hosted, a custom label, a runner group, an
-    expression), the triggers pull_request_target and workflow_run, no workflow-level `permissions`, and any permission beyond `read`
-    on contents and pull-requests (write, write-all, read-all, another scope)."""
+    prove safe it refuses. Refused: a file that is not one YAML document, a runner that is not a plain GitHub-hosted label (self-hosted,
+    a custom label, a runner group, an expression), the triggers pull_request_target and workflow_run, no workflow-level
+    `permissions`, and any permission beyond `read` on contents and pull-requests (write, write-all, read-all, another scope).
+    The one exception: SIGN_WORKFLOW may hold id-token and contents write and use the environment SIGN_ENVIRONMENT, while its
+    sha256 is SIGN_WORKFLOW_SHA256."""
     findings, n = [], 0
     for path, data in sorted(files.items()):
         if data is None or not re.match(r'^\.github/(workflows|actions)/.*\.ya?ml$', path):
             continue
         n += 1
-        lines = _yaml_text(data)
-        has_top_permissions = False
-        for i, line in enumerate(lines, 1):
-            def bad(what):
-                findings.append({'path': path, 'line': i, 'what': what})
-            if re.search(r'self-hosted', line, re.I):
-                bad('names a self-hosted runner')
-            if re.search(r'\bpull_request_target\b', line):
-                bad('uses the pull_request_target trigger (it runs fork-supplied code with the base repository\'s token)')
-            if re.search(r'\bworkflow_run\b', line):
-                bad('uses the workflow_run trigger (it runs with the base repository\'s token after a fork\'s run)')
-            m = re.match(r'^(\s*)runs-on:\s*(.*)$', line)
-            if m:
-                indent, value = len(m.group(1)), m.group(2).strip()
-                tokens = []
-                if value:
-                    tokens = [t.strip().strip('\'"') for t in re.split(r'[\[\],]', value) if t.strip()]
-                else:                                        # a block: list items, or `group:` / `labels:` keys
-                    for later in lines[i:]:
-                        if later.strip() and len(later) - len(later.lstrip()) <= indent:
-                            break
-                        tokens += [t.strip().strip('\'"') for t in re.split(r'[\[\],]', re.sub(r'^\s*-\s*', '', later)) if t.strip()]
-                for t in tokens:
-                    if not HOSTED_LABEL.match(t):
-                        bad('runs-on %r is not a plain GitHub-hosted label' % t[:40])
-            m = re.match(r'^(\s*)permissions:\s*(.*)$', line)
-            if m:
-                indent, value = len(m.group(1)), m.group(2).strip()
-                if indent == 0:
-                    has_top_permissions = True
-                if value and value not in ('{}',):
-                    bad('permissions %r: only a block of `contents`/`pull-requests` set to read (or {}) is allowed' % value[:20])
-                for later in ([] if value else lines[i:]):
-                    if later.strip() and len(later) - len(later.lstrip()) <= indent:
-                        break
-                    kv = re.match(r'^\s*([\w-]+):\s*([\w-]+)\s*$', later)
-                    if kv and not (kv.group(1) in ALLOWED_PERMISSIONS and kv.group(2) in ('read', 'none')):
-                        bad('permission %s: %s is broader than read access to contents and pull-requests' % (kv.group(1), kv.group(2)))
-        if not has_top_permissions:
-            findings.append({'path': path, 'line': 1, 'what': 'no workflow-level `permissions:` (the token default may be broad)'})
+
+        def bad(node, what, path=path):
+            findings.append({'path': path, 'line': node.start_mark.line + 1 if node else 1, 'what': what})
+        if path != SIGN_WORKFLOW:
+            not_signer = 'it is not ' + SIGN_WORKFLOW
+        else:
+            same = hashlib.sha256(data).hexdigest() == SIGN_WORKFLOW_SHA256
+            not_signer = None if same else 'its sha256 is not SIGN_WORKFLOW_SHA256 (canon/ci/RELEASE.md, "Who can sign, then")'
+        try:
+            nodes = list(yaml_walk(yaml_nodes(data)))
+        except ValueError as e:
+            bad(None, 'cannot be judged: %s' % e)
+            continue
+        for keys, node, key in nodes:
+            for text in [x for x in (key, node) if x is not None and x.id == 'scalar']:
+                if re.search(r'self-hosted', text.value, re.I):
+                    bad(text, 'names a self-hosted runner')
+                if re.search(r'\bpull_request_target\b', text.value, re.I):
+                    bad(text, 'uses the pull_request_target trigger (it runs fork-supplied code with the base repository\'s token)')
+                if re.search(r'\bworkflow_run\b', text.value, re.I):
+                    bad(text, 'uses the workflow_run trigger (it runs with the base repository\'s token after a fork\'s run)')
+            what = keys[-1] if key is not None else None
+            if what == 'runs-on':
+                for label in _labels(node):
+                    if not HOSTED_LABEL.match(label):
+                        bad(node, 'runs-on %r is not a plain GitHub-hosted label' % label[:40])
+            elif what == 'environment':
+                name = [v for k, v in node.value if k.value.strip().casefold() == 'name'] if node.id == 'mapping' else [node]
+                named = name[0].value.strip().casefold() if len(name) == 1 and name[0].id == 'scalar' else '${{'
+                if not_signer and (named == SIGN_ENVIRONMENT or '${{' in named):
+                    bad(node, 'the environment %s belongs to the release signer alone, and %s' % (SIGN_ENVIRONMENT, not_signer))
+            elif what == 'permissions':
+                if node.id != 'mapping':
+                    bad(node, 'permissions %r: only a block of `contents`/`pull-requests` set to read (or {}) is allowed'
+                        % (node.value[:20] if node.id == 'scalar' else node.id))
+                    continue
+                for k, v in node.value:
+                    scope, access = k.value.strip(), v.value.strip() if v.id == 'scalar' else '(%s)' % v.id
+                    if (scope, access) in SIGN_PERMISSIONS:
+                        if not_signer:
+                            bad(k, 'permission %s: %s is allowed in the release signer alone, and %s' % (scope, access, not_signer))
+                    elif not (scope in ALLOWED_PERMISSIONS and access in ('read', 'none')):
+                        bad(k, 'permission %s: %s is broader than read access to contents and pull-requests' % (scope, access))
+        if not any(keys == ('permissions',) for keys, _, _ in nodes):
+            bad(None, 'no workflow-level `permissions:` (the token default may be broad)')
+    findings.sort(key=lambda f: (f['path'], f['line']))
     return result('workflows', 'FAIL' if findings else 'PASS', 'workflow files=%d findings=%d' % (n, len(findings)), findings)
 
 

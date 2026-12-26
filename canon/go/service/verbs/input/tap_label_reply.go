@@ -48,6 +48,7 @@ type labelReply struct { //nolint:govet // wire key order
 	HitMoved         string          `json:"hit_moved,omitempty"`
 	Receiver         *receiver       `json:"occluded_receiver,omitempty"`
 	OccludedTap      string          `json:"occluded_tap,omitempty"`
+	TouchesOff       string          `json:"touches_off,omitempty"`
 	*Watched
 	footer
 }

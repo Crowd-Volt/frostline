@@ -40,6 +40,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdatomic.h>
+#include "../linux-ui-observer/fl_app_name.h"
 
 static int g_log;
 #define LOG(...) do { if (g_log) { fprintf(stderr, "frostline-camera: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -1730,8 +1731,7 @@ void fl_camera_command(NSString* argument, NSMutableDictionary* result)
 		g_scene_lock = [NSObject new];
 		g_lock = [NSObject new];
 		g_sessions = CFDictionaryCreateMutable(NULL, 0, NULL, &kCFTypeDictionaryValueCallBacks);
-		const char* bundle = getenv("LINUX_UI_OBSERVER_BUNDLE");
-		if (!bundle || !*bundle || !strncmp(bundle, "com.apple.", 10)) // third-party apps only: Apple's keep their own
+		if (!fl_app_is_theirs()) // third-party apps only: Apple's keep their own
 			g_off = "apple-app";
 	});
 	NSArray* words = [argument componentsSeparatedByString:@" "];

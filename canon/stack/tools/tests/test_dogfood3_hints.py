@@ -92,6 +92,17 @@ class Points(unittest.TestCase):
         self.assertTrue(f.extra['next'].startswith('frostline swipe 200 667 200 200'))
         self.assertTrue(self.refusal((1000, 100)).extra['next'].startswith('frostline tap 333 33'))
 
+    def test_pixels_of_an_ipads_picture_are_divided_by_its_own_two(self) -> None:
+        import frostline_core as F
+        for size, point, want in (((820, 1180), (1400, 2000), '700 1000'), ((1180, 820), (2000, 1400), '1000 700')):
+            with self.assertRaises(F.Fail) as e:
+                F.point_check(*size, point)
+            self.assertIn('pixels of a 2x picture; in points they are ' + want, str(e.exception))
+            self.assertEqual(e.exception.extra['next'], f'frostline tap {want}   (pixels / 2; look gives points)')
+        with self.assertRaises(F.Fail) as e:   # three times the points: no picture of this device
+            F.point_check(820, 1180, (2300, 3400))
+        self.assertNotIn('picture', str(e.exception))
+
     def test_far_outside_points_at_the_tree(self):
         f = self.refusal((5000, 5000))
         self.assertIn('frostline look', f.extra['next'])

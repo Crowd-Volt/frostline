@@ -80,7 +80,8 @@ class TryCount(unittest.TestCase):
             "stopped = (up.get('message') or up.get('error')) == 'stop requested'", src
         )
         self.assertIn(
-            "if dc.get('key') and not stopped and not 0 < n <= CORE_LOST_RETRIES:", src
+            "if dc.get('key') and not ok and not stopped and not 0 < n <= CORE_LOST_RETRIES:",
+            src,
         )
 
 

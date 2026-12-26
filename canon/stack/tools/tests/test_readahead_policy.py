@@ -190,7 +190,7 @@ class Installer(unittest.TestCase):
         # SEC-3454 delta D1: section 7 starts the core, whose namespace copies root's settings once and which every later step reuses
         self.assertLess(call, self.INSTALL.index("# ---- 7. the account's units"))
         self.assertLess(
-            call, self.INSTALL.index("user_ctl restart frostline-core.service")
+            call, self.INSTALL.index("user_ctl start frostline-core.service")
         )
         self.assertIn(
             'doit "Code Mode off (--no-code-mode)" etc_put /etc/frostline run off',
@@ -203,7 +203,7 @@ class Installer(unittest.TestCase):
         """SEC-3454-delta2 FU-1: run, ksm and readahead are in nsd's ADMIN_FILES, copied once into the namespace the core starts in"""
         import frostline_nsd as N
 
-        start = self.INSTALL.index("user_ctl restart frostline-core.service")
+        start = self.INSTALL.index("user_ctl start frostline-core.service")
         for name, write in (
             ("readahead", "\nreadahead_policy /etc/frostline\n"),
             ("ksm", "\nksm_policy /etc/frostline /sys/kernel/mm/ksm\n"),

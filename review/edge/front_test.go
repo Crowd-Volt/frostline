@@ -69,6 +69,11 @@ func TestTheTokenFileIsReadOnlyWhenItIsThisAccountsAndNobodyElses(t *testing.T) 
 		return p
 	}
 	good := write("token", "  "+hostToken+"\n", 0o600)
+	for name, held := range map[string]string{"blank": strings.Repeat("t", 24) + " " + strings.Repeat("t", 24), "quote": `"` + hostToken + `"`} {
+		if _, err := readToken(write(name, held, 0o600)); err == nil || !strings.Contains(err.Error(), "holds a character that no token has") {
+			t.Errorf("a file with a %s in its token: %v", name, err)
+		}
+	}
 	if got, err := readToken(good); err != nil || got != hostToken {
 		t.Fatalf("a good file: %q %v", got, err)
 	}

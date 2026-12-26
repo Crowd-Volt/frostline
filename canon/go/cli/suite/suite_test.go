@@ -133,6 +133,7 @@ type fakeBox struct {
 	full     map[string]int // device -> how many of its ups are refused because the box is full (-1: every one)
 	fullFor  string         // the limit a full answer names (default memory)
 	psi      func() float64 // the box's CPU pressure doctor gives (nil: doctor has no load readout)
+	counted  string         // the field for the pressure that counts, as doctor writes it ("": a core from before it)
 	calls    [][]string
 	mu       sync.Mutex
 	busyUps  int
@@ -155,7 +156,7 @@ func (b *fakeBox) call(_ context.Context, device string, args []string, _ io.Wri
 			return 0, []byte(`{"ok":true,"cmd":"doctor"}`)
 		}
 		return 0, []byte(fmt.Sprintf(`{"ok":true,"cmd":"doctor","load":{"host":{"vcpus":4,"psi_cpu_some_avg10":%.2f,`+
-			`"mem_available_bytes":11732836352},"mem_headroom_bytes":6242492416}}`, b.psi()))
+			`"mem_available_bytes":11732836352},%s"mem_headroom_bytes":6242492416}}`, b.psi(), b.counted))
 	case "up":
 		time.Sleep(b.upDelay[device])
 		b.mu.Lock()
@@ -1132,6 +1133,20 @@ func TestTheNextDeviceStartsWhenTheCPUHasRoom(t *testing.T) {
 	}
 	if s.Ups[1].Waited <= 0 || s.Ups[0].Waited != 0 {
 		t.Errorf("ups %+v", s.Ups)
+	}
+}
+
+// The box's pressure is high all along, but doctor says that the part that counts is not: another group's own CPU limit.
+func TestThePressureOfAnotherGroupsCPULimitHoldsNoDevice(t *testing.T) {
+	b := &fakeBox{running: map[string]bool{}, psi: func() float64 { return 97 }, counted: `"cpu_pressure":0.04,`}
+	o := &suite.Options{Dir: flatTree(t, 400), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 3}
+	code, s := runEnv(t.Context(), t, o, roomEnv(b.call, func(l string) {
+		if strings.Contains(l, "waits for room") {
+			t.Errorf("a device waited: %s", l)
+		}
+	}))
+	if code != 0 || len(s.Live) != 3 || s.Totals["passed"] != 400 {
+		t.Fatalf("exit %d live %v totals %v", code, s.Live, s.Totals)
 	}
 }
 

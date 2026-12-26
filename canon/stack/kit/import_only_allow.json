@@ -1,8 +1,8 @@
 {
  "kind": "frostline-import-only-allow",
  "note": "Apple file hashes an import-only kit may still hold (kit_variant.py check --apple-manifest), as exact sets: each file holds exactly the hashes listed for it, so no pin can stand in for another, and one it no longer holds must be removed here. Each is a single identity pin of one Apple file (runtime code, fixtures, recorded build outputs, the two simruntime bundle plists named by the composed-runtime and transfer receipts); none is a list of a runtime. A recorded build output's path changes with every rebuild, so it is listed under its step's name in `steps` (prebuilt:<name>/out0): exactly `records` records of the step hold Apple hashes, each exactly `pins`, and only hashes these files of ours hold. A hash counts in any of three forms: hex text of either case, its 32 raw bytes, or a run of C byte literals; the Darling core's libsystem_kernel binaries hold dyld_sim's and libdyld's (and 27.2's dyld_sim) as raw bytes, compiled from Darling's tpidrro table (patch D227; rows in canon/darling/tpidrro-pins). This file is not part of the kit. Measured on the import-only form of canon 4.38.33 (the core binaries on 2026-12-07).",
- "distinct": 50,
- "total": 288,
+ "distinct": 51,
+ "total": 296,
  "files": {
   "core/artifacts/libsystem_kernel.dylib": [
    "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
@@ -68,6 +68,15 @@
   ],
   "frostline/runtime/arm-frontboard-provider/provider_bridge.m": [
    "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+   "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+   "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+   "e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+   "f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+  ],
+  "frostline/runtime/arm-genuine-ca/cached_images.h": [
+   "2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+   "3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab",
    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
    "a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
    "a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
@@ -322,6 +331,9 @@
    "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
    "881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b",
    "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92"
+  ],
+  "stack/runtimes/ios-27.2-24B8117.json": [
+   "12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb"
   ]
  },
  "steps": {

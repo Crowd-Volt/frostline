@@ -26,9 +26,21 @@ type Reader interface {
 	// Threads asks the device's supervisor for a snapshot of the threads and microthreads of the running session and waits at most
 	// seconds for it. The document names the snapshot and what it found.
 	Threads(ctx context.Context, as RunAs, seconds float64) (Report, error)
+	// WayOut is for a disk with FREE bytes free on which a call asks to find WANT. It first clears old records, exactly as a launch
+	// below its disk floor does and within the same limits, and then says what else of Frostline's can go, by name and size, or that
+	// nothing can, and the step that makes the room.
+	WayOut(ctx context.Context, as RunAs, free, want uint64) (WayOut, error)
 	// Doctor is the compatibility report of one run, or the check of this machine, as the runtime's tools make it. The core has
 	// already resolved the run (a run of the box's runs folder the caller may read) and decided the mode.
 	Doctor(ctx context.Context, as RunAs, q *DoctorQuery) (Report, error)
+}
+
+// WayOut is the answer for a disk that is too full: Cleared names what went just now ("": nothing), Why says what else can go, Next
+// is the step.
+type WayOut struct {
+	Cleared string `json:"cleared"`
+	Why     string `json:"why"`
+	Next    string `json:"next"`
 }
 
 // DoctorQuery is one `doctor` call: the check of this machine takes no words.

@@ -10,14 +10,15 @@ from types import ModuleType
 
 
 def install(module: ModuleType) -> None:
-    """Replace `module.lease` (frostline_forward.lease) with the stand-in."""
+    """Replace `module.lease` (frostline_forward.lease) with the stand-in. It listens on 127.200.x.y for the device's own 127.100.x.y:
+    where Frostline is installed its guard (frostline_forward_lease.DEV_RANGE) refuses every connection into 127.100 to 127.199 that no
+    real lease admitted, so six tests failed on every contributor's machine that also runs phones (12-23)."""
 
     def lease(spec: dict, device: str | None) -> tuple[socket.socket, socket.socket]:
         listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(
-            (module.device_address(0, os.getuid(), device), int(spec["port"]))
-        )
+        own = module.device_address(0, os.getuid(), device)
+        listener.bind((own.replace("127.100.", "127.200.", 1), int(spec["port"])))
         listener.listen(64)
         agent_end, service_end = socket.socketpair()
 

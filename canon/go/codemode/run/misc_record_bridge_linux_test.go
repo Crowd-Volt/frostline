@@ -313,11 +313,11 @@ func TestAMissingFrontIsRefusedWithoutTheKitPath(t *testing.T) {
 // The analysis's cap is the call's: a front still running at the budget is stopped, no later fit is started, and the refusal
 // names the command that reads the take in full (the kept take's id, or keep: true first).
 func TestASlowAnalysisStopsAtTheBudgetAndStartsNothingAfterIt(t *testing.T) {
-	read := `frostline artifacts save %s take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR --element "Card"$`
+	read := `frostline artifacts save %s take.tar, tar -xf take.tar -C DIR, then frostline record analyze DIR --element 'Pay [$]5'$`
 	for _, keep := range []bool{true, false} {
 		kit, log := recordKit(t, "exec sleep 5\n")
 		started := time.Now()
-		got := recordValue(t, recordRun(t, fmt.Sprintf(`return d.record({keep: %v, analyze: {elements: ["Card"], stutter: true}, during: () => d.tap("Go")}).analysis;`, keep),
+		got := recordValue(t, recordRun(t, fmt.Sprintf(`return d.record({keep: %v, analyze: {elements: ["Pay $5"], stutter: true}, during: () => d.tap("Go")}).analysis;`, keep),
 			&recordDevice{t: t}, kit, false))
 		waited := time.Since(started)
 		refused, _ := got["refused"].(runjson.Object)
@@ -326,7 +326,7 @@ func TestASlowAnalysisStopsAtTheBudgetAndStartsNothingAfterIt(t *testing.T) {
 		if !keep {
 			next, where = "^record again with keep: true, then "+fmt.Sprintf(read, "ID"), "a take kept with keep: true"
 		}
-		if got["error"] != "budget" || len(refused) != 2 || !strings.Contains(runjson.Text(refused["Card"]), "analysis budget") ||
+		if got["error"] != "budget" || len(refused) != 2 || !strings.Contains(runjson.Text(refused["Pay $5"]), "analysis budget") ||
 			!regexp.MustCompile(next).MatchString(runjson.Text(got["next"])) || !strings.Contains(runjson.Text(got["message"]), where) {
 			t.Errorf("keep %v: analysis %s", keep, runjson.Encode(got))
 		}

@@ -7,7 +7,9 @@
 - ``resolve`` finds sites by symbol or pattern, never by hint (synthetic images), and on the genuine 23F77
   images when ``FROSTLINE_ANCHOR_IMAGES_23F77`` names a RuntimeRoot (lab only; skipped in CI).
 """
+import contextlib
 import copy
+import io
 import json
 import os
 import shutil
@@ -86,6 +88,11 @@ B8 = {
     'cvvb_load': dict(offset=0x106690, words=[0xd10123a8, 0xf8500108, 0x39404108, 0x51000509]),
     'cvvb_branch': dict(offset=0x1066b8, words=[0x8b08096b, 0xb0000dc8, 0xb0000dc9, 0xd0000dca, 0xd61f0160]),
     'cvvb_case': dict(offset=0x107fd4, words=[0xf8500115, 0x910282a4, 0xaa1703e0, 0xd10163a8, 0xf8500101, 0xd101c3a8, 0xf8500102, 0xaa1a03e3]),
+    # 12-23: function 0x0c's case, which names the frame slots of a shadow's colour and picture (sw_cut_shadow.h)
+    'cvcs_case': dict(offset=0x10725c, words=[0xd10193a8, 0xb8500108, 0x34005248, 0xaa1703e8, 0xd10203a9, 0xf8500129, 0xaa1a03ea, 0xd101c3ab]),
+    # 12-23: scanline's way for functions above 0x3b, and function 8's case, which names the slot of the amount (sw_opacity_pair.h)
+    'cvop_late': dict(offset=0x106a1c, words=[0x7101291f, 0x54008140, 0x7101311f, 0x54ffe8e1]),
+    'cvop_amount': dict(offset=0x107224, words=[0xd10123a8, 0xf8500108, 0xbd401900, 0x52a87008, 0x1e270101, 0x1e2c1002, 0x1f010800, 0x1e390003]),
 }
 B8['frl_bw_resume']['uuid'] = B8['frl_poll_path']['uuid'] = B8['frl_doobs']['uuid'] = B8['frl_site']['uuid']
 # MEASURED on the 23F77 RuntimeRoot (B8 did not key these by UUID; the rows now are):
@@ -94,12 +101,13 @@ for n in ('ls_register_application', 'ls_register_bundle_url'):
     B8[n]['uuid'] = bytes.fromhex('27d2320d91df3974a815fbee4375327a')                              # CoreServices
 for n in ('cvia_table', 'cvia_kernel_add', 'cvia_kernel_subs', 'cvia_kernel_plusd', 'cvmin_table', 'cvhid_abf',
           'cvsc_vtable', 'cvsc_create_surface', 'qc_layer_default_device', 'cvbl_calculate_luma', 'cvbl_update_caps',
-          'cvmin_cases', 'cvvb_unit1', 'cvvb_buffer', 'cvvb_load', 'cvvb_branch', 'cvvb_case'):
+          'cvmin_cases', 'cvvb_unit1', 'cvvb_buffer', 'cvvb_load', 'cvvb_branch', 'cvvb_case', 'cvcs_case', 'cvop_late', 'cvop_amount'):
     B8[n]['uuid'] = bytes.fromhex('8be360dff68a37c799eeddaf3da9a99f')                              # QuartzCore
 # Compile-time constants DH_CACHE_* asserts against (dh_cache_pins/23F77.json lists the same literals).
 B8_CONSTS = {'cvia_table': 0x337058, 'cvmin_table': 0x336170, 'cvhid_abf': 0xe7ed8, 'uis_listener_port': 0x22e04,
              'cvsc_vtable': 0x343ba0, 'cvbl_update_caps': 0xe8cbc, 'cvmin_cases': 0x1066a8, 'cvvb_unit1': 0x1064cc,
-             'cvvb_buffer': 0x1064f4, 'cvvb_load': 0x106690, 'cvvb_branch': 0x1066b8, 'cvvb_case': 0x107fd4}
+             'cvvb_buffer': 0x1064f4, 'cvvb_load': 0x106690, 'cvvb_branch': 0x1066b8, 'cvvb_case': 0x107fd4,
+             'cvcs_case': 0x10725c, 'cvop_late': 0x106a1c, 'cvop_amount': 0x107224}
 
 
 def descriptors():
@@ -126,7 +134,11 @@ class GeneratedBlocksMatchDescriptors(unittest.TestCase):
 
     def test_a_later_build_only_adds_lines_of_its_own_to_the_c(self):
         alone, together = S.c_blocks([RD.load_descriptor(KEY)]), S.c_blocks(descriptors())
-        self.assertEqual(set(together), set(alone))
+        its_own = set(together) - set(alone)   # a place that only a later build has: no row of the default is in such a file
+        self.assertEqual(its_own, {'runtime/arm-genuine-ca/display_scale.h'})
+        self.assertEqual(set(alone) - set(together), set())
+        for file in its_own:
+            self.assertNotIn('{"%s"' % KEY, together.pop(file))
         names = [n for d in descriptors() if d['key'] != KEY for n in ('{"%s"' % d['key'], '_%s =' % d['runtime']['build'])]
         self.assertTrue(names)
         for file, block in together.items():
@@ -359,6 +371,25 @@ class ResolveNeverTrustsTheHint(unittest.TestCase):
         first[0].update(c=c, note='the fields hold here too')   # a person looked at the patch behind it
         again = S.rows_to_write(first, found, src)
         self.assertEqual((again[0]['c'], again[0]['note'], again[1]), (c, 'the fields hold here too', kept))
+        first[0]['verified'] = 'seen on a phone'
+        for other in ({'offset_hint': 0x9999}, {'uuid': 'ab' * 16}, {'pattern_hex': '11111111 22222222'}):   # the scan finds another place now
+            moved = S.rows_to_write(first, [dict(found[0], **other)], src)[0]
+            self.assertEqual((moved.get('c'), moved.get('verified'), moved['note']), (None, None, 'the fields hold here too'), other)
+
+    def test_a_scan_says_which_patch_it_switched_off(self):
+        with tempfile.TemporaryDirectory() as t:
+            _image(t, uuid_hex=UUID, pattern=PAT_BYTES, pattern_offset=0x1000)
+            doc = json.loads((RUNTIMES / 'ios-26.5-23F77.json').read_text())
+            row = self.anchor(uuid=UUID, c={'file': 'runtime/x.c', 'name': 'x'}, offset_hint=0x800, offset_hint_hex='0x800')
+            doc['patch_anchors'] = [row]
+            path = Path(t, 'ios-26.5-23F77.json')
+            path.write_text(json.dumps(doc))
+            image = next(p for p in Path(t).iterdir() if p.suffix != '.json')
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                S.main(['resolve', '--descriptor', str(path), '--image', '%s=%s' % (row['library'], image), '--write'])
+            self.assertIn('MOVED    %s:' % row['id'], out.getvalue())
+            self.assertNotIn('c', json.loads(path.read_text())['patch_anchors'][0])
 
     def test_a_cached_image_is_read_with_its_own_symbols(self):
         for stripped in (False, True):

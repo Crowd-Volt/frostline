@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"regexp"
 	"strings"
 )
 
@@ -102,6 +103,34 @@ func (s *server) hostOK(request *head) bool {
 func refuseHost(c net.Conn) {
 	_, _ = c.Write([]byte("HTTP/1.1 421 Misdirected Request\r\nContent-Type: text/plain\r\nContent-Length: 39\r\nConnection: close\r\n\r\n" +
 		"This server does not answer that host.\n"))
+}
+
+// bearer is the one way a request names its token, here and in the canvas server (live.py BEARER): the characters RFC 6750 gives a
+// token, which ours are made of. The edge counts connections by this field's words, and the canvas server judges the token: read
+// in two ways, one token would be another one here than there.
+var bearer = regexp.MustCompile(`^Bearer [A-Za-z0-9._~+/-]+=*$`)
+
+// misspelled is whether a request names a token in any way but the one, or names two. (A carriage return inside a line and a blank in a
+// field's name, where the canvas server's parser would end the line or the head, never come this far: readHead refuses them.)
+func misspelled(h *head) bool {
+	named := 0
+	for i, line := range strings.Split(string(h.raw), "\n") {
+		name, value, _ := strings.Cut(strings.TrimSuffix(line, "\r"), ":")
+		if i == 0 || !strings.EqualFold(strings.TrimSpace(name), "Authorization") {
+			continue
+		}
+		if named++; named > 1 || !bearer.MatchString(strings.TrimLeft(value, " \t")) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseSpelling answers such a request as the canvas server answers an unknown token, before any of it goes on.
+func refuseSpelling(c net.Conn) {
+	const said = `{"error": "token", "message": "This link has no valid token."}`
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+		len(said), said)
 }
 
 // rewrite is a head as it came, without the fields named (lowercase), and with host as its Host when host is not "". A field

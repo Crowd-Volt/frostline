@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 )
 
@@ -59,6 +60,28 @@ func guestFolderNames(dfd int) ([]string, error) {
 		return nil, err
 	}
 	return dir.Readdirnames(-1)
+}
+
+// guestFolderNamesCapped is guestFolderNames, sorted, for at most limit names: a guest may fill its folder.
+func guestFolderNamesCapped(dfd, limit int) []string {
+	dup, err := syscall.Dup(dfd)
+	if err != nil {
+		return nil
+	}
+	dir := os.NewFile(uintptr(dup), ".")
+	defer func() { _ = dir.Close() }()
+	if _, err := dir.Seek(0, io.SeekStart); err != nil || limit <= 0 {
+		return nil
+	}
+	names, _ := dir.Readdirnames(limit)
+	sort.Strings(names)
+	return names
+}
+
+// openGuestFolderAt opens the folder REL beneath the folder DFD is open on, with no link followed at any component.
+func openGuestFolderAt(dfd int, rel string) (int, error) {
+	return openat2(dfd, rel, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,
+		resolveBeneath|resolveNoSymlinks|resolveNoMagiclinks|resolveNoXdev)
 }
 
 // openGuestFolder opens the folder at path for listing and *at calls: its last component is resolved beneath its parent with

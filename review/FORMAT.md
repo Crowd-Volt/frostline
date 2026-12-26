@@ -63,6 +63,7 @@ Rules:
 - `verb` is one of `tap`, `type`, `swipe`, `key`, `wait`, `launch`, `open-url`. `type` carries `text`, unless `secret: true`, in which case the text is never written and the action cannot be replayed.
 - `safe: false` marks an action that writes to a real backend (purchase, send, delete). Take over never replays past it.
 - `anchor` marks the state: take over asserts every label in `labels` at it (the replay flow's `assertVisible` steps), and core's `up --state` checks them before it hands a live device to a person. `dhash` is the 64-bit difference hash (hex) of the recorded screen, for readers; a paused copy is checked against its own screen at pause time.
+- `source.run` (optional) is the number of the workflow run that recorded the bundle.
 - `source.base` (optional) names the run a pull request's states are compared with: the base commit and the workflow run whose
   review bundle holds its states. The comparison writes its result as `diff.json` beside the bundle.
 - `missing` lists evidence that the run should have had but did not. Readers show it; they never hide a gap.

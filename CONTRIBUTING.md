@@ -12,13 +12,19 @@ Thank you for contributing to Frostline. These guidelines apply equally to human
 ## Build and Run the Checks From a Fresh Clone
 
 ```sh
-git clone https://github.com/crowd-volt/frostline && cd frostline
+git clone https://github.com/crowd-volt/frostline frostline-src && cd frostline-src   # ~/frostline is the installer's own folder
 uv sync --group dev   # ruff and ty, pinned in uv.lock
 umask 002
 python3 canon/ci/pr_check.py --local
 ```
 
 The suites are listed in `canon/ci/suites.json`: the command line and the runner under `canon/`, the browser view in `review`, and the runtime's own folders under `runtime/`. How tests are written and run on a device is in [canon/docs/TESTING.md](canon/docs/TESTING.md). `python3 canon/ci/pr_check.py --help` lists every option.
+
+Before that, and as often as you like, the short form: it lints and compiles what you changed and runs the tests that name it, in seconds. **Not** the check of record:
+
+```sh
+python3 canon/ci/pr_check.py --local --fast
+```
 
 While iterating on a single test file (faster, takes no slot, **not** the check of record):
 
@@ -27,7 +33,8 @@ python3 canon/ci/pr_check.py --local --suite canon/stack/tools --only test_look
 ```
 
 - **On a pull request:** GitHub runs the same check in parts, each on a machine of its own and all at the same time. A red part is named after what repeats it: `python3 canon/ci/pr_check.py --local --part go-race-2` (`--parts` lists them). The last job, `lint + CLI unit tests`, is green only when every part is. A new test, package or test file in a folder that has tests already needs no entry anywhere: it is dealt to a part by itself. The first test in a new folder needs its line in `canon/ci/suites.json`, or the check fails and says so. A test that skips needs its reason in `canon/ci/expected_skips.json`.
-- **Requirements:** Python 3.12, `uv`, `zstd`, `python3-pil` and `python3-numpy`. The CLI quality checks use Ruff and ty from `uv.lock`. No Apple files, kit tarball, or ARM64 device are needed.
+- **Requirements:** Linux, Python 3.12, `uv` and some Ubuntu packages. Start the check: it names everything your machine lacks in one line, with the command that installs it (about 280 MB to download on a plain Ubuntu server, Vulkan drivers among it). No Apple files, kit tarball, or ARM64 device are needed.
+- **Ubuntu's namespace setting:** Ubuntu 23.10 and later give ordinary programs no user namespaces, and some tests need one. They skip, and the check says how many and how to run them too (that lowers a protection until the next restart, so it is yours to decide). The check changes nothing on your machine; GitHub runs those tests for every pull request.
 - **CLI quality baseline:** New files under `canon/stack/tools` must pass Ruff lint, Ruff format and ty. As you clear findings on existing files, run `python3 canon/ci/cli_quality.py --prune` to lower their allowances.
 - **Memory:** each run is its own scope with a `MemoryMax` (3 GB by default; the first `PR-CHECK budget` line says so), so a check cannot end devices or agents beside it. On the dev box, run any other heavy command the same way: `systemd-run --user --scope -p MemoryMax=16G CMD`.
 - **Duration and queueing:** A full run takes roughly 5–6 minutes on a quiet machine. `--wait` queues behind other runs on the same machine and writes the output to `--log FILE`. Start it once and wait rather than launching duplicates.

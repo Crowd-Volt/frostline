@@ -475,7 +475,7 @@
   "  #1        dispatch_assert_queue_not (ips)",
   "  #2        _dispatchPreconditionTest(_:) (ips)",
   "  #3        NIOTSEventLoop.preconditionNotInEventLoop(file:line:) (ips)",
-  "  #4        protocol witness for EventLoop.preconditionNotInEventLoop(file:line:) in conformance NIOTSEventLoop (ips)",
+  "  #4        \"protocol witness for EventLoop.preconditionNotInEventLoop(file:line:) in conformance NIOTSEventLoop\" (ips)",
   "  #5        EventLoop._preconditionSafeToWait(file:line:) (ips)",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   runtime (medium): Top faulting frame is inside runtime library libdispatch.dylib (_dispatch_assert_queue_fail).",

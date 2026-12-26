@@ -73,6 +73,8 @@ review/tests/link/
 # the public repository's secret guard (gitleaks on the commits each pull request or push adds; skipped in a private repository)
 # and its rules; the export's own secrets check never reads this .gitleaks.toml (run_gitleaks passes gitleaks' default rules)
 .github/workflows/secret-scan.yml
+# the release signer: checks the box's unsigned draft again, signs SHA256SUMS through Azure Key Vault (GitHub OIDC), publishes
+.github/workflows/release-sign.yml
 # every pull request's private-name and secret scan (canon/ci/pr_scan.py; the word list is a repository secret, never a file here)
 .github/workflows/pr-scan.yml
 canon/ci/pr_scan.py
@@ -99,6 +101,14 @@ canon/ci/port_loc.py
 canon/ci/pr_check.py
 canon/ci/public_guard.py
 canon/ci/scrub_check.py
+# a release cut from public main on the signing box (canon/ci/RELEASE.md)
+canon/ci/RELEASE.md
+canon/ci/release_checks.py
+canon/ci/release_cut.py
+canon/ci/release_kit_files.py
+canon/ci/release_proof.py
+canon/ci/release_publish.py
+canon/ci/release_sign.py
 canon/ci/test_tools.py
 # canon/ci/tests: one line per test file; a test of a private canon/ci module (canary, pr_proof, rename_gate, ...) stays private with it
 canon/ci/tests/test_base_replay.py
@@ -135,6 +145,13 @@ canon/ci/tests/test_pr_check_runner.py
 canon/ci/tests/test_pr_check_shard.py
 canon/ci/tests/test_pr_check_tools.py
 canon/ci/tests/test_pr_check_wait.py
+canon/ci/tests/release_fixtures.py
+canon/ci/tests/test_pack_source.py
+canon/ci/tests/test_release_checks.py
+canon/ci/tests/test_release_kit_files.py
+canon/ci/tests/test_release_cut.py
+canon/ci/tests/test_release_publish.py
+canon/ci/tests/test_release_sign.py
 canon/ci/tests/test_pr_scan.py
 canon/ci/tests/test_scrub_redact.py
 canon/ci/tests/test_action.py
@@ -155,7 +172,8 @@ canon/darling/core_public.py
 canon/darling/core_record.py
 canon/darling/darling_series.py
 canon/darling/export_split.sh
-# the source offer's README: canary/core.sh packs the export's copy as build/README-SOURCE.md of frostline-darling-source-*.tar.xz
+# packs a release's source archive, frostline-darling-source-*.tar.xz, with this README as its build/README-SOURCE.md
+canon/darling/pack_source.py
 canon/darling/README-SOURCE.md
 canon/darling/normalize_headers.py
 # a release's core against a second build of it and against the last release's, and the changes a release names
@@ -476,6 +494,7 @@ canon/ci/examples/ios-on-linux/
 canon/ci/examples/maestro-suite.yml
 canon/ci/examples/reset-fixtures.sh
 canon/ci/examples/sample/
+canon/ci/examples/sample-app.sha256
 canon/stack/kit/
 # the derive spec: each input tree's layout (Apple runtime files by path and size, hashes tokenised) and our own files in them
 canon/stack/derive-spec/

@@ -313,7 +313,7 @@ func HumanLines(m Marks, answer []byte) []string {
 			lines = append(lines, fmt.Sprintf("  Frame sampling was throttled for %.2f s", ms/1000))
 		}
 	}
-	if cache := o.sub("shared_cache"); cache.str("background") == "failed" && !cache.truthy("ready") {
+	if cache := o.sub("shared_cache"); (cache.str("background") == "failed" || cache.truthy("refused")) && !cache.truthy("ready") {
 		lines = append(lines, "  "+cache.str("note"), "  Next  "+cache.str("next"))
 	}
 	var schemes []json.RawMessage

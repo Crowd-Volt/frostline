@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"frostline/domain/lifecycle"
@@ -40,11 +41,22 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if s, ok := host.(interface{ ServeWarning() string }); ok { // a host that reads where this account's serve listens
 		serveWarning = s.ServeWarning
 	}
+	var age func(pid int32) time.Duration
+	if a, ok := host.(interface{ ProcessAge(pid int32) time.Duration }); ok { // a host that knows since when a command runs
+		age = a.ProcessAge
+	}
+	var cutInstall func() (saw, fix string)
+	if i, ok := host.(interface{ CutInstall() (saw, fix string) }); ok { // a host that reads the installer's mark
+		cutInstall = i.CutInstall
+	}
 	return &Reads{
+		ProcessAge:   age,
+		Born:         time.Now(),
 		Price:        price,
 		Load:         sample,
 		LoadNow:      now,
 		ServeWarning: serveWarning,
+		CutInstall:   cutInstall,
 		atStart:      atStart,
 		AppSeen:      seen,
 		Sessions:     host.Sessions,
@@ -174,6 +186,7 @@ func (d *Deps) Family() service.Family {
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")
+		up.Stop, up.DecodeDown = down.Handle, relaunch.DecodeDown
 	}
 	record.Reads, record.Sessions = reads, down.Sessions
 	lend.LendLaunch(up.Handle, down.Handle)
@@ -189,7 +202,11 @@ func (d *Deps) Family() service.Family {
 		read("app list", (&Apps{Reads: reads}).Handle), read("_ps", (&Ps{Reads: reads}).Handle), read("_admit", (&Admit{Line: line, Reads: reads}).Handle), read("device list", devices.Handle), read("device types", devices.ListTypes),
 		(&Status{Reads: reads}).Native(), wait.Native(), (&Version{Kit: host.Kit}).Native(),
 		(&Doctor{Reads: reads, Kit: host.Kit}).Native()}
-	verbs = append(verbs, (&State{Reads: reads, Saved: d.Saved}).Natives()...)
+	state := &State{Reads: reads, Saved: d.Saved, Stop: down.Handle, DecodeDown: relaunch.DecodeDown}
+	if d.Sessions != nil && d.Sessions.Store != nil {
+		state.Forget = d.Sessions.Store.ForgetSession
+	}
+	verbs = append(verbs, state.Natives()...)
 	verbs = append(verbs, (&Hold{Reads: reads}).Natives()...)
 	if device, ok := host.State.(ports.DeviceSettings); ok { // the runtime that reads a device also sets its appearance and orientation
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)
@@ -208,9 +225,12 @@ func (d *Deps) Family() service.Family {
 	start := func(ctx context.Context) { settleClaims(ctx, agentsession.AccountBook(), down.Sessions) }
 	if d.Flow != nil && d.Flow.Kept != nil && d.Pause != nil && d.Sessions != nil && d.Observe != nil {
 		up.State = newUpState(d, down)
+		up.State.Relaunch = relaunch.Handle
+		d.Flow.Record = d.Sessions.Get
 	}
 	if d.Fork != nil {
 		fork := newFork(d.Fork, d.Saved, up.Handle, down.Handle, lend, down.Sessions, &reads)
+		fork.FirstUp, fork.Copies = firstUp(verbs), store
 		relaunch.Owners = fork.Owners
 		verbs = append(verbs, fork.Native())
 		if host, ok := d.Fork.(Preparing); ok && d.Pause != nil && d.Sessions != nil {
@@ -248,6 +268,27 @@ func (d *Deps) StatsHandle() service.Handler {
 	}
 }
 
+// firstUp is closed when the first up of verbs has answered with a device. A refused up answers without an error too: its reply
+// has an exit code.
+func firstUp(verbs []service.Native) <-chan struct{} {
+	up := make(chan struct{})
+	var once sync.Once
+	for i := range verbs {
+		if verbs[i].Name != "up" {
+			continue
+		}
+		handle := verbs[i].Handle
+		verbs[i].Handle = func(ctx context.Context, c *service.Request) (service.Reply, error) {
+			reply, err := handle(ctx, c)
+			if err == nil && reply.Code == 0 {
+				once.Do(func() { close(up) })
+			}
+			return reply, err
+		}
+	}
+	return up
+}
+
 // forgetOnDown makes down forget what the pause gate knew of its device: a down then an up of the same name within the gate's
 // 2 s would otherwise find the stopped device's answer.
 func forgetOnDown(verbs []service.Native, forget func(device string)) {
@@ -277,6 +318,7 @@ func newUpState(d *Deps, down *Down) *UpState {
 	}
 	if cat, err := schema.Commands(); err == nil {
 		u.DecodeDown, u.DecodeTest, u.DecodeUp = service.SchemaDecoder(&cat, "down"), service.SchemaDecoder(&cat, "test"), service.SchemaDecoder(&cat, "up")
+		u.DecodeRelaunch = service.SchemaDecoder(&cat, "relaunch")
 	}
 	return u
 }

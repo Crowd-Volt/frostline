@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"unicode/utf8"
+
+	"frostline/domain/observe"
 )
 
 var errUnsafeExtension = errors.New("extension has set-ID permissions or file capabilities")
@@ -110,7 +112,7 @@ func manifestProblem(manifest string, shipped bool) string {
 		return "its manifest " + manifest + " is a link or not a plain file"
 	case info.Mode().Perm()&0o022 != 0:
 		return fmt.Sprintf("its manifest %s is writable by its group or by everyone (mode %04o), so another account could change what it "+
-			"allows: chmod 0644 %s", manifest, info.Mode().Perm(), manifest)
+			"allows: chmod 0644 %s", manifest, info.Mode().Perm(), observe.ShellQuote(manifest))
 	}
 	if file := openExtension(manifest, shipped, false); file != nil {
 		_ = file.Close()

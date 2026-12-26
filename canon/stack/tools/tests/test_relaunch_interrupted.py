@@ -66,10 +66,14 @@ frames.mkdir(parents=True, exist_ok=True)
 
 
 def number(name, default):
-    try:
-        return int((d / name).read_text())
-    except (OSError, ValueError):
-        return default
+    while True:
+        try:
+            said = (d / name).read_text()
+        except OSError:
+            return default
+        if said:   # empty: the test is writing it at this moment. Taken as DEFAULT, the app from before was seen on the screen again
+            return int(said)
+        time.sleep(0.001)
 
 
 def control_write(cfd, name, body):
@@ -97,8 +101,9 @@ class Watch:   # the new generation reaches home only when the test says so (a `
     def poll(self):
         pass
 
-    def poll_first(self):
-        return False
+    def poll_first(self):   # the first picture is there when the test says so (a `first-ui` file)
+        self.first_ui = self.first_ui or ((d / 'first-ui').exists() and time.time()) or None
+        return self.first_ui is not None
 
     def interval(self):
         return 0.05

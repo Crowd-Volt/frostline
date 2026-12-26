@@ -88,6 +88,9 @@ func readToken(path string) (string, error) {
 	if len(token) < minToken {
 		return "", fmt.Errorf("%s holds no token of %d characters or more", path, minToken)
 	}
+	if !bearer.MatchString("Bearer " + token) {
+		return "", fmt.Errorf("%s holds a character that no token has (letters, digits and ._~+/- are a token's, and = at its end)", path)
+	}
 	return token, nil
 }
 

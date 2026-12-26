@@ -23,14 +23,21 @@ def read_pin(text):
     return (name[0], sha[0]) if len(name) == len(sha) == 1 else None
 
 
-def pin(installer, kit):
-    text = installer.read_text()
+def pinned(text, name, digest):
+    """TEXT, an install.sh with its two empty pin lines, pinned to the kit archive NAME with the sha256 DIGEST"""
     if any(text.count(line) != 1 for line in EMPTY):
-        raise SystemExit(f'pin_kit: {installer} has no empty kit pin lines (already pinned, or not install.sh)')
-    if not NAME.fullmatch(kit.name):
-        raise SystemExit(f'pin_kit: {kit.name} is not a kit archive name')
+        raise ValueError('it has no empty kit pin lines (already pinned, or not install.sh)')
+    if not NAME.fullmatch(name):
+        raise ValueError(f'{name} is not a kit archive name')
+    return text.replace(EMPTY[0], f'KIT_PIN_NAME="{name}"\n').replace(EMPTY[1], f'KIT_PIN_SHA256="{digest}"\n')
+
+
+def pin(installer, kit):
     digest = hashlib.sha256(kit.read_bytes()).hexdigest()
-    text = text.replace(EMPTY[0], f'KIT_PIN_NAME="{kit.name}"\n').replace(EMPTY[1], f'KIT_PIN_SHA256="{digest}"\n')
+    try:
+        text = pinned(installer.read_text(), kit.name, digest)
+    except ValueError as error:
+        raise SystemExit(f'pin_kit: {installer}: {error}') from None
     assert read_pin(text) == (kit.name, digest)
     installer.write_text(text)
     print(f'pin_kit: {installer.name} installs {kit.name} ({digest[:12]})')

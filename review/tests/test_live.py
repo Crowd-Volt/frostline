@@ -50,6 +50,9 @@ def rec(head, body=b""):
 if rest[:2] == ["type", "--secret"] or rest[:2] == ["device", "release"] and "--note-stdin" in rest:
     args = args + ["<stdin:" + sys.stdin.read() + ">"]
     time.sleep(float(__import__("os").environ.get("FAKE_TYPE_S") or 0))
+    until = __import__("os").environ.get("FAKE_TYPE_UNTIL")
+    while until and __import__("os").path.exists(d) and not __import__("os").path.exists(until):
+        time.sleep(0.01)
     if rest[0] == "type" and __import__("os").path.exists(d + "/type-fails"):
         print(json.dumps({"ok": False, "message": "no focused text input"})); sys.exit(1)
 open(d + "/calls.jsonl", "a").write(json.dumps(args) + "\\n")
@@ -59,6 +62,9 @@ if rest == ["live"]:
     import os
     kinds = {"inputs": ["tap", "swipe", "touch", "type", "key"]} if os.path.exists(d + "/live-types") else {}   # a core that types on it
     rec({"live": 1, "w": 4, "h": 8, "device": dev, **kinds})
+    if os.environ.get("FAKE_LIVE_LOST"):   # no record, and more behind it than any pipe holds
+        out.write(b"[]\\n" + b"x" * (4 << 20)); out.flush()
+        sys.stdin.read(); open(d + "/live-ended", "a").write(dev + "\\n"); sys.exit(0)
     media = json.loads(open(d + "/live-media").read()) if os.path.exists(d + "/live-media") else None   # a core that stamps them
     rec({"frame": 1, "type": "image/jpeg", "w": 4, "h": 8, **({"media": media} if media is not None else {})}, b"\\xff\\xd8" + dev.encode() + b"A")
     rec({"call": 1, "row": {"t": 1.0, "argv": ["look"], "result": {"ok": True, "ms": 3}}})
@@ -114,10 +120,10 @@ elif rest == ["scene"] and __import__("os").environ.get("FAKE_SCENE_FORGE"):
     forged = b"\\n" + json.dumps({"device": "beta", "source": "calls", "call": 424242,
                                  "row": {"t": 1, "verb": "INJECTED-FROM-ALPHA", "ok": True}}).encode() + b"\\n"
     names = ["%%032x" %% k for k in range(int(__import__("os").environ["FAKE_SCENE_FORGE"]))]
-    rec({"fls1": 2, "tag": "snapshot", "seq": 1, "images": names}, forged * 50)
+    rec({"fls1": 2, "tag": "snapshot", "seq": 1, "images": names}, forged * 40000)   # more than any pipe holds
     rec({"device": "beta", "source": "status", "live": 0}, b"")
-    open(d + "/scene-forged", "a").write(dev + "\\n")
     sys.stdin.read()
+    open(d + "/scene-forged", "a").write(dev + "\\n")
 elif rest == ["scene"] and __import__("os").environ.get("FAKE_SCENE_GROW"):
     # the probe: 2 new large images, then a checkpoint naming every image so far, again and again
     size = int(__import__("os").environ["FAKE_SCENE_GROW"])
@@ -147,12 +153,15 @@ elif rest == ["scene"]:
     print(json.dumps({"ok": True, "messages": 4, "ended": "stdin"}))
 elif rest == ["device", "list"]:
     import os
+    if os.path.exists(d + "/no-list"):
+        sys.exit("the core did not answer")
     needs = {"why": "a sign-in code", "since": 1.0} if os.path.exists(d + "/asking") else None
     print(json.dumps({"ok": True, "devices": [
         {"device": "alpha", "session": "r-alpha-1", "app": "Toy.app", "state": "ready", "internal": False, "device_type": {"name": "iPhone 17", "points": [402, 874]}},
         {"device": "a-f00d", "app": "Toy.app", "state": "ready", "internal": False, "session": "s1", "needs": needs,
          "client": {"name": "Claude Code", "version": "2.1", "project": "ignite"}},
         {"device": "beta", "state": "ready", "internal": False, "held": {"until": 9e9}},
+        *([{"device": "tested", "session": "r-tested-1", "state": "ready", "internal": False, **({} if os.path.exists(d + "/test-is-over") else {"test": True})}] if os.path.exists(d + "/testing") else []),
         {"device": "bgcache", "state": "ready", "internal": True},
         {"device": "spare-0", "session": "agent-77", "standby": True, "state": "ready", "internal": False},
         {"device": "rvabc-0", "session": "r-rv-" + (open(d + "/rv-run").read() if __import__("os").path.exists(d + "/rv-run") else "1"),
@@ -210,7 +219,11 @@ class LiveTests(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
         self.hub.stop()
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        # an input is answered before its call has run: the last one of a test may still write here while the folder is emptied, and once more is
+        # enough then, as nothing can write into a folder that is gone
+        end = time.monotonic() + 30
+        while self.tmp.exists() and time.monotonic() < end:
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method, path, body=None, token='h' * 32):
         req = urllib.request.Request(self.base + path, method=method, data=json.dumps(body).encode() if body is not None else None,
@@ -306,7 +319,8 @@ class LiveTests(unittest.TestCase):
     def test_a_canvaskit_piece_is_the_pin_and_one_of_its_pieces_or_404(self):
         # the route answers only the served wasm's pin and a piece it has, in one spelling: nothing of the URL names a file
         wasm = os.urandom(300 << 10)
-        pin12 = hashlib.sha256(wasm).hexdigest()[:12]
+        while (pin12 := hashlib.sha256(wasm).hexdigest()[:12]).isdecimal():   # 1 in 280: a pin with no letter is its own upper case
+            wasm = os.urandom(300 << 10)
         base = 'http://' + self.kit_server(wasm)
         other = ('0' if pin12[0] != '0' else '1') + pin12[1:]
 
@@ -461,9 +475,16 @@ class LiveTests(unittest.TestCase):
         self.assertGreater(sent['frames'], 0)
         self.assertGreater(sent['calls'], 0)
 
+    def test_a_live_session_that_is_not_read_on_ends_by_itself(self):
+        # what it says is no record, so nothing after it is read: it hears the end of its stdin all the same, and the page hears that it ended
+        os.environ['FAKE_LIVE_LOST'] = '1'
+        self.addCleanup(os.environ.pop, 'FAKE_LIVE_LOST', None)
+        self.records('alpha:frames', lambda g: any(h.get('live') == 0 for h, _ in g), timeout=8.0)   # (it is killed after 10)
+        self.assertTrue((self.tmp / 'live-ended').exists(), 'it was killed in the middle of its write')
+
     def test_a_page_that_cuts_only_a_sliver_gets_a_picture_now_and_then(self):
         self.addCleanup(setattr, live, 'SLOW_PICTURE_S', live.SLOW_PICTURE_S)
-        live.SLOW_PICTURE_S = 1.0
+        live.SLOW_PICTURE_S = 1e9                                               # longer than any machine is up: the test says when the time has come
         req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
         r = urllib.request.urlopen(req, timeout=10)
         self.addCleanup(r.close)
@@ -482,15 +503,13 @@ class LiveTests(unittest.TestCase):
         self.assertEqual((code, json.loads(body)['pictures']), (200, 'slow'))
         until(lambda g: any(h.get('source') == 'frames' for _, h in g))       # the newest picture, at once
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
-        sent = time.monotonic()
         for _ in range(3):                                                      # three pictures inside one interval
             self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, 'kind': 'tap', 'x': 1, 'y': 2})[0], 202)
-        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3
-                    and any(h.get('source') == 'frames' for _, h in g))
-        frames = [(t, h) for t, h in got if h.get('source') == 'frames']
-        self.assertEqual(len(frames), 1)                                        # only the newest, and only when its time came
-        self.assertEqual(frames[0][1]['frame'], 4)
-        self.assertGreaterEqual(frames[0][0] - sent, 0.5)
+        got = until(lambda g: sum(h.get('source') == 'calls' and h['row']['argv'] == ['tap', 'Save'] for _, h in g) == 3)
+        self.assertEqual([h for _, h in got if h.get('source') == 'frames'], [])   # the device sent all three, and none went on
+        live.SLOW_PICTURE_S = 0.0
+        got = until(lambda g: any(h.get('source') == 'frames' for _, h in g))
+        self.assertEqual([h['frame'] for _, h in got if h.get('source') == 'frames'], [4])   # only the newest
 
     def test_a_frame_says_when_it_was_rendered_when_the_core_does(self):
         scene_on(self)
@@ -556,6 +575,69 @@ class LiveTests(unittest.TestCase):
         self.assertIn('immutable', head['Cache-Control'])
         self.assertEqual(gzip.decompress(body), plain)
         self.assertLess(len(body), len(plain) * 0.4)
+
+    def under_test(self, *files):
+        """a device `tested` that runs a test, looked at soon; how often its pictures or its scene were asked for"""
+        for name in ('testing', *files):
+            (self.tmp / name).write_text('1')
+        self.addCleanup(setattr, live, 'TEST_LOOK_S', live.TEST_LOOK_S)
+        self.addCleanup(setattr, live, 'SCENE_RETRY_S', live.SCENE_RETRY_S)
+        live.TEST_LOOK_S, live.SCENE_RETRY_S = 1, 0.2
+        scene_on(self)
+
+        def asked(what):
+            rows = [json.loads(x) for x in self.calls.read_text().splitlines()] if self.calls.exists() else []
+            return sum(r == ['--device', 'tested', what] for r in rows)
+        return asked
+
+    def test_a_list_that_gave_no_answer_shows_no_phone(self):
+        """the phone may run a test: it is shown once the list says that it does not"""
+        asked = self.under_test('test-is-over', 'no-list')
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        time.sleep(2.5)
+        self.assertEqual((asked('live'), asked('scene')), (0, 0))
+        (self.tmp / 'no-list').unlink()
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: dev.last_frame and dev.source('scene').base, 'the phone once the list answers')
+
+    def test_a_phone_already_shown_is_left_alone_when_its_test_begins(self):
+        asked = self.under_test('test-is-over')
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: dev.last_frame and dev.source('scene').base, 'the phone before its test')
+        time.sleep(2.5)                       # the list is read again meanwhile: that alone ends nothing
+        self.assertEqual((asked('live'), asked('scene')), (1, 1))
+        (self.tmp / 'test-is-over').unlink()
+        self.wait_for(lambda: dev.proc is None and dev.source('scene').proc is None, 'the end of both when the test began')
+        time.sleep(1.5)
+        self.assertEqual((asked('live'), asked('scene')), (1, 1))
+
+    def test_a_phone_that_runs_a_test_is_left_alone_until_somebody_takes_it(self):
+        """MEASURED on iOS 26.5: an open page cost a fifth more CPU than the test alone, and nobody had asked for it"""
+        asked = self.under_test()
+        rows = {d['name']: d for d in json.loads(self.call('GET', '/v1/devices')[2])['devices']}
+        self.assertEqual((rows['tested']['test'], rows['alpha']['test']), (True, False))
+        req = urllib.request.Request(self.base + '/v1/stream?d=tested:frames+calls+scene,alpha:frames', headers={'Authorization': 'Bearer ' + 'h' * 32})
+        r = urllib.request.urlopen(req, timeout=20)
+        self.addCleanup(r.close)
+        dev = self.hub.device('tested')
+        self.wait_for(lambda: self.hub.device('alpha').last_frame, 'the other phone, which runs no test')
+        time.sleep(2.5)                       # more than two rounds of asking
+        self.assertEqual((asked('live'), asked('scene')), (0, 0))
+        lease = json.loads(self.call('POST', '/v1/d/tested/lease', {})[2])['lease']
+        self.wait_for(lambda: dev.last_frame, 'the picture for whoever holds the controls')
+        self.wait_for(lambda: dev.source('scene').base, 'the scene for whoever holds the controls')
+        self.call('DELETE', '/v1/d/tested/lease', {'lease': lease})
+        self.wait_for(lambda: dev.proc is None and dev.source('scene').proc is None, 'the end of both when the controls are given back')
+        n = asked('live'), asked('scene')
+        time.sleep(1.5)
+        self.assertEqual((asked('live'), asked('scene')), n)
+        (self.tmp / 'test-is-over').write_text('1')
+        self.wait_for(lambda: dev.last_frame, 'the picture for everybody once the test is over')
 
     def test_a_standby_is_the_cores_word_and_a_row_says_its_session(self):
         rows = {d['name']: d for d in json.loads(self.call('GET', '/v1/devices')[2])['devices']}
@@ -1084,6 +1166,7 @@ class LiveTests(unittest.TestCase):
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']
         dev = self._queue_cli_input('h' * 32, lease=lease)
         self.assertEqual(self.call('DELETE', '/v1/d/alpha/lease', {'lease': lease})[0], 200)
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1103,11 +1186,13 @@ class LiveTests(unittest.TestCase):
         self.assertFalse(any('home' in c for c in self.cli()))
 
     # a revoke with CLI input queued, through the page's own route
-    def _queue_cli_input(self, token, seconds=1, lease=None):
-        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued,
-        each typing for seconds"""
-        os.environ['FAKE_TYPE_S'] = str(seconds)
-        self.addCleanup(os.environ.pop, 'FAKE_TYPE_S', None)
+    def _queue_cli_input(self, token, lease=None):
+        """a lease of token's on alpha (a core whose live session takes touches only) with one CLI input running and four queued.
+        The one running types until the file self.typed is there: when it typed for 1 s, it could end before the test took the lease
+        back, and the next in the queue then ran by right"""
+        self.typed = self.tmp / 'let-go'
+        os.environ['FAKE_TYPE_UNTIL'] = str(self.typed)
+        self.addCleanup(os.environ.pop, 'FAKE_TYPE_UNTIL', None)
         lease = lease or json.loads(self.call('POST', '/v1/d/alpha/lease', {}, token=token)[2])['lease']
         dev = self.hub.device('alpha')
         self.wait_for(lambda: dev.proc and dev.session, 'the live session')
@@ -1124,6 +1209,7 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(self.call('DELETE', '/v1/grants/' + g['id'])[0], 200)
         self.assertLessEqual(dev.waiting, 1)                               # the one running, at most
         self.assertEqual(self.call('POST', '/v1/d/alpha/lease', {})[0], 200)   # the lease went: the next person takes it
+        self.typed.touch()
         self.wait_for(lambda: dev.waiting == 0, 'the running input to end')
         time.sleep(1.2)
         ran = [c for c in self.cli() if 'type' in c or 'home' in c or 'rotate' in c]
@@ -1134,9 +1220,10 @@ class LiveTests(unittest.TestCase):
         self.addCleanup(setattr, live, 'GRANT_CHECK_S', was)
         real = self.hub.sessions
         g = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
-        self._queue_cli_input(g['token'], seconds=3)                      # still queued when the grants thread next looks
+        self._queue_cli_input(g['token'])                                 # still queued when the grants thread next looks
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-2'})        # the device's next session
         self.wait_for(lambda: self.hub.who(g['token']) is None, 'the grant to end', timeout=15)
+        self.typed.touch()
         self.hub.sessions = real
         later = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])
         self.hub.sessions = lambda: (True, {'alpha': 'r-alpha-3'})
@@ -1377,6 +1464,28 @@ class LiveTests(unittest.TestCase):
     def test_a_non_ascii_token_is_refused_cleanly(self):
         got = self.raw('GET /v1/devices HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer \u00e9\u00e9\r\n\r\n'.encode('latin-1'))
         self.assertTrue(got.startswith(b'HTTP/1.1 401'), got[:60])
+
+    def test_a_token_has_one_spelling_and_one_way_in(self):
+        grant = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+
+        def code(fields, path='/v1/devices'):
+            got = self.raw(('GET %s HTTP/1.1\r\nHost: x\r\n%s\r\n' % (path, fields)).encode())
+            return int(got.split(b' ', 2)[1])
+        for tok in ('h' * 32, grant):
+            good = 'Authorization: Bearer %s\r\n' % tok
+            for fields in (good, 'authorization:Bearer %s\r\n' % tok, 'Authorization: \t Bearer %s\r\n' % tok):
+                self.assertEqual(code(fields), 200, fields)
+            for fields in ('Authorization: Bearer  %s\r\n' % tok, 'Authorization: Bearer\t%s\r\n' % tok, 'Authorization: Bearer %s \r\n' % tok,
+                           'Authorization: bearer %s\r\n' % tok, 'Authorization: Bearer "%s"\r\n' % tok, 'Authorization: %s\r\n' % tok,
+                           'Authorization: Bearer \r\n %s\r\n' % tok, good + good, good + 'Authorization: Bearer other\r\n',
+                           'Authorization: Bearer other\r\n' + good, 'X-Other: a\r' + good + 'Authorization: Bearer other\r\n',
+                           'Cookie: token=%s\r\n' % tok, 'Cookie: Authorization=Bearer %s\r\n' % tok, 'Proxy-Authorization: Bearer %s\r\n' % tok):
+                for path in ('/v1/devices', '/v1/stream?d=alpha'):
+                    self.assertEqual(code(fields, path), 401, (fields, path))
+            for name in ('token', 't', 'access_token', 'authorization'):
+                self.assertEqual(code('', '/v1/devices?%s=%s' % (name, tok)), 401, name)
+        for _ in range(200):   # every token this server makes can be spelled
+            self.assertTrue(live.BEARER.fullmatch('Bearer ' + live.secrets.token_urlsafe(live.TOKEN_BYTES)))
 
     def test_input_runs_in_order_with_a_bounded_queue_and_bounded_processes(self):
         os.environ['FAKE_TYPE_S'] = '0.3'
@@ -1663,6 +1772,12 @@ class LiveTests(unittest.TestCase):
         old.write_text('o' * 23)
         with self.assertRaises(SystemExit):
             live.read_token(old)
+        old.write_text('o' * 32 + '+/._~==')                            # one somebody made with another tool
+        self.assertEqual(live.read_token(old), 'o' * 32 + '+/._~==')
+        for held in ('o' * 24 + ' ' + 'o' * 24, '"%s"' % ('o' * 32), 'o' * 32 + '\u00e9'):   # no request could name it
+            old.write_text(held)
+            with self.assertRaisesRegex(SystemExit, 'holds a character that no token has'):
+                live.read_token(old)
 
     def test_a_token_file_that_is_not_this_accounts_alone_is_refused(self):
         good = self.tmp / 'conf' / 'token'
@@ -2921,8 +3036,30 @@ def chrome() -> str | None:
     return os.environ.get('FROSTLINE_CHROME') or shutil.which('google-chrome') or shutil.which('chromium')
 
 
+def no_sandbox() -> str:
+    """Why Chrome cannot start here, or ''. Its sandbox needs a user namespace, and Ubuntu 24.04 gives none to an ordinary program: each
+    test then waited out its limit for a Chrome that had ended at once (303 s for this suite, 34 s where it can start, 12-23)."""
+    if not chrome() or os.getuid() == 0 or not shutil.which('unshare'):   # browser.mjs starts root's Chrome without the sandbox
+        return ''
+    refused = subprocess.run(['unshare', '--user', '--map-root-user', 'true'], capture_output=True, text=True, check=False)
+    if refused.returncode == 0:
+        return ''
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:   # a Chrome with an AppArmor profile of its own may: ask it
+        try:
+            said = subprocess.run([chrome() or '', '--headless=new', f'--user-data-dir={tmp}/p', '--dump-dom', 'about:blank'],
+                                  capture_output=True, text=True, timeout=30, check=False, env=dict(os.environ, TMPDIR=tmp)).stderr
+        except subprocess.TimeoutExpired:
+            return ''
+    return f'no user namespace here, and the browser needs one: {refused.stderr.strip()}' if 'No usable sandbox' in said else ''
+
+
+NO_SANDBOX = no_sandbox()
+needs_sandbox = unittest.skipIf(NO_SANDBOX, NO_SANDBOX)
+
+
 @unittest.skipUnless(chrome() and shutil.which('node') and os.environ.get('FROSTLINE_TEST_CANVASKIT'),
                      'needs Chrome and the kit CanvasKit: FROSTLINE_TEST_CANVASKIT=DIR')
+@needs_sandbox
 class CanvasKitUnderTheLiveCSPTests(unittest.TestCase):
     """the real CanvasKit, served by live.py's handler, compiles and draws under live.py's CSP in Chrome"""
 
@@ -2998,6 +3135,7 @@ class CanvasKitUnderTheLiveCSPTests(unittest.TestCase):
 class BrowserToolTests(unittest.TestCase):
     """live/scene/tools/browser.mjs, the headless Chrome the CanvasKit probes and scene-diff drive"""
 
+    @needs_sandbox
     def test_a_call_still_waiting_fails_when_the_browser_closes_its_socket(self) -> None:
         """Chrome often closes its DevTools socket on Browser.close before the reply comes (24 of 60 closes of the pinned shell,
         12-19): the call was left waiting, node ended with nothing printed, and a probe test failed on an empty line"""
@@ -3099,6 +3237,7 @@ console.log('ready');
 await new Promise(() => setInterval(() => {}, 1000));
 """
 
+    @needs_sandbox
     def test_a_killed_process_group_leaves_no_chrome(self) -> None:
         """pr_check ends a test that ran too long, or one it stops, by SIGKILL to the test's process group: a Chrome outside that
         group would go on running, owned by no one, in a folder pr_check removes"""
@@ -3121,6 +3260,7 @@ await new Promise(() => setInterval(() => {}, 1000));
         p.communicate()
         self.assertEqual(self.chrome_left(tmp, wait=10), [])
 
+    @needs_sandbox
     def test_sigterm_and_sigint_end_chrome_and_remove_its_folders(self) -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(sig=sig.name):
@@ -3150,6 +3290,7 @@ console.log(JSON.stringify({ got, before, after: ['exit', 'SIGINT', 'SIGTERM'].m
         self.assertEqual(out['after'], out['before'])
         self.assertEqual(os.listdir(tmp), [])
 
+    @needs_sandbox
     def test_close_follows_no_planted_link_and_ends_the_helpers_of_a_killed_chrome(self) -> None:
         """close() removes the run's folder whole, and a link in it (to a folder outside, as the profile's SingletonSocket is) is
         removed, never followed. Chrome's main process is killed first, so its helpers have other parents by then"""
@@ -3302,6 +3443,7 @@ class SceneSourceTests(LiveTests.__base__):
         self.assertFalse([h for h, _ in got if h.get('call') == 424242 or h.get('device') == 'beta' and h.get('source') not in ('calls', 'status')])
         # beta's own row (the fake's one call) may come before the scene ends; nothing else may
         self.assertFalse([h for h, _ in got if h.get('device') == 'beta' and h.get('call') not in (None, 1)])
+        self.assertTrue((self.tmp / 'scene-forged').exists(), 'it was killed in the middle of its record: nobody read on')
 
     def test_a_record_never_names_another_device_or_source(self):
         line = live.Hub.tag('alpha', 'scene', {'device': 'beta', 'source': 'calls', 'call': 1}, b'x')

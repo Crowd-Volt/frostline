@@ -509,7 +509,7 @@
       "kind": "image_offset",
       "offset_hint": 94208,
       "offset_hint_hex": "0x17000",
-      "source": "runtime/arm-display/screen_geometry.h:85",
+      "source": "runtime/arm-display/screen_geometry.h:97",
       "site_type": "data",
       "site_position": "interior",
       "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
@@ -535,7 +535,7 @@
       "kind": "image_offset",
       "offset_hint": 14011620,
       "offset_hint_hex": "0xd5cce4",
-      "source": "runtime/arm-uis-initialization/initialization.m:200",
+      "source": "runtime/arm-uis-initialization/initialization.m:201",
       "uuid": "12463677be3438f79e113421bbf362fc"
     },
     {
@@ -585,7 +585,7 @@
       "offset_hint": 1074856,
       "offset_hint_hex": "0x1066a8",
       "pattern_hex": "f0000dca 9108994a 100000eb 78697948",
-      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr); functions 28 and 29 (the backdrop capture's downsample, chosen below scale 0.5 without asking function_supported) share the no-draw case (sw_minify.h).",
+      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr); functions 27 to 29 (downsample) share the no-draw case; the backdrop capture takes 27 below scale 0.5 and 29 below 0.25 without asking function_supported, and never 28 (sw_minify.h).",
       "c": {
         "file": "runtime/arm-genuine-ca/sw_minify.h",
         "name": "cvmin_cases",
@@ -689,6 +689,66 @@
       "c": {
         "file": "runtime/arm-genuine-ca/sw_vibrant.h",
         "name": "cvvb_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-inverted-alpha-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4904,
+      "symbol_offset_hex": "0x1328",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1077852,
+      "offset_hint_hex": "0x10725c",
+      "pattern_hex": "d10193a8 b8500108 34005248 aa1703e8 d10203a9 f8500129 aa1a03ea d101c3ab",
+      "note": "function 0x0c's case: the colour times 256 minus unit 0's alpha, over 256. It names the slots of the colour (frame -0x164: a word for each pixel or one for all; -0x180: the words) and of unit 0's span (-0x170) that the cut-out shadow's case reads (sw_cut_shadow.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
+        "name": "cvcs_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-late-functions",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 2792,
+      "symbol_offset_hex": "0xae8",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1075740,
+      "offset_hint_hex": "0x106a1c",
+      "pattern_hex": "7101291f 54008140 7101311f 54ffe8e1",
+      "note": "where scanline sends every texture function above 0x3b: 0x4a and 0x4c have a case behind these four words, all others go on to the no-draw case (the last word's target). w8 holds the function. The first word becomes a branch to the island that adds 0x55 (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_late",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.swcontext.scanline-plain-amount-case",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::SW::scanline",
+      "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 4848,
+      "symbol_offset_hex": "0x12f0",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 1077796,
+      "offset_hint_hex": "0x107224",
+      "pattern_hex": "d10123a8 f8500108 bd401900 52a87008 1e270101 1e2c1002 1f010800 1e390003",
+      "note": "function 8's case reads its amount from ScanState (frame -0x148) + 0x18, the first float of the graphics state's colour, where render_opacity_pair_filter puts its own (sw_opacity_pair.h).",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_amount",
         "const": true
       }
     },

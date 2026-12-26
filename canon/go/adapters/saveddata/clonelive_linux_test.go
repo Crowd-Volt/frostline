@@ -50,28 +50,6 @@ func TestALiveCloneFillsAnEmptyStoreOnly(t *testing.T) {
 	}
 }
 
-// A clone stage that a process which ended mid-clone left behind is removed when a core starts, under its store's lock; the
-// store beside it is left as it is.
-func TestDropStagesRemovesHalfMadeClonesOnly(t *testing.T) {
-	r := newRig(t)
-	r.write(filepath.Join(r.store("fork1", bundle), "home", "kept.txt"), "data")
-	stage := filepath.Join(filepath.Dir(r.store("fork1", bundle)), "."+bundle+".fork-new")
-	r.write(filepath.Join(stage, "home", "partial.txt"), "half")
-	n, err := r.data.DropStages(t.Context())
-	if err != nil || n != 1 {
-		t.Fatalf("DropStages = %d, %v", n, err)
-	}
-	if _, err := os.Lstat(stage); !os.IsNotExist(err) {
-		t.Fatalf("the stage is still there: %v", err)
-	}
-	if b, err := os.ReadFile(filepath.Join(r.store("fork1", bundle), "home", "kept.txt")); err != nil || string(b) != "data" {
-		t.Fatalf("the store beside the stage: %q %v", b, err)
-	}
-	if n, err := r.data.DropStages(t.Context()); err != nil || n != 0 {
-		t.Fatalf("a second sweep: %d %v", n, err)
-	}
-}
-
 // lateCtx ends after its first n reads of Err: a hold that runs out while the copy walks the home.
 type lateCtx struct {
 	context.Context

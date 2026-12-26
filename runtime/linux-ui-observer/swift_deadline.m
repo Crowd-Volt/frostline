@@ -17,6 +17,9 @@
 // In iOS 27's prebuilt cache the library has no slots of its own (__got has size 0) and its stubs read slots that many libraries
 // share. There the library's own two stubs are aimed at two slots of ours instead (stub_slot.h). Without that nothing was rebound:
 // MEASURED on 27.2, a Task.sleep of 1 s took 0.01 to 0.2 s, and Settings, which sleeps in a loop, used 0.6 to 0.9 of a core.
+//
+// Linked into the observer, and into the two libraries that stand in for it where an app's code runs without one: under a UI test and in
+// an extension (APP_CODE_PIECES in app-runner/run.py). An extension loads both: the first copy works (first_copy.h).
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
@@ -30,10 +33,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "entry_patch.h"
+#include "first_copy.h"
 #include "stub_slot.h"
 
 static uint32_t fl_numer, fl_denom;
 static atomic_int fl_done;
+FL_FIRST_COPY(frostline_swift_deadline_mark)
 static void (*fl_real_set_timer)(dispatch_source_t, dispatch_time_t, uint64_t, uint64_t);
 static void (*fl_real_after_f)(dispatch_time_t, dispatch_queue_t, void *, dispatch_function_t);
 
@@ -154,6 +159,8 @@ static void fl_image_added(const struct mach_header *mh, intptr_t slide) {
 
 __attribute__((constructor)) static void frostline_swift_deadline_install(void) {
     mach_timebase_info_data_t tb;
+    if (!fl_first_copy())
+        return;
     if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom || (uint64_t)tb.numer * 3 == (uint64_t)tb.denom * 125)
         return;   // Apple's timebase: the runtime's conversion is exact
     fl_numer = tb.numer; fl_denom = tb.denom;

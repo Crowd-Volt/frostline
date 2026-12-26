@@ -12,12 +12,18 @@
 set -euo pipefail
 darling=$(realpath "${1:?usage: run_vchroot_fast_dirs_test.sh DARLING_TREE}")
 self=$(realpath "$0")
-if [ -z "${FL_VCHROOT_NS:-}" ] && unshare -rm true 2>/dev/null; then
-    FL_VCHROOT_NS=1 exec unshare -rm bash "$self" "$darling"
+# Two processes: this one makes the work folder and removes it; the one it starts does the test and removes nothing. The mount
+# cases bind this machine's /proc below the work folder, and those mounts exist only in the second one's mount namespace, which
+# is gone before the clean-up starts: nothing that goes down from the work folder can reach a file of the machine.
+if [ -z "${FL_VCHROOT_WORK:-}" ]; then
+    work=$(realpath "$(mktemp -d)")
+    trap 'chmod u+rwx -- "$work/w/T/dev1/p/noexec" 2>/dev/null || true; rm -rf --one-file-system -- "$work"' EXIT
+    ns=(env FL_VCHROOT_MOUNTS=0)
+    if unshare -rm true 2>/dev/null; then ns=(env FL_VCHROOT_MOUNTS=1 unshare -rm); fi
+    rc=0; FL_VCHROOT_WORK=$work "${ns[@]}" bash "$self" "$darling" || rc=$?
+    exit "$rc"
 fi
-mounts=${FL_VCHROOT_NS:-0}
-tmp=$(mktemp -d)
-trap 'chmod -R u+rwx -- "$tmp" 2>/dev/null; rm -rf -- "$tmp"' EXIT
+tmp=$FL_VCHROOT_WORK mounts=${FL_VCHROOT_MOUNTS:?}
 ulimit -c 0
 rel=src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
 emu="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation"
@@ -77,7 +83,11 @@ mkdir -p "$R/race/del1" "$R/race/del2" "$R/race/del3"
 mkdir -p "$R/noexec/d/e"; chmod 000 "$R/noexec"
 if [ "$mounts" = 1 ]; then
     mkdir -p "$R/proc" "$R/mnt" "$R/usrb" "$R/mnt2"
-    mount --rbind /proc "$R/proc"; mount --bind "$H" "$R/mnt"; mount --bind /usr "$R/usrb"; mount --bind "$W/T/outside" "$R/mnt2"
+    mount --rbind /proc "$R/proc"; mount --bind "$H" "$R/mnt"; mount --bind "$W/T/outside" "$R/mnt2"
+    mount -t tmpfs -o size=1m tmpfs "$R/usrb"; mkdir -p "$R/usrb/share/doc"   # another file system, as this machine's /usr may be
+    # /proc and what is mounted on it, read-only: the cases only look names up
+    awk -v p="$R/proc" '($5 == p || index($5, p "/") == 1) && !/ - autofs / {print $5}' /proc/self/mountinfo > "$tmp/procmounts"
+    while read -r at; do mount -o remount,bind,ro,nosuid,nodev,noexec "$at"; done < "$tmp/procmounts"
     ln -s proc/self/root "$R/pl"; ln -s proc/self "$R/ps"; ln -s proc/self/cwd "$R/pc"; ln -s /proc/self "$R/aps"
 fi
 

@@ -57,6 +57,11 @@ flmslc.py serve <cache>                          (host process, outside the app)
   the others' results only when it reads the folder again (after at most 64 MiB or 256 keys of its own), so with N of them
   the cache can reach 512 + (N − 1) × 64 MiB and 16384 + (N − 1) × 256 keys, plus the results being written at that moment
   (two services, 4 MiB results: 570 MiB at the peak, measured).
+- **An idle service sleeps** (`_sleep`). It holds 20 MiB for each phone, and most phones compile nothing after their first
+  minute. After `SLEEP_AFTER` (60 s) without a request it execs into the kit's Go helper (`frostline-resident msl-hold`), in
+  the same process, which waits for a file in `req/` and execs back into `serve`. The phones share `req/`, so one sleeper puts
+  down a mark (`tmp/wake-<key>`) and wakes; the others look again after a second, in case its phone is paused or gone. A
+  service that has just woken takes the request 0.1 to 0.2 s later than one that is awake.
 - **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
   and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
   every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and
@@ -130,10 +135,16 @@ flmslc.py serve <cache>                          (host process, outside the app)
   canon/ci/test_tools.py builds the plugin, the diagnostics merger, and `tests/irtime.cpp` and `tests/runkernel.cpp` on a host
   Indium build (upstream `15e3a7b` with `../indium-patches/`) into the check's tool cache, and sets `FLMSL_PLUGIN`,
   `FLMSL_DIAG_MERGER`, `FL_METAL_IRTIME`, `FL_METAL_RUNKERNEL` and lavapipe as the Vulkan driver. A box without LLVM 19,
-  spirv-tools, cmake, ninja and Mesa's Vulkan drivers cannot run the suite; the check names the packages.
-- **What a kernel writes** is looked at by `tests/test_kernel_values.py` alone: it runs the kernels of `kernel-values.metal` on
+  spirv-tools, xxd, cmake, ninja and Mesa's Vulkan drivers cannot run the suite; the check names the packages.
+- **What a kernel writes** is looked at by `tests/test_kernel_values.py`: it runs the kernels of `kernel-values.metal` on
   lavapipe and compares every value. The other tests look at the library or at the SPIR-V. A kernel for something the compiler
   newly promises goes there.
+  `tests/test_random_control_flow.py` does the same for loops, branches and ways out made at random: each body is also compiled as C++,
+  and both must write the same. A kernel there may be refused, never wrong. A kind of its own is a loop with a `case` inside, which a
+  thread enters in the middle.
+- **What only an app can bring** (a call that a pipeline links, a vector picked by a comparison, a 16-bit `instance_id`) is looked at by
+  `tests/test_translator_programs.py`: it builds the translator's own programs from the patched Indium tree and reads every module with
+  spirv-val. It also takes the loop passes away and checks that a broken loop is then refused.
 - **`short`/`ushort` are computed as 32-bit integers.** lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit integer
   vectors ("Cannot select: v4i16 = bitcast", in Rive's fragment shader and in MapLibre's `short2` vertex fetch, M).
   In memory, struct fields and `device`/`constant`/`threadgroup` scalar and vector pointers use 16-bit storage

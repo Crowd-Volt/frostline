@@ -81,7 +81,9 @@ class SetupRows(unittest.TestCase):
         self.assertEqual(next(iter(self.S.BUILDS)), 'ios-26.5-23F77-arm64')   # default first, as B8's single row
 
     def test_24b8117_row_is_the_1232_row(self):
-        self.assertEqual(self.S.BUILDS['ios-27.2-24B8117-arm64'], dict(ROW_24B8117, download=True, inventory_sha256=None, runtime_tools_sha256=None))
+        self.assertEqual(self.S.BUILDS['ios-27.2-24B8117-arm64'], dict(
+            ROW_24B8117, download=True, inventory_sha256='6d70612dc5a6e77aeb3394998678a958ed957736899a09d6b78119a7630db7d9', runtime_tools_sha256=None,
+            own_cache=self.S.RD.own_caches()['24B8117']))
         self.assertEqual(self.S.build_for('24B8117', 'arm64')[0], 'ios-27.2-24B8117-arm64')
 
     def test_only_complete_runtimes_are_offered(self):

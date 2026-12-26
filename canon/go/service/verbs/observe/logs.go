@@ -132,6 +132,7 @@ type record struct {
 	Run    string
 	State  string
 	Device string
+	Unit   string
 	boot   string
 	raw    []byte
 	PID    int
@@ -148,7 +149,7 @@ func parseRecord(raw []byte) *record {
 		_ = json.Unmarshal(fields[key], &s)
 		return s
 	}
-	rec := &record{ID: text("id"), Run: text("run"), State: text("state"), Device: text("device"), Frames: model.NewGuestPath(text("frames")),
+	rec := &record{ID: text("id"), Run: text("run"), State: text("state"), Device: text("device"), Unit: text("unit"), Frames: model.NewGuestPath(text("frames")),
 		AppRun: model.NewGuestPath(text("app_run")), boot: text("boot_id"), raw: raw}
 	_ = json.Unmarshal(fields["supervisor_pid"], &rec.PID)
 	return rec
@@ -183,6 +184,9 @@ func (l *logsCall) currentSession(ctx context.Context) (rec *record, alive bool,
 	parsed, perr := status.ParseSession(raw)
 	if rec == nil || perr != nil {
 		return nil, false, fail("device-failed", "the device's session record is malformed; nothing was done")
+	}
+	if !l.c.ReachesRun(rec.ID) || !l.c.ReachesRun(rec.Run) { // a private device's last session, whose word has ended: there is none to this call
+		return nil, false, nil
 	}
 	now := float64(l.Clock.Now().UnixNano()) / 1e9
 	liveness := l.Logs.Liveness(parsed.PID, parsed.Ino)
@@ -244,7 +248,11 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		}
 	}
 	if a.BrokerWindow != nil {
-		return l.broker(ctx, rec, dir, name, native, stdout)
+		out, f := l.broker(ctx, rec, dir, name, native, stdout)
+		if f != nil {
+			return nil, f
+		}
+		return l.withRefused(ctx, rec, out), nil
 	}
 	source := "js"
 	switch {
@@ -255,8 +263,8 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 	}
 	file, err := l.Logs.Open(ctx, dir, name)
 	if errors.Is(err, os.ErrNotExist) {
-		return newObject().set("ok", true).set("source", l.Logs.Where(dir, name)).set("lines", []string{}).set("cursor", 0).
-			set("read_source", logSource(rec.Run, rec.ID)), nil
+		return l.withRefused(ctx, rec, newObject().set("ok", true).set("source", l.Logs.Where(dir, name)).set("lines", []string{}).set("cursor", 0).
+			set("read_source", logSource(rec.Run, rec.ID))), nil
 	}
 	if err != nil {
 		return nil, fail("permission", "could not safely open device log")
@@ -303,7 +311,7 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 			out.set("runtime_lines_hidden", total).set("note", logs.HiddenNote(total, got.Lookups))
 		}
 	}
-	return out, nil
+	return l.withRefused(ctx, rec, out), nil
 }
 
 const literalBarNote = `no line matched. This pattern has \| in it, which here means a literal "|": for "a or b" write a|b`
@@ -410,7 +418,7 @@ func logsHuman(reply *object) string {
 	if json.Unmarshal(reply.values["note"], &note) == nil && note != "" && !slices.Contains(keys, "note") {
 		text += "\n  " + shownLine(note)
 	}
-	return text
+	return text + refusedHuman(reply)
 }
 
 // shownLine is a log line as a terminal may print it: every control character but a tab as its Go escape.

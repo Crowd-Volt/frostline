@@ -8,6 +8,7 @@ status 1: RuntimeError('runtime-before failed') ...); your apps may still work".
 """
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -105,16 +106,23 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
     def row(
         self, answer: dict[str, Any], down: Exception | None = None
     ) -> dict[str, Any]:
+        return self.rows([answer], down)[0]
+
+    def rows(
+        self, answers: list[dict[str, Any]], down: Exception | None = None
+    ) -> list[dict[str, Any]]:
         app = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Preferences.app"
         app.mkdir()
         (app / "Info.plist").write_bytes(b"")
-        up = subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
+        ups = [
+            subprocess.CompletedProcess([], 1, json.dumps(answer) + "\n", "")
+            for answer in answers
+        ]
         ended = down or subprocess.CompletedProcess([], 0, "", "")
         with contextlib.ExitStack() as stack:
             for name, value in (
                 ("read_session", None),
-                ("_run_up", up),
-                ("_launch_caches", {}),
+                ("_launch_caches", {"custody": "hit"}),
                 ("down_own", ["true"]),
                 ("INSTALLED", False),
             ):
@@ -126,6 +134,9 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
             stack.enter_context(
                 mock.patch.object(core.subprocess, "run", side_effect=[ended] * 3)
             )
+            run_up = stack.enter_context(
+                mock.patch.object(core, "_run_up", side_effect=ups)
+            )
             out = core.cmd_prewarm(
                 Namespace(
                     app=[str(app)],
@@ -136,7 +147,86 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
                     order="later",
                 )
             )
-        return out["apps"][0]
+        self.assertEqual(run_up.call_count, len(answers))
+        return out["apps"]
+
+    def test_a_row_says_how_long_the_launch_was_waited_for(self) -> None:
+        """14 s until it had answered, of which its own clock knows 9; the stop after it takes 26 s more"""
+        now = [1000.0]
+
+        def launch(*_a: object, **_k: object) -> dict[str, Any]:
+            now[0] += 14
+            return {"ok": True, "boot": {"first_frame": 9.0}}
+
+        def stopped(*_a: object, **_k: object) -> subprocess.CompletedProcess[str]:
+            now[0] += 26
+            return subprocess.CompletedProcess([], 0, "", "")
+
+        with (
+            mock.patch.object(core.time, "time", lambda: now[0]),
+            mock.patch.object(core, "_prewarm_up", side_effect=launch),
+            mock.patch.object(core, "_prewarm_lsd_store", return_value=None),
+            mock.patch.object(core.subprocess, "run", side_effect=stopped),
+            mock.patch.object(core, "read_session", return_value=None),
+            mock.patch.object(core, "_launch_caches", return_value={"custody": "hit"}),
+            mock.patch.object(core, "down_own", return_value=["true"]),
+            mock.patch.object(core, "INSTALLED", new=False),
+            tempfile.TemporaryDirectory() as d,
+        ):
+            (Path(d) / "Info.plist").write_bytes(b"")
+            asked = Namespace(
+                app=[d], shot=None, timeout=60, variant="", cache="later", order="later"
+            )
+            row = core.cmd_prewarm(asked)["apps"][0]
+        took = (row["waited_s"], row["first_frame_s"], row["seconds"])
+        self.assertEqual(took, (14.0, 9.0, 40.0))
+
+    def test_the_phone_of_a_person_who_was_first_is_the_check_of_the_kit(self) -> None:
+        """An `up` that waited for an update gets in before the update's own first start"""
+        busy = {"ok": False, "error": "busy", "message": "1 device session is running"}
+        cli = str(Path(core.CLI_FILE).resolve())
+        phone = {"device": "mine", "supervisor_cli": cli, "state": "launching"}
+        looks: list[list[tuple[str, dict[str, Any]]]] = []
+
+        def live() -> list[tuple[str, dict[str, Any]]]:
+            return looks.pop(0) if len(looks) > 1 else looks[0]
+
+        with (
+            mock.patch.object(core, "live_sessions", side_effect=live),
+            mock.patch.object(core.time, "sleep") as slept,
+        ):
+            ready = {**phone, "state": "ready", "ui": True}
+            looks[:] = [[("mine", phone)], [("mine", phone)], [("mine", ready)]]
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(self.row(busy)["proved_by"], "mine")
+            self.assertEqual(slept.call_count, 2)
+            self.assertEqual(
+                said.getvalue().count("your own phone (mine) started first"), 1
+            )
+            slept.reset_mock()
+            # a phone that ended without a picture, or whose app did and that stays, one of another kit, the background's own: setup
+            # starts one itself, at once
+            for others in (
+                [],
+                [("mine", {**ready, "supervisor_cli": "/opt/other/frostline.py"})],
+                [(core.BG_DEVICE, {**ready, "device": core.BG_DEVICE})],
+                [("mine", {**ready, "standby": {"pool": True}})],
+                [("mine", {**ready, "ui": False})],
+            ):
+                looks[:] = [others]
+                row = self.rows([busy, {"ok": True}])[0]
+                self.assertEqual((row["ok"], row["attempt"]), (True, 2))
+                self.assertNotIn("proved_by", row)
+            slept.assert_not_called()
+            # one that never comes to a picture: waited for once, not again beside setup's own start
+            looks[:] = [[("mine", phone)]]
+            clock = iter(range(0, 9999, 40))
+            with (
+                mock.patch.object(core.time, "monotonic", side_effect=clock),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertNotIn("proved_by", self.rows([busy, busy])[0])
+            self.assertLess(next(clock), 60 + 4 * 40)
 
     def test_a_refused_launch_row_carries_the_words_and_next(self) -> None:
         answer = {

@@ -10,12 +10,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/model"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 	agentsession "frostline/session"
@@ -34,6 +36,10 @@ type forkWorld struct {
 	upFails  map[string]bool
 	labels   map[string][]string
 	claims   map[string]*claim
+	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
+	localhost string
+	// kind: the device type the last fork's up named, "" for none
+	kind     string
 	log      []string
 	slept    []time.Duration
 	stores   []appdata.Store
@@ -44,6 +50,7 @@ type forkWorld struct {
 	held     bool // the parent's clock is held (a freeze or a frame-step take)
 	torn     bool // the hold ended by itself before Release
 	panics   bool
+	standsIn bool
 }
 
 func (w *forkWorld) say(line string) {
@@ -152,6 +159,11 @@ func (f *forkSaved) CloneLive(_ context.Context, req *ports.LiveClone) (ports.Cl
 
 func (f *forkSaved) DropStages(context.Context) (int, error) {
 	f.w.say("drop stages")
+	return 0, nil
+}
+
+func (f *forkSaved) DropLostStages(context.Context) (int, error) {
+	f.w.say("drop lost stages")
 	return 0, nil
 }
 
@@ -291,7 +303,12 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && args.Minutes != nil {
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
-	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && (args.InstantNavigation != nil || args.Variant != nil) {
+	args, ok := typedArgs[schema.UpArgs](c.Args)
+	w.localhost, w.standsIn = localhostOf(args), c.StandsIn
+	if w.kind = ""; ok {
+		w.kind = deref(args.DeviceType)
+	}
+	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
 	w.mu.Unlock()
@@ -376,6 +393,44 @@ func TestAForkDoesNotInheritInstantNavigation(t *testing.T) {
 	if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || !slices.Contains(w.log, "up s1-f1") || slices.Contains(w.log, "launch options") {
 		t.Fatalf("%+v %v log %q", reply, obj, w.log)
 	}
+}
+
+// Whose localhost the app has is no matter of taste: the copy of an app that somebody does not trust has the wall of its parent.
+func TestAForkHasTheLocalhostOfItsParent(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want || !w.standsIn {
+			t.Errorf("%s: whose localhost the fork asked for: %q, as a fork %v (%+v %v)", variant, w.localhost, w.standsIn, reply, obj)
+		}
+	}
+}
+
+// The copied data belongs to a screen: the copy of an iPad is an iPad. A device that named no type has a fork that names none, which
+// may take a phone that is ready.
+func TestAForkIsADeviceOfItsParentsType(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+devicetype.ipad-a16": "ipad-a16", "devicetype.iphone-17-pro-max+lean+ownlocalhost": "iphone-17-pro-max", "lean": ""} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.kind != want {
+			t.Errorf("%s: the fork is a %q (%+v %v)", variant, w.kind, reply, obj)
+		}
+	}
+}
+
+// localhostOf is whose localhost the words of an up ask for: "own", "machine", or "" for neither.
+func localhostOf(args *schema.UpArgs) string {
+	switch {
+	case args == nil:
+		return ""
+	case isSet(args.OwnLocalhost):
+		return "own"
+	case isSet(args.MachineLocalhost):
+		return "machine"
+	}
+	return ""
 }
 
 func TestForkReleasesTheParentOnEveryFailedCopy(t *testing.T) {
@@ -720,6 +775,87 @@ func TestAtStartEndsWhatAnEndedCoreLeft(t *testing.T) {
 	if slices.Contains(w.log, "down phone") {
 		t.Fatalf("a person's device under an old run fork's name was downed: %q", w.log)
 	}
+}
+
+// The look for copies nothing wrote down reads every device's folder: it waits for the core's first up and some minutes more. An up
+// that failed, and one that was refused (which answers without an error, as Up.Handle does), are none.
+func TestTheLookForLostCopiesWaitsForTheFirstUp(t *testing.T) {
+	t.Parallel()
+	w := newForkWorld()
+	failed := errors.New("the core ends")
+	reads := w.reads()
+	refused := reads.refuseLaunch(&service.Request{}, "up", time.Now(), cliFail("no-room", "no room for another device", nil))
+	if refused.Code == 0 {
+		t.Fatalf("a refused up answered with exit code 0: %+v", refused)
+	}
+	reply, answer := service.Reply{}, failed
+	verbs := []service.Native{{Name: "down"}, {Name: "up", Handle: func(context.Context, *service.Request) (service.Reply, error) {
+		return reply, answer
+	}}}
+	h := w.handler(t)
+	h.FirstUp = firstUp(verbs)
+	h.AtStart(t.Context())
+	up := func() {
+		t.Helper()
+		if _, err := verbs[1].Handle(t.Context(), &service.Request{}); !errors.Is(err, answer) {
+			t.Fatal(err)
+		}
+	}
+	up()
+	reply, answer = refused, nil
+	up()
+	time.Sleep(50 * time.Millisecond)
+	w.mu.Lock()
+	early := slices.Contains(w.log, "wait") || slices.Contains(w.log, "drop lost stages")
+	w.mu.Unlock()
+	if early {
+		t.Fatal("the look began before a device was up")
+	}
+	reply = service.Reply{}
+	up()
+	up() // a second up closes nothing again
+	waitFor(t, w, "drop lost stages")
+	if !slices.Equal(w.slept, []time.Duration{lookAfter}) {
+		t.Fatalf("the look waited %v after the first up", w.slept)
+	}
+}
+
+// The family tells its fork of its own up: after the first good answer, and the wait, the look runs.
+func TestTheFamilysFirstUpBeginsTheLookForLostCopies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := newForkWorld()
+		ctx, end := context.WithCancel(t.Context())
+		defer end()
+		started := &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: ports.Report{"ok": json.RawMessage(`true`),
+			"already": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}}}
+		reads := w.reads()
+		family := (&Deps{Reads: &reads, Store: &fakeStore{}, Down: &Down{}, Lent: &service.Lent{}, Host: &RuntimeReads{}, Record: &Record{},
+			Runtime: started, Fork: w, Saved: &forkSaved{w: w, fakeSaved: fakeSaved{stores: w.stores}}}).Family()
+		family.Start(ctx)
+		looked := func() bool {
+			synctest.Wait()
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return slices.Contains(w.log, "drop lost stages")
+		}
+		time.Sleep(2 * lookAfter)
+		if looked() {
+			t.Fatal("the look began before a device was up")
+		}
+		i := slices.IndexFunc(family.Verbs, func(v service.Native) bool { return v.Name == "up" })
+		var out statusOut
+		if reply, err := family.Verbs[i].Handle(ctx, memberCall(t, "up", `{"app":"Demo"}`, "", &out, wire.OutputJSON)); err != nil || reply.Code != 0 {
+			t.Fatalf("up answered %+v, %v: %s", reply, err, out.String())
+		}
+		time.Sleep(lookAfter - time.Second)
+		if looked() {
+			t.Fatal("the look began at once")
+		}
+		time.Sleep(2 * time.Second)
+		if !looked() {
+			t.Fatal("no look after the family's first up")
+		}
+	})
 }
 
 func waitFor(t *testing.T, w *forkWorld, line string) {

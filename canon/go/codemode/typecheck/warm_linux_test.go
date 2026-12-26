@@ -174,9 +174,17 @@ func TestAWarmCheckPastItsTimeEndsTheChecker(t *testing.T) {
 	surface := kitSurface(t)
 	warm := warmChecker(t, surface)
 	server := warm.server
+	// What it is asked goes nowhere, so it has no answer: one that answered before it was killed made this test red on GitHub (2026-12-23).
+	nowhere, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asks := server.in
+	t.Cleanup(func() { _ = asks.Close() })
+	server.in = nowhere
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := warm.diagnose(ended, map[string]string{"fl.check.d.ts": surface.Declarations, "session.d.ts": "", "script.js": "x"}); err == nil {
+	if _, err = warm.diagnose(ended, map[string]string{"fl.check.d.ts": surface.Declarations, "session.d.ts": "", "script.js": "x"}); err == nil {
 		t.Fatal("a check past its time answered")
 	}
 	if warm.server != nil {

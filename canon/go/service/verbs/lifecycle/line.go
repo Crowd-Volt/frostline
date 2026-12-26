@@ -73,7 +73,7 @@ func (l *Line) rows(c *service.Request, now time.Time, runs func(pid int, ino ui
 			delete(l.at, device)
 			continue
 		}
-		if _, _, mine := c.Holds(device); !mine {
+		if _, _, mine := c.Holds(device); !mine || !c.Reaches(device) {
 			continue
 		}
 		out = append(out, map[string]any{

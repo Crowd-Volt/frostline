@@ -1,0 +1,8 @@
+# The four files of ParityLab.app in the release's sample archive. The app is our own (canon/valtools/paritylab/app) and holds no
+# file of Apple's. It is built on a Mac, so these pins are what ties it to a commit: release_checks.py refuses any other bytes.
+# Built on 2026-12-16 on GitHub's macos-26 machine with Xcode 26.6 (17F113): xcodebuild, Release, iphonesimulator, ARCHS=arm64,
+# CODE_SIGNING_ALLOWED=NO. How to make it again: canon/ci/RELEASE.md, "The sample app".
+9b19de4c6525beabd73503c5f7c8c46251bb49d9318b00dbdc2c500095d11b2a  ParityLab.app/Info.plist
+e3f4a28e5940f25632c0981abbf0c085cb130b34861ffdcd062220df25c4edd4  ParityLab.app/ParityLab
+82502191c9484b04d685374f9879a0066069c49b8acae7a04b01d38d07e8eca0  ParityLab.app/PkgInfo
+81b086c18e7cedddad96de1aaa4abc53ce55c147c35223f80230304cff52e6ef  ParityLab.app/landmarks.html

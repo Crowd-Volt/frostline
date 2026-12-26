@@ -2,7 +2,8 @@
 // runkernel LIBRARY KERNEL THREADS GROUP LOCAL_BYTES BUFFER...: runs one compute kernel of a Metal library with this tree's Indium on the
 // Vulkan driver that is there, for test_kernel_values.py (FL_METAL_RUNKERNEL). canon/ci/test_tools.py builds it.
 // THREADS threads in groups of GROUP. LOCAL_BYTES of threadgroup memory at index 0 (0: none). Each BUFFER is a file: it is bound at its
-// place in the list, and what the kernel left in it is written back.
+// place in the list, and what the kernel left in it is written back. KERNEL may be several names with commas between: the library is
+// translated once, each kernel gets the files as they were, and what it left goes to BUFFER.KERNEL; one that cannot run stops no other.
 #include <indium/indium.hpp>
 
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -33,25 +35,18 @@ static T there(T made, const char* what) {
 	return made;
 }
 
-static void run(int argc, char** argv) {
-	const std::string library = readAll(argv[1]);
+static void run(Indium::Device& device, Indium::Library& library, const std::string& name, const std::string& suffix, int argc, char** argv) {
 	const size_t threads = std::stoul(argv[3]), group = std::stoul(argv[4]), local = std::stoul(argv[5]);
-
-	Indium::init(nullptr, 0, false);
-	auto device = there(Indium::createSystemDefaultDevice(), "Vulkan device");
-	// nothing completes unless somebody polls: FLIndiumMetal.mm has the same thread
-	std::thread([device] { for (;;) device->pollEvents(UINT64_MAX); }).detach();
-	auto kernels = there(device->newLibrary(library.data(), library.size()), "library: it could not be translated");
-	auto function = there(kernels->newFunction(argv[2]), "function of that name");
-	auto pipeline = there(device->newComputePipelineState(function), "pipeline");
+	auto function = there(library.newFunction(name), "function of that name");
+	auto pipeline = there(device.newComputePipelineState(function), "pipeline");
 
 	std::vector<std::shared_ptr<Indium::Buffer>> buffers;
 	for (int i = 6; i < argc; ++i) {
 		const std::string bytes = readAll(argv[i]);
-		buffers.push_back(there(device->newBuffer(bytes.data(), bytes.size(), Indium::ResourceOptions::StorageModeShared), "buffer"));
+		buffers.push_back(there(device.newBuffer(bytes.data(), bytes.size(), Indium::ResourceOptions::StorageModeShared), "buffer"));
 	}
 
-	auto commands = there(there(device->newCommandQueue(), "command queue")->commandBuffer(), "command buffer");
+	auto commands = there(there(device.newCommandQueue(), "command queue")->commandBuffer(), "command buffer");
 	auto encoder = there(commands->computeCommandEncoder(), "compute encoder");
 	encoder->setComputePipelineState(pipeline);
 	for (size_t i = 0; i < buffers.size(); ++i) {
@@ -66,12 +61,42 @@ static void run(int argc, char** argv) {
 	commands->waitUntilCompleted();
 
 	for (size_t i = 0; i < buffers.size(); ++i) {
-		std::ofstream out(argv[6 + i], std::ios::binary);
+		const std::string path = argv[6 + i] + suffix;
+		std::ofstream out(path, std::ios::binary);
 		out.write(static_cast<const char*>(buffers[i]->contents()), static_cast<std::streamsize>(buffers[i]->length()));
 		if (!out.flush()) {
-			throw std::runtime_error(std::string("cannot write ") + argv[6 + i]);
+			throw std::runtime_error("cannot write " + path);
 		}
 	}
+}
+
+static bool runAll(int argc, char** argv) {
+	const std::string bytes = readAll(argv[1]);
+	std::vector<std::string> names;
+	std::istringstream list(argv[2]);
+	for (std::string name; std::getline(list, name, ',');) {
+		names.push_back(name);
+	}
+
+	Indium::init(nullptr, 0, false);
+	auto device = there(Indium::createSystemDefaultDevice(), "Vulkan device");
+	// nothing completes unless somebody polls: FLIndiumMetal.mm has the same thread
+	std::thread([device] { for (;;) device->pollEvents(UINT64_MAX); }).detach();
+	auto library = there(device->newLibrary(bytes.data(), bytes.size()), "library: it could not be translated");
+	if (names.size() == 1) {
+		run(*device, *library, names[0], "", argc, argv);
+		return true;
+	}
+	bool all = true;
+	for (const auto& name: names) {
+		try {
+			run(*device, *library, name, "." + name, argc, argv);
+		} catch (const std::exception& e) {
+			std::fprintf(stderr, "runkernel: %s: %s\n", name.c_str(), e.what());
+			all = false;
+		}
+	}
+	return all;
 }
 
 int main(int argc, char** argv) {
@@ -79,13 +104,14 @@ int main(int argc, char** argv) {
 		std::fprintf(stderr, "usage: runkernel LIBRARY KERNEL THREADS GROUP LOCAL_BYTES BUFFER...\n");
 		return 2;
 	}
-	int code = 0;
+	int code = 1;
 	try {
-		run(argc, argv);
-		std::puts("ran");
+		if (runAll(argc, argv)) {
+			std::puts("ran");
+			code = 0;
+		}
 	} catch (const std::exception& e) {
 		std::fprintf(stderr, "runkernel: %s\n", e.what());
-		code = 1;
 	}
 	std::fflush(nullptr);
 	std::_Exit(code);   // the polling thread never ends

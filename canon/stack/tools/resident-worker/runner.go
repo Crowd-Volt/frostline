@@ -4,7 +4,8 @@ package main
 // run.py parks here once its generation is idle (guest policy checked, snapshots taken, no request in flight). This process
 // never reads the DeviceHost channel and never reaps a child: it only waits for the generation's end (channel readable),
 // a relaunch request in the host-owned control folder, the kept darlingserver's exit, the --seconds bound, or (r3) the wake
-// time of a sleeping base-layer check run.py handed over (event deferred-check), and keeps the
+// time of a sleeping base-layer check run.py handed over (event deferred-check), a request to the live time page (event
+// time-page: run.py is its only writer) or a change in the device caches run.py saves (event caches), and keeps the
 // live shader counters (frames/shader-counters.json) current. Every one of those events execs back into run.py with the
 // state file named in the record; run.py goes on in the same iteration of its loop. SIGTERM keeps its default action.
 // The teardown marker (control/teardown) is an event only in a park of the unrequested-exit grace wait (r4), as in
@@ -46,6 +47,8 @@ type runnerPark struct {
 	// r4: a park in the unrequested-exit grace wait (the generation already ended) also wakes for the teardown mark
 	// run.sh writes into the control folder, as run.py's grace loop does
 	teardownWakes bool
+	timePage      bool        // a frostline-time-scale-*.req wakes run.py, whose TimePage answers it
+	caches        *cacheWatch // the device caches run.py saves when they change; nil without any
 }
 
 // #1212 review 3: like frostline_watch.PathWatch, a lost watch (folder deleted, moved or replaced, queue overflow) is set
@@ -126,7 +129,7 @@ func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *
 	p = &runnerPark{rec: rec, resume: resume, keepFds: rInts(rec, "keep_fds"), channel: rInt(rec, "channel_fd"),
 		serverPfd: -1, inotify: -1, control: rStr(rec, "control"), deadline: rNum(rec, "deadline_monotonic"), wake: rNum(rec, "wake_monotonic"),
 		stateFile: rStr(rec, "state_file"), stateSHA: rStr(rec, "state_sha256"), handoffFd: fd, handoffSum: sum,
-		teardownWakes: rBool(rec, "teardown_wakes")}
+		teardownWakes: rBool(rec, "teardown_wakes"), timePage: rBool(rec, "time_page"), caches: newCacheWatch(rMap(rec, "caches"))}
 	if p.channel <= 2 || p.control == "" || p.stateFile == "" || len(p.stateSHA) != 64 || p.deadline <= 0 {
 		return nil, fmt.Errorf("record incomplete")
 	}
@@ -196,29 +199,41 @@ func (p *runnerPark) serverGone() bool {
 	return st == "" || st == "Z" || st == "X"
 }
 
-func isRelaunchRequest(name string) bool {
-	return strings.HasPrefix(name, "frostline-relaunch-") && strings.HasSuffix(name, ".req")
+// request is the event a file of this name in the control folder asks for, "" for none: a relaunch (run.py's relaunch_take
+// reads the same names) or something of the live time page (TimePage.poll).
+func (p *runnerPark) request(name string) string {
+	switch {
+	case !strings.HasSuffix(name, ".req"):
+	case strings.HasPrefix(name, "frostline-relaunch-"):
+		return "relaunch"
+	case p.timePage && strings.HasPrefix(name, "frostline-time-scale-"):
+		return "time-page"
+	}
+	return ""
 }
 
-// requestPending: a relaunch request is in the control folder (run.py's relaunch_take reads the same names).
-func (p *runnerPark) requestPending() bool {
+// requestPending is the event a request in the control folder asks for; a relaunch comes before the rest.
+func (p *runnerPark) requestPending() string {
 	ents, err := os.ReadDir(p.control)
 	if err != nil {
-		return false
+		return ""
 	}
+	event := ""
 	for _, e := range ents {
-		if isRelaunchRequest(e.Name()) {
-			return true
+		if ev := p.request(e.Name()); ev == "relaunch" {
+			return ev
+		} else if ev != "" {
+			event = ev
 		}
 	}
-	return false
+	return event
 }
 
 func (p *runnerPark) teardownMarked() bool {
 	return p.teardownWakes && lexists2(p.control+"/teardown")
 }
 
-// drainInotify reads every queued event and reports whether one named a relaunch request (or, in a grace park, the
+// drainInotify reads every queued event and reports whether one named a request (or, in a grace park, the
 // teardown mark); a lost watch disarms it.
 func (p *runnerPark) drainInotify() bool {
 	if p.inotify < 0 {
@@ -239,7 +254,7 @@ func (p *runnerPark) drainInotify() bool {
 				break
 			}
 			name := strings.TrimRight(string(buf[off+syscall.SizeofInotifyEvent:end]), "\x00")
-			if isRelaunchRequest(name) || ev.Mask&syscall.IN_Q_OVERFLOW != 0 || (p.teardownWakes && name == "teardown") {
+			if p.request(name) != "" || ev.Mask&syscall.IN_Q_OVERFLOW != 0 || (p.teardownWakes && name == "teardown") {
 				found = true
 			}
 			if ev.Mask&(syscall.IN_Q_OVERFLOW|inIgnored|inUnmount|syscall.IN_DELETE_SELF|syscall.IN_MOVE_SELF) != 0 {
@@ -274,8 +289,8 @@ func (p *runnerPark) loop() (code int) {
 	intr := earlySig // subscribed in init (r4)
 	p.intr = intr
 	go p.endOnTerm()
-	if p.requestPending() {
-		return p.back("relaunch", "")
+	if event := p.requestPending(); event != "" {
+		return p.back(event, "")
 	}
 	if p.teardownMarked() {
 		return p.back("teardown", "")
@@ -308,14 +323,17 @@ func (p *runnerPark) loop() (code int) {
 			p.nextScan = 0
 		}
 		if now >= p.nextScan {
-			if p.requestPending() {
-				return p.back("relaunch", "")
+			if event := p.requestPending(); event != "" {
+				return p.back(event, "")
 			}
 			if p.armed {
 				p.nextScan = now + scanArmedS
 			} else {
 				p.nextScan = now + scanUnarmedS
 			}
+		}
+		if p.caches.changed(now) {
+			return p.back("caches", "") // run.py saves them as it parks again
 		}
 		wait := p.deadline - now
 		if p.wake > 0 && p.wake-now < wait {

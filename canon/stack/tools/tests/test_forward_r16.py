@@ -93,7 +93,7 @@ class Admission(unittest.TestCase):
     def test_own_device_is_carried_both_ways_and_listed(self):
         h = Harness({'id': 's1', 'unit': 'mine'})
         self.assertTrue(h.hello[1]['ok'])
-        self.assertRegex(h.hello[1]['address'], r'^127\.1\d\d\.\d+\.\d+$')
+        self.assertRegex(h.hello[1]['address'], r'^127\.200\.\d+\.\d+$')   # the stand-in lease's (fwd_lease_fake)
         c = socket.create_connection((h.hello[1]['address'], h.port))
         cid, o = h.expect(F.OPEN)
         self.assertEqual(o, {'id': 't1'})          # a forward id, never a target

@@ -6,7 +6,7 @@ install.
 **For your own app you also need its arm64 iOS simulator build**, and only Xcode makes one, on a Mac or a macOS CI runner. If you
 have none yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make it for you. Without a build, the
 Settings app and our sample app still run. An Expo project without native code of its own needs no build
-([Expo Go](react-native.md#expo-go-no-build), newer than release 0.2.0).
+([Expo Go](react-native.md#expo-go-no-build), new in release 0.3.0).
 
 - [1. Get a machine](#1-get-a-machine)
 - [2. Install](#2-install)
@@ -63,7 +63,7 @@ frostline down --all --wait                         # stop every device
 ```
 
 To see the picture on your own computer, copy it there: `scp you@BOX:phone.png .` To watch the phone live in a browser instead,
-use [`frostline view`](view.md) (newer than release 0.2.0).
+use [`frostline view`](view.md) (new in release 0.3.0).
 
 A device ends by itself after 23 minutes unless you pass `--minutes N`. After an install, Frostline builds a shared
 cache in the background (85 s to about 7 minutes measured, [numbers](numbers.md#install)); launches work meanwhile, and get faster once it is done.
