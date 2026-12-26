@@ -78,6 +78,11 @@ Partly ported from x86sim, the rest written for this tree:
     open a descriptor held to them) is that of emulation/src/xnu_syscall/bsd/
     helper/misc/nofile_limit.c in x86sim/darling-xnu e9880da3. The code is
     written for this tree. GPL-3.0, Copyright (C) 2026 Lubos Dolezel
+  - a program's memory figures, series D393: which lines of /proc/PID/status
+    are its own memory and which is not, and that swap stands for XNU's
+    compressor, are as in src/process.cpp of x86sim/darlingserver 3bf1af9c.
+    The code is written for this tree. GPL-3.0, Copyright (C) 2025-2026 the
+    x86Sim authors
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
