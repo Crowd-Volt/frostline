@@ -435,11 +435,12 @@ def main(argv=None) -> int:
     result = diff(base, head)
     for b in result['broken']:
         b['_image'] = (head.broken if b['side'] == 'head' else base.broken or {}).get('image_path')
+    bars = sorted({s.bar for s in (*base.states, *head.states)}) or [S.STATUS_BAR_PT]
     meta = {'notes': a.note, 'title': a.title or 'Preview: %s' % (head.meta.get('app') or head.meta.get('title') or 'app'),
             'base_rev': base.meta.get('revision'), 'head_rev': head.meta.get('revision'), 'pr_url': a.pr_url, 'run_url': a.run_url,
             'base': {'source': base.source, **base.meta, 'states': len(base.states)},
             'head': {'source': head.source, **head.meta, 'states': len(head.states)},
-            'normalise': {'status_bar_pt': S.STATUS_BAR_PT, 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
+            'normalise': {'status_bar_pt': bars if len(bars) > 1 else bars[0], 'grid_pt': S.GRID_PT, 'tokens': sorted({t for t, _ in S.NOISE}),
                           'ignore': a.ignore}}
     a.out.mkdir(parents=True, exist_ok=True)
     page(result, meta, a.out)
