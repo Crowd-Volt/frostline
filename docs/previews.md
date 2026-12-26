@@ -4,6 +4,7 @@ For each pull request, run the app at the base commit and at the head, on GitHub
 screens the pull request changed: one static page with before and after pictures, the accessibility tree's diff for each
 changed screen, and the steps that broke.
 
+- [What did the change do?](#what-did-the-change-do)
 - [How it works](#how-it-works)
 - [React Native and Expo: no Mac per pull request](#react-native-and-expo-no-mac-per-pull-request)
 - [Native apps](#native-apps)
@@ -16,7 +17,69 @@ changed screen, and the steps that broke.
 - [How long it takes](#how-long-it-takes)
 - [Limits](#limits)
 
+## What did the change do?
+
+With a Frostline that has `frostline review`, the preview answers that question (`compare: changes`, and `auto` takes it by itself). It
+plays your flows on both builds and sorts what differs:
+
+- **Surprises**: what changed though the pull request does not name it. Each has one picture of both sides and a link.
+- **Slower**: a page that comes later than before, by more than the old build's own spread.
+- **Asked for**: what the pull request's title or text names. The sentence that names it stands beside it.
+- **Only moved**: the same thing at another place.
+
+The comment has at most ten lines, stays one comment and is renewed on each push. The page shows both builds as one phone that splits only
+where they differ, and lets you step through a movement picture by picture. It names both builds by what is in them, says who
+built them, and lists what was not looked at.
+
+```yaml
+      - uses: crowd-volt/frostline/preview@SHA
+        with:
+          base-app: apps/base/MyApp.app
+          head-app: apps/head/MyApp.app
+          base-project: base                   # the old checkout, where your Maestro flows are
+          head-project: head                   # only to say which flows the pull request changes
+```
+
+- **Your flows, or a crawler.** It takes the Maestro files in `.maestro`, `e2e` or `flows` of the **old** commit, or those you name in
+  `flows`. A pull request cannot choose how it is looked at. Flows that share words with the change come first. A
+  project without flows gets the pages that a crawler finds; it types nothing, so it stops at a sign-in page. When
+  none of your flows gets to its end in the old app, the crawler looks too, and if nothing gets through, the comment says that there is no answer.
+- **Time.** `minutes` (10) is for all flows together. The flows nearest to the change are looked at with their movement, frame by frame. When time gets
+  short, the others go without it: once on each side when nothing differs, and once more to see a difference again. A flow that would not
+  end in time is not begun. The comment says how many of your flows were played, and the page names the rest. `minutes: 20` plays more of them.
+- **More looks.** When the change touches colours, the nearest flow is played in dark mode too, and with large text when it touches the size of things.
+  `rounds: dark, large-text` does both for each flow.
+- **What it cannot do yet:** `device-types`, `forward`, `before-flow` and `keep-base` belong to the comparison by tree, below. `auto` takes
+  that one when you set any of them.
+- **An app that shows other data each time** shows differences that no pull request made. A difference has to show twice, which sets
+  aside what comes and goes; a live server's news needs a fixed backend.
+
+### Strangers' pull requests
+
+A fork's pull request runs a stranger's code. To comment on those too, use two workflows, both ready to copy:
+
+| | [`app-review-build.yml`](../canon/ci/examples/app-review-build.yml) | [`app-review.yml`](../canon/ci/examples/app-review.yml) |
+|---|---|---|
+| Starts | on the pull request | when the first is done, always from your main branch |
+| Runs | the pull request's build | your main branch's steps and flows, and the pull request's app inside a phone |
+| Has | no secret, a token that can only read | a token that can comment and sign, in a job that runs nothing of the pull request |
+
+`preview/find` asks GitHub which pull request the build belongs to. `preview/say` checks every sum, signs the evidence's number with GitHub's
+[attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations), and renews the comment. When the pull request has a newer commit by then,
+it says nothing. When there is no answer, the comment says that. Each new commit first takes the answer of the one before down, since a pull request can
+stop its own build: that job runs on `pull_request_target`, checks out nothing and runs nothing of the pull request.
+
+- **The title and the text are words.** They are compared with what changed and shown as text. They are never a command and never an
+  instruction, and they cannot hide a crash, an error, a dead button or a slower page. In the comment the app's own words stand in “ ”.
+- **Pictures in the comment** are off: it has links. They need an address, so `pictures-branch: frostline-review` with `contents: write` puts
+  them on a branch of their own in your repository, where everybody who can read the repository can see them.
+- **What you still trust:** the job that built the app, for the claim that it is that commit, and the walls of the phone it ran in.
+  [review/pr/README.md](../review/pr/README.md) has the evidence's format and says what it proves.
+
 ## How it works
+
+This is the comparison by tree (`compare: states`).
+
 
 `crowd-volt/frostline/preview` installs Frostline, then for the base and then the head:
 
@@ -187,13 +250,16 @@ changed it, so that a later page says "No change" where there is one. Without `k
 | `forward` | | ports of servers on this runner that the app reaches at its own `localhost`: `3000`, or `3000,4000` |
 | `before-flow` | | a bash command run before each run of a flow, to put the backend back to one known state |
 | `keep-base` | `false` | `true`, or a name for the data: keep the base's screens for the pull request's next runs. [More](#keep-the-bases-screens) |
+| `compare` | `auto` | `changes`, `states` (by tree) or `auto`. [More](#what-did-the-change-do) |
+| `flows`, `minutes`, `rounds`, `built-by` | | with `changes`: the flow files of the old checkout, the time for all of them (10), further looks (`auto`), and what the page says of who built the new app |
 | `ignore` | | regular expressions, one per line, for more text the app changes by itself |
 | `comment` | `true` | post and update one summary comment (only on a pull request from this repository's own branch) |
 | `fail-on-broken` | `true` | fail the job when the head's flow breaks |
 | `artifact` | `frostline-preview` | the page artifact's name, before `-JOB-ATTEMPT`; the bundles go in `NAME-bundles-JOB-ATTEMPT` |
 | `install`, `cache`, `make-room`, `version` | | as in the [CI action](ci.md#inputs-and-outputs) |
 
-Outputs: `verdict` (`clean`, `changed` or `broken`), `sentence`, `page-url` and `bundles-url`.
+Outputs: `verdict`, `sentence`, `page-url` and `bundles-url`, and with `changes` also `evidence-artifact` and `evidence-number`. The verdict is `clean`, `changed`
+or `broken`, and with `changes` it is `same`, `asked`, `slower`, `surprises`, `stopped`, or `none` when there is no answer.
 
 The page artifact holds `index.html`, `assets/`, `diff.json` and `summary.md`. Download it, unzip it and open `index.html`.
 The page loads nothing from the network.
@@ -239,11 +305,7 @@ It needs nftables on the runner (`frostline doctor` says so when it is missing) 
 The action comments only when the pull request comes from a branch of the same repository. For a fork's pull request the
 result is the job summary, plus the page artifact on the run.
 
-To comment on fork pull requests too, add a second workflow on `workflow_run` that runs in the base repository with
-`pull-requests: write`. It downloads only `summary.md` from the finished run's page artifact and posts it as text. It must
-never check out or run the fork's code. Treat `summary.md` as untrusted: the preview writes it with every label escaped,
-but a fork can change the workflow that made it. The safe form is to rebuild the comment from `diff.json`'s counts and
-state names, escaped again. That workflow is not part of this release.
+To comment on fork pull requests too, use the two workflows [above](#strangers-pull-requests).
 
 ## How long it takes
 
@@ -273,6 +335,6 @@ says so. Runs 1 and 3 found the same result: the welcome screen changed and the 
   [a fixed backend](#an-app-with-a-backend).
 - **Flake.** A flow step that times out on a slow runner breaks that side's run. The page then shows the broken step, and
   the states after it are *not reached*. Re-run the job.
-- **Fork pull requests get no comment** ([above](#fork-pull-requests-and-the-comment)).
+- **Fork pull requests get no comment** from this one workflow ([two do](#strangers-pull-requests)).
 - **The state map seam.** A crawler (`frostline map crawl`) can stand in for the flow on either side once it exists
   ([review/preview/README.md](../review/preview/README.md#the-state-map-seam)). It is not built yet.

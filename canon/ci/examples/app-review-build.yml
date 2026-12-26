@@ -1,0 +1,30 @@
+# .github/workflows/app-review-build.yml, one of two: it builds the pull request's app.
+#
+# The pull request's code runs here, a stranger's too, and could change this very file. So it gets nothing that is worth taking: no secret, a token
+# that can only read, and no say in the verdict. All that goes on from here is the app. What is said about it comes from app-review.yml, which GitHub
+# always takes from the main branch.
+name: app-review-build
+on: pull_request
+permissions:
+  contents: read
+concurrency:
+  group: app-review-build-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      # Your own build for the arm64 simulator, a Release one. It leaves build/MyApp.app. For React Native the JavaScript can go into one build
+      # on Linux instead, without a Mac: docs/previews.md.
+      - run: ./scripts/build-for-simulator.sh
+      - run: tar -C build -cf app.tar MyApp.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: app.tar
+          retention-days: 3

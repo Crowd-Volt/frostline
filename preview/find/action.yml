@@ -1,0 +1,31 @@
+name: Frostline, which pull request
+description: In a workflow_run workflow, find the open pull request that the finished build belongs to, by GitHub's own word and not by anything the build wrote down.
+inputs:
+  github-token:
+    description: A token that can read pull requests and contents
+    required: false
+    default: ${{ github.token }}
+outputs:
+  number:
+    description: The pull request's number, or nothing when there is none to say anything on
+    value: ${{ steps.find.outputs.number }}
+  base-sha:
+    description: The commit where its branch began, which is the old app
+    value: ${{ steps.find.outputs.base }}
+  head-sha:
+    description: Its newest commit, which is the one that was built
+    value: ${{ steps.find.outputs.head }}
+runs:
+  using: composite
+  steps:
+    - name: Find the pull request
+      id: find
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_PULL_JS: ${{ github.action_path }}/../../canon/ci/action/pull.cjs
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const found = await require(process.env.FL_PULL_JS).find({ github, context });
+          if (found.why) core.notice(`no pull request to say anything on: ${found.why}`);
+          else for (const k of ['number', 'base', 'head']) core.setOutput(k, String(found[k]));

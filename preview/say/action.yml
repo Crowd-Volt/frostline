@@ -1,0 +1,189 @@
+name: Frostline, say what the change did
+description: From the evidence that preview/ wrote in another job, check every sum, make the page, sign the evidence and renew the one comment on the pull request. It runs none of the pull request's code.
+inputs:
+  evidence:
+    description: The folder of the downloaded evidence artifact (preview's output evidence-artifact)
+    required: false
+    default: evidence
+  evidence-number:
+    description: The evidence's number (preview's output evidence-number). Another evidence is refused. Empty means that the apps were not played to an end, and the comment says that there is no answer for this commit
+    required: false
+    default: ''
+  number:
+    description: The pull request (preview/find's output)
+    required: true
+  head-sha:
+    description: The commit that was looked at. When the pull request has a newer one by now, nothing is said
+    required: true
+  waiting:
+    description: true says only that this commit was not looked at yet, so that an older commit's answer does not stand there for it. Nothing else is needed then but number and head-sha
+    required: false
+    default: 'false'
+  sign:
+    description: Sign the evidence's number with GitHub's attestations (needs id-token write and attestations write; a private repository needs GitHub Enterprise). The page says whether it is signed
+    required: false
+    default: 'true'
+  pictures-branch:
+    description: A branch of this repository for the comment's pictures, such as frostline-review (needs contents write). It is made when it is not there, and everybody who can read the repository can see it. Without it the comment has no pictures, only links
+    required: false
+    default: ''
+  site-url:
+    description: The address where this project serves the page itself, when it does. Then each link opens the page at that difference. Without it the links go to the page's artifact
+    required: false
+    default: ''
+  artifact:
+    description: The name of the page's artifact, before -ATTEMPT
+    required: false
+    default: frostline-review
+  comment:
+    description: Renew the comment; false only writes the page and the job summary
+    required: false
+    default: 'true'
+  github-token:
+    description: Token for the comment (pull-requests write) and the pictures (contents write)
+    required: false
+    default: ${{ github.token }}
+outputs:
+  verdict:
+    description: same, asked, slower, surprises, stopped or none
+    value: ${{ steps.page.outputs.verdict }}
+  page-url:
+    description: The page's artifact
+    value: ${{ steps.upload.outputs.artifact-url }}
+  comment-url:
+    description: The comment
+    value: ${{ steps.comment.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - name: Read the pull request
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_PULL_JS: ${{ github.action_path }}/../../canon/ci/action/pull.cjs
+        FL_NUMBER: ${{ inputs.number }}
+        FL_FILE: ${{ runner.temp }}/frostline-pull.json
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          await require(process.env.FL_PULL_JS).pull({ github, context, number: Number(process.env.FL_NUMBER), file: process.env.FL_FILE });
+    - name: Check the evidence
+      id: page
+      if: inputs.evidence-number != ''
+      shell: bash
+      env:
+        FL_EVIDENCE: ${{ inputs.evidence }}
+        FL_EVIDENCE_NUMBER: ${{ inputs.evidence-number }}
+        FL_HEAD: ${{ inputs.head-sha }}
+        FL_PULL: ${{ runner.temp }}/frostline-pull.json
+        FL_OUT: ${{ runner.temp }}/frostline-review
+      run: |
+        [[ $FL_EVIDENCE_NUMBER =~ ^[0-9a-f]{64}$ && $FL_HEAD =~ ^[0-9a-f]{40}$ ]] || { echo "::error::evidence-number and head-sha are needed"; exit 1; }
+        # a refusal names files of the evidence: the runner takes no orders out of the log meanwhile
+        hush=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        echo "::stop-commands::$hush"
+        rc=0
+        python3 -I "$GITHUB_ACTION_PATH/../../review/pr/say.py" page "$FL_EVIDENCE" --pull "$FL_PULL" --out "$FL_OUT" --number "$FL_EVIDENCE_NUMBER" --head "$FL_HEAD" 2>&1 || rc=$?
+        echo "::$hush::"
+        (( rc == 0 )) || exit "$rc"
+        echo "verdict=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["verdict"])' "$FL_OUT/verdict.json")" >> "$GITHUB_OUTPUT"
+    - name: Sign the evidence
+      id: sign
+      if: inputs.evidence-number != '' && inputs.sign == 'true'
+      continue-on-error: true
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ inputs.evidence }}/files.json
+        predicate-type: https://github.com/crowd-volt/frostline/review-verdict/v1
+        predicate-path: ${{ runner.temp }}/frostline-review/verdict.json
+        show-summary: false
+    - name: Write the page
+      if: inputs.evidence-number != ''
+      shell: bash
+      env:
+        FL_EVIDENCE: ${{ inputs.evidence }}
+        FL_EVIDENCE_NUMBER: ${{ inputs.evidence-number }}
+        FL_HEAD: ${{ inputs.head-sha }}
+        FL_PULL: ${{ runner.temp }}/frostline-pull.json
+        FL_OUT: ${{ runner.temp }}/frostline-review
+        FL_SIGNED: ${{ steps.sign.outputs.attestation-id }}
+        FL_SIGNER: ${{ github.workflow_ref }}
+      run: |
+        [[ -n $FL_SIGNED ]] || { FL_SIGNER=; echo "::notice::the evidence is not signed, and the page says so"; }
+        python3 -I "$GITHUB_ACTION_PATH/../../review/pr/say.py" page "$FL_EVIDENCE" --pull "$FL_PULL" --out "$FL_OUT" --number "$FL_EVIDENCE_NUMBER" --head "$FL_HEAD" --signer "$FL_SIGNER"
+        mkdir -p "$FL_OUT/page/evidence" && cp -- "$FL_EVIDENCE/files.json" "$FL_OUT/verdict.json" "$FL_OUT/page/evidence/"
+    - name: Upload the page
+      id: upload
+      if: inputs.evidence-number != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/frostline-review/page
+        retention-days: 30
+    - name: Make the pictures of the comment
+      if: inputs.evidence-number != '' && inputs.comment == 'true' && inputs.pictures-branch != ''
+      shell: bash
+      env:
+        FL_EVIDENCE: ${{ inputs.evidence }}
+        FL_PULL: ${{ runner.temp }}/frostline-pull.json
+        FL_OUT: ${{ runner.temp }}/frostline-review
+        FL_PAGE_URL: ${{ steps.upload.outputs.artifact-url }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../../review/pr/say.py" comment "$FL_EVIDENCE" --pull "$FL_PULL" --out "$FL_OUT" --page-url "$FL_PAGE_URL" --pictures-url https://pictures.invalid
+    - name: Put them on their branch
+      id: pictures
+      if: inputs.evidence-number != '' && inputs.comment == 'true' && inputs.pictures-branch != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        FL_PAIRS: ${{ runner.temp }}/frostline-review/pairs
+        FL_BRANCH: ${{ inputs.pictures-branch }}
+        FL_NUMBER: ${{ inputs.number }}
+        FL_REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: bash "$GITHUB_ACTION_PATH/../../canon/ci/action/pictures.sh"
+    - name: Write the comment
+      id: words
+      if: always()
+      shell: bash
+      env:
+        FL_CHECKED: ${{ steps.page.outcome }}
+        FL_EVIDENCE: ${{ inputs.evidence }}
+        FL_PULL: ${{ runner.temp }}/frostline-pull.json
+        FL_OUT: ${{ runner.temp }}/frostline-review
+        FL_PAGE_URL: ${{ steps.upload.outputs.artifact-url }}
+        FL_SITE_URL: ${{ inputs.site-url }}
+        FL_PICTURES_URL: ${{ steps.pictures.outputs.url }}
+        FL_EVIDENCE_NUMBER: ${{ inputs.evidence-number }}
+        FL_HEAD: ${{ inputs.head-sha }}
+        FL_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        FL_WAITING: ${{ inputs.waiting }}
+      run: |
+        # an answer for an older commit must not stand there as if it were this one's
+        none() {
+          python3 -I "$GITHUB_ACTION_PATH/../../review/pr/say.py" none --out "$FL_OUT" --head "$FL_HEAD" --why "$1" --page-url "$FL_RUN_URL"
+          cat -- "$FL_OUT/comment.md" >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        }
+        [[ $FL_WAITING != true ]] || none 'It was not looked at yet: its app is being built, or its build did not start.'
+        if [[ $FL_CHECKED != success ]]; then
+          [[ -z $FL_EVIDENCE_NUMBER ]] || none 'What was found did not pass the check of its sums, so nothing of it is shown.'
+          none 'The two apps were not played to an end.'
+        fi
+        python3 -I "$GITHUB_ACTION_PATH/../../review/pr/say.py" comment "$FL_EVIDENCE" --pull "$FL_PULL" --out "$FL_OUT" --page-url "${FL_SITE_URL:-$FL_PAGE_URL}" \
+          --see-url "$FL_SITE_URL" --pictures-url "$FL_PICTURES_URL" || none "The answer could not be put into a comment. The run's page has it."
+        cat -- "$FL_OUT/comment.md" >> "$GITHUB_STEP_SUMMARY"
+    - name: Renew the comment
+      id: comment
+      if: always() && inputs.comment == 'true' && steps.words.outcome == 'success'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_PULL_JS: ${{ github.action_path }}/../../canon/ci/action/pull.cjs
+        FL_NUMBER: ${{ inputs.number }}
+        FL_HEAD: ${{ inputs.head-sha }}
+        FL_COMMENT: ${{ runner.temp }}/frostline-review/comment.md
+      with:
+        github-token: ${{ inputs.github-token }}
+        result-encoding: string
+        script: |
+          const text = require('fs').readFileSync(process.env.FL_COMMENT, 'utf8');
+          return await require(process.env.FL_PULL_JS).comment({ github, context, core, number: Number(process.env.FL_NUMBER), head: process.env.FL_HEAD,
+            marker: 'frostline-review', text }) || '';
