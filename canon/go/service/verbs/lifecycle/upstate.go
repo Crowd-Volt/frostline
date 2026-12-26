@@ -111,6 +111,7 @@ func (u *UpState) forget(device string) {
 
 // reached is the answer's `reached`.
 type reached struct {
+	build    *builds         // the answer's `build`, of a device that was up
 	Bits     *int            `json:"bits,omitempty"`
 	Run      ports.FlowRunID `json:"run"`
 	State    string          `json:"state"`
@@ -647,6 +648,9 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	took.MS = sinceMS(t0, u.now())
 	answer["reached"] = took
+	if took.build != nil {
+		answer["build"] = took.build
+	}
 	return h.answerUp(c, started, answer)
 }
 

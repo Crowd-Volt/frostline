@@ -162,9 +162,9 @@ type AppCopies interface {
 	CopyRuns(dir, filed, runtime, start string) *AppError
 	// HoldFiled is the app filed at a path of the registry now, kept until its Release; nil when there is none.
 	HoldFiled(path string) *AppAdded
-	// Signature is what the app filed at a path is by its files alone, as `app.signature` of a launch names its own; "" when it cannot be
-	// read. It reads the whole app.
-	Signature(path string) string
+	// Signature is what a build that HoldFiled answered is by its files alone, as `app.signature` of a launch names its own; "" when it
+	// cannot be read, or another is filed there since. It reads the whole app the first time.
+	Signature(filed *AppAdded) string
 }
 
 // AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity
