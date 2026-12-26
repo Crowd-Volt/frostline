@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"frostline/domain/observe"
 )
 
 // PushPlaces is where `push-file --to PLACE` puts a file in the app's home (frostline_core.PUSH_PLACES).
@@ -80,20 +82,5 @@ func PushDataKey(device string) string {
 	return device
 }
 
-// ShellQuote is shlex.quote.
-func ShellQuote(s string) string {
-	if s == "" {
-		return "''"
-	}
-	safe := true
-	for _, r := range s {
-		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("@%+=:,./-_", r) {
-			safe = false
-			break
-		}
-	}
-	if safe {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
+// ShellQuote is a text as one word of a command to paste: observe.ShellQuote.
+func ShellQuote(s string) string { return observe.ShellQuote(s) }

@@ -116,5 +116,18 @@ class DnsSdEnd(unittest.TestCase):
         self.assertFalse([c for c in calls[0] if 'xct' in c], calls)
 
 
+class NoResolverFile(unittest.TestCase):
+    def test_a_machine_without_a_resolver_file_is_recorded_and_no_error(self):
+        serve = load(ROOT / 'runtime/arm-dnssd/serve.py')
+        with tempfile.TemporaryDirectory() as d:
+            nowhere = Path(d, 'resolv.conf')
+            self.assertEqual(serve.dns_input(nowhere), {'path': str(nowhere), 'missing': 'ENOENT', 'edited': False})
+            nowhere.symlink_to(d + '/run/none')
+            self.assertEqual(serve.dns_input(nowhere)['missing'], 'ENOENT')
+            there = Path(d, 'there')
+            there.write_text('nameserver 192.0.2.1\n')
+            self.assertEqual(serve.dns_input(there)['bytes'], 21)
+
+
 if __name__ == '__main__':
     unittest.main()

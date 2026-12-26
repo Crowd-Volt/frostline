@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 
+	"frostline/adapters/ctrlchan"
 	"frostline/domain/status"
 	"frostline/internal/events"
 )
@@ -52,6 +53,7 @@ func SupervisorLiveness(pid int, ino uint64) status.Liveness {
 		l.BootID = strings.TrimSpace(string(b))
 	}
 	l.Runs = events.Runs(pid, ino)
+	l.Serving = ctrlchan.Core().Serving(ctrlchan.ID{PID: int32(pid), Ino: ino}) //nolint:gosec // a pid
 	return l
 }
 

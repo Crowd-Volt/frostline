@@ -150,6 +150,7 @@ first_frame = None
 MARKERS = {
     b'[RCTMultipartDataTask] GET http://127.0.0.1:18083': 'bundle-GET',
     b'evaluateJavaScript() with JS bundle': 'evaluateJavaScript',
+    b'frostline-kit-row refused: ': 'kit-row',   # frostline_errors.KIT_ROW
 }
 TRACK_COMM = {'mldr', 'darlingserver', 'DisplayHost'}
 

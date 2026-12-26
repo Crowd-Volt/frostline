@@ -27,7 +27,7 @@ OFF_NEXT = {
     "time-scale": RELAUNCH,
     "no-guard": "frostline doctor",
     "path": "ask your box admin to give Frostline a shorter output path",
-    "core-lacks-d251": "frostline update",
+    "core-lacks-d251": "frostline update (a person decides this)",
     "setup": RELAUNCH,
 }
 

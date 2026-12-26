@@ -29,7 +29,7 @@ CHECK_C = (
     'void s2d(long o, double *p) { fl_scene_to_display(o, &p[0], &p[1]); }\n'
     'int in_scene(long o, long hit, long scene, int panel) { return fl_synth_in_scene(o, hit, scene, panel); }\n'
     'int panel_level(double level) { return fl_panel_hosted_level(level); }\n'
-    'int on_panel(int rotated, int upper, double level) { return fl_host_on_unrotated_panel(rotated, upper, level); }\n'
+    'int on_panel(int rotated, double level) { return fl_host_on_unrotated_panel(rotated, level); }\n'
     'void delivered(long o, int s, double dx, double dy, double *p) { fl_synth_delivered(o, s, dx, dy, &p[0], &p[1]); }\n'
     'int axctx(int o, int panel) { return fl_axctx_orientation(o, panel); }\n'
     'void turn(long o, int to_display, int point, double *r) { fl_hosted_turn_rect(o, to_display, point, &r[0], &r[1], &r[2], &r[3]); }\n'
@@ -54,7 +54,7 @@ def build(cls, prefix):
         f.argtypes = [ctypes.c_long, P]
     cls.lib.in_scene.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_long, ctypes.c_int]
     cls.lib.panel_level.argtypes = [ctypes.c_double]
-    cls.lib.on_panel.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double]
+    cls.lib.on_panel.argtypes = [ctypes.c_int, ctypes.c_double]
     cls.lib.delivered.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_double, ctypes.c_double, P]
     cls.lib.axctx.argtypes = [ctypes.c_int, ctypes.c_int]
     cls.lib.turn.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_int, P]
@@ -191,13 +191,12 @@ class SynthSpace(Lib):
         for level in (0.0, 1.0, 1000.0, 2000.0, 999999.0, 1e8, float('nan')):
             self.assertEqual(self.lib.panel_level(level), 0, level)
 
-    def test_only_the_keyboard_band_below_the_overlay_of_a_rotated_composition_is_hosted_unrotated(self):
+    def test_only_the_keyboard_band_of_a_rotated_composition_is_hosted_unrotated(self):
         for level in (1e7, 10000001.0):
-            self.assertEqual(self.lib.on_panel(1, 0, level), 1, level)
-            self.assertEqual(self.lib.on_panel(0, 0, level), 0, level)   # portrait: there is one root
-            self.assertEqual(self.lib.on_panel(1, 1, level), 0, level)   # the above-overlay pass (status bar) stays turned
+            self.assertEqual(self.lib.on_panel(1, level), 1, level)
+            self.assertEqual(self.lib.on_panel(0, level), 0, level)   # portrait: there is one root
         for level in (0.0, 1.0, 1000.0, 2000.0, 1e8):
-            self.assertEqual(self.lib.on_panel(1, 0, level), 0, level)
+            self.assertEqual(self.lib.on_panel(1, level), 0, level)
 
     def test_moonlight_key_taps_land_where_the_app_put_the_keys(self):
         """XCTest taps the display point of a key: its frame in its context's own space, turned by that context's hosted
@@ -206,7 +205,7 @@ class SynthSpace(Lib):
         o, pid = 3, 42
         for sx, sy in ((163.0, 233.0), (163.0, 209.0), (603.0, 291.0)):   # scene points (board steps 08, 09, 10)
             for level in (0.0, 1e7):                                    # the app's window, its keyboard window
-                panel = self.lib.on_panel(1, 0, level)
+                panel = self.lib.on_panel(1, level)
                 own = self.s2d(o, sx, sy) if panel else (sx, sy)        # the key's point in the context's own space
                 dx, dy = self.turn(self.lib.axctx(o, panel), 1, 1, (own[0], own[1], 0, 0))[:2]   # what XCTest taps
                 self.assertEqual((round(dx, 6), round(dy, 6)), tuple(round(v, 6) for v in self.s2d(o, sx, sy)), level)

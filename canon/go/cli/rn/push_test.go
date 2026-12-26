@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -293,6 +295,38 @@ func TestPushCopiesCatalogImagesBesideTheCatalog(t *testing.T) {
 	}
 }
 
+// Two pushes of two projects to one --out share no lock. Each puts its whole app there, and the last one stays.
+func TestPushesToOnePathAtOnceEachPutAWholeAppThere(t *testing.T) {
+	folder := t.TempDir()
+	dst, apps := filepath.Join(folder, "MyApp.app"), make([]string, 8)
+	for i := range apps {
+		apps[i] = filepath.Join(t.TempDir(), "app")
+		for _, name := range []string{"MyApp", "main.jsbundle", "Info.plist"} {
+			write(t, filepath.Join(apps[i], name), strconv.Itoa(i), 0o644)
+		}
+	}
+	for round := range 40 {
+		var all sync.WaitGroup
+		failed := make([]error, len(apps))
+		for i, app := range apps {
+			all.Go(func() { failed[i] = replaceTree(app, dst) })
+		}
+		all.Wait()
+		if err := errors.Join(failed...); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		whose := read(t, filepath.Join(dst, "MyApp"))
+		for _, name := range []string{"main.jsbundle", "Info.plist"} {
+			if got := read(t, filepath.Join(dst, name)); got != whose {
+				t.Fatalf("round %d: %s is of push %s, the program of push %s", round, name, got, whose)
+			}
+		}
+	}
+	if left, err := os.ReadDir(folder); err != nil || len(left) != 1 {
+		t.Fatalf("beside the app: %v %v", left, err)
+	}
+}
+
 func TestPushRefusesAnExportOverNativeFiles(t *testing.T) {
 	f := newPushFixture(t, false, false)
 	t.Setenv("FAKE_EXPORT_FILE", "MyApp")
@@ -320,7 +354,8 @@ func TestPushRefusesWhatIsNoReleaseShellOrProject(t *testing.T) {
 	if code, answer := f.run("push", "--shell", f.project, "--out", out); code != 1 || !strings.Contains(msgOf(answer["message"]), "is not a simulator build") {
 		t.Errorf("a folder: %d %v", code, answer)
 	}
-	if code, answer := f.run("push", "Never"); code != 1 || !strings.Contains(msgOf(answer["message"]), "no native build of Never yet") {
+	if code, answer := f.run("push", "Never Built"); code != 1 || !strings.Contains(msgOf(answer["message"]), "no native build of Never Built yet") ||
+		!strings.Contains(msgOf(answer["message"]), "frostline rn push 'Never Built' --shell") {
 		t.Errorf("no shell: %d %v", code, answer)
 	}
 	write(t, filepath.Join(f.shell, bundleName), "var a;", 0o644)

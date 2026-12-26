@@ -34,7 +34,8 @@ var (
 	metadataHosts = []string{"metadata", "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal",
 		"metadata.tencentyun.com", "metadata.platformequinix.com"}
 	metadataV4 = mustAddrs("169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "168.63.129.16")
-	metadataV6 = netip.MustParsePrefix("fd00:ec2::/32")
+	// AWS, Google and Oracle. The namespace service refuses a device the same addresses (frostline_forward_lease.py CLOUD_V4, CLOUD_V6).
+	metadataV6 = mustPrefixes("fd00:ec2::/32", "fd20:ce::254/128", "fd00:c1::a9fe:a9fe/128")
 	// tailnetService is Tailscale's own service addresses (MagicDNS and the node's web client): never an app's backend.
 	tailnetService = mustPrefixes("100.100.100.0/24", "fd7a:115c:a1e0::53/128")
 	// tailnet is where a tailnet host lives: it needs the administrator's line for that exact origin, like any private range.
@@ -109,7 +110,7 @@ func Classify(host string) Class {
 	}
 	if ip.Is6() && !ip.Is4In6() && !nat64.Contains(ip) {
 		b := ip.As16()
-		if metadataV6.Contains(ip) || isCompatible(b) {
+		if within(ip, metadataV6) || isCompatible(b) {
 			return Blocked
 		}
 	}

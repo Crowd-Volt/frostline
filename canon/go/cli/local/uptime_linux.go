@@ -16,3 +16,12 @@ func machineUp() time.Duration {
 	}
 	return time.Duration(info.Uptime) * time.Second
 }
+
+// monotonic is the clock of systemd's ...Monotonic timestamps, 0 when the kernel does not say.
+func monotonic() time.Duration {
+	var now unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &now) != nil {
+		return 0
+	}
+	return time.Duration(now.Nano())
+}

@@ -16,9 +16,9 @@ var (
 	backGlyphs    = [...]string{"chevron.backward", "chevron.left", "arrow.backward", "arrow.left", "chevron.backward.circle", "chevron.left.circle", "arrow.uturn.backward"}
 	barButtonCls  = [...]string{"_UIButtonBarButton", "UINavigationBarBackButton", "_UINavigationBarBackIndicatorView"}
 	backWords     = [...]string{"back", "backward", "close", "cross", "dismiss", "xmark", "cancel"}
-	navZone       = zone{0, 0, 130, 150} // the leading end of the status bar and navigation bar, in points
-	navTitleZone  = zone{0, 40, 402, 80} // the navigation bar's band, full width
-	navJaccardMax = 0.6                  // the share of labels two screens must keep to be "the same screen"
+	navZone       = zone{0, 0, 130, 150}         // the leading end of the status bar and navigation bar, in points
+	navTitleZone  = zone{0, 40, math.Inf(1), 80} // the navigation bar's band, across the whole screen of any device
+	navJaccardMax = 0.6                          // the share of labels two screens must keep to be "the same screen"
 	// 4.38.37 push-pop: ids that name a screen wherever its bar sits. UIKit names a UINavigationBar after its top item's title;
 	// a list whose frame is at least navListShare of the largest one is the screen's content.
 	navBarClass  = "UINavigationBar"

@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,12 @@ type fakeStore struct {
 	existing   map[string]lifecycle.InstalledApp
 	kept       map[string]*lifecycle.AppInfo
 	same       map[string]*ports.AppAdded
+	needs      map[string]string          // an app filed as KEY, or a copy in the folder KEY, runs only on the runtime with that setup key
+	copies     map[string]string          // the launches' copies: folder to receipt
+	now        map[string]*ports.AppAdded // what is filed at a path
+	sig        string                     // and its signature
+	sigs       map[string]string          // or by path
+	let        []string                   // and those a launch held and let go
 	noShared   *ports.AppError
 	installErr error
 	stageErr   error
@@ -36,6 +43,8 @@ type fakeStore struct {
 	filed      string
 	marked     []string
 	entries    int // what Stage tells of a folder before it writes it: 0, nothing
+	held       int // how often HoldFiled held one
+	replaced   int // how often another build is filed while Signature reads
 	closed     bool
 }
 
@@ -53,7 +62,30 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
-func (s *fakeStore) AddedVia(string) string                  { return "" }
+func (s *fakeStore) CheckRuns(rel, runtime, start string) *ports.AppError {
+	needs := s.needs[rel]
+	if needs == "" || needs == runtime {
+		return nil
+	}
+	return &ports.AppError{Class: "usage", What: rel + " needs " + needs + ".", Why: "it is too new", Next: cmp.Or(start, "frostline up "+rel) + " --runtime " + needs}
+}
+func (s *fakeStore) HoldCopy(_ context.Context, dir, receipt string) (func(), bool) {
+	return func() { s.let = append(s.let, dir) }, receipt != "" && s.copies[dir] == receipt
+}
+func (s *fakeStore) HoldFiled(path string) *ports.AppAdded {
+	if s.now[path] != nil {
+		s.held++
+	}
+	return s.now[path]
+}
+func (s *fakeStore) Signature(filed *ports.AppAdded) string {
+	if s.replaced > 0 {
+		s.replaced--
+		return ""
+	}
+	return cmp.Or(s.sigs[filed.Path], s.sig)
+}
+
 func (s *fakeStore) SameBuild(rel string, _ ports.StagedApp) *ports.AppAdded {
 	return s.same[rel]
 }
@@ -330,10 +362,14 @@ func TestAnInputTheServiceCannotTakeInIsAStageFailureAndAFailureOfTheServiceIsNo
 func TestHumanLines(t *testing.T) {
 	bid, ver := "dev.test.probe", "1.0"
 	res := map[string]any{"name": "carol/Probe", "display": "SheetProbe", "version": &ver, "bundle_id": &bid, "bytes": int64(51438),
-		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
+		"warm": json.RawMessage(`{"ok":true,"first_frame_s":18.4,"waited_s":24.2,"seconds":60,"screenshot":"/s/Probe-first.png"}`)}
 	got := strings.Join(addLines(status.UnicodeMarks, res), "\n")
 	// the screenshot is a file on the box, so only --json names it
-	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 18 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+	if want := "✓ Added SheetProbe 1.0  (dev.test.probe, 51 KB)\n✓ First launch done in 24 s; the next one is a normal cold start.\n  Launch it:  frostline up carol/Probe"; got != want {
+		t.Fatalf("lines:\n%s", got)
+	}
+	res["warm"] = json.RawMessage(`{"ok":true,"first_frame_s":18.4,"seconds":60}`) // no word of the wait: the whole step, never the launch's own clock
+	if got = strings.Join(addLines(status.UnicodeMarks, res), "\n"); !strings.Contains(got, "First launch done in 1m 00s;") {
 		t.Fatalf("lines:\n%s", got)
 	}
 	res["warm"] = json.RawMessage(`{"ok":false,"message":"no first frame"}`)
@@ -465,12 +501,109 @@ func TestAFolderThatDoesNotFitIsRefusedWithWhatHoldsTheRoom(t *testing.T) {
 		t.Fatalf("add: code %d, %v", reply.Code, o)
 	}
 	c, _ = folderCall(t, 4<<20)
-	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "")
+	filed, failed := full.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
 	if filed != nil || failed == nil || failed.Message != said || failed.Next != next {
 		t.Fatalf("up: %+v, %+v", filed, failed)
 	}
 	if full.store.plan != nil || full.held != 0 {
 		t.Fatalf("a refused folder was installed (%v) or kept its room (%d)", full.store.plan, full.held)
+	}
+}
+
+// On a disk that is too full the runtime clears old records and says what else can go, or that nothing can, and `add` and the launch
+// that sends the folder answer with its words. When it cannot say, for a room that is an admin's to make and for a caller on
+// another machine the budget's own step stands; on another refusal the runtime is not asked.
+func TestAFullDiskIsToldWithWhatCanGo(t *testing.T) {
+	const why, free = "Nothing of Frostline's can go without a loss: the rest of the disk is yours.", "free 3.0 GB, then retry"
+	for name, tc := range map[string]struct {
+		err       error
+		out       ports.WayOut
+		why, next string
+		full      ports.RoomError
+		asked     int
+	}{
+		"the runtime says":         {nil, ports.WayOut{Why: why, Next: free}, why, free, ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+		"the runtime cannot say":   {errors.New("no runtime"), ports.WayOut{}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+		"a share that is full":     {nil, ports.WayOut{Why: why, Next: free}, "", "ask", ports.RoomError{What: "short", Next: "ask"}, 0},
+		"an answer without a step": {nil, ports.WayOut{Why: why}, "", "gc", ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 1},
+		"an admin's room":          {nil, ports.WayOut{Why: why, Next: free}, "", "ask", ports.RoomError{What: "short", Next: "ask", Free: 8, Want: 11, Admin: true}, 1},
+		"cleared, and still full":  {nil, ports.WayOut{Cleared: "2 old records (0.5 GB)", Why: why, Next: free}, "Cleared already: 2 old records (0.5 GB). " + why, free, ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}, 2},
+	} {
+		asked := 0
+		handler := func() *Add {
+			asked = 0
+			h := (&addHarness{store: &fakeStore{entries: 300}, fits: &tc.full}).handler()
+			h.State = &fake.Runtime{WayOutFn: func(_ ports.RunAs, free, want uint64) (ports.WayOut, error) {
+				if asked++; free != 8 || want != 11 {
+					t.Errorf("%s: asked for %d of %d", name, want, free)
+				}
+				return tc.out, tc.err
+			}}
+			return h
+		}
+		c, out := folderCall(t, 1<<20)
+		reply, err := handler().Handle(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := decode(t, out.String())
+		if said, _ := o["why"].(string); reply.Code == 0 || o["message"] != "could not stage app: no room: short" || said != tc.why || o["next"] != tc.next || asked != tc.asked {
+			t.Errorf("%s: add: code %d, asked %d, %v", name, reply.Code, asked, o)
+		}
+		c.Origin = wire.OriginServe // from another machine
+		out.Reset()
+		if _, err = handler().Handle(t.Context(), c); err != nil || asked != tc.asked || decode(t, out.String())["next"] != tc.full.Next {
+			t.Errorf("%s: from another machine: asked %d, %v %s", name, asked, err, out)
+		}
+		c, _ = folderCall(t, 1<<20)
+		_, failed := handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
+		if failed == nil || failed.Text("why") != tc.why || failed.Next != tc.next || asked != tc.asked {
+			t.Errorf("%s: up: asked %d, %+v", name, asked, failed)
+		}
+	}
+}
+
+// A disk that has its room once old records went: the app is in, and the answer says what went.
+func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
+	const went = "2 old records (0.5 GB)"
+	for _, first := range []bool{true, false} { // the room before the copy, or the room for a folder's entries
+		asked, held := 0, map[uint64]bool{}
+		h := (&addHarness{store: &fakeStore{entries: 300}}).handler()
+		full := &ports.RoomError{What: "short", Next: "gc", Free: 8, Want: 11}
+		h.State = &fake.Runtime{WayOutFn: func(ports.RunAs, uint64, uint64) (ports.WayOut, error) {
+			asked++
+			return ports.WayOut{Cleared: went}, nil
+		}}
+		h.Budget.Reserve = func(context.Context, string, uint32, int64, int) (uint64, error) {
+			if first && asked == 0 {
+				return 0, full
+			}
+			held[7] = true
+			return 7, nil
+		}
+		h.Budget.Fit = func(context.Context, string, uint64, int64, int) error {
+			if asked == 0 {
+				return full
+			}
+			return nil
+		}
+		h.Budget.Release = func(hold uint64) { delete(held, hold) }
+		c, out := folderCall(t, 1<<20)
+		var told bytes.Buffer
+		c.Stderr = &told
+		reply, err := h.Handle(t.Context(), c)
+		if err != nil || reply.Code != 0 || decode(t, out.String())["cleared"] != went {
+			t.Fatalf("add (%v): code %d, %v %s", first, reply.Code, err, out)
+		}
+		if !strings.Contains(told.String(), "the disk was too full, so this went first: "+went) || asked != 1 || len(held) != 0 {
+			t.Errorf("add (%v): asked %d, still held %v, told %q", first, asked, held, told.String())
+		}
+		asked = 0
+		c, _ = folderCall(t, 1<<20)
+		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", "")
+		if failed != nil || filed.Cleared != went || asked != 1 || len(held) != 0 {
+			t.Errorf("up (%v): %+v, %+v, asked %d, still held %v", first, filed, failed, asked, held)
+		}
 	}
 }
 
@@ -487,5 +620,43 @@ func TestAMemberOfATeamBoxIsToldToAddTheirOwnApp(t *testing.T) {
 	}
 	if reply, out, _ = h.call(t, member, `{"source":"/x/Probe.app"}`, wire.OutputJSON); reply.Code != 0 {
 		t.Fatalf("their own add: code %d, said %s", reply.Code, out)
+	}
+}
+
+type warmSpecs []ports.WarmSpec
+
+func (w *warmSpecs) WarmApp(_ context.Context, _ ports.RunAs, spec *ports.WarmSpec) (ports.Report, error) {
+	*w = append(*w, *spec)
+	return ports.Report{}, nil
+}
+
+// An app that is filed with the word has a localhost of its own in each launch that filing it brings, also when its build was there already
+// and when a launch files it.
+func TestTheWordForAnAppsOwnLocalhostGoesWithIt(t *testing.T) {
+	yes := true
+	kept := map[string]*lifecycle.AppInfo{"Probe|tree:abc": {Name: "Probe", Path: "/state/apps/Probe.app"}}
+	for _, own := range []bool{false, true} {
+		var warmed warmSpecs
+		h := &addHarness{store: &fakeStore{kept: kept}}
+		add := h.handler()
+		add.Warm = WarmThrough(&warmed)
+		for _, raw := range []string{`{"source":"/x/Probe.app","own_localhost":%v}`, `{"source":"/x/Probe.app","source_sig":"tree:abc","own_localhost":%v}`} {
+			c, _ := folderCall(t, 1)
+			c.Args = addArgs(t, fmt.Sprintf(raw, own))
+			if reply, err := add.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+				t.Fatalf("exit %d, %v", reply.Code, err)
+			}
+		}
+		spec := ports.BootSpec{}
+		if own {
+			spec.OwnLocalhost = &yes
+		}
+		c, _ := folderCall(t, 1)
+		if _, failed := add.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &spec, "/x/Probe.app", "", ""); failed != nil {
+			t.Fatal(failed)
+		}
+		if len(warmed) != 3 || warmed[0].OwnLocalhost != own || warmed[1].OwnLocalhost != own || warmed[2].OwnLocalhost != own {
+			t.Fatalf("asked %v: %+v", own, warmed)
+		}
 	}
 }

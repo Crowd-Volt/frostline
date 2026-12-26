@@ -10,6 +10,7 @@ import shlex
 import stat
 import sys
 import time
+import unicodedata
 from collections.abc import Iterable
 
 
@@ -18,6 +19,18 @@ def _clock(t):
         return time.strftime('%H:%M', time.gmtime(float(t))) + ' UTC'
     except (TypeError, ValueError):
         return None
+
+
+def shell_word(text: object) -> str:
+    """TEXT as one word of a command that a person or an agent pastes into a shell: shlex.quote, and Go's observe.ShellQuote. A label, an
+    app's name and a path are not our words, and quotes written for JSON or for Python are not a shell's. A text with a control character
+    is written as $'...', so it stays on one line and none reaches the terminal raw."""
+    said = str(text)
+    if not any(unicodedata.category(c) == 'Cc' for c in said):
+        return shlex.quote(said)
+    known = {'\n': '\\n', '\t': '\\t'}
+    octal = {c: ''.join(f'\\{b:03o}' for b in c.encode()) for c in said if unicodedata.category(c) == 'Cc' or c in "'\\"}
+    return "$'" + ''.join(known.get(c) or octal.get(c, c) for c in said) + "'"
 
 
 def _app_name(s):
@@ -79,22 +92,22 @@ def up_not_found_next(target, names):
     close to it, else the list (the old hint was the first app by name, whatever was asked for)."""
     import difflib
     if not names:
-        return 'frostline app add %s.app   (no apps are added yet)' % target
+        return f'frostline app add {shell_word(target)}.app   (no apps are added yet)'
     low = {n.lower(): n for n in names}
     close = difflib.get_close_matches(str(target).lower(), list(low), 1, 0.6)
     if close:
         n = low[close[0]]
         return 'frostline up %s   (the added app with the closest name)' % shlex.quote(n)
     return ('frostline app list   (the added apps; none is called %s). An app built with flb is not added: flb run %s starts it'
-            % (target, target))
+            % (target, shell_word(target)))
 
 
 def flow_no_app_next(flow_file, app=None, app_id=None):
     """DOGFOOD-3 F10: a flow whose first device step found nothing running and that never ran launchApp. The hint names
     the flow's own app (--app, else its appId), never the app of an earlier session."""
-    what = ' --app %s' % app if app else ''
+    what = ' --app %s' % shell_word(app) if app else ''
     return ('add `- launchApp` as the first step of %s (a flow starts its own app%s), then: frostline test flow %s%s'
-            % (flow_file, ': %s' % (app or app_id) if (app or app_id) else '', flow_file, what))
+            % (flow_file, ': %s' % (app or app_id) if (app or app_id) else '', shell_word(flow_file), what))
 
 
 FLOW_UNSUPPORTED_NEXT = ('frostline test flow --help   (the commands and keys this kit runs; the message above lists the supported '
@@ -166,7 +179,7 @@ def helper_failed(e, cmd):
     low = tail.lower()
     if 'permission denied' in low or 'operation not permitted' in low:
         src = next((str(x) for x in argv[1:] if str(x).startswith('/') and not str(x).startswith(('/var/lib/frostline', '/opt/frostline'))), None)
-        extra['next'] = ('chmod -R a+rX %s   (the service user must be able to read it), then run it again' % src) if src and words[0] in ('cp', 'rsync', 'tar') \
+        extra['next'] = ('chmod -R a+rX %s   (the service user must be able to read it), then run it again' % shell_word(src)) if src and words[0] in ('cp', 'rsync', 'tar') \
             else 'frostline doctor   (the service user could not read or write a path the helper needs: the line above names it)'
     elif 'no space left' in low:
         extra['next'] = 'frostline gc --dry-run   (what can be removed), then run it again'
@@ -213,7 +226,7 @@ def permission(e, cmd, service_user=None, state_dir=None):
     elif in_state:
         nxt = 'frostline doctor   (the state directory has a file the service user cannot use: it lists it)'
     elif st is not None and probe == path:
-        nxt = 'chmod a+rX %s   (or copy it under /var/tmp), then: frostline %s ...' % (path, cmd)
+        nxt = 'chmod a+rX %s   (or copy it under /var/tmp), then: frostline %s ...' % (shell_word(path), cmd)
     else:
         nxt = 'use a folder %s can write, for example /var/tmp: frostline %s ... /var/tmp/out' % (me, cmd)
     extra['next'] = nxt
@@ -262,6 +275,21 @@ OWN_PHONE_FIRST = 'your own phone (%s) started first'
 # ended in 2.5 s was reported as "home not ready within 300 s ... Reached: cleanup-done").
 PREP_STEP_WORDS = {'runtime-before': ('the installed iOS runtime does not match its manifest, so every launch is refused before iOS '
                                       'starts', 'frostline doctor   (its "runtime tree" row says how to put it right)')}
+
+
+def variant_unknown(unknown: list[str], known: Iterable[str], saved_for: str | None = None) -> tuple[str, dict]:
+    """--variant words that no launcher of this kit takes: which, a near one, all there are, and the way on"""
+    import difflib
+    words = sorted(known)
+    near = [n[0] for w in unknown if (n := difflib.get_close_matches(w, words, 1, 0.7))]
+    msg = f"this kit has no --variant word {', '.join(repr(w[:60]) for w in unknown[:5])}"
+    msg += f" (did you mean {', '.join(near)}?)" if near else ''
+    nxt = 'the same command with --variant WORD+WORD   (or without --variant)'
+    if saved_for:
+        msg += '; it comes from the settings saved for this app at an earlier start'
+        nxt = f'frostline up {shlex.quote(saved_for)} --no-recipe   (a --variant of your own replaces the saved one)'
+    return msg, {'why': f"The words: {', '.join(words)}. Some options write words of their own form: --language, --scale and others.",
+                 'unknown': unknown, 'words': words, 'next': nxt}
 
 
 def launch_ended_early(result: object, reason: str | None = None) -> tuple[str, dict]:
@@ -322,6 +350,34 @@ def loader_line(text, cap=520):
             whole = '%s ... %s' % (head, why) if why else head + ' ...'
         return 'dyld: ' + whole, nxt
     return None, None
+
+
+KIT_ROW = 'frostline-kit-row refused: '   # runtime/arm-genuine-ca/cached_images.h fl_cached_refuse writes it, monitor.py marks it
+
+
+def kit_row_line(text: str | None) -> tuple[str | None, str | None]:
+    """The first check of the display host that one of this kit's rows refused, on an iOS build whose frameworks lie only in Apple's library cache.
+    -> (line, next) or (None, None). It is the kit's own fault, and no start of that iOS on it draws a picture."""
+    for line in (text or '').splitlines():
+        if KIT_ROW in line:
+            return ("this kit has a wrong entry for this iOS, so it stopped before it drew anything: " + line.split(KIT_ROW, 1)[1].strip()[:400],
+                    'frostline down, then the same command without --runtime: the iOS that Frostline starts by itself is not touched by this. '
+                    'Please report the line; a later kit mends it')
+    return None, None
+
+
+def no_first_ui(s: dict, said: str | None) -> str:
+    """Why the session S has no first picture. SAID: the loader's own words when the app is gone, the kit's (kit_row_line) while it runs."""
+    if s.get('app_exited_before_ui'):
+        return 'app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + said if said else '')
+    return 'no first UI: ' + said if said else f"no first UI within {s['ui_timeout']:.0f} s"
+
+
+def loader_says(s: dict) -> dict[str, str]:
+    """What `up` answers of the line that said why, and what to do: the loader's when the app is gone, else the kit's (the message has that line)."""
+    if not s.get('app_exited_before_ui'):
+        return {'why': 'kit', 'next': s['loader_next']}
+    return {'why': 'loader', 'loader': s['loader_line'], 'next': s['loader_next'] + '; then frostline down'}
 
 
 def helper_stderr_line(folder, error='', cap=320, skip=('stderr.log', 'app.stderr')):

@@ -36,6 +36,8 @@ type ControlSession struct {
 	BundleID      string
 	Variant       string
 	FixtureRoutes string
+	// UnderTest is the app under a UI test ("Target.app/Target"), from the host's record of the launch, or "" (undertest_linux.go).
+	UnderTest string
 	// DeviceType is the id of the device profile the session runs (iphone-17-pro-max), the session record's device_type.id.
 	DeviceType string
 	// Prefix is the device's prefix as the session record names it (a path in the device's own mount namespace): the live
@@ -197,6 +199,11 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 			Dir      model.GuestPath `json:"dir"`
 			Name     string          `json:"app_name"`
 			BundleID string          `json:"bundle_id"`
+			// UnderTest is the app a UI test tests; the session's own app is then the test's runner
+			UnderTest struct {
+				Name       string `json:"app_name"`
+				Executable string `json:"executable"`
+			} `json:"under_test"`
 		} `json:"app"`
 		Variant       string          `json:"variant"`
 		Lineage       json.RawMessage `json:"continues_sessions"`
@@ -271,7 +278,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if !strings.HasPrefix(appExit, "{") {
 		appExit = ""
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, Variant: session.Variant,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, UnderTest: underTest(session.App.UnderTest.Name, session.App.UnderTest.Executable), Variant: session.Variant,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale, DeviceType: session.Device.ID,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID, Ino: session.Ino}}, nil
 }
