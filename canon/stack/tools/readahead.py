@@ -557,7 +557,8 @@ def trace(out, stop, seeds):
         if stop_seen is None and os.path.exists(stop):
             stop_seen = ts
         if os.path.exists(stop + '.abort'):   # also after STOP: the background pass gave way to a phone somebody started
-            # lab 4 L4-0143: `down` of a launch that never reached its first UI (the core's stop: hostfacts traceAbort). No record (it would
+            # lab 4 L4-0143: a launch that never reached its first UI, said by its supervisor (frostline_core._trace_abort) or by `down` (the
+            # core's stop: hostfacts traceAbort). No record (it would
             # replace the app's with a partial one) and no more polling: the tracer ran on to TRACE_DEADLINE (240 s), and every
             # later `add` waited for it (MEASURED lab 4 turn 44: three failed warm launches left three tracers polling 4 min)
             for x in (stop, stop + '.abort'):
@@ -568,6 +569,9 @@ def trace(out, stop, seeds):
             stats.update(aborted='the launch ended before its first UI' if stop_seen is None else 'the recording gave way', stop_ms=t)
             return stats
         if (stop_seen is not None and ts - stop_seen >= TAIL) or ts - t0 > TRACE_DEADLINE:
+            if stop_seen is None and os.path.exists(out):   # no first UI in all this time: a record there is of a launch that had one
+                stats.update(aborted='no first UI before the deadline: the record that is there stays', stop_ms=t)
+                return stats
             break
         for name in os.listdir('/proc'):
             if not name.isdigit():
