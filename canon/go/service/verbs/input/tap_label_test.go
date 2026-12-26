@@ -750,7 +750,7 @@ func TestTapLabelSaysThatAPartOfTheAppWasNotRead(t *testing.T) {
 	got := b.run("a", "tap", "Save")
 	has(t, got, `"error":"not-found","message":"no visible node labelled 'Save', but part of the app was not read: it answered too slowly"`)
 	has(t, got, `"truncated":true`)
-	has(t, got, `"next":"frostline wait \"Save\" --timeout 40 `)
+	has(t, got, `"next":"frostline wait Save --timeout 40 `)
 	if got.outcome.Code != 7 || len(b.sent) != 0 {
 		t.Fatalf("outcome %+v, plans %d", got.outcome, len(b.sent))
 	}

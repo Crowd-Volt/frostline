@@ -108,6 +108,14 @@
       "before_sha256": "ccb70323c7e1409127f58adfd65b56a7c7402ab401a1774ceac148383380de84",
       "after_sha256": "0f22a643c81812e74cc8a882373f7edf9af0444e0de5664a15af1936c5604b85",
       "reason": "Upstream's walk over getifaddrs() repeats the same entry for ever when that interface went away before its index was read (a container's veth that ended): the daemon uses half a CPU and never answers a client again. Step to the next entry."
+    },
+    {
+      "file": "patches/0005-choose-the-random-port-in-network-order.patch",
+      "sha256": "920cb5221bee0ab6f467078ad74a8bad47c510f3ca7b81a9ffd529b59bc865c4",
+      "source": "mDNSPosix/mDNSPosix.c",
+      "before_sha256": "0f22a643c81812e74cc8a882373f7edf9af0444e0de5664a15af1936c5604b85",
+      "after_sha256": "bc19f2812b7247aeae45982daa39fca2a6de719e884c2190f426f3309eaf1512",
+      "reason": "Upstream writes the random port 0xC000 to 0xFFFF of a question into the socket address without htons(). On a little-endian machine 256 of the 16384 ports then lie below 1024, bind() refuses them, and that question is sent a second later or, when it happens twice, too late for the app. Write it in network order."
     }
   ]
 }

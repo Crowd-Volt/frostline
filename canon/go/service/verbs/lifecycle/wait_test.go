@@ -94,6 +94,14 @@ func TestWaitForReadyAnswersWhatItSaw(t *testing.T) {
 	}
 }
 
+func TestWaitForAFileNamesItAsOneWord(t *testing.T) {
+	t.Parallel()
+	r := newWaitRig(t, nil, os.ErrNotExist, nil)
+	if o, obj, text := r.run(t, `{"cond":["file","/a folder/x"],"timeout":1}`); o.Code != 5 || obj["next"] != "ls -la '/a folder/x'   (who writes it?)" {
+		t.Fatalf("%+v %q", o, text)
+	}
+}
+
 func TestWaitForReadyTimesOutWithTheLastThingSeenAndWhatToRunNext(t *testing.T) {
 	t.Parallel()
 	r := newWaitRig(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "launching", "supervisor_pid": 7,

@@ -214,6 +214,33 @@ class RollbackSwitches(unittest.TestCase):
                 if f.endswith(('.m', '.c')) and (self.runtime / f).is_file():
                     self.assertTrue(Path(f).name in self.src, '%s: run.py compiles no %s' % (c, f))
 
+    def test_the_value_in_the_table_is_the_one_the_source_takes_as_back(self):
+        # a '1' for a '0' reached the process under the right name and switched nothing
+        watch = (self.runtime / 'arm-iohid-transport/fl_dir_watch.h').read_text()
+        self.assertIn('w->forced = poll_switch && !strcmp(poll_switch, "1");', watch)
+        others = {   # what is compared as a number: the value, and the line that takes it
+            'FROSTLINE_PACING_REST_BEAT_MS': ('1000', 'if(restBeatMs<1000)restBeatMs=1000;'),
+            'FROSTLINE_RB_MIN_SCALE': ('0', 'if (e) g_min = atof(e); if (g_min <= 0) return;'),
+        }
+        for name, value, consumers in self.table:
+            read = 0
+            for f in {f for c in consumers for f in CONSUMER_SOURCES[c]}:
+                path = self.runtime / f
+                src = path.read_text(errors='replace') if path.is_file() else ''
+                for m in re.finditer(r'getenv\("%s"\)' % name, src):
+                    read += 1
+                    line = src[src.rfind('\n', 0, m.start()) + 1 : src.index('\n', m.end())]
+                    if 'fl_dir_watch_init(' in line:
+                        self.assertEqual(value, '1', name)
+                    elif name in others:
+                        self.assertEqual(value, others[name][0], name)
+                        self.assertIn(others[name][1], src[m.start() : m.end() + 200], name)
+                    else:
+                        var = re.search(r'(\w+) ?= ?$', src[: m.start()])
+                        self.assertTrue(var, (name, f, line))
+                        self.assertRegex(src[m.end() : m.end() + 260], r'str(casec|c)mp\(%s, ?"%s"\)' % (var[1], re.escape(value)), (name, f))
+            self.assertTrue(read, name)
+
     def test_a_piece_in_a_shared_list_has_its_switch_here(self):
         # else FROSTLINE_CHILD_ENV_NAME=0 switches it off in an app started by hand, and under a UI test it stays on
         lists = runner_defs(self.src, 'APP_CODE_PIECES', 'APP_SCREEN_PIECES')

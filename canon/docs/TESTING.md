@@ -53,6 +53,13 @@ with the tests not yet run (`--max-iterations`, default 6):
 A test's result line may follow text the process wrote without a newline (`…status -1✔ Test x() passed after …`): it is
 still counted. A Swift Testing display name may itself contain `"`.
 
+A hosted bundle needs one line in its `.xctestrun`, else nothing loads XCTest into the app and no test starts: under
+`TestingEnvironmentVariables`, `DYLD_INSERT_LIBRARIES` =
+`__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/libXCTestBundleInject.dylib`. Xcode writes it itself. To a file that
+you or a build tool wrote without it, `frostline test xctest` adds it and says so in `note`. It adds nothing when the file inserts
+another library, or when a binary of the app names XCTest itself: such an app may start its tests on its own. Only if no
+test runs then, `note` names the line.
+
 A hosted run copies the products into the runtime's state (`frostline-apps/xct-*`). The copy is removed when
 the run ends; `--keep-products` keeps it (its path is `products_copy` in `summary.json`).
 
