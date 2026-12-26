@@ -119,7 +119,7 @@ class PrewarmKits(unittest.TestCase):
             self.assertEqual(FS.cache_lines(quiet), [])
         for asked, why, change in (
                 ({'state': 'unavailable', 'note': 'no room', 'next': bgbuild.make_room(10)}, 'no room',
-                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 14', '    frostline wait --for cache-ready']),
+                 ['  To change it (lists the oldest run records that can go, and how to delete them):', '    frostline gc --free-to 16', '    frostline wait --for cache-ready']),
                 ({'state': 'unavailable', 'note': 'two', 'next': bgbuild.ONE_FILE_SYSTEM}, 'two',
                  ['  To change it, put both on the same disk (https://github.com/crowd-volt/frostline/blob/main/docs/install.md#one-file-system), then:',
                   '    frostline wait --for cache-ready']),

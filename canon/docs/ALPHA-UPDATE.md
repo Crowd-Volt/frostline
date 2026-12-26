@@ -25,8 +25,9 @@ if your sudo does.
    run it as each account named, then update (or `--rollback`) again. An older target kit's installer may have no such check, so this one
    comes first.
    It refuses, too, when the disk has too little room: what every launch asks to find free (10 GB, or what the administrator set
-   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, and a shared cache when none of this kit is there (3.3 GB), about 15 GB in
-   all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
+   on the core as `FROSTLINE_MIN_FREE_GB`), the kit, the build of a shared cache when none of this kit is there (5.6 GB; 3.3 of them stay), and the view of
+   iOS's resources that its first start builds (2.1 GB; not counted when a kit on the machine has the same files that make it),
+   about 19 GB in all. Short of that, kits older than the previous one go first. The previous kit's shared cache goes only when that is enough,
    at the moment the update really starts; that kit itself stays, so `--rollback` still works. Else the refusal names both
    numbers, what can go, and the command that removes it. A rollback is never refused for room. Only the disk that holds the
    account's state folder is asked; a store or a kit folder on another disk is not. All of this comes before the service is held for the
@@ -72,7 +73,7 @@ Each kit has its own runtime views (about 1.7 GB of own files each, per account)
 kit (the active one, its rollback targets) can use, the one the next view build reuses and any view in use or used in the
 last hour, and remove the rest.
 
-A shared cache (3.3 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
+A shared cache (3.3 GB; its build needs 5.6 GB) is made or taken over only when the disk still holds what every launch asks to find free (10 GB); else
 launches run without it, and `frostline doctor` says so and names the `frostline gc` command that makes the room. That one
 removes the caches no installed kit uses, then the previous kit's, then the oldest records of ended sessions.
 

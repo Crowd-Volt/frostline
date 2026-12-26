@@ -336,7 +336,7 @@ frostline update --from ./frostline-kit-NEW.tar --sha256 HEX
 frostline update --rollback                            # revert to the previous kit
 ```
 
-An update without enough free space is refused before anything changes: it names the space it needs (about 15 GB), the space there is, and the command that frees what Frostline keeps. Only the disk that holds `~/.local/state/frostline` is asked. Every launch asks to find 10 GB free there; under that, `frostline up` lists what can go by name and size, and names `frostline gc --free-to 12`. That lists old shared caches and records of ended sessions, removes nothing, and ends with the command that does. Neither the command nor a rollback needs free space itself.
+An update without enough free space is refused before anything changes: it names the space it needs (up to about 19 GB), the space there is, and the command that frees what Frostline keeps. Only the disk that holds `~/.local/state/frostline` is asked. Every launch asks to find 10 GB free there; under that, `frostline up` lists what can go by name and size, and names `frostline gc --free-to 12`. That lists old shared caches and records of ended sessions, removes nothing, and ends with the command that does. Neither the command nor a rollback needs free space itself.
 
 When something breaks:
 
