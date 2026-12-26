@@ -15,3 +15,11 @@ void socket_errors_forget(unsigned long long cookie) { (void)cookie; }
 int _socket_state_4libkqueue(int fd, struct socket_state_4libkqueue *state) { (void)fd, (void)state; return -ENOTSOCK; }
 int _socket_error_4libkqueue(int fd, int linux_error) { (void)fd, (void)linux_error; return 0; }
 void _socket_watch_4libkqueue(int fd, int delta) { (void)fd, (void)delta; }
+
+/* D390: what libkqueue opens for itself is noted for a fork child, and no host probe forks beside a kqueue (fork_kqueue.c does, in
+ * the guest) */
+int _own_4libkqueue(int fd) { return fd; }
+int _owned_4libkqueue(int fd) { (void)fd; return 1; }
+void _close_owned_4libkqueue(void) {}
+/* D392: the size of its table of kqueues */
+unsigned int _fd_limit_4libkqueue(void) { return 65536; }

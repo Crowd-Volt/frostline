@@ -1,0 +1,20 @@
+--- a/mDNSPosix/PosixDaemon.c
++++ b/mDNSPosix/PosixDaemon.c
+@@ -45,6 +45,7 @@
+ #endif
+ 
+ #include "mDNSEmbeddedAPI.h"
++#include "uDNS.h"
+ #include "mDNSPosix.h"
+ #include "mDNSUNP.h"        // For daemon()
+ #include "uds_daemon.h"
+@@ -111,8 +112,7 @@
+     mDNSAddr DynDNSIP;
+     const mDNSAddr dummy = { mDNSAddrType_IPv4, { { { 1, 1, 1, 1 } } } };;
+     mDNS_SetPrimaryInterfaceInfo(m, NULL, NULL, NULL);
+-    if (ParseDNSServers(m, uDNS_SERVERS_FILE) < 0)
+-        LogMsg("Unable to parse DNS server list. Unicast DNS-SD unavailable");
++    uDNS_SetupDNSConfig(m);
+     ReadDDNSSettingsFromConfFile(m, CONFIG_FILE, &DynDNSHostname, &DynDNSZone, NULL);
+     mDNSPlatformSourceAddrForDest(&DynDNSIP, &dummy);
+     if (DynDNSHostname.c[0]) mDNS_AddDynDNSHostName(m, &DynDNSHostname, NULL, NULL);

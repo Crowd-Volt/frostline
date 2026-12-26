@@ -94,6 +94,17 @@ func spinning(last int) func(int) model.Evidence {
 	}
 }
 
+// turning is spinning from sample first on, still before it.
+func turning(first, last int) func(int) model.Evidence {
+	turns := spinning(last)
+	return func(sample int) model.Evidence {
+		if sample < first {
+			return domaintest.Still()
+		}
+		return turns(sample)
+	}
+}
+
 const forever = 1 << 30
 
 func screenOf(labels map[string]float64) *tap.Screen {
@@ -277,8 +288,8 @@ func TestALoopingAnimationDoesNotHoldTheWait(t *testing.T) {
 	outside := func(region *model.Rect) (bool, bool) { regions = append(regions, *region); return false, true }
 	reply, effect := (&waitingRun{show: spinning(forever), before: before, after: after, pixels: outside}).run(t).waited(t)
 	spinner := model.Rect{X: 134, Y: 356, Width: 67, Height: 64, Space: model.SpaceDisplay}
-	// One app second of looping and no more; the limit is five.
-	if !*reply.Settled || *reply.SettleMS < 1000 || *reply.SettleMS > 1700 {
+	// Two app seconds of looping and no more; the limit is five.
+	if !*reply.Settled || *reply.SettleMS < 2000 || *reply.SettleMS > 2300 {
 		t.Fatalf("the spinner held the wait: settled %v after %d ms", *reply.Settled, *reply.SettleMS)
 	}
 	if !slices.Equal(reply.Animating, []int64{134, 356, 67, 64}) || len(regions) == 0 || regions[0] != spinner {
@@ -402,13 +413,45 @@ func TestATapOnAnAnimationIsJudgedWhenItIsOver(t *testing.T) {
 		strings.Contains(effect, "no effect") {
 		t.Fatalf("still spinning: %s", effect)
 	}
-	if _, effect := over(22, true); !strings.Contains(effect, `{"screen_changed":true,`) ||
+	if _, effect := over(36, true); !strings.Contains(effect, `{"screen_changed":true,`) ||
 		!strings.Contains(effect, `"judged_after_animation":true}`) || strings.Contains(effect, "no effect") {
 		t.Fatalf("changed under the spinner: %s", effect)
 	}
-	if _, effect := over(22, false); !strings.Contains(effect, `{"screen_changed":false,`) ||
+	if _, effect := over(36, false); !strings.Contains(effect, `{"screen_changed":false,`) ||
 		!strings.Contains(effect, `"judged_after_animation":true}`) || !strings.Contains(effect, "no effect: neither") {
 		t.Fatalf("nothing under the spinner: %s", effect)
+	}
+}
+
+// The glass of a tab bar, a switch or a segmented control moves once, for up to a second and a half, in a small part of the screen that
+// is under the finger. It is what the tap changed, not a loop beside it, also when the app's elements say the same as before.
+func TestASystemControlThatMovesOnceIsWhatTheTapChanged(t *testing.T) {
+	same := screenOf(map[string]float64{"Welcome": 700})
+	turned := screenOf(map[string]float64{"Welcome": 700, "On": 390})
+	nothingOutside := func(region *model.Rect) (bool, bool) { return region == nil, true }
+	for name, c := range map[string]struct {
+		after *tap.Screen
+		want  string
+		scale model.TimeScale
+		first int // the sample in which it begins to move
+	}{
+		"tab whose page looks the same": {same, `{"screen_changed":true,"tree_changed":false,`, 1, 2},
+		"switch":                        {turned, `{"screen_changed":true,"tree_changed":true,`, 1, 2},
+		"slow clock":                    {same, `{"screen_changed":true,"tree_changed":false,`, 4, 2},
+		"app that answers late":         {same, `{"screen_changed":true,"tree_changed":false,`, 1, 10},
+		"late on the slow clock":        {same, `{"screen_changed":true,"tree_changed":false,`, 4, 10},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &waitingRun{show: turning(c.first, c.first+1500/67), before: same, after: c.after, pixels: nothingOutside, scale: c.scale, extra: []string{}}
+			reply, effect := w.runAt(t, "180", "390").waited(t)
+			began := int64(c.first-2) * 67
+			if !*reply.Settled || *reply.SettleMS < began+1500 || *reply.SettleMS > began+1900 || reply.Animating != nil {
+				t.Fatalf("settled %v after %d ms, animating %v", *reply.Settled, *reply.SettleMS, reply.Animating)
+			}
+			if !strings.HasPrefix(effect, c.want) || strings.Contains(effect, `"note"`) || strings.Contains(effect, "stale") {
+				t.Fatalf("effect: %s", effect)
+			}
+		})
 	}
 }
 
