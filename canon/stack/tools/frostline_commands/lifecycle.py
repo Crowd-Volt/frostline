@@ -73,6 +73,7 @@ def _launch_args(
     registry's to resolve"""
     ua = host.parser().parse_args([verb, *json.loads(a.argv)])
     ua._typed_argv = json.loads(a.argv)
+    host.TYPED_UP[:] = [verb, *ua._typed_argv]
     ua._member_app_snapshot = None
     if (
         not registry

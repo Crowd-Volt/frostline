@@ -147,11 +147,11 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app"})
+			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app", Start: "frostline --device d3 up "})
 			if c.refused != "" {
 				next := "set the target's iOS Deployment Target"
 				if c.minos <= v(27, 2) { // the runtime it needs is set up here
-					next = "frostline up '/x y/Demo.app' --runtime 27.2"
+					next = "frostline --device d3 up '/x y/Demo.app' --runtime 27.2"
 				}
 				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused || !strings.HasPrefix(e.Next, next) {
 					t.Fatalf("got %+v, want %q, %q", e, c.refused, next)

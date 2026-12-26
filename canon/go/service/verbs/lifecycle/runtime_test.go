@@ -167,6 +167,34 @@ func TestAnAppOfALaterIOSRunsOnlyThere(t *testing.T) {
 	}
 }
 
+// The command that a refusal for a later iOS prints starts the app on the device of the call: without its name it is an up without a
+// device, which a machine with devices refuses as busy.
+func TestTheStepForALaterIOSNamesTheDevice(t *testing.T) {
+	t.Parallel()
+	for device, up := range map[wire.DeviceID]string{"": "frostline up ", "mia-1": "frostline --device mia-1 up ", "auto": "frostline --device auto up "} {
+		store := &fakeStore{existing: map[string]lifecycle.InstalledApp{"New": {}}, needs: map[string]string{"New": later, "Probe": later},
+			same: map[string]*ports.AppAdded{"Probe": {Path: "/state/apps/Probe.app"}}}
+		var out strings.Builder
+		call := func(c *service.Request, args string) {
+			out.Reset()
+			asked := requiresUp(t, args, &out)
+			c.Device, c.Args, c.Stdout, c.Output = device, asked.Args, &out, wire.OutputJSON
+			if _, err := (&Up{Runtime: &fake.Runtime{}, Add: (&addHarness{store: store}).handler(), Reads: Reads{Runtimes: kitRuntimes, Types: kitTypes}}).Handle(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		call(&service.Request{Stderr: io.Discard}, `{"target":"New"}`)
+		if next := up + "New --runtime " + later; !strings.Contains(out.String(), `"`+next+`"`) {
+			t.Errorf("by its name on %q: no %q in %s", device, next, out.String())
+		}
+		c, _ := folderCall(t, 1<<20)
+		call(c, `{"app":"/x/Probe.app"}`)
+		if next := up + "Probe --runtime " + later; !strings.Contains(out.String(), `"`+next+`"`) {
+			t.Errorf("its folder on %q: no %q in %s", device, next, out.String())
+		}
+	}
+}
+
 // The folder a launch sends is measured against the runtime of that launch, also when the same build is filed already.
 func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 	key := later
@@ -188,11 +216,11 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			}
 			h := &addHarness{store: store}
 			c, _ := folderCall(t, 1<<20)
-			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "")
+			filed, failed := h.handler().installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &tc.spec, "/x/Probe.app", "", "frostline --device mia-1 up ")
 			if (failed != nil) != tc.refused || (filed == nil) != tc.refused {
 				t.Fatalf("%+v %+v", filed, failed)
 			}
-			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "frostline up Probe --runtime "+later) {
+			if tc.refused && (failed.Class != service.ClassUsage || !strings.Contains(failed.Message, "Probe needs "+later) || failed.Next != "frostline --device mia-1 up Probe --runtime "+later) {
 				t.Fatalf("%+v", failed)
 			}
 			if let != (tc.filed && tc.refused) {
@@ -201,7 +229,7 @@ func TestAnUploadIsForTheRuntimeOfItsLaunch(t *testing.T) {
 			if tc.filed {
 				return
 			}
-			if store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime) || store.plan.Source != "/x/Probe.app" {
+			if store.plan == nil || store.plan.Runtime != deref(tc.spec.Runtime) || store.plan.Source != "/x/Probe.app" || store.plan.Start != "frostline --device mia-1 up " {
 				t.Fatalf("installed with %+v", store.plan)
 			}
 			// the LaunchServices prep starts the app on the default runtime: only for one that was brought there
@@ -303,7 +331,7 @@ func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	launches := 0
 	runtime := &fake.Runtime{RelaunchFn: func(_ ports.RunAs, spec *ports.RelaunchSpec) (ports.Report, error) {
 		launches++
-		if store.plan == nil || store.plan.Runtime != later {
+		if store.plan == nil || store.plan.Runtime != later || store.plan.Start != "frostline --device mia-1 down, then frostline --device mia-1 up " {
 			t.Errorf("filed with %+v", store.plan)
 		}
 		if refused := store.copies(spec.AppBuild); refused != nil {
@@ -312,7 +340,7 @@ func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 		return fake.ReportOf(`{"ok":true,"session":"s1","device":"d1","state":"ready"}`), nil
 	}}
 	c, out := folderCall(t, 4<<20)
-	c.Args = folderArgs(t, "relaunch", `{"app":"/x/Probe.app"}`)
+	c.Args, c.Device = folderArgs(t, "relaunch", `{"app":"/x/Probe.app"}`), "mia-1"
 	h := &Relaunch{Runtime: runtime, Add: add, Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean+runtime.` + later + `"}`}}}
 	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || launches != 1 {
 		t.Fatalf("%+v %v after %d launches: %s", reply, err, launches, out)
