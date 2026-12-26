@@ -351,6 +351,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
         except OSError:
             continue
         for n in names:
+            if n.endswith(".new"):  # a slot being written (_write_slot)
+                continue
             try:
                 with open(os.path.join(dirpath, u, n)) as f:
                     e = json.load(f)
@@ -365,7 +367,8 @@ def _entries_read(dirpath: str | None = None) -> list[dict[str, Any]]:
 
 
 def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
-    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way)."""
+    """Every live slot (a slot whose worker and supervisor are both gone is removed on the way). A slot being written (_write_slot)
+    belongs to its writer while that process lives."""
     out: list[dict[str, Any]] = []
     dirpath = dirpath or SLOTS_DIR
     try:
@@ -380,6 +383,12 @@ def _entries(dirpath: str | None = None) -> list[dict[str, Any]]:
             continue
         for n in names:
             path = os.path.join(d, n)
+            if n.endswith(".new"):
+                pid, _, start = n.removesuffix(".new").partition(".")
+                if not pid.isdigit() or str(N.start_time(int(pid))) != start:
+                    with contextlib.suppress(OSError):
+                        os.unlink(path)
+                continue
             try:
                 with open(path) as f:
                     e = json.load(f)
@@ -731,7 +740,7 @@ def _record_slot(
     d = os.path.join(dirpath, str(peer.uid))
     os.makedirs(d, mode=0o700, exist_ok=True)
     path = os.path.join(d, str(os.getpid()))
-    _write_entry(
+    _write_slot(
         path,
         {
             "uid": peer.uid,
@@ -1081,11 +1090,17 @@ def _unit_of(cgroup: str) -> str:
     return last if last.startswith("ios-linux-app-") else ""
 
 
-def _write_entry(path: str, entry: dict[str, Any]) -> None:
-    tmp = path + ".new"
+def _write_entry(path: str, entry: dict[str, Any], half: str = "") -> None:
+    tmp = half or path + ".new"
     with open(tmp, "w") as f:
         json.dump(entry, f)
     os.replace(tmp, path)
+
+
+def _write_slot(path: str, entry: dict[str, Any]) -> None:
+    """(by the worker whose slot it is) The half carries the writer's start time beside its pid: when a writer ended in the middle, its
+    pid may be another process's by the time the half is found (_entries)"""
+    _write_entry(path, entry, f"{path}.{N.start_time(os.getpid())}.new")
 
 
 def slot_child(path: str | None, pid: int) -> None:
@@ -1095,7 +1110,7 @@ def slot_child(path: str | None, pid: int) -> None:
         with open(path) as f:
             e = json.load(f)
         e["child"], e["child_start"] = pid, N.start_time(pid)
-        _write_entry(path, e)
+        _write_slot(path, e)
     except (OSError, ValueError):
         pass
 
