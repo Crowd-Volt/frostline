@@ -50,7 +50,7 @@ func TestAReadCutOffByItsDeadlineIsClassifiedAsTimedOut(t *testing.T) {
 	var read *ports.ReadError
 	for left, kind := range map[bool]ports.ReadKind{false: ports.ReadRelaunching, true: ports.ReadRelaunchLeft} { // one ends by itself, one never does
 		if !errors.As(ClassifyRead(fmt.Errorf("open: %w", &RelaunchError{Abandoned: left})), &read) || read.Kind != kind {
-			t.Errorf("a relaunch, abandoned %v: %v", left, read.Kind)
+			t.Errorf("a relaunch, abandoned %v: %+v", left, read)
 		}
 	}
 	if !errors.As(ClassifyRead(io.ErrUnexpectedEOF), &read) || read.Kind != ports.ReadFailed {

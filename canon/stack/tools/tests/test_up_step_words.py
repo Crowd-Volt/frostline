@@ -80,9 +80,7 @@ class TypedWords(unittest.TestCase):
             (["--", "-odd"], "frostline --device auto up -- -odd"),  # a name, no option
         ):
             with self.subTest(words=words):
-                self.assertEqual(
-                    F._same_up_on_device(words).said()["next"], step
-                )
+                self.assertEqual(F._same_up_on_device(words).said()["next"], step)
                 if "--" not in step.split():
                     line = shlex.split(f"{step} --timeout 60")[3:]
                     a = F.parser().parse_args(line)
