@@ -18,6 +18,9 @@ const (
 	hangulCount  = hangulLCount * hangulNCount
 )
 
+// NFKC is one form for every way to write the same text: a full-width letter, a ligature or a no-break space is the plain one.
+func NFKC(text string) string { return nfkc(text) }
+
 // nfkc is unicodedata.normalize('NFKC', text): the full compatibility decomposition, the canonical ordering of the combining
 // marks, then canonical composition (nfkc_tables.go holds Python's data).
 func nfkc(text string) string {

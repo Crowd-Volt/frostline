@@ -175,6 +175,9 @@ func entries(directory string) ([]runjson.Object, error) {
 	out := make([]runjson.Object, 0, len(ids))
 	for _, id := range ids {
 		item, err := handle(directory, id)
+		if _, there := os.Lstat(filepath.Join(directory, id)); err != nil && errors.Is(there, os.ErrNotExist) {
+			continue // Take took it out since it was listed
+		}
 		if err != nil {
 			return nil, err
 		}

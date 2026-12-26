@@ -110,8 +110,6 @@ func hostReadHelper(file, function string) bool {
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
 		"adapters/sqlite/readthrough.go:readThrough",                     // host: the core's own store in its private folder, O_NOFOLLOW, regular, bounded, never kept
-		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
-		"cli/local/namespace.go:namespaceUp",                             // host: the namespace service's record of the account's namespace (root-written, read-only)
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
 		"adapters/workspace/namespace_linux.go:hold",                     // host: /proc namespaces and root of a device process, by pinned directory
 		"adapters/workspace/namespace_linux.go:checkDeviceProcess",       // host: /proc status of a device process, by pinned directory
@@ -142,28 +140,7 @@ func hostReadHelper(file, function string) bool {
 		"service/verbs/lifecycle/test.go:openPlain",                      // host: one file of the call's private folder, O_NOFOLLOW|O_NONBLOCK, regular, one link
 		"service/verbs/lifecycle/test.go:sendJunit",                      // host: the JUnit file the test runner published in the call's private folder
 		"service/verbs/lifecycle/test.go:sendTree",                       // host: the evidence files in the call's private folder, regular files only
-		"cli/agentdevice/admit_linux.go:socketHolders",                   // host: the /proc entries of the account's own processes, to find who holds a loopback socket
-		"cli/agentdevice/admit_linux.go:holdsSocket",                     // host: /proc/PID/fd links of one of those processes
-		"cli/agentdevice/admit_linux.go:readCmdline",                     // host: /proc/PID/cmdline of a process holding an adapter connection, for the leaked secret
-		"cli/view/held_linux.go:listeners",                               // host: /proc/net/tcp and tcp6 of the account's own view unit, the kernel's listening sockets
-		"cli/view/held_linux.go:socketsOf",                               // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
-		"cli/agentdevice/run.go:privateDir",                              // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
-		"cli/agentdevice/run.go:writeConfig",                             // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
-		"cli/team/team.go:processesOf",                                   // host: the owners of the /proc folders, to say how many processes a removal ends
-		"cli/view/view.go:readPrivate",                                   // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
-		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
-		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
-		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
-		"cmd/frostline-core/record_directory.go:openRecordDirectory",     // host: the core-owned recordings folder
-		"cmd/frostline-core/record_directory.go:publishTake",             // host: the core-owned recordings folder
-		"cmd/frostline-core/record_directory.go:recordingUsage",          // host: the core-owned recordings folder
-		"cmd/frostline-core/record_directory.go:openRecordIdentity",      // host: the core-owned recordings folder
-		"cmd/frostline-core/record_directory.go:cleanupArtifacts",        // host: the core-owned recordings folder
-		"cmd/frostline-core/record_session.go:recordBootID",              // host: the kernel's boot id
-		"cmd/frostline-core/main.go:readFirstLine",                       // host: the core's own configuration files
-		"cmd/frostline-core/output.go:sweepPrivateIO",                    // host: the core-owned private IO folder
 		"service/verbs/input/multitouch.go:readGestureFile",              // host: the caller's own input descriptor, bounded
-		"cmd/frostline-core/output.go:stageInput",                        // host: the caller's own input descriptor, bounded
 		"adapters/appstore/bundle.go:bundlePath",                         // host: a staged app's link, lstat and readlink under the private staging folder
 		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
 		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
@@ -210,44 +187,15 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/install.go:fingerprint",                       // host: a file of the installed or staged app
 		"adapters/appstore/signature.go:signatureOverrun",                // host: a Mach-O file of the staged app, headers only
 		"adapters/appstore/signature.go:checkSignatures",                 // host: the staged app
-		"cli/mcpinstall/confine.go:read",                                 // host: the caller's own agent configs, under an os.Root of the config folder, bounded
-		"cli/mcpinstall/confine.go:openFolder",                           // host: looks at that folder, then opens the os.Root
-		"cli/mcpinstall/confine.go:write",                                // host: stages the new text beside one of them under that os.Root, O_EXCL
-		"cli/mcpinstall/refresh.go:skillCopies",                          // host: lists the caller's own ~/.claude-NAME agent config folders (a glob, no read)
-		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
-		"codemode/folders.go:OpenRoot",                                   // host: a folder an agent's tool reads, opened below the folder the person opened to it
-		"codemode/folders.go:OpenFile",                                   // host: a file an agent's tool reads, opened below the folder the person opened to it
-		"codemode/folders.go:missingInside",                              // host: the link names on a path that does not resolve, to say missing only inside a folder
 		"internal/keyfile/keyfile.go:create",                             // host: a core key in the core's own control directory, O_EXCL|O_NOFOLLOW, 0600
 		"internal/keyfile/keyfile.go:read",                               // host: the same key, O_NOFOLLOW, checked small, regular and private after opening
 		"internal/keyfile/keyfile.go:removeStale",                        // host: the names beside that key (the temp files create left), lstat only
 		"internal/lastwords/lastwords.go:Keep",                           // host: the core's own control directory, a temp file (O_EXCL, 0600) put in place by a rename
 		"internal/lastwords/lastwords.go:read",                           // host: the same file, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
-		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
-		"cmd/frostline-core/blob_store.go:findPart",                      // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:lockAt",                        // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:admit",                         // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:syncDir",                       // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:open",                          // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:evict",                         // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:usage",                         // host: the core-owned member blob store
-		"cmd/frostline-core/blob_store.go:scanMember",                    // host: the core-owned member blob store
 		"adapters/workspace/namespace_linux.go:inspectPinnedThread",      // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:fullIdentityMaps",         // host: /proc of the core itself
-		"cli/recordanalyze/recordanalyze.go:load",                        // host: the caller's own take (a file, or fixed names in a folder), read as the caller
-		"cli/appium/products.go:bundleID",                                // host: the Info.plist of the caller's own --app or --wda bundle
-		"cli/appium/products.go:copyBundle",                              // host: the caller's own --app or --wda bundle, copied into this run's stage
-		"cli/appium/products.go:writeFile",                               // host: creates a new file (O_EXCL) in this run's own stage
-		"cli/appium/listeners.go:Listeners",                              // host: the kernel's /proc/net/tcp and tcp6 tables (who listens on a port)
-		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
-		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
-		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file
-		"cli/compare/flow.go:copyTree",                                   // host: the caller's own flow tree
-		"cli/compare/flow.go:publishModes",                               // host: the staged copy of that tree, made by this compare
-		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
-		"cli/lookcompare/lookcompare.go:readBounded",                     // host: the caller's own baseline PNG, regular files only, bounded
 		"adapters/pyruntime/hold_linux.go:runnerAlive",                   // host: the runner's time page, opened below a pinned control folder, never followed
 		"adapters/pyruntime/hold_linux.go:readDeviceClockRecord",         // host: the control folder's own record, below a pinned folder
 		"adapters/pyruntime/state.go:Doctor",                             // host: this process's own /proc/self/mountinfo (the /proc mount's hidepid)
@@ -262,23 +210,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/pyruntime/runner.go:Detach",                            // host: the background log in the core's own agent folder, O_APPEND|O_NOFOLLOW, written by the job, never read
 		"adapters/pyruntime/flow.go:packFlowOutput",                      // host: the run folder's output folder, below an os.Root, plain files only
 		"adapters/pyruntime/flow.go:unpackFlowTree",                      // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
-		"cli/suite/select.go:Select",                                     // host: walks the caller's own suite folder, regular files only, no link followed
-		"cli/suite/select.go:timings",                                    // host: the previous run's summary.json the caller named
-		"cli/suite/select.go:readHead",                                   // host: a flow or config of that suite, O_NOFOLLOW, 1 MiB
-		"cli/suite/run.go:readReport",                                    // host: the report.json a flow call of this suite wrote in the folder it named
-		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
-		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
-		"cli/callerio/flow_tree.go:localFailurePicture",                  // host: the names of the failure pictures in the caller's own state folder
-		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
-		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
-		"cli/callerio/output_sync.go:syncOutput",                         // host: the folders above the caller's own output directory, to sync them
-		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
-		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
-		"cli/local/namespace.go:ReadKitFile",                             // host: reads fixed metadata names in the installed kit
-		"cmd/frostline/routes.go:configuredKit",                          // host: reads installed host configuration
-		"cmd/frostline/routes.go:serviceUser",                            // host: reads installed host configuration
-		"cmd/frostline/routes.go:installedWrapper",                       // host: reads installed host configuration
-		"cmd/frostline/routes.go:kitEnvironment",                         // host: reads installed host configuration
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
 		"adapters/hostfacts/runtimes_linux.go:runtimeDescriptorNames",    // host: the names of the kit's runtime descriptors (ios-*.json; each read through readBounded)
@@ -293,7 +224,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: whether the run's or the controller's unit-cgroup.json is a regular file (O_PATH, no read)
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readCheck",                                     // host: the caller's own check file, inside its folders (codemode.Folders)
-		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
 		"session/keeper.go:keeperLock",                                   // host: the caller's own session lock
 		"session/keeper.go:watchable",                                    // host: lists the caller's own session store (names only; Read opens each)
 		"session/keeper.go:openMark",                                     // host: a mark in the caller's own session store
@@ -309,103 +239,11 @@ func hostReadHelper(file, function string) bool {
 		"session/store.go:AllStarted",                                    // host: lists the account's own session store (names only; readIn opens each)
 		"session/store.go:write",                                         // host: the caller's own session store
 		"session/store.go:List",                                          // host: the caller's own session store
-		"codemode/brokercmd/account.go:takePlace",                        // host: the lock files of the caller's own runtime folder
-		"codemode/brokercmd/account.go:WarmSeat",                         // host: the warm seat locks of the caller's own runtime folder
-		"codemode/brokercmd/account.go:noteUnchecked",                    // host: looks for its own marker in the caller's runtime or state folder
-		"codemode/pinfile/pinfile_linux.go:Open",                         // host: the installed kit's worker or compiler, and its pin
-		"codemode/pinfile/pinfile_linux.go:readPin",                      // host: the installed kit's program pin, never through a link
-		"codemode/run/worker_linux.go:checkScope",                        // host: the cgroup files of the caller's own worker scope
-		"codemode/run/pool_linux.go:boxMemory",                           // host: /proc/meminfo and the memory.max of this process's own cgroups, to size the warm pool
-		"codemode/typecheck/compiler_linux.go:allow",                     // host: the compiler's and the check's folders, opened to grant them
 		"session/store.go:binding",                                       // host: the account's own session id bindings (ids/ID)
 		"session/store.go:prune",                                         // host: lists the account's own session store (names only; Read opens each)
 		"session/store.go:SettleUnbound",                                 // host: lists the account's own session store (names only; readIn opens each)
-		"codemode/capabilities.go:KitRelease",                            // host: the installed kit's own files
-		"codemode/artifacts/fs.go:openPath",                              // host: the caller's own artifact root, then each name below it openat O_NOFOLLOW from its parent (frostline_artifacts.open_path)
-		"codemode/artifacts/fs.go:openAt",                                // host: one entry of a folder being published, openat O_NOFOLLOW|O_NONBLOCK from that folder's descriptor
-		"codemode/artifacts/fs.go:joinRealpath",                          // host: lstat and readlink of the caller's catalog path, to refuse a link on it (Path.resolve)
-		"codemode/artifacts/artifacts.go:catalogIDs",                     // host: lists the caller's own catalog folder (names only; each handle is read through openPath)
-		"codemode/artifacts/artifacts.go:Publish",                        // host: the catalog's own .lock, O_CREAT|O_NOFOLLOW 0600, flock only
-		"codemode/artifacts/artifacts.go:writeData",                      // host: creates data in the private .publish- stage, O_EXCL|O_NOFOLLOW
-		"codemode/artifacts/artifacts.go:writeNew",                       // host: creates handle.json in the private .publish- stage, O_EXCL|O_NOFOLLOW
-		"codemode/artifacts/artifacts.go:readRange",                      // host: pread of an artifact's data, opened through openPath, regular and the size its handle records
-		"codemode/takes/strip.go:recordFrames",                           // host: a region take's own frames.json, in the folder the run made for the take
-		"codemode/takes/strip.go:frame",                                  // host: a frame PNG of that take folder, decoded within bounds
-		"codemode/runpolicy/area.go:areaBytes",                           // host: lists the token's own area under serve's spool to size it (os.walk), following no link
-		"codemode/runpolicy/area.go:withLedger",                          // host: serve's own .space-reservations.lock in its configuration folder, O_NOFOLLOW, flock only
-		"codemode/runpolicy/area.go:readLedger",                          // host: serve's own space-reservations.json, O_NOFOLLOW|O_NONBLOCK, regular and bounded
-		"codemode/runpolicy/area.go:writeLedger",                         // host: creates the ledger's temporary file beside it, O_EXCL|O_NOFOLLOW 0600, then renames it
-		"codemode/runpolicy/area.go:processBirth",                        // host: /proc/PID/stat of a reserving process, for its start time
-		"codemode/runpolicy/area.go:readApps",                            // host: the token's own app list under serve's configuration folder
-		"codemode/runpolicy/area.go:saveApps",                            // host: creates the app list's temporary file beside it, O_EXCL 0600, then renames it
-		"codemode/runverbs/paths.go:claimArea",                           // host: the session folder's .area.lock and .session mark in the caller's own area
-		"codemode/runverbs/paths.go:joinRealPath",                        // host: readlink of the caller's artifact path, to resolve it as os.path.realpath does
-		"codemode/runverbs/paths.go:ReadPlan",                            // host: a staged plan file in the caller's own area, O_NOFOLLOW|O_NONBLOCK, regular and at most 1 MiB
-		"codemode/run/admission_linux.go:Policy",                         // host: root's /etc/frostline/run policy file, root-owned and checked before it is read
-		"codemode/run/admission_linux.go:Release",                        // host: the run's own holder record in the caller's run state folder
-		"codemode/run/admission_linux.go:tryLock",                        // host: a run lock in the caller's run state folder, O_CREAT|O_NOFOLLOW 0600, flock only
-		"codemode/run/admission_linux.go:readHolder",                     // host: a run's small holder record in the caller's run state folder
-		"codemode/run/admission_linux.go:writeRecord",                    // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
-		"codemode/run/broker_generic_linux.go:writtenStamp",              // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
-		"codemode/run/broker_console_linux.go:readConsole",               // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
-		"codemode/run/broker_picture_linux.go:writePicture",              // host: creates a picture's file in the session's own area, O_EXCL 0600
-		"codemode/run/broker_picture_linux.go:dropPictures",              // host: lists the session's own pictures folder (names only), to keep the newest
-		"codemode/run/broker_record_linux.go:ownerSpec",                  // host: /proc/self/stat of this process, for the recorder's --owner start time
-		"codemode/run/results_linux.go:AppendJournal",                    // host: the caller's own usage journal, O_APPEND|O_NOFOLLOW 0600
-		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
-		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store
-		"cmd/frostline-core/blob_assemble.go:admitAssembly",              // host: the core-owned member blob store
-		"cmd/frostline-core/blob_assemble.go:createLocked",               // host: creates and flocks the assembly file under the cache lock
-		"cli/serve/tokens.go:open",                                       // host: the member's own private token directory and database, checked private before every use
-		"cli/serve/tokens.go:createPrivate",                              // host: makes the member's database 0600 before SQLite sees it
-		"cli/serve/tokens.go:privateSidecars",                            // host: the database's write-ahead files, checked private
-		"cli/serve/tokens_legacy.go:importLegacyTokens",                  // host: an older kit's tokens.json, imported once under the directory lock
-		"cli/serve/tokens_legacy.go:readLegacyTokens",                    // host: the same file, opened without following a link, checked private
-		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
-		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW
-		"cli/rn/config.go:readConfigFile",                                // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
-		"cli/rn/files.go:readPrivate",                                    // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
-		"cli/rn/files.go:writePrivateText",                               // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
-		"cli/rn/proxy_files.go:openPrivate",                              // host: the caller's own front files, O_NOFOLLOW, regular, owned, one link
-		"cli/rn/proxy_peer_linux.go:procRead",                            // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
-		"cli/rn/proxy_peer_linux.go:procList",                            // host: /proc and /proc/PID/fd listings of the caller's machine
-		"cli/rn/proxy_peer_linux.go:procLink",                            // host: /proc/PID/fd links of the caller's machine
-		"cli/rn/push_host.go:hostOpen",                                   // host: the caller's own project, release build, export, cache and lock files
-		"cli/rn/push_host.go:hostOpenRoot",                               // host: the folder Expo Go is unpacked in, which nothing in it leaves
-		"cli/rn/push_host.go:hostReadFile",                               // host: as hostOpen
-		"cli/rn/push_host.go:hostReadDir",                                // host: as hostOpen
-		"cli/rn/push_host.go:hostReadlink",                               // host: link targets in the caller's own release build and its copy
-		"cli/rn/push_host.go:hostGlob",                                   // host: as hostOpen
-		"cli/rn/push_host.go:hostWalk",                                   // host: as hostOpen
-		"cli/rn/session.go:lockSession",                                  // host: the caller's own RN session lock, O_NOFOLLOW
-		"cli/rn/runs.go:runFolders",                                      // host: the caller's own RN state folder, its run-* folders
-		"cli/rn/session.go:launch",                                       // host: the caller's own RN forward log, O_NOFOLLOW
-		"cli/lforward/files.go:readPrivate",                              // host: the client's own private forward file
-		"cli/lforward/files.go:writePrivate",                             // host: the client's own private forward file
-		"cli/lforward/files.go:listNames",                                // host: the client's own private forward file
-		"cli/lforward/files.go:AcquireLock",                              // host: the client's own private forward file
-		"cli/lforward/files.go:LockHeld",                                 // host: the client's own private forward file
-		"cli/lforward/files.go:awaitLockFree",                            // host: the client's own private forward file
-		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
-		"cli/lforward/owner_linux.go:readTCPRows",                        // host: the caller's own view of /proc/net/tcp
-		"cli/lforward/owner_linux.go:dockerPublishes",                    // host: /proc command lines of the caller's machine, for root's docker-proxy
-		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
-		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
-		"cli/servebox/team.go:adminFile",                                 // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
 		"api/signedmanifest/signed.go:readSmall",                         // host: the signer's own sequence record, O_NOFOLLOW, small, regular
-		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
-		"cli/serve/journal.go:compact",                                   // host: the same file, reopened after its rewrite
-		"cli/remote/update.go:lockBeside",                                // host: the lock file beside the caller's own executable
-		"cli/remote/update.go:hashFile",                                  // host: the caller's own executable and its kept previous copy
-		"cli/remote/update.go:copyFile",                                  // host: the caller's own executable, copied to keep it for rollback
-		"cli/serve/clientkit.go:LoadKit",                                 // host: the kit's own installer script
-		"cli/serve/clientkit.go:Open",                                    // host: the kit's own client build, checked against its pin before it is sent
-		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box
-		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
-		"cli/remote/ssh.go:canAsk",                                       // host: the caller's own terminal, to know whether ssh may ask
-		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
-		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
 		"adapters/hostfacts/recording_linux.go:Live",                     // host: the core's private take folder, an os.Root of it, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/recording_linux.go:Alive",                    // host: the same folder, and /proc/PID/stat of its recorder
 		"adapters/hostfacts/recording_linux.go:Complete",                 // host: the same folder
@@ -429,9 +267,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/ocr_fetch_linux.go:ocrDebs",                  // host: the packages this fetch downloaded into its own stage folder
 		"adapters/hostfacts/locales_linux.go:load",                       // host: the system's compiled locale archive, read once
 		"adapters/hostfacts/locales_linux.go:codeset",                    // host: a compiled system locale's LC_CTYPE (its codeset)
-		"cmd/schemagen/main.go:emit",                                     // host: the generator reads its own source tree
-		"cmd/schemagen/main.go:renderCodeMode",                           // host: the generator reads its own source tree
-		"cmd/schemagen/main.go:run",                                      // host: the generator reads its own source tree
 		"parity/cmd/corpusdiff/main.go:read",                             // host: a developer tool reading its own corpus
 		"adapters/hostfacts/device_procs_linux.go:ReadDeviceProcs",       // host: the pids of the host cgroups ps queries (device units, served slices): their /proc entries and cwd links
 		"adapters/hostfacts/device_procs_linux.go:cgroupPids",            // host: host cgroup.procs of those cgroups
@@ -484,15 +319,210 @@ func hostReadHelper(file, function string) bool {
 		"private/book.go:list",                                           // host: lists the account's own private folder (names only; read opens each)
 		"private/book.go:syncDir",                                        // host: the account's own private folder, synced only
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
-		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
-		"cli/rn/proxy_peer.go:CgroupPath",                                // host: the cgroup v2 tree's folder names and inodes, to find a loopback peer socket's cgroup
-		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
-		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
-		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes
-		"cli/serve/mcpreap.go:realUID",                                   // host: the same, a process's account
-		"cli/devicehub/shared.go:SharedBox",                              // host: /etc/passwd, a fixed path, to count the accounts people log in to
-		"cli/devicehub/token.go:readToken",                               // host: the device hub's own token, in this account's 0700 config folder, lstat-checked (regular, ours, 0600)
-		"cli/serve/mcpreap.go:EndAccount":                                // host: /proc/PID/exe of a removed member's processes
+		"service/verbs.go:LoadManifest":                                  // host: the kit's verb manifests
+		return true
+	default:
+		return commandReadHelper(file, function)
+	}
+}
+
+// commandReadHelper has the rows of hostReadHelper that are the command's own side: cli, cmd and codemode.
+func commandReadHelper(file, function string) bool {
+	switch file + ":" + function {
+	case "cli/local/namespace.go:InNamespace", // host: the account's own core unit, to see whether it runs under the launcher
+		"cli/local/namespace.go:namespaceUp",                         // host: the namespace service's record of the account's namespace (root-written, read-only)
+		"cli/agentdevice/admit_linux.go:socketHolders",               // host: the /proc entries of the account's own processes, to find who holds a loopback socket
+		"cli/agentdevice/admit_linux.go:holdsSocket",                 // host: /proc/PID/fd links of one of those processes
+		"cli/agentdevice/admit_linux.go:readCmdline",                 // host: /proc/PID/cmdline of a process holding an adapter connection, for the leaked secret
+		"cli/view/held_linux.go:listeners",                           // host: /proc/net/tcp and tcp6 of the account's own view unit, the kernel's listening sockets
+		"cli/view/held_linux.go:socketsOf",                           // host: /proc/PID/fd links of the view unit's main process, to see that it holds the listener
+		"cli/agentdevice/run.go:privateDir",                          // host: lstat of the caller's own runtime or --config-out folder, owner and mode checked
+		"cli/agentdevice/run.go:writeConfig",                         // host: creates the standalone remote config, O_EXCL|O_NOFOLLOW, 0600, in that checked folder
+		"cli/team/team.go:processesOf",                               // host: the owners of the /proc folders, to say how many processes a removal ends
+		"cli/view/view.go:readPrivate",                               // host: the account's own view token and ready file, O_NOFOLLOW, regular, its own, mode 600
+		"cli/callerio/transfer.go:testBase",                          // host: the caller's own products folder, for its .xctestrun files
+		"cmd/frostline-core/record_cleanup.go:discard",               // host: the core-owned recordings folder
+		"cmd/frostline-core/record_cleanup.go:sweepRecordings",       // host: the core-owned recordings folder
+		"cmd/frostline-core/record_directory.go:openRecordDirectory", // host: the core-owned recordings folder
+		"cmd/frostline-core/record_directory.go:publishTake",         // host: the core-owned recordings folder
+		"cmd/frostline-core/record_directory.go:recordingUsage",      // host: the core-owned recordings folder
+		"cmd/frostline-core/record_directory.go:openRecordIdentity",  // host: the core-owned recordings folder
+		"cmd/frostline-core/record_directory.go:cleanupArtifacts",    // host: the core-owned recordings folder
+		"cmd/frostline-core/record_session.go:recordBootID",          // host: the kernel's boot id
+		"cmd/frostline-core/main.go:readFirstLine",                   // host: the core's own configuration files
+		"cmd/frostline-core/output.go:sweepPrivateIO",                // host: the core-owned private IO folder
+		"cmd/frostline-core/output.go:stageInput",                    // host: the caller's own input descriptor, bounded
+		"cli/mcpinstall/confine.go:read",                             // host: the caller's own agent configs, under an os.Root of the config folder, bounded
+		"cli/mcpinstall/confine.go:openFolder",                       // host: looks at that folder, then opens the os.Root
+		"cli/mcpinstall/confine.go:write",                            // host: stages the new text beside one of them under that os.Root, O_EXCL
+		"cli/mcpinstall/refresh.go:skillCopies",                      // host: lists the caller's own ~/.claude-NAME agent config folders (a glob, no read)
+		"cli/callerio/add_source.go:SourceSig",                       // host: the caller's own build, stat and bounded reads
+		"codemode/folders.go:OpenRoot",                               // host: a folder an agent's tool reads, opened below the folder the person opened to it
+		"codemode/folders.go:OpenFile",                               // host: a file an agent's tool reads, opened below the folder the person opened to it
+		"codemode/folders.go:missingInside",                          // host: the link names on a path that does not resolve, to say missing only inside a folder
+		"cmd/frostline-core/archive_budget.go:installedUsage",        // host: the core-owned installed-apps store
+		"cmd/frostline-core/blob_store.go:findPart",                  // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:lockAt",                    // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:admit",                     // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:syncDir",                   // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:open",                      // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:evict",                     // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:usage",                     // host: the core-owned member blob store
+		"cmd/frostline-core/blob_store.go:scanMember",                // host: the core-owned member blob store
+		"cli/recordanalyze/recordanalyze.go:load",                    // host: the caller's own take (a file, or fixed names in a folder), read as the caller
+		"cli/appium/products.go:bundleID",                            // host: the Info.plist of the caller's own --app or --wda bundle
+		"cli/appium/products.go:copyBundle",                          // host: the caller's own --app or --wda bundle, copied into this run's stage
+		"cli/appium/products.go:writeFile",                           // host: creates a new file (O_EXCL) in this run's own stage
+		"cli/appium/listeners.go:Listeners",                          // host: the kernel's /proc/net/tcp and tcp6 tables (who listens on a port)
+		"cli/compare/approve.go:LoadApprovals",                       // host: the reviewer's own approvals file
+		"cli/compare/bundle.go:ValidateBundle",                       // host: the caller's own .app bundle
+		"cli/compare/flow.go:readFlow",                               // host: the caller's own flow file
+		"cli/compare/flow.go:copyTree",                               // host: the caller's own flow tree
+		"cli/compare/flow.go:publishModes",                           // host: the staged copy of that tree, made by this compare
+		"cli/compare/steps.go:ReadPass",                              // host: the observations this compare's own flow calls wrote
+		"cli/reviewflow/front_linux.go:Await",                        // host: the review's own job folder (its log)
+		"cli/reviewflow/front_linux.go:lastLine",                     // host: the review's own job folder (its log)
+		"cli/reviewflow/front_linux.go:hold",                         // host: the review's own job folder (its lock)
+		"cli/reviewflow/front_linux.go:stop",                         // host: the same lock, with the number of the process that holds it
+		"cli/reviewflow/check_linux.go:sameMovements",                // host: the same folder, the pictures of its movements
+		"cli/reviewflow/front_linux.go:Read",                         // host: an answer's folder, which this review wrote
+		"cli/reviewflow/front_linux.go:copyAnswer",                   // host: an answer's folder, into the caller's own --out
+		"cli/reviewflow/job_linux.go:clearOld",                       // host: the account's own reviews folder
+		"cli/reviewflow/job_linux.go:sizeOf",                         // host: the size of the account's own finished reviews
+		"cli/reviewflow/slot_linux.go:takeSlot",                      // host: the lock file of a phone for reviews, in the account's own state
+		"cli/reviewflow/check_linux.go:playsOf",                      // host: the answer's folder the caller named
+		"cli/reviewflow/check_linux.go:fill",                         // host: the same folder, its recordings
+		"cli/reviewflow/check_linux.go:sameAnswer",                   // host: the same folder, its pictures
+		"cli/reviewflow/check_linux.go:filesSum",                     // host: the build the caller named
+		"cli/reviewflow/check_linux.go:fileSum",                      // host: the same build, one file
+		"cli/reviewflow/job_linux.go:state",                          // host: the review's own job folder
+		"cli/reviewflow/job_linux.go:log",                            // host: the review's own job folder
+		"cli/reviewflow/job_linux.go:Play",                           // host: the review's own job folder (its request)
+		"cli/reviewflow/script_linux.go:shown",                       // host: a picture of the answer this process wrote
+		"cli/reviewflow/steps_linux.go:readBounded",                  // host: the caller's own flow file, regular files only, bounded
+		"codemode/artifacts/adopt.go:Take",                           // host: the caller's own store of kept recordings, never followed
+		"cli/lookcompare/lookcompare.go:readBounded",                 // host: the caller's own baseline PNG, regular files only, bounded
+		"cli/suite/select.go:Select",                                 // host: walks the caller's own suite folder, regular files only, no link followed
+		"cli/suite/select.go:timings",                                // host: the previous run's summary.json the caller named
+		"cli/suite/select.go:readHead",                               // host: a flow or config of that suite, O_NOFOLLOW, 1 MiB
+		"cli/suite/run.go:readReport",                                // host: the report.json a flow call of this suite wrote in the folder it named
+		"cli/callerio/flow_tree.go:copyFlowTree",                     // host: the caller's own flow folder, below an os.Root, no link followed
+		"cli/callerio/flow_tree.go:publishFlowModes",                 // host: the staged copy of the flow folder, made by this call
+		"cli/callerio/flow_tree.go:localFailurePicture",              // host: the names of the failure pictures in the caller's own state folder
+		"cli/callerio/input.go:OpenFile",                             // host: opens the caller's own input file
+		"cli/callerio/output.go:openOutputRoot",                      // host: opens the caller's own output directory
+		"cli/callerio/output_sync.go:syncOutput",                     // host: the folders above the caller's own output directory, to sync them
+		"cli/callerio/transfer.go:installedState",                    // host: reads installed host configuration
+		"cmd/frostline/extension_linux.go:openExtension",             // host: opens the caller's extension file without following links
+		"cli/local/namespace.go:ReadKitFile",                         // host: reads fixed metadata names in the installed kit
+		"cmd/frostline/routes.go:configuredKit",                      // host: reads installed host configuration
+		"cmd/frostline/routes.go:serviceUser",                        // host: reads installed host configuration
+		"cmd/frostline/routes.go:installedWrapper",                   // host: reads installed host configuration
+		"cmd/frostline/routes.go:kitEnvironment",                     // host: reads installed host configuration
+		"codemode/capabilities.go:readBounded",                       // host: the installed kit's own files
+		"codemode/brokercmd/account.go:takePlace",                    // host: the lock files of the caller's own runtime folder
+		"codemode/brokercmd/account.go:WarmSeat",                     // host: the warm seat locks of the caller's own runtime folder
+		"codemode/brokercmd/account.go:noteUnchecked",                // host: looks for its own marker in the caller's runtime or state folder
+		"codemode/pinfile/pinfile_linux.go:Open",                     // host: the installed kit's worker or compiler, and its pin
+		"codemode/pinfile/pinfile_linux.go:readPin",                  // host: the installed kit's program pin, never through a link
+		"codemode/run/worker_linux.go:checkScope",                    // host: the cgroup files of the caller's own worker scope
+		"codemode/run/pool_linux.go:boxMemory",                       // host: /proc/meminfo and the memory.max of this process's own cgroups, to size the warm pool
+		"codemode/typecheck/compiler_linux.go:allow",                 // host: the compiler's and the check's folders, opened to grant them
+		"codemode/capabilities.go:KitRelease",                        // host: the installed kit's own files
+		"codemode/artifacts/fs.go:openPath",                          // host: the caller's own artifact root, then each name below it openat O_NOFOLLOW from its parent (frostline_artifacts.open_path)
+		"codemode/artifacts/fs.go:openAt",                            // host: one entry of a folder being published, openat O_NOFOLLOW|O_NONBLOCK from that folder's descriptor
+		"codemode/artifacts/fs.go:joinRealpath",                      // host: lstat and readlink of the caller's catalog path, to refuse a link on it (Path.resolve)
+		"codemode/artifacts/artifacts.go:catalogIDs",                 // host: lists the caller's own catalog folder (names only; each handle is read through openPath)
+		"codemode/artifacts/artifacts.go:Publish",                    // host: the catalog's own .lock, O_CREAT|O_NOFOLLOW 0600, flock only
+		"codemode/artifacts/artifacts.go:writeData",                  // host: creates data in the private .publish- stage, O_EXCL|O_NOFOLLOW
+		"codemode/artifacts/artifacts.go:writeNew",                   // host: creates handle.json in the private .publish- stage, O_EXCL|O_NOFOLLOW
+		"codemode/artifacts/artifacts.go:readRange",                  // host: pread of an artifact's data, opened through openPath, regular and the size its handle records
+		"codemode/takes/strip.go:recordFrames",                       // host: a region take's own frames.json, in the folder the run made for the take
+		"codemode/takes/strip.go:frame",                              // host: a frame PNG of that take folder, decoded within bounds
+		"codemode/runpolicy/area.go:areaBytes",                       // host: lists the token's own area under serve's spool to size it (os.walk), following no link
+		"codemode/runpolicy/area.go:withLedger",                      // host: serve's own .space-reservations.lock in its configuration folder, O_NOFOLLOW, flock only
+		"codemode/runpolicy/area.go:readLedger",                      // host: serve's own space-reservations.json, O_NOFOLLOW|O_NONBLOCK, regular and bounded
+		"codemode/runpolicy/area.go:writeLedger",                     // host: creates the ledger's temporary file beside it, O_EXCL|O_NOFOLLOW 0600, then renames it
+		"codemode/runpolicy/area.go:processBirth",                    // host: /proc/PID/stat of a reserving process, for its start time
+		"codemode/runpolicy/area.go:readApps",                        // host: the token's own app list under serve's configuration folder
+		"codemode/runpolicy/area.go:saveApps",                        // host: creates the app list's temporary file beside it, O_EXCL 0600, then renames it
+		"codemode/runverbs/paths.go:claimArea",                       // host: the session folder's .area.lock and .session mark in the caller's own area
+		"codemode/runverbs/paths.go:joinRealPath",                    // host: readlink of the caller's artifact path, to resolve it as os.path.realpath does
+		"codemode/runverbs/paths.go:ReadPlan",                        // host: a staged plan file in the caller's own area, O_NOFOLLOW|O_NONBLOCK, regular and at most 1 MiB
+		"codemode/run/admission_linux.go:Policy",                     // host: root's /etc/frostline/run policy file, root-owned and checked before it is read
+		"codemode/run/admission_linux.go:Release",                    // host: the run's own holder record in the caller's run state folder
+		"codemode/run/admission_linux.go:tryLock",                    // host: a run lock in the caller's run state folder, O_CREAT|O_NOFOLLOW 0600, flock only
+		"codemode/run/admission_linux.go:readHolder",                 // host: a run's small holder record in the caller's run state folder
+		"codemode/run/admission_linux.go:writeRecord",                // host: creates a holder record's temporary file in the run state folder, O_NOFOLLOW 0600, then renames it
+		"codemode/run/broker_generic_linux.go:writtenStamp",          // host: lstat and entry stats of a verb's output in the caller's own area (what the call wrote)
+		"codemode/run/broker_console_linux.go:readConsole",           // host: the log of the account's own bundler, named by its own session, O_NOFOLLOW|O_NONBLOCK, regular, at most 256 KiB of its end
+		"codemode/run/broker_picture_linux.go:writePicture",          // host: creates a picture's file in the session's own area, O_EXCL 0600
+		"codemode/run/broker_picture_linux.go:dropPictures",          // host: lists the session's own pictures folder (names only), to keep the newest
+		"codemode/run/broker_record_linux.go:ownerSpec",              // host: /proc/self/stat of this process, for the recorder's --owner start time
+		"codemode/run/results_linux.go:AppendJournal",                // host: the caller's own usage journal, O_APPEND|O_NOFOLLOW 0600
+		"cmd/frostline-core/blob_assemble.go:need",                   // host: the core-owned member blob store
+		"cmd/frostline-core/blob_assemble.go:pinInputs",              // host: the core-owned member blob store
+		"cmd/frostline-core/blob_assemble.go:admitAssembly",          // host: the core-owned member blob store
+		"cmd/frostline-core/blob_assemble.go:createLocked",           // host: creates and flocks the assembly file under the cache lock
+		"cli/serve/tokens.go:open",                                   // host: the member's own private token directory and database, checked private before every use
+		"cli/serve/tokens.go:createPrivate",                          // host: makes the member's database 0600 before SQLite sees it
+		"cli/serve/tokens.go:privateSidecars",                        // host: the database's write-ahead files, checked private
+		"cli/serve/tokens_legacy.go:importLegacyTokens",              // host: an older kit's tokens.json, imported once under the directory lock
+		"cli/serve/tokens_legacy.go:readLegacyTokens",                // host: the same file, opened without following a link, checked private
+		"cli/serve/audit.go:open",                                    // host: the member's own append-only audit log, checked private after opening
+		"cli/rn/command.go:spawnSession",                             // host: the caller's own RN keeper log, O_NOFOLLOW
+		"cli/rn/config.go:readConfigFile",                            // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
+		"cli/rn/files.go:readPrivate",                                // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/files.go:writePrivateText",                           // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/proxy_files.go:openPrivate",                          // host: the caller's own front files, O_NOFOLLOW, regular, owned, one link
+		"cli/rn/proxy_peer_linux.go:procRead",                        // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
+		"cli/rn/proxy_peer_linux.go:procList",                        // host: /proc and /proc/PID/fd listings of the caller's machine
+		"cli/rn/proxy_peer_linux.go:procLink",                        // host: /proc/PID/fd links of the caller's machine
+		"cli/rn/push_host.go:hostOpen",                               // host: the caller's own project, release build, export, cache and lock files
+		"cli/rn/push_host.go:hostOpenRoot",                           // host: the folder Expo Go is unpacked in, which nothing in it leaves
+		"cli/rn/push_host.go:hostReadFile",                           // host: as hostOpen
+		"cli/rn/push_host.go:hostReadDir",                            // host: as hostOpen
+		"cli/rn/push_host.go:hostReadlink",                           // host: link targets in the caller's own release build and its copy
+		"cli/rn/push_host.go:hostGlob",                               // host: as hostOpen
+		"cli/rn/push_host.go:hostWalk",                               // host: as hostOpen
+		"cli/rn/session.go:lockSession",                              // host: the caller's own RN session lock, O_NOFOLLOW
+		"cli/rn/runs.go:runFolders",                                  // host: the caller's own RN state folder, its run-* folders
+		"cli/rn/session.go:launch",                                   // host: the caller's own RN forward log, O_NOFOLLOW
+		"cli/lforward/files.go:readPrivate",                          // host: the client's own private forward file
+		"cli/lforward/files.go:writePrivate",                         // host: the client's own private forward file
+		"cli/lforward/files.go:listNames",                            // host: the client's own private forward file
+		"cli/lforward/files.go:AcquireLock",                          // host: the client's own private forward file
+		"cli/lforward/files.go:LockHeld",                             // host: the client's own private forward file
+		"cli/lforward/files.go:awaitLockFree",                        // host: the client's own private forward file
+		"cli/lforward/files.go:OpenLog",                              // host: the client's own private forward file
+		"cli/lforward/owner_linux.go:readTCPRows",                    // host: the caller's own view of /proc/net/tcp
+		"cli/lforward/owner_linux.go:dockerPublishes",                // host: /proc command lines of the caller's machine, for root's docker-proxy
+		"cli/serve/lock.go:lockState",                                // host: the member's own private serve lock, and the pid in it
+		"cli/serve/forwardbroker.go:peerCgroup",                      // host: /proc cgroup of the connected peer (the member's serve unit)
+		"cli/servebox/team.go:adminFile",                             // host: a root-written setting (team.json, serve-listen), checked root-owned after opening
+		"cli/serve/journal.go:OpenJournal",                           // host: the member's own upload journal, checked private after opening
+		"cli/serve/journal.go:compact",                               // host: the same file, reopened after its rewrite
+		"cli/remote/update.go:lockBeside",                            // host: the lock file beside the caller's own executable
+		"cli/remote/update.go:hashFile",                              // host: the caller's own executable and its kept previous copy
+		"cli/remote/update.go:copyFile",                              // host: the caller's own executable, copied to keep it for rollback
+		"cli/serve/clientkit.go:LoadKit",                             // host: the kit's own installer script
+		"cli/serve/clientkit.go:Open",                                // host: the kit's own client build, checked against its pin before it is sent
+		"cli/remote/caller.go:SelfBuild",                             // host: the caller's own executable, hashed to name this build to the box
+		"cli/remote/context.go:OpenStore",                            // host: the caller's own private contexts directory
+		"cli/remote/ssh.go:canAsk",                                   // host: the caller's own terminal, to know whether ssh may ask
+		"cli/remote/context.go:List",                                 // host: the caller's own private contexts directory
+		"cmd/treecensus/main.go:run",                                 // host: an offline tool reading the recorded tree files the operator names, never a live guest path
+		"cmd/schemagen/main.go:emit",                                 // host: the generator reads its own source tree
+		"cmd/schemagen/main.go:renderCodeMode",                       // host: the generator reads its own source tree
+		"cmd/schemagen/main.go:run",                                  // host: the generator reads its own source tree
+		"cli/rn/proxy_peer.go:CgroupPath",                            // host: the cgroup v2 tree's folder names and inodes, to find a loopback peer socket's cgroup
+		"cli/serve/builds.go:LoadBuilds",                             // host: the kit's own client-build pin files
+		"cli/serve/mcpreap.go:readProc",                              // host: procfs of the box's processes, to find an MCP session's own
+		"cli/serve/mcpreap.go:find",                                  // host: the same, the list of processes
+		"cli/serve/mcpreap.go:realUID",                               // host: the same, a process's account
+		"cli/devicehub/shared.go:SharedBox",                          // host: /etc/passwd, a fixed path, to count the accounts people log in to
+		"cli/devicehub/token.go:readToken",                           // host: the device hub's own token, in this account's 0700 config folder, lstat-checked (regular, ours, 0600)
+		"cli/serve/mcpreap.go:EndAccount":                            // host: /proc/PID/exe of a removed member's processes
 		return true
 	default:
 		return false

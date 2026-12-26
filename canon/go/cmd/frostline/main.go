@@ -102,6 +102,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if code, handled := each.Front(ctx, argv, app.stdin, app.stdout, app.tty.Stdout, app.getenv); handled {
 		return code
 	}
+	if code, handled := app.reviewJob(ctx, argv); handled {
+		return code
+	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {
 		argv = argv[2:]
@@ -224,6 +227,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	origin := callOrigin(app.lookupEnv)
 	if !dispatchOnly {
+		if code, handled := app.routeReview(ctx, tokens, jsonMode, contextName); handled {
+			return code
+		}
 		app.shell = agentshell.Of(ctx, &agentshell.Command{Name: command, Origin: origin, Getenv: app.getenv, Client: &app.client,
 			Remote: func() bool { return app.remote != nil || app.contextChosen(contextName) }})
 		if device == "" && !solo {

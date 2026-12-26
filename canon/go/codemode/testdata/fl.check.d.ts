@@ -444,3 +444,14 @@ declare const console: { log(...values: unknown[]): void; info(...values: unknow
 declare function print(...values: unknown[]): void;
 declare function setTimeout(...values: unknown[]): never;
 declare function setInterval(...values: unknown[]): never;
+
+/** One thing that differs. group surprise: nobody asked for it. pictures: files on the box, the old side first. */
+interface FrostlineReviewDifference { id: string; kind: "text" | "look" | "size" | "gone" | "new" | "moved" | "timing" | "area" | "stopped" | "crash" | "error" | "noeffect" | "slower" | "flash"; what: string; says: string; was?: string; now?: string; screen: string; rounds?: string[]; place?: number[]; pictures: string[] }
+interface FrostlineReview extends FrostlineResult { name: string; says: string; surprises: FrostlineReviewDifference[]; asked: FrostlineReviewDifference[]; moved: string[]; unchanged: string[]; motions: string[]; times: string[]; not_looked: string[]; unsure?: string[]; stopped?: { side: "before" | "after"; step: string; why: "crash" | "error" | "step"; says: string; on_screen: string[] }; same_build?: boolean; before: { named: string; app: string }; after: { named: string; app: string }; device: string; kit: string; proof: string; recordings: number; folder: string }
+type FrostlineReviewRecording = string | FrostlineArtifact | FrostlineRecord;
+declare const review: {
+  /** Sorts what differs between two sides you recorded with d.record({ layers: true, keep: true, during }): each one recording, or one per step in the same order. meant names what you changed, as it is on the screen: a change of it is under asked, every other one is a surprise. */
+  compare(before: FrostlineReviewRecording | readonly FrostlineReviewRecording[], after: FrostlineReviewRecording | readonly FrostlineReviewRecording[], options?: { meant?: readonly string[]; name?: string; image?: boolean }): FrostlineReview;
+  /** Plays the same steps on two of your builds (names from d.app.list(), or paths on the box), each twice and once frame by frame, on a phone of its own, and sorts what differs: text, look, spacing, what is gone or new, motion, a crash, an error, a tap without effect, a slower page. steps is sent as its source text: it sees d and the globals, never this script's variables, and it neither starts nor stops the app. It takes one to several minutes. When the script's time ends first it throws code running and the review goes on: the same call in the next script picks it up. dark and largeText look once more that way; motion: false leaves out the plays frame by frame and is quicker; image attaches the pictures of the first surprise. */
+  flow(name: string, options: { before: string; after: string; meant?: readonly string[]; dark?: boolean; largeText?: boolean; motion?: boolean; times?: number; wait?: number; image?: boolean }, steps: (d: FrostlineDevice) => unknown): FrostlineReview;
+};

@@ -8,6 +8,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/compare"
+	"frostline/cli/reviewflow"
 	"frostline/cli/rn"
 	"frostline/schema"
 )
@@ -65,7 +66,7 @@ var (
 	}
 )
 
-// Front is the page the front writes by hand for login, connect, context, compare, agent-device, appium, view, rn, mcp,
+// Front is the page the front writes by hand for login, connect, context, compare, review, agent-device, appium, view, rn, mcp,
 // serve, token and team; nil for any other name.
 func Front(name string) *argparse.Page {
 	switch name {
@@ -77,6 +78,8 @@ func Front(name string) *argparse.Page {
 		return &ConnectPage
 	case "compare":
 		return &compare.HelpPage
+	case "review":
+		return &reviewflow.HelpPage
 	case "agent-device":
 		return &AgentDevicePage
 	case "appium":

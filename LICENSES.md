@@ -25,7 +25,9 @@ clearance yet (see NOTICE in the source repository).
      test fixtures that WebKit's ANGLE (BSD-3-Clause) generated: runtime/indium-metal/msl/tests/angle-*.metal;
      Frostline files that their header marks with a permissive licence: 0BSD in runtime/indium-metal/msl,
      runtime/indium-metal/census, runtime/indium-metal/lab and canon/darling/tests;
-     MIT in canon/valtools/lab3-v58/fixture; CC0 for the content in canon/stack/scoreboard/fixtures.
+     MIT in canon/valtools/lab3-v58/fixture; CC0 for the content in canon/stack/scoreboard/fixtures;
+     what came from the project's own flow-review (MIT, Copyright (c) 2026 the flow-review authors; the text of that licence
+     is in THIRD-PARTY-NOTICES): canon/go/cli/reviewflow/wrapper.js and the rules for comparing in canon/go/review.
 
 2. The Darling fork (the "core")
    A Frostline kit runs a modified Darling (https://www.darlinghq.org, upstream kkHAIKE/darling commit b91f0948, the base
