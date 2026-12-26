@@ -369,6 +369,9 @@ def _view_host_path(view, guest):
             if not p.is_symlink():
                 break
             t = os.readlink(p)
+            through = Path(os.path.normpath(p.parent / t)).parent
+            if through.parent == Path(view) / '.d':   # an escape through a folder link of the view (resource_view.FOLDERS)
+                t = os.readlink(through) + '/' + os.path.basename(t)
             if t.startswith('/Volumes/SystemRoot/'):
                 p = Path(t[len('/Volumes/SystemRoot'):])
             elif t.startswith('/'):
