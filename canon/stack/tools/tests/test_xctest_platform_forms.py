@@ -37,6 +37,12 @@ class PlatformForms(unittest.TestCase):
         self.assertEqual(found['_root'], str(self.dev))
         self.assertEqual(len([k for k in found if k != '_root']), 1)
 
+    def test_a_folder_the_service_user_cannot_read_names_the_copy(self) -> None:
+        closed = str(self.t / 'My Xcode.app')
+        with self.assertRaises(SystemExit) as e:   # a path that is not there is not readable either
+            D.xctest_platform_files(closed, {'entries': []})
+        self.assertIn(f"cp -r '{closed}' /var/tmp/", str(e.exception))
+
     def test_a_folder_without_the_platform_names_what_is_missing(self):
         empty = self.t / 'NotXcode.app'
         (empty / 'Contents/Developer').mkdir(parents=True)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"frostline/ports/fake"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -307,6 +308,53 @@ func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
 	if obj["ok"] != false || obj["error"] != "test-failed" || obj["failed"] != 1.0 || obj["failed_test"] != "DemoUITests/testLogin" ||
 		obj["message"] != "Tap Login: /src/DemoUITests.swift:42: XCTAssertTrue failed" || obj["evidence"] != "/ev/summary.json" {
 		t.Fatalf("answer %v", obj)
+	}
+}
+
+// The runner's remark on the products (a line that the .xctestrun lacked) reaches the caller, whatever the run's end.
+func TestTheRunnersNoteIsInTheAnswer(t *testing.T) {
+	t.Parallel()
+	const note = "the .xctestrun does not load XCTest into the app of DemoTests"
+	for name, tc := range map[string]struct {
+		note    string
+		more    map[string]any
+		message string
+		code    int
+	}{
+		"passed":              {note: note},
+		"no test ran":         {note: note, more: map[string]any{"run": 0, "passed": 0, "stops": []string{"bound"}}, code: 1, message: "test runner: no tests ran (bound)"},
+		"passed, no note":     {},
+		"no test ran, silent": {more: map[string]any{"run": 0, "passed": 0, "stops": []string{"bound"}}, code: 1, message: "test runner: no tests ran (bound)"},
+	} {
+		s := newTestStage(t)
+		doc := passing()
+		doc["note"] = tc.note
+		maps.Copy(doc, tc.more)
+		s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+			summaryOf(t, in, doc)
+			return ports.StopAnswer{}, nil
+		}
+		c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun"}`, newArtifacts())
+		reply, err := s.handle.Handle(t.Context(), c)
+		if err != nil || reply.Code != tc.code {
+			t.Fatalf("%s: reply %+v, %v", name, reply, err)
+		}
+		obj := answerOf(t, out)
+		said, there := obj["note"]
+		if there != (tc.note != "") || there && said != tc.note {
+			t.Errorf("%s: note %v", name, said)
+		}
+		if tc.message != "" && obj["message"] != tc.message {
+			t.Errorf("%s: message %v", name, obj["message"])
+		}
+		c, out, errOut := s.request(t, `{"target":"/p/Demo.xctestrun"}`, newArtifacts())
+		c.Output = wire.OutputHuman
+		if _, err = s.handle.Handle(t.Context(), c); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if shown := out.String() + errOut.String(); strings.Contains(shown, "  Note: "+note+".\n") != (tc.note != "") {
+			t.Errorf("%s: a person reads %q", name, shown)
+		}
 	}
 }
 

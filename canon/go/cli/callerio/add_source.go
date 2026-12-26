@@ -83,7 +83,7 @@ func refuseMissing(args schema.RawArgs) error {
 			// `frostline app list` prints this path, which the caller cannot read: another account's folder on a team box, a path of
 			// the device namespace on a one-person box.
 			name := strings.TrimSuffix(filepath.Base(absolute), ".app")
-			return &InputRefusal{Message: source + " is in the app registry: an added app needs no add. Launch it by name: `frostline up " + name + "` (frostline app list)"}
+			return &InputRefusal{Message: source + " is in the app registry: an added app needs no add. Launch it by name: `frostline up " + lifecycle.ShellQuote(name) + "` (frostline app list)"}
 		}
 		if errors.Is(err, os.ErrNotExist) {
 			return &InputRefusal{Message: "no file or folder at " + source}

@@ -198,6 +198,14 @@ class Diff(unittest.TestCase):
         self.assertIn('\\<img', md)   # a backslash-escaped < is shown, never parsed as a tag
         self.assertIn('@&#8203;someone', md)
 
+    def test_the_markdown_follows_the_actions_one_rule(self):
+        import subprocess
+        rule = Path(__file__).resolve().parents[2] / 'canon/ci/action/md.sh'
+        for typed in ('Order #1', 'GH-1 gh-x', 'from $5 to $6', '$$x$$', '\\$x$ \\#2', '@a <b> [x](y) | `c`', 'a\tb'):
+            with self.subTest(typed):
+                said = subprocess.run(['bash', '-c', '. "$1"; md_text "$2"', 'md', str(rule), typed], text=True, capture_output=True, check=True).stdout
+                self.assertEqual(D.md(typed), said)
+
     def test_a_crawled_map_is_a_state_set_too(self):
         # the seam: a map folder of nodes keyed by tree hash and edges of recorded inputs, against a flow bundle
         m = self.root / 'map'

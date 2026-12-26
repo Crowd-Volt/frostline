@@ -163,13 +163,14 @@ func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
 }
 
 // checkSpace is called under the admission mutex shared by uploads and takes. savedData adds the account's saved app data,
-// for the call that writes into it (push-file): apps save without asking this budget, so counting it against every call only
-// locked a long-used account out of `add` and `test` while bounding nothing. The free-space floor below counts it always.
+// for the call that writes into it (push-file): apps save without asking this budget, so counting it always only locked a
+// long-used account out of `add` and `test`. The free-space floor counts it.
 func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, uid uint32,
 	block uint64, reserve archiveUsage, savedData bool) error {
 	uidBytes, boxBytes := b.byteLimits()
 	limits := &room.Limits{Floor: room.Usage{Bytes: archiveDiskFloor, Inodes: archiveInodeFloor},
-		UID: room.Usage{Bytes: uidBytes, Inodes: archiveUIDInodes}, Box: room.Usage{Bytes: boxBytes, Inodes: archiveBoxInodes}}
+		UID: room.Usage{Bytes: uidBytes, Inodes: archiveUIDInodes}, Box: room.Usage{Bytes: boxBytes, Inodes: archiveBoxInodes},
+		Team: b.probe == nil && hostfacts.TeamBox()}
 	saved := func() []room.SavedStore { return hostfacts.SavedStores(filepath.Join(state, "appdata"), account) }
 	apps, total, err := installedUsage(ctx, &b.apps, filepath.Join(state, "apps"), account, block, boxBytes)
 	if errors.Is(err, errArchiveSpace) {

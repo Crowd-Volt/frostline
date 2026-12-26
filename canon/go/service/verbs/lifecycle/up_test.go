@@ -135,12 +135,12 @@ func TestUpLinesSayTheLifeOfASlowedClock(t *testing.T) {
 	t.Parallel()
 	o := map[string]any{"app": map[string]any{"display": "Settings"}, "boot": map[string]any{"first_frame": 5.0},
 		"lifetime": map[string]any{"time_scale": 6.0, "host_minutes": 240.0, "app_minutes": 40.0}}
-	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n")
+	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n")
 	if !strings.Contains(text, "Lives       240 host min = 40 app min at --time-scale 6") || !strings.Contains(text, "Settings is on screen") {
 		t.Fatal(text)
 	}
 	o["lifetime"] = map[string]any{"time_scale": 1.0}
-	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n"), "Lives") {
+	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n"), "Lives") {
 		t.Fatal("a plain clock has no Lives line")
 	}
 }

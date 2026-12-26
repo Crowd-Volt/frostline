@@ -3,6 +3,7 @@ package journal_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -142,6 +143,68 @@ func TestDurableReceiptWriteFailureDoesNotReplay(t *testing.T) {
 	_, err = execute(t.Context(), c, command())
 	if again := commandError(t, err); again != first || len(device.Injections()) != 1 {
 		t.Fatalf("retry %v, %d injections", again, len(device.Injections()))
+	}
+}
+
+// damagedStore holds one record that does not decode, as the SQLite store answers for it.
+type damagedStore struct{ *fake.Store }
+
+func (s damagedStore) damaged() error {
+	return fmt.Errorf("%w: %w", ports.ErrJournalUnavailable, &ports.DamagedRecord{Key: key(), Err: errors.New("payload: not json")})
+}
+
+func (s damagedStore) CompareAndSwapOperation(ctx context.Context, expected, replacement request.State) (bool, error) {
+	if op := request.OperationOf(replacement); ports.KeyOf(&op) == key() {
+		return false, s.damaged()
+	}
+	return s.Store.CompareAndSwapOperation(ctx, expected, replacement)
+}
+
+func (s damagedStore) FindOperation(context.Context, model.Owner, model.RequestID, model.DeviceID) (request.State, bool, error) {
+	return nil, false, s.damaged()
+}
+
+// repeatedStore has the record already, and it is damaged by the time it is read for the answer.
+type repeatedStore struct{ damagedStore }
+
+func (repeatedStore) CompareAndSwapOperation(context.Context, request.State, request.State) (bool, error) {
+	return false, nil
+}
+
+func (s repeatedStore) Operation(context.Context, ports.OperationKey) (request.State, bool, error) {
+	return nil, false, s.damaged()
+}
+
+// The caller whose record is damaged is told which record it is and what to do. Nothing is sent, and other requests go on.
+func TestADamagedRecordIsNamedToItsCaller(t *testing.T) {
+	clock := fake.NewClock(100)
+	store := damagedStore{fake.NewStore(0)}
+	receipt := domaintest.Receipt()
+	receipt.RequestID = "other"
+	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
+	c := newContext(t, store, device, clock, model.ModeControl)
+	want := model.Fail(model.CodeOutcomeUnknown, model.StagePlan, model.EffectUnknown,
+		"the record of request request (device d1, launch 3) is damaged: whether it was sent before is unknown, and nothing was sent now; "+
+			"look at the screen, then run the command again")
+	_, err := execute(t.Context(), c, command())
+	if got := commandError(t, err); got != want {
+		t.Errorf("sending: %v", got)
+	}
+	_, _, err = c.Journal.LookupID(t.Context(), "owner", "request", "d1")
+	if got := commandError(t, err); got != want {
+		t.Errorf("looking it up: %v", got)
+	}
+	_, err = execute(t.Context(), newContext(t, repeatedStore{store}, device, clock, model.ModeControl), command())
+	if got := commandError(t, err); got != want {
+		t.Errorf("a repeat: %v", got)
+	}
+	if n := len(device.Injections()); n != 0 {
+		t.Fatalf("%d injections", n)
+	}
+	other := command()
+	other.RequestID = "other"
+	if _, err := execute(t.Context(), c, other); err != nil {
+		t.Fatalf("another request: %v", err)
 	}
 }
 
