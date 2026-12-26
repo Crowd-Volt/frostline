@@ -142,6 +142,51 @@ class ViewsGC(unittest.TestCase):
         self.age(self.keys["2"], 7)
         self.assertEqual(self.verdicts()["2"][0], "remove")
 
+    def leave_aside(self, key: str) -> Path:
+        held = (self.root / key / "record.json").stat()
+        note = self.root / f".aside-{key}.json"
+        record = [held.st_ino, held.st_size, held.st_mtime_ns]
+        note.write_text(json.dumps({"record": record, "at": 1.0}))
+        return note
+
+    def test_what_stood_in_for_a_wrong_view_goes_when_that_one_is_right_again(
+        self,
+    ) -> None:
+        first, other = self.keys["4"], "5" * 64
+        view = mkview(self.root, other, NEW, self.now - 2 * DAY)
+        doc = json.loads((view / "donor.json").read_text())
+        doc["key"]["instead_of"] = first
+        (view / "donor.json").write_text(json.dumps(doc))
+        self.age(other, 2)
+        note = self.leave_aside(first)
+        self.assertEqual([r["view"] for r in FV.left_aside(self.root)], [first])
+        self.assertEqual(self.verdicts()["5"], ("keep", "an installed kit uses it"))
+        note.unlink()  # a launch looked at it again and found it right
+        verdict = self.verdicts()
+        self.assertEqual(verdict["5"][0], "remove")
+        self.assertEqual(verdict["4"][0], "keep")
+        self.assertEqual(verdict["3"][0], "keep")  # nor does it take the place of the donor
+        os.rename(self.root / first, self.root.parent / "gone")  # root removed the wrong one
+        self.assertEqual(self.verdicts()["5"], ("keep", "an installed kit uses it"))
+
+    def test_a_note_goes_when_its_view_is_another_one(self) -> None:
+        note = self.leave_aside(self.keys["4"])
+        void = self.root / f".aside-{'9' * 64}.json"
+        void.write_text("{}")
+        half = self.root / f".aside-{'9' * 64}.json.0123abcd"
+        half.write_text("{")
+        fresh = self.root / f".aside-{'8' * 64}.json"
+        fresh.write_text("{}")
+        for p in (note, void, half):
+            os.utime(p, (self.now - DAY, self.now - DAY))
+        FV.gc(self.root, {NEW: None}, dry_run=True)
+        self.assertTrue(void.exists())
+        FV.gc(self.root, {NEW: None})
+        self.assertEqual(
+            sorted(p.name for p in self.root.glob(".aside-*")),
+            sorted([note.name, fresh.name]),
+        )
+
     def test_gc_removes_without_chmod_on_files(self) -> None:
         before = os.stat(self.sealed)
         out = FV.gc(self.root, {NEW: None})

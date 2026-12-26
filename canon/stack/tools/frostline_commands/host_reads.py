@@ -432,6 +432,17 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
             r.update(ok=False, status="fail")
         elif r["status"] == "ok":
             r["status"] = "warn"
+    if aside := host._views_left_aside():
+        r["checks"].append(
+            {
+                "name": "stored copies of iOS",
+                "status": "warn",
+                "saw": aside["note"],
+                "fix": ERR.in_a_line(ERR.settled(dict(aside))),
+            }
+        )
+        if r["status"] == "ok":
+            r["status"] = "warn"
     try:  # raw frames a killed native take left behind
         o = host.native_raw_orphans()
         if o["count"]:

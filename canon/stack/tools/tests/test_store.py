@@ -868,13 +868,17 @@ class PruneViews(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def prune(self, dry_run: bool = False) -> dict[str, Any]:
+    def prune(
+        self, dry_run: bool = False, pinned: frozenset[str] = frozenset()
+    ) -> dict[str, Any]:
         fd = os.open(self.stage, S.DIRFLAGS)
         try:
             sources = S.kit_view_sources(
                 self.d / "frostline", self.kits, self.store / "machine.json"
             )
-            out = S.prune_views(self.store, self.uid, self.state, sources, fd, dry_run)
+            out = S.prune_views(
+                self.store, self.uid, self.state, sources, fd, dry_run, pinned
+            )
             assert out is not None
             return out
         finally:
@@ -897,6 +901,122 @@ class PruneViews(unittest.TestCase):
         self.assertEqual(list(self.stage.iterdir()), [])
         self.assertEqual(out["kept"][self.key["prev"]], "an installed kit uses it")
         self.assertGreater(out["bytes"], 0)
+
+    def leave_aside(self, kit: str, identity: str | None = "as built") -> Path:
+        """the account's note about its view, whose record names IDENTITY"""
+        record = self.own / self.key[kit] / "record.json"
+        record.write_text(json.dumps({"identity": identity}))
+        held = record.stat()
+        note = self.points / f".aside-{self.key[kit]}.json"
+        note.write_text(
+            json.dumps({"record": [held.st_ino, held.st_size, held.st_mtime_ns]})
+        )
+        return note
+
+    def test_a_view_that_root_finds_wrong_too_goes_and_no_other(self) -> None:
+        """An account that may not remove a wrong view of its own leaves a note. The note asks for a look; root's own look decides"""
+        looked: list[str] = []
+
+        def tree_identity(view: Path) -> tuple[str, int]:
+            looked.append(view.name)
+            return ("as built", 1) if view.name == self.key["prev"] else ("changed", 1)
+
+        with mock.patch.object(S, "tree_identity", tree_identity):
+            self.leave_aside("prev")  # right, whatever the account says
+            self.leave_aside("new")
+            wrong = str(self.own / self.key["new"] / "runtime-resources")
+            self.mounts = [("9", wrong, "/state/dn-0123abcd/p/runtime-resources")]
+            self.assertEqual(self.prune()["removed"], self.keys("gone", "gone2"))
+            self.assertEqual(looked, [self.key["prev"]])  # a mounted one stays
+            self.mounts = []
+            self.assertEqual(self.prune(dry_run=True)["removed"], self.keys("new"))
+            self.assertTrue((self.own / self.key["new"]).is_dir())
+            out = self.prune()
+        self.assertEqual(out["removed"], self.keys("new"))
+        self.assertGreater(out["bytes"], 0)
+        self.assertEqual([p.name for p in self.own.iterdir()], self.keys("prev"))
+        self.assertFalse((self.points / self.key["new"]).exists())
+
+    def test_a_wrong_view_goes_though_a_cache_was_built_against_it(self) -> None:
+        """no start takes it any more, so that cache is no reason to keep it"""
+        self.leave_aside("new")
+        pinned = frozenset(self.keys("new", "gone"))
+        with mock.patch.object(S, "tree_identity", lambda view: ("changed", 1)):
+            out = self.prune(pinned=pinned)
+        self.assertEqual(out["removed"], self.keys("new", "gone2"))
+        self.assertEqual(
+            out["kept"][self.key["gone"]],
+            "a published shared cache was built against it",
+        )
+
+    def test_what_stood_in_stays_when_the_wrong_one_is_gone(self) -> None:
+        donor = {"view_source": self.source["new"], "instead_of": "9" * 64}
+        (self.own / self.key["prev"] / "donor.json").write_text(
+            json.dumps({"key": donor})
+        )
+        out = self.prune()
+        self.assertEqual(out["kept"][self.key["prev"]], "an installed kit uses it")
+
+    def test_a_note_about_another_record_or_none_asks_for_nothing(self) -> None:
+        def never(view: Path) -> tuple[str, int]:
+            raise AssertionError(f"root looked at {view}")
+
+        with mock.patch.object(S, "tree_identity", never):
+            self.leave_aside("new").write_text("not json")
+            self.leave_aside("prev")
+            record = self.own / self.key["prev"] / "record.json"
+            record.write_text('{"identity": "made again"}')
+            self.assertEqual(self.prune()["removed"], self.keys("gone", "gone2"))
+        self.leave_aside("prev", identity=None)  # nothing to compare with
+        with mock.patch.object(S, "tree_identity", lambda view: ("x", 1)):
+            self.assertEqual(self.prune()["removed"], [])
+        self.leave_aside("prev")
+        with mock.patch.object(S, "tree_identity", lambda view: (None, 0)):
+            self.assertEqual(self.prune()["removed"], [])
+
+    def test_what_stood_in_for_a_wrong_view_goes_when_that_one_is_right_again(
+        self,
+    ) -> None:
+        donor = {"view_source": self.source["new"], "instead_of": self.key["new"]}
+        (self.own / self.key["prev"] / "donor.json").write_text(
+            json.dumps({"key": donor})
+        )
+        note = self.leave_aside("new")
+        self.mounts = [
+            (
+                "9",
+                str(self.own / self.key["new"] / "runtime-resources"),
+                "/state/dn-0123abcd/p/runtime-resources",
+            )
+        ]
+        out = self.prune()
+        self.assertEqual(out["kept"][self.key["prev"]], "an installed kit uses it")
+        note.unlink()
+        self.assertEqual(self.prune()["removed"], self.keys("prev"))
+
+    def test_the_launch_and_root_read_a_note_the_same_way(self) -> None:
+        source = TOOLS.parents[2] / "runtime/ui-runtime-inputs/view_cache.py"
+        module = importlib.util.spec_from_file_location("view_cache_t", source)
+        assert module is not None and module.loader is not None
+        launch: Any = importlib.util.module_from_spec(module)
+        module.loader.exec_module(launch)
+        name, views = self.key["new"], self.own
+        record = views / name / "record.json"
+        record.write_text('{"identity": "as built"}')
+        launch._leave_aside(
+            views / name,
+            launch._record_stamp(views / name),
+            "as built",
+            "other",
+            "EBUSY",
+        )
+        fd = os.open(views, S.DIRFLAGS)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(S.aside_now(fd, fd, name), launch._aside(views, name))
+        self.assertIsNotNone(launch._aside(views, name))
+        record.write_text('{"identity": "made again"}')
+        self.assertIsNone(launch._aside(views, name))
+        self.assertIsNone(S.aside_now(fd, fd, name))
 
     def test_a_view_a_launch_mounted_stays_but_the_publish_mount_keeps_nothing(
         self,

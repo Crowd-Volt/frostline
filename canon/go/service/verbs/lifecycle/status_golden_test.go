@@ -19,7 +19,7 @@ import (
 // owns (`_runtime state` supplies them): a Python key outside both these and the Go answer fails the test.
 var pendingKeys = []string{ //nolint:gochecknoglobals // a test table
 	"config", "forwards", "forwards_ended", "forwards_note", "runtime_base", "runtime_base_in_use",
-	"url_schemes", "fixture_routes", "shared_cache", "background", "orphaned_raw", "progress", "app_pid", "app_alive",
+	"url_schemes", "fixture_routes", "shared_cache", "background", "orphaned_raw", "stored_views", "progress", "app_pid", "app_alive",
 	"app_cpus", "frame_budget", "app_gone", "app_exit", "server_died", "next", "exec_host", "dev",
 }
 

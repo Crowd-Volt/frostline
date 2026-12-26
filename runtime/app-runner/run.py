@@ -9675,6 +9675,7 @@ def main(config=DEFAULT_CONFIG):
                     'manifest:' + runtime['manifest_sha256'],
                     (locals().get('base_layer_cache_info') or {}).get('key'),
                     (record.get('runtime_additions') or {}).get('receipt_sha256'), prefix)
+                view_key, key_doc, views_aside = view_cache.passing(args.verdict_cache.parent, view_key, key_doc)
                 # lab 2 C19: the LaunchServices content key of this view: what lsd's scan sees (runtime and additions content, the
                 # namespace, the bundle-skeleton rule), not the view's code identity (resource_view.py, flags unrelated to bundles), so a
                 # provider or core change keeps the seeded store (MEASURED turn 5: every core or view-source change reseeded, 6-8 min).
@@ -9687,7 +9688,8 @@ def main(config=DEFAULT_CONFIG):
                     record['resource_view'], record['view_cache'] = view_cache.install(
                         resource_view, install_args, prefix, args.verdict_cache.parent, view_key, key_doc,
                         _VERDICTS.tree_identity, revoke=revoke,
-                        reuse=fl_switch('FROSTLINE_VIEW_REUSE', '1') != '0', read_only=overlay_doc is not None, channel=view_channel)   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
+                        reuse=fl_switch('FROSTLINE_VIEW_REUSE', '1') != '0', read_only=overlay_doc is not None, channel=view_channel,
+                        aside=views_aside)   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
                 except (OSError, subprocess.SubprocessError, AssertionError) as error:
                     record['view_cache'] = {'key': view_key, 'state': 'fallback', 'error': repr(error)}
                     target = Path(prefix) / 'runtime-resources'

@@ -303,6 +303,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
   framework executables that carry app extensions are copies. Setup, `update` and the daily cleanup remove old views
   in the account's state. The ones already published to the shared store go at an update, or with `frostline gc --yes`,
   once no installed kit can use them; releases up to 0.3.0 kept most of them. `frostline gc --dry-run` shows what can go.
+- When a device ends because the files of its view are no longer those that were stored, the next `up` takes another view, and
+  `frostline status` and `frostline doctor` name the wrong one, which `frostline gc --yes` removes.
 - A kit change also leaves a published shared cache (about 3 GB) in the shared store. `update` removes the ones no installed
   kit or running device uses (the rollback kit's stays), and so does `frostline gc --yes` for your own. Releases up to
   4.38.12 never removed them.
