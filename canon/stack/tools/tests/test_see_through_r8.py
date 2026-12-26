@@ -5,6 +5,7 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
 import argparse
+import inspect
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+from _run_gc import run_gc
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -34,6 +36,7 @@ import frostline_gc as GC  # noqa: E402
 import frostline_human as H  # noqa: E402
 from _names import STATE_RUN_DIR
 from _scratch import run_folder_tmp  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 run_folder_tmp()  # fixtures in a device run folder: its guest files are opened beneath it
 
@@ -47,13 +50,6 @@ BITWARDEN = (
     "later line\n")
 ARGPARSE = ('usage: serve.py [-h] --build-record BUILD_RECORD --seconds {1,2,3}\n'
             'serve.py: error: argument --seconds: invalid choice: 7220 (choose from ' + ', '.join(str(i) for i in range(1, 3621)) + ', 86420)\n')
-
-
-def run_gc(args: argparse.Namespace) -> dict[str, Any]:
-    """`frostline gc` as the CLI dispatches it (specs.py: LazyHandler("host_reads", "gc"))"""
-    from frostline_commands import host_reads
-
-    return host_reads.gc(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
 
 
 class LoaderLine(unittest.TestCase):
@@ -78,6 +74,60 @@ class LoaderLine(unittest.TestCase):
             line, nxt = F.early_exit_loader_line({'app_run': d})
             self.assertIn('code signature invalid', line)
             self.assertEqual(F.early_exit_loader_line({'app_run': os.path.join(d, 'none')}), (None, None))
+
+
+class KitRow(unittest.TestCase):
+    """A check that one of the kit's own rows refuses (an iOS build whose frameworks lie only in Apple's library cache) reaches the person who typed `up`."""
+
+    def test_the_first_refusal_is_told_with_what_to_do(self) -> None:
+        line, nxt = ERR.kit_row_line('x\n[1] ' + ERR.KIT_ROW + 'iOS build T1, /a: -[A one] lies at 0x244, its row says 0x240\n' + ERR.KIT_ROW + 'later\n')
+        self.assertEqual(line, 'this kit has a wrong entry for this iOS, so it stopped before it drew anything: '
+                               'iOS build T1, /a: -[A one] lies at 0x244, its row says 0x240')
+        self.assertIn('without --runtime', str(nxt))
+        self.assertEqual((ERR.kit_row_line(BITWARDEN), ERR.kit_row_line(None)), ((None, None), (None, None)))
+
+    def test_up_says_it_in_its_own_words_and_the_loader_as_before(self) -> None:
+        up = {'ui_timeout': 300, 'loader_line': 'L', 'loader_next': 'N'}
+        self.assertEqual([ERR.no_first_ui(up, 'L'), ERR.no_first_ui(up, None)], ['no first UI: L', 'no first UI within 300 s'])
+        self.assertEqual(ERR.loader_says(up), {'why': 'kit', 'next': 'N'})
+        up['app_exited_before_ui'] = 1
+        self.assertEqual([ERR.no_first_ui(up, 'L'), ERR.no_first_ui(up, None)], ['app exited before first UI: L', 'app exited before first UI'])
+        self.assertEqual(ERR.no_first_ui(up | {'runner_error': 'R'}, 'L'), 'app exited before first UI: runner: R: L')
+        self.assertEqual(ERR.loader_says(up), {'why': 'loader', 'loader': 'L', 'next': 'N; then frostline down'})
+
+    def test_the_display_host_the_monitor_and_up_know_one_line(self) -> None:
+        root = Path(__file__).resolve().parents[4]
+        header = (root / 'runtime/arm-genuine-ca/cached_images.h').read_text()
+        self.assertEqual(header.count('fprintf(stderr, "' + ERR.KIT_ROW), 3)
+        self.assertEqual(header.count('fprintf('), 3)
+        self.assertIn(f"    b'{ERR.KIT_ROW}': 'kit-row',", (root / 'canon/stack/tools/monitor.py').read_text())
+        wait = inspect.getsource(F.cmd_supervise).split("if 'marker:kit-row' in ev:")
+        self.assertEqual((len(wait), wait[-1].split('\n')[1].strip()), (2, 'break'))   # `up` waits no longer for a picture
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'timeline.jsonl').write_text('{"event": "marker", "marker": "kit-row", "wall": 5.0}\n')
+            self.assertIn('marker:kit-row', F.timeline(Path(d)))
+            Path(d, 'stderr.log').write_text(BITWARDEN + ERR.KIT_ROW + 'iOS build T1\n')
+            self.assertIn('iOS build T1', F.early_exit_loader_line({'app_run': d}, ERR.kit_row_line)[0])
+
+    def test_the_kits_line_goes_from_the_log_to_the_answer_of_up(self) -> None:
+        self.assertIn('ui=False, ready_at=time.time(), boot=boot, **no_picture_why(s),', inspect.getsource(F.cmd_supervise))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, 'stderr.log').write_text(BITWARDEN + ERR.KIT_ROW + 'iOS build T1\n')
+            Path(d, 'result.json').write_text('{}')
+            for gone, why, words in ((None, 'kit', 'iOS build T1'), (1, 'loader', 'code signature invalid')):
+                s = {'id': 's1', 'state': 'ready', 'ui': False, 'ui_timeout': 300, 'app_run': d, 'app_exited_before_ui': gone}
+                s.update(F.no_picture_why(s))
+                self.assertIn(words, str(s['reason_ui']))
+                host = mock.Mock(Fail=F.Fail, ERR=ERR, DEVICE='d1', HUMAN=False, RUNS=Path(d))
+                host.read_session.return_value, host.own_app_run.return_value = s, d
+                carry: dict[str, Any] = dict(session='s1', run=d, budget=300, app_seconds=600, lifetime={}, free_gb=10, cache_warning=None, recipe_app=None, given={},
+                             replayed={}, t_start=100)
+                with self.assertRaises(F.Fail) as said:
+                    up_effects.finish_launch(argparse.Namespace(no_wait=False), host, carry, running=True, transient={})
+                self.assertEqual((said.exception.extra['why'], words in said.exception.message), (why, True))
+                self.assertTrue(said.exception.extra['next'].startswith(s['loader_next']))
+            Path(d, 'stderr.log').write_text('')
+            self.assertEqual(F.no_picture_why({'app_run': d, 'ui_timeout': 300}), {'reason_ui': 'no first UI within 300 s'})
 
 
 class HelperLine(unittest.TestCase):
@@ -256,7 +306,7 @@ class GcBox(unittest.TestCase):
                 self.assertIn('frostline gc --dry-run --free-to', o['next'])
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 20)]))
                 self.assertEqual([x['name'] for x in o['candidates']], ['r3', 'r2'])   # 26 GB covers the 20 asked: the two oldest
-                self.assertIn('frostline gc --free-to', o['next'])
+                self.assertIn('frostline gc --keep 0 --free-to', o['next'])
                 self.assertNotIn('warning', o)
                 o = run_gc(p.parse_args(['gc', '--keep', '0', '--free-to', str(free_gb + 500)]))
                 self.assertEqual(o['count'], 4)

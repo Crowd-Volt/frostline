@@ -142,17 +142,17 @@ def frame_of(r: dict) -> list | None:
     return None
 
 
-def controls(rows: list[dict]) -> list[dict]:
-    return [r for r in body_rows(rows) if (r.get('role') in CONTROLS or r.get('button')) and r.get('role') != FIELD]
+def controls(tree: dict) -> list[dict]:
+    return [r for r in body_rows(tree) if (r.get('role') in CONTROLS or r.get('button')) and r.get('role') != FIELD]
 
 
-def fields(rows: list[dict]) -> list[dict]:
-    return [r for r in body_rows(rows) if r.get('role') == FIELD]
+def fields(tree: dict) -> list[dict]:
+    return [r for r in body_rows(tree) if r.get('role') == FIELD]
 
 
-def find(rows: list[dict], target: dict) -> dict | None:
+def find(tree: dict, target: dict) -> dict | None:
     want = target_key(target)
-    for r in body_rows(rows):
+    for r in body_rows(tree):
         if target_key(target_of(r)) == want:
             return r
     return None
@@ -264,7 +264,7 @@ def pack(recs: list[tuple[dict, bytes]]) -> bytes:
     return bytes(out)
 
 
-def moved(a: list[dict], b: list[dict]) -> tuple[float, list[dict], list[dict]]:
+def moved(a: dict, b: dict) -> tuple[float, list[dict], list[dict]]:
     """how far a list moved between two screens (b's rows are a's moved up by dy), the rows that stayed put, and the rows that
     moved: matched by role and label, dy the median of the moves"""
     at: dict[str, list[dict]] = {}
@@ -320,7 +320,7 @@ class Crawl:
     def look(self) -> tuple[dict, str]:
         self.stats['looks'] += 1
         t = self.dev.look()
-        return t, key_of(t['rows'], self.ignore)
+        return t, key_of(t, self.ignore)
 
     def open_scene(self):
         if self.scene is not None:
@@ -355,7 +355,7 @@ class Crawl:
 
     def where(self) -> tuple[dict, str, Place | None]:
         tree, k = self.look()
-        return tree, k, self.model().locate(tree['rows'])
+        return tree, k, self.model().locate(tree)
 
     def to_rest(self, node: str) -> bool:
         """the node's list back at its top: the status bar's scroll-to-top, else drags down"""
@@ -364,8 +364,9 @@ class Crawl:
             return True
         if p is None or p.node != node:
             return False
-        self.dev.tap(self.dev_w() / 2, 12)
-        self.stats['inputs'] += 1
+        if states.status_bar(tree):     # a phone on its side has none: that point is the app's
+            self.dev.tap(self.dev_w() / 2, 12)
+            self.stats['inputs'] += 1
         for _ in range(SWEEP_MOST + 2):
             tree, k, p = self.where()
             if k == node or p is None or p.node != node:
@@ -406,7 +407,7 @@ class Crawl:
         if inp['verb'] != 'tap':
             return self.run_input(inp)
         tree, _ = self.look()
-        row = find(tree['rows'], inp['target'])
+        row = find(tree, inp['target'])
         drags = 0
         while row is None and inp.get('scroll') and drags < SWEEP_MOST:
             h = tree.get('h') or 874
@@ -414,7 +415,7 @@ class Crawl:
             self.stats['drags'] += 1
             drags += 1
             tree, _ = self.look()
-            row = find(tree['rows'], inp['target'])
+            row = find(tree, inp['target'])
         point = row['c'] if row else inp['point']
         return self.run_input({**inp, 'point': point})
 
@@ -477,13 +478,13 @@ class Crawl:
 
     # the map
     def record_node(self, tree: dict, path: list[dict], scene: bool = True) -> tuple[str, bool]:
-        k = key_of(tree['rows'], self.ignore)
+        k = key_of(tree, self.ignore)
         if k in self.nodes:
             return k, False
         self.trees[k] = tree_file(tree)
         (self.out / 'nodes' / (k + '.tree.json')).write_text(json.dumps(self.trees[k], sort_keys=True))
         node = {'key': k, 'id': k, 'tree': 'nodes/%s.tree.json' % k, 'path': path,
-                'anchor': {'labels': [states.norm_text(r.get('label') or '') for r in controls(tree['rows'])][:3]}}
+                'anchor': {'labels': [states.norm_text(r.get('label') or '') for r in controls(tree)][:3]}}
         if scene and self.scene is not None:
             recs = self.scene.catchup()
             raw = pack(recs)
@@ -496,7 +497,7 @@ class Crawl:
             if (self.out / 'nodes' / (k + '.png')).is_file():
                 node['image'] = 'nodes/%s.png' % k
         free = []
-        for r in fields(tree['rows']):
+        for r in fields(tree):
             f = {'target': target_of(r), 'c': r['c'], 'role': FIELD, 'secure': r.get('label') == SECURE_LABEL, 'live_only': True}
             free.append(f)
             self.missing.append({'what': 'free-text', 'node': k, **f})
@@ -528,7 +529,7 @@ class Crawl:
         never move, and the range. Then back to the top"""
         h, w = tree.get('h') or 874, tree.get('w') or 402
         offset, content, fixed, steps = 0.0, {}, None, []
-        for r in body_rows(tree['rows']):
+        for r in body_rows(tree):
             content[(play.row_name(r), round(r['c'][0]), round(r['c'][1]))] = r
         prev = tree
         for _ in range(SWEEP_MOST):
@@ -537,7 +538,7 @@ class Crawl:
             self.dev.drag(w / 2, h * 0.7, h * 0.7 - DRAG_PT)
             self.stats['drags'] += 1
             cur, k = self.look()
-            dy, still, went = moved(prev['rows'], cur['rows'])
+            dy, still, went = moved(prev, cur)
             if dy < 2:
                 break
             offset += dy
@@ -560,7 +561,7 @@ class Crawl:
     def candidates(self, node: str) -> list[tuple[dict, float]]:
         """what the crawl taps on a node: its controls at rest, then those its list reveals (with how far it scrolls first);
         the ones visitors tap most first (--priority), then in reading order"""
-        rest = self.trees[node]['rows']
+        rest = self.trees[node]
         out, seen = [], set()
         for r in controls(rest):
             k = target_key(target_of(r))
@@ -569,7 +570,7 @@ class Crawl:
                 out.append((r, 0.0))
         sc = self.nodes[node].get('scroll')
         h = self.trees[node].get('h') or 874
-        for r in controls((sc or {}).get('content') or []):
+        for r in controls({**rest, 'rows': (sc or {}).get('content') or []}):
             k = target_key(target_of(r))
             if k not in seen:
                 seen.add(k)
@@ -634,11 +635,11 @@ class Crawl:
             if not scroll:
                 self.to_rest(node)
             tree, _ = self.look()
-            now = find(tree['rows'], target)
+            now = find(tree, target)
             if now is None and scroll:
                 self.replay_scroll_to(tree, target)
                 tree, _ = self.look()
-                now = find(tree['rows'], target)
+                now = find(tree, target)
             if now is None:
                 continue
             inp['point'] = [round(now['c'][0], 1), round(now['c'][1], 1)]
@@ -667,7 +668,7 @@ class Crawl:
             self.dev.drag(w / 2, h * 0.7, h * 0.7 - DRAG_PT)
             self.stats['drags'] += 1
             tree, _ = self.look()
-            if find(tree['rows'], target) is not None:
+            if find(tree, target) is not None:
                 return
 
     # --from-map
@@ -706,7 +707,7 @@ class Crawl:
                     self.keep(kid, tree)
                     self.log('%s kept' % kid[:8])
                     visit(kid)
-                elif (p := self.model().locate(tree['rows'])) is None or p.node not in self.nodes:
+                elif (p := self.model().locate(tree)) is None or p.node not in self.nodes:
                     self.changed(node, kid, inp)
                 if not self.back_to_old(node):
                     self.log('lost the way back to %s' % node[:8])
@@ -723,7 +724,7 @@ class Crawl:
             return
         t, end, settled = self.replay(inp)
         tree, _ = self.look()
-        if key_of(tree['rows'], self.ignore) == kid:   # the same screen after all: kept, not crawled again
+        if key_of(tree, self.ignore) == kid:   # the same screen after all: kept, not crawled again
             self.stats['nodes_changed'] -= 1
             self.keep(kid, tree)
             return
@@ -828,10 +829,11 @@ class Crawl:
         p95 = lambda v: v[min(len(v) - 1, int(len(v) * 0.95))] if v else None   # noqa: E731
         dev, kit = self.dev.facts()
         root = self.old['root'] if self.old and self.old['root'] in self.nodes else next(iter(self.nodes))
+        bars = sorted({states.status_bar(self.trees.get(k) or {}) for k in self.nodes})   # one, but for an app that turns the screen
         m = {'format': FORMAT, 'created': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
              'app': {'name': self.a.app}, 'device': dev, 'kit': kit, 'root': root, 'from_map': self.a.from_map,
              'key': {'by': 'review/preview/states.py tree_hash(norm_rows(rows, ignore)) of the node at rest',
-                     'status_bar_pt': states.STATUS_BAR_PT, 'grid_pt': states.GRID_PT, 'ignore': self.a.ignore or []},
+                     'status_bar_pt': bars if len(bars) > 1 else bars[0], 'grid_pt': states.GRID_PT, 'ignore': self.a.ignore or []},
              'nodes': list(self.nodes.values()), 'edges': self.edges, 'missing': self.missing,
              'assets': {'count': len(assets), 'bytes': sum((self.out / 'assets' / a).stat().st_size for a in assets)},
              'crawl': {'secs': round(secs, 1), 'budget_s': self.a.budget, 'nodes': len(self.nodes), 'edges': len(self.edges),
@@ -880,10 +882,10 @@ def visit(a, model=None, dev: Cli | None = None) -> dict:
         return dev.look()
 
     def where(tree):
-        return model.locate_tree(tree) if hasattr(model, 'locate_tree') else model.locate(tree['rows'])
+        return model.locate_tree(tree) if hasattr(model, 'locate_tree') else model.locate(tree)
 
     def same(want, tree):
-        return model.same_tree(want, tree) if hasattr(model, 'same_tree') else model.same(want, tree['rows'])
+        return model.same_tree(want, tree) if hasattr(model, 'same_tree') else model.same(want, tree)
 
     for i in range(a.steps):
         tree = screen()
@@ -891,11 +893,11 @@ def visit(a, model=None, dev: Cli | None = None) -> dict:
         h, w = tree.get('h') or 874, tree.get('w') or 402
         r = rnd.random()
         rec = {'i': i, 'node': place.node if place else None, 'offset': round(place.offset, 1) if place else None}
-        cs = controls(tree['rows'])
+        cs = controls(tree)
         if a.visitor == 'random':
             kind = 'tap' if r < 0.85 and cs else 'back' if r < 0.93 else 'swipe'
         else:
-            fs = fields(tree['rows'])
+            fs = fields(tree)
             kind = ('tap' if cs else 'miss-tap') if r < 0.55 else 'drag' if r < 0.70 else 'back' if r < 0.80 else \
                 ('type' if fs else 'tap' if cs else 'miss-tap') if r < 0.90 else 'miss-tap'
         if kind == 'tap':
@@ -910,11 +912,11 @@ def visit(a, model=None, dev: Cli | None = None) -> dict:
             rec.update(target=target_of(row), role=row.get('role'))
             dev.tap(x, y)
         elif kind == 'miss-tap':
-            x, y = rnd.uniform(20, w - 20), rnd.uniform(states.STATUS_BAR_PT + 10, h - 40)
+            x, y = rnd.uniform(20, w - 20), rnd.uniform(states.status_bar(tree) + 10, h - 40)
             ans = model.tap(place, x, y)
             dev.tap(x, y)
         elif kind == 'type':
-            row = rnd.choice(fields(tree['rows']))
+            row = rnd.choice(fields(tree))
             x, y = row['c']
             ans = model.tap(place, x, y)
             dev.tap(x, y)
@@ -952,7 +954,7 @@ def visit(a, model=None, dev: Cli | None = None) -> dict:
             if same(ans.to, screen()):
                 why = 'timing'
         known = where(after) is not None
-        rec.update(kind=kind, answer=ans.kind, hit=hit, why=why, landed=key_of(after['rows'], getattr(model, 'ignore', ())), landed_known=known)
+        rec.update(kind=kind, answer=ans.kind, hit=hit, why=why, landed=key_of(after, getattr(model, 'ignore', ())), landed_known=known)
         rows_out.append(rec)
         if not known and rnd.random() < 0.5:   # a visitor who got lost goes home
             dev.relaunch()

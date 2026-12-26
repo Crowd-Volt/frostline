@@ -206,7 +206,7 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 	}
 	f.files["frostline-time-page.unsupported"] = []byte("x")
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)
-	if text(t, got["code"]) != "core-lacks-d251" || text(t, got["next"]) != "frostline update" {
+	if text(t, got["code"]) != "core-lacks-d251" || text(t, got["next"]) != "frostline update (a person decides this)" {
 		t.Errorf("a core without live time: %v", got)
 	}
 }
@@ -317,7 +317,7 @@ func TestFrameFreezeRefusals(t *testing.T) {
 			}
 		}
 	}
-	if code, got, _ := refused.serve(t, &mediaCase{}, `{"action":"freeze"}`); text(t, got["error"]) != "unsupported" || code != 12 || !strings.HasPrefix(text(t, got["next"]), "frostline update (a kit with the 4.38 core)") ||
+	if code, got, _ := refused.serve(t, &mediaCase{}, `{"action":"freeze"}`); text(t, got["error"]) != "unsupported" || code != 12 || !strings.HasPrefix(text(t, got["next"]), "frostline update (a kit with the 4.38 core; a person decides this)") ||
 		text(t, got["message"]) != "the freeze did not start: no live time page" {
 		t.Errorf("the runner refuses: %v", got)
 	}

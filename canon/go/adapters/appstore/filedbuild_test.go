@@ -21,7 +21,7 @@ func TestABuildFiledOverAnotherIsNotTheOneTheLaunchFiled(t *testing.T) {
 		if same := s.SameBuild("Demo", st); same != nil {
 			return same
 		}
-		added, err := s.Install(st, &ports.AppPlan{Via: "upload"})
+		added, err := s.Install(st, &ports.AppPlan{Sig: "tree:upload", Via: "upload"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestOneBuildFiledByTwoLaunchesIsOneBuild(t *testing.T) {
 	older := goodApp()
 	older[1].body = "older"
 	st := mustStage(t, s, tarOf(t, older))
-	if _, err := s.Install(st, &ports.AppPlan{Via: "upload"}); err != nil {
+	if _, err := s.Install(st, &ports.AppPlan{Sig: "tree:upload", Via: "upload"}); err != nil {
 		t.Fatal(err)
 	}
 	_ = st.Close()
@@ -68,11 +68,11 @@ func TestOneBuildFiledByTwoLaunchesIsOneBuild(t *testing.T) {
 	if s.SameBuild("Demo", one) != nil || s.SameBuild("Demo", two) != nil {
 		t.Fatal("the older build is not theirs")
 	}
-	first, err := s.Install(one, &ports.AppPlan{Via: "upload"})
+	first, err := s.Install(one, &ports.AppPlan{Sig: "tree:upload", Via: "upload"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.Install(two, &ports.AppPlan{Via: "upload"})
+	second, err := s.Install(two, &ports.AppPlan{Sig: "tree:upload", Via: "upload"})
 	if err != nil {
 		t.Fatal(err)
 	}

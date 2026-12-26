@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"frostline/private"
 )
 
 // Version is the wire version this build speaks. A server accepts Version and Version-1 for one release (design §9).
@@ -160,7 +162,11 @@ type Call struct {
 	Cwd           string            `json:"cwd"`
 	// Session is the agent session the call comes from (FROSTLINE_SESSION, set by the front). The service refuses a Code Mode
 	// call that reaches a device another agent session owns (service/custody.go); absent is a call of no agent session.
-	Session    string          `json:"session,omitempty"`
+	Session string `json:"session,omitempty"`
+	// DeviceKey is the key of the private devices the caller may reach (frostline up --private; the file FROSTLINE_DEVICE_KEY names,
+	// which the front reads). The service refuses a call on a private device without its key (service/custody.go), and puts it in no
+	// reply, log or record.
+	DeviceKey  string          `json:"device_key,omitempty"`
 	Args       json.RawMessage `json:"args"`
 	FDs        []FDSpec        `json:"fds"`
 	TTY        TTY             `json:"tty"`
@@ -332,6 +338,8 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse("solo excludes a device")
 	case c.Session != "" && !reSession.MatchString(c.Session):
 		return refuse("invalid session id")
+	case c.DeviceKey != "" && private.KeyProblem(c.DeviceKey) != "":
+		return refuse("invalid device key")
 	case c.DeadlineMS < 0 || c.DeadlineMS > MaxDeadline:
 		return refuse("deadline_ms out of range")
 	case c.Reply != ReplyText && c.Reply != ReplyTyped:

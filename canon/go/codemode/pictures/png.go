@@ -17,10 +17,8 @@ import (
 )
 
 const (
-	// MaxPNGBytes is the largest picture file that is decoded: a 3x phone frame that hardly compresses is 9.5 MB.
-	MaxPNGBytes = 16 << 20
-	maxWidth    = 4096
-	maxHeight   = 8192
+	maxWidth  = 4096
+	maxHeight = 8192
 	// frameBytes and framePixels bound a take's own frame (frostline_motion.png_read reads any size; a 2x iPad frame is 5.7
 	// million pixels).
 	frameBytes  = 1 << 30
@@ -29,8 +27,12 @@ const (
 	deflateRatio = 1032
 )
 
-// MaxPixels bounds a decoded picture: the largest device's at --scale native. A picture above this is refused, not decoded.
-var MaxPixels = schema.MostPixels()
+var (
+	// MaxPixels bounds a decoded picture: the largest device's at --scale native. A picture above this is refused, not decoded.
+	MaxPixels = schema.MostPixels()
+	// MaxPNGBytes is the largest picture file that is decoded: one with too many bytes also has too many pixels.
+	MaxPNGBytes = schema.MostPNGBytes()
+)
 
 var (
 	// ErrTooBig marks a picture above MaxPixels: it is refused, never decoded (frostline_lookdiff.PngTooBig).

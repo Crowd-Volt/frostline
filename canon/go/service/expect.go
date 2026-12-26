@@ -44,6 +44,8 @@ type InputDone struct { //nolint:govet // read order
 	Activity []ActivitySample
 	// Moving is a region that kept moving (x, y, width, height): it says nothing about navigation.
 	Moving []int64
+	// TouchesOff says why the app may not have heard the input: it took no touches where the finger went.
+	TouchesOff string
 }
 
 // ActivitySample is one read of the display's activity record, and how long before the input answered it was read.

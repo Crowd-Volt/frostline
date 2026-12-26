@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -131,6 +132,18 @@ PY""")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
         self.assertTrue(got.stdout.startswith('==> Release: v9.9.9\n'), got.stdout)
         self.assertNotIn('curl:', got.stderr)
+
+    def test_a_release_list_that_stands_still_ends_after_a_minute(self):
+        # one whole answer, so one limit for all of it; without it `frostline update` alone would wait for ever
+        (self.bin / 'frostline').unlink()
+        args = self.root / 'curl.args'
+        self.write_stub('curl', f'echo "$*" >> {args}; exit 28')
+        for option, asked in ((), 1), (('--look',), 2):
+            got = self.run_get(*option, env={'FROSTLINE_RELEASE_URL': '', 'PATH': f'{self.bin}:/usr/bin:/bin'})
+            self.assert_nothing_ran(got)
+            calls = args.read_text().splitlines()
+            self.assertEqual(len(calls), asked, calls)
+            self.assertRegex(calls[-1], r'--connect-timeout 30 --max-time 60 .*api\.github\.com')
 
     def test_a_first_install_says_what_your_own_app_needs_before_it_downloads(self):
         first = self.run_as_a_first_install().stdout
@@ -290,6 +303,63 @@ PY""")
         got = self.run_get('--allow-downgrade')
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertNotIn('--allow-downgrade', self.sudo_log.read_text(), "get.sh's own option is not the installer's")
+
+    def test_the_updater_looks_first_then_fetches_the_checked_kit_and_nothing_is_installed(self):
+        """`frostline update` alone runs the kit's copy of this script (frostline_update.newest_release) and reads the one line it answers"""
+        kit = 'frostline-kit-canon9.9.9.tar'
+        work = self.root / 'work'
+        work.mkdir()
+        for have in ('9.9.8', '9.9.9', '9.10.0'):   # a look says what there is, whatever is installed
+            self.write_stub('frostline', f'echo \'{{"cmd":"version","version":"{have}"}}\'')
+            got = self.run_get('--look', env={'FROSTLINE_DIR': str(work)})
+            self.assertEqual((got.returncode, got.stdout), (0, f'release 9.9.9 - {len(self.files[kit])}\n'), got.stderr)
+        self.assertEqual(list(work.iterdir()), [], 'a look downloads nothing')
+        got = self.run_get('--fetch', env={'FROSTLINE_DIR': str(work)})
+        self.assertEqual((got.returncode, got.stdout), (1, 'no the installed Frostline (9.10.0) is newer than the newest release (9.9.9)\n'))
+        self.write_stub('frostline', 'echo \'{"cmd":"version","version":"9.9.8"}\'')
+        got = self.run_get('--fetch', env={'FROSTLINE_DIR': str(work)})
+        self.assertEqual((got.returncode, got.stdout), (0, f'kit {hashlib.sha256(self.files[kit]).hexdigest()} {work / kit}\n'), got.stderr)
+        self.assertEqual({f.name: f.read_bytes() for f in work.iterdir()}, {kit: self.files[kit]})
+        self.assertIn('Checked against SHA256SUMS and its signature', got.stderr)
+        self.assertFalse(self.sudo_log.exists(), 'sudo ran')
+
+    def test_the_updater_reads_why_nothing_came(self):
+        for option in ('--look', '--fetch'):
+            self.sign(self.other_key())
+            got = self.run_get(option)
+            self.assertEqual((got.returncode, got.stdout),
+                             (1, 'no SHA256SUMS is not signed by the Frostline release key: nothing was installed\n'))
+            self.sign()
+        (self.rel / 'frostline-kit-canon9.9.9.tar').write_bytes(b'another kit')
+        got = self.run_get('--fetch')
+        self.assertEqual((got.returncode, got.stdout),
+                         (1, 'no frostline-kit-canon9.9.9.tar does not match SHA256SUMS: nothing was installed\n'))
+        # a file that is not there is that, and no wrong signature or sum
+        for name in ('frostline-kit-canon9.9.9.tar', 'SHA256SUMS.sig', 'SHA256SUMS'):
+            (self.rel / name).unlink()
+            got = self.run_get('--fetch')
+            self.assertEqual(got.returncode, 1)
+            self.assertTrue(got.stdout.startswith(f'no could not download {self.rel.as_uri()}/{name}'), got.stdout)
+
+    def test_a_download_that_stands_still_ends_with_a_sentence(self):
+        """curl waits for ever by default. The real curl ended after 12 s with these options and 6 s in the place of the 60 (12-23)"""
+        real = shutil.which('curl')
+        args = self.root / 'curl.args'
+        for stuck in ('SHA256SUMS', 'frostline-kit-canon9.9.9.tar'):
+            self.write_stub('curl', f'echo "$*" >> {args}; case "$*" in *{self.rel.as_uri()}/{stuck}) exit 28 ;; esac; exec {real} "$@"')
+            got = self.run_get()
+            self.assert_nothing_ran(got)
+            self.assertIn(f'/{stuck}: nothing came for a minute. Check the network, then run this again', got.stderr)
+            got = self.run_get('--fetch')
+            self.assertRegex(got.stdout, rf'^no could not download \S+/{stuck}: nothing came for a minute')
+        text = GET.read_text()
+        self.assertIn('--connect-timeout 30 --speed-limit 1 --speed-time 60 --proto', text)
+        self.assertEqual(len(re.findall(r'"\$\{get\[@\]\}"', text)), 2, 'a download beside load(), which says when nothing came')
+
+    def other_key(self):
+        key = self.root / 'other.pem'
+        new_key(key)
+        return key
 
     def test_a_release_without_a_plain_version_installs_nothing(self):
         # a pre-release name would sort after its release (9.9.9 < 9.9.9-rc1) and pass the downgrade check (LOW-B)

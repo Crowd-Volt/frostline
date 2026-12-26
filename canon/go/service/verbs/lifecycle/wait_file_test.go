@@ -64,4 +64,8 @@ func TestWaitForAFileTheServiceCannotReadStopsWithItsWords(t *testing.T) {
 		obj["next"] != "pick a path you can read, or fix its folder: chmod a+rX /srv/x" {
 		t.Fatalf("%+v %q", o, text)
 	}
+	files = &fakeFileWatch{look: map[string]ports.FileLook{"/srv/a b/y": {Denied: true, Account: "svc"}}}
+	if _, obj, _ = fileRig(t, files).run(t, `{"cond":["file","/srv/a b/y"]}`); obj["next"] != "pick a path you can read, or fix its folder: chmod a+rX '/srv/a b'" {
+		t.Fatalf("a folder with a space: %q", obj["next"])
+	}
 }

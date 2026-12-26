@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/observe"
 	"frostline/internal/lockwait"
 )
 
@@ -102,7 +103,7 @@ func findExpoProject(dir string) (*expoProject, error) {
 	}
 	p := &expoProject{dir: dir, expo: installedPackage(dir, "expo")}
 	if p.expo == "" {
-		return nil, &nextError{msg: "this Expo project's packages are not installed", next: "cd " + shellWord(dir) + " && " + installLine(dir) + " && frostline rn up"}
+		return nil, &nextError{msg: "this Expo project's packages are not installed", next: "cd " + observe.ShellQuote(dir) + " && " + installLine(dir) + " && frostline rn up"}
 	}
 	pkg, err := readPackage(p.expo)
 	if err != nil {

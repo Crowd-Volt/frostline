@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "crash",
    "severity": "fatal",
-   "summary": "DisplayHost fatal error: DisplayHost fatal: bootstrap-interface-serial",
+   "summary": "DisplayHost fatal error: \"DisplayHost fatal: bootstrap-interface-serial\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -92,7 +92,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [crash / app]: DisplayHost fatal error: DisplayHost fatal: bootstrap-interface-serial",
+  "Autopsy run-001 [crash / app]: DisplayHost fatal error: \"DisplayHost fatal: bootstrap-interface-serial\"",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:1]",

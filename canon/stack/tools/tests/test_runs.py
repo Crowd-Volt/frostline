@@ -1,9 +1,11 @@
 """tooling lane (TOOLING-GAP-AUDIT row 1): `frostline run show|list` and `frostline logs --run/--service`, readable by the
 caller without sudo, with secrets scrubbed; DOGFOOD-1 #15: logs --native hides the runtime's own lines.
 Run: python3 -m unittest canon/stack/tools/tests/test_runs.py"""
+import hashlib
 import inspect
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -104,6 +106,105 @@ class Resolve(Box):
         self.assertEqual(FRU.session_of(self.new, [self.session])[0]['state'], 'ended')
         self.assertEqual(FRU.session_of(self.new, [])[0]['state'], 'booting')
         self.assertEqual(FRU.session_of(self.new, [self.session])[1], 'session record')
+
+
+class PrivateRuns(unittest.TestCase):
+    """the runs of a private device (`up --private`): no list and no choice of the newest names one to a command that was not let through
+    to that device. The words and marks are the core's (canon/go/private)"""
+
+    OLD, OWN, MARKED = 'agent-20261203T080000-000000001-d2', 'agent-20261203T090000-000000001-hush-1', 'agent-20261203T100000-000000001-d7'
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.runs, self.book = Path(tmp.name) / 'runs', Path(tmp.name) / 'private'
+        for d in (self.book / 'devices', self.book / 'runs'):
+            d.mkdir(parents=True)
+        self.word('w1')
+        self.mark(self.MARKED, 'w1')   # a prepared device's run that took the private device's place: only the mark says so
+        for i, name in enumerate((self.OLD, self.OWN, self.MARKED)):
+            (self.runs / name).mkdir(parents=True)
+            os.utime(self.runs / name, (1000.0 + i, 1000.0 + i))
+
+    def word(self, id_: str) -> None:
+        (self.book / 'devices' / 'hush-1.json').write_text(json.dumps({'id': id_, 'sum': '0' * 64, 'since': '2026-12-03T00:00:00Z'}))
+
+    def mark(self, run: str, id_: str) -> None:
+        (self.book / 'runs' / run).write_text(json.dumps({'device': 'hush-1', 'id': id_}))
+
+    def listed(self, mine: 'str | None' = None) -> 'list[str]':
+        return [r['run'] for r in FRU.list_runs(self.runs, mine=mine)]
+
+    def test_a_list_and_the_newest_leave_them_out(self) -> None:
+        for mine in (None, 'd2', 'd7'):
+            self.assertEqual(self.listed(mine), [self.OLD], mine)
+            self.assertEqual(FRU.resolve('last', self.runs, mine=mine)[0], self.runs / self.OLD, mine)
+
+    def test_the_device_itself_sees_its_own(self) -> None:
+        self.assertEqual(self.listed('hush-1'), [self.MARKED, self.OWN, self.OLD])
+        self.assertEqual(FRU.resolve('last', self.runs, mine='hush-1')[0], self.runs / self.MARKED)
+
+    def test_no_one_sees_them_after_the_word_ended(self) -> None:
+        self.mark(self.OWN, 'w1')
+        (self.book / 'devices' / 'hush-1.json').unlink()
+        self.assertEqual(self.listed(), [self.OLD])
+        self.assertEqual(self.listed('hush-1'), [self.OLD])
+        self.word('w2')   # the name is private again, under another word
+        self.assertEqual(self.listed('hush-1'), [self.OLD])
+
+    def test_the_last_session_of_the_device_is_asked_too(self) -> None:
+        """the record of its last session may outlive the word: the mark is the run's own"""
+        self.mark(self.OWN, 'w1')
+        last = {'id': self.OWN, 'run': str(self.runs / self.OWN), 'state': 'ended', 'device': 'hush-1'}
+        self.assertEqual(FRU.resolve('last', self.runs, last, mine='hush-1')[0], self.runs / self.OWN)
+        (self.book / 'devices' / 'hush-1.json').unlink()
+        self.assertEqual(FRU.resolve('last', self.runs, last, mine='hush-1')[0], self.runs / self.OLD)
+
+    def test_a_mark_or_word_nobody_can_read_hides_its_run(self) -> None:
+        (self.book / 'runs' / self.MARKED).write_text('{')
+        self.assertEqual(self.listed('hush-1'), [self.OWN, self.OLD])
+        self.word('w1')
+        (self.book / 'devices' / 'hush-1.json').write_text('')
+        self.assertEqual(self.listed(), [self.OLD])
+
+    def test_run_show_asks_for_the_key_itself(self) -> None:
+        """`run show` and `run list` run in the caller's own process, where the core has let nobody through: naming the device, or its run,
+        opens nothing; the device's key does, and nothing after the word has ended"""
+        key, file, other = 'k' * 43, self.book / 'key', self.book / 'other'
+        for path, text in ((file, key), (other, 'o' * 43)):
+            path.write_text(text + '\n')
+            path.chmod(0o600)
+        (self.book / 'devices' / 'hush-1.json').write_text(json.dumps({'id': 'w1', 'sum': hashlib.sha256(key.encode()).hexdigest()}))
+
+        def named(run: str, mine: 'str | None') -> 'Path | None':
+            return FRU.resolve(run, self.runs, mine=mine, keyed=True)[0]
+
+        def shut() -> None:
+            for mine in (None, 'd7', 'hush-1'):
+                for run in (self.OWN, self.MARKED, './' + self.OWN, str(self.runs / self.MARKED)):
+                    self.assertIsNone(named(run, mine), (run, mine))
+                self.assertIn('private device', FRU.resolve(self.OWN, self.runs, mine=mine, keyed=True)[1])
+                self.assertEqual(named('last', mine), self.runs / self.OLD)
+                self.assertEqual([r['run'] for r in FRU.list_runs(self.runs, mine=mine, keyed=True)], [self.OLD])
+                self.assertEqual(named(self.OLD, mine), self.runs / self.OLD)
+
+        for held in ('', str(other), str(self.book / 'none')):
+            with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE_KEY': held}):
+                shut()
+        with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE_KEY': str(file)}):
+            for mine in (None, 'hush-1'):
+                self.assertEqual([named(r, mine) for r in (self.OWN, self.MARKED)], [self.runs / self.OWN, self.runs / self.MARKED])
+                self.assertEqual(len(FRU.list_runs(self.runs, mine=mine, keyed=True)), 3)
+            file.chmod(0o640)   # others can read it: no key, as for every other command
+            shut()
+            file.chmod(0o600)
+            self.mark(self.OWN, 'w1')
+            (self.book / 'devices' / 'hush-1.json').unlink()
+            shut()
+
+    def test_without_private_devices_nothing_is_left_out(self) -> None:
+        shutil.rmtree(self.book)
+        self.assertEqual(self.listed(), [self.MARKED, self.OWN, self.OLD])
 
 
 class Scrub(unittest.TestCase):

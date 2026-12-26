@@ -212,6 +212,10 @@ func (r *recordCall) load(ctx context.Context) error {
 		if json.Unmarshal(raw, &r.session) != nil || r.session == nil {
 			return errRecordMalformed
 		}
+		if !openSession(r.c, string(r.c.Device), r.session) { // a private device's last session, whose word has ended: there is none to this call
+			r.session = nil
+			return nil
+		}
 		r.raw = raw
 		if n, ok := r.session["time_scale"].(float64); ok && n >= 1 {
 			r.scale = n
@@ -579,10 +583,10 @@ func (r *recordCall) status(ctx context.Context) (service.Reply, error) {
 		// the worker says so while it can; this says it when it cannot
 		if gone := r.sessionEnded(ctx, session); gone != nil {
 			live["state"], live["session_ended"] = "session-ended", gone
-			live["note"] = fmt.Sprintf("the device session is over (%s): the take ends with the frames it has; frostline record --stop %s returns them", gone["reason"], r.out())
+			live["note"] = fmt.Sprintf("the device session is over (%s): the take ends with the frames it has; frostline record --stop %s returns them", gone["reason"], lifecycle.ShellQuote(r.out()))
 		} else if alive, known := r.Folders.Alive(output(take)); known && !alive {
 			live["state"] = "recorder-gone"
-			live["note"] = "the recorder process is no longer running and wrote no summary: frostline record --stop " + r.out() + " returns what is on disk"
+			live["note"] = "the recorder process is no longer running and wrote no summary: frostline record --stop " + lifecycle.ShellQuote(r.out()) + " returns what is on disk"
 		}
 	}
 	live["ok"] = true

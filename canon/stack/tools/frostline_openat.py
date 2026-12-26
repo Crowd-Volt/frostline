@@ -7,6 +7,7 @@ import contextlib
 import errno
 import os
 import stat
+import time
 
 RESOLVE_NO_XDEV, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS, RESOLVE_BENEATH = (
     0x01,
@@ -196,3 +197,84 @@ def read_beneath(
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", str(path))
         return f.read(limit)
+
+
+def open_own(dirfd: int, name: str | os.PathLike[str]) -> int:
+    """The folder NAME of DIRFD, open for listing, also one that is closed to this account, which owns it: such a one is opened
+    to it (0700) first. No link is followed."""
+    fd = os.open(
+        name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd
+    )
+    try:
+        if os.fstat(fd).st_mode & 0o700 != 0o700:
+            os.chmod(f"/proc/self/fd/{fd}", 0o700)
+        return os.open(
+            f"/proc/self/fd/{fd}/.", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+        )
+    finally:
+        os.close(fd)
+
+
+def empty_folder(top: int, seconds: float = float("inf"), rest: float = 0) -> int:
+    """Remove what the folder open on TOP holds -> the bytes of its files. A guest may have made it: folders closed to this account
+    are opened, folders in a folder are moved up into TOP before it goes, so none is nested too deep, no link is followed, and what
+    lies on another file system stays. It ends after SECONDS, or when nothing more can go; what is left then stays. After each 20 ms
+    of work it waits REST times as long as that took: a disk that serves few requests a second is then left to others."""
+    device, end, freed = os.fstat(top).st_dev, time.monotonic() + seconds, 0
+    since = time.monotonic()
+
+    def clear(at: int) -> bool:
+        """the files of AT go, and its folders: from TOP for good, from one of those up into TOP. Whether anything did"""
+        nonlocal freed, since
+        went = False
+        with os.scandir(at) as entries:  # as they lie on the disk, 16 to a block
+            names = [e.name for e in sorted(entries, key=lambda e: e.inode())]
+        for name in names:
+            now = time.monotonic()
+            if now > end:
+                return False
+            if rest and now - since > 0.02:
+                time.sleep((now - since) * rest)
+                since = time.monotonic()
+            with contextlib.suppress(OSError):
+                st = os.stat(name, dir_fd=at, follow_symlinks=False)
+                if not stat.S_ISDIR(st.st_mode):
+                    os.unlink(name, dir_fd=at)
+                    freed += st.st_size
+                elif st.st_dev != device:
+                    continue
+                else:
+                    fd = open_own(at, name)  # a closed one can neither move nor go
+                    try:
+                        if at == top:
+                            went = clear(fd) or went
+                            os.rmdir(name, dir_fd=top)
+                        else:
+                            up = f".up-{os.urandom(8).hex()}"
+                            os.rename(name, up, src_dir_fd=at, dst_dir_fd=top)
+                    finally:
+                        os.close(fd)
+                went = True
+        return went
+
+    while clear(top):
+        pass
+    return freed
+
+
+def remove_folder(path: str | os.PathLike[str], rest: float = 0) -> None:
+    """Remove the folder PATH (not a link) with all it holds, as empty_folder does (REST too); an OSError says what stayed."""
+    parent = os.open(
+        os.path.dirname(os.path.abspath(path)),
+        os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC,
+    )
+    try:
+        name = os.path.basename(os.path.abspath(path))
+        fd = open_own(parent, name)
+        try:
+            empty_folder(fd, rest=rest)
+        finally:
+            os.close(fd)
+        os.rmdir(name, dir_fd=parent)
+    finally:
+        os.close(parent)

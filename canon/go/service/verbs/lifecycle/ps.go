@@ -155,7 +155,7 @@ func (h *Ps) launchFailed(c *service.Request, all []*stored, res map[string]any)
 			continue
 		}
 		state := str(s.doc, "state")
-		exited, _ := s.doc["app_exited_before_ui"].(bool)
+		exited := truthy(s.doc["app_exited_before_ui"]) // the time it was noticed
 		failed := state == "failed" || ((state == "launching" || state == "ready") && exited)
 		judge := h.Judge()
 		orphaned := !terminal(state) && judge.Judge(&s.rec) != service.Alive

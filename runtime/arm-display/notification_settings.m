@@ -109,14 +109,24 @@ static id ns_send1(id o, const char *s, id a) { return o && [o respondsToSelecto
     id info = nil;
     Class dpClass = objc_getClass("UNSDefaultDataProvider");
     SEL init = sel_registerName("initWithNotificationSourceDescription:applicationLauncher:daemonLauncher:categoryRepository:notificationRepository:topicRepository:attachmentsService:localizationService:summaryService:queue:");
+    /* iOS 27 (24B8117, 24C64): one argument more */
+    SEL init27 = sel_registerName("initWithNotificationSourceDescription:applicationLauncher:daemonLauncher:categoryRepository:notificationRepository:topicRepository:attachmentsService:localizationService:summaryService:pipelineAdapter:queue:");
     @try {
         if ([dpClass instancesRespondToSelector:init]) {
             dispatch_queue_t q = dispatch_queue_create("com.frostline.notification-settings.provider", DISPATCH_QUEUE_SERIAL);
             id dp = ((id (*)(id, SEL, id, id, id, id, id, id, id, id, id, id))objc_msgSend)([dpClass alloc], init, desc, nil, nil, nil, nil, nil, nil, nil, nil, q);
             info = ns_send0(dp, "defaultSectionInfo");
+        } else if ([dpClass instancesRespondToSelector:init27]) {
+            dispatch_queue_t q = dispatch_queue_create("com.frostline.notification-settings.provider", DISPATCH_QUEUE_SERIAL);
+            id dp = ((id (*)(id, SEL, id, id, id, id, id, id, id, id, id, id, id))objc_msgSend)([dpClass alloc], init27, desc, nil, nil, nil, nil, nil, nil, nil, nil, nil, q);
+            info = ns_send0(dp, "defaultSectionInfo");
         }
     } @catch (NSException *x) { NSET_LOG("default-provider-exception id=%s %s\n", sectionID.UTF8String, x.reason.UTF8String); }
-    if (!info) info = ((id (*)(id, SEL, long))objc_msgSend)((id)objc_getClass("BBSectionInfo"), sel_registerName("defaultSectionInfoForType:"), 0);
+    if (!info) {   /* BulletinBoard's own default says "authorized" (2), which nobody has answered: an app that never asked is not determined */
+        info = ((id (*)(id, SEL, long))objc_msgSend)((id)objc_getClass("BBSectionInfo"), sel_registerName("defaultSectionInfoForType:"), 0);
+        if ([info respondsToSelector:sel_registerName("setAuthorizationStatus:")]) ((void (*)(id, SEL, long))objc_msgSend)(info, sel_registerName("setAuthorizationStatus:"), 0);
+        NSET_LOG("default-provider-missing id=%s\n", sectionID.UTF8String);
+    }
     if (!info) return nil;
     if (!ns_send0(info, "sectionID")) ns_send1(info, "setSectionID:", sectionID);
     if (!ns_send0(info, "displayName")) ns_send1(info, "setDisplayName:", ns_send0(desc, "displayName"));
