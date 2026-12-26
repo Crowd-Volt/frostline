@@ -59,6 +59,21 @@ func stageRoomRefusal(err error) *ports.AppError {
 	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
 }
 
+// noRoom is stageRoomRefusal, and for a disk that is too full the runtime's word on what can go and the step that makes the room.
+// Where the runtime cannot say, and for a caller on another machine, whose gc does not reach this disk, the budget's own next step
+// stands.
+func (h *Add) noRoom(ctx context.Context, c *service.Request, err error) *ports.AppError {
+	refused := stageRoomRefusal(err)
+	var full *ports.RoomError
+	if h.State == nil || c.Origin == wire.OriginServe || !errors.As(err, &full) || full.Want == 0 {
+		return refused
+	}
+	if out, asked := h.State.WayOut(ctx, h.asker(c), full.Free, full.Want); asked == nil && out.Why != "" && out.Next != "" {
+		refused.Why, refused.Next = out.Why, out.Next
+	}
+	return refused
+}
+
 // Add serves `frostline app add` (frostline_commands.lifecycle.add): the caller's app, checked and copied into the registry. It
 // has no session and no device. A second add of the same name replaces the first by one atomic exchange, so the registry
 // shows the old app or the new one; the same build added twice is kept as it is.
@@ -122,7 +137,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	hold, err := h.reserve(ctx, c)
 	if err != nil {
-		return h.refuse(c, started, stageRoomRefusal(err))
+		return h.refuse(c, started, h.noRoom(ctx, c, err))
 	}
 	defer hold.release()
 	prog := h.progress(ctx, c, src)
@@ -131,7 +146,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
 		Grow: hold.grow, Admit: hold.admit, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})
 	if errors.Is(err, ports.ErrNoRoom) {
-		return h.refuse(c, started, stageRoomRefusal(err))
+		return h.refuse(c, started, h.noRoom(ctx, c, err))
 	}
 	if err != nil {
 		return h.cliFail(c, started, err)
