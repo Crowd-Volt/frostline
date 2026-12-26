@@ -268,7 +268,8 @@ def load_bundle(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
         broken = {'error': 'the flow failed (this bundle has no flow record of where)'}
     src = b.get('source') or {}
     meta = {'app': (b.get('app') or {}).get('name'), 'revision': src.get('revision'), 'label': src.get('label'),
-            'repo': src.get('repo'), 'title': b.get('title'), 'flow': flow.get('file'), 'scale': (b.get('viewport') or {}).get('scale')}
+            'repo': src.get('repo'), 'title': b.get('title'), 'flow': flow.get('file'), 'scale': (b.get('viewport') or {}).get('scale'),
+            'device': (b.get('viewport') or {}).get('device')}
     return StateSet('bundle', root, states, declared, broken, flow.get('steps_total'), flow.get('steps_run'), meta)
 
 
@@ -299,6 +300,7 @@ def load_map(root: Path, ignore: list[re.Pattern] = ()) -> StateSet:
                             image=_inside(root, n.get('view')) or _inside(root, n.get('image')), into=into.get(nid or '', []),
                             shot=_inside(root, n.get('image')), width=width, bar=bar))
     meta = {k: m.get(k) for k in ('app', 'revision', 'label', 'repo', 'title')}
+    meta['device'] = m['device'].get('id') if isinstance(m.get('device'), dict) else None
     return StateSet('map', root, states, None, broken, None, None, meta)
 
 

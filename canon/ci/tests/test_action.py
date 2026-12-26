@@ -22,6 +22,7 @@ FROSTLINE = r'''
 echo "${FROSTLINE_DEVICE:+[$FROSTLINE_DEVICE] }$*" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "version --json") echo '{"cmd":"version","release":"canon 9.9.9","version":"9.9.9","source_offer":{"tarball":"x"},"ok":true}' ;;
+  "device types") echo "${FAKE_TYPES:-}" ;;
   "status --json") echo "{\"shared_cache\":{\"ready\":${FAKE_CACHE_READY:-false}}}" ;;
   "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -c "up $2\$" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
@@ -480,6 +481,55 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
                 plistlib.dump({'CFBundleIdentifier': 'com.example.app'}, f)
             apps['FL_%s_APP' % side.upper()] = str(app)
         return apps
+
+    TYPES = json.dumps({'types': [{'id': 'iphone-17', 'name': 'iPhone 17', 'covers': ['iPhone 17 Pro']}, {'id': 'ipad-a16', 'name': 'iPad (A16)'},
+                                  {'id': 'iphone-duo', 'name': 'iPhone Duo (open)', 'requires_runtime': '27.1'}]})
+
+    def test_preview_runs_each_side_on_each_device_and_shows_them_on_one_page(self) -> None:
+        python = self.bin / 'python3'
+        python.write_text('#!/bin/bash\n[[ "$*" != *preview/diff.py* ]] || echo "compare $*" >> "$FAKE_LOG"\nexec %s "$@"\n' % sys.executable)
+        python.chmod(0o755)
+        result = self.preview(**self.native_apps(), FL_DEVICE_TYPES=' iphone-17,\niPad (A16)\n', FL_BEFORE_FLOW='echo "before $FL_SIDE $FL_DEVICE_TYPE" >> "$FAKE_LOG"',
+                              FAKE_CACHE_READY='true', FAKE_TYPES=self.TYPES)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'log').read_text()
+        self.assertEqual(log.count('app add '), 2)   # each side's app is made once
+        ups = re.findall(r'\[(pv-[0-9a-f]{10}(?:-1)?)\] up (preview-\w+) --device-type (.*)', log)
+        one, two = ups[0][0], ups[0][0] + '-1'       # a device of its own for each type: no data of an iPhone on the iPad
+        self.assertEqual(ups, [(d, 'preview-' + s, t) for s in ('base', 'head') for d, t in ((one, 'iphone-17'), (two, 'iPad (A16)')) for _ in range(2)])
+        self.assertEqual(re.findall('before (.*)', log)[:4], ['base iphone-17'] * 2 + ['base iPad (A16)'] * 2)
+        out = self.outputs()
+        self.assertEqual(sorted(p.name for p in Path(out['bundles']).iterdir()), ['base-ipad-a16', 'base-iphone-17', 'head-ipad-a16', 'head-iphone-17'])
+        self.assertEqual(len(json.loads((Path(out['page']) / 'diff.json').read_text())['devices']), 2)
+        self.assertEqual(re.findall(r'--(base|head) \S*/bundles/(\S+)', re.findall('compare (.*)', log)[0]),   # pairs, in the order the job named the devices
+                         [(s, s + '-' + d) for s in ('base', 'head') for d in ('iphone-17', 'ipad-a16')])
+        self.assertEqual(out['verdict'], 'broken')
+        summary = (Path(out['page']) / 'summary.md').read_text()
+        self.assertIn('on 2 devices', summary)
+        self.assertEqual(re.findall(r'\| (Head: .*) \| [0-9.]+ \|', summary),   # in the order the job named them
+                         ['Head: %s, %s' % (what, d) for d in ('iphone-17', 'ipad-a16') for what in ('up', 'flow')])
+        self.assertIn('the base flow broke on its first run on iPad (A16)', result.stdout)
+        self.assertEqual(len(json.loads((self.root / 'preview/timings.json').read_text())), len(re.findall('"[a-z_0-9-]+_s":', (self.root / 'preview/timings.json').read_text())))
+
+    def test_preview_on_one_named_device_is_the_page_for_one(self) -> None:
+        result = self.preview(**self.native_apps(), FL_DEVICE_TYPES='ipad-a16', FAKE_CACHE_READY='true', FAKE_TYPES='not json')   # an old kit: `up` says it
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex((self.root / 'log').read_text(), r'\[pv-[0-9a-f]{10}\] up preview-base --device-type ipad-a16\n')
+        self.assertEqual(sorted(p.name for p in Path(self.outputs()['bundles']).iterdir()), ['base', 'head'])
+        self.assertNotIn('devices', json.loads((Path(self.outputs()['page']) / 'diff.json').read_text()))
+
+    def test_preview_says_a_wrong_device_before_it_starts_anything(self) -> None:
+        apps = self.native_apps()
+        for given, said in (('iphone-17, iphone 17', 'names iphone 17 twice'), ('ipad;reboot', 'takes device types'), ('--dev', 'takes device types'),
+                            ('iphone-17,ipad-mini', 'this kit has no device ipad-mini. It has: iphone-17, ipad-a16')):
+            with self.subTest(given):
+                (self.root / 'log').write_text('')
+                result = self.preview(**apps, FL_DEVICE_TYPES=given, FAKE_TYPES=self.TYPES)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(said, result.stderr)
+                self.assertNotIn(' up ', (self.root / 'log').read_text())
+        for given in ('iPhone 17 Pro', 'IPAD_A16'):
+            self.assertEqual(self.preview(**apps, FL_DEVICE_TYPES=given, FAKE_TYPES=self.TYPES, FAKE_CACHE_READY='true').returncode, 0, given)
 
     def test_preview_carries_the_apps_localhost_to_this_runners_server(self):
         import http.server
