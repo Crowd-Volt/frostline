@@ -23,6 +23,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
+import frostline_appstage
 import frostline_gc as GC
 import frostline_human
 from _run_gc import F, run_gc
@@ -470,19 +471,18 @@ class ALaunchThatBeginsAfterTheList(Copies):
         self.gc("--yes")
         self.assertFalse(slot.exists())
         self.assertEqual(Path(F.stage_live(self.gone)[0]), slot)
-        rename, times = os.rename, []
+        exchange, swapped = frostline_appstage.exchange, []
 
-        def taken_before(src: Path, dst: Path) -> None:
-            if src == slot and not times:
-                times.append(1)
-                F._force_rmtree(slot)
-            rename(src, dst)
+        def taken_before(a: Path, b: Path) -> bool:
+            F._force_rmtree(slot)
+            swapped.append(exchange(a, b))
+            return bool(swapped[0])
 
         self.app("com.example.gone", "2")
-        with mock.patch.object(F.os, "rename", taken_before):
+        with mock.patch.object(frostline_appstage, "exchange", taken_before):
             self.assertEqual(Path(F.stage_live(self.gone)[0]), slot)
         self.assertEqual(
-            (times, (slot / "expanded/Gone.app/x").read_text()), ([1], "2")
+            (swapped, (slot / "expanded/Gone.app/x").read_text()), ([False], "2")
         )
 
     def test_a_slot_that_went_under_a_launch_is_made_again(self) -> None:

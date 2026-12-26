@@ -61,6 +61,7 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
         "_launch_module": launch_module,
         "_stage_live": stage_live,
         "show_to_tree": lambda s, shown: calls.append(("show", shown)),
+        "_remove_replaced": lambda slot: None,
         "APPS": Path("/nonexistent"),
     }
     exec(

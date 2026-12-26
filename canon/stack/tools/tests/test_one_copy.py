@@ -48,12 +48,14 @@ def core() -> ModuleType:
 
 F: ModuleType
 SESSION_APP_DIRS: Callable[[], set[str]]
+SESSIONS_RESERVING: Callable[[], list[tuple[str, dict[str, object]]]]
 
 
 def setUpModule() -> None:
-    global F, SESSION_APP_DIRS
+    global F, SESSION_APP_DIRS, SESSIONS_RESERVING
     F = core()
     SESSION_APP_DIRS = F._session_app_dirs
+    SESSIONS_RESERVING = F._sessions_reserving
 
 
 def whole(d: Path) -> bool:
@@ -79,12 +81,14 @@ class OneCopy(unittest.TestCase):
         self.apps.mkdir()
         self.ctx = mp.get_context("fork")
         self.sessions: set[str] = set()
+        self.phones: list[tuple[str, dict[str, object]]] = []
         self.addCleanup(self.let_go)
         for name, value in {
             "APPS": self.apps,
             "CFG": SimpleNamespace(state=self.root),
             "_verdict_helper": lambda: None,
-            "_session_app_dirs": lambda: self.sessions,
+            "_session_app_dirs": lambda: self.sessions | SESSION_APP_DIRS(),
+            "_sessions_reserving": lambda: self.phones,
         }.items():
             patch = mock.patch.object(F, name, value)
             patch.start()
@@ -101,14 +105,14 @@ class OneCopy(unittest.TestCase):
             os.close(fd)
         F._HELD.clear()
 
-    def build(self, mark: str) -> Path:
+    def build(self, mark: str, files: int = 40) -> Path:
         app = self.root / "builds" / mark / "Runner.app"
         app.mkdir(parents=True)
         (app / "Info.plist").write_bytes(
             plistlib.dumps({"CFBundleIdentifier": BID, "CFBundleExecutable": "Runner"})
         )
         (app / "Runner").write_text(mark)
-        for i in range(40):
+        for i in range(files):
             (app / f"{i}.bin").write_bytes(os.urandom(2048))
         (app / "en.lproj").mkdir()
         (app / "en.lproj" / "Localizable.strings").write_text("x")
@@ -564,6 +568,7 @@ class OneCopy(unittest.TestCase):
         young = {"id": "s", "t_up": time.time(), "app": {"dir": str(d)}}
         with (
             mock.patch.object(F, "_session_app_dirs", SESSION_APP_DIRS),
+            mock.patch.object(F, "_sessions_reserving", SESSIONS_RESERVING),
             mock.patch.object(F, "stored_sessions", lambda _: {"d1": young}),
         ):
             F.prune_staged(BID)  # its supervisor has not named itself yet
@@ -645,14 +650,340 @@ class OneCopy(unittest.TestCase):
             F.prune_staged(BID)
         self.assertEqual((len(others), self.names()), (1, []))
 
-    def test_a_live_slot_of_an_app_with_such_a_name_stays(self) -> None:
-        """the slot of `up --dev` while it is made: .<bundle id>-live-<device>.next-<pid>"""
-        slots = [
-            self.half(f".{bid}-live-d1.next-4711")
-            for bid in ("stage-tool", "prune-tool", "stage-12", "prune-0123456789ab")
-        ]
+    # ---- the live slot of `up --dev`: made as .<bundle id>-live-<device>.next-<pid>, and .old-<pid> is the one it replaced
+
+    ODD = ("mine", "stage-tool", "prune-tool", "stage-12", "prune-0123456789ab")
+
+    def test_a_slot_that_another_launch_still_makes_stays(self) -> None:
+        slots = [self.apps / f".{b}-live-d1.next-999999999" for b in self.ODD]
+
+        def make(say: Connection) -> None:
+            for slot in slots:
+                F_stage().lock_folder(slot, F.rmtree_staged)
+                (slot / "expanded").mkdir()
+            say.send("writing")
+            say.recv()
+
+        pid, told = self.child(make)
+        self.assertEqual(told.recv(), "writing")
         F.prune_staged(BID)
-        self.assertTrue(all(s.exists() for s in slots), self.names())
+        self.assertEqual(self.names(), sorted(s.name for s in slots))
+        self.end(pid)
+        F.prune_staged(BID)
+        self.assertEqual(self.names(), [], "killed in the middle: gone")
+
+    def test_a_slot_is_locked_while_it_is_made_and_free_when_it_is_there(self) -> None:
+        copy, seen = shutil.copy2, []
+
+        def free(d: Path) -> bool:
+            fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            finally:
+                os.close(fd)
+            return True
+
+        def copy2(src: Path, dst: Path) -> None:
+            seen.append(free(next(self.apps.glob(".*.next-*"))))
+            copy(src, dst)
+
+        with mock.patch.object(shutil, "copy2", copy2):
+            d = Path(F._stage_live(self.build("a"))[0])
+        self.assertEqual((set(seen), free(d)), ({False}, True))
+
+    def test_a_slot_that_is_swapped_stays_while_its_process_may_run(self) -> None:
+        """an older kit locks neither name, and a swap that fails puts the old one back"""
+        for pid in (os.getppid(), 1, 999999999, 10**30):
+            self.half(f".{BID}-live-d1.next-{pid}")
+            self.half(f".{BID}-live-d1.old-{pid}")
+        F.prune_staged(BID)
+        self.assertEqual(
+            self.names(),
+            sorted(
+                f".{BID}-live-d1.{word}-{pid}"
+                for word in ("next", "old")
+                for pid in (os.getppid(), 1)
+            ),
+        )
+
+    def test_other_hidden_names_beside_a_slot_stay(self) -> None:
+        names = sorted(
+            f".{BID}{rest}"
+            for rest in (
+                "-live-d1.ids.json",
+                "-live-d1.next",
+                "-live-d1.old-7x",
+                ".old-7",
+                "-live-d1.new-7",
+            )
+        )
+        for name in names:
+            self.half(name)
+        F.prune_staged(BID)
+        self.assertEqual(self.names(), names)
+
+    def slot(self, mark: str) -> Path:
+        d = Path(F.stage_live(self.build(mark))[0])
+        self.assertEqual((d / "expanded" / "Runner.app" / "Runner").read_text(), mark)
+        return d
+
+    def test_an_edit_leaves_nothing_behind(self) -> None:
+        """its app has a read-only folder, as iOS's own apps and Bazel's products have"""
+        for mark in "abcd":
+            d = self.slot(mark)
+        self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+        self.assertTrue(whole(d))
+
+    # ---- an edit (`relaunch --app`) of a phone that is up: it runs from the folder of its slot, whatever the name of that folder is by then
+
+    STEPS = frozenset(
+        ("os.mkdir", "os.rename", "os.rmdir", "os.remove", "os.link", "os.chmod")
+        + ("shutil.copyfile", "ctypes.dlsym", "shown")
+    )
+
+    def phone(self, d: Path) -> Path:
+        """a phone that runs from D, its slot: what it sees of its copy. Its record names the copy its `up` made, as it does until an edit
+        came to its end"""
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        self.phones[:] = [("solo", self.record())]
+        return Path(f"/proc/self/fd/{fd}")
+
+    def record(self, **more: object) -> dict[str, object]:
+        of_its_up = str(self.apps / f"{BID}-0123456789ab")
+        return {"device": None, "app": {"bundle_id": BID, "dir": of_its_up}, **more}
+
+    def edit(self, app: Path, shown: Callable[..., None] = lambda *_: None) -> None:
+        """`relaunch --app APP` up to the restart of the app. SHOWN is where the phone is shown what its slot holds now"""
+        with (
+            mock.patch.object(F, "_device_host", return_value=True),
+            mock.patch.object(F, "_resolve_caller_app", lambda _args, name: name),
+            mock.patch.object(F, "_launch_module", side_effect=OSError("no rules")),
+            mock.patch.object(F, "show_to_tree", shown),
+        ):
+            F._relaunch_stage_locked(
+                {"app": {"bundle_id": BID}}, SimpleNamespace(app=str(app))
+            )
+
+    def killed_at(self, step: int, app: Path) -> str | None:
+        """an edit in a process of its own that is killed before the STEPth thing it changes on the disk. Answers what that was, 'shown'
+        behind it once the phone had been shown the new copy; None when the edit was done before"""
+
+        def edit(say: Connection) -> None:
+            self.let_go()
+            n, shown = 0, ""
+
+            def count(event: str, _args: object) -> None:
+                nonlocal n
+                if event in self.STEPS and (n := n + 1) == step:
+                    say.send(event + shown)
+                    os.kill(os.getpid(), signal.SIGKILL)
+
+            def show(*_: object) -> None:
+                nonlocal shown
+                sys.audit("shown")
+                shown = " shown"
+
+            sys.addaudithook(count)
+            self.edit(app, show)
+            say.send(None)
+
+        pid, told = self.child(edit)
+        what: str | None = told.recv()
+        os.waitpid(pid, 0)
+        return what
+
+    def test_an_edit_that_is_killed_at_any_step_costs_the_phone_nothing(self) -> None:
+        old, new = self.build("a", files=1), self.build("b", files=1)
+        d, exchange = Path(F.stage_live(old)[0]), F_stage().exchange
+        can = exchange(old, new) and exchange(old, new)  # there and back
+        for one_step in (True, False):
+            seen: list[str] = []
+            with contextlib.ExitStack() as stack:
+                if not one_step:
+                    stack.enter_context(
+                        mock.patch.object(F_stage(), "exchange", lambda _a, _b: False)
+                    )
+                for step in range(1, 1000):
+                    self.phones.clear()
+                    F.stage_live(old)
+                    self.let_go()
+                    before = self.phone(d)
+                    what = self.killed_at(step, new)
+                    if what is None:
+                        break
+                    seen.append(what)
+                    for when in ("killed", "after the next up of another app"):
+                        at = f"{one_step=} {step=} {what}: {when}"
+                        sees = d if what.endswith(" shown") else before
+                        self.assertTrue(whole(sees), at)
+                        F.prune_staged("com.example.another")
+                    self.assertTrue(whole(d), at)
+                    self.phones.clear()  # the phone is down
+                    F.prune_staged("com.example.another")
+                    self.assertEqual(
+                        self.names(), sorted((d.name, f".{d.name}.ids.json")), at
+                    )
+            renames = 0 if one_step and can else 2
+            self.assertEqual(seen.count("os.rename"), renames, seen)
+            self.assertEqual(seen.count("shown"), 1, seen)
+            self.assertIn("os.remove shown", seen)
+
+    def test_a_copy_beside_a_slot_stays_only_while_its_phone_is_up(self) -> None:
+        """whatever build it is: a relaunch that failed or was stopped has shown the phone a build that no record names"""
+        d = self.slot("a")
+        finished = [
+            shutil.copytree(self.slot(mark), self.apps / f".{d.name}.{word}-999999999")
+            for mark, word in (("b", "next"), ("c", "old"))
+        ]
+        half = self.half(f".{d.name}.next-999999998")
+        self.phone(d)
+        F.prune_staged("com.example.another")
+        self.assertEqual([whole(p) for p in finished], [True, True])
+        self.assertFalse(half.exists(), "it never was in the slot")
+        self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "c")
+        for others in (
+            [],
+            [("d2", self.record(device="d2"))],
+            [("solo", self.record(app={"bundle_id": "com.example.another"}))],
+            [("solo", self.record(standby={"claimed_at": None}))],  # after its down
+        ):
+            for p in finished:
+                shutil.copytree(d, p, dirs_exist_ok=True)
+            self.phones[:] = [("solo", self.record(standby={"claimed_at": 7.0}))]
+            F.prune_staged("com.example.another")
+            self.assertEqual([p.exists() for p in finished], [True, True])
+            self.phones[:] = others
+            F.prune_staged("com.example.another")
+            self.assertEqual([p.exists() for p in finished], [False, False], others)
+
+    def test_only_what_was_moved_out_of_a_slot_goes_back(self) -> None:
+        """killed between the two renames: .next- is the build that no phone has seen"""
+        d = self.slot("a")
+        self.let_go()
+        self.phone(d)
+        new = self.apps / f".{d.name}.next-999999999"
+        shutil.copytree(d, new)
+        aside = d.rename(self.root / "aside")
+        F.prune_staged("com.example.another")
+        self.assertEqual((new.exists(), d.exists()), (True, False))
+        old = aside.rename(self.apps / f".{d.name}.old-999999999")
+        with mock.patch.object(os, "rename", side_effect=OSError(errno.EIO, "no")):
+            F.prune_staged("com.example.another")
+        self.assertEqual((new.exists(), old.exists(), d.exists()), (True, True, False))
+        F.prune_staged("com.example.another")
+        self.assertEqual((new.exists(), old.exists(), d.exists()), (True, False, True))
+
+    def test_nothing_goes_while_nobody_can_say_what_the_phones_run(self) -> None:
+        left = self.half(f".{BID}-live-d1.old-999999999")
+        with mock.patch.object(F, "_session_app_dirs", side_effect=OSError("no core")):
+            self.assertEqual(F._sweep_unfinished(), 0)
+        self.assertTrue(left.exists())
+
+    def test_an_edit_beside_a_sweep_that_puts_a_copy_back(self) -> None:
+        """a copy of an earlier edit is on its way back to the slot while this one is between its two renames"""
+        d, real, others = self.slot("a"), os.rename, []
+        self.phone(d)
+        shutil.copytree(d, self.apps / f".{d.name}.old-999999999")
+
+        def sweep(say: Connection) -> None:
+            F.prune_staged("com.example.another")
+            say.send("swept")
+
+        def rename(src: Path, dst: Path) -> None:
+            if ".next-" in str(src):
+                pid, told = self.child(sweep)
+                told.poll(0.5)
+                others.append(pid)
+            real(src, dst)
+
+        with (
+            mock.patch.object(F_stage(), "exchange", lambda _a, _b: False),
+            mock.patch.object(os, "rename", rename),
+        ):
+            self.edit(self.build("b"))
+        os.waitpid(others[0], 0)
+        self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "b")
+
+    def test_an_edit_that_fails_leaves_the_slot_as_it_was(self) -> None:
+        d, app, real = self.slot("a"), self.build("b"), os.rename
+        sees = self.phone(d)
+
+        def no_new_one(src: Path, dst: Path) -> None:
+            if ".next-" in str(src):
+                raise OSError(errno.EIO, "no")
+            real(src, dst)
+
+        full = OSError(errno.ENOSPC, "full")
+        for module, name, how in (
+            (shutil, "copy2", full),
+            (os, "rename", no_new_one),
+        ):
+            with (
+                self.subTest(name),
+                mock.patch.object(F_stage(), "exchange", lambda _a, _b: False),
+                mock.patch.object(module, name, side_effect=how),
+                self.assertRaises(OSError),
+            ):
+                self.edit(app)
+            self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+            self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), "a")
+            self.assertTrue(whole(d) and whole(sees))
+
+    def test_an_edit_that_ends_after_the_swap_leaves_the_phone_its_files(self) -> None:
+        """a Ctrl-C right after the swap, and a phone that could not be shown the new copy. The same edit once more is a whole one"""
+        real = F_stage().exchange
+
+        def stopped(a: Path, b: Path) -> bool:
+            real(a, b)
+            raise KeyboardInterrupt
+
+        def refused(*_: object) -> None:
+            raise F.Fail("launch-failed", "cannot show it")
+
+        for mark, end in (("b", KeyboardInterrupt), ("c", F.Fail)):
+            with self.subTest(end.__name__):
+                d, app = self.slot("a" + mark), self.build(mark)
+                self.let_go()
+                sees = self.phone(d)
+                with (
+                    mock.patch.object(
+                        F_stage(),
+                        "exchange",
+                        stopped if end is KeyboardInterrupt else real,
+                    ),
+                    self.assertRaises(end),
+                ):
+                    self.edit(app, refused)
+                self.assertTrue(whole(sees) and whole(d))
+                show = mock.Mock()
+                self.edit(app, show)
+                self.assertEqual(show.call_args.args[1], [("apps", d.name)])
+                self.assertEqual((d / "expanded/Runner.app/Runner").read_text(), mark)
+                self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
+                self.phones.clear()
+
+    def test_two_names_are_swapped_in_one_step_or_not_at_all(self) -> None:
+        exchange, a, b = F_stage().exchange, self.half("a"), self.half("b")
+        inodes = a.stat().st_ino, b.stat().st_ino
+        self.assertFalse(exchange(a, self.apps / "c"))
+        with mock.patch.object(F_stage().ctypes, "CDLL", return_value=object()):
+            self.assertFalse(exchange(a, b), "a C library without the call")
+        self.assertEqual((a.stat().st_ino, b.stat().st_ino), inodes)
+        if not exchange(a, b):
+            self.skipTest("this file system has no such step")
+        self.assertEqual((b.stat().st_ino, a.stat().st_ino), inodes)
+
+    def test_what_a_launch_of_the_same_number_left_is_no_obstacle(self) -> None:
+        d, exchange = self.slot("a"), F_stage().exchange
+        for mark, step in (("b", exchange), ("c", lambda _a, _b: False)):
+            for word in ("next", "old"):
+                self.half(f".{d.name}.{word}-{os.getpid()}")
+            with mock.patch.object(F_stage(), "exchange", step):
+                self.slot(mark)
+            self.assertEqual(self.names(), sorted((d.name, f".{d.name}.ids.json")))
 
     def test_a_sweep_removes_only_the_folder_it_has_locked(self) -> None:
         half = self.half(".stage-999999999-7")
