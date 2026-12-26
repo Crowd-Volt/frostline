@@ -51,16 +51,43 @@ SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEV
 PROOF_DEVICE = re.compile(r'proof-[0-9a-f]{10}')   # canon/proofs/runner.py names each proof's devices once (canary lab, 12-05: 533 of them left 42 GiB)
 
 
-def pins(state_dir, env=None):
-    env = os.environ if env is None else env
-    out = set(ALWAYS_PINNED)
-    out.update(x.strip() for x in (env.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())
+class PinsUnreadable(Exception):
+    """gc-pins.json is there and does not say what it pins: whoever reads it removes nothing"""
+
+    def __init__(self, path: Path, why: str) -> None:
+        super().__init__(f'{path} names the runs to keep and cannot be read ({why}), so nothing is removed')
+        self.next = f'write {path} as a list of run names, ["RUN", "RUN"], or delete it when no run is to be kept, then retry'
+
+
+def _run_name(said: str) -> str:
+    """the name of the run that a pin says, by its name or by its folder"""
+    return Path(said.strip()).name
+
+
+def pins(state_dir: str | os.PathLike, env: Mapping[str, str] | None = None) -> set[str]:
+    """the names of the runs to keep. A gc-pins.json that is not there names none; one that cannot be read raises PinsUnreadable, as
+    it may name the run that would go."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    out = {*ALWAYS_PINNED, *(_run_name(x) for x in (source.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())}
+    path = Path(state_dir) / 'gc-pins.json'
     try:
-        obj = json.loads((Path(state_dir) / 'gc-pins.json').read_text())
-        out.update(str(x) for x in (obj if isinstance(obj, list) else obj.get('pins') or []))
-    except (OSError, ValueError, AttributeError):
-        pass
-    return out
+        if path.exists() and not (path.is_file() or path.is_dir()):   # a pipe would hold up whoever reads it
+            raise PinsUnreadable(path, 'it is no plain file')
+        obj = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, RecursionError) as e:
+        if isinstance(e, FileNotFoundError) and not path.is_symlink():
+            return out
+        raise PinsUnreadable(path, getattr(e, 'strerror', None) or str(e)) from e
+    if isinstance(obj, dict):
+        if obj and 'pins' not in obj:
+            raise PinsUnreadable(path, 'it has no list under "pins"')
+        obj = obj.get('pins') or []   # {} and an empty "pins" name nothing, as they always did
+    if not isinstance(obj, list):
+        raise PinsUnreadable(path, 'it is no list of run names')
+    for x in obj:
+        if isinstance(x, bool) or not isinstance(x, (str, int)):
+            raise PinsUnreadable(path, f'{json.dumps(x)[:80]} is no run name')
+    return out | {_run_name(str(x)) for x in obj}
 
 
 def is_pinned(path, names):
@@ -829,9 +856,14 @@ def _stamp(state_dir: Path) -> tuple[float, bool]:
     """(when the last pass ran, whether it left work)"""
     try:
         stamp = json.loads((state_dir / AUTO_STAMP).read_text())
-        return float(stamp.get('t') or 0), bool(stamp.get('more'))
+        return 0.0 if stamp.get('put_off') else float(stamp.get('t') or 0), bool(stamp.get('more'))
     except (OSError, ValueError, AttributeError, TypeError):
         return 0.0, False
+
+
+def put_off(state_dir: str | os.PathLike, why: str) -> None:
+    """a pass that cannot be made: the core starts none at each launch (retentionDue), but after the usual wait. It holds up no pass that can"""
+    _write_json(Path(state_dir) / AUTO_STAMP, {'t': time.time(), 'more': False, 'put_off': True, 'last': {'ran': False, 'error': why[:300]}})
 
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
@@ -945,7 +977,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
 
 def expire(state_dir: str | os.PathLike, older_than_h: float, now: float | None = None) -> dict:
     """the account's daily cleanup: the run and launch records not written for OLDER_THAN_H hours that no pin holds go
-    -> {removed_count, refused}"""
+    -> {removed_count, refused}. PinsUnreadable when it cannot be told what is pinned"""
     runs, launch, names = Path(state_dir) / 'runs', launch_roots(state_dir), pins(state_dir)
     items = plan(runs, launch, [], names, older_than_h, keep=0, now=now, sizes=False)['remove']
     done, refused = remove(items, runs, launch, names, [])
@@ -1065,6 +1097,9 @@ def floor_check(free_gb, floor_gb, margin_gb=5.0):
 
 
 if __name__ == '__main__':   # the daily cleanup unit (make_kit412.py): frostline_gc.py STATE HOURS
-    result = expire(sys.argv[1], float(sys.argv[2]))
+    try:
+        result = expire(sys.argv[1], float(sys.argv[2]))
+    except PinsUnreadable as unread:
+        sys.exit(f'{unread}: {unread.next}')
     print(json.dumps(result))
     sys.exit(bool(result['refused']))

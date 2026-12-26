@@ -211,7 +211,7 @@ class OnAModule(unittest.TestCase):
         for name, text in MODULE.items():
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text(textwrap.dedent(text).replace('    ', '\t'))
-        self.env.update(GOFLAGS='-mod=mod', GOWORK='off', GOTOOLCHAIN='local', GOCACHE=os.environ.get('GOCACHE') or tmp.name + '/c')
+        self.env.update(GOFLAGS='-mod=mod -trimpath', GOWORK='off', GOTOOLCHAIN='local', GOCACHE=os.environ.get('GOCACHE') or tmp.name + '/c')
 
     def check(self, seconds: float, *files: str) -> tuple[object, dict[int, str], list]:
         breaks = [b for f in files for b in C.breaks_of(f, (self.root / f).read_text(), range(1, 200))]

@@ -30,7 +30,7 @@ func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *
 		failed.Set("scroll", encode(report))
 	}
 	if screen.Cut != nil {
-		return failed.With("truncated", encode(true)).With("next", encode(screen.Cut.SearchNext(quote(label))))
+		return failed.With("truncated", encode(true)).With("next", encode(screen.Cut.SearchNext(observe.ShellQuote(label))))
 	}
 	return failed.With("next", encode("frostline look   (the visible labels), or wait LABEL --timeout 10"))
 }

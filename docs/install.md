@@ -160,7 +160,7 @@ frostline --version
   downloading it: [Bring your own runtime](#bring-your-own-runtime). An import-only kit always needs it on a fresh box.
 - **Tests:** add your Xcode's XCTest files in the same run with `--xctest-platform DIR` ([TESTING.md](../canon/docs/TESTING.md)).
 - **CI runners:** jobs that run as a system service (GitHub, GitLab, Jenkins agents) work as they are.
-- **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). A second account's install on the same machine is refused, because it would stop the first account's devices: for several people, [make it a team box](team.md#make-a-team-box). If the first account is done with Frostline, [uninstall](#7-uninstall) it there first. The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
+- **Whose box this is:** the installer sets Frostline up for the account that ran `sudo` (or `--user NAME`). A second account can install for itself on the same machine. The two share one kit, so an install or an update by either asks both to end their devices first, and moves both cores to the new kit. Page merging (`--single-owner`) goes off then: it is for a machine that one person owns. For several people [a team box](team.md#make-a-team-box) is the better way: it shares out the devices and gives each person a port of their own. The core, the apps and their data belong to that account: the state is `~/.local/state/frostline`, the core is a systemd user service with lingering, and its socket is private to you. No service user runs Frostline and no sudoers entry is created (the one system account added, `frostline-extract`, has no login and only unpacks a `.dmg` during setup). **A team box** (`sudo bash install.sh --team`, then `sudo frostline team add NAME` for each person) is several such accounts side by side: every member has their own core, state, apps, devices and `frostline serve` (for their laptop), and one root service, the arbiter, keeps what they share: who is a member (`/etc/frostline/team.json`), how many devices each member and the box may run at once, the forward leases, and the administrators' read-only list of everyone's devices (`frostline team ls --devices`). Details: `canon/docs/ARBITER.md`.
 - **Coming from a release with the `frostline` service user (4.38 and older, one person's box):** run the new installer or `frostline update --from KIT` as the person who uses the box, with every device down (`frostline down --all`). The apps and their saved data are copied into your own state (the runtime is downloaded and sealed again for you, as on a fresh box); the old `/var/lib/frostline` and the service user are left untouched for you to delete once you have checked the move. A box with a `frostline-users` group (a 4.38 team install) is refused, changing nothing: install alpha-4.38.33 first (it moves the team to per-member cores), then this release. Going back below this release across the move is not supported.
 - Full install logs are written to `/var/log/frostline-install.log`.
 - **Install time depends on the disk more than the CPU**: [install timings](numbers.md#install), and [on older kits, by disk](numbers.md#install-on-older-kits).
@@ -221,7 +221,7 @@ core; THIRD-PARTY-NOTICES lists them). About the runtime it holds:
 - about 3,500 runtime paths, with sizes, modes and times, in the files that build our overlays. Their hashes are
   placeholders that setup fills in from your copy. So are the names of the trust store's 290 certificates, since each
   name is that file's SHA-256. A test fixture names 2,887 dyld shared cache image paths, 1,739 of them beyond those.
-- 289 single file-identity hashes of 51 Apple files, each file's exact set listed in
+- 296 single file-identity hashes of 51 Apple files, each file's exact set listed in
   `canon/stack/kit/import_only_allow.json`. Five are raw bytes in two Darling core binaries, compiled from Darling's
   pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. One is in the
   descriptor of iOS 27.2, which this kit can lay down as data but not start.
@@ -356,13 +356,14 @@ On a one-person box, from the account Frostline was installed for:
 sudo bash /opt/frostline/install/install.sh --uninstall   # stops your devices, removes your Frostline user units
 ```
 
-It names what it leaves: the shared parts below. To remove those too (this deletes your apps and their saved data):
+It names what it leaves: the shared parts below. While another account has Frostline here, stop at this line: the rest is theirs too. To remove the shared parts as well (this deletes your apps and their saved data):
 
 ```sh
 # one unit per call: `systemctl disable` refuses a whole list when one name is missing (frostline-ksm: --single-owner only)
 for u in frostline-nsd.socket frostline-nsd-root.socket frostline-nsd.service "frostline-store@$(id -u).service" frostline-ksm.service; do
   sudo systemctl disable --now "$u" 2>/dev/null; done
 sudo systemctl kill frostline-nsd.service      # the holder process the namespace service leaves running on a stop
+sudo nft delete table inet frostline_cloud 2>/dev/null   # its rules for devices; an `inet frostline_forward` goes the same way
 [ ! -e /etc/systemd/system/frostline-ksm.service ] ||   # --single-owner: page merging back to the box's own settings
   sudo python3 -I -B /opt/frostline/stack/tools/frostline_ksm.py disable --no-persist
 for m in $(systemctl list-units --no-legend --plain 'var-lib-frostline*.mount' | awk '{print $1}'); do sudo systemctl stop "$m"; done

@@ -6,6 +6,7 @@
 #import <math.h>
 #import <string.h>
 #import <mach/mach.h>
+#include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad */
 /* Declared by the pinned libSystem bootstrap API; absent from the iOS SDK headers. */
 extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name, mach_port_t *sp);
 
@@ -214,9 +215,11 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
     {   const char *edge = getenv("FROSTLINE_UIS_DISPLAY_EDGE");
         if (edge && *edge) {
             unsigned long long subtype = 0; double sx = -1, sy = -1, sw = -1, sh = -1;
-            if (sscanf(edge, "%llu,%lf,%lf,%lf,%lf", &subtype, &sx, &sy, &sw, &sh) != 5 || subtype < 1000 || subtype > 4000 || sx < 0 || sy < 0 ||
-                sw <= 0 || sh <= 0 || sx + sw > pixels.width / scale || sy + sh > pixels.height / scale) {
-                if (error) *error = failure(9, @"FROSTLINE_UIS_DISPLAY_EDGE must be subtype,x,y,w,h (subtype 1000..4000) inside the screen.");
+            BOOL housing = !fl_screen_is_pad();   /* an iPad has no sensor housing: the subtype alone */
+            int fields = sscanf(edge, "%llu,%lf,%lf,%lf,%lf", &subtype, &sx, &sy, &sw, &sh);
+            if (fields != (housing ? 5 : 1) || subtype < 1000 || subtype > 4000 || (housing && (sx < 0 || sy < 0 ||
+                sw <= 0 || sh <= 0 || sx + sw > pixels.width / scale || sy + sh > pixels.height / scale))) {
+                if (error) *error = failure(9, @"FROSTLINE_UIS_DISPLAY_EDGE must be subtype,x,y,w,h (subtype 1000..4000) inside the screen, on an iPad the subtype alone.");
                 return nil;
             }
             Class edgeClass = NSClassFromString(@"UISApplicationSupportDisplayEdgeInfo");
@@ -262,15 +265,18 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
                 fprintf(stderr, "frostline-uis-display-edge refused: no genuine default edge info\n");
                 goto edge_done;
             }
-            if (top != wantTop || bottom != wantBottom || allowance != 21) {
+            /* an iPad's edge has no inset at the top (the status bar makes it, 24 pt) and an allowance of 15 (MEASURED, 26.5, subtype 2360) */
+            double wantAllowance = housing ? 21 : 15;
+            if (!housing) wantTop = 0;
+            if (top != wantTop || bottom != wantBottom || allowance != wantAllowance) {
                 fprintf(stderr, "frostline-uis-display-edge mismatch subtype=%llu genuine top=%g bottom=%g allowance=%g "
-                        "profile top=%g bottom=%g allowance=21: the genuine values are used\n",
-                        subtype, top, bottom, allowance, wantTop, wantBottom);
+                        "profile top=%g bottom=%g allowance=%g: the genuine values are used\n",
+                        subtype, top, bottom, allowance, wantTop, wantBottom, wantAllowance);
                 source = "genuine-default-mismatch";
             }
-            id exclusion = ((id (*)(id, SEL, CGRect))objc_msgSend)([rectShape alloc], initRect, CGRectMake(sx, sy, sw, sh));
+            id exclusion = housing ? ((id (*)(id, SEL, CGRect))objc_msgSend)([rectShape alloc], initRect, CGRectMake(sx, sy, sw, sh)) : nil;
             ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setEdge, info);
-            ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setArea, exclusion);
+            if (exclusion) ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setArea, exclusion);
             ((void (*)(id, SEL, unsigned long long))objc_msgSend)(mutableDisplay, setSubtype, subtype);
             display = [mutableDisplay copy];
             fprintf(stderr, "frostline-uis-display-edge set source=%s artworkSubtype=%llu exclusionArea=%g,%g %gx%g edge=%s\n",

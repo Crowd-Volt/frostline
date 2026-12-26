@@ -63,7 +63,9 @@ func (b *stopBox) OfDevice(_ context.Context, device string) ([]byte, bool, erro
 }
 
 func (b *stopBox) ForegroundLive(context.Context) (bool, error) { return b.fg, nil }
-func (b *stopBox) DeviceUp(context.Context) (bool, error)       { return b.fg, nil }
+
+func (b *stopBox) Starting(context.Context) (bool, error) { return b.fg, nil }
+func (b *stopBox) DeviceUp(context.Context) (bool, error) { return b.fg, nil }
 
 func (b *stopBox) write(path, text string) {
 	b.t.Helper()

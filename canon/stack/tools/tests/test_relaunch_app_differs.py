@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from _scratch import scratch_dir
+from frostline_appstage import filed_tree
 
 HERE = Path(__file__).resolve().parent
 
@@ -38,14 +39,15 @@ def _load(calls: list[tuple[str, object]]) -> dict[str, Any]:
 
     def stage_live(app: str) -> tuple[Path, str, dict[str, str], dict[str, int]]:
         calls.append(("stage", app))
-        bid = (read_app_plist(app) or {})["CFBundleIdentifier"]
+        tree = filed_tree(app, ns["H"].FILED_BUILD, Fail)  # as the real one
+        bid = (read_app_plist(tree) or {})["CFBundleIdentifier"]
         slot = Path(app).parent / "slot"
         return slot, "digest", {"bundle_id": bid, "app_name": Path(app).name}, {}
 
     def launch_module() -> None:
         raise RuntimeError("no launch rules in this test")
 
-    ns = {
+    ns: dict[str, Any] = {
         "os": os,
         "shlex": shlex,
         "json": json,
@@ -109,13 +111,25 @@ class RelaunchAppDiffers(unittest.TestCase):
     def test_a_build_filed_over_the_callers_is_not_taken_for_the_callers_app(
         self,
     ) -> None:
-        """two folders of one name (every Flutter app is a Runner.app): the core files again on `filed_now`, never on app-differs"""
+        """two folders of one name (every Flutter app is a Runner.app): refused as `filed_now`, never as app-differs"""
         self.ns["H"].FILED_BUILD = "1-1"  # what the core filed for this relaunch
         with self.assertRaises(Fail) as caught:
             self.relaunch(self.build("Second", "com.example.second"))
         self.assertEqual(caught.exception.kind, "busy")
         self.assertEqual(caught.exception.extra.get("filed_now"), "com.example.second")
         self.assertEqual(self.calls, [])
+
+    def test_the_callers_build_is_read_where_the_core_moved_it(self) -> None:
+        """the build under the name is another app now, the caller's own lies aside: that one is checked and staged"""
+        filed = Path(self.build("Runner", "com.example.first"))
+        st = filed.stat()
+        self.ns["H"].FILED_BUILD = f"{st.st_ino:x}-{st.st_ctime_ns:x}"
+        aside = filed.parent / f".removed-{self.ns['H'].FILED_BUILD}"
+        aside.mkdir()
+        filed.rename(aside / filed.name)
+        self.build("Runner", "com.example.second")
+        self.relaunch(str(filed))
+        self.assertEqual(self.calls[0], ("stage", str(filed)))
 
     def test_the_next_step_quotes_a_path_with_a_space_and_a_semicolon(self) -> None:
         other = self.build("Second; touch pwned", "com.example.second")

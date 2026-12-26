@@ -376,7 +376,9 @@ func (m *Mailbox) marker(ctx context.Context, name string) (present bool, queued
 // HostedProcess is a view-service process that announced a tree channel.
 type HostedProcess struct {
 	Process string
-	PID     int
+	// Path is the path it announced: the guest's word, good to tell processes apart and for nothing else.
+	Path string
+	PID  int
 }
 
 // HostedProcesses lists the live hosted processes, in the order of their announcement files
@@ -400,11 +402,12 @@ func (m *Mailbox) HostedProcesses(ctx context.Context) ([]HostedProcess, error) 
 			continue
 		}
 		text, _ := io.ReadAll(snapshot.Reader())
-		process := path.Base(strings.TrimSpace(string(text)))
+		announced := strings.TrimSpace(string(text))
+		process := path.Base(announced)
 		if process == "." || process == "/" || process == "" {
 			process = "pid-" + strconv.Itoa(pid)
 		}
-		out = append(out, HostedProcess{PID: pid, Process: process})
+		out = append(out, HostedProcess{PID: pid, Process: process, Path: announced})
 	}
 	return out, nil
 }
