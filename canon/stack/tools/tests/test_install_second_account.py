@@ -373,7 +373,7 @@ class SeveralAccounts(unittest.TestCase):
     def test_that_refusal_comes_before_the_lock_the_log_and_every_change(self) -> None:
         at = INSTALL.index("# On a team machine an account outside the team")
         for later in (
-            "  open_install_lock || exit 1",
+            'if [ "$MODE" = install ]; then\n  open_install_lock || exit 1',
             'if ! open_log "$LOG" LOGFD',
             "WORK=$(mktemp -d /run/",
             "KIT_COPY_DIR=$(mktemp",

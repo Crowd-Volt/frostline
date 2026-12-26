@@ -109,7 +109,7 @@ runtime. A new build of our libraries is therefore pinned once, in `canon/stack/
 `--xctest-platform` is refused with this key.
 
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
-(`--key`) and never prewarmed, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
+(`--key`), then has a first start of its own, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
 (`base_layer.full_manifest_sha256`, `additions` receipt chain and trampolines file) and `capabilities` (named behavioural
 differences: `value`, `evidence` starting MEASURED/INFERRED/SCANNED, and a `probe` the scanner can evaluate). Consumers:
 `canon/stack/tools/frostline_setup.py` (BUILDS, DEFAULT_KEY, OFFERED), `canon/stack/tools/frostline_runtimes.py` (default

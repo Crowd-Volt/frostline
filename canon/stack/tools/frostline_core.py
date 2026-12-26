@@ -123,6 +123,7 @@ CORE_STEP = False   # set by main(): this process is a step the core runs itself
 DEVICE_MAX = 16
 # canon4.15: the reserved device that builds the simulator shared cache in the background (never holds the host LAUNCH.lock)
 BG_DEVICE = 'bgcache'
+LS_DEVICE = 'bgls'   # lab 2 C58: the reserved device of the kit's own quiet starts (the LaunchServices prep, setup's first start of a second iOS); no HOST_LOCK either
 SUPERVISED: list[str | None] = [None, None]   # bet2: the session id this process supervises (cmd_supervise) and the key it started under; a swap may move its record to another key
 
 
@@ -2591,17 +2592,19 @@ def prune_staged(bid=None, keep=2, also_keep=()):
     return out
 
 
-def _bg_processes():
-    """canon4.15: pids of the live background shared-cache build (device bgcache): its systemd app unit's processes (by cgroup)
+def _bg_processes(devices=(BG_DEVICE, LS_DEVICE)):
+    """canon4.15: pids of the kit's own live starts (the shared-cache build on bgcache, a quiet start on bgls): the systemd app unit's processes (by cgroup)
     and every descendant of its supervisor. The unit's processes are read from cgroupfs (its cgroup.procs, every cgroup below
     it), which hidepid does not hide: its supervisor and launch client are not dumpable (#2134 B')."""
-    s = SS.read(BG_DEVICE)
-    if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
-        return set()
-    out = set(_descendants(s.get('supervisor_pid')))
-    if not (unit := launch_unit(s)):
-        return out
-    return out | unit_pids(unit if unit.endswith('.service') else unit + '.service')   # the record names the bare unit; its cgroup is <unit>.service (4.38.38 check 4)
+    out = set()
+    for device in devices:
+        s = SS.read(device)
+        if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+            continue
+        out |= set(_descendants(s.get('supervisor_pid')))
+        if unit := launch_unit(s):
+            out |= unit_pids(unit if unit.endswith('.service') else unit + '.service')   # the record names the bare unit; its cgroup is <unit>.service (4.38.38 check 4)
+    return out
 
 
 def unit_pids(unit, cgroup_root=Path('/sys/fs/cgroup')):
@@ -2773,7 +2776,7 @@ def _bg_retune(booting=None):
     processes; a process that ended meanwhile is skipped. Returns the number moved (None: no live build, or the canon4.15 rule)."""
     if os.environ.get('FROSTLINE_BG_CPUS', 'auto') == 'quarter':
         return None
-    pids = _bg_processes()
+    pids = _bg_processes((BG_DEVICE,))
     if not pids:
         return None
     want = _bg_build_cpus(booting)
@@ -3586,7 +3589,7 @@ def auto_slot(a):
     if stuck:
         raise Fail('cleanup-failed', 'No device could be started. ' + '; '.join('%s: %s' % (n, stuck.get(n, 'in use')) for n in names),
                    next=_next_down({'device': next(iter(stuck)), 'owner': None}))
-    live = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+    live = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
     if pool := sorted((x.get('t_up') or 0, d, x) for p, x in live if (d := _session_device(p)) in names and _free_standby(x) and x['standby'].get('pool')):
         set_device(pool[0][1])
         _pool_discard(pool[0][2], 'every device slot is in use', timeout=20.0)
@@ -3605,11 +3608,11 @@ def busy_if_devices(evict=False):
     """L4-0247: a solo launch refused because device sessions are live: list them and point at --device auto. EVICT (root 12-13: a
     solo up before the host lock): when only free pool standbys are up they yield first (their own supervisors end them, bounded)"""
     if evict:
-        devs = [x for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+        devs = [x for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
         if not devs or not all(_free_standby(x) and x['standby'].get('pool') for x in devs):
             return   # none, or a real device: the host lock and preflight refuse as before
         _pool_evict_for_capacity('a solo launch needs the whole box')
-    devs = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE)]
+    devs = [_holder(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
         raise Fail('busy', '%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
@@ -4996,7 +4999,7 @@ def _timezone_variant(a):
     a.variant = '+'.join(x for x in (a.variant, 'tz.' + name.replace('/', '.')) if x)
 
 
-def _asked_runtime(a):
+def _asked_runtime(a: argparse.Namespace) -> str | None:
     """The setup key of the iOS runtime this call's app is for, None for the default one: `up --runtime`; for a call that takes no
     --runtime (relaunch, a flow) the one the running device has, its variant token runtime.KEY."""
     if hasattr(a, 'runtime'):
@@ -14590,6 +14593,8 @@ def cmd_prewarm(a):
     # lab 4 L4-0100: device mode. up/down inherit FROSTLINE_DEVICE; the budget options pass through. The first-touch tracer
     # watches every new process of this user, so with other devices live the order recording is skipped.
     budget = (['--cpus', a.cpus] if getattr(a, 'cpus', None) else []) + (['--slots', str(a.slots)] if getattr(a, 'slots', None) else [])
+    runtime = getattr(a, 'runtime', None)   # an iOS beside the default one: its launch only, no record of its app, which is made on the default
+
     def shared():   # checked right before each traced launch
         return bool(DEVICE) and any(x.get('device') != DEVICE for _, x in live_sessions())
     # #2174: setup's first launches take turns on a team box's build lease (one-time heavy work as a build is: four at once ran
@@ -14608,12 +14613,12 @@ def cmd_prewarm(a):
             gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now' and not _cache_impossible()
             wait = a.timeout + (900 if gen else 0)
             up = _prewarm_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
-                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
+                             '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *(['--runtime', runtime] if runtime else []), *budget,
                              env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
-                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
+                                      **({} if runtime or shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
             waited, own = round(time.time() - t, 1), None
-            if up.get('error') == 'busy' and attempt == 1 and (own := _phone_of_this_kit(wait)) is None:
+            if up.get('error') == 'busy' and attempt == 1 and not runtime and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
@@ -14647,6 +14652,8 @@ def cmd_prewarm(a):
             built = up.get('ok') and attempt == 1 and (caches.get('dyld_cache') or {}).get('generated')
             if not built and (not up.get('ok') or caches.get('custody') in ('custody', 'hit', 'miss') or not caches):
                 break
+        if runtime:
+            continue
         if rows[-1]['ok'] and getattr(a, 'order', 'now') == 'later' and INSTALLED and getattr(a, 'cache', 'now') == 'later':
             # canon4.21 goal 3: the background job records it after its shared-cache build (_bg_reorder_apps reads this list)
             _setup_order_defer(path)
@@ -16140,7 +16147,6 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=(), taken: '_Foregro
                 message=None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'))
 
 
-LS_DEVICE = 'bgls'   # lab 2 C58: the reserved device of the LaunchServices prep
 LS_LOCK = AGENT_ROOT / 'lsprep.lock'
 
 

@@ -256,6 +256,15 @@ class SoloUpBesideAStandby(unittest.TestCase):
         )
         ns["busy_if_devices"]()  # no busy
 
+    def test_it_yields_beside_the_kits_own_quiet_start_too(self) -> None:
+        box = T.Box(self, device="a-1")
+        pool_standby(box, "a-2", "p-1", 10)
+        ns = self.solo(box, ends=True)
+        box.put({"id": "quiet", "state": "booting", "t_up": 9}, device=ns["LS_DEVICE"])
+        ns["busy_if_devices"](evict=True)
+        self.assertNotIn("p-1", box.alive)
+        ns["busy_if_devices"]()  # no busy
+
     def test_a_claimed_standby_is_a_real_device(self) -> None:
         box = T.Box(self, device="a-1")
         box.put(

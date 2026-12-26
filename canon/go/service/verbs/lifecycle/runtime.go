@@ -57,7 +57,7 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 	}
 	if !rt.Derived {
 		return cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
-			"runtime": rt.SetupKey, "next": "frostline setup --key " + rt.SetupKey})
+			"runtime": rt.SetupKey, "next": "frostline setup --key " + rt.Version})
 	}
 	key := rt.SetupKey
 	a.Runtime = &key

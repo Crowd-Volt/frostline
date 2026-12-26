@@ -113,6 +113,10 @@ def build_parser(
             "--app", action="append", required=True, help="simulator .app; repeatable"
         )
         pw.add_argument("--variant", default="")
+        pw.add_argument(
+            "--runtime",
+            help="the setup key of an iOS beside the default one, whose own app --app is",
+        )
         pw.add_argument("--timeout", type=float, default=420)
         pw.add_argument(
             "--shot", help="save a screenshot of the first app's first screen here"

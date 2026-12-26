@@ -306,6 +306,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with (patch.dict('os.environ', {'FROSTLINE_HOME': t, 'FROSTLINE_STATE': t}),
                       patch.dict(sys.modules, {'frostline_ui': Mock(UI=Mock(return_value=ui))}),
                       patch.object(self.S, 'SETUP_DATA', root),
+                      patch.object(self.S, 'free_bytes', return_value=10**12),
                       patch.dict(self.S.BUILDS, {key: row}),
                       patch.object(self.S, '_fetch', return_value=Mock(   # the download route (frostline_fetch)
                           run_setup_stream=Mock(return_value={'key': key, 'complete': True}),
@@ -331,9 +332,9 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 else:
                     self.assertFalse(machine.exists())
 
-    def said(self, status, *args, already=False):
-        """What setup prints for 27.2 with that status: (before the first byte is fetched, on stderr; the result, on stdout)."""
-        key, before = 'ios-27.2-24B8117-arm64', []
+    def said(self, status, *args, already=False, key='ios-27.2-24B8117-arm64'):
+        """What setup prints for KEY with that status: (before the first byte is fetched, on stderr; the result, on stdout)."""
+        before = []
         prov = {'key': key, 'complete': True, 'files': 3, 'already': already}
         sys.path.insert(0, str(TOOLS))
         self.addCleanup(sys.path.remove, str(TOOLS))
@@ -347,6 +348,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                   patch.dict(self.S.STATUS, {key: status}),
                   patch.object(self.S, '_fetch', return_value=route),
                   patch.object(self.S, 'layer_dir', return_value=Path(t) / 'layer'),
+                  patch.object(self.S, 'free_bytes', return_value=10**12),
                   patch.object(self.S, 'already_set_up', return_value=prov),
                   patch.object(self.S, 'installer_command', return_value=None),
                   patch.object(self.S, 'image_layer'),
@@ -365,7 +367,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 self.assertIn('iOS 27.2 is only laid down as data, this kit cannot start it yet. For a runtime that starts apps: frostline setup\n', before)
                 self.assertNotIn('Frostline needs', before)
         before = self.said('opt-in')[0]
-        self.assertIn("Frostline needs Apple's iOS 27.2", before)
+        self.assertIn("This gets Apple's iOS 27.2", before)   # somebody asked for it; what Frostline needs is iOS 26.5
         self.assertNotIn('cannot start', before)
 
     def test_setup_ends_without_a_next_step_for_a_runtime_that_does_not_start(self):
@@ -377,24 +379,26 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                     self.assertNotIn(word, out)
                 out = self.said('opt-in', already=already)[1]
                 self.assertIn('is set up. Nothing to do.' if already else 'iOS 27.2 is ready', out)
-                self.assertIn('Next', out)
+                self.assertRegex(out, r'  Next: +frostline up \./MyApp\.app --runtime 27\.2 ')
+                self.assertIn('frostline up settings --runtime 27.2', out)
                 self.assertNotIn('cannot start', out)
         self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
         self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))
 
     def test_a_runtime_that_is_only_laid_down_is_told_nothing_of_a_shared_cache(self):
         with patch.object(self.S, 'kick_shared_cache', return_value={'state': 'unavailable', 'note': 'no room'}) as asked:
-            for already in (False, True):
-                with self.subTest(already=already):
-                    self.assertNotIn('cache', self.said('partial', already=already)[1])
-            asked.assert_not_called()   # no phone starts on it
-            out = self.said('complete', already=True)[1]   # one that phones start on is told
+            for status in ('partial', 'opt-in'):   # no phone starts on it; one beside the default brings its own cache, or starts without
+                for already in (False, True):
+                    with self.subTest(status=status, already=already):
+                        self.assertNotIn('cache', self.said(status, already=already)[1])
+            asked.assert_not_called()
+            out = self.said('complete', already=True, key=self.S.DEFAULT_KEY)[1]   # the one that phones start on is told
             self.assertIn('is set up.\n  Phones work here', out)
             self.assertIn('Why: no room', out)
 
     def test_list_says_which_runtime_does_not_start(self):
         key = 'ios-27.2-24B8117-arm64'
-        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key ' + key), ('opt-in', ' · opt-in: --key ' + key)):
+        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key 27.2'), ('opt-in', ' · opt-in: --key 27.2')):
             with self.subTest(status=status), patch.dict(self.S.STATUS, {key: status}), patch.dict('os.environ', {'FROSTLINE_OUTPUT': 'human'}):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(self.S.main(['--list']), 0)

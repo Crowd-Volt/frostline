@@ -162,6 +162,19 @@ class UpRefusal(unittest.TestCase):
             popen.assert_called()
             self.assertFalse(Path(stop_path + '.abort').exists())   # the core's stop (hostfacts traceAbort) owns it now
 
+    def test_only_a_phone_shares_the_machines_lock(self) -> None:
+        """a start without a device holds it alone until its down: the kit's own quiet starts neither wait for it nor hold it up"""
+        for device, shares in (('d1', 1), (F.BG_DEVICE, 0), (F.LS_DEVICE, 0)):
+            with self.subTest(device=device), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+                args, _stop, popen, _write = self._spawn_harness(stack, Path(td), 'ok')
+                popen.return_value = types.SimpleNamespace(pid=4242, poll=lambda: None)
+                stack.enter_context(patch.object(F, 'DEVICE', device))
+                stack.enter_context(patch.object(F, 'HOST_LOCK', Path(td) / 'host.lock'))
+                asked = stack.enter_context(patch.object(up_effects, 'share_the_box', return_value=0.0))
+                up_effects.execute(args, F.CommandHost(vars(F)))
+                popen.assert_called()
+                self.assertEqual(asked.call_count, shares)
+
     def test_each_trace_has_its_own_stop_path(self):
         # review of #1180: the path used only the launch pid, so a later invocation in the same process (or after pid reuse)
         # cleared the pending abort of the older tracer or shared its marker
