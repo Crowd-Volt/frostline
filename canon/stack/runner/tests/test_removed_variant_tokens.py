@@ -38,6 +38,8 @@ REMOVED = (
     'nocc', 'nodevenv', 'noearly', 'noedge', 'nofbact', 'nofill', 'nogotls', 'noguards', 'nogz', 'nojobs', 'nolsappstore',
     'nomcdef', 'noprefixdev', 'noskiaraster', 'nostatusbar', 'notls', 'notrustd', 'ntdiag', 'period100', 'period2000',
     'photos', 'pwsearchd', 'softmetal',
+    # no kit has the parts to start with them (nol3v25: and the app ends itself once the prepared iOS cache is there)
+    'frameprobe', 'nol3v25', 'nolsd', 'nortbase',
 )
 UNKNOWN = 'zzneverknown'
 

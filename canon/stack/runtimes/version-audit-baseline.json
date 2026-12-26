@@ -547,6 +547,12 @@
     "digest": "f7671a15ae583b126e1bbeece7cfc8f1d1b8341bacc524665278afd6513561d2"
    }
   },
+  "runtime/arm-genuine-ca/cached_images.h": {
+   "offset": {
+    "count": 103,
+    "digest": "e40f1fddf6c9e5237debcb39df7e8cc0a6300d229b471fe452cc2bdb2540dc51"
+   }
+  },
   "runtime/arm-genuine-ca/current_scene_snapshot_fixture.m": {
    "offset": {
     "count": 9,
@@ -567,6 +573,16 @@
    "offset": {
     "count": 4,
     "digest": "02a95fa6e64532c52dedcab15c331453eca08a1ef3bc37285c623dff15a31ea8"
+   }
+  },
+  "runtime/arm-genuine-ca/display_scale.h": {
+   "offset": {
+    "count": 1,
+    "digest": "e74a3d1085a2796f5a1b1d122a9d8f95d2d128b96c5e122b059134380c7ec6ed"
+   },
+   "version": {
+    "count": 2,
+    "digest": "06adb0cfa519fec29f5e459254f7ffec5886ca278e75c015b82837c83eeb02ec"
    }
   },
   "runtime/arm-genuine-ca/first_hosted_frame_fixture.m": {
@@ -697,8 +713,18 @@
     "digest": "922e0c0f4a8ae748a0011febd87e869e0bd3f4e4404efe6fa5fee068367685c1"
    },
    "version": {
+    "count": 2,
+    "digest": "c6c5a77de505a793e3aa6216085e73479e9979ea9b57ca07f9a3771c3927c075"
+   }
+  },
+  "runtime/arm-genuine-ca/sw_opacity_pair.h": {
+   "offset": {
+    "count": 10,
+    "digest": "e2325c1121273ce8056ba42373aa1460089355cd6ffa5bba8c22182b343c9955"
+   },
+   "version": {
     "count": 1,
-    "digest": "1d1adfcad80f64dc529b108f2a87bf05f9f1010181850ba6b2560477298b5dca"
+    "digest": "0a476f5c5e36eb3370c7af2791fd03c3018aa474a4ccba52a905e2fb925e077b"
    }
   },
   "runtime/arm-genuine-ca/sw_raster_pool.h": {
@@ -1541,6 +1567,12 @@
    "offset": {
     "count": 25,
     "digest": "c956b0b5f354e9cbcc1d1d8f46c6ec21374a37136a57cb161244799a7506aad6"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_own_cache.py": {
+   "offset": {
+    "count": 1,
+    "digest": "8042e0dd7b3b2a6649b8a140197a0217bd73be847e2cb10d4566aa48455c54c4"
    }
   },
   "runtime/ui-runtime-inputs/test_resource_view.py": {
