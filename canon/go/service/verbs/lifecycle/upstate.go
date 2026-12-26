@@ -21,6 +21,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/flowplan"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -37,6 +38,9 @@ import (
 //	replay  the device runs the run's app (an up when nothing runs there) and the run's flow up to the state; the labels the
 //	        flow asserted there must be on screen
 //
+// Which build: people change their code and come back to the same place, so the replay starts what is filed now under the run's
+// app, and says when that is not the build of the run (statebuild.go).
+//
 // A copy that fails its check goes down and the replay runs, saying why. --paused replays and then pauses the device: it is a
 // copy for a later up --state. Each copy is a device with an `at_state` note in its session record; nothing else keeps them.
 type UpState struct {
@@ -49,6 +53,9 @@ type UpState struct {
 	// Down stops a device as the caller's own call (DecodeDown makes its words); DecodeTest makes the flow's, DecodeUp an up's.
 	Down                             service.Handler
 	DecodeDown, DecodeTest, DecodeUp service.ArgsDecoder
+	// Relaunch gives a device that is up the build that is filed now (nil: it keeps its own).
+	Relaunch       service.Handler
+	DecodeRelaunch service.ArgsDecoder
 	// Forget drops the pause gate's cached answer for a device (nil: no gate).
 	Forget func(device string)
 	// Now is the clock (nil: time.Now).
@@ -86,7 +93,9 @@ type atStateRecord struct {
 	ID      string          `json:"id"`
 	Phase   string          `json:"state"`
 	Device  string          `json:"device"`
+	Variant string          `json:"variant"`
 	App     json.RawMessage `json:"app"`
+	Up      float64         `json:"t_up"` // when its launch began
 }
 
 func (u *UpState) now() time.Time {
@@ -104,19 +113,26 @@ func (u *UpState) forget(device string) {
 
 // reached is the answer's `reached`.
 type reached struct {
+	build    *builds         // the answer's `build`, of a device that was up
 	Bits     *int            `json:"bits,omitempty"`
 	Run      ports.FlowRunID `json:"run"`
 	State    string          `json:"state"`
 	Via      string          `json:"via"`
 	Copy     string          `json:"copy,omitempty"`
 	Fallback string          `json:"fallback,omitempty"`
-	MS       float64         `json:"ms"`
-	ThawMS   float64         `json:"thaw_ms,omitempty"`
-	CheckMS  float64         `json:"check_ms,omitempty"`
-	UpMS     float64         `json:"up_ms,omitempty"`
-	ReplayMS float64         `json:"replay_ms,omitempty"`
-	Step     int             `json:"step"`
-	Paused   bool            `json:"paused,omitempty"`
+	// OtherBuild says that the device does not run the build the run ran on ("not the build of the run: ...").
+	OtherBuild string `json:"other_build,omitempty"`
+	// OwnCopy says that the device runs the run's app from a copy, as another app, or none, is filed under its name now.
+	OwnCopy string `json:"own_copy,omitempty"`
+	// NewerBuild says that the device was up with another build of the app than the one filed now, and which of the two it runs since.
+	NewerBuild string  `json:"newer_build,omitempty"`
+	MS         float64 `json:"ms"`
+	ThawMS     float64 `json:"thaw_ms,omitempty"`
+	CheckMS    float64 `json:"check_ms,omitempty"`
+	UpMS       float64 `json:"up_ms,omitempty"`
+	ReplayMS   float64 `json:"replay_ms,omitempty"`
+	Step       int     `json:"step"`
+	Paused     bool    `json:"paused,omitempty"`
 }
 
 // stateUsage is a refusal of an up --state the caller words wrong.
@@ -249,7 +265,7 @@ func (h *Up) takeCopy(ctx context.Context, c *service.Request, run *flowRun, sta
 		why := u.claim(ctx, key, rec, raw)
 		if why == "" {
 			var reply service.Reply
-			if reply, why = h.thawCopy(ctx, c, key, rec, took, started); why == "" {
+			if reply, why = h.thawCopy(ctx, c, run, key, rec, took, started); why == "" {
 				return reply, true
 			}
 		}
@@ -260,13 +276,18 @@ func (h *Up) takeCopy(ctx context.Context, c *service.Request, run *flowRun, sta
 }
 
 // pick is the oldest paused copy of run's step the caller may take: a live record at another key whose note says it was paused
-// there, made by no other agent session. raw is the note as stored, for the claim's compare.
+// there, made by no other agent session, with the localhost of the launch it replaces, if device runs one. raw is the note as stored, for the
+// claim's compare.
 func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRunID, step int, device string) (string, *atStateRecord, json.RawMessage) {
 	all, err := u.Sessions.Store.Sessions(ctx)
 	if err != nil {
 		return "", nil, nil
 	}
 	now := unixSeconds(u.now())
+	var live map[string]any // the launch that the copy replaces
+	if json.Unmarshal(all[device], &live) != nil || !runsAnApp(live) {
+		live = nil
+	}
 	var best string
 	var bestRec *atStateRecord
 	var bestRaw json.RawMessage
@@ -280,6 +301,9 @@ func (u *UpState) pick(ctx context.Context, c *service.Request, run ports.FlowRu
 		// an agent's call takes only the copies its own session made; a person's, those no agent session made
 		if at == nil || !at.Copy || at.Run != run || at.Step != step || at.FrozenAt == 0 || !claimLapsed(at.Taken, now) || rec.Phase != "ready" ||
 			at.By != runBy(c) {
+			continue
+		}
+		if live != nil && lifecycle.OwnLocalhost(rec.Variant) != lifecycle.OwnLocalhost(str(live, "variant")) {
 			continue
 		}
 		if bestRec != nil && at.FrozenAt >= bestRec.AtState.FrozenAt {
@@ -324,7 +348,8 @@ func (u *UpState) claim(ctx context.Context, key string, rec *atStateRecord, raw
 
 // thawCopy resumes a claimed copy, checks it and moves it under the caller's device name; a why when it was not used (the copy
 // then goes down).
-func (h *Up) thawCopy(ctx context.Context, c *service.Request, key string, rec *atStateRecord, took *reached, started time.Time) (service.Reply, string) {
+func (h *Up) thawCopy(ctx context.Context, c *service.Request, run *flowRun, key string, rec *atStateRecord, took *reached,
+	started time.Time) (service.Reply, string) {
 	u := h.State
 	device := string(c.Device)
 	drop := func(why string) (service.Reply, string) {
@@ -335,13 +360,18 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, key string, rec *
 		go u.down(bg, c, key, rec.ID)
 		return service.Reply{}, why
 	}
+	why, own := h.outdated(rec)
+	if why != "" {
+		return drop("copy " + key + " was not taken: " + why)
+	}
 	t0 := u.now()
 	if _, err := u.Pauser.Resume(ctx, model.DeviceID(key)); err != nil {
 		return drop("copy " + key + " could not be thawed (" + err.Error() + ")")
 	}
 	u.forget(key)
 	thawed := u.now()
-	bitsOff, why := u.check(ctx, key, rec.AtState, true)
+	var bitsOff int
+	bitsOff, why = u.check(ctx, key, rec.AtState, true)
 	if why != "" {
 		_ = sampler.PauseOrWake(ctx, cmp.Or(u.Recheck, thawRecheck)) // the app draws a moment after its thaw; ctx's end fails the read
 		bitsOff, why = u.check(ctx, key, rec.AtState, true)
@@ -378,12 +408,13 @@ func (h *Up) thawCopy(ctx context.Context, c *service.Request, key string, rec *
 	if used != "" {
 		go u.down(context.WithoutCancel(ctx), c, key, used)
 	}
-	took.Via, took.Copy, took.Bits = "copy", key, &bitsOff
+	took.Via, took.Copy, took.Bits, took.OwnCopy = "copy", key, &bitsOff, own
 	took.ThawMS, took.CheckMS, took.MS = sinceMS(t0, thawed), sinceMS(thawed, checked), sinceMS(t0, u.now())
 	answer := map[string]any{"ok": true, "device": device, "session": rec.ID, "reached": took}
 	var app map[string]any
 	if json.Unmarshal(rec.App, &app) == nil && app != nil {
 		answer["app"] = app
+		took.OtherBuild = otherBuild(run, app)
 	}
 	reply, _ := h.answerUp(c, started, answer)
 	return reply, ""
@@ -581,26 +612,42 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	u := h.State
 	device := string(c.Device)
 	t0 := u.now()
-	answer, live, f := h.stateDevice(ctx, c, args, run)
+	answer, live, f := h.stateDevice(ctx, c, args, run, took)
 	if f != nil {
 		return h.refuseLaunch(c, "up", started, f), nil
 	}
+	fresh := !live // the app was started a moment ago
+	if live {
+		if fresh, f = h.takeFiled(ctx, c, plan, state.Step, took); f != nil {
+			return h.refuseLaunch(c, "up", started, f), nil
+		}
+	}
 	upped := u.now()
-	if !live {
+	if fresh {
 		took.UpMS = sinceMS(t0, upped)
+	}
+	if r := h.read(ctx, device); r != nil {
+		app, _ := r.doc["app"].(map[string]any)
+		took.OtherBuild = otherBuild(run, app)
+	}
+	but := "" // a changed app is the first thing to think of when the flow does not get there
+	for _, note := range []string{took.NewerBuild, took.OtherBuild} {
+		if note != "" {
+			but += " (" + note + ")"
+		}
 	}
 	note := atState{Run: run.ID, State: state.ID, Step: state.Step, Labels: state.Labels, By: runBy(c), Copy: took.Paused}
 	if id := str(answer, "session"); id != "" { // before the flow's launchApp: the device keeps no prepared devices
 		doc, _ := json.Marshal(map[string]any{"id": id, "at_state": note}) //nolint:errchkjson // plain values
 		_, _, _ = u.Sessions.Store.MergeSession(ctx, device, doc, []string{"at_state"}, nil)
 	}
-	if why := u.replay(ctx, c, run, plan, state.Step, !live); why != "" {
-		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay of flow run "+string(run.ID)+" to "+state.ID+" failed: "+why,
+	if why := u.replay(ctx, c, run, plan, state.Step, fresh); why != "" {
+		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay of flow run "+string(run.ID)+" to "+state.ID+" failed: "+why+but,
 			map[string]any{"device": device, "reached": took, "next": "frostline --device " + device + " look   (the screen it stopped on)"})), nil
 	}
 	took.ReplayMS = sinceMS(upped, u.now())
 	if _, why := u.check(ctx, device, &note, false); why != "" {
-		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay reached another screen than "+state.ID+": "+why,
+		return h.refuseLaunch(c, "up", started, cliFail("launch-failed", "the replay reached another screen than "+state.ID+": "+why+but,
 			map[string]any{"device": device, "reached": took, "next": "frostline --device " + device + " look"})), nil
 	}
 	took.Via = "replay"
@@ -611,15 +658,21 @@ func (h *Up) replayState(ctx context.Context, c *service.Request, args *schema.U
 	}
 	took.MS = sinceMS(t0, u.now())
 	answer["reached"] = took
+	if took.build != nil {
+		answer["build"] = took.build
+	}
 	return h.answerUp(c, started, answer)
 }
 
 // stateDevice is the caller's device running the run's app: the answer of the up that started it (live false), or of the device
 // as it runs (live true). A device that runs another app is refused.
-func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.UpArgs, run *flowRun) (map[string]any, bool, *service.Failure) {
+func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.UpArgs, run *flowRun, took *reached) (map[string]any,
+	bool, *service.Failure) {
 	device := string(c.Device)
 	r := h.read(ctx, device)
+	var moved map[string]any // the record of a session that goes down here for a fresh launch
 	if r != nil && !terminal(str(r.doc, "state")) && movedIn(r.doc, device) {
+		moved = r.doc
 		// a session a take moved here from its copy's name: its relaunch (the flow's launchApp) leaves its control server
 		// reading the folder of the name it started under (MEASURED lab 4: 30 of 30 replays onto a taken device read no
 		// screen). It goes down and the replay starts from a fresh launch, as on a device that runs none.
@@ -628,11 +681,24 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	// a warm-pool standby waits for its app: the up below claims it, as any up does (MEASURED lab 4: an up --state that read one
 	// as a device that runs the app left it a standby, not at the state)
-	if r != nil && !terminal(str(r.doc, "state")) && str(r.doc, "state") != "standby" && !unclaimedStandby(r.doc, true) {
+	if r != nil && runsAnApp(r.doc) {
 		app, _ := r.doc["app"].(map[string]any)
 		source := str(app, "source")
-		if run.App != "" && !strings.HasSuffix(strings.TrimSuffix(source, "/"), "/"+run.App+".app") {
+		if runs := str(app, "bundle_id"); run.Build.Bundle != "" && runs != "" && runs != run.Build.Bundle {
+			return nil, false, cliFail("busy", "device "+device+" runs "+runs+", and flow run "+string(run.ID)+" ran "+run.Build.Bundle,
+				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+		}
+		if run.Build.Bundle == "" && run.App != "" && !strings.HasSuffix(strings.TrimSuffix(source, "/"), "/"+run.App+".app") {
 			return nil, false, cliFail("busy", "device "+device+" runs another app than "+run.App+", the run's",
+				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
+		}
+		own := lifecycle.OwnLocalhost(str(r.doc, "variant"))
+		if isSet(args.OwnLocalhost) && !own || isSet(args.MachineLocalhost) && own { // as a plain up says it
+			without := "a localhost of its own"
+			if own {
+				without = "this machine's localhost"
+			}
+			return nil, false, cliFail("busy", "device "+device+" is up without "+without+": whose localhost it has is decided when it starts",
 				map[string]any{"next": "frostline --device " + device + " down, then this up again"})
 		}
 		return map[string]any{"ok": true, "already": true, "device": device, "session": str(r.doc, "id"), "app": r.doc["app"]}, true, nil
@@ -643,17 +709,36 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 	}
 	sub := *args
 	sub.State, sub.Paused, sub.Target, sub.App = nil, nil, &run.App, nil
+	if f := h.runtimeChoice(&sub); f != nil {
+		return nil, false, f
+	}
+	words := map[string]any{}
 	raw, err := json.Marshal(&sub)
+	if err == nil {
+		err = json.Unmarshal(raw, &words)
+	}
+	standsIn := moved != nil && !isSet(args.OwnLocalhost) && !isSet(args.MachineLocalhost)
+	if standsIn {
+		sameLocalhost(words, str(moved, "variant"))
+	}
 	var decoded service.Args
+	if err == nil {
+		raw, err = json.Marshal(words)
+	}
 	if err == nil {
 		decoded, err = h.State.DecodeUp(raw)
 	}
 	if err != nil {
 		return nil, false, failureOf(err)
 	}
+	start, release, f := h.runsApp(ctx, device, deref(sub.Runtime), run, took)
+	if f != nil {
+		return nil, false, f
+	}
+	defer release()
 	inner := *c // its answer comes back as the reply's result: this call answers once, with reached
-	inner.Args, inner.Reply, inner.Stdout = decoded, wire.ReplyTyped, io.Discard
-	reply, err := h.Handle(ctx, &inner)
+	inner.Args, inner.Reply, inner.Stdout, inner.StandsIn = decoded, wire.ReplyTyped, io.Discard, standsIn
+	reply, err := h.Handle(start, &inner)
 	if err != nil {
 		return nil, false, failureOf(err)
 	}
@@ -666,6 +751,12 @@ func (h *Up) stateDevice(ctx context.Context, c *service.Request, args *schema.U
 		return nil, false, cliFail("launch-failed", why, nil)
 	}
 	return answer, false, nil
+}
+
+// runsAnApp says whether the session doc is a live launch of somebody's app, and no warm-pool standby that waits for one.
+func runsAnApp(doc map[string]any) bool {
+	state := str(doc, "state")
+	return doc != nil && !terminal(state) && state != "standby" && !unclaimedStandby(doc, true)
 }
 
 // movedIn says whether the session doc stored at device started under another name (a take, or a prepared device's swap,
@@ -687,7 +778,7 @@ func (u *UpState) replay(ctx context.Context, c *service.Request, run *flowRun, 
 		return "" // the step is the launch itself, which the up made
 	}
 	words := map[string]any{"action": "flow", "file": run.File, "flow_root": run.Root}
-	if run.App != "" {
+	if run.App != "" && run.Build.Bundle == "" { // else the device was judged by its bundle id, and the name may be another app's by now
 		words["app"] = run.App
 	}
 	if run.AppID != "" {

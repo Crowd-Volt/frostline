@@ -135,12 +135,12 @@ func TestUpLinesSayTheLifeOfASlowedClock(t *testing.T) {
 	t.Parallel()
 	o := map[string]any{"app": map[string]any{"display": "Settings"}, "boot": map[string]any{"first_frame": 5.0},
 		"lifetime": map[string]any{"time_scale": 6.0, "host_minutes": 240.0, "app_minutes": 40.0}}
-	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n")
+	text := strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n")
 	if !strings.Contains(text, "Lives       240 host min = 40 app min at --time-scale 6") || !strings.Contains(text, "Settings is on screen") {
 		t.Fatal(text)
 	}
 	o["lifetime"] = map[string]any{"time_scale": 1.0}
-	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI), "\n"), "Lives") {
+	if strings.Contains(strings.Join(upLines(status.UnicodeMarks, o, wire.OriginCLI, 0), "\n"), "Lives") {
 		t.Fatal("a plain clock has no Lives line")
 	}
 }
@@ -260,9 +260,9 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 		catalogSkip   []string
 		specSkip      []string
 	}{
-		// launch and recipe_read_only: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
+		// launch, recipe_read_only and stands_in: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
 		// "-": Say, which no request carries; state and paused: up --state is the core's (upstate.go), never the runtime's launch
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused"}, []string{"app_path", "app_build", "secrets", "launch", "recipe_read_only", "-"}},
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "-"}},
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path", "app_build"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

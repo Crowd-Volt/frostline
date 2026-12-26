@@ -122,6 +122,7 @@ class AfterDown(_Machine):
                         "app": str(app),
                         "due": True,
                         "tries": {},
+                        "asked": 999.9,
                     },
                 )
 
@@ -183,7 +184,6 @@ class AfterDown(_Machine):
                         "ok": True,
                         "after_down": True,
                         "own_apps": want,
-                        "retention": {"ran": True},
                     },
                 )
 
@@ -274,6 +274,29 @@ class TheWorker(_Machine):
         self.assertEqual(self.now, 1003.0)
         F._own_apps_after_down()  # the next `down` asks again
         self.assertTrue(self.note()["due"])
+
+    def test_a_phone_that_starts_before_the_worker_does_calls_it_off(self) -> None:
+        """`frostline down && frostline up APP`: that start begins before the worker has read its note"""
+        self.now += 0.1
+        self.starts()
+        self.now += 0.5
+        row = F._own_apps_make(["me"], {}) or {}
+        self.assertEqual((row["said"], self.launched), ("a phone started", []))
+
+    def test_a_phone_that_starts_before_the_note_is_written_calls_it_off(self) -> None:
+        """MEASURED 12-24: an `up` typed right after the `down` has its t_up 0.09 s before the note: the note names the phone's end"""
+        for ended, asked in ((999.9, 999.9), (None, 1000.0)):
+            with self.subTest(ended=ended):
+                self.now = 1000.0
+                self.phone({"source": "seed", "key": STORE})
+                self.sessions["d1"]["ended"] = ended
+                self.sessions.pop("d2", None)
+                F._own_apps_after_down()
+                self.assertEqual(self.note()["asked"], asked)
+                self.sessions["d2"] = {"device": "d2", "t_up": asked + 0.01}
+                self.now += 0.5
+                row = F._own_apps_make(["me"], {}) or {}
+                self.assertEqual((row["said"], self.launched), ("a phone started", []))
 
     def test_only_a_start_of_a_person_calls_it_off(self) -> None:
         self.starts(F.LS_DEVICE)

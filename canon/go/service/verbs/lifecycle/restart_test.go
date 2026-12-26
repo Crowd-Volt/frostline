@@ -33,6 +33,7 @@ type restarted struct {
 	lineage  []string // the launches the up takes the place of, as its context says
 	upSince  float64  // when the launch the up continues began, as its context says
 	upFails  bool
+	standsIn bool
 }
 
 // restartBox is a box whose app has WebGL saved on and whose running launch lacks it.
@@ -56,6 +57,7 @@ func restartBox(t *testing.T, record string) *restarted {
 			box.steps = append(box.steps, "up")
 			box.upSince, box.lineage = service.ContinuedOf(ctx).Since, service.ContinuedOf(ctx).Sessions
 			box.up, _ = typedArgs[schema.UpArgs](c.Args)
+			box.standsIn = c.StandsIn
 			if box.upFails {
 				return answer(`{"ok":false,"error":"launch-failed","message":"no frame"}`), nil
 			}
@@ -83,6 +85,17 @@ func TestRelaunchStartsTheDeviceAgainForAWebGLSettingSavedSinceUp(t *testing.T) 
 	}
 	if answer["restarted"] != true || answer["session"] != "s2" || gl["on"] != true || !strings.Contains(out, "took longer") {
 		t.Fatalf("answered %s", out)
+	}
+}
+
+// The device may have its localhost from the account's file or from an earlier launch, and not from the words of its up.
+func TestADeviceThatIsStartedAgainHasTheSameLocalhost(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
+		box := restartBox(t, strings.Replace(restartable, `{"id":"s1",`, `{"id":"s1","variant":"`+variant+`",`, 1))
+		if out, _ := relaunched(t, box.relaunch); box.up == nil || localhostOf(box.up) != want || !box.standsIn {
+			t.Errorf("%s: %+v %s", variant, box.up, out)
+		}
 	}
 }
 
@@ -132,11 +145,11 @@ func (ownedBy) AllStarted() map[agentsession.ID][]agentsession.Started { return 
 
 func TestARestartWhoseUpFailsSaysTheDeviceIsDown(t *testing.T) {
 	t.Parallel()
-	box := restartBox(t, restartable)
+	box := restartBox(t, strings.Replace(restartable, `"target":"Demo"`, `"target":"My Demo"`, 1))
 	box.upFails = true
 	out, answer := relaunchedOn(t, box.relaunch, "phone2")
 	next, _ := answer["next"].(string)
-	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up Demo") {
+	if answer["ok"] != false || !strings.Contains(out, "the device is down") || !strings.Contains(next, "frostline --device phone2 up 'My Demo'") {
 		t.Fatalf("answered %s", out)
 	}
 }

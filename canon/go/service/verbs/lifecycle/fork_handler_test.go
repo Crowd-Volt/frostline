@@ -36,16 +36,19 @@ type forkWorld struct {
 	upFails  map[string]bool
 	labels   map[string][]string
 	claims   map[string]*claim
-	log      []string
-	slept    []time.Duration
-	stores   []appdata.Store
-	releases int
-	ups      int
-	elapsed  atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
-	mu       sync.Mutex
-	held     bool // the parent's clock is held (a freeze or a frame-step take)
-	torn     bool // the hold ended by itself before Release
-	panics   bool
+	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
+	localhost string
+	log       []string
+	slept     []time.Duration
+	stores    []appdata.Store
+	releases  int
+	ups       int
+	elapsed   atomic.Int64 // how far the handler's clock (Reads.Now) has moved past nowFn, in ns; only the test moves it (onFlush)
+	mu        sync.Mutex
+	held      bool // the parent's clock is held (a freeze or a frame-step take)
+	torn      bool // the hold ended by itself before Release
+	panics    bool
+	standsIn  bool
 }
 
 func (w *forkWorld) say(line string) {
@@ -298,7 +301,9 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && args.Minutes != nil {
 		w.log = append(w.log, "minutes "+strconv.FormatInt(*args.Minutes, 10))
 	}
-	if args, ok := typedArgs[schema.UpArgs](c.Args); ok && (args.InstantNavigation != nil || args.Variant != nil) {
+	args, ok := typedArgs[schema.UpArgs](c.Args)
+	w.localhost, w.standsIn = localhostOf(args), c.StandsIn
+	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
 	}
 	w.mu.Unlock()
@@ -383,6 +388,31 @@ func TestAForkDoesNotInheritInstantNavigation(t *testing.T) {
 	if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || !slices.Contains(w.log, "up s1-f1") || slices.Contains(w.log, "launch options") {
 		t.Fatalf("%+v %v log %q", reply, obj, w.log)
 	}
+}
+
+// Whose localhost the app has is no matter of taste: the copy of an app that somebody does not trust has the wall of its parent.
+func TestAForkHasTheLocalhostOfItsParent(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+ownlocalhost": "own", "lean+machinelocalhost": "machine", "lean": ""} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.localhost != want || !w.standsIn {
+			t.Errorf("%s: whose localhost the fork asked for: %q, as a fork %v (%+v %v)", variant, w.localhost, w.standsIn, reply, obj)
+		}
+	}
+}
+
+// localhostOf is whose localhost the words of an up ask for: "own", "machine", or "" for neither.
+func localhostOf(args *schema.UpArgs) string {
+	switch {
+	case args == nil:
+		return ""
+	case isSet(args.OwnLocalhost):
+		return "own"
+	case isSet(args.MachineLocalhost):
+		return "machine"
+	}
+	return ""
 }
 
 func TestForkReleasesTheParentOnEveryFailedCopy(t *testing.T) {

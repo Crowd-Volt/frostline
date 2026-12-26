@@ -109,8 +109,9 @@ class GoParts(unittest.TestCase):
                     race = next(s for s in whole if s.startswith('go test -race'))
                     listing = next(s for s in whole if s.startswith('go list'))
                     self.assertEqual(steps[race], PC.RACE_PARTS)
-                    self.assertEqual((whole[listing], steps[listing]), (2, PC.RACE_PARTS + 1))   # for the race run, and for the fuzz targets
-                    self.assertEqual({**steps, race: 1, listing: 2}, dict(whole))
+                    fuzzed = len(GATE.fuzz_modules())
+                    self.assertEqual((whole[listing], steps[listing]), (1 + fuzzed, PC.RACE_PARTS + fuzzed))   # for the race run, and for the fuzz targets
+                    self.assertEqual({**steps, race: 1, listing: 1 + fuzzed}, dict(whole))
                     self.assertTrue(any('nilaway -include-pkgs=frostline ' in s for s in whole) and any('-fuzz=^FuzzOne$' in s for s in whole), whole)
                     self.assertEqual(packages, Counter(PACKAGES))   # each of what ./... holds, once
 

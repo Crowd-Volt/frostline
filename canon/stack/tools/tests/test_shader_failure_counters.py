@@ -20,7 +20,7 @@ GUEST_READERS = {'_GDIR', 'guest_root', 'guest_dir', 'guest_parent', '_guest_tem
 
 
 class ShaderCounters(unittest.TestCase):
-    def collect(self, snapshots, stderr):
+    def collect(self, snapshots, stderr, cache: dict | None = None):
         source = SOURCE.read_text()
         start = source.index('        # L3-0357: count only')
         stop = source.index("    def save():", start)
@@ -29,7 +29,7 @@ class ShaderCounters(unittest.TestCase):
             for pid, body in enumerate(snapshots):
                 (root / 'frames' / ('gl-shaders-%d.json' % pid)).write_text(body)
             (root / 'stderr.log').write_text(stderr)
-            ctx = dict(Path=Path, prefix=root, prefix_fn=lambda: root, run=root, json=json, os=os, re=re, record={},   # r2: record_writer takes prefix_fn
+            ctx = dict(Path=Path, prefix=root, prefix_fn=lambda: root, run=root, json=json, os=os, re=re, record={'displayhost_cache': cache} if cache else {},   # r2: record_writer takes prefix_fn
                        contextmanager=contextlib.contextmanager, errno=errno, hashlib=hashlib, secrets=secrets, stat=stat, _err={'pos': 0})
             helpers = [n for n in ast.parse(source).body if getattr(n, 'name', None) in GUEST_READERS
                        or any(getattr(t, 'id', None) in GUEST_READERS for t in getattr(n, 'targets', ()))]
@@ -70,3 +70,16 @@ class ShaderCounters(unittest.TestCase):
         result = self.collect([], 'FLIndiumMetal: newLibraryWithSource: abc (call 1) failed after 31 ms: clang-19 -E failed:\n')
         self.assertEqual(result['metal_shader_build_failed'], 1)
         self.assertEqual(result['metal_pipeline_failed'], 0)
+
+    def test_a_display_server_that_refused_its_cache_is_not_said_to_have_mapped_it(self) -> None:
+        """launcher.c ends DisplayHost where the runtime's libraries are in this cache alone and its room for hooks is not there"""
+        said = 'frostline-dhcache refused pid=42: /a is not mapped\n'
+        mapped = {'ok': True, 'state': 'mapped', 'islands': '/a>/b@0x3f00+0x100'}
+        self.assertEqual(self.collect([], said, dict(mapped))['displayhost_cache'],
+                         dict(mapped, ok=False, state='refused', reason='pid=42: /a is not mapped'))
+        self.assertEqual(self.collect([], 'frostline-dhcache islands ready pid=42\n', dict(mapped))['displayhost_cache'], mapped)
+        # any process of the run can write such a line: it never makes more of a cache than the runner said
+        off = {'ok': False, 'state': 'uncached', 'reason': 'no admitted cache'}
+        self.assertEqual(self.collect([], said, dict(off))['displayhost_cache'], off)
+        self.assertNotIn('displayhost_cache', self.collect([], said))
+        self.assertIn('"frostline-dhcache refused pid=', (SOURCE.parents[1] / 'arm-display/launcher.c').read_text())

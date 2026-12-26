@@ -18,6 +18,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <math.h>
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 
 static NSString *const kCVDomain = @"org.ios-linux-lab.FrontBoardLayerConsumer";
 
@@ -60,6 +61,8 @@ static BOOL cvPinnedImage(const char *className, NSString *expectedSHA256) {
     Class cls = objc_getClass(className);
     Dl_info info = {0};
     if (!cls || !dladdr((__bridge const void *)cls, &info) || !info.dli_fname) return NO;
+    const struct fl_cached_image *cached = fl_cached_image_at(info.dli_fbase);   /* no file: known by its UUID */
+    if (cached) return fl_cached_is(cached, expectedSHA256.UTF8String);
     int fd = open(info.dli_fname, O_RDONLY);
     if (fd < 0 && info.dli_fname[0] == '/') {
         NSString *mapped = [@"/Volumes/SystemRoot" stringByAppendingString:@(info.dli_fname)];
@@ -89,7 +92,7 @@ static BOOL cvMethodOrigin(const char *name, SEL selector, BOOL classMethod,
     return implementation && dladdr((const void *)implementation, &methodInfo) &&
         dladdr((__bridge const void *)cls, &classInfo) &&
         methodInfo.dli_fbase == classInfo.dli_fbase &&
-        (uintptr_t)implementation - (uintptr_t)methodInfo.dli_fbase == offset;
+        fl_cached_at(methodInfo.dli_fbase, offset, (const void *)implementation);
 }
 
 /* Declarations for the genuine selectors, with the exact pinned encodings. */

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"frostline/domain/motion"
+	"frostline/domain/observe"
 	"frostline/render"
 )
 
@@ -315,11 +316,11 @@ func listing(mo *motion.Export, dir string, top int) *reply {
 		return r.set("note", "nothing moved in the export")
 	}
 	first := moved[0]
-	name := strconv.Quote(first.String("label"))
-	if first.String("label") == "" {
+	name := first.String("label")
+	if name == "" {
 		name = "#" + strconv.FormatInt(first.Int("id"), 10)
 	}
-	return r.set("next", "frostline record analyze "+dir+" --element "+name)
+	return r.set("next", "frostline record analyze "+observe.ShellQuote(dir)+" --element "+observe.ShellQuote(name))
 }
 
 func stutter(mo *motion.Export, dir, element string) (*reply, *refusal) {
@@ -370,7 +371,7 @@ func analyze(mo *motion.Export, dir string, id int64, o *options) (*reply, *refu
 	r := newReply().set("ok", true).set("dir", dir).set("element", mo.Describe(id)).set("moves", moves)
 	if len(moves) == 0 {
 		return r.set("note", "this element did not move in the export").
-			set("next", "frostline record analyze "+dir+"   (the elements that moved)"), nil
+			set("next", "frostline record analyze "+observe.ShellQuote(dir)+"   (the elements that moved)"), nil
 	}
 	if o.Plot != "" {
 		png, err := mo.Plot(id, motion.PlotPick(moves))

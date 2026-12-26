@@ -226,7 +226,11 @@ def build_parser(
         )
         fwd.add_argument("--end", action="store_true", help="end the forward of PORT")
         fwd.add_argument("--as", dest="alias", help=argparse.SUPPRESS)
-        fwd.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
+        fwd.add_argument(
+            "--localhost",
+            action="store_true",
+            help="the running app reaches it at its own localhost:PORT too",
+        )
     if wanted("test"):
         tp = sub.add_parser(
             "test",
@@ -575,6 +579,7 @@ def build_parser(
         wa.add_argument("--name", required=True)
         wa.add_argument("--bundle-id", default=None)
         wa.add_argument("--no-warm", action="store_true")
+        wa.add_argument("--own-localhost", action="store_true")
     if wanted("_runtime"):
         rt = sub.add_parser(
             "_runtime"

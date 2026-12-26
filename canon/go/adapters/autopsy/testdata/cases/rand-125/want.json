@@ -251,7 +251,7 @@
   "  Death     signal=SIGSEGV exit_code=139 process=app",
   "  #0        0xa827f3ec (raw)",
   "  Anomalies 1 total (1 shown): mach_xpc_miss=1",
-  "  UI        nodes=4 alerts=2 focused=<redacted> frames=2",
+  "  UI        nodes=4 alerts=2 focused=\"<redacted>\" frames=2",
   "  Suspect   unknown (low): SIGSEGV was recorded without an attributable faulting frame.",
   "  Next      Reproduce the crash and read the run's native logs for the faulting frame. [stderr.log:7, stderr.log:7, stderr.log:5]",
   "  Next      Review 1 Mach/XPC miss(es) and 0 ENOSYS syscall(s) recorded before failure. [stderr.log:5]",

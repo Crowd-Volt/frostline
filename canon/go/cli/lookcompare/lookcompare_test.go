@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -626,6 +627,12 @@ func TestNextQuotesAPathWithASpace(t *testing.T) {
 	if !strings.Contains(got.reply.Next, "frostline look --out '"+path+"'") {
 		t.Errorf("next %q", got.reply.Next)
 	}
+	out := filepath.Join(t.TempDir(), "my diff.png")
+	got = run(t, showing(points().set(0, 0, rgb{0, 0, 0})), true, "--compare", path, "--diff-out", out)
+	fails(t, got)
+	if !strings.Contains(got.reply.Next, "open '"+out+"'") {
+		t.Errorf("next %q", got.reply.Next)
+	}
 }
 
 func TestBaselineUnderHome(t *testing.T) {
@@ -643,7 +650,22 @@ func TestOversizeBaseline(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	refused(t, run(t, showing(points()), true, "--compare", path), "above 8 MiB")
+	refused(t, run(t, showing(points()), true, "--compare", path), fmt.Sprintf("above %d MiB", lookdiff.MaxPNGBytes>>20))
+}
+
+// The heaviest picture there is, pure noise with alpha on the largest screen, compares: no picture that `look --out` saves is heavier.
+func TestTheHeaviestFrameCompares(t *testing.T) {
+	for _, s := range schema.Screens {
+		if s.Width*s.Height*s.Scale*s.Scale != schema.MostPixels() {
+			continue
+		}
+		noise := blank(s.Width*s.Scale, s.Height*s.Scale)
+		_, _ = rand.NewChaCha8([32]byte{1}).Read(noise.pix)
+		if n := len(noise.png()); n > lookdiff.MaxPNGBytes || n < len(noise.pix) {
+			t.Fatalf("%s: a file of %d bytes, the limit is %d", s.ID, n, lookdiff.MaxPNGBytes)
+		}
+		passes(t, run(t, showing(noise), true, "--compare", baseline(t, noise)))
+	}
 }
 
 func TestInterruptedLookSaysNothing(t *testing.T) {

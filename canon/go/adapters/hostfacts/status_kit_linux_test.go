@@ -2,12 +2,15 @@ package hostfacts
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
+	"frostline/adapters/ctrlchan"
 	"frostline/domain/status"
 	"frostline/internal/events"
 )
@@ -30,6 +33,38 @@ func TestSupervisorLivenessKnowsTheTaskByItsInode(t *testing.T) {
 	if l := SupervisorLiveness(0, ino); l.Runs {
 		t.Fatalf("pid 0: %+v", l)
 	}
+}
+
+// What the core's channel to a supervisor says of its server is told with its liveness: nothing where there is no channel.
+func TestLivenessSaysWhetherTheSupervisorsServerServes(t *testing.T) {
+	ino, ok := events.Inode(os.Getpid())
+	if !ok {
+		t.Fatal("no pidfs inode for this process")
+	}
+	if l := SupervisorLiveness(os.Getpid(), ino); l.Serving != nil {
+		t.Fatal("known to serve or not, with no channel")
+	}
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := ctrlchan.ID{PID: int32(os.Getpid()), Ino: ino} //nolint:gosec // a pid
+	if err := ctrlchan.ForCore(slog.New(slog.DiscardHandler)).Bind(id, fds[0]); err != nil {
+		t.Fatal(err)
+	}
+	l := SupervisorLiveness(os.Getpid(), ino)
+	if l.Serving == nil {
+		t.Fatal("the channel is there and nobody is told")
+	}
+	if _, err := syscall.Write(fds[1], []byte{'U'}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-l.Serving:
+	case <-time.After(3 * time.Second):
+		t.Error("it serves and nobody is told")
+	}
+	_ = syscall.Close(fds[1]) // its end drops the channel again
 }
 
 func TestReadProfilesSkipsBadFilesAndLinks(t *testing.T) {

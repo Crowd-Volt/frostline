@@ -101,8 +101,9 @@ class Watch:   # the new generation reaches home only when the test says so (a `
     def poll(self):
         pass
 
-    def poll_first(self):
-        return False
+    def poll_first(self):   # the first picture is there when the test says so (a `first-ui` file)
+        self.first_ui = self.first_ui or ((d / 'first-ui').exists() and time.time()) or None
+        return self.first_ui is not None
 
     def interval(self):
         return 0.05

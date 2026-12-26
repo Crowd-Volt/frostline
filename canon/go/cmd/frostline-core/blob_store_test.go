@@ -14,13 +14,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/service"
 )
 
 func testBlobStore(t testing.TB, free uint64) (*blobStore, *archiveBudget) {
 	t.Helper()
-	budget := &archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	budget := &archiveBudget{team: hostfacts.Team{Says: func() bool { return false }}, probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + free, inodes: archiveInodeFloor + 100000}, 4096, nil
 	}}
 	return newBlobStore(t.TempDir(), budget), budget

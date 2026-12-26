@@ -176,7 +176,7 @@ func TestTheWaitIsSaid(t *testing.T) {
 			seen := &screen{}
 			call := &wire.Call{V: wire.Version, ID: "a", Verb: tc.verb, Cwd: "/", Args: []byte("{}"), Reply: wire.ReplyText, Output: wire.OutputHuman, TTY: wire.TTY{Stderr: true}, Env: tc.env}
 			go answerLate(listener, waitShown+3*waitDraw+tc.more)
-			if _, err = (Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
+			if _, err = (&Client{Socket: socket, AfterBoot: tc.after}).Call(t.Context(), call, nil, Streams{Stdout: seen, Stderr: seen}, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			waited, core := strings.CutSuffix(seen.String(), "from the core\n")
@@ -193,7 +193,10 @@ func TestTheWaitIsSaid(t *testing.T) {
 	}
 }
 
-func answerLate(listener net.Listener, after time.Duration) {
+func answerLate(listener net.Listener, after time.Duration) { answer(listener, after, 0) }
+
+// answer is a core that says something to its first call after a time, and is busy with it for another.
+func answer(listener net.Listener, after, busy time.Duration) {
 	socket, err := listener.Accept()
 	if err != nil {
 		return
@@ -212,6 +215,9 @@ func answerLate(listener net.Listener, after time.Duration) {
 	}
 	time.Sleep(after)
 	for _, frame := range []wire.Frame{wire.Accepted{Call: "a-1"}, wire.Err{B64: []byte("from the core\n")}, wire.Exit{}} {
+		if _, last := frame.(wire.Exit); last {
+			time.Sleep(busy)
+		}
 		if conn.Send(frame) != nil {
 			return
 		}

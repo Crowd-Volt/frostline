@@ -49,7 +49,7 @@ func Main(ctx context.Context, args []string, out io.Writer, build Wire) int {
 		_, _ = fmt.Fprintln(out, `{"ok":false,"error":"usage","message":`+quote(Usage)+`}`)
 		return 2
 	}
-	store := Sessions{Client: local.Client{Socket: local.CoreSocketPath()}}
+	store := &Sessions{Client: local.Client{Socket: local.CoreSocketPath()}}
 	down := build(filepath.Clean(*state), filepath.Clean(*runs), store, store.RunSession)
 	down.Judge = lv.TreeJudge
 	caller := principal.Principal{PID: int32(os.Getpid()), UID: uint32(os.Getuid())} //nolint:gosec // a pid and a uid fit
@@ -82,7 +82,7 @@ type Sessions struct{ Client local.Client }
 // errStore is a store call the core did not answer.
 var errStore = errors.New("the session store (frostline-core)")
 
-func (s Sessions) call(ctx context.Context, args map[string]string) (map[string]json.RawMessage, error) {
+func (s *Sessions) call(ctx context.Context, args map[string]string) (map[string]json.RawMessage, error) {
 	body, err := json.Marshal(args)
 	if err != nil {
 		return nil, err
@@ -111,7 +111,7 @@ func (s Sessions) call(ctx context.Context, args map[string]string) (map[string]
 }
 
 // doc is a call's "doc": the record, or found false for null.
-func (s Sessions) doc(ctx context.Context, action, key string) ([]byte, bool, error) {
+func (s *Sessions) doc(ctx context.Context, action, key string) ([]byte, bool, error) {
 	got, err := s.call(ctx, map[string]string{"action": action, "device": key})
 	if err != nil {
 		return nil, false, err
@@ -124,17 +124,17 @@ func (s Sessions) doc(ctx context.Context, action, key string) ([]byte, bool, er
 }
 
 // Get is the stored record of a device ("@solo" for the solo session).
-func (s Sessions) Get(ctx context.Context, key string) ([]byte, bool, error) {
+func (s *Sessions) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	return s.doc(ctx, "get", key)
 }
 
 // RunSession is the store's copy of a session's record under its run (ports.RunSession).
-func (s Sessions) RunSession(ctx context.Context, sid string) ([]byte, bool, error) {
+func (s *Sessions) RunSession(ctx context.Context, sid string) ([]byte, bool, error) {
 	return s.doc(ctx, "run-get", sid)
 }
 
 // Merge is a compare-and-set merge of FIELDS of the record at key, as `_session merge` writes it.
-func (s Sessions) Merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error) {
+func (s *Sessions) Merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error) {
 	names, err := json.Marshal(fields)
 	if err != nil {
 		return false, err

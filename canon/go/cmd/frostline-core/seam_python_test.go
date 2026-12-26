@@ -341,6 +341,10 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Threads(ctx, as, 0.1)
 			return run(err)
 		}},
+		"Runtime.WayOut": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			_, err := runtime(s).WayOut(ctx, as, 8_600_000_000, 12_000_000_000)
+			return run(err)
+		}},
 		"Runtime.Doctor": {parsed: step("state"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			_, err := runtime(s).Doctor(ctx, as, &ports.DoctorQuery{})
 			return run(err)
@@ -353,9 +357,9 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Rotate(ctx, as, "portrait")
 			return run(err)
 		}},
-		"Runtime.WarmApp": {parsed: [][]string{{"_warm-app", "--app=/p/Demo.app", "--name=-Demo", "--bundle-id=-com.example.demo", "--no-warm"}},
+		"Runtime.WarmApp": {parsed: [][]string{{"_warm-app", "--app=/p/Demo.app", "--name=-Demo", "--bundle-id=-com.example.demo", "--no-warm", "--own-localhost"}},
 			call: func(ctx context.Context, s *seam, as ports.RunAs) error {
-				_, err := runtime(s).WarmApp(ctx, as, &ports.WarmSpec{Path: "/p/Demo.app", Name: "-Demo", BundleID: "-com.example.demo"})
+				_, err := runtime(s).WarmApp(ctx, as, &ports.WarmSpec{Path: "/p/Demo.app", Name: "-Demo", BundleID: "-com.example.demo", OwnLocalhost: true})
 				return run(err)
 			}},
 	}

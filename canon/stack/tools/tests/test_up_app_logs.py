@@ -104,6 +104,33 @@ class AppLogs(unittest.TestCase):
         ):
             self.already("lean", True)
 
+    def test_whose_localhost_is_refused_the_same_way(self) -> None:
+        for name, has, lacks, without in (
+            ("own_localhost", "lean+ownlocalhost", "lean", "a localhost of its own"),
+            (
+                "machine_localhost",
+                "lean",
+                "lean+ownlocalhost",
+                "this machine's localhost",
+            ),
+        ):
+            with self.subTest(name):
+                a = argparse.Namespace(target="Demo", **{name: True})
+                self.assertTrue(up_effects.running_app_reply(a, self.host(has)))
+                with self.assertRaisesRegex(
+                    Fail, f"without {without}: frostline down first"
+                ):
+                    up_effects.running_app_reply(a, self.host(lacks))
+        no = self.refused("lean", "com.example.demo", "Demo", "--own-localhost")
+        self.assertEqual(
+            no.message,
+            "Demo is up on device d1 without a localhost of its own, and only a launch gives it one. End it and start it with --own-localhost.",
+        )
+        self.assertEqual(
+            no.fields["next"],
+            "frostline --device d1 down && frostline --device d1 up Demo --own-localhost",
+        )
+
     def refused(self, variant: str, bundle_id: str, *typed: str) -> Fail:
         """what `frostline --device d1 up TYPED` answers while com.example.demo is up; the core hands the app over as a path"""
         folder = tempfile.TemporaryDirectory()
@@ -117,6 +144,7 @@ class AppLogs(unittest.TestCase):
             target=None,
             app=str(app),
             app_logs="--app-logs" in typed,
+            own_localhost="--own-localhost" in typed,
             no_wait=False,
             _typed_argv=list(typed),
         )
