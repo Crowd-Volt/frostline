@@ -31,3 +31,89 @@ test('a new stream says anew which phones are live: what an earlier one said no 
   assert.equal(host.isLive('phone'), false)
   assert.ok(drawn > 0) // and the page draws that, without waiting for its next look at the list
 })
+
+test('the server says whether the page draws; the link has the last word', async () => {
+  const drawn = async (hash: string, says: object) => {
+    Object.assign(globalThis, { location: new URL('http://127.0.0.1:1/' + hash) })
+    const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+    Object.assign(host, { authed: async () => new Response(JSON.stringify({ devices: [], scope: 'grant', device: 'phone', ...says })) })
+    await host.refresh()
+    Object.assign(globalThis, { location: new URL('http://127.0.0.1:1/') })
+    return host.drawn
+  }
+  assert.equal(await drawn('', {}), false)
+  assert.equal(await drawn('', { drawn: true }), true)
+  assert.equal(await drawn('#scene=0', { drawn: true }), false)
+  assert.equal(await drawn('#scene=1', {}), true)
+})
+
+/** a host whose stream says what the test puts on it; paths: every stream it asked for */
+function streaming() {
+  Object.assign(globalThis, { window: globalThis })
+  const host = new Host('http://127.0.0.1:1', 'T'.repeat(43))
+  const paths: string[] = []
+  const asked: [string, unknown][] = []
+  let out: ReadableStreamDefaultController<Uint8Array>
+  Object.assign(host, {
+    authed: async (path: string, { signal, method, body: said }: { signal: AbortSignal; method?: string; body?: unknown }) => {
+      if (method === 'POST') {
+        asked.push([path, said])
+        return new Response(null, { status: says.again })
+      }
+      paths.push(path)
+      const body = new ReadableStream<Uint8Array>({ start: (c) => void (out = c) })
+      signal.addEventListener('abort', () => out.error(new Error('aborted')))
+      return new Response(body, { headers: { 'X-Frostline-Stream': '5f' } })
+    },
+  })
+  const say = async (r: object) => {
+    out.enqueue(new TextEncoder().encode(JSON.stringify(r) + '\n'))
+    await wait(5)
+  }
+  return { host, paths, asked, say }
+}
+const says = { again: 200 }
+const wait = (ms: number) => new Promise((f) => setTimeout(f, ms))
+
+test('a tile that comes while the scene streams gets it from its start, and the page\'s other devices go on', async () => {
+  const { host, paths, asked, say } = streaming()
+  const off = host.watch('phone', ['frames', 'scene'])
+  host.onSceneRecord('phone', () => {})
+  await wait(90)
+  assert.equal(paths.length, 1) // the first tile is there before the scene is
+  const heard: unknown[] = []
+  await say({ device: 'phone', source: 'scene', scene: 1, w: 402, h: 874 })
+  host.onSceneRecord('phone', (rec) => heard.push(rec))
+  await wait(90)
+  assert.deepEqual(asked, [['/v1/stream/5f/again', '{"device":"phone"}']])
+  await say({ device: 'phone', source: 'scene', scene: 1, w: 402, h: 874 })
+  assert.equal(heard.length, 1)
+  host.sceneAgain('phone') // the drawing stopped answering: the same
+  await wait(90)
+  assert.equal(asked.length, 2)
+  assert.equal(paths.length, 1) // the page's stream is the one it was
+  says.again = 404 // a server without this: the page opens its stream again
+  host.sceneAgain('phone')
+  await wait(90)
+  assert.equal(paths.length, 2)
+  says.again = 200
+  off()
+  await wait(90)
+})
+
+test('the beats of the stream say how far the page is behind', async () => {
+  const { host, say } = streaming()
+  const off = host.watch('phone', ['frames'])
+  await wait(90)
+  await say({ device: 'phone', source: 'status', live: 1, w: 402, h: 874, session: 'a' })
+  assert.equal(host.behind('phone'), 0) // a server without beats says nothing of it
+  await say({ at: performance.now() })
+  assert.ok(host.behind('phone') < 100)
+  await say({ at: performance.now() - 3000 }) // written three seconds before it came
+  assert.ok(Math.abs(host.behind('phone') - 3000) < 100, `${host.behind('phone')}`)
+  await say({ at: performance.now() })
+  await wait(700) // and silence counts from the beat that is due
+  assert.ok(Math.abs(host.behind('phone') - 200) < 100, `${host.behind('phone')}`)
+  off()
+  await wait(90)
+})

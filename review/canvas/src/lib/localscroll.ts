@@ -47,6 +47,18 @@ export function waitFor(t: { srtt: number; rttvar: number } | null | undefined):
   return Math.min(WAIT_MOST, Math.round(2 * t.srtt + 4 * t.rttvar))
 }
 
+/** the drawn list's own lead (review/live/scene/lead.js). It hears from the drawing which rows are there and where the list ends, so while
+ *  the device is drawn it has the finger, and what this file does with pictures rests */
+export interface DrawnLead {
+  d: object | null
+  down(x: number, y: number, now: number): void
+  move(x: number, y: number, now: number): void
+  up(now: number, wait: number): void
+  heard(m: SceneHeard, now: number): void
+  step(now: number): boolean
+  drop(): void
+}
+
 /** the drawn tile (review/live/scene/renderer.js): a drag moves the layer that scrolls under the finger, not the picture */
 export interface SceneScroll {
   pick(x: number, y: number): void
@@ -84,6 +96,13 @@ export class LocalScroll {
   } | null = null
   /** the drawn tile, while the device is drawn in the page */
   scene: SceneScroll | null = null
+  /** its lead: set and taken away with it */
+  drawn: DrawnLead | null = null
+  /** ms from an input to the server's answer (Host.trip) */
+  trip = 300
+  /** a finger came down on this device's screen */
+  touched: (() => void) | null = null
+  private downAt = 0
   // the drawn layer this drag moves: its bounds origin as the device has it, and its box, in pixels; sent: the lead last told
   private layer: { id: number; y: number; area: Area; sent: number } | null = null
   /** the phone that draws this device: told when a drag begins, so it draws every frame until the drag ends */
@@ -112,6 +131,7 @@ export class LocalScroll {
 
   /** another session of the device: nothing the page knew of its scrolling holds. The phone and the drawn tile stay */
   reset() {
+    this.drawn?.drop()
     if (this.layer?.sent) this.scene?.settle(this.layer.id)
     this.layer = null
     this.drag = null
@@ -127,6 +147,14 @@ export class LocalScroll {
 
   // ---- what the finger does -----------------------------------------------------------------------------------------------
   begin(x: number, y: number, scale: number, now: number, streamed = true) {
+    this.touched?.()
+    if (this.drawn) {
+      this.drag = null
+      this.downAt = now
+      this.drawn.down(x, y, now)
+      this.wake?.()
+      return
+    }
     this.drag = {
       from: this.offsets.get(this.shown) ?? 0, x0: x, y0: y, scale, began: now, streamed, lead: 0, way: [{ t: now, y }], sideways: null, up: null,
       restAt: now + REST, ease: null, wait: this.wait,
@@ -143,6 +171,10 @@ export class LocalScroll {
 
   /** the drawn tile answered a pick, or the device moved the layer it picked */
   heard(m: SceneHeard, now: number) {
+    if (this.drawn) {
+      this.drawn.heard(m, now)
+      return
+    }
     const d = this.drag
     if (m.t === 'scroller') {
       const r = m.rect
@@ -161,6 +193,10 @@ export class LocalScroll {
   }
 
   move(x: number, y: number, now: number) {
+    if (this.drawn) {
+      this.drawn.move(x, y, now)
+      return
+    }
     const d = this.drag
     if (!d || d.up) return
     const dy = d.y0 - y
@@ -173,6 +209,12 @@ export class LocalScroll {
 
   /** the finger left. A drag that scrolled flings on, as the device's will */
   end(now: number) {
+    if (this.drawn) {
+      // the device has the whole drag only now, and plays it as long as it took: until then the list stands where the finger left it
+      this.drawn.up(now, now - this.downAt + 2 * this.trip + 250)
+      this.wake?.()
+      return
+    }
     const d = this.drag
     if (!d) return
     if (d.sideways !== false) {
@@ -191,12 +233,16 @@ export class LocalScroll {
 
   /** a drag is on the page now: draw by shift() each frame */
   get active(): boolean {
-    return !!this.drag
+    return !!this.drag || !!this.drawn?.d
   }
 
   /** how far up the page shows the device's newest picture, more than the device has scrolled in it. 0: as it is. Ends the
    *  drag once the device has caught up and rests. On a drawn tile it moves the picked layer instead, and the picture stays */
   shift(now: number): number {
+    if (this.drawn) {
+      this.drawn.step(now)
+      return 0
+    }
     const r = this.lead(now)
     const k = this.layer
     if (!k) return r

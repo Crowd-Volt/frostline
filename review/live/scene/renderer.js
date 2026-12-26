@@ -270,10 +270,14 @@ export class Watchdog {
   drew() { this.asked = 0; this.drawn = true; }
 }
 
+// what the worker says of the list under the finger (shown.js, scroll.js), for the page's lead.js
+const LISTS = new Set(['scroller', 'scrolled', 'renamed', 'reach', 'rows']);
+
 export function sceneRenderer(device, tile = {}) {
   let screen = null, picture = null, canvas = null, badge = null, seen = null;
   let worker = null, dog = null, beat = 0, retry = 0, starts = 0, hung = 0, queued = 0, frameOut = false, frameNext = null, nextMedia = null;
   let size = null, mounted = false, latest = null, latestMedia, showing = false, painted = 0;   // latestMedia: its render time
+  const asked = [];   // who waits for told()
   let stats = { mode: 'frames', drawn: 0, cut: 0, missing: 0 }, lost = 0;   // lost: this worker's losses the page was told of
   let dead = false;   // no worker here, or the last one hung: the scene is ignored until a new HELLO starts another
 
@@ -305,6 +309,7 @@ export function sceneRenderer(device, tile = {}) {
     else if (was === 'scene') { if (tile.ownPictures) { if (canvas) canvas.style.visibility = 'hidden'; } else paint(); }
     label();
     if (next.lost > lost) { lost = next.lost; if (typeof tile.lost === 'function') tile.lost(); }
+    if (was !== next.mode && typeof tile.changed === 'function') tile.changed();
   };
 
   // ---- the worker ----
@@ -330,7 +335,8 @@ export function sceneRenderer(device, tile = {}) {
       else if (data.t === 'kitting') dog.kit(true);
       else if (data.t === 'kit' || data.t === 'scripted') dog.first(performance.now());
       else if (data.t === 'state') { dog.drew(); mode(data.stats); }
-      else if (data.t === 'scroller' || data.t === 'scrolled') { if (typeof tile.scroll === 'function') tile.scroll(data); }
+      else if (LISTS.has(data.t)) { if (typeof tile.scroll === 'function') tile.scroll(data); }
+      else if (data.t === 'grid') { for (const f of asked.splice(0)) f({ grid: data.grid, cols: data.cols }); }
       else if (data.t === 'took') {
         queued -= data.n;
         if (data.frame) { frameOut = false; if (frameNext) { const b = frameNext; frameNext = null; frame(b, nextMedia); } }
@@ -442,6 +448,11 @@ export function sceneRenderer(device, tile = {}) {
     // the page draws that layer this far ahead of the device, in points; settle: as the device has it
     scrollBy(id, dx, dy) { post({ t: 'shift', id, dx, dy }); },
     settle(id) { post({ t: 'shift', id, dx: 0, dy: 0 }); },
+    // what lead.js says to the drawing: {t: 'pick', x, y} and {t: 'shift', id, dx, dy, from, way}
+    lead(m) { post(m); },
+    // what of the screen is not drawn, or not just so: cells of 4 pixels, `cols` a row (0 drawn, 1 cut from the picture, 2 missing, 3 from
+    // before the feed started over, 4 drawn if not to the pixel). null: nothing is drawn
+    told() { return worker && stats.mode === 'scene' ? new Promise(f => { asked.push(f); post({ t: 'grid' }); }) : Promise.resolve(null); },
     stats() { return { ...stats, pictures: painted, worker: !!worker, hung, queued }; },
     unmount() {
       mounted = false;

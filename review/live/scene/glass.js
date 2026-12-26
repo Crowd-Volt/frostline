@@ -132,13 +132,15 @@ export function glassPlan(g, k, L, t = TUNE) {
     for (let r2 = 0; r2 < 3; r2++) u.set([T[r2 * 5], T[r2 * 5 + 1], T[r2 * 5 + 2], T[r2 * 5 + 4]], U.TM + 4 * r2);
     u.set([T[3], T[8], T[13], g.tint.op], U.TMA);
   }
-  return { uniforms: u, sigma: sigmaPt * k, grid, region, shadowBox, L };
+  // the one shape is a picture of distances (compose shapeFar): where it lies, and what its values are in device pixels; its size is the painter's to say
+  if (g.far) { const s = g.shapes[0], f = g.far, px = 0.5 * (s.w / f.w + s.h / f.h); u.set([s.x, s.y, s.w, s.h], U.FAR); u.set([f.zero * px, (f.one - f.zero) * px, 0, 0], U.FARQ); }
+  return { uniforms: u, sigma: sigmaPt * k, grid, region, shadowBox, L, far: g.far ? g.far.image.hash : null };
 }
 
 // uniform offsets, in floats, in the shader's declaration order
 const U = { SH: 0, CR: 32, CONT: 64, N: 72, SMOOTH: 73, LENS: 76, BANDS: 80, FACE0: 84, FACE1: 88, FILL: 92, SHAD: 96, CAP: 100,
-  ORIGIN: 74, REGION: 104, HL: 108, LC: 112, LP: 120, MAT: 128, GRID: 140, ADAPT: 141, TM: 142, TMA: 154 };
-const UNIFORMS = 158;
+  ORIGIN: 74, REGION: 104, HL: 108, LC: 112, LP: 120, MAT: 128, GRID: 140, ADAPT: 141, TM: 142, TMA: 154, FAR: 158, FARQ: 162 };
+const UNIFORMS = 166;
 
 // the shader: `sharp` is the capture of the draw box (its top-left at `origin`, device pixels) and `blurred` the region's
 // blur at gscale (0.5: texel j covers region pixels 2j and 2j + 1; 0.25: 4j to 4j + 3), both image shaders in their own pixel coordinates,
@@ -147,6 +149,7 @@ export const GLASS_SKSL = `
 uniform shader sharp;
 uniform shader blurred;
 uniform shader meanc;
+uniform shader dist;
 uniform float4 sh[8];
 uniform float4 cr[8];
 uniform float cont[8];
@@ -169,6 +172,8 @@ uniform float gscale;
 uniform float adapt;
 uniform float4 tm[3];
 uniform float4 tma;
+uniform float4 fr;
+uniform float4 fq;
 
 const float CONT_K = 1.52866483;
 const float CONT_P = 3.276;
@@ -207,8 +212,21 @@ float rrect(float2 p, float4 s, float4 rad, float cn, out float2 nrm) {
   return max(ax, ay) - R;
 }
 
+// a shape that is a picture of distances (sdf_grid.h): bilinear in it, beyond it the way to its edge more; its normal from half a texel each way
+float farAt(float2 p) {
+  float2 c = clamp(p, fr.xy, fr.xy + fr.zw);
+  return fq.x + fq.y * dist.eval((c - fr.xy) / fr.zw * (fq.zw - 1) + 0.5).a + length(p - c);
+}
+float farSdf(float2 p, out float2 nrm) {
+  float e = 0.5 * min(fr.z / (fq.z - 1), fr.w / (fq.w - 1));
+  float2 g = float2(farAt(p + float2(e, 0)) - farAt(p - float2(e, 0)), farAt(p + float2(0, e)) - farAt(p - float2(0, e)));
+  float l = length(g); nrm = l > 1e-6 ? g / l : float2(0, 1);
+  return farAt(p);
+}
+
 // the union of the shapes: the polynomial smooth minimum over smoothK when it is above half a pixel, else the plain minimum
 float sdf(float2 p, out float2 nrm) {
+  if (fq.z > 1.5) return farSdf(p, nrm);
   float best = 1e9; float2 bn = float2(0, 1);
   bool sm = smoothK > 0.5 && nShapes > 1.5;
   for (int i = 0; i < 8; i++) {
@@ -407,9 +425,10 @@ export class GlassPainter {
     return this.effect;
   }
 
-  draw(canvas, plan, box, snap) {
+  // far: the picture of distances, when the plan's shape is one
+  draw(canvas, plan, box, snap, far = null) {
     const CK = this.CK, eff = this.fx();
-    if (!eff || !snap || !snap.offscreen) return false;
+    if (!eff || !snap || !snap.offscreen || plan.far && !far) return false;
     const made = [];
     const keep = o => { if (o) made.push(o); return o; };
     try {
@@ -441,7 +460,8 @@ export class GlassPainter {
       const blurred = keep(bs.makeImageSnapshot());
       const u = plan.uniforms.slice();
       u[U.ORIGIN] = box[0]; u[U.ORIGIN + 1] = box[1];
-      const shader = keep(eff.makeShaderWithChildren(Array.from(u), [sampled(img), sampled(blurred), sampled(mean[0])]));
+      if (plan.far) { u[U.FARQ + 2] = far.width(); u[U.FARQ + 3] = far.height(); }
+      const shader = keep(eff.makeShaderWithChildren(Array.from(u), [sampled(img), sampled(blurred), sampled(mean[0]), sampled(plan.far ? far : mean[0])]));
       const p = keep(new CK.Paint());
       p.setShader(shader); p.setBlendMode(CK.BlendMode.Src);
       canvas.drawRect(CK.LTRBRect(box[0], box[1], box[2], box[3]), p);
@@ -451,5 +471,52 @@ export class GlassPainter {
     } finally {
       for (const o of made.reverse()) o.delete();
     }
+  }
+}
+
+// The soft edge under iOS 26's bars, as the phone's own model draws it (glass_cpu.c fg_vblur): the rect blurred at a third, two thirds and all of sigma, mixed from row
+// to row by 1 - smoothstep, all at the top and none at the bottom. The phone does it in the backdrop's own pixels (`grid` of ours each) and enlarges what comes out.
+export const EDGE_SKSL = `
+uniform shader i0;
+uniform shader i1;
+uniform shader i2;
+uniform shader i3;
+uniform float2 span;
+half4 main(float2 p) {
+  float t = clamp((p.y - span.x) / span.y, 0, 1);
+  float lv = 3 * (1 - t * t * (3 - 2 * t));
+  if (lv < 1) return mix(i0.eval(p), i1.eval(p), half(lv));
+  if (lv < 2) return mix(i1.eval(p), i2.eval(p), half(lv - 1));
+  return mix(i2.eval(p), i3.eval(p), half(lv - 2));
+}
+`;
+export class EdgePainter {
+  constructor(CK) { this.CK = CK; this.effect = undefined; }
+  // img: the sample, whose top left lies at `at`; box: what is drawn, device pixels; paint: with its opacity. False: nothing drawn
+  draw(canvas, { y, h, sigma, grid }, img, at, box, paint, snap) {
+    const CK = this.CK;
+    if (this.effect === undefined) { try { this.effect = CK.RuntimeEffect.Make(EDGE_SKSL) || null; } catch { this.effect = null; } }
+    if (!this.effect || !img || !snap || !snap.offscreen) return false;
+    const made = [], keep = o => { if (o) made.push(o); return o; };
+    try {
+      const [w0, h0] = [box[2] - box[0], box[3] - box[1]], m = (sx, sy, x, z) => [sx, 0, x, 0, sy, z, 0, 0, 1];
+      const shade = (im, mat) => keep(im.makeShaderOptions(CK.TileMode.Clamp, CK.TileMode.Clamp, CK.FilterMode.Linear, CK.MipmapMode.None, mat));
+      let k = 1, cur = null, cw = w0, ch = h0;   // k: pixels of ours in one of the sample's
+      const onto = (w, hh, draw) => { const s = keep(snap.offscreen(w, hh)); if (!s) return null; draw(s.getCanvas()); return keep(s.makeImageSnapshot()); };
+      const fill = (src, mat, w, hh) => onto(w, hh, c => { const p = keep(new CK.Paint()); p.setShader(shade(src, mat)); c.drawRect(CK.XYWHRect(0, 0, w, hh), p); });
+      cur = fill(img, m(1, 1, at[0] - box[0], at[1] - box[1]), cw, ch);
+      while (cur && k * grid < 0.75 && cw > 1 && ch > 1) { cw = Math.ceil(cw / 2); ch = Math.ceil(ch / 2); k *= 2; cur = fill(cur, m(0.5, 0.5, 0, 0), cw, ch); }
+      if (!cur) return false;
+      const levels = [cur];
+      for (let i = 1; i <= 3; i++) {
+        const s = sigma / k * i / 3;
+        const im = onto(cw, ch, c => { const p = keep(new CK.Paint()); if (s > 0.05) p.setImageFilter(keep(CK.ImageFilter.MakeBlur(s, s, CK.TileMode.Clamp, null))); c.drawImage(cur, 0, 0, p); });
+        if (!im) return false;
+        levels.push(im);
+      }
+      paint.setShader(keep(this.effect.makeShaderWithChildren([y, h], levels.map(im => shade(im, m(k, k, box[0], box[1]))))));
+      canvas.drawRect(CK.LTRBRect(box[0], box[1], box[2], box[3]), paint);
+      return true;
+    } catch { return false; } finally { for (const o of made.reverse()) o.delete(); }
   }
 }

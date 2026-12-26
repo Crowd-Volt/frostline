@@ -29,10 +29,7 @@ export const G = Object.freeze({
   BACKGROUND: 9, BORDER: 10, SHADOW: 11, MASK: 12, CONTENTS: 13, TINT: 14, FILTERS: 15, BACKGROUND_FILTERS: 16,
   COMPOSITING_FILTER: 17, SHAPE: 18, GRADIENT: 19, TIMING: 20, NAME: 21, HOST: 22, TILE: 23, UNSUPPORTED: 24,
   REPLICATOR: 25, BACKDROP: 26, PORTAL: 27, SDF: 28,
-  // Form 2's (`frostline scene --form 2`; live.py asks for form 1, which has none of them). WAITS: the picture the node waits for, or
-  // one that stands in for it, as CONTENTS. MESH: a mesh that moves the lines of a grid. FILTERS2: the filters in full.
-  // CONTENTS_TRANSFORM moves the contents inside the node, a b c d tx ty: UIKit places a symbol, whose picture is cut to its ink, with it.
-  WAITS: 29, MESH: 30, FILTERS2: 31, CONTENTS_TRANSFORM: 32,
+  WAITS: 29, MESH: 30, FILTERS2: 31, CONTENTS_TRANSFORM: 32,   // the feed's second form, only for a reader that asked for it (feed.js)
 });
 const G_COUNT = 33;
 
@@ -281,7 +278,7 @@ function readMesh(r) {
   return { x: lines(nx), y: lines(ny) };
 }
 
-// A backdrop group as the guest's reader writes it (stq_backdrop): scale in [1/256, 4], flags 0, 1 or (off, in no group) 2, the group
+// A backdrop group as the guest's reader writes it (stq_backdrop): scale in [1/256, 4], flags 0 or 1, the group
 // '' or 'g' and 16 lowercase hex digits (a keyed hash, F7); or its placeholder for one it does not ship (no group, scale 0,
 // flags 0, beside an unsupported "backdrop": the node is tiled).
 function readBackdrop(r) {
@@ -484,10 +481,11 @@ function readProps(r, mask) {
     }
     v.sdf = { shape, params };
   }
-  if (has(G.WAITS)) v.waits = readContents(r);
+  // the second form: what the words with a plus in front of them (group 24) say after all
+  if (has(G.WAITS)) v.waits = readContents(r);   // the picture the layer waits for, and its place
   if (has(G.MESH)) v.mesh = readMesh(r);
   if (has(G.FILTERS2)) v.filters2 = readFullFilters(r);
-  if (has(G.CONTENTS_TRANSFORM)) {
+  if (has(G.CONTENTS_TRANSFORM)) {   // a b c d tx ty: the contents inside the layer, in its own coordinates
     v.contentsTransform = r.f32s(6);
     if (v.contentsTransform.some(x => Math.abs(x) > FULL.value)) throw new FormatError('contentsTransform');
   }
@@ -672,19 +670,10 @@ function writeAnim(w, a) {
 export function propsMask(p) {
   const names = ['bounds', 'position', 'anchor', 'zPosition', 'transform', 'sublayerTransform', 'opacity', 'flags', 'corners',
     'background', 'border', 'shadow', 'mask', 'contents', 'tint', 'filters', 'backgroundFilters', 'compositingFilter', 'shape',
-    'gradient', 'timing', 'name', 'hostContext', 'tile', 'unsupported', 'replicator', 'backdrop', 'portal', 'sdf',
-    'waits', 'mesh', 'filters2', 'contentsTransform'];
+    'gradient', 'timing', 'name', 'hostContext', 'tile', 'unsupported', 'replicator', 'backdrop', 'portal', 'sdf', 'waits', 'mesh', 'filters2', 'contentsTransform'];
   let m = 0;
   names.forEach((k, i) => { if (p[k] !== undefined) m += 2 ** i; });
   return m;
-}
-
-function writeContents(w, c) {
-  if (!c) { w.u8(0); return; }
-  if (c.type === 'surface') w.u8(2).vu(c.id).vu(c.w).vu(c.h);
-  else w.u8(1).hash(c.hash).vu(c.w).vu(c.h).u8(c.format || 0);
-  w.f32(c.scale || 1).f32s(c.rect || [0, 0, 1, 1]).f32s(c.center || [0, 0, 1, 1]).u8(c.gravity || 0).u8(c.minFilter || 0)
-    .u8(c.magFilter || 0).u8(c.flipped ? 1 : 0);
 }
 
 // p uses the writer's own shape: corners {radius | radii[8], masked, curve}, border {width, color}, tint {a8, multiply}
@@ -734,15 +723,20 @@ function writeProps(w, p) {
   if (p.hostContext !== undefined) w.vu(p.hostContext);
   if (p.tile !== undefined) w.vu(p.tile.id).u8(p.tile.space || 0).f32s(p.tile.rect || [0, 0, 0, 0]);
   if (p.unsupported !== undefined) { w.u8(p.unsupported.length); for (const s of p.unsupported) w.str(s); }
-  if (p.replicator !== undefined || p.portal !== undefined || p.sdf !== undefined) throw new Error('write: group not supported by the test writer');
+  if (p.replicator !== undefined || p.portal !== undefined || p.sdf !== undefined && p.sdf.params) throw new Error('write: group not supported by the test writer');
   if (p.backdrop !== undefined) w.str(p.backdrop.group || '').f32(p.backdrop.scale).u8(p.backdrop.flags || 0);
+  if (p.sdf !== undefined) w.str(p.sdf.shape).u8(0);
   if (p.waits !== undefined) writeContents(w, p.waits);
-  if (p.mesh !== undefined) {
-    if (!p.mesh) w.u8(0);
-    else { w.u8(p.mesh.x.length).u8(p.mesh.y.length); for (const l of [...p.mesh.x, ...p.mesh.y]) w.f32s(l); }
-  }
+  if (p.mesh !== undefined) { const m = p.mesh || { x: [], y: [] }; w.u8(m.x.length); if (m.x.length) { w.u8(m.y.length); for (const l of [...m.x, ...m.y]) w.f32s(l); } }
   if (p.filters2 !== undefined) writeFilters(w, p.filters2);
   if (p.contentsTransform !== undefined) w.f32s(p.contentsTransform);
+}
+function writeContents(w, c) {
+  if (!c) { w.u8(0); return; }
+  if (c.type === 'surface') w.u8(2).vu(c.id).vu(c.w).vu(c.h);
+  else w.u8(1).hash(c.hash).vu(c.w).vu(c.h).u8(c.format || 0);
+  w.f32(c.scale || 1).f32s(c.rect || [0, 0, 1, 1]).f32s(c.center || [0, 0, 1, 1]).u8(c.gravity || 0).u8(c.minFilter || 0)
+    .u8(c.magFilter || 0).u8(c.flipped ? 1 : 0);
 }
 
 function writeOps(w, ops) {

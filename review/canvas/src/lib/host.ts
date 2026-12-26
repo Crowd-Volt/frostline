@@ -59,6 +59,7 @@ export type Pictures = 'all' | 'slow' | 'none'
  *  could reach the renderer through them */
 export const probing = typeof location !== 'undefined' && new URLSearchParams(location.hash.slice(1)).get('probe') === '1'
 
+const BEAT_MS = 500 // live.py's BEAT_S: with --drawn the stream says this often when it was written
 const REST_MS = 20_000 // a hidden page keeps its streams this long: a look at another tab costs nothing
 
 const TOKEN_KEY = 'frostline.token'   // sessionStorage: this tab only
@@ -105,8 +106,17 @@ export class Host {
   // the newest scene stream a tile opened for each name, on this link to the edge: a tile made later asks for it again
   private sceneStreams = new Map<string, number>()
   private sceneLinkSubs = new Set<() => void>()
-  /** the page draws devices from their scene where it can (#scene=1): a picture stays under it, and is cut from where not */
-  readonly drawn = new URLSearchParams(location.hash.slice(1)).get('scene') === '1'
+  /** the devices whose scene has begun on this stream, and whether a tile came after that: it needs the scene from its start */
+  private sceneFed = new Set<string>()
+  private anew = false
+  /** the stream's beats (--drawn): the quickest one's way, how much longer the last one took, and when it came */
+  private beat: { least: number; lag: number; heard: number } | null = null
+  /** what the link says of drawing: scene=1, scene=0, or nothing, and then the server says it (`frostline view --drawn`) */
+  private readonly sceneWord = new URLSearchParams(location.hash.slice(1)).get('scene')
+  /** the page draws devices from their scene where it can: a picture stays under it, and is cut from where not */
+  drawn = this.sceneWord === '1'
+  /** ms from an input to the server's answer, as they come */
+  trip = 300
   private listeners = new Set<() => void>()
   private interest = new Map<number, { name: string; kinds: Kind[] }>()
   private nextInterest = 1
@@ -232,6 +242,7 @@ export class Host {
         this.grantDevice = d.device
         this.grantId = d.grant ?? null
         this.replay = !!d.replay
+        if (this.sceneWord === null) this.drawn = !!d.drawn
         this.status = 'ok'
         if (!this.appsAsked && this.scope === 'host' && !this.replay) this.loadApps()
         const names = new Map((this.apps || []).map((a) => [a.up, a.name]))
@@ -352,7 +363,8 @@ export class Host {
     clearTimeout(this.restreamTimer)
     this.restreamTimer = window.setTimeout(() => {
       const key = this.wanted()
-      if (key === this.streamKey && this.streamAbort) return
+      if (key === this.streamKey && this.streamAbort && !this.anew) return
+      this.anew = false
       this.streamAbort?.abort()
       this.streamAbort = null
       this.streamKey = key
@@ -382,6 +394,8 @@ export class Host {
     // a new stream starts with every picture on
     this.streamId = r.headers.get('X-Frostline-Stream')
     this.picturesSet.clear()
+    this.sceneFed.clear()
+    this.beat = null
     // and says first which phones are live, naming no other: a live session that ended while no stream watched it is over
     for (const s of this.live.values()) s.live = false
     this.bump()
@@ -509,7 +523,8 @@ export class Host {
   /** how old the picture of a device is, in ms, as far as the page knows: what the link said last, and its silence since */
   behind(name: string): number {
     const s = this.live.get(name)
-    if (!this.tiles || !s?.live) return 0
+    if (!s?.live) return 0
+    if (!this.tiles) return this.beat ? this.beat.lag + Math.max(0, performance.now() - this.beat.heard - BEAT_MS) : 0
     const silence = performance.now() - this.heardAt - 900 // it speaks every 0.4 s
     return Math.max(0, s.behind) + Math.max(0, silence)
   }
@@ -530,6 +545,12 @@ export class Host {
 
   private accept(rec: StreamRecord & { bytes?: number }, body: Uint8Array | null) {
     if (this.edge(rec, body)) return
+    if ('at' in rec && typeof rec.at === 'number') {
+      const heard = performance.now()
+      const least = Math.min(this.beat?.least ?? Infinity, heard - rec.at)
+      this.beat = { least, lag: heard - rec.at - least, heard }
+      return
+    }
     if (!('device' in rec) || typeof rec.device !== 'string') return
     const s = this.state(rec.device)
     switch (rec.source) {
@@ -626,9 +647,26 @@ export class Host {
     let set = this.sceneRecSubs.get(name)
     if (!set) this.sceneRecSubs.set(name, (set = new Set()))
     set.add(fn)
+    // the grid's tile gave way to the open one, or another session began: what came before says where the scene starts, so it has to come whole
+    if (this.sceneFed.has(name)) this.sceneAgain(name)
     return () => set!.delete(fn)
   }
+  /** the device's scene comes from its start again, and the page's other devices go on. The edge has its own way (scene/feed.js) */
+  sceneAgain(name: string) {
+    if (this.tiles) return
+    const sid = this.streamId
+    const whole = () => {
+      if (this.streamId !== sid) return // it is another stream by now, and that one began anew
+      this.anew = true
+      this.restream()
+    }
+    if (!sid) return whole()
+    this.authed(`/v1/stream/${sid}/again`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ device: name }) })
+      .then((r) => !r.ok && whole())
+      .catch(() => {}) // the line is gone, and the stream with it
+  }
   private toScene(name: string, rec: StreamRecord, body: Uint8Array | null) {
+    this.sceneFed.add(name)
     for (const fn of this.sceneRecSubs.get(name) || []) fn(rec, body)
   }
   /** how the page's stream carries the device's pictures: all, slow (one every 2 s) or none. A tile that draws the whole
@@ -677,6 +715,7 @@ export class Host {
     let l = this.scrolls.get(name)
     if (!l) this.scrolls.set(name, (l = new LocalScroll()))
     l.wait = waitFor(this.tiles?.trip) // as the link is now: each drag asks for it as it begins
+    l.trip = this.trip
     if (probing) Object.assign(globalThis, { frostlineLocal: l, frostlineTrip: this.tiles?.trip }) // when the page and the device moved
     return l
   }
@@ -795,9 +834,13 @@ export class Host {
     const mine = this.leases.get(name)
     if (!mine) return false
     for (let attempt = 0; attempt < 4; attempt++) {
+      const t = performance.now()
       const r = await this.give(name, { lease: this.leases.get(name)?.id, ...body })
       if (!r) return false
-      if (r.status === 202 || r.ok) return true
+      if (r.status === 202 || r.ok) {
+        this.trip += (performance.now() - t - this.trip) / 4
+        return true
+      }
       if (r.status === 503 || r.status === 429) {
         // not live yet, or earlier input still on its way (429 says how long): this one waits its turn, in order
         const wait = r.status === 429 ? Math.min(r.retry || 1, 5) * 1000 : 250

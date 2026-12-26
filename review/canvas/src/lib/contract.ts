@@ -51,6 +51,8 @@ export interface DevicesReply {
   grant?: string | null
   review: string | null
   replay?: boolean
+  /** the page draws devices from their scenes unless its link says scene=0 (`frostline view --drawn`) */
+  drawn?: boolean
 }
 
 export interface CallResult {
@@ -84,6 +86,8 @@ export type Kind = 'frames' | 'calls' | 'scene'
 export type InputBody =
   | { kind: 'tap'; x: number; y: number }
   | { kind: 'swipe'; x1: number; y1: number; x2: number; y2: number; ms: number }
+  /** one finger's own way, [ms, x, y] each, from down to up: for a device the page draws, whose list has gone that way already */
+  | { kind: 'touch'; way: [number, number, number][] }
   | { kind: 'type'; text: string }
   | { kind: 'key'; name: string }
   | { kind: 'home' }

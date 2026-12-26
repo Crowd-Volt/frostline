@@ -12,8 +12,12 @@ It never imports `canon/` code or reads core's files; `tests/test_boundary.py` f
     for one device for a while, which is what "Share access" copies.
   - `canvas/`, the page (React, built with Vite). `dist/` is committed, and `canon/ci/canvas_build_gate.py` rebuilds it
     from `src/` with the pinned node and lockfile and fails when a byte differs.
-  - `live/scene/`, the drawn renderer: it draws a device's layers with CanvasKit in a worker, under a time budget, and
-    fills what it cannot draw yet from the device's picture.
+  - `live/scene/`, the drawn renderer (`frostline view --drawn`): it draws a device's layers with CanvasKit in a worker,
+    under a time budget, and fills what it cannot draw yet from the device's picture. `shown.js` decides which of the two
+    shows, `lead.js` moves a list under the finger before the device has answered, and `node --test
+    review/live/scene/tools/*.test.mjs` runs its tests without a browser. Its code is Frostline's own, under GPL-3.0-only
+    like the rest of the repository, with nothing copied in. It has one dependency, CanvasKit (Skia, BSD-3-Clause), which the
+    kit builds and ships with its notices in `stack/canvaskit/NOTICES.txt`.
   - `edge/`, a small Go server for a far browser (below).
 - **Run bundles** (`capture.py`, `pack.py`, `bundle_store.py`): the GitHub Action's review step captures a flow and packs
   it as a bundle a person flips through with no device ([docs/review.md](../docs/review.md)).

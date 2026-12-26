@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ANIM_KIND, KIND, LIMITS, OP, TAG, decodeMessage, encodeMessage } from '../fls1.js';
 import { Budget, COST } from '../budget.js';
-import { FILL, I, GLASS_PARAMS, GLASS_MOVED_PT, GLASS_PER_FRAME, compose } from '../compose.js';
+import { FILL, I, GLASS_PARAMS, GLASS_MOVED_PT, GLASS_SETTLE_S, GLASS_PER_FRAME, compose } from '../compose.js';
 import { Drawer } from '../draw.js';
 import { Scene } from '../scene.js';
 import { GLASS_MAX_SHAPES } from '../glass.js';
@@ -24,6 +24,9 @@ function scene(nodes, kids, after) {
 const flat = items => items.flatMap(i => (i.t === 'group' ? [i, ...flat(i.items), ...(i.mask ? flat(i.mask) : [])] : [i]));
 const cuts = l => flat(l.items).filter(i => i.t === 'quad' && i.inst[I.KIND] === FILL.CUT);
 const reasons = l => Object.keys(l.stats.unsupported).filter(k => k.startsWith('cut ')).sort();
+// this glass lies against the screen's sides and bottom, as the keyboard's does: its rim there is the device's own (compose cutGlassRim)
+const onlyRim = l => { assert.equal(l.stats.unsupported['part glass rim'], 1); assert.deepEqual(cuts(l).map(c => [...c.inst.subarray(I.RECT, I.RECT + 4)].map(Math.round)),
+  [[0, 520, 4, 280], [396, 520, 4, 280], [0, 796, 400, 4], [0, 774, 26, 26], [374, 774, 26, 26]]); };
 const glassOf = l => flat(l.items).filter(i => i.t === 'glass');
 // the keyboard's material (glass_cpu.h): black 0.45, white 0.9, fill (0.91, 0.93, 0.98) at 0.3, InnerRefractionHeight 0
 const KB = { inputBlurRadius: 10, inputFaceColorMatrixBlack: 0.45, inputFaceColorMatrixWhite: 0.9, inputFaceColorMatrixSaturation: 1,
@@ -47,10 +50,10 @@ const matchBounds = (source, sourceCtx = 1, key = 'match-bounds') => ({ op: OP.A
   begin: 0, duration: 0, speed: 1, timeOffset: 0, repeatCount: 0, repeatDuration: 0, flags: 0, fill: 0, keyPath: '', source, sourceCtx,
   keys: ['bounds', 'position'], matchFlags: 0 } });
 
-test('a glass backdrop is one glass item over its SDF shapes, nothing of it cut; its SDF layers are not drawn again', () => {
+test('a glass backdrop is one glass item over its SDF shapes, nothing of it cut but its rim along the screen; its SDF layers are not drawn again', () => {
   const l = compose(glassScene({ el: { corners: { radius: 28, masked: 3, curve: 1 } } }), 0);
   assert.deepEqual(reasons(l), []);
-  assert.deepEqual(cuts(l), []);
+  onlyRim(l);
   const [g] = glassOf(l);
   assert.ok(g, 'a glass item');
   assert.equal(l.stats.glass, 1);
@@ -78,7 +81,11 @@ test('an element takes its rect and radii from its match-bounds source, wherever
   // source 6: a 200 x 60 capsule-ish card at 100,600 under root (drawn before the backdrop: root's first kid)
   const s = glassScene({ params: PILL, more: [node(6, [100, 600, 200, 60], { corners: { radius: 30, masked: 15, curve: 1 } })], kids: { 1: [6, 2] } });
   s.apply({ tag: TAG.COMMIT, seq: 2, media: 0, ops: [matchBounds(6)] });
-  const l = compose(s, 0);
+  // in the picture of the commit that made it the phone has no glass yet, and the page is to draw again when it may
+  const early = compose(s, 0);
+  assert.deepEqual(reasons(early), ['cut glass moving']);
+  assert.equal(early.next, GLASS_SETTLE_S);
+  const l = compose(s, 1);
   assert.deepEqual(reasons(l), []);
   const u = glassOf(l)[0].plan.uniforms;
   assert.deepEqual([...u.subarray(0, 4)], [100, 600, 200, 60]);
@@ -86,7 +93,7 @@ test('an element takes its rect and radii from its match-bounds source, wherever
   // a source drawn after the backdrop is found from its ancestors (sourcePlace)
   const s2 = glassScene({ params: PILL, more: [node(6, [100, 600, 200, 60], { corners: { radius: 30, masked: 15, curve: 0 } })], kids: { 1: [2, 6] } });
   s2.apply({ tag: TAG.COMMIT, seq: 2, media: 0, ops: [matchBounds(6)] });
-  assert.deepEqual([...glassOf(compose(s2, 0))[0].plan.uniforms.subarray(0, 4)], [100, 600, 200, 60]);
+  assert.deepEqual([...glassOf(compose(s2, 1))[0].plan.uniforms.subarray(0, 4)], [100, 600, 200, 60]);
 });
 
 test('a missing or dangling match source cuts the glass, and nothing is drawn at 0,0', () => {
@@ -110,6 +117,14 @@ test('a missing or dangling match source cuts the glass, and nothing is drawn at
   const s3 = glassScene({ params: PILL, more: [node(6, [100, 600, 200, 60])] });   // 6 is in no one's kids
   s3.apply({ tag: TAG.COMMIT, seq: 2, media: 0, ops: [matchBounds(6)] });
   assert.deepEqual(reasons(compose(s3, 0)), ['cut glass element source place']);
+});
+
+test('a glass the feed has only just told in full stays cut for GLASS_SETTLE_S, and the page wakes when that is over', () => {
+  const s = glassScene({ params: PILL });
+  s.apply({ tag: TAG.COMMIT, seq: 2, media: 1, ops: [{ op: OP.PROPS, id: 2, props: { unsupported: [] } }] });
+  const at = t => { const l = compose(s, t); return [reasons(l), glassOf(l).length, l.next]; };
+  assert.deepEqual(at(1.01), [['cut glass moving'], 0, 1 + GLASS_SETTLE_S]);
+  assert.deepEqual(at(1.06).slice(0, 2), [[], 1]);
 });
 
 // a 1 s linear slide of `id`'s position from `dy` points below its model place back to it
@@ -330,10 +345,10 @@ function withSibling({ aware = 0, opacity = 1, sibMore = {}, portalSource = 4, e
     } });
 }
 
-test('a plain material layer beside the glass draws nothing: the glass alone, nothing cut, no tint', () => {
+test('a plain material layer beside the glass draws nothing: the glass alone, no tint', () => {
   const l = compose(withSibling(), 0);
   assert.deepEqual(reasons(l), []);
-  assert.deepEqual(cuts(l), []);
+  onlyRim(l);
   const [g] = glassOf(l);
   assert.equal(g.plan.uniforms[157], 0, 'no tint');
 });
@@ -341,7 +356,7 @@ test('a plain material layer beside the glass draws nothing: the glass alone, no
 test('a backdrop-aware material layer is the tint, over the glass at its opacity times the alpha term', () => {
   const l = compose(withSibling({ aware: 1, opacity: 0.5 }), 0);
   assert.deepEqual(reasons(l), []);
-  assert.deepEqual(cuts(l), []);
+  onlyRim(l);
   const u = glassOf(l)[0].plan.uniforms;
   assert.deepEqual([...u.subarray(142, 146)].map(x => +x.toFixed(4)), [1.2024, -1.0014, -0.101, 0.9]);
   assert.deepEqual([...u.subarray(154, 158)].map(x => +x.toFixed(4)), [0, 0, 0, 0.5]);
@@ -355,4 +370,21 @@ test('a material layer with anything of its own is not taken by the glass: it is
     assert.ok(reasons(l).length > 0, JSON.stringify([Object.keys(o), l.stats.unsupported]));   // the layer is cut by its own reason
     assert.equal(glassOf(l)[0].plan.uniforms[157], 0);
   }
+});
+
+test('a glass is cut, with its shadow, while commits move it or a layer above it, and drawn again once they stop', () => {
+  const s = glassScene({ params: { ...KB, inputShadowRadius: 24, inputSDRShadowOpacity: 0.2 } }), say = (media, y) => s.apply({ tag: TAG.COMMIT, seq: 2, media, ops: [{ op: OP.PROPS, id: 1, props: { position: [200, 400 + y] } }] });
+  assert.equal(glassOf(compose(s, 0)).length, 1);
+  say(1, 5);
+  const l = compose(s, 1.01);
+  assert.deepEqual([glassOf(l).length, reasons(l), l.stats.unsupported['part glass shadow']], [0, ['cut glass moving'], 1]);
+  assert.equal(glassOf(compose(s, 1.1)).length, 1);
+});
+
+test('a glass whose inputs spring below 0 as it goes is told with its shade; one with no shadow at all takes none', () => {
+  const of = p => compose(glassScene({ params: { ...KB, ...p } }), 0);
+  const going = of({ inputShadowRadius: -0.02, inputSDRShadowOpacity: -0.0001 });
+  assert.deepEqual([glassOf(going).length, reasons(going), going.stats.unsupported['part glass shadow']], [0, ['cut glass inputs'], 1]);
+  const none = of({ inputShadowRadius: 0, inputSDRShadowOpacity: 0 });
+  assert.deepEqual([glassOf(none).length, none.stats.unsupported['part glass shadow']], [1, undefined]);
 });

@@ -172,6 +172,16 @@ elif rest == ["look", "--now", "--out", "-"]:
     out.write(b"\\x89PNG-" + dev.encode()); out.flush()
 elif rest == ["app", "list"]:
     print(json.dumps({"ok": True, "apps": [{"up": "Toy", "display": "Toy", "bundle_id": "dev.toy"}]}))
+elif rest[:1] == ["scene"] and __import__("os").path.exists(d + "/scene-starts"):
+    print(json.dumps({"cmd": "scene", "error": "device-failed", "message": "scene failed", "ok": False})); sys.exit(20)
+elif rest == ["scene", "--form", "2"] and __import__("os").path.exists(d + "/scene-form2"):
+    rec({"scene": 1, "device": dev, "w": 402, "h": 874})
+    rec({"fls1": 1, "tag": "hello"}, b"hello")
+    rec({"fls1": 2, "tag": "snapshot", "seq": 1, "images": []}, b"snap1")
+    for line in sys.stdin:                 # what the server asks of the app
+        open(d + "/scene-asked", "a").write(line)
+elif rest[:1] == ["scene"]:
+    print(json.dumps({"ok": False, "error": "usage", "message": "unrecognized arguments: --form 2", "cmd": "scene"})); sys.exit(2)
 elif rest[:1] == ["up"] and dev == "broken":
     print(json.dumps({"ok": False, "message": "up failed: full"})); sys.exit(2)
 '''
@@ -442,6 +452,113 @@ class LiveTests(unittest.TestCase):
         self.assertTrue(sent.is_set())
         self.wait_for(lambda: not self.hub.streams, 'the stream to close')      # else its device is watched for good
         self.assertEqual(self.hub.streams_of, {})
+
+    def test_drawn_is_said_only_when_the_server_draws(self):
+        self.assertNotIn('drawn', json.loads(self.call('GET', '/v1/devices')[2]))
+        scene_on(self)
+        self.assertNotIn('drawn', json.loads(self.call('GET', '/v1/devices')[2]))
+        scene_on(self, drawn=True)
+        self.assertIs(json.loads(self.call('GET', '/v1/devices')[2])['drawn'], True)
+
+    def test_a_drawn_stream_says_when_it_was_written(self):
+        beats = lambda got: [h['at'] for h, _ in got if 'at' in h]   # noqa: E731
+        scene_on(self, drawn=True)
+        at = beats(self.records('alpha:frames', lambda got: len(beats(got)) == 3))
+        for a, b in zip(at, at[1:]):
+            self.assertLess(abs(b - a - 1000 * live.BEAT_S), 400)
+        self.assertLess(at[0], 5000)     # counted from the stream's own start, not the machine's
+        scene_on(self)
+        t = time.monotonic()
+        self.assertEqual(beats(self.records('alpha:frames', lambda _: time.monotonic() - t > 1.2)), [])
+
+    def test_a_frostline_with_the_first_form_alone_is_asked_for_that(self):
+        scene_on(self, drawn=True)
+        src = self.hub.device('alpha').source('scene')
+        self.assertEqual(src.form, 2)
+        src.start()     # the fake knows `scene` and not `scene --form 2`
+        self.wait_for(lambda: src.head, 'the scene in the first form', 15)
+        self.assertEqual(src.form, 1)
+        asked = [json.loads(c)[2:] for c in (self.tmp / 'calls.jsonl').read_text().splitlines()]
+        self.assertEqual([a for a in asked if a[:1] == ['scene']][:2], [['scene', '--form', '2'], ['scene']])
+
+    def test_the_second_form_is_asked_for_again_later(self):
+        """whoever watches on while the frostline is updated gets what the new one can say, without a new server"""
+        for k, v in (('FORM_AGAIN_S', 1.5), ('SCENE_RETRY_S', 0.1)):
+            self.addCleanup(setattr, live, k, getattr(live, k))
+            setattr(live, k, v)
+        scene_on(self, drawn=True)
+        src = self.hub.device('alpha').source('scene')
+        self.wait_for(lambda: src.head, 'the scene in the first form', 15)
+        self.assertEqual(src.form, 1)
+        (self.tmp / 'scene-form2').touch()
+        src.stop()
+        self.wait_for(lambda: self.hub.stats['scene_sessions'] == 3 and src.head, 'the next session')
+        self.assertEqual(src.form, 1)       # not at once: an older frostline would refuse every other session
+        time.sleep(1.5)
+        src.start()
+        src.stop()
+        self.wait_for(lambda: src.form == 2 and src.head, 'the scene in the second form')
+
+    def test_only_who_may_drive_makes_the_app_work_ahead(self):
+        """rows ahead of the screen cost the app work and memory: a link that watches does not turn them on, and they go off when the last
+        one who may drive has gone, whoever watches on"""
+        (self.tmp / 'scene-form2').touch()
+        scene_on(self, drawn=True)
+        asked = lambda: [json.loads(s)['rows_ahead'] for s in (self.tmp / 'scene-asked').read_text().splitlines()] if (self.tmp / 'scene-asked').exists() else []   # noqa: E731
+
+        def look(token):
+            r = urllib.request.urlopen(urllib.request.Request(self.base + '/v1/stream?d=alpha:scene', headers={'Authorization': 'Bearer ' + token}), timeout=10)
+            self.addCleanup(r.close)
+            return r
+
+        def link(drive):
+            return json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5, 'drive': drive})[2])['token']
+        look(link(False))
+        src = self.hub.device('alpha').source('scene')
+        self.wait_for(lambda: src.base, 'the scene')
+        time.sleep(1.5)
+        self.assertEqual(asked(), [])
+        one = look('h' * 32)
+        self.wait_for(lambda: asked() == [live.ROWS_AHEAD], 'the rows')
+        one.close()                          # a page that opens its stream again: the rows stay
+        self.wait_for(lambda: not any(s.drives for s in self.hub.streams), 'the stream to go')
+        src.ask_rows()
+        time.sleep(0.5)
+        self.assertEqual(asked(), [live.ROWS_AHEAD])
+        two = look('h' * 32)
+        time.sleep(live.ROWS_REST_S + 2)
+        self.assertEqual(asked(), [live.ROWS_AHEAD])
+        two.close()
+        self.wait_for(lambda: asked() == [live.ROWS_AHEAD, 0], 'the rows to go')
+        other = self.hub.open_stream({'alpha': {'scene'}}, 'another session', 'g', drives=True)    # a link to a device that had this name before
+        time.sleep(1.5)
+        self.hub.close_stream(other)
+        self.assertEqual(asked(), [live.ROWS_AHEAD, 0])
+        look(link(True))                     # a link that may drive counts as well
+        self.wait_for(lambda: asked() == [live.ROWS_AHEAD, 0, live.ROWS_AHEAD], 'the rows again')
+        self.assertEqual(self.hub.stats['scene_sessions'], 1)
+
+    def test_a_device_that_still_starts_is_asked_for_the_second_form_again(self):
+        scene_on(self, drawn=True)
+        (self.tmp / 'scene-starts').touch()
+        src = self.hub.device('alpha').source('scene')
+        src.start()
+        self.wait_for(lambda: self.hub.stats['scene_sessions'] == 2, 'the scene asked for again')
+        self.assertEqual((src.form, src.head), (2, None))      # the first form draws less: MEASURED 17.6 % of Settings from pictures, 0.3 with the second
+
+    def test_a_finger_goes_its_own_way_and_is_told_as_a_swipe(self):
+        dev = SimpleNamespace(name='alpha', takes=frozenset(('tap', 'swipe', 'touch')))
+        way = [[0, 10, 700], [40, 11.25, 500], [80, 12, 300]]
+        how, what = self.hub.command(dev, {'kind': 'touch', 'way': way})
+        self.assertEqual((how, what), ('touch', {'kind': 'touch', 'fingers': [[[0.0, 10.0, 700.0], [40.0, 11.2, 500.0], [80.0, 12.0, 300.0]]]}))
+        self.assertEqual(live.said({**what, 't': 7}), {'kind': 'swipe', 'x1': 10.0, 'y1': 700.0, 'x2': 12.0, 'y2': 300.0, 'ms': 80, 't': 7})
+        for bad in (None, [], way[:1], way * 20, [[i, 1, 1] for i in range(live.TOUCH_PLACES + 1)], [[5, 1, 1], [9, 1, 1]], [[0, 1, 1], [9, 1, 1], [8, 1, 1]], [[0, 1, 1], [live.TOUCH_MS + 1, 1, 1]],
+                    [[0, 1, 1], [9, 1, float('nan')]], [[0, 1, 1], [9, 1, True]], [[0, 1, 1], [9, 1]], [[0, 1, 1], 'x']):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                self.hub.command(dev, {'kind': 'touch', 'way': bad})
+        dev.takes = frozenset(('tap', 'swipe'))
+        with self.assertRaises(ValueError):
+            self.hub.command(dev, {'kind': 'touch', 'way': way})
 
     def test_a_page_that_draws_the_scene_turns_its_streams_pictures_off_and_on(self):
         req = urllib.request.Request(self.base + '/v1/stream?d=alpha:frames+calls', headers={'Authorization': 'Bearer ' + 'h' * 32})
@@ -2418,11 +2535,11 @@ class CanvasKitServingTests(LiveTests.__base__):
         self.assertGreaterEqual(got, len(self.WASM))
 
 
-def scene_on(tc: unittest.TestCase):
-    """the scene source, as live.py --scene turns it on, for one test: both tables are put back as they were, so a test after
-    it sees the module as it is"""
+def scene_on(tc: unittest.TestCase, drawn: bool = False):
+    """the scene source, as live.py --scene (and --drawn) turns it on, for one test: both tables are put back as they were, so a
+    test after it sees the module as it is"""
     sources, lanes = dict(live.SOURCES), dict(live.BIG_LANE)
-    live.enable_scene()
+    live.enable_scene(drawn)
 
     def back():
         for table, was in ((live.SOURCES, sources), (live.BIG_LANE, lanes)):
@@ -2472,6 +2589,48 @@ class SceneOffByDefaultTests(unittest.TestCase):
             finally:
                 p.terminate()
                 p.wait(timeout=10)
+
+
+class PicturePartsTests(unittest.TestCase):
+    """`frostline scene --form 2` sends a picture of more than 64 KB in parts, other records between them: the page gets it whole
+    or not at all (the first part alone drew photos that were white below their first 64 KB, and nothing said so)"""
+
+    def part(self, name: str, at: int, body: bytes, of: int) -> tuple[dict, bytes] | None:
+        rec = {'img': name, 'type': 'image/png', 'of': of, 'bytes': len(body), **({'from': at} if at else {})}
+        return live.join_part(self.parts, rec, body)
+
+    def setUp(self):
+        self.parts: dict[str, bytearray] = {}
+
+    def test_two_pictures_whose_parts_take_turns(self):
+        self.assertIsNone(self.part('a', 0, b'one', 9))
+        self.assertIsNone(self.part('b', 0, b'x', 2))
+        self.assertIsNone(self.part('a', 3, b'two', 9))
+        self.assertEqual(self.part('b', 1, b'y', 2), ({'img': 'b', 'type': 'image/png', 'bytes': 2}, b'xy'))
+        self.assertEqual(self.part('a', 6, b'end', 9), ({'img': 'a', 'type': 'image/png', 'bytes': 9}, b'onetwoend'))
+        self.assertEqual(self.parts, {})
+
+    def test_one_that_begins_again(self):
+        self.part('a', 0, b'one', 6)
+        self.part('a', 0, b'ONE', 6)
+        self.assertEqual(self.part('a', 3, b'two', 6)[1], b'ONEtwo')
+
+    def test_a_part_that_does_not_fit_ends_the_session(self):
+        for why, at, body, of in (('one is missing', 4, b'two', 9), ('too long', 3, b'twotwo!', 9), ('nothing in it', 3, b'', 9),
+                                  ('no size', 0, b'one', 0), ('too large', 0, b'one', live.MAX_FRAME + 1)):
+            self.parts = {'a': bytearray(b'one')}
+            with self.assertRaises(ValueError, msg=why):
+                self.part('a', at, body, of)
+        with self.assertRaises(ValueError):
+            for k in range(live.SCENE_PARTS + 1):
+                self.part('p%d' % k, 0, b'one', 9)
+
+    def test_what_is_on_its_way_is_bounded_in_bytes_too(self):
+        with mock.patch.object(live, 'SCENE_HELD_BYTES', 8):
+            self.part('a', 0, b'four', 9)
+            self.part('b', 0, b'four', 9)
+            with self.assertRaises(ValueError):
+                self.part('c', 0, b'x', 9)
 
 
 class ReadyFileTests(unittest.TestCase):
@@ -2625,6 +2784,17 @@ class SceneCatchUpTests(unittest.TestCase):
             got = self.read(s, 1000)
             self.assertEqual([h.get('tag') or ('img' if 'img' in h else 'scene') for h in got],
                              ['scene', 'hello', *['img'] * 20, 'snapshot', 'commit'], which)
+
+    def test_a_picture_in_parts_reaches_the_browser_as_one_and_counts_once(self):
+        self.device('d')
+        src = self.scene('d', 0)
+        s = self.open('d')
+        self.read(s, 100)
+        img = {'img': 'f' * 32, 'type': 'image/png', 'of': 5}
+        self.assertFalse(self.feed('d', *self.base_records(0), (img, b'abc'), ({'fls1': 3, 'tag': 'commit', 'seq': 2}, b'c'), ({**img, 'from': 3}, b'de')))
+        got = self.read(s, 1000)
+        self.assertEqual([h.get('tag') or ('img', h['bytes'], h.get('of')) for h in got], ['hello', 'snapshot', 'commit', ('img', 5, None)])
+        self.assertEqual(src.images['f' * 32][1], b'abcde')
 
     def test_a_browser_cut_while_a_new_base_arrives_gets_it_whole(self):
         # a resync: the tap sends HELLO, every image and a SNAPSHOT again, faster than this browser reads
@@ -3450,6 +3620,26 @@ class SceneSourceTests(LiveTests.__base__):
         self.assertEqual({k: v for k, v in json.loads(line).items() if k in ('device', 'source')},
                          {'device': 'alpha', 'source': 'scene'})
 
+    def test_one_devices_scene_starts_again_and_the_others_go_on(self):
+        with urllib.request.urlopen(urllib.request.Request(self.base + '/v1/stream?d=alpha:scene,beta:scene', headers={'Authorization': 'Bearer ' + 'h' * 32}),
+                                    timeout=10) as r:
+            def until(*names):
+                got, want = [], set(names)
+                while want:
+                    head = json.loads(r.readline())
+                    got.append((head.get('device'), r.read(head['bytes']) if head.get('bytes') else b'', 'resync' in head))
+                    if head.get('seq') == 3:
+                        want.discard(head['device'])
+                return [g for g in got if g[0]]
+            until('alpha', 'beta')
+            sid = r.headers['X-Frostline-Stream']
+            tok = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
+            for body, token, says in (({'device': 'alpha'}, tok, 404), ({'device': 'gamma'}, 'h' * 32, 404), ({'device': 3}, 'h' * 32, 400), ({'device': 'alpha'}, 'h' * 32, 200)):
+                self.assertEqual(self.call('POST', '/v1/stream/%s/again' % sid, body, token)[0], says, body)
+            got = until('alpha')
+        self.assertEqual([(d, b) for d, b, _ in got], [('alpha', b) for b in (b'', b'', b'hello', b'\x89PNG-b', b'mirror2', b'commit3')])
+        self.assertEqual([x for *_, x in got], [True] + [False] * 5)
+
     def test_a_grants_scene_streams_count_in_its_caps(self):
         # a scene stream is one of the grant's streams and connections, like any other
         tok = json.loads(self.call('POST', '/v1/grants', {'device': 'alpha', 'minutes': 5})[2])['token']
@@ -3491,6 +3681,47 @@ class StreamQueueTests(unittest.TestCase):
         self.hub.emit('other', 'frames', {'frame': 9}, b'x')        # not streamed here
         got = [(r['source'], r.get('frame') or r.get('call') or r.get('input')) for r in self.drain()]
         self.assertEqual(got, [('calls', 1), ('calls', 2), ('input', 1), ('frames', 2)])     # the picture after the rest
+
+    def test_a_drawn_page_hears_what_the_device_did_before_it_gets_a_picture(self):
+        """a slow line has one record on its way at a time: with --drawn the commits of a touch do not wait for pictures, and while
+        the base goes out the two still take turns, so that something shows"""
+        def order(drawn):
+            scene_on(self, drawn)
+            s = live.Stream(self.hub, {'d': {'frames', 'scene'}})
+            s.short.clear()                                          # it has its base
+            with self.hub.cond:
+                for n in range(3):
+                    s.put('d', 'scene', (b'base', b'x'), catchup=True)
+                for n in range(3):
+                    s.offer('d', 'scene', (b'commit', b'x'), True)
+                out = []
+                for _ in range(9):
+                    s.offer('d', 'frames', (b'picture', b'x'), False)     # there is always one more
+                    out.append(s.next()[0].decode())
+            return ' '.join(out)
+        self.assertEqual(order(True), 'base picture base picture base commit commit commit picture')
+        self.assertEqual(order(False), 'base picture base picture base picture commit picture commit')
+
+    def test_a_scene_asked_for_again_leaves_what_nothing_would_bring_once_more(self):
+        """on a still screen no other picture comes, and a touch is answered once"""
+        scene_on(self, drawn=True)
+        s = live.Stream(self.hub, {'d': {'frames', 'scene'}}, owner='g')
+        self.hub.streams.add(s)
+        for ahead in (False, True):                                  # with none of its catch-up on the way, and with some
+            with self.hub.cond:
+                s.short.clear()                                      # it has its base
+                if ahead:
+                    s.put('d', 'scene', (b'{"base":1}', b''), catchup=True)
+                s.offer('d', 'scene', (b'{"commit":1}', b''), True)
+                s.offer('d', 'frames', (b'{"frame":1}', b'x'), False)
+                s.offer('d', 'input', (b'{"input":1}', b''), True)
+                s.offer('d', 'status screen', (b'{"screen":"home"}', b''), False)
+            self.assertTrue(self.hub.stream_again(s.id, 'g', 'd'))
+            with self.hub.cond:
+                got = [e[1][0] for e in s.queues['d']]
+                s._drop('d', lambda e: True)
+                s.stale.clear()
+            self.assertEqual(got, [b'{"base":1}'] * ahead + [b'{"frame":1}', b'{"input":1}', b'{"screen":"home"}'])
 
     def test_a_browser_too_far_behind_is_resynced_from_the_snapshot(self):
         dev = self.hub.device('d')

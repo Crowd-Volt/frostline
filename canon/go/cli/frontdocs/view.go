@@ -9,14 +9,15 @@ var ViewPage = argparse.Page{
 		"account, drawn live, with the calls an agent makes on it. Take over a device to drive it with the mouse and keyboard, " +
 		"and give it back with a note for the agent. The server is the kit's live.py, run as your systemd user unit " +
 		"frostline-view. It listens on loopback, on a port of this account's own, and keeps it until --stop.",
-	Usage: []string{"frostline view [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]", "frostline view --stop"},
+	Usage: []string{"frostline view [--drawn] [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]", "frostline view --stop"},
 	Sections: []argparse.Section{
 		{Title: "Flags", Rows: []argparse.Row{
+			{Label: "--drawn", Text: "draw the devices in the browser from their own layers, sharp at any size, and a list moves under your finger before the device answers; the device's pictures show wherever the drawing does not know, and when the browser cannot draw. A preview: off unless asked for, and a frostline view without it goes back to pictures"},
 			{Label: "--listen ADDR:PORT", Text: "listen here instead: loopback or the tailnet (100.64.0.0/10) only, since the page is plain HTTP (a LAN address is refused); PORT 0 takes any free one"},
-			{Label: "--no-scene", Text: "pictures only: no drawn view"},
+			{Label: "--no-scene", Text: "pictures only: the server cannot be asked for a drawn view either"},
 			{Label: "--new-token", Text: "make a new token; every open page and every link given out ends"},
 			{Label: "--stop", Text: "stop the server"},
-			{Label: "--json", Text: "print {url, listen, scene}"},
+			{Label: "--json", Text: "print {url, listen, scene}, and drawn: true with --drawn"},
 		}},
 		{Title: "The link", Text: "The link holds your token, after #, so the browser never sends it in a request line. Anyone " +
 			"with the link can see and drive your devices: keep it like an ssh key. The browser's history may keep it too. It is " +

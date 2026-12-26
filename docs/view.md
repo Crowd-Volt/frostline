@@ -1,8 +1,8 @@
 # Watch and drive your devices in a browser
 
-One page shows every device on your Frostline machine, live. It draws each screen in your browser, so text stays sharp at any
-zoom. Beside each device are the calls your agent made on it. Click a device to take it over from the agent, then give it
-back with a note.
+One page shows every device on your Frostline machine, live. Beside each device are the calls your agent made on it. Click a
+device to take it over from the agent, then give it back with a note. With `frostline view --drawn` the page draws each screen
+in your browser instead of showing pictures of it, so a list moves under your finger before the device has answered.
 
 `frostline view` is new in release 0.3.0.
 
@@ -36,8 +36,9 @@ may anything you pasted it into. Treat both like a key: `frostline view --new-to
     answer is wrong, the page sends nothing and says **This server is not yours**. Run `frostline view` again for a link
     to your own server.
 - `frostline view --new-token` makes a new token: every open page and every link you gave out stops working.
-- `frostline view --json` prints `{url, listen, scene}` for a script.
-- `frostline view --no-scene` shows pictures only (see "When the page shows pictures").
+- `frostline view --json` prints `{url, listen, scene}` for a script, and `drawn` when `--drawn` is on.
+- `frostline view --drawn` draws the devices in the browser (see "Draw the devices in the browser").
+- `frostline view --no-scene` shows pictures only, whatever a link asks for.
 
 **From another machine,** forward the port over ssh, then open the same link on your own machine:
 
@@ -57,7 +58,8 @@ does not.
   bottom, in plain words (*Tap "General"*, *Swipe up*, *Typed 6 characters*). Each row opens to show the call and its
   result as JSON, and can be copied. Calls that repeat are folded into one row with a count ("Read the screen ×3").
 - **Needs you**: shown in orange when the agent asked for a person (`d.device.ask(why)`), with its reason.
-- The corner of a drawn screen says how much of it is drawn and how much is still filled in from the device's picture.
+- With `--drawn`, the corner of a screen says how much of it is drawn and how much is still filled in from the device's
+  picture.
 
 ## Take over and give back
 
@@ -74,19 +76,42 @@ A shared link reaches the device as it is now. If the device stops, or another d
 link stops driving it at once and ends soon after. Someone holding a shared link sees plain reasons when something ends
 ("the live session ended"), never your machine's own error text, which can name your paths.
 
-## When the page shows pictures
+## Draw the devices in the browser
 
-The page draws each screen from the device's own layers. Where it can't yet draw something (Liquid Glass, blur, some
-shadows, maps, video, Metal), it fills that part from the device's picture, which is softer. Pictures are a fallback, not
-a mode you're stuck in:
+By default the page shows each device as a stream of pictures. With
 
-- The device's picture shows from the first moment, before anything is drawn.
-- If drawing stops (the drawing stopped answering, or CanvasKit did not load), the device shows pictures, and the page asks for
-  the drawing again after 3, 10, 30, then every 60 seconds.
-- Add `&scene=0` to the link, or start the server with `--no-scene`, to see pictures only.
-- When the page draws the whole screen (nothing filled in from a picture) for a second, it asks the server to stop sending
-  that device's pictures. When all but a sliver is drawn (5 % of the screen or less), it asks for one picture every 2 s
-  for that sliver. The moment more can't be drawn, it asks for every picture again, and the newest comes at once.
+```sh
+frostline view --drawn
+```
+
+the device sends its layers instead, and the page draws them itself. Run it again without `--drawn` to go back. What changes:
+
+- **A touch answers at once.** A list under your finger moves on the next frame of your own screen. The page draws the rows
+  the device has already sent, up to one screen above and below. The device then scrolls the same way, and the page
+  settles on the place where it stopped.
+  Making those rows early is work for the app, so a link that only watches doesn't ask for it.
+- **Text is sharp at any zoom,** because it is drawn at your screen's own size.
+- **Less is sent** while little changes, which helps on a slow link.
+
+What it costs: the first drawn device loads 71 KB of page code and CanvasKit, about 3 MB, once; the browser keeps both. Your
+machine draws, so on a computer without a graphics card the pictures may be smoother.
+
+The page never leaves out in silence what it can't draw. Where a device's screen holds something it can't draw yet (video, Metal,
+some blur and shadows), that part comes from the device's picture, which is softer, and the corner says how much. Pictures are
+always there to fall back to:
+
+- They show from the first moment, before anything is drawn.
+- While a new screen comes in and its layers aren't all here, the picture shows until the drawing is whole.
+- Without WebGL or without CanvasKit the device shows pictures.
+- When the drawing stops answering, the device shows pictures, and the page asks for the drawing again after 3 seconds and
+  once more after 10. After that it stays with pictures until you open the device again.
+- A device whose release is older and sends only the first form of its layers is drawn from that form, and more of its
+  screen comes from pictures.
+- Add `&scene=0` to the link to see pictures only on one page, and `&scene=1` to draw on one page while `--drawn` is off.
+
+When the page draws the whole screen for a second, it asks the server to stop sending that device's pictures. When all but a
+sliver is drawn (5 % of the screen or less), it asks for one picture every 2 s for that sliver. The moment more can't be
+drawn, and for a second and a half after each touch, it asks for every picture again, and the newest comes at once.
 
 ## Not supported yet
 
@@ -95,8 +120,7 @@ a mode you're stuck in:
 - Pasting from your clipboard into the device, and copying out of it.
 - Rotate asks for landscape left only; other orientations are not offered from the page.
 - Keys with ⌘, Ctrl or Alt held are not sent to the device, so an app's keyboard shortcuts don't reach it (⌘↩ is Give back).
-- Drawing, for the parts listed under "When the page shows pictures". The share that's drawn differs per app: about 55 to 72 %
-  for UIKit and SwiftUI apps today, and above 99 % for some React Native apps.
 - A link that works over the public internet. Use ssh or a tailnet.
-- A slow or lossy link (another country, a phone hotspot) is slower to show the first screen: CanvasKit, about 3 MB, comes
-  first, and is cached after that.
+- `--drawn` over a slow or lossy link (another country, a phone hotspot). CanvasKit, about 3 MB, and the screen's own images
+  come over the same link as the pictures, so the first drawn screen can take a minute or more. Pictures show in the
+  meantime. When the page is more than a second behind the device, it says so on the screen.
