@@ -1304,3 +1304,41 @@ __attribute__((visibility("default"))) int cv_device_identifier_service_start(ma
     }
     return 0;
 }
+
+/* A service that is there and does nothing: for a name whose absence harms its client. Safari's tab groups (WebBookmarks'
+ * WBTabGroupSyncAgentProxy) ask com.apple.SafariBookmarksSyncAgent on one thread while the end of a refused connection takes that
+ * very connection away on another, without a lock between the two (READ); when they meet, Safari ends with signal 11 as it starts
+ * (MEASURED). iOS has the service, so there the connection stays.
+ * The service syncs bookmarks, tabs and tab groups with iCloud. No phone here has an account, so there is nothing to sync: the
+ * connection is taken and kept, what comes is let go unread, and whoever waits for an answer gets an error at once (libxpc
+ * sends it when a request is let go), as from the refused connection before. */
+static xpc_connection_t quiet_listener;
+static NSMutableArray *quiet_peers;
+__attribute__((visibility("default"))) int cv_quiet_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
+    if (!copy_listener_port || !port) return EINVAL;
+    @autoreleasepool {
+        dispatch_queue_t queue = dispatch_queue_create("dev.frostline.display.quiet", DISPATCH_QUEUE_SERIAL);
+        quiet_peers = [NSMutableArray array];
+        quiet_listener = xpc_connection_create(NULL, queue);
+        if (!quiet_listener) return ENOMEM;
+        xpc_connection_set_event_handler(quiet_listener, ^(xpc_object_t event) {
+            if (xpc_get_type(event) != XPC_TYPE_CONNECTION) return;
+            xpc_connection_t peer = (xpc_connection_t)event;
+            static unsigned long peers;
+            [quiet_peers addObject:peer]; peers++;
+            xpc_connection_set_target_queue(peer, queue);
+            xpc_connection_set_event_handler(peer, ^(xpc_object_t message) {
+                if (message == XPC_ERROR_CONNECTION_INVALID) [quiet_peers removeObjectIdenticalTo:peer];
+            });
+            if (rb_should_log(peers)) RB_LOG("quiet peer n=%lu pid=%d open=%lu\n", peers, rb_peer_pid(peer), (unsigned long)quiet_peers.count);
+            xpc_connection_resume(peer);
+        });
+        xpc_connection_resume(quiet_listener);
+        xpc_endpoint_t endpoint = xpc_endpoint_create(quiet_listener);
+        mach_port_t right = endpoint ? copy_listener_port(endpoint) : MACH_PORT_NULL;
+        if (!MACH_PORT_VALID(right)) return EIO;
+        *port = right;
+        RB_LOG("quiet listening port=%u service=com.apple.SafariBookmarksSyncAgent\n", right);
+    }
+    return 0;
+}

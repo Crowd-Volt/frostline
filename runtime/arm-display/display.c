@@ -3466,6 +3466,11 @@ int linux_display_start(const char *path) {
        fprintf(stderr,"linux-display device-identifier start-failed rc=%d\n",did_rc);
       unsetenv("LINUX_DISPLAY_DEVICE_ID_SEED");
      }
+     { /* a service whose absence crashes Safari now and then: there, and does nothing (runningboard_stub.m cv_quiet_service_start) */
+      extern int cv_quiet_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+      mach_port_t qs=MACH_PORT_NULL; int qs_rc=cv_quiet_service_start?cv_quiet_service_start(uis_copy_listener_port,&qs):-1;
+      if(qs_rc||bootstrap_registry_add("com.apple.SafariBookmarksSyncAgent",qs))fprintf(stderr,"linux-display quiet-service start-failed rc=%d\n",qs_rc);
+     }
     }
     unsetenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");
    }
