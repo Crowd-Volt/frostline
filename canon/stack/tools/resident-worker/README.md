@@ -7,7 +7,7 @@ it runs a one-shot Python step; for the end of life it execs back into the same 
 
 | Personality | Replaces (resident) | Python before it | Back to Python |
 |---|---|---|---|
-| `launch-worker` | launch.py's `worker.py` | none (the unit runs it; worker.py stays for an MSL service plan) | none |
+| `launch-worker` | launch.py's `worker.py` | the start of the shader compiler's service, whose child it stays | none |
 | `supervise` | `frostline.py _supervise` loop (generic app) | one full loop iteration | steps: app-exit, boot, repair, repin, exec-idle, psave-control; exec back: stop, run.sh exit |
 | `dnssd-hold` | `serve.py` wait to the bound | to `ready.json` | exec back: bound or mdnsd exit |
 | `msl-hold` | `flmslc.py serve`, the shader compiler's service | until it had no request for a minute | exec back: a request in the cache's `req/` |
