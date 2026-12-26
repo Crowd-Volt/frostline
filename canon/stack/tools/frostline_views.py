@@ -336,10 +336,26 @@ def _pid_alive(pid):
     return True
 
 
+def _worked_in(path: Path) -> bool:
+    """dyld_store_carry.worked_in: <key>.staging-<pid>-<random> is in use while its lock is held, whatever that number is here (a walled device numbers its
+    own processes)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def sweep_dead_cache_builds(dyld_dir, dry_run=False, log=None):
     """canon4.35 (lab 3 v81, MEASURED: 10 interrupted builds = 52 GB): a shared-cache build stages in
     protected/dyld/<key>.staging-<builder pid> and renames it into place when done; a builder that was stopped or died leaves
-    3-6 GB behind that nothing removed. Remove a staging directory only when its builder PID no longer exists.
+    3-6 GB behind that nothing removed. Remove a staging directory only when its builder PID no longer exists; one with a second number in its name only when nobody holds its lock.
     Also sweep interrupted carry and relocation stages and retired directories."""
     dyld_dir = Path(dyld_dir)
     try:
@@ -368,10 +384,10 @@ def _sweep_dead_cache_builds(dyld_dir: Path, dry_run: bool, log: Callable[[str],
         except OSError as error:
             out['errors'].append({'dir': p.name[:40], 'error': repr(error)})
     for p in sorted(dyld_dir.iterdir()) if dyld_dir.is_dir() else []:
-        m = re.fullmatch(r'(.+)\.(?:staging|carry|relocate|refused|retired)-(\d+)(?:-\d+)?', p.name)
+        m = re.fullmatch(r'(.+)\.(?:(?P<work>staging|carry|relocate)|refused|retired)-(?P<pid>\d+)(?P<more>-\d+)?', p.name)
         if not m or p.name.startswith('.gc-') or not p.is_dir() or p.is_symlink():
             continue
-        if _pid_alive(int(m.group(2))):
+        if _worked_in(p) if m['work'] and m['more'] else _pid_alive(int(m['pid'])):
             out['kept_live'].append(p.name[:40])
             continue
         n = _bytes(p)
@@ -386,7 +402,7 @@ def _sweep_dead_cache_builds(dyld_dir: Path, dry_run: bool, log: Callable[[str],
             out['removed'].append(p.name[:40])
             out['freed_bytes'] += n
             if log:
-                log('removed interrupted shared-cache build %s (builder pid %s gone, %.1f GB)' % (p.name[:40], m.group(2), n / 1e9))
+                log('removed interrupted shared-cache build %s (builder pid %s gone, %.1f GB)' % (p.name[:40], m['pid'], n / 1e9))
         except OSError as e:
             out['errors'].append({'dir': p.name[:40], 'error': repr(e)})
     return out

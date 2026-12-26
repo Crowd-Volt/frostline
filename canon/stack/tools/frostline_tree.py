@@ -469,10 +469,41 @@ def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> i
                     forward_request(listener, tree)
 
 
+@contextlib.contextmanager
+def first_process() -> Generator[list[int], None, None]:
+    """What a tree does besides when it is the first process of its own numbers (a walled device's, frostline_nsd.fork_apart). The kernel hands it
+    every process that loses its parent, and drops a signal to it that it has no handler for. -> the descriptors that say a child has ended (then:
+    reap_strays), none in any other tree. A signal to end it ends its worker first, as the end of its worker does."""
+    if os.getpid() != 1:
+        yield []
+        return
+
+    def end(signum: int, _frame: FrameType | None) -> None:
+        raise SystemExit(128 + signum)
+
+    r, w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+    signal.signal(signal.SIGCHLD, lambda *_: None)  # with a handler it wakes the select
+    signal.set_wakeup_fd(w, warn_on_full_buffer=False)
+    for signum in SIGNALS:
+        signal.signal(signum, end)
+    yield [r]  # its end is the process's: nothing is put back
+
+
+def reap_strays(woken: int, mine: set[int]) -> None:
+    """Take in the children that have ended, but for MINE: whoever started those waits for them."""
+    with contextlib.suppress(BlockingIOError):
+        while os.read(woken, 4096):
+            pass
+    for pid in Path("/proc/self/task/1/children").read_text().split():
+        if int(pid) not in mine:
+            with contextlib.suppress(ChildProcessError):
+                os.waitpid(int(pid), os.WNOHANG)
+
+
 def tree(argv: list[str]) -> int:
     if os.environ.get("FROSTLINE_NSGUARD") != "1":
         raise ValueError("launch worker must run through nsguard")
-    with socket.socket(fileno=os.dup(0)) as channel:
+    with first_process() as children, socket.socket(fileno=os.dup(0)) as channel:
         with open(os.devnull, "rb") as null:
             os.dup2(null.fileno(), 0)
         with receive(channel, 1) as (operation, fds):
@@ -483,12 +514,16 @@ def tree(argv: list[str]) -> int:
         worker_fd = os.pidfd_open(worker.pid)
         try:
             while True:
-                ready, _, _ = select.select([channel, worker_fd, *requests], [], [])
+                watched = [channel, worker_fd, *requests, *children]
+                ready, _, _ = select.select(watched, [], [])
                 if worker_fd in ready:
                     return worker.wait()
                 for fd in requests.keys() & set(ready):
                     requests.pop(fd).wait()
                     os.close(fd)
+                for woken in set(children) & set(ready):
+                    waited = {worker.pid, *(r.pid for r in requests.values())}
+                    reap_strays(woken, waited)
                 if channel in ready:
                     with receive(channel, 1) as (operation, fds):
                         if operation != "test":
@@ -764,6 +799,8 @@ def main(args: list[str]) -> int:
 
 
 def exit_with_status(status: int) -> None:
+    if status < 0 and os.getpid() == 1:  # the kernel lets no signal end it from inside
+        sys.exit(128 - status)
     if status < 0:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         signum = -status

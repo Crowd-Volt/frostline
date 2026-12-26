@@ -248,7 +248,7 @@ class Service(unittest.TestCase):
         source = Path(N.__file__).read_text()
         spawn = source[source.index("def op_spawn(") :]
         asked = spawn.index("        refuse_cloud(peer.cgroup)\n")
-        self.assertLess(asked, spawn.index("pid = os.fork()"))
+        self.assertLess(asked, spawn.index("pid = fork_apart() if "))
         with (
             mock.patch.object(N, "guard_forwards"),
             mock.patch.object(N, "refuse_cloud") as refuse,

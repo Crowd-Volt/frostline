@@ -328,14 +328,14 @@ class State(unittest.TestCase):
         self.assertEqual((out, extras.call_count), ({"config": {}}, 1))
         h.require_read.return_value = {"frames": "/f"}
         h.supervisor_alive.return_value = True
-        h.app_pid.return_value = 77
+        h.app_process.return_value = 77
         out, _ = ask(
             "state",
             "state.app-pid",
             {},
             require_read=h.require_read,
             supervisor_alive=h.supervisor_alive,
-            app_pid=h.app_pid,
+            app_process=h.app_process,
             read_session=lambda: {"frames": "/f"},
         )
         self.assertEqual(out, {"app_pid": 77})

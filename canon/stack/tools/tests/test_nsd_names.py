@@ -218,5 +218,16 @@ class Names(unittest.TestCase):
             self.assertFalse(FL.plain_cgroup(path), path)
 
 
+class NobodyStandsIn(unittest.TestCase):
+    def test_a_walled_tree_that_could_not_be_forked_leaves_no_stand_in(self) -> None:
+        """the file that says who stands for the tree is written before the fork"""
+        source = Path(N.__file__).read_text()
+        spawn = source[source.index("def op_spawn(") :]
+        fork = spawn.index("        pid = fork_apart() if ")
+        after = spawn[fork : fork + 400]
+        self.assertIn("    except Refused:", after)
+        self.assertIn("            os.unlink(vouched)\n        raise\n", after)
+
+
 if __name__ == "__main__":
     unittest.main()

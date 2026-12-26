@@ -135,7 +135,7 @@ class TextTimeoutNext(unittest.TestCase):
                 sess.update(kw)
             with mock.patch.object(F, 'read_session_raw', side_effect=lambda: dict(sess)), \
                     mock.patch.object(FRU, 'dead_app_pid', return_value=4242), \
-                    mock.patch.object(FRU, 'pid_reaped', side_effect=lambda pid: reaped[0]), \
+                    mock.patch.object(FRU, 'pid_reaped', side_effect=lambda pid, s: reaped[0]), \
                     mock.patch.object(F, 'app_exit_scrubber', return_value=None), \
                     mock.patch.object(F.time, 'sleep', side_effect=lambda t: sleeps.append(t) or (on_sleep[0] and on_sleep[0]())):
                 F._record_dead_app(dict(sess), update)

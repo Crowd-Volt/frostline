@@ -827,7 +827,7 @@ class Service(unittest.TestCase):
         source = Path(N.__file__).read_text()
         spawn = source[source.index("def op_spawn(") :]
         call = ' = wall_localhost(peer.cgroup, own=localhost == "own")\n'
-        self.assertLess(spawn.index(call), spawn.index("pid = os.fork()"))
+        self.assertLess(spawn.index(call), spawn.index("pid = fork_apart() if "))
 
     def test_only_a_device_of_the_askers_own_is_told_of(self) -> None:
         peer = mock.Mock(uid=1001, device=False)

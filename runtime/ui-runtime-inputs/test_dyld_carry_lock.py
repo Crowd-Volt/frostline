@@ -128,7 +128,7 @@ class CarryLock(unittest.TestCase):
         self.assertEqual(self.carrier.exitcode, -signal.SIGKILL)
         self.assertFalse(self.final.exists())   # no half-published key
         left = self.partials()
-        self.assertIn('%s.carry-%d' % (self.final.name, self.carrier.pid), left)
+        self.assertTrue([n for n in left if n.startswith('%s.carry-%d-' % (self.final.name, self.carrier.pid))], left)
         with xm.across(self.directory):
             result = self.carry(wait_s='0')   # no wait: the dead carrier's lock is free
         self.assertEqual(result['state'], 'carried')

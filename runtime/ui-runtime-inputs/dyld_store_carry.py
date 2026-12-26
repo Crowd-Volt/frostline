@@ -29,6 +29,7 @@ CARRY_WAIT_S = 180.0   # how long a launch waits for another launch's carry of i
 # a waiter returns as soon as the key publishes, so the limit only bounds a stuck carry (root, 12-07)
 PUBLISH_LOCK_WAIT_S = 30.0   # the namespace lock wait for a staged carry's publication: its copy is paid for, and an admission
 # of a fresh copy hashes its ~3 GB under the shared lock
+WORK = ('staging', 'carry', 'relocate')   # what work_dir makes: <key>.<one of these>-<pid>-<random>
 KEY_LOCK = re.compile(r'\.([0-9a-f]{64})\.carrying')
 
 
@@ -121,6 +122,35 @@ def lease_donor(path, generation_lock, instance):
         os.close(fd)
         raise
     return fd, now
+
+
+def work_dir(root, name):
+    """(ROOT/NAME-<pid>-<random>, [its lock]): the working directory of one build, carry or relocation. The lock on it says that somebody works in it, and goes
+    with the process. The number alone does not say it: a device that numbers its own processes (up --own-localhost) has the same number again in its next
+    start, and outside it that number is another process or none. The random part keeps a directory that a stopped build left behind out of the way.
+    It gets this name with the lock on it, so whoever finds the name without a lock may remove it."""
+    path = Path(root) / ('%s-%d-%d' % (name, os.getpid(), int.from_bytes(os.urandom(6), 'big')))
+    new = path.with_name('.new-' + path.name)
+    new.mkdir(mode=0o700)
+    held = [os.open(new, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)]
+    fcntl.flock(held[0], fcntl.LOCK_EX | fcntl.LOCK_NB)
+    os.rename(new, path)
+    return path, held
+
+
+def worked_in(path):
+    """Does somebody still work in this work_dir: is its lock held."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
 
 
 def release(fds, keep=0):

@@ -67,7 +67,9 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     if method == "state.app-pid":
         s = H.read_session()
         alive = bool(s) and H.supervisor_alive(s)
-        return {"app_pid": H.app_pid(s) if s and s.get("frames") and alive else None}
+        # as this machine numbers it: `wait` holds that process until it ends
+        there = s and s.get("frames") and alive
+        return {"app_pid": H.app_process(s) if there else None}
     if method == "state.run-done":
         run = spec.get("run")
         if not isinstance(run, str):
@@ -89,7 +91,7 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     if method == "state.threads":
         return _threads(H, float(seconds))
     s = H.live_session(need_ready=False)
-    px, pid = str(s.get("prefix") or ""), H.app_pid(s)
+    px, pid = str(s.get("prefix") or ""), H.app_process(s)
     pids = sorted(r["pid"] for r in S.scan() if px and r.get("prefix") == px)
     if pid and pid not in pids:
         pids.append(pid)

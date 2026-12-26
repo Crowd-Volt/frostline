@@ -3074,6 +3074,28 @@ class Spawn:
 Reply = dict[str, Any]
 
 
+def fork_apart() -> int:
+    """os.fork for a walled device's tree: the child is the first process of a numbering of its own (a pid namespace). It and what it starts see
+    no process outside and can name none, and when it ends the kernel ends them all. The number answered here, its pidfd, its cgroup and the
+    machine's /proc are the machine's, as for any child. What such a device writes down as a process's number is its own: whoever reads that
+    out here asks frostline_runs.process_of."""
+    here = os.open("/proc/self/ns/pid", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        try:
+            os.unshare(os.CLONE_NEWPID)
+            pid = os.fork()
+        except OSError as e:  # user.max_pid_namespaces, or no process to spare
+            raise Refused(
+                f"the app was not started: this machine cannot give its device process numbers of its own: {e.strerror}",
+                "own-localhost",
+            ) from e
+        if pid:
+            os.setns(here, os.CLONE_NEWPID)
+        return pid
+    finally:
+        os.close(here)
+
+
 def account_of(peer: Peer) -> tuple[int, int, str, str]:
     try:
         pw = pwd.getpwuid(peer.uid)
@@ -3493,7 +3515,12 @@ def op_spawn(
         os.unlink(vouched)
         vouched = None
     errr, errw = os.pipe2(os.O_CLOEXEC)
-    pid = os.fork()
+    try:
+        pid = fork_apart() if spawn.walled_unit else os.fork()
+    except Refused:  # a walled device's: nothing started, so nobody stands in for it
+        if vouched:
+            os.unlink(vouched)
+        raise
     if pid == 0:
         status = 127
         try:

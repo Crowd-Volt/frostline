@@ -18,6 +18,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Never, TextIO, cast
 
+import frostline_runs as FRU
+
 from . import app_only, up_effects
 from .host import Host
 from .schema import Result
@@ -825,11 +827,7 @@ def _relaunch(
     while host.time.time() < deadline:
         if "request_taken" not in phase and req.with_suffix(".taken").exists():
             phase["request_taken"] = round(host.time.time() - t0, 2)
-        if (
-            old
-            and "app_exit" not in phase
-            and not os.path.exists(f"/proc/{int(old):d}")
-        ):
+        if old and "app_exit" not in phase and FRU.pid_reaped(int(old), s):
             phase["app_exit"] = round(host.time.time() - t0, 2)
         if archive.exists():
             phase["frames_archived"] = round(host.time.time() - t0, 2)
@@ -1466,6 +1464,7 @@ def _cmd_test(
                     note,
                     launch_failed=functools.partial(launch_failed, iname, app_run),
                     expect=chunk or cfg.get("only_identifiers"),
+                    session=host.read_session(),
                 )
         finally:
             pixels.close()

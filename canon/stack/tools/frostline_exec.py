@@ -170,10 +170,18 @@ def device_session(fl, up_app):
     return ready_session(s, fl)
 
 
+def _in_a_walled_tree(s: dict) -> bool:
+    """whether this is a tool in the tree of session S's walled device (frostline_runs.walled). It has no name for the supervisor, which runs outside.
+    The host side handed the record over for one call and ends the call when it goes, and with the device's tree every process in it ends."""
+    import frostline_nsguard as NG
+    import frostline_runs as FRU
+    return FRU.walled(s) and NG.inside(os.getuid())
+
+
 def ready_session(s, fl):
     """S, a session record, when its device is up and ready; else the refusal. The liveness check reads only /proc, so the
     guarded headless worker, which cannot reach the session store, runs it on the record it was handed."""
-    if not s or not fl.supervisor_alive(s):
+    if not s or not (fl.supervisor_alive(s) or _in_a_walled_tree(s)):
         raise ExecError(EXIT_EXEC, 'no device is up%s: run `frostline up APP` (any app, e.g. settings) first, or pass --up'
                         % (' (device %s)' % fl.DEVICE if fl.DEVICE else ''))
     if s.get('state') != 'ready':
