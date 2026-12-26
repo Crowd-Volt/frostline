@@ -17,14 +17,17 @@ import (
 )
 
 const (
-	// MaxPNGBytes is the largest picture file that is decoded.
-	MaxPNGBytes = 8 << 20
-	maxWidth    = 4096
-	maxHeight   = 8192
+	maxWidth  = 4096
+	maxHeight = 8192
 )
 
-// MaxPixels bounds a decoded picture: the largest device's at --scale native. A picture above this is refused, not decoded.
-var MaxPixels = schema.MostPixels()
+var (
+	// MaxPixels bounds a decoded picture: the largest device's at --scale native. A picture above this is refused, not decoded.
+	MaxPixels = schema.MostPixels()
+	// MaxPNGBytes is the largest picture file that is decoded: one with too many bytes also has too many pixels, so a picture that
+	// `look --out` saved is never refused.
+	MaxPNGBytes = schema.MostPNGBytes()
+)
 
 var (
 	// ErrTooBig marks a picture above MaxPixels: it is refused, never decoded.

@@ -147,11 +147,11 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = st.Close() }()
-			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app"})
+			_, err = s.Install(st, &ports.AppPlan{Runtime: c.runtime, Source: "/x y/Demo.app", Start: "frostline --device d3 up "})
 			if c.refused != "" {
 				next := "set the target's iOS Deployment Target"
 				if c.minos <= v(27, 2) { // the runtime it needs is set up here
-					next = "frostline up '/x y/Demo.app' --runtime 27.2"
+					next = "frostline --device d3 up '/x y/Demo.app' --runtime 27.2"
 				}
 				if e := refusal(t, err); e.Class != "usage" || e.What != c.refused || !strings.HasPrefix(e.Next, next) {
 					t.Fatalf("got %+v, want %q, %q", e, c.refused, next)
@@ -161,16 +161,40 @@ func TestAnAppIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
 			if err != nil {
 				t.Fatalf("refused: %v", err)
 			}
-			if e := s.CheckRuns("Demo", c.runtime); e != nil {
+			if e := s.CheckRuns("Demo", c.runtime, ""); e != nil {
 				t.Fatalf("filed and then refused: %+v", e)
 			}
-			if e := s.CheckRuns("Demo", ""); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Next != "frostline up Demo --runtime 27.2") {
-				t.Fatalf("on the default: %+v", e)
+			for start, next := range map[string]string{"": "frostline up Demo --runtime 27.2", "frostline down, then this up again": "frostline down, then this up again --runtime 27.2"} {
+				if e := s.CheckRuns("Demo", "", start); (e != nil) != (c.minos > v(26, 5)) || (e != nil && e.Next != next) {
+					t.Fatalf("on the default: %+v", e)
+				}
 			}
 		})
 	}
-	if e := testStore(t).CheckRuns("Nothing", ""); e != nil {
+	if e := testStore(t).CheckRuns("Nothing", "", ""); e != nil {
 		t.Fatalf("an app that is not there: %+v", e)
+	}
+}
+
+// The copy that a launch made is measured by its own files, whatever is filed under its name now.
+func TestACopyIsCheckedAgainstTheRuntimeAsked(t *testing.T) {
+	s := testStore(t)
+	write(t, filepath.Join(s.State, "machine.json"), optIn("k"))
+	dir := filepath.Join(s.State, "frostline-apps", "com.example.demo-0123456789ab")
+	app := filepath.Join(dir, "expanded", "Demo.app")
+	if err := os.MkdirAll(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(app, "Info.plist"), plistXML)
+	if err := os.WriteFile(filepath.Join(app, "Demo"), thinImage(cpuARM64, platformIOSSim, v(27, 2), v(27, 2)), 0o755); err != nil { //nolint:gosec // an executable
+		t.Fatal(err)
+	}
+	filed := filepath.Join(s.State, "apps", "Demo.app") // nothing lies there
+	if e := s.CopyRuns(dir, filed, "ios-27.2-24B8117-arm64", "again"); e != nil {
+		t.Fatalf("on the runtime it needs: %+v", e)
+	}
+	if e := s.CopyRuns(dir, filed, "", "again"); e == nil || e.Next != "again --runtime 27.2" {
+		t.Fatalf("on the default: %+v", e)
 	}
 }
 

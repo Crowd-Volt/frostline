@@ -4,6 +4,7 @@ package schema
 
 // Screens is the screen of every device type.
 var Screens = []Screen{
+	{ID: "ipad-a16", Width: 820, Height: 1180, Scale: 2, StatusBar: 24, HomeIndicator: 20, HomeIndicatorSide: 20, Pad: true, Default: false},
 	{ID: "iphone-16-plus", Width: 430, Height: 932, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
 	{ID: "iphone-16", Width: 393, Height: 852, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},
 	{ID: "iphone-17-pro-max", Width: 440, Height: 956, Scale: 3, StatusBar: 54, HomeIndicator: 34, HomeIndicatorSide: 20, Default: false},

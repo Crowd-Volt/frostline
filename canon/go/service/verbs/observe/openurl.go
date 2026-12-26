@@ -25,9 +25,9 @@ import (
 type Browser interface {
 	// Provided says the runtime has a Safari to start. known is false when the host cannot tell.
 	Provided(ctx context.Context) (provided, known bool)
-	// Switch stops the session sid (nothing else) and starts Safari with the webkit variant on the call's device. It answers the new
-	// session's id, or why not: Class and Message are the refusal's own words.
-	Switch(ctx context.Context, c *service.Request, sid string) (string, *BrowserRefusal)
+	// Switch stops the session (nothing else) and starts Safari with the webkit variant, and with that session's localhost, on the call's
+	// device. It answers the new session's id, or why not: Class and Message are the refusal's own words.
+	Switch(ctx context.Context, c *service.Request, session *ports.URLSession) (string, *BrowserRefusal)
 }
 
 // BrowserRefusal is a stop or a start of Safari that did not happen. Stopped says the foreground session could not be stopped
@@ -125,8 +125,9 @@ func cutAfterLast(s, sep string) (before string, after string, found bool) {
 	return "", s, false
 }
 
-func isSafariWebKit(session *ports.URLSession) bool {
-	return session.BundleID == safariBundle && slices.Contains(strings.Split(session.Variant, "+"), "webkit")
+// loadsPages says that the app is Safari, started so that it loads web pages.
+func loadsPages(session *ports.URLSession) bool {
+	return session.BundleID == safariBundle && session.WebPages
 }
 
 // waitSeconds is --wait as host seconds, refused before anything is opened when it is not 0.1 to 20 s of app time.
@@ -213,14 +214,18 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 	if exited, reason := device.AppExited(ctx); exited { // no observer left to hand the link to: asking would only time out
 		return r.failed(urlAppGone(session, reason)), nil
 	}
-	before, haveBefore := device.Presented(ctx)
 	scheme := observe.LinkScheme(url)
 	if scheme == "" {
 		return r.failed(fail("usage", "Use a URL with a scheme and no literal whitespace (at most 4096 bytes).").With("delivered", encode(false))), nil
 	}
-	if !slices.Contains(session.Schemes, scheme) && (!web || !isSafariWebKit(session)) {
+	if !slices.Contains(session.Schemes, scheme) && (!web || !loadsPages(session)) {
 		return r.failed(fail("usage", "The installed app does not register this URL scheme.").With("url_schemes", encode(session.Schemes)).With("delivered", encode(false))), nil
 	}
+	returned, f := inFront(ctx, r.clock, device)
+	if f != nil {
+		return r.failed(f.With("delivered", encode(false))), nil
+	}
+	before, haveBefore := device.Presented(ctx)
 	reply, err := device.Ask(ctx, "open-url", url, urlAskTimeout, true)
 	if err != nil {
 		return r.failed(readFailure(err).With("delivered", encode(nil))), nil
@@ -247,6 +252,9 @@ func (v *Verbs) openURL(ctx context.Context, c *service.Request) (service.Reply,
 		return r.failed(readFailure(err)), nil
 	}
 	out := newObject().set("ok", true).set("delivered", true).set("scheme", scheme)
+	if returned {
+		out.set("foreground", true)
+	}
 	if notUniversal != "" {
 		out.set("universal_link", false).set("universal_why", notUniversal)
 	}
@@ -334,6 +342,10 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 	if exited, reason := device.AppExited(ctx); exited {
 		return r.failed(urlAppGone(session, reason))
 	}
+	returned, f := inFront(ctx, r.clock, device)
+	if f != nil {
+		return r.failed(f.With("delivered", encode(false)).With("universal_link", encode(true)))
+	}
 	before, haveBefore := device.Presented(ctx)
 	state, err := device.ContinueActivity(ctx, session.BundleID, url, urlAskTimeout)
 	if err != nil {
@@ -358,6 +370,9 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 		return r.failed(readFailure(err))
 	}
 	out := newObject().set("ok", true).set("delivered", true).set("scheme", "https").set("universal_link", true).set("applink", link.Entry)
+	if returned {
+		out.set("foreground", true)
+	}
 	if target.why != "" {
 		out.set("universal_why", target.why) // another installed app claims the link too, and this one won it
 	}
@@ -369,12 +384,23 @@ func (v *Verbs) continueActivity(ctx context.Context, r *run, device ports.URLDe
 	return r.finish(out)
 }
 
+// inFront brings an app that `device home` sent to the background to the front before it is handed a link: the system switches to the
+// app that opens one, and a link that lands behind the home screen shows nobody anything. returned says that it did. A locked device
+// stays locked: the link waits behind the lock, as on a phone.
+func inFront(ctx context.Context, clock Clock, device ports.URLDevice) (returned bool, f *service.Failure) {
+	if device.Scene(ctx) != ports.SceneHome {
+		return false, nil
+	}
+	_, f = foregroundAndWait(ctx, clock, device)
+	return f == nil, f
+}
+
 // inSafari moves a web link to Safari when the foreground app is not a browser and registers no web scheme: the foreground
 // session is stopped and Safari started on the same device. The device that answers is the one now up.
 func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device ports.URLDevice, session *ports.URLSession, url string) (ports.URLDevice, *ports.URLSession, *service.Failure) {
 	safari := session.BundleID == safariBundle
 	switch {
-	case safari && isSafariWebKit(session):
+	case loadsPages(session):
 		return device, session, nil
 	case !safari && slices.Contains(session.Schemes, observe.LinkScheme(url)):
 		return device, session, nil
@@ -391,7 +417,7 @@ func (v *Verbs) inSafari(ctx context.Context, c *service.Request, r *run, device
 	}
 	// Safari takes the place of the session's launch: a stop that names that launch (its caller's teardown) stops Safari.
 	continued := service.Continuing(ctx, service.Continued{Sessions: append([]string{session.ID}, session.Lineage...)})
-	started, refusal := v.Browser.Switch(continued, c, session.ID)
+	started, refusal := v.Browser.Switch(continued, c, session)
 	if refusal != nil {
 		if refusal.Stopped {
 			return device, session, busy()

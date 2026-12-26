@@ -64,7 +64,7 @@ GH_NOT_FOUND = 'gh: Not Found (HTTP 404)'   # gh's whole stderr for an explicit 
 # the files the kit's content digest leaves out (make_kit412.py writes them after it, kit_variant.py PIN_FILES)
 PIN_FILES = ('stack/KIT-FILES.json', 'stack/core.json', 'stack/KIT-VERSION.json', 'KIT-MANIFEST.sha256')
 # --go and the release-sign workflow refuse while this names what is missing. Unlocking is a reviewed change to this line.
-LOCKED = 'the release tools wait for their review (canon/ci/RELEASE.md, "Before a release is unlocked")'
+LOCKED: str | None = None
 # a release tool never starts with these set: each one changes which code, trust anchors or account a tool uses
 FORBIDDEN_ENV = re.compile(r'LD_.*|PYTHON.*|SSL_.*|OPENSSL_.*|GH_CONFIG_DIR|GH_ENTERPRISE_TOKEN|GH_HOST|GH_REPO|'
                            r'REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|XDG_CONFIG_HOME')

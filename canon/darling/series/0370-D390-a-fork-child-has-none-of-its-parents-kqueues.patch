@@ -1,0 +1,632 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 12:03:30 +0000
+Subject: [PATCH] fix(emulation): a fork child has none of its parent's kqueues
+ (D390)
+
+What: the first thing a fork child does is to close every kqueue of its parent's, and everything libkqueue had
+opened for them (its copies of the watched descriptors, eventfds, timerfds, signalfds, inotify instances, channels to the server), and
+to make the locks new that a close() takes. All of these descriptors are close-on-exec now. XNU's kqueue_internal() marks a kqueue
+UF_EXCLOSE | UF_FORKCLOSE and FG_CONFINED, and the rest does not exist there.
+
+Why: a kqueue is a Linux epoll set here, and parent and child share it after a fork. The child still had the parent's table of kqueues,
+so its close() of a watched descriptor went through kqueue_closed_fd() and took the parent's registration out of the shared set: the
+parent was never told anything about that descriptor again. A child that closes everything, as a daemon does, ended every registration
+of the parent, timers and Mach ports too, and every dispatch source. The same close() waited for ever when another thread of the
+parent held one of libkqueue's locks at the fork. And a child, or a program it started, kept copies of watched sockets and pipes: their
+other side saw no end when both programs had closed them.
+
+How: libkqueue notes the descriptors it opens (_own_4libkqueue(), one bit each; __close_for_kqueue(), close() and dup2() clear it).
+kqueue_atfork(), which nothing called, forgets the parent's kqueues instead of freeing them: freeing deletes from the shared set, and
+free() may wait for a lock of malloc's. Nothing changes for a process that does not fork, but one relaxed load in close() and dup2().
+
+The order of the child's reset is that of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd1 (GPL-3.0).
+---
+ src/external/libkqueue/src/common/kevent.c    |  2 +-
+ src/external/libkqueue/src/common/kqueue.c    | 49 ++++++++++++-------
+ src/external/libkqueue/src/common/private.h   |  8 +++
+ .../libkqueue/src/darling/listenregistry.c    |  6 +++
+ .../libkqueue/src/darling/listenregistry.h    |  1 +
+ src/external/libkqueue/src/linux/fs.c         |  2 +-
+ src/external/libkqueue/src/linux/machport.c   |  2 +-
+ src/external/libkqueue/src/linux/platform.c   |  4 +-
+ src/external/libkqueue/src/linux/proc.c       |  3 +-
+ src/external/libkqueue/src/linux/read.c       | 12 +++--
+ src/external/libkqueue/src/linux/signal.c     |  2 +-
+ src/external/libkqueue/src/linux/sock.c       |  2 +-
+ src/external/libkqueue/src/linux/timer.c      |  2 +-
+ src/external/libkqueue/src/linux/user.c       |  2 +-
+ src/external/libkqueue/src/linux/vnode.c      | 10 +++-
+ .../linux_premigration/ext/for-libkqueue.h    |  5 ++
+ .../linux_premigration/ext/for-libkqueue.c    | 36 +++++++++++++-
+ .../xnu_syscall/bsd/helper/network/sostate.c  |  4 +-
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 10 +++-
+ .../xnu_syscall/bsd/impl/network/setsockopt.c |  7 +++
+ .../src/xnu_syscall/bsd/impl/process/fork.c   |  9 ++++
+ .../src/xnu_syscall/bsd/impl/unistd/close.c   |  5 ++
+ .../src/xnu_syscall/bsd/impl/unistd/dup2.c    |  8 ++-
+ 23 files changed, 150 insertions(+), 41 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index b73ce94..5bcb398 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -297,7 +297,7 @@ kevent_ghosts_forget(const struct kqueue *kq)
+     pthread_mutex_unlock(&kq_ghost_mtx);
+ }
+ 
+-/* D375: in a fork child (kqueue_atfork, before it frees the parent's kqueues): another thread of the parent may have held
++/* D375: in a fork child (kqueue_atfork): another thread of the parent may have held
+  * the mutex, and none of the parent's kqueues stays */
+ void
+ kevent_ghosts_atfork(void)
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index b871eaa..d01ef53 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -37,7 +37,6 @@ static LONG kq_init_begin = 0;
+ static int kq_init_complete = 0;
+ #else
+ pthread_mutex_t kq_mtx = PTHREAD_MUTEX_INITIALIZER;
+-pthread_once_t kq_is_initialized = PTHREAD_ONCE_INIT;
+ #endif
+ 
+ static unsigned int
+@@ -63,6 +62,7 @@ get_fd_limit(void)
+ }
+ 
+ static struct map *kqmap;
++static int kq_init_done;   /* D390: libkqueue_init() has come to its end */
+ 
+ void
+ libkqueue_init(void)
+@@ -97,6 +97,7 @@ libkqueue_init(void)
+        abort(); 
+    if (knote_init() < 0)
+        abort();
++   kq_init_done = 1;
+    dbg_puts("library initialization complete");
+ #ifdef _WIN32
+    kq_init_complete = 1;
+@@ -426,6 +427,8 @@ kqueue_dup(int oldfd, int newfd)
+     {
+         kqueue_addref(kq);
+         map_insert(kqmap, newfd, kq);
++        if (_owned_4libkqueue(oldfd))   /* D390: not when dup2() has put a file of the program on that number */
++            (void) _own_4libkqueue(newfd);
+     }
+ 
+     pthread_mutex_unlock(&kq_mtx);
+@@ -436,27 +439,36 @@ kqueue_dup(int oldfd, int newfd)
+ #endif
+ }
+ 
+-static void _kqueue_close_atfork_cb(int kqfd, void* kqptr, void* private)
++static void kqueue_forget_cb(int kqfd, void* kqptr, void* private)
+ {
+-	struct kqueue* kq = (struct kqueue*) kqptr;
+-
+-    // Mutexes are not valid after a fork, reset it to unlocked state
+-    tracing_mutex_init(&kq->kq_mtx, NULL);
+-    // D328: the threads that were waiting on it do not exist in the child
+-    kq->kq_waiters[0] = kq->kq_waiters[1] = 0;
+-
+-    kqueue_delref(kq);
++	map_delete(kqmap, kqfd);   /* the number itself is closed with the rest, unless the program has put another file on it (dup2()) */
+ }
+ 
++/*
++ * D390: the first thing a fork child does (sys_fork), before anything there opens or closes a descriptor. XNU's kqueues are
++ * close-on-fork (kern_event.c, kqueue_internal()): the child has none of the parent's, and their numbers are free. So every number
++ * that names one is forgotten, and closed with everything libkqueue had opened for them. Nothing is deleted from an epoll set:
++ * parent and child share it, and the parent would lose the registration (as it did when the child's close() of a watched descriptor
++ * came through here). The locks are made new: a thread that only the parent has may have held any of them. The memory of the
++ * parent's kqueues stays unused, because free() could wait for a lock of malloc's.
++ * The order of it is that of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd1 (GPL-3.0); see NOTICE.
++ */
+ void VISIBLE kqueue_atfork(void)
+ {
+-    kevent_ghosts_atfork();   /* D375 */
+-    if (kqmap != NULL)
+-    {
+-        // Mutexes are not valid after a fork, reset it to unlocked state
+-        pthread_mutex_init(&kq_mtx, NULL);
+-        map_foreach(kqmap, _kqueue_close_atfork_cb, NULL);
+-    }
++	pthread_mutex_init(&kq_mtx, NULL);
++	kevent_ghosts_atfork();   /* D375 */
++#ifdef DARLING
++	__darling_kqueue_listenregistry_atfork();
++	darling_read_knotes_atfork();
++	darling_inotify_pool_atfork();
++#endif
++	if (!kq_init_done) {
++		/* no kqueue yet, or another thread was making the first one: the child begins anew */
++		kqmap = NULL;
++	}
++	if (kqmap != NULL)
++		map_foreach(kqmap, kqueue_forget_cb, NULL);
++	_close_owned_4libkqueue();
+ }
+ 
+ void kqueue_addref(struct kqueue *kq)
+@@ -487,7 +499,8 @@ kqueue_impl(void)
+     }
+ #else
+     (void) pthread_mutex_lock(&kq_mtx);
+-    (void) pthread_once(&kq_is_initialized, libkqueue_init);
++    if (!kq_init_done)   /* D390: under kq_mtx, and a fork child can begin anew (pthread_once() would wait for the parent's thread) */
++        libkqueue_init();
+     (void) pthread_mutex_unlock(&kq_mtx);
+ #endif
+ 
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index ee867a9..3fb4251 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -53,6 +53,10 @@ struct evfilt_data;
+ #ifdef DARLING
+ typedef int timer_t;
+ int __close_for_kqueue(int fd);
++int _own_4libkqueue(int fd);   /* D390: every descriptor opened here goes through it, close-on-exec; __close_for_kqueue() ends it */
++int _owned_4libkqueue(int fd);
++void _close_owned_4libkqueue(void);
++#define O_CLOEXEC_LINUX 02000000   /* epoll_create1() and inotify_init1() take Linux's value */
+ #endif
+ 
+ #include "debug.h"
+@@ -239,6 +243,10 @@ int kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src);
+ void kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident);   /* D372 */
+ void kevent_ghosts_forget(const struct kqueue *kq);   /* D375 */
+ void kevent_ghosts_atfork(void);   /* D375 */
++#ifdef DARLING
++void darling_read_knotes_atfork(void);   /* D390, linux/read.c */
++void darling_inotify_pool_atfork(void);   /* D390, linux/vnode.c */
++#endif
+ 
+ /*
+  * knote internal API
+diff --git a/src/external/libkqueue/src/darling/listenregistry.c b/src/external/libkqueue/src/darling/listenregistry.c
+index 4d66e57..dacf4e0 100644
+--- a/src/external/libkqueue/src/darling/listenregistry.c
++++ b/src/external/libkqueue/src/darling/listenregistry.c
+@@ -10,6 +10,12 @@ static size_t registry_vector_size = 0;
+ 
+ #define REGISTRY_VECTOR_INITIAL_CAPACITY (8)
+ 
++/* D390: in a fork child: its listening sockets are the parent's, so what is noted stays true; the lock may have been held */
++void __darling_kqueue_listenregistry_atfork(void)
++{
++    pthread_mutex_init(&registry_mtx, NULL);
++}
++
+ bool __darling_kqueue_get_listen_status(int fd)
+ {
+     bool result = false;
+diff --git a/src/external/libkqueue/src/darling/listenregistry.h b/src/external/libkqueue/src/darling/listenregistry.h
+index 917f272..0afc8fa 100644
+--- a/src/external/libkqueue/src/darling/listenregistry.h
++++ b/src/external/libkqueue/src/darling/listenregistry.h
+@@ -6,5 +6,6 @@
+ bool VISIBLE __darling_kqueue_get_listen_status(int fd);
+ void VISIBLE __darling_kqueue_register_listen(int fd);
+ void VISIBLE __darling_kqueue_unregister_listen(int fd);
++void __darling_kqueue_listenregistry_atfork(void);   /* D390 */
+ 
+ #endif
+diff --git a/src/external/libkqueue/src/linux/fs.c b/src/external/libkqueue/src/linux/fs.c
+index 94fea59..ac587a0 100644
+--- a/src/external/libkqueue/src/linux/fs.c
++++ b/src/external/libkqueue/src/linux/fs.c
+@@ -59,7 +59,7 @@ evfilt_fs_knote_create(struct filter *filt, struct knote *kn)
+     ev.events = kn->data.events;
+     ev.data.ptr = kn;
+ 
+-    kn->kdata.kn_dupfd = open("/proc/mounts", O_RDONLY);
++    kn->kdata.kn_dupfd = _own_4libkqueue(open("/proc/mounts", O_RDONLY | O_CLOEXEC));
+ 	if (kn->kdata.kn_dupfd == -1) {
+         dbg_printf("open /proc/mounts: %s", strerror(errno));
+         return (-1);
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index a6179a9..e3403eb 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -373,7 +373,7 @@ evfilt_machport_knote_create(struct filter *filt, struct knote *kn)
+ 
+ 	dbg_printf("evfilt_machport_open: listening to FD %d for events %d", kn->kdata.kn_dupfd, ev.events);
+ 
+-    fcntl(kn->kdata.kn_dupfd, F_SETFD, FD_CLOEXEC);
++    fcntl(_own_4libkqueue(kn->kdata.kn_dupfd), F_SETFD, FD_CLOEXEC);
+ 
+     if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, kn->kdata.kn_dupfd, &ev) < 0) {
+         dbg_printf("epoll_ctl(2): %s", strerror(errno));
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 13cba8b..95c2bd8 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -53,7 +53,7 @@ static void tls_setup(void)
+ int
+ linux_kqueue_init(struct kqueue *kq)
+ {
+-    kq->kq_id = epoll_create(1);
++    kq->kq_id = _own_4libkqueue(epoll_create1(O_CLOEXEC_LINUX));
+     if (kq->kq_id < 0) {
+         dbg_perror("epoll_create(2)");
+         return (-1);
+@@ -367,7 +367,7 @@ linux_eventfd_init(struct eventfd *e)
+ {
+     int evfd;
+ 
+-    evfd = eventfd(0, 0);
++    evfd = _own_4libkqueue(eventfd(0, EFD_CLOEXEC));
+     if (evfd < 0) {
+         dbg_perror("eventfd");
+         return (-1);
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index 965f076..47ea6a0 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -167,6 +167,7 @@ evfilt_proc_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 				close(fd);
+ 				return -1;
+ 			}
++			_own_4libkqueue(fd);
+ 
+ 			unsigned int new_pid = reply.data & 0xffff;
+ 
+@@ -237,7 +238,7 @@ evfilt_proc_knote_create(struct filter *filt, struct knote *kn)
+ 			return -1;
+ 		}
+ 
+-		fcntl(kn->kdata.kn_dupfd, F_SETFD, FD_CLOEXEC);
++		fcntl(_own_4libkqueue(kn->kdata.kn_dupfd), F_SETFD, FD_CLOEXEC);
+ 	}
+ 
+ 	kn->kev.fflags &= ~NOTE_PASSINGFD;
+diff --git a/src/external/libkqueue/src/linux/read.c b/src/external/libkqueue/src/linux/read.c
+index 74be3a1..717c64a 100644
+--- a/src/external/libkqueue/src/linux/read.c
++++ b/src/external/libkqueue/src/linux/read.c
+@@ -162,6 +162,13 @@ darling_read_knotes_parked(void)
+     return __atomic_load_n(&darling_parked_read_knotes, __ATOMIC_SEQ_CST);
+ }
+ 
++/* D390: in a fork child, which has none of the parent's knotes */
++void
++darling_read_knotes_atfork(void)
++{
++    darling_parked_read_knotes = 0;
++}
++
+ /* kqueue_fd_connected(), kqueue locked: add a parked knote back now that its socket has connected. */
+ int __attribute__((visibility("hidden")))
+ darling_read_knote_connected(struct knote *kn)
+@@ -216,7 +223,7 @@ evfilt_read_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+             int inofd;
+             char path[PATH_MAX];
+ 
+-            inofd = inotify_init();
++            inofd = _own_4libkqueue(inotify_init1(O_CLOEXEC_LINUX));
+             if (inofd < 0) {
+                 dbg_perror("inotify_init(2)");
+                 (void) __close_for_kqueue(inofd);
+@@ -315,7 +322,7 @@ evfilt_read_knote_create(struct filter *filt, struct knote *kn)
+     if (kn->kn_flags & KNFL_REGULAR_FILE) {
+         int evfd;
+ 
+-        evfd = eventfd(0, 0);
++        evfd = _own_4libkqueue(eventfd(0, EFD_CLOEXEC));
+         if (evfd < 0) {
+             dbg_perror("eventfd(2)");
+             return (-1);
+@@ -336,7 +343,6 @@ evfilt_read_knote_create(struct filter *filt, struct knote *kn)
+     }
+     else {
+         kn->kdata.kn_dupfd = _dup_4libkqueue(kn->kev.ident);
+-        fcntl(kn->kdata.kn_dupfd, F_SETFD, FD_CLOEXEC);
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, kn->kdata.kn_dupfd, &ev) < 0) {
+             dbg_printf("epoll_ctl(2): %s", strerror(errno));
+             return (-1);
+diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
+index 4b3f148..36a9819 100644
+--- a/src/external/libkqueue/src/linux/signal.c
++++ b/src/external/libkqueue/src/linux/signal.c
+@@ -134,7 +134,7 @@ signalfd_create(int epfd, void *ptr, int signum)
+         dbg_perror("signalfd(2)");
+         goto errout;
+     }
+-    fcntl(sigfd, F_SETFD, FD_CLOEXEC);
++    fcntl(_own_4libkqueue(sigfd), F_SETFD, FD_CLOEXEC);
+ 
+     /* Block the signal handler from being invoked */
+     if (sigprocmask(SIG_BLOCK, &sigmask, NULL) < 0) {
+diff --git a/src/external/libkqueue/src/linux/sock.c b/src/external/libkqueue/src/linux/sock.c
+index e2f2a05..de8c3fb 100644
+--- a/src/external/libkqueue/src/linux/sock.c
++++ b/src/external/libkqueue/src/linux/sock.c
+@@ -266,7 +266,7 @@ evfilt_sock_knote_create(struct filter *filt, struct knote *kn)
+     }
+ 
+     memset(sk, 0, sizeof(*sk));
+-    sk->efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++    sk->efd = _own_4libkqueue(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+     if (sk->efd < 0) {
+         ret = -errno;
+         _socket_watch_4libkqueue(kn->kev.ident, -1);
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+index 91fca42..0baff3f 100644
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -303,7 +303,7 @@ evfilt_timer_knote_create(struct filter *filt, struct knote *kn)
+ 
+     kn->kev.flags |= EV_CLEAR;
+ 
+-    tfd = timerfd_create((kn->kev.fflags&NOTE_MACH_CONTINUOUS_TIME)?LINUX_CLOCK_BOOTTIME:LINUX_CLOCK_MONOTONIC, TFD_NONBLOCK);
++    tfd = _own_4libkqueue(timerfd_create((kn->kev.fflags&NOTE_MACH_CONTINUOUS_TIME)?LINUX_CLOCK_BOOTTIME:LINUX_CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
+     if (tfd < 0) {
+         dbg_printf("timerfd_create(2): %s", strerror(errno));
+         return (-1);
+diff --git a/src/external/libkqueue/src/linux/user.c b/src/external/libkqueue/src/linux/user.c
+index 46f55f8..6a93574 100644
+--- a/src/external/libkqueue/src/linux/user.c
++++ b/src/external/libkqueue/src/linux/user.c
+@@ -120,7 +120,7 @@ linux_evfilt_user_knote_create(struct filter *filt, struct knote *kn)
+     int evfd;
+ 
+     /* Create an eventfd; copyout must never block on it (D306) */
+-    evfd = eventfd(0, EFD_NONBLOCK);
++    evfd = _own_4libkqueue(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+     if (evfd < 0) {
+         dbg_perror("eventfd");
+         goto errout;
+diff --git a/src/external/libkqueue/src/linux/vnode.c b/src/external/libkqueue/src/linux/vnode.c
+index d139198..1b81999 100644
+--- a/src/external/libkqueue/src/linux/vnode.c
++++ b/src/external/libkqueue/src/linux/vnode.c
+@@ -126,7 +126,7 @@ vn_inotify_get(void)
+     pthread_mutex_unlock(&vn_pool_mtx);
+     if (ifd >= 0)
+         return (ifd);
+-    ifd = inotify_init();
++    ifd = _own_4libkqueue(inotify_init1(O_CLOEXEC_LINUX));
+     if (ifd >= 0)
+         (void) fcntl(ifd, F_SETFL, O_NONBLOCK);
+     return (ifd);
+@@ -153,6 +153,14 @@ vn_inotify_put(int ifd, long wd)
+         (void) __close_for_kqueue(ifd);
+ }
+ 
++/* D390: in a fork child: the pooled instances are the parent's too, and are closed with the rest (_close_owned_4libkqueue()) */
++void
++darling_inotify_pool_atfork(void)
++{
++    pthread_mutex_init(&vn_pool_mtx, NULL);
++    vn_pool_n = 0;
++}
++
+ static int
+ is_directory(int fd)
+ {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+index 3e4976d..d6a0e3a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+@@ -13,6 +13,11 @@ int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* o
+ 
+ VISIBLE
+ int _dup_4libkqueue(int fd);
++/* D390: notes that FD is libkqueue's own, and closed in a fork child -> FD, also when it is an error */
++int _own_4libkqueue(int fd);
++void _disown_4libkqueue(int fd);
++int _owned_4libkqueue(int fd);
++void _close_owned_4libkqueue(void);
+ 
+ // D389, from x86Sim (sostate.h says where from).
+ // EVFILT_SOCK (libkqueue's src/linux/sock.c) and the socket filters' error reports: a socket as XNU's
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+index f7ff1a9..847c4fd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+@@ -2,11 +2,43 @@
+ 
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/fcntl/fcntl.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ 
++/* D390: the descriptors libkqueue opens for itself: epoll sets, its copies of watched descriptors, eventfds, timerfds, signalfds,
++ * inotify instances and channels to the server. XNU has none of these in a process's table, and a kqueue there is close-on-exec and
++ * close-on-fork. So they are all opened close-on-exec, and a fork child closes them (kqueue_atfork()): a copy of a socket or a pipe that
++ * stayed there would hold it open after both programs have closed it. */
++#define OWNED_TOP 65536   /* a number above it is not noted: a fork child keeps it until it execs or ends */
++static unsigned long long owned[OWNED_TOP / 64];
++
++int _own_4libkqueue(int fd) {
++	if (fd >= 0 && fd < OWNED_TOP)
++		__atomic_fetch_or(&owned[fd / 64], 1ull << (fd % 64), __ATOMIC_RELAXED);
++	return fd;
++};
++
++/* the number is about to be closed, or names another file now */
++void _disown_4libkqueue(int fd) {
++	if (fd >= 0 && fd < OWNED_TOP && (__atomic_load_n(&owned[fd / 64], __ATOMIC_RELAXED) >> (fd % 64) & 1))
++		__atomic_fetch_and(&owned[fd / 64], ~(1ull << (fd % 64)), __ATOMIC_RELAXED);
++};
++
++int _owned_4libkqueue(int fd) {
++	return fd >= 0 && fd < OWNED_TOP && (__atomic_load_n(&owned[fd / 64], __ATOMIC_RELAXED) >> (fd % 64) & 1);
++};
++
++/* in a fork child, which has one thread */
++void _close_owned_4libkqueue(void) {
++	for (int i = 0; i < OWNED_TOP / 64; i++)
++		for (; owned[i] != 0; owned[i] &= owned[i] - 1)
++			close_internal(i * 64 + __builtin_ctzll(owned[i]));
++};
++
+ int _dserver_rpc_kqchan_mach_port_open_4libkqueue(uint32_t port_name, void* receive_buffer, uint64_t receive_buffer_size, uint64_t saved_filter_flags, int* out_socket) {
+ 	return dserver_rpc_kqchan_mach_port_open(port_name, receive_buffer, receive_buffer_size, saved_filter_flags, out_socket);
+ };
+@@ -18,11 +50,11 @@ int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* o
+ int _dup_4libkqueue(int fd) {
+ 	int ret;
+ 
+-	ret = LINUX_SYSCALL1(__NR_dup, fd);
++	ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_DUPFD_CLOEXEC, 0);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 
+-	return ret;
++	return _own_4libkqueue(ret);
+ };
+ 
+ int _socket_state_4libkqueue(int fd, struct socket_state_4libkqueue* state) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
+index b21b963..92a00aa 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/sostate.c
+@@ -179,9 +179,7 @@ static void errored_locked(struct socket_entry* e, int error)
+ void socket_errors_atfork_child(void)
+ {
+ 	// The child has only the forking thread: nobody holds the lock, or is taking an error. It keeps the held errors: its
+-	// sockets are the parent's. It watches none: its libkqueue still has copies of the parent's knotes (nothing in this
+-	// tree calls kqueue_atfork()), and walking them for connect() or shutdown() could wait for a lock that a thread of
+-	// the parent held. It is the parent's to look at them.
++	// sockets are the parent's. It watches none: it has none of the parent's kqueues (D390, kqueue_atfork()).
+ 	libsimple_lock_init(&entries_lock);
+ 	socket_errors_taking = 0;
+ 	socket_watchers = 0;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index f160b3e..33bb94f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -973,8 +973,8 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+ static void wl_native_kick_create(struct wl_record *w) {
+     int fds[2];
+     if(__linux_syscall(__NR_pipe2,(long)fds,LINUX_O_NONBLOCK|LINUX_O_CLOEXEC,0,0,0,0)<0)return;
+-    guard_table_add(fds[0],guard_flag_prevent_close,NULL);
+-    guard_table_add(fds[1],guard_flag_prevent_close,NULL);
++    guard_table_add(fds[0],guard_flag_prevent_close|guard_flag_close_on_fork,NULL);   /* D390: a fork child has no use for it */
++    guard_table_add(fds[1],guard_flag_prevent_close|guard_flag_close_on_fork,NULL);
+     struct kevent64_s in={.ident=(uint64_t)fds[0],.filter=EVFILT_READ,.flags=EV_ADD|EV_ENABLE},out;struct timespec zero={0,0};
+     long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+     if(ret<0 || (ret>0 && out.data)) {
+@@ -1149,6 +1149,12 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
+     os_unfair_lock_unlock(&wl_lock);
+     return before;
+ }
++/* D390: in a fork child (sys_fork). Every close() takes wl_lock once a descriptor was noted, and a thread of the parent may have held
++ * it. The child has none of the kqueues the notes are about. */
++__attribute__((visibility("hidden"))) void darling_workloop_atfork_child(void) {
++    wl_lock=OS_UNFAIR_LOCK_INIT;
++    __atomic_store_n(&wl_fd_notes_seen,0,__ATOMIC_RELEASE);
++}
+ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uint64_t before) {
+     if(!before || fd<0)return;
+     os_unfair_lock_lock(&wl_lock);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index fdb4dca..3c7acd6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -50,6 +50,13 @@ static void nsp_unlock(void)
+ 	__atomic_clear(&nsp_lock_word, __ATOMIC_RELEASE);
+ }
+ 
++/* D390: in a fork child (sys_fork): a thread of the parent may have held the lock, which every close() of a linked socket takes */
++__attribute__((visibility("hidden")))
++void darling_nosigpipe_atfork_child(void)
++{
++	nsp_unlock();
++}
++
+ static unsigned int nsp_hash(unsigned long long ino)
+ {
+ 	ino ^= ino >> 33;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+index 2568e8b..90b71e8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+@@ -1,6 +1,10 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
+ void __lab3_0255_postfork(void);   /* lab 3 0255 (mach_traps.c) */
+ void __lab3_rx_postfork(void);     /* Frostline D316 (dserver-rpc-defs.c) */
++/* D390: libkqueue's kqueue.c, kevent_qos.c and setsockopt.c; absent from the dyld variant */
++__attribute__((weak, visibility("default"))) void kqueue_atfork(void) {}
++__attribute__((weak, visibility("hidden"))) void darling_workloop_atfork_child(void) {}
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_atfork_child(void) {}
+ 
+ #include <_libkernel_init.h>
+ 
+@@ -53,6 +57,11 @@ long sys_fork(void)
+ 
+ 		// lab 3 0255: the parent's deferred port-set extracts and timer records are not this process's
+ 		__lab3_0255_postfork();
++		// D390: the child has none of the parent's kqueues, and the locks a close() takes are free. Before anything closes a
++		// descriptor here.
++		kqueue_atfork();
++		darling_workloop_atfork_child();
++		darling_nosigpipe_atfork_child();
+ 		// D389: a parent thread may have held the lock of the sockets' errors
+ 		socket_errors_atfork_child();
+ 		// Frostline D316: the parent's receive slots belong to threads this child does not have
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+index 504287b..b878875 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -19,6 +19,9 @@ __attribute__((weak))
+ __attribute__((visibility("default")))
+ void kqueue_closed_fd(int fd) {}
+ 
++/* D390: for-libkqueue.c, for the files that are built without it */
++__attribute__((weak, visibility("hidden"))) void _disown_4libkqueue(int fd) { (void)fd; }
++
+ /* Workloop descriptor records (kevent_qos.c); absent from the dyld variant. */
+ __attribute__((weak))
+ __attribute__((visibility("hidden")))
+@@ -84,6 +87,7 @@ long sys_close_nocancel(int fd)
+ 	 * socket until then may hold its error again, and nobody would take that one. */
+ 	if (SOCKET_ENTRIES_USED())
+ 		socket_errors_close(fd);
++	_disown_4libkqueue(fd);
+ 	ret = LINUX_SYSCALL1(__NR_close, fd);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+@@ -123,5 +127,6 @@ long close_internal(int fd)
+ __attribute__((visibility("default")))
+ long __close_for_kqueue(int fd)
+ {
++	_disown_4libkqueue(fd);   /* first: the number may be another thread's right after the close */
+ 	return close_internal(fd);
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+index b2a4b78..2b75f8e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+@@ -18,10 +18,12 @@ extern int *__error(void);
+ __attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++__attribute__((weak, visibility("hidden"))) void _disown_4libkqueue(int fd) { (void)fd; }   /* D390 */
+ 
+ /* D322: the replacement alone, without telling libkqueue. posix_spawn's child uses it (it execs right away): a forked
+- * child shares the parent's epoll sets and knote dups, so kqueue_closed_fd() there would delete the PARENT's
+- * registration on that number (libkqueue is not fork-aware; close_internal avoids it for the same reason). */
++ * child shares the parent's epoll sets, so kqueue_closed_fd() there would delete the PARENT's registration on that
++ * number (close_internal avoids it for the same reason). D390: sys_fork's child now has none of the parent's kqueues;
++ * this stays the short way for it. */
+ long dup2_internal(int fd_from, int fd_to)
+ {
+ 	int ret;
+@@ -53,6 +55,8 @@ long dup2_internal(int fd_from, int fd_to)
+ 	#endif
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else if (fd_from != fd_to)
++		_disown_4libkqueue(fd_to);
+ 
+ 	return ret;
+ }

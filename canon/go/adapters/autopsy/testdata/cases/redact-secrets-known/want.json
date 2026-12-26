@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: Fatal error: password <redacted> for user <redacted>",
+   "summary": "app fatal error: \"Fatal error: password <redacted> for user <redacted>\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -129,7 +129,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app fatal error: Fatal error: password <redacted> for user <redacted>",
+  "Autopsy run-001 [abort / app]: app fatal error: \"Fatal error: password <redacted> for user <redacted>\"",
   "  Anomalies 1 total (1 shown): enosys_syscall=1",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:1, stderr.log:2]",

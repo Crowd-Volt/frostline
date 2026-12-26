@@ -65,7 +65,7 @@ class Saved(unittest.TestCase):
 
 class ClearState(unittest.TestCase):
     """FROM-webgl-teambox-433 §6: `up --clear-state` is a fresh device for the app, so it forgets the WebGL the app taught
-    (DESIGN-webgl-06), as it forgets the learned services; a caller's own setting (up --variant webgl/nowebgl) stays."""
+    (DESIGN-webgl-06); a caller's own setting (up --variant webgl/nowebgl) stays."""
 
     def setUp(self) -> None:
         self.root = Path(scratch_dir(self.addCleanup))
@@ -110,10 +110,10 @@ class ClearState(unittest.TestCase):
         self.assertFalse(self.ns["_webgl_forget_learned"]("com.example.a"))
         self.assertTrue((elsewhere / "com.example.a").exists())
 
-    def test_up_clear_state_forgets_it_beside_the_learned_services(self) -> None:
+    def test_up_clear_state_forgets_it(self) -> None:
         src = (HERE.parent / "frostline_commands" / "up_effects.py").read_text()
-        block = src[src.index("gone = host._learned_forget(") :]
-        block = block[: block.index("# lab 4 L4-0100")]
+        block = src[src.index("--clear-state is a fresh device for this app") :]
+        block = block[: block.index("want = cpu_want(a, host)")]
         self.assertIn(
             'host._webgl_forget_learned(s["app"].get("bundle_id") or "")', block
         )

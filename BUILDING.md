@@ -39,8 +39,10 @@ changed a file, is refused.
 **Xcode's iOS 26.5 simulator SDK (optional, for XCTest support).** The XCTest helper is our code, but it is compiled and
 linked against Apple's simulator SDK. The SDK comes with Xcode, which Apple offers to anyone with an Apple account. Copy
 `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk` to the build
-machine. Without it, build a kit without XCTest support (`"xct": "omit"` below). The XCTest files a test run loads come
-from each user's own Xcode when they install the kit ([TESTING.md](canon/docs/TESTING.md)). No kit carries them.
+machine: the folder itself, where the account that builds can read it. A link into another person's home folder does not
+do. The commands below copy a link as a link, and the core's `record` then stops with `Permission denied`. Without the
+SDK, build a kit without XCTest support (`"xct": "omit"` below). The XCTest files a test run loads come from each user's
+own Xcode when they install the kit ([TESTING.md](canon/docs/TESTING.md)). No kit carries them.
 
 None of these files ever goes into the repository or a kit. The scripts refuse to write derived files into a checkout.
 

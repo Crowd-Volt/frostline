@@ -374,6 +374,9 @@ var jsonState = map[string]int{
 	// TODO(E1 JSON->SQLite): a saved store's receipt (meta.json) travels with its data: the runtime's `up --from` and the saved-data
 	// save still read it; it becomes a row of the store when `up` reads saved data through Go.
 	"adapters/saveddata/saveddata_linux.go": 1,
+	// the word of a private device lives as long as the saved logins beside it, which are files: a store that is removed or put back
+	// must not leave a signed-in device open, and the word is synced to the disk before the device starts
+	"private/book.go": 1,
 	// TODO(E1 record capture): the recorder's identity.json goes with the record engine into SQLite.
 	"cmd/frostline-core/record_directory.go": 1,
 	// TODO(E1 Python dispatcher cleanup): the OCR engine's record is Python's, written beside the engine it fetched.

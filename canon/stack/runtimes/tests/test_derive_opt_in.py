@@ -29,8 +29,8 @@ TOOLS = F.RUNTIMES.parent / 'tools'
 MT = 1778107543000000000
 DEFAULT, FAKE = 'ios-26.5-23F77-arm64', F.FAKE_SETUP_KEY
 TREES = ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct')
-# fingerprint() of a plain default derive of this fake kit by main's derive before R1b (ccce66c815)
-MAIN_DEFAULT = 'a408d33ebd48f69f504bb1440e0d8aa4663c52ad838e6f8a1f1f68ec8b85c0a0'
+# fingerprint() of a plain default derive of this fake kit by main's derive (before R1b, ccce66c815; the value anew since the commit has its 40 letters)
+MAIN_DEFAULT = '684abc2e184ab47449b3612cec0913ae9e12172df111392fcd02699b33712924'
 MAIN_FIELDS = {'kind', 'kit_recipe_sha256', 'kit_version', 'runtime_base', 'generation', 'derived', 'dns_upstream', 'seconds'}
 
 
@@ -71,11 +71,11 @@ class Kit:
         F.kit_tree(self.home, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: fake})
         for name in ('frostline_derive.py', 'frostline_runtimes.py'):
             shutil.copy(TOOLS / name, self.home / 'stack/tools' / name)
-        archive = b'fake mDNSResponder archive'
-        write(self.cache / 'upstream/mDNSResponder-c0ffee.tar.gz', archive)
+        archive, commit = b'fake mDNSResponder archive', 'c0ffee' + '0' * 34
+        write(self.cache / f'upstream/mDNSResponder-{commit}.tar.gz', archive)
         self.recipe = {'version': '9.9.9', 'kit': {'recipe_content_sha256': 'k' * 64},
                        'runtime_base': {'inventory_sha256': None, 'runtime_version': '26.5', 'runtime_build': '23F77'},
-                       'dns_upstream': {'commit': 'c0ffee', 'archive_sha256': sha(archive), 'archive_url': 'http://127.0.0.1:9/never'}}
+                       'dns_upstream': {'commit': commit, 'archive_sha256': sha(archive), 'archive_url': 'http://127.0.0.1:9/never'}}
         write(self.home / 'frostline/PROVIDER-HEAD', 'f' * 40 + '\n')
         self.recipe['runtime_base']['inventory_sha256'] = self.layer(DEFAULT)
         self.fake_pin = self.layer(FAKE, fake_folder)
@@ -192,6 +192,15 @@ class DeriveOptIn(unittest.TestCase):
         r = kit.derive()
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse((kit.state / 'machine.json').exists())
+
+    def test_the_dns_source_is_named_by_a_commit(self):   # its name is part of a file's: no path of its own
+        for name in ('../../../elsewhere', '', 'c0ffee', 'g' * 40):
+            kit = Kit(self)
+            kit.recipe['dns_upstream']['commit'] = name
+            kit.save_recipe()
+            r = kit.derive()
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertIn('the DNS-SD source names no commit', r.stderr, name)
 
     def test_no_key_names_the_default_runtime(self):   # FU-1: '', the setup key and the descriptor key of the default
         kit = Kit(self)

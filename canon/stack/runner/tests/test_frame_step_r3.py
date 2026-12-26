@@ -233,12 +233,14 @@ time.sleep(120)
         end = time.monotonic() + 3
         while time.monotonic() < end and self.ctl(TimePage.CTL_TAKE):
             time.sleep(0.01)
+        before = time.monotonic_ns()
         a = page_now(self.path)
         time.sleep(0.08)
         b = page_now(self.path)
+        passed = time.monotonic_ns() - before   # what the sleep really took, on a busy machine too
         self.assertGreater(a, held - 1)
         self.assertGreater(b - a, 0.08e9 / 4 / 2, 'device time flows again, at the live scale (n=4)')
-        self.assertLess(b - a, 0.08e9 / 4 * 3)
+        self.assertLess(b - a, passed / 4 * 3)
         self.assertEqual((self.ctl(TimePage.CTL_TAKE), self.ctl(TimePage.CTL_REQ)), (0, 8), 'take 0 and one more request')
         note = json.loads((self.note / 'frostline-time-page.warden.json').read_text())
         self.assertEqual((note['clock'], note['display'], note['runner']), ('live', 'released', 'gone'))

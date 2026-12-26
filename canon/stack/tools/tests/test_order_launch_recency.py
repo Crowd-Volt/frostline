@@ -449,6 +449,25 @@ class MissingRecord(Fixture):
         self.assertEqual(self.spawned("axlazy+runtime.x"), {})
         self.assertEqual(list(self.spawned("axlazy")), [self.apps["Used"]])
 
+    def test_a_version_with_a_zero_more_is_the_same_version(self) -> None:
+        app = Path(self.apps["Used"])
+        with mock.patch.object(F, "R", self.root):
+            for here, needs, newer in (
+                ("26.5", "26.5.0", False),
+                ("26.5", "26.5.1", True),
+                ("26.5.1", "26.5", False),
+                ("26.5", "26", False),
+                ("26.5", "26.10", True),
+                ("26.5", "27", True),
+            ):
+                machine = {"generation": {"runtime_version": here}}
+                (self.root / "machine.json").write_text(json.dumps(machine))
+                info = plistlib.dumps({"MinimumOSVersion": needs})
+                (app / "Info.plist").write_bytes(info)
+                self.assertEqual(
+                    F._too_new_here(app), needs if newer else None, (here, needs)
+                )
+
     def test_the_pass_leaves_out_an_app_that_needs_a_later_iOS(self) -> None:
         for name, needs in (("Used", "27.0"), ("Old", "26.5"), ("Never", "x")):
             info = {"MinimumOSVersion": needs}

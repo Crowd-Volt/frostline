@@ -1,0 +1,488 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Wed, 23 Dec 2026 14:28:05 +0000
+Subject: [PATCH] fix(emulation): a program that sets its limit of open files
+ goes on (D392)
+
+What: setrlimit(RLIMIT_NOFILE) no longer lowers Linux's limit. The two numbers the program sets are kept in the process, read back as
+they were set, and held where the program calls. open(), shm_open(), dup() and F_DUPFD look for a free number below the soft limit first and
+answer EMFILE when there is none, so the file is not touched. A new socket, pipe or kqueue at or above the limit is closed again; EMFILE.
+dup2() to such a number answers EBADF, F_DUPFD from one on EINVAL. Linux's soft limit is raised when the program asks for more, to 1,024 above that
+or to Linux's hard limit. Where that gives numbers above the starting limit, a new thread whose places below it all hold files takes one of
+them for its socket (mldr.c).
+libkqueue sizes its table of kqueues by Linux's hard limit, no longer by the program's.
+
+Why: each thread's socket to darlingserver lies just below Linux's soft limit as the process started with it, and Linux gives no number
+at or above that limit. A program that set a lower one was ended at its next new thread, because the thread got no socket
+(mldr's __darling_thread_rpc_socket_refresh() aborts). Raising the limit is what apps mean: a Mac starts them with 256, and they ask for
+1,024 or 2,560. A phone here starts them with 4,096, so that was lower. {n, RLIM_INFINITY} was refused with EPERM, because the reported
+hard limit was Linux's. And a program that had raised its limit, and then had files on all numbers below the old one, was ended at its next
+new thread for the same reason.
+
+XNU (bsd/kern/kern_resource.c, dosetrlimit()): the soft limit may not exceed the new hard one (EINVAL), only root raises the hard one
+(EPERM), and nothing of the kernel's own counts. So what the emulation opens for itself is not held to the limit here.
+
+A file is never opened and closed again: when a process closes any descriptor of a file, Linux drops all its F_SETLK locks on that file, and
+SQLite's lock on a database with them.
+
+Known gaps: when several threads want the last free number at once, one of them may get a number above the limit. where Linux's soft and hard limit are the same, as for an app on a phone (4,096), there are no numbers above the starting limit:
+a program with files on all of the places below it is still ended at its next new thread, as before. A program started by exec begins with
+Linux's limit. guarded_open_np() and open_dprotected_np() are not held to the limit. Descriptors of libkqueue lie between the program's own numbers, so the
+last number is reached with fewer files than on XNU. fileport_makefd() and descriptors received over a socket are not held to it.
+
+Evidence: guest probe open_files_limit, and the pull request.
+
+Origin: written for this tree. The design is that of emulation/src/xnu_syscall/bsd/helper/misc/nofile_limit.c in x86sim/darling-xnu
+e9880da30afca2ca8a474b9db1a32ce0a1a61646 (GPL-3.0, Copyright (C) 2026 Lubos Dolezel).
+---
+ src/external/libkqueue/src/common/kqueue.c    |  9 +-
+ src/external/libkqueue/src/common/private.h   |  1 +
+ .../linux_premigration/ext/for-libkqueue.h    |  2 +
+ .../xnu_syscall/bsd/impl/misc/getrlimit.h     |  5 +
+ .../linux_premigration/ext/for-libkqueue.c    |  8 ++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 94 ++++++++++++++++---
+ .../src/xnu_syscall/bsd/impl/misc/getrlimit.c | 55 +++++++++++
+ .../src/xnu_syscall/bsd/impl/misc/setrlimit.c |  5 +-
+ .../bsd/impl/unistd/getdtablesize.c           |  5 +
+ src/startup/mldr/mldr.c                       | 40 +++++++-
+ 10 files changed, 193 insertions(+), 31 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index d01ef53..7791697 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -50,14 +50,7 @@ get_fd_limit(void)
+        */
+     return 65536;
+ #else
+-    struct rlimit rlim;
+-    
+-    if (getrlimit(RLIMIT_NOFILE, &rlim) < 0) {
+-        dbg_perror("getrlimit(2)");
+-        return (65536);
+-    } else {
+-        return (rlim.rlim_max);
+-    }
++    return _fd_limit_4libkqueue();   /* D392 */
+ #endif
+ }
+ 
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index 3fb4251..056f4c8 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -53,6 +53,7 @@ struct evfilt_data;
+ #ifdef DARLING
+ typedef int timer_t;
+ int __close_for_kqueue(int fd);
++unsigned int _fd_limit_4libkqueue(void);   /* D392: no descriptor has this number or a higher one, whatever the program sets as its limit */
+ int _own_4libkqueue(int fd);   /* D390: every descriptor opened here goes through it, close-on-exec; __close_for_kqueue() ends it */
+ int _owned_4libkqueue(int fd);
+ void _close_owned_4libkqueue(void);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+index d6a0e3a..1988712 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/for-libkqueue.h
+@@ -13,6 +13,8 @@ int _dserver_rpc_kqchan_proc_open_4libkqueue(int32_t pid, uint32_t flags, int* o
+ 
+ VISIBLE
+ int _dup_4libkqueue(int fd);
++/* D392: no descriptor has this number or a higher one, whatever the program sets as its limit */
++unsigned int _fd_limit_4libkqueue(void);
+ /* D390: notes that FD is libkqueue's own, and closed in a fork child -> FD, also when it is an error */
+ int _own_4libkqueue(int fd);
+ void _disown_4libkqueue(int fd);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/getrlimit.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/getrlimit.h
+index e46d952..5f0027f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/getrlimit.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/getrlimit.h
+@@ -5,4 +5,9 @@
+ 
+ long sys_getrlimit(unsigned int which, struct xnu_rlimit* rlp);
+ 
++/* D392: the limit of open files that the program has set (getrlimit.c) */
++long nofile_limit_set(const struct xnu_rlimit* rlp);
++/* no descriptor of the program has this number or a higher one; 0x7fffffff while it has set no limit */
++int nofile_limit(void);
++
+ #endif // LINUX_GETRLIMIT_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+index 847c4fd..5461bc2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/for-libkqueue.c
+@@ -9,6 +9,14 @@
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/sostate.h>
+ 
++/* D392 */
++unsigned int _fd_limit_4libkqueue(void) {
++	unsigned long limit[2];   /* struct rlimit64 */
++	if (LINUX_SYSCALL(__NR_prlimit64, 0, 7 /* RLIMIT_NOFILE */, 0, limit) < 0)
++		return 65536;
++	return limit[1] < 0x7fffffff ? limit[1] : 0x7fffffff;
++};
++
+ /* D390: the descriptors libkqueue opens for itself: epoll sets, its copies of watched descriptors, eventfds, timerfds, signalfds,
+  * inotify instances and channels to the server. XNU has none of these in a process's table, and a kqueue there is close-on-exec and
+  * close-on-fork. So they are all opened close-on-exec, and a fork child closes them (kqueue_atfork()): a copy of a socket or a pipe that
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 763b97f..52a2a20 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -508,13 +508,77 @@ static long sys_accessx_np(const void* table, size_t size, int* results, unsigne
+ 
+ long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg,
+ 		void* buffer, int32_t bufsize); // lab 2 L2-SS-0013, impl/misc/proc_info.c
++
++/* D392: the program's own limit of open files (getrlimit.c), where the program calls. What the emulation opens for itself is not counted,
++ * as in XNU.
++ * A file: XNU takes the number before it touches the file (open1(), shm_open(), dup(): falloc() first), so at the limit nothing is
++ * emptied, made or opened. Here a free number below the limit is looked for first, and the call is left out when there is none. A file that
++ * was opened is never closed again: Linux then drops every F_SETLK lock the process has on that file, also those of its other descriptors,
++ * and another program writes into the same database. So when several threads want the last number at once, one may get a number above it. */
++static int nofile_full(int from)
++{
++	static int last;   /* found free before: mostly the only question */
++	const int limit = nofile_limit();
++	int first = __atomic_load_n(&last, __ATOMIC_RELAXED);
++
++	if (limit == 0x7fffffff)
++		return 0;
++	if (first < from || first >= limit)
++		first = limit - 1;
++	for (int i = 0, fd = first; i < limit - from; i++, fd = fd > from ? fd - 1 : limit - 1)   /* down from there, then from the top */
++		if (LINUX_SYSCALL(__NR_fcntl, fd, 1 /* F_GETFD */, 0) == -9 /* LINUX_EBADF */) {
++			__atomic_store_n(&last, fd, __ATOMIC_RELAXED);
++			return 0;
++		}
++	return 1;
++}
++/* A socket, a pipe, a kqueue: nothing is lost when it is closed again. accept() drops the connection then, as XNU's does. */
++static long nofile_new(long fd)
++{
++	if (fd < nofile_limit())
++		return fd;
++	sys_close_nocancel((int) fd);
++	return -24; /* EMFILE */
++}
++static long nofile_new_pair(long ret, int fd[2])
++{
++	if (ret < 0 || (fd[0] < nofile_limit() && fd[1] < nofile_limit()))
++		return ret;
++	sys_close_nocancel(fd[0]);
++	sys_close_nocancel(fd[1]);
++	return -24; /* EMFILE */
++}
++static long nofile_open(const char* path, int flags, unsigned int mode) { return nofile_full(0) ? -24 : sys_open(path, flags, mode); }
++static long nofile_open_nocancel(const char* path, int flags, unsigned int mode) { return nofile_full(0) ? -24 : sys_open_nocancel(path, flags, mode); }
++static long nofile_openat(int fd, const char* path, int flags, unsigned int mode) { return nofile_full(0) ? -24 : sys_openat(fd, path, flags, mode); }
++static long nofile_openat_nocancel(int fd, const char* path, int flags, unsigned int mode) { return nofile_full(0) ? -24 : sys_openat_nocancel(fd, path, flags, mode); }
++static long nofile_shm_open(const char* name, int flags, int mode) { return nofile_full(0) ? -24 : sys_shm_open(name, flags, mode); }
++static long nofile_dup(int fd) { return nofile_full(0) ? -24 : sys_dup(fd); }
++static long nofile_dup2(int from, int to) { return to >= nofile_limit() ? -9 /* EBADF */ : sys_dup2(from, to); }
++static long nofile_socket(int domain, int type, int protocol) { return nofile_new(sys_socket(domain, type, protocol)); }
++static long nofile_accept(int fd, void* from, int* len) { return nofile_new(sys_accept(fd, from, len)); }
++static long nofile_accept_nocancel(int fd, void* from, int* len) { return nofile_new(sys_accept_nocancel(fd, from, len)); }
++static long nofile_socketpair(int domain, int type, int protocol, int sv[2]) { return nofile_new_pair(sys_socketpair(domain, type, protocol, sv), sv); }
++static long nofile_pipe(int fd[2]) { return nofile_new_pair(sys_pipe(fd), fd); }
++static long nofile_kqueue(void) { return nofile_new(sys_kqueue()); }
++static long nofile_fcntl_any(long (*call)(int, int, long), int fd, int cmd, long arg)
++{
++	if (cmd != 0 /* F_DUPFD */ && cmd != 67 /* F_DUPFD_CLOEXEC */)
++		return call(fd, cmd, arg);
++	if ((int) arg >= nofile_limit())
++		return -22; /* EINVAL */
++	return nofile_full((int) arg < 0 ? 0 : (int) arg) ? -24 : call(fd, cmd, arg);
++}
++static long nofile_fcntl(int fd, int cmd, long arg) { return nofile_fcntl_any(sys_fcntl, fd, cmd, arg); }
++static long nofile_fcntl_nocancel(int fd, int cmd, long arg) { return nofile_fcntl_any(sys_fcntl_nocancel, fd, cmd, arg); }
++
+ void* __bsd_syscall_table[600] = {
+ 	[0] = sys_syscall,
+ 	[1] = sys_exit,
+ 	[2] = sys_fork,
+ 	[3] = sys_read,
+ 	[4] = sys_write,
+-	[5] = sys_open,
++	[5] = nofile_open,
+ 	[6] = sys_close,
+ 	[7] = sys_wait4,
+ 	[9] = sys_link,
+@@ -533,7 +597,7 @@ void* __bsd_syscall_table[600] = {
+ 	[27] = sys_recvmsg,
+ 	[28] = sys_sendmsg,
+ 	[29] = sys_recvfrom,
+-	[30] = sys_accept,
++	[30] = nofile_accept,
+ 	[31] = sys_getpeername,
+ 	[32] = sys_getsockname,
+ 	[33] = sys_access,
+@@ -542,8 +606,8 @@ void* __bsd_syscall_table[600] = {
+ 	[36] = sys_sync,
+ 	[37] = sys_kill,
+ 	[39] = sys_getppid,
+-	[41] = sys_dup,
+-	[42] = sys_pipe,
++	[41] = nofile_dup,
++	[42] = nofile_pipe,
+ 	[43] = sys_getegid,
+ 	[46] = sys_sigaction,
+ 	[47] = sys_getgid,
+@@ -572,12 +636,12 @@ void* __bsd_syscall_table[600] = {
+ 	[83] = sys_setitimer,
+ 	[86] = sys_getitimer,
+ 	[89] = sys_getdtablesize,
+-	[90] = sys_dup2,
+-	[92] = sys_fcntl,
++	[90] = nofile_dup2,
++	[92] = nofile_fcntl,
+ 	[93] = sys_select,
+ 	[95] = sys_fsync,
+ 	[96] = sys_setpriority,
+-	[97] = sys_socket,
++	[97] = nofile_socket,
+ 	[98] = sys_connect,
+ 	[100] = sys_getpriority,
+ 	[104] = sys_bind,
+@@ -596,7 +660,7 @@ void* __bsd_syscall_table[600] = {
+ 	[132] = sys_mkfifo,
+ 	[133] = sys_sendto,
+ 	[134] = sys_shutdown,
+-	[135] = sys_socketpair,
++	[135] = nofile_socketpair,
+ 	[136] = sys_mkdir,
+ 	[137] = sys_rmdir,
+ 	[138] = sys_utimes,
+@@ -660,7 +724,7 @@ void* __bsd_syscall_table[600] = {
+ 	[254] = sys_semctl,
+ 	[255] = sys_semget,
+ 	[256] = sys_semop,
+-	[266] = sys_shm_open,
++	[266] = nofile_shm_open,
+ 	[267] = sys_shm_unlink,
+ 	[268] = sys_sem_open,
+ 	[269] = sys_sem_close,
+@@ -711,7 +775,7 @@ void* __bsd_syscall_table[600] = {
+ 	[358] = sys_setaudit_addr,
+ 	[360] = sys_bsdthread_create,
+ 	[361] = sys_bsdthread_terminate,
+-	[362] = sys_kqueue,
++	[362] = nofile_kqueue,
+ 	[363] = sys_kevent,
+ 	[364] = sys_lchown,
+ 	[366] = sys_bsdthread_register,
+@@ -726,15 +790,15 @@ void* __bsd_syscall_table[600] = {
+ 	[395] = sys_pselect_nocancel,
+ 	[396] = sys_read_nocancel,
+ 	[397] = sys_write_nocancel,
+-	[398] = sys_open_nocancel,
++	[398] = nofile_open_nocancel,
+ 	[399] = sys_close_nocancel,
+ 	[400] = sys_wait4_nocancel,
+ 	[401] = sys_recvmsg_nocancel,
+ 	[402] = sys_sendmsg_nocancel,
+ 	[403] = sys_recvfrom_nocancel,
+-	[404] = sys_accept_nocancel,
++	[404] = nofile_accept_nocancel,
+ 	[405] = sys_msync_nocancel,
+-	[406] = sys_fcntl_nocancel,
++	[406] = nofile_fcntl_nocancel,
+ 	[407] = sys_select_nocancel,
+ 	[408] = sys_fsync_nocancel,
+ 	[409] = sys_connect_nocancel,
+@@ -764,8 +828,8 @@ void* __bsd_syscall_table[600] = {
+ 	[450] = sys_socket_delegate,
+ 	[461] = sys_getattrlistbulk,
+ 	[462] = sys_clonefileat,
+-	[463] = sys_openat,
+-	[464] = sys_openat_nocancel,
++	[463] = nofile_openat,
++	[464] = nofile_openat_nocancel,
+ 	[465] = sys_renameat,
+ 	[466] = sys_faccessat,
+ 	[467] = sys_fchmodat,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrlimit.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrlimit.c
+index 01d4670..8be3b28 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrlimit.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/getrlimit.c
+@@ -5,6 +5,54 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/geteuid.h>
++
++/* D392: the limit of open files that the program sets. XNU keeps the two numbers and counts only the program's own descriptors.
++ * Here each thread's socket to darlingserver lies just below Linux's soft limit as the process started with it (mldr.c,
++ * socket_bitmap), and Linux gives no number at or above that limit. So a program that lowered it was ended at its next new thread:
++ * the thread got no socket. The numbers are kept here instead, Linux's soft limit is only ever raised, and the calls that open a
++ * descriptor hold the program to its own (bsd_syscall_table.c). A fork child inherits them; a program started by exec begins with
++ * Linux's.
++ * The design is that of emulation/src/xnu_syscall/bsd/helper/misc/nofile_limit.c in x86sim/darling-xnu e9880da3 (GPL-3.0,
++ * Copyright (C) 2026 Lubos Dolezel); see NOTICE. */
++static unsigned long long nofile_cur, nofile_max;
++static int nofile_set;   /* the program has set it */
++static int nofile_soft = 0x7fffffff;   /* nofile_cur as a descriptor number */
++
++int nofile_limit(void)
++{
++	return __atomic_load_n(&nofile_soft, __ATOMIC_RELAXED);
++}
++
++long nofile_limit_set(const struct xnu_rlimit* rlp)
++{
++	const unsigned long long infinity = 0x7fffffffffffffffull;   /* RLIM_INFINITY */
++	const unsigned long long cur = rlp->rlim_cur, max = rlp->rlim_max;
++	struct xnu_rlimit lim;
++	long ret;
++
++	/* XNU's dosetrlimit(): not above the new hard limit; only root raises the hard one, which begins without a limit */
++	if (cur > max)
++		return -EINVAL;
++	if (max > (__atomic_load_n(&nofile_set, __ATOMIC_ACQUIRE) ? nofile_max : infinity) && sys_geteuid() != 0)
++		return -EPERM;
++	ret = LINUX_SYSCALL(__NR_prlimit64, 0, LINUX_RLIMIT_NOFILE, 0, &lim);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	if (cur + 1024 > lim.rlim_cur && lim.rlim_cur < lim.rlim_max)
++	{
++		/* 1,024 more than the program may use, for the threads' sockets (mldr.c, rpc_socket_above()) */
++		lim.rlim_cur = cur + 1024 < lim.rlim_max ? cur + 1024 : lim.rlim_max;
++		ret = LINUX_SYSCALL(__NR_prlimit64, 0, LINUX_RLIMIT_NOFILE, &lim, 0);
++		if (ret < 0)
++			return errno_linux_to_bsd(ret);
++	}
++	nofile_cur = cur;
++	nofile_max = max;
++	__atomic_store_n(&nofile_soft, cur < 0x7fffffff ? (int) cur : 0x7fffffff, __ATOMIC_RELAXED);
++	__atomic_store_n(&nofile_set, 1, __ATOMIC_RELEASE);
++	return 0;
++}
+ 
+ long sys_getrlimit(unsigned int which, struct xnu_rlimit* rlp)
+ {
+@@ -14,6 +62,13 @@ long sys_getrlimit(unsigned int which, struct xnu_rlimit* rlp)
+ 	if (which == -1)
+ 		return -EINVAL;
+ 
++	if (which == LINUX_RLIMIT_NOFILE && __atomic_load_n(&nofile_set, __ATOMIC_ACQUIRE))
++	{
++		rlp->rlim_cur = nofile_cur;
++		rlp->rlim_max = nofile_max;
++		return 0;
++	}
++
+ 	ret = LINUX_SYSCALL(__NR_prlimit64, 0, which, 0, rlp);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/setrlimit.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/setrlimit.c
+index 352c739..240bea9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/setrlimit.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/setrlimit.c
+@@ -16,10 +16,7 @@ long sys_setrlimit(unsigned int which, const struct xnu_rlimit* rlp)
+ 		return -EINVAL;
+ 
+ 	if (which == LINUX_RLIMIT_NOFILE)
+-	{
+-		lim.rlim_cur++;
+-		lim.rlim_max++;
+-	}
++		return nofile_limit_set(rlp);   /* D392 */
+ 
+ 	ret = LINUX_SYSCALL(__NR_prlimit64, 0, which, &lim, 0);
+ 	if (ret < 0)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getdtablesize.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getdtablesize.c
+index 8839860..0a457c6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getdtablesize.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getdtablesize.c
+@@ -14,9 +14,14 @@ long sys_getdtablesize(void)
+ 	int ret;
+ 	struct xnu_rlimit lim;
+ 
++	struct xnu_rlimit most;
++
+ 	ret = sys_getrlimit(BSD_RLIMIT_NOFILE, &lim);
+ 	if (ret < 0)
+ 		return ret;
++	/* D392: the program may have set more than there is (XNU: at most maxfilesperproc). Programs close every number below this. */
++	if (LINUX_SYSCALL(__NR_prlimit64, 0, LINUX_RLIMIT_NOFILE, 0, &most) >= 0 && lim.rlim_cur > most.rlim_cur)
++		lim.rlim_cur = most.rlim_cur;
+ 
+ 	return min(lim.rlim_cur, INT_MAX);
+ }
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index 61fbab6..c762c70 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -836,6 +836,10 @@ out:
+ static void socket_bitmap_put(socket_bitmap_t* bitmap, int socket) {
+ 	size_t index;
+ 
++	if (socket > bitmap->highest) {
++		return;   // D392: from rpc_socket_above(), not one of the slots
++	}
++
+ 	pthread_mutex_lock(&bitmap->mutex);
+ 
+ 	index = bitmap->highest - socket;
+@@ -904,6 +908,14 @@ out:
+ 	pthread_mutex_unlock(&bitmap->mutex);
+ };
+ 
++// D392: the slots lie below the soft limit this process started with. A program that has raised the limit may have files on them all,
++// and then a new thread got no socket, which ends the program. Linux's limit was raised with it, to 1,024 above what the program may use
++// (nofile_limit_set() in libsystem_kernel), so there are numbers above the slots: near the new limit, where the program's files come last.
++// The kernel picks a free one, so no two threads get the same.
++static bool rpc_socket_has_above(struct rlimit* limit) {
++	return getrlimit(RLIMIT_NOFILE, limit) == 0 && limit->rlim_cur != RLIM_INFINITY && limit->rlim_cur > (rlim_t)socket_bitmap.highest + 1;
++}
++
+ // Frostline 0199: a slot number whose descriptor is already open (a slot the bitmap lost track of, or a number the
+ // process obtained some other way) is never dup2()'d over: it stays marked in use and the next slot is taken.
+ static int socket_bitmap_get_unused(socket_bitmap_t* bitmap) {
+@@ -915,11 +927,30 @@ static int socket_bitmap_get_unused(socket_bitmap_t* bitmap) {
+ 		if (fcntl(fd, F_GETFD) == -1 && errno == EBADF) {
+ 			return fd;
+ 		}
++		struct rlimit limit;
++		if (rpc_socket_has_above(&limit)) {
++			socket_bitmap_put(bitmap, fd);   // D392: the file on it may go again
++			return -1;
++		}
+ 		fprintf(stderr, "mldr: rpc socket slot %d is already open; skipped (0199)\n", fd);
+ 	}
+ 	return -1;
+ }
+ 
++static int rpc_socket_above(int pre_fd) {
++	struct rlimit limit;
++	int first = socket_bitmap.highest + 1;
++	int fd = -1;
++
++	if (!rpc_socket_has_above(&limit)) {
++		return -1;
++	}
++	if (limit.rlim_cur > (rlim_t)first + 1024) {
++		fd = fcntl(pre_fd, F_DUPFD_CLOEXEC, (int)limit.rlim_cur - 1024);
++	}
++	return fd >= 0 ? fd : fcntl(pre_fd, F_DUPFD_CLOEXEC, first);
++}
++
+ int __mldr_create_rpc_socket(void) {
+ 	int pre_fd = -1;
+ 	int fd = -1;
+@@ -931,10 +962,11 @@ int __mldr_create_rpc_socket(void) {
+ 
+ 	fd = socket_bitmap_get_unused(&socket_bitmap);
+ 	if (fd < 0) {
+-		goto err_out;
+-	}
+-
+-	if (dup2(pre_fd, fd) < 0) {
++		fd = rpc_socket_above(pre_fd);
++		if (fd < 0) {
++			goto err_out;
++		}
++	} else if (dup2(pre_fd, fd) < 0) {
+ 		// we have to put it away ourselves here because `fd` is not yet valid, so we can't close() it in the error handler
+ 		socket_bitmap_put(&socket_bitmap, fd);
+ 		fd = -1;

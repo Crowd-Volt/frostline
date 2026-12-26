@@ -1,6 +1,6 @@
 """The warm pool reaches the entry point only through the namespace frostline_core builds for it (WarmPoolCLI): every `fl.NAME`
-it reads must be a key there, or the call fails at run time as an internal error (12-13: `fl._learned_forget` on a --clear-state
-claim). Tests that fake the namespace cannot see a missing key; this reads both sources.
+it reads must be a key there, or the call fails at run time as an internal error (12-13: one on a --clear-state claim). Tests that
+fake the namespace cannot see a missing key; this reads both sources.
 Run: python3 -m unittest canon/stack/tools/tests/test_warm_pool_namespace.py"""
 
 import re

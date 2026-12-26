@@ -200,15 +200,17 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 	message := fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", from[0], from[1], width, height)
 	out := service.Fail(service.ClassUsage, message).WithInts("screen", []int64{width, height})
 	out.Next = "frostline look   (the frames of what is on screen, in points)"
-	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / 3, p[1] / 3}) })
+	scale := schema.ScaleOf(int(width), int(height))
+	k := float64(scale)
+	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / k, p[1] / k}) })
 	if pixels {
 		fixed := make([]string, len(both))
 		for i, p := range both {
-			fixed[i] = fmt.Sprintf("%.0f %.0f", math.RoundToEven(p[0]/3), math.RoundToEven(p[1]/3))
+			fixed[i] = fmt.Sprintf("%.0f %.0f", math.RoundToEven(p[0]/k), math.RoundToEven(p[1]/k))
 		}
 		joined := strings.Join(fixed, " ")
-		out.Message += ": these look like pixels of a 3x picture; in points they are " + joined
-		out.Next = "frostline swipe " + joined + "   (pixels / 3; look gives points)"
+		out.Message += fmt.Sprintf(": these look like pixels of a %dx picture; in points they are %s", scale, joined)
+		out.Next = fmt.Sprintf("frostline swipe %s   (pixels / %d; look gives points)", joined, scale)
 	}
 	return out
 }

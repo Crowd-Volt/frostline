@@ -49,7 +49,7 @@ class SwipeRate(unittest.TestCase):
 
     def test_long_multitouch_is_not_resampled(self):
         path = [[(t, 200 + t / 100.0, 400) for t in range(0, 6501, 50)]]
-        plan, fm = F.plan_multitouch_fit(path, 16)
+        plan, fm = F.plan_multitouch_fit(path, 16, size=(402, 874))
         self.assertEqual(fm, 16)
         self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
 

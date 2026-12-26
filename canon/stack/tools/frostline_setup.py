@@ -1967,6 +1967,7 @@ def prewarm(a, ui, layer):
                 ui.say(f'  {slow}. Starting it once more')
         out['up'] = {'ok': bool(first.get('ok') or first.get('proved_by')), 'error': r.get('error'), 'message': first.get('message') or r.get('message')}
         out['first_frame_s'] = first.get('first_frame_s')
+        out['waited_s'] = first.get('waited_s')
         out['custody'] = first.get('custody')
         out['view'] = first.get('view')
         out['screenshot'] = first.get('screenshot')
@@ -1974,7 +1975,7 @@ def prewarm(a, ui, layer):
         out['shared_cache'] = r.get('shared_cache')
         if first.get('ok') or first.get('proved_by'):
             if first.get('ok'):
-                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['first_frame_s'] or out['seconds']), ', on the second try' if slow else ''))
+                stg.ok('Settings reached its first screen in %s%s' % (_ht(out['waited_s'] or out['seconds']), ', on the second try' if slow else ''))
             else:
                 stg.ok(f"your own phone ({first['proved_by']}) started first, and it shows its first screen")
             if (out.get('shared_cache') or {}).get('state') == 'building':
@@ -2908,7 +2909,7 @@ def refresh_base_layer_custody():
     spec = importlib.util.spec_from_file_location('runtime_base_layer_refresh', launch_module)
     bl_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bl_mod)
-    mods = blc.custody_modules(bl_mod, launch_module)   # #1255 review R6: the identity the custody writer stores
+    mods = blc.custody_modules(bl_mod, launch_module, rb_path)   # #1255 review R6: the identity the custody writer stores
     try:
         rec = blc._load(cpath) if cpath.is_file() else None
     except (OSError, EOFError, ValueError, TypeError):

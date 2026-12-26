@@ -12,6 +12,7 @@ anchors it names.
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
+| `cached_images.py`, `cached/BUILD.json` | where a build that has its frameworks only in Apple's library cache (iOS 27.2) has the methods DisplayHost checks; `emit-c` writes them into `runtime/arm-genuine-ca/cached_images.h` |
 | `version-audit-baseline.json` | the measured drift baseline the audit ratchets against |
 
 ```sh
@@ -37,6 +38,25 @@ changed set of such lines. Regenerate the baseline only when a change is intende
 
 ```sh
 python3 canon/stack/runtimes/runtime_anchor_scan.py audit --write
+```
+
+## DisplayHost's checks on a build without framework files (`cached_images.py`)
+
+DisplayHost checks each of Apple's methods before it calls or hooks it: the offset the source names, in a framework whose file has a
+pinned sha256. The numbers in the sources are the default runtime's. A build whose frameworks exist only in Apple's library cache has
+a file `cached/BUILD.json` instead: per framework its UUID, the file it stands for, and per method the offset there. A method without a
+row is refused.
+
+This holds less than the default runtime's pin of the whole file: the name and the place of a method, not what it does. `scan` takes any
+method of the same name. So before a new build gets rows, a person compares what each method does in both builds, above all QuartzCore's
+C functions; the same first bytes prove little (three methods of 27.2 begin with the same 32). The default build gets no rows, because
+its files are pinned, and one UUID never has two tables: `emit-c` refuses both, and a check written in a form that the tool does not know.
+
+After a change to a check, or for a new build (on a machine that has both runtimes):
+
+```sh
+python3 canon/stack/runtimes/cached_images.py scan 24B8117 --default-root ROOT_26_5 --cache ROOT_27_2/System/Library/Caches/com.apple.dyld
+python3 canon/stack/runtimes/cached_images.py emit-c --write
 ```
 
 ## Patch anchors in C (`resolve`, `emit-c`)
@@ -80,6 +100,13 @@ and paths such as `canon/valtools` are outside the audit.
 `dyld_cache.mode` says where a launch gets its libraries: `optional` (26.5: files, and a cache Frostline builds from them), or `required`
 (27.2: they exist only in the cache the runtime brings, `dyld_cache.uuid`; a launch without that cache is refused). `required` and the
 capability `libdyld_in_prebuilt_cache_only` must agree, and `own_cache()` is what a caller asks.
+
+`pins.font` (optional, `relative`, `sha256`, `size` of `SFUI.ttf`) says that a runtime brings every file of Apple's itself. Such a runtime
+needs only Frostline's own files from the kit, and no list of its own in the repository: `own_lists` in `canon/stack/tools/frostline_runtimes.py`
+makes its two launch inputs, `font` and `additions-glass`, from the default runtime's list and this descriptor. `frostline setup --key` derives
+them and the launch asks for the same two digests. Nothing is composed for it (`runtime`, `runtime-transfer`): its sealed layer is the whole
+runtime. A new build of our libraries is therefore pinned once, in `canon/stack/derive-spec`. `frostline test` has no list for it yet, so
+`--xctest-platform` is refused with this key.
 
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`), then has a first start of its own, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`
