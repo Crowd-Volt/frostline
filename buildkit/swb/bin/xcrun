@@ -1,12 +1,12 @@
 #!/usr/bin/env -S python3 -I -B
 """xcrun for the scripts of a project: finds the kit's tools and the kit's SDK.
 
-  xcrun [--sdk iphonesimulator] [--find] TOOL [ARGUMENT...]
-  xcrun [--sdk iphonesimulator] --show-sdk-path | --show-sdk-version | --show-sdk-build-version | --show-sdk-platform-path
+  xcrun [--sdk iphonesimulator|iphoneos] [--find] TOOL [ARGUMENT...]
+  xcrun [--sdk iphonesimulator|iphoneos] --show-sdk-path | --show-sdk-version | --show-sdk-build-version | --show-sdk-platform-path
   xcrun --sdk macosx TOOL ...      a tool for the machine that builds: this one's own
 
-The simulator SDK is the only one here: the one in $SDKROOT, which the engine gives to every script, else the kit's. A question about another one is an error
-and is not answered with this one. A tool that reads no SDK runs for `--sdk iphoneos` too, since it is the same.
+Without --sdk it is the SDK in $SDKROOT, which the engine gives to every script, else the kit's for the simulator. The iPhone's is here when setup.sh got it. A question about one that
+is not here is an error and is not answered with another one. A tool that reads no SDK runs for `--sdk iphoneos` too, since it is the same.
 
 While pods are installed (toolchain/pod sets FL_IPHONE_SDK) a question about `iphoneos` is answered with the simulator's SDK. A pod's script asks for that name when
 nothing tells it the platform, as glog's does to run `configure`, and what it makes goes into the build for the simulator."""
@@ -19,6 +19,9 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 FRONTS = KIT / 'swb/bin'
+sys.path.insert(0, str(KIT / 'swb'))
+import platforms  # noqa: E402
+
 # where each tool lies: our fronts first, then Swift's own, then LLVM's under the names it gives them
 OURS = {'strip': 'mach-strip'}                                  # not under its own name, since `strip` on the PATH is this machine's
 LLVM = {'otool': 'llvm-otool', 'nm': 'llvm-nm', 'objdump': 'llvm-objdump', 'dsymutil': 'dsymutil', 'libtool': 'llvm-libtool-darwin'}
@@ -32,12 +35,18 @@ def fail(text, status=72):
     sys.exit(status)
 
 
-def sdk():
-    return Path(os.environ.get('SDKROOT') or os.environ.get('FL_SDK') or KIT / 'sdk/default/SDK')
+def sdk(name=''):
+    """The SDK that is called NAME, or lies there; None when it is not on this machine"""
+    own = Path(os.environ.get('SDKROOT') or os.environ.get('FL_SDK') or KIT / 'sdk/default/SDK')
+    if not name or Path(name).resolve() == own.resolve():
+        return own
+    for one, path in ((None, own), (platforms.SIMULATOR, KIT / 'sdk/default/SDK'), (platforms.IPHONE, KIT / 'sdk/iphone/SDK')):
+        if (path / 'SDKSettings.json').is_file() and name.startswith((one or platforms.of(path)).name):
+            return path
+    return None
 
 
-def answer(question):
-    path = sdk()
+def answer(question, path):
     if question == '--show-sdk-path':
         return path
     if question == '--show-sdk-platform-path':
@@ -59,7 +68,7 @@ def tool(name, mac):
 
 
 def main(words):
-    name, find, question = 'iphonesimulator', False, None
+    name, find, question = '', False, None
     while words and words[0].startswith('-'):
         word = words.pop(0)
         if word in ('--sdk', '-sdk'):
@@ -77,25 +86,31 @@ def main(words):
             fail('the option %s is not known on Linux' % word, 64)
     if name.startswith('iphoneos') and os.environ.get('FL_IPHONE_SDK') == 'simulator':
         name = 'iphonesimulator'
-    mac = name.startswith('macosx')
+    mac, path = name.startswith('macosx'), sdk(name)
     the_same = name.startswith('iphoneos') and not question and words[:1] and words[0] in WITHOUT_SDK
-    if not mac and not the_same and not name.startswith('iphonesimulator') and Path(name).resolve() != sdk().resolve() or mac and question:
+    if not mac and not the_same and not path or mac and question:
         # In Apple's words and with its status: the build hooks of Dart packages ask for every SDK, and take this for "not installed".
-        fail('SDK "%s" cannot be located on this machine; there is the one of the iOS simulator' % name, 1)
+        fail('SDK "%s" cannot be located on this machine; there is the one of the iOS simulator%s' % (name, '' if path or not name.startswith('iphoneos') else
+                                                                                                     ', and setup.sh takes that of the iPhone too'), 1)
     if question:
-        print(answer(question))
+        print(answer(question, path))
         return
     if not words:
         fail('which tool?', 64)
-    path = tool(words[0], mac)
-    if not path:
+    program = tool(words[0], mac)
+    if not program:
         fail('unable to find utility "%s", not a developer tool or in PATH' % words[0])
     if find:
-        print(path)
+        print(program)
         return
     env = dict(os.environ)
-    env.pop('SDKROOT', None) if mac else env.setdefault('SDKROOT', str(sdk()))
-    os.execve(path, [path, *words[1:]], env)
+    if mac:
+        env.pop('SDKROOT', None)
+    elif path and path != sdk():                            # another one than the build's was asked for
+        env['SDKROOT'] = str(path)
+    else:
+        env.setdefault('SDKROOT', str(sdk()))
+    os.execve(program, [program, *words[1:]], env)
 
 
 if __name__ == '__main__':

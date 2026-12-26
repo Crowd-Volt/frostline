@@ -1,0 +1,123 @@
+"""flb ipa PATH: build the app for a real iPhone and put it into an .ipa. The last line is the path of the file.
+
+What comes out is signed ad hoc, for nobody: an iPhone takes it only after somebody signed it with a certificate of Apple's and a profile. The signatures of the app and of
+its extensions hold what the project's entitlements claim, so a machine that runs an iPhone's software can say which right is missing. Nothing here asks Apple anything."""
+import json
+import plistlib
+import re
+import shutil
+import subprocess
+import time
+import zipfile
+from pathlib import Path
+
+import flb
+from listen import Fail, run, say
+
+SDK = flb.KIT / 'sdk/iphone/SDK'
+WITHOUT = ('the kit %s has no SDK of an iPhone. setup.sh takes it, and makes only what is missing: `toolchain/setup.sh --iphone-sdk PATH/iPhoneOS.sdk`, or with '
+           '`--from-xip Xcode.xip --iphone` (buildkit/docs/iphone.md)')
+
+
+class Iphone(flb.Project):
+    """A project whose app is built for an iPhone. It has a folder of its own beside the one for the simulator."""
+    sdk, end = 'iphoneos', ''
+
+    def __init__(self, path, options):
+        options.config = options.config or archived(path, options.scheme) or 'Release'
+        super().__init__(path, options)
+        if self.kind == 'flutter':
+            raise Fail("a Flutter app for a real iPhone cannot be made here: Flutter's compiler for it runs on a Mac alone. `flb build` makes the one for the simulator")
+        self.work = self.work.with_name(self.work.name + '-iphone')
+        self.derived = self.work / 'xcode/dd'
+
+    def build(self):
+        if self.kind not in ('package', 'swift') and flb.ours('kotlin.phases').Part(self.root, self.options.target, self.base):
+            raise Fail('the Kotlin of this app is made for the simulator alone here, so there is no app for a real iPhone. `flb build` makes the one for the simulator')
+        return super().build()
+
+    def environment(self, info=None):
+        return dict(super().environment(info), BKIT_SDK=str(SDK.resolve()))
+
+    # -------------------------------------------------- a package or a folder of .swift files
+    def info(self, name):
+        build = plistlib.loads((SDK / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())['ProductBuildVersion']
+        ours = {'CFBundleSupportedPlatforms': ['iPhoneOS'], 'DTPlatformName': 'iphoneos', 'DTPlatformVersion': version(), 'DTPlatformBuild': build, 'DTSDKName': 'iphoneos' + version(), 'DTSDKBuild': build}
+        info = {**super().info(name), **ours}
+        oldest = [one['version'] for one in vars(self).get('described', {}).get('platforms', ()) if one['platformName'] == 'ios']         # what Package.swift says
+        if oldest and 'MinimumOSVersion' not in (plistlib.loads((self.root / 'Info.plist').read_bytes()) if (self.root / 'Info.plist').is_file() else {}):
+            info['MinimumOSVersion'] = oldest[0]
+        return info
+
+    def entitlements(self, info, option='-Xlinker'):
+        """An iPhone reads them from the signature, so nothing of them goes into the program (sign)"""
+        self.claims = {'application-identifier': 'FAKETEAMID.' + info['CFBundleIdentifier']}
+        return []
+
+    def versions(self, info, option='-Xlinker'):
+        return [part for word in ('-platform_version', 'ios', info['MinimumOSVersion'], version()) for part in (option, word)]
+
+    def sign(self, app):
+        claims = self.work / 'claims.plist'
+        claims.write_bytes(plistlib.dumps(self.claims))
+        run([flb.KIT / 'swb/bin/codesign', '--force', '--sign', '-', '--entitlements', claims, app], self.work / 'sign.log')
+        return app
+
+
+def version():
+    return json.loads((SDK / 'SDKSettings.json').read_text())['Version']
+
+
+def archived(path, scheme):
+    """The configuration that the SCHEME archives with, None without one"""
+    if not scheme:
+        return None
+    schemes, folder = flb.ours('schemes'), flb.kind_of(Path(path).resolve())[1]
+    return schemes.configured(folder, scheme, 'archive')
+
+
+def pack(app, out):
+    """Write the .ipa OUT: a zip archive with APP in its folder Payload. The same app gives the same file."""
+    part = out.with_name(out.name + '.part')
+    with zipfile.ZipFile(part, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as made:
+        for one in sorted([app, *app.rglob('*')]):
+            name, mode = 'Payload/%s' % one.relative_to(app.parent), one.lstat().st_mode
+            entry = zipfile.ZipInfo(name + '/' * (one.is_dir() and not one.is_symlink()), (1980, 1, 1, 0, 0, 0))
+            entry.external_attr, entry.create_system = mode << 16, 3
+            if one.is_symlink():
+                made.writestr(entry, str(one.readlink()))
+            elif one.is_dir():
+                made.writestr(entry, b'')
+            else:
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                made.writestr(entry, one.read_bytes())
+    part.replace(out)
+    return out
+
+
+def command(options):
+    began = time.monotonic()
+    if not SDK.is_dir():
+        raise Fail(WITHOUT % flb.KIT)
+    if not (flb.KIT / 'darwin-resource/iphoneos/CxxStdlib.swiftmodule').exists():
+        raise Fail('the kit %s has an SDK of an iPhone and not all that is made of it. Its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % flb.KIT)
+    project, app, _ = flb.build(options, Iphone)
+    programs = flb.ours('programs')
+    for text in programs.wrong(app):
+        say('warning: ' + text)
+    out = Path(options.out).resolve() if options.out else project.work / (app.stem + '.ipa')
+    if out.is_dir():
+        out = out / (app.stem + '.ipa')
+    out.parent.mkdir(parents=True, exist_ok=True)
+    pack(app, out)
+    for one, claims in programs.claims(app):
+        say('%s claims: %s' % (one, ', '.join(claims) or 'nothing'))
+    say('built for a real iPhone in %.1f s, %.2f MB. It is signed for nobody: an iPhone takes it only when it is signed again with a certificate and a profile of yours'
+        % (time.monotonic() - began, out.stat().st_size / 1e6))
+    print(out)
+
+
+def add(commands):
+    one = flb.project_words(commands.add_parser('ipa', help='build the app for a real iPhone; the last line is the path of the .ipa'))
+    one.add_argument('--out', metavar='PATH', help='where the .ipa goes, a file or a folder (the cache)')
+    one.set_defaults(call=command)

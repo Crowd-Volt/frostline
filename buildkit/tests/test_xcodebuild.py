@@ -84,11 +84,11 @@ class Words(unittest.TestCase):
 
     def test_what_is_for_a_real_iphone_or_a_mac(self):
         """The sentence names the word that is wrong and what to write or do"""
-        for words, *says in ((['build'], 'neither -sdk nor -destination', 'add -sdk iphonesimulator'), (['-sdk', 'iphoneos'], '-sdk iphoneos', 'write -sdk iphonesimulator'),
+        for words, *says in ((['build'], 'neither -sdk nor -destination', 'add -sdk iphonesimulator', 'flb ipa'), (['-sdk', 'iphoneos'], '-sdk iphoneos', 'write -sdk iphonesimulator'),
                              (['-sdk', 'iphonesimulator26.0'], 'the SDK here is iphonesimulator27.3'), (['SDKROOT=macosx'], '-sdk macosx'), ([*SIMULATOR, '-destination', 'platform=macOS,arch=arm64'], 'platform=macOS'),
                              (['-destination', 'platform=iOS Simulator,arch=x86_64'], 'arm64 only'), (['-destination', 'nonsense'], 'names no platform'), ([*SIMULATOR, 'ARCHS=x86_64'], 'ARCHS=x86_64', 'write ARCHS=arm64'),
                              ([*SIMULATOR, '-arch', 'x86_64'], '-arch x86_64'), ([*SIMULATOR, 'EXCLUDED_ARCHS=arm64 i386'], 'leaves out arm64'), ([*SIMULATOR, '-enableThreadSanitizer', 'YES'], 'has no library for it'),
-                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, 'archive'], 'archive makes', 'archive on a Mac'), (['-exportArchive', '-archivePath', 'a'], '-exportArchive'), (['-n'], '-showBuildSettings'),
+                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, 'archive'], 'archive makes', 'archive on a Mac', 'flb ipa'), (['-exportArchive', '-archivePath', 'a'], '-exportArchive', 'flb ipa'), (['-n'], '-showBuildSettings'),
                              ([*SIMULATOR, 'analyze'], 'analyze is not done')):
             with self.subTest(words):
                 status, said = self.refused(*words)

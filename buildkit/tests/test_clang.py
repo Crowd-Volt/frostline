@@ -151,6 +151,16 @@ class ForScripts(support.Case):
         done = self.run_tool(self.tools / 'swb/script-bin/cc', '-arch', 'arm64', '-arch', 'x86_64', '-c', 'a.c', code=1)
         self.assertIn('one -arch at a time', done.stderr)
 
+    def test_in_a_build_for_a_real_iphone_it_compiles_for_one(self):
+        sdk = str(self.sdk('iPhoneOS.sdk', 'iPhoneOS'))
+        build = {'SDKROOT': sdk, 'IPHONEOS_DEPLOYMENT_TARGET': '16.0'}
+        self.assertEqual(self.call('-c', 'a.c', **build)[:4], ['-target', 'arm64-apple-ios16.0', '-isysroot', sdk])
+        self.assertEqual(self.call('-arch', 'arm64', '-miphoneos-version-min=15.1', '-c', 'a.c', **build)[:4], ['-target', 'arm64-apple-ios15.1', '-isysroot', sdk])
+        self.assertEqual(self.call('-target', 'arm64e-apple-ios17.0', '-c', 'a.c', **build)[:2], ['-isysroot', sdk])
+        # a command in it that names the simulator is for the simulator, with the kit's SDK for it
+        words = self.call('-target', 'arm64-apple-ios17.0-simulator', '-c', 'a.c', **build)
+        self.assertEqual(words[:2], ['-isysroot', str((self.tools / 'sdk/default/SDK').resolve())])
+
     def test_the_command_can_name_the_simulator_itself(self):
         words = self.call('-x', 'c', '-arch', 'arm64', 's.c', '-dynamiclib', '-miphonesimulator-version-min=13.0', '-isysroot', '/sdk', '-o', 'App')
         self.assertIn('arm64-apple-ios13.0-simulator', words)
@@ -207,6 +217,24 @@ class Xcrun(support.Case):
     def test_another_sdk_is_an_error(self):
         for name in ('iphoneos', 'macosx', 'watchsimulator'):
             self.assertIn('SDK "%s" cannot be located' % name, self.call('--sdk', name, '--show-sdk-path', code=1))        # the words and the status that Dart's build hooks wait for
+
+    def test_the_sdk_of_an_iphone_when_it_is_here(self):
+        phone = self.sdk('iPhoneOS.sdk', 'iPhoneOS')
+        self.assertIn('setup.sh takes that of the iPhone too', self.call('--sdk', 'iphoneos', '--show-sdk-path', code=1))
+        (self.tools / 'sdk/iphoneos27.3').mkdir()
+        (self.tools / 'sdk/iphoneos27.3/SDK').symlink_to(phone)
+        (self.tools / 'sdk/iphone').symlink_to('iphoneos27.3')
+        there, simulator = str(self.tools / 'sdk/iphone/SDK'), str(self.tools / 'sdk/default/SDK')
+        self.assertEqual(self.call('--sdk', 'iphoneos', '--show-sdk-path'), there)
+        self.assertEqual(self.call('--sdk', 'iphoneos27.3', '--show-sdk-version'), '27.3')
+        self.assertEqual(self.call('--show-sdk-path'), simulator, 'without a name it stays the simulator')
+        # in a build for an iPhone the other way round
+        self.assertEqual(self.call('--show-sdk-path', SDKROOT=str(phone)), str(phone))
+        self.assertEqual(self.call('--sdk', 'iphoneos', '--show-sdk-path', SDKROOT=str(phone)), str(phone))
+        self.assertEqual(self.call('--sdk', 'iphonesimulator', '--show-sdk-path', SDKROOT=str(phone)), simulator)
+        self.stand_in(self.tools / 'swb/script-bin/clang', 'import os; print(os.environ["SDKROOT"])')
+        self.assertEqual(self.call('--sdk', 'iphonesimulator', 'clang', '-c', 'a.c', SDKROOT=str(phone)), simulator)
+        self.assertEqual(self.call('clang', '-c', 'a.c', SDKROOT=str(phone)), str(phone))
 
     def test_while_pods_are_installed_the_simulator_stands_in(self):
         """the words of glog's script, which has no platform then"""
