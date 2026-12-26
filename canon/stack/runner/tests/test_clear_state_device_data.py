@@ -98,7 +98,7 @@ class CarryDeviceData(unittest.TestCase):
         self.assertIn("carry_device_data(prefix, 'Users/runner.g%d' % generation)", branch)
         self.assertIn("Path(rel).is_relative_to(DEVICE_CACHES[k]) for k, how in carried.items() if how == 'carried'", branch)   # the seed leaves a carried path alone
         # the device's copy is seeded only for what was not carried: never copied back under the live daemons
-        self.assertIn('geo_caches(users, geo_dir, keys=missing)', branch)
+        self.assertIn('geo_caches(users, geo_dir, keys=missing, base=args.map_store)', branch)
         self.assertNotIn('geo_caches(users, geo_dir)', branch)
 
 

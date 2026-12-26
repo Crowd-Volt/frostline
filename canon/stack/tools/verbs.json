@@ -285,6 +285,7 @@
   "FROSTLINE_GL_CLIP_EDGE",
   "FROSTLINE_ICON_SET",
   "FROSTLINE_HELD_CACHES",
+  "FROSTLINE_MAP_STORE",
   "LANG",
   "LC_ALL",
   "LC_CTYPE"
@@ -16366,6 +16367,20 @@
      "reach": "none"
     },
     {
+     "name": "maps",
+     "flags": ["--maps"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "instead: a phone without an app fetches the maps that every phone starts with",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "cpus",
      "flags": ["--cpus"],
      "action": "store",
@@ -16469,7 +16484,7 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": []},
-     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]}
+     {"title": "options", "description": null, "members": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
     ],
     "mutex": []
    }
@@ -17961,6 +17976,20 @@
      "reach": "none"
     },
     {
+     "name": "maps",
+     "flags": ["--maps"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "get what Apple's maps need for every app on this machine anew (about 50 MB); setup does it once by itself",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "refresh_custody",
      "flags": ["--refresh-custody"],
      "action": "storetrue",
@@ -18040,7 +18069,8 @@
        33,
        34,
        35,
-       36
+       36,
+       37
       ]
      }
     ],

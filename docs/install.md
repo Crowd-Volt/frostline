@@ -75,6 +75,9 @@ repository or its releases.
 - **From where.** The installer asks Apple's update service (`gdmf.apple.com`) and downloads from Apple's servers
   (`updates.cdn-apple.com`), straight to your machine. It needs no Apple ID and uploads
   nothing.
+- **What the maps need.** Setup then gets about 50 MB more from Apple, once: the styles and icons that MapKit fetches before it draws a
+  map. Apple's own map service asks for them, on a phone without an app. `--no-prewarm` or `FROSTLINE_MAP_STORE=0` leaves this out;
+  then each app fetches them itself when it first shows a map.
 - **How it is checked.** Every file must match a manifest that is fixed in the Frostline release. A runtime that differs is
   refused.
 - **Your own copy instead.** `--import-from PATH` takes a copy you got from Apple, for example with Xcode:

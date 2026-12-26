@@ -2019,6 +2019,39 @@ def prewarm(a, ui, layer):
     return out
 
 
+MAPS_LATER = 'Until then the first map of each app comes about 10 s late. Try again: frostline setup --maps'
+
+
+def first_maps(a: argparse.Namespace, ui: 'UI', key: str) -> dict[str, Any]:
+    """The maps that every phone starts with (frostline_map_store.py), once per iOS: about 50 MB from Apple, said before they are asked for.
+    `--maps` fetches them anew. They stop nothing: an app whose phone starts without them fetches its own, as it always did."""
+    import frostline_config as FC
+    import frostline_map_store as MS
+    home, layer = os.environ.get('FROSTLINE_HOME'), layer_dir(cache_root(a.cache_dir), key)
+    app = layer / 'RuntimeRoot/Applications' / PROBES[0]
+    ready = (app / 'Info.plist').is_file() and (layer / 'receipt.json').is_file()
+    if not home or not ready or ((a.no_prewarm or a.import_image) and not a.maps):   # an image is for a machine of a CI, new for each run
+        return {'skipped': 'not needed'}
+    if not a.maps and os.environ.get('FROSTLINE_MAP_STORE', '1') == '0':   # no phone would start with them (launch.py map_flags)
+        return {'skipped': 'FROSTLINE_MAP_STORE=0'}
+    if not a.maps and MS.fresh(FC.resolve(export=False).protected, sha_file(layer / 'receipt.json')):
+        return {'skipped': 'there already'}
+    with ui.stage("Get what Apple's maps need (about 50 MB, once)", expect=30) as stg:
+        stg.note('styles and icons for the maps in your apps, from Apple; no app runs and no place is asked for')
+        argv = [sys.executable, '-B', f'{home}/stack/tools/frostline.py', '_prewarm', '--app', str(app), '--maps',
+                *(['--runtime', key] if key != DEFAULT_KEY else [])]
+        p = subprocess.run(argv, capture_output=True, text=True, env=dict(os.environ, FROSTLINE_OUTPUT='json'), check=False)
+        try:
+            out: dict[str, Any] = json.loads(p.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            out = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+        if out.get('ok'):
+            stg.ok(f"{_hb(out['bytes'])} in {_ht(out['seconds'])}")
+        else:
+            stg.warn(f"{str(out.get('message') or 'they did not come').rstrip('.')}. {MAPS_LATER}"[:450])
+    return out
+
+
 def first_starts_beside(a: argparse.Namespace, ui: 'UI', only: str | None = None) -> dict[str, dict[str, Any]]:
     """The one-time work of a new kit for each runtime beside the default (or for ONLY), as prewarm() does it for the default: one start of its own
     Settings. MEASURED 12-23 with iOS 27.2: the next `up --runtime` is ready in 13 s, not in 74, and each one after it in 13 s, not in 20: only a
@@ -3010,6 +3043,7 @@ def main(argv=None):
     ap.add_argument('--prewarm-variant', default='', help=argparse.SUPPRESS)
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
+    ap.add_argument('--maps', action='store_true', help="get what Apple's maps need for every app on this machine anew (about 50 MB); setup does it once by itself")
     ap.add_argument('--refresh-custody', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--xctest-platform', help='your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform '
                     '(or that platform\'s Developer folder); only frostline test needs it')
@@ -3094,6 +3128,13 @@ def main(argv=None):
                 ui.mark('ok' if res['pinned'] else 'warn'), res['image'], _hb(res['bytes']), res['sha256'][:12],
                 '' if res['pinned'] else ', NOT the kit pin: --import-image refuses it', _ht(res['seconds'])))
             return 0
+        if a.maps:
+            key, _ = select(a)
+            if not (layer_dir(cache, key) / 'receipt.json').is_file():
+                raise SetupError('set iOS up first: frostline setup')
+            res = first_maps(a, ui, key)
+            ui.result(res, f"{ui.mark('ok')} The maps in your apps start with them from now on." if res.get('ok') else f"{ui.mark('warn')} {MAPS_LATER}")
+            return 0 if res.get('ok') else 1
         if a.refresh_custody:
             res = refresh_base_layer_custody()
             ui.result(res, '%s Base-layer custody: %s.' % (ui.mark('ok'), res.get('state') or res.get('custody') or res.get('skipped')))
@@ -3198,6 +3239,8 @@ def main(argv=None):
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(layer_dir(cache, key)))   # canon4.24 (lab 3 v52)
         if not beside and (res['prewarm'].get('up') or {}).get('ok', True) and (others := first_starts_beside(a, ui)):
             res['prewarm_beside'] = others   # an update: each runtime that somebody set up beside the default is made ready with it
+        if not partial and (res['prewarm'].get('up') or {}).get('ok', True):
+            res['maps'] = first_maps(a, ui, key)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
         prewarmed: dict[str, Any] = res['prewarm'] or {}

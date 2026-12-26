@@ -70,6 +70,8 @@ Flags
                           again at each start until an app without saved data was started
   --log FILE              write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)
   --derive                only (re)build the launch inputs from the installed runtime
+  --maps                  get what Apple's maps need for every app on this machine anew (about 50
+                          MB); setup does it once by itself
   --xctest-platform PATH  your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its
                           iPhoneSimulator.platform (or that platform's Developer folder); only
                           frostline test needs it

@@ -14731,6 +14731,64 @@ def _phone_of_this_kit(limit_s: float) -> str | None:
         time.sleep(1)
 
 
+MAP_FILL_S = 75   # how long a phone without an app may take for the maps, after it is up. MEASURED: 5 s
+
+
+def _map_fill(app: str, runtime: str | None, timeout: float) -> dict[str, Any]:
+    """`_prewarm --maps`: the maps that every phone of this machine starts with (frostline_map_store.py), from a phone on which no app runs:
+    a standby on the kit's own device, that nobody claims and that goes at the end. APP gives it its screen only and is not started."""
+    import frostline_map_store as MS
+    me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', LS_DEVICE]
+    env, t = _cache_worker_env(FROSTLINE_MAP_FILL='1'), time.monotonic()
+    lock = os.open(LS_LOCK, os.O_RDWR | os.O_CREAT, 0o644)   # the device's other job
+    try:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() - t > timeout:
+                    return {'ok': False, 'error': 'busy', 'message': 'an app is being registered for its first start; try again when it is done'}
+                time.sleep(1)
+        return _map_fill_once(MS, me, env, app, runtime, timeout, t)
+    finally:
+        os.close(lock)
+
+
+def _map_fill_once(MS: ModuleType, me: list[str], env: dict[str, str], app: str, runtime: str | None, timeout: float, t: float) -> dict[str, Any]:  # noqa: N803, PLR0913
+    import frostline_runs as FRU
+    # a name that install.sh's KIT_JOBS knows, so an update ends this phone and does not take it for a person's
+    name = 'prewarm-%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), hashlib.sha256(b'maps').hexdigest()[:6])
+    up = _prewarm_up(me, '--standby', '--name', name, '--app', app, '--minutes', '10', '--timeout', str(timeout),
+                     *(['--runtime', runtime] if runtime else []), env=env, timeout=timeout + 60)
+    out: dict[str, Any] = {'ok': False}
+    try:
+        s = SS.read(LS_DEVICE) or {}
+        run = own_app_run(s) if up.get('ok') and s.get('id') == name else None
+        if run is None:
+            return {**out, 'message': up.get('message') or up.get('error') or 'the phone did not start', 'error': up.get('error')}
+        control, end = R / 'control' / run.name, time.monotonic() + MAP_FILL_S
+        said: dict[str, Any] = {}
+        while not said and time.monotonic() < end:
+            said = FRU.read_guest_json(control / 'map-fill.json') or {}
+            time.sleep(0.2)
+        if not said.get('ok'):
+            waited = said.get('seconds')   # the phone ends by itself when nothing at all came (run.py map_fill)
+            return {**out, 'message': "Apple's maps did not come within %d s%s" % (
+                waited or MAP_FILL_S, ' (is this machine online?)' if waited else ': no answer from the phone')}
+        if (came := FRU.open_guest_dir(control / 'geo-cache' / 'GeoServices')) is None:
+            return {**out, 'message': "Apple's maps did not come: the phone has no folder of them"}
+        try:
+            return {'ok': True, **MS.publish(came, CFG.protected, said['runtime']), 'seconds': round(time.monotonic() - t, 1)}
+        except (MS.NotWhole, OSError) as e:
+            return {**out, 'message': "Apple's maps did not come whole: %s" % e}
+        finally:
+            os.close(came)
+    finally:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            subprocess.run(down_own(me, name, 'prewarm: its own phone for the maps'), capture_output=True, text=True, env=env, timeout=180, check=False)
+
+
 def cmd_prewarm(a):
     """canon4.12 (lab 4 L4-0060, B16): do every first-on-state job before a user's first `up`. One ordinary launch per app
     to its first screen, then down: on a new state root that is the base-layer fingerprint and custody record, the runtime
@@ -14738,6 +14796,8 @@ def cmd_prewarm(a):
     and its readahead record. A launch whose record shows neither custody in use nor a fresh custody record is repeated
     (at most 3 launches per app). Nothing is trusted that a launch would not itself have recorded; every check still runs
     on a miss."""
+    if getattr(a, 'maps', False):
+        return _map_fill(str(Path(a.app[0]).resolve()), a.runtime, a.timeout)
     cur = read_session()
     if cur and cur.get('state') not in ('ended', 'failed') and supervisor_alive(cur):
         raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SS.key(DEVICE), cur)),
