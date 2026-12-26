@@ -1626,10 +1626,14 @@ def _control_stopping(cancelled):
         raise Fail('no-session', 'the device control server is stopping; nothing was sent')
 
 
-def _nothing_took_it(n) -> Fail:
-    """iohid_touch_injector.m answered plan N with no-window: nothing of it was sent, no window on the screen could take it"""
-    return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
-                next='frostline look   (what is on the screen); frostline status')
+def _nothing_took_it(status: str | None, n: int) -> Fail | None:
+    """why nothing of plan N was sent, from the injector's answer (iohid_touch_injector.m); None when it was sent"""
+    if status == 'no-window':   # nothing on the screen could take it
+        return Fail('device-failed', 'nothing took the input: the window it was for is not on the screen', plan=n,
+                    next='frostline look   (what is on the screen); frostline status')
+    if status == 'finger-down':   # a UI test's finger was down all the while
+        return Fail('busy', 'nothing took the input: a UI test holds its finger on the screen', plan=n, next='try again')
+    return None
 
 
 def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=None, deadline=None, cancelled=None):
@@ -1686,9 +1690,10 @@ def _send_plan(s, steps, timeout, retry, sensitive, held=None, *, pinned_frames=
             if pinned_frames is not None and not (type(value.get('status')) is str and 0 < len(value['status']) <= 64):
                 raise Fail('device-failed', 'the injector result for plan %d has no usable status' % n, plan=n)
             prune_mailbox(fr, 'plan', n, ident)
-            if value.get('status') == 'done' or attempt == 2 or not retry:
-                if value.get('status') == 'no-window' and retry:   # without: the caller sends a text in pieces and says how much arrived
-                    raise _nothing_took_it(n)
+            if value.get('status') in ('done', 'finger-down') or attempt == 2 or not retry:   # finger-down: the phone has waited already
+                why = _nothing_took_it(value.get('status'), n) if retry else None   # without: the caller sends a text in pieces and says how much arrived
+                if why:
+                    raise why
                 return n, value
         finally:
             if sensitive:
@@ -8454,8 +8459,9 @@ class _AckPorts:
         n, r = send_plan(self.s, steps, timeout=10, retry=False, sensitive=self.sensitive)
         if self.sensitive:
             forget_files(frames(self.s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
-        if r.get('status') == 'no-window' and not self.sent:
-            raise _nothing_took_it(n)
+        why = None if self.sent else _nothing_took_it(r.get('status'), n)
+        if why:
+            raise why
         self.sent += 1
         return r.get('status') == 'done'
 
@@ -8842,8 +8848,9 @@ def type_echo(s, text, keys, before):
                 return {'ok': False, 'error': 'verify', 'check': 'echo: caret could not be restored; input not replayed',
                         'confirmed_chars': offset - 1}
         n, result = send_plan(s, plan_text_keys([key]), retry=False, sensitive=True)
-        if result.get('status') == 'no-window' and offset == 1:
-            raise _nothing_took_it(n)
+        why = _nothing_took_it(result.get('status'), n) if offset == 1 else None
+        if why:
+            raise why
         if result.get('status') != 'done':
             return {'ok': False, 'error': 'verify', 'check': 'echo: injector did not finish; input not replayed',
                     'confirmed_chars': offset - 1}
