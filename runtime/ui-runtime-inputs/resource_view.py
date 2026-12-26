@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import stat
 import types
@@ -122,6 +123,38 @@ def _symlink(q, target):
         else:
             d['new'] += 1
     os.symlink(target, q)
+
+
+# Folder links. Most links of a view are host escapes, whose text is a whole host path (72,851 of 77,818, 69,121 of
+# them .lproj folders; median 155 bytes), so by the ext4 rule above a first view spent 18 s of its 51 s on them (MEASURED, 4
+# processors, 64 MB journal; the same links with short texts: 0.6 s). They lead into few folders (2,390), so each such folder is
+# one link of its own, FOLDERS/<number>, and an escape is '../../../.d/<number>/<name>'. Only the spelling is shorter: the record
+# keeps the whole text, and after() puts it together again and checks it as before. A guest follows two links then in place of one,
+# and a start pays for that at each of them (MEASURED: +0.16 s of 7.3 s with every escape short), so an escape that every start
+# reads keeps its whole text: the languages a bundle falls back to, and all that is no language. A link that is no escape keeps its
+# text too: the paths of images run through those, and the guest resolves a path without an absolute link in one step (D349).
+FOLDERS = '.d'
+ALWAYS_READ = frozenset(('en.lproj', 'Base.lproj', 'English.lproj'))
+_THROUGH_FOLDER = re.compile(r'((?:\.\./)*)(' + re.escape(FOLDERS) + r'/[0-9]+)/([^/]+)', re.DOTALL)
+
+
+def _through_folder(relative, text):
+    """(folder link, name) when the view link `relative` with `text` leads through a folder link of its own view, else None"""
+    m = _THROUGH_FOLDER.fullmatch(text)
+    return (m.group(2), m.group(3)) if m and m.group(1) == '../' * relative.count('/') else None
+
+
+def whole_texts(links):
+    """every link of a view {relative: text} with its whole text and without the folder links: equal for two views that say the
+    same, also when one of them was built before there were folder links"""
+    out = {}
+    for relative, text in links.items():
+        if not relative.startswith(FOLDERS + '/'):
+            through = _through_folder(relative, text)
+            out[relative] = links[through[0]] + '/' + through[1] if through and through[0] in links else text
+    return out
+
+
 _textinputui_spec = importlib.util.spec_from_file_location('pinned_textinputui', Path(__file__).with_name('textinputui.py'))
 textinputui = importlib.util.module_from_spec(_textinputui_spec)
 _textinputui_spec.loader.exec_module(textinputui)
@@ -901,6 +934,19 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     plan = _layer_plan(base, base_layer, branches, ls_bundles) if base_layer is not None else None
     layer_links, layer_symlinks, layer_dirs, layer_hardlinks = [], [], [], []
     relative_parents = {}
+    folder_links = {}   # the text of a folder link -> its place in the view
+
+    def escape_link(q, target):
+        relative = str(q)[root_cut:]
+        folder, name = os.path.split(target)
+        if not name.endswith('.lproj') or name in ALWAYS_READ:
+            return _symlink(q, target)
+        if folder not in folder_links:
+            if not folder_links:
+                (root / FOLDERS).mkdir(mode=0o700)
+            folder_links[folder] = '%s/%d' % (FOLDERS, len(folder_links))
+            _symlink(root / folder_links[folder], folder)
+        _symlink(q, '../' * relative.count('/') + folder_links[folder] + '/' + name)
 
     def layer_node(rel, q):
         kind, target = plan['entries'][rel]
@@ -936,7 +982,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     # catalogs stay copies (+0.57 GB): behind escape links Settings drew every row icon as a missing-symbol glyph
                     # where the ext4 layer draws its placeholder (MEASURED canon4.26 fresh426s1, one A/B run each).
                     link = DARLING_HOST_ROOT + _resolved(source)
-                    _symlink(q, link)   # lab 3 v73 (L3-0380)
+                    escape_link(q, link)
                     layer_links.append({'relative': rel, 'target': link, 'source': str(source), 'resolved': _resolved(source),
                                         'escape': True, 'image_payload': True})
                     return
@@ -949,7 +995,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if not escape and q.parent in resource_sibling_dirs:   # canon4.13 P192
                 link, escape = DARLING_HOST_ROOT + _resolved(source), True
             link, escape = bundle_dir_link(q, source, kind == 'd', link, escape)   # lab 2 C62
-            _symlink(q, link)   # lab 3 v73 (L3-0380)
+            (escape_link if escape else _symlink)(q, link)   # lab 3 v73 (L3-0380)
             layer_links.append({'relative': rel, 'target': link, 'source': str(source),
                                 'resolved': _resolved(source), **({'escape': True} if escape else {})})
 
@@ -1299,7 +1345,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             # an external relative link works from a bare guest resource path.
             target, escape = sibling_link(q, p, _link_target(p, q.parent, relative_parents))   # lab 2 C14
             target, escape = bundle_dir_link(q, p, p.is_dir() and not p.is_symlink(), target, escape)   # lab 2 C62
-            _symlink(q, target)   # lab 3 v73 (L3-0380)
+            (escape_link if escape else _symlink)(q, target)   # lab 3 v73 (L3-0380)
             links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p),
                           'resolved': _resolved(p), **({'escape': True} if escape else {})})
         for name in sorted(selected):
@@ -1392,6 +1438,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
     if dangling_links:
         r.update(dangling_links=dangling_links)   # lab 3 v192
+    if folder_links:
+        r.update(folder_links=[{'relative': place, 'target': folder} for folder, place in folder_links.items()])
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
              view_root_resolved=str(root.resolve(strict=True)),
              installed_font=str(root / RELATIVE),
@@ -1429,6 +1477,22 @@ def after(r):
     assert base.is_dir() and str(base.resolve(strict=True)) == str(base), 'base runtime root moved'
     relative_parents = {}
     expected = {x['relative'] for x in r['symlinks']} | {RELATIVE}
+    folders, used = {}, set()
+    for link in r.get('folder_links', []):
+        p = root / link['relative']
+        assert p.is_symlink() and os.readlink(p) == link['target'], 'folder link changed'
+        folders[link['relative']] = link['target']
+    expected |= set(folders)
+
+    def escape_text(link):
+        """the whole text of an escape link as it is in the view now"""
+        text = os.readlink(root / link['relative'])
+        through = _through_folder(link['relative'], text)
+        if through is None:
+            return text
+        used.add(through[0])
+        return folders.get(through[0], '') + '/' + through[1]
+
     view_images = image_set([c['relative'] for c in r.get('addition_copies', [])], 'base_layer' in r)
     extra_fonts = None
     if 'extra_font_input' in r:
@@ -1500,7 +1564,7 @@ def after(r):
         for link in r['base_layer_links']:
             p = root / link['relative']
             if link.get('escape'):   # lab 2 C14: exact host escape of the resolved layer source
-                assert p.is_symlink() and os.readlink(p) == link['target'] == DARLING_HOST_ROOT + link['resolved'], 'base layer escape link changed'
+                assert p.is_symlink() and escape_text(link) == link['target'] == DARLING_HOST_ROOT + link['resolved'], 'base layer escape link changed'
                 assert _within(link['source'], str(layer_root)) and os.path.lexists(link['resolved']), 'base layer escape link source missing'
                 continue
             assert p.is_symlink() and os.readlink(p) == link['target'], 'base layer link changed'
@@ -1622,13 +1686,15 @@ def after(r):
             assert _within(link['source'], str(base)) and os.readlink(link['source']) == link['absolute_target']
             continue
         if link.get('escape'):   # lab 2 C14
-            assert p.is_symlink() and os.readlink(p) == link['target'] == DARLING_HOST_ROOT + link['resolved']
+            assert p.is_symlink() and escape_text(link) == link['target'] == DARLING_HOST_ROOT + link['resolved']
             assert _within(link['source'], str(base)) and os.path.lexists(link['resolved'])
             continue
         assert p.is_symlink() and os.readlink(p) == link['target']
         assert _resolved(p) == link['resolved']
         assert _within(link['source'], str(base))
         assert link['target'] == _link_target(link['source'], p.parent, relative_parents)
+    # each folder link is one that a checked escape goes through: none leads anywhere the escapes above do not
+    assert used == set(folders), 'folder link without an escape link'
     if glyph or tui_inventory:
         for image in r['image_copies']:
             relative = image['relative']

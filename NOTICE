@@ -68,6 +68,11 @@ Partly ported from x86sim, the rest written for this tree:
     counts libkqueue to its Darling, and these are its files, not libkqueue's.
     Each file says so at its top or beside the piece, and keeps x86Sim's own
     line about where it had it from
+  - a fork child without its parent's kqueues, series D390: the order of
+    kqueue_atfork() in libkqueue's src/common/kqueue.c (new locks, then the
+    kqueues forgotten and not freed, before the child closes anything) is that
+    of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd14.
+    GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
