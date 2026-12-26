@@ -32,6 +32,14 @@ class AfterDownTests(unittest.TestCase):
     """go-port-lifecycle round 8 and L5: what follows a clean stop's answer runs in the detached job, never on the stop's path. It reads next to
     nothing, because the next phone often starts at that moment: the pass over the records is the core's to start later (tidyUp)"""
 
+    def setUp(self) -> None:
+        import frostline_core as core
+
+        # it reads the ended phone's record: this machine's own, if it has one (test_own_apps_after_down has the cases)
+        p = mock.patch.object(core, "_own_apps_after_down", return_value=None)
+        p.start()
+        self.addCleanup(p.stop)
+
     def _run(self, kick: object) -> dict:
         import frostline_core as core
 

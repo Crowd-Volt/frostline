@@ -392,6 +392,7 @@ class OwnLocalhost(unittest.TestCase):
         "frostline_commands/lifecycle.py _warm_launch": "ours",
         "frostline_core.py cmd_cache_build": "ours",
         "frostline_core.py _ls_prep_once": "ours",
+        "frostline_core.py _own_apps_make": "ours",
         "frostline_core.py _prewarm_up": "ours",
         "frostline_core.py once": "ours",
         "frostline_core.py _run_up": "ours",

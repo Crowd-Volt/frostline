@@ -3238,10 +3238,10 @@ def _too_new_here(app: str | Path) -> str | None:
         info = plistlib.loads((Path(app) / 'Info.plist').read_bytes())
         here = json.loads((R / 'machine.json').read_text())['generation']['runtime_version']
         needs = str(info.get('MinimumOSVersion') or '0')
-        newer = [int(x) for x in needs.split('.')] > [int(x) for x in here.split('.')]
+        newer, than = (([int(x) for x in v.split('.')] + [0, 0])[:3] for v in (needs, here))   # a part that is left out is a zero
     except (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException):
         return None   # nothing to compare: the start itself says what is wrong
-    return needs if newer else None
+    return needs if newer > than else None
 
 
 def _is_added_app(app):
@@ -3773,16 +3773,24 @@ def _pool_slot_why():   # root 12-13: a refill never takes the box's last device
             st.get('held', 0) + 2 > st.get('slots', 4096) or st.get('box_held', 0) + 2 > st.get('box_slots', 4096) else None)
 
 
-def _pool_store_why(s: dict[str, Any]) -> str | None:
-    """a standby starts lsd from the kept LaunchServices store and never makes one (run.py --standby-claim), so a refill asks whether the phone
-    before it (S) started from a kept one or left one. A phone whose record names no store says nothing: None"""
+def _own_apps_kept(key: str) -> bool:
+    return (Path(FC.protected_dir(CFG, 'lsd-store')) / key / 'complete.json').is_file()
+
+
+def _own_apps_missing(s: dict[str, Any]) -> str | None:
+    """the key of the list of iOS's own apps (lsd's system store) that phone S made for itself and that is still not kept. None: it started
+    from a kept one, somebody kept one since, or its record names none"""
     import frostline_runs as FRU
     app_run = s.get('app_run') or own_app_run(s)
     store = ((FRU.read_guest_json(Path(app_run) / 'result.json') if app_run else None) or {}).get('lsd_system_store')
     key = store.get('key') if isinstance(store, dict) else None
-    if not isinstance(key, str) or not re.fullmatch('[0-9a-f]{24}', key) or (Path(FC.protected_dir(CFG, 'lsd-store')) / key / 'complete.json').is_file():
-        return None
-    return "the list of iOS's own apps is not kept here yet, and a standby cannot make it"
+    return key if isinstance(key, str) and re.fullmatch('[0-9a-f]{24}', key) and not _own_apps_kept(key) else None
+
+
+def _pool_store_why(s: dict[str, Any]) -> str | None:
+    """a standby starts lsd from the kept LaunchServices store and never makes one (run.py --standby-claim), so a refill asks whether the phone
+    before it (S) started from a kept one or left one"""
+    return "the list of iOS's own apps is not kept here yet, and a standby cannot make it" if _own_apps_missing(s) else None
 
 
 def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, uncached: bool = False):
@@ -14947,7 +14955,8 @@ def _cache_unasked() -> dict[str, Any] | None:
 def _after_down():
     """go-port-lifecycle L5: what follows a clean foreground stop outside a developer overlay, started by the core after the stop's
     answer as a detached job (`frostline _cache-kick --after-down`, ports.RuntimeJobs; its output goes to bgjobs.log): an
-    order-record pass that left apps pending is due again (lab 4 L4-0122). Not the records' retention pass: the next phone often starts at this
+    order-record pass that left apps pending is due again (lab 4 L4-0122), and the list of
+    iOS's own apps is made if the phone could not keep it (_own_apps_after_down). Not the records' retention pass: the next phone often starts at this
     moment, so the core starts that one later (Stopper.tidyUp). Advisory: it answers what it did and never fails."""
     try:
         kick = _cache_reorder_kick()
@@ -14957,7 +14966,13 @@ def _after_down():
     if kick:
         out['order_records'] = kick
     if not _bg_busy() and (nxt := _bg_yield_to_build()):   # onboarding-3: the build a device paused, queued for this down
-        out['shared_cache'] = nxt
+        out['shared_cache'] = nxt   # its own start of Settings makes the list of iOS's own apps too, and there is one lock for both
+    else:
+        try:
+            if made := _own_apps_after_down():
+                out['own_apps'] = made
+        except Exception as error:   # noqa: BLE001 - advisory
+            out['own_apps'] = {'error': repr(error)[:200]}
     return out
 
 
@@ -15026,7 +15041,7 @@ def cmd_cache_build(a):
         rows = _bg_reorder(me, {k: v for k, v in env.items() if k != 'FROSTLINE_DYLD_CACHE_GENERATE'}, key) if key and done and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
         if rows is not None:
             rec = _bg_record(); rec.update(reorder=rows, reorder_pending=_reorder_pending(rows)); _bg_write(rec)
-        out = {'ok': True, 'ls_prep': done, 'reorder': rows, 'restale': None if BG_WANT.exists() else _bg_restale_drain(me, env)}
+        out = {'ok': True, 'own_apps': _own_apps_note(), 'ls_prep': done, 'reorder': rows, 'restale': None if BG_WANT.exists() else _bg_restale_drain(me, env)}
         os.close(fd)   # canon4.24: the lock goes before a queued build starts
         out['yielded_to_build'] = _bg_yield_to_build()
         return out
@@ -16195,6 +16210,10 @@ def _bg_ls_drain(env):
     """canon4.19: every queued LaunchServices prep, on device bgcache (BG_LOCK is held by the caller)"""
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE]
     env = dict(env); env.pop('FROSTLINE_DYLD_CACHE_GENERATE', None)
+    if not _ls_pending():   # else the first of them makes the list by its own start, without saved data
+        _bg_holder_write('own-apps')   # it registers no app: an `up` does not wait for it, and ends it (_ls_prep_wait, _bg_stop_recording)
+        _own_apps_make(me, env)
+        _bg_holder_write('ls')
     done = []
     while True:
         rows = _ls_pending()
@@ -16212,6 +16231,92 @@ def _bg_ls_drain(env):
     if done:
         rec = _bg_record(); rec['ls_prep'] = (rec.get('ls_prep') or [])[-8:] + done; _bg_write(rec)
     return done
+
+
+OWN_APPS = AGENT_ROOT / 'own-apps.json'   # the list of iOS's own apps that is wanted: {store, runtime, app, kit, due, tries, said}
+OWN_APPS_TRIES = 2       # starts of one iOS that kept none, per kit; then the person's own starts make it as before
+OWN_APPS_WAIT_S = 15     # after the `down`: who starts the next phone at once is not disturbed
+OWN_APPS_ROOM_GB = 1.1   # as a standby (frostline_warm_pool.STANDBY_COST_GB)
+
+
+def _own_apps_note() -> dict[str, Any]:
+    try:
+        d = json.loads(OWN_APPS.read_text())
+        return d if {'store', 'runtime', 'app'} <= set(d) and isinstance(d.get('tries'), dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _own_apps_write(row: dict[str, Any]) -> None:
+    AGENT_ROOT.mkdir(parents=True, exist_ok=True)
+    tmp = OWN_APPS.with_name('own-apps.json.%d' % os.getpid())
+    tmp.write_text(json.dumps(row) + '\n')
+    os.replace(tmp, OWN_APPS)
+
+
+def _own_apps_after_down() -> dict[str, Any] | None:
+    """A start without a kept list of iOS's own apps makes one, 20 s of its time, and keeps it only when no saved app data came into its home
+    (run.py lsd_system_store_start: the next phones of this account trust the list). So where every app has saved data, each start paid for it
+    again: other accounts after an update, an update without its first start. This `down` asks the background worker for one start without saved data."""
+    s = read_session() or {}
+    if not INSTALLED or DEVICE in (BG_DEVICE, LS_DEVICE) or s.get('state') not in ('ended', 'failed') or not (key := _own_apps_missing(s)):
+        return None
+    runtime = next((t[len('runtime.'):] for t in (s.get('variant') or '').split('+') if t.startswith('runtime.')), None)
+    app = H.runtime_layer(CFG, runtime)
+    app = app and app / 'RuntimeRoot/Applications/Preferences.app'
+    if not app or not (app / 'Info.plist').is_file():
+        return {'skipped': 'no Settings of this iOS'}
+    was, kit = _own_apps_note(), Path(os.path.realpath(CFG.home)).name
+    tries = was['tries'] if was.get('kit') == kit else {}
+    if tries.get(runtime or '', 0) >= OWN_APPS_TRIES:   # by iOS, not by the key: a guest can write the record that names it
+        return {'skipped': 'its last quiet starts kept none'}
+    _own_apps_write({'store': key, 'runtime': runtime, 'app': str(app), 'kit': kit, 'due': True, 'tries': tries,
+                     'asked': s.get('ended') or time.time()})   # when the phone was gone: this job begins later than an `up` typed right after the `down`
+    return _cache_spawn(app, '', why="the list of iOS's own apps", ls_only=True)   # a job that runs already makes the list by its own start
+
+
+def _phone_started_since(t: float) -> bool:
+    return any(x.get('device') not in (BG_DEVICE, LS_DEVICE) and not _free_standby(x)
+               and max(x.get('t_up') or 0, (x.get('standby') or {}).get('claimed_at') or 0) >= t for x in stored_sessions().values())
+
+
+def _own_apps_make(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
+    """the list _own_apps_after_down asked for: one start of iOS's own Settings without saved data, on the worker's device. A person's phone goes
+    first: one that starts before it calls it off, one that starts during it ends it (_bg_stop_recording). Neither is a try; the next `down` asks again"""
+    want = _own_apps_note()
+    if not want.get('due'):
+        return None
+    t0, said = time.time(), 'kept meanwhile'
+    asked = min(want.get('asked') or t0, t0)   # the `down`: this worker needs a moment to begin, and `down` then `up` in one line does not wait
+    if not _own_apps_kept(want['store']):
+        while not (called := _phone_started_since(asked)) and time.time() - t0 < OWN_APPS_WAIT_S:
+            time.sleep(1)
+        room, facts = _pool_memory(OWN_APPS_ROOM_GB)
+        said = 'a phone started' if called else None if room else facts['why']
+    if said is None:
+        name = 'prewarm-%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), want['store'][:6])   # install.sh KIT_JOBS: an update ends it
+        out, _, _, _ = _bg_launch([*me, *_UP_STEP], env, 520, stdin=_up_request(
+            '--ephemeral', '--name', name, '--app', want['app'], '--minutes', '10', '--timeout', '400', '--ui-timeout', '400', '--cpus', _bg_cpus(),
+            *(['--runtime', want['runtime']] if want['runtime'] else [])))
+        try:
+            up = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            up = {}
+
+        def ended() -> bool:   # by that `up` (it ends this start before it writes a record of its own), or by an update
+            s = SS.read(BG_DEVICE) or {}
+            return s.get('id') == name and bool(s.get('stop_by'))
+        until = time.time() + (120 if up.get('ok') else 0)   # Settings shows before lsd's list is saved
+        while not (kept := _own_apps_kept(want['store'])) and not ended() and time.time() < until:
+            time.sleep(1)
+        called = bool(up.get('stopped_by')) or ended()
+        _bg_launch(down_own(me, name, "the list of iOS's own apps: its own launch"), env, 180)
+        said = 'kept' if kept else 'ended' if called else up.get('message') or 'its start kept none'
+        if not kept and not called:
+            want['tries'][want['runtime'] or ''] = want['tries'].get(want['runtime'] or '', 0) + 1
+    row = dict(want, due=False, said=str(said)[:300], seconds=round(time.time() - t0, 1), at=round(time.time()))
+    _own_apps_write(row)
+    return row
 
 
 def _ls_prep_once(app, me, env):
