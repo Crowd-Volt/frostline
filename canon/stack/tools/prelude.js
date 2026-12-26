@@ -162,8 +162,9 @@ function failureText(reply) {
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text = then(text, "Unmet: " + reply.first_unmet);
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
     if (labels && labels.length && !text.includes("Screen shows: ")) text = then(text, "Screen shows: " + labels.slice(0, 8).map(String).join(" | "));
-    if (typeof reply.next === "string" && reply.next) text = then(text, "Next: " + reply.next);
-    return text.slice(0, 1500);
+    if (typeof reply.next !== "string" || !reply.next) return text.slice(0, 1500);
+    const next = "Next: " + reply.next;   // whole, whatever stands before it: half a command is worse than none
+    return then(text.slice(0, 1498 - next.length), next);
 }
 
 function usageFailure(path, reply) {

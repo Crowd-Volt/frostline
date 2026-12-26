@@ -542,7 +542,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         merged: list[dict[str, Any]] = []
         calls: list[Any] = []
 
-        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any], expect: object = None) -> None:
             merged.append(dict(kw))
             s.update(kw)
 
@@ -571,7 +571,7 @@ class UnitMemoryKillEndsTheSession(unittest.TestCase):
         merged: list[dict[str, Any]] = []
         calls: list[Any] = []
 
-        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any]) -> None:
+        def merge(sid: str, s: dict[str, Any], kw: dict[str, Any], expect: object = None) -> None:
             merged.append(dict(kw))
             s.update(kw)
         proc = mock.Mock()
@@ -738,7 +738,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names', 'view_tree_flags'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'tree_grant', 'staged_call', 'flag_value', 'private_dir', 'shut_own_dir', 'show_entry', 'resident_worker_path', 'child_env_to_file', 'ksm_plan', 'launch_names', 'view_tree_flags', 'held_store'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER', 'DEVICE_SLICE', 'VIEW_TREES'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -749,10 +749,12 @@ class LaunchExecStopPost(unittest.TestCase):
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
             'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache', 'launch_prefix': launch_prefix,
             'importlib': importlib, 'launch_stable_view_key': launch_stable_view_key,
-            'FC': types.SimpleNamespace(store_trust=lambda: types.SimpleNamespace(active=lambda: personal)),
+            'FC': types.SimpleNamespace(store_trust=lambda: types.SimpleNamespace(active=lambda: personal), own_localhost=lambda tokens: self.own),
         }
         exec(compile(ast.Module(body=keep, type_ignores=[]), str(self.LAUNCH_PY), 'exec'), ns)
         return ns
+
+    own = False   # frostline_config.own_localhost's answer
 
     def _run_installed_launch(self, fl_home, fl_state, *, stable: bool = False, personal: bool = False):
         fl_state.mkdir(parents=True, exist_ok=True)
@@ -792,6 +794,48 @@ class LaunchExecStopPost(unittest.TestCase):
         sd_cmds = [c for c in captured if c and c[0] == 'systemd-run']
         self.assertEqual(len(sd_cmds), 1, captured)
         return sd_cmds[0], ns
+
+    def test_a_launch_puts_its_folders_of_an_earlier_kit_right(self) -> None:
+        """STATE/protected/views as 0.2.0 made it in a new state folder beside a store with the account's shared caches: 0755"""
+        def folders(state: Path, mode: int) -> list[Path]:
+            made = [state / 'protected' / n for n in ('views', 'dyld')]
+            for d in made:
+                (d / ('a' * 64)).mkdir(parents=True)
+                d.chmod(mode)
+            return made
+
+        for mode, starts in ((0o755, True), (0o700, True), (0o775, False), (0o707, False)):
+            with self.subTest(oct(mode)), tempfile.TemporaryDirectory() as tmp:
+                views, dyld = folders(Path(tmp) / 'state', mode)
+                if starts:
+                    self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+                    self.assertEqual([d.stat().st_mode & 0o7777 for d in (views, dyld)], [0o700, 0o700])
+                    continue
+                with self.assertRaisesRegex(SystemExit, 'views folder .* must be a directory of this user with mode 0700'):
+                    self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+                self.assertEqual(views.stat().st_mode & 0o7777, mode, 'somebody else could have written to it')
+        with tempfile.TemporaryDirectory() as tmp:   # a link, and a folder of another account
+            views, _dyld = folders(Path(tmp) / 'state', 0o755)
+            elsewhere = Path(tmp) / 'elsewhere'
+            views.rename(elsewhere)
+            views.symlink_to(elsewhere)
+            with self.assertRaisesRegex(SystemExit, 'views folder'):
+                self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+            self.assertEqual(elsewhere.stat().st_mode & 0o7777, 0o755)
+            views.unlink()
+            elsewhere.rename(views)
+            shut = self._launch_ns(Path(tmp) / 'kit', Path(tmp) / 'state', None)['shut_own_dir']
+            with mock.patch.object(os, 'getuid', return_value=os.getuid() + 1):
+                shut(views)
+            self.assertEqual(views.stat().st_mode & 0o7777, 0o755)
+
+    def test_the_tree_is_told_whether_its_device_has_a_localhost_of_its_own(self) -> None:
+        for own in (False, True):
+            with self.subTest(own=own), tempfile.TemporaryDirectory() as tmp, mock.patch.object(self, 'own', own):
+                cmd, _ = self._run_installed_launch(Path(tmp) / 'kit', Path(tmp) / 'state')
+                tree = cmd.index('tree')
+                self.assertEqual(cmd[tree + 1] == '--own-localhost', own)
+                self.assertEqual(cmd.count('--own-localhost'), int(own))
 
     def test_the_supervise_carries_the_trees_own_entries_and_the_service_takes_them(self) -> None:
         """each device tree shows only shared content and these (frostline_nsd parse_grant reads the grant exactly as written)"""
@@ -1017,8 +1061,9 @@ class LaunchExecStopPost(unittest.TestCase):
             stable_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
             launcher = str(root / 'kit/stack/tools/frostline_launch.py')
             args = cmd.index('--', cmd.index(launcher)) + 1   # what `supervise` hands frostline_tree.py host
-            self.assertEqual(cmd[args:args + 4],
-                             [str(state), str(state / 'dn-12345678/p'), stable_key, str(root / 'kit/stack/tools/frostline_launch.py')])
+            # `-`: this launch names no saved data, so its supervisor mounts no caches (launch.py held_store)
+            self.assertEqual(cmd[args:args + 5],
+                             [str(state), str(state / 'dn-12345678/p'), stable_key, '-', str(root / 'kit/stack/tools/frostline_launch.py')])
 
     def test_launch_in_the_launchers_namespace_has_no_sudo_and_no_new_privs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

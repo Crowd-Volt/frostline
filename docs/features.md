@@ -50,11 +50,15 @@ frostline up MyApp --dev
 frostline relaunch --app ./MyApp.app
 ```
 
-**Choose the device.** iPhone 17 is the default. There is no iPad.
+`up` never swaps the app on a device that is up. When that device runs an older build than the one you just made, the answer says so and
+names the command that starts the new one.
+
+**Choose the device.** iPhone 17 is the default. `ipad-a16` is an iPad: [what it does and does not do](compatibility.md#ipad).
 
 ```sh
 frostline device types
 frostline up MyApp --device-type iphone-17-pro-max
+frostline up MyApp --device-type ipad-a16
 ```
 
 In release 0.2.0 only the default type could save a picture (`look --out`), and the larger ones refused a tap right of x 402 or
@@ -288,13 +292,15 @@ frostline --device two up MyApp
 
 A snapshot does not go over data that is already there: run `frostline state clear MyApp` first.
 
-**Fork a running device.** The new device starts with the app data of the first one, as it is now.
+**Fork a running device.** The new device starts with the app data of the first one, as it is now, and with the same build of the
+app, whatever was added under its name since.
 
 ```sh
 frostline fork two
 ```
 
-It copies data, not memory: the app starts again on its first screen.
+It copies data, not memory: the app starts again on its first screen. The new device has the type of the first one, so the fork of an
+iPad is an iPad.
 
 **Go back to a state of a flow run.** Each `takeScreenshot` step names a state. After a run, you can open the app at one of
 them: Frostline replays the steps up to it. `test flow` prints the run's id.
@@ -302,6 +308,11 @@ them: Frostline replays the steps up to it. `test flow` prints the run's id.
 ```sh
 frostline up --state RUN:Compose
 ```
+
+If you built and added the app again since the run, the new build starts, and the answer says that it is not the build of the run.
+If another app has the same folder name by now, the run's own app starts, and the answer says that too.
+A phone started with `--dev` that still runs an older build gets the new one when the flow begins with `launchApp`. Any other phone stays as
+it is, and the answer names the command that starts the new build.
 
 Limits: a snapshot holds the app's data and keychain items, so treat it like a password. `state save` refuses a device that got
 photos from `device media add`.
@@ -463,6 +474,9 @@ frostline report --out /tmp    # one file to attach to a bug report
 
 `report` writes a file and sends nothing. Read it before you share it: it can hold pictures of your app.
 
+When an app ends right at its start, the run also keeps the screen as the app left it, `last-picture.png`. `up` and `autopsy` name it.
+It stays in the run's folder and goes when the run goes; `report` does not take it.
+
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 
 ```sh
@@ -500,5 +514,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
+No two apps side by side on the iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

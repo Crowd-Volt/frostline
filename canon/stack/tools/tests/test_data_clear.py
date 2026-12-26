@@ -3,6 +3,7 @@
 container another installed app on the device also uses is kept (warned) unless --force. Frostline keeps each app's saved
 data in <state>/appdata/<device>/<bundle id>/home (its /Users/runner home), so this tests app_data_clear on that layout."""
 import ast
+import contextlib
 import os
 import shutil
 import stat
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -21,7 +23,7 @@ def _load(names):
     fns = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]
     consts = [n for n in tree.body if isinstance(n, ast.Assign)
               and any(isinstance(t, ast.Name) and t.id in ('KEYCHAIN_REL', 'SYSTEM_GROUP_CONTAINER') for t in n.targets)]
-    ns = {'os': os, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path, 'stat': stat,
+    ns = {'os': os, 'contextlib': contextlib, 'json': __import__('json'), 'time': __import__('time'), 'shutil': shutil, 'Path': Path, 'stat': stat,
           'OA': __import__('frostline_openat')}   # on the path _scratch puts the tools on
     exec(compile(ast.Module(body=fns + consts, type_ignores=[]), 'frostline.py', 'exec'), ns)
     return ns
@@ -84,6 +86,25 @@ class DataClearTest(unittest.TestCase):
         self.assertEqual(out['keychain'], 'removed')
         self.assertFalse((home / 'Library/Keychains').exists())
 
+    def test_a_phone_in_use_keeps_the_caches_it_uses_where_they_lie(self) -> None:
+        """relaunch --clear-state on a running phone: its trustd has the list open in the store, so that very folder stays, at its place"""
+        for keychain in (True, False):
+            store = self.d / f'appdata/default/com.example.{keychain}'
+            home = _seed_home(store)
+            (store / 'geo-cache/trustd').mkdir(parents=True)
+            with open(store / 'geo-cache/trustd/valid.sqlite3', 'w+') as trustd:
+                trustd.write('list')
+                trustd.flush()
+                out = self.ns['app_data_clear'](store, keychain=keychain, in_use=True)
+                self.assertTrue(out['cleared'])
+                now = os.stat(store / 'geo-cache/trustd/valid.sqlite3')
+                self.assertEqual((now.st_ino, now.st_nlink), (os.fstat(trustd.fileno()).st_ino, 1))
+            self.assertEqual((home / 'Library/Keychains').exists(), not keychain)
+            self.assertFalse((home / 'Documents').exists())
+            self.assertEqual(sorted(p.name for p in store.iterdir()), ['geo-cache'] if keychain else ['geo-cache', 'home'])
+            self.assertTrue(self.ns['app_data_clear'](store)['cleared'])   # and without a phone it goes with the rest
+            self.assertFalse(store.exists())
+
     def test_clear_with_keychain_removes_everything(self):
         store = self.d / 'appdata/default/com.example.app'
         _seed_home(store, groups=['group.com.example.shared'])
@@ -106,6 +127,72 @@ class DataClearTest(unittest.TestCase):
                 self.assertTrue(self.ns['app_data_clear'](store, keychain=keychain)['cleared'])
                 self.assertFalse((store / 'geo-cache').exists())
                 self.assertEqual((other / 'geo-cache/trustd/valid.sqlite3').read_text(), 'valid')
+
+    def test_a_clear_takes_what_the_app_closed_or_nested_very_deep(self) -> None:
+        """a phone writes its caches in the store itself: a folder of mode 000 there, or folders nested deeper than Python goes, leave
+        nothing behind, and nothing a link names is touched"""
+        store, outside = self.d / 'appdata/default/com.example.app', self.d / 'outside'
+        outside.mkdir()
+        (outside / 'file').write_text('mine')
+        _seed_home(store)
+        kept = store / 'geo-cache/trustd'
+        (kept / 'closed/more').mkdir(parents=True)
+        (kept / 'closed/more/list').write_text('list')
+        (kept / 'link').symlink_to(outside)
+        (kept / 'closed/link').symlink_to(outside / 'file')
+        at = os.open(kept, os.O_RDONLY)
+        for _ in range(1200):
+            os.mkdir('d', dir_fd=at)
+            at, above = os.open('d', os.O_RDONLY, dir_fd=at), at
+            os.close(above)
+        os.fchmod(at, 0)
+        os.close(at)
+        for part in ('closed/more', 'closed', '.'):
+            (kept / part).chmod(0)
+        self.assertTrue(self.ns['app_data_clear'](store)['cleared'])
+        self.assertEqual([p.name for p in store.parent.iterdir() if p.name.startswith('.') and not p.name.endswith('.lock')], [])
+        self.assertFalse(store.exists())
+        self.assertEqual((outside / 'file').read_text(), 'mine')
+
+    def test_an_emptied_folder_keeps_what_cannot_go_and_ends_in_time(self) -> None:
+        import frostline_openat as openat
+        top = self.d / 'top'
+        for k in range(3):
+            (top / f'a/{k}/b').mkdir(parents=True)
+            (top / f'a/{k}/b/file').write_text('12345')
+        fd = os.open(top, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        self.assertEqual((openat.empty_folder(fd, seconds=-1), os.listdir(top)), (0, ['a']))
+        rmdir = os.rmdir
+        with mock.patch.object(openat.os, 'rmdir', side_effect=lambda name, **at: rmdir(name, **at) if name != 'a' else os.stat('gone')):
+            self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (15, ['a']))
+        self.assertEqual((openat.empty_folder(fd), os.listdir(top)), (0, []))
+
+    def test_a_gentle_removal_waits_and_goes_in_the_order_of_the_disk(self) -> None:
+        import frostline_openat as openat
+        top = self.d / 'top'
+        top.mkdir()
+        for k in range(200):
+            (top / f'{k * 7919 % 1000:03}').write_text('')
+        lie = sorted((p.stat().st_ino, p.name) for p in top.iterdir())
+        now, gone, waited, unlink = [0.0], [], [], os.unlink
+
+        def slow(name: str, **at: int) -> None:   # a file takes 10 ms
+            now[0] += 0.01
+            gone.append(name)
+            unlink(name, **at)
+
+        def sleep(seconds: float) -> None:
+            waited.append(round(seconds, 3))
+            now[0] += seconds
+        fd = os.open(top, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(openat.os, 'unlink', slow), mock.patch.object(openat.time, 'sleep', sleep), \
+                mock.patch.object(openat.time, 'monotonic', lambda: now[0]):
+            openat.empty_folder(fd, rest=9)
+        self.assertEqual((gone, os.listdir(top)), ([name for _, name in lie], []))
+        self.assertAlmostEqual(sum(waited), 2.0 * 9, delta=0.5)   # 200 files of 10 ms
+        self.assertLessEqual(max(waited), 0.31)
 
     def test_no_saved_data(self):
         out = self.ns['app_data_clear'](self.d / 'appdata/default/com.missing')
@@ -219,7 +306,7 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
                 write_session=lambda cur, fields=None, expect=None: True,
                 RELAUNCH_DEFAULT_RESET=set(),
                 _clear_keychain=lambda a: True,
-                app_data_clear=lambda p, **k: events.append(('clear', str(p))) or {'cleared': True},
+                app_data_clear=lambda p, **k: events.append(('clear', str(p), k['in_use'])) or {'cleared': True},
                 claim_shown=lambda d, p: [('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')]
                 if d is None and str(p) == store else [('wrong', str(d))],
                 show_to_tree=lambda sess, shown: events.append(('show', sess['prefix'], *shown)),
@@ -230,7 +317,7 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
             with self.assertRaises(Asked):
                 relaunch(host, s, SimpleNamespace(clear_state=True, app=None), Path(tmp), Path(tmp), run)
         self.assertEqual(events, [
-            ('clear', store),
+            ('clear', store, True),
             ('show', '/st/dn-0123abcd/p', ('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')),
             ('request', 'frostline-relaunch-2.req'),
         ])

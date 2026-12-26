@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "abort",
    "severity": "fatal",
-   "summary": "app fatal error: 2026-11-30 app[12:3] Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[X foo]: unrecognized selector'",
+   "summary": "app fatal error: \"2026-11-30 app[12:3] Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[X foo]: unrecognized selector'\"",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -92,7 +92,7 @@
   "next": "frostline logs --run last --native --tail 40"
  },
  "human": [
-  "Autopsy run-001 [abort / app]: app fatal error: 2026-11-30 app[12:3] Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[X foo]: unrecognized selector'",
+  "Autopsy run-001 [abort / app]: app fatal error: \"2026-11-30 app[12:3] Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: '-[X foo]: unrecognized selector'\"",
   "  Anomalies 0 total (0 shown): none",
   "  Suspect   app (medium): Fault originated in application code or an uncaught app exception.",
   "  Next      Inspect the top application stack frame / exception reason and reproduce with native logs. [stderr.log:1]",

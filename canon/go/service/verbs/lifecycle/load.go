@@ -52,9 +52,12 @@ func (r *Reads) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 
 // loadLine is the readout as doctor's row says it.
 func loadLine(r *load.Readout) string {
-	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee; psi cpu some %.0f (knee %.0f); busy %.2f; %.1f GiB available, %.1f GiB headroom over the reserve",
-		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
+	line := fmt.Sprintf("%d active, %d idle, %d paused, %d background; demand %.2f of %.2f cores at the knee of %.4g CPUs; psi cpu some %.0f (knee %.0f); busy %.2f; %.1f GiB available, %.1f GiB headroom over the reserve",
+		r.ActiveN, r.IdleN, r.PausedN, r.BackgroundN, r.DemandCores, r.KneeCores, r.Host.Usable(), r.Host.CPUSome, load.KneePSISome, r.Host.Busy,
 		gibOf(r.Host.MemAvailable), gibOf(r.MemHeadroom))
+	if r.Host.CPUsWhy != "" {
+		line += "; " + r.Host.CPUsWhy
+	}
 	if r.ActiveN > 0 {
 		line += fmt.Sprintf("; %d of %d active devices priced from their app's own figures, the rest from the prior", r.ModelledN, r.ActiveN)
 	}

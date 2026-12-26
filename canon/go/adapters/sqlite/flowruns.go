@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -51,6 +52,26 @@ func (s *Store) PutFlowRun(ctx context.Context, id ports.FlowRunID, doc, tree []
 		}
 		return nil
 	})
+}
+
+// FlowRunDocs is every kept run's document, newest first, without their folders.
+func (s *Store) FlowRunDocs(ctx context.Context) (docs []json.RawMessage, err error) {
+	rows, err := s.reads().QueryContext(ctx, `SELECT doc FROM flow_runs ORDER BY created DESC, id`)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: flow runs: %w", err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var doc string
+		if err = rows.Scan(&doc); err != nil {
+			return nil, fmt.Errorf("sqlite: flow runs: %w", err)
+		}
+		docs = append(docs, json.RawMessage(doc))
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: flow runs: %w", err)
+	}
+	return docs, nil
 }
 
 // FlowRun returns a flow run's document and its flow's folder; found is false when the table does not hold it.

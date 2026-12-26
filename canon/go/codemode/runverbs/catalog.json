@@ -285,6 +285,8 @@
     "--status-bar-time",
     "--auto-allow-alerts",
     "--app-logs",
+    "--own-localhost",
+    "--machine-localhost",
     "--instant-navigation",
     "--keychain",
     "--keep-keychain",
@@ -426,6 +428,7 @@
     "--keep": "W",
     "--name": "W",
     "--no-warm": "F",
+    "--own-localhost": "F",
     "--replace": "F"
    },
    "min_pos": 1,
@@ -1433,6 +1436,7 @@
   "up": {
    "admin_flags": {
     "--from": "W",
+    "--machine-localhost": "F",
     "--take-over-data": "F",
     "--variant": "W"
    },
@@ -1460,6 +1464,7 @@
     "--name": "W",
     "--no-recipe": "F",
     "--no-wait": "F",
+    "--own-localhost": "F",
     "--paused": "F",
     "--posture": "W",
     "--profile": "W",

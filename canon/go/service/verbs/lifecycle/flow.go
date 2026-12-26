@@ -1,7 +1,9 @@
 package lifecycleverbs
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +40,8 @@ type Flow struct {
 	Budget Budget
 	// Kept keeps each run's flow for `up --state RUN:STATE` (nil: no run is kept).
 	Kept ports.FlowRunStore
+	// Record reads a session's record, which names the build a kept run ran on (nil: the run does not know it).
+	Record func(ctx context.Context, key string) (doc []byte, found bool, err error)
 	// Now is the clock (nil: time.Now).
 	Now func() time.Time
 }
@@ -108,6 +112,9 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	runCtx, stop := context.WithTimeout(ctx, flowWallTime)
 	defer stop()
 	ran, err := h.Runs.Run(runCtx, step)
+	if run != nil {
+		run.Build = h.ranOn(ctx, run.Device)
+	}
 	if run != nil && (!ran.Started || held == nil || !keepFlowRun(ctx, h.Kept, run, held.tar)) {
 		run = nil
 	}
@@ -197,6 +204,19 @@ func (h *Flow) folder(c *service.Request, args *schema.TestFlowArgs, size int64)
 		return nil, nil, nil, "--until: " + err.Error()
 	}
 	return copier(cut), plan, held, ""
+}
+
+// ranOn is the build that device runs, by its record.
+func (h *Flow) ranOn(ctx context.Context, device string) ownBuild {
+	var rec struct {
+		App ownBuild `json:"app"`
+	}
+	if h.Record != nil {
+		if raw, found, err := h.Record(ctx, cmp.Or(device, soloKey)); err != nil || !found || json.Unmarshal(raw, &rec) != nil {
+			return ownBuild{}
+		}
+	}
+	return rec.App
 }
 
 func (h *Flow) now() time.Time {

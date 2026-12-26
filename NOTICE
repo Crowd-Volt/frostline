@@ -68,11 +68,29 @@ Partly ported from x86sim, the rest written for this tree:
     counts libkqueue to its Darling, and these are its files, not libkqueue's.
     Each file says so at its top or beside the piece, and keeps x86Sim's own
     line about where it had it from
+  - a fork child without its parent's kqueues, series D390: the order of
+    kqueue_atfork() in libkqueue's src/common/kqueue.c (new locks, then the
+    kqueues forgotten and not freed, before the child closes anything) is that
+    of kqueue_atfork_child_reset() in x86sim/darling-libkqueue 3727dd14.
+    GPL-3.0, Copyright (C) 2025-2026 the x86Sim authors
+  - the limit of open files that a program sets, series D392: the design (the
+    two numbers kept in the process, Linux's limit only raised, the calls that
+    open a descriptor held to them) is that of emulation/src/xnu_syscall/bsd/
+    helper/misc/nofile_limit.c in x86sim/darling-xnu e9880da3. The code is
+    written for this tree. GPL-3.0, Copyright (C) 2026 Lubos Dolezel
+  - a program's memory figures, series D393: which lines of /proc/PID/status
+    are its own memory and which is not, and that swap stands for XNU's
+    compressor, are as in src/process.cpp of x86sim/darlingserver 3bf1af9c.
+    The code is written for this tree. GPL-3.0, Copyright (C) 2025-2026 the
+    x86Sim authors
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue
     PR #3 (merge 51d25081, by vintoware) and PR #5 (merge 7e2aae31, by
     designgears)
+  - libkqueue registrations of one process or signal kept apart by udata,
+    series D376: the order of the keys in src/common/knote.c follows
+    x86sim/darling-libkqueue 3727dd14
 The motion sensors apps read (runtime/linux-ui-observer/motion_sim.m and
 fl_motion_sample.h) are ported from x86sim's host/simmotion/simmotion.m
 at commit 629d26c87fa292bdafedea2974c3fece9ad1e837 (GPL-3.0-or-later).
@@ -90,6 +108,11 @@ contrast measure and its test for labels that are no words from x86sim's
 tools/launcher/core/src/axaudit.rs at commit
 7398534a18c2c2dbb6ebda16486d00df643e5f1c (GPL-3.0-or-later). The rules in
 rules.go beside it follow that file's rules.
+
+The capability answers of the iPad (canon/stack/devices/ipad-a16.json) are
+taken from x86sim's cli/lib/devicetype-ipad15,7.json and
+cli/lib/devicetypes-a64.json at commit
+7398534a18c2c2dbb6ebda16486d00df643e5f1c (GPL-3.0-or-later).
 
 Changes Frostline makes to third-party code stay under the licence of the
 file they change. See LICENSES.md section 1 and THIRD-PARTY-NOTICES.

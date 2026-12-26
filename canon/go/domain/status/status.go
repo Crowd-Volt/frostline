@@ -65,6 +65,7 @@ type Session struct {
 	SupervisorT *float64                   `json:"supervisor_t"`
 	TUp         *float64                   `json:"t_up"`
 	ReadyAt     *float64                   `json:"ready_at"`
+	ControlDue  *bool                      `json:"control_due"` // a control server is to come (true) or never came (false); nil: an older kit's record
 	BoundEnd    *float64                   `json:"bound_end"`
 	Variant     *string                    `json:"variant"`
 	Unit        *string                    `json:"unit"` // the launch unit the supervisor recorded: its controller's stop record
@@ -86,6 +87,7 @@ type Session struct {
 	FailureNext json.RawMessage            `json:"failure_next"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
+	ControlWhy  json.RawMessage            `json:"control_why"`
 	ReadyReason json.RawMessage            `json:"ready_reason"`
 	ReadyWaitMS json.RawMessage            `json:"ready_wait_ms"`
 	Label       json.RawMessage            `json:"label"`
@@ -203,6 +205,14 @@ func nonEmpty(p *string) string {
 	return *p
 }
 
+// NamedDeviceType is the device type that a launch of this variant was given (--device-type), "" for one that named none.
+func NamedDeviceType(variant string) string {
+	if m := deviceTypeRE.FindStringSubmatch(variant); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
 // SessionDeviceType is frostline_devices.read_run_device on the host-owned record only ({variant, device_type}, as the
 // resident status route passes it): no result.json and no display.present, which the guest can write.
 func SessionDeviceType(s *Session, profiles []Profile) DeviceType {
@@ -213,10 +223,7 @@ func SessionDeviceType(s *Session, profiles []Profile) DeviceType {
 	if dt != nil {
 		pts, found = validPoints(dt.Points)
 	}
-	var vID string
-	if m := deviceTypeRE.FindStringSubmatch(variant); m != nil {
-		vID = m[1]
-	}
+	vID := NamedDeviceType(variant)
 	var vProf *Profile
 	if vID != "" {
 		if p, ok := resolveType(vID, profiles); ok {
@@ -317,10 +324,23 @@ func ended(state string) bool { return state == "ended" || state == "failed" }
 
 // Liveness is what the host knows about the session's supervisor (hostfacts.SupervisorLiveness builds it, with no /proc read).
 type Liveness struct {
-	BootID string // the running kernel's boot id ("" when unreadable)
+	// Serving is closed while the supervisor's control server, which answers look and tap, serves; nil for a core that holds no
+	// channel to that supervisor, which says nothing against a phone's being ready.
+	Serving <-chan struct{}
+	BootID  string // the running kernel's boot id ("" when unreadable)
 	// Runs: the recorded pid is the task the recorded pidfs inode names, and it has not exited (events.Runs). A pidfs inode
 	// stays the same through an execve, so a supervisor parking as the Go worker is alive (#1778), and a reused pid is not it.
 	Runs bool
+}
+
+// serves says that the supervisor's control server serves now, as far as the core knows.
+func (l Liveness) serves() bool {
+	select {
+	case <-l.Serving:
+		return true
+	default:
+		return false
+	}
 }
 
 // Supervisor is what a session record says of its supervisor: the fields the liveness rule reads.
@@ -436,6 +456,9 @@ func EffectiveState(s *Session, l Liveness, alive bool, now float64) Effective {
 			e.Recorded = "failed"
 		}
 	}
+	if alive && e.Recorded == "ready" && s.AnswersSoon(l, now) {
+		e.Recorded = "first-ui"
+	}
 	e.Shown = e.Recorded
 	if !alive && !ended(e.Recorded) {
 		e.Shown = "orphaned"
@@ -445,6 +468,20 @@ func EffectiveState(s *Session, l Liveness, alive bool, now float64) Effective {
 		e.Failure = &f
 	}
 	return e
+}
+
+// ControlGraceS is how long after ready a control server may still be on its way. MEASURED on an arm64 Linux machine with 4
+// processors: 0.30 to 0.93 s.
+const ControlGraceS = 15.0
+
+// Unanswered says that nothing answers look and tap on a phone whose record promises a server that does.
+func (s *Session) Unanswered(l Liveness) bool {
+	return s.ControlDue != nil && !l.serves() && (l.Serving != nil || !*s.ControlDue)
+}
+
+// AnswersSoon says that the app stands and the server that answers look and tap is still on its way: not ready yet.
+func (s *Session) AnswersSoon(l Liveness, now float64) bool {
+	return s.Unanswered(l) && *s.ControlDue && s.ReadyAt != nil && now-*s.ReadyAt < ControlGraceS
 }
 
 // truthy is Python truthiness for a JSON value.

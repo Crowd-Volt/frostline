@@ -76,6 +76,10 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 - **Some Bevy 3D scenes** do not draw: the app and its UI run, the lit scene needs shader features that are missing.
 - **SceneKit and RealityKit 3D:** metallic surfaces in SceneKit scenes draw black (no environment reflection), and
   RealityKit models (RealityView, ARView) may not draw: their material shaders need features that are missing.
+- **An app that makes an `MPSGraphDevice` ends** with `*** -[__NSArrayM insertObject:atIndex:]: object cannot be nil` in
+  `-[MPSGraphDeviceDescriptor initWithMPSGraphDevice:]`: the framework adds an architecture that the simulator's Metal does not name.
+  Apple's simulator on a Mac ends the app in the same place
+  ([1](https://github.com/pytorch/executorch/issues/11655), [2](https://github.com/pytorch/executorch/issues/14832)), so Frostline leaves it.
 - **The camera shows a still scene** (a picture, a QR code or a test pattern), not a video or a webcam. Turn it on
   before the app opens its camera screen: a screen that was already open (for example one Expo Go reopens at launch)
   sees the camera the next time the app opens it.
@@ -172,7 +176,9 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   raise it: pressure alone (your devices' demand under the knee) makes an `up` wait at most 60 s, then it starts with a
   one-line warning naming the pressure; it never refuses. It counts only while at least 80 % of the CPUs are in use (in a
   container with a CPU limit: of that limit), or while your devices themselves wait for CPU as much: a build held back by its own
-  CPU limit beside idle CPUs holds no device. If the core does not answer, `up` waits and asks again, then
+  CPU limit beside idle CPUs holds no device. The CPUs it counts with are those your devices may use: the machine's, the set they
+  may run on, or a CPU limit above them (a container's `--cpus`, a `CPUQuota`), whichever is the least; the `load` row of
+  `frostline doctor` names the number and the limit behind it. If the core does not answer, `up` waits and asks again, then
   falls back to the box's own memory check. Earlier kits count devices instead (1.5 per CPU; 4.38.35 and earlier, 1).
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).

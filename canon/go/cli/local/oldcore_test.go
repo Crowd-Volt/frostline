@@ -129,7 +129,7 @@ func TestAKeyMeetsACoreThatDoesNotKnowIt(t *testing.T) {
 				return tc.how(call)
 			})
 			var stderr bytes.Buffer
-			_, err := local.Client{Socket: socket, Switch: lock}.Call(ctx, &wire.Call{V: wire.Version, ID: "test", Verb: wire.VerbName(tc.verb), Cwd: "/", Args: json.RawMessage(tc.args), Device: "mine",
+			_, err := (&local.Client{Socket: socket, Switch: lock}).Call(ctx, &wire.Call{V: wire.Version, ID: "test", Verb: wire.VerbName(tc.verb), Cwd: "/", Args: json.RawMessage(tc.args), Device: "mine",
 				Reply: wire.ReplyText, Output: wire.OutputJSON, DeviceKey: tc.key}, nil, local.Streams{Stdin: strings.NewReader("some words"), Stderr: &stderr}, nil, nil)
 			if (err != nil) != (tc.says != "") || err != nil && !strings.Contains(err.Error(), tc.says) || errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("%v, want %q", err, tc.says)

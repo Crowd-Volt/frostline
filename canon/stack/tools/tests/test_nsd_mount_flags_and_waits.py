@@ -752,6 +752,14 @@ class Walks(unittest.TestCase):
             ran[1:], [["umount", "/state/dn-00000001/p/runtime-resources"]]
         )
 
+    def test_a_held_cache_made_for_an_asker_that_hung_up_is_undone(self) -> None:
+        """It is one launch's own: left behind, the phone's folder could not be taken down"""
+        got, ran, _ = self.mount_as(
+            hang_up=True, argv=["hold", "trustd", "dev1/com.a", "dn-00000001"]
+        )
+        self.assertEqual(got, "gone")
+        self.assertEqual(ran[1:], [["umount", "/state/x"], ["umount", "/state/y"]])
+
     def test_a_mount_whose_asker_waits_is_answered_and_kept(self) -> None:
         got, ran, read = self.mount_as(hang_up=False)
         self.assertIsNone(got)  # op_mount sent the reply itself
@@ -1175,6 +1183,43 @@ class Walks(unittest.TestCase):
         ):
             got = N.prepare_as_account(UID, os.getgid(), "user", str(self.state), [])
         self.assertEqual(got, str(self.state))
+
+    def test_each_folder_on_the_way_to_a_mount_point_is_the_accounts_alone(
+        self,
+    ) -> None:
+        """A state folder that is gone while the store still has the account's shared caches: the launcher refuses a views folder that others
+        can enter (launch.py private_dir), so no device would start."""
+        key = "ab" * 32
+        rels = ["cache", f"protected/views/{key}", f"protected/dyld/{key}"]
+        for rel in rels:
+            (self.store / rel).mkdir(parents=True, exist_ok=True)
+        parts = [(rel, str(self.store / rel)) for rel in rels]
+        state = self.state / "frostline"
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        with mock.patch.object(N, "become"):
+            for again in (False, True):
+                got = N.prepare_as_account(UID, os.getgid(), "user", str(state), parts)
+                self.assertEqual(got, str(state))
+                modes = {
+                    str(p.relative_to(state)): oct(p.stat().st_mode & 0o7777)
+                    for p in sorted(state.rglob("*"))
+                }
+                self.assertEqual(
+                    modes,
+                    dict.fromkeys(
+                        ["protected", "protected/views", "protected/dyld", *rels],
+                        "0o700",
+                    ),
+                    again,
+                )
+        (state / "cache").rmdir()
+        (state / "cache").write_text("a file in the way")
+        with (
+            mock.patch.object(N, "become"),
+            self.assertRaisesRegex(N.Refused, "cache"),
+        ):
+            N.prepare_as_account(UID, os.getgid(), "user", str(state), parts)
 
     def test_a_stalled_prepare_is_refused(self) -> None:
         with mock.patch.object(N, "become", side_effect=lambda *a, **k: time.sleep(60)):

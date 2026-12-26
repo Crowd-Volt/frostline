@@ -95,8 +95,9 @@ type Relay struct {
 	conns   map[net.Conn]struct{}
 	link    atomic.Pointer[link]
 	resolve func(ctx context.Context, network, host string) ([]netip.Addr, error)
-	asked   []string             // the names the device looked up and was led here by, each once, the last one last
-	refused []conditions.Refused // what it could not reach since the last request
+	machine func() ([]netip.Prefix, error) // what is this machine, for a device with a localhost of its own; nil for any other
+	asked   []string                       // the names the device looked up and was led here by, each once, the last one last
+	refused []conditions.Refused           // what it could not reach since the last request
 	counts  struct{ connections, open, down, up, packets, lost, refused, lookups atomic.Int64 }
 	mu      sync.Mutex
 }
@@ -119,6 +120,13 @@ func (r *Relay) Set(n conditions.Network, seed uint64, scale int) {
 	if n.Offline {
 		r.reset()
 	}
+}
+
+// Wall says whether the device has a localhost of its own (up --own-localhost): machine is then what it reaches nothing of, else nil.
+func (r *Relay) Wall(machine func() ([]netip.Prefix, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.machine = machine
 }
 
 // reset ends every open connection the way a lost network does.
@@ -202,8 +210,12 @@ func (r *Relay) Counts() Counts {
 // errBlocked is a host no device may reach through the relay: the cloud's metadata service.
 var errBlocked = errors.New("this host is not reachable from a device")
 
+// errMachine is a host that is this machine, for a device that has a localhost of its own.
+var errMachine = errors.New("this name leads to this machine, and the app has a localhost of its own")
+
 // dialHost reaches a host by the box's own resolver. The relay runs beside the device, not in it, so it refuses what a guard on the
-// device's own sockets would: metadata addresses, by name or by what the name resolves to.
+// device's own sockets would: metadata addresses, by name or by what the name resolves to, and this machine for a device with a localhost
+// of its own.
 func (r *Relay) dialHost(ctx context.Context, host string, port int) (net.Conn, error) {
 	if netprobe.Classify(host) == netprobe.Blocked {
 		return nil, errBlocked
@@ -212,14 +224,26 @@ func (r *Relay) dialHost(ctx context.Context, host string, port int) (net.Conn, 
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the resolver names the host itself
 	}
+	r.mu.Lock()
+	machine, here := r.machine, []netip.Prefix(nil)
+	r.mu.Unlock()
+	if machine != nil {
+		if here, err = machine(); err != nil {
+			return nil, fmt.Errorf("the addresses of this machine: %w", err)
+		}
+	}
 	err = errBlocked
 	for _, a := range addrs {
 		if blockedAddr(a) {
 			continue
 		}
+		if a = a.Unmap(); machine != nil && (a.IsLoopback() || slices.ContainsFunc(here, func(p netip.Prefix) bool { return p.Contains(a.WithZone("")) })) {
+			err = errMachine
+			continue
+		}
 		var conn net.Conn
 		dialer := net.Dialer{Timeout: dialWait / 2}
-		if conn, err = dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.Unmap().String(), strconv.Itoa(port))); err == nil {
+		if conn, err = dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(port))); err == nil {
 			return conn, nil
 		}
 	}
@@ -305,6 +329,9 @@ func (r *Relay) carry(ctx context.Context, device net.Conn, port int) {
 	if err != nil {
 		r.counts.refused.Add(1)
 		abort(device)
+		if errors.Is(err, errMachine) {
+			r.note(host, port, err.Error())
+		}
 		return
 	}
 	r.track(remote, true)
