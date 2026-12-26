@@ -27,6 +27,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/internal/teambox"
 	"frostline/ports"
@@ -74,8 +75,9 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 	if !in.OK || truthy(rec["dev_overlay"]) {
 		return
 	}
-	if s.Jobs != nil { // lab 4 L4-0122 + round 8: an order-record pass that left apps pending starts again, the retention pass runs
+	if s.Jobs != nil { // lab 4 L4-0122: an order-record pass that left apps pending starts again
 		s.StartJob(ctx, as, ports.JobAfterDown)
+		s.askTidy(as)
 	}
 	if !w.NoRefill { // lab 3 v197: the warm pool boots this device's next standby
 		if pool := s.requestRefill(ctx, as, rec, in.OK, in.PoolEpoch); pool != nil {
@@ -84,8 +86,8 @@ func (s *Stopper) tail(ctx context.Context, as ports.RunAs, w ports.StopSpec, re
 	}
 }
 
-// traceAbort is the deleted frostline_core._trace_abort: a session that started a first-touch tracer and ends with no first UI and
-// no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). "No stop file" is os.path.exists, as
+// traceAbort is the stop's part of frostline_core._trace_abort (a start that fails says it itself): a session that started a first-touch
+// tracer and ends with no first UI and no stop file tells the tracer to quit without a record (readahead.trace polls STOP.abort). "No stop file" is os.path.exists, as
 // the tracer reads it: a dangling link at the stop path is none (Stat follows it). The path is in the box's readahead folder
 // under a name with a random token, in the record the core wrote; only the core's own uid (and root) can create entries there, the
 // guest kept out by its sandbox, and planting a link at the stop path can then only make the abort fire. The marker itself is never made through a link: O_NOFOLLOW refuses a link at STOP.abort.
@@ -215,6 +217,9 @@ func (s *Stopper) poolDefault() map[string]any {
 		"from": fmt.Sprintf("default (MemTotal %.1f GiB >= %g GiB)", gib, warmPoolMinMemGB)}
 }
 
+// TeamBox is whether this is a box of several accounts (teambox.Is on its own records).
+func TeamBox() bool { return teambox.Is(teambox.NamespaceRecord, teambox.File) }
+
 // hostPoolFacts is frostline_core._mem_total_gb (physical memory in GiB) and frostline_config.team_box() (an unreadable
 // record says team).
 func hostPoolFacts() (float64, bool) {
@@ -223,7 +228,7 @@ func hostPoolFacts() (float64, bool) {
 	if unix.Sysinfo(&info) == nil {
 		gib = float64(info.Totalram) * float64(info.Unit) / (1 << 30)
 	}
-	return gib, teambox.Is(teambox.NamespaceRecord, teambox.File)
+	return gib, TeamBox()
 }
 
 func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
@@ -252,7 +257,7 @@ func readPoolPolicy(path string) (*string, string) {
 		return nil, dir + " is not a folder"
 	case st.Nlink == 0: // a bind follows the inode: an admin's rm -r and mkdir left the namespace the deleted folder
 		return nil, dir + " was replaced after the core's namespace was made, which still shows the old, deleted one: " +
-			"restart the core (systemctl --user restart frostline-core.service)"
+			"restart the core (" + kithome.RestartCore + ")"
 	case st.Mode&0o022 != 0:
 		return nil, fmt.Sprintf("%s is writable by group or others (mode %03o)", dir, st.Mode&0o777)
 	case st.Uid != 0 && st.Uid != uint32(os.Geteuid()): //nolint:gosec // a uid
@@ -306,6 +311,12 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	}
 	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
 		return ""
+	}
+	variant, _ := rec["variant"].(string)
+	for tok := range strings.FieldsFuncSeq(variant, func(r rune) bool { return r == '+' || r == ',' }) {
+		if strings.HasPrefix(tok, "runtime.") { // up --runtime: a standby boots the default iOS, which this app was not started on
+			return ""
+		}
 	}
 	app, _ := rec["app"].(map[string]any)
 	dir, _ := app["dir"].(string)
@@ -452,23 +463,20 @@ func (s *Stopper) warmKitID() string {
 	return hex.EncodeToString(h.Sum(nil))[:20]
 }
 
-// AfterUp implements ports.AfterLaunch: the records' retention pass, when its stamp says one is due (retentionDue). It needs no
-// device: the job runs as the caller, with the caller's environment.
-func (s *Stopper) AfterUp(ctx context.Context, as ports.RunAs) {
-	if s.Jobs != nil && retentionDue(s.State, as.Env, s.now()) {
-		s.StartJob(ctx, ports.RunAs{Env: as.Env}, ports.JobRetention)
-	}
-}
+// AfterUp implements ports.AfterLaunch: it asks for the records' retention pass, which tidyUp starts when nobody starts a phone.
+func (s *Stopper) AfterUp(_ context.Context, as ports.RunAs) { s.askTidy(as) }
 
 // orderDueMax is the latest a recording is ever noted ahead (frostline_core.REORDER_QUIET_S is 300 s); past it the clock went back.
 const orderDueMax = time.Hour
 
-// StartDue implements ports.DueStarter: it reads the noted time (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it
-// moves that time itself, by the pause the note asks for: the job would start a Python process only to do the same.
+// StartDue implements ports.DueStarter: the retention pass that was asked for (tidyUp), and the recordings whose noted time has come
+// (AGENT/bgcache.due, frostline_core.BG_DUE). While a device is up it moves that time itself, by the pause the note asks for: the job
+// would start a Python process only to do the same.
 func (s *Stopper) StartDue(ctx context.Context) {
 	if s.Jobs == nil {
 		return
 	}
+	s.tidyUp(ctx)
 	path := filepath.Join(s.agent(), "bgcache.due")
 	due := readJSON(path)
 	if due == nil || due["at"] == nil {
@@ -492,13 +500,12 @@ func (s *Stopper) StartDue(ctx context.Context) {
 	s.StartJob(ctx, ports.RunAs{}, ports.JobOrderDue)
 }
 
-// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, or a due retention pass, ports.JobRetention), one
-// at a time: while one runs, a second would find the same work (both run the retention pass), so it is skipped (the next stop or
-// launch asks again). The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
+// StartJob starts a runtime job (the one after a clean stop, ports.JobAfterDown, a due retention pass, ports.JobRetention, or a due
+// recording, ports.JobOrderDue), one at a time: while one runs, a second is skipped (false) and asked for again later. The start is a task of the core's drain (Background): a stop of the core waits for a start in flight,
 // bounded by jobStartTimeout, never for the job, and starts none once it is stopping.
-func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
+func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) bool {
 	if !s.kicking.CompareAndSwap(false, true) {
-		return
+		return false
 	}
 	start := func() {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobStartTimeout)
@@ -521,5 +528,7 @@ func (s *Stopper) StartJob(ctx context.Context, as ports.RunAs, job ports.Job) {
 		go start()
 	} else if !s.Background(start) {
 		s.kicking.Store(false)
+		return false
 	}
+	return true
 }

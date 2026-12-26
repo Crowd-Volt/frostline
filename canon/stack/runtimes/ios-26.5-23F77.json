@@ -509,7 +509,7 @@
       "kind": "image_offset",
       "offset_hint": 94208,
       "offset_hint_hex": "0x17000",
-      "source": "runtime/arm-display/screen_geometry.h:85",
+      "source": "runtime/arm-display/screen_geometry.h:92",
       "site_type": "data",
       "site_position": "interior",
       "image_sha256": "674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
@@ -585,7 +585,7 @@
       "offset_hint": 1074856,
       "offset_hint_hex": "0x1066a8",
       "pattern_hex": "f0000dca 9108994a 100000eb 78697948",
-      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr); functions 28 and 29 (the backdrop capture's downsample, chosen below scale 0.5 without asking function_supported) share the no-draw case (sw_minify.h).",
+      "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr); functions 27 to 29 (downsample) share the no-draw case; the backdrop capture takes 27 below scale 0.5 and 29 below 0.25 without asking function_supported, and never 28 (sw_minify.h).",
       "c": {
         "file": "runtime/arm-genuine-ca/sw_minify.h",
         "name": "cvmin_cases",
@@ -709,6 +709,63 @@
       "c": {
         "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
         "name": "cvcs_case",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.opacity-pair.draw",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::render_opacity_pair_filter",
+      "symbol_mangled": "__ZN2CA3OGLL26render_opacity_pair_filterERNS0_7ContextEPKNS_6Render6FilterEPNS0_7SurfaceEf",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 108,
+      "symbol_offset_hex": "0x6c",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 860316,
+      "offset_hint_hex": "0xd209c",
+      "pattern_hex": "3d8003e1 94046ab3 f9400a68 52800aa9 39004109 f9400a68 3dc003e0 4e040400",
+      "note": "the draw of the opacityPair filter: it asks for texture function 0x55, which the software renderer has no case for, and stores the amount four times as the constant (state +0x18). sw_opacity_pair.h writes over these words and the next row's.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_draw",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.opacity-pair.quads",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::render_opacity_pair_filter",
+      "symbol_mangled": "__ZN2CA3OGLL26render_opacity_pair_filterERNS0_7ContextEPKNS_6Render6FilterEPNS0_7SurfaceEf",
+      "kind": "uuid_symbol_pattern",
+      "site_position": "interior",
+      "symbol_offset": 140,
+      "symbol_offset_hex": "0x8c",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 860348,
+      "offset_hint_hex": "0xd20bc",
+      "pattern_hex": "3c818100 aa1303e0 aa1403e1 4ea81d00 94046b42",
+      "note": "the end of that draw: the constant's store, and the call of emit_filter_quads, which leaves the vertices without a colour.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_quads",
+        "const": true
+      }
+    },
+    {
+      "id": "quartzcore.filter.quads-with-colour",
+      "library": "QuartzCore.framework/QuartzCore",
+      "symbol": "CA::OGL::emit_filter_quads_color",
+      "symbol_mangled": "__ZN2CA3OGLL23emit_filter_quads_colorERNS0_7ContextEPNS0_7SurfaceEfNS0_13ExtendedColorE",
+      "kind": "uuid_symbol_pattern",
+      "uuid": "8be360dff68a37c799eeddaf3da9a99f",
+      "offset_hint": 2018352,
+      "offset_hint_hex": "0x1ecc30",
+      "pattern_hex": "d10303ff 6d0623e9 a90767fa a9085ff8 a90957f6 a90a4ff4 a90b7bfd 9102c3fd",
+      "note": "emit_filter_quads with a colour for the vertices (x2, four half floats): called in its place by sw_opacity_pair.h. Nothing is written here.",
+      "c": {
+        "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+        "name": "cvop_colour",
         "const": true
       }
     },

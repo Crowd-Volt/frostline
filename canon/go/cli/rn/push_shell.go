@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"frostline/domain/observe"
 	"frostline/internal/plist"
 )
 
@@ -155,7 +156,7 @@ func (s *shellStore) open(ctx context.Context, o *pushOptions) (*shell, string, 
 		path = kept
 	}
 	if path == "" {
-		return nil, "", pushError("no native build of %s yet: build the Release configuration for the arm64 simulator on a Mac once, then frostline rn push %s --shell PATH.app", o.name, o.name)
+		return nil, "", pushError("no native build of %s yet: build the Release configuration for the arm64 simulator on a Mac once, then frostline rn push %s --shell PATH.app", o.name, observe.ShellQuote(o.name))
 	}
 	sh, err := openShell(path)
 	if err != nil {

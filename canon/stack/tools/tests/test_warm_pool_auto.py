@@ -70,6 +70,8 @@ NAMES = {
     "_pool_should_yield",
     "_proc_start_wall",
     "_pool_slot_why",
+    "_pool_store_why",
+    "_pool_wait_gone",
     "_room_why",
     "_free_standby",  # root 12-13: a solo up beside free standbys
     "busy_if_devices",
@@ -233,8 +235,11 @@ class Box:
             CANON=self.canon,
             RECIPE=self.canon / "core.json",
             FC=SimpleNamespace(
-                _etc=lambda name: None, team_box=lambda unreadable=True: box.team
+                _etc=lambda name: None,
+                team_box=lambda unreadable=True: box.team,
+                protected_dir=lambda cfg, name: box.root / "protected" / name,
             ),
+            CFG=None,
             _arbiter_status=lambda: box.arbiter,
             read_session=lambda: box.read(),
             write_session=write_session,
@@ -709,6 +714,68 @@ class PoolUp(unittest.TestCase):
         self.assertEqual(cm.exception.extra["warm"]["path"], "warm")
         self.assertEqual(self.box.stops, [])
 
+    def test_a_standby_that_ended_with_the_claim_untaken_leaves_a_plain_start(
+        self,
+    ) -> None:
+        # MEASURED 12-23: a standby that could not start took the person's up with it (exit 8)
+        s = self.box.standby(self.ns)
+        looks = []
+
+        def ended(a: object) -> None:
+            cur = self.box.read()
+            assert cur is not None
+            cur["state"] = "failed"
+            cur["standby"]["claimed_at"] = 1.0
+            self.box.put(cur)
+            raise Fail("no-session", "the standby ended before it took this app: why")
+
+        def alive(
+            x: Record,
+        ) -> bool:  # its supervisor clears the launch away for two more looks
+            if self.box.claims or not looks and x["state"] != "failed":
+                return True
+            looks.append(x["id"])
+            return len(looks) < 3
+
+        ns = self.box.ns(
+            supervisor_alive=alive,
+            reap_leftovers=lambda x: self.box.spawned.append(x["id"]) or ([], []),
+        )
+        ns["_up_warm"] = ended
+        a = up_args()
+        self.assertIsNone(ns["_pool_up"](a))
+        self.assertEqual(a._warm["path"], "plain")
+        self.assertIn("ended before it took this app", a._warm["why"])
+        # waited for until it was gone, and never stopped as a free one
+        self.assertEqual((len(looks), self.box.spawned), (3, [s["id"]]))
+        self.assertEqual(self.box.stops, [])
+        self.assertIn("discard_s", a._warm)
+
+    def test_a_standby_that_another_up_claimed_meanwhile_is_left_alone(self) -> None:
+        self.box.standby(self.ns)
+
+        def lost(a: object) -> None:
+            cur = self.box.read()
+            assert cur is not None
+            cur["standby"]["claimed_at"], cur["state"] = 1.0, "launching"
+            self.box.put(cur)
+            raise Fail("no-session", "this device has no free standby")
+
+        ns = self.box.ns(
+            reap_leftovers=lambda x: self.box.spawned.append(x["id"]) or ([], [])
+        )
+        ns["_up_warm"] = lost
+        t0 = time.monotonic()
+        a = up_args()
+        self.assertIsNone(ns["_pool_up"](a))
+        self.assertLess(time.monotonic() - t0, 5)
+        cur = self.box.read()
+        assert cur is not None
+        self.assertEqual(
+            (cur["state"], self.box.stops, self.box.spawned), ("launching", [], [])
+        )
+        self.assertNotIn("discard_s", a._warm)
+
     def test_another_live_session_is_left_to_the_busy_check(self) -> None:
         self.box.put({"id": "app-1", "state": "ready", "app": {}})
         a = up_args()
@@ -1106,6 +1173,48 @@ class Refill(unittest.TestCase):
         self.box.arbiter = {}
         (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text("m2")
         self.assertIn("kit changed", self.ns["_pool_refill_decision"](tok)[0])
+
+    def test_no_standby_where_the_phone_before_it_left_no_list_of_ios_apps(
+        self,
+    ) -> None:
+        # a standby starts from the kept LaunchServices store and never makes one: it ended with exit 8 at every refill
+        tok = self.request()["requested"]
+        run = self.box.root / "R" / "launch" / "r" / "20261223T100000Z-abcd"
+        run.mkdir(parents=True)
+        self.box.put(
+            {"id": "app-1", "state": "ended", "app_run": str(run)}, alive=False
+        )
+        ask = lambda: self.ns["_pool_refill_decision"](tok)[0]  # noqa: E731
+        self.assertIsNone(ask())  # a phone that says nothing of a store
+        named = "0123" * 6  # as run.py names a store
+        result = run / "result.json"
+        result.write_text(
+            json.dumps(
+                {
+                    "lsd_system_store": {
+                        "source": "seed",
+                        "key": named,
+                        "kept": "not kept: saved app data was restored",
+                    }
+                }
+            )
+        )
+        self.assertIn("not kept here yet", ask())
+        kept = self.box.root / "protected" / "lsd-store" / named
+        (self.box.root / "protected" / "lsd-store" / ("f" * 24)).mkdir(parents=True)
+        (
+            self.box.root / "protected" / "lsd-store" / ("f" * 24) / "complete.json"
+        ).write_text("{}")
+        self.assertIn("not kept here yet", ask())  # another iOS's store
+        kept.mkdir()
+        self.assertIn("not kept here yet", ask())  # one that is being saved
+        (kept / "complete.json").write_text("{}")
+        self.assertIsNone(ask())
+        for bad in ("../../etc", ["x"], None, 7):  # a guest can write the record
+            result.write_text(json.dumps({"lsd_system_store": {"key": bad}}))
+            self.assertIsNone(ask(), bad)
+        result.write_text(json.dumps({"lsd_system_store": "x"}))
+        self.assertIsNone(ask())
 
     def test_memory_rule(self) -> None:
         box = Box(self)

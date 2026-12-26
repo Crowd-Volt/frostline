@@ -59,16 +59,16 @@ func TestNewNeedsTheWholeScreenFromBeforeTheInput(t *testing.T) {
 	t.Parallel()
 	const unread = "part of the app was not read: there was no time for all of it in one look"
 	cut, whole := []byte(`{"kind":"tap","salt":"s","before":{"x":1},"before_unread":"`+unread+`"}`), []byte(`{"kind":"tap","salt":"s","before":{"x":1}}`)
-	screens := []ports.Screen{screenOf(on(1, "Save", 60, 800))}
-	if got := serve(t, &fakeObserver{screens: screens, lastAction: whole}, "wait-for", `{"label":"Save","new":true,"timeout":3}`); got.code != 0 {
+	screens := []ports.Screen{screenOf(on(1, "Save it", 60, 800))}
+	if got := serve(t, &fakeObserver{screens: screens, lastAction: whole}, "wait-for", `{"label":"Save it","new":true,"timeout":3}`); got.code != 0 {
 		t.Errorf("all was read: %s", got.stdout)
 	}
-	got := serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save","new":true,"timeout":3}`)
-	if got.code == 0 || got.str("error") != "expectation" || got.str("message") != "cannot say that 'Save' is new: of the screen before the last action, "+unread ||
-		!strings.Contains(got.str("next"), `frostline wait "Save" --new --allow-unread takes it for new`) {
+	got := serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save it","new":true,"timeout":3}`)
+	if got.code == 0 || got.str("error") != "expectation" || got.str("message") != "cannot say that 'Save it' is new: of the screen before the last action, "+unread ||
+		!strings.Contains(got.str("next"), `frostline wait 'Save it' --new --allow-unread takes it for new`) {
 		t.Errorf("a part was not read: %d %s", got.code, got.stdout)
 	}
-	got = serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save","new":true,"allow_unread":true,"timeout":3}`)
+	got = serve(t, &fakeObserver{screens: screens, lastAction: cut}, "wait-for", `{"label":"Save it","new":true,"allow_unread":true,"timeout":3}`)
 	if got.code != 0 || !strings.Contains(got.str("note"), "the label may be an old one") {
 		t.Errorf("the caller accepts it: %d %s", got.code, got.stdout)
 	}

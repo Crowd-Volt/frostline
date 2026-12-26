@@ -17,6 +17,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>   /* lab 2 C18 */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
+#include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
 #if CV_HID_TOLERANT
 #include <stdio.h>
 /* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
@@ -500,10 +501,37 @@ DH_CACHE_CODE("uis.uikit-services-initialization-context", "/System/Library/Priv
 DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x46cac, 0x46cac, 32);
 @implementation ArmUISOwnedListener
 
+/* loadPinnedFramework for a framework that this iOS build has only in its library cache: the same class, method, place and first bytes,
+ * by the rows for the image's UUID */
+- (int)loadCachedFramework:(const char *)path image:(const struct fl_cached_image *)image
+                     class:(const char *)className selector:(SEL)selector
+               classMethod:(BOOL)classMethod offset:(uintptr_t)offset {
+    void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);   /* kept until exit, as below */
+    if (!handle) return ENOENT;
+    NSString *symbolName = [@"OBJC_CLASS_$_" stringByAppendingString:@(className)];
+    Class pinnedClass = (__bridge Class)dlsym(handle, symbolName.UTF8String);
+    if (!pinnedClass || objc_getClass(className) != pinnedClass) return EPROTO;
+    Method method = classMethod ? class_getClassMethod(pinnedClass, selector) : class_getInstanceMethod(pinnedClass, selector);
+    IMP implementation = method ? method_getImplementation(method) : NULL;
+    Dl_info binding = {0}, classBinding = {0};
+    if (!implementation || !dladdr((const void *)implementation, &binding) ||
+        !dladdr((__bridge const void *)pinnedClass, &classBinding) || binding.dli_fbase != classBinding.dli_fbase ||
+        fl_cached_image_at(binding.dli_fbase) != image ||
+        !fl_cached_code_same(binding.dli_fbase, offset, (const void *)implementation)) return EPROTO;   /* the place and the bytes */
+    [self record:@{@"event": @"framework-authenticated", @"requested_path": @(path), @"library_cache_build": @(image->build),
+                  @"uuid": [[NSUUID alloc] initWithUUIDBytes:image->uuid].UUIDString,
+                  @"class": @(className), @"selector": NSStringFromSelector(selector),
+                  @"implementation_offset": @((uintptr_t)implementation - (uintptr_t)binding.dli_fbase), @"live_code32_matched": @YES}];
+    return 0;
+}
+
 - (int)loadPinnedFramework:(const char *)path digest:(NSString *)expected
                     class:(const char *)className selector:(SEL)selector
                classMethod:(BOOL)classMethod offset:(uintptr_t)offset {
     if (!path || path[0] != '/' || strlen(path) > 4096) return EINVAL;
+    const struct fl_cached_image *cached = fl_cached_path(path);   /* then PATH is no file: the image is known by its UUID */
+    if (cached) return fl_cached_is(cached, expected.UTF8String)
+        ? [self loadCachedFramework:path image:cached class:className selector:selector classMethod:classMethod offset:offset] : EACCES;
     int fd = open(path, O_RDONLY);
     if (fd < 0) return errno;
     CC_SHA256_CTX hash;

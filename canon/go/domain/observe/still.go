@@ -19,7 +19,8 @@ const (
 	StatusRows = 100
 	// LoopShare is the largest share of the tiles a looping region may cover (LOOP_SHARE).
 	LoopShare = 0.12
-	// LoopHold is how long a loop must have been the only thing moving (LOOP_HOLD_S), in app seconds.
+	// LoopHold is how long a loop must have been the only thing moving, in app seconds. A tap that waits for the screen holds longer
+	// (LOOP_HOLD_S): it has to tell its own effect from a loop.
 	LoopHold = 1.0
 	// regionalShare: an unproven loop must stay in one rectangle no larger than half the content.
 	regionalShare = 0.5

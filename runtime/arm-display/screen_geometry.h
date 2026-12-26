@@ -61,6 +61,12 @@ static inline int fl_screen_geometry_valid(void) {
     const char *s = getenv("FROSTLINE_SCREEN_SAFE");
     return fl_screen_pt_w() > 0 && (!(s && *s) || t > 0 || b > 0);
 }
+/* 1 on an iPad (FROSTLINE_SCREEN_IDIOM=pad, run.py from the device profile). Unset = a phone. An iPad has no sensor housing, keeps its
+ * top inset in every orientation and lets an app stand upside down. */
+static inline int fl_screen_is_pad(void) {
+    const char *e = getenv("FROSTLINE_SCREEN_IDIOM");
+    return e && e[0] == 'p' && e[1] == 'a' && e[2] == 'd' && !e[3];
+}
 #define FL_SCREEN_PT_W (fl_screen_pt_w())
 #define FL_SCREEN_PT_H (fl_screen_pt_h())
 #ifndef FL_SCREEN_SCALE

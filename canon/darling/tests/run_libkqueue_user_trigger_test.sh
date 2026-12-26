@@ -83,6 +83,9 @@ static inline void kevent_int_to_64(const struct kevent_internal_s *src, struct 
     memcpy(dst, src, sizeof(*dst));
 }
 static inline int __close_for_kqueue(int fd) { return close(fd); }
+static inline int _own_4libkqueue(int fd) { return fd; }
+static inline int _owned_4libkqueue(int fd) { (void)fd; return 1; }
+#define O_CLOEXEC_LINUX 02000000
 STUB
 cat > "$tmp/probe.c" <<'PROBE'
 #include "user.c"

@@ -1316,7 +1316,12 @@ class Index(Box):
         d = self.record(self.lr, "f0", 2, size=1000, finished=True)
         self.record(self.lr, "f1", 3, size=1000, finished=True)
         self.passes(1)
-        (d / "more.log").write_bytes(b"x" * 5000)
+        seen = d.stat().st_ctime_ns
+        while (
+            d.stat().st_ctime_ns == seen
+        ):  # the index tells a change by it, and its clock ticks every 1 to 10 ms
+            (d / "more.log").unlink(missing_ok=True)
+            (d / "more.log").write_bytes(b"x" * 5000)
         _, again = self.passes(1) + self.passes(1)
         index = json.loads((self.root / GC.INDEX_FILE).read_text())["records"]
         self.assertEqual(
