@@ -83,6 +83,10 @@ Partly ported from x86sim, the rest written for this tree:
     compressor, are as in src/process.cpp of x86sim/darlingserver 3bf1af9c.
     The code is written for this tree. GPL-3.0, Copyright (C) 2025-2026 the
     x86Sim authors
+  - the times that utimes() and futimes() set, series D413: utimes.h, utimes.c
+    and futimes.c of the emulation are taken as they are from
+    darlinghq/darling-xnu 613705bf. GPL-3.0-or-later, Copyright (C) 2026 Lubos
+    Dolezel
   - libkqueue close() and EV_VANISHED registrations, series D372: the
     src/common/kevent.c lines that mark a registration added with EV_VANISHED
     (KNFL_REQVANISH) and two comment phrases are from x86sim/darling-libkqueue

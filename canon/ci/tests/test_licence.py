@@ -113,6 +113,24 @@ class LicenceTest(unittest.TestCase):
         self.assertEqual((REPO / 'LICENSES.md').read_text(), want,
                          "regenerate LICENSES.md: { printf '```text\\n'; cat canon/stack/legal/LICENSE; printf '```\\n'; } > LICENSES.md")
 
+    def test_every_patch_that_names_the_commit_it_came_from_is_in_the_source_offer(self) -> None:
+        """the kit's notices print SOURCE-OFFER.json's patch_sources, and nothing else in a kit says where a Darling patch came from.
+        A patch says it in its message, as OWNER/REPOSITORY COMMIT; one whose origin is ours may name a commit that it did not take."""
+        offered = {(row['patch'], row['repository'], row['commit']) for row in json.loads((LEGAL / 'SOURCE-OFFER.json').read_text())['patch_sources']}
+        named = re.compile(r'\b((?:x86sim|darlinghq)/darling[a-z-]*)[ @]([0-9a-f]{7,40})\b')
+        missing, seen = [], 0
+        for patch in sorted((REPO / 'canon/darling/series').glob('*.patch')):
+            message = patch.read_text(errors='replace').split('\n---\n', 1)[0]
+            if re.search(r'^Origin: (?:ours|Frostline)\b', message, re.M):
+                continue
+            number = patch.name.split('-')[1]
+            for repository, commit in named.findall(message):
+                seen += 1
+                if not any(d == number and r == repository and c.startswith(commit) for d, r, c in offered):
+                    missing.append('%s: %s %s' % (number, repository, commit))
+        self.assertGreater(seen, 40)
+        self.assertEqual(missing, [])
+
     def test_the_public_legal_files_hold_no_placeholder(self) -> None:
         for rel in ('NOTICE', 'LICENSE', 'LICENSES.md', 'SECURITY.md', 'CONTRIBUTING.md', 'canon/stack/legal/LICENSE.head',
                     'canon/stack/legal/SOURCE-OFFER.json', 'THIRD-PARTY-NOTICES', 'canon/stack/legal/THIRD-PARTY-NOTICES',
