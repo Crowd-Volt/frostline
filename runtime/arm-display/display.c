@@ -692,6 +692,14 @@ int linux_display_job_fail(long pid,int cooldown_s) {
  fprintf(stderr,"linux-display job-fail owner=%ld names=%d queued_destroyed=%u cooldown_s=%d\n",pid,failed,queued,cooldown_s);
  return failed;
 }
+/* how many messages wait on the names of the job whose process PID has just ended: those it never took from us */
+int linux_display_job_waiting(long pid) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire); unsigned queued=0;
+ for(int i=0;i<n;i++) if(pid>0&&(bootstrap_reserved[i].owner==pid||bootstrap_reserved[i].owner==-pid)&&!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
+  mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT; memset(&st,0,sizeof(st));
+  if(!mach_port_get_attributes(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt))queued+=st.mps_msgcount; }
+ return (int)queued;
+}
 /* lab 2 C74: callers waiting on a name the job never serves. After job <pid> died (before linux_display_job_reclaim marks its
  * names), a name the provider still holds with messages queued, that this job never checked in, counts one orphan death; at
  * ORPHAN_DEATHS_MAX the queued messages are destroyed (their reply rights die, so each waiting caller gets its error now)

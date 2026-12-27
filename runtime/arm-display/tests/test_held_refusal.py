@@ -36,8 +36,8 @@ def run_c(program):
         return subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=30).stdout.split('\n')[:-1]
 
 
-ENDS = '#include <stdio.h>\n' + defines('DAEMON_RELAUNCH_MAX', 'DAEMON_CRASH_RESET_S', 'DAEMON_LATE_CRASHES_MAX') + (
-    'struct daemon_end { int demand, loop; };\n' + function(LAUNCHER, 'static struct daemon_end daemon_end_of(')) + r'''
+ENDS = '#include <stdio.h>\n' + defines('DAEMON_RELAUNCH_MAX', 'DAEMON_CRASH_RESET_S', 'DAEMON_LATE_CRASHES_MAX', 'DAEMON_UNSERVED_MAX') + (
+    'struct daemon_end { int demand, loop; };\n' + function(LAUNCHER, 'static struct daemon_end daemon_end_of(') + function(LAUNCHER, 'static int daemon_left_it(')) + r'''
 static void run(const char *what,int crashed,long up,int on_demand,int times) {
  int crashes=0,late=0; printf("%s",what);
  for(int i=0;i<times;i++){ struct daemon_end e=daemon_end_of(crashed,up,on_demand,&crashes,&late); if(e.loop)crashes=0; printf(" %c",e.loop?'L':e.demand?'d':'r'); }
@@ -46,6 +46,7 @@ static void run(const char *what,int crashed,long up,int on_demand,int times) {
 int main(void) {
  run("clean",0,1,1,3); run("soon",1,2,1,6); run("late",1,40,1,12); run("kept",1,40,0,12);
  int crashes=0,late=0; daemon_end_of(1,2,1,&crashes,&late); daemon_end_of(1,2,1,&crashes,&late); daemon_end_of(1,40,1,&crashes,&late); printf("mixed %d %d\n",crashes,late);
+ int left=0, waits[]={1,1,1,1,1,1,0,1,0,1,1,0,1,1,1}; printf("left"); for(int i=0;i<15;i++)printf(" %d",daemon_left_it(waits[i],&left)); printf("\n");
  return 0;
 }
 '''
@@ -94,6 +95,15 @@ class Ends(unittest.TestCase):
 
     def test_a_late_crash_starts_the_count_of_quick_ones_anew(self):
         self.assertEqual(self.said['mixed'], ['1', '1'])
+
+    def test_a_job_that_leaves_its_message_is_started_three_times(self):
+        """MEASURED on iOS 26.5: managedappdistributiond ended well 1,614 times in 190 s and never took the message that started it."""
+        self.assertEqual(self.said['left'], [str(int(i in (2, 5, 14))) for i in range(15)])
+        reaper = function(LAUNCHER, 'static void *daemon_reaper(void *arg) {')
+        waiting, counted, failed = (reaper.index(x) for x in ('int left=!crashed&&!terminated&&sp->on_demand?linux_display_job_waiting((long)pid):0;',
+                                                              'if(!crashed&&daemon_left_it(left,&sp->unserved))loop=1;', 'int k=linux_display_job_fail((long)pid,cool);'))
+        self.assertTrue(reaper.index('linux_display_job_reclaim((long)pid,2000,demand);') < waiting < counted < failed)
+        self.assertLess(reaper.index('if(left)daemon_relaunch_throttle(sp);'), reaper.index('linux_display_job_demand_arm((long)pid);'), 'a second between two starts')
 
     def test_the_reaper_goes_by_it(self):
         reaper = function(LAUNCHER, 'static void *daemon_reaper(void *arg) {')

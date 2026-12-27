@@ -237,6 +237,7 @@ struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; co
                      unsigned long long instance; int live;
                      int idle_exit_s;      /* job_idle.h: a Metal daemon stopped after this long idle (0: never) */
                      int top_app;
+                     int unserved;   /* ends in a row that left the message it was started for (daemon_left_it) */
                      int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
@@ -244,6 +245,7 @@ extern int linux_display_job_reclaim(long,int,int);
 extern int linux_display_job_demand_arm(long);
 extern int linux_display_job_fail(long,int);   /* lab 2 C74 */
 extern int linux_display_job_drain_orphans(long);   /* lab 2 C74 */
+extern int linux_display_job_waiting(long);
 static long daemon_mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (long)ts.tv_sec; }
 static unsigned long long daemon_mono_ms(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (unsigned long long)ts.tv_sec*1000ULL+(unsigned long long)ts.tv_nsec/1000000ULL; }
 extern void (*linux_display_job_demand_hook)(long);
@@ -609,6 +611,15 @@ static struct daemon_end daemon_end_of(int crashed,long up_s,int on_demand,int *
  else end.loop=*crashes>=DAEMON_RELAUNCH_MAX;
  if(end.loop){ end.demand=1; *late_crashes=0; }
  return end;
+}
+#define DAEMON_UNSERVED_MAX 3
+/* A job on demand that ends well and leaves the message it was started for has nothing to say to it, and the message starts it again: MEASURED on
+ * iOS 26.5, managedappdistributiond 1,614 times in 190 s, and the app that asked waited all the while. launchd starts a job once in 10 s and lets
+ * the app wait for ever. Here it gets three starts, a second apart, and then the callers get their error (linux_display_job_fail). 1: enough. */
+static int daemon_left_it(int waiting,int *unserved) {
+ *unserved=waiting?*unserved+1:0;
+ if(*unserved<DAEMON_UNSERVED_MAX)return 0;
+ *unserved=0; return 1;
 }
 #define DAEMON_CRASH_COOLDOWN_S 10     /* lab 2 C74: after a crash loop its names answer 124 this long, then demand-start again */
 #define DAEMON_CRASH_LOOPS_MAX 3       /* lab 2 C74: after this many crash loops its names answer 124 for the rest of the launch */
@@ -1171,6 +1182,8 @@ static void *daemon_reaper(void *arg) {
   int loop=end.loop,demand=end.demand;
   if(crashed&&!loop)linux_display_job_drain_orphans((long)pid);   /* callers waiting on a name it never checked in */
   linux_display_job_reclaim((long)pid,2000,demand);
+  int left=!crashed&&!terminated&&sp->on_demand?linux_display_job_waiting((long)pid):0;
+  if(!crashed&&daemon_left_it(left,&sp->unserved))loop=1;
   if(loop) {
    sp->loops++; sp->crashes=0;
    int cool=sp->loops>=DAEMON_CRASH_LOOPS_MAX?-1:DAEMON_CRASH_COOLDOWN_S;
@@ -1183,7 +1196,8 @@ static void *daemon_reaper(void *arg) {
     fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
    else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x throttled_ms=%u\n",sp->tag,idx,np,sp->relaunches,status,throttled); }
-  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d status=%x (next message launches it)\n",sp->tag,idx,sp->relaunches,status);
+  } else { if(left)daemon_relaunch_throttle(sp);
+   sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d status=%x left=%d (next message launches it)\n",sp->tag,idx,sp->relaunches,status,left);
    linux_display_job_demand_arm((long)pid); }   /* idle first: a message already queued starts it at once */
   if(terminated)__atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);   /* lab 2 C154: idle (state 1) before the terminate returns */
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
