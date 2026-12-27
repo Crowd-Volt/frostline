@@ -22,6 +22,7 @@ probes=(
     run_getdirentries_test.sh
     run_libkqueue_dirwatch_test.sh
     run_libkqueue_copyout_test.sh
+    run_libkqueue_timer_now_test.sh
     run_libkqueue_user_trigger_test.sh
     run_libkqueue_changelist_error_test.sh
     run_libkqueue_user_enable_test.sh

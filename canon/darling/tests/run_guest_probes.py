@@ -70,6 +70,7 @@ PROBES = (
     "network_route_ninth_card",
     "file_birth",
     "file_times",
+    "timer_now",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"}),
