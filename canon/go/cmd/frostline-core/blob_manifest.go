@@ -24,7 +24,8 @@ import (
 // callerio.Snapshot visit a tree), each path once, and every directory is listed before anything under it, so the
 // manifest is a one-to-one image of the tar it assembles to. Nothing in it is trusted: the path rules are those the core's
 // archive extractor applies (appstore bundlePaths and validateLink), a file is 0644 or 0755, a directory is
-// 0755, a link is relative and resolves inside the tree, and there are no devices, owners or times to carry.
+// 0755, a link is relative and resolves inside the tree, and it carries no devices, owners or times. (A field more
+// needs a new v: parseEntry refuses what it does not know, and so does the box of an older release.)
 const (
 	manifestMaxBytes   = 16 << 20 // one manifest blob
 	manifestMaxEntries = 50_000   // callerio maxTreeEntries, INPUT_TREE_CAP
@@ -434,8 +435,8 @@ func foldPath(s string) string {
 	}, s)
 }
 
-// tarHeader is the header callerio.Snapshot writes for the same tree, so a manifest assembles to the bytes the local
-// client would have sent.
+// tarHeader is the header callerio.Snapshot writes for the same tree, without a file's date, which the manifest does not
+// have: the files get the hour of the copy (appstore dateFile).
 func tarHeader(e *manifestEntry) *tar.Header {
 	switch e.kind {
 	case manifestDir:

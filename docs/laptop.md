@@ -152,6 +152,14 @@ frostline app add MyApp.app
 frostline up MyApp
 ```
 
+An app folder that is sent this way has the date of its upload on every file. If your app shows its build date or goes by the
+dates of its files, send an archive, which keeps them:
+
+```sh
+tar czf MyApp.tar.gz MyApp.app
+frostline app add MyApp.tar.gz
+```
+
 ## What runs where
 
 - **On the box:** the devices, your apps and their data.
