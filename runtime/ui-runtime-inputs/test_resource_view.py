@@ -1223,6 +1223,22 @@ class ResourceViewTests(unittest.TestCase):
             self.assertTrue((view / other).is_symlink() or (view / PurePosixPath(other).parent).is_symlink())
             resource_view.after(record)
 
+    def test_the_feature_files_that_apple_needs_as_files_are_no_links(self):
+        """iOS reads a feature's file only when it is no link (O_NOFOLLOW). A link reads as a missing file and its features as off: the TV
+        provider service threw at every start for want of VSA.plist. Every other domain stays a link, which costs a start nothing."""
+        domain = 'System/Library/FeatureFlags/Domain/'
+        real = ('VSA', 'TCC', 'UIKit', 'Keyboards', 'TextInputUI')
+        for name in (*real, 'Photos'):
+            write(self.base / (domain + name + '.plist'), b'SYNTHETIC FEATURES ' + name.encode())
+        ours = self.work / 'SwiftUI.plist'   # a file of ours in that folder makes it a real one, as in every kit
+        write(ours, b'SYNTHETIC FEATURES SwiftUI')
+        ours_row = {'relative': domain + 'SwiftUI.plist', 'source': str(ours), 'sha256': digest(ours.read_bytes()), 'size': ours.stat().st_size}
+        record = resource_view.install(self.font, self.font_digest, self.prefix(), self.base, runtime_additions={'receipt_sha256': digest(b'SYNTHETIC'), 'resources': [ours_row]})
+        view = Path(record['view_root'])
+        for name in real:
+            self.assertTrue(stat.S_ISREG((view / (domain + name + '.plist')).lstat().st_mode), name)
+        self.assertTrue((view / (domain + 'Photos.plist')).is_symlink())
+
     def escape_view(self):
         """A view with escapes: three languages in one framework, two in another."""
         layer, base_layer, (shared, cryptex, _) = self.split_mount_store()
