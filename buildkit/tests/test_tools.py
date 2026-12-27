@@ -226,7 +226,7 @@ class ShortcutPhrases(support.Case):
 
 class Names(support.Case):
     def test_every_name_leads_somewhere_and_can_be_run(self):
-        made_by_setup, kit = {'lipo', 'install_name_tool', 'otool', 'dsymutil'}, self.kit()                  # toolchain/lib/layout.sh
+        made_by_setup, kit = {'lipo', 'otool', 'dsymutil'}, self.kit()                  # toolchain/lib/layout.sh
         self.assertGreater(len(support.names()), 10)
         for folder in (kit / 'swb/bin', kit / 'swb/script-bin'):
             for one in folder.iterdir():

@@ -21,7 +21,7 @@ layout() {
   ln -sfn ../swift/usr/lib "$kit/c-family/lib"; ln -sfn ../swift/usr/share "$kit/c-family/share"
 
   # Mach-O tools under the names a Mac gives them: in the folder of our fronts, and the four that SwiftPM asks for in a folder of their own
-  for t in install-name-tool otool; do ln -sfn "$llvm/llvm-$t" "$kit/swb/bin/${t//-/_}"; done
+  ln -sfn "$llvm/llvm-otool" "$kit/swb/bin/otool"
   ln -sfn ../../llvm23/bin/llvm-lipo "$kit/swb/bin/lipo"
   ln -sfn "$llvm/dsymutil" "$kit/swb/bin/dsymutil"
   printf '%s\n' "${SDKS_SUPPORTED[@]}" > "$kit/sdks.txt"          # the Xcode that each SDK comes in, for the apps' Info.plist

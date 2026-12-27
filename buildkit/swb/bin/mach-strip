@@ -1,10 +1,11 @@
 #!/usr/bin/env -S python3 -I -B
 """strip for swift-build on Linux, over LLVM's llvm-strip: [-D] [-x | -S] [-T] [-no_atom_info] [-o OUT] FILE...
 
-llvm-strip 18 has two faults that would spoil an app without a word:
+llvm-strip 18 has three faults that would spoil an app without a word:
   - A library that has no code of its own (a package product that only names other targets) is linked with a segment that holds nothing. llvm-strip gives it no
     size and writes the next one over the start of the file. Such a file has next to nothing to strip and stays as it is.
   - With -T it takes away Swift symbols that the table of indirect symbols still names. They get the mark "referenced dynamically" first, and stay.
+  - It can leave the names of the symbols at a place from which iOS 27 does not load the file (linkedit.py). They are moved.
 And it stops at two commands that only Apple's tools write: LC_ATOM_INFO, which is taken out before, and LC_REEXPORT_DYLIB in a file that has no debug symbols
 anyway, which is copied as it is."""
 import os
@@ -14,6 +15,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import linkedit  # noqa: E402
 
 TOOL = str(Path(__file__).resolve().parents[2] / 'llvm18/bin/llvm-strip')
 FAT = {b'\xca\xfe\xba\xbe': ('>II', 20), b'\xca\xfe\xba\xbf': ('>QQ', 32)}
@@ -95,6 +99,10 @@ def strip(path, out, flags):
             if 'unsupported load command' in done.stderr and '-S' in flags and '-T' not in flags and not any(has_debug_symbols(data, start) for start in starts):
                 return copy(path, out)
             sys.exit('strip: error: %s: %s' % (path, done.stderr.strip()))
+        try:
+            Path(made).write_bytes(linkedit.aligned(Path(made).read_bytes()))
+        except ValueError as wrong:
+            sys.exit('strip: error: %s: %s' % (path, wrong))
         shutil.copymode(path, made)
         os.replace(made, out)
 
