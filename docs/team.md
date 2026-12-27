@@ -83,9 +83,9 @@ sudo frostline team remove ana           # add --force if ana's devices are runn
 ```
 
 This ends everything that Ana runs on the box, not only the devices (it says how many processes that is before it does it), ends
-Ana's access to devices, withdraws the invites that Ana has not used, and stops Ana's logins from working. Ana's Linux account, home folder,
-apps and data stay, until you delete the account. If you add Ana to the team again, logins that have not expired work again, and the device
-limit is back at 6.
+Ana's access to devices, withdraws the invites that Ana has not used, and stops Ana's logins from working. When Ana's service is not running,
+the invites are withdrawn when you add Ana again, and the command says so. Ana's Linux account, home folder, apps and data stay, until you
+delete the account. If you add Ana to the team again, logins that have not expired work again, and the device limit is back at 6.
 
 ## What is shared and what is not
 
