@@ -1,9 +1,14 @@
 """swb/bin/mach-strip: what llvm-strip would spoil, and the commands it does not know."""
+import hashlib
 import struct
+import sys
 import unittest
 
 import support
 from support import universal
+
+sys.path.insert(0, str(support.ROOT / 'swb'))
+import linkedit  # noqa: E402
 
 PAGE = 0x4000
 
@@ -19,6 +24,69 @@ def library(text=(), stab=False):
     commands = [segment(b'__TEXT', 0, PAGE, text), segment(b'__DATA_CONST', PAGE, PAGE, (b'__objc_imageinfo',)), segment(b'__LINKEDIT', 2 * PAGE, 24),
                 struct.pack('<IIIIII', 2, 24, 2 * PAGE, 1, 2 * PAGE + 16, 8)]
     return support.macho(6, b''.join(commands), len(commands)).ljust(PAGE, b'\0') + struct.pack('<II', 0, 0x40).ljust(PAGE, b'\0') + symbol + b'\0_name\0\0'
+
+
+def loose(pointers=3, signed=False):
+    """A library as llvm-strip 18 writes it: one symbol, the numbers of POINTERS symbols with four bytes each, and right behind them the names"""
+    names, size = PAGE + 16 + 4 * pointers, 16 + 4 * pointers + 8
+    at = names + 8 + -(names + 8) % 16
+    pages = at // 4096 + (at % 4096 > 0)
+    directory = struct.pack('>9I4B', 0xfade0c02, 44 + 32 * pages, 0, 0, 44, 0, 0, pages, at, 32, 2, 0, 12).ljust(44, b'\0') + bytes(32 * pages)
+    signature = struct.pack('>5I', 0xfade0cc0, 20 + len(directory), 1, 0, 20) + directory if signed else b''
+    commands = [segment(b'__TEXT', 0, PAGE, (b'__text',)), segment(b'__LINKEDIT', PAGE, at - PAGE + len(signature) if signed else size), struct.pack('<6I', 2, 24, PAGE, 1, names, 8)]
+    commands += [struct.pack('<4I', 0x1d, 16, at, len(signature))] * signed
+    data = support.macho(6, b''.join(commands), len(commands)).ljust(PAGE, b'\0') + struct.pack('<IBBHQ', 1, 1, 0, 0, 0) + struct.pack('<I', 0) * pointers + b'\0_name\0\0'
+    return data.ljust(at, b'\0') + signature if signed else data
+
+
+class Names(support.Case):
+    """swb/linkedit.py: the names of the symbols begin at a multiple of eight afterwards, and everything else says so"""
+    def names(self, data):
+        at = 32 + 152 + 72
+        place, size = struct.unpack_from('<II', data, at + 16)
+        return place % 8, data[place:place + size], struct.unpack_from('<Q', data, 32 + 152 + 48)[0]
+
+    def test_they_move_only_when_they_must(self):
+        self.assertIs(linkedit.aligned(even := loose(pointers=4)), even)
+        made = linkedit.aligned(loose())
+        self.assertEqual((self.names(made), len(made) - len(loose())), ((0, b'\0_name\0\0', 16 + 12 + 4 + 8), 4))
+        self.assertEqual(made[PAGE:PAGE + 28], loose()[PAGE:PAGE + 28])                  # the symbols and the pointers' numbers stay
+        self.assertEqual(linkedit.aligned(b'no program'), b'no program')
+        self.assertEqual(linkedit.aligned(library()), library())
+
+    def test_the_sums_of_a_signature_are_right_afterwards(self):
+        before = loose(signed=True)
+        made = linkedit.aligned(before)
+        self.assertEqual((self.names(made)[:2], len(made)), ((0, b'\0_name\0\0'), len(before)))
+        at = struct.unpack_from('<I', made, 32 + 152 + 72 + 24 + 8)[0]
+        sums = made[at + 20 + 44:]
+        self.assertEqual([sums[number * 32:number * 32 + 32] for number in range(len(sums) // 32)], [hashlib.sha256(made[start:min(start + 4096, at)]).digest() for start in range(0, at, 4096)])
+
+    def test_each_part_of_a_universal_file(self):
+        made = linkedit.aligned(universal(loose(), loose(pointers=4), loose()))
+        self.assertEqual([self.names(made[at:at + size])[:2] for _, _, at, size in linkedit_parts(made)], [(0, b'\0_name\0\0')] * 3)
+        self.assertEqual([at % PAGE for _, _, at, _ in linkedit_parts(made)], [0, 0, 0])
+
+    def test_a_file_without_room_is_said(self):
+        with self.assertRaisesRegex(ValueError, 'no room'):
+            linkedit.aligned(loose() + b'something behind')
+
+    def test_strip_and_install_name_tool_mend_what_llvm_wrote(self):
+        tools = self.kit()
+        for front, tool, words in (('mach-strip', 'llvm-strip', ('-S',)), ('install_name_tool', 'llvm-install-name-tool', ('-id', '@rpath/Own'))):
+            said, path = self.stand_in(tools / 'llvm18/bin' / tool), self.file('Library', loose())
+            path.chmod(0o755)
+            self.run_tool(tools / 'swb/bin' / front, *words, path)
+            self.assertEqual((path.read_bytes(), path.stat().st_mode & 0o777, len(self.said(said))), (linkedit.aligned(loose()), 0o755, 1))
+        self.stand_in(tools / 'llvm18/bin/llvm-install-name-tool', 'sys.exit(3)')
+        self.run_tool(tools / 'swb/bin/install_name_tool', '-id', 'x', self.file('Library', loose()), code=3)
+        self.assertEqual(path.read_bytes(), loose())
+        for name, front in (('strip', 'mach-strip'), ('install_name_tool', 'install_name_tool')):            # what the scripts of a project ask for
+            self.assertEqual(self.run_tool(tools / 'swb/bin/xcrun', '--find', name).stdout.strip(), str(tools / 'swb/bin' / front))
+
+
+def linkedit_parts(data):
+    return [struct.unpack_from('>iiII', data, 8 + number * 20) for number in range(struct.unpack_from('>I', data, 4)[0])]
 
 
 class Strip(support.Case):

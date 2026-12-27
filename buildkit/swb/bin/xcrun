@@ -17,7 +17,8 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 FRONTS = KIT / 'swb/bin'
 # where each tool lies: our fronts first, then Swift's own, then LLVM's under the names it gives them
-LLVM = {'install_name_tool': 'llvm-install-name-tool', 'otool': 'llvm-otool', 'nm': 'llvm-nm', 'objdump': 'llvm-objdump', 'dsymutil': 'dsymutil', 'strip': 'llvm-strip', 'libtool': 'llvm-libtool-darwin'}
+OURS = {'strip': 'mach-strip'}                                  # not under its own name, since `strip` on the PATH is this machine's
+LLVM = {'otool': 'llvm-otool', 'nm': 'llvm-nm', 'objdump': 'llvm-objdump', 'dsymutil': 'dsymutil', 'libtool': 'llvm-libtool-darwin'}
 WITHOUT_SDK = set('actool ar codesign copypng dsymutil dwarfdump ibtool install_name_tool libtool lipo llvm-cov llvm-profdata momc nm objdump otool plutil ranlib size strings strip '
                   'swift-demangle xcstringstool'.split())
 QUESTIONS = ('--show-sdk-path', '--show-sdk-version', '--show-sdk-build-version', '--show-sdk-platform-path')
@@ -48,7 +49,7 @@ def tool(name, mac):
         return name
     if mac:                                                     # for this machine: whatever is on PATH, without our fronts
         return shutil.which(name, path=os.pathsep.join(one for one in os.environ.get('PATH', '').split(os.pathsep) if one and Path(one).resolve() != FRONTS))
-    for path in (FRONTS.parent / 'script-bin' / name, FRONTS / name, KIT / 'swift/usr/bin' / name, *(KIT / one / 'bin' / LLVM.get(name, name) for one in ('llvm23', 'llvm18'))):
+    for path in (FRONTS.parent / 'script-bin' / name, FRONTS / OURS.get(name, name), KIT / 'swift/usr/bin' / name, *(KIT / one / 'bin' / LLVM.get(name, name) for one in ('llvm23', 'llvm18'))):
         if os.access(path, os.X_OK):
             return str(path)
     return shutil.which(name)

@@ -178,7 +178,7 @@ class Layout(Case):
         self.assertFalse((kit / 'swb/patches').exists())
         # what comes from a download is not here, and everything else that is linked must be
         missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18|llvm23)/', os.readlink(one))]
-        self.assertEqual([name for name in missing if os.path.basename(name) not in ('lipo', 'install_name_tool', 'dsymutil')], [])
+        self.assertEqual([name for name in missing if os.path.basename(name) not in ('lipo', 'dsymutil')], [])
         for name in ('bin/flb', 'bin/bkit', 'swb/bin/actool', 'darwin-tools/libtool'):
             self.assertTrue(os.access(kit / name, os.X_OK), name)
 
