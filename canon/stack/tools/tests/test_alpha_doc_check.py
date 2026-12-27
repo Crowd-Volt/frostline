@@ -3,6 +3,7 @@ argparse (stack/kit/alpha_doc_check.py), the kit ships every doc on make_kit412.
 every relative link in the repo's own .md files resolves.
 Run: python3 -m unittest canon/stack/tools/tests/test_alpha_doc_check.py"""
 from _scratch import scratch_dir
+import ast
 import importlib.util
 import re
 import subprocess
@@ -24,6 +25,18 @@ class AlphaDocCheck(unittest.TestCase):
         rows = DC.run() + DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES)
         self.assertGreater(len(rows), 50)
         self.assertEqual([r for r in rows if not r['ok']], [])
+
+    def test_every_variant_that_a_shipped_doc_names_starts_on_an_installed_kit(self) -> None:
+        """make_kit412.py stops at a word that the kit neither records (variants.txt) nor lists as one that starts on the default entries"""
+        known = {line.split()[0] for line in (KIT / 'variants.txt').read_text().splitlines() if line.strip() and not line.startswith('#')}
+        for node in ast.parse((KIT / 'make_kit412.py').read_text()).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') == '_DOC_VARIANTS_ON_DEFAULT':
+                known |= ast.literal_eval(node.value)
+        docs, agent = DC.kit_doc_lists(KIT / 'make_kit412.py')
+        pages = [DC.CANON_DOCS / name for name in docs] + [DC.AGENT_DOCS / name for name in agent]
+        named = {token for page in pages for words in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', page.read_text()) for token in words.split('+')}
+        self.assertGreater(len(named), 5)
+        self.assertEqual(named - known, set())
 
     def test_the_laptop_team_and_react_native_pages_match_the_cli(self) -> None:
         rows = DC.run(REPO / 'docs', ('laptop.md', 'react-native.md', 'team.md'))
