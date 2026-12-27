@@ -79,7 +79,7 @@ var cmdFiles = map[string]int{
 	"cmd/frostline-core/archive_budget.go":      9786, // +101: what a take writes outside its folder (archiveUsage.beside); +24: a refusal gets the recordings one by one; +93: the app registry's usage cache (hostfacts.UsageCache) wired into the admission
 	"cmd/frostline-core/blob_assemble.go":       15742,
 	"cmd/frostline-core/blob_handler.go":        6324,
-	"cmd/frostline-core/blob_manifest.go":       15785,
+	"cmd/frostline-core/blob_manifest.go":       15935,
 	"cmd/frostline-core/blob_park.go":           8157, // +411: what keeps a parked output private (REVIEW-2101 S4)
 	"cmd/frostline-core/blob_store.go":          35723,
 	"cmd/frostline-core/device_broker_linux.go": 8245, // +15: a pinned call is refused like any field the broker does not take

@@ -18,8 +18,8 @@ import (
 // A Bundle is a directory prepared for a remote call: the manifest the box assembles the tree from, and the files it
 // names. The tree is the one Snapshot sends a local call in strict mode (home and / refused, mode-0600 files skipped),
 // with every file normalised to 0644 or 0755 and every directory to 0755, so a local call and a remote one send the
-// same tree (design W2-serve §2, REVIEW-1552-r1 L3). Nothing is copied: a file is read once to name it and again, only
-// if the box lacks it, to send it.
+// same tree (design W2-serve §2, REVIEW-1552-r1 L3) but for the files' dates: Snapshot sends them, a manifest has no
+// place for them. Nothing is copied: a file is read once to name it and again, only if the box lacks it, to send it.
 type Bundle struct {
 	root *os.Root
 	// hashed is each file as it was hashed, by manifest entry: Open sends a file only if it is still that file (os.SameFile:
