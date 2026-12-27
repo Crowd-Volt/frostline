@@ -9,6 +9,7 @@ packages are the same, SwiftPM is not asked again."""
 import concurrent.futures
 import glob
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -128,19 +129,23 @@ def by_https(env):
 COMPILED_WITH = re.compile(r' \(compiled with: \[.*\]\)$')
 IN_A_MANIFEST = re.compile(r'\S.*\.swift:\d+(:\d+)?: (error|Fatal error): ')
 WHY_NO_VERSION = re.compile(r"'|root depends on |no versions of ")
+OF_A_PACKAGE = re.compile(r' in (\S*/\S+)$')
 
 
 def reasons(said):
     """The errors in what SwiftPM SAID, one on each line, so that flb shows them all. Lines of Git's stand below an error, indented, and go with it. What is wrong with
-    a Package.swift stands below the long command that compiled it, not indented and with its place. Why versions exclude each other takes several lines, and the packages
-    that do it are named in the last ones."""
-    found = []
-    for line in said.splitlines():
+    a Package.swift stands below the long command that compiled it, not indented and with its place. Why versions exclude each other takes several
+    lines, and the packages that do it are named in the last ones. The packages of a list have a star each. A manifest that is read out of a repository
+    is /Package.swift, whoever it belongs to; the address stands at the end of what is said about it."""
+    found, lines = [], said.splitlines()
+    for number, line in enumerate(lines):
         if line.strip().startswith('error:'):
             found.append([COMPILED_WITH.sub('', line.strip().removeprefix('error:').strip())])
         elif found and IN_A_MANIFEST.match(line):
-            found.append([line.strip(), None])
-        elif found and (line[:1] in ' \t' or WHY_NO_VERSION.match(line)) and line.strip():
+            rest = itertools.takewhile(lambda one: not one.strip().startswith('error:') and not IN_A_MANIFEST.match(one), lines[number + 1:])
+            whose = [one[1] for one in map(OF_A_PACKAGE.search, rest) if one] if line.startswith('/Package') else []
+            found.append([line.strip() + (' (in %s)' % whose[-1] if whose else ''), None])
+        elif found and (line[:1] in ' \t' or line.startswith('* ') or WHY_NO_VERSION.match(line)) and line.strip():
             found[-1].append(line.strip())
         elif found:
             found[-1].append(None)                                # what comes after another line belongs to something else
