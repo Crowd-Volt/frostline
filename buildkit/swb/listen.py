@@ -11,7 +11,13 @@ ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS
 
 
 class Fail(Exception):
-    pass
+    said, log = '', None                        # of a build that stopped: its errors as a person read them, and the file with all it said
+
+    def more(self, text):
+        """The same failure with TEXT below it"""
+        new = Fail('%s\n%s' % (self, text))
+        new.said, new.log = self.said, self.log
+        return new
 
 
 def say(text):
@@ -123,7 +129,7 @@ class Listener:
 
 def run(command, log, env=None):
     """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; those about what a .dSYM leaves out are only counted. Raises when it fails."""
-    listener, shown, errors, left_out, last = Listener(), set(), 0, 0, []
+    listener, shown, errors, left_out, last = Listener(), {}, 0, 0, []
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
                              errors='replace', start_new_session=True)
     try:
@@ -133,7 +139,7 @@ def run(command, log, env=None):
                 last = last if line.startswith('{') or line.strip().isdigit() else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)
                 if said and said[1] not in shown:
-                    shown.add(said[1])
+                    shown[said[1]] = said[0]
                     if not said[0] and NOT_IN_DSYM.match(said[1]):
                         left_out += 1
                         continue
@@ -152,4 +158,6 @@ def run(command, log, env=None):
     if code:
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)
-        raise Fail('the build failed. %sAll it said: %s' % (ELSEWHERE + ' ' if listener.missing else '', log))
+        failure = Fail('the build failed. %sAll it said: %s' % (ELSEWHERE + ' ' if listener.missing else '', log))
+        failure.said, failure.log = '\n'.join([text for text, error in shown.items() if error] or last), Path(log)
+        raise failure

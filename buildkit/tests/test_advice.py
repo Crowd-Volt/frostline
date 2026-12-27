@@ -1,0 +1,251 @@
+"""swb/advice.py: the sentence below a build that stopped, which says what to do next"""
+import contextlib
+import io
+import json
+import os
+import plistlib
+import shutil
+import socket
+
+from support import Case, load, unittest
+
+advice, listen = load('swb/advice.py'), load('swb/listen.py')
+MACH_O = b'\xcf\xfa\xed\xfe' + bytes(28)
+
+
+def library(*parts):
+    """The Info.plist of an XCFramework with PARTS, such as 'ios-arm64' and 'ios-arm64_x86_64-simulator'"""
+    return plistlib.dumps({'AvailableLibraries': [{'LibraryIdentifier': one, 'SupportedPlatform': one.split('-')[0], 'SupportedArchitectures': one.split('-')[1].replace('x86_64', 'x86').split('_'),
+                                                   **({'SupportedPlatformVariant': 'simulator'} if one.endswith('-simulator') else {})} for one in parts]})
+
+
+class Told(Case):
+    def setUp(self):
+        super().setUp()
+        self.top = self.dir / 'repo'
+        self.file('repo/.git/HEAD', 'ref: refs/heads/main\n')
+        self.file('repo/App/App.xcodeproj/project.pbxproj')
+
+    def told(self, said, log=None):
+        return advice.after(self.top / 'App', said, said if log is None else log) or ''
+
+    def gone(self, *paths):
+        return self.told('error: Build input file%s cannot be found: %s. Did you forget to declare these files as outputs of any script phases?' % (
+            's' * (len(paths) > 1), ', '.join("'%s'" % (self.top / one) for one in paths)))
+
+
+class AFileThatIsNotThere(Told):
+    def test_who_speaks_of_it(self):
+        self.file('repo/README.md', '# App\n\nRun `sh scripts/keys.sh` first: it writes Keys.swift.\n')
+        self.file('repo/scripts/keys.sh', 'echo > App/Keys.swift\n')
+        self.file('repo/App/Uses.swift', '// Keys.swift\n')
+        self.file('repo/node_modules/x/README.md', 'Keys.swift')
+        self.assertEqual(self.gone('App/Keys.swift'), 'App/Keys.swift is not in the project. These places in the project speak of it: README.md:3, scripts/keys.sh:1. Do what they say, then build again')
+
+    def test_nobody_speaks_of_it(self):
+        self.assertEqual(self.gone('App/A.swift', 'App/B.swift'), 'App/A.swift, B.swift are not in the project. No page and no script of the project says where it comes from: ask its author')
+        self.assertIn('App/A.swift, Tests/B.swift are', self.gone('App/A.swift', 'Tests/B.swift'))
+
+    def test_a_file_beside_it_shows_what_belongs_into_it(self):
+        self.file('repo/App/Keys.swift.example')
+        self.assertIn('Beside it lies Keys.swift.example, which shows what belongs into it: copy it to Keys.swift and put your own values in', self.gone('App/Keys.swift'))
+        self.file('repo/App/KeysExampleView.swift')                 # a file of the app
+        (self.top / 'App/Keys.swift.example').unlink()
+        self.assertNotIn('Beside it lies KeysView', self.gone('App/Key.swift'))
+
+    @unittest.skipUnless(shutil.which('git'), 'there is no Git')
+    def test_a_file_that_git_leaves_out(self):
+        shutil.rmtree(self.top / '.git')
+        self.run_tool('git', 'init', '-q', self.top)
+        self.file('repo/.gitignore', '*.log\nKeys.swift\n')
+        self.assertIn('App/Keys.swift is not in the project: .gitignore leaves Keys.swift out. ', self.gone('App/Keys.swift'))
+        self.file('repo/.gitignore', '*.swift\n!Keys.swift\n')     # the last line that fits counts
+        self.assertIn('App/Keys.swift is not in the project. ', self.gone('App/Keys.swift'))
+        self.file('repo/.gitignore', '')
+        self.run_tool('git', '-C', self.top, 'config', 'core.excludesFile', self.file('own/ignore', 'Keys.swift\n'))
+        self.assertIn('App/Keys.swift is not in the project. ', self.gone('App/Keys.swift'), 'a list of the person, which the author does not have')
+
+    def test_a_file_of_a_package_or_outside_of_the_repository(self):
+        for path in ('App/Pods/One/a.m', 'node_modules/x/a.m', '../elsewhere/a.swift'):
+            self.assertEqual(self.gone(path), '', path)
+        self.file('repo/App/There.swift')
+        self.assertEqual(self.gone('App/There.swift'), '')
+
+    def test_of_a_library_the_whole_folder_is_named(self):
+        self.file('repo/docs/BUILDING.md', 'Run make core\nto get Core.xcframework.\n')
+        said = "error: There is no XCFramework found at '%s'. (in target 'App' from project 'App')" % (self.top / 'App/Frameworks/Core.xcframework')
+        self.assertEqual(self.told(said), 'App/Frameworks/Core.xcframework is not in the project. These places in the project speak of it: docs/BUILDING.md:2. Do what they say, then build again')
+
+    def test_a_folder_that_a_script_beside_it_fills(self):
+        """a package whose ready-made libraries are fetched by a script of the project"""
+        self.file('repo/README.md', 'It speaks with core-sdk.\n')
+        self.file('repo/Packages/Core/install.sh', '#!/bin/sh\n# fills .sdk\nunzip -d .sdk core-sdk.zip\n')
+        said = "error: local binary target 'tester' at '%s' does not contain a binary artifact." % (self.top / 'Packages/Core/.sdk/5.3/core-sdk/tester.xcframework')
+        self.assertEqual(self.told(said), 'Packages/Core/.sdk/5.3/core-sdk/tester.xcframework is not in the project. These places in the project speak of it: Packages/Core/install.sh:3, README.md:1. '
+                         'Do what they say, then build again')
+
+    def test_a_folder_whose_name_is_a_plain_word(self):
+        self.file('repo/README.md', 'It has Models and Resources for all, see Shared.\n')
+        self.assertIn('No page and no script', self.gone('App/Shared/Resources/keys.json'))
+        self.file('repo/fill.sh', 'mkdir -p out\ncp -R out App/Shared/\n')
+        self.assertIn('speak of it: fill.sh:2. ', self.gone('App/Shared/Resources/keys.json'))
+        self.file('repo/fill.sh', 'cp out/* ./Shared/Resources\n')
+        self.assertIn('speak of it: fill.sh:1. ', self.gone('App/Shared/Resources/keys.json'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
+    def test_what_this_account_cannot_read(self):
+        """a database of another account in a folder of the repository, for instance"""
+        for name in ('data/x.md', 'secret.md'):
+            self.file('repo/' + name, 'Keys.swift')
+        self.file('repo/README.md', 'Keys.swift')
+        for closed in (self.top / 'data', self.top / 'secret.md'):
+            mode = closed.stat().st_mode
+            closed.chmod(0)
+            self.addCleanup(closed.chmod, mode)
+        with socket.socket(socket.AF_UNIX) as listens:              # the socket of a server that somebody started there
+            listens.bind(str(self.top / 'server'))
+        self.assertIn('speak of it: README.md:1. ', self.gone('App/Keys.swift'))
+
+    def test_a_library_that_gradle_makes(self):
+        said = "error: local binary target 'Shared' at '%s' does not contain a binary artifact." % (self.top / 'App/Sources/Shared.xcframework')
+        self.file('repo/README.md', 'Shared is what both apps have.\n')
+        self.file('repo/shared/build.gradle.kts', 'kotlin {\n    // the XCFramework Shared\n}\n')
+        self.assertIn('README.md:1', self.told(said))                  # Gradle builds the app for Android alone
+        self.file('repo/gradle/libs.versions.toml', 'kmp = { id = "org.jetbrains.kotlin.multiplatform" }\n')
+        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), and flb cannot build Kotlin on Linux yet\. For now, build')
+        self.assertNotIn('Kotlin', self.told(said.replace('Shared', 'Player')))      # no file for Gradle speaks of that one
+
+    def test_a_settings_file(self):
+        self.file('repo/.gitignore', 'App/Signing.xcconfig\n')
+        self.file('repo/App/Signing.xcconfig.template')
+        said = "%s/App/App.xcodeproj: error: Unable to open base configuration reference file '%s'." % (self.top, self.top / 'App/Signing.xcconfig')
+        self.assertIn('Beside it lies Signing.xcconfig.template, ', self.told(said))
+
+    def test_pages_are_read_in_order_and_links_are_not_followed(self):
+        for name in ('zz.md', 'docs/README.md', 'CONTRIBUTING.md', 'a/b/c/d/deep.md'):
+            self.file('repo/' + name, 'Keys.swift')
+        (self.top / 'link.md').symlink_to(self.file('beside.md', 'Keys.swift'))
+        self.file('repo/picture.txt', b'\0Keys.swift')
+        self.assertIn('speak of it: CONTRIBUTING.md:1, docs/README.md:1, zz.md:1. ', self.gone('App/Keys.swift'))
+
+
+class ALibrary(Told):
+    def test_without_a_part_for_the_simulator(self):
+        place = self.top / 'App/Core.xcframework'
+        said = "error: While building for iOS Simulator, no library for this platform was found in '%s'." % place
+        self.assertEqual(self.told(said), '', 'nothing is known about a library that cannot be read')
+        self.file(place / 'Info.plist', library('ios-arm64', 'ios-x86_64-simulator'))
+        self.assertRegex(self.told(said), r'^The library Core.xcframework has no part for a simulator on arm64 \(it has ios-arm64, ios-x86_64-simulator\)\. .*also not on a Mac with a processor of Apple')
+        self.file(place / 'Info.plist', library('macos-arm64_x86_64'))
+        self.assertRegex(self.told(said), r'^The library Core.xcframework has no part for iOS \(it has macos-arm64_x86_64\), and Xcode stops here too')
+
+    def test_an_app_that_leaves_arm64_out(self):
+        log = "warning: None of the architectures in ARCHS (arm64) are valid. Consider setting ARCHS to $(ARCHS_STANDARD) or updating it to include at least one value from VALID_ARCHS (arm64, x86_64) which is not in EXCLUDED_ARCHS (i386, arm64)."
+        self.file('repo/.build/checkouts/Cards/App.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.assertEqual(self.told('error: Run it failed', log), '')
+        self.file('repo/Config/Base.xcconfig', '// for all\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 arm64\n')
+        self.assertRegex(self.told('error: Run it failed', log), r'^The project leaves arm64 out for the simulator \(EXCLUDED_ARCHS in Config/Base\.xcconfig:2\), ')
+        (self.top / 'Config/Base.xcconfig').unlink()
+        self.file('repo/App/App.xcodeproj/project.pbxproj', '"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = arm64;\n')
+        self.assertIn('App/App.xcodeproj/project.pbxproj:1', self.told('error: Run it failed', log))
+        self.assertEqual(self.told('error: Run it failed'), '')
+
+    def test_that_no_step_makes(self):
+        self.file('repo/README.md', 'First sh make-core.sh, which makes libcore.a\n')
+        self.assertEqual(self.told('ld64.lld: error: library not found for -lcore'),
+                         'The library core is not in the project. These places in the project speak of it: README.md:1. Do what they say, then build again')
+
+
+class AProgram(Told):
+    def test_for_a_mac(self):
+        self.file('repo/App/bin/gen', MACH_O)
+        said = 'error: Run script failed:\n  /c/Script-1.sh: line 3: bin/gen: cannot execute binary file: Exec format error'
+        self.assertRegex(self.told(said), r'^A script of the project starts bin/gen, which is a program for the Mac and cannot run on Linux\. For now, build this app .* on a Mac')
+        self.file('repo/App/bin/gen', b'MZ')
+        self.assertEqual(self.told(said), '')
+
+    def test_that_is_missing(self):
+        for said, want in (('  /c/Script-9A.sh: line 2: swiftgen: command not found', 'A script of the build calls swiftgen, which is not on the PATH of this machine. Install it, then build again'),
+                           ('  tools/gen.sh: 3: jq: not found', 'A script of the build (gen.sh) calls jq,'), ('make.sh: line 28: brew: command not found', 'A script of the build (make.sh) installs programs with brew, as on a Mac'),
+                           ('the page was not found', ''), ('error: package x: not found on the server', ''),
+                           ('error: Core.framework: not found', ''), ('fatal: repository: not found', ''), ('/bin/sh: 1: jq: not found', 'A script of the build calls jq,'), ('swiftgen: command not found', 'A script of the build calls swiftgen,')):
+            told = self.told('error: Run it failed:\n' + said)
+            self.assertTrue(told.startswith(want) if want else told == '', (said, told))
+
+
+class CodeThatDoesNotFit(Told):
+    def test_what_only_a_newer_ios_has(self):
+        self.assertRegex(self.told("/p/App/a.swift:3:4: error: 'topBarPinnedTrailing' is only available in iOS 27.0 or newer"), r'what only iOS 27\.0 has, so it cannot be built for an older one\. ')
+
+    def test_a_module_that_needs_a_newer_ios_than_the_app(self):
+        said = "/p/App/a.swift:2:8: error: compiling for iOS 12.0, but module 'Deck' has a minimum deployment target of iOS 15.0: /c/Deck.swiftmodule/arm64-apple-ios-simulator.swiftmodule"
+        self.assertRegex(self.told(said), r'^The app is made for iOS 12\.0, and Deck for iOS 15\.0 or later\. .* in the Xcode project to 15\.0$')
+
+    def test_a_type_in_a_preview(self):
+        code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'
+                         '    return Host()\n}\nstruct B {\n    func f() { g($on) }\n}\n')
+        said = "%s:%d:9: error: cannot find '$on' in scope"
+        self.assertRegex(self.told(said % (code, 6)), r'^a\.swift:6 stands in a #Preview, .* Move the type out of the #Preview, ')
+        self.assertEqual(self.told(said % (code, 11)), '')
+        self.assertEqual(self.told(said % ('/p/gone.swift', 6)), '')
+
+    def test_versions_that_exclude_each_other(self):
+        """as SwiftPM 6.4 says it, on one line (packages.reasons)"""
+        whole = ("error: the packages of the project could not be resolved: Dependencies could not be resolved because root depends on 'left' 1.0.0..<2.0.0 and root depends on 'right' 1.0.0..<2.0.0. "
+                 "'right' is incompatible with 'left' because 'left' 1.0.0 depends on 'log' 1.0.0..<2.0.0 and no versions of 'left' match the requirement 1.0.1..<2.0.0. "
+                 "'right' >= 1.0.0 practically depends on 'log' 2.0.0..<3.0.0 because no versions of 'right' match the requirement 1.0.1..<2.0.0 and 'right' 1.0.0 depends on 'log' 2.0.0..<3.0.0.")
+        short = "error: Dependencies could not be resolved because %s depends on 'log' %s and 'two' depends on 'log' %s."
+        wanted = 'No version of log fits both %s and %s, on a Mac neither. The project has to take another version of %s'
+        for said, one, two, which in ((whole, 'left', 'right', 'one of the two'), (short % ("'one'", '1.0.0..<2.0.0', '2.0.0..<3.0.0'), 'one', 'two', 'one of the two'), (short % ("'one'", '2.0.0', '2.0.1'), 'one', 'two', 'one of the two'),
+                                      (short % ('root', '3.1.0', '2.0.0..<3.0.0'), 'the project', 'two', 'log or of two')):
+            self.assertEqual(self.told(said), wanted % (one, two, which))
+        lines = whole.replace(". '", ".\n'")
+        self.assertEqual(self.told(lines.splitlines()[0], lines), wanted % ('left', 'right', 'one of the two'), 'an app that is a package: only the first line is shown')
+        for who, one, two in (('one', '1.0.0..<2.0.0', '1.5.0..<2.0.0'), ('one', '2.0.0', '2.0.0'), ('one', '1.0.0..<2.0.0', '2.0.0-beta.1'), ('two', '1.0.0', '2.0.0')):
+            self.assertEqual(self.told(short % ("'%s'" % who, one, two)), '', 'these fit, or nobody here knows, or it is two versions of one package')
+
+    def test_errors_in_one_package_only(self):
+        one, two, own = ('%s:1:2: error: no such type' % path for path in ('/c/checkouts/Cards/a.swift', '/c/checkouts/Deck/b.m', '/p/App/c.swift'))
+        self.assertIn('The errors stand in the code of Cards, which the project only uses. If Xcode builds the project, this is a fault of these tools', self.told('\n'.join([one, one])))
+        for said in ('\n'.join([one, two]), '\n'.join([one, own]), own, 'error: something else'):
+            self.assertEqual(self.told(said), '', said)
+
+
+class WhatABuildSaid(Case):
+    """swb/listen.py, which keeps it"""
+    def test_a_failure_knows_its_errors(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(listen.Fail) as told:
+            listen.run(['sh', '-c', 'echo "a.m: warning: old"; echo "a.m: error: no"; exit 1'], self.dir / 'log')
+        for one in (told.exception, told.exception.more('Do this')):
+            self.assertEqual((one.said, one.log), ('a.m: error: no', self.dir / 'log'))
+        self.assertEqual(str(one), str(told.exception) + '\nDo this')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(listen.Fail) as told:      # nothing in it looks like an error
+            listen.run(['sh', '-c', 'echo "gen: jq: command not found"; exit 1'], self.dir / 'log')
+        self.assertEqual(told.exception.said, 'gen: jq: command not found')
+
+
+class OutsideOfABuild(Told):
+    def test_what_project_yml_includes(self):
+        said = []
+        for text in ('include:\n  - path: Made/made.yml\n  - other.yml\nname: App\n', 'include: Made/made.yml\nname: App\n', 'include: [other.yml, Made/made.yml]\n', 'name: App\nsources: [Made/made.yml]\n', 'include:\n  - other.yml\n'):
+            self.file('repo/App/other.yml')
+            self.file('repo/App/project.yml', text)
+            said.append(advice.included(self.top / 'App').partition(' is not')[0])
+        self.assertEqual(said, ['. Before that: App/Made/made.yml'] * 3 + [''] * 2)
+
+class Git(Told):
+    def test_a_repository_starts_no_program_of_its_own(self):
+        """Git asks a file system monitor that the repository's own settings name"""
+        shutil.rmtree(self.top / '.git')
+        if not shutil.which('git'):
+            self.skipTest('there is no Git')
+        self.run_tool('git', 'init', '-q', self.top)
+        monitor = self.stand_in(self.dir / 'monitor')
+        self.run_tool('git', '-C', self.top, 'config', 'core.fsmonitor', monitor)
+        self.file('repo/.gitignore', 'Keys.swift\n')
+        self.assertIn('.gitignore leaves', self.gone('App/Keys.swift'))
+        self.assertFalse(os.path.exists(str(monitor) + '.said'))
+
+
+if __name__ == '__main__':
+    unittest.main()

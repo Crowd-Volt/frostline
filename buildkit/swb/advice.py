@@ -1,0 +1,285 @@
+"""What a person can do next when a build has stopped. The errors stand above it and say what is wrong; this says what helps, in a sentence or two, and only what can be
+seen in the project's files or in the log. Where nothing is known it is silent."""
+import itertools
+import os
+import plistlib
+import re
+import subprocess
+from pathlib import Path
+
+import packages
+from listen import ELSEWHERE
+
+# ---------------------------------------------------------------- a file that the project names and does not have
+FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
+FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
+                       r"|Unable to open base configuration reference file '([^']+)'")
+NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build'}
+SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', 'Carthage', 'vendor'}
+TELLS = {'.md', '.txt', '.rst', '.sh', '.py', '.rb', '.js', '.mjs', '.yml', '.yaml', '.toml', '.mk', ''}
+ONLY_NAME = {'project.yml', 'project.yaml', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
+LEAD = re.compile(r'readme|contributing|building|development|setup|install|makefile|justfile|bootstrap', re.I)
+EXAMPLE = re.compile(r'example|sample|template|dist\b|placeholder|dummy', re.I)
+LIBRARIES = ('.xcframework', '.framework', '.a')
+NAME_OF_ITS_OWN = re.compile(r'[a-z][A-Z]|[A-Za-z]{3}[-_.\d]')     # of a folder: core-sdk, CoreKit. Many a page speaks of Shared or Models and means something else, so those need the folder above
+
+
+def top_of(folder):
+    """The repository that FOLDER is a part of, else FOLDER itself"""
+    folder = Path(folder).resolve()
+    return next((one for one in (folder, *folder.parents) if (one / '.git').exists()), folder)
+
+
+def ignored(top, path):
+    """The .gitignore that leaves PATH out of the repository, by its name there. Git answers that; without Git or a repository nobody does."""
+    try:
+        said = subprocess.run(['git', '-C', str(top), 'check-ignore', '-v', '--no-index', '--', str(path)], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.match(r'([^:]+):\d+:([^\t]*)\t', said.stdout) if said.returncode == 0 else None
+    return found[1] if found and not found[2].startswith('!') and not found[1].startswith('/') else None
+
+
+def files(top, deep, wanted, most=4000):
+    """The project's own files for which WANTED says yes, none of a package: at most DEEP folders below TOP"""
+    found, level = [], [top]
+    for _ in range(deep + 1):
+        below = []
+        for one in (one for folder in level for one in sorted(folder.iterdir())):
+            if one.is_symlink() or one.name in SKIP or len(found) >= most or not os.access(one, os.R_OK | os.X_OK * one.is_dir()):      # a database's folder can be another account's
+                continue
+            if one.is_dir():
+                below.append(one)
+            elif one.is_file() and wanted(one) and one.stat().st_size < 1 << 24:       # a pipe or a socket has no end
+                found.append(one)
+        level = below
+    return found
+
+
+def pages(top, near=None):
+    """The project's own pages and scripts, those in the folder NEAR first and then those that tell how it is built"""
+    found = files(top, 3, lambda one: one.suffix.lower() in TELLS and one.name not in ONLY_NAME)
+    return sorted(found, key=lambda one: (one.parent != near, not LEAD.search(one.name), len(one.relative_to(top).parts)))
+
+
+def who_names(top, words, near=None, most=3):
+    """Where the pages and scripts of the project speak of one of WORDS, as 'README.md:12': the first place in each file, of the first word that it has"""
+    asked, found = [re.compile(r'(?<![\w-])%s\b' % re.escape(word)) for word in words], []
+    for one in pages(top, near):
+        text = one.read_text(errors='replace')
+        said = None if '\0' in text else next(filter(None, (one.search(text) for one in asked)), None)
+        found += ['%s:%d' % (one.relative_to(top), text.count('\n', 0, said.start()) + 1)] if said else []
+        if len(found) == most:
+            break
+    return found
+
+
+def beside(path):
+    """A file in the folder of PATH that shows what belongs into PATH: Keys.swift.example, Secrets.sample.plist"""
+    if not path.parent.is_dir():
+        return None
+    return next((one.name for one in sorted(path.parent.iterdir()) if one != path and one.name.lower().startswith(path.stem.lower()) and EXAMPLE.search(one.name[len(path.stem):])), None)
+
+
+def names_of(names, most=3):
+    names = list(dict.fromkeys(map(str, names)))
+    return ', '.join(names[:most]) + (' and %d more' % (len(names) - most) if len(names) > most else '')
+
+
+def do_as_they_say(top, words, near=None):
+    told = who_names(top, words, near)
+    return 'These places in the project speak of it: %s. Do what they say, then build again' % ', '.join(told) if told else 'No page and no script of the project says where it comes from: ask its author'
+
+
+def of_gradle(top, library):
+    """The file for Gradle that makes LIBRARY out of Kotlin, in a project with Kotlin Multiplatform, or None"""
+    own = files(top, 3, lambda one: one.name.endswith(('.gradle', '.gradle.kts', '.versions.toml')))
+    said = {one: one.read_text(errors='replace') for one in own}
+    if not any(re.search('multiplatform', text, re.I) for text in said.values()):
+        return None
+    named = re.compile(r'^(?=.*framework).*\b%s\b' % re.escape(library.stem), re.I | re.M)
+    return next((one.relative_to(top) for one, text in said.items() if named.search(text)), None)
+
+
+def missing(folder, paths):
+    """What is known about files that the project names and that are not there. PATHS: full paths"""
+    top = top_of(folder)
+    gone = [path for path in dict.fromkeys(Path(os.path.normpath(one)) for one in paths) if not path.exists() and path.is_relative_to(top) and not NOT_THE_PROJECTS & set(path.relative_to(top).parts)]
+    if not gone:
+        return None
+    # Of a library in a folder of its own the whole folder is missing, or was never whole.
+    gone = list(dict.fromkeys(next((one for one in (path, *path.parents) if one.is_relative_to(top) and one.suffix in LIBRARIES[:2]), path) for path in gone))
+    first, example, left_out = gone[0], beside(gone[0]), ignored(top, gone[0])
+    text = '%s %s not in the project%s. ' % (names_of(path.name if path != first and path.parent == first.parent else path.relative_to(top) for path in gone), 'are' if len(gone) > 1 else 'is', ': %s leaves %s out' % (left_out, first.name) if left_out else '')
+    kotlin = of_gradle(top, first) if first.suffix in LIBRARIES else None
+    if kotlin:
+        return text + 'Gradle makes it out of Kotlin (%s), and flb cannot build Kotlin on Linux yet. %s' % (kotlin, ELSEWHERE)
+    if example:
+        return text + 'Beside it lies %s, which shows what belongs into it: copy it to %s and put your own values in' % (example, first.name)
+    # When a whole folder is missing, the script that fills it can lie where it belongs, and knows the names of the folders in it.
+    there = next(one for one in first.parents if one.is_dir())
+    parts = first.relative_to(there).parts[:-1]
+    folders = [part if NAME_OF_ITS_OWN.search(part) else '%s/%s' % (above, part) for above, part in reversed(list(zip((there.name, *parts), parts))) if re.search('[A-Za-z]{3}', part)]
+    return text + do_as_they_say(top, [first.name] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
+
+
+def gone_files(folder, said, log):
+    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)])
+
+
+# ---------------------------------------------------------------- a ready-made library without a part for the simulator
+NO_LIBRARY = re.compile(r"no library for this platform was found in '([^']+\.xcframework)'")
+NOT_FOUND = re.compile(r'ld64\.lld: error: (?:framework not found for -framework |library not found for -l)(\S+)')
+
+
+def parts(library):
+    """The names of the parts of an XCFramework"""
+    try:
+        return sorted(one['LibraryIdentifier'] for one in plistlib.loads((library / 'Info.plist').read_bytes())['AvailableLibraries'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def no_part(library):
+    names = parts(library)
+    if not any(name.startswith('ios') for name in names):
+        return 'The library %s has no part for iOS (it has %s), and Xcode stops here too. Ask the author of the project how the app is built for an iPhone' % (library.name, ', '.join(names))
+    return ('The library %s has no part for a simulator on arm64 (it has %s). So the app cannot be built for one, also not on a Mac with a processor of Apple\'s. A newer version of the library '
+            'may have that part; its maker knows' % (library.name, ', '.join(names)))
+
+
+def without_simulator(folder, said, log):
+    named = NO_LIBRARY.search(said)
+    return no_part(Path(named[1])) if named and parts(Path(named[1])) else None
+
+
+def not_made_yet(folder, said, log):
+    """The linker looks for a library that no step of the build makes"""
+    names = NOT_FOUND.findall(said)
+    return 'The library %s is not in the project. %s' % (names_of(names), do_as_they_say(top_of(folder), [names[0], 'lib' + names[0]])) if names else None
+
+
+LEFT_OUT = re.compile(r'EXCLUDED_ARCHS\b.*\barm64\b')
+NOT_ARM64 = re.compile(r'which is not in EXCLUDED_ARCHS \([^)]*\barm64\b[^)]*\)')
+
+
+def arm64_left_out(folder, said, log):
+    """The app itself is not built for arm64, so what the phone would run is not there. Many a project was changed so when the first Macs with Apple's processors came."""
+    if not NOT_ARM64.search(log):
+        return None
+    top = top_of(folder)
+    for one in files(top, 6, lambda one: one.name == 'project.pbxproj' or one.suffix == '.xcconfig'):
+        text = one.read_text(errors='replace')
+        found = LEFT_OUT.search(text)
+        if found:
+            return ('The project leaves arm64 out for the simulator (EXCLUDED_ARCHS in %s:%d), and a phone here is an arm64 one. Take arm64 out of that line, then build again. If a library has no '
+                    'such part, the linker names it' % (one.relative_to(top), text.count('\n', 0, found.start()) + 1))
+    return None
+
+
+# ---------------------------------------------------------------- a program that this machine does not have
+MAC_PROGRAM = re.compile(r'([^\s:\'"]+): cannot execute binary file: Exec format error')
+# bash writes "FILE: line 3: NAME: command not found", dash "FILE: 3: NAME: not found". Without the number the second can be anybody's word about anything.
+NO_PROGRAM = re.compile(r'^\s*(?:(\S+): )?(?:(?:line )?\d+: )?([A-Za-z][\w.+-]*): command not found\s*$|^\s*(\S+): \d+: ([A-Za-z][\w.+-]*): not found\s*$', re.M)
+MACH_O = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf')
+
+
+def mac_program(folder, said, log):
+    found = MAC_PROGRAM.search(said)
+    path = next((one for one in (Path(folder) / found[1], top_of(folder) / found[1]) if one.is_file()), None) if found else None
+    if not path:
+        return None
+    with open(path, 'rb') as stream:
+        mac = stream.read(4) in MACH_O
+    return 'A script of the project starts %s, which is a program for the Mac and cannot run on Linux. %s' % (found[1], ELSEWHERE) if mac else None
+
+
+def no_program(folder, said, log):
+    for script, name in ((one or three, two or four) for one, two, three, four in NO_PROGRAM.findall(said)):
+        whose = 'A script of the build%s' % (' (%s)' % Path(script).name if script and not re.fullmatch(r'Script-\w+\.sh|sh|bash', Path(script).name) else '')
+        if name == 'brew':
+            return '%s installs programs with brew, as on a Mac, and cannot do that here. %s' % (whose, ELSEWHERE)
+        return '%s calls %s, which is not on the PATH of this machine. Install it, then build again' % (whose, name)
+    return None
+
+
+# ---------------------------------------------------------------- code that does not fit
+ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
+PACKAGE = re.compile(r'/checkouts/([^/]+)/')
+ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer")
+NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
+DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
+DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
+
+
+def for_a_newer_ios(folder, said, log):
+    found = ONLY_NEWER.search(said)
+    return 'The code uses at this place what only iOS %s has, so it cannot be built for an older one. Its author can ask with `if #available` first' % found[1] if found else None
+
+
+def too_old(folder, said, log):
+    """A package that asks for less is built for the oldest iOS that the SDK can be used for all the same"""
+    found = NEEDS.search(said)
+    return 'The app is made for iOS %s, and %s for iOS %s or later. Raise IPHONEOS_DEPLOYMENT_TARGET (iOS Deployment Target) in the Xcode project to %s' % (found[1], found[2], found[3], found[3]) if found else None
+
+
+def in_a_preview(folder, said, log):
+    """A type with a @State of its own that is declared inside of #Preview { }: see macros/tests/cases/preview-local-dollar.swift"""
+    for path, line in DOLLAR.findall(said):
+        try:
+            above = Path(path).read_text(errors='replace').splitlines()[:int(line)]
+        except OSError:
+            continue
+        begin = max((n for n, one in enumerate(above) if one.lstrip().startswith('#Preview')), default=None)
+        braces = re.findall('[{}]', ''.join(above[begin:-1])) if begin is not None else []
+        if braces and all(itertools.accumulate(1 if one == '{' else -1 for one in braces)):     # it was opened and not closed yet
+            return ('%s:%s stands in a #Preview, in a type that is declared there. The open Swift compiler does not find the $ of a @State in such a type, and Xcode\'s does. Move the type '
+                    'out of the #Preview, or take the #Preview out: only Xcode shows it. Then build again' % (Path(path).name, line))
+    return None
+
+
+def conflict(folder, said, log):
+    """SwiftPM tells its whole way to the end. The reason stands somewhere in it, and of a Swift package in the log alone: two that ask for versions
+    of a third which exclude each other."""
+    asked = [(one, what, packages.numbers(low), packages.numbers(high) if high else [*packages.numbers(low), 0]) for one, what, low, high in DEPENDS.findall(log)]
+    for (one, what, low, high), (two, same, least, most) in itertools.combinations(asked, 2):
+        if what == same and one != two and (high <= least or most <= low):
+            return 'No version of %s fits both %s and %s, on a Mac neither. The project has to take another version of %s' % (
+                what, one or 'the project', two or 'the project', 'one of the two' if one and two else '%s or of %s' % (what, one or two))
+    return None
+
+
+def of_a_package(folder, said, log):
+    """All errors that have a place stand in one package that the project only uses"""
+    names = {found[1] if found else None for found in map(PACKAGE.search, ERROR_AT.findall(said))}
+    if len(names) != 1 or None in names:
+        return None
+    return ('The errors stand in the code of %s, which the project only uses. If Xcode builds the project, this is a fault of these tools: please report it. If it does not, a newer '
+            'version of that package may be built' % names.pop())
+
+
+# ---------------------------------------------------------------- outside of a build
+def included(folder):
+    """Of the files that project.yml in FOLDER includes, those that are not there: XcodeGen stops at the first"""
+    named = re.search(r'^include:[ \t]*(.*(?:\n(?:[ \t]|-).*)*)', (folder / 'project.yml').read_text(errors='replace'), re.M)
+    text = missing(folder, [folder / one for one in re.findall(r'([\w./-]+\.ya?ml)\b', named[1])]) if named else None
+    return '. Before that: ' + text if text else ''
+
+
+KNOWN = (gone_files, without_simulator, not_made_yet, arm64_left_out, mac_program, no_program, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
+
+
+def after(folder, said, log):
+    """The sentence for a build of FOLDER that stopped, or None. SAID: the errors as the person read them. LOG: all that was said."""
+    return next((text for text in (one(Path(folder), said, log) for one in KNOWN) if text), None)
+
+
+def of(project, failure):
+    """The same for flb's PROJECT, whose build ended with FAILURE"""
+    return after(project.place, failure.said, failure.log.read_text(errors='replace'))
+
+
+def last_words(ask, device):
+    """Why the app on DEVICE ended itself, when its log says it: an exception that nobody took, or a check of its own that failed"""
+    answer = ask(device, 'logs', '--native', '--all', '--grep', 'Terminating app due to uncaught exception|Fatal error: ', '--tail', 1)
+    return ''.join('\nThe app said: ' + str(one).strip()[:900] for one in answer.get('lines') or ())

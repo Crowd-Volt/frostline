@@ -88,11 +88,17 @@ such an app with Xcode for now. A phone here starts that build too ([Getting sta
 three puts a storyboard for the launch screen into every new project. `flb` says so when you give it one of them. An app in Swift is not affected, unless it has
 a storyboard itself: a new project of Xcode with SwiftUI has none.
 
-These are not there yet: workspaces and CocoaPods; Kotlin; projects in the new `project.xcproj` format; Swift that imports C++ libraries
-(`import Cxx`); build plugins whose program exists only for the Mac; ready-made frameworks that are included by a name in another case; tests; builds for a real iPhone and for the App Store. App Intents are compiled, but their metadata is not written, so Shortcuts
-and Siri do not see them.
+These are not there yet: workspaces and CocoaPods; Kotlin; projects in the new `project.xcproj` format; Swift that imports C++ libraries (`import Cxx`);
+build plugins whose program exists only for the Mac; ready-made frameworks that are included by a name in another case; tests; builds for a real iPhone and
+for the App Store; a view with a `@State` that is declared inside of a `#Preview`. App Intents are compiled, but their metadata is not written, so
+Shortcuts and Siri do not see them.
 
 Where Apple's tools and these disagree, Apple's are right, and it is a fault here: please report it with a small project that shows it.
+
+### When a build stops
+
+The errors come first. Below them `flb` says what to do next, where the project or the log shows it: a file that the project leaves out and which of its pages
+speaks of it, a library that has no part for the simulator, a program that this machine lacks. Where it knows nothing, it adds nothing.
 
 ## How it works
 
@@ -103,7 +109,7 @@ engine then calls Swift's open compilers, LLVM's linker and, where it would call
 |---|---|
 | `flb` | the command |
 | `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
-| `swb/` | `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs it, `listen.py` tells you what it said |
+| `swb/` | `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs it, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
 | `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |
