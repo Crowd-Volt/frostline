@@ -2665,6 +2665,7 @@ def prefix_identity(prefix):
 
 
 KEEP_GENERATIONS = 2   # lab 4 t127: archived generations kept whole (the one just left and the one before it)
+KEPT_OF_A_START = ('lsregister.ready', 'frame-budget.events')   # what is still read of an older frames folder: lsd_app_store_keep; frame_budget
 _ARCHIVE_IDS = {}      # (prefix, 'frames.g3' | 'Users/runner.g3' | 'Users/runner.g3.reset') -> (st_dev, st_ino), noted when the runner archived it
 _ARCHIVE_LOCK = threading.Lock()
 _PRUNE_LOCK = threading.Lock()   # a prune pass and the choice and copy of a state_from source never overlap
@@ -2744,7 +2745,7 @@ def _rm_contents(fd, device, keep=()):
             else:
                 os.unlink(name, dir_fd=fd)
                 freed += st.st_size
-        except OSError:
+        except (OSError, RecursionError):   # the latter: an app can nest its folders deeper than Python follows
             pass
     return freed
 
@@ -2755,9 +2756,10 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
     session (a CI suite: MEASURED 11 relaunches = +790 MB, 55-72 MB of home and 18 MB of frames each) filled it, and the app's
     writes failed with "No space left on device" 22-24 minutes in. Generations older than KEEP lose their app home.
 
-    Of the frames folders the one just left stays whole; an older one loses all that is in it but lsregister.ready
-    (lsd_app_store_keep). Only its *.rgba went before, and what stayed filled a device after 109 starts, 25 to 54 MB each (a
-    browser view's feed alone, scene.fls1, is up to 32 MB). The empty folder stays, because frostline counts them to know the live generation.
+    Of the frames folders the one just left stays whole; an older one loses all that is in it but two small files
+    (KEPT_OF_A_START): whether its app was registered, and when its screen was paced, which `status` and a recording that runs over
+    relaunches add up over all starts. Only its *.rgba went before, and what stayed filled a device after 109 starts, 25 to 54 MB
+    each (a browser view's feed alone, scene.fls1, is up to 32 MB). The folder stays, because frostline counts them to know the live generation.
 
     Retention contract: the archived homes of the last KEEP generations stay; an older one is deleted at the first prune pass after a
     relaunch, so a `state_from` source must not be an archived home older than that (it is copied under the same lock as the pass runs
@@ -2794,7 +2796,7 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
                 if got is not None:
                     parent, name, fd = got
                     try:
-                        freed += _rm_contents(fd, os.fstat(fd).st_dev, keep=('lsregister.ready',))
+                        freed += _rm_contents(fd, os.fstat(fd).st_dev, keep=KEPT_OF_A_START)
                     except OSError:
                         pass
                     finally:

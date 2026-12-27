@@ -388,7 +388,7 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
 def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
     """canon4.6 (P70): native app relaunch inside the running launch. The DNS-SD daemon, the prefix
     and the caches stay up; the runner kills the app by its exact PID, then starts darlingserver and the DisplayHost chain
-    (FrontBoard host, daemons, app) again on a fresh frames/ (the previous one is kept as frames.g<N>, of older ones the empty folder). The app data container is kept,
+    (FrontBoard host, daemons, app) again on a fresh frames/ (the previous one is kept as frames.g<N>, of older ones two small files). The app data container is kept,
     as when an app is relaunched on a device. Also works within 60 s after the app died on its own."""
     s = host.live_session(need_ready=False)
     if s.get("dev_overlay"):

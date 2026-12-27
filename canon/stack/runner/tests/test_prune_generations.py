@@ -4,6 +4,7 @@ import contextlib
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -15,12 +16,14 @@ from unittest import mock
 from _names import GUEST_HELPERS, guest_helper_ns
 
 SRC = (Path(__file__).resolve().parents[4] / 'runtime/app-runner/run.py').read_text()
+sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools'))
+import frostline_record as REC   # noqa: E402
 
 
 def load():
     tree = ast.parse(SRC)
-    want = {'KEEP_GENERATIONS', 'prune_old_generations', '_tree_bytes', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK', '_note_archive',
-            'archive_dir', '_open_archive', '_rm_contents', 'copy_state_from', 'START_ROOM', 'room_for_a_start',
+    want = {'KEEP_GENERATIONS', 'KEPT_OF_A_START', 'prune_old_generations', '_tree_bytes', '_ARCHIVE_IDS', '_ARCHIVE_LOCK', '_PRUNE_LOCK',
+            '_note_archive', 'archive_dir', '_open_archive', '_rm_contents', 'copy_state_from', 'START_ROOM', 'room_for_a_start',
             'prune_once_it_stands'} | GUEST_HELPERS
     body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in want)
             or (isinstance(n, ast.Assign) and any(getattr(t, 'id', None) in want for t in n.targets))]
@@ -77,14 +80,28 @@ class Prune(unittest.TestCase):
         self.assertEqual([k for k in range(1, 101) if self.left(k) != ['lsregister.ready']], [100])
         self.assertEqual(self.left(100), self.WHOLE)
 
+    def test_a_recording_over_two_relaunches_still_knows_when_the_screen_was_paced(self):
+        for k in (1, 2):
+            (self.p / 'frames').mkdir()
+            (self.p / 'frames/frame-budget.events').write_text('1 %d00000000 B\n1 %d50000000 P\n1 %d00000000 E\n' % (k, k, k + 1))
+            self.archive(k)
+        (self.p / 'frames').mkdir()
+        paced = {'throttled_samples': 2, 'throttled_ms': 200.0, 'active': False}
+        with mock.patch.object(REC.FRU, 'read_guest_file', lambda at, *_a, **_kw: at.read_bytes() if at.exists() else b''):
+            self.assertEqual(REC.frame_budget(self.p / 'frames', 0, 10**9), paced)
+            self.ns['prune_old_generations'](self.p, 2)
+            self.assertEqual(REC.frame_budget(self.p / 'frames', 0, 10**9), paced)
+        self.assertEqual(self.left(1), ['frame-budget.events', 'lsregister.ready'])
+
     def test_nothing_goes_before_the_new_app_stands(self):
         for k in (1, 2):
             self.archive(k)
         (self.p / 'frames').mkdir()
-        looks = []
+        looks, behind = [], set()
 
         def pause(_s):
             looks.append(self.left(1))
+            behind.add(os.getpriority(os.PRIO_PROCESS, threading.get_native_id()))
             if len(looks) == 3:
                 (self.p / 'frames/frostline-ui-ready').touch()
 
@@ -96,6 +113,7 @@ class Prune(unittest.TestCase):
         self.assertEqual(looks, [self.WHOLE] * 3)
         self.assertEqual(self.left(1), ['lsregister.ready'])
         self.assertEqual(self.left(2), self.WHOLE)
+        self.assertEqual(behind, {19}, 'it takes its turn before the app')
         self.assertEqual(os.getpriority(os.PRIO_PROCESS, 0), nice, 'the runner itself was put behind the others')
 
     def test_an_app_that_never_says_it_stands_is_not_waited_for_for_ever(self):
@@ -130,9 +148,10 @@ class Prune(unittest.TestCase):
     def test_what_cannot_be_removed_is_no_error(self):
         for k in (1, 2):
             self.archive(k)
-        with mock.patch.object(os, 'unlink', side_effect=PermissionError):
-            self.assertEqual(self.ns['prune_old_generations'](self.p, 2), 0)
-        self.assertEqual(self.left(1), self.WHOLE)
+        for why in (PermissionError, RecursionError):   # RecursionError: folders in folders, deeper than Python follows
+            with self.subTest(why=why.__name__), mock.patch.object(os, 'unlink', side_effect=why):
+                self.assertEqual(self.ns['prune_old_generations'](self.p, 2), 0)
+            self.assertEqual(self.left(1), self.WHOLE)
 
     def test_a_reset_aside_goes_with_its_generation_and_a_second_pass_frees_nothing(self):
         for k in range(1, 4):
