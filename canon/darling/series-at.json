@@ -1421,8 +1421,68 @@
    "sha256": "4bf8e8efe425086ce551456fad8899a370b3fe41a4cee469047d802dd11047ef"
   },
   {
+   "path": "canon/darling/series/0368-D388-tpidrro-holds-ios-27-3s-places.patch",
+   "sha256": "10b506d20758498dfb29fe0963823abd3277489aee0c4704d73591362a8350b9"
+  },
+  {
    "path": "canon/darling/series/0369-D389-a-non-blocking-connect-answers-at-once-and-its-event-comes.patch",
    "sha256": "59a621d8fa88fb19e03a82d459fdbce22b048354ef5dc868fffc6134f2d34879"
+  },
+  {
+   "path": "canon/darling/series/0370-D390-a-fork-child-has-none-of-its-parents-kqueues.patch",
+   "sha256": "7ef00da535f7e72577adcae7c921634a5312441f2ea501a5fd650401373f4169"
+  },
+  {
+   "path": "canon/darling/series/0371-D391-a-process-start-hashes-a-pinned-images-file-once.patch",
+   "sha256": "c79cd37ddbae75bb903930f564a66076e3ceb4ad2baa1e2f77f4e4d6fe6de852"
+  },
+  {
+   "path": "canon/darling/series/0372-D392-a-program-that-sets-its-limit-of-open-files-goes-on.patch",
+   "sha256": "b4ce14ce8686bdbfbc3670679e8896b7a00bf4ff69519621d829353ba1d66e11"
+  },
+  {
+   "path": "canon/darling/series/0373-D393-a-program-is-told-its-memory-footprint.patch",
+   "sha256": "fe4cbcb1b7b65181b25312e6e7cf00c3e738ada52110f6bdab798030a6f16e7a"
+  },
+  {
+   "path": "canon/darling/series/0374-D394-a-workloops-wake-up-pipe-takes-one-page.patch",
+   "sha256": "38025f530b3a7965bf09fdbe5eedeee6b2eb54cc02281a1d605113e92fb016db"
+  },
+  {
+   "path": "canon/darling/series/0375-D376-dispatch-sources-on-a-serial-queue-see-processes-signals-and-files.patch",
+   "sha256": "bc8bea99aaad885985bbdfede3d58341ca04a532469f93a764282d0c234d4ff2"
+  },
+  {
+   "path": "canon/darling/series/0376-D385-a-watch-of-a-process-that-is-gone-says-so-and-its-exit-is-reported.patch",
+   "sha256": "d4e8c4feec67069cd6b7a375813cc0a5f22cd1ab67546b555d8b773a485133d7"
+  },
+  {
+   "path": "canon/darling/series/0377-D386-every-signal-reaches-every-watch-whichever-thread-takes-it.patch",
+   "sha256": "da330ee01c50592b130244dc4500a622dd429ec5b8942bec0c0a6928d3be8320"
+  },
+  {
+   "path": "canon/darling/series/0385-D402-the-watch-of-a-held-thread-waits-longer-after-each-look.patch",
+   "sha256": "187555c655976ad05d3d397051a0560b5397f0e03917f68c36c8304cd545966d"
+  },
+  {
+   "path": "canon/darling/series/0389-D406-an-app-is-told-of-the-network-that-there-is.patch",
+   "sha256": "c986c9c57dc262b365b032c29fabf728a11059a922937f1d0a63dd16f006e6cc"
+  },
+  {
+   "path": "canon/darling/series/0392-D409-stat-and-getattrlist-give-the-time-a-file-was-born.patch",
+   "sha256": "862145023fcb8bd421aff87bb9bea91b40d36d8ed98c48147f60850b90027e0d"
+  },
+  {
+   "path": "canon/darling/series/0394-D411-the-way-out-is-found-behind-many-cards.patch",
+   "sha256": "0650ade355c59a263dfb5ef52d5bd4e7cf3ac6e8cbc02adce113f034d3eb1ca7"
+  },
+  {
+   "path": "canon/darling/series/0396-D413-utimes-and-futimes-set-the-time-they-are-given.patch",
+   "sha256": "0a7f7306f1a5cad93e980bace93d5be5624a3fde62506051a01a6ad1a47edd68"
+  },
+  {
+   "path": "canon/darling/series/0437-D454-a-timer-whose-moment-is-now-fires.patch",
+   "sha256": "8ec627c817b8f26467294aad3b1c8eb45dcb5082de19d5f41034b5de432998e7"
   },
   {
    "path": "canon/darling/superseded.json",
@@ -1434,7 +1494,7 @@
   },
   {
    "path": "canon/stack/core.json",
-   "sha256": "a21728a2746c3f44bec86b90e8ec9053de582d08b3b9b35bd41f768eec7ef0bc"
+   "sha256": "cd6fce63c1e267428fe10b09e4ebdd15d9455a91c64fbd3f94a8b81fc597ccb6"
   },
   {
    "path": "runtime/arm-bootstrap/inputs.lock.json",
@@ -1449,6 +1509,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "c04af5de7951a79954a38f7567c18906d261f14b",
- "release": "4.38.49"
+ "private_commit": "b79d2de383253d7f44a83902f2be05137a1a2c32",
+ "release": "4.39.0"
 }
