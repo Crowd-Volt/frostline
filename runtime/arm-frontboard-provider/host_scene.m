@@ -644,8 +644,8 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
  * file in /frames) helps only a chain that went to sleep on purpose. A chain that is awake hangs on that one timer. When it is lost, the phone shows its
  * last picture for good while the app goes on and answers. MEASURED: all dispatch timers of a clock in one process hang on one kernel timer; one that was
  * set for the very moment it was set at never fired (core patch D454), and `look` then timed out until the app was started again.
- * So the thread of the /frames watch, which waits in poll() and on no dispatch timer, looks after each chain: whenever it wakes anyway (every 5 s) and a
- * moment after somebody asked for a picture. A link that is overdue, or that did not run after such a request, is looked at once more (a phone that was
+ * So the thread of the /frames watch, which waits in poll() and on no dispatch timer, looks after each chain: whenever it wakes anyway (every 5 s, and
+ * four times a second while somebody reads the scene) and a moment after somebody asked for a picture. A link that is overdue, or that did not run after such a request, is looked at once more (a phone that was
  * paused has late links too, and they come by themselves); then
  *  1. a new timer is set: libdispatch looks at all its timers again, and those whose time has come run;
  *  2. the link is hung up anew and runs at once, without a timer, and once more when that one does not come either;
@@ -678,6 +678,11 @@ static inline int cg_look(cg_chain *c, cg_watch *w, uint64_t now) {
     if (now-w->at<CG_AGAIN_MS*ms) return CG_SOON;
     w->at=w->link=now;
     return ++w->step==CG_TIMER_SET ? CG_TIMER : CG_LINK;
+}
+/* How long the thread waits: until its next look, and never past the watch's own recheck of /frames, which an ask that ends the wait early must not put off. */
+static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now) {
+    uint64_t spent=(now-checked)/1000000ull; int left=spent>=(uint64_t)recheck ? 0 : recheck-(int)spent;
+    return next<left ? next : left;
 }
 /* clock-guard-end */
 @interface CVFrontBoardHostScene () {
@@ -3478,7 +3483,9 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     (void)unused;
     if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record") || !strcmp(name,"display.demand")) && cvFramesFileWake) {
         cvClockAskedNS=hostNowNS(); cvFramesFileWake(); return 1; }   /* somebody wants a picture: the thread looks whether the clock goes (CVClockLook) */
-    else if (!strcmp(name,"scene.demand")) { if (CVSceneAsked("/frames/scene.demand",&sceneWant,&sceneLeft) && cvFramesFileWake) cvFramesFileWake(); }
+    else if (!strcmp(name,"scene.demand")) {   /* a reader of the scene is there and writes four times a second: the thread looks at each write, and a request is an ask */
+        if (CVSceneAsked("/frames/scene.demand",&sceneWant,&sceneLeft) && cvFramesFileWake) { cvClockAskedNS=hostNowNS(); cvFramesFileWake(); }
+        return 1; }
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
@@ -3521,9 +3528,10 @@ static int CVClockLook(void) {
 }
 static void *CVFramesWatchRun(void *unused) {
     (void)unused; pthread_setname_np("frostline.frames-watch");
-    int next=CV_FRAMES_WATCH_RECHECK_MS;
+    int next=CV_FRAMES_WATCH_RECHECK_MS; uint64_t checked=hostNowNS();
     for (;;) {
-        int woken=fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,next,CVFramesWatchMatch,NULL);
+        int woken=fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,cg_wait(next,CV_FRAMES_WATCH_RECHECK_MS,checked,hostNowNS()),CVFramesWatchMatch,NULL);
+        if (woken!=FL_DW_MATCH) checked=hostNowNS();
         next=CVClockLook();
         if (woken==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */

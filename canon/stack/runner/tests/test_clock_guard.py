@@ -15,7 +15,8 @@ ROOT = Path(__file__).resolve().parents[4]
 SRC = ROOT / 'runtime/arm-frontboard-provider/host_scene.m'
 
 # A word is one step: +MS lets time go by, hung:MS hangs the next tick up MS from now, runs, rests, ask, look (one look: what it found and the step it left), watch:MS looks as the
-# thread does (every 5 s, and every 100 ms while it says "soon") until MS have gone by, and prints only what is done or said, with the time.
+# thread does (every 5 s, and every 100 ms while it says "soon") until MS have gone by, and prints only what is done or said, with the time, wait:MS is how long the thread waits
+# when it wants to look again after MS and the folder was looked at when "zero" was said.
 DRIVER = r'''
 #include <stdatomic.h>
 #include <stdint.h>
@@ -36,6 +37,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "rests")) cg_rests(&c);
         else if (!strcmp(a, "ask")) cg_ask(&w, now);
         else if (!strcmp(a, "zero")) t0 = now;
+        else if (!strncmp(a, "wait:", 5)) printf("%d ", cg_wait(atoi(a + 5), 5000, t0, now));
         else if (!strcmp(a, "look")) { int f = look(); printf("%s/%s ", found[f], step[w.step]); if (f == CG_BACK) w.step = CG_GOES; }
         else if (!strncmp(a, "watch:", 6)) {
             uint64_t end = now + strtoull(a + 6, 0, 10) * 1000000ull, looks = 0;
@@ -99,6 +101,8 @@ CASES = {
     'somebody asks a sleeping clock and nothing comes, long before its beat': ('runs hung:5000 +700 ask look +100 look +150 look +100 look +100 look',
                                                                              'soon/goes soon/goes soon/late timer/timer-set link/link-hung'),
     'an ask while time itself stands is let go': ('runs hung:5000 +700 ask ' + 'look ' * 42, 'soon/goes ' * 40 + 'fine/goes fine/goes'),
+    'however often somebody asks, the thread looks at the folder itself every five seconds': (
+        'zero wait:5000 wait:100 +3000 wait:5000 wait:100 +1950 wait:100 +50 wait:100 +9000 wait:5000', '5000 100 2000 100 50 0 0'),
     # as the thread lives: the times of what is done, counted from the lost tick
     'the whole way, nobody asks': ('runs hung:16 zero watch:9000', 'timer@5100 link@5200 link@5700 link@6200 link@6700 held@7200 looks=24'),
     'the whole way, somebody asks at once': ('runs hung:16 +60 zero ask watch:9000', 'timer@400 link@500 link@1000 link@1500 link@2000 held@2500 link@7500 looks=28'),
@@ -116,6 +120,7 @@ MUTANTS = {
     'an ask while time itself stands is let go': ('++w->looks>CG_ASK_LOOKS', '0'),
     'a tick without an end is held, and no second one is started beside it': ('if (endless) {', 'if (0) {'),
     'a clock that ended is not waited for': ('static inline void cg_rests(cg_chain *c) { atomic_store(&c->due,0);', 'static inline void cg_rests(cg_chain *c) {'),
+    'however often somebody asks, the thread looks at the folder itself every five seconds': ('return next<left ? next : left;', 'return next<left ? next : recheck;'),
     'a held clock that goes again says so': ('if (w->step!=CG_GOES && (ran!=w->seen', 'if (w->step!=CG_GOES && w->step!=CG_STANDS && (ran!=w->seen'),
 }
 
@@ -155,7 +160,8 @@ class Wiring(unittest.TestCase):
 
     def test_the_thread_that_looks_hangs_on_no_dispatch_timer(self):
         run = function(self.text, 'static void *CVFramesWatchRun(')
-        self.assertRegex(run, r'int woken=fl_dir_watch_wait\(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,next,CVFramesWatchMatch,NULL\);\n        next=CVClockLook\(\);')
+        self.assertRegex(run, r'int woken=fl_dir_watch_wait\(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,cg_wait\(next,CV_FRAMES_WATCH_RECHECK_MS,checked,hostNowNS\(\)\),CVFramesWatchMatch,NULL\);\n'
+                         r'        if \(woken!=FL_DW_MATCH\) checked=hostNowNS\(\);\n        next=CVClockLook\(\);')
         self.assertIn('pthread_create(', function(self.text, 'static void CVFramesWatchStart(void) {'))
         look = function(self.text, 'static int CVClockLook(')
         self.assertNotIn('dispatch_', look)
@@ -164,6 +170,8 @@ class Wiring(unittest.TestCase):
     def test_an_ask_is_noted_before_the_wake(self):
         match = function(self.text, 'static int CVFramesWatchMatch(')
         self.assertRegex(match, r'"display\.demand"\)\) && cvFramesFileWake\) \{\s+cvClockAskedNS=hostNowNS\(\); cvFramesFileWake\(\); return 1; \}')
+        scene = match[match.index('"scene.demand")'):match.index('"device-orientation")')]
+        self.assertRegex(scene, r'cvFramesFileWake\) \{ cvClockAskedNS=hostNowNS\(\); cvFramesFileWake\(\); \}\s+return 1; \}', 'a reader of the scene asks as well')
 
     def test_what_is_done_about_a_lost_tick(self):
         self.assertRegex(self.look, r'found==CG_TIMER\) dispatch_after\(', 'only a new timer makes libdispatch look at its timers again')
