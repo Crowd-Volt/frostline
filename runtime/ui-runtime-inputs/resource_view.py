@@ -545,8 +545,12 @@ NOFOLLOW_DIRS = ('System/Library/FeatureFlags',)
 # SBUserNotificationHeaderImagePath) only when TCC/iconImprovements is on (and SwiftUI/Solarium); as a link the domain read as
 # missing, so every prompt was the plain alert and Apple-side taps missed its buttons (MEASURED Overland Motion prompt: no
 # "#tccIcon" log line from tccd, debuglogs.tccd). TCC flags are read by tccd only, so the cold-launch cost stays.
+# + VSA.plist: the TV provider service (videosubscriptionsd) looks its subscriptions up at its start in the way that VSA/FederatedV2
+# names, and throws when the feature reads as off (MEASURED iOS 26.5: "Security task is required when FederatedV2 feature is disabled",
+# at every start). Only VideoSubscriberAccount asks for that domain.
 NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'System/Library/FeatureFlags/Domain/UIKit.plist',
-                  'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist'}
+                  'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist',
+                  'System/Library/FeatureFlags/Domain/VSA.plist'}
 
 
 def _nofollow_dir(rel):

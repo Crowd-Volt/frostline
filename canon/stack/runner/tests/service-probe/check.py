@@ -32,10 +32,9 @@ WANT = {
 INTERNET = {'products': r'0 products, 1 unknown, may pay 1'}
 AGAIN_S = 130   # a service ends 30 s after its last transaction; one that another one asks meanwhile later
 FIRST = ('calendar', 'reminders', 'health', 'enclave', 'accounts', 'products', 'games')
-# Who has to have ended before the second question. Not there: workout, whose session the app keeps and healthd with it; tv, whose service aborts here.
+# Who has to have ended before the second question. Not there: workout, whose session the app keeps and healthd with it.
 ENDED = {'calendar': 'calaccessd', 'reminders': 'remindd', 'health': 'healthd', 'accounts': 'accountsd', 'products': 'storekitd', 'games': 'gamed', 'enclave': 'ctkd',
-         'dial': 'callservicesd', 'appleid': 'akd', 'passkey': 'authenticationservicesagent', 'devicecheck': 'devicecheckd', 'screentime': 'screentimeagent'}
-AGAIN = {'tv': r'error NSCocoaErrorDomain 4099'}   # the manager keeps the connection that broke
+         'dial': 'callservicesd', 'appleid': 'akd', 'passkey': 'authenticationservicesagent', 'devicecheck': 'devicecheckd', 'screentime': 'screentimeagent', 'tv': 'videosubscriptionsd'}
 # What the calendar's service asks at its own start: Spotlight (and with it the photo library) and the widgets. It starts early for this app, which
 # declares the calendar (runtime/linux-ui-observer/early_calendar.h).
 CALENDAR = {'com.apple.' + n for n in ('calaccessd', 'spotlight.IndexAgent', 'corespotlight.receiver.photos', 'chronoservices', 'sessionservices',
@@ -92,7 +91,7 @@ def twice(app, device, want):
     ended = set(re.findall(r'job-idle tag=(\w+)', native(device, 'SVC-ASK|job-idle tag=').split(late)[0]))
     for asked, name in rounds.items():
         who = ENDED.get(name) if asked != name else None
-        right = re.fullmatch(want[name] if asked == name else AGAIN.get(name, want[name]), got.get(asked, '')) is not None and (not who or who in ended)
+        right = re.fullmatch(want[name], got.get(asked, '')) is not None and (not who or who in ended)
         wrong += not right
         print('%s  %s: %s%s' % ('ok   ' if right else 'WRONG', asked, got.get(asked, 'no answer'), ', %s had %sended' % (who, '' if who in ended else 'not ') if who else ''))
     for asked in saved:
