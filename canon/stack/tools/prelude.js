@@ -76,14 +76,35 @@ function alias(path, args, from, to) {
 // first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms, or the way the finger goes: d.swipe("up").)
 const LEADING = Object.freeze({
     up: "app", type: "text", key: "name", wait: "label",
-    "net.probe": "url", "state.restore": "name", "state.rm": "name",
+    "net.probe": "url", "net.fake": "url", "state.restore": "name", "state.rm": "name",
     "state.clear": "app", "device.rotate": "orientation", "device.posture": "state", "device.appearance": "style", "device.openUrl": "url",
     "device.location": "change", "device.keyboard": "change", "device.motion": "change", "device.camera": "change", "device.bluetooth": "change", "device.faceId": "change",
     "device.conditions": "preset",
     "test.xctest": "project", "test.flow": "file", "artifacts.read": "id", "app.remove": "name", "device.ask": "why",
 });
 
+// d.net.*: a RegExp goes to the app as re:SOURCE, an id is a word, and json is a body whose text is JSON.stringify's own
+function netShaped(path, args) {
+    if (args.url instanceof RegExp) args.url = "re:" + args.url.source;
+    if (typeof args.id === "number") args.id = String(args.id);
+    if (path === "net.fake" && Object.hasOwn(args, "json")) {
+        if (Object.hasOwn(args, "body")) throw usage(path, "takes json or body, not both");
+        const named = Object.keys(args.headers ?? {}).some(name => name.toLowerCase() === "content-type");
+        args.body = JSON.stringify(args.json) ?? "null";
+        if (!named) args.headers = {...args.headers, "Content-Type": "application/json"};
+        delete args.json;
+    }
+    return args;
+}
+
 function shaped(path, given) {
+    if (path === "net.fake" || path === "net.calls" || path === "net.clear") {
+        const [address, more] = given;
+        const leads = address instanceof RegExp || (path === "net.fake" && typeof address === "string");
+        const names = typeof address === "number" || (path !== "net.fake" && typeof address === "string");
+        if (given.length > (leads || names ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
+        return netShaped(path, leads ? withLeading(path, "url", address, more) : names ? withLeading(path, "id", address, more) : options(path, address));
+    }
     const [first, second, third, fourth, fifth] = given;
     if (path === "tap") {
         if (given.length > 2) throw usage(path, "takes a target and optional options");
@@ -181,7 +202,7 @@ function failureText(reply) {
 }
 
 function usageFailure(path, reply) {
-    if (reply.argument) return usage(path, "refused " + reply.argument);
+    if (reply.argument) return usage(path, "refused " + reply.argument + (reply.why ? " (" + reply.why + ")" : ""));
     const said = typeof reply.message === "string" ? reply.message.replace(/\s+/g, " ").slice(0, 400) : "";
     if (!said) return usage(path, "refused its options");
     const accepted = DECLARATIONS[path];

@@ -27,6 +27,8 @@ type URLSession struct {
 	Lineage []string
 	// WebPages says that the launch has what WebKit needs to load a page: without it Safari opens and every page stays blank.
 	WebPages bool
+	// UnderTest says that a UI test runs on the device: the session's own app is then the test's runner, not the app it tests.
+	UnderTest bool
 }
 
 // Presented is the display's last presentation: how many frames it has presented and when.
@@ -193,6 +195,13 @@ type URLDevice interface {
 	// <value hex>" line) to the apps subscribed; "status" reads the last answer. A request no stand-in answers within wait is
 	// Answered false, not an error.
 	Bluetooth(ctx context.Context, change string, body []byte, wait time.Duration) (BluetoothState, error)
+	// NetBook is the fakes' file in the device's folder (`net fake`, netcalls.Book), nil when nobody asked for calls or fakes yet;
+	// SetNetBook puts another in its place, for the app's observer to read at the next "net-load" and at the app's next start.
+	// Code in the device can write both files.
+	NetBook(ctx context.Context) ([]byte, error)
+	SetNetBook(ctx context.Context, book []byte) error
+	// NetHits is how many calls met each fake, by its number, as the observer counts them.
+	NetHits(ctx context.Context) ([]uint32, error)
 	// RetargetInput points the device's input at the window context the app draws in now: UIKit makes a new one when the app
 	// returns to the foreground, and input plans name the context they go to.
 	RetargetInput(ctx context.Context, context uint32) error
@@ -215,6 +224,15 @@ type URLDevice interface {
 
 // URLOpener opens the device of a call (empty: the caller's default).
 type URLOpener func(ctx context.Context, device model.DeviceID) (URLDevice, error)
+
+// NetWaiting keeps the fakes that were asked for while a device had no app up (`net fake` before `up`): one file per device name on
+// the host. The next `up` of that name takes the file with it (frostline_core.py _net_fakes_waiting).
+type NetWaiting interface {
+	// Read is the device's file, nil when it has none.
+	Read(ctx context.Context, device model.DeviceID) ([]byte, error)
+	// Write puts book in its place; nil removes it.
+	Write(ctx context.Context, device model.DeviceID, book []byte) error
+}
 
 // ProbeFacts are the host's two files a `net probe` is judged by.
 type ProbeFacts interface {

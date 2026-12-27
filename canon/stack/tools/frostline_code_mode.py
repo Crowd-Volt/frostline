@@ -171,6 +171,15 @@ def mismatch(value: object, shape: object) -> str | None:
     assert isinstance(shape, str)
     if shape in surface()["types"]:
         return mismatch(value, surface()["types"][shape])
+    if shape == "unknown":  # any JSON value: the body of a fake answer
+        return None
+    if shape == "{ [name: string]: string }":
+        return (
+            None
+            if isinstance(value, dict)
+            and all(isinstance(item, str) for item in value.values())
+            else ""
+        )
     if shape == "GestureSample[][]":
         # a finger may hold thousands of samples: the box checks them with the rules it checks a gesture file with
         return None if isinstance(value, list) else ""

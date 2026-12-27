@@ -274,6 +274,16 @@ func mismatchNamed(value any, shape string) (string, bool) {
 	}
 	list, isList := value.([]any)
 	switch {
+	case shape == "unknown": // any JSON value: the body of a fake answer
+		return "", false
+	case shape == "{ [name: string]: string }":
+		obj, isObj := value.(runjson.Object)
+		for _, item := range obj {
+			if _, isText := item.(string); !isText {
+				return "", true
+			}
+		}
+		return "", !isObj
 	case shape == "GestureSample[][]": // a finger may hold thousands of samples: the box checks them as it checks a gesture file
 		return "", !isList
 	case strings.HasSuffix(shape, "[]"):

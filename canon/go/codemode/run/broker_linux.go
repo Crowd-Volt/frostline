@@ -120,6 +120,8 @@ type Broker struct {
 	memberLocks  map[string]*Locks
 	memberCalls  map[string]int
 	failures     map[int]runjson.Object
+	faked        map[string]bool // the devices for which this run made a fake that may still be unmet (fakesUnmet)
+	unmetBefore  []string        // what fakesUnmet would say of devices that the script has taken down since
 	firstFailure runjson.Object
 	uncaught     runjson.Object
 	logCursors   map[string]string

@@ -64,6 +64,8 @@ type fakeDevice struct {
 	faces        []string            // each Face request, "word how-long-for-the-sheet", in order
 	location     ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
 	locations    []fakeLocation      // each Location request, in order
+	netBook      []byte              // the fakes' file, nil when there is none
+	netHits      []uint32            // how often each fake was met
 	mediaSent    []string            // each AddMedia file as "EXT:bytes", in order
 	bluetoothes  []string            // each Bluetooth request, "change:body"
 	png          []byte
@@ -87,13 +89,17 @@ type fakeDevice struct {
 	nothingSeen  bool
 	sceneBlock   bool // SetForeground waits for its context to end, then fails with it
 	lockShown    bool // the lock record's "in the foreground before"
+	kept         int  // the questions whose answer stays in the device's folder
 }
 
 func (d *fakeDevice) TimeScale() int64 { return max(d.scale, 1) }
 func (d *fakeDevice) Session() ports.URLSession {
 	return d.session
 }
-func (d *fakeDevice) Ask(ctx context.Context, verb, argument string, _ time.Duration, _ bool) (json.RawMessage, error) {
+func (d *fakeDevice) Ask(ctx context.Context, verb, argument string, _ time.Duration, forget bool) (json.RawMessage, error) {
+	if !forget {
+		d.kept++
+	}
 	d.asked = append(d.asked, verb+" "+argument)
 	if err := ctx.Err(); err != nil { // as the mailbox: a done context takes no lock and publishes nothing
 		return nil, err
@@ -190,6 +196,27 @@ func (d *fakeDevice) Bluetooth(ctx context.Context, change string, body []byte, 
 		return ports.BluetoothState{}, d.bluetoothErr
 	}
 	return d.bluetooth, nil
+}
+
+func (d *fakeDevice) NetBook(context.Context) ([]byte, error)   { return d.netBook, nil }
+func (d *fakeDevice) NetHits(context.Context) ([]uint32, error) { return d.netHits, nil }
+func (d *fakeDevice) SetNetBook(_ context.Context, book []byte) error {
+	d.netBook = book
+	return nil
+}
+
+// fakeWaiting is the host's folder of fakes that wait for a start.
+type fakeWaiting map[model.DeviceID][]byte
+
+func (w fakeWaiting) Read(_ context.Context, device model.DeviceID) ([]byte, error) {
+	return w[device], nil
+}
+func (w fakeWaiting) Write(_ context.Context, device model.DeviceID, book []byte) error {
+	delete(w, device)
+	if book != nil {
+		w[device] = book
+	}
+	return nil
 }
 
 // SetCamera is Ask's "sensor-camera set CODE NAME", the picture's bytes kept as "EXT:bytes" in mediaSent.
@@ -334,6 +361,7 @@ type netRig struct {
 	claims    ports.AppClaims // the installed apps' recorded universal-link domains (nil: none kept)
 	input     *os.File        // the file the front sent with the call (an in-file argument)
 	first     *fakeDevice
+	waiting   fakeWaiting // the fakes that wait for a start (made by newRig)
 	second    *fakeDevice
 	facts     *fakeFacts
 	browser   *fakeBrowser
@@ -354,7 +382,7 @@ func conditionsRig(held ports.DeviceConditions) *netRig {
 }
 
 func newRig(first *fakeDevice) *netRig {
-	rig := &netRig{first: first, facts: &fakeFacts{}, browser: &fakeBrowser{provided: true, known: true}, clock: &fakeClock{now: time.Unix(1000, 0)}}
+	rig := &netRig{waiting: fakeWaiting{}, first: first, facts: &fakeFacts{}, browser: &fakeBrowser{provided: true, known: true}, clock: &fakeClock{now: time.Unix(1000, 0)}}
 	if first != nil {
 		first.clock = rig.clock
 	}
@@ -398,7 +426,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		call.Inputs = append(call.Inputs, service.Input{File: file, Kind: wire.FDInFile})
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
-		Report: fakeReport{types: r.types}, Conditions: r.held, Logs: r.down,
+		Report: fakeReport{types: r.types}, Conditions: r.held, Logs: r.down, Waiting: WaitingFakes(r.waiting),
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
 			if r.down != nil {

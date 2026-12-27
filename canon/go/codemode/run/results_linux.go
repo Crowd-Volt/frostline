@@ -290,6 +290,10 @@ func FormatHuman(out runjson.Object) string {
 		}
 		lines = append(lines, DisplaySafe(strings.TrimRight(fmt.Sprintf("  %3d  %-34s %7.2f s  %s", int(omitted)+i+1, name, ms/1000, state), " ")))
 	}
+	unmet, _ := out["fakes_unmet"].([]any)
+	for _, line := range unmet {
+		lines = append(lines, DisplaySafe(pyStr(line)))
+	}
 	if runjson.Truthy(out["truncated"]) {
 		lines = append(lines, "Output truncated within the run budget.")
 	}

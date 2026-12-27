@@ -756,6 +756,11 @@ func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time
 	if said := sayGoesWithSession(c, device); said != "" && res["ok"] == true && res["already"] != true {
 		res[goesField] = said
 	}
+	if res["ok"] == true && res["already"] != true {
+		if said := sayFakes(h.read(ctx, cmp.Or(str(res, "device"), device))); said != "" {
+			res["fakes"] = said
+		}
+	}
 	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string {
 		lines := upLines(m, o, c.Origin, waited)
 		if o["private"] == true {
@@ -763,6 +768,22 @@ func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time
 		}
 		return lines
 	})
+}
+
+// sayFakes says that the app met fakes of `net fake` from its first call: they waited for this device's name, so whoever starts it need not
+// be who asked for them, and an app whose every call fails would else look broken.
+func sayFakes(r *record) string {
+	if r == nil {
+		return ""
+	}
+	n, _ := r.doc["net_fakes"].(float64)
+	switch {
+	case n < 1:
+		return ""
+	case n == 1:
+		return "1 fake that waited for this start answers in the server's place: frostline net calls shows it, frostline net clear takes it back"
+	}
+	return fmt.Sprintf("%.0f fakes that waited for this start answer in the server's place: frostline net calls shows them, frostline net clear takes them back", n)
 }
 
 // goesField is what `up` says of a device that ends with the agent's session.
@@ -810,6 +831,9 @@ func upLines(m status.Marks, o map[string]any, from wire.Origin, waited time.Dur
 	}
 	if older := str(o, "newer_build"); older != "" {
 		lines = append(lines, "  Build       "+older)
+	}
+	if said := str(o, "fakes"); said != "" {
+		lines = append(lines, "  Server      "+said)
 	}
 	if said := str(o, goesField); said != "" {
 		lines = append(lines, "  Session     "+said)

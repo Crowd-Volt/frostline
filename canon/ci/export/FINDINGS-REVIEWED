@@ -175,6 +175,7 @@ trufflehog Github a8b9ddfb66ab917e899f8d190196fae8b7c8a5689ceb16e0ca665b7dcf852e
 trufflehog URI 38befa79fac1ef6daf6c7abc7e9982b389283383344dc31c1e81602b581076f2 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog URI 051bb13e3b08d48ab0070d8aeaf1ca0eb8a28a0909e5531595585fa6f98da089 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
 trufflehog URI 69374bb679924de78d8ccaf6de3eeec26cd0313ef62123836c993db931ebc411 read by hand: a test fixture (example.com/localhost credential URLs, redaction corpus) or a runtime version name
+trufflehog URI 5be6730edc3805ce82aa85817d0e19bdb0fd395a6a19216e305d4567ef4ec803 read by hand: a made-up name and word before x.invalid, in the examples that show what of a call is hidden
 # public-tree 12-11: the PEM block pattern now spans JSON \n escapes, so these redaction-fixture blocks are whole blocks; none parses as a key:
 own private-key-header ca560afaf3ddad66c51fee101ce71adcf33725e91a439a3471365db0b2f40185 a PEM block written with \n escapes whose 3-character body does not parse as a key (openssl pkey, rsa): redaction fixture
 own private-key-header cc018da77ca03003cdfea2b45674f192c73adbc1887ca6397210e614a42a8e37 a PEM block written with \n escapes whose 4-character body does not parse as a key (openssl pkey, rsa): redaction fixture

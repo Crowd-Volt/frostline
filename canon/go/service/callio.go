@@ -106,6 +106,12 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		expected = wire.FDSpec{Name: "image", Kind: wire.FDInFile}
 	}
+	if verb.Name == "net" { // Go's: the --file body of `net fake` the front opened; the other forms take no file
+		if len(files) == 0 && len(specs) == 0 {
+			return nil
+		}
+		expected = wire.FDSpec{Name: "file", Kind: wire.FDInFile}
+	}
 	if verb.Name == "device push" { // Go's: the payload file the front opened; stdin (-) and --payload-text send none
 		if len(files) == 0 && len(specs) == 0 {
 			return nil

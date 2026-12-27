@@ -73,6 +73,8 @@ type Verbs struct {
 	// Claims keeps each installed app's universal-link domains, for open-url to tell which app a link opens in when more than
 	// one claims it (nil: the app on the screen decides alone).
 	Claims ports.AppClaims
+	// Waiting keeps the fakes asked for before the app is up (`net fake`; nil: this core serves neither net calls nor net fake).
+	Waiting *NetBooks
 	// Media reaches a live device's observer for status's capture state and frame stepping (nil: this core cannot).
 	Media ports.MediaOpener
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
@@ -399,6 +401,8 @@ func (r *run) human(reply *object) service.Reply {
 		} else {
 			text = strings.Join(netLines(reply), "\n")
 		}
+	case r.verb == "net calls" || r.verb == "net fake" || r.verb == "net clear":
+		text = netHuman(r.verb, reply)
 	case r.verb == "device open-url":
 		text = openURLLine(reply)
 	case r.verb == "device clipboard" && reply.has("types"):

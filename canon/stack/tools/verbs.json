@@ -319,7 +319,7 @@
    ],
    "namespaces": {
     "frame": "Deterministic frame stepping",
-    "net": "Backend probe and forward status; only the MCP tool net starts a forward",
+    "net": "HTTP calls; fake a broken, empty, slow or offline server; URL probe",
     "state": "App data snapshots and files",
     "device": "Device environment and settings",
     "test": "Test runners",
@@ -334,6 +334,7 @@
     "Appearance": ["\"light\"", "\"dark\""],
     "LocationAction": ["\"set\"", "\"route\"", "\"clear\""],
     "MotionAction": ["\"set\"", "\"rest\"", "\"status\""],
+    "NetFailure": ["\"offline\"", "\"timeout\"", "\"lost\"", "\"refused\"", "\"dns\"", "\"tls\""],
     "CameraAction": ["\"set\"", "\"off\"", "\"status\""],
     "BluetoothAction": ["\"set\"", "\"on\"", "\"off\"", "\"clear\"", "\"notify\"", "\"status\""],
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
@@ -379,7 +380,7 @@
     "interface FrostlineTeardown extends FrostlineLifecycle { teardown: \"complete\" | \"already-stopped\"; remaining_resources: FrostlineTeardownResource[] }",
     "interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: \"run\" | \"session\"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: \"first-screen\" | \"url\"; matches_parent: boolean; missing?: string[]; error?: string } }[] }",
     "interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }",
-    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }",
+    "interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; /** up: fakes of d.net.fake that waited for this start answer the app in its server's place, whoever asked for them */ fakes?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: \"app\" | \"services\" | \"device\"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: \"copy\" | \"replay\"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }",
     "interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }",
     "interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: \"hidden\" | \"none\" | \"unknown\"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }",
     "interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }",
@@ -400,6 +401,11 @@
     "interface FrostlineAccessibility extends FrostlineResult { text_size: TextSize; contrast: OnOff; reduce_motion: OnOff; next?: string }",
     "interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }",
     "interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: \"set\" | \"rest\"; attitude?: number[]; acceleration?: number[]; sensors: Record<\"accelerometer\" | \"gyro\" | \"magnetometer\" | \"device_motion\", { starts: number; delivered: number; pulled: number }> }",
+    "interface FrostlineNetCall { id: string; method: string; url: string; status?: number; ms?: number; running?: boolean; size: number; failed: boolean; error?: string; fake?: number; cache?: boolean; headers?: { [name: string]: string }; body?: string; body_note?: string; sent_headers?: { [name: string]: string }; sent?: string; sent_note?: string }",
+    "interface FrostlineNetFaked { id: number; for: string; gives: string; met: number }",
+    "interface FrostlineNetCalls extends FrostlineResult { calls: FrostlineNetCall[]; total: number; record: string; call?: FrostlineNetCall; hidden?: string[]; fakes?: FrostlineNetFaked[]; unmet?: string[]; not_seen?: string[]; next?: string; hint?: string }",
+    "interface FrostlineNetFake extends FrostlineResult { id: number; for: string; gives: string; in_force: string; note?: string; next?: string; hint?: string }",
+    "interface FrostlineNetCleared extends FrostlineResult { cleared: FrostlineNetFaked[]; left: number; unmet?: string[] }",
     "interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: \"on\" | \"off\"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }",
     "interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: \"on\" | \"off\" | \"none\"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }",
     "interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }",
@@ -5836,6 +5842,575 @@
     "route": "frame",
     "selector": "status"
    }
+  },
+  "net calls": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["net calls", "free"],
+   "skill": false,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help net.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "id",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the id of one call: its headers and bodies in full (7, or 7.1 for its redirect)",
+     "metavar": "ID",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "url",
+     "flags": ["--url"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "only the calls whose address holds this (as net fake reads it)",
+     "metavar": "PART",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "failed",
+     "flags": ["--failed"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "only the calls that failed, or got status 400 and up",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "last",
+     "flags": ["--last"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "how many of the newest to list, 1 to 500 (default 50)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "show",
+     "flags": ["--show"],
+     "action": "append",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "show this secret (a header, a member of a JSON body, a query item); body: a body that cannot be taken apart, as it is (repeatable)",
+     "metavar": "NAME",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline net calls",
+    "description": null,
+    "epilog": "examples:\n  frostline net calls   (method, address, status, time and size of each call)\n  frostline net calls --failed\n  frostline net calls 7   (headers and bodies; passwords, tokens and cookies are hidden)\n  frostline net calls 7 --show authorization\nThe first net calls begins the record, in the app that runs. frostline relaunch then gives the calls from the first.\nThe record stays in the app: no file, no log. Nobody asked: nothing is recorded.\nWhat is seen and faked: every URLSession call (data, upload, download, streams, async/await, delegates, caching and ephemeral sessions), Alamofire, JavaScript's fetch, axios, images, and Data(contentsOf:).\nWhat is not: web sockets, what a web view's page loads, background sessions, an app's extensions, and whatever has sockets of its own\n(Dart's HTTP in a Flutter app, gRPC, MQTT, Network.framework, SQL drivers). net calls names those the app has. An app's own check of the connection (NWPathMonitor, NetInfo) still says it is online:\nfrostline device conditions Offline cuts the network itself.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2, 3, 4, 5, 6]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "net.calls",
+    "examples": ["d.net.calls({failed: true}).calls", "d.net.calls({id: 7}).call"],
+    "fanout": true,
+    "doc": "The HTTP calls the app made: method, url, status, ms, size, failed (no answer, or status 400 and up), error (Apple's code and sentence) and fake (the number of the d.net.fake that answered). d.net.calls({id: 7}) is one call in full, with headers and bodies; hidden names the secrets left out, and show: [\"authorization\"] shows one. The first call of d.net.calls or d.net.fake begins the record in the running app; d.relaunch() then gives the calls from the first (record says since when). unmet names fakes that no call met, not_seen what of this app is not in the list: web sockets, a web view's page, background sessions, sockets of its own (Dart's HTTP in a Flutter app).",
+    "keywords": "network requests http https traffic inspect proxy charles proxyman har response body headers status api calls log fetch urlsession",
+    "args": {
+     "id?": ["string", "integer"],
+     "url?": ["string", "RegExp"],
+     "failed?": "boolean",
+     "last?": "integer",
+     "show?": "string[]"
+    },
+    "reply": "FrostlineNetCalls",
+    "optional": true,
+    "route": "net-calls",
+    "positionals": ["id"],
+    "options": {"url": "url", "failed": "failed", "last": "last", "show": "show"},
+    "overloads": null
+   },
+   "routes": {
+    "net-calls": {
+     "cli": ["net", "calls"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--url": "T", "--failed": "F", "--last": "N:500", "--show": "T+"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["requests", "traffic", "network", "har"],
+     "call": "d.net.calls()"
+    }
+   ]
+  },
+  "net fake": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["net fake", "free"],
+   "skill": false,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help net.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "url",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the calls it is for: any part of the address (/api/cart), * for any text (*/users/*/photo), or re:PATTERN; none: every call",
+     "metavar": "URL",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "method",
+     "flags": ["--method"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "only calls of this method (GET, POST ...)",
+     "metavar": "METHOD",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "status",
+     "flags": ["--status"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the answer's HTTP status (default 200 with a body)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "body",
+     "flags": ["--body"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the answer's body; JSON gets its Content-Type",
+     "metavar": "TEXT",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "file",
+     "flags": ["--file"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the answer's body from a file",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none",
+     "io_kind": "in-file"
+    },
+    {
+     "name": "header",
+     "flags": ["--header"],
+     "action": "append",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a header of the answer (repeatable)",
+     "metavar": "'NAME: VALUE'",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "delay",
+     "flags": ["--delay"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "seconds before the answer (10, or 500ms); alone: the server's own answer, later",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "fail",
+     "flags": ["--fail"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "no answer but Apple's error: offline (-1009), timeout (-1001), lost (-1005), refused (-1004), dns (-1003) or tls (-1200)",
+     "metavar": "HOW",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "times",
+     "flags": ["--times"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "only the first N calls meet it; the next go to the server (default: every call)",
+     "metavar": "N",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "fake_json",
+     "flags": ["--fake-json"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the whole fake as the one JSON object that d.net.fake takes",
+     "metavar": "JSON",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline net fake",
+    "description": null,
+    "epilog": "examples:\n  frostline net fake --status 500   (every call: the server is broken)\n  frostline net fake /api/cart --body '{\"items\": []}'   (an empty list)\n  frostline net fake /api/cart --delay 10   (the real answer, 10 s late)\n  frostline net fake --fail offline   (no internet)\n  frostline relaunch   (the app asks again, and shows the screen for it)\n  frostline net clear\nBefore frostline up it waits for the app's first call; it holds over a relaunch and ends with frostline net clear or down. The newest fake that\nfits a call answers it, before the app's own cache does. net calls and net clear say which fake no call met.\nWhat is seen and faked: every URLSession call (data, upload, download, streams, async/await, delegates, caching and ephemeral sessions), Alamofire, JavaScript's fetch, axios, images, and Data(contentsOf:).\nWhat is not: web sockets, what a web view's page loads, background sessions, an app's extensions, and whatever has sockets of its own\n(Dart's HTTP in a Flutter app, gRPC, MQTT, Network.framework, SQL drivers). net calls names those the app has. An app's own check of the connection (NWPathMonitor, NetInfo) still says it is online:\nfrostline device conditions Offline cuts the network itself.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "net.fake",
+    "examples": [
+     "d.net.fake({url: \"/api/cart\", status: 500, json: {error: \"boom\"}}); d.relaunch(); d.look({image: true})",
+     "d.net.fake({fail: \"offline\"})",
+     "d.net.fake({url: \"*/api/*\", delay: 10})"
+    ],
+    "fanout": true,
+    "doc": "Answer in the server's place, so that the app thinks its server is broken, empty, slow or gone: d.net.fake({status: 500}) for every call, d.net.fake({url: \"/api/cart\", json: {items: []}}) for one. url is any part of the address, * any text, or a RegExp; the answer is status (default 200), json, body or file (a path in the folder a script reads files from) and headers; delay is seconds before it, alone the server's own answer that much later; fail gives Apple's error instead: \"offline\" (no internet), \"timeout\", \"lost\", \"refused\", \"dns\", \"tls\"; times: 1 fakes only the first call. The app needs no change, before d.up or while the app runs: the app meets the fake at its next call, and d.relaunch() makes it ask again from the start. The newest fake that fits answers; it holds until d.net.clear() or d.down(). A fake no call met is named at the end of the run. Not faked: web sockets, a web view's page, background sessions, sockets of the app's own (Dart's HTTP in a Flutter app); an app that asks iOS whether it is online still hears yes (d.device.conditions(\"Offline\") cuts the network itself).",
+    "keywords": "mock stub intercept server error 500 broken offline no internet timeout empty response slow api backend fail failure simulate network request answer fixture nock msw",
+    "args": {
+     "url?": ["string", "RegExp"],
+     "method?": "string",
+     "status?": "integer",
+     "json?": "unknown",
+     "body?": "string",
+     "file?": "string",
+     "headers?": "{ [name: string]: string }",
+     "delay?": "number",
+     "fail?": "NetFailure",
+     "times?": "integer"
+    },
+    "reply": "FrostlineNetFake",
+    "custom": "net_fake",
+    "options": {
+     "url": ["fake-json"],
+     "method": ["fake-json"],
+     "status": ["fake-json"],
+     "json": ["fake-json"],
+     "body": ["fake-json"],
+     "headers": ["fake-json"],
+     "delay": ["fake-json"],
+     "fail": ["fake-json"],
+     "times": ["fake-json"],
+     "file": "file"
+    },
+    "cli_only_flags": {
+     "--method": "a script gives method: \"POST\", a text",
+     "--status": "a script gives status: 500, a whole number",
+     "--body": "a script gives body: a text, or json: any value",
+     "--delay": "a script gives delay: 10, in seconds",
+     "--fail": "a script gives fail: \"offline\" (or timeout, lost, refused, dns, tls)",
+     "--times": "a script gives times: 1, a whole number",
+     "--header": "a script gives headers: {\"Content-Type\": \"text/html\"}"
+    },
+    "overloads": [
+     "url: string | RegExp, options?: { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }"
+    ]
+   },
+   "routes": {
+    "net-fake": {
+     "cli": ["net", "fake"],
+     "scope": "drive",
+     "pos": [],
+     "flags": {"--fake-json": "J", "--file": "PI"},
+     "min_pos": 0
+    }
+   },
+   "guesses": [
+    {
+     "words": ["mock", "stub", "intercept", "fakeserver", "offline", "servererror"],
+     "call": "d.net.fake({url: \"/api/PART\", status: 500})"
+    }
+   ]
+  },
+  "net clear": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["net clear", "free"],
+   "skill": false,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help net.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "id",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": "?",
+     "default": null,
+     "required": false,
+     "help": "the number of one fake (default: every fake)",
+     "metavar": "ID",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline net clear",
+    "description": null,
+    "epilog": "examples:\n  frostline net clear\n  frostline net clear 2\nThe app asks its real server again from the next call. With no fake left, its next start records nothing either.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "net.clear",
+    "examples": ["d.net.clear()"],
+    "fanout": true,
+    "doc": "Take the fakes of d.net.fake back, all or the one with this id: the app asks its real server again from the next call. cleared says how many calls met each, unmet names those that none met and what the app asked instead.",
+    "keywords": "unmock restore reset network fakes stop",
+    "args": {
+     "id?": ["string", "integer"]
+    },
+    "reply": "FrostlineNetCleared",
+    "optional": true,
+    "route": "net-clear",
+    "positionals": ["id"],
+    "options": {},
+    "overloads": null
+   },
+   "routes": {
+    "net-clear": {
+     "cli": ["net", "clear"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {},
+     "min_pos": 0
+    }
+   },
+   "guesses": []
   },
   "net probe": {
    "exposure": "namespace",
@@ -12995,7 +13570,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["probe", "status", "forward"],
+     "choices": ["calls", "fake", "clear", "probe", "status", "forward"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13003,6 +13578,9 @@
      "metavar": null,
      "const": null,
      "choice_help": [
+      {"name": "calls", "help": "the HTTP calls the app made: address, status, time, size, and one in full", "metavar": "calls"},
+      {"name": "fake", "help": "answer the app in its server's place: an error, an empty list, no internet, a slow answer", "metavar": "fake"},
+      {"name": "clear", "help": "take the fakes back", "metavar": "clear"},
       {"name": "probe", "help": "make a read-only HTTP(S) request inside the app", "metavar": "probe"},
       {
        "name": "status",
@@ -13021,7 +13599,7 @@
    "cli": {
     "prog": "frostline net",
     "description": null,
-    "epilog": "examples:\n  frostline net probe 'https://api.example.test/health' --method HEAD\n  frostline net status\n  on the laptop: frostline net forward 8081",
+    "epilog": "examples:\n  frostline net fake --status 500   (the app thinks its server is broken)\n  frostline net calls\n  frostline net probe 'https://api.example.test/health' --method HEAD\n  frostline net status\n  on the laptop: frostline net forward 8081",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

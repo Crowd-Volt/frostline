@@ -223,6 +223,9 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 	if name == "report" {
 		delete(reply, "summary")
 	}
+	if left, isInt := runjson.Int(reply["left"]); name == "net-clear" && isInt && left == 0 {
+		b.noteFake(b.deviceOf(s.c), false)
+	}
 	return merged(runverbs.ProjectVerb(name, reply), kept), nil
 }
 
@@ -446,6 +449,16 @@ func (b *Broker) typedCall(ctx context.Context, s *step, path string, spec *runv
 		return b.reject(s.c, path, s.seq, s.t0, "This kit has no device network tape lifecycle", "unsupported", boolp(false), false, nil), nil
 	case "expect":
 		return b.genericCall(ctx, s, map[string]any{"name": "expect", "args": map[string]any{"flags": runverbs.ConditionFlags(args, "")}})
+	case "net_fake":
+		options, err := runverbs.NetFakeArgs(args)
+		if err != nil {
+			return nil, err
+		}
+		reply, err := b.genericCall(ctx, s, map[string]any{"name": "net-fake", "args": options})
+		if err == nil && runjson.Truthy(reply["ok"]) {
+			b.noteFake(b.deviceOf(s.c), true)
+		}
+		return reply, err
 	case "gesture":
 		route, options, err := runverbs.GestureArgs(args)
 		if err != nil {

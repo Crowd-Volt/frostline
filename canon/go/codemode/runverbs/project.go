@@ -121,6 +121,16 @@ func hostPath(text string) bool {
 // sorted order, where Python keeps the reply's own), keys to 80 characters, text to 1024 with host paths, credentials and URLs
 // hidden; anything but JSON's scalars is null.
 func clean(node any, depth int) any {
+	return cleanWith(node, depth, privateKey.MatchString, func(v string) string {
+		if hostPath(v) {
+			return "[artifact path]"
+		}
+		return pySub(urlAt, pySub(sensitiveAt, firstRunes(v, 1024), "[redacted]"), "[url]")
+	})
+}
+
+// cleanWith is clean with other rules for the members it drops by their name and for texts.
+func cleanWith(node any, depth int, private func(string) bool, text func(string) string) any {
 	if depth == 0 {
 		return nil
 	}
@@ -131,23 +141,20 @@ func clean(node any, depth int) any {
 		keys = keys[:min(len(keys), maxItems)]
 		for _, key := range keys {
 			item := v[key]
-			if key == "png_b64" || key == "_images" || !safeWay(key, item) || privateKey.MatchString(key) {
+			if key == "png_b64" || key == "_images" || !safeWay(key, item) || private(key) {
 				continue
 			}
-			out[firstRunes(key, 80)] = clean(item, depth-1)
+			out[firstRunes(key, 80)] = cleanWith(item, depth-1, private, text)
 		}
 		return out
 	case []any:
 		out := make([]any, 0, min(len(v), maxItems))
 		for _, item := range v[:min(len(v), maxItems)] {
-			out = append(out, clean(item, depth-1))
+			out = append(out, cleanWith(item, depth-1, private, text))
 		}
 		return out
 	case string:
-		if hostPath(v) {
-			return "[artifact path]"
-		}
-		return pySub(urlAt, pySub(sensitiveAt, firstRunes(v, 1024), "[redacted]"), "[url]")
+		return text(v)
 	case bool:
 		return v
 	}
@@ -202,6 +209,12 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 	"device-bluetooth": {"change": "the script's own change word", "answered": "bool",
 		"outcome": "one word of a-z and - from the guest (privacyWord)", "radio": "fixed word: on, off or none",
 		"app": "nine known count names, each a non-negative integer from the guest"},
+	"net-calls": {"calls": "the app's own calls, their secrets hidden by netcalls.Veil", "total": "number", "record": "a fixed sentence with a time",
+		"call": "one of them in full, hidden the same way, each body at most 24 KiB", "hidden": "the names of what was hidden", "fakes": "the script's own fakes and a count each",
+		"unmet": "sentences of the core, with addresses hidden the same way", "not_seen": "sentences of the core, with addresses hidden the same way", "hint": "a fixed sentence"},
+	"net-fake": {"id": "number", "for": "the script's own words", "gives": "fixed words and numbers", "in_force": "a fixed sentence", "note": "a fixed sentence", "hint": "a fixed sentence"},
+	"net-clear": {"cleared": "the script's own fakes and a count each", "left": "number",
+		"unmet": "sentences of the core, with addresses hidden by netcalls.Veil"},
 	"device-pause":      {"paused": "bool", "already": "bool"},
 	"device-resume":     {"paused": "bool", "already": "bool"},
 	"device-home":       {"foreground": "bool", "frame_returned": "bool", "for_s": "number"},
@@ -215,10 +228,16 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 // ProjectVerb is Project for one verb's reply: RESULT_FIELDS and the verb's own reviewed fields (verbReplyFields).
 func ProjectVerb(route string, result runjson.Object) runjson.Object {
 	own := verbReplyFields[route]
-	return project(result, func(key string) bool {
+	allowed := func(key string) bool {
 		_, reviewed := own[key]
 		return reviewed || resultFields()[key]
-	})
+	}
+	if route == "net-calls" || route == "net-fake" || route == "net-clear" { // addresses, headers and bodies are what was asked for: the core hid their secrets
+		return projectWith(result, allowed, func(node any) any {
+			return cleanWith(node, 6, func(string) bool { return false }, func(v string) string { return firstRunes(v, 32<<10) })
+		})
+	}
+	return project(result, allowed)
 }
 
 // Project is a total projection of a verb's reply with no unbounded tool fields, paths or credentials: the fields a script may
@@ -228,13 +247,17 @@ func Project(result runjson.Object) runjson.Object {
 }
 
 func project(result runjson.Object, allowed func(string) bool) runjson.Object {
+	return projectWith(result, allowed, func(node any) any { return clean(node, 6) })
+}
+
+func projectWith(result runjson.Object, allowed func(string) bool, clean func(any) any) runjson.Object {
 	kept := runjson.Object{}
 	for key, value := range result {
 		if allowed(key) {
 			kept[key] = value
 		}
 	}
-	projected, _ := clean(kept, 6).(runjson.Object)
+	projected, _ := clean(kept).(runjson.Object)
 	if pythonSize(projected) <= projectMax {
 		return projected
 	}

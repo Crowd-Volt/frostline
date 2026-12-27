@@ -62,6 +62,19 @@ func (w *Written) Release() error {
 	return nil
 }
 
+// Keep closes the file and leaves it as it is: a file the device goes on reading.
+func (w *Written) Keep() error {
+	if w == nil || w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	if err != nil {
+		return fmt.Errorf("close guest file: %w", err)
+	}
+	return nil
+}
+
 // PublishFrom is Publish for bytes of any kind: at most limit bytes of src, staged under a private random name made without
 // following links, then renamed to name without replacing anything (ErrExists). More than limit is ErrTooLarge; a failed write
 // is emptied and leaves no name behind. The caller Releases what it returns.

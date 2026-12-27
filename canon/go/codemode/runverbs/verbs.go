@@ -932,6 +932,25 @@ func GestureArgs(args runjson.Object) (string, runjson.Object, error) {
 	return route, runjson.Object{"pos": pos, "flags": flags}, nil
 }
 
+// NetFakeArgs is the route arguments of one d.net.fake({...}) call: the fake as one JSON object, and beside it the file that a
+// script names in its own folder.
+func NetFakeArgs(args runjson.Object) (runjson.Object, error) {
+	fake, flags := runjson.Object{}, runjson.Object{}
+	for key, value := range args {
+		if key == "file" {
+			flags["file"] = value
+			continue
+		}
+		fake[key] = value
+	}
+	text, err := ScriptJSON(fake)
+	if err != nil {
+		return nil, err
+	}
+	flags["fake-json"] = text
+	return runjson.Object{"pos": []any{}, "flags": flags}, nil
+}
+
 // ScriptJSON is json.dumps(value, allow_nan=False, separators=(",", ":")) (ensure_ascii, Python's number spellings). A number
 // out of a float's range is Python's ValueError.
 func ScriptJSON(value jsonValue) (string, error) {

@@ -1012,6 +1012,8 @@ def _warm_mismatch(
     for dest in WARM_PLAIN_ONLY:
         if fl._warm_given(a, dest):
             return "--{} needs a plain launch".format(dest.replace("_", "-"))
+    if fl._net_fakes_waiting():
+        return "net fake: the app must meet it from its first call"
     for dest in WARM_DEFAULT_ONLY:
         if fl._warm_given(a, dest):
             return "--{} differs from the standby (booted with the defaults)".format(

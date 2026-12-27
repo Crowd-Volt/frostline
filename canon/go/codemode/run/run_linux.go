@@ -381,6 +381,9 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 			f.scriptFailed(result, message, died, len(trace), refused, broker.stepOf(refused))
 		}
 	}
+	if unmet := broker.fakesUnmet(ctx); len(unmet) > 0 {
+		result["fakes_unmet"] = unmet
+	}
 	if reasons := broker.ImageReasons(); len(reasons) > 1 || len(reasons) == 1 && reasons[0]["reason"] != result["image_reason"] {
 		list := make([]any, len(reasons))
 		for i, r := range reasons {
