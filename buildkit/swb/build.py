@@ -79,7 +79,8 @@ class Build:
             self.platform_folder()
             self.helpers()
             subprocess.run([sys.executable, '-I', '-B', str(HERE / 'project.py'), str(self.project), str(self.work / 'project.pif.json'), '--packages', str(self.work / 'packages'),
-                            '--sdk', str(self.sdk), '--devroot', str(self.devroot), '--target', self.target, '--products', str(self.data / 'Products' / (self.config + '-iphonesimulator'))], check=True, env=self.env, stdout=sys.stderr)
+                            '--sdk', str(self.sdk), '--devroot', str(self.devroot), '--target', self.target, '--products', str(self.data / 'Products' / (self.config + '-iphonesimulator')),
+                            *(['--ios', os.environ['FLB_IOS']] if os.environ.get('FLB_IOS') else [])], check=True, env=self.env, stdout=sys.stderr)
             self.source_packages()
             settings = self.settings()
             code, said = self.engine(settings)

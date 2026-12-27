@@ -260,6 +260,28 @@ class Settings(ProjectCase):
             self.assertEqual(self.converted(settings={'PRODUCT_NAME': unknown})[1]['App']['productReference']['name'], 'App.app')
 
 
+    def test_an_older_ios_than_the_projects(self):
+        """flb build --ios"""
+        def made_for(ios, whole=None, target=None):
+            """What the project and its target say, when WHOLE stands in the project's settings and TARGET in the target's"""
+            path = self.project({'PC': {'buildSettings': {'SDKROOT': 'iphoneos', **({'IPHONEOS_DEPLOYMENT_TARGET': whole} if whole else {})}}}, settings={'IPHONEOS_DEPLOYMENT_TARGET': target} if target else {})
+            one = project.Converter(str(path))
+            one.leave_out_other_platforms()
+            one.ios = ios
+            return [each['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET') for each in one.objects(one.tree(), {})]
+        self.assertEqual(made_for(None, '27.0', '27.0'), ['27.0', '27.0'])
+        self.assertEqual(made_for('26.5', '27.0', '27.0'), ['26.5', '26.5'])
+        self.assertEqual(made_for('26.5', '17.0', '27.0'), ['17.0', '26.5'])
+        self.assertEqual(made_for('26.5', '17.0', '18.0'), ['17.0', '18.0'])
+        self.assertEqual(made_for('26.5')[1], '26.5', 'a project that names none is made for the newest iOS')
+        self.file('Base.xcconfig', 'IPHONEOS_DEPLOYMENT_TARGET = 27.0\n')                  # said in a file, which the engine reads by itself
+        self.project({'TC': {'baseConfigurationReference': 'S'}, 'S': {'isa': 'PBXFileReference', 'path': 'Base.xcconfig', 'sourceTree': '<group>'}, 'G': {'children': ['S']}})
+        one = project.Converter(str(self.dir / 'App.xcodeproj'))
+        one.leave_out_other_platforms()
+        one.ios = '26.5'
+        self.assertEqual(one.objects(one.tree(), {})[1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), '26.5')
+
+
 class Phases(ProjectCase):
     def test_where_a_copy_phase_copies_to(self):
         for said, place in (({'dstSubfolderSpec': '10'}, '$(FRAMEWORKS_FOLDER_PATH)'), ({'dstSubfolder': 'Frameworks'}, '$(FRAMEWORKS_FOLDER_PATH)'),
@@ -358,6 +380,34 @@ class Targets(ProjectCase):
     def test_the_applications_of_a_project(self):
         path = self.project({'P': {'targets': ['T', 'K']}, 'K': {'isa': 'PBXNativeTarget', 'name': 'Kit', 'productType': FRAMEWORK, 'buildConfigurationList': 'TL'}})
         self.assertEqual(project.applications(str(path)), ['App'])
+
+    def test_what_is_known_before_the_build(self):
+        path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos', 'IPHONEOS_DEPLOYMENT_TARGET': '17.0'}}, 'PL': {'buildConfigurations': ['PC', 'PB']},
+                             'PB': {'isa': 'XCBuildConfiguration', 'name': 'Beta', 'buildSettings': {'SDKROOT': 'iphoneos', 'IPHONEOS_DEPLOYMENT_TARGET': '27.0'}}, 'TL': {'buildConfigurations': ['TC', 'TB', 'TD']},
+                             'TB': {'isa': 'XCBuildConfiguration', 'name': 'Beta', 'buildSettings': {}}, 'TD': {'isa': 'XCBuildConfiguration', 'name': 'Odd', 'buildSettings': {'IPHONEOS_DEPLOYMENT_TARGET': '$(OLDEST)'}}})
+        self.assertEqual(project.about(str(path), 'App'), ({'Debug': '17.0', 'Beta': '27.0', 'Odd': None}, []))
+        scheme = '<Scheme><LaunchAction buildConfiguration="%s"><BuildableProductRunnable><BuildableReference BlueprintName="%s"/></BuildableProductRunnable></LaunchAction></Scheme>'
+        for name, words in (('a', ('Beta', 'App')), ('b', ('Debug', 'Widget')), ('c', ('Gone', 'App')), ('d', ('Beta', 'App'))):
+            self.file(path / 'xcshareddata/xcschemes' / (name + '.xcscheme'), scheme % words)
+        self.file(path / 'xcshareddata/xcschemes/e.xcscheme', '<Scheme>')
+        self.assertEqual(project.about(str(path), 'App')[1], ['Beta'])
+        self.assertEqual(project.about(str(path), 'Other'), ({}, []))
+
+    def test_an_ios_that_stands_under_another_name(self):
+        path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos', 'OURS': '${NEWEST}', 'NEWEST': '27.0', 'ROUND': '$(ROUND)'}}}, settings={'IPHONEOS_DEPLOYMENT_TARGET': '$(OURS)'})
+        self.assertEqual(project.about(str(path), 'App')[0], {'Debug': '27.0'})
+        one = project.Converter(str(path))
+        one.ios = '26.5'
+        self.assertEqual(one.configurations(one.o['T'], 'T')[0]['buildSettings']['IPHONEOS_DEPLOYMENT_TARGET'], '26.5')
+        path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos', 'ROUND': '$(ROUND)'}}}, settings={'IPHONEOS_DEPLOYMENT_TARGET': '$(ROUND)'})
+        self.assertEqual(project.about(str(path), 'App')[0], {'Debug': None})
+
+    def test_a_project_that_names_no_ios(self):
+        for settings, wanted in (({}, ''), ({'IPHONEOS_DEPLOYMENT_TARGET[sdk=iphoneos*]': '17.0'}, None)):
+            path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos'}}}, settings=settings)
+            self.assertEqual(project.about(str(path), 'App')[0], {'Debug': wanted})
+        path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos'}}, 'TC': {'baseConfigurationReference': 'S'}, 'S': {'isa': 'PBXFileReference', 'path': 'Gone.xcconfig', 'sourceTree': '<group>'}})
+        self.assertEqual(project.about(str(path), 'App')[0], {'Debug': None}, 'the file that cannot be read may name one')
 
 
 if __name__ == '__main__':

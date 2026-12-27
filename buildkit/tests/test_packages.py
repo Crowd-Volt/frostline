@@ -195,6 +195,22 @@ class AsXcodeHasThem(Case):
         self.assertNotIn('OTHER_SWIFT_FLAGS', self.shaped(macro)[0]['buildConfigurations'][0]['buildSettings'])
 
 
+class ForAnOlderIOS(Case):
+    """flb build --ios"""
+    def test_only_what_is_made_for_a_newer_one_changes(self):
+        def one(name, kind, *said):
+            return {'type': kind, 'signature': name, 'contents': {'guid': name, 'buildConfigurations': [{'name': 'Debug', 'buildSettings': {'IPHONEOS_DEPLOYMENT_TARGET': value}} for value in said]}}
+        made = packages.for_ios([one('A', 'target', '27.0', '26.5', '18.0', '9', '$(RECOMMENDED)')], '26.5')
+        self.assertEqual([each['buildSettings']['IPHONEOS_DEPLOYMENT_TARGET'] for each in made[0]['contents']['buildConfigurations']], ['26.5', '26.5', '18.0', '9', '$(RECOMMENDED)'])
+        self.assertNotEqual(made[0]['signature'], 'A', 'the engine would take what it has of this name')
+        settings = {'IPHONEOS_DEPLOYMENT_TARGET[sdk=iphonesimulator*]': '27.0', 'MACOSX_DEPLOYMENT_TARGET': '27.0'}
+        packages.lower(settings, '26.5')
+        self.assertEqual(settings, {'IPHONEOS_DEPLOYMENT_TARGET[sdk=iphonesimulator*]': '26.5', 'MACOSX_DEPLOYMENT_TARGET': '27.0'})
+
+    def test_which_version_is_newer(self):
+        self.assertEqual([packages.newer(said, '26.5') for said in ('27.0', '26.10', '26.5', '26', '9.3', '$(X)', None, '')], [True, True] + [False] * 6)
+
+
 class Listing(Case):
     def test_what_asks_swiftpm_again(self):
         self.file('p/Package.swift', 'a')

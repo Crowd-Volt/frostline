@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I -B
 """Turn an .xcodeproj into the project format of swift-build (PIF, a list of JSON objects).
 
-  project.py PROJECT.xcodeproj OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --target NAME --products FOLDER
+  project.py PROJECT.xcodeproj OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --target NAME --products FOLDER [--ios VERSION]
 
 swift-build is the engine inside Xcode, but it reads .xcodeproj files only through Xcode. Both formats name the same things: groups and files, targets, phases,
 rules, configurations. So the objects are written out one by one, with their settings and .xcconfig files as they stand; swift-build evaluates them. The
@@ -14,6 +14,7 @@ import os
 import re
 import shlex
 import sys
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -105,6 +106,7 @@ class Converter:
         self.targets = [one for one, _, _, _ in self.p.targets()]
         self.products = {self.o[one]['productReference']: one for one in self.targets if self.o[one].get('productReference')}
         self.left_out = set()
+        self.ios = None                                         # the newest iOS that anything may be made for, when the person named one
         self._others = None
 
     def others(self):
@@ -176,7 +178,8 @@ class Converter:
         return made
 
     # ------------------------------------------------------------ settings
-    def configurations(self, owner):
+    def configurations(self, owner, target=None):
+        """The configurations of OWNER, which is a target or the project. TARGET: its identifier"""
         made = []
         for name in self.o[owner['buildConfigurationList']]['buildConfigurations']:
             one, settings = self.o[name], {}
@@ -191,6 +194,11 @@ class Converter:
                 elif plain in PATH_LISTS and '$' not in value:
                     value = ' '.join('"%s"' % path if re.search(r'\s', path) else path for path in (in_disk_case(word, self.p.folder) for word in shlex.split(value)))
                 settings[key] = value
+            if self.ios:
+                packages.lower(settings, self.ios)
+                oldest = self.oldest_ios(target, one['name']) if target else None
+                if oldest == '' or packages.newer(oldest, self.ios):            # nobody names one, or a settings file or the project does
+                    settings[packages.OLDEST] = self.ios
             config = {'guid': name, 'name': one['name'], 'buildSettings': settings}
             if one.get('baseConfigurationReference'):
                 config['baseConfigurationFileReference'] = one['baseConfigurationReference']
@@ -218,6 +226,17 @@ class Converter:
             if isinstance(layer.get(name), str) and '$(inherited)' not in layer[name]:
                 return layer[name]
         return None
+
+    def oldest_ios(self, target, config='Debug'):
+        """The oldest iOS that TARGET is made for, as text: '' where nobody names one, which makes it the SDK's own, in Xcode too; None where it takes swift-build to find out"""
+        layers = list(self.layers(target, config))
+        if None not in layers and not any(key.partition('[')[0] == packages.OLDEST for layer in layers for key in layer):
+            return ''
+        said = self.setting(target, packages.OLDEST, config)
+        for _ in range(8):                                      # it can stand under a name of the project's own
+            own = VARIABLE.fullmatch(said or '')
+            said = self.setting(target, own[1] or own[2], config) if own else said
+        return said if said and packages.VERSION.fullmatch(said) else None
 
     def info_files(self, target):
         """The Info.plist files that the settings of TARGET name, as full paths"""
@@ -356,7 +375,7 @@ class Converter:
 
     def target(self, name):
         one = self.o[name]
-        made = {'guid': name, 'name': one['name'], 'dependencies': list(self.dependencies(one, one['name'])), 'customTasks': [], 'buildConfigurations': self.configurations(one)}
+        made = {'guid': name, 'name': one['name'], 'dependencies': list(self.dependencies(one, one['name'])), 'customTasks': [], 'buildConfigurations': self.configurations(one, name)}
         if one['isa'] == 'PBXLegacyTarget':
             return {**made, 'type': 'external', 'toolPath': one.get('buildToolPath', '/usr/bin/make'), 'arguments': one.get('buildArgumentsString', '$(ACTION)'),
                     'workingDirectory': one.get('buildWorkingDirectory', '$(PROJECT_DIR)'), 'passBuildSettingsInEnvironment': flag(one.get('passBuildSettingsInEnvironment', '1') == '1')}
@@ -418,12 +437,33 @@ def applications(xcodeproj, config='Debug'):
     return [name for target, name, product, _ in one.p.targets() if product == APPLICATION and one.platform(target, config) == 'ios']
 
 
-def convert(xcodeproj, work, sdk, devroot):
+def about(xcodeproj, target):
+    """What is known of TARGET before it is built: ({configuration: the oldest iOS that it is made for, see oldest_ios}, the configurations in which the schemes in the repository
+    start it)"""
+    one, oldest, started = Converter(xcodeproj), {}, []
+    for identifier in [identifier for identifier, name, _, _ in one.p.targets() if name == target][:1]:
+        for each in one.o[one.o[identifier]['buildConfigurationList']]['buildConfigurations']:
+            name = one.o[each]['name']
+            oldest[name] = one.oldest_ios(identifier, name)
+    for scheme in sorted(Path(xcodeproj, 'xcshareddata/xcschemes').glob('*.xcscheme')):
+        try:
+            action = ElementTree.parse(scheme).getroot().find('LaunchAction')
+        except ElementTree.ParseError:
+            continue
+        if action is not None and any(each.get('BlueprintName') == target for each in action.iter('BuildableReference')):
+            started.append(action.get('buildConfiguration'))
+    return oldest, [name for name in dict.fromkeys(started) if name in oldest]
+
+
+def convert(xcodeproj, work, sdk, devroot, ios=None):
     main = Converter(xcodeproj)
     main.leave_out_other_platforms()
     projects = main.everyone()
+    for one in projects:
+        one.ios = ios
     trees = [one.tree() for one in projects]                    # first: a synchronized folder can hold a package
     package_objects, products = packages.resolve(projects, work, sdk, devroot)
+    package_objects = packages.for_ios(package_objects, ios) if ios else package_objects
     objects = [one for project, tree in zip(projects, trees) for one in project.objects(tree, products)] + package_objects
     workspace = pif('workspace', {'guid': 'WORKSPACE-' + main.p.id, 'name': os.path.basename(main.p.path), 'path': main.p.path + '/project.xcworkspace',
                                   'projects': [one['signature'] for one in objects if one['type'] == 'project']})
@@ -436,8 +476,9 @@ def main():
     parser.add_argument('out')
     for name in ('--packages', '--sdk', '--devroot', '--target', '--products'):
         parser.add_argument(name, required=True)
+    parser.add_argument('--ios')
     given = parser.parse_args()
-    objects = convert(given.project, given.packages, given.sdk, given.devroot)
+    objects = convert(given.project, given.packages, given.sdk, given.devroot, given.ios)
     target = next((one['contents'] for one in objects if one['type'] == 'target' and one['contents']['name'] == given.target), None)
     if target is None:
         raise ValueError('%s has no target %s for iOS' % (os.path.basename(given.project), given.target))

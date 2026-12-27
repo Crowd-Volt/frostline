@@ -10,6 +10,8 @@ from pathlib import Path
 import packages
 from listen import ELSEWHERE
 
+FIRST_PHONE = '26.5'                                            # the oldest iOS that Frostline has
+
 # ---------------------------------------------------------------- a file that the project names and does not have
 FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
 FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
@@ -205,11 +207,24 @@ def no_program(folder, said, log):
 
 # ---------------------------------------------------------------- code that does not fit
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
+OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 PACKAGE = re.compile(r'/checkouts/([^/]+)/')
 ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer")
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
+
+
+def obsolete(folder, said, log):
+    """The SDK's headers still have such a name, for apps that are made for an older iOS: the compiler asks what the app is made for, and not which SDK it is. Its libraries
+    may not have it any more: those of iOS 27.3 lack the class UIAccelerometer."""
+    found = OBSOLETE.search(said)
+    if not found:
+        return None
+    return 'Only an app that is made for an iOS before %s can use %s, in Xcode too. %s' % (
+        found[3], found[2], '`--ios %s` compiles this one for that iOS and changes nothing in the project. If the linker then does not find %s, the SDK has lost it, and the code has to do without it'
+        % (FIRST_PHONE, found[2]) if packages.newer(found[3], FIRST_PHONE) else
+        'Set IPHONEOS_DEPLOYMENT_TARGET (iOS Deployment Target) in the Xcode project to an older one, or do without it')
 
 
 def for_a_newer_ios(folder, said, log):
@@ -273,7 +288,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, not_made_yet, arm64_left_out, mac_program, no_program, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
+KNOWN = (gone_files, without_simulator, not_made_yet, arm64_left_out, mac_program, no_program, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
@@ -285,6 +300,9 @@ def of(project, failure):
     """The same for flb's PROJECT, whose build ended with FAILURE"""
     if failure.memory:
         return memory(project.options.jobs)
+    needs = NEEDS.search(failure.said)
+    if needs and needs[1] == project.options.ios:               # the project may be made for a newer one, so nothing in it is wrong
+        return '%s is made for iOS %s or later, so an app that uses it cannot be built with --ios %s' % (needs[2], needs[3], needs[1])
     return after(project.place, failure.said, failure.log.read_text(errors='replace'))
 
 
