@@ -70,7 +70,8 @@ def documented_methods(
     return {
         path: method
         for path, method in catalog["methods"].items()
-        if "capability" not in method or method["capability"] in capabilities
+        if method.get("custom") != "machine"
+        and ("capability" not in method or method["capability"] in capabilities)
     }
 
 

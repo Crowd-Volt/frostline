@@ -153,7 +153,6 @@ type NetFakeOptions = { method?: string; status?: number; json?: unknown; body?:
 type NetClearOptions = { id?: string | number };
 type NetProbeArguments = { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type NetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contains?: string };
-type NetForwardOptions = { port: number; to?: string; end?: boolean };
 type StateClearArguments = { app: string; keepKeychain?: boolean };
 type StateSaveOptions = { name: string; app: string; replace?: boolean };
 type StateRestoreArguments = { name: string };
@@ -301,7 +300,6 @@ interface FrostlineNetNamespace {
   clear(options?: NetClearOptions): FrostlineNetCleared;
   probe(url: NetProbeArguments | string, options?: NetProbeOptions): FrostlineProbe;
   status(options?: Record<string, never>): FrostlineNetStatus;
-  forward(options: NetForwardOptions): FrostlineResult;
 }
 
 interface FrostlineStateNamespace {

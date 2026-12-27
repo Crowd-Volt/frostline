@@ -81,7 +81,7 @@ func TestSearchFindsNetForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 		"expo":               "rn",
 		"backend":            "d.net.status",
 		"rn up":              "rn",
-		"development server": "d.net.forward",
+		"development server": "net",
 	} {
 		got := searchPaths(t, surface, Quote(query, false))
 		if !slices.Contains(got[:min(4, len(got))], want) {
@@ -93,7 +93,10 @@ func TestSearchFindsNetForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, item := range page.Items {
-		if (item.Path == "d.net.forward" || item.Path == "net") && !strings.Contains(item.Description, `net({action: "forward"`) {
+		if item.Path == "d.net.forward" {
+			t.Errorf("d.net.forward must not appear as a callable script method in search")
+		}
+		if item.Path == "net" && !strings.Contains(item.Description, `net({action: "forward"`) {
 			t.Errorf("the entry does not say which tool carries a forward: %q", item.Description)
 		}
 	}

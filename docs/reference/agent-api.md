@@ -324,14 +324,6 @@ d.net.status(): FrostlineNetStatus
 The forwards this machine carries to the selected device and the address the app reaches them at: read it before you start the server, and give the address to the app.
 Example: d.net.status()
 
-### `d.net.forward`
-
-```ts
-d.net.forward(options: { port: number; to?: string; end?: boolean }): FrostlineResult
-```
-
-Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool net({action: "forward", port: 8081}).
-
 ## d.state
 
 App data snapshots and files.

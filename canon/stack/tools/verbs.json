@@ -124,7 +124,7 @@
      },
      {
       "name": "net",
-      "help": "the device's network: probe a backend from the app, the forwards that carry this machine's backends to it",
+      "help": "the device's network: inspect and fake the app's HTTP calls, probe a backend, or forward ports from this machine",
       "metavar": "net"
      },
      {"name": "test", "help": "run an XCTest bundle (test xctest) or a flow file (test flow)", "metavar": "test"},
@@ -542,8 +542,8 @@
   },
   "caller_tools": {
    "net": {
-    "description": "Carry a backend on THIS machine to the device (the machine you run the agent on, not the box): net({action: \"forward\", port: 3000}) starts it (to: \"localhost:4000\" carries another port; end: true ends it); net({action: \"status\"}) lists what the device carries and the address the app uses. Call this tool directly: scripts have no d.net.forward, only d.net.probe and d.net.status. Forward only a port you know your server listens on (you started it, or the user or the app's config names it) and never try ports to find one: a forward is accepted before anything listens, and one laptop login holds at most four. They act on this session's device, and the forwards you start end when the session ends. Targets are on this machine's own loopback: localhost, 127.0.0.1 and [::1].",
-    "keywords": "tunnel port localhost backend url address forward status end",
+    "description": "Carry a backend on THIS machine to the device (the machine you run the agent on, not the box): net({action: \"forward\", port: 3000}) starts it (to: \"localhost:4000\" carries another port; end: true ends it); net({action: \"status\"}) lists what the device carries and the address the app uses. Call this tool directly: scripts have no d.net.forward — in scripts use d.net.fake, d.net.calls, d.net.clear, d.net.probe and d.net.status. Forward only a port you know your server listens on (you started it, or the user or the app's config names it) and never try ports to find one: a forward is accepted before anything listens, and one laptop login holds at most four. They act on this session's device, and the forwards you start end when the session ends. Targets are on this machine's own loopback: localhost, 127.0.0.1 and [::1].",
+    "keywords": "tunnel port localhost backend url address forward status end development server dev server",
     "actions": ["forward", "status"],
     "properties": {
      "port": {"type": "integer", "description": "forward: the port the device reaches (your server's own port, unless `to` names another)", "minimum": 1, "maximum": 65535},
