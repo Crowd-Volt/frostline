@@ -175,6 +175,17 @@ class Converter:
                 known.add(file)
                 loose = self.reference(file)
                 made['children'].append({**loose, 'sourceTree': 'SOURCE_ROOT' if loose['sourceTree'] == '<group>' else loose['sourceTree']})
+            # XcodeGen can put a file with settings into a group that no other group holds. The engine would leave it out without a word.
+            settings = one.get('baseConfigurationReference') if one.get('isa') == 'XCBuildConfiguration' else None
+            if settings in self.o and settings not in known:
+                known.add(settings)
+                path = self.p.path_of(settings)
+                # For a file beside project.yml that group has the name of the project's folder and stands for the folder itself (createIntermediateGroups).
+                beside = os.path.join(self.p.folder, os.path.relpath(path, self.p.folder).partition('/')[2])
+                path = beside if not os.path.isfile(path) and os.path.isfile(beside) else path
+                if not os.path.isfile(path):
+                    warn('the settings file %s is not there, and what it sets is missing' % path)
+                made['children'].append({**self.reference(settings), 'path': os.path.relpath(path, self.p.folder), 'sourceTree': 'SOURCE_ROOT'})
         return made
 
     # ------------------------------------------------------------ settings

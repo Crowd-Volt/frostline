@@ -260,6 +260,25 @@ class Settings(ProjectCase):
             self.assertEqual(self.converted(settings={'PRODUCT_NAME': unknown})[1]['App']['productReference']['name'], 'App.app')
 
 
+    def test_a_settings_file_in_a_group_that_no_other_group_holds(self):
+        """as XcodeGen writes them"""
+        objects = {'PC': {'baseConfigurationReference': 'S'}, 'S': {'isa': 'PBXFileReference', 'path': 'Base.xcconfig', 'sourceTree': '<group>', 'lastKnownFileType': 'text.xcconfig'},
+                   'L': {'isa': 'PBXGroup', 'sourceTree': '<group>', 'path': 'Config', 'children': ['S']}}
+        self.file('Config/Base.xcconfig', 'A = 1\n')
+        made, _, said = self.converted(objects)
+        found = [one for one in made['groupTree']['children'] if one.get('path', '').endswith('.xcconfig')]
+        self.assertEqual([(one['path'], one['sourceTree']) for one in found], [('Config/Base.xcconfig', 'SOURCE_ROOT')])
+        self.assertEqual(made['buildConfigurations'][0]['baseConfigurationFileReference'], found[0]['guid'])
+        self.assertNotIn('settings file', said)
+        (self.dir / 'Config/Base.xcconfig').unlink()
+        self.assertRegex(self.converted(objects)[2], r'the settings file \S+/Config/Base.xcconfig is not there')
+        self.file('Base.xcconfig', 'A = 1\n')                                              # the group stands for the project's own folder
+        made, _, said = self.converted(objects)
+        self.assertEqual([one['path'] for one in made['groupTree']['children'] if one.get('path', '').endswith('.xcconfig')], ['Base.xcconfig'])
+        self.assertNotIn('settings file', said)
+        whole = self.converted({**objects, 'G': {'children': ['L']}})[0]                    # a group holds it: once
+        self.assertEqual(json.dumps(whole['groupTree']).count('Base.xcconfig'), 1)
+
     def test_an_older_ios_than_the_projects(self):
         """flb build --ios"""
         def made_for(ios, whole=None, target=None):
