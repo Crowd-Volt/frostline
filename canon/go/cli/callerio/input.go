@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // The limits of a tree the caller hands over: its bytes, its entries and its depth (a folder sent, an archive scanned).
@@ -199,7 +200,8 @@ func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name st
 	if strict && info.Mode().Perm() == 0o600 {
 		return privateRefusal(ctx, name)
 	}
-	header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size(), Format: tar.FormatPAX}
+	// The date in whole seconds: a part of one would cost every file a record of its own in the archive.
+	header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size(), ModTime: info.ModTime().Truncate(time.Second), Format: tar.FormatPAX}
 	if headerErr := writer.WriteHeader(header); headerErr != nil {
 		return headerErr
 	}

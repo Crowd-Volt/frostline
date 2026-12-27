@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/cli/callerio"
@@ -87,6 +88,10 @@ func TestSnapshotKeepsInTreeLinksAndSingleUserFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, "data"), []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	made := time.Date(2025, 12, 17, 9, 30, 12, 500, time.UTC)
+	if err := os.Chtimes(filepath.Join(folder, "data"), made, made); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink("data", filepath.Join(folder, "link")); err != nil {
 		t.Fatal(err)
 	}
@@ -99,6 +104,9 @@ func TestSnapshotKeepsInTreeLinksAndSingleUserFiles(t *testing.T) {
 	data, err := reader.Next()
 	if err != nil || data == nil || data.Name != "data" {
 		t.Fatalf("private file missing from single-user archive: %v, %v", data, err)
+	}
+	if !data.ModTime.Equal(made.Truncate(time.Second)) || len(data.PAXRecords) != 0 {
+		t.Fatalf("the file is of %v, the archive says %v, records %v", made, data.ModTime, data.PAXRecords)
 	}
 	link, err := reader.Next()
 	if err != nil || link == nil || link.Typeflag != tar.TypeSymlink || link.Linkname != "data" {

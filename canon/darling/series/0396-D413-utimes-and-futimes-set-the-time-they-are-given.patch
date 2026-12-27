@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 12:40:00 +0000
+Subject: [PATCH] fix(files): utimes() and futimes() set the time they are given
+ (D413)
+
+What: utimes() and futimes() turn a program's microseconds into the nanoseconds that Linux's utimensat() takes, and futimes()
+without times sets now.
+
+Why: arm64 Linux has no utimes(), so both calls go to utimensat(), and the microseconds were handed on as they were: half a second
+became half a millisecond. futimes() without times read address 0, which ended the program.
+
+XNU: getutimes() (bsd/vfs/vfs_syscalls.c) multiplies by 1000 (TIMEVAL_TO_TIMESPEC), and takes the time of day when a program gives no
+times. A Mac lets microseconds outside 0 to 999999 go over into the seconds and refuses none (what upstream observed, see below).
+
+Known gap: times at an address that cannot be read end the program, where XNU answers EFAULT.
+
+Evidence: guest probe file_times, and the pull request.
+
+Origin: the three files are taken as they are from darling-xnu commit 613705bf0165b7c01047a15230e9ed8058e8fd40 ("utimes, futimes:
+normalize out-of-range microseconds as macOS does", Lubos Dolezel, 9 November 2026), GPL-3.0-or-later.
+---
+ .../emulation/include/conversion/time/utimes.h     | 61 ++++++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/time/futimes.c        | 11 ++--
+ .../src/xnu_syscall/bsd/impl/time/utimes.c         | 21 +++-----
+ 3 files changed, 74 insertions(+), 19 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/time/utimes.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/time/utimes.h
+new file mode 100644
+index 0000000..538caaa
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/time/utimes.h
+@@ -0,0 +1,61 @@
++/*
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2026 Lubos Dolezel
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef DARLING_CONVERSION_TIME_UTIMES_H
++#define DARLING_CONVERSION_TIME_UTIMES_H
++
++#include <darling/emulation/conversion/time/gettimeofday.h>
++
++// The timespec layout utimensat() takes on the host.
++struct linux_utimensat_timespec
++{
++	long tv_sec;
++	long tv_nsec;
++};
++
++// Converts the two timevals that utimes() and futimes() take into the
++// timespecs utimensat() takes.
++//
++// QUIRK: macOS accepts a tv_usec outside 0..999999 and carries the excess
++// into the seconds: {2000, 2500000} sets 2002.5 s and {2000, -1} sets
++// 1999.999999 s, with no error. Linux utimes() and utimensat() reject such
++// values with EINVAL, so normalize them here.
++// Evidence: black-box observation of utimes() and futimes() on macOS 27.0.1,
++// arm64 and x86_64 under Rosetta (tier 2).
++// Test: utimes-usec-normalize (darling tests).
++static inline void utimes_timeval_to_timespec(const struct bsd_timeval tv[2],
++	struct linux_utimensat_timespec ts[2])
++{
++	for (int i = 0; i < 2; i++) {
++		long sec = (long) tv[i].tv_sec;
++		long usec = tv[i].tv_usec;
++
++		sec += usec / 1000000;
++		usec %= 1000000;
++		if (usec < 0) {
++			usec += 1000000;
++			sec--;
++		}
++
++		ts[i].tv_sec = sec;
++		ts[i].tv_nsec = usec * 1000;
++	}
++}
++
++#endif // DARLING_CONVERSION_TIME_UTIMES_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c
+index 687a1b5..92387c1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/futimes.c
+@@ -4,20 +4,19 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/time/utimes.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ 
+ long sys_futimes(int fd, struct bsd_timeval* tv)
+ {
+ 	int ret;
+-	struct linux_timeval ltv[2];
++	struct linux_utimensat_timespec lts[2];
+ 
+-	ltv[0].tv_sec = tv[0].tv_sec;
+-	ltv[0].tv_usec = tv[0].tv_usec;
+-	ltv[1].tv_sec = tv[1].tv_sec;
+-	ltv[1].tv_usec = tv[1].tv_usec;
++	if (tv)
++		utimes_timeval_to_timespec(tv, lts);
+ 
+-	ret = LINUX_SYSCALL(__NR_utimensat, fd, NULL, ltv, 0);
++	ret = LINUX_SYSCALL(__NR_utimensat, fd, NULL, (tv ? lts : NULL), 0);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/utimes.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/utimes.c
+index a0a12a0..a590801 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/utimes.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/utimes.c
+@@ -2,6 +2,7 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/time/utimes.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+@@ -10,14 +11,6 @@
+ long sys_utimes(const char* path, struct bsd_timeval* tv)
+ {
+ 	int ret;
+-	struct linux_timeval ltv[2];
+-
+-	if (tv) {
+-		ltv[0].tv_sec = tv[0].tv_sec;
+-		ltv[0].tv_usec = tv[0].tv_usec;
+-		ltv[1].tv_sec = tv[1].tv_sec;
+-		ltv[1].tv_usec = tv[1].tv_usec;
+-	}
+ 
+ 	struct vchroot_expand_args vc;
+ 
+@@ -30,11 +23,13 @@ long sys_utimes(const char* path, struct bsd_timeval* tv)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	#if defined(__NR_utimes)
+-		ret = LINUX_SYSCALL(__NR_utimes, vc.path, tv ? ltv: 0);
+-	#else
+-		ret = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, tv ? ltv: 0, 0);
+-	#endif
++	// utimensat on every architecture (arm64 has no utimes syscall), with
++	// the microseconds converted to nanoseconds.
++	struct linux_utimensat_timespec times[2];
++	if (tv)
++		utimes_timeval_to_timespec(tv, times);
++
++	ret = LINUX_SYSCALL(__NR_utimensat, LINUX_AT_FDCWD, vc.path, tv ? times : 0, 0);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 
