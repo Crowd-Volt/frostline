@@ -578,6 +578,8 @@ func netHuman(verb string, reply *object) string {
 		InForce string    `json:"in_force"`
 		Note    string    `json:"note"`
 		Record  string    `json:"record"`
+		Out     string    `json:"out"`
+		Match   string    `json:"match"`
 		Calls   []netRow  `json:"calls"`
 		Fakes   []fakeRow `json:"fakes"`
 		Cleared []fakeRow `json:"cleared"`
@@ -593,15 +595,13 @@ func netHuman(verb string, reply *object) string {
 			BodyNote    string            `json:"body_note"`
 			netRow
 		} `json:"call"`
-		ID       int    `json:"id"`
-		Total    int    `json:"total"`
-		Out      string `json:"out"`
-		Recorded int    `json:"recorded"`
-		Skipped  int    `json:"skipped"`
-		Bytes    int    `json:"bytes"`
-		Loaded   int    `json:"loaded"`
-		Match    string `json:"match"`
-		Strict   bool   `json:"strict"`
+		ID       int  `json:"id"`
+		Total    int  `json:"total"`
+		Recorded int  `json:"recorded"`
+		Skipped  int  `json:"skipped"`
+		Bytes    int  `json:"bytes"`
+		Loaded   int  `json:"loaded"`
+		Strict   bool `json:"strict"`
 	}
 	_ = json.Unmarshal(encode(reply), &a)
 	lines := []string{}

@@ -309,7 +309,7 @@ Example: d.net.clear()
 ### `d.net.record`
 
 ```ts
-d.net.record(options: { out: string; url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean }): FrostlineNetRecord
+d.net.record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord
 ```
 
 Save the running app's captured HTTP responses into a portable deterministic cassette file (frostline.cassette/1) for d.net.replay. By default records read-only calls (GET/HEAD/OPTIONS, status 100-399), strips auth/cookie/transport headers, and keeps the latest response per URL.

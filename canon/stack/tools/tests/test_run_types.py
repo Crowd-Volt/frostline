@@ -44,10 +44,9 @@ class RunTypes(unittest.TestCase):
         net = DECLARATIONS.split("interface FrostlineNetNamespace {", 1)[1].split(
             "\n}", 1
         )[0]
-        self.assertNotIn(
-            "record(", net
-        )  # d.record is the device's take; net.record (the network tape) is gone
-        # the network tape (net.record, net.replay) is gone: no method of the catalog waits on a kit capability
+        self.assertIn("record(", net)
+        self.assertIn("replay(", net)
+        # zero-proxy net.record and net.replay are available without capability gating
         for capabilities in ((), ("network-tape",)):
             with mock.patch.object(
                 code, "kit_capabilities", return_value=capabilities, create=True
@@ -62,6 +61,8 @@ class RunTypes(unittest.TestCase):
                         "d.net.calls",
                         "d.net.fake",
                         "d.net.clear",
+                        "d.net.record",
+                        "d.net.replay",
                         "d.net.probe",
                         "d.net.status",
                     ],

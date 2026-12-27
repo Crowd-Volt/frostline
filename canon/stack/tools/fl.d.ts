@@ -274,8 +274,8 @@ interface FrostlineNetNamespace {
    * Example: d.net.record("snapshot.json")
    * Example: d.net.record("snapshot.json", {url: "api.example.test", match: "path"})
    */
-  record(options: { out: string; url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean }): FrostlineNetRecord;
-  record(out: string, options?: { url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean }): FrostlineNetRecord;
+  record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord;
+  record(out: string, options?: { url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord;
   /**
    * Load a cassette file from d.net.record into the device so every recorded HTTP response replays deterministically across relaunches. With strict: true, unmatched requests fail offline instead of reaching live servers.
    * Example: d.net.replay("snapshot.json", {strict: true})
@@ -594,8 +594,8 @@ interface FrostlineNetGroup {
   fake(options: { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }): FrostlineGroupResult<FrostlineNetFake>;
   fake(url: string | RegExp, options?: { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }): FrostlineGroupResult<FrostlineNetFake>;
   clear(options?: { id?: string | number }): FrostlineGroupResult<FrostlineNetCleared>;
-  record(options: { out: string; url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
-  record(out: string, options?: { url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
+  record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
+  record(out: string, options?: { url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
   replay(options: { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineGroupResult<FrostlineNetReplay>;
   replay(file: string, options?: { strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineGroupResult<FrostlineNetReplay>;
   probe(options: { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineGroupResult<FrostlineProbe>;

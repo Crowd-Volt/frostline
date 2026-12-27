@@ -6568,16 +6568,16 @@
      "out": "string",
      "url?": "string",
      "match?": ["\"exact\"", "\"path\""],
-     "include_mutations?": "boolean",
-     "include_errors?": "boolean"
+     "includeMutations?": "boolean",
+     "includeErrors?": "boolean"
     },
     "reply": "FrostlineNetRecord",
     "optional": false,
     "route": "net-record",
     "positionals": ["out"],
-    "options": {"url": "url", "match": "match", "include_mutations": "include-mutations", "include_errors": "include-errors"},
+    "options": {"url": "url", "match": "match", "includeMutations": "include-mutations", "includeErrors": "include-errors"},
     "overloads": [
-     "out: string, options?: { url?: string; match?: \"exact\" | \"path\"; include_mutations?: boolean; include_errors?: boolean }"
+     "out: string, options?: { url?: string; match?: \"exact\" | \"path\"; includeMutations?: boolean; includeErrors?: boolean }"
     ]
    },
    "routes": {

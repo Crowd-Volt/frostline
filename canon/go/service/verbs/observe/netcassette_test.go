@@ -59,7 +59,7 @@ func TestNetRecordAndReplayRoundTrip(t *testing.T) {
 	if err = os.WriteFile(cassettePath, delivered, 0o600); err != nil {
 		t.Fatalf("write temp cassette: %v", err)
 	}
-	inFile, err := os.Open(cassettePath)
+	inFile, err := os.Open(cassettePath) //nolint:gosec // temp cassette written by this test
 	if err != nil {
 		t.Fatalf("open cassette: %v", err)
 	}
