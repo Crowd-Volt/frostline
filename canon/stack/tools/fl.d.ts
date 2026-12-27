@@ -116,6 +116,8 @@ interface FrostlineNetFaked { id: number; for: string; gives: string; met: numbe
 interface FrostlineNetCalls extends FrostlineResult { calls: FrostlineNetCall[]; total: number; record: string; call?: FrostlineNetCall; hidden?: string[]; fakes?: FrostlineNetFaked[]; unmet?: string[]; not_seen?: string[]; next?: string; hint?: string }
 interface FrostlineNetFake extends FrostlineResult { id: number; for: string; gives: string; in_force: string; note?: string; next?: string; hint?: string }
 interface FrostlineNetCleared extends FrostlineResult { cleared: FrostlineNetFaked[]; left: number; unmet?: string[] }
+interface FrostlineNetRecord extends FrostlineResult { out: string; format: string; recorded: number; bytes: number; match: "exact" | "path"; skipped?: number; deduplicated?: number; not_seen?: string[]; next?: string; hint?: string }
+interface FrostlineNetReplay extends FrostlineResult { loaded: number; strict: boolean; match: "exact" | "path"; cleared?: number; in_force: string; next?: string; hint?: string }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
@@ -267,6 +269,19 @@ interface FrostlineNetNamespace {
    * Example: d.net.clear()
    */
   clear(options?: { id?: string | number }): FrostlineNetCleared;
+  /**
+   * Save the running app's captured HTTP responses into a portable deterministic cassette file (frostline.cassette/1) for d.net.replay. By default records read-only calls (GET/HEAD/OPTIONS, status 100-399), strips auth/cookie/transport headers, and keeps the latest response per URL.
+   * Example: d.net.record("snapshot.json")
+   * Example: d.net.record("snapshot.json", {url: "api.example.test", match: "path"})
+   */
+  record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord;
+  record(out: string, options?: { url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord;
+  /**
+   * Load a cassette file from d.net.record into the device so every recorded HTTP response replays deterministically across relaunches. With strict: true, unmatched requests fail offline instead of reaching live servers.
+   * Example: d.net.replay("snapshot.json", {strict: true})
+   */
+  replay(options: { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineNetReplay;
+  replay(file: string, options?: { strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineNetReplay;
   /**
    * Probe an HTTP(S) backend from the selected device (timeout: seconds, 0.1 to 12).
    * Example: d.net.probe({url: "https://api.example.com/health"})
@@ -579,6 +594,10 @@ interface FrostlineNetGroup {
   fake(options: { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }): FrostlineGroupResult<FrostlineNetFake>;
   fake(url: string | RegExp, options?: { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }): FrostlineGroupResult<FrostlineNetFake>;
   clear(options?: { id?: string | number }): FrostlineGroupResult<FrostlineNetCleared>;
+  record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
+  record(out: string, options?: { url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineGroupResult<FrostlineNetRecord>;
+  replay(options: { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineGroupResult<FrostlineNetReplay>;
+  replay(file: string, options?: { strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineGroupResult<FrostlineNetReplay>;
   probe(options: { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineGroupResult<FrostlineProbe>;
   probe(url: string, options?: { timeout?: number; method?: "GET" | "HEAD"; contains?: string }): FrostlineGroupResult<FrostlineProbe>;
   status(): FrostlineGroupResult<FrostlineNetStatus>;

@@ -76,7 +76,7 @@ function alias(path, args, from, to) {
 // first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms, or the way the finger goes: d.swipe("up").)
 const LEADING = Object.freeze({
     up: "app", type: "text", key: "name", wait: "label",
-    "net.probe": "url", "net.fake": "url", "state.restore": "name", "state.rm": "name",
+    "net.probe": "url", "net.fake": "url", "net.record": "out", "net.replay": "file", "state.restore": "name", "state.rm": "name",
     "state.clear": "app", "device.rotate": "orientation", "device.posture": "state", "device.appearance": "style", "device.openUrl": "url",
     "device.location": "change", "device.keyboard": "change", "device.motion": "change", "device.camera": "change", "device.bluetooth": "change", "device.faceId": "change",
     "device.conditions": "preset",

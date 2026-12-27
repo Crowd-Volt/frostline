@@ -306,6 +306,25 @@ d.net.clear(options?: { id?: string | number }): FrostlineNetCleared
 Take the fakes of d.net.fake back, all or the one with this id: the app asks its real server again from the next call. cleared says how many calls met each, unmet names those that none met and what the app asked instead.
 Example: d.net.clear()
 
+### `d.net.record`
+
+```ts
+d.net.record(options: { out: string; url?: string; match?: "exact" | "path"; includeMutations?: boolean; includeErrors?: boolean }): FrostlineNetRecord
+```
+
+Save the running app's captured HTTP responses into a portable deterministic cassette file (frostline.cassette/1) for d.net.replay. By default records read-only calls (GET/HEAD/OPTIONS, status 100-399), strips auth/cookie/transport headers, and keeps the latest response per URL.
+Example: d.net.record("snapshot.json")
+Example: d.net.record("snapshot.json", {url: "api.example.test", match: "path"})
+
+### `d.net.replay`
+
+```ts
+d.net.replay(options: { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean }): FrostlineNetReplay
+```
+
+Load a cassette file from d.net.record into the device so every recorded HTTP response replays deterministically across relaunches. With strict: true, unmatched requests fail offline instead of reaching live servers.
+Example: d.net.replay("snapshot.json", {strict: true})
+
 ### `d.net.probe`
 
 ```ts

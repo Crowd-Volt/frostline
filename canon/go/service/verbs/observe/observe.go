@@ -401,7 +401,7 @@ func (r *run) human(reply *object) service.Reply {
 		} else {
 			text = strings.Join(netLines(reply), "\n")
 		}
-	case r.verb == "net calls" || r.verb == "net fake" || r.verb == "net clear":
+	case r.verb == "net calls" || r.verb == "net fake" || r.verb == "net clear" || r.verb == "net record" || r.verb == "net replay":
 		text = netHuman(r.verb, reply)
 	case r.verb == "device open-url":
 		text = openURLLine(reply)
