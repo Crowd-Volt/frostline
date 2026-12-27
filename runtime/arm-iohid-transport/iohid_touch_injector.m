@@ -9,6 +9,7 @@
 #include <math.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <sys/stat.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -792,7 +793,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                 phase=!active?2:alert_contact?1:0;
                 if(phase==0){alert_contact=YES;alert_x=x;alert_y=y;}
                 if(phase==2){alert_contact=NO;int taken=cv_system_alert_consume(alert_x,alert_y,x,y);
-                    fprintf(stderr,"frostline-synth-input alert-tap down=%.0f,%.0f up=%.0f,%.0f taken=%d\n",alert_x,alert_y,x,y,taken);}
+                    uint32_t told=notify_post(FL_ALERT_TOUCH_ENDED);   /* on a button or beside it: SpringBoard's window had the touch */
+                    fprintf(stderr,"frostline-synth-input alert-tap down=%.0f,%.0f up=%.0f,%.0f taken=%d told=%u\n",alert_x,alert_y,x,y,taken,told);}
                 goto done;
             }
             if(!active&&!synth_touching)goto done;
