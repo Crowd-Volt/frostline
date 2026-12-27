@@ -47,7 +47,7 @@ class Sampler(unittest.TestCase):
     def stat_line(pid, started):
         return f'{pid} (name with ) and spaces) S ' + '0 ' * 18 + f'{started} 0\n'
 
-    def sample(self, between='', global_result='', periods=2, rescan=False, each='', period='0'):
+    def sample(self, between='', global_result='', periods=2, rescan=False, each: str = '', period: str = '0'):
         script = (HERE / 'sample.sh').read_text().replace('/proc/$', str(self.proc) + '/$')
         script = script.replace('/sys/fs/cgroup', str(self.cgroups))
         # Stub the old global search without ever invoking it, and advance the fixture at each real loop boundary.
