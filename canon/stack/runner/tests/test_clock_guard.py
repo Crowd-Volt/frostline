@@ -184,6 +184,13 @@ class Wiring(unittest.TestCase):
         self.assertIn('frostline-clock stood n=%u for_ms=%llu went on after=%s', self.look)
         self.assertIn('frostline-clock held for_ms=%llu by=%s', self.look)
 
+    def test_a_render_lane_that_ended_is_said_too(self):
+        """an error of the renderer ends its lane for good: the clock ticks on and nothing is drawn, which is the same phone to whoever looks at it"""
+        self.assertIn('held|=stands || [scene drawsNoMore];', function(self.text, 'static int CVClockLook('))
+        ended = function(self.text, '- (BOOL)drawsNoMore {')
+        self.assertIn('!_closed && (_followRenderEnded || _laterEnded)', ended)
+        self.assertIn('!kill((pid_t)_child.val[5],0)', ended)   # an app that has ended is said to have ended
+
     def test_the_way_back_and_the_switch_of_the_test(self):
         self.assertIn('getenv("FROSTLINE_CLOCK_GUARD"); off=e && !strcmp(e,"0");', function(self.text, 'static int CVClockLook('))
         self.assertIn('getenv("FROSTLINE_CLOCK_TEST"); on=e && !strcmp(e,"1");', self.text)

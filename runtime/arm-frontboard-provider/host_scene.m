@@ -11,6 +11,7 @@
 #include <string.h>
 #include <math.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <time.h>
 #include <sys/stat.h>   /* lab 2 C170 */
@@ -734,6 +735,7 @@ static inline int cg_look(cg_chain *c, cg_watch *w, uint64_t now) {
 }
 - (void)pacingKickSoon;
 - (BOOL)clockLook:(uint64_t)now asked:(uint64_t)asked stands:(BOOL *)stands;
+- (BOOL)drawsNoMore;
 @end
 static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet tick */
 static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* lab 3 v189 posture P3, below */
@@ -3452,26 +3454,24 @@ static int CVSceneAsked(const char *path, uint64_t *want, int *left) {
 }
 /* scene-asked-end */
 /* For the test on a phone alone (FROSTLINE_CLOCK_TEST=1 in DisplayHost's environment), a word in /frames/clock-test: "awake" throws the next tick of a clock that goes away
- * once it is hung up, "asleep" one of a clock that sleeps, "any N" the next N whatever they are, "stuck" makes one sample take 14 s. */
-enum { CV_CLOCK_AWAKE = 1, CV_CLOCK_ASLEEP, CV_CLOCK_ANY, CV_CLOCK_STUCK };
+ * once it is hung up, "asleep" one of a clock that sleeps, "any N" the next N whatever they are, "stuck" makes one sample take 14 s, "lane"
+ * ends the render lane as an error of the renderer does. */
+enum { CV_CLOCK_AWAKE = 1, CV_CLOCK_ASLEEP, CV_CLOCK_ANY, CV_CLOCK_STUCK, CV_CLOCK_LANE };
 static _Atomic int cvClockTest, cvClockTestCount;
 static int CVClockTestOn(void) { static int on=-1; if (on<0) { const char *e=getenv("FROSTLINE_CLOCK_TEST"); on=e && !strcmp(e,"1"); } return on; }
 static void CVClockTestRead(void) {
     char word[12]={0}; int fd=open("/frames/clock-test",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
     ssize_t n=read(fd,word,sizeof word-1); close(fd); if (n<=0) return;
     atomic_store(&cvClockTestCount,!strncmp(word,"any ",4) ? atoi(word+4) : 1);
-    atomic_store(&cvClockTest,!strncmp(word,"awake",5) ? CV_CLOCK_AWAKE : !strncmp(word,"asleep",6) ? CV_CLOCK_ASLEEP : !strncmp(word,"any ",4) ? CV_CLOCK_ANY : !strncmp(word,"stuck",5) ? CV_CLOCK_STUCK : 0);
+    atomic_store(&cvClockTest,!strncmp(word,"awake",5) ? CV_CLOCK_AWAKE : !strncmp(word,"asleep",6) ? CV_CLOCK_ASLEEP : !strncmp(word,"any ",4) ? CV_CLOCK_ANY : !strncmp(word,"stuck",5) ? CV_CLOCK_STUCK : !strncmp(word,"lane",4) ? CV_CLOCK_LANE : 0);
 }
 static BOOL CVClockThrowsAway(const _Atomic int *quiet) {
     int want=atomic_load(&cvClockTest), asleep=want && atomic_load((_Atomic int *)quiet);
-    if (!want || want==CV_CLOCK_STUCK || want==(asleep ? CV_CLOCK_AWAKE : CV_CLOCK_ASLEEP)) return NO;
+    if (!want || want>=CV_CLOCK_STUCK || want==(asleep ? CV_CLOCK_AWAKE : CV_CLOCK_ASLEEP)) return NO;
     if (atomic_fetch_sub(&cvClockTestCount,1)<=1) atomic_store(&cvClockTest,0);
     fprintf(stderr,"frostline-clock test: a tick was thrown away, %s\n",asleep ? "asleep" : "awake"); return YES;
 }
-static void CVClockTestStuck(void) {
-    if (atomic_load(&cvClockTest)!=CV_CLOCK_STUCK) return;
-    atomic_store(&cvClockTest,0); fprintf(stderr,"frostline-clock test: a sample that takes 14 s\n"); sleep(14);
-}
+static BOOL CVClockTestIs(int what) { if (atomic_load(&cvClockTest)!=what) return NO; atomic_store(&cvClockTest,0); return YES; }
 static uint64_t cvClockAskedNS;   /* the watch thread's: when somebody asked for a picture, noted before the wake so that a link which runs at once is the answer */
 static int CVFramesWatchMatch(const char *name, void *unused) {
     static uint64_t sceneWant; static int sceneLeft;   /* this thread's alone */
@@ -3494,7 +3494,8 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
 }
 static NSHashTable *CVHostKickScenes;   /* the paced scenes (below, with the quiet tick) */
 static pthread_mutex_t CVHostKickLock=PTHREAD_MUTEX_INITIALIZER;
-/* The one file about the clock that a host reader looks at: it is there while the display is held, and says for how long and by what. */
+/* The one file about the display that a host reader looks at (`status`): it is there while nothing new can be seen, because the clock is held or the render lane has
+ * ended, and says since when. */
 #define CV_CLOCK_FILE "/frames/display-held"
 /* One look after every paced scene's chain (clock-guard above); the time until the next one in ms. This thread's alone. */
 static int CVClockLook(void) {
@@ -3508,7 +3509,7 @@ static int CVClockLook(void) {
         for (CVFrontBoardHostScene *scene in scenes) {
             BOOL stands=NO;
             if ([scene clockLook:now asked:cvClockAskedNS stands:&stands]) next=CG_AGAIN_MS;
-            held|=stands;
+            held|=stands || [scene drawsNoMore];
         }
         cvClockAskedNS=0;
         if (held!=said) {
@@ -3641,6 +3642,9 @@ static void CVHostPacingKick(void) {
     *stands=w->step==CG_STANDS;
     return found==CG_SOON || found==CG_TIMER || found==CG_LINK;
 }
+/* The render lane or the sampling has ended by an error (endRenderLane, in the log) while the app lives: the clock may go on, and no tick draws. Only a new display host
+ * helps. An app that has ended took its lane with it, which is no fault of the display. */
+- (BOOL)drawsNoMore { return !_closed && (_followRenderEnded || _laterEnded) && !kill((pid_t)_child.val[5],0); }
 /* The link of a clock that stands is hung up anew and runs at once: no timer is asked for it. The old one, should it ever come, finds another generation. */
 - (void)chainAgainSoon {
     id queue=_chainKickQueue; __weak CVFrontBoardHostScene *weakSelf=self; uint64_t ran=atomic_load(&_clock.ran);
@@ -3705,7 +3709,9 @@ static void CVHostPacingKick(void) {
             if (gen!=strong->_chainGen) return;
             strong->_chainLinked=NO;
         }
-        cg_runs(&strong->_clock,hostNowNS()); CVClockTestStuck();
+        cg_runs(&strong->_clock,hostNowNS());
+        if (CVClockTestIs(CV_CLOCK_STUCK)) { fprintf(stderr,"frostline-clock test: a sample that takes 14 s\n"); sleep(14); }
+        if (CVClockTestIs(CV_CLOCK_LANE)) @synchronized(strong) { [strong endRenderLane:fail(ECANCELED,@"A test ended it.") site:"test"]; }
         if (throttled) @synchronized(strong) {
             if (strong->_closed || strong->_laterEnded || epoch!=strong->_laterEpoch) { [strong pacingQuietRetire]; return; }
             if (strong->_samplingThrottled) {
