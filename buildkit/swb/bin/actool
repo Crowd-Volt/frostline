@@ -1,0 +1,67 @@
+#!/usr/bin/env -S python3 -I -B
+"""actool for swift-build on Linux: accord compiles asset catalogs (../../assets), and asset_symbols.py writes the Swift and Objective-C names of the assets.
+
+swift-build runs actool for one of three things: to list the tags of on-demand resources, to write the names, or to compile."""
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import asset_symbols
+import publish
+
+COMPILER = HERE.parents[1] / 'bin/accord'
+CATALOGS = ('.xcassets', '.xcstickers', '.icon')
+VALUED = {'--compile', '--output-partial-info-plist', '--platform', '--minimum-deployment-target', '--target-device', '--app-icon', '--alternate-app-icon', '--accent-color',
+          '--widget-background-color', '--bundle-identifier', '--product-type', '--launch-image', '--enable-on-demand-resources', '--sticker-pack-identifier-prefix',
+          '--stickers-icon-role', '--development-region', '--export-dependency-info', '--output-format', '--filter-for-device-model', '--filter-for-device-os-version',
+          '--filter-for-thinning-device-configuration', '--optimization', '--standalone-icon-behavior', '--lightweight-asset-runtime-mode'}
+SYMBOLS = {'--generate-swift-asset-symbols', '--generate-objc-asset-symbols', '--generate-asset-symbol-index', '--generate-swift-asset-symbol-extensions',
+           '--generate-asset-symbol-framework-support', '--generate-asset-symbol-backwards-deployment-support', '--generate-asset-symbol-warnings', '--generate-asset-symbol-errors'}
+
+
+def main(words):
+    options, passed, catalogs, tags, rest = {}, [], [], False, iter(words)
+    for word in rest:
+        if word in SYMBOLS:
+            options.setdefault(word, []).append(next(rest))
+        elif word in VALUED:
+            options.setdefault(word, []).append(next(rest))
+            if word not in ('--bundle-identifier', '--product-type', '--launch-image'):         # accord has no use for these
+                passed += [word, options[word][-1]]
+        elif word == '--print-asset-tag-combinations':
+            tags = True
+        elif word.endswith(CATALOGS) and not word.startswith('-'):
+            catalogs.append(word)
+        else:
+            passed.append(word)
+    if tags:
+        asset_symbols.print_tags(catalogs)
+        return 0
+    if '--launch-image' in options:
+        launch_images(options['--launch-image'][0], catalogs)
+    if options.get('--enable-on-demand-resources') == ['YES'] and any(entry.tags for entry in asset_symbols.entries(catalogs)):
+        sys.exit('actool: error: on-demand resources are not supported on Linux; set ENABLE_ON_DEMAND_RESOURCES = NO')
+    if options.keys() & {'--generate-swift-asset-symbols', '--generate-objc-asset-symbols', '--generate-asset-symbol-index'}:
+        asset_symbols.write(options, catalogs)
+        return 0
+    done = subprocess.run(['actool', *passed, *catalogs], executable=str(COMPILER))
+    for option in ('--compile', '--output-partial-info-plist'):
+        for path in options.get(option, []):
+            if os.path.exists(path):
+                publish.readable(path)
+    return done.returncode
+
+
+def launch_images(name, catalogs):
+    """Pictures for the launch screens of iOS 12 and older. An empty set of them is a leftover; a full one would be lost, so it is an error."""
+    for path in (Path(catalog) / (name + '.launchimage') / 'Contents.json' for catalog in catalogs):
+        if path.is_file() and any(one.get('filename') for one in json.loads(path.read_text(encoding='utf-8-sig')).get('images', [])):
+            sys.exit('actool: error: %s: launch images are not supported on Linux; use a launch screen' % path)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

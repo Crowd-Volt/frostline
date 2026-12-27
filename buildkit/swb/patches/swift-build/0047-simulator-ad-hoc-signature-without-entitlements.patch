@@ -1,0 +1,21 @@
+swift-build: the ad-hoc signature of a simulator app holds no entitlements (after 0022).
+Xcode puts a simulator app's entitlements into the __entitlements section only. With get-task-allow in the signature itself, Apple's simulator
+refuses to start the app.
+
+--- a/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
++++ b/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
+@@ -547,7 +547,13 @@
+             // locally, so Info.plist values such as a keychain access group carry it (an unsigned Xcode build
+             // with DEVELOPMENT_TEAM set records "<team>.<bundle id>"). Without a team they stay unset, as before.
+             let prefix = provisioningSourceData.teamID.flatMap { $0.isEmpty ? nil : "\($0)." }
+-            return SWBProvisioningTaskInputs(identityHash: "-", identityName: "-", profileName: nil, profileUUID: nil, profilePath: nil, designatedRequirements: nil, signedEntitlements: signedEntitlements.merging(provisioningSourceData.sdkRoot.contains("simulator") ? ["get-task-allow": .plBool(true)] : [:], uniquingKeysWith: { _, new  in new }), simulatedEntitlements: simulatedEntitlements, appIdentifierPrefix: prefix, teamIdentifierPrefix: prefix, isEnterpriseTeam: nil, keychainPath: nil, errors: [], warnings: [])
++            // An ad-hoc simulator signature carries no entitlements, as Xcode's: the simulator's AMFI refuses to spawn an
++            // ad-hoc binary whose signature holds get-task-allow ("adhoc signed but contains restricted entitlements").
++            // Simulator entitlements go to the
++            // __entitlements section only (ENTITLEMENTS_DESTINATION = __entitlements); get-task-allow stays for a
++            // simulator build that signs them (ENTITLEMENTS_DESTINATION = Signature).
++            let signsEntitlements = provisioningSourceData.entitlementsDestination == "Signature"
++            return SWBProvisioningTaskInputs(identityHash: "-", identityName: "-", profileName: nil, profileUUID: nil, profilePath: nil, designatedRequirements: nil, signedEntitlements: signedEntitlements.merging(provisioningSourceData.sdkRoot.contains("simulator") && signsEntitlements ? ["get-task-allow": .plBool(true)] : [:], uniquingKeysWith: { _, new  in new }), simulatedEntitlements: simulatedEntitlements, appIdentifierPrefix: prefix, teamIdentifierPrefix: prefix, isEnterpriseTeam: nil, keychainPath: nil, errors: [], warnings: [])
+         } else if identity.isEmpty {
+             return SWBProvisioningTaskInputs()
+         } else {

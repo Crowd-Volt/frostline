@@ -1,0 +1,18 @@
+swift-build: $(AppIdentifierPrefix) and $(TeamIdentifierPrefix) when signing to run locally (after 0011).
+Xcode sets both to the team. An Info.plist or a keychain group that uses them carried an empty prefix here.
+
+--- a/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
++++ b/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
+@@ -518,7 +518,11 @@
+             ? provisioningSourceData.productTypeEntitlements.merging(["application-identifier": .plString(appIdentifier)], uniquingKeysWith: { _, new in new }).merging(provisioningSourceData.projectEntitlements ?? [:], uniquingKeysWith: { _, new in new })
+             : [:]
+ 
+-            return SWBProvisioningTaskInputs(identityHash: "-", identityName: "-", profileName: nil, profileUUID: nil, profilePath: nil, designatedRequirements: nil, signedEntitlements: signedEntitlements.merging(provisioningSourceData.sdkRoot.contains("simulator") ? ["get-task-allow": .plBool(true)] : [:], uniquingKeysWith: { _, new  in new }), simulatedEntitlements: simulatedEntitlements, appIdentifierPrefix: nil, teamIdentifierPrefix: nil, isEnterpriseTeam: nil, keychainPath: nil, errors: [], warnings: [])
++            // Xcode also sets $(AppIdentifierPrefix) and $(TeamIdentifierPrefix) to the team when signing to run
++            // locally, so Info.plist values such as a keychain access group carry it (an unsigned Xcode build
++            // with DEVELOPMENT_TEAM set records "<team>.<bundle id>"). Without a team they stay unset, as before.
++            let prefix = provisioningSourceData.teamID.flatMap { $0.isEmpty ? nil : "\($0)." }
++            return SWBProvisioningTaskInputs(identityHash: "-", identityName: "-", profileName: nil, profileUUID: nil, profilePath: nil, designatedRequirements: nil, signedEntitlements: signedEntitlements.merging(provisioningSourceData.sdkRoot.contains("simulator") ? ["get-task-allow": .plBool(true)] : [:], uniquingKeysWith: { _, new  in new }), simulatedEntitlements: simulatedEntitlements, appIdentifierPrefix: prefix, teamIdentifierPrefix: prefix, isEnterpriseTeam: nil, keychainPath: nil, errors: [], warnings: [])
+         } else if identity.isEmpty {
+             return SWBProvisioningTaskInputs()
+         } else {

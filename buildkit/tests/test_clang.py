@@ -1,0 +1,146 @@
+"""swb/bin/fl-clang, what the open clang has to be told; swb/script-bin/clang, the compiler for a project's own scripts; swb/bin/xcrun."""
+import unittest
+
+import support
+
+SIMULATOR = ['-target', 'arm64-apple-ios17.0-simulator']
+
+
+class Told(unittest.TestCase):
+    def setUp(self):
+        self.front = support.load('swb/bin/fl-clang', 'front')
+
+    def test_the_language_of_a_command(self):
+        for words, found in ((['-c', 'a.cpp'], {'c++'}), (['-c', 'a.mm'], {'objective-c++'}), (['-c', 'a.m', '-o', 'a.cpp'], {'objective-c'}), (['-x', 'c++', '-c', 'a.m'], {'c++'}),
+                             (['-xobjective-c', '-c', 'a.h'], {'objective-c'}), (['-include', 'p.mm', '-c', 'a.c'], {'c'}), (['a.o', '-o', 'App'], set()), (['--', 'a.cc'], {'c++'})):
+            with self.subTest(words=words):
+                self.assertEqual(self.front.languages(words), found)
+
+    def test_cpp_reads_headers_as_text_and_is_gnu_14_unless_the_project_chooses(self):
+        words = [*SIMULATOR, '-fmodules', '-fno-cxx-modules', '-fmodule-map-file=x.modulemap', '-fmodules-cache-path=/c', '-c', 'a.mm']
+        told = self.front.told(words)
+        self.assertFalse([word for word in told if 'module' in word])
+        self.assertIn('-std=gnu++14', told)
+        for standard in ('-std=c++20', '--std=gnu++17', '-ansi'):
+            self.assertNotIn('-std=gnu++14', self.front.told([standard, '-c', 'a.cpp']))
+        self.assertIn('-fmodules', self.front.told([*SIMULATOR, '-fmodules', '-c', 'a.m']))
+        self.assertNotIn('-std=gnu++14', self.front.told([*SIMULATOR, '-c', 'a.m']))
+
+    def test_the_check_of_a_module_keeps_its_modules(self):
+        self.assertIn('-fmodules', self.front.told([*SIMULATOR, '-fmodules', '-Wsystem-headers-in-module=Kit', '-x', 'objective-c++', '-c', 'a.h']))
+
+    def test_documentation_warnings_are_off_in_objective_c(self):
+        for word in ('-Wdocumentation', '-Weverything', '-Werror=documentation'):
+            self.assertIn('-Wno-documentation', self.front.told([word, '-c', 'a.m']))
+        self.assertNotIn('-Wno-documentation', self.front.told(['-Wdocumentation', '-c', 'a.c']))
+        self.assertNotIn('-Wno-documentation', self.front.told(['-c', 'a.m']))
+
+    def test_the_toolchains_headers_come_last_and_for_apple_only(self):
+        for words in ([*SIMULATOR, '-c', 'a.cpp'], ['--target=arm64-apple-ios15.0-simulator', '-c', 'a.m']):
+            self.assertIn('-idirafter', self.front.told(words))
+        self.assertNotIn('-idirafter', self.front.told(['-target', 'aarch64-unknown-linux-gnu', '-c', 'a.c']))
+
+    def test_a_job_that_clang_planned_itself_stays_as_it_is(self):
+        words = ['-cc1', '-triple', 'arm64-apple-ios16.4-simulator', '-x', 'c++', 'a.cpp']
+        self.assertEqual(self.front.told(words), words)
+
+    def test_words_after_two_dashes_are_files(self):
+        told = self.front.told([*SIMULATOR, '-c', '--', 'a.cpp'])
+        self.assertEqual(told[told.index('--'):], ['--', 'a.cpp'])
+
+
+class ForScripts(support.Case):
+    def setUp(self):
+        super().setUp()
+        self.tools = self.kit()
+        self.real = {name: self.stand_in(self.tools / 'swift/usr/bin' / name) for name in ('clang', 'clang++')}
+
+    def call(self, *words, name='clang', **env):
+        env = {'SDKROOT': '', 'IPHONEOS_DEPLOYMENT_TARGET': '', **env}
+        self.run_tool(self.tools / 'swb/script-bin' / name, *words, env=env)
+        return self.said(self.real['clang++' if name in ('clang++', 'c++') else 'clang'])[-1]
+
+    def test_in_a_build_it_compiles_for_the_app(self):
+        for name in ('clang', 'cc', 'clang++', 'c++'):
+            words = self.call('-c', 'a.c', name=name, SDKROOT='/sdk', IPHONEOS_DEPLOYMENT_TARGET='16.0')
+            self.assertEqual(words[:4], ['-target', 'arm64-apple-ios16.0-simulator', '-isysroot', '/sdk'])
+            self.assertNotIn('-fuse-ld=lld', words)
+        self.assertIn('--ld-path=%s' % (self.tools / 'swb/bin/ld64'), self.call('a.o', '-o', 'x', SDKROOT='/sdk'))
+
+    def test_without_the_sdk_it_compiles_for_this_machine(self):
+        self.assertEqual(self.call('-c', 'host.c', '-o', 'host.o'), ['-c', 'host.c', '-o', 'host.o'])
+        words = ['-target', 'aarch64-unknown-linux-gnu', '-isysroot', '/x', '-c', 'x.c']
+        self.assertEqual(self.call(*words, SDKROOT='/sdk'), words)
+
+    def test_a_link_with_options_of_linux_is_for_this_machine(self):
+        for option in ('-Wl,--as-needed', '-Wl,-z,relro,-z,now', '-Wl,--version-script=/x', '-lgcc_s', '-fuse-ld=gold'):
+            words = ['main.o', option, '-o', 'build-script']
+            self.assertEqual(self.call(*words, name='cc', SDKROOT='/sdk'), words)
+        self.assertIn('-target', self.call('a.o', '-Wl,-dead_strip', '-lz', '-o', 'x', SDKROOT='/sdk'))
+        self.assertIn('arm64-apple-ios16.0-simulator', self.call('-target', 'arm64-apple-ios16.0-simulator', 'a.o', '-lgcc', '-o', 'x', SDKROOT='/sdk'))
+
+    def test_the_command_can_name_the_simulator_itself(self):
+        words = self.call('-x', 'c', '-arch', 'arm64', 's.c', '-dynamiclib', '-miphonesimulator-version-min=13.0', '-isysroot', '/sdk', '-o', 'App')
+        self.assertIn('arm64-apple-ios13.0-simulator', words)
+        self.assertIn('-fuse-ld=lld', words)
+        self.assertEqual(words.count('-isysroot'), 1)
+        self.assertNotIn('-arch', words)
+        words = self.call(*SIMULATOR, '-c', 'o.c')
+        self.assertEqual(words.count('-target'), 1)
+        self.assertEqual(words[words.index('-isysroot') + 1], str((self.tools / 'sdk/default/SDK').resolve()))
+        self.assertNotIn('-isysroot', self.call('-target', 'arm64-apple-macos14', '-c', 'm.c'))
+
+
+class Xcrun(support.Case):
+    def setUp(self):
+        super().setUp()
+        self.tools = self.kit()
+        self.xcrun = self.tools / 'swb/bin/xcrun'
+
+    def call(self, *words, code=0, **env):
+        done = self.run_tool(self.xcrun, *words, code=code, env={'SDKROOT': '', **env})
+        return done.stdout.strip() if code == 0 else done.stderr
+
+    def test_the_kits_sdk_unless_the_build_names_one(self):
+        path = self.call('--sdk', 'iphonesimulator', '--show-sdk-path')
+        self.assertTrue(path.endswith('kit/sdk/default/SDK'), path)
+        self.assertEqual(self.call('--show-sdk-path', SDKROOT='/other.sdk'), '/other.sdk')
+        self.assertEqual(self.call('--show-sdk-version'), '27.3')
+        self.assertEqual(self.call('--show-sdk-build-version'), '24A1')
+        self.assertTrue(self.call('--show-sdk-platform-path').endswith('iPhoneSimulator.platform'))
+        self.assertRegex(self.call('--version'), r'xcrun version \d+\.\d+\.\d+')
+
+    def test_another_sdk_is_an_error(self):
+        for name in ('iphoneos', 'macosx', 'watchsimulator'):
+            self.assertIn(name, self.call('--sdk', name, '--show-sdk-path', code=72))
+
+    def test_a_tool_that_reads_no_sdk_runs_for_a_real_iphone_too(self):
+        lipo = self.stand_in(self.tools / 'swb/bin/lipo')
+        self.call('--sdk', 'iphoneos', 'lipo', '-info', 'a')
+        self.assertEqual(self.said(lipo), [['-info', 'a']])
+        self.assertEqual(self.call('-sdk', 'iphoneos', '-find', 'lipo'), str(lipo))
+        self.assertIn('iphoneos', self.call('--sdk', 'iphoneos', 'clang', '-c', 'a.c', code=72))
+
+    def test_tools_come_from_the_kit(self):
+        self.stand_in(self.tools / 'llvm18/bin/llvm-nm')
+        self.assertEqual(self.call('--find', 'nm'), str(self.tools / 'llvm18/bin/llvm-nm'))
+        self.assertEqual(self.call('-f', 'clang'), str(self.tools / 'swb/script-bin/clang'))
+        self.assertEqual(self.call('--find', 'actool'), str(self.tools / 'swb/bin/actool'))
+
+    def test_a_tool_for_the_machine_that_builds(self):
+        self.file('host/swift', '#!/bin/sh\necho "swift SDKROOT=${SDKROOT:-unset} $*"\n').chmod(0o755)
+        path = '%s:%s:/usr/bin:/bin' % (self.xcrun.parent, self.dir / 'host')
+        self.assertEqual(self.call('--sdk', 'macosx', 'swift', 'Tools/Gen.swift', SDKROOT='/sdk', PATH=path), 'swift SDKROOT=unset Tools/Gen.swift')
+
+    def test_a_tool_of_the_kit_is_told_the_sdk(self):
+        self.stand_in(self.tools / 'llvm18/bin/llvm-nm', 'import os; print(os.environ["SDKROOT"])')
+        self.assertEqual(self.call('nm', SDKROOT='/other.sdk'), '/other.sdk')
+        done = self.run_tool('env', '-u', 'SDKROOT', self.xcrun, '--sdk', 'iphonesimulator', 'nm')
+        self.assertEqual(done.stdout.strip(), self.call('--show-sdk-path'))
+
+    def test_a_tool_that_is_nowhere_fails_as_on_a_mac(self):
+        self.assertIn('unable to find utility "extractLocStrings", not a developer tool or in PATH', self.call('extractLocStrings', '-o', 'x', code=72))
+
+
+if __name__ == '__main__':
+    unittest.main()

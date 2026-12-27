@@ -1,0 +1,41 @@
+#!/usr/bin/env -S python3 -I -B
+"""derq query -f xml -i IN -o OUT --raw: an app's entitlements, a property list, in the binary form (DER) that iOS reads
+
+  [APPLICATION 16] { INTEGER 1, [CONTEXT 16] { SEQUENCE { UTF8String key, value } ... } }      with sorted keys
+  a boolean is a BOOLEAN, a number an INTEGER, text a UTF8String, a list a SEQUENCE, a dictionary again [CONTEXT 16]"""
+import argparse
+import plistlib
+
+
+def part(tag, body):
+    size = len(body)
+    length = bytes([size]) if size < 0x80 else (lambda digits: bytes([0x80 | len(digits)]) + digits)(size.to_bytes((size.bit_length() + 7) // 8, 'big'))
+    return bytes([tag]) + length + body
+
+
+def encoded(value):
+    if isinstance(value, bool):
+        return part(0x01, b'\xff' if value else b'\0')
+    if isinstance(value, int):
+        return part(0x02, value.to_bytes(value.bit_length() // 8 + 1, 'big', signed=True))
+    if isinstance(value, str):
+        return part(0x0c, value.encode())
+    if isinstance(value, list):
+        return part(0x30, b''.join(map(encoded, value)))
+    if isinstance(value, dict):
+        return part(0xb0, b''.join(part(0x30, encoded(key) + encoded(value[key])) for key in sorted(value)))
+    raise TypeError('derq: entitlements cannot hold a %s' % type(value).__name__)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(prog='derq')
+    parser.add_argument('command', choices=['query'])
+    parser.add_argument('-f', choices=['xml'], required=True)
+    parser.add_argument('-i', required=True)
+    parser.add_argument('-o', required=True)
+    parser.add_argument('--raw', action='store_true', required=True)
+    given = parser.parse_args()
+    with open(given.i, 'rb') as stream:
+        made = part(0x70, part(0x02, b'\1') + encoded(plistlib.load(stream)))
+    with open(given.o, 'wb') as stream:
+        stream.write(made)

@@ -1,0 +1,166 @@
+swift-build: declare the .strings files that belong to a storyboard or xib.
+A Base-localized storyboard has <region>.lproj/<name>.strings files beside it. Xcode's ibtool writes them without telling the engine, which then neither
+tracks them nor waits for them before it signs. They are outputs here, and the same file from two places is an error.
+
+diff --git a/Sources/SWBApplePlatform/InterfaceBuilderCompiler.swift b/Sources/SWBApplePlatform/InterfaceBuilderCompiler.swift
+index 02f1c29..a78c7b5 100644
+--- a/Sources/SWBApplePlatform/InterfaceBuilderCompiler.swift
++++ b/Sources/SWBApplePlatform/InterfaceBuilderCompiler.swift
+@@ -16,8 +16,22 @@ public import SWBMacro
+ import Synchronization
+ 
+ public class IbtoolCompilerSpec : GenericCompilerSpec, IbtoolCompilerSupport, @unchecked Sendable {
++    public override var buildPhaseInfoIdentifier: String? { "buildkit.ib-companion-outputs" }
++
+     /// The info object collects information across the build phase so that an ibtool task doesn't try to produce a ~device output which is already being explicitly produced from another input.
+     private final class BuildPhaseInfo: BuildPhaseInfoForToolSpec, Sendable {
++        let companionOutputs = SWBMutex<[Path: Path]>([:])
++
++        func claimCompanion(_ path: Path, source: Path) -> (owned: Bool, conflict: Path?) {
++            companionOutputs.withLock { sources in
++                if let previous = sources[path] {
++                    return (false, previous == source ? nil : previous)
++                }
++                sources[path] = source
++                return (true, nil)
++            }
++        }
++
+         let allInputFilenames = SWBMutex<Set<String>>([])
+ 
+         func addToContext(_ ftb: FileToBuild) {
+@@ -83,7 +97,76 @@ public class IbtoolCompilerSpec : GenericCompilerSpec, IbtoolCompilerSupport, @u
+             delegate.declareOutput(FileToBuild(absolutePath: output.path, inferringTypeUsing: cbc.producer))
+         }
+ 
+-        // FIXME: Add the output paths for the .strings files.  I think this is a little tricky because ibtool will lay down strings files for .xibs, but not for .storyboards; instead the storyboard linker will put the .strings files in place.  I'm not certain about that, though.
++        // Linux: declare the companion .strings files as outputs. Xcode's bundle holds
++        // <region>.lproj/<name>.strings beside the Base-localized storyboard or nib, byte-identical to each source
++        // and no other task writes them when the variant group is built as one item
++        // (its first child is the Base IB document; see FilesBasedBuildPhaseTaskProducer). Undeclared files are neither
++        // tracked nor ordered before signing, so the destination is declared here and passed to the ibtool stand-in.
++        // A group whose first child is not the Base document is unwrapped: its .strings files get their own
++        // CopyStringsFile tasks, so the stand-in is told not to write them.
++        let companionStringsDirectory = cbc.scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR).join(cbc.scope.evaluate(BuiltinMacros.UNLOCALIZED_RESOURCES_FOLDER_PATH)).normalize()
++        var companionStringsOutputs = [Path]()
++        func isGrouped(_ variantGroup: VariantGroup) -> Bool {
++            guard let base = variantGroup.children.first as? FileReference else { return false }
++            if cbc.scope.evaluate(BuiltinMacros.BUILD_COMPONENTS).contains("installLoc") && !cbc.scope.evaluate(BuiltinMacros.INSTALLLOC_LANGUAGE).isEmpty { return false }
++            let children = variantGroup.children.dropFirst().compactMap { $0 as? FileReference }
++            let hasCatalog = children.contains { $0.fileTypeIdentifier == "text.json.xcstrings" }
++            let hasOverrides = children.contains { SpecRegistry.interfaceBuilderDocumentFileTypeIdentifiers.contains($0.fileTypeIdentifier) }
++            return SpecRegistry.interfaceBuilderDocumentFileTypeIdentifiers.contains(base.fileTypeIdentifier) && base.regionVariantName == "Base" && !(hasCatalog && !hasOverrides)
++        }
++        let companionStringsGrouped = cbc.inputs.contains { ftb in
++            guard let buildFile = ftb.buildFile, case .reference(let guid) = buildFile.buildableItem,
++                  let group = cbc.producer.lookupReference(for: guid) as? VariantGroup else { return false }
++            return isGrouped(group)
++        }
++        // Phase-local claiming cannot coordinate a CopyStringsFile writer or another phase.
++        // Reject these ambiguous target plans before constructing any companion writer.
++        if let target = cbc.producer.configuredTarget?.target as? BuildPhaseTarget {
++            var writers = [Path: [(phase: String, grouped: Bool)]]()
++            for phase in target.buildPhases {
++                guard let files = phase as? BuildPhaseWithBuildFiles else { continue }
++                var directory = companionStringsDirectory
++                if let copy = phase as? CopyFilesBuildPhase {
++                    directory = cbc.scope.evaluate(BuiltinMacros.TARGET_BUILD_DIR)
++                        .join(cbc.scope.evaluate(copy.destinationSubfolder))
++                        .join(cbc.scope.evaluate(copy.destinationSubpath)).normalize()
++                } else if !(phase is ResourcesBuildPhase) { continue }
++                for file in files.buildFiles {
++                    guard case .reference(let guid) = file.buildableItem,
++                          let group = cbc.producer.lookupReference(for: guid) as? VariantGroup else { continue }
++                    for child in group.children {
++                        guard let reference = child as? FileReference, reference.fileTypeIdentifier == "text.plist.strings",
++                              let region = reference.regionVariantName else { continue }
++                        let output = directory.join(region + ".lproj").join(Path(cbc.scope.evaluate(reference.path)).basename)
++                        writers[output, default: []].append((phase.guid, isGrouped(group)))
++                    }
++                }
++            }
++            for output in Set(stringsFiles.map { companionStringsDirectory.join($0.region + ".lproj").join($0.stringsFile.basename) }) {
++                let claims = writers[output] ?? []
++                if claims.count > 1 && (Set(claims.map { $0.phase }).count > 1 || claims.contains { !$0.grouped }) {
++                    delegate.error("ambiguous companion strings output \(output.str): grouped/unwrapped writers or different build phases; use a single resource writer")
++                    return
++                }
++            }
++        }
++        if companionStringsGrouped {
++            for entry in stringsFiles {
++                let output = companionStringsDirectory.join(entry.region + ".lproj").join(entry.stringsFile.basename)
++                // A target may use the same companion for both a XIB and storyboard. The specs share
++                // phase information; claim each path once, including partially overlapping language sets.
++                let claim = (cbc.buildPhaseInfo as? BuildPhaseInfo)?.claimCompanion(output, source: entry.stringsFile)
++                if let conflict = claim?.conflict {
++                    delegate.error("conflicting companion strings inputs for \(output.str): \(conflict.str) and \(entry.stringsFile.str)")
++                }
++                if !companionStringsOutputs.contains(output), claim?.owned ?? true {
++                    companionStringsOutputs.append(output)
++                }
++            }
++        }
++        for output in companionStringsOutputs {
++            outputs.append(delegate.createNode(output))
++        }
+ 
+         // Add the additional outputs defined by the spec.  These are not declared as outputs but should be processed by the tool separately.
+         let additionalEvaluatedOutputsResult = await additionalEvaluatedOutputs(cbc, delegate)
+@@ -108,7 +191,15 @@ public class IbtoolCompilerSpec : GenericCompilerSpec, IbtoolCompilerSupport, @u
+             }
+         }
+ 
+-        let commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
++        var commandLine = await commandLineFromTemplate(cbc, delegate, optionContext: discoveredCommandLineToolSpecInfo(cbc.producer, cbc.scope, delegate), specialArgs: specialArgs, lookup: lookup)
++        if !companionStringsOutputs.isEmpty {
++            commandLine.append(contentsOf: [.literal("--fl-companion-strings-directory"), .path(companionStringsDirectory)])
++            for output in companionStringsOutputs {
++                commandLine.append(contentsOf: [.literal("--fl-companion-strings-output"), .path(output)])
++            }
++        } else if !stringsFiles.isEmpty {
++            commandLine.append(.literal("--fl-companion-strings-copied"))
++        }
+ 
+         delegate.createTask(
+             type: self,
+diff --git a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+index 0052263..f379b31 100644
+--- a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
++++ b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+@@ -757,6 +757,9 @@ open class CommandLineToolSpec : PropertyDomainSpec, SpecType, TaskTypeDescripti
+     }
+ 
+     /// Creates and returns a new build phase info instance for this spec, or nil if this spec doesn't support creating them.
++    /// Specs which coordinate output ownership may share phase information under this key.
++    open var buildPhaseInfoIdentifier: String? { nil }
++
+     open func newBuildPhaseInfo() -> (any BuildPhaseInfoForToolSpec)? {
+         return nil
+     }
+diff --git a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/FilesBasedBuildPhaseTaskProducer.swift b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/FilesBasedBuildPhaseTaskProducer.swift
+index a14f1a9..91a3fa8 100644
+--- a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/FilesBasedBuildPhaseTaskProducer.swift
++++ b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/FilesBasedBuildPhaseTaskProducer.swift
+@@ -57,10 +57,10 @@ package final class BuildFilesProcessingContext: BuildFileFilteringContext {
+     private var processedGroupIdents = Set<String>()
+ 
+     /// Task construction context data for each tool spec resolved in this context.
+-    private var buildPhaseInfos = [Ref<CommandLineToolSpec>: any BuildPhaseInfoForToolSpec]()
++    private var buildPhaseInfos = [String: any BuildPhaseInfoForToolSpec]()
+     /// Look up and return the build phase info for a tool spec.
+     package func buildPhaseInfo(for toolSpec: CommandLineToolSpec) -> (any BuildPhaseInfoForToolSpec)? {
+-        return buildPhaseInfos[Ref(toolSpec)]
++        return buildPhaseInfos[toolSpec.buildPhaseInfoIdentifier ?? String(describing: ObjectIdentifier(toolSpec))]
+     }
+     /// Look up and return the build phase info for a tool spec given a build rule action.  This is a convenience API so clients don't need to check if the build rule action they have has a tool spec.
+     package func buildPhaseInfo(for ruleAction: any BuildRuleAction) -> (any BuildPhaseInfoForToolSpec)? {
+@@ -166,7 +166,7 @@ package final class BuildFilesProcessingContext: BuildFileFilteringContext {
+             if taskConstrContext == nil {
+                 let spec = taskAction.toolSpec
+                 taskConstrContext = spec.newBuildPhaseInfo()
+-                buildPhaseInfos[Ref(spec)] = taskConstrContext
++                buildPhaseInfos[spec.buildPhaseInfoIdentifier ?? String(describing: ObjectIdentifier(spec))] = taskConstrContext
+             }
+ 
+             // If we have a context, then let it collect the information it wants.

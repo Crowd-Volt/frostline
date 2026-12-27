@@ -1,0 +1,49 @@
+swift-build: text encodings without CoreFoundation.
+The names that projects use are mapped by hand, and a file without a declared encoding is read by its byte order mark or as strict UTF-8.
+
+diff --git a/Sources/SWBCore/ProjectModel/FileTextEncoding.swift b/Sources/SWBCore/ProjectModel/FileTextEncoding.swift
+index ee43d556..3720a46e 100644
+--- a/Sources/SWBCore/ProjectModel/FileTextEncoding.swift
++++ b/Sources/SWBCore/ProjectModel/FileTextEncoding.swift
+@@ -55,6 +55,21 @@ public extension FileTextEncoding {
+         if cfencoding != kCFStringEncodingInvalidId {
+             return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cfencoding))
+         }
++        #else
++        // No CoreFoundation IANA table off Darwin: map the names Xcode projects and build settings use.
++        switch rawValue.lowercased() {
++        case "utf-8", "utf8": return .utf8
++        case "utf-16", "utf16": return .utf16
++        case "utf-16be": return .utf16BigEndian
++        case "utf-16le": return .utf16LittleEndian
++        case "utf-32", "utf32": return .utf32
++        case "utf-32be": return .utf32BigEndian
++        case "utf-32le": return .utf32LittleEndian
++        case "us-ascii", "ascii": return .ascii
++        case "iso-8859-1", "latin1": return .isoLatin1
++        case "macintosh", "x-mac-roman": return .macOSRoman
++        default: break
++        }
+         #endif
+         return nil
+     }
+@@ -82,6 +97,19 @@ public extension FileTextEncoding {
+             // Always detect ASCII as UTF-8, because we want to prefer Unicode encodings
+             return (convertedString, stringEncoding == .ascii ? FileTextEncoding.utf8 : discoveredEncoding)
+         }
++        #else
++        // No NSString encoding sniffing off Darwin: honour a byte order mark, else accept strict UTF-8.
++        if bytes.starts(with: [0xEF, 0xBB, 0xBF]), let s = String(bytes: bytes.dropFirst(3), encoding: .utf8) {
++            return (s, .utf8)
++        }
++        for bomEncoding in [FileTextEncoding.utf16be, .utf16le] where bytes.starts(with: bomEncoding.byteOrderMark) {
++            if let s = String(bytes.dropFirst(bomEncoding.byteOrderMark.count), encoding: bomEncoding) {
++                return (s, .utf16)
++            }
++        }
++        if let s = String(bytes: bytes, encoding: .utf8) {
++            return (s, .utf8)
++        }
+         #endif
+ 
+         return nil

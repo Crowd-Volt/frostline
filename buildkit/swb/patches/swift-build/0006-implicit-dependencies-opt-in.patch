@@ -1,0 +1,18 @@
+swift-build: implicit dependencies for a build from the command line.
+An Xcode scheme finds them by default: a target that links another one without naming it as a dependency still waits for it. The command line of the
+engine never did. SWBUILD_IMPLICIT_DEPENDENCIES=1 turns it on.
+
+diff --git a/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift b/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
+--- a/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
++++ b/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
+@@ -183,7 +183,9 @@
+             request.parameters = parameters
+             request.configuredTargets = configuredTargets
+             request.useParallelTargets = true
+-            request.useImplicitDependencies = false
++            // Xcode schemes find implicit dependencies by default (xcodebuild -scheme); opt in with
++            // SWBUILD_IMPLICIT_DEPENDENCIES=1 so targets linked without a target dependency still order correctly.
++            request.useImplicitDependencies = ProcessInfo.processInfo.environment["SWBUILD_IMPLICIT_DEPENDENCIES"] == "1"
+             request.useDryRun = false
+             request.hideShellScriptEnvironment = true
+             request.showNonLoggedProgress = true

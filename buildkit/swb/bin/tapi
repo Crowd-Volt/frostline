@@ -1,0 +1,35 @@
+#!/usr/bin/env -S python3 -I -B
+"""tapi stubify for swift-build on Linux: the list of a library's symbols as text, with which other targets can link before the library is copied. LLVM's
+llvm-readtapi writes it. Folders to search (-F, -L, -isysroot) are of no use to it: it reads the library alone."""
+import os
+import re
+import sys
+from pathlib import Path
+
+TOOL = str(Path(__file__).resolve().parents[2] / 'llvm18/bin/llvm-readtapi')
+
+
+def main(words):
+    if words in (['--version'], ['-version']):
+        print('tapi (llvm-readtapi)')
+        return
+    if words[:1] != ['stubify']:
+        sys.exit('tapi: error: only "stubify" is known on Linux')
+    out, inputs, rest = None, [], iter(words[1:])
+    for word in rest:
+        if word == '-o':
+            out = next(rest)
+        elif word in ('-isysroot', '-F', '-L', '-iframework'):
+            next(rest)
+        elif not word.startswith('-'):
+            inputs.append(word)
+        elif not re.match(r'-(F|L|iframework).', word):
+            sys.exit('tapi: error: the option %s is not known on Linux' % word)
+    if len(inputs) != 1 or not out:
+        sys.exit('tapi: error: one library and -o are needed')
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
+    os.execv(TOOL, [TOOL, '-stubify', inputs[0], '--filetype=tbd-v4', '--o=' + out])
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

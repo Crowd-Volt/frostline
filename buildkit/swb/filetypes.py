@@ -1,0 +1,43 @@
+"""What Xcode calls each kind of file, by its ending. Needed for files that a project lists without a type, and for synchronized folders, which list none."""
+import os
+
+FILES = {
+    '.swift': 'sourcecode.swift', '.m': 'sourcecode.c.objc', '.mm': 'sourcecode.cpp.objcpp', '.c': 'sourcecode.c.c', '.cpp': 'sourcecode.cpp.cpp',
+    '.cc': 'sourcecode.cpp.cpp', '.cxx': 'sourcecode.cpp.cpp', '.h': 'sourcecode.c.h', '.hpp': 'sourcecode.cpp.h', '.s': 'sourcecode.asm',
+    '.metal': 'sourcecode.metal', '.modulemap': 'sourcecode.module-map', '.storyboard': 'file.storyboard', '.xib': 'file.xib', '.xcassets': 'folder.assetcatalog',
+    '.xcdatamodeld': 'wrapper.xcdatamodeld', '.xcmappingmodel': 'wrapper.xcmappingmodel', '.icon': 'folder.iconcomposer.icon',
+    '.plist': 'text.plist.xml', '.strings': 'text.plist.strings', '.stringsdict': 'text.plist.stringsdict', '.xcstrings': 'text.json.xcstrings',
+    '.entitlements': 'text.plist.entitlements', '.xcprivacy': 'text.xml', '.xcconfig': 'text.xcconfig', '.storekit': 'text.json', '.json': 'text.json',
+    '.yml': 'text.yaml', '.yaml': 'text.yaml', '.txt': 'text', '.md': 'net.daringfireball.markdown', '.html': 'text.html', '.htm': 'text.html', '.css': 'text.css',
+    '.js': 'sourcecode.javascript', '.svg': 'text.svg', '.sh': 'text.script.sh', '.py': 'text.script.python', '.rb': 'text.script.ruby',
+    '.png': 'image.png', '.jpg': 'image.jpeg', '.jpeg': 'image.jpeg', '.gif': 'image.gif', '.heic': 'image.heic', '.webp': 'image.webp', '.pdf': 'image.pdf',
+    '.wav': 'audio.wav', '.mp3': 'audio.mp3', '.m4a': 'audio.m4a', '.caf': 'audio.caf', '.aiff': 'audio.aiff', '.mp4': 'video.mp4', '.m4v': 'video.mp4', '.mov': 'video.quicktime',
+    '.a': 'archive.ar', '.app': 'wrapper.application', '.framework': 'wrapper.framework', '.xcframework': 'wrapper.xcframework',
+    '.intentdefinition': 'file.intentdefinition', '.mlmodel': 'file.mlmodel', '.mlpackage': 'folder.mlpackage', '.sks': 'file.sks'}
+# folders that count as one file
+FOLDERS = {
+    '.xcassets': 'folder.assetcatalog', '.xcdatamodeld': 'wrapper.xcdatamodeld', '.xcdatamodel': 'wrapper.xcdatamodel', '.xcmappingmodel': 'wrapper.xcmappingmodel',
+    '.bundle': 'wrapper.plug-in', '.framework': 'wrapper.framework', '.xcframework': 'wrapper.xcframework', '.app': 'wrapper.application', '.appex': 'wrapper.app-extension',
+    '.scnassets': 'wrapper.scnassets', '.docc': 'folder.documentationcatalog', '.icon': 'folder.iconcomposer.icon', '.rcproject': 'file.rcproject',
+    '.mlpackage': 'folder.mlpackage', '.playground': 'file.playground', '.xcstickers': 'folder.stickers', '.spriteatlas': 'folder.skatlas', '.atlas': 'folder.skatlas',
+    '.mlmodelc': 'folder.mlmodelc', '.xcodeproj': 'wrapper.pb-project', '.storyboardc': 'wrapper.storyboardc', '.swiftpm': 'folder', '.help': 'folder'}
+COMPILED = {
+    'sourcecode.swift', 'sourcecode.c.objc', 'sourcecode.cpp.objcpp', 'sourcecode.c.c', 'sourcecode.cpp.cpp', 'sourcecode.metal', 'sourcecode.asm',
+    'wrapper.xcdatamodeld', 'wrapper.xcdatamodel', 'wrapper.xcmappingmodel', 'file.intentdefinition', 'file.mlmodel', 'folder.mlpackage',
+    'folder.documentationcatalog', 'file.rcproject'}
+HEADERS = {'sourcecode.c.h', 'sourcecode.cpp.h'}
+NEVER_IN_THE_PRODUCT = {'text.plist.entitlements', 'wrapper.pb-project'}
+# Some project generators write this name for an Icon Composer document
+ALIASES = {'wrapper.icon': 'folder.iconcomposer.icon'}
+
+
+def by_name(name, folder=False):
+    """The type of a file called NAME, or of a folder: None for a plain one"""
+    ending = os.path.splitext(name)[1].lower()
+    return FOLDERS.get(ending) if folder else FILES.get(ending, 'file')
+
+
+def of(one):
+    """The type of a file reference of a project file"""
+    said = next((value for value in (one.get('explicitFileType'), one.get('lastKnownFileType')) if value not in (None, '', 'undefined', 'unknown')), None)
+    return ALIASES.get(said, said) if said else by_name(one.get('path') or one.get('name') or '')

@@ -1,0 +1,58 @@
+swift-build: tools for a project's scripts first on their PATH (FL_SCRIPT_TOOLS).
+A script phase finds the toolchain's clang first. In Xcode that clang compiles for $SDKROOT; the open one compiles for this Linux host, and a script that
+calls it gets "file not found" for the first Apple header. FL_SCRIPT_TOOLS names a folder of tools that behave as Xcode's; it comes first for script
+phases, build rules and external build tools. The engine's own tasks call their tools by full path, and package plugins keep the engine's PATH.
+
+diff --git a/Sources/SWBCore/ShellScript.swift b/Sources/SWBCore/ShellScript.swift
+index 2c42f82..00e8cdb 100644
+--- a/Sources/SWBCore/ShellScript.swift
++++ b/Sources/SWBCore/ShellScript.swift
+@@ -55,6 +55,7 @@ public func constructCommandLine(for target: ExternalTarget, action: String, set
+     // Set the PATH environment variable to include all of the paths the build system itself uses.
+     let existingPath = environment["PATH"] ?? ""
+     environment["PATH"] = settings.executableSearchPaths.environmentRepresentation + existingPath
++    prependScriptTools(&environment)
+ 
+     if settings.fallbackFrameworkSearchPaths.paths.count > 0 {
+         // Set the DYLD_FALLBACK_FRAMEWORK_PATH environment variable to include all of the toolchain frameworks
+@@ -77,6 +78,16 @@ public func constructCommandLine(for target: ExternalTarget, action: String, set
+ /// - scope: The scope in which to expand build settings.
+ /// - settings: The settings to use for computing the environment.
+ /// - workspaceContext: The workspace context to use for computing the environment
++/// FL_SCRIPT_TOOLS (Linux host): a directory of tool fronts that behave as Xcode's toolchain tools do for scripts
++/// (clang compiling for $SDKROOT and the deployment target, ld/ar/strip for Mach-O), put first on the PATH of shell
++/// script phases, build rule scripts and external build tool targets. The toolchain's own clang otherwise comes first
++/// there and compiles for the Linux host. The engine's own tasks call their tools by absolute path and are unaffected.
++public func prependScriptTools(_ environment: inout [String: String]) {
++    guard let tools = getEnvironmentVariable("FL_SCRIPT_TOOLS"), !tools.isEmpty else { return }
++    let path = environment["PATH"] ?? ""
++    environment["PATH"] = path.isEmpty ? tools : tools + ":" + path
++}
++
+ public func computeScriptEnvironment(_ type: ScriptType, scope: MacroEvaluationScope, settings: Settings, workspaceContext: WorkspaceContext, allDeploymentTargetMacroNames: Set<String>) -> [String: String] {
+     var result = [String: String]()
+ 
+diff --git a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/BuildRuleTaskProducer.swift b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/BuildRuleTaskProducer.swift
+index fd52d6f..4bc5ca1 100644
+--- a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/BuildRuleTaskProducer.swift
++++ b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/BuildRuleTaskProducer.swift
+@@ -119,6 +119,7 @@ final class BuildRuleTaskProducer: StandardTaskProducer, TaskProducer, ShellBase
+ 
+         // Compute the environment to use for the shell script.
+         var environment = await computeScriptEnvironment(.shellScriptPhase, scope: cbc.scope, settings: context.settings, workspaceContext: context.workspaceContext, allDeploymentTargetMacroNames: context.allDeploymentTargetMacroNames())
++        prependScriptTools(&environment)
+ 
+         // If we are in a headers build phase, expose visibility and output dir
+         // information to the script and set the HEADER_OUTPUT_DIR macro value
+diff --git a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/ShellScriptTaskProducer.swift b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/ShellScriptTaskProducer.swift
+index fedc42f..f9036ac 100644
+--- a/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/ShellScriptTaskProducer.swift
++++ b/Sources/SWBTaskConstruction/TaskProducers/BuildPhaseTaskProducers/ShellScriptTaskProducer.swift
+@@ -158,6 +158,7 @@ final class ShellScriptTaskProducer: PhasedTaskProducer, TaskProducer, ShellBase
+ 
+         // Compute the environment to use for the shell script.
+         var environment = await computeScriptEnvironment(.shellScriptPhase, scope: scope, settings: context.settings, workspaceContext: context.workspaceContext, allDeploymentTargetMacroNames: context.allDeploymentTargetMacroNames())
++        prependScriptTools(&environment)
+ 
+         // Create the set of resolved paths and export the proper variables to the script environment.
+         var inputs = exportPaths(&environment, shellScriptBuildPhase.inputFilePaths, prefix: "SCRIPT_INPUT_FILE", considerAllPathsDirectories: true)

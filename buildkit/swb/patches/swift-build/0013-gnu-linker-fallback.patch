@@ -1,0 +1,34 @@
+swift-build: recognise the GNU linkers when lld's version switch is refused.
+A build plugin or macro is a program for this host and is linked by the host's linker, whose version text is not the JSON that Apple's linker prints.
+
+diff --git a/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift b/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
+index b8aa52b..d8fa7d2 100644
+--- a/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
++++ b/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift
+@@ -1900,6 +1900,26 @@ public func discoveredLinkerToolsInfo(_ producer: any CommandProducer, _ delegat
+                 let commandLine = [toolPath.str, flag]
+                 do {
+                     return try await producer.discoveredCommandLineToolSpecInfo(delegate, nil, commandLine, { executionResult in
++                        let text = String(decoding: executionResult.stdout, as: UTF8.self)
++                        // Successful fallback probes also belong to native GNU linkers.
++                        // Do not feed their version text to the Darwin JSON decoder.
++                        for expression in [
++                            #/GNU ld version (?<version>[\d.]+)-.*/#,
++                            #/GNU ld \(GNU Binutils.*\) (?<version>[\d.]+)/#,
++                        ] {
++                            if let match = try expression.firstMatch(in: text) {
++                                return DiscoveredLdLinkerToolSpecInfo(linker: .gnuld, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
++                            }
++                        }
++                        for expression in [
++                            #/GNU gold version (?<version>[\d.]+)-.*/#,
++                            #/GNU gold \(GNU Binutils.*\) (?<version>[\d.]+)/#,
++                            #/GNU gold \(version .*\) (?<version>[\d.]+)/#,
++                        ] {
++                            if let match = try expression.firstMatch(in: text) {
++                                return DiscoveredLdLinkerToolSpecInfo(linker: .gold, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
++                            }
++                        }
+                         if let match = try #/LLD (?<version>[\d.]+).*/#.firstMatch(in: String(decoding: executionResult.stdout, as: UTF8.self)) {
+                             return DiscoveredLdLinkerToolSpecInfo(linker: .lld, toolPath: toolPath, toolVersion: try Version(String(match.output.version)), architectures: Set())
+                         }

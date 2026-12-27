@@ -1,0 +1,1866 @@
+accord: iOS catalogs.
+
+Colours that name a system colour, size classes, identifiers that collide, the record of a deployment target, layered parts, and the partial
+Info.plist for iPhone and iPad. The numbers of the system colours are what UIKit answers an app that asks for them.
+
+diff --git a/src/assemble.rs b/src/assemble.rs
+index 7eabc15a8d166fde45330dd9e03600f4d4aedc41..8ec959d541c13fb065219f84d2c17e9ba015a32b 100644
+--- a/src/assemble.rs
++++ b/src/assemble.rs
+@@ -126,7 +126,7 @@ fn dim1_key(chunk: &str) -> String {
+ 
+ /// Atlas and packed-reference renditions for every document's packable images, and the
+ /// packable images actool leaves unpacked.
+-fn pack(docs: &[Document], min_deploy: &str, platform: &str) -> (Vec<Rendition>, Vec<Rendition>) {
++fn pack(docs: &[Document], min_deploy: &str, platform: &str, optimize_for_access_time: bool) -> (Vec<Rendition>, Vec<Rendition>) {
+     let packable: Vec<&Rendition> = docs.iter().flat_map(|d| &d.packable).collect();
+     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+     for (i, r) in packable.iter().enumerate() {
+@@ -180,7 +180,7 @@ fn pack(docs: &[Document], min_deploy: &str, platform: &str) -> (Vec<Rendition>,
+         } else {
+             atlas.name()
+         };
+-        let csi = car::build_packed_asset_csi(
++        let csi = car::build_packed_asset_csi_optimized(
+             &name,
+             atlas.width,
+             atlas.height,
+@@ -190,6 +190,7 @@ fn pack(docs: &[Document], min_deploy: &str, platform: &str) -> (Vec<Rendition>,
+             min_deploy,
+             platform,
+             &fmt == b"BGRA" && all_icons,
++            optimize_for_access_time,
+         );
+         out.push(Rendition {
+             name,
+@@ -334,9 +335,20 @@ pub fn write_car(
+     platform: &str,
+     min_deploy: &str,
+     xcode: XcodeVersion,
++) -> Result<bool> {
++    write_car_optimized(docs, car_path, platform, min_deploy, xcode, false)
++}
++
++pub fn write_car_optimized(
++    docs: &[Document],
++    car_path: &Path,
++    platform: &str,
++    min_deploy: &str,
++    xcode: XcodeVersion,
++    optimize_for_access_time: bool,
+ ) -> Result<bool> {
+     let mut renditions: Vec<Rendition> = docs.iter().flat_map(|d| d.renditions.iter().cloned()).collect();
+-    let (packed, unpacked) = pack(docs, min_deploy, platform);
++    let (packed, unpacked) = pack(docs, min_deploy, platform, optimize_for_access_time);
+     renditions.extend(unpacked);
+     let atlas_count = packed.iter().filter(|r| r.element == car::ELEMENT_PACKED).count();
+     let atlas_scales: BTreeSet<(u16, u16)> = packed
+@@ -345,6 +357,19 @@ pub fn write_car(
+         .map(|r| (r.scale, r.display_gamut))
+         .collect();
+     renditions.extend(packed);
++    // Xcode 26.6 on iOS 11 emits baseline, class 3 and class 5 lookups for regular
++    // images, including non-preserved PDF data. Preserved vectors (Part 42) stay single.
++    // The class copies may share the baseline atlas through its explicit link key.
++    if car::is_idiom_platform(platform) && min_deploy.split('.').next() == Some("11") {
++        let copies: Vec<_> = renditions.iter()
++            .filter(|r| r.part == car::PART_REGULAR && r.element == car::ELEMENT_UNIVERSAL)
++            .flat_map(|r| [3, 5].map(|class| {
++                let mut copy = r.clone();
++                copy.deployment_target = class;
++                copy
++            })).collect();
++        renditions.extend(copies);
++    }
+     if renditions.is_empty() {
+         return Ok(false);
+     }
+@@ -363,9 +388,13 @@ pub fn write_car(
+         .iter_mut()
+         .map(|r| {
+             r.keyformat = keyformat.clone();
+-            r.min_deploy = min_deploy.to_string();
++            r.min_deploy = if car::is_idiom_platform(platform) && r.deployment_target == 5 {
++                "14.0".to_string()
++            } else {
++                min_deploy.to_string()
++            };
+             r.platform = platform.to_string();
+-            (r.build_rendition_key(), r.build_csi())
++            (r.build_rendition_key(), r.build_csi_optimized(optimize_for_access_time))
+         })
+         .collect();
+     entries.sort_by(|a, b| a.0.cmp(&b.0));
+diff --git a/src/bom.rs b/src/bom.rs
+index c9cf863c77140b2bb256610b62a36b454bd0ff0f..2d3f969e396dda4ff349f12d38ab3aac9e30ebc6 100644
+--- a/src/bom.rs
++++ b/src/bom.rs
+@@ -105,6 +105,7 @@ impl BomWriter {
+         }
+ 
+         let mut internal = Vec::new();
++        let mut key_blob = Vec::new();
+         internal.write_u16::<BigEndian>(0).unwrap(); // isLeaf = 0
+         internal
+             .write_u16::<BigEndian>((leaf_indices.len() - 1) as u16)
+@@ -116,12 +117,20 @@ impl BomWriter {
+             .unwrap();
+         for i in 1..leaf_indices.len() {
+             let first_key = leaf_batches[i][0].0.clone();
++            if key_size.is_some() {
++                key_blob.extend_from_slice(&first_key);
++            }
+             let key_idx = self.add_block(first_key);
+             internal.write_u32::<BigEndian>(key_idx as u32).unwrap();
+             internal
+                 .write_u32::<BigEndian>(leaf_indices[i] as u32)
+                 .unwrap();
+         }
++        // Internal pages have the same trailing inline-key region as leaves: a reader
++        // takes count * key_size bytes after the count entries and final child.
++        // Without it, opening any fixed-key tree with more than one leaf aborts.
++        internal.extend_from_slice(&key_blob);
++        internal.resize(block_size as usize + key_blob.len(), 0);
+         let internal_idx = self.add_block(internal);
+         let tree_hdr = build_tree_header(
+             internal_idx,
+@@ -265,6 +274,7 @@ impl BomWriter {
+                 .write_u32::<BigEndian>(leaf_indices[i] as u32)
+                 .unwrap();
+         }
++        internal.resize(block_size as usize, 0);
+         let internal_idx = self.add_block(internal);
+         let tree_hdr =
+             build_tree_header(internal_idx, block_size, entries.len() as u32, 1, 0);
+@@ -445,6 +455,23 @@ mod tests {
+         assert!(data.windows(4).any(|w| w == b"val1"));
+     }
+ 
++    #[test]
++    fn fixed_key_internal_page_has_inline_separator_keys() {
++        let mut bom = BomWriter::new();
++        let entries: Vec<_> = (0u16..24).map(|i| (i.to_be_bytes().to_vec(), vec![i as u8])).collect();
++        bom.add_tree("TREE", &entries, 64);
++        let bytes = bom.to_bytes();
++        let parsed = crate::car_read::Bom::parse(&bytes).unwrap();
++        let header = parsed.var("TREE").unwrap().unwrap();
++        let root = u32::from_be_bytes(header[8..12].try_into().unwrap());
++        let page = parsed.block(root).unwrap();
++        let count = u16::from_be_bytes(page[2..4].try_into().unwrap()) as usize;
++        assert_eq!(count, 3);
++        assert_eq!(page.len(), 64 + count * 2);
++        assert_eq!(&page[16 + count * 8..16 + count * 10], &[0, 6, 0, 12, 0, 18]);
++        assert_eq!(parsed.tree("TREE").unwrap().len(), entries.len());
++    }
++
+     #[test]
+     fn raw_key_tree() {
+         let mut bom = BomWriter::new();
+diff --git a/src/car.rs b/src/car.rs
+index 84968d7b226d87c61a96621f15b843f99649a916..d41205596e3fde0a826955bb182f437371f6d3e0 100644
+--- a/src/car.rs
++++ b/src/car.rs
+@@ -23,19 +23,30 @@ where
+     let used_dim2 = renditions.iter().any(|r| r.dim2() != 0);
+     let used_gamut = renditions.iter().any(|r| r.display_gamut() != 0);
+     let used_direction = renditions.iter().any(|r| r.direction() != 0);
++    let used_glyph = renditions.iter().any(|r| r.glyph_weight() != 0 || r.glyph_size() != 0);
++    let used_deployment = renditions.iter().any(|r| r.deployment_target() != 0);
+     let mut kf = vec![7, 13, 12, 15, 16];
++    // actool: GlyphWeight and GlyphSize after Subtype, DeploymentTarget after the dimensions.
++    if used_glyph {
++        kf.extend_from_slice(&[26, 27]);
++    }
+     if used_dim2 {
+         kf.push(9);
+     }
+     if used_dim1 {
+         kf.push(8);
+     }
++    if used_deployment {
++        kf.push(25);
++    }
+     if used_gamut {
+         kf.push(24);
+     }
+     if used_direction {
+         kf.push(4);
+     }
++    if renditions.iter().any(|r| r.horizontal_size_class() != 0) { kf.push(20); }
++    if renditions.iter().any(|r| r.vertical_size_class() != 0) { kf.push(21); }
+     kf.extend_from_slice(&[17, 1, 2]);
+     kf
+ }
+@@ -81,6 +92,11 @@ pub const PART_ICON_MULTISIZE: u16 = 218;
+ pub const PART_REGULAR: u16 = 181;
+ pub const PART_COLOR: u16 = 217;
+ pub const PART_SPRITE_ATLAS: u16 = 127;
++/// The vector rendition of an image set with `preserves-vector-representation` on iOS-family
++/// platforms (observed in Xcode 26.6 and 27.1 iOS cars); the facet itself stays `PART_REGULAR`.
++pub const PART_VECTOR: u16 = 42;
++/// A custom symbol's vector glyph.
++pub const PART_VECTOR_GLYPH: u16 = 59;
+ // IconComposer (.icon) part IDs observed in Apple's actool output.
+ pub const PART_ICON_COMPOSER: u16 = 245;
+ pub const PART_ICON_GROUP: u16 = 246;
+@@ -95,6 +111,7 @@ pub const LAYOUT_METADATA: u16 = 1005;
+ pub const LAYOUT_COLOR: u16 = 1009;
+ pub const LAYOUT_MULTISIZE_IMAGE: u16 = 1010;
+ // IconComposer (macOS 26 / "liquid glass") renditions.
++pub const LAYOUT_VECTOR_GLYPH: u16 = 1017;
+ pub const LAYOUT_ICONSTACK: u16 = 1019;
+ pub const LAYOUT_ICON_GROUP: u16 = 1020;
+ pub const LAYOUT_GRADIENT: u16 = 1021;
+@@ -103,6 +120,10 @@ pub const PIXELFMT_DATA: &[u8; 4] = b"ATAD";
+ pub const PIXELFMT_PDF: &[u8; 4] = b" FDP";
+ pub const PIXELFMT_SVG: &[u8; 4] = b" GVS";
+ pub const PIXELFMT_JPEG: &[u8; 4] = b"GEPJ";
++pub const PIXELFMT_HEIF: &[u8; 4] = b"FIEH";
++/// DeploymentTarget (key attribute 25) of the encoded HEIF copy actool keeps beside the decoded
++/// image: 2, the 2017 generation (iOS 11), the first to decode HEIF.
++pub const DEPLOYMENT_TARGET_HEIF: u16 = 2;
+ /// `RGBW`: premultiplied RGBA, a little-endian f16 per channel.
+ pub const PIXELFMT_RGBW: [u8; 4] = *b"WBGR";
+ 
+@@ -144,7 +165,7 @@ fn parse_version(s: &str) -> (u32, u32) {
+ fn min_lzfse_version(platform: &str) -> (u32, u32) {
+     match platform {
+         "macosx" => (10, 11),
+-        "iphoneos" | "appletvos" => (9, 0),
++        "iphoneos" | "iphonesimulator" | "appletvos" => (9, 0),
+         "watchos" => (2, 0),
+         _ => (10, 11),
+     }
+@@ -153,7 +174,7 @@ fn min_lzfse_version(platform: &str) -> (u32, u32) {
+ fn min_dmp2_version(platform: &str) -> (u32, u32) {
+     match platform {
+         "macosx" => (11, 0),
+-        "iphoneos" | "appletvos" => (14, 0),
++        "iphoneos" | "iphonesimulator" | "appletvos" => (14, 0),
+         "watchos" => (7, 0),
+         _ => (11, 0),
+     }
+@@ -202,6 +223,17 @@ pub trait KeyformatRendition {
+     fn dim1(&self) -> u32;
+     fn dim2(&self) -> u32;
+     fn display_gamut(&self) -> u32;
++    fn horizontal_size_class(&self) -> u32 { 0 }
++    fn vertical_size_class(&self) -> u32 { 0 }
++    fn deployment_target(&self) -> u32 {
++        0
++    }
++    fn glyph_weight(&self) -> u32 {
++        0
++    }
++    fn glyph_size(&self) -> u32 {
++        0
++    }
+ }
+ 
+ /// CARHEADER with its key-semantics field (offset 432): 1 on macOS, 2 on iOS, whose keys carry an
+@@ -273,6 +305,13 @@ pub struct RenditionKeyParts {
+     /// Attribute 16, idiom subtype (1792 for the Plus phone icon).
+     pub subtype: u16,
+     pub display_gamut: u16,
++    /// Attribute 25, the OS generation a rendition targets (0 any, 2 for 2017 / iOS 11 and later).
++    pub deployment_target: u16,
++    /// Attributes 26 and 27, the weight and size of a symbol glyph.
++    pub glyph_weight: u16,
++    pub glyph_size: u16,
++    pub horizontal_size_class: u16,
++    pub vertical_size_class: u16,
+ }
+ 
+ pub fn make_rendition_key(parts: RenditionKeyParts, keyformat: &[u16]) -> Vec<u8> {
+@@ -292,7 +331,12 @@ pub fn make_rendition_key(parts: RenditionKeyParts, keyformat: &[u16]) -> Vec<u8
+             12 => parts.scale,
+             15 => parts.idiom,
+             16 => parts.subtype,
++            20 => parts.horizontal_size_class,
++            21 => parts.vertical_size_class,
+             24 => parts.display_gamut,
++            25 => parts.deployment_target,
++            26 => parts.glyph_weight,
++            27 => parts.glyph_size,
+             _ => 0,
+         };
+         buf.write_u16::<LittleEndian>(v).unwrap();
+@@ -451,6 +495,15 @@ fn gzip_compress(data: &[u8]) -> Option<Vec<u8>> {
+     enc.finish().ok()
+ }
+ 
++pub fn uncompressed_data(data: &[u8]) -> Vec<u8> {
++    let mut out = Vec::with_capacity(16 + data.len());
++    out.extend_from_slice(b"MLEC");
++    out.extend_from_slice(&[0; 8]);
++    out.write_u32::<LittleEndian>(data.len() as u32).unwrap();
++    out.extend_from_slice(data);
++    out
++}
++
+ pub fn compress_data(
+     pixel_data: &[u8],
+     pixel_format: &[u8],
+@@ -790,6 +843,21 @@ pub fn build_packed_asset_csi(
+     min_deploy: &str,
+     platform: &str,
+     force_lzfse: bool,
++) -> Vec<u8> {
++    build_packed_asset_csi_optimized(name, width, height, scale, pixel_format, pixel_data, min_deploy, platform, force_lzfse, false)
++}
++
++pub fn build_packed_asset_csi_optimized(
++    name: &str,
++    width: u32,
++    height: u32,
++    scale: u16,
++    pixel_format: &[u8],
++    pixel_data: &[u8],
++    min_deploy: &str,
++    platform: &str,
++    force_lzfse: bool,
++    optimize_for_access_time: bool,
+ ) -> Vec<u8> {
+     let scale_factor = scale as u32 * 100;
+     let mut tlv = Vec::new();
+@@ -798,7 +866,7 @@ pub fn build_packed_asset_csi(
+     tlv.extend(make_exif_orientation_tlv(1));
+ 
+     let use_dmp2 = !force_lzfse;
+-    let rend_data = compress_data(
++    let rend_data = if optimize_for_access_time { uncompressed_data(pixel_data) } else { compress_data(
+         pixel_data,
+         pixel_format,
+         width,
+@@ -807,7 +875,7 @@ pub fn build_packed_asset_csi(
+         platform,
+         use_dmp2,
+         false,
+-    );
++    ) };
+     let actual_comp = if rend_data.len() >= 12 {
+         u32::from_le_bytes(rend_data[8..12].try_into().unwrap())
+     } else {
+@@ -1062,15 +1130,37 @@ pub fn build_color_csi(
+     alpha: f64,
+     colorspace_id: u32,
+ ) -> Vec<u8> {
++    build_color_components_csi(name, &[red, green, blue, alpha], colorspace_id & 0xff)
++}
++
++/// A named color's component count depends on its color space (gray: white, alpha).
++pub fn build_color_components_csi(name: &str, components: &[f64], colorspace: u32) -> Vec<u8> {
++    build_color_record_csi(name, components, colorspace, None)
++}
++
++/// A system color reference (`labelColor`, ...): the resolved per-appearance components, then a second
++/// RLOC record naming the system color, as Xcode 26.6 writes it (
++/// `RLOC`, version 1, name length, name bytes). Without the name record CoreUI finds no color:
++/// `UIColor colorNamed:` returns nil and SwiftUI draws glyphs tinted with it as nothing.
++pub fn build_system_color_csi(name: &str, components: &[f64], colorspace: u32, system_name: &str) -> Vec<u8> {
++    build_color_record_csi(name, components, colorspace, Some(system_name))
++}
++
++fn build_color_record_csi(name: &str, components: &[f64], colorspace: u32, system_name: Option<&str>) -> Vec<u8> {
+     let mut colr = Vec::new();
+     colr.extend_from_slice(b"RLOC");
+     colr.write_u32::<LittleEndian>(1).unwrap();
+-    colr.write_u32::<LittleEndian>(colorspace_id & 0xFF).unwrap();
+-    colr.write_u32::<LittleEndian>(4).unwrap();
+-    colr.write_f64::<LittleEndian>(red).unwrap();
+-    colr.write_f64::<LittleEndian>(green).unwrap();
+-    colr.write_f64::<LittleEndian>(blue).unwrap();
+-    colr.write_f64::<LittleEndian>(alpha).unwrap();
++    colr.write_u32::<LittleEndian>(colorspace).unwrap();
++    colr.write_u32::<LittleEndian>(components.len() as u32).unwrap();
++    for component in components {
++        colr.write_f64::<LittleEndian>(*component).unwrap();
++    }
++    if let Some(system_name) = system_name {
++        colr.extend_from_slice(b"RLOC");
++        colr.write_u32::<LittleEndian>(1).unwrap();
++        colr.write_u32::<LittleEndian>(system_name.len() as u32).unwrap();
++        colr.extend_from_slice(system_name.as_bytes());
++    }
+ 
+     let mut tlv = Vec::new();
+     tlv.extend(make_color_blend_opacity_tlv());
+@@ -1232,6 +1322,20 @@ pub fn jpeg_dimensions(data: &[u8]) -> (u32, u32) {
+ /// real Slices/Metrics TLVs sized from its SOFn marker.
+ pub fn build_jpeg_csi(filename: &str, jpeg_data: &[u8], scale: u32) -> Vec<u8> {
+     let (width, height) = jpeg_dimensions(jpeg_data);
++    build_encoded_image_csi(filename, jpeg_data, scale, PIXELFMT_JPEG, width, height)
++}
++
++/// The CSI of an image kept in its encoded form (JPEG, HEIF): a `DWAR` holding the file, flags
++/// 0x10, zero width and height in the header and the image size in the slices and metrics.
++pub fn build_encoded_image_csi(
++    filename: &str,
++    data: &[u8],
++    scale: u32,
++    pixel_format: &[u8; 4],
++    width: u32,
++    height: u32,
++) -> Vec<u8> {
++    let jpeg_data = data;
+     let mut rawd = Vec::new();
+     rawd.extend_from_slice(b"DWAR");
+     rawd.write_u32::<LittleEndian>(0).unwrap();
+@@ -1248,7 +1352,7 @@ pub fn build_jpeg_csi(filename: &str, jpeg_data: &[u8], scale: u32) -> Vec<u8> {
+         0,
+         0,
+         scale * 100,
+-        PIXELFMT_JPEG,
++        pixel_format,
+         LAYOUT_ONE_PART_SCALE,
+         filename,
+         &tlv,
+@@ -1260,6 +1364,29 @@ pub fn build_jpeg_csi(filename: &str, jpeg_data: &[u8], scale: u32) -> Vec<u8> {
+ }
+ 
+ pub fn build_svg_csi(filename: &str, svg_data: &[u8], colorspace_id: u32) -> Vec<u8> {
++    build_svg_csi_with(filename, svg_data, 0, LAYOUT_PDF, colorspace_id, &[])
++}
++
++/// One weight and size of a custom symbol (`symbolset::Glyph`).
++pub fn build_glyph_csi(filename: &str, svg_data: &[u8], tlvs: &[u8]) -> Vec<u8> {
++    build_svg_csi_with(filename, svg_data, 100, LAYOUT_VECTOR_GLYPH, 0, tlvs)
++}
++
++/// One small picture of a custom symbol (`symbolset::Picture`): a bitmap whose header names no layout.
++pub fn build_glyph_picture_csi(picture: &Rendition) -> Vec<u8> {
++    let mut csi = picture.build_csi();
++    csi[36..38].copy_from_slice(&[0, 0]);
++    csi
++}
++
++fn build_svg_csi_with(
++    filename: &str,
++    svg_data: &[u8],
++    scale_factor: u32,
++    layout: u16,
++    colorspace_id: u32,
++    more_tlvs: &[u8],
++) -> Vec<u8> {
+     let (stored, is_compressed): (Vec<u8>, u32) = match lzfse_compress(svg_data) {
+         Some(c) if c.len() < svg_data.len() => (c, 1),
+         _ => (svg_data.to_vec(), 0),
+@@ -1273,13 +1400,14 @@ pub fn build_svg_csi(filename: &str, svg_data: &[u8], colorspace_id: u32) -> Vec
+     let mut tlv = Vec::new();
+     tlv.extend(make_blend_opacity_tlv());
+     tlv.extend(make_exif_orientation_tlv(1));
++    tlv.extend_from_slice(more_tlvs);
+ 
+     build_csi(
+         0,
+         0,
+-        0,
++        scale_factor,
+         PIXELFMT_SVG,
+-        LAYOUT_PDF,
++        layout,
+         filename,
+         &tlv,
+         &rawd,
+@@ -1336,6 +1464,13 @@ pub struct Rendition {
+     pub wide_gamut: Option<crate::color::GamutCopy>,
+     /// The source image has no alpha channel, which makes actool pack it into opaque atlases.
+     pub source_opaque: bool,
++    /// Key attribute 25 (see `RenditionKeyParts::deployment_target`).
++    pub deployment_target: u16,
++    /// Key attributes 26 and 27 of a symbol glyph.
++    pub glyph_weight: u16,
++    pub glyph_size: u16,
++    pub horizontal_size_class: u16,
++    pub vertical_size_class: u16,
+ }
+ 
+ impl Default for Rendition {
+@@ -1374,6 +1509,11 @@ impl Default for Rendition {
+             display_gamut: 0,
+             wide_gamut: None,
+             source_opaque: false,
++            deployment_target: 0,
++            glyph_weight: 0,
++            glyph_size: 0,
++            horizontal_size_class: 0,
++            vertical_size_class: 0,
+         }
+     }
+ }
+@@ -1391,6 +1531,17 @@ impl KeyformatRendition for Rendition {
+     fn display_gamut(&self) -> u32 {
+         self.display_gamut as u32
+     }
++    fn horizontal_size_class(&self) -> u32 { self.horizontal_size_class as u32 }
++    fn vertical_size_class(&self) -> u32 { self.vertical_size_class as u32 }
++    fn deployment_target(&self) -> u32 {
++        self.deployment_target as u32
++    }
++    fn glyph_weight(&self) -> u32 {
++        self.glyph_weight as u32
++    }
++    fn glyph_size(&self) -> u32 {
++        self.glyph_size as u32
++    }
+ }
+ 
+ /// The renditions, each followed by its wide-gamut copy when it has one: RGBW in extended sRGB
+@@ -1447,12 +1598,19 @@ impl Rendition {
+             idiom: self.idiom,
+             subtype: self.subtype,
+             display_gamut: self.display_gamut,
++            deployment_target: self.deployment_target,
++            glyph_weight: self.glyph_weight,
++            glyph_size: self.glyph_size,
++            horizontal_size_class: self.horizontal_size_class,
++            vertical_size_class: self.vertical_size_class,
+         };
+         make_rendition_key(parts, &self.keyformat)
+     }
+ 
+-    pub fn build_csi(&self) -> Vec<u8> {
+-        let mut csi = self.build_csi_unflagged();
++    pub fn build_csi(&self) -> Vec<u8> { self.build_csi_optimized(false) }
++
++    pub fn build_csi_optimized(&self, optimize_for_access_time: bool) -> Vec<u8> {
++        let mut csi = self.build_csi_unflagged(optimize_for_access_time);
+         if self.flippable {
+             let flags = u32::from_le_bytes(csi[8..12].try_into().unwrap()) | 0x40;
+             csi[8..12].copy_from_slice(&flags.to_le_bytes());
+@@ -1460,7 +1618,7 @@ impl Rendition {
+         csi
+     }
+ 
+-    fn build_csi_unflagged(&self) -> Vec<u8> {
++    fn build_csi_unflagged(&self, optimize_for_access_time: bool) -> Vec<u8> {
+         if let Some(over) = &self.csi_override {
+             return over.clone();
+         }
+@@ -1490,7 +1648,7 @@ impl Rendition {
+                 && check_opaque(&self.pixel_data, &self.pixel_format, self.width, self.height);
+             let compress = |bpr: u32, allow_dmp2: bool| {
+                 let rows = pad_rows(&self.pixel_data, self.width * actual_bpp, bpr, self.height);
+-                compress_data(
++                if optimize_for_access_time { uncompressed_data(&rows) } else { compress_data(
+                     &rows,
+                     &self.pixel_format,
+                     self.width,
+@@ -1499,12 +1657,12 @@ impl Rendition {
+                     &self.platform,
+                     allow_dmp2,
+                     opaque,
+-                )
++                ) }
+             };
+             let comp_of = |d: &[u8]| {
+                 if d.len() >= 12 { u32::from_le_bytes(d[8..12].try_into().unwrap()) } else { 0 }
+             };
+-            let will_try_dmp2 = use_aligned
++            let will_try_dmp2 = !optimize_for_access_time && use_aligned
+                 && use_dmp2
+                 && deploy_ver >= min_dmp2_version(&self.platform)
+                 && self.pixel_data.len() > 256;
+@@ -1700,6 +1858,11 @@ mod tests {
+             idiom: 0,
+             subtype: 0,
+             display_gamut: 0,
++            deployment_target: 0,
++            glyph_weight: 0,
++            glyph_size: 0,
++            horizontal_size_class: 0,
++            vertical_size_class: 0,
+         };
+         let k = make_rendition_key(p, &[7, 13, 1, 2, 3, 17, 11, 12]);
+         assert_eq!(k.len(), 16);
+@@ -1811,3 +1974,46 @@ mod tests {
+         assert!(csi.windows(4).any(|w| w == b"SISM"));
+     }
+ }
++
++#[cfg(test)]
++mod access_time_tests {
++    use super::*;
++    use crate::{assemble, car_read, xcode::XcodeVersion};
++
++    #[test]
++    fn raw_access_mode_preserves_packed_and_unpacked_pixels() {
++        let root = std::env::temp_dir().join(format!("accord-access-{}-{}", std::process::id(),
++            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
++        std::fs::create_dir_all(&root).unwrap();
++        for packed in [false, true] {
++            let image = Rendition { name: "Probe".into(), identifier: 1, width: 8, height: 8,
++                pixel_data: [64u8, 128, 200, 255].repeat(64), ..Rendition::default() };
++            let mut doc = assemble::Document::default();
++            if packed { doc.packable.push(image); } else { doc.renditions.push(image); }
++            let docs = [doc];
++            let mut images = Vec::new();
++            let mut sizes = Vec::new();
++            for access in [false, true] {
++                let path = root.join(format!("{packed}-{access}.car"));
++                assemble::write_car_optimized(&docs, &path, "iphonesimulator", "17.0",
++                    XcodeVersion::V26, access).unwrap();
++                let bytes = std::fs::read(path).unwrap();
++                sizes.push(bytes.len());
++                let car = car_read::Car::parse(&bytes).unwrap();
++                if access {
++                    for r in &car.renditions {
++                        if let car_read::Payload::Celm { compression, .. } = r.payload {
++                            assert_eq!(compression, 0, "access mode must not require raster decompression");
++                        }
++                    }
++                }
++                let decoded: Vec<_> = car.renditions.iter().filter_map(|r| r.rgba8()).collect();
++                assert!(!decoded.is_empty());
++                images.push(decoded);
++            }
++            assert_eq!(images[0], images[1], "storage policy must not change pixels");
++            assert!(sizes[1] > sizes[0], "uniform pixels should trade space for direct access");
++        }
++        std::fs::remove_dir_all(root).unwrap();
++    }
++}
+diff --git a/src/car_read.rs b/src/car_read.rs
+index b316d294945ae1ffac61a5f0bb4ec1ff9b89ddf7..9a559a5e15cdad39f0a23cb700c359b919e1aad2 100644
+--- a/src/car_read.rs
++++ b/src/car_read.rs
+@@ -253,7 +253,7 @@ pub enum Payload {
+         decoded_len: Option<usize>,
+         error: Option<String>,
+     },
+-    Color { version: u32, colorspace: u32, components: Vec<f64> },
++    Color { version: u32, colorspace: u32, components: Vec<f64>, system_name: Option<String> },
+     Gradient { kind: u32, reserved: u32, geometry: [f32; 4], stops: Vec<(f32, String)> },
+     Multisize { version: u32, entries: Vec<[u32; 3]> },
+     RawData { version: u32, data_len: u32, decoded_len: Option<usize> },
+@@ -579,6 +579,16 @@ fn parse_payload(
+                     version: le32(d, 4)?,
+                     colorspace: le32(d, 8)?,
+                     components: (0..n).map(|i| lef64(d, 16 + 8 * i)).collect::<Result<_>>()?,
++                    // Optional second RLOC record: the system color a reference names (Xcode writes it).
++                    system_name: match d.get(16 + 8 * n..20 + 8 * n) {
++                        Some(tag) if tag == b"RLOC" => {
++                            let p = 16 + 8 * n;
++                            let ln = le32(d, p + 8)? as usize;
++                            let bytes = d.get(p + 12..p + 12 + ln).ok_or_else(|| anyhow!("short system color name"))?;
++                            Some(String::from_utf8_lossy(bytes).into_owned())
++                        }
++                        _ => None,
++                    },
+                 },
+                 None,
+             ))
+diff --git a/src/catalog.rs b/src/catalog.rs
+index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134311423f0 100644
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -2,7 +2,7 @@
+ 
+ use crate::car::{self, MultisizeImageEntry, Rendition};
+ use crate::name_hash::hash_name;
+-use crate::svg_raster;
++use crate::{svg_raster, symbolset};
+ use anyhow::{anyhow, Result};
+ use image::DynamicImage;
+ use indexmap::IndexMap;
+@@ -139,6 +139,103 @@ fn parse_color_component(value: &str) -> f64 {
+     f as f32 as f64
+ }
+ 
++// The numbers UIKit gives an app of ours that asks for each colour (UIColor.resolvedColor(with:)) in light and dark, with and
++// without high contrast.
++// Three-decimal/f32 normalization and semantic colorspace flags agree with 13
++// existing Xcode 26.6 controls; new pairs have no direct native-CAR byte comparison.
++fn ios_system_rgb(reference: &str, appearance: u16) -> Option<(u32, [f32; 3])> {
++    let value: (u32, [f32; 3]) = match (reference, appearance) {
++        ("secondarySystemBackgroundColor", 0) => (0x104, [0.949, 0.949, 0.969]),
++        ("secondarySystemBackgroundColor", 1) => (0x104, [0.110, 0.110, 0.118]),
++        ("secondarySystemBackgroundColor", 2) => (0x104, [0.922, 0.922, 0.941]),
++        ("secondarySystemBackgroundColor", 3) => (0x104, [0.141, 0.141, 0.149]),
++        ("tertiarySystemBackgroundColor", 1) => (0x104, [0.173, 0.173, 0.180]),
++        ("tertiarySystemBackgroundColor", 3) => (0x104, [0.212, 0.212, 0.220]),
++        ("opaqueSeparatorColor", 0 | 2) => (0x104, [0.776, 0.776, 0.784]),
++        ("opaqueSeparatorColor", 1 | 3) => (0x104, [0.220, 0.220, 0.227]),
++        ("systemBlueColor", 0) => (0x101, [0.0, 0.533, 1.0]),
++        ("systemBlueColor", 1) => (0x101, [0.0, 0.569, 1.0]),
++        ("systemBlueColor", 2) => (0x101, [0.118, 0.431, 0.957]),
++        ("systemBlueColor", 3) => (0x101, [0.361, 0.722, 1.0]),
++        ("systemGreenColor", 0) => (0x101, [0.204, 0.78, 0.349]),
++        ("systemGreenColor", 1) => (0x101, [0.188, 0.82, 0.345]),
++        ("systemGreenColor", 2) => (0x101, [0.0, 0.537, 0.196]),
++        ("systemGreenColor", 3) => (0x101, [0.29, 0.851, 0.408]),
++        ("systemGray2Color", 0) => (0x104, [0.682, 0.682, 0.698]),
++        ("systemGray2Color", 1) => (0x104, [0.388, 0.388, 0.4]),
++        ("systemGray2Color", 2) => (0x104, [0.557, 0.557, 0.576]),
++        ("systemGray2Color", 3) => (0x104, [0.486, 0.486, 0.502]),
++        ("systemTealColor", 0) => (0x101, [0.0, 0.765, 0.816]),
++        ("systemTealColor", 1) => (0x101, [0.0, 0.824, 0.878]),
++        ("systemTealColor", 2) => (0x101, [0.0, 0.506, 0.596]),
++        ("systemTealColor", 3) => (0x101, [0.231, 0.867, 0.925]),
++        ("systemRedColor", 0) => (0x101, [1.0, 0.22, 0.235]),
++        ("systemRedColor", 1) => (0x101, [1.0, 0.259, 0.271]),
++        ("systemRedColor", 2) => (0x101, [0.914, 0.082, 0.176]),
++        ("systemRedColor", 3) => (0x101, [1.0, 0.38, 0.396]),
++        ("systemOrangeColor", 0) => (0x101, [1.0, 0.553, 0.157]),
++        ("systemOrangeColor", 1) => (0x101, [1.0, 0.573, 0.188]),
++        ("systemOrangeColor", 2) => (0x101, [0.773, 0.325, 0.0]),
++        ("systemOrangeColor", 3) => (0x101, [1.0, 0.627, 0.337]),
++        ("systemYellowColor", 0) => (0x101, [1.0, 0.8, 0.0]),
++        ("systemYellowColor", 1) => (0x101, [1.0, 0.839, 0.0]),
++        ("systemYellowColor", 2) => (0x101, [0.631, 0.416, 0.0]),
++        ("systemYellowColor", 3) => (0x101, [0.996, 0.875, 0.263]),
++        ("systemGrayColor", 0) => (0x101, [0.557, 0.557, 0.576]),
++        ("systemGrayColor", 1) => (0x101, [0.557, 0.557, 0.576]),
++        ("systemGrayColor", 2) => (0x101, [0.424, 0.424, 0.439]),
++        ("systemGrayColor", 3) => (0x101, [0.682, 0.682, 0.698]),
++        ("systemGray3Color", 0) => (0x104, [0.78, 0.78, 0.8]),
++        ("systemGray3Color", 1) => (0x104, [0.282, 0.282, 0.29]),
++        ("systemGray3Color", 2) => (0x104, [0.682, 0.682, 0.698]),
++        ("systemGray3Color", 3) => (0x104, [0.329, 0.329, 0.337]),
++        ("systemGray4Color", 0) => (0x104, [0.82, 0.82, 0.839]),
++        ("systemGray4Color", 1) => (0x104, [0.227, 0.227, 0.235]),
++        ("systemGray4Color", 2) => (0x104, [0.737, 0.737, 0.753]),
++        ("systemGray4Color", 3) => (0x104, [0.267, 0.267, 0.275]),
++        ("systemGray5Color", 0) => (0x104, [0.898, 0.898, 0.918]),
++        ("systemGray5Color", 1) => (0x104, [0.173, 0.173, 0.18]),
++        ("systemGray5Color", 2) => (0x104, [0.847, 0.847, 0.863]),
++        ("systemGray5Color", 3) => (0x104, [0.212, 0.212, 0.22]),
++        ("systemGray6Color", 0) => (0x104, [0.949, 0.949, 0.969]),
++        ("systemGray6Color", 1) => (0x104, [0.11, 0.11, 0.118]),
++        ("systemGray6Color", 2) => (0x104, [0.922, 0.922, 0.941]),
++        ("systemGray6Color", 3) => (0x104, [0.141, 0.141, 0.149]),
++        ("systemPurpleColor", 0) => (0x101, [0.796, 0.188, 0.878]),
++        ("systemPurpleColor", 1) => (0x101, [0.859, 0.204, 0.949]),
++        ("systemPurpleColor", 2) => (0x101, [0.69, 0.184, 0.761]),
++        ("systemPurpleColor", 3) => (0x101, [0.918, 0.553, 1.0]),
++        ("systemPinkColor", 0) => (0x101, [1.0, 0.176, 0.333]),
++        ("systemPinkColor", 1) => (0x101, [1.0, 0.216, 0.373]),
++        ("systemPinkColor", 2) => (0x101, [0.906, 0.071, 0.302]),
++        ("systemPinkColor", 3) => (0x101, [1.0, 0.541, 0.769]),
++        ("systemCyanColor", 0) => (0x101, [0.0, 0.753, 0.91]),
++        ("systemCyanColor", 1) => (0x101, [0.235, 0.827, 0.996]),
++        ("systemCyanColor", 2) => (0x101, [0.0, 0.494, 0.682]),
++        ("systemCyanColor", 3) => (0x101, [0.427, 0.851, 1.0]),
++        ("systemIndigoColor", 0) => (0x101, [0.38, 0.333, 0.961]),
++        ("systemIndigoColor", 1) => (0x101, [0.427, 0.486, 1.0]),
++        ("systemIndigoColor", 2) => (0x101, [0.337, 0.29, 0.871]),
++        ("systemIndigoColor", 3) => (0x101, [0.655, 0.667, 1.0]),
++        ("systemBrownColor", 0) => (0x101, [0.675, 0.498, 0.369]),
++        ("systemBrownColor", 1) => (0x101, [0.718, 0.541, 0.4]),
++        ("systemBrownColor", 2) => (0x101, [0.584, 0.427, 0.318]),
++        ("systemBrownColor", 3) => (0x101, [0.859, 0.651, 0.475]),
++        ("systemMintColor", 0) => (0x101, [0.0, 0.784, 0.702]),
++        ("systemMintColor", 1) => (0x101, [0.0, 0.855, 0.765]),
++        ("systemMintColor", 2) => (0x101, [0.0, 0.522, 0.459]),
++        ("systemMintColor", 3) => (0x101, [0.329, 0.875, 0.796]),
++        // linkColor: asked in the same way. Appearance 0 also
++        // is what a catalog from Xcode holds for an accent colour that names it (0x104).
++        ("linkColor", 0) => (0x104, [0.0, 0.478, 1.0]),
++        ("linkColor", 1) => (0x104, [0.035, 0.518, 1.0]),
++        ("linkColor", 2) => (0x104, [0.0, 0.478, 1.0]),
++        ("linkColor", 3) => (0x104, [0.035, 0.518, 1.0]),
++        _ => return None,
++    };
++    Some(value)
++}
++
+ fn colorspace_id_for_name(name: &str) -> u32 {
+     match name {
+         "srgb" => 1,
+@@ -177,7 +274,7 @@ pub struct AssetCatalog {
+     pub app_icon: Option<String>,
+     pub include_languages: Option<Vec<String>>,
+     pub development_region: Option<String>,
+-    identifiers: IndexMap<String, u16>,
++    pub(crate) identifiers: IndexMap<String, u16>,
+     locales_used: HashSet<String>,
+     force_bgra: bool,
+     /// `(imageset_stem, source_path)` of JPEGs written as loose files (deployment target below
+@@ -269,7 +366,13 @@ impl AssetCatalog {
+         if let Some(v) = self.identifiers.get(name) {
+             return *v;
+         }
+-        let id = hash_name(name);
++        let mut id = hash_name(name);
++        // Facet hashes are only 16 bits. Distinct names must never share an identifier,
++        // or their rendition keys alias even when their payloads differ.
++        assert!(self.identifiers.len() < 65536, "asset identifier space exhausted");
++        while self.identifiers.values().any(|used| *used == id) {
++            id = id.wrapping_add(1);
++        }
+         self.identifiers.insert(name.to_string(), id);
+         id
+     }
+@@ -321,6 +424,7 @@ impl AssetCatalog {
+                 "iconset" => self.parse_iconset(&item, renditions, facets, namespace)?,
+                 "colorset" => self.parse_colorset(&item, renditions, facets, namespace)?,
+                 "dataset" => self.parse_dataset(&item, renditions, facets, namespace)?,
++                "symbolset" => self.parse_symbolset(&item, renditions, facets, namespace)?,
+                 "spriteatlas" => self.parse_spriteatlas(&item, renditions, facets)?,
+                 "imagestack" => self.parse_imagestack(&item, renditions, facets)?,
+                 "" if item.is_dir() => {
+@@ -377,6 +481,19 @@ impl AssetCatalog {
+             Some("template") => 2,
+             _ => 4,
+         };
++        // actool keys the vector rendition of a set that preserves vector data as Part 42 at
++        // Scale 1 on iOS-family platforms; other vector renditions are Part 181 at Scale 0.
++        let preserves_vector = contents
++            .get("properties")
++            .and_then(|p| p.get("preserves-vector-representation"))
++            .and_then(|v| v.as_bool())
++            .unwrap_or(false);
++        let idiom_platform = car::is_idiom_platform(&self.platform);
++        let (vector_part, vector_scale) = if preserves_vector && idiom_platform {
++            (car::PART_VECTOR, 1)
++        } else {
++            (car::PART_REGULAR, 0)
++        };
+ 
+         let images = contents
+             .get("images")
+@@ -438,7 +555,7 @@ impl AssetCatalog {
+                     _ => car::DIRECTION_DEFAULT,
+                 })
+                 .unwrap_or(car::DIRECTION_DEFAULT);
+-            let appearance = appearance_from_json(img_info);
++            let appearance = appearance_for(img_info, car::is_idiom_platform(&self.platform));
+ 
+             let img_rend_start = renditions.len();
+             let lower_filename = filename.to_ascii_lowercase();
+@@ -452,8 +569,8 @@ impl AssetCatalog {
+                     name: filename.to_string(),
+                     identifier: ident,
+                     element: car::ELEMENT_UNIVERSAL,
+-                    part: car::PART_REGULAR,
+-                    scale: 0,
++                    part: vector_part,
++                    scale: vector_scale,
+                     appearance,
+                     direction,
+                     layout: car::LAYOUT_PDF,
+@@ -501,7 +618,7 @@ impl AssetCatalog {
+                         ..Rendition::default()
+                     });
+                 }
+-                stamp_idiom(renditions, img_rend_start, idiom_num);
++                stamp_traits(renditions, img_rend_start, idiom_num, img_info);
+                 continue;
+             }
+ 
+@@ -531,7 +648,7 @@ impl AssetCatalog {
+                 } else {
+                     self.loose_jpegs.push((name.clone(), img_path.clone()));
+                 }
+-                stamp_idiom(renditions, img_rend_start, idiom_num);
++                stamp_traits(renditions, img_rend_start, idiom_num, img_info);
+                 continue;
+             }
+ 
+@@ -542,8 +659,9 @@ impl AssetCatalog {
+                     name: filename.to_string(),
+                     identifier: ident,
+                     element: car::ELEMENT_UNIVERSAL,
+-                    part: car::PART_REGULAR,
+-                    scale: 1,
++                    part: vector_part,
++                    // Upstream keeps Scale 1 for SVG off iOS; on iOS a plain SVG is Scale 0.
++                    scale: if idiom_platform { vector_scale } else { 1 },
+                     appearance,
+                     direction,
+                     layout: car::LAYOUT_PDF,
+@@ -593,11 +711,43 @@ impl AssetCatalog {
+                         });
+                     }
+                 }
+-                stamp_idiom(renditions, img_rend_start, idiom_num);
++                stamp_traits(renditions, img_rend_start, idiom_num, img_info);
+                 continue;
+             }
+ 
+             let img = load_image_as_bgra(&img_path, self.force_bgra)?;
++            if crate::color::is_heic(&img_path) && car::is_idiom_platform(&self.platform) {
++                // actool keeps the HEIF file at DeploymentTarget 2 beside the decoded image,
++                // which older systems use.
++                let heif = fs::read(&img_path)?;
++                let csi = car::build_encoded_image_csi(
++                    filename,
++                    &heif,
++                    scale,
++                    car::PIXELFMT_HEIF,
++                    img.width,
++                    img.height,
++                );
++                renditions.push(Rendition {
++                    name: filename.to_string(),
++                    identifier: ident,
++                    element: car::ELEMENT_UNIVERSAL,
++                    part: car::PART_REGULAR,
++                    scale: scale as u16,
++                    appearance,
++                    direction,
++                    layout: car::LAYOUT_ONE_PART_SCALE,
++                    pixel_format: *car::PIXELFMT_HEIF,
++                    template_rendering_intent: template_intent,
++                    locale: locale.clone(),
++                    colorspace_id: 0,
++                    deployment_target: car::DEPLOYMENT_TARGET_HEIF,
++                    csi_override: Some(csi),
++                    min_deploy: self.min_deploy.clone(),
++                    platform: self.platform.clone(),
++                    ..Rendition::default()
++                });
++            }
+             renditions.push(Rendition {
+                 name: filename.to_string(),
+                 identifier: ident,
+@@ -620,7 +770,7 @@ impl AssetCatalog {
+                 platform: self.platform.clone(),
+                 ..Rendition::default()
+             });
+-            stamp_idiom(renditions, img_rend_start, idiom_num);
++            stamp_traits(renditions, img_rend_start, idiom_num, img_info);
+         }
+         let set = &mut renditions[count_before..];
+         let has = |d: u16| set.iter().any(|r| r.direction == d);
+@@ -686,12 +836,15 @@ impl AssetCatalog {
+             let idiom = img_info.get("idiom").and_then(|v| v.as_str()).unwrap_or("universal");
+             // iOS takes universal, marketing and the target devices' icons; watch, mac and
+             // other idioms are other platforms' and take no Dimension2 slot.
++            // An iPhone-only target keeps a set's iPad icons too (actool stores them and lists
++            // them in CFBundleIcons~ipad, for iPhone apps running on iPad).
+             if car::is_idiom_platform(&self.platform)
+                 && !matches!(idiom, "universal" | "ios-marketing")
+                 && !(if self.target_devices.is_empty() {
+                     matches!(idiom, "iphone" | "ipad")
+                 } else {
+                     self.target_devices.iter().any(|d| d == idiom)
++                        || (idiom == "ipad" && self.target_devices.iter().any(|d| d == "iphone"))
+                 })
+             {
+                 continue;
+@@ -717,6 +870,9 @@ impl AssetCatalog {
+             }
+         }
+         if icons.is_empty() {
++            // An empty primary set still controls the partial plist. Losing it makes the
++            // iPad name look like an Icon Composer document (which has no AppIconSet).
++            self.app_icon_sets.push(AppIconSet { name, primary, images: icons });
+             return Ok(());
+         }
+ 
+@@ -997,7 +1153,8 @@ impl AssetCatalog {
+             for entry in arr {
+                 let color = entry.get("color").cloned().unwrap_or(Value::Null);
+                 let components = color.get("components").cloned().unwrap_or(Value::Null);
+-                if components.is_null() {
++                let reference = color.get("reference").and_then(Value::as_str);
++                if components.is_null() && reference.is_none() {
+                     continue;
+                 }
+                 let r = parse_color_component(
+@@ -1017,9 +1174,47 @@ impl AssetCatalog {
+                     .and_then(|v| v.as_str())
+                     .unwrap_or("srgb");
+                 let cs_id = colorspace_id_for_name(cs_name);
+-                let appearance = appearance_from_json(entry);
++                let appearance = appearance_for(entry, car::is_idiom_platform(&self.platform));
+ 
+-                let csi = car::build_color_csi(&name, r, g, b, a, cs_id);
++                let csi = if let Some(reference) = reference {
++                    if !matches!(self.platform.as_str(), "iphoneos" | "iphonesimulator") {
++                        return Err(anyhow!("unsupported system color reference {reference} for {}", self.platform));
++                    }
++                    let look = match appearance {
++                        0..=3 => appearance,
++                        4 => 0, // explicit light has a distinct rendition key, the same UIKit trait
++                        _ => return Err(anyhow!("unsupported system color reference {reference} appearance {appearance}")),
++                    };
++                    let dark = matches!(look, 1 | 3);
++                    let (space, values) = match reference {
++                        "labelColor" => (0x102, vec![if dark { 1.0 } else { 0.0 }, 1.0]),
++                        // As CoreUI has it: the alpha stays, and dark mode is a gray.
++                        "secondaryLabelColor" if look == 0 => (0x101,
++                            [0.235_f32, 0.235, 0.263, 0.6].into_iter().map(f64::from).collect()),
++                        "groupTableViewBackgroundColor" if look == 0 => (0x104,
++                            [0.949_f32, 0.949, 0.969, 1.0].into_iter().map(f64::from).collect()),
++                        "groupTableViewBackgroundColor" if look == 1 => (0x106, vec![0.0, 1.0]),
++                        // UIKit returns extended gray for a light tertiary background and extended
++                        // sRGB for dark backgrounds and the translucent fill.
++                        "tertiarySystemBackgroundColor" if !dark => (0x106, vec![1.0, 1.0]),
++                        "quaternarySystemFillColor" => {
++                            let red_green = if dark { 0.463_f32 } else { 0.455_f32 };
++                            let alpha = [0.08_f32, 0.18, 0.16, 0.26][usize::from(look)];
++                            (0x104, [red_green, red_green, 0.502, alpha].into_iter().map(f64::from).collect())
++                        },
++                        "systemBackgroundColor" => (0x106, vec![if dark { 0.0 } else { 1.0 }, 1.0]),
++                        _ => {
++                            let (space, rgb) = ios_system_rgb(reference, look).ok_or_else(||
++                                anyhow!("unsupported system color reference {reference} appearance {appearance}"))?;
++                            (space, vec![rgb[0] as f64, rgb[1] as f64, rgb[2] as f64, 1.0])
++                        },
++                    };
++                    car::build_system_color_csi(&name, &values, space, reference)
++                } else if let Some(white) = components.get("white").and_then(Value::as_str) {
++                    car::build_color_components_csi(&name, &[parse_color_component(white), a], cs_id)
++                } else {
++                    car::build_color_csi(&name, r, g, b, a, cs_id)
++                };
+                 let mut rend = Rendition {
+                     name: name.clone(),
+                     identifier: ident,
+@@ -1106,6 +1301,117 @@ impl AssetCatalog {
+         Ok(())
+     }
+ 
++    /// A custom symbol: one vector glyph for each weight and size its template draws.
++    fn parse_symbolset(
++        &mut self,
++        item: &Path,
++        renditions: &mut Vec<Rendition>,
++        facets: &mut IndexMap<String, Facet>,
++        namespace: &str,
++    ) -> Result<()> {
++        let contents_path = item.join("Contents.json");
++        if !contents_path.exists() {
++            return Ok(());
++        }
++        let contents = read_json(&contents_path)?;
++        let entries = contents.get("symbols").and_then(Value::as_array).cloned().unwrap_or_default();
++        let entries: Vec<_> = entries
++            .iter()
++            .filter_map(|e| Some((e, e.get("filename").and_then(Value::as_str).filter(|f| !f.is_empty())?)))
++            .collect();
++        if entries.is_empty() {
++            return Ok(());
++        }
++        let left_out = |what: &str| eprintln!("accord: warning: {}: {what}", item.display());
++        if !car::is_idiom_platform(&self.platform) {
++            left_out(&format!("symbols are compiled for iOS only, so {} has none", self.platform));
++            return Ok(());
++        }
++        let name = item.file_stem().unwrap_or_default().to_string_lossy().to_string();
++        let facet_name = format!("{namespace}{name}");
++        let ident = self.get_identifier(&facet_name);
++        let intent = match contents.pointer("/properties/symbol-rendering-intent").and_then(Value::as_str) {
++            Some("template") => 1,
++            Some("original") => 2,
++            _ => 0,
++        };
++        let mut idioms = HashSet::new();
++        for (entry, filename) in entries {
++            let word = |key: &str| entry.get(key).and_then(Value::as_str);
++            // Apple's compiler refuses a set with one drawing for each direction or language. Such a set keeps
++            // the first one here, and says so.
++            if let Some(locale) = word("locale") {
++                left_out(&format!("{filename} is left out: a symbol for one language only ({locale}) is not supported"));
++                continue;
++            }
++            let idiom = car::idiom_value(word("idiom").unwrap_or("universal"));
++            if !idioms.insert(idiom) {
++                left_out(&format!("{filename} is left out: the set has a symbol for the same kind of device already"));
++                continue;
++            }
++            let path = entry_path(item, filename);
++            let text = fs::read(&path).map_err(|e| anyhow!("{}: {e}", path.display()))?;
++            let text = String::from_utf8_lossy(&text);
++            let glyphs = symbolset::glyphs(text.strip_prefix('\u{feff}').unwrap_or(&text))
++                .map_err(|reason| anyhow!("{}: Symbol image file {reason}", path.display()))?;
++            for glyph in glyphs {
++                let tlvs = symbolset::tlvs(&glyph, intent);
++                renditions.push(Rendition {
++                    name: filename.to_string(),
++                    identifier: ident,
++                    element: car::ELEMENT_UNIVERSAL,
++                    part: car::PART_VECTOR_GLYPH,
++                    scale: 1,
++                    idiom,
++                    layout: car::LAYOUT_VECTOR_GLYPH,
++                    pixel_format: *car::PIXELFMT_SVG,
++                    glyph_weight: glyph.weight,
++                    glyph_size: glyph.size,
++                    deployment_target: 5,
++                    min_deploy: self.min_deploy.clone(),
++                    platform: self.platform.clone(),
++                    csi_override: Some(car::build_glyph_csi(filename, glyph.svg.as_bytes(), &tlvs)),
++                    ..Rendition::default()
++                });
++                if !glyph.is_default() {
++                    continue;
++                }
++                for picture in symbolset::pictures(&glyph)? {
++                    let mut rendition = Rendition {
++                        name: filename.to_string(),
++                        identifier: ident,
++                        element: car::ELEMENT_UNIVERSAL,
++                        part: car::PART_REGULAR,
++                        scale: picture.scale,
++                        idiom,
++                        dim2: picture.dim2,
++                        width: picture.width,
++                        height: picture.height,
++                        pixel_data: picture.pixels,
++                        pixel_format: *b"BGRA",
++                        colorspace_id: 1,
++                        layout: car::LAYOUT_ONE_PART_SCALE,
++                        is_svg_rasterization: true,
++                        template_rendering_intent: 0,
++                        glyph_weight: glyph.weight,
++                        glyph_size: glyph.size,
++                        deployment_target: 5,
++                        min_deploy: self.min_deploy.clone(),
++                        platform: self.platform.clone(),
++                        ..Rendition::default()
++                    };
++                    rendition.csi_override = Some(car::build_glyph_picture_csi(&rendition));
++                    renditions.push(rendition);
++                }
++            }
++        }
++        facets.insert(
++            facet_name,
++            Facet { element: car::ELEMENT_UNIVERSAL, part: Some(car::PART_REGULAR), identifier: ident },
++        );
++        Ok(())
++    }
++
+     fn parse_spriteatlas(
+         &mut self,
+         item: &Path,
+@@ -1325,11 +1631,19 @@ impl AssetCatalog {
+ 
+ /// Stamp `idiom` on the renditions appended since `start`; one image entry can expand into several.
+ fn stamp_idiom(renditions: &mut [Rendition], start: usize, idiom: u16) {
+-    if idiom == 0 {
+-        return;
+-    }
++    for r in &mut renditions[start..] { r.idiom = idiom; }
++}
++
++fn stamp_traits(renditions: &mut [Rendition], start: usize, idiom: u16, entry: &Value) {
++    let class = |key: &str| match entry.get(key).and_then(Value::as_str) {
++        Some("compact") => 1,
++        Some("regular") => 2,
++        _ => 0,
++    };
+     for r in &mut renditions[start..] {
+         r.idiom = idiom;
++        r.horizontal_size_class = class("width-class");
++        r.vertical_size_class = class("height-class");
+     }
+ }
+ 
+@@ -1342,18 +1656,33 @@ fn parse_scale(img_info: &Value) -> u32 {
+ }
+ 
+ fn appearance_from_json(v: &Value) -> u16 {
++    appearance_for(v, false)
++}
++
++/// The appearance a Contents.json entry is keyed by. On iOS actool keeps an explicit `light`
++/// entry apart from the any-appearance one (UIAppearanceLight, 4) and keys high-contrast entries
++/// as UIAppearanceHighContrastAny (2) and UIAppearanceHighContrastDark (3).
++fn appearance_for(v: &Value, ios: bool) -> u16 {
++    let mut luminosity = None;
++    let mut high_contrast = false;
+     if let Some(arr) = v.get("appearances").and_then(|x| x.as_array()) {
+         for app in arr {
+-            if app.get("appearance").and_then(|s| s.as_str()) == Some("luminosity") {
+-                match app.get("value").and_then(|s| s.as_str()) {
+-                    Some("dark") => return 1,
+-                    Some("tinted") => return 10,
+-                    _ => {}
+-                }
++            let value = app.get("value").and_then(|s| s.as_str());
++            match app.get("appearance").and_then(|s| s.as_str()) {
++                Some("luminosity") => luminosity = value,
++                Some("contrast") => high_contrast = value == Some("high"),
++                _ => {}
+             }
+         }
+     }
+-    0
++    match (luminosity, high_contrast && ios) {
++        (Some("tinted"), _) => 10,
++        (Some("dark"), false) => 1,
++        (Some("dark"), true) => 3,
++        (None, true) => 2,
++        (Some("light"), false) if ios => 4,
++        _ => 0,
++    }
+ }
+ 
+ /// The platform name Contents.json uses for an SDK platform.
+@@ -1386,13 +1715,32 @@ pub(crate) fn entry_path(dir: &Path, name: &str) -> PathBuf {
+ 
+ fn read_json(path: &Path) -> Result<Value> {
+     let raw = fs::read_to_string(path)?;
+-    Ok(serde_json::from_str(&raw)?)
++    let raw = raw.strip_prefix("\u{feff}").unwrap_or(&raw);
++    Ok(serde_json::from_str(raw)?)
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn identifier_hash_collisions_do_not_alias_assets() {
++        let mut catalog = AssetCatalog::new("unused".into(), "iphonesimulator".into(), "18.0".into(), None, None, None);
++        let mut seen = std::collections::HashMap::new();
++        for n in 0..65537 {
++            let name = format!("asset-{n}");
++            if let Some(previous) = seen.insert(hash_name(&name), name.clone()) {
++                let a = catalog.get_identifier(&previous);
++                let b = catalog.get_identifier(&name);
++                assert_ne!(a, b);
++                assert_eq!(catalog.get_identifier(&previous), a);
++                assert_eq!(catalog.get_identifier(&name), b);
++                return;
++            }
++        }
++        panic!("pigeonhole principle");
++    }
++
+     #[test]
+     fn parse_color_integer_normalised() {
+         assert!((parse_color_component("128") - 128.0 / 255.0).abs() < 1e-10);
+@@ -1443,3 +1791,146 @@ mod tests {
+         assert_eq!(&fmt, b"BGRA");
+     }
+ }
++
++#[cfg(test)]
++mod measured_system_palette_tests {
++    use super::*;
++    use serde_json::json;
++
++    fn entry(reference: &str, appearance: u16) -> Value {
++        let mut traits = vec![];
++        if appearance == 1 || appearance == 3 { traits.push(json!({"appearance":"luminosity","value":"dark"})); }
++        if appearance == 2 || appearance == 3 { traits.push(json!({"appearance":"contrast","value":"high"})); }
++        if appearance == 4 { traits.push(json!({"appearance":"luminosity","value":"light"})); }
++        if appearance == 10 { traits.push(json!({"appearance":"luminosity","value":"tinted"})); }
++        json!({"idiom":"universal","color":{"platform":"ios","reference":reference},"appearances":traits})
++    }
++    fn compile(reference: &str, appearance: u16, platform: &str) -> Result<Vec<Rendition>> {
++        let dir=tempfile::TempDir::new().unwrap();let item=dir.path().join("Probe.colorset");
++        std::fs::create_dir(&item).unwrap();
++        std::fs::write(item.join("Contents.json"),json!({"colors":[entry(reference,appearance)]}).to_string()).unwrap();
++        let mut catalog=AssetCatalog::new(dir.path().into(),platform.into(),"17.0".into(),None,None,None);
++        let mut renditions=vec![];let mut facets=IndexMap::new();
++        catalog.parse_colorset(&item,&mut renditions,&mut facets,"")?;
++        assert_eq!(facets.len(),1);Ok(renditions)
++    }
++    #[test]
++    fn background_separator_and_fill_follow_uikit_appearances() {
++        let extended = 0x104;
++        let gray = 0x106;
++        let cases: [(&str, [(u32, &[f32]); 4]); 4] = [
++            ("secondarySystemBackgroundColor", [
++                (extended, &[0.949, 0.949, 0.969, 1.0]),
++                (extended, &[0.110, 0.110, 0.118, 1.0]),
++                (extended, &[0.922, 0.922, 0.941, 1.0]),
++                (extended, &[0.141, 0.141, 0.149, 1.0]),
++            ]),
++            ("tertiarySystemBackgroundColor", [
++                (gray, &[1.0, 1.0]),
++                (extended, &[0.173, 0.173, 0.180, 1.0]),
++                (gray, &[1.0, 1.0]),
++                (extended, &[0.212, 0.212, 0.220, 1.0]),
++            ]),
++            ("opaqueSeparatorColor", [
++                (extended, &[0.776, 0.776, 0.784, 1.0]),
++                (extended, &[0.220, 0.220, 0.227, 1.0]),
++                (extended, &[0.776, 0.776, 0.784, 1.0]),
++                (extended, &[0.220, 0.220, 0.227, 1.0]),
++            ]),
++            ("quaternarySystemFillColor", [
++                (extended, &[0.455, 0.455, 0.502, 0.08]),
++                (extended, &[0.463, 0.463, 0.502, 0.18]),
++                (extended, &[0.455, 0.455, 0.502, 0.16]),
++                (extended, &[0.463, 0.463, 0.502, 0.26]),
++            ]),
++        ];
++        for (reference, appearances) in cases {
++            for (appearance, (space, components)) in appearances.into_iter().enumerate() {
++                let output = compile(reference, appearance as u16, "iphonesimulator").unwrap();
++                let bytes = output[0].csi_override.as_ref().unwrap();
++                let offset = bytes.windows(4).position(|value| value == b"RLOC").unwrap();
++                let u32_at = |index| u32::from_le_bytes(bytes[index..index + 4].try_into().unwrap());
++                assert_eq!(u32_at(offset + 8), space, "{reference} appearance {appearance}");
++                assert_eq!(u32_at(offset + 12), components.len() as u32);
++                for (index, component) in components.iter().enumerate() {
++                    let start = offset + 16 + index * 8;
++                    let value = f64::from_le_bytes(bytes[start..start + 8].try_into().unwrap());
++                    assert_eq!(value, f64::from(*component), "{reference} appearance {appearance}");
++                }
++                let named = offset + 16 + components.len() * 8;
++                assert_eq!(&bytes[named..named + 4], b"RLOC");
++                let length = u32_at(named + 8) as usize;
++                assert_eq!(&bytes[named + 12..named + 12 + length], reference.as_bytes());
++            }
++        }
++    }
++
++    #[test]
++    fn measured_translucent_label_and_grouped_background_colors() {
++        let cases: [(&str, u16, u32, Vec<f32>); 3] = [
++            ("secondaryLabelColor", 0, 0x101, vec![0.235, 0.235, 0.263, 0.6]),
++            ("groupTableViewBackgroundColor", 0, 0x104, vec![0.949, 0.949, 0.969, 1.0]),
++            ("groupTableViewBackgroundColor", 1, 0x106, vec![0.0, 1.0]),
++        ];
++        for (reference, appearance, space, components) in cases {
++            let output = compile(reference, appearance, "iphonesimulator").unwrap();
++            let data = output[0].csi_override.as_ref().unwrap();
++            let at = data.windows(4).position(|v| v == b"RLOC").unwrap();
++            let u32_at = |n| u32::from_le_bytes(data[at+n..at+n+4].try_into().unwrap());
++            assert_eq!(u32_at(8), space);
++            assert_eq!(u32_at(12), components.len() as u32);
++            for (index, value) in components.iter().enumerate() {
++                let start = at + 16 + index * 8;
++                assert_eq!(f64::from_le_bytes(data[start..start+8].try_into().unwrap()), *value as f64);
++            }
++            let named = at + 16 + components.len() * 8;
++            assert_eq!(&data[named..named+4], b"RLOC");
++            let len = u32::from_le_bytes(data[named+8..named+12].try_into().unwrap()) as usize;
++            assert_eq!(&data[named+12..named+12+len], reference.as_bytes());
++        }
++        for (reference, appearance) in [("secondaryLabelColor", 1), ("groupTableViewBackgroundColor", 2)] {
++            assert!(compile(reference, appearance, "iphonesimulator").is_err());
++        }
++    }
++    #[test]
++    fn unmeasured_reference_appearance_and_platform_fail_closed() {
++        for (reference,appearance,platform) in [("unmeasuredColor",0,"iphonesimulator"),("systemGreenColor",10,"iphonesimulator"),("systemGreenColor",0,"macosx"),("systemGreenColor",0,"watchsimulator")] {
++            let error=compile(reference,appearance,platform).err().expect("unsupported input must fail");
++            assert!(error.to_string().contains("unsupported system color reference"));
++        }
++    }
++}
++
++#[cfg(test)]
++mod utf8_bom_tests {
++    use super::read_json;
++
++    #[test]
++    fn contents_with_utf8_bom_preserves_asset_metadata() {
++        let root = tempfile::tempdir().unwrap();
++        let path = root.path().join("Contents.json");
++        let mut bytes = vec![0xef, 0xbb, 0xbf];
++        bytes.extend_from_slice(br#"{"info":{"version":1},"images":[{"idiom":"universal","filename":"probe.png"}],"properties":{"on-demand-resource-tags":["one"]}}"#);
++        std::fs::write(&path, bytes).unwrap();
++        let value = read_json(&path).unwrap();
++        assert_eq!(value["info"]["version"], 1);
++        assert_eq!(value["images"][0]["filename"], "probe.png");
++        assert_eq!(value["properties"]["on-demand-resource-tags"][0], "one");
++    }
++
++    #[test]
++    fn bom_inside_a_json_string_is_data() {
++        let root = tempfile::tempdir().unwrap();
++        let path = root.path().join("Contents.json");
++        std::fs::write(&path, br#"{"caption":"\uFEFFkeep me"}"#).unwrap();
++        assert_eq!(read_json(&path).unwrap()["caption"], "\u{feff}keep me");
++    }
++
++    #[test]
++    fn bom_does_not_make_invalid_json_valid() {
++        let root = tempfile::tempdir().unwrap();
++        let path = root.path().join("Contents.json");
++        std::fs::write(&path, [0xef, 0xbb, 0xbf, b'X']).unwrap();
++        assert!(read_json(&path).is_err());
++    }
++}
+diff --git a/src/compiler.rs b/src/compiler.rs
+index 440bbc359cc77ab3be23c112809c4922d1022485..f55f976ca1f71bdd00229c7c9e9ea1d98abc0348 100644
+--- a/src/compiler.rs
++++ b/src/compiler.rs
+@@ -3,7 +3,7 @@
+ 
+ use crate::assemble::{self, Document};
+ use crate::car;
+-use crate::catalog::{AppIconSet, AssetCatalog};
++use crate::catalog::{AppIconSet, AssetCatalog, IconImage};
+ use crate::icns;
+ use crate::packer;
+ use crate::xcode::XcodeVersion;
+@@ -14,9 +14,14 @@ use std::path::{Path, PathBuf};
+ 
+ #[derive(Default)]
+ pub struct Options {
++    /// Store raster payloads without decompression work at access time.
++    pub optimize_for_access_time: bool,
+     pub platform: String,
+     pub min_deploy: String,
+     pub app_icon: Option<String>,
++    pub include_sticker_content: bool,
++    pub stickers_icon_role: Option<String>,
++    pub sticker_pack_identifier_prefix: Option<String>,
+     pub info_plist: Option<PathBuf>,
+     pub accent_color: Option<String>,
+     pub widget_background_color: Option<String>,
+@@ -29,6 +34,8 @@ pub struct Options {
+     pub xcode_version: XcodeVersion,
+     /// `--enable-icon-stack-fallback-generation` given a value read as NO.
+     pub disable_icon_stack_fallback: bool,
++    /// `--alternate-app-icon` names.
++    pub alternate_app_icons: Vec<String>,
+ }
+ 
+ /// Compiles `documents` into `output_dir`; returns the files written.
+@@ -40,20 +47,50 @@ pub fn compile(documents: &[PathBuf], output_dir: &Path, opts: &Options) -> Resu
+         .filter(|d| crate::icon_bundle::is_icon_bundle(d))
+         .filter_map(|d| d.file_stem().map(|s| s.to_string_lossy().into_owned()))
+         .collect();
+-    let docs = documents
++    // Xcode 27 on iOS, with --app-icon given, compiles only the .icon documents named by
++    // --app-icon or --alternate-app-icon and leaves the others out of the car and the plist.
++    // Xcode 26.0.1 still compiled an unnamed one (a sample of accord's has one).
++    let named = |d: &PathBuf| {
++        let stem = d.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
++        opts.app_icon.as_deref() == Some(stem.as_str()) || opts.alternate_app_icons.contains(&stem)
++    };
++    let skip_icon = |d: &PathBuf| {
++        car::is_idiom_platform(&opts.platform)
++            && opts.xcode_version.skips_unnamed_icons()
++            && opts.app_icon.is_some()
++            && !opts.include_all_app_icons
++            && crate::icon_bundle::is_icon_bundle(d)
++            && !named(d)
++    };
++    let mut identifiers = IndexMap::new();
++    let mut docs = documents
+         .iter()
++        .filter(|d| !skip_icon(d))
+         .map(|d| {
+             if crate::icon_bundle::is_icon_bundle(d) {
+                 crate::icon_bundle::document(d, output_dir, opts)
+             } else {
+-                catalog_document(d, output_dir, opts, &icon_names)
++                catalog_document(d, output_dir, opts, &icon_names, &mut identifiers)
+             }
+         })
+         .collect::<Result<Vec<_>>>()?;
+ 
++    if opts.include_sticker_content {
++        let stickers = crate::stickers::compile(documents, output_dir, opts, &mut identifiers)?;
++        for doc in &mut docs {
++            if stickers.plist.contains_key("MSMessagesExtensionStoreIconName") {
++                doc.plist.remove("CFBundleIcons");
++                doc.plist.remove("CFBundleIcons~ipad");
++            }
++            if doc.renditions.is_empty() && doc.packable.is_empty() && doc.facets.is_empty() {
++                doc.appearances.clear();
++            }
++        }
++        docs.push(stickers);
++    }
+     let mut output_files: Vec<PathBuf> = docs.iter().flat_map(|d| d.files.iter().cloned()).collect();
+     let car_path = output_dir.join("Assets.car");
+-    if assemble::write_car(&docs, &car_path, &opts.platform, &opts.min_deploy, opts.xcode_version)? {
++    if assemble::write_car_optimized(&docs, &car_path, &opts.platform, &opts.min_deploy, opts.xcode_version, opts.optimize_for_access_time)? {
+         output_files.push(fs::canonicalize(&car_path).unwrap_or(car_path));
+     }
+     if let Some(path) = &opts.info_plist {
+@@ -74,7 +111,14 @@ pub fn compile(documents: &[PathBuf], output_dir: &Path, opts: &Options) -> Resu
+ fn merge_plist(into: &mut plist::Dictionary, from: &plist::Dictionary) {
+     for (key, value) in from {
+         match (into.get_mut(key), value) {
+-            (Some(plist::Value::Dictionary(a)), plist::Value::Dictionary(b)) => merge_plist(a, b),
++            (Some(plist::Value::Dictionary(a)), plist::Value::Dictionary(b)) => {
++                // A later catalog can provide loose files without a primary name.
++                // Absence clears the earlier fallback name.
++                if key == "CFBundlePrimaryIcon" && !b.contains_key("CFBundleIconName") {
++                    a.remove("CFBundleIconName");
++                }
++                merge_plist(a, b);
++            }
+             _ => {
+                 into.insert(key.clone(), value.clone());
+             }
+@@ -87,6 +131,7 @@ fn catalog_document(
+     output_dir: &Path,
+     opts: &Options,
+     icon_names: &[String],
++    identifiers: &mut IndexMap<String, u16>,
+ ) -> Result<Document> {
+     let platform = opts.platform.as_str();
+     let min_deploy = opts.min_deploy.as_str();
+@@ -102,7 +147,9 @@ fn catalog_document(
+     catalog.target_devices = opts.target_devices.clone();
+     catalog.include_all_app_icons = opts.include_all_app_icons;
+     catalog.skipped_app_icons = icon_names.to_vec();
++    catalog.identifiers = identifiers.clone();
+     let (renditions, facets) = catalog.parse()?;
++    *identifiers = catalog.identifiers.clone();
+     let renditions = car::gamut_variants(&renditions);
+     let mut doc = Document::default();
+ 
+@@ -165,6 +212,11 @@ fn catalog_document(
+         if has(1) {
+             doc.appearances.push(("UIAppearanceDark".into(), 1));
+         }
++        for (value, name) in [(2, "UIAppearanceHighContrastAny"), (3, "UIAppearanceHighContrastDark"), (4, "UIAppearanceLight")] {
++            if has(value) {
++                doc.appearances.push((name.into(), value));
++            }
++        }
+     } else if has(1) {
+         doc.appearances.push(("NSAppearanceNameDarkAqua".into(), 1));
+         doc.appearances.push(("NSAppearanceNameSystem".into(), 0));
+@@ -185,13 +237,26 @@ fn catalog_document(
+     }
+ 
+     let mut loose_idioms = Vec::new();
++    let mut standalone_files: Option<(Vec<String>, Vec<String>)> = None;
+     if let Some(icon_name) = app_icon {
+         if car::is_idiom_platform(platform) {
+-            if let Some(set) = catalog.app_icon_sets.iter().find(|s| s.primary) {
++            // --standalone-icon-behavior none (App Clips: the product type sets it "to keep size down"): actool
++            // writes no loose PNGs and names the icon by CFBundleIconName only. With Xcode 26.6
++            // such an app holds Assets.car alone, CFBundlePrimaryIcon = {CFBundleIconName} (and in ~ipad).
++            let primary = catalog.app_icon_sets.iter().find(|s| s.primary).filter(|_| opts.standalone_icon_behavior != "none");
++            if let Some(set) = primary {
+                 for (idiom, dest) in write_ios_loose_icons(set, output_dir)? {
+                     loose_idioms.push(idiom);
+                     doc.files.push(fs::canonicalize(&dest).unwrap_or(dest));
+                 }
++                if opts.standalone_icon_behavior == "all" {
++                    let (iphone, ipad, paths) =
++                        write_ios_standalone_icons(set, output_dir, &loose_idioms, &opts.target_devices)?;
++                    for dest in paths {
++                        doc.files.push(fs::canonicalize(&dest).unwrap_or(dest));
++                    }
++                    standalone_files = Some((iphone, ipad));
++                }
+             }
+         } else if opts.standalone_icon_behavior != "none" {
+             let icons = catalog.get_icon_images()?;
+@@ -205,14 +270,21 @@ fn catalog_document(
+ 
+     let locales = if opts.plist_localizations { catalog.get_locales_used() } else { Vec::new() };
+     let ios = car::is_idiom_platform(platform);
++    // On iOS actool names the accent colour only when this catalog holds that colour with a
++    // value; an empty colour set, or one in another target's catalog, leaves the key out.
++    let accent = opts.accent_color.as_deref().filter(|n| !ios || facets.contains_key(*n));
+     doc.plist = info_plist(
+         app_icon.filter(|_| !ios),
+-        opts.accent_color.as_deref(),
++        accent,
+         opts.widget_background_color.as_deref(),
+         &locales,
+     );
+     if let (true, Some(icon_name)) = (ios, app_icon) {
+         doc.plist.extend(ios_icon_plist(icon_name, &loose_idioms, &catalog.app_icon_sets));
++        if let Some((iphone, ipad)) = &standalone_files {
++            set_icon_files(&mut doc.plist, "CFBundleIcons", icon_name, iphone);
++            set_icon_files(&mut doc.plist, "CFBundleIcons~ipad", icon_name, ipad);
++        }
+     }
+     Ok(doc)
+ }
+@@ -252,6 +324,8 @@ fn write_ios_loose_icons(set: &AppIconSet, output_dir: &Path) -> Result<Vec<(&'s
+     let mut out = Vec::new();
+     for (idiom, primary, suffix) in IOS_PRIMARY_SIZES {
+         let mut of_idiom = set.images.iter().filter(|i| i.idiom == idiom && i.appearance == 0);
++        // An iPhone-only single-size icon still gets its iPad PNG, scaled from the 1024.
++        let any_1024 = set.images.iter().find(|i| i.point_w == 1024 && i.appearance == 0);
+         let base = format!("{}{primary}x{primary}@2x{suffix}", set.name);
+         let dest = if let Some(img) = of_idiom.clone().find(|i| i.point_w == primary && i.scale == 2) {
+             let ext = img.path.extension().and_then(|s| s.to_str()).unwrap_or("png");
+@@ -262,7 +336,7 @@ fn write_ios_loose_icons(set: &AppIconSet, output_dir: &Path) -> Result<Vec<(&'s
+                 fs::copy(&img.path, &dest)?;
+             }
+             dest
+-        } else if let Some(img) = of_idiom.find(|i| i.point_w == 1024) {
++        } else if let Some(img) = of_idiom.find(|i| i.point_w == 1024).or(any_1024) {
+             let dest = output_dir.join(format!("{base}.png"));
+             let px = primary * 2;
+             let icon = crate::color::open(&img.path)?.image;
+@@ -276,6 +350,86 @@ fn write_ios_loose_icons(set: &AppIconSet, output_dir: &Path) -> Result<Vec<(&'s
+     Ok(out)
+ }
+ 
++/// `--standalone-icon-behavior all`, which Xcode passes for app extensions: besides the home-screen
++/// PNGs, actool writes every iPhone and iPad size of the primary set as a loose PNG
++/// (`AppIcon20x20@2x.png`, `AppIcon20x20~ipad.png`, `AppIcon83.5x83.5@2x~ipad.png`, ...; the marketing
++/// 1024 is not one of them), and `CFBundleIconFiles` lists every point size (iPad: the iPhone sizes
++/// plus the iPad ones). Default-only single-size sets retain home-screen icons; appearance
++/// variants also write the final 1024 source under the shared loose name.
++/// As Xcode 26.6 does it for widget and share extensions.
++fn write_ios_standalone_icons(
++    set: &AppIconSet,
++    output_dir: &Path,
++    loose_idioms: &[&str],
++    target_devices: &[String],
++) -> Result<(Vec<String>, Vec<String>, Vec<PathBuf>)> {
++    let wants = |idiom: &str| target_devices.is_empty() || target_devices.iter().any(|d| d == idiom);
++    // 83.5-pt iPad Pro icons are the only fractional size; IconImage keeps whole points.
++    let label = |pt: u32| if pt == 83 { "83.5".to_string() } else { pt.to_string() };
++    let sized: Vec<&IconImage> = set
++        .images
++        .iter()
++        .filter(|i| (i.idiom == "iphone" || i.idiom == "ipad") && i.appearance == 0 && i.point_w < 1024 && wants(&i.idiom))
++        .collect();
++    let mut paths = Vec::new();
++    if sized.is_empty() {
++        let marketing = set.images.iter().any(|image| image.point_w == 1024 && image.appearance != 0);
++        if marketing {
++            if let Some(image) = set.images.iter().rev().find(|image| image.point_w == 1024) {
++                let dest = output_dir.join(format!("{}1024x1024.png", set.name));
++                fs::copy(&image.path, &dest)?;
++                paths.push(dest);
++            }
++        }
++        let with = |primary: u32, idiom: &str| {
++            let mut names = if marketing { vec![format!("{}1024x1024", set.name)] } else { Vec::new() };
++            if loose_idioms.contains(&idiom) {
++                names.push(format!("{}{primary}x{primary}", set.name));
++            }
++            names
++        };
++        let ipad = if loose_idioms.contains(&"ipad") { with(76, "ipad") } else { Vec::new() };
++        return Ok((with(60, "iphone"), ipad, paths));
++    }
++    for img in &sized {
++        let pt = label(img.point_w);
++        let scale = if img.scale > 1 { format!("@{}x", img.scale) } else { String::new() };
++        let idiom = if img.idiom == "ipad" { "~ipad" } else { "" };
++        let dest = output_dir.join(format!("{}{pt}x{pt}{scale}{idiom}.png", set.name));
++        if !dest.exists() {
++            write_loose_icon(&dest, &crate::color::open(&img.path)?.image.to_rgba8())?;
++            paths.push(dest);
++        }
++    }
++    let names = |idioms: &[&str]| {
++        let mut pts: Vec<u32> = sized.iter().filter(|i| idioms.contains(&i.idiom.as_str())).map(|i| i.point_w).collect();
++        pts.sort_unstable();
++        pts.dedup();
++        pts.into_iter().map(|p| format!("{}{}x{}", set.name, label(p), label(p))).collect::<Vec<_>>()
++    };
++    let iphone = names(&["iphone"]);
++    let ipad = if sized.iter().any(|i| i.idiom == "ipad") { names(&["iphone", "ipad"]) } else { Vec::new() };
++    Ok((iphone, ipad, paths))
++}
++
++fn set_icon_files(plist: &mut plist::Dictionary, key: &str, icon_name: &str, files: &[String]) {
++    if files.is_empty() {
++        return;
++    }
++    if plist.get(key).and_then(|v| v.as_dictionary()).is_none() {
++        plist.insert(key.to_string(), plist::Value::Dictionary(plist::Dictionary::new()));
++    }
++    let Some(d) = plist.get_mut(key).and_then(|v| v.as_dictionary_mut()) else { return };
++    if d.get("CFBundlePrimaryIcon").and_then(|v| v.as_dictionary()).is_none() {
++        d.insert("CFBundlePrimaryIcon".into(), plist::Value::Dictionary(plist::Dictionary::new()));
++    }
++    let Some(p) = d.get_mut("CFBundlePrimaryIcon").and_then(|v| v.as_dictionary_mut()) else { return };
++    p.insert("CFBundleIconFiles".into(), plist::Value::Array(files.iter().map(|f| f.as_str().into()).collect()));
++    if !p.contains_key("CFBundleIconName") {
++        p.insert("CFBundleIconName".into(), icon_name.into());
++    }
++}
++
+ /// A loose icon PNG as actool writes it: 8-bit RGBA, an `sRGB` chunk, and an `eXIf` holding the
+ /// colour space (sRGB) and the pixel size.
+ pub(crate) fn write_loose_icon(path: &Path, img: &image::RgbaImage) -> Result<()> {
+@@ -318,16 +472,22 @@ pub(crate) fn ios_icon_plist(name: &str, loose: &[&str], sets: &[AppIconSet]) ->
+             .map(|(_, primary, _)| format!("{name}{primary}x{primary}").into())
+             .collect()
+     };
+-    let icons = |files: Vec<plist::Value>| {
++    // A set without iPad images (an iPhone-only target's single-size icon) is not named in
++    // CFBundleIcons~ipad: iPad lookups by name would find nothing.
++    let has_ipad = |s: &AppIconSet| s.images.iter().any(|i| i.idiom == "ipad");
++    let primary_on_ipad = sets.iter().find(|s| s.primary).is_none_or(has_ipad);
++    let icons = |files: Vec<plist::Value>, ipad: bool| {
+         let mut primary = plist::Dictionary::new();
+         if !files.is_empty() {
+             primary.insert("CFBundleIconFiles".into(), plist::Value::Array(files));
+         }
+-        primary.insert("CFBundleIconName".into(), name.into());
++        if !ipad || primary_on_ipad {
++            primary.insert("CFBundleIconName".into(), name.into());
++        }
+         let mut d = plist::Dictionary::new();
+         let alternates: plist::Dictionary = sets
+             .iter()
+-            .filter(|s| !s.primary)
++            .filter(|s| !s.primary && (!ipad || has_ipad(s)))
+             .map(|s| {
+                 let mut alt = plist::Dictionary::new();
+                 alt.insert("CFBundleIconName".into(), s.name.clone().into());
+@@ -341,9 +501,70 @@ pub(crate) fn ios_icon_plist(name: &str, loose: &[&str], sets: &[AppIconSet]) ->
+         plist::Value::Dictionary(d)
+     };
+     let mut d = plist::Dictionary::new();
+-    d.insert("CFBundleIcons".into(), icons(files(&["iphone"])));
++    d.insert("CFBundleIcons".into(), icons(files(&["iphone"]), false));
+     let ipad = if loose.contains(&"ipad") { files(&["iphone", "ipad"]) } else { Vec::new() };
+-    d.insert("CFBundleIcons~ipad".into(), icons(ipad));
++    d.insert("CFBundleIcons~ipad".into(), icons(ipad, true));
+     d
+ }
+ 
++
++#[cfg(test)]
++mod standalone_icon_tests {
++    use super::*;
++
++    #[test]
++    fn single_size_extension_has_no_marketing_png_or_plist_entry() {
++        let dir = tempfile::tempdir().unwrap();
++        let source = dir.path().join("source.png");
++        image::RgbaImage::from_pixel(1024, 1024, image::Rgba([255, 0, 0, 255])).save(&source).unwrap();
++        let set = AppIconSet { name: "Icon".into(), primary: true, images: vec![IconImage {
++            idiom: "universal".into(), point_w: 1024, scale: 1, appearance: 0, path: source,
++        }] };
++        let (iphone, ipad, files) = write_ios_standalone_icons(&set, dir.path(), &["iphone", "ipad"], &[]).unwrap();
++        assert_eq!(iphone, vec!["Icon60x60"]);
++        assert_eq!(ipad, vec!["Icon76x76"]);
++        assert!(files.is_empty());
++        assert!(!dir.path().join("Icon1024x1024.png").exists());
++    }
++    #[test]
++    fn standalone_none_writes_no_loose_icons() {
++        // App Clips: --standalone-icon-behavior none, as Xcode 26.6 does it.
++        let dir = tempfile::tempdir().unwrap();
++        let set = dir.path().join("A.xcassets/AppIcon.appiconset");
++        fs::create_dir_all(&set).unwrap();
++        fs::write(dir.path().join("A.xcassets/Contents.json"), r#"{"info":{"author":"xcode","version":1}}"#).unwrap();
++        image::RgbaImage::from_pixel(1024, 1024, image::Rgba([255, 0, 0, 255])).save(set.join("icon.png")).unwrap();
++        fs::write(set.join("Contents.json"), r#"{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}"#).unwrap();
++        let out = dir.path().join("out");
++        for (behavior, loose) in [("none", false), ("default", true)] {
++            let _ = fs::remove_dir_all(&out);
++            let opts = Options {
++                platform: "iphonesimulator".into(), min_deploy: "16.4".into(), app_icon: Some("AppIcon".into()),
++                standalone_icon_behavior: behavior.into(), target_devices: vec!["iphone".into(), "ipad".into()],
++                info_plist: Some(dir.path().join(format!("{behavior}.plist"))), ..Default::default()
++            };
++            compile(&[dir.path().join("A.xcassets")], &out, &opts).unwrap();
++            assert_eq!(out.join("AppIcon60x60@2x.png").exists(), loose, "{behavior}");
++            let plist = fs::read_to_string(dir.path().join(format!("{behavior}.plist"))).unwrap();
++            assert_eq!(plist.contains("CFBundleIconFiles"), loose, "{behavior}");
++            assert!(plist.contains("CFBundleIconName"), "{behavior}");
++        }
++    }
++    #[test]
++    fn appearance_variants_keep_final_marketing_png() {
++        let dir = tempfile::tempdir().unwrap();
++        let base = dir.path().join("base.png");
++        let dark = dir.path().join("dark.png");
++        image::RgbaImage::from_pixel(1024, 1024, image::Rgba([255, 0, 0, 255])).save(&base).unwrap();
++        image::RgbaImage::from_pixel(1024, 1024, image::Rgba([0, 0, 255, 255])).save(&dark).unwrap();
++        let set = AppIconSet { name: "Icon".into(), primary: true, images: vec![
++            IconImage { idiom: "universal".into(), point_w: 1024, scale: 1, appearance: 0, path: base },
++            IconImage { idiom: "universal".into(), point_w: 1024, scale: 1, appearance: 1, path: dark.clone() },
++        ] };
++        let (phone, tablet, files) = write_ios_standalone_icons(&set, dir.path(), &["iphone", "ipad"], &[]).unwrap();
++        assert_eq!(phone, vec!["Icon1024x1024", "Icon60x60"]);
++        assert_eq!(tablet, vec!["Icon1024x1024", "Icon76x76"]);
++        assert_eq!(files, vec![dir.path().join("Icon1024x1024.png")]);
++        assert_eq!(fs::read(&files[0]).unwrap(), fs::read(dark).unwrap());
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index a77a7d16f3699364db81b26938f83d3218eabf0a..4472305ee60bff065f5aa574e875b3579dc751fc 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -16,4 +16,11 @@ pub mod packer;
+ pub mod pdf_raster;
+ pub mod svg_raster;
+ pub mod symbols;
++pub mod symbolset;
+ pub mod xcode;
++
++pub mod stickers;
++
++mod psd;
++
++mod cgbi;
+diff --git a/src/main.rs b/src/main.rs
+index 7902728604111b07a9fa95efee71005335c316c2..4953bb39a58e6cc1adafe58ba41bb94dfba6403c 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -24,6 +24,10 @@ struct Cli {
+     #[arg(long)]
+     compile: Option<PathBuf>,
+ 
++    /// Prefer access speed (time) or storage size (space).
++    #[arg(long, value_parser = ["time", "space"])]
++    optimization: Option<String>,
++
+     #[arg(long)]
+     warnings: bool,
+ 
+@@ -39,6 +43,15 @@ struct Cli {
+     #[arg(long)]
+     app_icon: Option<String>,
+ 
++    #[arg(long)]
++    include_sticker_content: bool,
++
++    #[arg(long)]
++    stickers_icon_role: Option<String>,
++
++    #[arg(long)]
++    sticker_pack_identifier_prefix: Option<String>,
++
+     #[arg(long)]
+     include_all_app_icons: bool,
+ 
+@@ -226,14 +239,19 @@ fn main() -> ExitCode {
+     let plist_l10n = yes(&cli.include_partial_info_plist_localizations);
+ 
+     let opts = compiler::Options {
++        optimize_for_access_time: cli.optimization.as_deref() == Some("time"),
+         platform: cli.platform.clone(),
+         min_deploy: cli.minimum_deployment_target.clone(),
+         app_icon: cli.app_icon.clone(),
++        include_sticker_content: cli.include_sticker_content,
++        stickers_icon_role: cli.stickers_icon_role.clone(),
++        sticker_pack_identifier_prefix: cli.sticker_pack_identifier_prefix.clone(),
+         info_plist: cli.output_partial_info_plist.clone(),
+         accent_color: cli.accent_color.clone(),
+         widget_background_color: cli.widget_background_color.clone(),
+         standalone_icon_behavior: cli.standalone_icon_behavior.clone(),
+         target_devices: cli.target_device.iter().filter(|d| !d.is_empty()).cloned().collect(),
++        alternate_app_icons: cli.alternate_app_icon.iter().filter(|d| !d.is_empty()).cloned().collect(),
+         include_all_app_icons: cli.include_all_app_icons,
+         include_languages,
+         development_region: cli.development_region.clone(),
+@@ -467,3 +485,17 @@ mod tests {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod optimization_arguments {
++    use super::Cli;
++    use clap::Parser;
++    #[test]
++    fn accepts_only_documented_optimization_modes() {
++        for mode in ["time", "space"] {
++            let cli = Cli::try_parse_from(["accord", "--optimization", mode]).unwrap();
++            assert_eq!(cli.optimization.as_deref(), Some(mode));
++        }
++        assert!(Cli::try_parse_from(["accord", "--optimization", "unknown"]).is_err());
++    }
++}
+diff --git a/src/packer.rs b/src/packer.rs
+index 4ce7b97b05890d42de2823ed047d6c2bf1d1e572..78628eab66f263ee9b7d1369439733b30b72cbb6 100644
+--- a/src/packer.rs
++++ b/src/packer.rs
+@@ -303,7 +303,9 @@ pub fn pack_chunk(images: Vec<PackedImage>) -> Atlas {
+ /// `MAX_PACKED_AREA_PER_SCALE × scale` pixels.
+ pub fn can_be_packed(r: &crate::car::Rendition) -> bool {
+     use crate::car;
+-    r.layout == car::LAYOUT_ONE_PART_SCALE
++    r.horizontal_size_class == 0
++        && r.vertical_size_class == 0
++        && r.layout == car::LAYOUT_ONE_PART_SCALE
+         && r.csi_override.is_none()
+         && r.width > 0
+         && r.height > 0

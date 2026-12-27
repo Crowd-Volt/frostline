@@ -1,0 +1,1129 @@
+accord: more kinds of source pictures.
+
+HEIC (zune-heic, and heif-convert for what it does not read), WebP and JPEG sources; PDF soft masks and SVG strokes; a PNG that lacks its end
+mark is read as Apple's readers read it. Cargo.toml and Cargo.lock name the crates this needs.
+
+diff --git a/Cargo.lock b/Cargo.lock
+index e9ebecf543225fd44c801741a11eaee8d43ef4a9..039f5d64fe9676f568bc1f8cc061f7c2603a7811 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2,6 +2,12 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "ab_glyph_rasterizer"
++version = "0.1.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
++
+ [[package]]
+ name = "accord"
+ version = "2.4.0"
+@@ -15,9 +21,9 @@ dependencies = [
+  "image",
+  "indexmap",
+  "lzfse",
+- "moxcms 0.8.1",
++ "moxcms",
+  "plist",
+- "png 0.18.1",
++ "png",
+  "quick-xml",
+  "regex",
+  "resvg",
+@@ -26,6 +32,7 @@ dependencies = [
+  "tempfile",
+  "thiserror",
+  "toml",
++ "zune-heic",
+ ]
+ 
+ [[package]]
+@@ -44,10 +51,19 @@ dependencies = [
+ ]
+ 
+ [[package]]
+-name = "allocator-api2"
+-version = "0.2.21"
++name = "alloc-no-stdlib"
++version = "2.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
++checksum = "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3"
++
++[[package]]
++name = "alloc-stdlib"
++version = "0.2.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195"
++dependencies = [
++ "alloc-no-stdlib",
++]
+ 
+ [[package]]
+ name = "anstream"
+@@ -137,15 +153,30 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+ 
+ [[package]]
+ name = "bitflags"
+-version = "1.3.2"
++version = "2.11.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
++checksum = "c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3"
+ 
+ [[package]]
+-name = "bitflags"
+-version = "2.11.1"
++name = "brotli"
++version = "8.0.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c4512299f36f043ab09a583e57bceb5a5aab7a73db1805848e8fef3c9e8c78b3"
++checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
++dependencies = [
++ "alloc-no-stdlib",
++ "alloc-stdlib",
++ "brotli-decompressor",
++]
++
++[[package]]
++name = "brotli-decompressor"
++version = "5.0.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583"
++dependencies = [
++ "alloc-no-stdlib",
++ "alloc-stdlib",
++]
+ 
+ [[package]]
+ name = "bytemuck"
+@@ -286,15 +317,6 @@ dependencies = [
+  "powerfmt",
+ ]
+ 
+-[[package]]
+-name = "document-features"
+-version = "0.2.12"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
+-dependencies = [
+- "litrs",
+-]
+-
+ [[package]]
+ name = "equivalent"
+ version = "1.0.2"
+@@ -320,18 +342,6 @@ dependencies = [
+  "num-traits",
+ ]
+ 
+-[[package]]
+-name = "fast_image_resize"
+-version = "5.5.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fbc7fe45cf92b43817ff62a3723e862b85bd1d06288f63007f7645d1d2f7a060"
+-dependencies = [
+- "cfg-if",
+- "document-features",
+- "num-traits",
+- "thiserror",
+-]
+-
+ [[package]]
+ name = "fastrand"
+ version = "2.4.1"
+@@ -349,12 +359,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "fearless_simd"
+-version = "0.3.0"
++version = "0.7.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8fb2907d1f08b2b316b9223ced5b0e89d87028ba8deae9764741dba8ff7f3903"
+-dependencies = [
+- "bytemuck",
+-]
++checksum = "f4beca3cb2444e3304ac30843cc091f44ed58932353cd492ce740067bfce6b12"
++
++[[package]]
++name = "fearless_simd"
++version = "1.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
+ 
+ [[package]]
+ name = "find-msvc-tools"
+@@ -386,22 +399,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+ 
+ [[package]]
+-name = "font-types"
+-version = "0.10.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "39a654f404bbcbd48ea58c617c2993ee91d1cb63727a37bf2323a4edeed1b8c5"
+-dependencies = [
+- "bytemuck",
+-]
+-
+-[[package]]
+-name = "font-types"
+-version = "0.11.3"
++name = "foldhash"
++version = "0.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7"
+-dependencies = [
+- "bytemuck",
+-]
++checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+ 
+ [[package]]
+ name = "font-types"
+@@ -457,6 +458,32 @@ dependencies = [
+  "weezl",
+ ]
+ 
++[[package]]
++name = "glifo"
++version = "0.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9f1218dedd5348c1b166ec3b8b3cbca49d2f527bd43b3fa072ea5123c523ed3f"
++dependencies = [
++ "bytemuck",
++ "foldhash 0.2.0",
++ "hashbrown 0.17.1",
++ "log",
++ "peniko",
++ "png",
++ "skrifa 0.44.0",
++ "smallvec",
++ "vello_common",
++]
++
++[[package]]
++name = "guillotiere"
++version = "0.7.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab"
++dependencies = [
++ "euclid",
++]
++
+ [[package]]
+ name = "half"
+ version = "2.7.1"
+@@ -474,7 +501,7 @@ version = "0.12.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c03d949a14aa089bbb282f7dd76a498a7f684428e4257202efc119ec010376f9"
+ dependencies = [
+- "bitflags 2.11.1",
++ "bitflags",
+  "bytemuck",
+  "read-fonts 0.41.0",
+  "smallvec",
+@@ -486,97 +513,120 @@ version = "0.15.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+ dependencies = [
+- "allocator-api2",
+- "equivalent",
+- "foldhash",
++ "foldhash 0.1.5",
+ ]
+ 
+ [[package]]
+ name = "hashbrown"
+-version = "0.17.0"
++version = "0.17.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4f467dd6dccf739c208452f8014c75c18bb8301b050ad1cfb27153803edb0f51"
++checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
++dependencies = [
++ "foldhash 0.2.0",
++]
+ 
+ [[package]]
+ name = "hayro"
+-version = "0.5.0"
++version = "0.9.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6ec16ea18d2ab01c94ab300f9415f8900cd056085c6926f70a7c3e7391192769"
++checksum = "34d3977ae664ab6eea015be3024379c83c6a3580f67d51be6884f1992bf683ba"
+ dependencies = [
++ "ab_glyph_rasterizer",
+  "bytemuck",
+- "fast_image_resize",
++ "fearless_simd 1.2.0",
+  "hayro-interpret",
+  "image",
+- "kurbo 0.12.0",
++ "kurbo",
++ "pic-scale",
++ "rustc-hash",
+  "vello_cpu",
+ ]
+ 
+ [[package]]
+ name = "hayro-ccitt"
+-version = "0.2.0"
++version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2db6494c3070f0e3cd9de52ee1a562ba3b2f832cd17b5537180c28294ca088eb"
++checksum = "adbed896e99325bc312778bb9c9c289d795d51c12775c44dd5e4352f679c7e46"
++
++[[package]]
++name = "hayro-cmap"
++version = "0.1.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a14afde3344be69225fec4f6f44f6a219a3a492f9d8301eb25ef608fe4b7014c"
++dependencies = [
++ "brotli",
++ "hayro-postscript",
++]
+ 
+ [[package]]
+ name = "hayro-font"
+-version = "0.4.0"
++version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d688da07ebfa1f0508697bdcc739a80a840706e2cfba39360820003a9bc49ed2"
++checksum = "8ac7f0c78172573e9bd6eeb17f62c63f4d378b2a2d127c3ee9c2c7cc6fbdf78b"
+ dependencies = [
+- "log",
++ "bitflags",
++ "hayro-cmap",
++ "hayro-syntax",
++ "kurbo",
+  "phf",
++ "rustc-hash",
++ "siphasher",
++ "skrifa 0.49.0",
+ ]
+ 
+ [[package]]
+ name = "hayro-interpret"
+-version = "0.5.0"
++version = "0.9.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "298f36b94e75fa4055b4a71db9c641085d6197b214a4e13f3c4aedebb5cea234"
++checksum = "166477622df4b770a0fc5889a9e4b48c7ff8595d6ec019bf71b4297b97b55fb6"
+ dependencies = [
+- "bitflags 2.11.1",
++ "bitflags",
++ "hayro-cmap",
+  "hayro-font",
+  "hayro-syntax",
+- "kurbo 0.12.0",
+- "log",
+- "moxcms 0.7.11",
+- "phf",
++ "kurbo",
++ "moxcms",
+  "rustc-hash",
+  "siphasher",
+- "skrifa 0.40.0",
+  "smallvec",
+- "yoke",
+ ]
+ 
+ [[package]]
+ name = "hayro-jbig2"
+-version = "0.1.0"
++version = "0.4.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7d7d4358462d3e5aeeb4dcfdea5467821d6551f6cb4607cc037ac99131bc1e32"
++checksum = "eb5c7f3a4eb551c2bb7fa16e268f728d4bc2a5c9b090554b8dc0ee2503fb5840"
+ dependencies = [
++ "fearless_simd 1.2.0",
+  "hayro-ccitt",
+ ]
+ 
+ [[package]]
+ name = "hayro-jpeg2000"
+-version = "0.2.0"
++version = "0.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "07d8a5e080cc7429956acf933caf1ef8d4880ae70cbb26eeaec3ae228c7c5f61"
++checksum = "6e5e5f2b3de970707fc22fd956d8f44211602939d5e4588603afa919cb7b3740"
+ dependencies = [
+- "fearless_simd",
+- "log",
++ "fearless_simd 1.2.0",
+ ]
+ 
++[[package]]
++name = "hayro-postscript"
++version = "0.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f"
++
+ [[package]]
+ name = "hayro-syntax"
+-version = "0.5.0"
++version = "0.9.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b08efad1aa85ea1e19ae3bb46832779222c32887fae7b30d53a07b1d1c0ba553"
++checksum = "a6ced8279487b029813f6cc05399099fa34df6fa23d8f7b0d41d972c49d5b30d"
+ dependencies = [
+  "flate2",
+  "hayro-ccitt",
+  "hayro-jbig2",
+  "hayro-jpeg2000",
+- "log",
++ "memchr",
+  "rustc-hash",
+  "smallvec",
+  "zune-jpeg",
+@@ -602,9 +652,12 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
+ dependencies = [
+  "bytemuck",
+  "byteorder-lite",
+- "moxcms 0.8.1",
++ "image-webp",
++ "moxcms",
+  "num-traits",
+- "png 0.18.1",
++ "png",
++ "zune-core",
++ "zune-jpeg",
+ ]
+ 
+ [[package]]
+@@ -630,7 +683,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
+ dependencies = [
+  "equivalent",
+- "hashbrown 0.17.0",
++ "hashbrown 0.17.1",
+  "serde",
+  "serde_core",
+ ]
+@@ -647,17 +700,6 @@ version = "1.0.18"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+ 
+-[[package]]
+-name = "kurbo"
+-version = "0.12.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ce9729cc38c18d86123ab736fd2e7151763ba226ac2490ec092d1dd148825e32"
+-dependencies = [
+- "arrayvec",
+- "euclid",
+- "smallvec",
+-]
+-
+ [[package]]
+ name = "kurbo"
+ version = "0.13.1"
+@@ -694,12 +736,6 @@ version = "0.12.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+ 
+-[[package]]
+-name = "litrs"
+-version = "1.0.1"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
+-
+ [[package]]
+ name = "log"
+ version = "0.4.29"
+@@ -749,16 +785,6 @@ dependencies = [
+  "simd-adler32",
+ ]
+ 
+-[[package]]
+-name = "moxcms"
+-version = "0.7.11"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ac9557c559cd6fc9867e122e20d2cbefc9ca29d80d027a8e39310920ed2f0a97"
+-dependencies = [
+- "num-traits",
+- "pxfm",
+-]
+-
+ [[package]]
+ name = "moxcms"
+ version = "0.8.1"
+@@ -798,13 +824,13 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+ 
+ [[package]]
+ name = "peniko"
+-version = "0.5.0"
++version = "0.6.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "b3c76095c9a636173600478e0373218c7b955335048c2bcd12dc6a79657649d8"
++checksum = "839c8299360d2e998bdb106dc0a6cd71dcc5f4df51df1b620361bf50e283cca6"
+ dependencies = [
+  "bytemuck",
+  "color",
+- "kurbo 0.12.0",
++ "kurbo",
+  "linebender_resource_handle",
+  "smallvec",
+ ]
+@@ -817,7 +843,6 @@ checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
+ dependencies = [
+  "phf_macros",
+  "phf_shared",
+- "serde",
+ ]
+ 
+ [[package]]
+@@ -852,6 +877,16 @@ dependencies = [
+  "siphasher",
+ ]
+ 
++[[package]]
++name = "pic-scale"
++version = "0.7.12"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6edb0ff645d35accaec252de081d55984a0d6c952cb1e5dc2b9afa7c78f07288"
++dependencies = [
++ "num-traits",
++ "pxfm",
++]
++
+ [[package]]
+ name = "pico-args"
+ version = "0.5.0"
+@@ -871,26 +906,13 @@ dependencies = [
+  "time",
+ ]
+ 
+-[[package]]
+-name = "png"
+-version = "0.17.16"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "82151a2fc869e011c153adc57cf2789ccb8d9906ce52c0b39a6b5697749d7526"
+-dependencies = [
+- "bitflags 1.3.2",
+- "crc32fast",
+- "fdeflate",
+- "flate2",
+- "miniz_oxide",
+-]
+-
+ [[package]]
+ name = "png"
+ version = "0.18.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61"
+ dependencies = [
+- "bitflags 2.11.1",
++ "bitflags",
+  "crc32fast",
+  "fdeflate",
+  "flate2",
+@@ -970,33 +992,27 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+ 
+ [[package]]
+ name = "read-fonts"
+-version = "0.35.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6717cf23b488adf64b9d711329542ba34de147df262370221940dfabc2c91358"
+-dependencies = [
+- "bytemuck",
+- "font-types 0.10.1",
+-]
+-
+-[[package]]
+-name = "read-fonts"
+-version = "0.37.0"
++version = "0.41.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7b634fabf032fab15307ffd272149b622260f55974d9fad689292a5d33df02e5"
++checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+ dependencies = [
+  "bytemuck",
+- "font-types 0.11.3",
++ "font-types",
++ "once_cell",
+ ]
+ 
+ [[package]]
+ name = "read-fonts"
+-version = "0.41.0"
++version = "0.46.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
++checksum = "bdaa4fffe9ff3ca2c353fa9729792805b9b3e324695ff5a081f860612e81b330"
+ dependencies = [
+  "bytemuck",
+- "font-types 0.12.7",
++ "foldhash 0.2.0",
++ "font-types",
+  "once_cell",
++ "smallvec",
++ "yoke",
+ ]
+ 
+ [[package]]
+@@ -1082,7 +1098,7 @@ version = "1.1.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "b6fe4565b9518b83ef4f91bb47ce29620ca828bd32cb7e408f0062e9930ba190"
+ dependencies = [
+- "bitflags 2.11.1",
++ "bitflags",
+  "errno",
+  "libc",
+  "linux-raw-sys",
+@@ -1176,32 +1192,25 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+ 
+ [[package]]
+ name = "skrifa"
+-version = "0.37.0"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8c31071dedf532758ecf3fed987cdb4bd9509f900e026ab684b4ecb81ea49841"
+-dependencies = [
+- "bytemuck",
+- "read-fonts 0.35.0",
+-]
+-
+-[[package]]
+-name = "skrifa"
+-version = "0.40.0"
++version = "0.44.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "7fbdfe3d2475fbd7ddd1f3e5cf8288a30eb3e5f95832829570cd88115a7434ac"
++checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+ dependencies = [
+  "bytemuck",
+- "read-fonts 0.37.0",
++ "read-fonts 0.41.0",
+ ]
+ 
+ [[package]]
+ name = "skrifa"
+-version = "0.44.0"
++version = "0.49.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
++checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
+ dependencies = [
+  "bytemuck",
+- "read-fonts 0.41.0",
++ "once_cell",
++ "read-fonts 0.46.0",
++ "smallvec",
++ "yoke",
+ ]
+ 
+ [[package]]
+@@ -1246,7 +1255,7 @@ version = "0.16.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "695b5790b3131dafa99b3bbfd25a216edb3d216dad9ca208d4657bfb8f2abc3d"
+ dependencies = [
+- "kurbo 0.13.1",
++ "kurbo",
+  "siphasher",
+ ]
+ 
+@@ -1358,7 +1367,7 @@ dependencies = [
+  "bytemuck",
+  "cfg-if",
+  "log",
+- "png 0.18.1",
++ "png",
+  "tiny-skia-path",
+ ]
+ 
+@@ -1460,7 +1469,7 @@ dependencies = [
+  "fontdb",
+  "harfrust",
+  "imagesize",
+- "kurbo 0.13.1",
++ "kurbo",
+  "log",
+  "pico-args",
+  "roxmltree 0.21.1",
+@@ -1484,28 +1493,30 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+ 
+ [[package]]
+ name = "vello_common"
+-version = "0.0.5"
++version = "0.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2dc01cc9e1e2511e5e77024e8d4c2287b9272cafc05ba669ed1056579219dd73"
++checksum = "73c2fbe53548bcd25c8ff42f75a93770a8611a16b37bee56d7ef7b44e36027f1"
+ dependencies = [
+  "bytemuck",
+- "fearless_simd",
+- "hashbrown 0.15.5",
++ "fearless_simd 0.7.0",
++ "guillotiere",
+  "log",
+  "peniko",
+- "png 0.17.16",
+- "skrifa 0.37.0",
++ "png",
+  "smallvec",
++ "thiserror",
+ ]
+ 
+ [[package]]
+ name = "vello_cpu"
+-version = "0.0.5"
++version = "0.3.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9228d8ed0f1f030de9a09b66b4750012194c0f171030ec74214ba1ca3b9eed23"
++checksum = "ed1fec424fbba6acf6cbc78bb526447eb77590d95f40419d598870fe37535212"
+ dependencies = [
+  "bytemuck",
+- "hashbrown 0.15.5",
++ "glifo",
++ "hashbrown 0.17.1",
++ "png",
+  "vello_common",
+ ]
+ 
+@@ -1561,7 +1572,7 @@ version = "0.244.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "47b807c72e1bac69382b3a6fb3dbe8ea4c0ed87ff5629b8685ae6b9a611028fe"
+ dependencies = [
+- "bitflags 2.11.1",
++ "bitflags",
+  "hashbrown 0.15.5",
+  "indexmap",
+  "semver",
+@@ -1658,7 +1669,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "9d66ea20e9553b30172b5e831994e35fbde2d165325bec84fc43dbf6f4eb9cb2"
+ dependencies = [
+  "anyhow",
+- "bitflags 2.11.1",
++ "bitflags",
+  "indexmap",
+  "log",
+  "serde",
+@@ -1776,6 +1787,25 @@ version = "0.5.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
+ 
++[[package]]
++name = "zune-heic"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "506a37d813547dfb1f4528f5d6ce1e266a421957d2d408fdc6b9d642f01a0d0f"
++dependencies = [
++ "zune-core",
++ "zune-isobmff",
++]
++
++[[package]]
++name = "zune-isobmff"
++version = "0.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0e66e17f976deba786f15863bc7431554bf6239f2166d43123df0e063a2500f2"
++dependencies = [
++ "zune-core",
++]
++
+ [[package]]
+ name = "zune-jpeg"
+ version = "0.5.15"
+diff --git a/Cargo.toml b/Cargo.toml
+index 00b0d961a88f030e3621d899a5df209be001fe85..af794cdf9ba697eecd58f8304fdb28010b733bdf 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -13,9 +13,14 @@ path = "src/main.rs"
+ name = "accord"
+ path = "src/lib.rs"
+ 
++[features]
++default = ["heic"]
++# HEIC/HEIF image-set sources, decoded in pure Rust.
++heic = ["dep:zune-heic"]
++
+ [dependencies]
+ clap = { version = "4", features = ["derive"] }
+-image = { version = "0.25", default-features = false, features = ["png"] }
++image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
+ png = "0.18"
+ lzfse = "0.2"
+ flate2 = "1"
+@@ -29,10 +34,12 @@ thiserror = "2"
+ quick-xml = { version = "0.38", features = ["serialize"] }
+ regex = "1"
+ resvg = "0.48.1"
+-hayro = "0.5" # 0.6 needs rustc 1.92
++hayro = "=0.9.0"
+ moxcms = "0.8"
+ half = "2"
++zune-heic = { version = "0.5", optional = true }
+ 
+-[dev-dependencies]
+ tempfile = "3"
++
++[dev-dependencies]
+ toml = "1.1.8"
+diff --git a/src/color.rs b/src/color.rs
+index 2ae31548080bac42b612c5a0aec52c8bb4449031..64b538d0566fd81ae389eba915870a9fb977d494 100644
+--- a/src/color.rs
++++ b/src/color.rs
+@@ -2,7 +2,7 @@
+ //! ICC profile is wide and whose pixels leave sRGB, or for a deep gray image (`docs/format.md`,
+ //! key attribute 24).
+ 
+-use anyhow::Result;
++use anyhow::{Context, Result};
+ use half::f16;
+ use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
+ use moxcms::{ColorProfile, DataColorSpace, ToneCurveEvaluator, ToneReprCurve, Xyzd};
+@@ -26,12 +26,30 @@ pub fn open(path: &Path) -> Result<Source> {
+     open_fitting(path, u32::MAX)
+ }
+ 
++pub fn dimensions(path: &Path) -> Result<(u32, u32)> {
++    if let Some((image, _)) = crate::cgbi::open(path)? {
++        Ok((image.width(), image.height()))
++    } else {
++        Ok(image::image_dimensions(path)?)
++    }
++}
++
+ /// `open`, the image first shrunk to fit `max_px`: actool shrinks `.icon` layers before its gamut
+ /// test, which then sees the shrunk pixels.
+ pub fn open_fitting(path: &Path, max_px: u32) -> Result<Source> {
+-    let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+-    let icc = decoder.icc_profile()?;
+-    let mut image = DynamicImage::from_decoder(decoder)?;
++    let (mut image, icc) = if is_heic(path) {
++        decode_heic(path)?
++    } else if let Some(decoded) = crate::cgbi::open(path)? {
++        decoded
++    } else if {
++        use std::io::Read;
++        let mut signature = [0u8; 4];
++        std::fs::File::open(path)?.read(&mut signature)? == 4 && &signature == b"8BPS"
++    } {
++        crate::psd::decode(&std::fs::read(path)?)?
++    } else {
++        decode(with_end_mark(std::fs::read(path)?))?
++    };
+     if image.width().max(image.height()) > max_px {
+         image = image.resize(max_px, max_px, image::imageops::FilterType::Lanczos3);
+     }
+@@ -56,6 +74,92 @@ pub fn open_fitting(path: &Path, max_px: u32) -> Result<Source> {
+     Ok(source)
+ }
+ 
++fn decode(data: Vec<u8>) -> Result<(DynamicImage, Option<Vec<u8>>)> {
++    let mut decoder = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?.into_decoder()?;
++    let icc = decoder.icc_profile()?;
++    Ok((DynamicImage::from_decoder(decoder)?, icc))
++}
++
++/// Some tools leave the last chunk of a PNG (IEND, which holds nothing) away or cut it, and Apple's readers do not miss
++/// it. Such a file gets one here. A file that ends inside its pixels stays as it is, and is refused.
++fn with_end_mark(mut data: Vec<u8>) -> Vec<u8> {
++    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
++        return data;
++    }
++    let mut at = 8;
++    while let Some(head) = data.get(at..at + 8) {
++        let next = at + 12 + u32::from_be_bytes(head[..4].try_into().unwrap()) as usize;
++        match (&head[4..], next <= data.len()) {
++            (b"IEND", true) | (b"IDAT", false) => return data,
++            (_, true) => at = next,
++            (_, false) => break,
++        }
++    }
++    data.truncate(at);
++    data.extend(b"\0\0\0\0IEND\xaeB`\x82");
++    data
++}
++
++/// A `.heic` or `.heif` source (by extension, as actool decides).
++pub fn is_heic(path: &Path) -> bool {
++    path.extension()
++        .and_then(|e| e.to_str())
++        .is_some_and(|e| e.eq_ignore_ascii_case("heic") || e.eq_ignore_ascii_case("heif"))
++}
++
++/// Decodes a HEIF still image to 8-bit pixels, with its ICC profile.
++#[cfg(feature = "heic")]
++fn decode_heic(path: &Path) -> Result<(DynamicImage, Option<Vec<u8>>)> {
++    use zune_heic::zune_core::bytestream::ZCursor;
++    use zune_heic::zune_core::colorspace::ColorSpace;
++    use zune_heic::zune_core::options::DecoderOptions;
++    let data = std::fs::read(path)?;
++    let options = DecoderOptions::default().hvec_set_use_videotoolbox(false);
++    let mut decoder = zune_heic::HeifDecoder::new_with_options(ZCursor::new(&data), options);
++    let pixels = match decoder.decode() {
++        Ok(pixels) => pixels,
++        Err(error) => {
++            let converter = std::env::var_os("ACCORD_HEIF_CONVERT").unwrap_or_else(|| "heif-convert".into());
++            let result = decode_heic_fallback(path, &converter).with_context(|| format!(
++                "{}: HEIC decoder failed ({error:?}); libheif fallback failed", path.display()));
++            if result.is_ok() {
++                eprintln!("accord: note: decoded HEIC with libheif fallback: {}", path.display());
++            }
++            return result;
++        }
++    };
++    let (w, h) = (decoder.width().unwrap_or(0) as u32, decoder.height().unwrap_or(0) as u32);
++    let icc = decoder.icc_data().cloned();
++    let bad = || anyhow::anyhow!("{}: unexpected HEIC pixel buffer", path.display());
++    let image = match decoder.colorspace() {
++        Some(ColorSpace::RGBA) => DynamicImage::ImageRgba8(RgbaImage::from_raw(w, h, pixels).ok_or_else(bad)?),
++        Some(ColorSpace::RGB) => DynamicImage::ImageRgb8(image::RgbImage::from_raw(w, h, pixels).ok_or_else(bad)?),
++        Some(ColorSpace::Luma) => DynamicImage::ImageLuma8(image::GrayImage::from_raw(w, h, pixels).ok_or_else(bad)?),
++        Some(ColorSpace::LumaA) => {
++            DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_raw(w, h, pixels).ok_or_else(bad)?)
++        }
++        other => anyhow::bail!("{}: unsupported HEIC colour space {other:?}", path.display()),
++    };
++    Ok((image, icc))
++}
++
++#[cfg(feature = "heic")]
++fn decode_heic_fallback(path: &Path, converter: &std::ffi::OsStr) -> Result<(DynamicImage, Option<Vec<u8>>)> {
++    let temporary = tempfile::tempdir()?;
++    let png = temporary.path().join("decoded.png");
++    let result = std::process::Command::new(converter)
++        .arg(path.canonicalize()?).arg(&png).output()
++        .context("heif-convert is required for HEIC formats beyond the pure-Rust decoder; install libheif-examples and its HEVC decoder plugin")?;
++    anyhow::ensure!(result.status.success(), "heif-convert failed ({}): {}", result.status,
++                    String::from_utf8_lossy(&result.stderr));
++    decode(std::fs::read(&png)?)
++}
++
++#[cfg(not(feature = "heic"))]
++fn decode_heic(path: &Path) -> Result<(DynamicImage, Option<Vec<u8>>)> {
++    anyhow::bail!("{}: HEIC sources need accord built with the `heic` feature", path.display())
++}
++
+ /// `GA16` pixels from RGBA floats: the mean of the colour channels and alpha, premultiplied.
+ fn deep_gray(rgba: &[f32]) -> Vec<u8> {
+     let mut out = Vec::with_capacity(rgba.len());
+@@ -177,3 +281,122 @@ mod tests {
+         assert!((srgb_encode(srgb_decode(0.7)) - 0.7).abs() < 1e-5);
+     }
+ }
++
++#[cfg(all(test, unix, feature = "heic"))]
++mod heif_fallback_tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++
++    #[test]
++    fn converter_preserves_nonempty_sixteen_bit_pixels() {
++        let dir = tempfile::tempdir().unwrap();
++        let source = dir.path().join("input with spaces.heic");
++        image::ImageBuffer::<image::Rgba<u16>, _>::from_pixel(8, 8, image::Rgba([4096, 8192, 12288, 65535]))
++            .save_with_format(&source, image::ImageFormat::Png).unwrap();
++        let converter = dir.path().join("converter");
++        std::fs::write(&converter, "#!/bin/sh\ncp -- \"$1\" \"$2\"\n").unwrap();
++        std::fs::set_permissions(&converter, std::fs::Permissions::from_mode(0o755)).unwrap();
++        let (image, _) = decode_heic_fallback(&source, converter.as_os_str()).unwrap();
++        assert_eq!((image.width(), image.height()), (8, 8));
++        assert_eq!(image.to_rgba16().get_pixel(0, 0).0, [4096, 8192, 12288, 65535]);
++        std::fs::write(&converter, "#!/bin/sh\nexit 0\n").unwrap();
++        assert!(decode_heic_fallback(&source, converter.as_os_str()).is_err(), "success without output is not a decode");
++    }
++
++}
++
++#[cfg(test)]
++mod webp_source_tests {
++    use super::*;
++    #[test]
++    fn lossless_webp_preserves_pixels_and_alpha() {
++        // Self-made 2x1 lossless RGBA WebP from image-webp 0.2.4.
++        let bytes: &[u8] = &[82, 73, 70, 70, 192, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 179, 0, 0, 0, 47, 1, 0, 0, 16, 205, 85, 32, 34, 2, 30, 72, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 15, 36, 0, 0, 0, 0, 0, 224, 252, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 61, 144, 0, 0, 0, 0, 0, 128, 243, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 240, 64, 2, 0, 0, 0, 0, 0, 206, 63, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 165, 1, 0];
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("source.webp");
++        std::fs::write(&path, bytes).unwrap();
++        let source = open(&path).unwrap();
++        assert_eq!((source.image.width(), source.image.height()), (2, 1));
++        assert_eq!(source.image.to_rgba8().as_raw(), &[255, 0, 0, 255, 0, 128, 255, 127]);
++    }
++}
++
++#[cfg(test)]
++mod psd_source_tests {
++    use super::*;
++    #[test]
++    fn truncated_psd_is_detected_by_content_despite_png_extension() {
++        let d = tempfile::tempdir().unwrap();
++        let p = d.path().join("source.png");
++        std::fs::write(&p, b"8BPS").unwrap();
++        assert!(open(&p).err().unwrap().to_string().contains("truncated PSD"));
++    }
++}
++
++#[cfg(test)]
++mod jpeg_source_tests {
++    use super::*;
++
++    #[test]
++    fn decodes_jpeg_source_to_opaque_rgb() {
++        let temp = tempfile::tempdir().unwrap();
++        let source = temp.path().join("source.jpg");
++        let pixels = [230, 25, 18].repeat(16);
++        image::codecs::jpeg::JpegEncoder::new_with_quality(
++            std::fs::File::create(&source).unwrap(), 95,
++        )
++        .encode(&pixels, 4, 4, image::ExtendedColorType::Rgb8)
++        .unwrap();
++        let decoded = open(&source).unwrap().image.to_rgba8();
++        assert_eq!(decoded.dimensions(), (4, 4));
++        assert!(decoded.pixels().all(|p| p[0] > 200 && p[1] < 55 && p[2] < 55 && p[3] == 255));
++    }
++}
++
++#[cfg(test)]
++mod png_end_tests {
++    /// A PNG of one gray row of 64 pixels each `rows` times, its pixels split over chunks of `split` bytes.
++    fn png(rows: u32, split: usize) -> Vec<u8> {
++        use std::io::Write;
++        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
++            let sum = kind.iter().chain(body).fold(!0u32, |sum, byte| {
++                (0..8).fold(sum ^ *byte as u32, |s, _| if s & 1 == 1 { s >> 1 ^ 0xEDB8_8320 } else { s >> 1 })
++            });
++            out.extend((body.len() as u32).to_be_bytes());
++            out.extend(kind);
++            out.extend(body);
++            out.extend((!sum).to_be_bytes());
++        }
++        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
++        chunk(&mut out, b"IHDR", &[&64u32.to_be_bytes()[..], &rows.to_be_bytes(), &[8, 0, 0, 0, 0]].concat());
++        let mut pixels = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::none());
++        for row in 0..rows {
++            pixels.write_all(&[0]).unwrap();
++            pixels.write_all(&(0..64).map(|x| (x * 3 + row) as u8).collect::<Vec<_>>()).unwrap();
++        }
++        pixels.finish().unwrap().chunks(split).for_each(|part| chunk(&mut out, b"IDAT", part));
++        chunk(&mut out, b"IEND", &[]);
++        out
++    }
++
++    #[test]
++    fn png_without_its_end_mark_is_read_and_a_cut_one_is_not() {
++        let folder = tempfile::tempdir().unwrap();
++        let open = |data: &[u8]| {
++            let path = folder.path().join("a.png");
++            std::fs::write(&path, data).unwrap();
++            super::open(&path).map(|s| s.image.to_luma8().into_raw())
++        };
++        let data = png(32, 700);
++        let last = data.windows(4).rposition(|w| w == b"IDAT").unwrap() - 4;
++        let whole = open(&data).unwrap();
++        assert_eq!((whole.len(), whole[65]), (64 * 32, 4));
++        for left in 0..12 {
++            assert_eq!(open(&data[..data.len() - 12 + left]).unwrap(), whole, "{left} bytes of the end mark");
++        }
++        assert_eq!(open(&[&data[..], b"more"].concat()).unwrap(), whole);
++        assert!(open(&data[..data.len() - 13]).is_err(), "cut inside the last chunk of pixels");
++        assert!(open(&data[..last]).is_err(), "without its last chunk of pixels");
++        assert!(open(&data[..33]).is_err(), "without any pixels");
++    }
++}
+diff --git a/src/pdf_raster.rs b/src/pdf_raster.rs
+index dc9973e3f11e6cd2e98aa38f293360eeb048ce00..fb749900f3c17e2833908adfa1ee25272228930b 100644
+--- a/src/pdf_raster.rs
++++ b/src/pdf_raster.rs
+@@ -3,8 +3,10 @@
+ 
+ use anyhow::{anyhow, Result};
+ use hayro::hayro_interpret::InterpreterSettings;
++use hayro::hayro_interpret::util::TransformExt;
+ use hayro::hayro_syntax::Pdf;
+-use hayro::RenderSettings;
++use hayro::{RenderCache, RenderSettings};
++use hayro::vello_cpu::{Pixmap, RenderContext};
+ use std::sync::Arc;
+ 
+ pub struct RasterizedPdf {
+@@ -26,14 +28,14 @@ pub fn rasterize_pdf(pdf_data: &[u8], scale: u32) -> Result<RasterizedPdf> {
+     if px_w == 0 || px_h == 0 {
+         return Err(anyhow!("PDF page has zero dimensions"));
+     }
+-    let settings = RenderSettings {
+-        x_scale: scale as f32,
+-        y_scale: scale as f32,
+-        width: Some(px_w),
+-        height: Some(px_h),
+-        ..Default::default()
+-    };
+-    let pixmap = hayro::render(page, &InterpreterSettings::default(), &settings);
++    let mut context = RenderContext::new(px_w, px_h);
++    let transform = hayro::kurbo::Affine::scale(scale as f64) * page.initial_transform(true).to_kurbo();
++    hayro::render_into(page, &RenderCache::new(), &InterpreterSettings::default(),
++                       &RenderSettings::default(), &mut context, transform);
++    context.flush();
++    let mut pixmap = Pixmap::new(px_w, px_h);
++    context.render_with(&mut pixmap, &mut hayro::vello_cpu::Resources::default(),
++                        hayro::vello_cpu::RasterizerSettings::default());
+     let bgra = pixmap.data_as_u8_slice().chunks_exact(4).flat_map(|c| [c[2], c[1], c[0], c[3]]).collect();
+     Ok(RasterizedPdf { width: px_w as u32, height: px_h as u32, scale, bgra })
+ }
+@@ -60,3 +62,31 @@ trailer<</Root 1 0 R>>
+         assert_eq!(&r.bgra[..4], &[0, 0, 255, 255], "BGRA red");
+     }
+ }
++
++#[cfg(test)]
++mod soft_mask_tests {
++    use super::*;
++    #[test]
++    fn alpha_soft_mask_clips_transparency_group() {
++        let pdf = b"%PDF-1.4
++1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
++2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
++3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]/Resources<</ExtGState<</GS1<</SMask<</Type/Mask/S/Alpha/G 5 0 R>>>>>>/XObject<</X1 4 0 R>>>>/Contents 6 0 R>>endobj
++4 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<<>>/Length 24>>stream
++0 0 0 rg 0 0 10 10 re f
++endstream endobj
++5 0 obj<</Type/XObject/Subtype/Form/BBox[0 0 10 10]/Group<</S/Transparency/CS/DeviceRGB>>/Resources<<>>/Length 23>>stream
++1 1 1 rg 0 0 5 10 re f
++endstream endobj
++6 0 obj<</Length 15>>stream
++/GS1 gs /X1 Do
++endstream endobj
++trailer<</Root 1 0 R>>
++%%EOF";
++        let r = rasterize_pdf(pdf, 1).unwrap();
++        let clear = r.bgra.chunks_exact(4).filter(|p| p[3] == 0).count();
++        let opaque = r.bgra.chunks_exact(4).filter(|p| p[3] == 255).count();
++        assert_eq!((r.width, r.height), (10, 10));
++        assert!(clear >= 40 && opaque >= 40, "clear={clear} opaque={opaque}");
++    }
++}
+diff --git a/src/svg_raster.rs b/src/svg_raster.rs
+index 8268a39d83636255a0594ec5baac28f8ee3acaf9..eeb03e2b6f5d72d7ca19ed0355cc7eae7804533b 100644
+--- a/src/svg_raster.rs
++++ b/src/svg_raster.rs
+@@ -44,12 +44,26 @@ fn options() -> &'static usvg::Options<'static> {
+ /// Rasterize SVG data scaled to fill `(width*scale) x (height*scale)`, as premultiplied BGRA
+ /// (CoreGraphics' little-endian premultiplied-first layout).
+ pub fn rasterize_svg(svg_data: &[u8], width: u32, height: u32, scale: u32) -> Result<Vec<u8>> {
+-    let tree = usvg::Tree::from_data(svg_data, options())?;
+     let (pw, ph) = (width * scale, height * scale);
++    draw(svg_data, pw, ph, |size| {
++        tiny_skia::Transform::from_scale(pw as f32 / size.width(), ph as f32 / size.height())
++    })
++}
++
++/// The same with a zoom of its own: the drawing keeps its shape and stands on the lower edge of
++/// `pw` x `ph` pixels.
++pub fn rasterize_svg_zoomed(svg_data: &[u8], pw: u32, ph: u32, zoom: f64) -> Result<Vec<u8>> {
++    draw(svg_data, pw, ph, |size| {
++        let zoom = zoom as f32;
++        tiny_skia::Transform::from_row(zoom, 0.0, 0.0, zoom, 0.0, ph as f32 - size.height() * zoom)
++    })
++}
++
++fn draw(svg_data: &[u8], pw: u32, ph: u32, place: impl Fn(tiny_skia::Size) -> tiny_skia::Transform) -> Result<Vec<u8>> {
++    let tree = usvg::Tree::from_data(svg_data, options())?;
+     let mut pixmap =
+         tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| anyhow!("invalid raster size {pw}x{ph}"))?;
+-    let size = tree.size();
+-    let t = tiny_skia::Transform::from_scale(pw as f32 / size.width(), ph as f32 / size.height());
++    let t = place(tree.size());
+     resvg::render(&tree, t, &mut pixmap.as_mut());
+     let mut data = pixmap.take();
+     for px in data.chunks_exact_mut(4) {

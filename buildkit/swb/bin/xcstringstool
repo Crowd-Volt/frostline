@@ -1,0 +1,396 @@
+#!/usr/bin/env -S python3 -I -B
+"""xcstringstool for swift-build on Linux: string catalogs (.xcstrings, JSON) in the two forms that iOS reads.
+
+  xcstringstool compile [--dry-run] [-l LANGUAGE]... --output-directory FOLDER CATALOG...       LANGUAGE.lproj/TABLE.strings and .stringsdict
+  xcstringstool generate-symbols --language swift --output-directory FOLDER CATALOG...           a Swift member for every string that was added by hand
+
+--dry-run prints the paths that would be written; swift-build plans with them. Tables are written as XML, control characters as they are, keys in order, as
+Xcode does. A string whose form is not known here stops the build and is named, before anything is written: a text that is missing in one language only is
+hard to find later."""
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+PRINTF_TOKEN = re.compile(r"%(?:%|(?:[0-9]+\$)?[-+ #0']*"
+                          r"(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*))?"
+                          r"(?:hh|ll|[hlLjztq])?[a-zA-Z@])")
+
+
+def write(path, data):
+    """In one step, and open to others, since it goes into the product"""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o755)
+    part = path.with_name('.%s.%d' % (path.name, os.getpid()))
+    part.write_bytes(data)
+    part.chmod(0o644)
+    part.replace(path)
+
+
+def esc(t):
+    return t.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+
+
+def table_xml(table):
+    """A property list of texts and dictionaries. Python's own refuses control characters, which a catalog may hold."""
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+             '<plist version="1.0">']
+    def text(value):
+        return value.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+    def emit(value, depth):
+        indent = '\t' * depth
+        if isinstance(value, dict):
+            if not value:
+                lines.append(indent + '<dict/>'); return
+            lines.append(indent + '<dict>')
+            for key, item in sorted(value.items()):
+                lines.append(indent + '\t<key>' + text(key) + '</key>')
+                emit(item, depth + 1)
+            lines.append(indent + '</dict>')
+        elif isinstance(value, str):
+            lines.append(indent + '<string>' + text(value) + '</string>')
+        else:
+            raise TypeError('unsupported internal string-table value')
+    emit(table, 0)
+    return ('\n'.join([*lines, '</plist>', ''])).encode()
+
+
+def plural_value_type(fmt):
+    if fmt in ('d', 'ld', 'lld', 'u', 'lu', 'llu'):
+        return fmt
+    if isinstance(fmt, str) and re.fullmatch(r'(?:\.[0-9]+)?f', fmt):
+        return 'f'
+    return None
+
+
+def is_new_source(loc):
+    """A value of the source language that was taken from the code and never looked at in the catalog"""
+    if not isinstance(loc, dict) or len(loc) != 1: return False
+    kind, value = next(iter(loc.items()))
+    return kind in ('stringUnit', 'stringSet') and isinstance(value, dict) and value.get('state') == 'new'
+
+
+def entries(cat):
+    src = cat.get("sourceLanguage", "en")
+    langs = {src}
+    for k, v in cat.get("strings", {}).items():
+        langs.update((v.get("localizations") or {}).keys())
+    for lang in langs:
+        if not isinstance(lang, str) or not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", lang):
+            raise ValueError(f"invalid string-catalog language: {lang!r}")
+    out = {l: ({}, {}) for l in langs}  # lang -> (strings, stringsdict)
+    for key, v in cat.get("strings", {}).items():
+        locs = v.get("localizations") or {}
+        for l in langs:
+            loc = locs.get(l)
+            if l == src and is_new_source(loc):
+                continue        # the key is the text already, and Xcode leaves it out
+            if loc is None:
+                if l == src and v.get('extractionState') == 'manual':
+                    out[l][0][key] = key
+                continue
+            def unsupported(variation):
+                raise ValueError(f"key {key!r}, language {l!r}: unsupported variation {variation}")
+
+            def unit(node, variation):
+                if set(node) != {'stringUnit'} or not isinstance(node['stringUnit'].get('value'), str):
+                    unsupported(variation)
+                return node['stringUnit']['value']
+
+            def plural_spec(node, fmt, variation, arg=None):
+                if plural_value_type(fmt) is None or set(node) != {'variations'} or set(node['variations']) != {'plural'}:
+                    unsupported(variation + ' (format ' + fmt + ')')
+                variants = node['variations']['plural']
+                if 'other' not in variants or set(variants) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
+                    unsupported(variation + '.plural categories')
+                spec = {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': plural_value_type(fmt)}
+                for category, u in variants.items():
+                    value = unit(u, variation + '.plural.' + category + '.' + ','.join(u))
+                    spec[category] = value.replace('%arg', '%' + (str(arg) + '$' if arg else '') + fmt)
+                return spec
+
+            if set(loc) in ({'stringSet'}, {'stringSet', 'variations'}):
+                group = loc['stringSet']
+                values = group.get('values') if isinstance(group, dict) else None
+                if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+                    unsupported('stringSet values')
+                if 'variations' in loc:
+                    # the texts for a device win over the set
+                    if not isinstance(loc['variations'], dict) or set(loc['variations']) != {'device'}:
+                        unsupported('stringSet with non-device variations')
+                    loc = {'variations': loc['variations']}
+                else:
+                    for index, value in enumerate(values):
+                        out[l][0][f'#!SET#!_{key}[{index}]'] = value
+                    continue
+            if 'substitutions' in loc:
+                if set(loc) != {'stringUnit', 'substitutions'}:
+                    unsupported('substitutions with ' + ','.join(loc))
+                value = unit({'stringUnit': loc['stringUnit']}, 'substitutions.stringUnit')
+                result = {}
+                for name, sub in loc['substitutions'].items():
+                    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name) or set(sub) - {'argNum', 'formatSpecifier', 'variations'}:
+                        unsupported('substitutions.' + name)
+                    arg = sub.get('argNum')
+                    if arg is not None and (type(arg) is not int or arg < 1):
+                        unsupported('substitutions.' + name + '.argNum')
+                    if plural_value_type(sub.get('formatSpecifier')) is None:
+                        unsupported('substitutions.' + name + ' format ' + str(sub.get('formatSpecifier')))
+                    result[name] = plural_spec({'variations': sub.get('variations', {})}, sub.get('formatSpecifier', ''), 'substitutions.' + name, arg)
+                    if arg:
+                        value = value.replace('%#@' + name + '@', '%' + str(arg) + '$#@' + name + '@')
+                if set(re.findall(r'%[0-9$]*#@([^@]+)@', value)) != set(result):
+                    unsupported('substitutions references')
+                result['NSStringLocalizedFormatKey'] = value
+                out[l][1][key] = result
+                continue
+            if set(loc) == {'stringUnit'}:
+                out[l][0][key] = unit(loc, 'stringUnit')
+                continue
+            if set(loc) != {'variations'} or len(loc['variations']) != 1:
+                unsupported(', '.join(loc))
+            kind, variants = next(iter(loc['variations'].items()))
+            if kind == 'device':
+                devices = {'iphone', 'ipad', 'ipod', 'mac', 'applewatch', 'appletv', 'applevision', 'other'}
+                if not variants or set(variants) - devices:
+                    unsupported('device ' + ', '.join(variants))
+                values = {d: unit(u, 'device.' + d + '.' + ','.join(u)) for d,u in variants.items()}
+                if 'other' in values:
+                    out[l][0][key] = values.pop('other')
+                if not values:
+                    unsupported('device with only other')
+                out[l][1][key] = {'NSStringDeviceSpecificRuleType': values}
+            elif kind == 'plural':
+                # Which argument the number is, and its type, stand in the texts and not in the key.
+                if 'other' not in variants or set(variants) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
+                    unsupported('plural categories')
+                types = set(); operands = set(); normalized = {}
+                for category, node in variants.items():
+                    value = unit(node, 'plural.' + category)
+                    tokens = PRINTF_TOKEN.findall(value)
+                    numeric = []; numeric_positions = []; implicit = 1; positions = {}; replacements = []
+                    for token in tokens:
+                        if token == '%%': continue
+                        # A width is allowed: a translator who forgets the $ of %3$lld writes one, and Xcode compiles it as written.
+                        match = re.fullmatch(r'%(?:([1-9][0-9]*)\$)?(?:[1-9][0-9]*)?(lld|llu|ld|lu|d|u|@)', token)
+                        if not match:
+                            unsupported('plural.' + category + ' format ' + token)
+                        position = int(match[1]) if match[1] else implicit
+                        if not match[1]: implicit += 1
+                        # positions that are written down and those that are counted do not meet
+                        slot = (bool(match[1]), position)
+                        if slot in positions and positions[slot] != match[2]:
+                            unsupported('plural.' + category + ' inconsistent argument type')
+                        positions[slot] = match[2]
+                        replacements.append('%' + str(position) + '$' + match[2])
+                        if match[2] != '@':
+                            operands.add(position)
+                            numeric_positions.append(position)
+                            numeric.append(match[2])
+                    if len(numeric) > 1:
+                        unsupported('plural.' + category + ' multiple numeric operands')
+                    if numeric_positions and any(p not in {q for _, q in positions} for p in range(1, numeric_positions[0])):
+                        unsupported('plural.' + category + ' missing preceding argument positions')
+                    types.update(numeric)
+                    # The rule reads its argument and Foundation counts on from there, so the texts say every position when it is not the first.
+                    replacements = iter(replacements)
+                    normalized[category] = PRINTF_TOKEN.sub(
+                        lambda m: '%%' if m[0] == '%%' else next(replacements), value)
+                if not types:
+                    raise ValueError('Plural variation requires referencing the number in the string. '
+                                     'To maintain grammatical correctness for strings that do not reference '
+                                     'the number of items, use separate top-level strings for one and greater '
+                                     f'than one. ({l}: {key})')
+                if len(types) != 1:
+                    unsupported('plural inconsistent numeric formats')
+                if len(operands) != 1:
+                    unsupported('plural inconsistent operand positions')
+                fmt = types.pop(); operand = operands.pop()
+                spec = plural_spec(loc, fmt, 'plural')
+                if operand != 1:
+                    for category, value in normalized.items(): spec[category] = value
+                out[l][1][key] = {'NSStringLocalizedFormatKey': ('%#@value@' if operand == 1 else '%' + str(operand) + '$#@value@'),
+                                  'value': spec}
+            else:
+                unsupported(kind)
+
+    return out
+
+
+def ident(key):
+    parts = [p for p in re.split(r"[^A-Za-z0-9]+", key) if p]
+    if not parts:
+        return None
+    s = parts[0][:1].lower() + parts[0][1:] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
+    return "_" + s if s[0].isdigit() else s
+
+
+SWIFT_KEYWORDS = set("associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private precedencegroup protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as Any catch false is nil super self Self throw throws true try _".split())
+
+
+def generate_symbols(a):
+    """GeneratedStringSymbols_TABLE.swift: a LocalizedStringResource for every string that was added by hand. Texts and whole numbers in it become parameters.
+    A warning names the strings that get none."""
+    outdir = a[a.index("--output-directory") + 1]
+    for f in [x for x in a if x.endswith(".xcstrings")]:
+        table = os.path.splitext(os.path.basename(f))[0]
+        cat = json.loads(Path(f).read_text(encoding="utf-8"))
+        src = cat.get("sourceLanguage", "en")
+        lines = ["import Foundation", "", "private final class _StringSymbolsBundle_%s {}" % re.sub(r"\W", "_", table), "",
+                 "@available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)", "extension LocalizedStringResource {"]
+        def member(key, v):
+            """(name with labels, the lines of the member) for the string KEY"""
+            unit = ((v.get("localizations") or {}).get(src) or {}).get("stringUnit") or {}
+            value = unit.get("value", key)
+            name = ident(key)
+            if not name:
+                raise ValueError(f"key {key!r}: unsupported symbol identifier")
+            # The key says the order of the arguments, also when the text has them in another one.
+            token = re.compile(r"%(?:(\d+)\$)?(?:\(([A-Za-z_][A-Za-z_0-9]*)\))?(lld|ld|d|@|%)")
+            args = {}; labels = {}
+            def scan(text):
+                cursor = 1
+                for match in token.finditer(text):
+                    if match[3] == "%": continue
+                    index = int(match[1]) if match[1] else cursor
+                    cursor += 1
+                    typ = "String" if match[3] == "@" else "Int"
+                    if index in args and args[index] != typ:
+                        raise ValueError(f"key {key!r}: conflicting format argument {index}")
+                    args[index] = typ
+                    if match[2]:
+                        if match[2] == '_' or (index in labels and labels[index] != match[2]):
+                            raise ValueError(f"key {key!r}: conflicting/unsupported argument label {index}")
+                        labels[index] = match[2]
+            scan(key)
+            loc = (v.get("localizations") or {}).get(src) or {}
+            if "variations" in loc:
+                variants = loc["variations"]
+                if set(variants) == {"plural"}:
+                    value = variants["plural"]["other"]["stringUnit"]["value"]
+                elif set(variants) == {"device"}:
+                    value = variants["device"].get("other", {}).get("stringUnit", {}).get("value", key)
+                else:
+                    raise ValueError(f"key {key!r}: unsupported symbol variation")
+            subs = loc.get("substitutions", {})
+            if subs and not args:
+                # A key without arguments whose text is made of substitutions: they are the parameters, each with its name as the label.
+                types = {"lld": "Int", "ld": "Int", "d": "Int", "llu": "Int", "lu": "Int", "u": "Int", "@": "String"}
+                ordered = sorted(((sub.get("argNum", i), n, sub) for i, (n, sub) in enumerate(subs.items(), 1)),
+                                 key=lambda t: t[0])
+                for arg, subname, sub in ordered:
+                    typ = types.get(sub.get("formatSpecifier"))
+                    if typ is None or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", subname) or arg in args:
+                        raise ValueError(f"key {key!r}: unsupported symbol substitution {subname}")
+                    args[arg] = typ; labels[arg] = subname
+                value = "".join("%" + str(arg) + "$" + ("@" if args[arg] == "String" else "lld") for arg, _, _ in ordered)
+                subs = {}
+            for index, (subname, sub) in enumerate(subs.items(), 1):
+                arg = sub.get("argNum", index)
+                if args.get(arg) != "Int" or sub.get("formatSpecifier") != "lld":
+                    raise ValueError(f"key {key!r}: unsupported symbol substitution {subname}")
+                replacement = sub["variations"]["plural"]["other"]["stringUnit"]["value"]
+                replacement = replacement.replace("%arg", "%" + str(arg) + "$lld")
+                value = value.replace("%#@" + subname + "@", replacement)
+            scan(value)
+            cursor = 1
+            segments = []; end = 0
+            for match in token.finditer(value):
+                segments.append(esc(value[end:match.start()]))
+                if match[3] == "%": segments.append("%")
+                else:
+                    index = int(match[1]) if match[1] else cursor
+                    cursor += 1
+                    if index not in args: raise ValueError(f"key {key!r}: unknown argument {index}")
+                    segments.append("\\(arg%d)" % index)
+                end = match.end()
+            segments.append(esc(value[end:]))
+            if re.search(r"%(?:[0-9]+\$)?(?:\(|[@A-Za-z]|#@)", token.sub("", value)):
+                raise ValueError(f"key {key!r}: unsupported format in generated symbol")
+            if sorted(args) != list(range(1, len(args) + 1)):
+                raise ValueError(f"key {key!r}: noncontiguous format arguments")
+            signature = (name, tuple((labels.get(i, "_"), args[i]) for i in sorted(args)))
+            lines = []
+            name = "`" + name + "`" if name in SWIFT_KEYWORDS else name
+            lines.append(f'    /// {value!r}')
+            if args:
+                external_label = lambda i: "`" + labels[i] + "`" if i in labels else "_"
+                parameters = ", ".join(f"{external_label(i)} arg{i}: {args[i]}" for i in sorted(args))
+                lines.append(f'    static func {name}({parameters}) -> LocalizedStringResource {{')
+            else:
+                lines.append(f'    static var {name}: LocalizedStringResource {{')
+            lines.append(f'        LocalizedStringResource("{esc(key)}", defaultValue: "{"".join(segments)}", table: "{table}", '
+                         f'bundle: .forClass(_StringSymbolsBundle_{re.sub(r"\W", "_", table)}.self))')
+            lines.append("    }")
+            return signature, lines
+
+        found, without = {}, []
+        for key, v in sorted(cat.get("strings", {}).items()):
+            if v.get("extractionState") != "manual" or v.get("generatesSymbol") is False:
+                continue
+            try: signature, text = member(key, v)
+            except ValueError as error: without.append(str(error)); continue
+            found.setdefault(signature, []).append((key, text))
+        # Two keys with one name: a guess could show the wrong text without a word. So none of them gets a member, and code that uses one does not compile.
+        for (name, _), same in found.items():
+            if len(same) > 1: without.append("%s would all be .%s" % (", ".join(repr(key) for key, _ in same), name))
+            else: lines += same[0][1]
+        for reason in without:
+            print("%s: warning: no Swift symbol for a string: %s" % (f, reason), file=sys.stderr)
+            lines.append('    // no Swift symbol for a string: ' + ''.join(c if c.isprintable() else ' ' for c in reason))
+        lines.append("}")
+        write(os.path.join(outdir, f"GeneratedStringSymbols_{table}.swift"), ("\n".join(lines) + "\n").encode())
+    return 0
+
+
+def main(a):
+    if not a or a[0] not in ('compile', 'generate-symbols'):
+        raise ValueError('supported operations: compile, generate-symbols')
+    operation = a[0]
+    dry, outdir, files, languages = False, None, [], []
+    i = 1
+    while i < len(a):
+        x = a[i]; i += 1
+        if x == '--output-directory' or (x == '--language' and operation == 'generate-symbols') or (x == '-l' and operation == 'compile'):
+            if i == len(a): raise ValueError('missing value for ' + x)
+            value = a[i]; i += 1
+            if x == '--output-directory': outdir = value
+            elif x == '--language' and value != 'swift': raise ValueError('unsupported symbol language ' + value)
+            elif x == '-l': languages.append(value)
+        elif x == '--dry-run' and operation == 'compile': dry = True
+        elif x.startswith('-'): raise ValueError('unsupported option ' + x)
+        elif x.endswith('.xcstrings'): files.append(x)
+        else: raise ValueError('unsupported input ' + x)
+    if not outdir or not files: raise ValueError('expected --output-directory DIR and catalog input')
+    if operation == 'generate-symbols':
+        return generate_symbols(a)
+    # Everything is read before anything is written.
+    catalogs = [(f, json.loads(Path(f).read_text(encoding="utf-8"))) for f in files]
+    compiled = [(f, cat, entries(cat)) for f,cat in catalogs]
+    for f, cat, translated in compiled:
+        table = os.path.splitext(os.path.basename(f))[0]
+        src = cat.get("sourceLanguage", "en")
+        for lang, (strings, sdict) in sorted(translated.items()):
+            if languages and lang not in languages: continue
+            # An empty table is not written. The one of the source language holds the texts that somebody looked at and the keys that were added by hand.
+            targets = []
+            if strings:
+                targets.append((os.path.join(outdir, f"{lang}.lproj", f"{table}.strings"), strings))
+            if sdict:
+                targets.append((os.path.join(outdir, f"{lang}.lproj", f"{table}.stringsdict"), sdict))
+            for path, data in targets:
+                if dry:
+                    print(path); continue
+                payload = table_xml(data)
+                write(path, payload)
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (ValueError, KeyError, TypeError, IndexError, OSError) as e:
+        sys.exit('xcstringstool: error: ' + str(e))

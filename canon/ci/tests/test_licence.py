@@ -30,10 +30,13 @@ OTHER_LICENCE_DIRS = {
     'canon/stack/scoreboard/fixtures/': {'CC0'},
     'canon/go/cli/reviewflow/wrapper.js': {'MIT'},
     'canon/go/review': {'MIT'},
+    'buildkit/swb/compat/': {'Apache-2.0'},
 }
 # Files whose header names a third-party component's licence, not their own.
 MENTIONS = {
     'canon/go/tools/typescript.py': {'Apache-2.0'},
+    'buildkit/assets/UPSTREAM': {'MIT'},
+    'buildkit/toolchain/versions.env': {'Apache-2.0'},
     'canon/valtools/c4378/mklayer65.sh': {'Apache-2.0'},
     'runtime/indium-metal/lab/probes/mapprobe43/build.sh': {'BSD-2-Clause'},
     'runtime/indium-metal/msl/flmslc.py': {'Apache-2.0'},
@@ -41,7 +44,8 @@ MENTIONS = {
     'runtime/indium-metal/msl/tests/angle-three-lightprobe.metal': {'MIT'},
 }
 # Third-party trees and licence files themselves: section 1 names them, their contents are not scanned.
-NOT_SCANNED = ('canon/go/vendor/', 'canon/darling/series/', 'runtime/indium-metal/third_party/astcenc/', 'canon/stack/legal/',
+NOT_SCANNED = ('canon/go/vendor/', 'canon/darling/series/', 'runtime/indium-metal/third_party/astcenc/',
+               'buildkit/macros/Sources/FoundationMacros/', 'buildkit/NOTICE', 'canon/stack/legal/',
                'LICENSE', 'COPYING', 'THIRD-PARTY-NOTICES', 'canon/ci/tests/test_licence.py', 'canon/go/codemode/runpolicy/internal/yaml/')
 # Licence prose without a short name; a file whose header has it must be named in LICENSE section 1 on its own.
 LICENCE_PROSE = re.compile(r'LICENSE file at the root|Permission is hereby granted|either version 2|Apache License')
@@ -136,7 +140,7 @@ class LicenceTest(unittest.TestCase):
 
     def test_other_licences_are_named_in_license(self) -> None:
         section = section_one((LEGAL / 'LICENSE.head').read_text())
-        for folder in (*OTHER_LICENCE_DIRS, *DARLING_COPY_DIRS, *NOT_SCANNED[:3], *THIRD_PARTY_FILES):
+        for folder in (*OTHER_LICENCE_DIRS, *DARLING_COPY_DIRS, *NOT_SCANNED[:5], *THIRD_PARTY_FILES):
             self.assertTrue(named(section, folder), f'LICENSE section 1 does not name {folder}')
         for rel in candidates():
             if rel.startswith(NOT_SCANNED) or rel.endswith(PATCH_SUFFIXES + DATA_SUFFIXES) or '/results/' in rel:

@@ -1,0 +1,122 @@
+#!/usr/bin/env -S python3 -I -B
+"""PlistBuddy for the scripts of projects on Linux: PlistBuddy [-x] -c COMMAND [-c COMMAND]... FILE
+
+  Print [ENTRY]   Set ENTRY VALUE   Add ENTRY TYPE [VALUE]   Delete ENTRY   Clear [TYPE]   Copy ENTRY ENTRY   Import ENTRY FILE   Merge FILE [ENTRY]   Save
+
+An ENTRY is written :Key:0:Key. Nothing is written when one of the commands fails."""
+import argparse
+import copy
+import datetime
+import os
+import plistlib
+import shlex
+import stat
+import sys
+import tempfile
+from pathlib import Path
+
+NAMES = {'dict': dict, 'array': list, 'string': str, 'integer': int, 'real': float, 'bool': bool}
+
+
+def value(kind, text):
+    if kind in ('dict', 'array') and not text:
+        return NAMES[kind]()
+    if kind == 'bool' and text.lower() in ('true', 'yes', '1', 'false', 'no', '0'):
+        return text.lower() in ('true', 'yes', '1')
+    if kind in ('dict', 'array', 'bool'):
+        raise ValueError('"%s" is no value of the type %s' % (text, kind))
+    if kind not in NAMES:
+        raise ValueError('values of the type %s are not supported on Linux' % kind)
+    return NAMES[kind](text)
+
+
+def keys(entry):
+    entry = entry.removeprefix(':')
+    return entry.split(':') if entry else []                    # ":items:" ends with an empty key: the place after the last item
+
+
+def find(root, path):
+    for key in path:
+        root = root[int(key)] if isinstance(root, list) else root[key]
+    return root
+
+
+def put(root, path, new, add):
+    if not path:
+        return new
+    place, key = find(root, path[:-1]), path[-1]
+    if isinstance(place, list):
+        place.insert(int(key or len(place)), new) if add else place.__setitem__(int(key), new)
+    elif add == (key in place):
+        raise ValueError('"%s" %s' % (':'.join(path), 'is there already' if add else 'is not there'))
+    else:
+        place[key] = new
+    return root
+
+
+def shown(one, depth=0):
+    if isinstance(one, (dict, list)):
+        pad = '    ' * (depth + 1)
+        rows = ['%s%s = %s' % (pad, key, shown(item, depth + 1)) for key, item in one.items()] if isinstance(one, dict) else [pad + shown(item, depth + 1) for item in one]
+        return '%s {\n%s%s}' % ('Dict' if isinstance(one, dict) else 'Array', ''.join(row + '\n' for row in rows), '    ' * depth)
+    if isinstance(one, (bytes, datetime.datetime)):
+        raise ValueError('data and dates are printed with -x only')
+    return str(one).lower() if isinstance(one, bool) else str(one)
+
+
+def save(path, root, binary):
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    handle, name = tempfile.mkstemp(dir=path.parent)
+    with os.fdopen(handle, 'wb') as stream:
+        plistlib.dump(root, stream, fmt=plistlib.FMT_BINARY if binary else plistlib.FMT_XML, sort_keys=False)
+    os.chmod(name, mode)
+    os.replace(name, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='PlistBuddy', add_help=False)
+    parser.add_argument('-c', action='append', required=True)
+    parser.add_argument('-x', action='store_true')
+    parser.add_argument('file', type=Path)
+    given = parser.parse_args()
+    data = given.file.read_bytes() if given.file.exists() else b''
+    root, changed = plistlib.loads(data) if data else {}, False
+    for command in given.c:
+        verb, *words = shlex.split(command)
+        verb, before = verb.lower(), changed
+        changed = True
+        if verb == 'print':
+            found, changed = find(root, keys(words[0] if words else '')), before
+            print(plistlib.dumps(found).decode().rstrip() if given.x else shown(found))
+        elif verb == 'set':
+            old = find(root, keys(words[0]))
+            kind = next((name for name, one in NAMES.items() if type(old) is one), None)
+            root = put(root, keys(words[0]), value(kind, ' '.join(words[1:])), False)
+        elif verb == 'add':
+            root = put(root, keys(words[0]), value(words[1], ' '.join(words[2:])), True)
+        elif verb == 'delete':
+            *place, key = keys(words[0])
+            place = find(root, place)
+            del place[int(key) if isinstance(place, list) else key]
+        elif verb == 'clear':
+            root = value(words[0] if words else 'dict', '')
+        elif verb == 'copy':
+            root = put(root, keys(words[1]), copy.deepcopy(find(root, keys(words[0]))), True)
+        elif verb == 'import':
+            root = put(root, keys(words[0]), plistlib.loads(Path(words[1]).read_bytes()), False)
+        elif verb == 'merge':
+            for key, one in plistlib.loads(Path(words[0]).read_bytes()).items():
+                find(root, keys(words[1] if len(words) > 1 else '')).setdefault(key, one)
+        elif verb != 'save':
+            raise ValueError('the command %s is not supported on Linux' % verb)
+    if changed:
+        save(given.file.resolve(), root, data.startswith(b'bplist'))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyError as error:
+        sys.exit('PlistBuddy: error: %s is not there' % error)
+    except (ValueError, IndexError, OSError, TypeError) as error:
+        sys.exit('PlistBuddy: error: %s' % error)

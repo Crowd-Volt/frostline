@@ -1,0 +1,1847 @@
+accord: custom symbols, sticker packs, Photoshop files and PNG files as Xcode writes them.
+
+Four new source files. symbolset.rs compiles an SF Symbols template (.symbolset) into the glyphs a catalog holds; stickers.rs compiles
+.xcstickers; psd.rs reads the merged picture of a Photoshop file; cgbi.rs reads a PNG with byte-swapped, premultiplied pixels.
+
+diff --git a/src/cgbi.rs b/src/cgbi.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..22866b055ed0e79697e46b3451a49ee2c14caa88
+--- /dev/null
++++ b/src/cgbi.rs
+@@ -0,0 +1,117 @@
++//! Apple's CgBI PNG variant: raw DEFLATE and premultiplied BGR(A) samples.
++use anyhow::{ensure, Result};
++use flate2::{read::DeflateDecoder, write::ZlibEncoder, Compression};
++use image::{DynamicImage, ImageDecoder};
++use std::{fs::File, io::{Cursor, Read, Write}, path::Path};
++
++pub fn open(path: &Path) -> Result<Option<(DynamicImage, Option<Vec<u8>>)>> {
++    let mut head = [0; 16];
++    let mut file = File::open(path)?;
++    if file.read(&mut head)? != head.len() || &head[..8] != b"\x89PNG\r\n\x1a\n" || &head[12..] != b"CgBI" {
++        return Ok(None);
++    }
++    let data = std::fs::read(path)?;
++    let mut chunks = Vec::new();
++    let mut idat = Vec::new();
++    let mut ihdr = None;
++    let mut at: usize = 8;
++    while at < data.len() {
++        ensure!(data.len() - at >= 12, "truncated CgBI PNG chunk");
++        let n = u32::from_be_bytes(data[at..at + 4].try_into()?) as usize;
++        let end = at.checked_add(n).and_then(|v| v.checked_add(12)).ok_or_else(|| anyhow::anyhow!("CgBI chunk overflow"))?;
++        ensure!(end <= data.len(), "truncated CgBI PNG payload");
++        let kind: [u8; 4] = data[at + 4..at + 8].try_into()?;
++        let body = &data[at + 8..end - 4];
++        ensure!(crc32(&data[at + 4..end - 4]) == u32::from_be_bytes(data[end - 4..end].try_into()?), "CgBI PNG CRC mismatch");
++        if kind == *b"IHDR" {
++            ensure!(ihdr.is_none() && body.len() == 13, "invalid CgBI IHDR");
++            ihdr = Some(body);
++        }
++        if kind == *b"IDAT" { idat.extend_from_slice(body); }
++        if kind != *b"CgBI" { chunks.push((kind, body)); }
++        at = end;
++    }
++    let header = ihdr.ok_or_else(|| anyhow::anyhow!("CgBI PNG missing IHDR"))?;
++    ensure!(header[8] == 8 && matches!(header[9], 2 | 6) && header[10..] == [0, 0, 0], "unsupported CgBI PNG format (requires noninterlaced 8-bit RGB/RGBA)");
++    let width = u32::from_be_bytes(header[..4].try_into()?) as usize;
++    let height = u32::from_be_bytes(header[4..8].try_into()?) as usize;
++    let channels = if header[9] == 6 { 4 } else { 3 };
++    let expected = width.checked_mul(channels).and_then(|n| n.checked_add(1)).and_then(|n| n.checked_mul(height))
++        .filter(|n| *n > 0 && *n <= 256 * 1024 * 1024).ok_or_else(|| anyhow::anyhow!("CgBI PNG dimensions exceed limit"))?;
++    let mut scanlines = Vec::new();
++    DeflateDecoder::new(idat.as_slice()).take(expected as u64 + 1).read_to_end(&mut scanlines)?;
++    ensure!(scanlines.len() == expected, "CgBI PNG scanline size mismatch");
++    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
++    encoder.write_all(&scanlines)?;
++    let compressed = encoder.finish()?;
++    let mut normalized = data[..8].to_vec();
++    let mut wrote_idat = false;
++    for (kind, body) in chunks {
++        if kind == *b"IDAT" {
++            if !wrote_idat { chunk(&mut normalized, kind, &compressed); wrote_idat = true; }
++        } else { chunk(&mut normalized, kind, body); }
++    }
++    let mut decoder = image::codecs::png::PngDecoder::new(Cursor::new(normalized))?;
++    let icc = decoder.icc_profile()?;
++    let mut rgba = DynamicImage::from_decoder(decoder)?.to_rgba8();
++    for pixel in rgba.pixels_mut() {
++        pixel.0.swap(0, 2);
++        let alpha = u32::from(pixel[3]);
++        for channel in &mut pixel.0[..3] {
++            *channel = if alpha == 0 { 0 } else { ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8 };
++        }
++    }
++    Ok(Some((DynamicImage::ImageRgba8(rgba), icc)))
++}
++
++fn crc32(data: &[u8]) -> u32 {
++    let mut crc = !0u32;
++    for byte in data {
++        crc ^= u32::from(*byte);
++        for _ in 0..8 { crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1)); }
++    }
++    !crc
++}
++fn chunk(out: &mut Vec<u8>, kind: [u8; 4], body: &[u8]) {
++    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
++    let start = out.len();
++    out.extend_from_slice(&kind); out.extend_from_slice(body);
++    out.extend_from_slice(&crc32(&out[start..]).to_be_bytes());
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use flate2::write::DeflateEncoder;
++    fn fixture(color: u8, rows: &[u8]) -> Vec<u8> {
++        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
++        chunk(&mut out, *b"CgBI", &[0x40, 0, 0, 0]);
++        let mut ihdr = Vec::new(); ihdr.extend(1u32.to_be_bytes()); ihdr.extend(1u32.to_be_bytes());
++        ihdr.extend([8, color, 0, 0, 0]); chunk(&mut out, *b"IHDR", &ihdr);
++        let mut e = DeflateEncoder::new(Vec::new(), Compression::default()); e.write_all(rows).unwrap();
++        let compressed = e.finish().unwrap(); let split = compressed.len()/2;
++        chunk(&mut out, *b"IDAT", &compressed[..split]); chunk(&mut out, *b"IDAT", &compressed[split..]);
++        chunk(&mut out, *b"IEND", &[]); out
++    }
++    fn read(data: &[u8]) -> Result<Option<(DynamicImage, Option<Vec<u8>>)>> {
++        let file = tempfile::NamedTempFile::new()?; std::fs::write(file.path(), data)?; open(file.path())
++    }
++    #[test] fn rgb_and_premultiplied_rgba_split_idat() {
++        for (color, row, expected) in [(2, vec![0, 7, 11, 19], [19, 11, 7, 255]), (6, vec![0, 10, 20, 30, 128], [60, 40, 20, 128]), (6, vec![0, 0, 0, 0, 0], [0, 0, 0, 0])] {
++            let (image, _) = read(&fixture(color, &row)).unwrap().unwrap();
++            assert_eq!(image.to_rgba8().get_pixel(0, 0).0, expected);
++        }
++    }
++    #[test] fn corrupt_and_unsupported_inputs_fail() {
++        let good = fixture(6, &[0, 10, 20, 30, 128]);
++        assert!(read(&good[..good.len()-1]).is_err());
++        let mut bad = good.clone(); bad[20] ^= 1; assert!(read(&bad).is_err());
++        assert!(read(&fixture(0, &[0, 1])).is_err());
++        assert!(read(&fixture(6, &[0, 1])).is_err());
++    }
++    #[test] fn ordinary_images_use_existing_decoder() {
++        assert!(read(b"ordinary").unwrap().is_none());
++        let mut out = Vec::new(); image::RgbaImage::from_pixel(1,1,image::Rgba([1,2,3,4])).write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
++        assert!(read(&out).unwrap().is_none());
++    }
++}
+diff --git a/src/psd.rs b/src/psd.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f2e29f872dbb225a3a3dfd0fc8bfdda217d8b3a
+--- /dev/null
++++ b/src/psd.rs
+@@ -0,0 +1,250 @@
++//! Flattened 8-bit RGB Photoshop sources. Layers are editor data; use the saved composite.
++use anyhow::{bail, ensure, Context, Result};
++use image::{DynamicImage, RgbaImage};
++
++struct Reader<'a> { bytes: &'a [u8], at: usize }
++impl<'a> Reader<'a> {
++    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
++        let end = self.at.checked_add(count).context("PSD section length overflow")?;
++        let value = self.bytes.get(self.at..end).context("truncated PSD")?;
++        self.at = end; Ok(value)
++    }
++    fn u16(&mut self) -> Result<u16> { Ok(u16::from_be_bytes(self.take(2)?.try_into()?)) }
++    fn u32(&mut self) -> Result<u32> { Ok(u32::from_be_bytes(self.take(4)?.try_into()?)) }
++    fn section(&mut self) -> Result<&'a [u8]> { let n = self.u32()? as usize; self.take(n) }
++}
++
++fn resources(bytes: &[u8]) -> Result<(Option<Vec<u8>>, Option<bool>)> {
++    let mut r = Reader { bytes, at: 0 }; let mut icc = None; let mut real_composite = None;
++    while r.at < bytes.len() {
++        ensure!(r.take(4)? == b"8BIM", "unsupported PSD resource signature");
++        let id = r.u16()?;
++        let name_length = r.take(1)?[0] as usize;
++        r.take(name_length)?;
++        if (name_length + 1) % 2 != 0 { r.take(1)?; }
++        let data = r.section()?;
++        if id == 1039 { icc = Some(data.to_vec()); }
++        if id == 1057 {
++            ensure!(data.len() >= 5 && &data[..4] == 1u32.to_be_bytes() && data[4] <= 1,
++                    "invalid PSD version-info resource");
++            real_composite = Some(data[4] != 0);
++        }
++        if data.len() % 2 != 0 { r.take(1)?; }
++    }
++    Ok((icc, real_composite))
++}
++
++// Adobe PSD specification: a negative layer count or Mtrn marks merged
++// transparency. A fourth RGB channel without either mark is auxiliary alpha.
++fn merged_transparency(bytes: &[u8]) -> Result<bool> {
++    if bytes.is_empty() { return Ok(false); }
++    let mut r = Reader { bytes, at: 0 };
++    let layers = r.section()?;
++    let mut transparency = false;
++    if !layers.is_empty() {
++        ensure!(layers.len() >= 2, "truncated PSD layer count");
++        transparency = i16::from_be_bytes(layers[..2].try_into()?) < 0;
++    }
++    if r.at < bytes.len() { r.section()?; } // global layer mask
++    while r.at < bytes.len() {
++        // The containing section can end with zero alignment padding. Never
++        // reinterpret nonzero trailing data as padding or an absent tag.
++        let remaining = &bytes[r.at..];
++        if remaining.len() <= 3 && remaining.iter().all(|b| *b == 0) { break; }
++        let signature = r.take(4)?;
++        ensure!(signature == b"8BIM" || signature == b"8B64", "unsupported PSD layer resource signature");
++        let key = r.take(4)?;
++        let data = r.section()?;
++        if key == b"Mtrn" {
++            ensure!(data.is_empty(), "invalid PSD merged transparency marker");
++            transparency = true;
++        }
++        if data.len() % 2 != 0 { r.take(1)?; }
++    }
++    Ok(transparency)
++}
++
++fn unpack_row(bytes: &[u8], width: usize) -> Result<Vec<u8>> {
++    let mut r = Reader { bytes, at: 0 }; let mut row = Vec::with_capacity(width);
++    while r.at < bytes.len() {
++        let code = r.take(1)?[0];
++        match code {
++            0..=127 => {
++                let n = code as usize + 1;
++                ensure!(row.len() + n <= width, "PSD RLE row exceeds width");
++                row.extend_from_slice(r.take(n)?);
++            }
++            128 => {},
++            129..=255 => {
++                let n = 257 - code as usize;
++                ensure!(row.len() + n <= width, "PSD RLE row exceeds width");
++                row.extend(std::iter::repeat_n(r.take(1)?[0], n));
++            }
++        }
++    }
++    ensure!(row.len() == width, "PSD RLE row has wrong width");
++    Ok(row)
++}
++
++pub fn decode(bytes: &[u8]) -> Result<(DynamicImage, Option<Vec<u8>>)> {
++    let mut r = Reader { bytes, at: 0 };
++    ensure!(r.take(4)? == b"8BPS", "invalid PSD signature");
++    ensure!(r.u16()? == 1, "unsupported PSD version");
++    ensure!(r.take(6)? == [0; 6], "invalid PSD reserved header");
++    let channels = r.u16()? as usize;
++    let height = r.u32()?; let width = r.u32()?;
++    let depth = r.u16()?; let mode = r.u16()?;
++    ensure!((channels == 3 || channels == 4) && depth == 8 && mode == 3,
++            "PSD requires 8-bit RGB with three or four channels (got channels={channels}, depth={depth}, mode={mode})");
++    ensure!(width > 0 && height > 0 && width <= 30000 && height <= 30000, "invalid PSD dimensions");
++    let count = (width as usize).checked_mul(height as usize).context("PSD dimensions overflow")?;
++    ensure!(count <= 32 * 1024 * 1024, "PSD composite exceeds memory limit");
++    ensure!(r.section()?.is_empty(), "unexpected RGB PSD color-mode data");
++    let (icc, real_composite) = resources(r.section()?)?;
++    ensure!(real_composite != Some(false), "PSD saved without a real compatibility composite");
++    if real_composite.is_none() {
++        eprintln!("accord: warning: PSD lacks compatibility-composite validity metadata; using its saved composite");
++    }
++    let transparency = merged_transparency(r.section()?)?;
++    ensure!(!transparency || channels == 4, "PSD merged transparency requires four RGB channels");
++    if channels == 4 && !transparency {
++        eprintln!("accord: warning: PSD fourth RGB channel is auxiliary, not merged transparency; rendering opaque");
++    }
++    let compression = r.u16()?;
++    let planes = match compression {
++        0 => r.take(count * channels)?.to_vec(),
++        1 => {
++            let rows = height as usize * channels;
++            let lengths = (0..rows).map(|_| r.u16()).collect::<Result<Vec<_>>>()?;
++            let mut pixels = Vec::with_capacity(count * channels);
++            for length in lengths { pixels.extend(unpack_row(r.take(length as usize)?, width as usize)?); }
++            pixels
++        }
++        _ => bail!("unsupported PSD composite compression {compression}"),
++    };
++    let mut rgba = Vec::with_capacity(count * 4);
++    for i in 0..count {
++        rgba.extend_from_slice(&[planes[i], planes[count + i], planes[2 * count + i],
++                                if transparency { planes[3 * count + i] } else { 255 }]);
++    }
++    Ok((DynamicImage::ImageRgba8(RgbaImage::from_raw(width, height, rgba).context("invalid PSD pixels")?), icc))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    fn fixture(rle: bool, alpha: bool) -> Vec<u8> {
++        let mut b = b"8BPS\0\x01\0\0\0\0\0\0".to_vec();
++        b.extend_from_slice(&(if alpha {4u16} else {3u16}).to_be_bytes());
++        b.extend_from_slice(&1u32.to_be_bytes()); b.extend_from_slice(&2u32.to_be_bytes());
++        b.extend_from_slice(&8u16.to_be_bytes()); b.extend_from_slice(&3u16.to_be_bytes());
++        b.extend_from_slice(&0u32.to_be_bytes()); // color data
++        b.extend_from_slice(&16u32.to_be_bytes()); // resource: fake ICC bytes, odd length and padding
++        b.extend_from_slice(b"8BIM\x04\x0f\0\0\0\0\0\x03icc\0");
++        if alpha {
++            b.extend_from_slice(&20u32.to_be_bytes());
++            b.extend_from_slice(&0u32.to_be_bytes()); // no layer records
++            b.extend_from_slice(&0u32.to_be_bytes()); // no global mask
++            b.extend_from_slice(b"8BIMMtrn\0\0\0\0");
++        } else { b.extend_from_slice(&0u32.to_be_bytes()); }
++        b.extend_from_slice(&(rle as u16).to_be_bytes());
++        let planes: &[&[u8]] = if alpha { &[&[255,0], &[0,128], &[0,255], &[255,127]] }
++                              else { &[&[255,0], &[0,128], &[0,255]] };
++        if rle { for _ in planes { b.extend_from_slice(&3u16.to_be_bytes()); } }
++        for plane in planes { if rle { b.push(1); } b.extend_from_slice(plane); }
++        b
++    }
++    #[test]
++    fn raw_and_rle_rgb_alpha_and_profile() {
++        for rle in [false,true] { for alpha in [false,true] {
++            let (im, icc) = decode(&fixture(rle,alpha)).unwrap();
++            assert_eq!(im.to_rgba8().as_raw(), &[255,0,0,255,0,128,255,if alpha {127} else {255}]);
++            assert_eq!(icc, Some(b"icc".to_vec()));
++            let dir = tempfile::tempdir().unwrap();
++            let path = dir.path().join("source.png");
++            std::fs::write(&path, fixture(rle, alpha)).unwrap();
++            assert_eq!(crate::color::open(&path).unwrap().image.to_rgba8(), im.to_rgba8());
++        }}
++        assert_eq!(unpack_row(&[128,254,42],3).unwrap(), [42,42,42]);
++    }
++    #[test]
++    fn fourth_rgb_channel_without_transparency_marker_is_auxiliary() {
++        let mut bytes = fixture(false, true);
++        bytes[50..54].copy_from_slice(&0u32.to_be_bytes());
++        bytes.drain(54..74); // Remove Mtrn, retaining the fourth auxiliary plane.
++        let (image, _) = decode(&bytes).unwrap();
++        assert_eq!(image.to_rgba8().as_raw(), &[255,0,0,255,0,128,255,255]);
++    }
++    #[test]
++    fn negative_layer_count_marks_merged_alpha_and_header_mode_is_checked() {
++        let mut bytes = fixture(false, true);
++        let mut layers = 2u32.to_be_bytes().to_vec();
++        layers.extend_from_slice(&(-1i16).to_be_bytes());
++        layers.extend_from_slice(&0u32.to_be_bytes());
++        bytes[50..54].copy_from_slice(&(layers.len() as u32).to_be_bytes());
++        bytes.splice(54..74, layers);
++        assert_eq!(decode(&bytes).unwrap().0.to_rgba8().as_raw(), &[255,0,0,255,0,128,255,127]);
++        bytes[24..26].copy_from_slice(&4u16.to_be_bytes()); // CMYK is not RGBA.
++        assert!(decode(&bytes).unwrap_err().to_string().contains("8-bit RGB"));
++    }
++    #[test]
++    fn rejects_explicitly_missing_compatibility_composite() {
++        let mut bytes = fixture(false, false);
++        let mut payload = 1u32.to_be_bytes().to_vec();
++        payload.push(0); // hasRealMergedData=false
++        payload.extend_from_slice(&0u32.to_be_bytes()); // empty writer/reader Unicode names
++        payload.extend_from_slice(&0u32.to_be_bytes());
++        payload.extend_from_slice(&1u32.to_be_bytes());
++        let mut resource = b"8BIM\x04\x21\0\0".to_vec();
++        resource.extend_from_slice(&(payload.len() as u32).to_be_bytes());
++        resource.extend_from_slice(&payload);
++        resource.push(0); // even resource padding
++        bytes[30..34].copy_from_slice(&(16u32 + resource.len() as u32).to_be_bytes());
++        bytes.splice(50..50, resource);
++        assert!(decode(&bytes).unwrap_err().to_string().contains("compatibility composite"));
++    }
++    #[test]
++    fn rejects_truncation_bad_rle_and_unsupported_depth() {
++        let good = fixture(true,true);
++        for n in 0..good.len() { assert!(decode(&good[..n]).is_err(), "truncation {n}"); }
++        let mut bad=good.clone(); bad[22..24].copy_from_slice(&16u16.to_be_bytes());
++        assert!(decode(&bad).unwrap_err().to_string().contains("8-bit RGB"));
++        assert!(unpack_row(&[254,42],2).is_err());
++        assert!(unpack_row(&[1,42],2).is_err());
++    }
++
++    // Made with ImageMagick 6.9.12-98 from two 4x3 layers of ours with a saved
++    // composite (red background, one green pixel at 1,1). Command: convert
++    // composite.png background.png top.png -colorspace sRGB -type TrueColorAlpha
++    // -depth 8 layered.psd. The first input is the compatibility composite.
++    #[test]
++    fn imagemagick_layered_compatibility_composite() {
++        let hex = "3842505300010000000000000004000000030000000400080003000000000000000000000106000000fefffe00000000000000000000000300000004000400000000000d00010000000d00020000000dffff0000000d3842494d6e6f726dff0001000000000c0000000000000000024c310000000000000000000000000300000004000400000000000d00010000001100020000000dffff000000113842494d6e6f726dff0001000000000c0000000000000000024c32000002789cfbff1f01004dbe0bf50002789c6360400000000c00010002789c6360400000000c00010002789cfbff1f01004dbe0bf50002789c6360400000000c00010002789c63600082ff0c600000070501000002789c6360400000000c00010002789c63600082ff0c60000007050100000000000001000300070003000300070003000300030003000300030003fdff8000ff0200ffff80fdff80fd0080000002ff000080fd0080fd0080fd0080fd0080fdff80fdff80fdff80";
++        let bytes: Vec<u8> = hex.as_bytes().chunks_exact(2).map(|b|
++            u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap()).collect();
++        let (image, _) = decode(&bytes).unwrap();
++        let image = image.to_rgba8();
++        // Also exercise an alignment-padding variant of the open-tool fixture.
++        let length = u32::from_be_bytes(bytes[34..38].try_into().unwrap()) as usize;
++        let mut padded = bytes.clone();
++        padded.splice(38 + length..38 + length, [0, 0]);
++        padded[34..38].copy_from_slice(&((length + 2) as u32).to_be_bytes());
++        assert_eq!(decode(&padded).unwrap().0.to_rgba8(), image);
++        assert_eq!(image.dimensions(), (4, 3));
++        for (x,y,pixel) in image.enumerate_pixels() {
++            assert_eq!(pixel.0, if (x,y)==(1,1) {[0,255,0,255]} else {[255,0,0,255]});
++        }
++    }
++
++    #[test]
++    fn layer_tagged_blocks_accept_only_alignment_padding() {
++        let mut layers = vec![0; 8];
++        layers.extend_from_slice(b"8BIMMtrn\0\0\0\0");
++        for count in 1..=3 {
++            let mut padded = layers.clone(); padded.resize(padded.len()+count, 0);
++            assert!(merged_transparency(&padded).unwrap());
++        }
++        layers.extend_from_slice(&[0, 1]);
++        assert!(merged_transparency(&layers).is_err());
++    }
++}
+diff --git a/src/stickers.rs b/src/stickers.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3007431c1668c22d977b48439e6ef682fa0ac88
+--- /dev/null
++++ b/src/stickers.rs
+@@ -0,0 +1,379 @@
++use crate::{
++    assemble::{Document, Facet},
++    car, catalog,
++    compiler::Options,
++};
++use anyhow::{bail, ensure, Context, Result};
++use indexmap::IndexMap;
++use serde_json::Value;
++use std::{
++    collections::HashSet,
++    fs,
++    path::{Component, Path, PathBuf},
++};
++
++fn json(path: &Path) -> Result<Value> {
++    let bytes = fs::read(path)?;
++    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
++    serde_json::from_slice(bytes).with_context(|| path.display().to_string())
++}
++
++fn child(root: &Path, name: &str) -> Result<PathBuf> {
++    ensure!(
++        !name.is_empty()
++            && Path::new(name).components().count() == 1
++            && matches!(
++                Path::new(name).components().next(),
++                Some(Component::Normal(_))
++            ),
++        "sticker filename must be one relative component: {name}"
++    );
++    Ok(root.join(name))
++}
++
++fn scan(root: &Path, packs: &mut Vec<PathBuf>, icons: &mut Vec<PathBuf>) -> Result<()> {
++    if !root.is_dir() {
++        return Ok(());
++    }
++    let mut paths: Vec<_> = fs::read_dir(root)?
++        .map(|x| x.map(|x| x.path()))
++        .collect::<std::io::Result<_>>()?;
++    paths.sort();
++    for path in paths {
++        if !path.is_dir() {
++            continue;
++        }
++        match path.extension().and_then(|s| s.to_str()).unwrap_or("") {
++            "stickerpack" => packs.push(path),
++            "stickersiconset" => icons.push(path),
++            "" => scan(&path, packs, icons)?,
++            _ => {}
++        }
++    }
++    Ok(())
++}
++
++fn pack(path: &Path, out: &Path, opts: &Options, doc: &mut Document) -> Result<()> {
++    let contents = json(&path.join("Contents.json"))?;
++    let entries = contents["stickers"]
++        .as_array()
++        .context("sticker pack has no stickers array")?;
++    ensure!(
++        !entries.is_empty(),
++        "sticker pack contains no stickers: {}",
++        path.display()
++    );
++    let layout = match contents["properties"]["grid-size"]
++        .as_str()
++        .unwrap_or("regular")
++    {
++        "small" => "MSStickerSizeClassSmall",
++        "regular" => "MSStickerSizeClassRegular",
++        "large" => "MSStickerSizeClassLarge",
++        other => bail!("unsupported sticker grid size: {other}"),
++    };
++    let prefix = opts
++        .sticker_pack_identifier_prefix
++        .as_deref()
++        .context("sticker content requires --sticker-pack-identifier-prefix")?;
++    ensure!(!prefix.is_empty(), "empty sticker pack identifier prefix");
++    let name = path
++        .file_stem()
++        .context("sticker pack has no name")?
++        .to_string_lossy();
++    let dirname = path
++        .file_name()
++        .context("sticker pack has no directory name")?;
++    let dest = out.join(dirname);
++    let mut seen = HashSet::new();
++    let mut validated = Vec::new();
++    for entry in entries {
++        let folder = child(
++            path,
++            entry["filename"]
++                .as_str()
++                .context("sticker entry has no filename")?,
++        )?;
++        ensure!(
++            folder.extension().is_some_and(|x| x == "sticker"),
++            "unsupported sticker directory: {}",
++            folder.display()
++        );
++        let v = json(&folder.join("Contents.json"))?;
++        let props = &v["properties"];
++        let source = child(
++            &folder,
++            props["filename"]
++                .as_str()
++                .context("sticker properties have no filename")?,
++        )?;
++        ensure!(
++            source.is_file(),
++            "missing sticker media: {}",
++            source.display()
++        );
++        let ext = source
++            .extension()
++            .and_then(|x| x.to_str())
++            .context("sticker media has no extension")?;
++        ensure!(
++            ["png", "apng", "gif", "jpg", "jpeg"].contains(&ext.to_ascii_lowercase().as_str()),
++            "unsupported sticker media extension: {ext}"
++        );
++        let filename = format!("{}.{}", folder.file_stem().unwrap().to_string_lossy(), ext);
++        ensure!(
++            seen.insert(filename.clone()),
++            "duplicate sticker output: {filename}"
++        );
++        let mut item = plist::Dictionary::new();
++        item.insert("IMStickerIdentifier".into(), filename.clone().into());
++        if let Some(label) = props.get("accessibility-label") {
++            item.insert(
++                "IMStickerAccessibilityLabel".into(),
++                label
++                    .as_str()
++                    .context("sticker accessibility label is not a string")?
++                    .into(),
++            );
++        }
++        validated.push((source, filename, plist::Value::Dictionary(item)));
++    }
++    if dest.exists() {
++        fs::remove_dir_all(&dest)?;
++    }
++    fs::create_dir_all(&dest)?;
++    let mut stickers = Vec::new();
++    for (source, filename, entry) in validated {
++        let target = dest.join(filename);
++        fs::copy(source, &target)?;
++        doc.files.push(target);
++        stickers.push(entry);
++    }
++    let identifier: String = name
++        .chars()
++        .map(|c| {
++            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
++                c
++            } else {
++                '-'
++            }
++        })
++        .collect();
++    let mut info = plist::Dictionary::new();
++    for (key, value) in [
++        ("CFBundleName", name.as_ref()),
++        ("CFBundleIdentifier", &format!("{prefix}{identifier}")),
++        ("CFBundleShortVersionString", "1.0"),
++        ("CFBundleVersion", "1"),
++        ("CFBundlePackageType", "BUNDL"),
++        ("IMStickerPackLayout", layout),
++    ] {
++        info.insert(key.into(), value.into());
++    }
++    info.insert("IMStickers".into(), plist::Value::Array(stickers));
++    let info_path = dest.join("Info.plist");
++    plist::Value::Dictionary(info).to_file_binary(&info_path)?;
++    doc.files.push(info_path);
++    doc.plist.insert(
++        "IMStickerPackPath".into(),
++        dirname.to_string_lossy().into_owned().into(),
++    );
++    doc.plist
++        .insert("LSApplicationIsStickerProvider".into(), true.into());
++    Ok(())
++}
++
++fn icons(
++    path: &Path,
++    out: &Path,
++    opts: &Options,
++    ids: &mut IndexMap<String, u16>,
++    doc: &mut Document,
++) -> Result<()> {
++    let v = json(&path.join("Contents.json"))?;
++    let entries = v["images"]
++        .as_array()
++        .context("sticker icon set has no images array")?;
++    let name = path.file_stem().unwrap().to_string_lossy().into_owned();
++    let mut icon_names = Vec::<plist::Value>::new();
++    let mut seen = HashSet::new();
++    for entry in entries {
++        let Some(filename) = entry["filename"].as_str() else {
++            continue;
++        };
++        let source = child(path, filename)?;
++        let size = entry["size"].as_str().context("sticker icon has no size")?;
++        let (pw, ph) = size.split_once('x').context("invalid sticker icon size")?;
++        let (pw, ph): (u32, u32) = (pw.parse()?, ph.parse()?);
++        let scale: u16 = entry["scale"]
++            .as_str()
++            .context("sticker icon has no scale")?
++            .strip_suffix('x')
++            .context("invalid sticker icon scale")?
++            .parse()?;
++        ensure!(
++            pw > 0 && ph > 0 && (1..=3).contains(&scale),
++            "invalid sticker icon dimensions"
++        );
++        let (w, h) = crate::color::dimensions(&source)?;
++        ensure!(
++            w == pw * u32::from(scale) && h == ph * u32::from(scale),
++            "sticker icon pixel dimensions do not match size/scale: {}",
++            source.display()
++        );
++        let idiom = entry["idiom"]
++            .as_str()
++            .context("sticker icon has no idiom")?;
++        if ((pw, ph) == (29, 29) && ["iphone", "ipad"].contains(&idiom))
++            || ((pw, ph) == (1024, 1024) && idiom == "ios-marketing")
++        {
++            continue;
++        }
++        if idiom == "ios-marketing" {
++            let img = catalog::load_image_as_bgra(&source, false)?;
++            let ident = match ids.get(&name) {
++                Some(_) => bail!("duplicate sticker icon facet: {name}"),
++                None => {
++                    let mut id = crate::name_hash::hash_name(&name);
++                    ensure!(ids.len() < 65536, "asset identifier space exhausted");
++                    while ids.values().any(|v| *v == id) {
++                        id = id.wrapping_add(1);
++                    }
++                    ids.insert(name.clone(), id);
++                    id
++                }
++            };
++            doc.renditions.push(car::Rendition {
++                name: filename.into(),
++                identifier: ident,
++                element: car::ELEMENT_UNIVERSAL,
++                part: car::PART_REGULAR,
++                scale,
++                idiom: 6,
++                width: w,
++                height: h,
++                colorspace_id: car::colorspace_for_pixel_format(&img.pixel_format),
++                pixel_data: img.pixel_data,
++                pixel_format: img.pixel_format,
++                wide_gamut: img.wide_gamut,
++                source_opaque: img.opaque,
++                layout: car::LAYOUT_ONE_PART_SCALE,
++                template_rendering_intent: 0,
++                min_deploy: opts.min_deploy.clone(),
++                platform: opts.platform.clone(),
++                ..car::Rendition::default()
++            });
++            doc.facets.push(Facet {
++                name: name.clone(),
++                element: car::ELEMENT_UNIVERSAL,
++                part: Some(car::PART_REGULAR),
++                identifier: ident,
++            });
++        } else {
++            ensure!(
++                ["iphone", "ipad", "universal"].contains(&idiom),
++                "unsupported sticker icon idiom: {idiom}"
++            );
++            if !opts.target_devices.is_empty()
++                && idiom != "universal"
++                && !opts.target_devices.iter().any(|x| x == idiom)
++            {
++                continue;
++            }
++            let base = format!("{name}{size}");
++            let target = out.join(format!("{base}@{scale}x.png"));
++            ensure!(
++                seen.insert(target.clone()),
++                "duplicate sticker icon output: {}",
++                target.display()
++            );
++            ensure!(
++                source
++                    .extension()
++                    .is_some_and(|x| x.eq_ignore_ascii_case("png")),
++                "sticker loose icons must be PNG"
++            );
++            fs::copy(source, &target)?;
++            doc.files.push(target);
++            let value = plist::Value::String(base);
++            if !icon_names.contains(&value) {
++                icon_names.push(value);
++            }
++        }
++    }
++    ensure!(
++        !doc.renditions.is_empty() && !icon_names.is_empty(),
++        "sticker icon set needs marketing and device images"
++    );
++    let mut primary = plist::Dictionary::new();
++    primary.insert("CFBundleIconFiles".into(), plist::Value::Array(icon_names));
++    let mut icons = plist::Dictionary::new();
++    icons.insert(
++        "CFBundlePrimaryIcon".into(),
++        plist::Value::Dictionary(primary),
++    );
++    doc.plist
++        .insert("CFBundleIcons".into(), plist::Value::Dictionary(icons));
++    doc.plist
++        .insert("MSMessagesExtensionStoreIconName".into(), name.into());
++    Ok(())
++}
++
++pub fn compile(
++    documents: &[PathBuf],
++    out: &Path,
++    opts: &Options,
++    ids: &mut IndexMap<String, u16>,
++) -> Result<Document> {
++    let mut doc = Document::default();
++    if !opts.include_sticker_content {
++        return Ok(doc);
++    }
++    ensure!(
++        car::is_idiom_platform(&opts.platform) && opts.platform != "macosx",
++        "sticker content requires an iOS-family platform"
++    );
++    ensure!(
++        opts.stickers_icon_role.as_deref().unwrap_or("extension") == "extension",
++        "only the extension sticker icon role is supported"
++    );
++    let (mut packs, mut icon_sets) = (Vec::new(), Vec::new());
++    for root in documents {
++        scan(root, &mut packs, &mut icon_sets)?;
++    }
++    ensure!(
++        packs.len() <= 1,
++        "multiple sticker packs in one extension are unsupported"
++    );
++    if let Some(path) = packs.first() {
++        pack(path, out, opts, &mut doc)?;
++    }
++    let selected: Vec<_> = icon_sets
++        .iter()
++        .filter(|p| p.file_stem().and_then(|x| x.to_str()) == opts.app_icon.as_deref())
++        .collect();
++    ensure!(selected.len() <= 1, "duplicate selected sticker icon sets");
++    if let Some(path) = selected.first() {
++        icons(path, out, opts, ids, &mut doc)?;
++    }
++    ensure!(
++        icon_sets.is_empty() || !selected.is_empty(),
++        "sticker icon set requires a matching --app-icon"
++    );
++    Ok(doc)
++}
++
++#[cfg(test)]
++mod bom_metadata_tests {
++    #[test]
++    fn leading_bom_is_ignored_in_sticker_metadata() {
++        let root = tempfile::tempdir().unwrap();
++        for name in ["root", "pack", "media"] {
++            let path = root.path().join(name);
++            std::fs::write(&path, "\u{feff}{\"info\":{\"version\":1},\"caption\":\"\u{feff}keep\"}").unwrap();
++            let value = super::json(&path).unwrap();
++            assert_eq!(value["info"]["version"], 1);
++            assert_eq!(value["caption"], "\u{feff}keep");
++        }
++    }
++}
+diff --git a/src/symbolset.rs b/src/symbolset.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cda883ee77aa44e8cccc2cdf9fbda49875878f86
+--- /dev/null
++++ b/src/symbolset.rs
+@@ -0,0 +1,1072 @@
++//! Custom symbols (`.symbolset`): the template SVG that SF Symbols exports, taken apart into one
++//! vector glyph for each weight and size it draws.
++//!
++//! What a catalog holds for a symbol was learned from what Apple's compiler writes (CoreThemeDefinition
++//! of iOS 26.5) on symbol sets drawn for that purpose: one `SVG ` rendition of Part 59 for each
++//! variant, keyed by GlyphWeight and GlyphSize, 100 units of the template to 17 points, moved so
++//! that its box begins at zero, beside its distances to the baseline, the cap line and the margins
++//! (TLV 1018) and its rendering modes (TLV 1019).
++
++use anyhow::{anyhow, bail, Result};
++use resvg::usvg::roxmltree::{Document, Node, ParsingOptions};
++use std::collections::BTreeMap;
++use std::fmt::Write as _;
++
++/// The size a symbol is stored at, and the em of the template it is drawn in.
++const POINT_SIZE: u32 = 17;
++const UNIT: f64 = POINT_SIZE as f64 / 100.0;
++/// The distance actool writes above and below every glyph, and at the sides of one without margins.
++const DEFAULT_MARGIN: f32 = 1.162_109_4;
++/// The point sizes Apple's compiler also draws a small picture for, one at each screen scale.
++const PICTURE_SIZES: [u32; 3] = [15, POINT_SIZE, 20];
++const WEIGHTS: [&str; 9] =
++    ["Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold", "Bold", "Heavy", "Black"];
++const SIZES: [&str; 3] = ["S", "M", "L"];
++/// The three drawings between which every other weight and size is interpolated.
++const MASTERS: [&str; 3] = ["Ultralight-S", "Regular-S", "Black-S"];
++/// The only class of the template that says how its picture looks in an editor.
++const PREVIEW_CLASS: &str = "SFSymbolsPreviewWireframe";
++
++/// One weight and size of a symbol, as it is stored.
++#[derive(Debug, Clone, PartialEq)]
++pub struct Glyph {
++    /// Key attributes 26 (1 Ultralight to 9 Black) and 27 (1 small, 2 medium, 3 large).
++    pub weight: u16,
++    pub size: u16,
++    pub svg: String,
++    /// The box of `svg` in points, before its numbers are rounded for the text.
++    pub box_size: (f64, f64),
++    /// From the lower edge of the glyph's box to the baseline, positive below it.
++    pub baseline_offset: f32,
++    pub cap_height: f32,
++    /// Left, top, right, bottom.
++    pub margins: [f32; 4],
++    pub template_version: f32,
++    /// The runtime may interpolate other weights and sizes from the three masters.
++    pub interpolates: bool,
++    /// 1: it has multicolor layers, 2: hierarchical ones.
++    pub color_modes: u32,
++}
++
++impl Glyph {
++    /// The variant actool lists the point sizes of the image scales for.
++    pub fn is_default(&self) -> bool {
++        (self.weight, self.size) == (4, 2)
++    }
++}
++
++/// The Regular-M glyph as a picture for one of `PICTURE_SIZES` (Dimension2 is its place there).
++pub struct Picture {
++    pub dim2: u16,
++    pub scale: u16,
++    pub width: u32,
++    pub height: u32,
++    /// Premultiplied BGRA.
++    pub pixels: Vec<u8>,
++}
++
++/// The small pictures of a glyph. The runtime takes one, and not the glyph, where a symbol has the
++/// size and scale nobody chose; it is also the only place where the runtime shows a `rect`, `circle`
++/// or `ellipse`.
++///
++/// Apple's drawing takes the attributes of a node before its `style`, which holds the numbers of the
++/// template, and knows no `visibility`. One with a gradient has no pictures here: only Apple's knows what to draw then.
++pub fn pictures(glyph: &Glyph) -> Result<Vec<Picture>> {
++    let mut out = vec![];
++    if glyph.svg.contains("url(") {
++        return Ok(out);
++    }
++    let mut svg = String::new();
++    for (i, part) in glyph.svg.split(" style=\"").enumerate() {
++        svg += if i == 0 { part } else { part.split_once('"').map_or("", |(_, rest)| rest) };
++    }
++    let svg = svg.replace(" visibility=\"hidden\"", "");
++    for (dim2, points) in PICTURE_SIZES.into_iter().enumerate() {
++        for scale in 1..=3 {
++            // The order of these operations decides whether 12 points become 12 or 13 pixels.
++            let zoom = (points * scale) as f64 / POINT_SIZE as f64;
++            let (width, height) = ((glyph.box_size.0 * zoom).ceil() as u32, (glyph.box_size.1 * zoom).ceil() as u32);
++            let pixels = crate::svg_raster::rasterize_svg_zoomed(svg.as_bytes(), width, height, zoom)?;
++            out.push(Picture { dim2: dim2 as u16, scale: scale as u16, width, height, pixels });
++        }
++    }
++    Ok(out)
++}
++
++type Matrix = [f64; 6];
++const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
++
++/// `a` after `b`, as SVG nests them.
++fn multiply(a: Matrix, b: Matrix) -> Matrix {
++    [
++        a[0] * b[0] + a[2] * b[1],
++        a[1] * b[0] + a[3] * b[1],
++        a[0] * b[2] + a[2] * b[3],
++        a[1] * b[2] + a[3] * b[3],
++        a[0] * b[4] + a[2] * b[5] + a[4],
++        a[1] * b[4] + a[3] * b[5] + a[5],
++    ]
++}
++
++fn apply(m: Matrix, x: f64, y: f64) -> (f64, f64) {
++    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
++}
++
++#[derive(Debug, Clone, Copy)]
++struct Bounds {
++    left: f64,
++    top: f64,
++    right: f64,
++    bottom: f64,
++}
++
++impl Bounds {
++    const EMPTY: Self =
++        Self { left: f64::MAX, top: f64::MAX, right: f64::MIN, bottom: f64::MIN };
++
++    fn add(&mut self, x: f64, y: f64) {
++        self.left = self.left.min(x);
++        self.right = self.right.max(x);
++        self.top = self.top.min(y);
++        self.bottom = self.bottom.max(y);
++    }
++
++    fn is_empty(&self) -> bool {
++        self.left > self.right
++    }
++
++    /// The box around it after `m`; actool transforms boxes, not outlines.
++    fn transformed(&self, m: Matrix) -> Self {
++        let mut out = Self::EMPTY;
++        for (x, y) in [
++            (self.left, self.top),
++            (self.right, self.top),
++            (self.left, self.bottom),
++            (self.right, self.bottom),
++        ] {
++            let (x, y) = apply(m, x, y);
++            out.add(x, y);
++        }
++        out
++    }
++
++    fn union(&mut self, other: Self) {
++        if !other.is_empty() {
++            self.add(other.left, other.top);
++            self.add(other.right, other.bottom);
++        }
++    }
++}
++
++/// Numbers and letters of an SVG list or path.
++struct Scanner<'a> {
++    text: &'a [u8],
++    at: usize,
++}
++
++impl<'a> Scanner<'a> {
++    fn new(text: &'a str) -> Self {
++        Self { text: text.as_bytes(), at: 0 }
++    }
++
++    fn skip(&mut self) {
++        while self.text.get(self.at).is_some_and(|c| c.is_ascii_whitespace() || *c == b',') {
++            self.at += 1;
++        }
++    }
++
++    fn peek(&mut self) -> Option<u8> {
++        self.skip();
++        self.text.get(self.at).copied()
++    }
++
++    fn number(&mut self) -> Option<f64> {
++        self.skip();
++        let start = self.at;
++        let mut at = self.at;
++        let digits = |at: &mut usize| {
++            let from = *at;
++            while self.text.get(*at).is_some_and(u8::is_ascii_digit) {
++                *at += 1;
++            }
++            *at > from
++        };
++        if matches!(self.text.get(at), Some(b'+' | b'-')) {
++            at += 1;
++        }
++        let mut any = digits(&mut at);
++        if self.text.get(at) == Some(&b'.') {
++            at += 1;
++            any |= digits(&mut at);
++        }
++        if !any {
++            return None;
++        }
++        if matches!(self.text.get(at), Some(b'e' | b'E')) {
++            let mut exponent = at + 1;
++            if matches!(self.text.get(exponent), Some(b'+' | b'-')) {
++                exponent += 1;
++            }
++            if digits(&mut exponent) {
++                at = exponent;
++            }
++        }
++        self.at = at;
++        std::str::from_utf8(&self.text[start..at]).ok()?.parse().ok().filter(|v: &f64| v.is_finite())
++    }
++
++    /// The flags of an arc may stand without anything between them.
++    fn flag(&mut self) -> Option<f64> {
++        let c = self.peek()?;
++        self.at += 1;
++        match c {
++            b'0' => Some(0.0),
++            b'1' => Some(1.0),
++            _ => None,
++        }
++    }
++}
++
++/// Six significant digits, as actool writes them.
++fn number(value: f64) -> String {
++    if value == 0.0 || !value.is_finite() {
++        return "0".into();
++    }
++    let exponent = format!("{value:.5e}")
++        .rsplit_once('e')
++        .and_then(|(_, e)| e.parse::<i32>().ok())
++        .unwrap_or(0);
++    let decimals = (5 - exponent).clamp(0, 12) as usize;
++    let text = format!("{value:.decimals$}");
++    if !text.contains('.') {
++        return text;
++    }
++    match text.trim_end_matches('0').trim_end_matches('.') {
++        "-0" | "" => "0".into(),
++        short => short.into(),
++    }
++}
++
++fn numbers(text: &str) -> Option<Vec<f64>> {
++    let mut scanner = Scanner::new(text);
++    let mut out = vec![];
++    while scanner.peek().is_some() {
++        out.push(scanner.number()?);
++    }
++    Some(out)
++}
++
++fn parse_transform(text: &str) -> Option<Matrix> {
++    let mut m = IDENTITY;
++    let mut rest = text.trim_matches(|c: char| c.is_whitespace() || c == ',');
++    while !rest.is_empty() {
++        let (name, tail) = rest.split_once('(')?;
++        let (values, tail) = tail.split_once(')')?;
++        let v = numbers(values)?;
++        let step = match (name.trim(), v.as_slice()) {
++            ("matrix", &[a, b, c, d, e, f]) => [a, b, c, d, e, f],
++            ("translate", &[x]) => [1.0, 0.0, 0.0, 1.0, x, 0.0],
++            ("translate", &[x, y]) => [1.0, 0.0, 0.0, 1.0, x, y],
++            ("scale", &[s]) => [s, 0.0, 0.0, s, 0.0, 0.0],
++            ("scale", &[x, y]) => [x, 0.0, 0.0, y, 0.0, 0.0],
++            ("rotate", &[angle]) => rotation(angle),
++            ("rotate", &[angle, x, y]) => multiply(
++                multiply([1.0, 0.0, 0.0, 1.0, x, y], rotation(angle)),
++                [1.0, 0.0, 0.0, 1.0, -x, -y],
++            ),
++            ("skewX", &[angle]) => [1.0, 0.0, angle.to_radians().tan(), 1.0, 0.0, 0.0],
++            ("skewY", &[angle]) => [1.0, angle.to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
++            _ => return None,
++        };
++        m = multiply(m, step);
++        rest = tail.trim_matches(|c: char| c.is_whitespace() || c == ',');
++    }
++    Some(m)
++}
++
++fn rotation(degrees: f64) -> Matrix {
++    let (sin, cos) = degrees.to_radians().sin_cos();
++    [cos, sin, -sin, cos, 0.0, 0.0]
++}
++
++/// The transforms of a node and of everything around it.
++fn absolute(node: Node) -> Result<Matrix> {
++    let mut chain: Vec<_> = node.ancestors().filter_map(|n| n.attribute("transform")).collect();
++    chain.reverse();
++    chain.into_iter().try_fold(IDENTITY, |m, text| {
++        parse_transform(text).map(|t| multiply(m, t)).ok_or_else(|| anyhow!("cannot read transform=\"{text}\""))
++    })
++}
++
++/// A path as actool writes it (the same commands, the shortest separators), with the box around
++/// all its points, control points too.
++fn path(data: &str) -> Option<(String, Bounds)> {
++    let mut scanner = Scanner::new(data);
++    let mut out = String::new();
++    let mut bounds = Bounds::EMPTY;
++    let (mut x, mut y, mut start) = (0.0, 0.0, (0.0, 0.0));
++    let mut last_cubic: Option<(f64, f64)> = None;
++    let mut last_quad: Option<(f64, f64)> = None;
++    let mut command = 0u8;
++    while let Some(next) = scanner.peek() {
++        let mut written = false;
++        if next.is_ascii_alphabetic() {
++            command = next;
++            scanner.at += 1;
++            out.push(command as char);
++            written = true;
++            if command.eq_ignore_ascii_case(&b'z') {
++                (x, y) = start;
++                (last_cubic, last_quad) = (None, None);
++                command = 0;
++                continue;
++            }
++        }
++        let count = match command.to_ascii_uppercase() {
++            b'M' | b'L' | b'T' => 2,
++            b'H' | b'V' => 1,
++            b'S' | b'Q' => 4,
++            b'C' => 6,
++            b'A' => 7,
++            _ => return None,
++        };
++        let mut v = [0.0; 7];
++        for (i, slot) in v.iter_mut().enumerate().take(count) {
++            *slot = if count == 7 && (i == 3 || i == 4) { scanner.flag()? } else { scanner.number()? };
++            let text = number(*slot);
++            if !(written || text.starts_with('-')) {
++                out.push(' ');
++            }
++            out.push_str(&text);
++            written = false;
++        }
++        let relative = command.is_ascii_lowercase();
++        let (ox, oy) = if relative { (x, y) } else { (0.0, 0.0) };
++        let point = |i: usize| (v[i] + ox, v[i + 1] + oy);
++        let (px, py) = (x, y);
++        let (mut cubic, mut quad) = (None, None);
++        match command.to_ascii_uppercase() {
++            b'M' => {
++                (x, y) = point(0);
++                start = (x, y);
++                command = if relative { b'l' } else { b'L' };
++            }
++            b'L' => (x, y) = point(0),
++            b'H' => x = v[0] + ox,
++            b'V' => y = v[0] + oy,
++            b'C' => {
++                let (a, b) = (point(0), point(2));
++                bounds.add(a.0, a.1);
++                bounds.add(b.0, b.1);
++                cubic = Some(b);
++                (x, y) = point(4);
++            }
++            b'S' => {
++                let a = last_cubic.map_or((px, py), |c| (2.0 * px - c.0, 2.0 * py - c.1));
++                let b = point(0);
++                bounds.add(a.0, a.1);
++                bounds.add(b.0, b.1);
++                cubic = Some(b);
++                (x, y) = point(2);
++            }
++            b'Q' => {
++                let a = point(0);
++                bounds.add(a.0, a.1);
++                quad = Some(a);
++                (x, y) = point(2);
++            }
++            b'T' => {
++                let a = last_quad.map_or((px, py), |c| (2.0 * px - c.0, 2.0 * py - c.1));
++                bounds.add(a.0, a.1);
++                quad = Some(a);
++                (x, y) = point(0);
++            }
++            _ => {
++                (x, y) = point(5);
++                arc_points(&mut bounds, (px, py), (v[0], v[1], v[2]), v[3] != 0.0, v[4] != 0.0, (x, y));
++            }
++        }
++        bounds.add(x, y);
++        (last_cubic, last_quad) = (cubic, quad);
++    }
++    Some((out, bounds))
++}
++
++/// The points of an arc drawn as curves of at most a quarter turn each (SVG 1.1, F.6.5).
++fn arc_points(
++    bounds: &mut Bounds,
++    from: (f64, f64),
++    (rx, ry, turn): (f64, f64, f64),
++    large: bool,
++    sweep: bool,
++    to: (f64, f64),
++) {
++    let (mut rx, mut ry) = (rx.abs(), ry.abs());
++    if rx == 0.0 || ry == 0.0 || from == to {
++        return;
++    }
++    let (sin, cos) = turn.to_radians().sin_cos();
++    let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
++    let (ux, uy) = (cos * dx + sin * dy, -sin * dx + cos * dy);
++    let excess = (ux / rx).powi(2) + (uy / ry).powi(2);
++    if excess > 1.0 {
++        rx *= excess.sqrt();
++        ry *= excess.sqrt();
++    }
++    let (a, b) = ((rx * uy).powi(2), (ry * ux).powi(2));
++    let mut factor = (((rx * ry).powi(2) - a - b) / (a + b)).max(0.0).sqrt();
++    if large == sweep {
++        factor = -factor;
++    }
++    let (cx, cy) = (factor * rx * uy / ry, -factor * ry * ux / rx);
++    let begin = ((uy - cy) / ry).atan2((ux - cx) / rx);
++    let end = ((-uy - cy) / ry).atan2((-ux - cx) / rx);
++    let mut sweep_angle = end - begin;
++    if sweep && sweep_angle < 0.0 {
++        sweep_angle += std::f64::consts::TAU;
++    } else if !sweep && sweep_angle > 0.0 {
++        sweep_angle -= std::f64::consts::TAU;
++    }
++    let steps = (sweep_angle.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0);
++    let step = sweep_angle / steps;
++    let handle = 4.0 / 3.0 * (step / 4.0).tan();
++    let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
++    let mut put = |x: f64, y: f64| {
++        let (x, y) = (cx + rx * x, cy + ry * y);
++        bounds.add(cos * x - sin * y + middle.0, sin * x + cos * y + middle.1);
++    };
++    for i in 0..steps as usize {
++        let (a, b) = (begin + step * i as f64, begin + step * (i + 1) as f64);
++        put(a.cos(), a.sin());
++        put(a.cos() - handle * a.sin(), a.sin() + handle * a.cos());
++        put(b.cos() + handle * b.sin(), b.sin() - handle * b.cos());
++        put(b.cos(), b.sin());
++    }
++}
++
++/// The rules of the template's `<style>` for plain class names. actool drops a rule whose name
++/// holds an escape, which are the previews of the colored layers.
++fn style_rules(document: &Document) -> BTreeMap<String, BTreeMap<String, String>> {
++    let mut rules: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
++    let text: String = document
++        .descendants()
++        .filter(|n| n.has_tag_name("style") || n.tag_name().name() == "style")
++        .filter_map(|n| n.text())
++        .collect();
++    let mut text = text;
++    while let Some(from) = text.find("/*") {
++        let to = text[from..].find("*/").map_or(text.len(), |n| from + n + 2);
++        text.replace_range(from..to, " ");
++    }
++    for rule in text.split('}') {
++        let Some((selectors, body)) = rule.split_once('{') else { continue };
++        for selector in selectors.split(',') {
++            let Some(name) = selector.trim().strip_prefix('.') else { continue };
++            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
++                continue;
++            }
++            rules.entry(name.to_string()).or_default().extend(declarations(body));
++        }
++    }
++    rules
++}
++
++fn declarations(body: &str) -> impl Iterator<Item = (String, String)> + '_ {
++    body.split(';')
++        .filter_map(|d| d.split_once(':'))
++        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
++        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
++}
++
++/// What a drawn node may say about its look, beside its outline.
++fn is_look(name: &str) -> bool {
++    matches!(
++        name,
++        "clip-path" | "clip-rule" | "color" | "display" | "fill" | "fill-opacity" | "fill-rule" | "mask" | "opacity"
++            | "stroke" | "stroke-dasharray" | "stroke-dashoffset" | "stroke-linecap" | "stroke-linejoin"
++            | "stroke-miterlimit" | "stroke-opacity" | "stroke-width" | "visibility"
++    )
++}
++
++fn escape(text: &str) -> String {
++    text.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
++}
++
++/// The line around a node: its color and width come from the nodes around it, unless it has its own.
++#[derive(Clone, Default)]
++struct Stroke {
++    color: Option<String>,
++    width: Option<f64>,
++}
++
++impl Stroke {
++    fn within(&self, attributes: &BTreeMap<String, String>) -> Self {
++        let width = attributes.get("stroke-width").and_then(|w| Scanner::new(w).number());
++        Self { color: attributes.get("stroke").cloned().or_else(|| self.color.clone()), width: width.or(self.width) }
++    }
++
++    fn half(&self) -> f64 {
++        match &self.color {
++            Some(color) if color != "none" => self.width.unwrap_or(1.0) / 2.0,
++            _ => 0.0,
++        }
++    }
++}
++
++/// Writes the nodes of one glyph and measures them.
++struct Writer<'a, 'input> {
++    document: &'a Document<'input>,
++    rules: BTreeMap<String, BTreeMap<String, String>>,
++    out: String,
++    bounds: Bounds,
++    classes: Vec<String>,
++    used: bool,
++}
++
++impl<'a, 'input: 'a> Writer<'a, 'input> {
++    fn attributes(&mut self, node: Node<'a, 'input>) -> BTreeMap<String, String> {
++        let mut out = BTreeMap::new();
++        for a in node.attributes().filter(|a| a.namespace().is_none() && is_look(a.name())) {
++            out.insert(a.name().to_string(), a.value().trim().to_string());
++        }
++        if let Some(classes) = node.attribute("class") {
++            let mut kept = vec![];
++            for class in classes.split_ascii_whitespace() {
++                if let Some(rule) = self.rules.get(class) {
++                    out.extend(rule.iter().filter(|(k, _)| is_look(k)).map(|(k, v)| (k.clone(), v.clone())));
++                }
++                if class != PREVIEW_CLASS {
++                    kept.push(class);
++                    if !self.classes.iter().any(|c| c == class) {
++                        self.classes.push(class.to_string());
++                    }
++                }
++            }
++            if !kept.is_empty() {
++                out.insert("class".into(), kept.join(" "));
++            }
++        }
++        if let Some(style) = node.attribute("style") {
++            out.extend(declarations(style).filter(|(k, _)| is_look(k)));
++            out.insert("style".into(), style.trim().to_string());
++        }
++        for key in ["id", "transform"] {
++            // A node drawn through `use` is there for the second time, and has no id.
++            if let Some(value) = node.attribute(key).filter(|_| key != "id" || !self.used) {
++                out.insert(key.into(), value.trim().to_string());
++            }
++        }
++        out
++    }
++
++    fn put(&mut self, name: &str, attributes: &BTreeMap<String, String>, end: &str) {
++        let _ = write!(self.out, "<{name}");
++        for (key, value) in attributes {
++            let _ = write!(self.out, " {key}=\"{}\"", escape(value));
++        }
++        self.out.push_str(end);
++    }
++
++    fn node(&mut self, node: Node<'a, 'input>, outer: Matrix, stroke: &Stroke, depth: usize) -> Result<()> {
++        if node.is_text() && node.text().is_some_and(|t| !t.trim().is_empty()) {
++            bail!("contains a text node");
++        }
++        if !node.is_element() {
++            return Ok(());
++        }
++        if depth > 32 {
++            bail!("nests its nodes too deeply");
++        }
++        let name = node.tag_name().name();
++        let local = match node.attribute("transform") {
++            Some(text) => parse_transform(text).ok_or_else(|| anyhow!("cannot read transform=\"{text}\""))?,
++            None => IDENTITY,
++        };
++        let here = multiply(outer, local);
++        let mut attributes = self.attributes(node);
++        let stroke = stroke.within(&attributes);
++        let value = |key: &str| {
++            node.attribute(key).and_then(|v| Scanner::new(v.trim_end_matches("px")).number()).unwrap_or(0.0)
++        };
++        let mut bounds = Bounds::EMPTY;
++        match name {
++            "g" => {
++                if !node.children().any(|c| c.is_element()) {
++                    return Ok(());
++                }
++                self.put("g", &attributes, ">");
++                for child in node.children() {
++                    self.node(child, here, &stroke, depth + 1)?;
++                }
++                self.out.push_str("</g>");
++                return Ok(());
++            }
++            "use" => {
++                let target = node
++                    .attributes()
++                    .find(|a| a.name() == "href")
++                    .and_then(|a| a.value().trim().strip_prefix('#'))
++                    .and_then(|id| self.document.descendants().find(|n| n.attribute("id") == Some(id)))
++                    .ok_or_else(|| anyhow!("uses a node that is not in the file"))?;
++                attributes.remove("id");
++                let shift = (value("x"), value("y"));
++                let mut here = here;
++                if shift != (0.0, 0.0) {
++                    here = multiply(here, [1.0, 0.0, 0.0, 1.0, shift.0, shift.1]);
++                    let own = attributes.get("transform").map_or(String::new(), |t| format!("{t} "));
++                    attributes.insert(
++                        "transform".into(),
++                        format!("{own}translate({} {})", number(shift.0), number(shift.1)),
++                    );
++                }
++                let around = !attributes.is_empty();
++                if around {
++                    self.put("g", &attributes, ">");
++                }
++                let outer = std::mem::replace(&mut self.used, true);
++                self.node(target, here, &stroke, depth + 1)?;
++                self.used = outer;
++                if around {
++                    self.out.push_str("</g>");
++                }
++                return Ok(());
++            }
++            "path" => {
++                let Some(data) = node.attribute("d") else { return Ok(()) };
++                let (data, around) = path(data).ok_or_else(|| anyhow!("has a path that cannot be read"))?;
++                bounds = around;
++                attributes.insert("d".into(), data);
++            }
++            "rect" => {
++                let (x, y, w, h) = (value("x"), value("y"), value("width"), value("height"));
++                bounds.add(x, y);
++                bounds.add(x + w, y + h);
++            }
++            "circle" | "ellipse" => {
++                let (cx, cy) = (value("cx"), value("cy"));
++                let (rx, ry) = if name == "circle" { (value("r"), value("r")) } else { (value("rx"), value("ry")) };
++                bounds.add(cx - rx, cy - ry);
++                bounds.add(cx + rx, cy + ry);
++            }
++            "line" => {
++                bounds.add(value("x1"), value("y1"));
++                bounds.add(value("x2"), value("y2"));
++            }
++            "polyline" | "polygon" => {
++                // actool begins the lower right corner of these at zero.
++                bounds = Bounds { right: 0.0, bottom: 0.0, ..bounds };
++                let points = node
++                    .attribute("points")
++                    .and_then(numbers)
++                    .ok_or_else(|| anyhow!("has a {name} whose points cannot be read"))?;
++                for p in points.chunks_exact(2) {
++                    bounds.add(p[0], p[1]);
++                }
++                let text: Vec<_> = points.iter().map(|v| number(*v)).collect();
++                attributes.insert("points".into(), text.join(" "));
++            }
++            "text" | "tspan" | "textPath" => bail!("contains a text node"),
++            _ => bail!("has a custom node ({name})"),
++        }
++        for a in node.attributes().filter(|a| {
++            a.namespace().is_none()
++                && matches!(
++                    a.name(),
++                    "x" | "y" | "width" | "height" | "rx" | "ry" | "cx" | "cy" | "r" | "x1" | "x2" | "y1" | "y2"
++                )
++        }) {
++            if let Some(v) = Scanner::new(a.value()).number() {
++                attributes.insert(a.name().to_string(), number(v));
++            }
++        }
++        if !bounds.is_empty() {
++            let half = stroke.half();
++            bounds = Bounds {
++                left: bounds.left - half,
++                top: bounds.top - half,
++                right: bounds.right + half,
++                bottom: bounds.bottom + half,
++            };
++        }
++        if let Some(width) = attributes.get("stroke-width").and_then(|w| Scanner::new(w).number()) {
++            attributes.insert("stroke-width".into(), number(width * UNIT));
++        }
++        if !bounds.is_empty() {
++            self.bounds.union(bounds.transformed(here));
++        }
++        self.put(name, &attributes, "/>");
++        Ok(())
++    }
++
++    /// The rules of the classes that were met, in the order of their names.
++    fn style(&self) -> String {
++        let mut out = String::new();
++        for (name, rule) in self.rules.iter().filter(|(name, _)| self.classes.contains(name)) {
++            let _ = write!(out, ".{name}{{");
++            for (key, value) in rule {
++                let _ = write!(out, "{key}:{value};");
++            }
++            out.push('}');
++        }
++        if out.is_empty() { out } else { format!("<defs><style>{}</style></defs>", escape(&out)) }
++    }
++}
++
++/// Where the guides of the template are, by their ids.
++struct Guides<'a, 'input> {
++    ids: BTreeMap<&'a str, Node<'a, 'input>>,
++}
++
++impl<'a, 'input> Guides<'a, 'input> {
++    fn new(document: &'a Document<'input>) -> Self {
++        let mut ids = BTreeMap::new();
++        for node in document.descendants() {
++            if let Some(id) = node.attribute("id") {
++                ids.entry(id).or_insert(node);
++            }
++        }
++        Self { ids }
++    }
++
++    /// The point where a guide begins, and how wide it is when it is a box, as in the first
++    /// templates.
++    fn start(&self, id: &str) -> Option<(f64, f64, f64)> {
++        let node = *self.ids.get(id)?;
++        let value = |key: &str| node.attribute(key).and_then(|v| Scanner::new(v).number());
++        let m = absolute(node).ok()?;
++        let (x, y) = match node.tag_name().name() {
++            "line" => (value("x1").unwrap_or(0.0), value("y1").unwrap_or(0.0)),
++            "rect" => (value("x").unwrap_or(0.0), value("y").unwrap_or(0.0)),
++            "path" => {
++                let mut scanner = Scanner::new(node.attribute("d")?);
++                scanner.peek().filter(|c| matches!(c, b'M' | b'm'))?;
++                scanner.at += 1;
++                (scanner.number()?, scanner.number()?)
++            }
++            _ => return None,
++        };
++        let (x, y) = apply(m, x, y);
++        Some((x, y, value("width").unwrap_or(0.0) * m[0]))
++    }
++
++    fn margins(&self, variant: &str) -> Option<(f64, f64)> {
++        let left = self.start(&format!("left-margin-{variant}"))?;
++        let right = self.start(&format!("right-margin-{variant}"))?;
++        Some((left.0, right.0))
++    }
++}
++
++/// The version in the text `Template v.3.0`, and 0 without one.
++fn template_version(guides: &Guides) -> f32 {
++    let Some(node) = guides.ids.get("template-version") else { return 0.0 };
++    let text: String = node.descendants().filter_map(|n| n.text()).collect();
++    text.rsplit_once("v.").and_then(|(_, v)| Scanner::new(v).number()).map_or(0.0, |v| v as f32)
++}
++
++/// Every weight and size that the template draws. The errors are Apple's reasons to refuse a file.
++pub fn glyphs(text: &str) -> Result<Vec<Glyph>> {
++    let options = ParsingOptions { allow_dtd: true, ..Default::default() };
++    let document = Document::parse_with_options(text, options).map_err(|e| anyhow!("cannot be read as SVG: {e}"))?;
++    let guides = Guides::new(&document);
++    let version = template_version(&guides);
++    let variants: Vec<(u16, u16, String)> = SIZES
++        .iter()
++        .enumerate()
++        .flat_map(|(s, size)| {
++            WEIGHTS.iter().enumerate().map(move |(w, weight)| (w as u16 + 1, s as u16 + 1, format!("{weight}-{size}")))
++        })
++        .filter(|(_, _, id)| guides.ids.contains_key(id.as_str()))
++        .collect();
++    let has = |id: &str| variants.iter().any(|v| v.2 == id);
++    // Templates before version 3 do not say that their drawings may be interpolated.
++    let masters = version >= 3.0 && MASTERS.iter().all(|id| has(id));
++    if !masters && !has("Regular-M") {
++        bail!("must have a glyph for Regular weight Medium size, or for Ultralight, Regular and Black weight at Small size");
++    }
++    let old_template = guides.start("left-margin").zip(guides.start("right-margin"));
++    let movable = MASTERS.iter().all(|id| guides.margins(id).is_some());
++    let any_margin = |id: &str| {
++        ["left", "right"].iter().any(|side| guides.ids.contains_key(format!("{side}-margin-{id}").as_str()))
++    };
++    if !movable && !any_margin("Regular-M") && !any_margin("Regular-S") && old_template.is_none() {
++        bail!(
++            "is missing margin guides: interpolatable margins on Ultralight-S, Regular-S, and Black-S, or fixed \
++             margins on Regular-M or Regular-S are required"
++        );
++    }
++    let mut out = vec![];
++    for (weight, size, id) in &variants {
++        let node = guides.ids[id.as_str()];
++        if node.tag_name().name() != "g" {
++            bail!("has glyph node {id} that is not a group");
++        }
++        let place = absolute(node)?;
++        let writer = draw(&document, node)?;
++        let area = writer.bounds;
++        if area.is_empty() {
++            bail!("has glyph node {id} that contains no content");
++        }
++        let line = |name: &str| guides.start(&format!("{name}-{}", SIZES[*size as usize - 1])).map(|p| p.1);
++        let baseline = line("Baseline").unwrap_or(place[5]);
++        let cap_line = line("Capline").unwrap_or(baseline - 70.459);
++        let sides = match guides.margins(id) {
++            Some(margins) => Some((margins, area)),
++            // A single pair of margins holds for every weight and size, as far from each as it is
++            // from the variant it is drawn around.
++            None if !movable => ["Regular-M", "Regular-S"].into_iter().find_map(|id| {
++                let margins = guides.margins(id)?;
++                Some((margins, draw(&document, *guides.ids.get(id)?).ok()?.bounds))
++            }),
++            None => None,
++        }
++        .map(|((left, right), area)| (area.left - left, right - area.right))
++        // Templates without a version count nine units of the margin as the glyph's own.
++        .map(|(left, right)| if version == 0.0 { (left - 9.0, right - 9.0) } else { (left, right) })
++        .or(old_template.map(|(left, right)| (left.2, right.2)))
++        .map_or((DEFAULT_MARGIN, DEFAULT_MARGIN), |(left, right)| ((left * UNIT) as f32, (right * UNIT) as f32));
++        let matrix = multiply([UNIT, 0.0, 0.0, UNIT, -area.left * UNIT, -area.top * UNIT], place);
++        let matrix: Vec<_> = matrix.iter().map(|v| number(if v.abs() < 1e-9 { 0.0 } else { *v })).collect();
++        let modes = |name: &str| writer.classes.iter().any(|c| c.starts_with(name));
++        out.push(Glyph {
++            weight: *weight,
++            size: *size,
++            svg: format!(
++                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg version=\"1.1\" viewBox=\"0 0 {} {}\">{}<g id=\"s\" \
++                 transform=\"matrix({})\">{}</g></svg>\n",
++                number((area.right - area.left) * UNIT),
++                number((area.bottom - area.top) * UNIT),
++                writer.style(),
++                matrix.join(" "),
++                writer.out
++            ),
++            box_size: ((area.right - area.left) * UNIT, (area.bottom - area.top) * UNIT),
++            baseline_offset: ((area.bottom - baseline) * UNIT) as f32,
++            cap_height: ((baseline - cap_line) * UNIT) as f32,
++            margins: [sides.0, DEFAULT_MARGIN, sides.1, DEFAULT_MARGIN],
++            template_version: version,
++            interpolates: masters,
++            color_modes: u32::from(modes("multicolor-")) | u32::from(modes("hierarchical-")) << 1,
++        });
++    }
++    Ok(out)
++}
++
++fn draw<'a, 'input>(document: &'a Document<'input>, glyph: Node<'a, 'input>) -> Result<Writer<'a, 'input>> {
++    let mut writer = Writer {
++        document,
++        rules: style_rules(document),
++        out: String::new(),
++        bounds: Bounds::EMPTY,
++        classes: vec![],
++        used: false,
++    };
++    let place = absolute(glyph)?;
++    let mut around: Vec<_> = glyph.ancestors().filter(Node::is_element).collect();
++    around.reverse();
++    let stroke = around.into_iter().fold(Stroke::default(), |s, n| s.within(&writer.attributes(n)));
++    writer.classes.clear();
++    for child in glyph.children() {
++        writer.node(child, place, &stroke, 0)?;
++    }
++    Ok(writer)
++}
++
++/// TLV 1018, the glyph's distances, and TLV 1019, how it may be colored. `intent` is 0 without a
++/// word in the set, 1 for template and 2 for original.
++pub fn tlvs(glyph: &Glyph, intent: u32) -> Vec<u8> {
++    let mut metrics = vec![if glyph.interpolates { 7 } else { 3 }, POINT_SIZE];
++    metrics.extend([glyph.baseline_offset, glyph.cap_height, glyph.template_version].map(f32::to_bits));
++    metrics.extend(glyph.margins.map(f32::to_bits));
++    if glyph.is_default() {
++        // The point sizes of the small, medium and large image scale.
++        metrics.extend([3, 0, 15, 1, 17, 2, 20]);
++    } else {
++        metrics.push(0);
++    }
++    let mut out = vec![];
++    for (tag, words) in [(1018u32, metrics), (1019, vec![1, intent, glyph.color_modes])] {
++        out.extend(tag.to_le_bytes());
++        out.extend((words.len() as u32 * 4).to_le_bytes());
++        words.iter().for_each(|w| out.extend(w.to_le_bytes()));
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A template with a box of 60 by 50 units around each variant, 10 units inside its margins.
++    fn template(variants: &[&str], margins: &[&str], version: &str, body: &str) -> String {
++        let place = |id: &str| {
++            let (weight, size) = id.split_once('-').unwrap();
++            let x = 500.0 + 300.0 * WEIGHTS.iter().position(|w| *w == weight).unwrap() as f64;
++            (x, 700.0 + 400.0 * SIZES.iter().position(|s| *s == size).unwrap() as f64)
++        };
++        let mut out = format!(
++            "<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"template-version\">Template v.{version}</text><g id=\"Guides\">"
++        );
++        for (i, size) in SIZES.iter().enumerate() {
++            let y = 700.0 + 400.0 * i as f64;
++            let _ = write!(out, "<line id=\"Baseline-{size}\" x1=\"0\" x2=\"9\" y1=\"{y}\" y2=\"{y}\"/>");
++            let _ = write!(out, "<line id=\"Capline-{size}\" x1=\"0\" x2=\"9\" y1=\"{0}\" y2=\"{0}\"/>", y - 70.0);
++        }
++        for id in margins {
++            let (x, _) = place(id);
++            let _ = write!(out, "<line id=\"left-margin-{id}\" x1=\"{0}\" x2=\"{0}\" y1=\"0\" y2=\"9\"/>", x + 10.0);
++            let _ = write!(out, "<line id=\"right-margin-{id}\" x1=\"{0}\" x2=\"{0}\" y1=\"0\" y2=\"9\"/>", x + 90.0);
++        }
++        out.push_str("</g><g id=\"Symbols\">");
++        for id in variants {
++            let (x, y) = place(id);
++            let _ = write!(out, "<g id=\"{id}\" transform=\"matrix(1 0 0 1 {x} {y})\">{body}</g>");
++        }
++        out + "</g></svg>"
++    }
++
++    const BOX: &str = "<path d=\"M 20 -50 L80,-50 V 0 H20 Z\"/>";
++
++    #[test]
++    fn one_variant_is_stored_at_seventeen_points_from_the_corner_of_its_box() {
++        let all = glyphs(&template(&["Regular-M"], &["Regular-M"], "2.0", BOX)).unwrap();
++        assert_eq!(all.len(), 1);
++        let glyph = &all[0];
++        assert_eq!((glyph.weight, glyph.size, glyph.is_default(), glyph.interpolates), (4, 2, true, false));
++        assert_eq!(
++            glyph.svg,
++            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg version=\"1.1\" viewBox=\"0 0 10.2 8.5\"><g id=\"s\" \
++             transform=\"matrix(0.17 0 0 0.17 -3.4 8.5)\"><path d=\"M20-50L80-50V0H20Z\"/></g></svg>\n"
++        );
++        assert_eq!((glyph.baseline_offset, glyph.cap_height), (0.0, 11.9));
++        assert_eq!(glyph.margins, [1.7, DEFAULT_MARGIN, 1.7, DEFAULT_MARGIN]);
++        assert_eq!(glyph.template_version, 2.0);
++    }
++
++    #[test]
++    fn the_default_glyph_has_nine_small_pictures() {
++        let glyph = |body: &str| glyphs(&template(&["Regular-M"], &["Regular-M"], "2.0", body)).unwrap().remove(0);
++        let all = pictures(&glyph(BOX)).unwrap();
++        // As Apple's compiler makes them of the same box: 12 points are 13 pixels, and 36 are 36.
++        assert_eq!(
++            all.iter().map(|p| (p.dim2, p.scale, p.width, p.height)).collect::<Vec<_>>(),
++            [
++                (0, 1, 9, 8), (0, 2, 18, 15), (0, 3, 28, 23),
++                (1, 1, 11, 9), (1, 2, 21, 17), (1, 3, 31, 26),
++                (2, 1, 13, 10), (2, 2, 25, 20), (2, 3, 36, 30),
++            ]
++        );
++        // The glyph stands on the lower edge: the row that has only a part of it is the first.
++        let alpha = |p: &Picture, x: u32, y: u32| p.pixels[((y * p.width + x) * 4 + 3) as usize];
++        assert_eq!((alpha(&all[1], 5, 14), alpha(&all[3], 5, 8)), (255, 255));
++        assert!((120..=136).contains(&alpha(&all[3], 5, 0)) && alpha(&all[4], 5, 0) == 255);
++        // The stored width of a stroke holds, not the one in its style, and nothing is hidden by `visibility`.
++        let line = "<path d=\"M20 0 L80 0\" style=\"stroke:#000;stroke-width:20;visibility:hidden\"/>";
++        let line = &pictures(&glyph(&format!("{BOX}{line}").replace("Z\"/>", "Z\" style=\"fill:none\"/>"))).unwrap()[8];
++        let inked = (0..line.height).filter(|y| alpha(line, 15, *y) > 0).count();
++        assert!((1..=4).contains(&inked), "{inked} rows");
++        assert!(pictures(&glyph(&BOX.replace("d=", "fill=\"url(#a)\" d="))).unwrap().is_empty());
++    }
++
++    #[test]
++    fn three_masters_stand_without_a_regular_medium_and_may_be_interpolated() {
++        let all = glyphs(&template(&MASTERS, &MASTERS, "3.0", BOX)).unwrap();
++        assert_eq!(all.iter().map(|g| (g.weight, g.size)).collect::<Vec<_>>(), [(1, 1), (4, 1), (9, 1)]);
++        assert!(all.iter().all(|g| g.interpolates));
++        assert_eq!(tlvs(&all[0], 0)[8..12], 7u32.to_le_bytes());
++    }
++
++    #[test]
++    fn a_single_pair_of_margins_holds_for_every_variant() {
++        let all = glyphs(&template(&["Regular-S", "Regular-M", "Bold-L"], &["Regular-M"], "2.0", BOX)).unwrap();
++        assert_eq!(all.len(), 3);
++        assert!(all.iter().all(|g| g.margins == [1.7, DEFAULT_MARGIN, 1.7, DEFAULT_MARGIN]), "{all:?}");
++    }
++
++    #[test]
++    fn files_that_apple_refuses_are_refused_with_the_reason() {
++        let refused = |text: &str| glyphs(text).unwrap_err().to_string();
++        assert!(refused(&template(&["Regular-S"], &["Regular-S"], "2.0", BOX)).contains("Regular weight Medium size"));
++        assert!(refused(&template(&["Regular-M"], &[], "2.0", BOX)).contains("missing margin guides"));
++        assert!(refused(&template(&["Regular-M"], &["Regular-M"], "2.0", "")).contains("no content"));
++        assert!(refused(&template(&["Regular-M"], &["Regular-M"], "2.0", "<text>A</text>")).contains("text node"));
++        assert!(refused(&template(&["Regular-M"], &["Regular-M"], "2.0", "<title>A</title><path d=\"M0 0\"/>"))
++            .contains("custom node (title)"));
++        assert!(refused("<svg><g").contains("cannot be read as SVG"));
++        assert!(refused("<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0L1 1\"/></svg>").contains("must have a glyph"));
++        let loose = template(&["Regular-M"], &["Regular-M"], "2.0", BOX)
++            .replace("<g id=\"Regular-M\"", "<path id=\"Regular-M\"").replace(&format!("{BOX}</g>"), "</path>");
++        assert!(refused(&loose).contains("not a group"), "{loose}");
++    }
++
++    #[test]
++    fn colored_layers_keep_their_classes_and_the_preview_becomes_attributes() {
++        let style = "<style>.monochrome-0 {-sfsymbols-motion-group:0}\n.multicolor-0\\:white {fill:#FFFFFF}\n\
++                     .SFSymbolsPreviewWireframe {stroke:black;fill:none;stroke-width:2}</style>";
++        let body = "<path class=\"monochrome-0 multicolor-0:white hierarchical-0:secondary SFSymbolsPreviewWireframe\" d=\"M20 -50h60v50h-60z\"/>";
++        let text = template(&["Regular-M"], &["Regular-M"], "5.0", body).replacen("<g id=\"Guides\">", &format!("{style}<g id=\"Guides\">"), 1);
++        let glyph = glyphs(&text).unwrap().remove(0);
++        assert_eq!(glyph.color_modes, 3);
++        assert!(glyph.svg.contains("<defs><style>.monochrome-0{-sfsymbols-motion-group:0;}</style></defs>"), "{}", glyph.svg);
++        assert!(
++            glyph.svg.contains(
++                "<path class=\"monochrome-0 multicolor-0:white hierarchical-0:secondary\" d=\"M20-50h60v50h-60z\" \
++                 fill=\"none\" stroke=\"black\" stroke-width=\"0.34\"/>"
++            ),
++            "{}",
++            glyph.svg
++        );
++        // The stroke of two units widens the box by one on each side.
++        assert!(glyph.svg.contains("viewBox=\"0 0 10.54 8.84\""), "{}", glyph.svg);
++        let last = &tlvs(&glyph, 2)[..];
++        assert_eq!(last[last.len() - 12..], [1u32, 2, 3].map(u32::to_le_bytes).concat());
++    }
++
++    #[test]
++    fn boxes_hold_control_points_and_turned_nodes_as_boxes() {
++        let (text, bounds) = path("M20 0C20 -100 80 -100 80 0Z").unwrap();
++        assert_eq!(text, "M20 0C20-100 80-100 80 0Z");
++        assert_eq!((bounds.top, bounds.bottom), (-100.0, 0.0));
++        let (_, circle) = path("M10 -35a40 40 0 0 1 80 0A40 40 0 0110 -35z").unwrap();
++        for (is, want) in [(circle.left, 10.0), (circle.right, 90.0), (circle.top, -75.0), (circle.bottom, 5.0)] {
++            assert!((is - want).abs() < 1e-9, "{circle:?}");
++        }
++        let turned = Bounds { left: -1.0, top: -1.0, right: 1.0, bottom: 1.0 }.transformed(rotation(45.0));
++        assert!((turned.right - 2f64.sqrt()).abs() < 1e-12);
++    }
++
++    #[test]
++    fn paths_are_written_with_the_shortest_separators() {
++        let (text, _) = path("M 1e1,-6.0e1 L 90.0000001 , -60 90 -0.5 .5-.5 l 0 -10 5 -5 h 3 4 v -1 -2 z m 1 1 l 10 0 0 10z").unwrap();
++        assert_eq!(text, "M10-60L90-60 90-0.5 0.5-0.5l0-10 5-5h3 4v-1-2zm1 1l10 0 0 10z");
++        assert!(path("M0 0L10").is_none());
++        assert!(path("10 10").is_none());
++        assert!(path("M0 0a5 5 0 2 0 1 1").is_none());
++    }
++
++    #[test]
++    fn numbers_have_six_significant_digits() {
++        let written: Vec<_> = [0.0, -0.0, 7.385763, 127.6, 1234567.0, 0.000012345678, -81.54871].map(number).to_vec();
++        assert_eq!(written, ["0", "0", "7.38576", "127.6", "1234567", "0.0000123457", "-81.5487"]);
++    }
++
++    #[test]
++    fn transforms_nest_as_svg_says() {
++        let m = parse_transform("translate(5,-10) scale(0.8)").unwrap();
++        assert_eq!(apply(m, 10.0, 10.0), (13.0, -2.0));
++        let (x, y) = apply(parse_transform("rotate(90 10 0)").unwrap(), 20.0, 0.0);
++        assert!((x - 10.0).abs() < 1e-9 && (y - 10.0).abs() < 1e-9);
++        assert!(parse_transform("turn(3)").is_none());
++    }
++
++    #[test]
++    fn a_node_that_is_used_is_drawn_where_it_is_used() {
++        let text = template(&["Regular-M"], &["Regular-M"], "2.0", "<use href=\"#one\" x=\"5\"/>")
++            .replacen("<g id=\"Guides\">", &format!("<defs>{}</defs><g id=\"Guides\">", BOX.replace("<path", "<path id=\"one\"")), 1);
++        let glyph = glyphs(&text).unwrap().remove(0);
++        assert!(glyph.svg.contains("<g transform=\"translate(5 0)\"><path d=\"M20-50L80-50V0H20Z\"/></g>"), "{}", glyph.svg);
++        assert_eq!(glyph.margins[0], 2.55);
++        // A node that uses itself ends with an error, not with the stack.
++        let around = template(&["Regular-M"], &["Regular-M"], "2.0", "<g id=\"a\"><use href=\"#a\"/></g>");
++        assert!(glyphs(&around).unwrap_err().to_string().contains("too deeply"));
++    }
++}

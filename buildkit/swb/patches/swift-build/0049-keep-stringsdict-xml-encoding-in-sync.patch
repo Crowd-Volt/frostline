@@ -1,0 +1,29 @@
+swift-build: a .stringsdict that is written as UTF-16 says so in its XML declaration.
+The copy step changes the encoding of the bytes and left the old name in the first line, so other readers refused the file.
+
+--- a/Sources/SWBTaskExecution/TaskActions/CopyStringsFileTaskAction.swift
++++ b/Sources/SWBTaskExecution/TaskActions/CopyStringsFileTaskAction.swift
+@@ -265,9 +265,21 @@
+ 
+             case .stringEncoding(encoding: let outputEncoding):
+                 // Convert the input contents into the specified output format.
+-                if string.isEmpty {
++                var outputString = string
++                #if !canImport(Darwin)
++                // A stringsdict can be an XML plist. Transcoding it without updating
++                // its declaration produces a file whose bytes contradict its charset.
++                if output.basename.lowercased().hasSuffix(".stringsdict"),
++                   let declaration = string.range(of: #"^<\?xml\s[^?]*\?>"#, options: .regularExpression),
++                   let charset = string[declaration].range(
++                       of: #"\bencoding\s*=\s*("[^"]+"|'[^']+')"#, options: .regularExpression)
++                {
++                    outputString.replaceSubrange(charset, with: "encoding=\"\(outputEncoding.rawValue)\"")
++                }
++                #endif
++                if outputString.isEmpty {
+                     outContents = ByteString()
+-                } else if let encoding = outputEncoding.stringEncoding, let outData = string.data(using: encoding) {
++                } else if let encoding = outputEncoding.stringEncoding, let outData = outputString.data(using: encoding) {
+                     outContents = ByteString(outData)
+                 } else {
+                     // Failed to generate the output data.

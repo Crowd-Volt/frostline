@@ -1,0 +1,54 @@
+swift-build: read static archives on any host (after 0002).
+The 60-byte member header of an archive, declared as the Darwin module imports it.
+
+diff --git a/Sources/SWBUtil/MachO.swift b/Sources/SWBUtil/MachO.swift
+--- a/Sources/SWBUtil/MachO.swift
++++ b/Sources/SWBUtil/MachO.swift
+@@ -541,7 +541,7 @@
+ 
+ #endif
+ 
+-#if canImport(Darwin.ar)
++#if true // was canImport(Darwin.ar); MachOPortable.swift supplies ar_hdr elsewhere
+ 
+ extension ar_hdr: BinaryDataType{}
+ 
+@@ -1526,7 +1526,7 @@
+     public func machOs() throws -> [MachO] {
+         switch archiveType {
+         case .thin:
+-            #if canImport(Darwin.ar)
++            #if true // was canImport(Darwin.ar); MachOPortable.swift supplies ar_hdr elsewhere
+             // The magic bytes '!<arch>\n' has already been established, so skip past that.
+             try self.reader.seek(by: Int(SARMAG))
+ 
+@@ -1587,7 +1587,7 @@
+ @available(*, unavailable)
+ extension StaticArchive: Sendable { }
+ 
+-#if canImport(Darwin.ar)
++#if true // was canImport(Darwin.ar); MachOPortable.swift supplies ar_hdr elsewhere
+ extension ar_hdr {
+     public var rawArchiveName: String? {
+         var tmp = ar_name
+diff --git a/Sources/SWBUtil/MachOPortable.swift b/Sources/SWBUtil/MachOPortable.swift
+--- a/Sources/SWBUtil/MachOPortable.swift
++++ b/Sources/SWBUtil/MachOPortable.swift
+@@ -103,4 +103,17 @@
+ public struct version_min_command: Sendable { public init() { self = _machOZeroed(version_min_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32; public var version: UInt32; public var sdk: UInt32 }
+ public struct rpath_command: Sendable { public init() { self = _machOZeroed(rpath_command.self) }; public var cmd: UInt32; public var cmdsize: UInt32; public var path: lc_str }
+ 
++// <ar.h>: the BSD/Darwin static archive member header (60 bytes, all ASCII fields), as Darwin.ar imports it.
++public let SARMAG: Int32 = 8
++public let AR_EFMT1 = "#1/"
++public struct ar_hdr: Sendable { public init() { self = _machOZeroed(ar_hdr.self) }
++    public var ar_name: CChar16Tuple
++    public var ar_date: (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar)
++    public var ar_uid: (CChar, CChar, CChar, CChar, CChar, CChar)
++    public var ar_gid: (CChar, CChar, CChar, CChar, CChar, CChar)
++    public var ar_mode: (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar)
++    public var ar_size: (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar)
++    public var ar_fmag: (CChar, CChar)
++}
++
+ #endif

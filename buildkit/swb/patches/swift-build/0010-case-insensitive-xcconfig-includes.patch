@@ -1,0 +1,61 @@
+swift-build: an .xcconfig that includes a file under another spelling.
+A Mac's disk does not tell upper case from lower case, so projects include Config.Public.xcconfig and call the file Config.public.xcconfig. When
+exactly one file matches without regard to case, it is used, with a warning that names both spellings.
+
+diff --git a/Sources/SWBCore/MacroConfigFileLoader.swift b/Sources/SWBCore/MacroConfigFileLoader.swift
+--- a/Sources/SWBCore/MacroConfigFileLoader.swift
++++ b/Sources/SWBCore/MacroConfigFileLoader.swift
+@@ -130,6 +130,21 @@
+             /// If a #include(?) directive has been found then this method creates and returns a parser to parse that file.  The delegate of the subparser will share the macro value assignment table and diagnostics object of this delegate, so that the include file's information will be added to that of the file that included it.
+             /// - parameter fileName: The file to be included.  If this is not an absolute path, then it will be searched for in the base path of the file included it, and any defined search paths.
+             /// - parameter optional: If true, then if the file cannot be found, no error will be emitted and the #include directive will be silently ignored.  This only applies to *finding* the included file; if the include file exists but cannot be read or parsed, then errors will still be emitted.
++            /// The existing file whose path equals `path` ignoring case, component by component, if exactly one matches.
++            func caseInsensitiveMatch(_ path: Path) -> Path? {
++                guard path.isAbsolute else { return nil }
++                var current = Path("/")
++                for component in path.str.split(separator: "/").map(String.init) where !component.isEmpty && component != "." {
++                    let exact = current.join(component)
++                    if fs.exists(exact) { current = exact; continue }
++                    guard let entries = try? fs.listdir(current) else { return nil }
++                    let matches = entries.filter { $0.lowercased() == component.lowercased() }
++                    guard matches.count == 1 else { return nil }
++                    current = current.join(matches[0])
++                }
++                return fs.exists(current) && !fs.isDirectory(current) ? current : nil
++            }
++
+             func foundPreprocessorInclusion(_ fileName: String, optional: Bool, parser: MacroConfigFileParser) -> MacroConfigFileParser? {
+                 // Convert the input string to a Path (either relative or absolute).
+                 var path = Path(fileName)
+@@ -173,6 +188,20 @@
+                         }
+                     }
+ 
++                    // macOS file systems are case-insensitive by default, so projects include files whose case differs
++                    // from the file on disk (Config.public.xcconfig and Config.Public.xcconfig). Fall back to a
++                    // case-insensitive match, with a warning naming both spellings.
++                    if !path.isAbsolute {
++                        for spath in allSearchPaths {
++                            let candidates = path.fileExtension.isEmpty ? [spath.join(path), spath.join(Path("\(path.str).xcconfig"))] : [spath.join(path)]
++                            if let found = candidates.lazy.compactMap({ self.caseInsensitiveMatch($0) }).first {
++                                handleDiagnostic(MacroConfigFileDiagnostic(kind: .missingIncludedFile, level: .warning, message: "included file '\(fileName)' matched '\(found.str)' only ignoring case (as on a case-insensitive macOS file system)", lineNumber: parser.lineNumber), parser: parser)
++                                path = found
++                                break
++                            }
++                        }
++                    }
++
+                     // If the path is still not absolute, then we couldn't find it in the search paths, so we emit an error and return nil.
+                     if !path.isAbsolute {
+                         if !optional {
+@@ -188,6 +217,10 @@
+                             path = newPath
+                         }
+                     }
++                    if !fs.exists(path), let found = caseInsensitiveMatch(path) {
++                        handleDiagnostic(MacroConfigFileDiagnostic(kind: .missingIncludedFile, level: .warning, message: "included file '\(fileName)' matched '\(found.str)' only ignoring case (as on a case-insensitive macOS file system)", lineNumber: parser.lineNumber), parser: parser)
++                        path = found
++                    }
+                 }
+ 
+                 let pathToInclude = AncestorInclude(path: path, fs: fs)

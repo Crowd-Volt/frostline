@@ -1,0 +1,58 @@
+swift-build: read a tool's version mark without /usr/bin/what.
+The engine asks `what` for the text after the mark @(#) in a tool. Linux has no such program; the bytes are searched directly.
+
+diff --git a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+--- a/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
++++ b/Sources/SWBCore/SpecImplementations/CommandLineToolSpec.swift
+@@ -243,6 +243,24 @@
+     }
+ }
+ 
++// SCCS version markers used by Darwin's what utility, read directly on Linux.
++package func portableWhatVersionStrings(_ bytes: [UInt8]) -> [String] {
++    var values: Set<String> = []
++    var index = 0
++    let marker: [UInt8] = [64, 40, 35, 41]
++    let endings: Set<UInt8> = [0, 10, 13, 34, 92, 62]
++    while index + marker.count <= bytes.count {
++        if bytes[index..<(index + marker.count)].elementsEqual(marker) {
++            let start = index + marker.count
++            var end = start
++            while end < bytes.count && !endings.contains(bytes[end]) { end += 1 }
++            if end > start { values.insert(String(decoding: bytes[start..<end], as: UTF8.self)) }
++            index = max(end, start)
++        } else { index += 1 }
++    }
++    return values.sorted()
++}
++
+ extension DiscoveredCommandLineToolSpecInfo {
+     /// Parses a standard version number from a command line invocation.
+     public static func parseProjectNameAndSourceVersionStyleVersionInfo<T: DiscoveredCommandLineToolSpecInfo>(_ producer: any CommandProducer, _ delegate: any CoreClientTargetDiagnosticProducingDelegate, commandLine: [String], construct: @Sendable (ProjectVersionInfo) -> T) async throws -> T {
+@@ -264,6 +282,18 @@
+         if !toolPath.isAbsolute {
+             throw StubError.error("\(toolPath.str) is not absolute")
+         }
++        #if os(Linux)
++        return try await producer.discoveredCommandLineToolSpecInfo(delegate, toolPath.basename, toolPath) { contents in
++            let lines = portableWhatVersionStrings(Array(contents))
++            let versionInfo: AppleGenericVersionInfo
++            do {
++                versionInfo = try AppleGenericVersionInfo(string: lines.only ?? lines.joined(separator: "\n"))
++            } catch let error {
++                throw StubError.error("\(error), tool path '\(toolPath.str)'")
++            }
++            return construct(versionInfo)
++        }
++        #else
+         return try await producer.discoveredCommandLineToolSpecInfo(delegate, toolPath.basename, ["/usr/bin/what", "-q", toolPath.str]) { executionResult in
+             let outputString = String(decoding: executionResult.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+             let lines = Set(outputString.split(separator: "\n").map(String.init)) // version info is printed once per architecture slice, but we never expect them to differ
+@@ -276,6 +306,7 @@
+             }
+             return construct(versionInfo)
+         }
++        #endif
+     }
+ }
+ 

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Tools of Xcode that these tools have no replacement for yet; each is a link to this file. The build stops and says which one it was.
+name=$(basename "$0")
+case "$name" in
+  ibtool) what="storyboards and .xib files";;
+  momc|mapc) what="Core Data models";;
+  metal|metallib) what="Metal shaders (.metal)";;
+  coremlc|coremlcompiler) what="Core ML models (.mlmodel, .mlpackage)";;
+  intentbuilderc) what="Siri intents (.intentdefinition)";;
+  scntool|copySceneKitAssets) what="SceneKit files (.scn, .scnassets)";;
+  TextureAtlas|TextureConverter) what="texture atlases";;
+  xcodebuild) what="scripts that call xcodebuild";;
+  *) what="$name";;
+esac
+echo "error: $what cannot be built on Linux with this version of flb" >&2
+exit 69

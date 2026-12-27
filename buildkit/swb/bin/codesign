@@ -1,0 +1,292 @@
+#!/usr/bin/env -S python3 -I -B
+"""codesign for swift-build and scripts on Linux: signs ad hoc with rcodesign, as the simulator needs it.
+
+  codesign --force --sign - [--entitlements FILE] [--preserve-metadata=identifier,entitlements,flags] PATH
+
+Every script of a project can call it, so it takes no certificate and no key. What it does not know it refuses, and then nothing is changed."""
+import os
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SIGNER = str(Path(__file__).resolve().parents[2] / 'rcodesign/rcodesign')
+LC_CODE_SIGNATURE, LC_SEGMENT_64 = 0x1d, 0x19
+CPU_TYPES = {7, 12, 0x01000007, 0x0100000c, 0x0200000c}      # x86, arm, x86_64, arm64, arm64_32
+
+
+def thin_slice(data):
+    """Whether DATA is a 64-bit Mach-O file whose header and commands fit into it"""
+    if len(data) < 32 or data[:4] != b'\xcf\xfa\xed\xfe':
+        return False
+    cputype, _, _, ncmds, sizeofcmds = struct.unpack_from('<iiIII', data, 4)
+    return (cputype & 0xffffffff) in CPU_TYPES and 0 < ncmds < 4096 and 32 + sizeofcmds <= len(data)
+
+
+def fat_slices(data):
+    """[(offset, size)] of the slices of a universal file, or None when DATA is none. A Java class file begins with the same four bytes."""
+    if len(data) < 8 or data[:4] not in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        return None
+    wide = data[:4] == b'\xca\xfe\xba\xbf'
+    n = struct.unpack_from('>I', data, 4)[0]
+    entry = 32 if wide else 20
+    if not 0 < n < 32 or 8 + n * entry > len(data):
+        return None
+    out = []
+    for k in range(n):
+        if wide:
+            cputype, _, off, size = struct.unpack_from('>iiQQ', data, 8 + k * entry)
+        else:
+            cputype, _, off, size = struct.unpack_from('>iiII', data, 8 + k * entry)
+        if (cputype & 0xffffffff) not in CPU_TYPES or off < 8 + n * entry or off + size > len(data):
+            return None
+        out.append((off, size))
+    return out
+
+
+def signature(data):
+    """(where its command is, its offset, its size, the kinds of blobs in it) of the signature of one slice, or None"""
+    if not thin_slice(data):
+        return None
+    ncmds = struct.unpack_from('<I', data, 16)[0]
+    off = 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', data, off)
+        if cmd == LC_CODE_SIGNATURE:
+            dataoff, datasize = struct.unpack_from('<II', data, off + 8)
+            blob = data[dataoff:dataoff + datasize]
+            slots = set()
+            if len(blob) >= 12 and struct.unpack_from('>I', blob, 0)[0] == 0xfade0cc0:
+                count = struct.unpack_from('>I', blob, 8)[0]
+                slots = {struct.unpack_from('>I', blob, 12 + 8 * n)[0] for n in range(count) if 12 + 8 * n + 8 <= len(blob)}
+            return off, dataoff, datasize, slots
+        if size < 8:
+            return None
+        off += size
+    return None
+
+
+def entitled(data):
+    """Whether the signature of one slice holds entitlements (5 is the XML form, 7 the DER form)"""
+    sig = signature(data)
+    return bool(sig and sig[3] & {5, 7})
+
+
+def unsigned_slice(data, name):
+    """One slice without its signature: the command goes, and the data at the end of __LINKEDIT"""
+    data = bytearray(data)
+    cmdoff, dataoff, datasize, _ = signature(bytes(data))
+    if dataoff + datasize != len(data):
+        raise ValueError('%s: signature is not at the end of the slice' % name)
+    ncmds, sizeofcmds = struct.unpack_from('<II', data, 16)
+    off, linkedit = 32, None
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from('<II', data, off)
+        if cmd == LC_SEGMENT_64 and data[off + 8:off + 24].rstrip(b'\0') == b'__LINKEDIT':
+            linkedit = off
+        off += size
+    if linkedit is None:
+        raise ValueError('%s: no __LINKEDIT segment' % name)
+    fileoff = struct.unpack_from('<Q', data, linkedit + 40)[0]
+    filesize = dataoff - fileoff
+    struct.pack_into('<Q', data, linkedit + 32, (filesize + 0x3fff) & ~0x3fff)          # its size in memory
+    struct.pack_into('<Q', data, linkedit + 48, filesize)                               # and in the file
+    end = 32 + sizeofcmds
+    data[cmdoff:end] = data[cmdoff + 16:end] + b'\0' * 16
+    struct.pack_into('<II', data, 16, ncmds - 1, sizeofcmds - 16)
+    del data[dataoff:]
+    return bytes(data)
+
+
+def without_entitled_signature(data, name):
+    """DATA without the signatures that hold entitlements (every slice stays where it is), or None when none does"""
+    if thin_slice(data):
+        return unsigned_slice(data, name) if entitled(data) else None
+    slices = fat_slices(data)
+    if not slices or not any(entitled(data[o:o + n]) for o, n in slices):
+        return None
+    out = bytearray(data)
+    wide = data[:4] == b'\xca\xfe\xba\xbf'
+    ends = []
+    for k, (o, n) in enumerate(slices):
+        size = n
+        if entitled(data[o:o + n]):
+            new = unsigned_slice(data[o:o + n], '%s (slice %d)' % (name, k))
+            out[o:o + n] = new + b'\0' * (n - len(new))
+            size = len(new)
+            if wide:
+                struct.pack_into('>Q', out, 8 + k * 32 + 16, size)
+            else:
+                struct.pack_into('>I', out, 8 + k * 20 + 12, size)
+        ends.append(o + size)
+    return bytes(out[:max(max(ends), len(data) if max(o + n for o, n in slices) < len(data) else 0)])
+
+
+def main_executable(path):
+    """The program that a signature of PATH is about: PATH itself, or the executable of a bundle. What lies deeper in the bundle has a signature of its own."""
+    if os.path.isfile(path):
+        return path
+    for info, base in ((os.path.join(path, 'Info.plist'), path), (os.path.join(path, 'Contents', 'Info.plist'),
+                                                                     os.path.join(path, 'Contents', 'MacOS'))):
+        try:
+            with open(info, 'rb') as f:
+                name = plistlib.load(f).get('CFBundleExecutable')
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        if name is not None and (not isinstance(name, str) or not name or '/' in name or os.sep in name
+                                 or name in ('.', '..') or '\0' in name):
+            raise ValueError('CFBundleExecutable %r in %s is not a file name' % (name, info))
+        if name and os.path.isfile(os.path.join(base, name)):
+            return os.path.join(base, name)
+    stem = os.path.basename(path.rstrip('/')).rsplit('.', 1)[0]
+    for cand in (os.path.join(path, stem), os.path.join(path, 'Versions', 'Current', stem)):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def without_entitlements(path):
+    """(the program of PATH, its bytes without the old signature) when that signature holds entitlements, else None"""
+    f = main_executable(path)
+    if not f or os.path.islink(f):
+        return None
+    with open(f, 'rb') as h:
+        data = h.read()
+    new = without_entitled_signature(data, f)
+    return None if new is None else (f, new)
+
+
+def sign_copy_then_swap(path, f, new, cmd):
+    """Sign a copy of PATH, in which the program F has the bytes NEW, and put it in the place of PATH when that succeeded"""
+    parent = os.path.dirname(os.path.abspath(path.rstrip('/')))
+    work = tempfile.mkdtemp(prefix='.codesign-', dir=parent)
+    try:
+        copy = os.path.join(work, os.path.basename(path.rstrip('/')))
+        if os.path.isdir(path):
+            shutil.copytree(path, copy, symlinks=True)
+            target = os.path.join(copy, os.path.relpath(f, path))
+        else:
+            shutil.copy2(path, copy)
+            target = copy
+        with open(target, 'wb') as h:
+            h.write(new)
+        try:
+            r = subprocess.run(cmd + [copy])
+        except OSError as e:
+            raise ValueError('cannot run %s: %s (nothing changed)' % (cmd[0], e))
+        if r.returncode:
+            raise ValueError('%s failed (rc %d); %s is unchanged' % (cmd[0], r.returncode, path))
+        if os.path.isdir(path):
+            aside = os.path.join(work, '.old')
+            os.rename(path, aside)
+            os.rename(copy, path)
+        else:
+            os.replace(copy, path)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def empty_entitlements(path):
+    """Whether the entitlements in the file PATH are an empty list"""
+    try:
+        with open(path, 'rb') as f:
+            value = plistlib.load(f)
+    except Exception:
+        return False
+    return isinstance(value, dict) and not value
+
+
+def static_framework(path):
+    """Whether PATH is a framework that holds a static library"""
+    if not path.rstrip('/').endswith('.framework') or not os.path.isdir(path):
+        return False
+    binary = os.path.join(path, os.path.basename(path.rstrip('/'))[:-len('.framework')])
+    try:
+        with open(binary, 'rb') as f:
+            return f.read(8) == b'!<arch>\n'
+    except OSError:
+        return False
+
+
+def main(a):
+    force = False
+    preserve = set()
+    ent = None
+    identity = None
+    digests = None
+    paths = []
+    i = 0
+    while i < len(a):
+        arg = a[i]; i += 1
+        if arg in ('--sign', '-s', '--entitlements'):
+            if i == len(a): raise ValueError('missing value for ' + arg)
+            value = a[i]; i += 1
+            if arg == '--entitlements': ent = value
+            else: identity = value
+        elif arg == '--digest-algorithm' or arg.startswith('--digest-algorithm='):
+            if digests is not None: raise ValueError('repeated --digest-algorithm')
+            if '=' in arg:
+                value = arg.split('=', 1)[1]
+            else:
+                if i == len(a): raise ValueError('missing value for ' + arg)
+                value = a[i]; i += 1
+            digests = value.split(',')
+            if any(d not in ('sha1', 'sha256') for d in digests) or len(set(digests)) != len(digests):
+                raise ValueError('unsupported digest algorithm list ' + value)
+        elif arg in ('--force', '-f'):
+            force = True
+        elif arg in ('--timestamp=none', '--generate-entitlement-der'):
+            pass
+        elif arg == '--generate-pre-encrypt-hashes':
+            pass        # for programs that the App Store encrypts; the simulator does not read them
+        elif arg == '--deep':
+            pass        # rcodesign signs what lies in a bundle by itself
+        elif arg.startswith('--preserve-metadata='):
+            keys = set(arg.split('=', 1)[1].split(','))
+            if not keys or not keys <= {'identifier', 'entitlements', 'flags'}:
+                raise ValueError('unsupported metadata preservation ' + arg)
+            preserve = keys     # rcodesign keeps all three by itself; entitlements that nobody asked to keep are taken out below
+        elif arg == '--':
+            paths.extend(a[i:]); break
+        elif arg.startswith('-'):
+            raise ValueError('unsupported option/operation ' + arg)
+        else:
+            paths.append(arg)
+    if not force: raise ValueError('signing without --force is unsupported')
+    if identity != '-': raise ValueError('only explicit ad-hoc signing (--sign -) is supported')
+    if len(paths) != 1: raise ValueError('expected exactly one signing path')
+    if ent is not None and (not os.path.isfile(ent) or not os.path.getsize(ent)):
+        raise ValueError('missing or empty entitlements: ' + ent)
+    if ent is not None and empty_entitlements(ent):
+        ent = None              # rcodesign would write an empty list into the signature, Apple's signer writes none
+    if static_framework(paths[0]):
+        # It is linked and never comes into the app, and rcodesign cannot sign it.
+        print('codesign: %s: static framework (archive binary), not signed: it is linked, never embedded' % paths[0],
+              file=sys.stderr)
+        return
+    sign(paths, ent, preserve, digests)
+
+
+def sign(paths, ent, preserve, digests):
+    stripped = None
+    if ent is None and 'entitlements' not in preserve:
+        # Apple's signer writes no entitlements then. rcodesign takes over those of the old signature, so that one goes first.
+        stripped = without_entitlements(paths[0])
+    cmd = [SIGNER, 'sign']
+    if ent:
+        cmd += ['--entitlements-xml-file', ent]
+    for digest in digests or []:
+        cmd += ['--digest', digest]
+    if stripped:
+        return sign_copy_then_swap(paths[0], stripped[0], stripped[1], cmd)
+    os.execv(SIGNER, cmd + paths)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (ValueError, OSError) as e:
+        sys.exit('codesign: error: ' + str(e))

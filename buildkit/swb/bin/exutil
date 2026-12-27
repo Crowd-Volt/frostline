@@ -1,0 +1,18 @@
+#!/usr/bin/env -S python3 -I -B
+"""exutil generate-appextension-plist ... --output PLIST VALUES... for swift-build on Linux: an empty list, and a warning that names the extension. Xcode reads
+the extension point of an ExtensionKit extension out of its Swift code; here the extension's own Info.plist has to name it (EXAppExtensionAttributes)."""
+import json
+import plistlib
+import sys
+from pathlib import Path
+
+if sys.argv[1:2] != ['generate-appextension-plist'] or '--output' not in sys.argv[:-1]:
+    sys.exit('exutil: error: only "generate-appextension-plist" is known on Linux')
+out = Path(sys.argv[sys.argv.index('--output') + 1])
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_bytes(plistlib.dumps({}))
+for path in map(Path, sys.argv[2:]):
+    if path.suffix == '.swiftconstvalues' and path.is_file():
+        for one in json.loads(path.read_text() or '[]'):
+            if any(name.endswith('.AppExtension') for name in one.get('conformances', [])):
+                print('warning: iOS finds the extension %s only when its Info.plist names the extension point (EXAppExtensionAttributes)' % one.get('typeName'), file=sys.stderr)

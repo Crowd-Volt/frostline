@@ -1,0 +1,29 @@
+swift-build: C++ without modules, decided before the dependency scan.
+On Linux, C++ and Objective-C++ read headers as text (FL_CLANG_NO_CPP_MODULES=1): the open clang cannot build all of the SDK's modules for C++. The
+scanner has to see the same flags as the compiler, or it finds headers in modules that the compiler never loads.
+
+--- a/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
++++ b/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
+@@ -698,6 +698,22 @@
+         // Add search paths for sparse SDKs.
+         let sparseSDKSearchPaths = GCCCompatibleCompilerSpecSupport.sparseSDKSearchPathArguments(producer.sparseSDKs, headerSearchPaths.headerSearchPaths, frameworkSearchPaths.frameworkSearchPaths)
+         commandLine += sparseSDKSearchPaths.searchPathArguments(for: self, scope: scope)
++
++        // The Linux front uses textual C++/ObjC++ headers. Apply that policy
++        // before libclang scanning, not just when the compiler process runs.
++        // Otherwise the CAS include tree can contain module-owned headers whose
++        // module maps the non-modular compiler never loads.
++        if inputFileType.languageDialect?.isPlusPlus == true,
++           ProcessInfo.processInfo.environment["FL_CLANG_NO_CPP_MODULES"] == "1" {
++            let drop: Set<String> = ["-fmodules", "-fcxx-modules", "-fno-cxx-modules",
++                "-fmodules-validate-once-per-build-session", "-fmodules-validate-system-headers"]
++            let prefixes = ["-fmodule-map-file=", "-fmodule-name=", "-fmodules-cache-path=",
++                "-fmodules-prune-", "-fbuild-session-file=", "-fmodules-ignore-macro="]
++            commandLine = commandLine.filter { arg in
++                !drop.contains(arg) && !prefixes.contains(where: { arg.hasPrefix($0) })
++            }
++            commandLine.append("-fno-modules")
++        }
+ 
+         // Extract arguments to write to the response file, if enabled.
+         if scope.evaluate(BuiltinMacros.CLANG_USE_RESPONSE_FILE) && (optionContext?.toolPath.basenameWithoutSuffix == "clang" || optionContext?.toolPath.basenameWithoutSuffix == "clang++") {

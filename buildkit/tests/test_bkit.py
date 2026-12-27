@@ -1,0 +1,61 @@
+"""bkit: the flags it adds to the kit's compilers (toolchain/bkit, toolchain/lib/flags.sh)."""
+import json
+import shutil
+import unittest
+from pathlib import Path
+
+import support
+
+
+class Bkit(support.Case):
+    def setUp(self):
+        super().setUp()
+        self.at = self.kit()
+        self.bkit = self.at / 'bin/bkit'
+        shutil.copy(support.ROOT / 'toolchain/bkit', self.bkit)
+        self.env = {'HOME': str(self.dir / 'home'), 'XDG_CACHE_HOME': str(self.dir / 'home/.cache')}
+        (self.dir / 'home').mkdir()
+        self.linker = '--ld-path=%s/swb/bin/ld64' % self.at
+
+    def words(self, tool, *args):
+        self.run_tool(self.bkit, *args, env=self.env)
+        return self.said(tool)[-1]
+
+    def test_c_is_linked_by_the_kits_linker(self):
+        clang = self.stand_in(self.at / 'swb/bin/fl-clang')
+        linked = self.words(clang, 'clang', 'a.c', '-o', 'a')
+        self.assertEqual([word for word in linked if word.startswith(('-fuse-ld', '--ld-path'))], ['-fuse-ld=lld', self.linker])      # else Ubuntu's ld, which knows no Mach-O
+        self.assertIn(str(self.at / 'sdk/iphonesimulator27.3/libclang_rt.iossim.a'), linked)
+        self.assertEqual(linked[-3:], ['a.c', '-o', 'a'])
+        compiled = self.words(clang, 'clang', '-c', 'a.c')
+        self.assertNotIn(self.linker, compiled)
+
+    def test_swift_is_linked_by_it_too_and_a_module_alone_is_not_linked(self):
+        swiftc = self.stand_in(self.at / 'swift/usr/bin/swiftc')
+        linked = self.words(swiftc, 'swiftc', 'a.swift')
+        self.assertIn(self.linker, linked)
+        self.assertEqual(linked[linked.index('-fno-define-target-os-macros') - 1], '-Xcc', 'Swift would not see TARGET_OS_SIMULATOR')
+        self.assertNotIn(self.linker, self.words(swiftc, 'swiftc', '-emit-module', 'a.swift'))
+        self.assertIn(self.linker, self.words(swiftc, 'swiftc', '-emit-module', '-emit-library', 'a.swift'))
+
+    def test_a_package_is_built_for_the_simulator_and_its_manifest_as_on_a_mac(self):
+        seen = self.dir / 'seen.json'
+        swift = self.stand_in(self.at / 'swift/usr/bin/swift', 'import os; json.dump(dict(os.environ), open(%r, "w"))' % str(seen))
+        words = self.words(swift, 'spm', '--target-swiftc', '-DONLY_HERE', '--product', 'App')
+        self.assertEqual(words[:3], ['build', '--build-system', 'native'])
+        self.assertEqual(words[-2:], ['--product', 'App'])
+        self.assertNotIn('-DONLY_HERE', words)                                      # it would reach macros and plugins, which run here
+        toolset = json.loads(Path(words[words.index('--toolset') + 1]).read_text())
+        self.assertLessEqual({'-DONLY_HERE', '-fno-define-target-os-macros'}, set(toolset['swiftCompiler']['extraCLIOptions']))
+        env = json.loads(seen.read_text())
+        self.assertEqual(env['SWIFT_EXEC_MANIFEST'], str(self.at / 'swb/manifest-swiftc'))
+        self.assertEqual(env['SPM_CUDA'], '0')                                      # as in swb/packages.py
+
+    def test_another_sdk_than_a_simulators_is_refused(self):
+        other = self.file('Other.sdk/SDKSettings.json', json.dumps({'CanonicalName': 'iphoneos27.3', 'Version': '27.3'})).parent
+        done = self.run_tool(self.bkit, 'swiftc', 'a.swift', env=dict(self.env, BKIT_SDK=str(other)), code=1)
+        self.assertIn('is not an iOS simulator SDK', done.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

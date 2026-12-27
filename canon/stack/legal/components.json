@@ -424,6 +424,9 @@
    "url": "https://github.com/swiftlang/swift-build",
    "licence": "Apache-2.0 WITH Swift Runtime Library Exception",
    "where": "swbuild-aarch64-*.tar.gz: libexec/swbuild/",
+   "source": [
+    "buildkit/NOTICE"
+   ],
    "copyright": "Copyright (c) Apple Inc. and the Swift project authors",
    "text": "Apache-2.0"
   },
@@ -433,6 +436,9 @@
    "url": "https://github.com/swiftlang/swift-foundation",
    "licence": "Apache-2.0 WITH Swift Runtime Library Exception",
    "where": "macros-aarch64-*.tar.gz: macros/bin/FoundationMacros, macros/bin/TipKitMacros (buildkit/macros/Sources/FoundationMacros/PredicateMacro.swift, BundleMacro.swift)",
+   "source": [
+    "buildkit/macros/Sources/FoundationMacros/"
+   ],
    "copyright": "Copyright (c) Apple Inc. and the Swift project authors",
    "text": "Apache-2.0"
   },
