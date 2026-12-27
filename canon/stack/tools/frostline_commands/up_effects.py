@@ -1075,8 +1075,6 @@ def stage_launch(
     s["ns_prune"] = ns_prune  # lab 4 L4-0095
     if secrets_kept:
         s["secrets"] = secrets_kept  # names only
-    if fakes := host._net_fakes_count():
-        s["net_fakes"] = fakes
     if getattr(a, "exec_host", False):  # canon4.25 goal 6
         s["exec_host"] = {"idle_s": a.exec_idle_s, "bound_s": host.EXEC_HOST_BOUND_S}
         with contextlib.suppress(OSError):
@@ -1314,7 +1312,6 @@ def start_supervisor(
     staged: StagedLaunch,
 ) -> tuple[subprocess.Popen[bytes], str | None]:
     s, sid, run = staged.session, staged.sid, staged.run
-    launch_secrets_file = staged.launch_secrets_file
     overlay_source, overlay_expected = intent.overlay_source, intent.overlay_expected
     lock_fd, host_fd = reservation.lock_fd, reservation.host_fd
     bg_stopped = reservation.bg_stopped
@@ -1323,11 +1320,15 @@ def start_supervisor(
     env.pop("FROSTLINE_WEBGL_SAVED", None)
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
+    # REVIEW-1561 P1: named only now, just before the supervisor starts
+    launch_secrets_file, fakes = host._publish_launch_secrets(
+        staged.launch_secrets_file, sid
+    )
     if launch_secrets_file:  # canon4.26 goal 2: the runner reads it once and deletes it
-        host._publish_launch_secrets(
-            launch_secrets_file
-        )  # REVIEW-1561 P1: named only now, just before the supervisor starts
+        a._pending_launch_secrets = launch_secrets_file
         env["FROSTLINE_LAUNCH_SECRETS"] = str(launch_secrets_file)
+    if fakes:
+        s["net_fakes"] = fakes
     env.pop("FROSTLINE_GEO_CACHE_DIR", None)
     env.pop("FROSTLINE_DEVICE_DATA", None)
     store = (s.get("app_data") or {}).get("store")
@@ -1457,6 +1458,7 @@ def start_supervisor(
             "bg_frozen",
             "supervisor_t",
             "bg_stopped",
+            "net_fakes",
         ),
     )
     return proc, cache_warning

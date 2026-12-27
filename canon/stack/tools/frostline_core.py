@@ -4786,11 +4786,18 @@ def _net_fakes_waiting() -> Path | None:
     return None
 
 
-def _net_fakes_count() -> int:
-    """how many fakes wait for this device's start: `up` says so, since whoever asked for them may be another agent, or have forgotten"""
-    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+def _net_fakes_text() -> str | None:
+    """what waits, as the core wrote it; None too when it is cleared at this moment"""
+    with contextlib.suppress(OSError):
         if path := _net_fakes_waiting():
-            return len(json.loads(path.read_text())['fakes'])
+            return path.read_text()
+    return None
+
+
+def _net_fakes_count(text: str | None) -> int:
+    """how many fakes TEXT holds: `up` says so, since whoever asked for them may be another agent, or have forgotten"""
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        return len(json.loads(text or '{}')['fakes'])
     return 0
 
 
@@ -4806,8 +4813,8 @@ def _launch_secrets(a, sid):
     if not refs and not sec_env:
         if getattr(a, 'secrets', None):
             raise Fail('usage', '--secrets needs --secret-env VAR=NAME or --secret-arg NAME')
-        fakes = _net_fakes_waiting()
-        return (_private_launch_file(sid, {'net_fakes': fakes.read_text()}), None) if fakes else (None, None)
+        fakes = _net_fakes_text()
+        return (_private_launch_file(sid, {'net_fakes': fakes}), None) if fakes else (None, None)
     if not getattr(a, 'secrets', None):
         raise Fail('usage', '--secret-env / --secret-arg need --secrets FILE (a JSON object of name -> value; - = stdin)')
     try:
@@ -4844,8 +4851,8 @@ def _launch_secrets(a, sid):
         body['secret_args'] = {str(i): str(x) for i, x in enumerate(args_all) if isinstance(x, _SecretRef)}
         for x in refs:
             body['redact'][str(x)] = value(x)
-    if fakes := _net_fakes_waiting():
-        body['net_fakes'] = fakes.read_text()
+    if fakes := _net_fakes_text():
+        body['net_fakes'] = fakes
     pending = _private_launch_file(sid, body)
     return pending, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(pending)}
 
@@ -4862,8 +4869,7 @@ def _private_launch_file(sid: object, body: Mapping[str, object]) -> '_PendingSe
     path = folder / 'launch.json'
     pending = _PendingSecrets.create(path)
     try:
-        with os.fdopen(os.dup(pending.fd), 'w') as f:
-            json.dump(body, f)
+        pending.write(body)
     except BaseException:
         pending.unlink()
         raise
@@ -4887,12 +4893,20 @@ def _sweep_launch_secrets() -> None:
                     folder.rmdir()   # refused while it still holds a file
 
 
-def _publish_launch_secrets(pending: object) -> None:
-    """name a staged payload for the runner (a plain path is already named)"""
-    if isinstance(pending, _PendingSecrets):
-        pending.publish()
-    if fakes := _net_fakes_waiting():   # they are in the payload: this start's, and not the next one's too
-        fakes.unlink()
+def _publish_launch_secrets(pending: '_PendingSecrets | None', sid: object) -> 'tuple[_PendingSecrets | None, int]':
+    """name a staged payload for the runner, with the fakes that wait now: `net fake` and `net clear` may have run while the launch
+    was staged, which takes seconds. The payload (one is made when only now something waits; None: the start has none), and how many
+    fakes the start has."""
+    text = _net_fakes_text()
+    if pending is None:
+        if text is None:
+            return None, 0
+        pending = _private_launch_file(sid, {'net_fakes': text})
+    pending.take_fakes(text)
+    pending.publish()
+    if (fakes := _net_fakes_waiting()) and _net_fakes_text() == text:   # they are this start's, and not the next one's too
+        fakes.unlink(missing_ok=True)
+    return pending, _net_fakes_count(text)
 
 
 class _PendingSecrets:
@@ -4902,6 +4916,7 @@ class _PendingSecrets:
 
     def __init__(self, path: os.PathLike[str] | str, fd: int | None, named: bool) -> None:
         self.path, self.fd, self.named = Path(path), fd, named
+        self.fakes: str | None = None   # the fakes of `net fake` that are in it
 
     @classmethod
     def create(cls, path: os.PathLike[str] | str) -> '_PendingSecrets':
@@ -4918,6 +4933,23 @@ class _PendingSecrets:
 
     def __str__(self) -> str:
         return str(self.path)
+
+    def write(self, body: Mapping[str, object]) -> None:
+        """BODY whole, in the place of what the file had"""
+        with os.fdopen(os.dup(self.fd), 'w') as f:
+            f.seek(0)
+            f.truncate()
+            json.dump(body, f)
+        fakes = body.get('net_fakes')
+        self.fakes = fakes if isinstance(fakes, str) else None
+
+    def take_fakes(self, text: str | None) -> None:
+        """TEXT in the place of the fakes that were staged (None: no fakes). The secrets are read back from the file: no copy of them is kept"""
+        if text == self.fakes:
+            return
+        body = json.loads(Path('/proc/self/fd/%d' % self.fd).read_text())
+        body['net_fakes'] = text
+        self.write(body)
 
     def publish(self) -> None:
         if self.fd is not None:   # its age starts now: the 10-minute sweep never takes a payload a slow launch staged

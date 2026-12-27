@@ -48,6 +48,7 @@ class PausedBuild(unittest.TestCase):
             host._webgl_saved.return_value = ""
             host._bg_freeze.return_value = frozen
             host._cache_launch_warning.return_value = None
+            host._publish_launch_secrets.return_value = (None, 0)
             staged = mock.Mock(
                 session={"id": "sid1"},
                 sid="sid1",
