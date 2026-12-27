@@ -173,7 +173,7 @@ Then try the sample app the installer unpacked: `cd ~/frostline/frostline-sample
 If Claude Code, Codex or Cursor is set up on this machine, `frostline mcp install` adds Frostline to it. With none of
 them set up, it says so and exits with code 2; nothing is wrong with the install.
 
-`frostline --version` prints the build, not the release name: release 0.3.0 is build 4.38.49. `frostline doctor`'s
+`frostline --version` prints the build, not the release name: release 0.4.0 is build 4.39.0. `frostline doctor`'s
 "kit 4.12.0" is the kit's file format, not a version of Frostline.
 
 Or let your agent do the setup. Paste this into Claude Code, or another coding agent, on the machine:
@@ -185,7 +185,7 @@ Install this: https://raw.githubusercontent.com/crowd-volt/frostline/main/SKILL.
 In CI, on GitHub's arm64 runners ([a complete workflow](docs/ci.md)):
 
 ```yaml
-      - uses: crowd-volt/frostline@v0.3.0
+      - uses: crowd-volt/frostline@v0.4.0
         with:
           app: build/MyApp.app       # an arm64 simulator build
           flows: flows/              # Maestro flows
