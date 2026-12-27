@@ -187,7 +187,7 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
  * commit), or CV_LAUNCH_ACTIVATE_FALLBACK_S after the client finished creating the scene, whichever comes first.
  * FROSTLINE_SCENE_LAUNCH_ACTIVE=1 restores the old form (scene active from creation). canon4.25 r4: outside the
  * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (the baseline lab route) do not define. */
-#define CV_LAUNCH_DEACTIVATION_REASONS (1ull<<5)
+#include "../arm-display/system_alert_turn.h"
 #define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
 #define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
 #define CV_FIRST_FRAME_MAX_LAYERS 64   /* lab 2 t139 census row 13: 64 (was 8), = CVGCAOwnedPortraitMaxLayers */
@@ -682,7 +682,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     BOOL _samplingThrottled;
     BOOL _handshake, _createSent, _closed, _diffObserved;
     /* lab 3 v55 L3-0306: launch activation */
-    unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
+    unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated, _launchTold;
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
     long _launchOrientationOverride;   /* lab 2 C184: this scene's own launch orientation (0 = the process's C90 value) */
@@ -930,7 +930,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             [settings setDisplayConfiguration:_display];
             [settings setFrame:CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)];
             [settings setForeground:YES]; [settings setOccluded:NO];
-            /* lab 3 v55 L3-0306: launch foreground-inactive (see CV_LAUNCH_DEACTIVATION_REASONS). */
+            /* lab 3 v55 L3-0306: launch foreground-inactive (FL_REASON_START). */
             {   const char *la=getenv("FROSTLINE_SCENE_LAUNCH_ACTIVE");
                 if (la && !strcmp(la,"1")) fprintf(stderr,"frostline-scene-launch active-at-create (FROSTLINE_SCENE_LAUNCH_ACTIVE=1)\n");
                 else if (!signature(settings,@selector(setDeactivationReasons:),"v24@0:8Q16") ||
@@ -938,7 +938,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                          !signature(NSClassFromString(@"FBSSceneSettingsDiff"),@selector(diffFromSettings:toSettings:),"@32@0:8@16@24"))
                     fprintf(stderr,"frostline-scene-launch abi-differs: active-at-create\n");
                 else {
-                    [settings setDeactivationReasons:CV_LAUNCH_DEACTIVATION_REASONS];
+                    [settings setDeactivationReasons:FL_REASON_START];
                     _launchDeactivation=[settings deactivationReasons];
                     fprintf(stderr,"frostline-scene-launch inactive-at-create reasons=0x%llx\n",_launchDeactivation);
                 }
@@ -1264,7 +1264,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     [self record:@{@"event":@"host-create-callout-returned",@"scene_delivered":@NO,
         @"scope_note":@"One-way secure-coder send returned; actual app creation requires client evidence."}];
 }
-/* lab 3 v55 L3-0306: launch activation (CV_LAUNCH_DEACTIVATION_REASONS). Under the monitor: schedule the clear on the
+/* lab 3 v55 L3-0306: launch activation (FL_REASON_START). Under the monitor: schedule the clear on the
  * host's BS queue. The earlier schedule wins; a later one only runs if none has fired (launchActivate is idempotent). */
 - (void)armLaunchActivation:(double)seconds why:(NSString *)why {
     if (!_launchDeactivation || _launchActivated || _closed || !_queue ||
@@ -1281,6 +1281,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         if (e || ![layers isKindOfClass:[NSArray class]] || !layers.count) return;
         [self armLaunchActivation:CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S why:@"after-first-commit"];
     }
+}
+/* A question of the system waits until the app was told that it is active (arm-display/system_alert.m). */
+- (BOOL)isStarting { @synchronized(self) { return _launchDeactivation && !_launchTold && !_closed; } }
+- (void)launchTold {
+    @synchronized(self) { _launchTold=YES; }
+    void (*over)(void)=(void (*)(void))dlsym(RTLD_DEFAULT,"cv_system_alert_start_over");
+    if (over) over();
 }
 - (void)launchActivate:(NSString *)why {
     id connection=nil,identity=nil,settings=nil; uint64_t createNS=0;
@@ -1305,7 +1312,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     double ms=createNS ? (double)(hostNowNS()-createNS)/1e6 : -1;
     if (refused) {
         fprintf(stderr,"frostline-scene-launch activate-refused why=%s error=%s\n",why.UTF8String,refused.UTF8String);
-        [self record:@{@"event":@"launch-activation-refused",@"why":why,@"error":refused}];return;
+        [self record:@{@"event":@"launch-activation-refused",@"why":why,@"error":refused}];[self launchTold];return;
     }
     @synchronized(self) {
         _sceneSettings=updated;
@@ -1317,6 +1324,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         fprintf(stderr,"frostline-scene-launch activate-completion error=%s\n",error ? error.localizedDescription.UTF8String : "none");
         CVFrontBoardHostScene *owner=weakSelf;
         if (owner) [owner record:@{@"event":@"launch-activation-completion",@"error":error.localizedDescription ?: [NSNull null]}];
+        [owner launchTold];   /* only now: a question that follows the update at once is one word to UIKit with it, and the app hears neither */
     }];
     fprintf(stderr,"frostline-scene-launch activate-sent why=%s ms_after_create=%.1f reasons=0x%llx->0x%llx\n",why.UTF8String,ms,
         [settings deactivationReasons],[updated deactivationReasons]);

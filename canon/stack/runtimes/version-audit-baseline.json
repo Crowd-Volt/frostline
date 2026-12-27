@@ -531,6 +531,12 @@
     "digest": "6c6aefecc0ad1eacee1f4a665302c3d563ebf3c823de65fda4c6210d9bf8e8ef"
    }
   },
+  "runtime/arm-display/system_alert_turn.h": {
+   "version": {
+    "count": 1,
+    "digest": "7fc66df1af3427b168845b46aaa5d0d7f0bb455ae9f40c3b87cb98d9a103da84"
+   }
+  },
   "runtime/arm-display/system_sheet.h": {
    "version": {
     "count": 4,

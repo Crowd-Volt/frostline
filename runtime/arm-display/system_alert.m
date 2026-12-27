@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "screen_geometry.h"
+#include "system_alert_turn.h"   /* when a question stands, and what the app is told */
 
 #define SA_LOG(...) fprintf(stderr, "frostline-system-alert " __VA_ARGS__)
 #define SA_CANCEL_FLAG (1u << 3)
@@ -64,9 +65,30 @@ static unsigned sa_serial;
  * @{d, reply, rtype, pid, token}). Before C50 a new request replaced the visible one and answered it with cancel, so two
  * daemons prompting together (tccd and locationd) lost all but the last prompt (MEASURED lab 2 t13 p13a). */
 static NSMutableArray<NSDictionary *> *sa_pending;
+/* A question that comes while the app in front is being started waits here until the app was told that it is active (system_alert_turn.h). Shown at once, it came
+ * first in a UI test: the app was told neither that it is active nor that it stops being so (4 starts of 4). */
+static unsigned sa_hold_turn; static BOOL sa_holds;
+static BOOL sa_app_starts(void) {
+    int (*fn)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "linux_display_scene_starting");
+    return fn && fn();
+}
+static void sa_show_next_locked(BOOL whatever);
+static void sa_hold_locked(void) {
+    if (sa_holds) return;
+    sa_holds = YES; unsigned turn = ++sa_hold_turn;
+    SA_LOG("hold why=app-starts\n");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FL_QUESTION_HOLD_S * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
+        pthread_mutex_lock(&sa_lock); if (sa_holds && turn == sa_hold_turn) sa_show_next_locked(YES); pthread_mutex_unlock(&sa_lock); });
+}
+/* the app in front was told that it is active (host_scene.m): what waited for that comes now. Its question is no part of the caller's work. */
+__attribute__((visibility("default"))) void cv_system_alert_start_over(void) {
+    dispatch_async(dispatch_get_global_queue(0, 0), ^{ pthread_mutex_lock(&sa_lock); sa_show_next_locked(NO); pthread_mutex_unlock(&sa_lock); });
+}
 static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_name_t rtype, pid_t pid, int token, BOOL update);
-static void sa_show_next_locked(void) {
-    if (atomic_load(&sa_visible) || !sa_pending.count) return;
+static void sa_show_next_locked(BOOL whatever) {
+    if (atomic_load(&sa_visible) || !sa_pending.count) { sa_holds = NO; return; }
+    if (!whatever && sa_app_starts()) { sa_hold_locked(); return; }
+    sa_holds = NO;
     NSDictionary *e = sa_pending.firstObject; [sa_pending removeObjectAtIndex:0];
     SA_LOG("dequeue token=%d pending=%lu\n", [e[@"token"] intValue], (unsigned long)sa_pending.count);
     sa_show_locked(e[@"d"], (mach_port_t)[e[@"reply"] unsignedIntValue], (mach_msg_type_name_t)[e[@"rtype"] unsignedIntValue],
@@ -345,7 +367,7 @@ static void sa_scene_deactivation_for(int reason, int on) {
     int e = fn ? fn(1ull << reason, on, on ? "system-alert" : "system-alert-gone") : ENOSYS;
     SA_LOG("scene-deactivation on=%d errno=%d\n", on, e);
 }
-static void sa_scene_deactivation(int on) { sa_scene_deactivation_for(12, on); }
+static void sa_scene_deactivation(int on) { sa_scene_deactivation_for(__builtin_ctzll(FL_REASON_QUESTION), on); }
 /* the overlay is composed only while something is in it: a banner, an alert or one of iOS's sheets */
 static void sa_overlay_show(void) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -378,7 +400,7 @@ static void sa_answer_locked(int response, const char *how) {
     atomic_store(&sa_visible, 0);
     sa_write_state("answered", response);
     sa_hide();
-    sa_show_next_locked();   /* lab 2 C50 */
+    sa_show_next_locked(NO);   /* lab 2 C50 */
 }
 
 /* lab 2 t119: whether a (modal) system alert is up now, for input that arrives as single events rather than plans (XCTest's
@@ -431,7 +453,7 @@ static void sa_handle(mach_msg_header_t *h) {
             SA_LOG("cancel serial=%u token=%d\n", sa_cur.serial, token);
             sa_reply_locked(3);
             atomic_store(&sa_visible, 0); sa_write_state("cancelled", 3); sa_hide();
-            sa_show_next_locked();   /* lab 2 C50 */
+            sa_show_next_locked(NO);   /* lab 2 C50 */
         } else {
             for (NSUInteger i = 0; i < sa_pending.count; i++) if ([sa_pending[i][@"token"] intValue] == token) {   /* lab 2 C50 */
                 mach_port_t r = (mach_port_t)[sa_pending[i][@"reply"] unsignedIntValue];
@@ -444,7 +466,8 @@ static void sa_handle(mach_msg_header_t *h) {
         return;
     }
     BOOL update = (flags & SA_UPDATE_FLAG) != 0;
-    if (atomic_load(&sa_visible) && !(update && token == sa_cur.token)) {
+    BOOL stands = atomic_load(&sa_visible) != 0;
+    if (fl_question_waits(stands, update && token == sa_cur.token, sa_pending.count, sa_app_starts())) {
         /* lab 2 C50: one alert at a time, as SpringBoard: a further request waits its turn (an update of a queued one
          * replaces that entry's contents and keeps its reply right) */
         NSUInteger i = 0;
@@ -456,7 +479,7 @@ static void sa_handle(mach_msg_header_t *h) {
             [sa_pending addObject:@{@"d": d ?: @{}, @"reply": @(reply), @"rtype": @(rtype), @"pid": @(pid), @"token": @(token)}];
         }
         SA_LOG("queue token=%d behind serial=%u pending=%lu\n", token, sa_cur.serial, (unsigned long)sa_pending.count);
-        sa_write_state("visible", -1);
+        if (stands) sa_write_state("visible", -1); else sa_hold_locked();
         pthread_mutex_unlock(&sa_lock);
         return;
     }

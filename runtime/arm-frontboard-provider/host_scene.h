@@ -153,6 +153,7 @@ typedef BOOL (^CVHostOwnedSnapshotConsumer)(CVFrontBoardHostScene *host, NSUInte
 - (nullable id)currentSceneSettings;
 - (int)setSceneForeground:(BOOL)foreground why:(NSString *)why;   /* lab 2 C106: the host's Home / return */
 - (int)setDeactivationReasons:(unsigned long long)mask on:(BOOL)on why:(NSString *)why;   /* lab 2 t120: SpringBoard's alert */
+- (BOOL)isStarting;   /* made inactive for its start and not told yet that it is active */
 /* lab 2 C51: send genuine scene actions (e.g. UIWillPresentNotificationAction, UINotificationResponseAction) to the created
  * scene through the same workspace remote target. Returns 0 when sent, EAGAIN before the scene exists. */
 - (int)deliverActions:(NSSet *)actions;
