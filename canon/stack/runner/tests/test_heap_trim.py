@@ -68,9 +68,25 @@ class RunnerTrim(unittest.TestCase):
         self.fn.__globals__['ctypes'] = FakeCtypes(fail=AttributeError)
         self.assertFalse(self.fn())
 
+    def test_a_save_on_a_resting_phone_leaves_pythons_own_round_out(self):
+        rounds = []
+        with patch('gc.collect', lambda: rounds.append(1)):
+            self.assertTrue(self.fn(collect=False))
+            self.assertEqual((rounds, self.fake.calls), ([], [0]))
+            self.assertTrue(self.fn())
+        self.assertEqual((rounds, self.fake.calls), ([1], [0, 0]))
+
+    def test_once_more_when_the_start_is_over_and_after_each_save_at_rest(self):
+        """the texts of the launch record stayed in the heap of every phone: 2.4 MiB"""
+        loops = [n for n in ast.walk(self.tree) if isinstance(n, ast.While) and 'proc.poll() is None' in ast.unparse(n.test) and 'args.seconds' in ast.unparse(n.test)]
+        text = ast.unparse(loops[0])
+        self.assertIn("if len(snapshots) >= 4 and 'runner_heap_trim_settled' not in record:\n        record['runner_heap_trim_settled'] = release_free_heap()", text)
+        self.assertIn('if shader_inputs_changed():\n            save()\n            release_free_heap(collect=False)', text)
+        self.assertEqual(text.count('release_free_heap('), 2)
+
     def test_called_once_after_preparation(self):
         calls = [n for n in ast.walk(self.tree) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'release_free_heap']
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), 3)   # and the two of the test above
         src = RUNNER.read_text()
         self.assertLess(src.index("preparation_stage('launch-ready')"), src.index("record['runner_heap_trim'] = release_free_heap()"))
 
