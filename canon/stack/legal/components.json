@@ -50,6 +50,23 @@
    ]
   },
   {
+   "name": "x86Sim (parts of Frostline's own files)",
+   "version": "x86sim/x86sim 629d26c8 (motion sensors, camera, Bluetooth LE), 7398534a (contrast measure, the iPad's capability answers), c4e2836a (answers in a server's place) and 02a0b917 (the list of the runtime's folders, the location answer)",
+   "url": "https://github.com/x86sim/x86sim",
+   "licence": "GPL-3.0-or-later (the text of version 3 is in LICENSE)",
+   "paths": [
+    "./frostline/runtime/linux-ui-observer/motion_sim.m",
+    "./frostline/runtime/linux-ui-observer/net_calls.m",
+    "./frostline/runtime/linux-camera/camera_sim.m",
+    "./frostline/runtime/linux-bluetooth/bluetooth_sim.m",
+    "./frostline/runtime/arm-frontboard-provider/host_scene.m",
+    "./frostline/runtime/app-runner/run.py",
+    "./stack/devices/ipad-a16.json"
+   ],
+   "copyright": "Copyright (C) 2025-2026 the x86Sim authors",
+   "note": "ported or followed in the files that the repository's NOTICE names; the changes to Darling that come from x86Sim are the patch sources above"
+  },
+  {
    "name": "Mesa (lavapipe Vulkan driver)",
    "version": "25.2.8 (Ubuntu 24.04 source package mesa 25.2.8-0ubuntu0.24.04.4 with its patches), built by Frostline (canon/stack/kit/build_ours.py) against shared LLVM 19 with runtime/lavapipe/patches",
    "url": "https://mesa3d.org",
@@ -74,7 +91,7 @@
   },
   {
    "name": "Indium (with its Iridium shader translator)",
-   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0074 (0071-0073 carry changes and tests from darlinghq/indium commits up to 9e23852)",
+   "version": "darlinghq/indium 15e3a7b + every patch in runtime/indium-metal/indium-patches (0070, 0071 and 0073 carry changes and tests from later darlinghq/indium commits, up to 9e23852)",
    "url": "https://github.com/darlinghq/indium",
    "licence": "0BSD",
    "paths": [
@@ -167,13 +184,12 @@
    "version": "3.1.742 (commit 9d9a57ce), unmodified release binary",
    "url": "https://github.com/blacktop/ipsw",
    "licence": "MIT",
-   "paths": [
+   "paths": [],
+   "optional_paths": [
+    "./stack/setup/vendor/ipsw/ipsw",
     "./stack/setup/vendor/ipsw/LICENSE"
    ],
-   "optional_paths": [
-    "./stack/setup/vendor/ipsw/ipsw"
-   ],
-   "note": "Legacy AEA decryption only. Setup fetches the pinned upstream release when needed. Kits built with --include-ipsw bundle the executable.",
+   "note": "Legacy AEA decryption only. A release's kit does not hold it: setup fetches the pinned upstream release when it needs it. Kits built with --include-ipsw bundle the executable and its LICENSE.",
    "copyright": "Copyright (c) 2018-2026 blacktop",
    "text": "MIT",
    "routes": [
@@ -186,13 +202,14 @@
    "version": "23.01 static, unmodified release binary",
    "url": "https://www.7-zip.org",
    "licence": "LGPL-2.1 (most code), LGPL-2.1 with the unRAR restriction (some code), BSD-3-Clause (some code)",
-   "paths": [
+   "paths": [],
+   "optional_paths": [
     "./stack/setup/vendor/7zip/7zzs",
     "./stack/setup/vendor/7zip/License.txt"
    ],
    "copyright": "Copyright (C) 1999-2023 Igor Pavlov",
    "text": "LGPL-2.1",
-   "note": "its own License.txt ships beside it"
+   "note": "A release's kit does not hold it: setup fetches the pinned upstream release when it needs it. A kit that holds it has its License.txt beside it."
   },
   {
    "name": "Go standard library and runtime",
@@ -475,6 +492,7 @@
  },
  "ours_native": [
   "./prebuilt/*",
+  "./prebuilt-native/flmsl-plugin-*/flmsl-plugin.so",
   "./derive/additions*/files/resources/usr/lib/libFrostline*.dylib",
   "./derive/additions*/files/resources/usr/lib/libnetwork.dylib",
   "./stack/xct/*.dylib"
