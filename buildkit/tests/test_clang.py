@@ -122,8 +122,10 @@ class Xcrun(support.Case):
         self.assertIn('iphoneos', self.call('--sdk', 'iphoneos', 'clang', '-c', 'a.c', code=72))
 
     def test_tools_come_from_the_kit(self):
-        self.stand_in(self.tools / 'llvm18/bin/llvm-nm')
-        self.assertEqual(self.call('--find', 'nm'), str(self.tools / 'llvm18/bin/llvm-nm'))
+        self.stand_in(self.tools / 'llvm23/bin/llvm-nm')
+        self.assertEqual(self.call('--find', 'nm'), str(self.tools / 'llvm23/bin/llvm-nm'))
+        other = self.stand_in(self.tools / 'llvm18/bin/llvm-otool')
+        self.assertEqual(self.call('--find', 'otool'), str(other))
         self.assertEqual(self.call('-f', 'clang'), str(self.tools / 'swb/script-bin/clang'))
         self.assertEqual(self.call('--find', 'actool'), str(self.tools / 'swb/bin/actool'))
 
@@ -133,7 +135,7 @@ class Xcrun(support.Case):
         self.assertEqual(self.call('--sdk', 'macosx', 'swift', 'Tools/Gen.swift', SDKROOT='/sdk', PATH=path), 'swift SDKROOT=unset Tools/Gen.swift')
 
     def test_a_tool_of_the_kit_is_told_the_sdk(self):
-        self.stand_in(self.tools / 'llvm18/bin/llvm-nm', 'import os; print(os.environ["SDKROOT"])')
+        self.stand_in(self.tools / 'llvm23/bin/llvm-nm', 'import os; print(os.environ["SDKROOT"])')
         self.assertEqual(self.call('nm', SDKROOT='/other.sdk'), '/other.sdk')
         done = self.run_tool('env', '-u', 'SDKROOT', self.xcrun, '--sdk', 'iphonesimulator', 'nm')
         self.assertEqual(done.stdout.strip(), self.call('--show-sdk-path'))

@@ -177,10 +177,30 @@ class Layout(Case):
         self.assertFalse((kit / 'swb/bin/old-tool').exists(), 'a tool that is no longer ours stays behind')
         self.assertFalse((kit / 'swb/patches').exists())
         # what comes from a download is not here, and everything else that is linked must be
-        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18)/', os.readlink(one))]
+        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18|llvm23)/', os.readlink(one))]
         self.assertEqual([name for name in missing if os.path.basename(name) not in ('lipo', 'install_name_tool', 'dsymutil')], [])
         for name in ('bin/flb', 'bin/bkit', 'swb/bin/actool', 'darwin-tools/libtool'):
             self.assertTrue(os.access(kit / name, os.X_OK), name)
+
+
+class ToolsOfLLVM(Case):
+    """Two releases of LLVM share the work, and each has only the tools that setup.sh takes out of its archive"""
+    def test_each_tool_lies_where_it_is_looked_for(self):
+        setup, kit = (ROOT / 'toolchain/setup.sh').read_text(), self.dir / 'kit'
+        lists = dict(zip(('llvm23', 'llvm18'), (words.split() for words in re.search(r'local new="([^"]*)" old="([^"]*)"', setup).groups())))
+        lists['llvm23'].append('ld64.lld')                           # a second name for lld
+        subprocess.run(['bash', '-euc', '. "$1/toolchain/versions.env"; . "$1/toolchain/lib/layout.sh"; layout "$2" "$1"', 'x', str(ROOT), str(kit)], check=True)
+        texts = [os.readlink(one) if one.is_symlink() else one.read_text(errors='replace') for one in kit.rglob('*') if one.is_symlink() or one.is_file()]
+        texts.append((ROOT / 'tests/test_same_names.py').read_text())       # a part of it runs only where a kit is
+        asked = {found for text in texts for found in re.findall(r'(llvm18|llvm23)/bin/([\w.-]+)', text)}
+        self.assertLessEqual({('llvm23', 'llvm-lipo'), ('llvm18', 'llvm-otool'), ('llvm18', 'llvm-strip')}, asked)
+        self.assertEqual([one for one in sorted(asked) if one[1] not in lists[one[0]]], [])
+
+    def test_another_list_of_tools_renews_a_kit(self):
+        """Else a kit from before looks current and lacks the tool that moved"""
+        key = re.search(r'key=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
+        said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('new="a b" old=c', 'new=a old="b c"', 'new=a old=c')]
+        self.assertEqual((said[0] == said[1], len(set(said))), (True, 2), said)
 
 
 class HelperFunctions(unittest.TestCase):
