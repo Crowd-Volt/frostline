@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 04:00:00 +0000
+Subject: [PATCH] fix(libkqueue): a timer whose moment is now fires (D454)
+
+What: an EVFILT_TIMER with nothing left to wait fires at once: one whose absolute deadline is the very moment it is set, and one
+with a wait of 0.
+
+Why: the time left was handed to timerfd_settime() as it came out. 0 means "switch this timer off" there, so such a timer never fired. A
+deadline that had passed by a nanosecond came out as 1 and fired. libdispatch keeps one such timer for all timers of a
+program's clock and sets it again only when an earlier one comes, so one lost timer held up every dispatch_after() that came
+later, until the program asked for a new timer. A program that has a single clock that hangs up its own next tick (a display's, a
+poll's) then stood still for good: nothing asked for a new timer, for that was the tick's own work.
+
+XNU: filt_timervalidate() and filt_timerarm() (bsd/kern/kern_event.c) fire a timer whose deadline is not after now at once.
+
+Evidence: host test run_libkqueue_timer_now_test.sh, guest probe timer_now, and the commit.
+
+Origin: written for this tree.
+---
+ src/external/libkqueue/src/linux/timer.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -228,6 +228,10 @@
+     /* lab 3 L3-0331: the timer's span (an absolute deadline was made relative above, in device time) runs N times longer */
+     fl_ts_scale_ts(&dst->it_value);
+     fl_ts_scale_ts(&dst->it_interval);
++    /* D454: no time left is not "never": a timerfd that is set to 0 is switched off. A deadline that is this very moment came out as 0 (one
++     * that lies behind came out as 1), and so did a wait of 0; XNU fires both at once. The interval stays as it was asked for. */
++    if (dst->it_value.tv_sec == 0 && dst->it_value.tv_nsec == 0)
++        dst->it_value.tv_nsec = 1;
+     dbg_printf("%s", itimerspec_dump(dst));
+     return 0;
+ }
