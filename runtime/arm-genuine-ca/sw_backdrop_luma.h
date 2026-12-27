@@ -224,6 +224,116 @@ static void cvbl_undrawn(const int32_t box[4], int somewhere) {
     if (!owed || due < owed) cvbl_owed = due;
 }
 static int cvbl_due(uint64_t now) { uint64_t owed = cvbl_owed; return owed && now >= owed; }
+/* The squares of the status bar are in a drawn picture only when their answer is due: the page changed behind them, and CVBL_OWED_NS went by since the
+ * last one. They show nothing, but every picture paid for them (MEASURED, a page that scrolls and is watched: 0.13 of a processor):
+ *   - with a backdrop in the update and a plain framebuffer to draw into, QuartzCore draws the whole picture into a surface of its own and copies it
+ *     over (READ, Renderer::render +0x3b77c);
+ *   - its own limit of four answers a second does not hold here: the clock of a place (its state +0x60) starts at now only where bit 2 of the update's
+ *     word +0x420 is clear (update_backdrop_luma +0x265c98), and the render to a target sets it (+0x239938). So it starts at 0 and goes on by 0.25 s
+ *     with each answer: on a machine that is up for a day the app hears of every picture, 120 times a second.
+ * A backdrop without a state is no part of a picture: BackdropLayer::update looks for it first (+0x12c788) and leaves the layer's node without one, and
+ * prepare_layer lists only nodes that have one (+0xe572c). There cvbl_gate says for the squares of the bar's window that they have none. The app's own
+ * backdrops, a square that was never measured, the look for what changed and a picture that nobody looks at (it is not drawn, and says where the squares
+ * are) stay as they are. */
+enum { CVBL_SQUARES = 8, CVBL_TRIES = 3 };
+static struct {
+    int on;             /* this build's place is patched */
+    int out;            /* the lane's word for the picture in hand: they stay out */
+    int changed;        /* the page behind them changed since the last picture they were in */
+    int left, asked;    /* in the picture in hand: squares left out, squares measured */
+    int tries;          /* pictures they were in and nothing was asked */
+    int moved, whole;   /* in the picture in hand they are not where it was drawn for them; so the next one for them is the whole screen */
+    uint64_t turn, in;  /* when the picture in hand began, and the last one they were in for a change */
+    struct { uint64_t layer; uint32_t client; } known[CVBL_SQUARES]; unsigned next;   /* the squares that were measured */
+    int n; int32_t at[CVBL_SQUARES][4];   /* where they are, x y w h in pixels of the display */
+} cvbl_sq;
+static _Atomic int cvbl_shut;   /* cvbl_sq.out while that picture is drawn */
+static int cvbl_known(uint64_t layer, uint32_t client) {
+    for (int i = 0; i < CVBL_SQUARES; i++) if (cvbl_sq.known[i].layer == layer && cvbl_sq.known[i].client == client) return 1;
+    return 0;
+}
+static void cvbl_forget(uint64_t layer) {   /* 0: all of them */
+    for (int i = 0; i < CVBL_SQUARES; i++) if (!layer || cvbl_sq.known[i].layer == layer) { cvbl_sq.known[i].layer = 0; cvbl_sq.known[i].client = 0; }
+}
+static void cvbl_measured(const void *block) {
+    uint64_t layer; uint32_t client;
+    if (!cvbl_sq.on || !cvbl_bar || !cvbl_who(block, &layer, &client) || !cvbl_bar(client)) return;
+    cvbl_sq.asked++;
+    if (cvbl_known(layer, client)) return;
+    unsigned i = cvbl_sq.next++ % CVBL_SQUARES;
+    cvbl_sq.known[i].layer = layer; cvbl_sq.known[i].client = client;
+}
+/* READ: the context of a backdrop's state +0x10, and its id +0x10 */
+static int cvbl_of_bar(const char *state, uint32_t *client) {
+    const char *context;
+    if (!state || !cvbl_bar) return 0;
+    memcpy(&context, state + 0x10, sizeof context);
+    if (!context) return 0;
+    memcpy(client, context + 0x10, sizeof *client);
+    return cvbl_bar(*client);
+}
+/* BackdropLayer::update's `ldr x25, [x0, #0x88]`: the state of the backdrop OBJECT, or NULL for a square that stays out. READ: the object's flags +0xc
+ * (0x400: it asks for the brightness) and its id +0x10, the same as in the block */
+static __attribute__((used)) const void *cvbl_gate(const void *object) {
+    const char *state; uint32_t flags, client; uint64_t id;
+    memcpy(&state, (const char *)object + 0x88, sizeof state);
+    memcpy(&flags, (const char *)object + 0xc, sizeof flags); memcpy(&id, (const char *)object + 0x10, sizeof id);
+    if (!state || !(flags & 0x400)) { cvbl_forget(id); return state; }   /* the bar measures nothing now: when it asks again it is a new one */
+    if (!cvbl_shut && !cvbl_hold) return state;
+    if (!cvbl_of_bar(state, &client) || (!cvbl_hold && !cvbl_known(id, client))) return state;   /* a sharp picture measures nothing: never in it */
+    cvbl_sq.left++;
+    return NULL;
+}
+/* UPDATE has the squares in it: where they are. (Not a sharp picture: it has none, and other pixels) */
+static void cvbl_look_at_bar(const void *update) {
+    const char *e, *node, *state; uint32_t client; int n = 0, same = 0; int32_t at[CVBL_SQUARES][4];
+    if (!cvbl_sq.on || cvbl_hold || !update) return;
+    for (memcpy(&e, (const char *)update + 0x230, sizeof e); e && n < CVBL_SQUARES; memcpy(&e, e, sizeof e)) {
+        memcpy(&node, e + 8, sizeof node);
+        if (!node) continue;
+        memcpy(&state, node + 0x100, sizeof state);
+        if (cvbl_of_bar(state, &client)) memcpy(at[n++], state + 0x50, sizeof at[0]);
+    }
+    if (cvbl_shut && n <= cvbl_sq.n) return;   /* only new ones are in it: nothing about the others */
+    if (!n) cvbl_forget(0);   /* no bar on this page: when it comes back they are new ones, and the app hears of them in that picture */
+    for (int i = 0; i < n; i++) for (int j = 0; j < cvbl_sq.n; j++) if (!memcmp(at[i], cvbl_sq.at[j], sizeof at[0])) { same++; break; }
+    cvbl_sq.moved = n && cvbl_sq.n && !cvbl_sq.whole && (same != n || n != cvbl_sq.n); cvbl_sq.whole = 0;
+    memcpy(cvbl_sq.at, at, (size_t)n * sizeof at[0]); cvbl_sq.n = n;
+}
+static int cvbl_behind(const int32_t box[4]) {   /* BOX changed: is one of them over it (no place yet: any change) */
+    if (box[2] <= 0 || box[3] <= 0) return 0;
+    for (int i = 0; i < cvbl_sq.n; i++) {
+        const int32_t *p = cvbl_sq.at[i];
+        if (p[0] < box[0] + box[2] && p[0] + p[2] > box[0] && p[1] < box[1] + box[3] && p[1] + p[3] > box[1]) return 1;
+    }
+    return !cvbl_sq.n;
+}
+/* A picture begins at NOW and draws the change BOX (ANYWHERE: nobody can say where; UNDRAWN: nobody looks at it). 1: the squares are due, so their places
+ * (cvbl_sq.at) are drawn also when the page rests by now. While a black answer is kept, QuartzCore must be able to take it back in every picture. */
+static int cvbl_turn(uint64_t now, const int32_t box[4], int anywhere, int undrawn) {
+    if (!cvbl_sq.on) return 0;
+    if (anywhere || cvbl_behind(box)) cvbl_sq.changed = 1;
+    cvbl_sq.left = cvbl_sq.asked = cvbl_sq.moved = 0; cvbl_sq.turn = now;
+    cvbl_sq.out = !undrawn && cvbl_sq.in && !cvbl_kept && (!cvbl_sq.changed || now - cvbl_sq.in < CVBL_OWED_NS);
+    return !undrawn && !cvbl_sq.out && cvbl_sq.changed;
+}
+/* It was made; PRE is what its own update changed besides. A page that rests now is owed the picture with the squares in it */
+static void cvbl_turned(const int32_t pre[4], int anywhere, int undrawn) {
+    if (!cvbl_sq.on) return;
+    if (undrawn || cvbl_sq.out) {
+        if (anywhere || cvbl_behind(pre)) cvbl_sq.changed = 1;
+        if (undrawn || (!cvbl_sq.left && !cvbl_sq.n)) return;   /* cvbl_undrawn owes for the one that nobody saw; a page without a bar is owed nothing. A
+                                                                 * picture of another part of the page need not come to the squares: still owed */
+    } else {
+        if (cvbl_sq.changed || !cvbl_sq.in) cvbl_sq.in = cvbl_sq.turn;   /* not when only a black answer was looked at again */
+        /* where they moved to nothing may have been drawn (an iPad that was turned): the next one is drawn everywhere, once */
+        if (cvbl_sq.moved) { static const int32_t all[4] = {0, 0, 16384, 16384}; memcpy(cvbl_sq.at[0], all, sizeof all); cvbl_sq.n = cvbl_sq.whole = 1; }
+        /* QuartzCore can say: not yet */
+        if (!cvbl_sq.n || (!cvbl_sq.moved && (cvbl_sq.asked || ++cvbl_sq.tries >= CVBL_TRIES))) cvbl_sq.changed = cvbl_sq.tries = 0;
+    }
+    uint64_t due = cvbl_sq.in + CVBL_OWED_NS, owed = cvbl_owed;
+    if (cvbl_sq.changed && (!owed || due < owed)) cvbl_owed = due;
+}
 /* The mean luma of [x0,x1)x[y0,y1) in a premultiplied BGRA8 surface; *cov = the summed alpha (0: nothing drawn there). */
 static float cvbl_mean(const uint8_t *px, size_t st, int x0, int y0, int x1, int y1, uint64_t *cov) {
     uint64_t r = 0, g = 0, b = 0, a = 0;
@@ -266,6 +376,7 @@ static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void 
     d->block = _Block_copy(block);
     d->luma = luma; d->empty = !cov;
     if (!d->block) { free(d); return 0; }
+    cvbl_measured(block);
     cvbl_tell(block, d, cvbl_now(), 0);
     unsigned long k = ++cvbl_sent, m = k;
     while (m >= 10 && m % 10 == 0) m /= 10;
