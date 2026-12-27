@@ -272,6 +272,24 @@ class AskingSwiftPM(Case):
             one.resolve()
         self.assertTrue(str(failure.exception).splitlines()[0].endswith("root depends on 'b' 1.0.0..<2.0.0. 'b' 1.0.0 cannot be used because 'b' 1.0.0 depends on 'c' 2.0.0. root depends on 'c' 1.0.0. no versions of 'c' match both."), failure.exception)
 
+    def test_a_list_of_packages_that_exclude_each_other(self):
+        """as SwiftPM 6.4 says that no version of a package has what a target wants"""
+        said = ("Computing version for https://example.org/a\nerror: exhausted attempts to resolve the dependencies graph, with the following dependencies unresolved:\n"
+                "* 'cards' at https://example.org/cards\n* 'deck' at https://example.org/deck\nFetching https://example.org/a\n")
+        one, _ = self.swiftpm('print(%r, file=sys.stderr); sys.exit(1)' % said)
+        with self.assertRaises(packages.Failed) as failure:
+            one.resolve()
+        self.assertIn("unresolved: * 'cards' at https://example.org/cards * 'deck' at https://example.org/deck\nall that", str(failure.exception))
+
+    def test_whose_manifest_it_is(self):
+        """A manifest that is read out of a repository has the name /Package.swift there, whoever it belongs to"""
+        said = ("error: Invalid manifest (compiled with: [\"/kit/swiftc\"])\n/Package.swift:4:8: error: only for a Mac\n4 | #error(\"only for a Mac\")\n"
+                "  |        `- error: only for a Mac\n5 | let package = Package(name: \"Cards\") in https://example.org/cards\n")
+        one, _ = self.swiftpm('print(%r, file=sys.stderr); sys.exit(1)' % said)
+        with self.assertRaises(packages.Failed) as failure:
+            one.resolve()
+        self.assertIn('\n/Package.swift:4:8: error: only for a Mac (in https://example.org/cards)\n', str(failure.exception))
+
     def test_a_failure_without_a_reason(self):
         one, _ = self.swiftpm('print("Fetching a"); sys.exit(7)')
         with self.assertRaisesRegex(packages.Failed, r'could not be resolved: SwiftPM ended with status 7, see \S+/resolve.log\n'):
@@ -356,6 +374,27 @@ class Manifests(Case):
         path.write_text('let a = 1\n')
         self.run_tool(kit / 'swb/manifest-swiftc', path, '-o', out)
         self.assertEqual(self.said(swiftc)[1][4], str(path))
+
+    def test_a_manifest_out_of_a_repository(self):
+        """SwiftPM gives it a name that is on no disk, and a list of where its text is"""
+        kit, out = self.kit(), self.dir / 'out/manifest'
+        swiftc = self.stand_in(kit / 'swift/usr/bin/swiftc')
+        out.parent.mkdir()
+        text = self.file('tmp/1234', '#if os(Linux)\n#error("only for a Mac")\n#endif\n')
+        name = '/none/Package.swift'
+        listed = self.file('tmp/list.yaml', json.dumps({'version': 0, 'case-sensitive': False, 'roots': [{'type': 'file', 'name': name, 'external-contents': str(text)}, {'type': 'directory', 'name': '/x', 'contents': []}]}))
+        self.run_tool(kit / 'swb/manifest-swiftc', '-vfsoverlay', listed, name, '-o', out)
+        words, = self.said(swiftc)
+        self.assertEqual(words[4:7], ['-vfsoverlay', str(listed), str(out) + '.as-on-a-mac.swift'])
+        self.assertEqual(Path(words[6]).read_text(), '#sourceLocation(file: "%s", line: 1)\n#if false\n#error("only for a Mac")\n#endif\n' % name)
+        text.write_text('let a = 1\n')
+        self.run_tool(kit / 'swb/manifest-swiftc', '-vfsoverlay', listed, name, '-o', out)
+        self.assertEqual(self.said(swiftc)[1][6], name)
+
+    def test_what_a_package_asks_of_the_system_that_it_is_built_for(self):
+        """The macros and plugins of a package are built for this machine, and SwiftPM answers these questions about them"""
+        text = 'let a = Package(targets: [.macro(name: "M", swiftSettings: [.define("X", .when(platforms: [.linux]))], linkerSettings: [.linkedLibrary("m", .when(platforms: [.linux, .android]))])])\n'
+        self.read(text, text)
 
 
 if __name__ == '__main__':

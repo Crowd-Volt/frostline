@@ -15,12 +15,22 @@ import manifest
 REAL = str(HERE.parent / 'swift/usr/bin/swiftc')
 
 
+def elsewhere(words):
+    """{name: the file that has its text}. While SwiftPM chooses the versions of packages it reads their manifests out of the repositories, under names such as
+    /Package.swift that are on no disk, and gives the compiler a list of where the text really is."""
+    found = {}
+    for option, value in zip(words, words[1:]):
+        if option == '-vfsoverlay':
+            found.update({one['name']: one['external-contents'] for one in json.loads(Path(value).read_text(encoding='utf-8'))['roots'] if one.get('type') == 'file'})
+    return found
+
+
 def told(words):
     out = words[words.index('-o') + 1] if '-o' in words[:-1] else None
-    made = []
+    made, texts = [], elsewhere(words)
     for number, word in enumerate(words):
-        if out and word.endswith('.swift') and os.path.isfile(word) and not words[number - 1].startswith('-X'):
-            text = Path(word).read_text(encoding='utf-8')
+        if out and word.endswith('.swift') and os.path.isfile(texts.get(word, word)) and not words[number - 1].startswith('-X'):
+            text = Path(texts.get(word, word)).read_text(encoding='utf-8')
             changed = manifest.as_on_a_mac(text)
             if changed != text:
                 word, name = out + '.as-on-a-mac.swift', word
