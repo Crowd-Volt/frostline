@@ -7,6 +7,7 @@ spans that are not minified to the genuine function, tap only through clamped sa
 swap the table only when every pinned entry matches.
 """
 from pathlib import Path
+import math
 import os
 import platform
 import re
@@ -58,12 +59,16 @@ static int dh_code_write(uintptr_t at, const void *code, size_t len) { memcpy((v
 typedef struct { const uint32_t *data; int w, h; } tex_t;
 static int genuine_calls, genuine_variant, unclamped_taps;
 static uint32_t word(const unsigned char *d, int at) { uint32_t v; memcpy(&v, d + at, 4); return v; }
-/* a sampler variant: nearest, clamped or not, affine or not */
+/* a sampler variant: nearest, clamped or not, affine or not. A coordinate function (1 radial, 2 conic) first turns the place into one in the strip */
 static void sample(int idx, void *data, uint32_t n, uint32_t *out, uint32_t extra) {
     unsigned char *d = data; const tex_t *t; memcpy(&t, d, sizeof t); (void)extra;
     int32_t s = (int32_t)word(d, 0x34), ds = (int32_t)word(d, 0x38), y = (int32_t)word(d, 0x3c), dt = (int32_t)word(d, 0x40);
     for (uint32_t i = 0; i < n; i++, s += ds, y += (idx & 1) ? dt : 0) {
         int px = s >> 16, py = y >> 16;
+        if (d[0x30] == 1 || d[0x30] == 2) {
+            double u = s / 65536.0 / t->w, v = y / 65536.0 / t->h;
+            px = (int)((d[0x30] == 1 ? sqrt(u * u + v * v) : atan2(v, u) / (2 * M_PI) + 0.5) * t->w); py = 0;
+        }
         if (idx & 2) {
             px = px < 0 ? 0 : px >= t->w ? t->w - 1 : px;
             py = py < 0 ? 0 : py >= t->h ? t->h - 1 : py;
@@ -76,9 +81,10 @@ static void sample(int idx, void *data, uint32_t n, uint32_t *out, uint32_t extr
 V(0) V(1) V(2) V(3) V(4) V(5) V(6) V(7) V(8) V(9) V(10) V(11) V(12) V(13) V(14) V(15)
 static const cvmin_fn fake_row[16] = {v0,v1,v2,v3,v4,v5,v6,v7,v8,v9,v10,v11,v12,v13,v14,v15};
 
-/* span IDX W H n s ds t dt word... : one span over a W x H texture; prints the output, then calls, variant, unclamped, restored */
+/* span IDX COORD W H n s ds t dt word... : one span over a W x H texture; prints the output, then calls, variant, unclamped, restored */
 static int span(int argc, char **argv) {
     unsigned idx = (unsigned)atoi(argv[0]);
+    int coord = atoi(argv[1]); argv++; argc--;
     tex_t tex = {0, atoi(argv[1]), atoi(argv[2])};
     uint32_t n = (uint32_t)atoi(argv[3]);
     uint32_t *data = calloc((size_t)tex.w * tex.h, 4), *out = calloc(n + 1, 4);
@@ -87,6 +93,7 @@ static int span(int argc, char **argv) {
     tex.data = data;
     unsigned char sd[0x80]; memset(sd, 0x5a, sizeof sd);
     const tex_t *tp = &tex; memcpy(sd, &tp, sizeof tp);
+    sd[0x30] = (unsigned char)coord;
     for (int i = 0; i < 4; i++) { uint32_t v = (uint32_t)strtol(argv[4 + i], 0, 0); memcpy(sd + 0x34 + 4 * i, &v, 4); }
     unsigned char before[sizeof sd]; memcpy(before, sd, sizeof sd);
     out[n] = 0x11223344u;
@@ -160,7 +167,7 @@ static int cases(const char *mode) {
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "cases")) { ios = atoi(argv[3]); return cases(argv[2]); }
     if (argc > 3 && !strcmp(argv[1], "install")) return install(argv[2], argv[3]);
-    if (argc > 9 && !strcmp(argv[1], "span")) return span(argc - 2, argv + 2);
+    if (argc > 10 && !strcmp(argv[1], "span")) return span(argc - 2, argv + 2);
     return 2;
 }
 '''
@@ -182,9 +189,9 @@ class SwMinifyTest(unittest.TestCase):
                         '-Wno-unused-parameter', '-I', str(HEADER.parent), str(src), '-o', str(cls.exe), '-lm'],
                        check=True, timeout=120)
 
-    def span(self, rows, n, s, ds, t, dt=0, idx=8):
-        """rows: the texture; idx 8 = linear, not clamped (what a backing store draws with)"""
-        args = [str(idx), str(len(rows[0])), str(len(rows)), str(n), str(s), str(ds), str(t), str(dt)]
+    def span(self, rows, n, s, ds, t, dt=0, idx=8, coord=0):
+        """rows: the texture; idx 8 = linear, not clamped (what a backing store draws with); coord: the unit's coordinate function"""
+        args = [str(idx), str(coord), str(len(rows[0])), str(len(rows)), str(n), str(s), str(ds), str(t), str(dt)]
         run = subprocess.run([str(self.exe), 'span', *args, *[str(w) for row in rows for w in row]],
                              capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr)
@@ -280,6 +287,23 @@ class SwMinifyTest(unittest.TestCase):
                 self.assertEqual((calls, variant), (1, idx), (step, idx))
         _, calls, _, _ = self.span(rows, 4, 1 << 15, 0x18000, 1 << 15)
         self.assertEqual(calls, 4)
+
+    def test_a_gradient_whose_colour_is_computed_from_the_place_is_the_genuine_samplers(self):
+        """a radial or conic gradient: one row of colours, and (s, t) is the place in the gradient's own space, centre 0. LOOKED AT on a phone:
+        filtered as a minified picture, a centred radial gradient showed two faint blobs at its upper and lower edge and no centre"""
+        strip, size = [argb(255, 255 - x, 255 - x, 255) for x in range(256)], 110
+        step = 2 * 256 * 65536 // size
+        for coord, where in ((1, lambda u, v: math.hypot(u, v)), (2, lambda u, v: math.atan2(v, u) / (2 * math.pi) + 0.5)):
+            for y in (0, 27, 55, 100):
+                v = (y + 0.5) * 2 / size - 1
+                out, calls, variant, _ = self.span([strip], size, -256 * 65536 + step // 2, step, int(v * 65536), idx=15, coord=coord)
+                self.assertEqual((calls, variant), (1, 15), (coord, y))
+                for x in range(size):
+                    want = min(255, int(where((x + 0.5) * 2 / size - 1, v) * 256))
+                    self.assertLessEqual(abs((255 - (out[x] >> 16 & 255)) - want), 1, (coord, x, y))
+        for coord in (0, 3, 5):   # an axial gradient and wrapped or clamped pictures have real texel coordinates: still filtered
+            _, calls, _, _ = self.span([strip], 8, 1 << 17, 4 << 16, 1 << 15, idx=8, coord=coord)
+            self.assertEqual(calls, 16, coord)
 
     def test_table_swap_needs_every_pinned_entry(self):
         def install(mode, build):

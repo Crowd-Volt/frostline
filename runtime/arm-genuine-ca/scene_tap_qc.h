@@ -1448,8 +1448,8 @@ static inline int stq_gradient(const void *g, st_buf *b, const char **why) {
     int arrays = stq_gradient_arrays(g, &n, &vals, &locs);
     uint32_t ty = stq_u32(g, 0x68);
     unsigned type = ty == 0x3a ? 0 : ty == 0x24b ? 1 : ty == 0x80 ? 2 : 9;
-    /* radial: the device's frame and the expected iOS drawing disagree (the fixture's centred radial shows two blobs, not an
-     * ellipse); which is right is open until a Mac twin is run (#3266): tiled, so the picture matches the frame. Conic: centred
+    /* radial: sent as a picture, not as its stops (a centred one showed two blobs in the device's frame: our own area filter,
+     * mended in sw_minify.h; nobody has compared the viewer's own radial drawing with the frame since). Conic: centred
      * on startPoint, its 0 at endPoint's angle, clockwise in this y-down space (the viewer's sweep gradient) */
     *why = type == 1 ? "gradient-radial" : type == 2 ? "gradient-conic" : "gradient";
     if (type == 1 || type > 2 || !arrays || (fl & 4) || (stq_u8(g, 0xd) & 8) || stq_f32(g, 0x6c) != 1) return 0;
