@@ -157,6 +157,8 @@ static inline void fl_hosted_turn_rect(long orientation, int to_display, int poi
  * [0,1] x [0,1] is refused (-1); an edge point is pinned inside the display's half-open bounds [0,W) x [0,H), which is what
  * the hit test covers. */
 #define FL_SYNTH_EDGE_INSET (1.0 / 1024.0)
+/* The word from the injector to SpringBoard's helper (app-runner/ax_systemwide.m) that a test's finger, which a system alert had, is up. */
+#define FL_ALERT_TOUCH_ENDED "org.frostline.system-alert.touch-ended"
 static inline int fl_synth_point(double nx, double ny, double *display_x, double *display_y) {
     if (!(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1)) return -1;   /* NaN fails every comparison; infinite or outside */
     double x = nx * FL_SCREEN_PT_W, y = ny * FL_SCREEN_PT_H;

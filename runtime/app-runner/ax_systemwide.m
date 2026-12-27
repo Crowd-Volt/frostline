@@ -943,8 +943,17 @@ int main(int argc, char **argv) {
             kern_return_t kr = bootstrap_check_in(bootstrap_port, "org.frostline.springboard-ax", &sbport);
             fl_sb_runningboard();
             fl_sb_target_bootstrap();   // lab 2 t120
+            // testmanagerd waits after each touch it plays until the app that had it says so (kAXUserTestingNotification 4002
+            // {event = TouchEventsCompleted}), 5 s at the longest. The alert's touch is DisplayHost's: without a word from here
+            // every tap on a system alert's button took those 5 s (MEASURED: 5.4 s, a tap in the app 0.4 s).
+            int touches = -1;
+            uint32_t heard = notify_register_dispatch(FL_ALERT_TOUCH_ENDED, &touches, dispatch_get_main_queue(), ^(int t) {
+                (void)t; id app = fl_sb_app_element();
+                if (p_AXPushNotificationToSystemForBroadcast)
+                    p_AXPushNotificationToSystemForBroadcast(4002, (__bridge AXUIElementRef)app, (__bridge CFTypeRef)@{@"event": @"TouchEventsCompleted"});
+                AXLOG("sb-touch ended"); });
             BOOL started = ((BOOL (*)(id, SEL))objc_msgSend)(m, sel_registerName("started"));
-            fprintf(stderr, "frostline-axsw springboard started=%d pid=%d check-in=%d\n", started, getpid(), kr);
+            fprintf(stderr, "frostline-axsw springboard started=%d pid=%d check-in=%d touches=%u\n", started, getpid(), kr, heard);
             CFRunLoopRun();
             return 0;
         }

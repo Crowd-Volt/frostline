@@ -16,6 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 HELPER = (ROOT / "runtime/app-runner/ax_systemwide.m").read_text()
+INJECTOR = (ROOT / "runtime/arm-iohid-transport/iohid_touch_injector.m").read_text()
 CC = shutil.which("cc")
 
 HARNESS = r"""
@@ -62,6 +63,20 @@ class SpringBoardHelperWakes(unittest.TestCase):
         self.assertEqual(len(looks), 1)
         after = HELPER[looks[0] : looks[0] + 300]
         self.assertRegex(after, r"kr \? 0 : fl_wake_job\(sbport\)")
+
+    def test_a_touch_that_an_alert_had_is_confirmed(self) -> None:
+        """testmanagerd waits up to 5 s after each touch for the word of whoever had it. DisplayHost has an alert's touches: it tells the helper
+        at every end of one, on a button or beside it, and the helper says it as an app does (MEASURED: a tap on Allow 5.4 s without, 0.3 with)."""
+        had = INJECTOR[INJECTOR.index("if(alert_contact||(active&&!synth_touching&&synth_alert_modal())){") :]
+        had = had[: had.index("goto done;")]
+        up = had[had.index("if(phase==2){") :]
+        self.assertLess(up.index("cv_system_alert_consume("), up.index("notify_post(FL_ALERT_TOUCH_ENDED)"))
+        self.assertNotRegex(had, r"if\(taken")
+        at = HELPER.index("notify_register_dispatch(FL_ALERT_TOUCH_ENDED,")
+        self.assertRegex(HELPER[at : at + 500], r'p_AXPushNotificationToSystemForBroadcast\(4002, .*@\{@"event": @"TouchEventsCompleted"\}\)')
+        self.assertLess(at, HELPER.index("CFRunLoopRun();", at))
+        for name in ("arm-iohid-transport/iohid_touch_injector.m", "app-runner/ax_systemwide.m"):
+            self.assertIn('#include "../arm-display/screen_geometry.h"', (ROOT / "runtime" / name).read_text())
 
 
 if __name__ == "__main__":
