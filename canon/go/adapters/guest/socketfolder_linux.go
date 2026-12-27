@@ -54,6 +54,21 @@ func SocketFolder(device string) (*os.File, uint64, error) {
 	return os.NewFile(uintptr(cur), "run"), top.Dev, nil //nolint:gosec // a descriptor
 }
 
+// SetMark lays the empty file NAME into folder, whose being there is all that the device's programs read of it, or takes it away. No link is followed.
+func SetMark(folder *os.File, name string, lay bool) error {
+	if !lay {
+		if err := unix.Unlinkat(int(folder.Fd()), name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("take the device's mark %s away: %w", name, err)
+		}
+		return nil
+	}
+	fd, err := unix.Openat(int(folder.Fd()), name, unix.O_CREAT|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("lay the mark %s into the device: %w", name, err)
+	}
+	return unix.Close(fd) //nolint:wrapcheck // nothing was written
+}
+
 // SocketAt is the inode of the socket NAME in folder (0: no socket of this device there).
 func SocketAt(folder *os.File, dev uint64, name string) uint64 {
 	var st unix.Stat_t

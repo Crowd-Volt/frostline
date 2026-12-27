@@ -62,7 +62,7 @@ starting shares the cap with its own start-up: let it settle before you measure.
   another: of 8 started in the same moment only 2 got one. A slower CPU alone needs no forward.
 - **A port that a `net forward` of the device uses** leads to that forward, whatever the name.
 - **Not: connections opened before**, connections to an IP address, connections to localhost (a server on this machine, a
-  `net forward`), and UDP. They run at full speed, also under Offline, and the answer lists the open ones in `outside`.
+  `net forward`), and UDP. They run at full speed, and the answer lists the open ones in `outside`. (Offline goes further, see below.)
   `frostline relaunch` ends the ones the app had open before.
 - **A connection that is neither HTTP nor TLS with a name**, such as MQTT, goes to the host the app looked up when it has looked up
   only one. When there were several, it is refused and listed in `refused`: its bytes could belong to another host.
@@ -75,8 +75,10 @@ starting shares the cap with its own start-up: let it settle before you measure.
 - All names share one address, so an app may put two hosts on one HTTP/2 connection where it would normally use two.
 - **Loss** is a wait: a lost packet holds what is behind it back for one more round trip (at least 200 ms), as TCP does. The app
   never sees a packet missing.
-- **Offline** gives the app the errors of a network that is gone, but iOS still says it is connected (`NWPathMonitor`, NetInfo's
-  `isConnected`).
+- **Offline** tells iOS too: `NWPathMonitor`, NetInfo's `isConnected` and `SCNetworkReachability` say that there is no network, and
+  hear when it is back. New connections of `URLSession` and Network.framework to anything but the device itself end at once with the
+  error of a phone without a network, also to an IP address. A program's own BSD socket to an IP address still goes through, and the
+  interface list (`getifaddrs`) keeps the Wi-Fi's address.
 - A slower CPU slows everything in the device: the app, iOS's own processes and drawing, which a phone does on its GPU.
 - `--seed N` repeats the same drop-out times. Which packets are lost does not repeat: it depends on how the app's bytes fall into
   packets, and one more lookup changes it.

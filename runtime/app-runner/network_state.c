@@ -7,12 +7,15 @@
  * configd (SimulatorSupport aborted: store_host NULL), so the job runs with SimulatorSupport blocked (-B) and this library writes
  * the same keys from the Linux host: the IPv4 default-route interface as en0 (the name Darling's getifaddrs gives it, canon D81),
  * its IPv4/IPv6 addresses, the routers and resolv.conf's DNS servers. It re-reads the host every FROSTLINE_NETSTATE_POLL_S seconds
- * (default 5; 0 = seed once) and rewrites only on a change, removing the keys when the host has no default route (offline).
+ * (default 5; 0 = seed once) and rewrites only on a change, removing the keys when the host has no default route (offline), or while
+ * `frostline device conditions` has the device offline: then the file /var/run/frostline-offline lies in the device, and the core finds
+ * no way out of it either (canon D406). That file is heard of at once, by a watch on its folder.
  * The simulator's configd accepts writes from every process (configd session.c hasRootAccess, TARGET_OS_SIMULATOR). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -21,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/event.h>
 #include <unistd.h>
 
 extern const char *getprogname(void);
@@ -32,6 +36,8 @@ static Boolean (*p_set_multiple)(SCDynamicStoreRef, CFDictionaryRef, CFArrayRef,
 #define HOST "/Volumes/SystemRoot"
 #define SVC "F7057E57-0E7C-4C2A-9B1E-46524F53544C"
 #define MAXA 8
+#define RUN "/var/run"
+#define OFFLINE RUN "/frostline-offline"
 
 struct netstate {
     char ifname[32];                 /* the Linux interface of the IPv4 default route ("" = offline) */
@@ -139,6 +145,7 @@ static void read_dns(struct netstate *s)
 static void snapshot(struct netstate *s)
 {
     memset(s, 0, sizeof *s);
+    if (!access(OFFLINE, F_OK)) return;
     read_route4(s);
     if (!s->ifname[0]) return;
     read_addrs4(s);
@@ -255,6 +262,28 @@ static int write_state(SCDynamicStoreRef store, const struct netstate *s, const 
     return ok ? 0 : -1;
 }
 
+/* until something is made or removed in /var/run, or the time is up */
+static void rest(int queue, unsigned seconds)
+{
+    struct kevent happened;
+    struct timespec limit = { .tv_sec = seconds };
+    if (queue < 0 || kevent(queue, NULL, 0, &happened, 1, &limit) < 0) sleep(seconds);
+}
+
+static int watch_run(void)
+{
+    int queue = kqueue(), folder = open(RUN, O_EVTONLY | O_CLOEXEC);
+    struct kevent change;
+    if (queue >= 0 && folder >= 0) {
+        EV_SET(&change, folder, EVFILT_VNODE, EV_ADD | EV_CLEAR, NOTE_WRITE, 0, NULL);
+        if (!kevent(queue, &change, 1, NULL, 0, NULL)) return queue;
+    }
+    ns_log("no watch on " RUN ": the device's own offline state is heard of at the next look");
+    if (queue >= 0) close(queue);
+    if (folder >= 0) close(folder);
+    return -1;
+}
+
 static void *netstate_thread(void *arg)
 {
     (void)arg;
@@ -269,7 +298,7 @@ static void *netstate_thread(void *arg)
         if (!store) usleep(100 * 1000);
     }
     if (!store) { ns_log("no session with configd_sim: network state not written"); return NULL; }
-    struct netstate cur, last; int have_last = 0;
+    struct netstate cur, last; int have_last = 0, queue = poll_s ? watch_run() : -1;
     for (;;) {
         snapshot(&cur);
         if (!have_last || memcmp(&cur, &last, sizeof cur)) {
@@ -279,7 +308,7 @@ static void *netstate_thread(void *arg)
             if (!rc) { last = cur; have_last = 1; }
         }
         if (poll_s == 0 && have_last) break;
-        sleep(poll_s ? (unsigned)poll_s : 1);
+        rest(queue, poll_s ? (unsigned)poll_s : 1);
     }
     return NULL;
 }
