@@ -14,6 +14,7 @@ import hashlib
 import json
 import lzma
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -251,6 +252,72 @@ class DeriveOptIn(unittest.TestCase):
         (kit.state / 'machine.json').write_text(json.dumps(m))
         self.ok(kit.derive('--key', FAKE))
         self.assertEqual(kit.machine()['runtimes'][FAKE]['derived']['additions-xct'], own)
+
+    def test_an_update_renews_our_files_beside_the_persons_xctest(self):
+        """the tree for UI tests has the person's Xcode files and ours. An update sees no Xcode; it kept the whole tree, so a UI test went on
+        with the drawing library of the kit that first saw the Xcode while `up` had the new one (MEASURED 12-27: seven weeks old)."""
+        kit, ours = Kit(self), 'usr/lib/libDrawing.dylib'
+        theirs = {'Library/Frameworks/XCTest.framework/XCTest': 0o755, 'Library/PrivateFrameworks/XCTestCore.framework/XCTestCore': 0o755,
+                  'Library/Xcode/Agents/xctest': 0o755, 'usr/lib/libXCTestBundleInject.dylib': 0o644}
+        xcode = kit.root / 'Developer'
+        for rel, mode in theirs.items():
+            write(xcode / rel, 'of the person: ' + rel)
+            (xcode / rel).chmod(mode)
+        write(xcode / 'Library/Frameworks/XCTest.framework/Info.plist',
+              plistlib.dumps({'CFBundleShortVersionString': '27.3', 'DTXcodeBuild': '27C43', 'DTXcode': '2730'}))
+
+        def release(drawing, name):
+            """the kit becomes the release NAME, its drawing library DRAWING"""
+            row = {'relative': ours, 'sha256': sha(drawing), 'size': len(drawing)}
+            for tree in ('additions-car', 'additions-xct'):
+                receipt = json.dumps({'tree': tree, 'resources': [row]}).encode()
+                write(kit.home / 'derive' / tree / 'files/receipt.json', receipt)
+                write(kit.home / 'derive' / tree / 'files/resources' / ours, drawing)
+                write(kit.home / 'derive' / tree / 'layout.json', json.dumps({'receipt_sha256': sha(receipt), 'entries': [
+                    {'p': 'receipt.json', 'k': 'f', 'm': 0o644, 't_ns': MT, 'h': sha(receipt), 'src': 'kit'},
+                    {'p': 'resources/' + ours, 'k': 'f', 'm': 0o555, 't_ns': MT, 'h': sha(drawing), 'src': 'kit'}]}))
+            kit.recipe['kit']['recipe_content_sha256'] = name * 64
+            kit.save_recipe()
+
+        tree = kit.state / 'derived/additions-xct'
+        persons = lambda: {rel: ((tree / 'resources/Developer' / rel).read_text(), bool((tree / 'resources/Developer' / rel).stat().st_mode & 0o111))   # noqa: E731
+                           for rel in theirs}
+        release(b'drawing of March', 'a')
+        self.ok(kit.derive('--xctest-platform', str(xcode)))
+        first, given = kit.machine()['derived']['additions-xct'], persons()
+        self.assertEqual(given, {rel: ('of the person: ' + rel, mode == 0o755) for rel, mode in theirs.items()})
+        shutil.rmtree(xcode)   # the person's Mac is far away
+
+        release(b'drawing of May', 'b')
+        self.ok(kit.derive())
+        second = kit.machine()['derived']['additions-xct']
+        self.assertEqual((tree / 'resources' / ours).read_bytes(), b'drawing of May')
+        self.assertEqual(persons(), given)
+        self.assertEqual((second['xctest'], second['receipt_sha256']), (first['xctest'], sha((tree / 'receipt.json').read_bytes())))
+        listed = {r['relative']: r['sha256'] for r in json.loads((tree / 'receipt.json').read_text())['resources']}
+        self.assertEqual(listed, {str(p.relative_to(tree / 'resources')): sha(p.read_bytes()) for p in (tree / 'resources').rglob('*') if p.is_file()})
+
+        was = tree.stat().st_ino
+        self.ok(kit.derive())   # the same kit again (a second account, `setup`): nothing is built
+        self.assertEqual((tree.stat().st_ino, kit.machine()['derived']['additions-xct']), (was, second))
+
+        m = kit.machine()   # an update that ended before it wrote its row: the tree is whole by its own receipt
+        m['derived']['additions-xct'] = first
+        (kit.state / 'machine.json').write_text(json.dumps(m))
+        release(b'drawing of July', 'c')
+        self.ok(kit.derive())
+        self.assertEqual((tree / 'resources' / ours).read_bytes(), b'drawing of July')
+        self.assertEqual(persons(), given)
+
+        spoiled = tree / 'resources/Developer/Library/Xcode/Agents/xctest'   # a file that changed since is not taken for the person's
+        spoiled.chmod(0o755)
+        spoiled.write_text('something else')
+        third = kit.machine()['derived']['additions-xct']
+        release(b'drawing of September', 'd')
+        self.ok(kit.derive())
+        self.assertEqual(kit.machine()['derived']['additions-xct'], third)   # as it was: the launch's own check names the file
+        self.assertEqual((tree / 'resources' / ours).read_bytes(), b'drawing of July')
+        self.assertEqual([p.name for p in tree.parent.iterdir() if p.name.startswith('.additions-xct')], [])
 
     def test_refusals(self):
         kit = Kit(self)
