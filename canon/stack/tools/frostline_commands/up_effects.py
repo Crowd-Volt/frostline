@@ -1075,6 +1075,8 @@ def stage_launch(
     s["ns_prune"] = ns_prune  # lab 4 L4-0095
     if secrets_kept:
         s["secrets"] = secrets_kept  # names only
+    if fakes := host._net_fakes_count():
+        s["net_fakes"] = fakes
     if getattr(a, "exec_host", False):  # canon4.25 goal 6
         s["exec_host"] = {"idle_s": a.exec_idle_s, "bound_s": host.EXEC_HOST_BOUND_S}
         with contextlib.suppress(OSError):

@@ -4448,6 +4448,20 @@ static int ti_watch_match(const char *name, void *unused) {   /* <prefix>-cmd-<n
     return len > want + 9 && !strncmp(name, ti_prefix, want) && !strncmp(name + want, "-cmd-", 5) && !strcmp(name + len - 4, ".txt");
 }
 
+#if !FROSTLINE_HOSTED_TREE
+void fl_net_command(NSString *verb, NSString *argument, NSMutableDictionary *result);
+static void run_net_command(int n, NSString *verb, NSString *argument, ti_claim_t claimed) {
+    @autoreleasepool {
+        double queued = ms_since(claimed.at);
+        mark_started(n, queued);
+        NSMutableDictionary *result = [@{@"n": @(n), @"verb": verb, @"queued_ms": @(queued)} mutableCopy];
+        @try { fl_net_command(verb, argument, result); } @catch (NSException *e) { result[@"status"] = @"exception"; }
+        fprintf(stderr, "frostline-text-cmd n=%d verb=%s status=%s\n", n, verb.UTF8String, [result[@"status"] UTF8String]);   /* no address */
+        write_claimed_result(n, result);   /* an answer nobody waits for does not stay in /frames */
+    }
+}
+#endif
+
 static void *text_channel(void *unused) {
     (void)unused;
     static fl_dir_watch watch;   /* opened before the first claim: no command published after this point is missed */
@@ -4478,6 +4492,12 @@ static void *text_channel(void *unused) {
         NSString *verb = [NSString stringWithUTF8String:buffer] ?: @"";
         NSString *argument = [NSString stringWithUTF8String:arg] ?: @"";
         if ([verb isEqualToString:@"expired"]) { unlink(taken); continue; }   /* a command its caller gave up on before it was claimed */
+#if !FROSTLINE_HOSTED_TREE
+        if ([verb hasPrefix:@"net-"]) {   /* frostline net calls|fake|clear (net_calls.m): off the main thread, which may wait for the very call that is asked about */
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ run_net_command(n, verb, argument, claimed); });
+            continue;
+        }
+#endif
         dispatch_async(dispatch_get_main_queue(), ^{ run_command(n, verb, argument, claimed); });
     }
     return NULL;

@@ -29,6 +29,8 @@ var scriptOnly = map[string]string{
 	"gesture to":             "positional",
 	"logs sinceLast":         "--cursor",
 	"net probe timeout":      "--deadline",
+	"net fake json":          "", // --json is the form of every command's answer; the JSON behind it is refused as an address, with --body named (domain/netcalls)
+	"net fake headers":       "--header",
 	"state push destination": "positional",
 	"test xctest project":    "positional",
 	"test xctest timeout":    "--deadline",

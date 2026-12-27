@@ -86,3 +86,11 @@ func TestWebGLStatusAndUpSayTheRunningLaunch(t *testing.T) {
 		t.Fatal("down kept webgl")
 	}
 }
+
+// `up` met fakes that waited for the device: a script that did not ask for them must hear it.
+func TestWaitingFakesReachTheScript(t *testing.T) {
+	const said = "1 fake that waited for this start answers in the server's place"
+	if out := deviceReply("up", map[string]any{"ok": true, "fakes": said}); out["fakes"] != said {
+		t.Fatalf("up reply %v", out)
+	}
+}

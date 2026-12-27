@@ -7068,7 +7068,8 @@ def parse_launch_secrets(body):
             'args': [str(x) for x in body['args']] if isinstance(body.get('args'), list) else None,
             'redact': sorted(((str(n), str(v)) for n, v in (body.get('redact') or {}).items() if len(str(v)) >= 4),
                              key=lambda nv: -len(nv[1])),
-            'secret_args': {int(i): str(n) for i, n in positions.items() if str(i).isdigit()}}
+            'secret_args': {int(i): str(n) for i, n in positions.items() if str(i).isdigit()},
+            'net_fakes': body['net_fakes'] if isinstance(body.get('net_fakes'), str) else None}
 
 
 def launch_secrets_summary(body, launch_secrets):
@@ -7196,6 +7197,24 @@ def remove_child_secret_files(prefix):
             guest_unlink(guest_root(prefix), Path(prefix) / rel.lstrip('/'))
         except OSError:
             pass
+
+
+NET_FAKES, NET_HITS = 'frostline-net.json', 'frostline-net.hits'   # net_calls.m: the fakes of `frostline net fake`, and how often each was met
+NET_FAKES_MAX = 24 << 20
+
+
+def net_carry(groot, old, new):
+    """`net fake` and `net calls` hold over a relaunch: the next generation reads the fakes before its first call, and counts on"""
+    for name in (NET_FAKES, NET_HITS):
+        with contextlib.suppress(OSError):   # nobody asked: neither file is there, and the app keeps no record of its calls
+            guest_write(groot, new / name, guest_read(groot, old / name, NET_FAKES_MAX))
+
+
+def net_waiting(prefix, launch_secrets):
+    """`net fake` before the start: the fakes came with the launch's private payload. After seed_frames, so that a relaunch takes
+    what is in force then (net_carry), not these again."""
+    if (launch_secrets or {}).get('net_fakes'):
+        guest_write(guest_root(prefix), Path(prefix) / 'frames' / NET_FAKES, launch_secrets['net_fakes'].encode())
 
 
 def seed_frames(frames):
@@ -8724,6 +8743,7 @@ def _generations(S):
           write_child_env(prefix, S['launch_secrets'])
       with contextlib.suppress(OSError):   # lab 2 t135: the appearance belongs to the device: the next generation's scene starts in it
           guest_write(groot, frames_dir / 'appearance', guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'appearance', 1 << 16))
+      net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
       if device is None and not survivors and 'LINUX_DISPLAY_WAIT_READY' in env and (kept := standby_lsd_kept(args, record, app, SRC)):
           with contextlib.suppress(OSError):   # its registration was kept since the launch: on from that store, no helper, no wait (C58)
@@ -9113,7 +9133,7 @@ def main(config=DEFAULT_CONFIG):
     pool_cpus = min(args.cpu_budget, n_cpus) if args.cpu_budget > 0 else n_cpus
     record['cpu_list'] = {'arg': args.cpu_list, 'cpus': LIMITS[2], 'cpu_budget': args.cpu_budget, 'pool_cpus': pool_cpus}
 
-    launch_secrets = {'env': {}, 'args': None, 'redact': [], 'secret_args': {}}
+    launch_secrets = {'env': {}, 'args': None, 'redact': [], 'secret_args': {}, 'net_fakes': None}
     if getattr(args, 'launch_secrets', None):   # canon4.26 goal 2: read once, then the file goes
         try:
             body = json.loads(args.launch_secrets.read_text())
@@ -11682,6 +11702,12 @@ def main(config=DEFAULT_CONFIG):
                 record['rows_ahead'] = {'source_sha256': sha(ra_source), 'lease_sha256': sha(SRC / 'arm-genuine-ca/scene_tap.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'command': 'scene, {"rows_ahead":POINTS} on stdin (/frames/scene.rows)',
                     'mechanism': '-[UICollectionView _visibleBounds] larger while _updateVisibleCellsNow: runs; the delegate and AppearanceEffect are told when a row touches the glass'}
+                # The app's own requests and answers in the server's place, for `frostline net calls` and `net fake`. With nobody asking every method is Apple's own.
+                nc_source = observer_o2('net-calls-compile', 'net_calls.m')
+                record['net_calls'] = {'source_sha256': sha(nc_source), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'command': 'net calls, net fake, net clear (/frames/frostline-net.json)',
+                    'mechanism': 'the steps of CFNetwork\'s __NSCFLocalSessionTask (six methods, their types checked) are noted; a request that a fake names is '
+                                 'loaded by a URL protocol of ours, offered to CFNetwork alone'}
                 # An app that keys a table by its OSLog objects: with the system log off Apple's library gives every category one shared
                 # object. FROSTLINE_LOG_OBJECTS=0 = off.
                 lo_source = observer_o2('log-objects-compile', 'log_objects.m')
@@ -12320,6 +12346,7 @@ def main(config=DEFAULT_CONFIG):
         generation, start, snapshots, relaunch, servers = 1, time.monotonic(), [], None, []
         demand_page_init(Path(prefix) / 'frames')   # active-density r7: render on demand needs the page before DisplayHost
         seeded = seed_frames(Path(prefix) / 'frames')
+        net_waiting(prefix, launch_secrets)
         # clear_state relaunch requests restore the app data container as this runner seeded it (Maestro clearState)
         users = Path(prefix) / 'Users/runner'
         # lab 2 C116: a link (the var link) is kept as a link (str = its target), and nothing below a linked directory is taken

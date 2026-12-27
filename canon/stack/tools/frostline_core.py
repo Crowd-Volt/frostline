@@ -4773,9 +4773,31 @@ SECRETS_DIR = R / 'secrets'   # canon4.26 goal 2: one 0600 file per launch, read
                               # 0700 folder SECRETS_DIR/<sid>/, the one a device's tree is shown, so the runner can delete it there
 
 
+NET_FAKES_MAX = 24 << 20
+
+
+def _net_fakes_waiting() -> Path | None:
+    """the fakes that `net fake` took for this device while no app was up (the core's netFakeRows); None: there are none"""
+    path = AGENT_ROOT / 'net-fakes' / (app_data_device() + '.json')
+    with contextlib.suppress(OSError):
+        st = path.lstat()
+        if stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_size <= NET_FAKES_MAX:
+            return path
+    return None
+
+
+def _net_fakes_count() -> int:
+    """how many fakes wait for this device's start: `up` says so, since whoever asked for them may be another agent, or have forgotten"""
+    with contextlib.suppress(OSError, ValueError, AttributeError, TypeError):
+        if path := _net_fakes_waiting():
+            return len(json.loads(path.read_text())['fakes'])
+    return 0
+
+
 def _launch_secrets(a, sid):
     """canon4.26 goal 2: --secret-env VAR=NAME / --secret-arg NAME from --secrets (a JSON object; - = stdin). Writes the values
-    for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed."""
+    for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed. The fakes of
+    `net fake` that wait for this start go the same private way."""
     args_all = list(getattr(a, 'app_arg', None) or [])
     if any(CU.app_arg_exposes_url(value) for value in args_all if not isinstance(value, _SecretRef)):
         raise Fail('usage', CU.APP_ARG_URL_ERROR, next=ERR.Step('help', 'up'))
@@ -4784,7 +4806,8 @@ def _launch_secrets(a, sid):
     if not refs and not sec_env:
         if getattr(a, 'secrets', None):
             raise Fail('usage', '--secrets needs --secret-env VAR=NAME or --secret-arg NAME')
-        return None, None
+        fakes = _net_fakes_waiting()
+        return (_private_launch_file(sid, {'net_fakes': fakes.read_text()}), None) if fakes else (None, None)
     if not getattr(a, 'secrets', None):
         raise Fail('usage', '--secret-env / --secret-arg need --secrets FILE (a JSON object of name -> value; - = stdin)')
     try:
@@ -4821,6 +4844,14 @@ def _launch_secrets(a, sid):
         body['secret_args'] = {str(i): str(x) for i, x in enumerate(args_all) if isinstance(x, _SecretRef)}
         for x in refs:
             body['redact'][str(x)] = value(x)
+    if fakes := _net_fakes_waiting():
+        body['net_fakes'] = fakes.read_text()
+    pending = _private_launch_file(sid, body)
+    return pending, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(pending)}
+
+
+def _private_launch_file(sid: object, body: Mapping[str, object]) -> '_PendingSecrets':
+    """BODY as the launch's private payload, not named yet"""
     SECRETS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SECRETS_DIR, 0o700)
     _sweep_launch_secrets()
@@ -4836,7 +4867,7 @@ def _launch_secrets(a, sid):
     except BaseException:
         pending.unlink()
         raise
-    return pending, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(path)}
+    return pending
 
 
 LAUNCH_SECRETS_MAX_AGE_S = 600
@@ -4860,6 +4891,8 @@ def _publish_launch_secrets(pending: object) -> None:
     """name a staged payload for the runner (a plain path is already named)"""
     if isinstance(pending, _PendingSecrets):
         pending.publish()
+    if fakes := _net_fakes_waiting():   # they are in the payload: this start's, and not the next one's too
+        fakes.unlink()
 
 
 class _PendingSecrets:
@@ -5164,7 +5197,7 @@ def _warm_cli():
         _session_device=_session_device, _standby_decisions=_standby_decisions, _standby_expire=_standby_expire,
         _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
         _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
-        _warm_env_settings=_warm_env_settings, _warm_given=_warm_given,
+        _warm_env_settings=_warm_env_settings, _warm_given=_warm_given, _net_fakes_waiting=_net_fakes_waiting,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
         show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, metal_refused=metal_refused,

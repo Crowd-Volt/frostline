@@ -22,6 +22,9 @@
   "frame step",
   "frame resume",
   "frame status",
+  "net calls",
+  "net fake",
+  "net clear",
   "net probe",
   "net status",
   "net forward",
@@ -400,6 +403,9 @@
   "key": "key",
   "logs": "logs",
   "look": "look",
+  "net-calls": "net calls",
+  "net-clear": "net clear",
+  "net-fake": "net fake",
   "net-probe": "net probe",
   "record": "record",
   "relaunch": "relaunch",
@@ -1126,6 +1132,48 @@
    "pos": [],
    "scope": "drive",
    "screen": true
+  },
+  "net-calls": {
+   "cli": [
+    "net",
+    "calls"
+   ],
+   "flags": {
+    "--failed": "F",
+    "--last": "N:500",
+    "--show": "T+",
+    "--url": "T"
+   },
+   "min_pos": 0,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "net-clear": {
+   "cli": [
+    "net",
+    "clear"
+   ],
+   "flags": {},
+   "min_pos": 0,
+   "pos": [
+    "W"
+   ],
+   "scope": "drive"
+  },
+  "net-fake": {
+   "cli": [
+    "net",
+    "fake"
+   ],
+   "flags": {
+    "--fake-json": "J",
+    "--file": "PI"
+   },
+   "min_pos": 0,
+   "pos": [],
+   "scope": "drive"
   },
   "net-probe": {
    "cli": [

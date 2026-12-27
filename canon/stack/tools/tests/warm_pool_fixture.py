@@ -51,6 +51,8 @@ def load(
         "_member_cap_held", lambda _dev: import_module("contextlib").nullcontext()
     )
     namespace.setdefault("DEFAULT_UI_TIMEOUT", 300)
+    # no `net fake` waits for the start: test_net_fakes' subject
+    namespace.setdefault("_net_fakes_waiting", lambda: None)
     # the host's show of a claim's app and saved data to the standby's tree: test_mount_show's and test_warm_pool_claim's subject
     namespace.setdefault("claim_shown", lambda *_a: [])
     namespace.setdefault("show_to_tree", lambda *_a: None)

@@ -522,8 +522,14 @@ func (v *Verbs) netNative() service.Native {
 			if v.Forwards != nil {
 				return forward.Status(ctx, c)
 			}
+		case *schema.NetCallsArgs:
+			return v.netCalls(ctx, c)
+		case *schema.NetFakeArgs:
+			return v.netFake(ctx, c)
+		case *schema.NetClearArgs:
+			return v.netClear(ctx, c)
 		}
-		return v.begin(c, "net").failed(fail("usage", "net takes probe URL or status; net forward runs on the machine that holds the backend")), nil
+		return v.begin(c, "net").failed(fail("usage", "net takes calls, fake, clear, probe URL or status; net forward runs on the machine that holds the backend")), nil
 	}
 	return service.Native{Name: "net", Handle: handle, Repeat: service.Converges}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -72,6 +73,9 @@ func (b *Broker) device(ctx context.Context, s *step) map[string]any {
 		if args["scale"] != nil && (b.opts.CaptureImages || !runjson.Truthy(args["image"])) {
 			argv = append(argv, "--scale="+pyStr(args["scale"]))
 		}
+	}
+	if op == "down" {
+		b.beforeDown(ctx, b.deviceOf(s.c))
 	}
 	var raw any
 	for index := range s.repeat {
@@ -234,6 +238,68 @@ func sameMap(a, b map[string]any) bool {
 	}
 	return fmt.Sprintf("%p", a) == fmt.Sprintf("%p", b)
 }
+
+// noteFake remembers that the run faked an answer on device, for fakesUnmet; a d.net.clear() of them all says itself what was not met.
+func (b *Broker) noteFake(device string, faked bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !faked {
+		delete(b.faked, device)
+		return
+	}
+	if b.faked == nil {
+		b.faked = map[string]bool{}
+	}
+	b.faked[device] = true
+}
+
+// fakesUnmet asks each device the run faked an answer on which fakes no call has met: a script that made one for an address its app never
+// asks would else end well. A device that does not answer in time says nothing; one that the script takes down is asked before.
+func (b *Broker) fakesUnmet(ctx context.Context) []any {
+	b.mu.Lock()
+	devices, lines := slices.Sorted(maps.Keys(b.faked)), slices.Clone(b.unmetBefore)
+	b.mu.Unlock()
+	for _, device := range devices {
+		lines = append(lines, b.unmetOn(ctx, device)...)
+	}
+	said := make([]any, len(lines))
+	for i, line := range lines {
+		said[i] = line
+	}
+	return said
+}
+
+func (b *Broker) unmetOn(ctx context.Context, device string) []string {
+	short, stop := context.WithTimeout(context.WithoutCancel(ctx), unmetWait)
+	defer stop()
+	reply, _ := b.runCLI(short, &call{device: device}, []string{"net", "calls", "--last=1"}, CallOptions{}).(map[string]any)
+	unmet, _ := reply["unmet"].([]any)
+	if !runjson.Truthy(reply["ok"]) {
+		return nil
+	}
+	lines := make([]string, len(unmet))
+	for i, line := range unmet {
+		lines[i] = pyStr(line)
+	}
+	return lines
+}
+
+// beforeDown asks for the unmet fakes of a device that is about to go down with them.
+func (b *Broker) beforeDown(ctx context.Context, device string) {
+	b.mu.Lock()
+	faked := b.faked[device]
+	b.mu.Unlock()
+	if !faked {
+		return
+	}
+	lines := b.unmetOn(ctx, device)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.faked, device)
+	b.unmetBefore = append(b.unmetBefore, lines...)
+}
+
+const unmetWait = 3 * time.Second
 
 func (b *Broker) noteAction(res map[string]any) {
 	effect, _ := res["effect"].(map[string]any)
@@ -538,6 +604,9 @@ func deviceReply(op string, reply map[string]any) map[string]any {
 		}
 		if older, isText := reply["newer_build"].(string); op == "up" && isText {
 			out["newer_build"] = clipRunes(older, 800)
+		}
+		if fakes, isText := reply["fakes"].(string); op == "up" && isText {
+			out["fakes"] = clipRunes(fakes, 800)
 		}
 		if at, isObject := reply["reached"].(map[string]any); op == "up" && isObject {
 			reached := projectScalars(at, []string{"run", "step", "via", "ms", "copy", "paused"})

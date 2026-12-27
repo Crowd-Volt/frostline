@@ -47,6 +47,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/webgl_apps_linux.go:word",                    // host: reads that row, no link followed, a few bytes
 		"adapters/hostfacts/applink_rows_linux.go:Record",                // host: writes the applinks row of a bundle id under the pinned agent folder
 		"adapters/hostfacts/applink_rows_linux.go:row",                   // host: reads that row, no link followed, at most 64 entries
+		"adapters/hostfacts/netcalls_linux.go:Read",                      // host: reads a device's waiting fakes under the pinned agent folder, no link followed, owner checked, 32 MiB
+		"adapters/hostfacts/netcalls_linux.go:Write",                     // host: writes or removes that file, staged beside it (O_EXCL, O_NOFOLLOW) and renamed
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:SaveEvidence",      // host: opens the configured host state root; writes the failed expectation's files in the pinned run

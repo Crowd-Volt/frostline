@@ -370,6 +370,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Leased:     hostfacts.FramesLeased(state, uid, bridge.owners),
 		Browser:    &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 		Claims:     hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
+		Waiting:    observeverbs.WaitingFakes(hostfacts.NetWaitingRows{State: state, UID: uid}),
 		Conditions: &conditions.Host{State: state, Kit: home, UID: uid, Owners: bridge.owners},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked

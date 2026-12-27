@@ -4,6 +4,7 @@ type EventHandler = (e: FrostlineEvent) => void;
 type Appearance = "light" | "dark";
 type LocationAction = "set" | "route" | "clear";
 type MotionAction = "set" | "rest" | "status";
+type NetFailure = "offline" | "timeout" | "lost" | "refused" | "dns" | "tls";
 type CameraAction = "set" | "off" | "status";
 type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
@@ -76,7 +77,7 @@ interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mount
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineForked extends FrostlineResult { parent: string; app: string; ends: "run" | "session"; paused_ms: number; waited_ms: number; bytes: number; copied: string[]; not_copied: string[]; recent_writes_may_be_missing?: true; devices: { device: string; ok: boolean; up_s?: number; error?: string; message?: string; landed?: { on: "first-screen" | "url"; matches_parent: boolean; missing?: string[]; error?: string } }[] }
 interface FrostlineFork extends FrostlineDevice { readonly forked: FrostlineForked }
-interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: "app" | "services" | "device"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }
+interface FrostlineLifecycle extends FrostlineResult { already?: boolean; /** up on a device that was up already: the build it runs and the one that is filed now under the name you gave (signatures); same: false is another build on the screen. Absent when that cannot be told, as for Apple's own apps */ build?: { runs: string; filed: string; same: boolean }; /** with build.same false: how to start the one that is filed now (with state: reached.newer_build) */ newer_build?: string; /** up: fakes of d.net.fake that waited for this start answer the app in its server's place, whoever asked for them */ fakes?: string; state?: string; /** up({project}): the app died of it at its start */ js_error?: FrostlineJsError; unsure_js_error?: FrostlineJsError; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; /** d.status(): whether an up of this device would start now; why_busy says why not, holders which other phones keep it out (until: when that one ends by itself, Unix seconds) */ free?: boolean; why_busy?: string; holders?: { device: string | null; app: string; until?: number; mine?: boolean; [key: string]: unknown }[]; /** the session that has ended: session is null then */ last?: { session: string; state: string; app: string | null; ended?: string }; /** who started the one that runs */ started_by?: { agent?: string; project?: string; folder?: string; shell?: boolean }; mine?: boolean; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number; webgl?: { on?: boolean; next_up?: boolean; by?: string }; webgl_note?: string; restarted?: boolean; /** relaunch: what was started again (the app's process alone, the device's services with it, or the whole device), and why */ replaced?: "app" | "services" | "device"; why?: string; /** relaunch: the app it started ended at once, how, and that the device started it again */ app_ended?: string; paused?: { why: string; until: string | null; next?: string }; /** d.status() on an unclaimed warm-pool standby, in every live state (booting too): not your device until an up claims it */ standby?: true; /** up with state: the state it reached, by a paused copy or a replay of the run's flow, and how long that took */ reached?: { run: string; state: string; step: number; via: "copy" | "replay"; ms: number; copy?: string; paused?: boolean; other_build?: string; own_copy?: string; newer_build?: string; [key: string]: unknown } }
 interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
 interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; first_effect_ms?: number; keyboard?: "hidden" | "none" | "unknown"; first_responder?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
@@ -97,6 +98,11 @@ interface FrostlineKeyboard extends FrostlineResult { change: KeyboardAction; id
 interface FrostlineAccessibility extends FrostlineResult { text_size: TextSize; contrast: OnOff; reduce_motion: OnOff; next?: string }
 interface FrostlineLocation extends FrostlineResult { change: LocationAction; latitude?: number; longitude?: number; points?: number; seconds?: number; metres?: number }
 interface FrostlineMotion extends FrostlineResult { change: MotionAction; mode: "set" | "rest"; attitude?: number[]; acceleration?: number[]; sensors: Record<"accelerometer" | "gyro" | "magnetometer" | "device_motion", { starts: number; delivered: number; pulled: number }> }
+interface FrostlineNetCall { id: string; method: string; url: string; status?: number; ms?: number; running?: boolean; size: number; failed: boolean; error?: string; fake?: number; cache?: boolean; headers?: { [name: string]: string }; body?: string; body_note?: string; sent_headers?: { [name: string]: string }; sent?: string; sent_note?: string }
+interface FrostlineNetFaked { id: number; for: string; gives: string; met: number }
+interface FrostlineNetCalls extends FrostlineResult { calls: FrostlineNetCall[]; total: number; record: string; call?: FrostlineNetCall; hidden?: string[]; fakes?: FrostlineNetFaked[]; unmet?: string[]; not_seen?: string[]; next?: string; hint?: string }
+interface FrostlineNetFake extends FrostlineResult { id: number; for: string; gives: string; in_force: string; note?: string; next?: string; hint?: string }
+interface FrostlineNetCleared extends FrostlineResult { cleared: FrostlineNetFaked[]; left: number; unmet?: string[] }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
@@ -141,6 +147,10 @@ type ReportOptions = { maxMb?: number; shots?: number };
 type FrameFreezeOptions = { hz?: number };
 type FrameStepOptions = { count?: number; hz?: number; output?: string };
 type FrameStatsOptions = { seconds?: number };
+type NetCallsOptions = { id?: string | number; url?: string | RegExp; failed?: boolean; last?: number; show?: string[] };
+type NetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
+type NetFakeOptions = { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
+type NetClearOptions = { id?: string | number };
 type NetProbeArguments = { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type NetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type NetForwardOptions = { port: number; to?: string; end?: boolean };
@@ -201,6 +211,10 @@ type GroupExpectOptions = { visible?: string | string[]; gone?: string | string[
 type GroupFrameFreezeOptions = { hz?: number };
 type GroupFrameStepOptions = { count?: number; hz?: number; output?: string };
 type GroupFrameStatsOptions = { seconds?: number };
+type GroupNetCallsOptions = { id?: string | number; url?: string | RegExp; failed?: boolean; last?: number; show?: string[] };
+type GroupNetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
+type GroupNetFakeOptions = { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
+type GroupNetClearOptions = { id?: string | number };
 type GroupNetProbeArguments = { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type GroupNetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type GroupStateClearArguments = { app: string; keepKeychain?: boolean };
@@ -282,6 +296,9 @@ interface FrostlineFrameNamespace {
 }
 
 interface FrostlineNetNamespace {
+  calls(options?: NetCallsOptions): FrostlineNetCalls;
+  fake(url: NetFakeArguments | string | RegExp, options?: NetFakeOptions): FrostlineNetFake;
+  clear(options?: NetClearOptions): FrostlineNetCleared;
   probe(url: NetProbeArguments | string, options?: NetProbeOptions): FrostlineProbe;
   status(options?: Record<string, never>): FrostlineNetStatus;
   forward(options: NetForwardOptions): FrostlineResult;
@@ -374,6 +391,9 @@ interface FrostlineFrameGroup {
   stats(options?: GroupFrameStatsOptions): FrostlineGroupResult<FrostlineFrameStats>;
 }
 interface FrostlineNetGroup {
+  calls(options?: GroupNetCallsOptions): FrostlineGroupResult<FrostlineNetCalls>;
+  fake(url: GroupNetFakeArguments | string | RegExp, options?: GroupNetFakeOptions): FrostlineGroupResult<FrostlineNetFake>;
+  clear(options?: GroupNetClearOptions): FrostlineGroupResult<FrostlineNetCleared>;
   probe(url: GroupNetProbeArguments | string, options?: GroupNetProbeOptions): FrostlineGroupResult<FrostlineProbe>;
   status(options?: Record<string, never>): FrostlineGroupResult<FrostlineNetStatus>;
 }

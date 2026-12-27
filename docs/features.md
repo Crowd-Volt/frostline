@@ -271,6 +271,22 @@ only while it draws with Metal.
 | use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
 | trust your own root certificate | `frostline device trust ca.pem` |
 
+**See the app's HTTP calls, and answer in its server's place.** The app needs no change, no proxy and no certificate. This shows
+the screens that are hard to get: the server is broken, the list is empty, the answer is late, there is no internet.
+
+```sh
+frostline net fake /api/cart --status 500        # or --body '{"items": []}', --delay 10, --fail offline
+frostline relaunch                               # the app asks again
+frostline look --out broken.png
+frostline net calls                              # address, status, time and size of each call; net calls 7: one in full
+frostline net clear                              # the app asks its real server again
+```
+
+A script says `d.net.fake({url: "/api/cart", status: 500})`. Passwords, tokens and cookies are hidden in what `net calls` shows.
+Until you ask, nothing is recorded; then the record stays in the app's memory, not in a file. Web sockets, the pages of a web view,
+background sessions and sockets of the app's own (Dart's HTTP in a Flutter app, gRPC) are neither seen nor faked, and `net calls`
+names those the app has.
+
 **Check the network from inside the device.** It reaches public hosts that the app has already contacted.
 
 ```sh

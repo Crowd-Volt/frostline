@@ -115,6 +115,12 @@ That the voice service must read its voices again at each start of a phone
 (forget_voice_load in runtime/app-runner/run.py) is known from their
 tools/launcher/core/src/boot/mod.rs at the same commit.
 
+The answers in an app's server's place (`frostline net fake`,
+runtime/linux-ui-observer/net_calls.m) have their kinds of failure and the
+way a URL protocol hands an answer to its client from x86sim's
+host/simnet/simnet.m at commit
+c4e2836ace555679ead606e4d8d13801e7e1178e (GPL-3.0-or-later).
+
 The accessibility audit (canon/go/cli/lookaudit/contrast.go) has its
 contrast measure and its test for labels that are no words from x86sim's
 tools/launcher/core/src/axaudit.rs at commit

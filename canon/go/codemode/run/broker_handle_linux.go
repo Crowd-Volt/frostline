@@ -34,6 +34,7 @@ type typedArgsError struct {
 	op        string
 	accepted  string
 	message   string
+	why       string // what a script writes in the place of an option of the command line
 	arguments []string
 }
 
@@ -55,6 +56,9 @@ func (e *typedArgsError) record() map[string]any {
 	}
 	if e.accepted != "" {
 		out["accepted"] = e.accepted
+	}
+	if e.why != "" {
+		out["why"] = e.why
 	}
 	return out
 }
@@ -271,13 +275,16 @@ func (b *Broker) typedEnvelope(ctx context.Context, raw any, s *step) (map[strin
 		if bad != "" {
 			key = runverbs.ShownKey(bad)
 		}
-		problem := "refused " + key
+		problem, instead := "refused "+key, ""
 		if cliOnly, ok := spec.Object("cli_only_flags"); ok {
 			if why := cliOnly.Text("--" + runverbs.FlagName(firstOf(bad, "-"))); why != "" {
-				problem += " (CLI only: " + why + ")"
+				instead = "CLI only: " + why
+				problem += " (" + instead + ")"
 			}
 		}
-		return nil, typedArgs(path, problem, key)
+		refused := typedArgs(path, problem, key)
+		refused.why = instead
+		return nil, refused
 	}
 	if project {
 		return b.openProject(s, args), nil

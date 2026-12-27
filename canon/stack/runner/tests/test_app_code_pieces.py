@@ -35,6 +35,7 @@ NOT_UNDER_A_UI_TEST = {
     "diag_hooks.m": TOOL,
     "glass_probe.m": TOOL,
     "js_console.m": TOOL,
+    "net_calls.m": TOOL,
     "frame_clock_probe.m": TOOL,
     "rows_ahead.m": "for a viewer that draws the phone in the hand: nobody scrolls an app under a UI test through one",
     "sk_metal_switch.m": OPEN + "SceneKit has no SpriteKit overlay without Metal",

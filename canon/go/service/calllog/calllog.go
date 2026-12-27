@@ -86,7 +86,7 @@ func (l *Log) Watch(device model.DeviceID) (rows <-chan []byte, stop func()) {
 }
 
 // Record adds row to the run of its device's session. As in Python, status is not kept; neither are the core's own verbs
-// (_blob, _owner). The command lines of flow, open-url, push and clipboard are never kept (a flow's carries environment values, and a URL
+// (_blob, _owner). The command lines of flow, open-url, push, clipboard and net calls are never kept (a flow's carries environment values, and a URL
 // can carry a token), nor are a result's private members, the ones with a leading underscore (the broker's raw frame).
 func (l *Log) Record(ctx context.Context, row *Row) error {
 	if len(row.Argv) == 0 {
@@ -109,6 +109,10 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	// the clipboard holds the user's data, both ways: neither the text put there nor the text read back is kept
 	if verb == "device" && len(row.Argv) > 1 && row.Argv[1] == "clipboard" {
 		kept.Argv, kept.hidden = row.Argv[:2], []string{"text"}
+	}
+	// the app's calls are its user's data, and a fake is what its server would say: neither an address nor a body is kept
+	if verb == "net" && len(row.Argv) > 1 && (row.Argv[1] == "calls" || row.Argv[1] == "fake" || row.Argv[1] == "clear") {
+		kept.Argv, kept.hidden = row.Argv[:2], []string{"calls", "call", "fakes", "cleared", "unmet", "not_seen", "hidden", "for", "gives", "message"}
 	}
 	// a person's give-back note is their free text (it may hold what they typed for the agent: a code, an address): neither the
 	// release's words nor the ask's answer keeps it, so no watcher (a watch-only link too) and no run record sees it

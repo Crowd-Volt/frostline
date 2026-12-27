@@ -274,7 +274,37 @@ Example: d.frame.stats({seconds: 3})
 
 ## d.net
 
-Backend probe and forward status; only the MCP tool net starts a forward.
+HTTP calls; fake a broken, empty, slow or offline server; URL probe.
+
+### `d.net.calls`
+
+```ts
+d.net.calls(options?: { id?: string | number; url?: string | RegExp; failed?: boolean; last?: number; show?: string[] }): FrostlineNetCalls
+```
+
+The HTTP calls the app made: method, url, status, ms, size, failed (no answer, or status 400 and up), error (Apple's code and sentence) and fake (the number of the d.net.fake that answered). d.net.calls({id: 7}) is one call in full, with headers and bodies; hidden names the secrets left out, and show: ["authorization"] shows one. The first call of d.net.calls or d.net.fake begins the record in the running app; d.relaunch() then gives the calls from the first (record says since when). unmet names fakes that no call met, not_seen what of this app is not in the list: web sockets, a web view's page, background sessions, sockets of its own (Dart's HTTP in a Flutter app).
+Example: d.net.calls({failed: true}).calls
+Example: d.net.calls({id: 7}).call
+
+### `d.net.fake`
+
+```ts
+d.net.fake(options: { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number }): FrostlineNetFake
+```
+
+Answer in the server's place, so that the app thinks its server is broken, empty, slow or gone: d.net.fake({status: 500}) for every call, d.net.fake({url: "/api/cart", json: {items: []}}) for one. url is any part of the address, * any text, or a RegExp; the answer is status (default 200), json, body or file (a path in the folder a script reads files from) and headers; delay is seconds before it, alone the server's own answer that much later; fail gives Apple's error instead: "offline" (no internet), "timeout", "lost", "refused", "dns", "tls"; times: 1 fakes only the first call. The app needs no change, before d.up or while the app runs: the app meets the fake at its next call, and d.relaunch() makes it ask again from the start. The newest fake that fits answers; it holds until d.net.clear() or d.down(). A fake no call met is named at the end of the run. Not faked: web sockets, a web view's page, background sessions, sockets of the app's own (Dart's HTTP in a Flutter app); an app that asks iOS whether it is online still hears yes (d.device.conditions("Offline") cuts the network itself).
+Example: d.net.fake({url: "/api/cart", status: 500, json: {error: "boom"}}); d.relaunch(); d.look({image: true})
+Example: d.net.fake({fail: "offline"})
+Example: d.net.fake({url: "*/api/*", delay: 10})
+
+### `d.net.clear`
+
+```ts
+d.net.clear(options?: { id?: string | number }): FrostlineNetCleared
+```
+
+Take the fakes of d.net.fake back, all or the one with this id: the app asks its real server again from the next call. cleared says how many calls met each, unmet names those that none met and what the app asked instead.
+Example: d.net.clear()
 
 ### `d.net.probe`
 

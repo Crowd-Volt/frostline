@@ -22,7 +22,7 @@ import (
 // stands in neither list between the two, by letter.
 var (
 	answerFirst = []string{"message", "js_error", "ok", "error", "failed_call", "line", "image_paths", "image_attached", "image_reason", "image_error", //nolint:gochecknoglobals // a constant list
-		"hint", "next", "or", "accepted", "did_you_mean", "argument", "unsure_js_error", "stdout", "first_unmet", "screen", "rows"}
+		"hint", "next", "or", "fakes_unmet", "accepted", "did_you_mean", "argument", "unsure_js_error", "stdout", "first_unmet", "screen", "rows"}
 	answerLast = []string{"calls", "trace", "trace_omitted", "image_reasons", "wall_ms", "typecheck", "typecheck_reason", "run_id", "cmd", "kind", "source", "truncated"} //nolint:gochecknoglobals // a constant list
 	callFirst  = []string{"step", "line", "verb", "target", "ok", "ms"}                                                                                                   //nolint:gochecknoglobals // a constant list
 )

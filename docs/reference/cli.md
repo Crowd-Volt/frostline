@@ -2334,11 +2334,18 @@ Usage
   frostline net COMMAND
 
 Examples
+  # the app thinks its server is broken
+  frostline net fake --status 500
+  frostline net calls
   frostline net probe 'https://api.example.test/health' --method HEAD
   frostline net status
   on the laptop: frostline net forward 8081
 
 Commands
+  calls    the HTTP calls the app made: address, status, time, size, and one in full
+  fake     answer the app in its server's place: an error, an empty list, no internet, a slow
+           answer
+  clear    take the fakes back
   probe    request a URL from the app
   status   list the device's forwards
   forward  let the device reach here

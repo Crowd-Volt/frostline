@@ -58,7 +58,14 @@ class RunTypes(unittest.TestCase):
                         for x in code.entries()
                         if x["path"].startswith("d.net.")
                     ],
-                    ["d.net.probe", "d.net.status", "d.net.forward"],
+                    [
+                        "d.net.calls",
+                        "d.net.fake",
+                        "d.net.clear",
+                        "d.net.probe",
+                        "d.net.status",
+                        "d.net.forward",
+                    ],
                 )
 
     def test_advanced_methods_remain_in_their_namespaces(self) -> None:

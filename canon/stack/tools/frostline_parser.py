@@ -193,12 +193,26 @@ def build_parser(
             "net",
             help="the device's network: probe a backend from the app, the forwards that carry this machine's backends to it",
             **ex(
+                "frostline net fake --status 500   (the app thinks its server is broken)",
+                "frostline net calls",
                 "frostline net probe 'https://api.example.test/health' --method HEAD",
                 "frostline net status",
                 "on the laptop: frostline net forward 8081",
             ),
         )
         nets = net.add_subparsers(dest="action", required=True)
+        for name, line in (
+            (
+                "net calls",
+                "the HTTP calls the app made: address, status, time, size, and one in full",
+            ),
+            (
+                "net fake",
+                "answer the app in its server's place: an error, an empty list, no internet, a slow answer",
+            ),
+            ("net clear", "take the fakes back"),
+        ):
+            CU.catalog_parser(nets, name, line)
         probe = nets.add_parser(
             "probe",
             help="make a read-only HTTP(S) request inside the app",
