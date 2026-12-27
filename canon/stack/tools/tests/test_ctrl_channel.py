@@ -259,6 +259,7 @@ class ControlChannel(unittest.TestCase):
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None
         host._cache_launch_warning.return_value = None
+        host._publish_launch_secrets.return_value = (None, 0)
         staged = mock.Mock(
             session={"id": "sid1"}, sid="sid1", run=run, launch_secrets_file=None
         )

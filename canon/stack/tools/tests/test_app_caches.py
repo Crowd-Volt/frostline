@@ -156,6 +156,7 @@ class LaunchEnvironment(unittest.TestCase):
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None
         host._cache_launch_warning.return_value = None
+        host._publish_launch_secrets.return_value = (None, 0)
         session = {"id": "s1", "app_data": {"store": str(store)} if store else None}
         staged = mock.Mock(session=session, sid="s1", run=run, launch_secrets_file=None)
         intent = mock.Mock(overlay_source=None, overlay_expected=overlay, replayed={})
