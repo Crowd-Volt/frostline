@@ -124,13 +124,22 @@ func (b *bench) deviceSees(t *testing.T) string {
 	return addr
 }
 
+// toldOffline says that the device carries the mark by which iOS and the core know that there is no network.
+func (b *bench) toldOffline() bool {
+	st, err := os.Lstat(filepath.Join(b.device(), "var", "run", offlineMark))
+	if err != nil {
+		return false
+	}
+	return st.Mode().IsRegular()
+}
+
 func TestTheKeeperGoesFromPresetToPresetAndBackToNormal(t *testing.T) {
 	b := newBench(t)
 	if now := b.ask(t, "1", "3G"); now.Preset == nil || now.Preset.Name != "3G" || now.CPUPercent != 0 || len(b.caps) != 0 {
 		t.Errorf("3G: %+v, caps %v", now, b.caps)
 	}
-	if got := b.deviceSees(t); got != b.at {
-		t.Errorf("under 3G a name leads to %q, not the relay", got)
+	if got := b.deviceSees(t); got != b.at || b.toldOffline() {
+		t.Errorf("under 3G a name leads to %q, not the relay; told offline: %v", got, b.toldOffline())
 	}
 	if now := b.ask(t, "2", "Old phone"); now.CPUPercent != 25 || now.Preset.Name != "Old phone" {
 		t.Errorf("Old phone: %+v", now)
@@ -141,11 +150,17 @@ func TestTheKeeperGoesFromPresetToPresetAndBackToNormal(t *testing.T) {
 	if b.ask(t, "3", "Offline"); b.capped {
 		t.Error("the CPU cap outlived its preset")
 	}
-	if got := b.deviceSees(t); got != "" {
-		t.Errorf("offline, a name has the address %q", got)
+	if got := b.deviceSees(t); got != "" || !b.toldOffline() {
+		t.Errorf("offline, a name has the address %q; told offline: %v", got, b.toldOffline())
 	}
-	if now := b.ask(t, "4", "off"); now.Preset != nil || now.CPUPercent != 0 || b.deviceSees(t) != "9.9.9.9" {
-		t.Errorf("off: %+v", now)
+	if now := b.ask(t, "4", "off"); now.Preset != nil || now.CPUPercent != 0 || b.deviceSees(t) != "9.9.9.9" || b.toldOffline() {
+		t.Errorf("off: %+v, told offline: %v", now, b.toldOffline())
+	}
+	if b.ask(t, "5", "Offline"); !b.toldOffline() {
+		t.Error("offline a second time, the device was not told")
+	}
+	if b.ask(t, "6", "3G"); b.toldOffline() {
+		t.Error("from Offline to 3G the device still thinks that it is offline")
 	}
 }
 
@@ -183,14 +198,17 @@ func TestAKilledKeeperLeavesNothingBehind(t *testing.T) {
 	if b.names == nil || capRead(b.want.Cgroup).percent != 25 {
 		t.Fatal("nothing was in force")
 	}
+	if err := markOffline(b.device(), true); err != nil {
+		t.Fatal(err)
+	}
 	b.names.release() // SIGKILL: its descriptors close and nothing else happens
 	b.names = nil
 	if err := release(t.Context(), b.folder, b.setCap); err != nil {
 		t.Fatal(err)
 	}
 	now, _ := readDoc[Now](b.folder, nowFile)
-	if now.Preset != nil || now.Ended == "" || capRead(b.want.Cgroup).percent != 0 || b.deviceSees(t) != "9.9.9.9" {
-		t.Errorf("after a killed keeper: %+v", now)
+	if now.Preset != nil || now.Ended == "" || capRead(b.want.Cgroup).percent != 0 || b.deviceSees(t) != "9.9.9.9" || b.toldOffline() {
+		t.Errorf("after a killed keeper: %+v, told offline: %v", now, b.toldOffline())
 	}
 	if err := release(t.Context(), b.folder, b.setCap); err != nil {
 		t.Errorf("a second release: %v", err)

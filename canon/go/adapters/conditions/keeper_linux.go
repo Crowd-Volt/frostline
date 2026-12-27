@@ -228,6 +228,8 @@ type keeper struct {
 	now    Now
 	linger time.Duration
 	capped bool
+	// offline: the device carries the mark of it
+	offline bool
 }
 
 // cgroupID is the kernel's id of a cgroup folder (0: it is not there).
@@ -405,6 +407,18 @@ func (k *keeper) network(ctx context.Context) error {
 		}
 	}
 	k.relay.Set(*n, k.want.Seed, k.want.Scale)
+	return k.mark(n.Offline)
+}
+
+// mark tells the device that it is offline, or no longer.
+func (k *keeper) mark(offline bool) error {
+	if offline == k.offline {
+		return nil
+	}
+	if err := markOffline(k.device(), offline); err != nil {
+		return err
+	}
+	k.offline = offline
 	return nil
 }
 
@@ -472,6 +486,9 @@ func (r *Relay) lookup(ctx context.Context, name, addr string) string {
 // freeNetwork ends the network conditions: lookups go to the daemon again, and connections already open go on at full speed until
 // they close by themselves.
 func (k *keeper) freeNetwork() {
+	if err := k.mark(false); err != nil && cgroupID(k.want.Cgroup) != 0 {
+		k.now.Error = err.Error()
+	}
 	if k.relay != nil {
 		k.relay.Set(conditions.Network{}, 0, 1)
 	}
@@ -545,7 +562,8 @@ func release(ctx context.Context, folder string, setCap func(context.Context, st
 	ended := "the device went down" // and everything with it, but for the record
 	if cgroupID(want.Cgroup) != 0 {
 		ended = "the process that kept the conditions ended; the device runs as normal again"
-		err = RepairNames(deviceFolder(folder, want.Space), want.Names)
+		device := deviceFolder(folder, want.Space)
+		err = errors.Join(RepairNames(device, want.Names), markOffline(device, false))
 		if capRead(want.Cgroup).percent > 0 {
 			err = errors.Join(err, setCap(ctx, want.Unit, want.Cgroup, 0))
 		}
