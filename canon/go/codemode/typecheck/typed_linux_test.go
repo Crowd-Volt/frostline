@@ -43,3 +43,16 @@ func TestOptionsInTwoHalvesPass(t *testing.T) {
 		}
 	}
 }
+
+// Machine-only operations (like net.forward) are omitted from fl.d.ts so agents never treat them as script methods;
+// if a script still guesses d.net.forward, typecheck refuses it before execution and names the MCP tool.
+func TestMachineOnlyMethodRefusedAtTypecheck(t *testing.T) {
+	tsc, surface := compiler(t), kitSurface(t)
+	report := checkScript(t, surface, tsc, "ts", `d.net.forward({port: 8081});`)
+	if report.Verdict != Refused || len(report.Diagnostics) != 1 {
+		t.Fatalf("expected refusal for d.net.forward, got %+v", report)
+	}
+	if !strings.Contains(report.Diagnostics[0].DidYouMean, "MCP tool net") {
+		t.Fatalf("expected DidYouMean to point to MCP tool net, got %+v", report.Diagnostics[0])
+	}
+}

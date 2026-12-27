@@ -64,7 +64,6 @@ class RunTypes(unittest.TestCase):
                         "d.net.clear",
                         "d.net.probe",
                         "d.net.status",
-                        "d.net.forward",
                     ],
                 )
 

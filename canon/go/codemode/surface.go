@@ -67,10 +67,15 @@ func (s *Surface) namespaceDescription(name string) string {
 	return s.catalog.get("namespaces").text(name)
 }
 
-// documented is documented_methods: every method whose capability, if any, the kit's core declares.
+// documented is documented_methods: every script-callable method whose capability, if any, the kit's core declares.
+// Methods marked custom:"machine" (like net.forward) run as MCP tools on the agent's machine, not in a script,
+// so they are omitted from fl.d.ts and agent-api.md to avoid tricking agents into calling them in scripts.
 func (s *Surface) documented() []member {
 	result := make([]member, 0, len(s.methods.members))
 	for _, m := range s.methods.members {
+		if m.value.text("custom") == "machine" {
+			continue
+		}
 		capability, gated := m.value.lookup("capability")
 		if !gated || slices.Contains(s.capabilities, Capability(capability.str)) {
 			result = append(result, m)

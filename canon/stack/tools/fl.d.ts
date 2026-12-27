@@ -278,8 +278,6 @@ interface FrostlineNetNamespace {
    * Example: d.net.status()
    */
   status(): FrostlineNetStatus;
-  /** Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool net({action: "forward", port: 8081}). */
-  forward(options: { port: number; to?: string; end?: boolean }): FrostlineResult;
 }
 
 interface FrostlineStateNamespace {

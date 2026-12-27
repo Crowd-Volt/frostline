@@ -8,9 +8,7 @@ import (
 )
 
 // withoutExample are the documented calls that have no example in the catalog, with the reason. The list only shrinks.
-var withoutExample = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"d.net.forward": "it runs as the MCP tool net, not in a script",
-}
+var withoutExample = map[string]string{} //nolint:gochecknoglobals // a fixed table
 
 // Every example the catalog gives a call (verbs.json agent.examples, which search, fl.d.ts and docs/reference/agent-api.md
 // show) passes the pre-run type check, and every documented call has one: an example that no longer fits its call fails here.

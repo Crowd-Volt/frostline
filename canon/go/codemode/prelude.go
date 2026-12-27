@@ -19,7 +19,7 @@ func (s *Surface) Prelude() string {
 		})
 	}
 	machine := &value{kind: kindObject}
-	for _, m := range s.documented() { // a method the catalog marks `tool` is run by that MCP tool, on the agent's machine
+	for _, m := range s.methods.members { // a method the catalog marks `tool` is run by that MCP tool, on the agent's machine
 		if tool := m.value.text("tool"); tool != "" {
 			machine.members = append(machine.members, member{key: m.key, value: &value{kind: kindString, str: tool}})
 		}

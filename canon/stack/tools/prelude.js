@@ -596,6 +596,9 @@ function deviceObject(fields, namespace = "") {
             if (!namespace && name === "verb") {
                 throw usage(name, 'is retired. Use search("query") to find a typed method');
             }
+            if (Object.hasOwn(MACHINE, prefix + name)) {
+                throw machineRefusal(prefix + name, MACHINE[prefix + name]);
+            }
             if (Object.hasOwn(RENAMED, prefix + name)) {
                 const now = RENAMED[prefix + name];
                 if (now === null) throw usage(prefix + name, "was removed", null);

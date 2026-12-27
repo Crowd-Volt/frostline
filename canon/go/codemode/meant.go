@@ -86,6 +86,11 @@ func (s *Surface) Meant(namespace, name string) (call, accepted string) {
 	if namespace != "" {
 		prefix = namespace + "."
 	}
+	if m, ok := s.methods.lookup(prefix + name); ok && m.text("custom") == "machine" {
+		if tool := m.text("tool"); tool != "" {
+			return "MCP tool " + tool + " (runs on your machine, not in a script)", ""
+		}
+	}
 	if now := renamed("code_mode", prefix+name); strings.HasPrefix(now, "frostline ") {
 		return now, "" // removed from Code Mode; the CLI command does its job
 	} else if now != "" {
