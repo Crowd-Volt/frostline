@@ -22,6 +22,8 @@ func TestTheListSaysThatAnAppHasEnded(t *testing.T) {
 		"ended, then relaunched":        {map[string]any{"state": "ready", "app_exit": exit, "relaunches": []any{after(57, ended+5.2)}}, "ready"},
 		"the relaunched one ended":      {map[string]any{"state": "ready", "app_exit": exit, "relaunches": []any{after(41, ended-9.5)}}, "app-exited"},
 		"relaunched, ended at once":     {map[string]any{"state": "ready", "app_exit": exit, "relaunches": []any{after(41, ended+0.6)}}, "app-exited"}, // a record's time is cut to the second
+		"a relaunch cut short":          {map[string]any{"state": "ready", "relaunches": []any{map[string]any{"from_pid": 41.0, "pid": 57.0, "t0": ended, "cut_short": true}}}, "ready"},
+		"cut short, then a whole one":   {map[string]any{"state": "ready", "app_exit": exit, "relaunches": []any{map[string]any{"from_pid": 57.0, "pid": 63.0, "t0": ended + 40}}}, "ready"}, // an older kit named nobody for the first
 		"a start nobody wrote down":     {map[string]any{"state": "ready", "app_exit": exit, "relaunches": []any{after(30, ended-9.5)}}, "app-exited"},
 		"loader died, then relaunched":  {map[string]any{"state": "ready", "app_exited_before_ui": 12.5, "relaunches": []any{relaunch(41, 57)}}, "ready"},
 		"starting":                      {map[string]any{"state": "launching", "app_exit": exit}, "launching"},

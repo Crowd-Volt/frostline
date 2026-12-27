@@ -465,6 +465,30 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
             (kept["bundle"], kept["receipt"]), ("a.b", app["receipt_sha256"])
         )
 
+    def test_a_build_that_a_stopped_relaunch_left_is_named_once_it_runs(self) -> None:
+        old = put(self.d / "slot", build(self.d / "was"), "one")
+        receipt = {
+            "app": "/builds/Hello.app",
+            "app_name": "Hello.app",
+            "bundle_id": "a.b",
+            "executable": "Hello",
+            "version": "2",
+            "embedded_js_bundle": False,
+            "entries": [],
+        }
+        new = put(self.d / "slot", build(self.d / "now"), json.dumps(receipt))
+        SSF.put(self.d, dict(self.record(), app=old))
+        child = self.start()  # with its services: what they run from is not known
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text(str(NEW))
+        (self.d / "home").write_text("")
+        child.communicate(timeout=30)
+        app = self.record()["app"]
+        self.assertEqual(
+            (app["receipt_sha256"], app.get("version")), (new["receipt_sha256"], "2")
+        )
+
     def test_a_new_app_that_crashes_is_reported_at_once(self) -> None:
         child = self.start()
         self.taken(child)
