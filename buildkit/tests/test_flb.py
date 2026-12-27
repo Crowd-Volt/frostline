@@ -57,6 +57,9 @@ class WhichProject(Case):
             self.file('%s/%s' % (said[:5], name))
             with self.assertRaisesRegex(flb.Fail, said):
                 flb.kind_of(self.dir / said[:5])
+        self.file('xcode/project.yml', 'include: [made.yml]\n')
+        with self.assertRaisesRegex(flb.Fail, r'Before that: made\.yml is not in the project\. '):
+            flb.kind_of(self.dir / 'xcode')
 
     def test_submodules_that_are_not_there(self):
         self.file('repo/.git', 'gitdir: elsewhere')
@@ -102,6 +105,12 @@ class Building(Command):
         self.stand_in(self.dir / 'kit/swift/usr/bin/swift', 'print(json.dumps({"products": [{"name": "a", "type": {"executable": None}}, {"name": "b", "type": {"executable": None}}], "targets": []}))')
         self.file('App/Package.swift')
         self.assertIn('should make one program, it makes 2; name one with --target', self.flb('build', 'App', code=1).stderr)
+
+    def test_what_to_do_next_stands_below_a_build_that_stopped(self):
+        self.file('App/App.xcodeproj/project.pbxproj')
+        for said, below in (('  tools/gen.sh: line 3: jq: command not found', r'A script of the build \(gen\.sh\) calls jq, which is not on the PATH of this machine\. Install it, then build again\n'), ('something else', '')):
+            self.stand_in(self.dir / 'kit/bin/bkit', 'print(%r); sys.exit(1)' % said)
+            self.assertRegex(self.flb('build', 'App', '--target', 'App', code=1).stderr, r'flb: the build failed\. All it said: \S+/build\.log\n%s$' % below)
 
     def project(self, files, **options):
         for name, text in files.items():
@@ -277,7 +286,9 @@ state, words = %r, sys.argv[3:]
 now = json.load(open(state)) if os.path.exists(state) else {'state': 'stopped'}
 answer = {'ok': True}
 if words[0] == 'status': answer = {**now, 'ok': True}
-elif words[0] == 'up': now = {'state': 'ready', 'session': 's%%d' %% (now.get('n', 0) + 1), 'n': now.get('n', 0) + 1}; answer['session'] = now['session']
+elif words[0] == 'up':
+    if 'fails' in now: answer.update(ok=False, error=now['fails'], message='it did not start')
+    now = {'state': 'ready', 'session': 's%%d' %% (now.get('n', 0) + 1), 'n': now.get('n', 0) + 1}; answer['session'] = now['session']
 elif words[0] == 'down': now = {'state': 'stopped', 'n': now.get('n', 0)}
 elif words[0] == 'relaunch' and now.get('stuck'): answer = {'ok': False, 'message': 'it did not answer'}
 json.dump(now, open(state, 'w'))
@@ -314,6 +325,25 @@ print(json.dumps(answer))
             self.assertEqual(flb.show('/a.app', 'flb'), 'started')
         self.assertIn('it did not answer', said.getvalue())
         self.assertEqual(self.did()[2:], ['status', 'relaunch', 'down', 'up'])
+
+    def test_an_app_that_ends_itself_says_why(self):
+        why = "*** Terminating app due to uncaught exception 'Key', reason: 'the key is not set'"
+        self.stand_in(self.phone, 'print(json.dumps({"ok": True, "state": "stopped"} if "status" in sys.argv else {"ok": True, "lines": [%r]} if "logs" in sys.argv else {"ok": False, "message": "app exited"}))' % why)
+        with self.assertRaises(flb.Fail) as told:
+            flb.show('/a.app', 'flb')
+        self.assertEqual(str(told.exception), 'the phone did not start: app exited\nThe app said: ' + why)
+
+    def test_the_phone_of_an_app_that_ended_at_its_start(self):
+        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'launch-failed'}))
+        with self.assertRaisesRegex(flb.Fail, 'it did not start'):
+            flb.show('/a.app', 'flb')
+        self.assertEqual(flb.show('/a.app', 'flb'), 'updated')      # the person has mended the app
+
+    def test_a_phone_that_somebody_else_started_in_the_same_moment(self):
+        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'device-busy'}))
+        for said in ('it did not start', 'flb did not start it'):
+            with self.assertRaisesRegex(flb.Fail, said):
+                flb.show('/a.app', 'flb')
 
     def test_no_frostline(self):
         with unittest.mock.patch.dict('os.environ', {'FROSTLINE': str(self.dir / 'nobody')}), self.assertRaisesRegex(flb.Fail, 'not installed'):

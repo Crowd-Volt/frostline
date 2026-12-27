@@ -14,6 +14,7 @@ toolchain/setup.sh installed; the phone is Frostline's (`frostline up`, `frostli
 import argparse
 import fcntl
 import hashlib
+import importlib
 import json
 import os
 import plistlib
@@ -42,6 +43,13 @@ DEVICE = 'flb'
 OPEN = Path('/var/tmp')            # for a home that is closed to other accounts
 MINUTES = 60
 XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that build it'
+
+
+def ours(name):
+    """a module of the kit's"""
+    if str(KIT / 'swb') not in sys.path:
+        sys.path.insert(0, str(KIT / 'swb'))
+    return importlib.import_module(name)
 
 
 # ---------------------------------------------------------------- where things are built
@@ -103,6 +111,7 @@ class Project:
         if not self.path.exists():
             raise Fail('no such file or folder: %s' % path)
         self.kind, self.root = kind_of(self.path)
+        self.place = self.root.parent if self.kind == 'xcodeproj' else self.root             # the folder in which the build runs
         self.config = options.config
         self.work = cache() / ('%s-%s' % (re.sub(r'[^A-Za-z0-9_.-]', '-', self.root.stem), hashlib.sha256(str(self.root).encode()).hexdigest()[:8]))
 
@@ -118,7 +127,13 @@ class Project:
     def build(self):
         self.lock()
         submodules(self.root if self.root.is_dir() else self.root.parent)
-        return {'xcodeproj': self.xcode, 'package': self.package, 'swift': self.folder}[self.kind]()
+        try:
+            return {'xcodeproj': self.xcode, 'package': self.package, 'swift': self.folder}[self.kind]()
+        except Fail as failure:
+            if failure.log != self.work / 'build.log':
+                raise
+            text = ours('advice').of(self, failure)
+            raise failure.more(text) if text else failure
 
     # -------------------------------------------------- an Xcode project
     def xcode(self):
@@ -134,10 +149,8 @@ class Project:
 
     def application(self):
         """The project's one application for iOS, by name."""
-        sys.path.insert(0, str(KIT / 'swb'))
-        import project
         try:
-            apps = project.applications(str(self.root), self.config)
+            apps = ours('project').applications(str(self.root), self.config)
         except ValueError as error:
             raise Fail(str(error))
         if not apps:
@@ -320,7 +333,7 @@ def kind_of(path):
         raise Fail('%s looks like a React Native, Expo or Flutter project. This version of flb does not build those yet. %s' % (path, ELSEWHERE))
     for name, maker in (('project.yml', 'xcodegen generate'), ('Project.swift', 'tuist generate')):
         if (path / name).is_file():
-            raise Fail('%s has a %s and no Xcode project yet; make it with `%s` first%s' % (path, name, maker, XCODEGEN if name == 'project.yml' else ''))
+            raise Fail('%s has a %s and no Xcode project yet; make it with `%s` first%s%s' % (path, name, maker, *((XCODEGEN, ours('advice').included(path)) if name == 'project.yml' else ('', ''))))
     below, package = projects_below(path), (path / 'Package.swift').is_file()
     if below:
         raise Fail('%s%s; these projects lie below it, give one of them: %s' % (path, ' is a Swift package (give its Package.swift to build that)' if package else ' holds no Xcode project itself',
@@ -391,10 +404,11 @@ def show(app, device):
         say('the running phone did not take the new build (%s); starting it again' % (answer.get('message') or answer.get('error')))
         frostline(device, 'down')
     answer = frostline(device, 'up', '--dev', '--minutes', MINUTES, '--app', app)
+    if answer.get('ok') or answer.get('error') == 'launch-failed':                  # an app that ended at its start leaves its phone on
+        record.parent.mkdir(exist_ok=True)
+        record.write_text(json.dumps({'session': answer.get('session')}))
     if not answer.get('ok'):
-        raise Fail('the phone did not start: %s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else ''))
-    record.parent.mkdir(exist_ok=True)
-    record.write_text(json.dumps({'session': answer.get('session')}))
+        raise Fail('the phone did not start: %s%s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else '', ours('advice').last_words(frostline, device)))
     return 'started'
 
 

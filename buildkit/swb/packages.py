@@ -127,23 +127,29 @@ def by_https(env):
 
 COMPILED_WITH = re.compile(r' \(compiled with: \[.*\]\)$')
 IN_A_MANIFEST = re.compile(r'\S.*\.swift:\d+(:\d+)?: (error|Fatal error): ')
+WHY_NO_VERSION = re.compile(r"'|root depends on |no versions of ")
 
 
 def reasons(said):
     """The errors in what SwiftPM SAID, one on each line, so that flb shows them all. Lines of Git's stand below an error, indented, and go with it. What is wrong with
-    a Package.swift stands below the long command that compiled it, not indented and with its place."""
+    a Package.swift stands below the long command that compiled it, not indented and with its place. Why versions exclude each other takes several lines, and the packages
+    that do it are named in the last ones."""
     found = []
     for line in said.splitlines():
         if line.strip().startswith('error:'):
             found.append([COMPILED_WITH.sub('', line.strip().removeprefix('error:').strip())])
         elif found and IN_A_MANIFEST.match(line):
             found.append([line.strip(), None])
-        elif found and line[:1] in ' \t' and line.strip():
+        elif found and (line[:1] in ' \t' or WHY_NO_VERSION.match(line)) and line.strip():
             found[-1].append(line.strip())
         elif found:
             found[-1].append(None)                                # what comes after another line belongs to something else
     told = dict.fromkeys(' '.join(one[:one.index(None)] if None in one else one) for one in found[:10])
     return '\n'.join(one if not number or IN_A_MANIFEST.match(one) else 'error: ' + one for number, one in enumerate(told))
+
+
+def numbers(version):
+    return [int(one) for one in version.split('.')]
 
 
 class SwiftPM:

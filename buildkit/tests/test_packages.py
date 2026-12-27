@@ -247,6 +247,15 @@ class AskingSwiftPM(Case):
         self.assertEqual(str(failure.exception).splitlines()[:-1], ["the packages of the project could not be resolved: 'a': Invalid manifest", "/p/a/Package.swift:12:9: error: type 'SwiftSetting' has no member 'x'",
                                                                "error: 'b': Invalid manifest", 'b/Package.swift:4: Fatal error: set FOO'])
 
+    def test_versions_that_exclude_each_other(self):
+        """as SwiftPM 6.4 says it: the first line names only what the project asks for, and those below it the reason"""
+        said = ("error: Dependencies could not be resolved because no versions of 'b' match the requirement 1.0.1..<2.0.0 and root depends on 'b' 1.0.0..<2.0.0.\n'b' 1.0.0 cannot be used because 'b' 1.0.0 depends on 'c' 2.0.0.\n"
+                "root depends on 'c' 1.0.0.\nno versions of 'c' match both.\nFetched d\n'd' is something else\n")
+        one, _ = self.swiftpm('print(%r, file=sys.stderr); sys.exit(1)' % said)
+        with self.assertRaises(packages.Failed) as failure:
+            one.resolve()
+        self.assertTrue(str(failure.exception).splitlines()[0].endswith("root depends on 'b' 1.0.0..<2.0.0. 'b' 1.0.0 cannot be used because 'b' 1.0.0 depends on 'c' 2.0.0. root depends on 'c' 1.0.0. no versions of 'c' match both."), failure.exception)
+
     def test_a_failure_without_a_reason(self):
         one, _ = self.swiftpm('print("Fetching a"); sys.exit(7)')
         with self.assertRaisesRegex(packages.Failed, r'could not be resolved: SwiftPM ended with status 7, see \S+/resolve.log\n'):
