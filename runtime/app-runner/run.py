@@ -6572,15 +6572,18 @@ def view_json_default(value):
     raise TypeError('Object of type %s is not JSON serializable' % type(value).__name__)
 
 
-def release_free_heap():
+def release_free_heap(collect=True):
     """lab 2 t174: launch preparation builds and frees many small objects; glibc keeps the freed pages in the runner for the whole
     life of the device. Once preparation is over, hand them back (one malloc_trim, about 1 ms; MEASURED lab 2 t173: -11.7 MiB USS
-    in this runner). FROSTLINE_RUNNER_TRIM=0 = off. Returns True when the allocator released memory."""
+    in this runner). And again when the start is over: each save() of the launch record leaves its texts of some 370 KB each in the heap
+    (MEASURED on a phone at rest: ten of them, 2.4 MiB). COLLECT=False skips Python's own round, for a save on a resting phone.
+    FROSTLINE_RUNNER_TRIM=0 = off. Returns True when the allocator released memory."""
     if fl_switch('FROSTLINE_RUNNER_TRIM') == '0':
         return False
     try:
         import gc
-        gc.collect()
+        if collect:
+            gc.collect()
         trim = ctypes.CDLL(None).malloc_trim
         trim.argtypes, trim.restype = (ctypes.c_size_t,), ctypes.c_int
         return bool(trim(0))
@@ -8655,10 +8658,13 @@ def _generations(S):
                             RUNNER_PARK['tried'] = None
                     runner_park_stays(S, _why)
                 now_m = time.monotonic()
+                if len(snapshots) >= 4 and 'runner_heap_trim_settled' not in record:   # the last step of the start: from here the phone rests
+                    record['runner_heap_trim_settled'] = release_free_heap()
                 if now_m - record.get('_shader_count_saved_at', 0) >= 5.0:
                     record['_shader_count_saved_at'] = now_m
                     if shader_inputs_changed():
                         save()
+                        release_free_heap(collect=False)
                 wait_s = max(0.0, args.seconds - (now_m - start))
                 if relaunch is not None:
                     wait_s = min(wait_s, 0.05)
