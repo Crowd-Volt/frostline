@@ -22,6 +22,7 @@ CLAIM = 'a' * 40
 REPO = 'Owner/frostline'
 RELEASE = '1.2.3'
 TAG = 'v' + RELEASE
+OLDER = 'v1.2.2'     # the release that GitHub shows as the latest until TAG is out
 KIT = '4.5.6'       # the kit's own number, never the tag's (RELEASE.md, "Two numbers")
 RELEASED = '4.5.5'  # the newest one already published
 # COMMIT's files the checks read: the pinned inputs and the core's patches
@@ -230,7 +231,7 @@ class Assets:
 
 class World:
     """gh and git as the release tools run them (C.run): the pinned public repository, a clean checkout of COMMIT on main, no
-    tag; releases are held here as {tag: {'isDraft', 'isPrerelease', 'targetCommitish', 'name', 'body', 'files': {name: bytes}}}"""
+    tag, and OLDER as the latest release; releases are held here as {tag: {'isDraft', 'isPrerelease', 'targetCommitish', 'name', 'body', 'files': {name: bytes}}}"""
     def __init__(self, checks, key: Key) -> None:
         self.C = checks
         self.repo = {'id': checks.REPO_ID, 'fork': False, 'visibility': 'public'}
@@ -251,6 +252,7 @@ class World:
         self.releases: dict[str, dict] = {}
         self.fail: set[str] = set()   # gh verbs that fail: 'create', 'upload', 'publish', 'unpublish', 'delete-asset', 'download'
         self.tamper_after_publish = False
+        self.latest_answer: subprocess.CompletedProcess | None = None   # what gh says of the latest release, instead of latest()
         self.late: list = []   # changes of the next views' answers once the release is public: one for each view, then none
         self.calls: list[tuple[str, ...]] = []
 
@@ -292,6 +294,11 @@ class World:
             return done(out=tar_of([info(rel, data) for rel, data in self.series_files.items()]))
         raise AssertionError(a)
 
+    def latest(self) -> str:
+        """what GitHub shows on the repository's page: never a draft or a pre-release"""
+        marked = [tag for tag, r in self.releases.items() if r.get('latest') and not r['isDraft'] and not r['isPrerelease']]
+        return marked[0] if marked else OLDER
+
     def view_json(self, r: dict) -> bytes:
         assets = [{'name': n, 'digest': 'sha256:' + hashlib.sha256(b).hexdigest()} for n, b in sorted(r['files'].items())]
         if self.tamper_after_publish and not r['isDraft']:
@@ -309,6 +316,8 @@ class World:
         if a[:2] == ('api', 'repos/%s/releases?per_page=100' % repo):
             held = [{'draft': r['isDraft'], 'assets': [{'name': n} for n in r['files']]} for r in self.releases.values()]
             return done(out=json.dumps(held + self.listed).encode())
+        if a[:2] == ('api', 'repos/%s/releases/latest' % repo):
+            return self.latest_answer or done(out=json.dumps({'tag_name': self.latest()}).encode())
         if a[0] == 'api' and a[1].startswith('repos/%s/git/ref/tags/' % repo):
             return self.tag_answer.pop(0) if len(self.tag_answer) > 1 else self.tag_answer[0]
         if a[0] == 'api' and a[1].startswith('repos/%s/git/tags/' % repo):
@@ -320,6 +329,7 @@ class World:
         if a[:2] == ('release', 'view'):
             return done(out=self.view_json(r)) if r else self.release_absent
         if a[:2] == ('release', 'create'):
+            assert '--latest' not in a, 'GitHub refuses the mark on a draft'
             files = [Path(p) for p in a[a.index('--notes-file') + 2:]]
             self.releases[tag] = {'tag': tag, 'isDraft': '--draft' in a, 'isPrerelease': '--prerelease' in a,
                                   'targetCommitish': a[a.index('--target') + 1], 'name': a[a.index('--title') + 1],
@@ -343,7 +353,7 @@ class World:
             to_draft = a[-1] == '--draft=true'
             if ('unpublish' if to_draft else 'publish') in self.fail:
                 return done(1, err=b'edit failed')
-            r['isDraft'] = to_draft
+            r['isDraft'], r['latest'] = to_draft, '--latest' in a
             if not to_draft:   # publishing makes the tag at the target
                 self.tag_answer = [done(out=json.dumps({'object': {'type': 'commit', 'sha': r['targetCommitish']}}).encode())]
             return done()

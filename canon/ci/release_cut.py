@@ -11,8 +11,8 @@ the people who ran the checks of RELEASE.md's table say that they passed (releas
 0700 folder, and every check and the upload read that copy alone.
 
 Without --go every check runs and nothing changes ("DRY RUN"). With --go (and --expect-sums, the dry run's SHA256SUMS
-digest retyped) the staged files are uploaded to a DRAFT prerelease on SHA, nothing signed, and GitHub's digest of each
-is compared with the bytes checked. Signing and publishing are the release-sign workflow's (release_publish.py), which
+digest retyped) the staged files are uploaded to a DRAFT release on SHA, nothing signed, and GitHub's digest of each is
+compared with the bytes checked. Signing and publishing are the release-sign workflow's (release_publish.py), which
 checks the draft again from scratch. --go is locked while release_checks.LOCKED names a missing precondition, and also
 unless FROSTLINE_RELEASE_GO_UNLOCKED=1.
 
@@ -100,11 +100,11 @@ def checkout_is(commit: str) -> None:
 
 
 def upload(repo: str, tag: str, commit: str, assets: Path, rows: dict, sums: bytes, notes: Path, title: str) -> int:
-    """the staged files as a draft prerelease on COMMIT, unsigned, read back"""
+    """the staged files as a draft on COMMIT, unsigned, read back. It is no pre-release: GitHub never shows one as the latest."""
     C.tag_ref_free(repo, tag)   # again, right before the draft: a tag pushed meanwhile stops it
     expected = dict(rows, **{C.SUMS: hashlib.sha256(sums).hexdigest(), C.RECEIPT: C.sha256(assets / C.RECEIPT)})
     files = [str(assets / n) for n in sorted(expected)]
-    if C.run(C.GH, 'release', 'create', tag, '-R', repo, '--draft', '--prerelease', '--target', commit, '--title', title,
+    if C.run(C.GH, 'release', 'create', tag, '-R', repo, '--draft', '--target', commit, '--title', title,
              '--notes-file', str(notes), *files).returncode:
         print('RELEASE-CUT ERROR: gh could not make the draft %s (nothing is tagged or signed)' % tag)
         return 2

@@ -81,7 +81,9 @@ class Cut(unittest.TestCase):
         self.assertTrue(line.startswith('RELEASE-CUT DRAFT v1.2.3'), line)
         self.assertIn(self.assets.sums, line)
         draft = self.world.releases[F.TAG]
-        self.assertTrue(draft['isDraft'] and draft['isPrerelease'])
+        self.assertTrue(draft['isDraft'])
+        self.assertFalse(draft['isPrerelease'], 'GitHub never shows a pre-release as the latest')
+        self.assertEqual(self.world.latest(), F.OLDER, 'nor a draft')
         self.assertEqual(draft['targetCommitish'], F.COMMIT)
         self.assertEqual(set(draft['files']), {p.name for p in self.dir.iterdir()})
         self.assertNotIn(C.SIGNATURE, draft['files'], 'the box never signs')
