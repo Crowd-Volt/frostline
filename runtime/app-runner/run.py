@@ -6643,6 +6643,7 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
     ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
     ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
+    ('DARLING_NETPATH', '0', ('core',)),   # the core's route.c (D406), in every process: the network is the loopback, of no kind
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.

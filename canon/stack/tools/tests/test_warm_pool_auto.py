@@ -94,6 +94,7 @@ CONSTS = {
     "WARM_DEFAULT_ONLY",
     "WARM_CLAIM_OK",
     "WARM_ENV_IGNORED",
+    "WARM_ENV_TOO",
     "DEVICE_RAM_GB",
     "RAM_RESERVE_GB",
     "POOL_REQUEST_TTL_S",
@@ -577,6 +578,23 @@ class Mismatch(unittest.TestCase):
             self.assertIsNone(self.ns["_warm_mismatch"](up_args(), self.s))
         finally:
             del os.environ["FROSTLINE_ADMIT_RESERVE"]
+
+    def test_a_switch_of_another_name_is_a_launch_setting_too(self) -> None:
+        """a switch the runner takes and the command lets through starts another phone, whatever its name begins with: a
+        standby started without it cannot serve the call, and one started with it cannot serve a call without"""
+        kept = json.loads((HERE.parent / "verbs.json").read_text())["env_keep"]
+        taken = json.loads((HERE.parents[1] / "runner" / "switches.json").read_text())
+        names = [k for k in kept if k in taken and not k.startswith("FROSTLINE_")]
+        self.assertIn("DARLING_NETPATH", names)
+        for name in names:
+            with unittest.mock.patch.dict(os.environ, {name: "0"}):
+                why = self.ns["_warm_mismatch"](up_args(), self.s)
+                started_with_it = self.box.standby(self.ns)
+            self.assertIsNotNone(why, name)
+            self.assertIn(name, why)
+            self.assertIn(
+                name, self.ns["_warm_mismatch"](up_args(), started_with_it) or ""
+            )
 
     def test_claimed_standby(self) -> None:
         self.assertIn(

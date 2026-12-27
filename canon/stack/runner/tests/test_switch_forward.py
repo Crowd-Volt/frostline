@@ -101,6 +101,7 @@ CONSUMER_SOURCES = {
     'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),            # LinuxUIObserver.dylib
     'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),         # FrostlineHostedTree.dylib
     'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
+    'core': ('../canon/darling/series/0389-D406-an-app-is-told-of-the-network-that-there-is.patch',),   # libsystem_kernel, in every process
 }
 CONSUMER_STEPS = {'DisplayHost': ('iohid-touch-compile', 'genuine-ca-compile'), 'app': ('text-input-compile',),
                   'hosted': ('hosted-tree-compile',)}
@@ -250,6 +251,7 @@ class RollbackSwitches(unittest.TestCase):
         others = {   # what is compared as a number: the value, and the line that takes it
             'FROSTLINE_PACING_REST_BEAT_MS': ('1000', 'if(restBeatMs<1000)restBeatMs=1000;'),
             'FROSTLINE_RB_MIN_SCALE': ('0', 'if (e) g_min = atof(e); if (g_min <= 0) return;'),
+            'DARLING_NETPATH': ('0', "known = value && value[0] == '0' && !value[1] ? 2 : 1;"),
         }
         for name, value, consumers in self.table:
             read = 0
