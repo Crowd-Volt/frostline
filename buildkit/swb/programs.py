@@ -10,7 +10,7 @@ ARM64, ARM64E = 0x100000c, 2
 PROCESSORS = {ARM64: 'arm64', 0x1000007: 'x86_64', 7: 'i386', 12: 'armv7', 0x200000c: 'arm64_32'}
 IPHONE = 2
 SYSTEMS = {1: 'the Mac', 3: 'Apple TV', 4: 'Apple Watch', 6: 'Mac Catalyst', 7: 'the iOS simulator', 8: 'the simulator of Apple TV', 9: 'the simulator of Apple Watch', 11: 'Vision Pro'}
-LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25
+LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION, SYMBOLS = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25, 0x2
 SPAN = '@rpath/libswiftCompatibilitySpan.dylib'
 ASKS = {                                                                # the classes with which an app asks a person for something, what for, and the texts of which one must be there
     'AVCaptureDevice': ('the camera or the microphone', 'NSCameraUsageDescription', 'NSMicrophoneUsageDescription'),
@@ -61,6 +61,7 @@ class Image:
 
     def __init__(self, data):
         self.system, self.sdk, self.encrypted, self.needs, self.rpaths, self.claims = None, None, False, [], [], None
+        self.loose = False                                                  # the names of its symbols do not begin at a multiple of eight
         self.asks = [name for name in ASKS if b'\0_OBJC_CLASS_$_%s\0' % name.encode() in data]              # the names of what it takes from the system stand in it
         self.calls = [name for name in (*RIGHTS, BEHIND) if b'\0%s\0' % name.encode() in data]
         at = 32
@@ -79,6 +80,8 @@ class Image:
                 self.rpaths.append(text(data, at + struct.unpack_from('<I', data, at + 8)[0], at + size))
             elif kind == ENCRYPTION:
                 self.encrypted = struct.unpack_from('<I', data, at + 16)[0] != 0
+            elif kind == SYMBOLS:
+                self.loose = struct.unpack_from('<I', data, at + 16)[0] % 8 != 0 != struct.unpack_from('<I', data, at + 20)[0]
             elif kind == SIGNATURE:
                 start, length = struct.unpack_from('<II', data, at + 8)
                 self.claims = self.claimed(data[start:start + length])
@@ -149,6 +152,9 @@ def wrong(app):
         one = mine[0]
         if one.system != IPHONE:
             said.append('%s is built for %s; an iPhone does not load it' % (name, SYSTEMS.get(one.system, 'a system that it does not name')))
+        if one.loose and int((one.sdk or '0').split('.')[0]) >= 27:              # iOS 27 loads one that was built with an older SDK
+            said.append('%s has the names of its symbols at a place where iOS 27 does not take them, as some versions of llvm-strip leave it; such an iPhone ends the app at its start '
+                        '("mis-aligned LINKEDIT string pool")' % name)
         if one.encrypted:
             said.append('%s is encrypted, as apps from the App Store are; nothing here can read it' % name)
         for path, weak in one.needs:

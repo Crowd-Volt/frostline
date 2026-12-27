@@ -81,6 +81,12 @@ class Reading(Case):
         self.file('App.app/Frameworks/Second.framework/Second', program(needs=['@rpath/Own.framework/Own']))          # the app's own places count for its libraries
         self.assertEqual(programs.wrong(app), [])
 
+    def test_a_library_that_ios_27_does_not_load(self):
+        app = self.app()
+        for name, at, size, sdk in (('Loose', 0x1004, 8, 0x1b0300), ('Older', 0x1004, 8, 0x1a0400), ('Fine', 0x1008, 8, 0x1b0300), ('Bare', 0x1004, 0, 0x1b0300)):
+            self.file('App.app/Frameworks/%s.dylib' % name, macho(6, struct.pack('<IIIIII', 0x32, 24, 2, 0x110000, sdk, 0) + struct.pack('<6I', 2, 24, 0x1000, 0, at, size), 2))
+        self.assertEqual([one[:48] for one in programs.wrong(app)], ['Frameworks/Loose.dylib has the names of its symb'])
+
     def test_the_library_for_older_versions_of_ios(self):
         app = self.app(main=program(needs=['@rpath/libswiftCompatibilitySpan.dylib', '@rpath/libswiftCore.dylib'], rpaths=['/usr/lib/swift']))
         self.assertEqual(programs.wrong(app), ['App needs @rpath/libswiftCompatibilitySpan.dylib, which Xcode puts into the app and these tools do not; before iOS 26 an iPhone ends the app at its start'])
