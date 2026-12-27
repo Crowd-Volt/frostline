@@ -21,6 +21,7 @@ RUNTIME = REPO / 'runtime'
 HEADER = RUNTIME / 'linux-ui-observer' / 'fl_image_name.h'
 
 LOADER = r'''
+#pragma once
 #include <stdint.h>
 #define MH_MAGIC 0xfeedfaceu
 #define MH_MAGIC_64 0xfeedfacfu
@@ -44,6 +45,7 @@ PROGRAM = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include "fl_image_name.h"
+#include "fl_cached_image.h"
 static int failed;
 #define EXPECT_STR(got, want) do { const char *g_ = (got), *w_ = (want); \
     if ((g_ == NULL) != (w_ == NULL) || (g_ && strcmp(g_, w_))) { printf("line %d: %s, want %s\n", __LINE__, g_ ? g_ : "NULL", w_ ? w_ : "NULL"); failed = 1; } } while (0)
@@ -114,6 +116,14 @@ int main(void) {
     p = image(MH_DYLIB, ui, &n); ((struct mach_header_64 *)p)->sizeofcmds -= 8;                /* last command cut short */
     EXPECT_STR(fl_image_install_name((const struct mach_header *)p), NULL); free(p);
 
+    /* the Metal layer's own reader: a name only for an image of the shared cache, where it is the path that dladdr gives */
+#define PATH_OF(p) fl_cached_image_path((const struct mach_header_64 *)(p))
+#define IN_CACHE(p) ((struct mach_header_64 *)(p))->flags = 0x80000000u
+    p = image(MH_DYLIB, ui, &n); EXPECT_STR(PATH_OF(p), NULL); IN_CACHE(p); EXPECT_STR(PATH_OF(p), ui);
+    id_cmd(p)->dylib.name.offset = id_cmd(p)->cmdsize; EXPECT_STR(PATH_OF(p), NULL); id_cmd(p)->cmdsize = 0; EXPECT_STR(PATH_OF(p), NULL); free(p);
+    p = image(MH_EXECUTE, NULL, &n); IN_CACHE(p); EXPECT_STR(PATH_OF(p), NULL); free(p);
+    EXPECT_STR(PATH_OF(NULL), NULL);
+
     if (!failed) puts("image name ok");
     return failed;
 }
@@ -148,7 +158,7 @@ class Lookup(unittest.TestCase):
             src, exe = Path(d) / 't.c', Path(d) / 't'
             src.write_text(PROGRAM)
             b = subprocess.run([c, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
-                                '-fno-sanitize-recover=all', '-I', d, '-I', str(HEADER.parent), str(src), '-o', str(exe)],
+                                '-fno-sanitize-recover=all', '-I', d, '-I', str(HEADER.parent), '-I', str(RUNTIME / 'indium-metal'), str(src), '-o', str(exe)],
                                capture_output=True, text=True)
             self.assertEqual(b.returncode, 0, b.stderr)
             r = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, env={'PATH': '/usr/bin:/bin'})
@@ -196,6 +206,13 @@ class Wiring(unittest.TestCase):
         self.assertIn('for (size_t r = 0; r < FL_NREBIND; r++) {', every[:60])
         self.assertIn('if (real < fl_real_first) fl_real_first = real;\n        if (real > fl_real_last) fl_real_last = real;', every)
         self.assertLess(start.index('fl_real_last = real;'), start.index('_dyld_register_func_for_add_image(fl_rebind_image)'))
+
+    def test_the_metal_layer_asks_dyld_only_for_an_image_outside_the_cache(self) -> None:
+        src = (RUNTIME / 'indium-metal/FLIndiumMetal.mm').read_text()
+        start = src.index('static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {')
+        body = src[start:src.index('\n}\n', start)]
+        self.assertIn('const char *path = fl_cached_image_path(mh);\n    if (!path) {', body)
+        self.assertEqual(body.count('dladdr('), 1)
 
 
 if __name__ == '__main__':

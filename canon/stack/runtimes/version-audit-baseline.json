@@ -1247,6 +1247,16 @@
     "digest": "c840bc3dae6c037d29c3a87fb2d055847acdabbef11ca2efa64ccba7b33aebc4"
    }
   },
+  "runtime/indium-metal/fl_cached_image.h": {
+   "offset": {
+    "count": 1,
+    "digest": "5f8e692851653f7048881eda9a985a9554c6072455f67d575ceb98c7b12a808d"
+   },
+   "version": {
+    "count": 1,
+    "digest": "bd8acf92a7346bef064b12554ab4b0ec7bd4081bf3254c34c09cacba8bd5bbd8"
+   }
+  },
   "runtime/indium-metal/fl_dag.h": {
    "version": {
     "count": 1,

@@ -3123,6 +3123,7 @@ static id<MTLDevice> fl_device(void) {
 }
 #include "fl_qc_scope.h"   // np1 (re-land of #2242): which QuartzCore call gets this device
 #include "fl_metal_entry.h"   // the same rule where Metal has no file (iOS 27)
+#include "fl_cached_image.h"
 static id<MTLDevice> fl_system_device(void) {
     static id<MTLDevice> sys; static dispatch_once_t once;
     dispatch_once(&once, ^{ sys = MTLCreateSystemDefaultDevice(); FLLOG("system default device: %s", sys ? [[sys description] UTF8String] : "nil"); });
@@ -3341,8 +3342,8 @@ static void fl_metal_entry_install(void) {
 }
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
-    Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
-    const char *path = info.dli_fname;
+    const char *path = fl_cached_image_path(mh);
+    if (!path) { Dl_info info; if (!dladdr(mh, &info) || !(path = info.dli_fname)) return; }
     {   // FROSTLINE_INDIUM_IMAGE_TRACE=1: the images the hook sees (map frameworks and every 100th; lab 3 v71)
         static const bool itrace = getenv("FROSTLINE_INDIUM_IMAGE_TRACE") != NULL; static std::atomic<long> seen{0};
         long k = ++seen; if (itrace && (strstr(path, "Map") || strstr(path, "Vector") || k % 100 == 0)) FLLOG("image #%ld %s", k, path); }
