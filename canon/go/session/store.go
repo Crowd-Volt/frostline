@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -202,7 +203,11 @@ const (
 // MaxStarted, for at most KeepHoldSeconds. Only the core knows a device's runs (WithCurrent):
 // without a Current a started claim holds nothing, and the front leaves started devices to the core, which checks every call
 // (REVIEW-2008b L4).
-func (s *Store) holds(r *Record, d *Started) bool {
+func (s *Store) holds(r *Record, d *Started) bool { return s.holdsIf(r, d, unsettledNow(d.Name)) }
+
+// holdsIf is holds with the mark of d's device (unsettledNow) that its reader took: one that reads records without the claims lock
+// takes it before them (owners).
+func (s *Store) holdsIf(r *Record, d *Started, marked bool) bool {
 	if s.current == nil {
 		return false
 	}
@@ -211,7 +216,7 @@ func (s *Store) holds(r *Record, d *Started) bool {
 	// it, so it wins over the run the record names
 	settled := cmp.Or(s.launching.bound(r.ID, d.Name), d.Run)
 	if settled == "" {
-		if unsettledNow(d.Name) && !s.launching.has(r.ID, d.Name) {
+		if marked && !s.launching.has(r.ID, d.Name) {
 			return true // an ended core's claim this core could not settle yet: its device may be the ended launch's
 		}
 		return s.now().Sub(time.Unix(int64(d.Created), 0)) < launchWindow && (!live || s.launching.has(r.ID, d.Name))
@@ -316,7 +321,12 @@ func (s *Store) holdsNot(r *Record, d *Started) bool { return !s.holds(r, d) && 
 // neither has under way nor bound (launches). Who owns its
 // device is then not known: owners answer unreadableID, so no session, the claim's included, reaches it.
 func (s *Store) unsettled(r *Record, d *Started) bool {
-	if s.current == nil || !unsettledNow(d.Name) || s.launching.has(r.ID, d.Name) {
+	return s.unsettledIf(r, d, unsettledNow(d.Name))
+}
+
+// unsettledIf is unsettled with the mark that its reader took (holdsIf).
+func (s *Store) unsettledIf(r *Record, d *Started, marked bool) bool {
+	if s.current == nil || !marked || s.launching.has(r.ID, d.Name) {
 		return false
 	}
 	return d.Run == "" || d.Again != ""
@@ -699,6 +709,35 @@ func unsettledNow(device string) bool {
 	return devicesUnsettled.on[device]
 }
 
+// marks are the devices for which unsettledNow answers yes at one moment, for a reader that asks of many devices (Book).
+type marks struct {
+	devices map[string]bool
+	every   bool
+}
+
+func marksNow() marks {
+	every := endedUnsettled.Load() // first: a pass over every device marks what still waits before it takes this one away
+	devicesUnsettled.mu.Lock()
+	defer devicesUnsettled.mu.Unlock()
+	return marks{devices: maps.Clone(devicesUnsettled.on), every: every}
+}
+
+func (m marks) has(device string) bool { return m.every || m.devices[device] }
+
+// ended says whether a pass has taken one of these marks away since.
+func (m marks) ended() bool {
+	now := marksNow()
+	if m.every && !now.every {
+		return true
+	}
+	for device := range m.devices {
+		if !now.has(device) {
+			return true
+		}
+	}
+	return false
+}
+
 // takenElsewhere says whether another scope (or the base, for a scope's store) has a record of id. A session id is the account's
 // once: its a-ID device and the custody check name the id alone, so the same id in two scopes would be one owner of one device.
 func (s *Store) takenElsewhere(id ID) bool {
@@ -825,11 +864,18 @@ func (s *Store) owners(device string) []owner {
 	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return unreadable // no store: who owns the device is not known
 	}
+	// The mark is asked before the records are read: a settle pass writes its claims and takes its mark away after that. A pass that
+	// ended during the read has written, so the records are read once more.
+	marked := unsettledNow(device)
 	records, err := s.records()
+	if err == nil && marked && !unsettledNow(device) {
+		marked = false
+		records, err = s.records()
+	}
 	if err != nil {
 		return unreadable
 	}
-	return s.ownersIn(records, device)
+	return s.ownersIn(records, device, marked || unsettledNow(device))
 }
 
 // unreadable is the owners of a device whose owners could not be read (unreadableID).
@@ -876,15 +922,15 @@ func (s *Store) records() ([]filed, error) {
 	return all, nil
 }
 
-// ownersIn is owners of a device no a-ID names, read from records.
-func (s *Store) ownersIn(records []filed, device string) []owner {
+// ownersIn is owners of a device no a-ID names, read from records; marked is the device's mark as owners takes it.
+func (s *Store) ownersIn(records []filed, device string, marked bool) []owner {
 	var found, starters []owner
 	for _, f := range records {
 		record := f.record
 		switch {
-		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.unsettled(record, &d) }):
+		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.unsettledIf(record, &d, marked) }):
 			return unreadable // an ended core's claim this core could not settle yet: the device may be that launch's
-		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holds(record, &d) }):
+		case slices.ContainsFunc(record.Devices, func(d Started) bool { return d.Name == device && s.holdsIf(record, &d, marked) }):
 			starters = append(starters, owner{id: record.ID, dir: f.dir})
 		case record.DeviceName() == device:
 			found = append(found, owner{id: record.ID, dir: f.dir})
@@ -922,16 +968,17 @@ func (s *Store) Holding(id ID, device string) (role, ends string) {
 	if s == nil || s.unopened() { // s == nil spelled out for nilaway
 		return "", "" // no store: no record says the session holds it
 	}
+	marked := unsettledNow(device) // before the record is read (owners)
 	for _, dir := range s.folders() {
 		if record := s.readIn(dir, id); record != nil {
-			return s.holdingOf(record, device)
+			return s.holdingOf(record, device, marked || unsettledNow(device))
 		}
 	}
 	return "", ""
 }
 
-// holdingOf is Holding of a device no a-ID names, by the session's record.
-func (s *Store) holdingOf(record *Record, device string) (role, ends string) {
+// holdingOf is Holding of a device no a-ID names, by the session's record; marked is the device's mark as owners takes it.
+func (s *Store) holdingOf(record *Record, device string, marked bool) (role, ends string) {
 	switch {
 	case record.DeviceName() == device:
 		return "session", EndsSession
@@ -939,7 +986,7 @@ func (s *Store) holdingOf(record *Record, device string) (role, ends string) {
 		return "session", ""
 	}
 	for i := range record.Devices {
-		if started := &record.Devices[i]; started.Name == device && s.holds(record, started) {
+		if started := &record.Devices[i]; started.Name == device && s.holdsIf(record, started, marked) {
 			return "started", started.Ends
 		}
 	}
