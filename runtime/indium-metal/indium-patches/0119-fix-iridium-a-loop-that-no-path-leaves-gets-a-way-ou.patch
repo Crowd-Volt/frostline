@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Sat, 26 Dec 2026 22:21:21 +0000
+Subject: [PATCH] fix(iridium): a loop that no path leaves gets a way out that
+ is never taken
+
+structurizecfg orders what lies between a way in and a way out. A loop without
+a way out left the tests in front of it as they were: where two tests led to
+one such loop, the module was not valid, a driver took it all the same, and the
+threads of one of the two ways wrote nothing. In MetalPerformanceShaders the
+transposing kernel of the box filters has that shape, and the matrix product
+for compressed weights when it is read with every constant at 1.
+
+The last branch of each such loop asks a function now that the translation
+answers with true, and its other way goes to where the function returns.
+---
+ src/iridium/air.cpp                         | 90 ++++++++++++++++++++-
+ test/endless-loop/README.md                 |  7 +-
+ test/endless-loop/endless-loop.cpp          |  3 +-
+ test/endless-loop/shadersrc/endless-loop.ll | 31 ++++++-
+ 4 files changed, 125 insertions(+), 6 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 916d788..d8d9c05 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2014,6 +2014,84 @@ static bool callsUnlinkedFunction(LLVMModuleRef module) {
+ static std::optional<int64_t> foldStaticInteger(LLVMValueRef value, int depth);
+ static void airStripFunctionConstant(std::vector<LLVMValueRef>& info);
+ 
++// structurizecfg orders what lies between a way in and a way out. A loop that no path leaves has no way out, so it left the tests in front of
++// one, and those within, as they were, and the module was not valid: a driver took it, and a thread that never came near the loop lost its
++// values. Each such loop gets a way out here that is never taken: its last branch asks air.frostline_always, which the translation answers
++// with true, and otherwise goes to where the function returns.
++static constexpr std::string_view kAlways = "air.frostline_always";
++static bool openEndlessLoops(LLVMModuleRef module, LLVMValueRef function) {
++	if (!function || DynamicLLVM::LLVMIsDeclaration(function)) return false;
++	const auto successorsOf = [](LLVMBasicBlockRef block) {
++		auto terminator = DynamicLLVM::LLVMGetLastInstruction(block);
++		std::vector<LLVMBasicBlockRef> successors(DynamicLLVM::LLVMGetNumSuccessors(terminator));
++		for (unsigned k = 0; k < successors.size(); ++k) successors[k] = DynamicLLVM::LLVMGetSuccessor(terminator, k);
++		return successors;
++	};
++	std::unordered_map<LLVMBasicBlockRef, std::vector<LLVMBasicBlockRef>> predecessors;
++	std::vector<LLVMBasicBlockRef> pending, returns;
++	std::unordered_set<LLVMBasicBlockRef> ends;   // blocks from which the function's end can be reached
++	for (auto block = DynamicLLVM::LLVMGetFirstBasicBlock(function); block; block = DynamicLLVM::LLVMGetNextBasicBlock(block)) {
++		for (auto successor: successorsOf(block)) predecessors[successor].push_back(block);
++		if (successorsOf(block).empty() && ends.insert(block).second) pending.push_back(block);
++		if (DynamicLLVM::LLVMGetInstructionOpcode(DynamicLLVM::LLVMGetLastInstruction(block)) == LLVMRet) returns.push_back(block);
++	}
++	while (!pending.empty()) {
++		auto block = pending.back();
++		pending.pop_back();
++		for (auto before: predecessors[block]) if (ends.insert(before).second) pending.push_back(before);
++	}
++	// the branches back of the loops that nothing leaves, by a walk in depth
++	std::vector<LLVMBasicBlockRef> back;
++	std::unordered_map<LLVMBasicBlockRef, int> state;   // 1: on the way from the entry, 2: done
++	std::vector<std::pair<LLVMBasicBlockRef, size_t>> way { { DynamicLLVM::LLVMGetEntryBasicBlock(function), 0 } };
++	state[way[0].first] = 1;
++	while (!way.empty()) {
++		auto [block, next] = way.back();
++		auto successors = successorsOf(block);
++		if (next == successors.size()) {
++			state[block] = 2;
++			way.pop_back();
++			continue;
++		}
++		++way.back().second;
++		auto successor = successors[next];
++		if (!state[successor]) {
++			state[successor] = 1;
++			way.push_back({ successor, 0 });
++		} else if (state[successor] == 1 && successors.size() == 1 && !ends.count(block)) {
++			back.push_back(block);
++		}
++	}
++	if (back.empty()) return false;
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	auto bool1 = DynamicLLVM::LLVMInt1TypeInContext(context);
++	auto type = DynamicLLVM::LLVMFunctionType(bool1, nullptr, 0, false);
++	auto always = DynamicLLVM::LLVMGetNamedFunction(module, kAlways.data());
++	if (!always) always = DynamicLLVM::LLVMAddFunction(module, kAlways.data(), type);
++	auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++	LLVMBasicBlockRef end = returns.size() == 1 ? returns[0] : nullptr;
++	if (!end) {
++		end = DynamicLLVM::LLVMAppendBasicBlockInContext(context, function, "");
++		DynamicLLVM::LLVMPositionBuilderAtEnd(builder, end);
++		auto result = DynamicLLVM::LLVMGetReturnType(DynamicLLVM::LLVMGlobalGetValueType(function));
++		if (DynamicLLVM::LLVMGetTypeKind(result) == LLVMVoidTypeKind) DynamicLLVM::LLVMBuildRetVoid(builder); else DynamicLLVM::LLVMBuildRet(builder, DynamicLLVM::LLVMConstNull(result));
++	}
++	for (auto block: back) {
++		auto branch = DynamicLLVM::LLVMGetLastInstruction(block);
++		auto header = DynamicLLVM::LLVMGetSuccessor(branch, 0);
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, branch);
++		auto stay = DynamicLLVM::LLVMBuildCall2(builder, type, always, nullptr, 0, "");
++		DynamicLLVM::LLVMBuildCondBr(builder, stay, header, end);
++		DynamicLLVM::LLVMInstructionEraseFromParent(branch);
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(end); inst && DynamicLLVM::LLVMGetInstructionOpcode(inst) == LLVMPHI; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			auto nothing = DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMTypeOf(inst));
++			DynamicLLVM::LLVMAddIncoming(inst, &nothing, &block, 1);
++		}
++	}
++	DynamicLLVM::LLVMDisposeBuilder(builder);
++	return true;
++}
++
+ static thread_local unsigned oneVariant = 0;   // Indium 0114
+ Iridium::AIR::OneVariant::OneVariant() { ++oneVariant; }
+ Iridium::AIR::OneVariant::~OneVariant() { --oneVariant; }
+@@ -2314,8 +2392,12 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// A loop that stays is translated as a loop.
+ 	if (!passError) {
+ 		passError = DynamicLLVM::LLVMRunPasses(moduleRef, blocks <= unrollBlockLimit()
+-			? "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)"
+-			: "always-inline,function(sroa,mem2reg,simplifycfg,lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
++			? "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg)"
++			: "always-inline,function(sroa,mem2reg,simplifycfg)", nullptr, passOptions);
++		if (!passError) {
++			openEndlessLoops(moduleRef, DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str()));
++			passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(lower-switch,fix-irreducible,loop-simplify,structurizecfg)", nullptr, passOptions);
++		}
+ 	}
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+@@ -8277,6 +8359,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						name = std::string_view(rawName, len);
+ 					}
+ 
++					if (name == kAlways) {
++						builder.associateExistingResultID(builder.declareConstantScalar<bool>(true), reinterpret_cast<uintptr_t>(inst));
++						break;
++					}
+ 					if (name == kBufferArgument) {
+ 						auto address = bufferArguments.at(DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(inst, 0)));
+ 						builder.associateExistingResultID(address, reinterpret_cast<uintptr_t>(inst));
+diff --git a/test/endless-loop/README.md b/test/endless-loop/README.md
+index 0c2419e..34b0f56 100644
+--- a/test/endless-loop/README.md
++++ b/test/endless-loop/README.md
+@@ -4,8 +4,13 @@ A loop that no path leaves. MetalPerformanceShaders' array kernels have some whe
+ loop's step is one of them. The translator named a block before the loop as the block after it, and spirv-val refused the module
+ ("does not structurally dominate the merge block"). Such a loop has a merge block of its own now that is never reached (Indium 0115).
+ 
++That does not order what stands in front of the loop. Where two tests lead to one such loop, the pass that makes the ways through a function
++structured left them as they were, spirv-val refused the module, a driver took it, and half of the threads wrote nothing. Every such loop gets a
++way out now, before that pass, that is never taken (Indium 0119).
++
+ - `beside_a_loop`: the loop stands on a way that no thread takes;
+-- `within_a_loop`: the same inside a loop that ends.
++- `within_a_loop`: the same inside a loop that ends;
++- `behind_two_tests`: the loop behind two tests, each on a way of its own.
+ 
+ ## Provenance of the module
+ 
+diff --git a/test/endless-loop/endless-loop.cpp b/test/endless-loop/endless-loop.cpp
+index 68029c9..f6c1280 100644
+--- a/test/endless-loop/endless-loop.cpp
++++ b/test/endless-loop/endless-loop.cpp
+@@ -1,6 +1,6 @@
+ // Copyright (C) 2026 Frostline
+ //
+-// Kernels with a loop that no path leaves, on a way that no thread takes (Indium 0115). Every number is compared with the value
++// Kernels with a loop that no path leaves, on a way that no thread takes (Indium 0115, 0119). Every number is compared with the value
+ // computed here; spirv-val reads the modules.
+ // Prints SKIP and exits 0 without a Vulkan device.
+ 
+@@ -58,6 +58,7 @@ int main() {
+ 		};
+ 		check("beside_a_loop", [](uint32_t id) { return id + 1; });
+ 		check("within_a_loop", [](uint32_t id) { return id * (id + 1) / 2; });
++		check("behind_two_tests", [](uint32_t id) { return id + (id & 1 ? 100 : 7); });
+ 		polling = false;
+ 		device->wakeupEventLoop();
+ 		poll.join();
+diff --git a/test/endless-loop/shadersrc/endless-loop.ll b/test/endless-loop/shadersrc/endless-loop.ll
+index 397e691..072cfd7 100644
+--- a/test/endless-loop/shadersrc/endless-loop.ll
++++ b/test/endless-loop/shadersrc/endless-loop.ll
+@@ -1,5 +1,6 @@
+ ; Hand-written AIR (no Metal compiler): loops that no path leaves, on a way that no thread takes (Indium 0115). endless-loop.cpp runs each
+-; and compares every number with the value computed there.
++; and compares every number with the value computed there. Of the first two, the test in front of the loop has a way of its own to where its
++; two ways meet; the third has two such tests, and they meet in the loop alone.
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-ios18.0.0-simulator"
+ 
+@@ -46,12 +47,37 @@ end:
+   ret void
+ }
+ 
++; if (id & 1) { if (limit[0] < id) for (;;); out[id] = id + 100; } else { if (limit[0] < id) for (;;); out[id] = id + 7; }, the two loops made one
++define void @behind_two_tests(ptr addrspace(1) noalias nocapture readonly %limit, ptr addrspace(1) noalias nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %l = load i32, ptr addrspace(1) %limit, align 4
++  %past = icmp ult i32 %l, %id
++  %odd = trunc i32 %id to i1
++  br i1 %odd, label %one, label %other
++one:
++  br i1 %past, label %turn, label %more
++other:
++  %b = add i32 %id, 7
++  br i1 %past, label %turn, label %end
++turn:
++  br label %turn
++more:
++  %a = add i32 %id, 100
++  br label %end
++end:
++  %n = phi i32 [ %a, %more ], [ %b, %other ]
++  %idx = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %idx
++  store i32 %n, ptr addrspace(1) %p, align 4
++  ret void
++}
++
+ attributes #0 = { nounwind }
+ 
+ !llvm.module.flags = !{!0}
+ !air.version = !{!1}
+ !air.language_version = !{!2}
+-!air.kernel = !{!11, !12}
++!air.kernel = !{!11, !12, !13}
+ 
+ !0 = !{i32 1, !"wchar_size", i32 4}
+ !1 = !{i32 2, i32 5, i32 0}
+@@ -59,6 +85,7 @@ attributes #0 = { nounwind }
+ !3 = !{}
+ !11 = !{ptr @beside_a_loop, !3, !30}
+ !12 = !{ptr @within_a_loop, !3, !30}
++!13 = !{ptr @behind_two_tests, !3, !30}
+ !30 = !{!31, !32, !33}
+ !31 = !{i32 0, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"limit"}
+ !32 = !{i32 1, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_name", !"out"}
