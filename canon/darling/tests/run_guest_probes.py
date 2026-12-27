@@ -4,7 +4,9 @@
   run_guest_probes.py CORE_RECEIPT RUNTIME_ROOT EVIDENCE NATIVE_BUILD [--apple-cache DIR] [--only NAME...]
 
 NATIVE_BUILD is the native-build folder the probes compile with: arm-hello's hello.lock.json names the clang, ld and SDK
-under it."""
+under it. The probes in NETWORKS get a network of their own, so this account must be able to make one (a user namespace with a
+network namespace in it): where Ubuntu forbids that, `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` for the
+time of the run. They need iproute2."""
 
 import argparse
 import contextlib
@@ -12,8 +14,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -60,9 +64,20 @@ PROBES = (
     "memory_figures",
     "dispatch_serial_watch",
     "signal_watch",
+    "network_route",
+    "network_route_as_before",
+    "network_route_behind_bridges",
+    "network_route_ninth_card",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
-VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"})}
+VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"}),
+            "network_route_as_before": ("network_route", {}, {"DARLING_NETPATH": "0"})}
+# probes whose guest gets a network of its own: the cards in the order in which they are made, which is the order Linux lists them
+# in, each with an address. The last one is the way out, which a program knows as en0.
+NETWORKS = {"network_route_behind_bridges": [("docker0", "bridge"), ("br-0123456789ab", "bridge"), ("br-1123456789ab", "bridge"),
+                                             ("br-2123456789ab", "bridge"), ("eth0", "dummy")],
+            "network_route_ninth_card": [*((f"card{n}", "dummy") for n in range(1, 9)), ("eth1", "dummy")]}
+VARIANTS |= {name: ("network_route", {}, {"NETWORK_CARDS": " ".join([*(card for card, _ in cards[:-1]), "en0"])}) for name, cards in NETWORKS.items()}
 # probes that rest past the pumps' and dispatchers' own retirement times, or wait for Linux to repeat a first packet, need longer
 # than the 45 s default
 SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120, "connect_in_progress": 120, "fork_kqueue": 120}
@@ -128,6 +143,33 @@ def started_server(hello, work, build, prefix, environment):
                 else:
                     os.environ[key] = value
         yield server
+
+
+def own_network(name):
+    """The start of a command line that runs the rest of it in this probe's network, without the rights that making it needs."""
+    tools = [shutil.which(tool, path="/usr/sbin:/usr/bin:/sbin:/bin") for tool in ("unshare", "setpriv", "ip")]
+    if None in tools:
+        raise RuntimeError(f"{name} needs unshare and setpriv (util-linux) and ip (iproute2)")
+    unshare, setpriv, ip = tools
+    cards = NETWORKS[name]
+    lines = ["set -e", f"{ip} link set lo up"]
+    for n, (card, kind) in enumerate(cards, 1):
+        lines += [f"{ip} link add {card} type {kind}", f"{ip} addr add 10.{n}.0.2/24 dev {card}", f"{ip} link set {card} up"]
+    lines += [f"{ip} route add default via 10.{len(cards)}.0.1 dev {cards[-1][0]}",
+              f'exec {setpriv} --ambient-caps=-all --inh-caps=-all "$@"']
+    command = [unshare, "--map-current-user", "--net", "--keep-caps", "/bin/sh", "-c", "\n".join(lines), "sh"]
+    tried = subprocess.run([*command, "/bin/true"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if tried.returncode:
+        raise RuntimeError(f"{name} needs a network of its own and could not make it ({tried.stderr.strip()[-300:]}); see the top of {__file__}")
+    return command
+
+
+def run_in_own_network(name, args):
+    """This program again for one probe, whole in the probe's network: a guest in another user namespace than darlingserver hears
+    nothing from it."""
+    given = [args.core_receipt, args.runtime_root, args.evidence, args.native_build, *(["--apple-cache", args.apple_cache] if args.apple_cache else [])]
+    if subprocess.run([*own_network(name), sys.executable, "-B", __file__, *map(str, given), "--only", name, "--in-own-network"]).returncode:
+        raise RuntimeError(f"{name} failed in its own network, see above")
 
 
 def run_probe(hello, native, build, runtime, work, name, extra_environment):
@@ -216,6 +258,7 @@ def main():
     parser.add_argument("native_build", type=Path, help="the native-build folder: the compiler lane's root")
     parser.add_argument("--apple-cache", type=Path)
     parser.add_argument("--only", nargs="+", choices=PROBES, help="run just these probes (diagnosis; the build gate runs all)")
+    parser.add_argument("--in-own-network", action="store_true", help=argparse.SUPPRESS)   # run_in_own_network
     args = parser.parse_args()
     probes = tuple(args.only) if args.only else PROBES
     hello = load_hello()
@@ -237,7 +280,10 @@ def main():
         try:
             for name in probes:
                 try:
-                    run_probe(hello, native, build, runtime, work / name, name, environment)
+                    if name in NETWORKS and not args.in_own_network:
+                        run_in_own_network(name, args)
+                    else:
+                        run_probe(hello, native, build, runtime, work / name, name, environment)
                 except (RuntimeError, subprocess.CalledProcessError) as error:
                     print(f"Darling guest probe {name}: FAIL {error}", flush=True)
                     failed.append(name)
@@ -251,7 +297,8 @@ def main():
                     (evidence / log.name).write_bytes(log.read_bytes())
     if failed:
         raise SystemExit(f"Darling guest probes FAIL {' '.join(failed)}")
-    print(f"Darling guest probes PASS scripts={len(probes)}")
+    if not args.in_own_network:
+        print(f"Darling guest probes PASS scripts={len(probes)}")
 
 
 if __name__ == "__main__":

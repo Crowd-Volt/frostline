@@ -930,6 +930,8 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_LOCK_FD",
     "FROSTLINE_ADMIT_RESERVE",  # a team box's admission figure for one call (#2510), written into the core's environment
 )
+# a launch's switches whose names do not begin with FROSTLINE_ (verbs.json env_keep lets them through)
+WARM_ENV_TOO = ("DARLING_NETPATH",)
 
 
 def _warm_kit_id(fl: ModuleType) -> str:
@@ -976,12 +978,13 @@ def _warm_trust_digest(fl: ModuleType) -> str:
 
 
 def _warm_env_settings(fl: ModuleType) -> Record:
-    """what a launch takes from the host rather than from up's options: the kit, every FROSTLINE_* knob in the environment, the
+    """what a launch takes from the host rather than from up's options: the kit, every launch switch in the environment, the
     device's trust roots and the time zone a device takes when --timezone is not given (lab 3 v198, REVIEW-1266 P1-2)"""
     env = {
         k: v
         for k, v in os.environ.items()
-        if k.startswith("FROSTLINE_") and k not in WARM_ENV_IGNORED
+        if (k.startswith("FROSTLINE_") and k not in WARM_ENV_IGNORED)
+        or k in WARM_ENV_TOO
     }
     return {
         "kit": fl._warm_kit_id(),

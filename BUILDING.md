@@ -182,7 +182,9 @@ builds each release's core with these same commands, from the release's public e
 `core_public.py record` takes the same folder as `--native-build`: its guest probes compile with the clang, ld and SDK that
 `runtime/arm-hello/hello.lock.json`'s `compiler` names under it (`tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang`,
 `tools/cctools/bin/arm64-apple-darwin-ld`, `.local/apple/sdk/iPhoneSimulator.sdk`). It refuses a folder without them before
-any gate runs.
+any gate runs. Some of the probes run in a network of their own. For these `record` needs the `ip` command (Ubuntu's `iproute2`)
+and an account that may make a user namespace, which Ubuntu 24.04 forbids until
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`; that setting lasts until the next restart.
 
 ## 6. Time
 

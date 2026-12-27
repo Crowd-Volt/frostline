@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 12:40:00 +0000
+Subject: [PATCH] fix(network): the way out is found behind many cards (D411)
+
+What: the list of the host's IPv4 addresses that getifaddrs and the route socket use has room for 64 of them, not five.
+
+Why: Linux lists its cards in the order in which they were made. On a host whose way out was the sixth or later (Docker's networks
+come before a VPN's tunnel or a card that was added later), interface_name() did not find the interface of the default route, and the
+route socket's read failed with ENXIO. Since D406 that is also the answer to the question whether there is a network at all, so such a
+phone would say that it is offline. getifaddrs did not list en0 there either, which is older than D406.
+
+Known gap: behind more than 64 IPv4 addresses the same happens again. The bound keeps the list on the stack (2560 bytes); a card
+without an IPv4 address, as a container's end of a bridge is, does not count.
+
+Evidence: guest probes network_route_behind_bridges and network_route_ninth_card, and the pull request.
+
+Origin: written for this tree.
+---
+ .../emulation/include/xnu_syscall/bsd/helper/network/route.h        | 6 +++++-
+ .../emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c          | 5 +----
+ .../emulation/src/xnu_syscall/bsd/helper/network/route.c            | 4 ++--
+ 3 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+index 6d28810..7f48d9f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+@@ -1,10 +1,14 @@
+ #ifndef DARLING_ROUTE_QUERY_H
+ #define DARLING_ROUTE_QUERY_H
+ 
+-/* RTM_GET_SILENT subset for IPv4 and IPv6 (D406) using the existing five-entry IPv4 inventory.
++/* RTM_GET_SILENT subset for IPv4 and IPv6 (D406) using the existing bounded IPv4 inventory.
+  * Kernel socket identity owns its lifetime;
+  * there is no fd-number registry. One PID-bound route socket may be open per
+  * process. General route notifications and route mutation are unsupported. */
++/* How many of the host's IPv4 addresses a program is told of (getifaddrs), and may be led out over. The host lists its cards in the order
++ * in which they were made: with room for five, a VPN's tunnel or a card behind four Docker networks was not among them, and a program
++ * heard that there is no way out. */
++enum { DARLING_INTERFACES_MAX = 64 };
+ int darling_route_socket_attach(int fd);
+ /* 0: ordinary fd; 1: our current-PID NETLINK_ROUTE socket; negative: BSD error. */
+ int darling_route_socket_check(int fd);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+index 238266c..88ad98b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+@@ -64,9 +64,6 @@ struct linux_ifreq {
+ 	};
+ };
+ 
+-// arbitrary number; only exists to avoid blowing up the stack
+-#define IFC_MAX_INTERFACES 5
+-
+ struct linux_ifconf {
+ 	int lifc_len;
+ 	union {
+@@ -132,7 +129,7 @@ unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16]);
+ static int do_iflist(void* old, unsigned long* oldlen) {
+ 	// we only do IPv4 addresses for now
+ 	int tmp_sock;
+-	char buf[IFC_MAX_INTERFACES * sizeof(struct linux_ifreq)];
++	char buf[DARLING_INTERFACES_MAX * sizeof(struct linux_ifreq)];   // 2560 bytes of stack
+ 	struct linux_ifconf lifc = {
+ 		.lifc_len = sizeof(buf),
+ 		.lifc_buf = buf,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+index 21f2af3..726ceb7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+@@ -30,7 +30,7 @@ enum {
+     R_NL_ERROR = 2, R_NEWROUTE = 24, R_GETROUTE = 26,
+     R_ATTR_DST = 1, R_ATTR_OIF = 4, R_MSG_TRUNC = 0x20,
+     R_SIOCGIFNAME = 0x8910, R_SIOCGIFCONF = 0x8912, R_SIOCGIFINDEX = 0x8933,
+-    R_IFNAMSIZ = 16, R_IFC_MAX = 5, R_INPUT_MAX = 256, R_REPLY_MAX = 4096,
++    R_IFNAMSIZ = 16, R_INPUT_MAX = 256, R_REPLY_MAX = 4096,
+ };
+ 
+ #ifdef __NR_socketcall
+@@ -287,7 +287,7 @@ int darling_route_if_index(int fd, const char* name, unsigned short* index)
+  * bounded IPv4 inventory that getifaddrs receives from sysctl_net.c. */
+ static int interface_name(uint32_t index, char name[R_IFNAMSIZ])
+ {
+-    struct r_ifreq request, inventory[R_IFC_MAX];
++    struct r_ifreq request, inventory[DARLING_INTERFACES_MAX];
+     struct r_ifconf list = { sizeof(inventory), inventory };
+     unsigned short checked = 0;
+     int status = -ENXIO;

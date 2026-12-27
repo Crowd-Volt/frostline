@@ -1,0 +1,598 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 09:10:00 +0000
+Subject: [PATCH] fix(network): an app is told of the network that there is
+ (D406)
+
+What: the route socket answers 0.0.0.0 and :: with the default route, or with ESRCH when there is none, and it takes IPv6 addresses. An
+interface asked about by name (ioctl) says its kind, flags, MTU, that it costs nothing, and which one it stands for. While the file
+/var/run/frostline-offline lies in the device, only the device itself has a route.
+
+Why: Network.framework in a simulator asks the route socket for 0.0.0.0 to learn whether there is a network, and then asks for the
+interface that it is given. We handed the question to Linux, which takes 0.0.0.0 for "this host" and says loopback; the kind of every
+interface but lo0 was refused. So NWPathMonitor said "satisfied" over the loopback, with no Wi-Fi: libraries that ask for Wi-Fi, cable or
+cellular (connectivity_plus among them) told their app that the phone is offline, a connection that needs Wi-Fi never began, one that
+forbids Wi-Fi went through, and one to ::1 did not find its server. A host without a network looked connected.
+
+XNU: route_output() (bsd/net/rtsock.c) looks 0.0.0.0 up as any address, which finds the default route or nothing (ESRCH).
+if_functional_type() (bsd/net/if.c) gives the kinds: Wi-Fi, a cable for every other Ethernet, and a VPN's tunnel has the kind of the
+interface that it stands for. The host's default route is en0 and Wi-Fi here, as the device's own network state has it
+(runtime/app-runner/network_state.c), and a tunnel beside it stands for en0.
+
+The answer for 0.0.0.0 comes from /proc/net/route, as the name en0 does. The kernel is then asked for a documentation address over that
+interface, so that the answer still arrives on the socket. The name en0 is looked up again after a second or two: it was kept for the life
+of a process, so one that began without a network never had an en0.
+
+DARLING_NETPATH=0 in a program's environment gives the answers from before.
+
+Known gaps: `frostline device conditions Offline` changes what these questions answer; a program that connects a BSD socket to an address
+without asking still gets through. An IPv6 route over an interface without an IPv4 address is not reported (the interface list is IPv4
+only). The kind is Wi-Fi also when FROSTLINE_NETSTATE_KIND=ethernet tells the network state otherwise.
+
+Evidence: guest probes network_route and network_route_as_before, and the pull request.
+
+Origin: written for this tree.
+---
+ .../include/xnu_syscall/bsd/helper/network/route.h |   9 +-
+ .../src/xnu_syscall/bsd/helper/ioctl/socket.c      |  98 +++++----
+ .../src/xnu_syscall/bsd/helper/misc/sysctl_net.c   |   4 +-
+ .../src/xnu_syscall/bsd/helper/network/route.c     | 219 +++++++++++++++------
+ 4 files changed, 232 insertions(+), 98 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+index cd5ddb3..6d28810 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+@@ -1,7 +1,7 @@
+ #ifndef DARLING_ROUTE_QUERY_H
+ #define DARLING_ROUTE_QUERY_H
+ 
+-/* IPv4 RTM_GET_SILENT subset using the existing five-entry IPv4 inventory.
++/* RTM_GET_SILENT subset for IPv4 and IPv6 (D406) using the existing five-entry IPv4 inventory.
+  * Kernel socket identity owns its lifetime;
+  * there is no fd-number registry. One PID-bound route socket may be open per
+  * process. General route notifications and route mutation are unsupported. */
+@@ -16,5 +16,12 @@ int darling_route_if_index(int fd, const char* name, unsigned short* index);
+  * replies): the loopback interface is lo0 and the interface of the IPv4 default route is en0; every other name is kept.
+  * out gets a NUL-terminated name of at most 15 characters; returns its length. */
+ unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16]);
++/* D406: and back, for the questions a program asks by name (ioctl). */
++void darling_ifname_to_linux(const char* bsd_name, char out[16]);
++int darling_netpath_as_before(void);
++/* D406: the index of en0, the interface of the host's IPv4 default route; 0: there is none. fd: any socket. */
++unsigned int darling_default_route_index(int fd);
++/* D406 (sysctl_net.c): Linux's interface flags as Darwin has them. */
++unsigned int darling_if_flags_to_bsd(unsigned short flags);
+ 
+ #endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+index ebf4c3d..423494d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/socket.c
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/ioctl/socket.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/ioctl/ioctl.h>
+ 
+@@ -10,57 +11,76 @@
+ #include <sys/sockio.h>
+ #include <netinet6/in6_var.h>
+ 
+-#define DARWIN_SIOCGIFFUNCTIONALTYPE _IOWR('i', 173, struct ifreq)
+-#define LINUX_SIOCGIFFLAGS 0x8913
+-#define LINUX_IFF_LOOPBACK 0x0008
++/* D255, D406: what Network.framework asks of an interface in a simulator (bsd/sys/sockio.h, sockio_private.h) */
++enum {
++	Q_FLAGS = _IOWR('i', 17, struct ifreq), Q_MTU = _IOWR('i', 51, struct ifreq), Q_DELEGATE = _IOWR('i', 157, struct ifreq),
++	Q_EXPENSIVE = _IOWR('i', 160, struct ifreq), Q_FUNCTIONAL_TYPE = _IOWR('i', 173, struct ifreq),
++	Q_CONSTRAINED = _IOWR('i', 204, struct ifreq), Q_ULTRA_CONSTRAINED = _IOWR('i', 218, struct ifreq),
++};
++enum { LINUX_SIOCGIFFLAGS = 0x8913, LINUX_SIOCGIFMTU = 0x8921, LINUX_SIOCGIFHWADDR = 0x8927, LINUX_IFF_LOOPBACK = 8, LINUX_ARPHRD_ETHER = 1 };
+ 
+ /* Linux LP64 ifreq has a 16-byte name and 24-byte union. */
+-struct linux_ifreq_flags {
+-    char name[16];
+-    union {
+-        unsigned short flags;
+-        unsigned long alignment[3];
+-    };
+-};
+-_Static_assert(sizeof(struct linux_ifreq_flags) == 40, "Linux LP64 ifreq layout");
++struct linux_interface { char name[16]; union { unsigned short flags, family; int mtu; unsigned long alignment[3]; }; };
++_Static_assert(sizeof(struct linux_interface) == 40, "Linux LP64 ifreq layout");
+ 
+-static int interface_functional_type(int fd, struct ifreq* request)
++static int interface_question(int fd, unsigned int question, struct ifreq* request)
+ {
+-    if (!request)
+-        return -EFAULT;
+-
+-    struct linux_ifreq_flags host = {0};
+-    for (size_t i = 0; i < sizeof(host.name); i++) {
+-        host.name[i] = request->ifr_name[i];
+-        if (!host.name[i])
+-            break;
+-    }
+-    if (host.name[sizeof(host.name) - 1])
+-        return -ENXIO;
+-
+-    /* D81 exposes Linux lo as lo0 in the Darwin interface list. */
+-    if (host.name[0] == 'l' && host.name[1] == 'o' && host.name[2] == '0' && !host.name[3])
+-        host.name[2] = '\0';
++	struct linux_interface host = { 0 };
++	char name[16] = { 0 };
++	if (!request)
++		return -EFAULT;
++	for (size_t i = 0; i < sizeof(name) && (name[i] = request->ifr_name[i]); i++)
++		if (i == sizeof(name) - 1)
++			return -ENXIO;
++	darling_ifname_to_linux(name, host.name);   /* D81: programs know lo0 and en0 */
+ 
+-    long status = __real_ioctl(fd, LINUX_SIOCGIFFLAGS, &host);
+-    if (status < 0)   /* Darling D337: __real_ioctl already answers a BSD errno; XNU answers ENXIO for an unknown interface */
+-        return status == -ENODEV ? -ENXIO : status;
+-    if (!(host.flags & LINUX_IFF_LOOPBACK))
+-        return -ENOTTY;
+-
+-    request->ifr_ifru.ifru_functional_type = IFRTYPE_FUNCTIONAL_LOOPBACK;
+-    return 0;
++	long status = __real_ioctl(fd, question == Q_MTU ? LINUX_SIOCGIFMTU : LINUX_SIOCGIFFLAGS, &host);
++	if (darling_netpath_as_before() && (question != Q_FUNCTIONAL_TYPE || !(host.flags & LINUX_IFF_LOOPBACK)))
++		return question == Q_FLAGS ? -ENOTSUP : -ENOTTY;
++	if (status < 0)   /* Darling D337: __real_ioctl already answers a BSD errno; XNU answers ENXIO for an unknown interface */
++		return status == -ENODEV ? -ENXIO : status;
++	switch (question) {
++	case Q_MTU:
++		request->ifr_mtu = host.mtu;
++		break;
++	case Q_FLAGS:
++		request->ifr_flags = darling_if_flags_to_bsd(host.flags);
++		break;
++	case Q_DELEGATE:
++	case Q_FUNCTIONAL_TYPE: {
++		/* The host's default route is the phone's Wi-Fi, as its network state has it (en0). Another card of the host is a cable, as XNU has
++		 * every Ethernet that is neither Wi-Fi nor cellular. What is no Ethernet is a tunnel: XNU gives a VPN's the kind of the network that
++		 * it goes through, which it names as its delegate. */
++		int loop = host.flags & LINUX_IFF_LOOPBACK, en0 = name[0] == 'e' && name[1] == 'n' && name[2] == '0' && !name[3];
++		int ethernet = !loop && !en0 && __real_ioctl(fd, LINUX_SIOCGIFHWADDR, &host) >= 0 && host.family == LINUX_ARPHRD_ETHER;
++		unsigned int through = loop || en0 || ethernet ? 0 : darling_default_route_index(fd);
++		if (question == Q_DELEGATE)
++			request->ifr_intval = through;
++		else
++			request->ifr_ifru.ifru_functional_type = loop ? IFRTYPE_FUNCTIONAL_LOOPBACK : ethernet ? IFRTYPE_FUNCTIONAL_WIRED
++				: en0 || through ? IFRTYPE_FUNCTIONAL_WIFI_INFRA : IFRTYPE_FUNCTIONAL_UNKNOWN;
++		break;
++	}
++	default:   /* no interface of the host costs money or saves data */
++		request->ifr_intval = 0;
++	}
++	return 0;
+ }
+ 
+ int handle_socket(int fd, unsigned int cmd, void* arg, int* retval)
+ {
+ 	switch (cmd)
+ 	{
+-        case DARWIN_SIOCGIFFUNCTIONALTYPE:
+-            *retval = interface_functional_type(fd, arg);
+-            return IOCTL_HANDLED;
++		case Q_FLAGS:
++		case Q_MTU:
++		case Q_DELEGATE:
++		case Q_EXPENSIVE:
++		case Q_FUNCTIONAL_TYPE:
++		case Q_CONSTRAINED:
++		case Q_ULTRA_CONSTRAINED:
++			*retval = interface_question(fd, cmd, arg);
++			return IOCTL_HANDLED;
+ 		// TODO: This has to be implemented for container with separate networking
+-		case SIOCGIFFLAGS:
+ 		case SIOCSIFFLAGS:
+ 		case SIOCAIFADDR: // set IPv4 address
+ 		case SIOCAIFADDR_IN6: // set IPv6 address
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+index 29a99c9..238266c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+@@ -100,7 +100,7 @@ static unsigned long round_up_sizeof_u32(unsigned long number) {
+  * and Linux MULTICAST is 0x1000 rather than Darwin's 0x8000. This does not
+  * expand the existing bounded, IPv4-only inventory. Its indices are queried
+  * separately using SIOCGIFINDEX, shared with the route-query adapter. */
+-static unsigned int linux_if_flags_to_bsd(unsigned short flags) {
++unsigned int darling_if_flags_to_bsd(unsigned short flags) {
+ 	static const struct {
+ 		unsigned short linux_flag;
+ 		unsigned int bsd_flag;
+@@ -187,7 +187,7 @@ static int do_iflist(void* old, unsigned long* oldlen) {
+ 			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
+ 			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFFLAGS, &tmp)) < 0)
+ 				goto out;
+-			ifm->ifm_flags = linux_if_flags_to_bsd((unsigned short)tmp.lifr_flags);
++			ifm->ifm_flags = darling_if_flags_to_bsd((unsigned short)tmp.lifr_flags);
+ 
+ 			// grab the MAC
+ 			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+index 204e629..21f2af3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+@@ -2,6 +2,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <sys/errno.h>
+ #include <sys/socket.h>
+ #include <net/route.h>
+@@ -14,6 +15,8 @@ extern void* memcpy(void*, const void*, size_t);
+ extern void* memset(void*, int, size_t);
+ extern int memcmp(const void*, const void*, size_t);
+ extern size_t strnlen(const char*, size_t);
++extern size_t strlcpy(char*, const char*, size_t);
++extern char* getenv(const char*);
+ 
+ #ifndef RTM_GET_SILENT
+ #define RTM_GET_SILENT 0x11 /* pinned XNU private read-only reachability query */
+@@ -21,7 +24,7 @@ extern size_t strnlen(const char*, size_t);
+ 
+ /* Linux wire definitions are private here, separate from Darwin's headers. */
+ enum {
+-    R_AF_NETLINK = 16, R_AF_INET = 2, R_SOCK_RAW = 3, R_SOCK_DGRAM = 2,
++    R_AF_NETLINK = 16, R_AF_INET = 2, R_AF_INET6 = 10, R_SOCK_RAW = 3, R_SOCK_DGRAM = 2,
+     R_SOL_SOCKET = 1, R_SO_TYPE = 3, R_SO_PROTOCOL = 38, R_SO_DOMAIN = 39,
+     R_NETLINK_ROUTE = 0, R_NL_REQUEST = 1, R_NL_MULTI = 2,
+     R_NL_ERROR = 2, R_NEWROUTE = 24, R_GETROUTE = 26,
+@@ -59,14 +62,17 @@ struct r_ifreq {
+ struct r_ifconf { int length; struct r_ifreq* requests; };
+ struct r_request {
+     struct r_nlh h; struct r_rtmsg route;
+-    struct r_attr destination; uint32_t address;
+-    struct r_attr interface; uint32_t index;
++    unsigned char attributes[28];   /* the destination (8 or 20 bytes), then the interface asked for (8) */
+ };
++/* D406: an address of either family; size is 4 or 16 */
++struct r_address { unsigned int size; unsigned char bytes[16]; };
++/* D406: addresses of documentation (RFC 5737, RFC 3849), which only a default route reaches. Nothing is ever sent to them. */
++static const struct r_address r_far4 = { 4, { 192, 0, 2, 1 } }, r_far6 = { 16, { 0x20, 0x01, 0x0d, 0xb8, [15] = 1 } };
+ 
+ _Static_assert(sizeof(struct rt_msghdr) == 92, "pinned Darwin route header");
+ _Static_assert(sizeof(struct r_nlh) == 16 && sizeof(struct r_rtmsg) == 12, "Linux route wire");
+ _Static_assert(sizeof(struct sockaddr_in) == 16, "Darwin IPv4 route address");
+-_Static_assert(sizeof(struct r_request) == 44 && offsetof(struct r_request, interface) == 36, "Linux query framing");
++_Static_assert(sizeof(struct r_request) == 56 && offsetof(struct r_request, attributes) == 28, "Linux query framing");
+ _Static_assert(sizeof(void*) != 8 || (sizeof(struct r_ifreq) == 40 && sizeof(struct r_msghdr) == 56), "Linux64 socket/ioctl ABI");
+ 
+ static unsigned long aligned(unsigned long size) { return (size + 3) & ~3UL; }
+@@ -131,21 +137,15 @@ long darling_route_socket_reject_other_io(int fd)
+     return kind < 0 ? kind : kind ? -EOPNOTSUPP : 0;
+ }
+ 
+-/* lab 3 0210: Darwin interface names. Linux names leaked through getifaddrs (lo, eth0, docker0; MEASURED CompatProbe
+- * darwin.sysinfo "no lo0 in [docker0, eth0, lo]"); Darwin code looks for lo0 (loopback) and en0 (the primary interface, e.g.
+- * to find the device's address). The default-route interface comes from the host's /proc/net/route (the first up route with
+- * destination 0), read once per process; without one, only lo is renamed. A host interface already named en0 is left alone. */
+-static int r_default_route_ifname(char out[R_IFNAMSIZ])
++/* The interface of the host's IPv4 default route (/proc/net/route: the first up route with destination 0) and its index; with a
++ * scope, of the default route over that interface. -1: there is none. */
++static int default_route4(int fd, uint32_t scope, char name[R_IFNAMSIZ], uint32_t* index)
+ {
+-    static char cached[R_IFNAMSIZ];
+-    static int state; /* 0 unknown, 1 found, 2 none */
+-    if (state == 1) { memcpy(out, cached, R_IFNAMSIZ); return 0; }
+-    if (state == 2) return -1;
+     char buf[2048];
+-    long fd = LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, "/proc/net/route", 0x80000 /*O_RDONLY|O_CLOEXEC*/, 0);
+-    long n = fd < 0 ? -1 : LINUX_SYSCALL(__NR_read, fd, buf, sizeof(buf) - 1);
+-    if (fd >= 0) LINUX_SYSCALL(__NR_close, fd);
+-    if (n <= 0) { state = 2; return -1; }
++    long file = LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, "/proc/net/route", 0x80000 /*O_RDONLY|O_CLOEXEC*/, 0);
++    long n = file < 0 ? -1 : LINUX_SYSCALL(__NR_read, file, buf, sizeof(buf) - 1);
++    if (file >= 0) LINUX_SYSCALL(__NR_close, file);
++    if (n <= 0) return -1;
+     buf[n] = 0;
+     /* lines: Iface \t Destination \t Gateway \t Flags ... (hex) */
+     for (long i = 0; i < n; ) {
+@@ -167,16 +167,50 @@ static int r_default_route_ifname(char out[R_IFNAMSIZ])
+             flags = flags * 16 + v;
+         }
+         if (!(flags & 1 /*RTF_UP*/)) continue;
+-        memset(cached, 0, sizeof(cached));
+-        memcpy(cached, buf + fs[0], fe[0] - fs[0]);
+-        state = 1;
+-        memcpy(out, cached, R_IFNAMSIZ);
++        memset(name, 0, R_IFNAMSIZ);
++        memcpy(name, buf + fs[0], fe[0] - fs[0]);
++        if (index) {
++            unsigned short found;
++            if (darling_route_if_index(fd, name, &found) < 0 || (scope && found != scope)) continue;
++            *index = found;
++        }
+         return 0;
+     }
+-    state = 2;
+     return -1;
+ }
+ 
++/* lab 3 0210: Darwin interface names. Linux names leaked through getifaddrs (lo, eth0, docker0; MEASURED CompatProbe
++ * darwin.sysinfo "no lo0 in [docker0, eth0, lo]"); Darwin code looks for lo0 (loopback) and en0 (the primary interface, e.g.
++ * to find the device's address). en0 is the interface of the host's default route; without one, only lo is renamed. A host
++ * interface already named en0 is left alone. What was read is kept for a second (D406: it was kept for the life of the process,
++ * so a program that started without a network never had an en0). */
++static int r_default_route_ifname(char out[R_IFNAMSIZ])
++{
++    static char kept[R_IFNAMSIZ], busy;
++    static long long until;
++    static int state; /* 0: found, -1: none */
++    long long t[2] = { 0, 0 };
++    int ret;
++    LINUX_SYSCALL(__NR_clock_gettime, 6 /* CLOCK_MONOTONIC_COARSE */, t);
++    if (__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE))   /* another thread is at it, or was when this process was forked */
++        return default_route4(-1, 0, out, NULL);
++    if (t[0] >= until) {
++        state = default_route4(-1, 0, kept, NULL);
++        until = t[0] + 2;   /* between one second and two */
++    }
++    memcpy(out, kept, R_IFNAMSIZ);
++    ret = state;
++    __atomic_clear(&busy, __ATOMIC_RELEASE);
++    return ret;
++}
++
++unsigned int darling_default_route_index(int fd)
++{
++    char name[R_IFNAMSIZ];
++    uint32_t index;
++    return default_route4(fd, 0, name, &index) < 0 ? 0 : index;
++}
++
+ unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16])
+ {
+     char def[R_IFNAMSIZ];
+@@ -194,6 +228,46 @@ unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16])
+     return len;
+ }
+ 
++void darling_ifname_to_linux(const char* bsd_name, char out[16])
++{
++    memset(out, 0, 16);
++    memcpy(out, bsd_name, strnlen(bsd_name, 15));
++    if (!memcmp(out, "lo0", 4))
++        out[2] = 0;
++    else if (!memcmp(out, "en0", 4) && r_default_route_ifname(out) < 0)
++        memcpy(out, "en0", 4);
++}
++
++/* DARLING_NETPATH=0 in a program's environment: no answer of D406, neither to the route socket nor of an interface by name. */
++int darling_netpath_as_before(void)
++{
++    static int known;   /* 0: not asked yet, 1: D406 answers, 2: as before */
++    if (!known) {
++        const char* value = getenv("DARLING_NETPATH");
++        known = value && value[0] == '0' && !value[1] ? 2 : 1;
++    }
++    return known == 2;
++}
++
++/* D406: the device is cut off from the network by `frostline device conditions`, which lays this file into the device's own folder
++ * while it is. Only the device itself can be reached then. */
++static int cut_off(void)
++{
++    static char path[512];
++    static int known;
++    if (!__atomic_load_n(&known, __ATOMIC_ACQUIRE)) {
++        struct vchroot_expand_args vc;
++        vc.flags = 0;
++        vc.dfd = -100;
++        strlcpy(vc.path, "/var/run/frostline-offline", sizeof(vc.path));
++        if (vchroot_expand(&vc) < 0 || strnlen(vc.path, sizeof(path)) == sizeof(path))
++            return 0;
++        strlcpy(path, vc.path, sizeof(path));   /* two threads write the same */
++        __atomic_store_n(&known, 1, __ATOMIC_RELEASE);
++    }
++    return LINUX_SYSCALL(__NR_faccessat, -100, path, 0) >= 0;
++}
++
+ int darling_route_if_index(int fd, const char* name, unsigned short* index)
+ {
+     struct r_ifreq request;
+@@ -252,12 +326,25 @@ out:
+     return status;
+ }
+ 
+-static int parse_query(const unsigned char* bytes, unsigned long length, struct r_request* query)
++static unsigned int attribute(struct r_request* query, unsigned int at, unsigned short type, const void* value, unsigned short size)
+ {
++    struct r_attr head = { sizeof(head) + size, type };
++    memcpy(query->attributes + at, &head, sizeof(head));
++    memcpy(query->attributes + at + sizeof(head), value, size);
++    return at + sizeof(head) + size;
++}
++
++static int link_local(const struct r_address* a) { return a->size == 16 && a->bytes[0] == 0xfe && (a->bytes[1] & 0xc0) == 0x80; }
++
++static int parse_query(int fd, const unsigned char* bytes, unsigned long length, struct r_request* query)
++{
++    static const unsigned char zero[16];
+     struct rt_msghdr header;
+-    struct sockaddr_in destination;
++    struct r_address destination;
++    uint32_t scope = 0;
++    unsigned int at;
+     unsigned long offset;
+-    const unsigned char* link;
++    const unsigned char *link, *asked;
+     if (length < sizeof(header) || length > R_INPUT_MAX)
+         return -EINVAL;
+     memcpy(&header, bytes, sizeof(header));
+@@ -266,14 +353,18 @@ static int parse_query(const unsigned char* bytes, unsigned long length, struct
+     if (header.rtm_type != RTM_GET_SILENT)
+         return -EOPNOTSUPP;
+     if (header.rtm_addrs != (RTA_DST | RTA_IFP) ||
+-        length < sizeof(header) + sizeof(destination) + 8)
++        length < sizeof(header) + sizeof(struct sockaddr_in) + 8)
+         return -EINVAL;
+-    memcpy(&destination, bytes + sizeof(header), sizeof(destination));
+-    if (destination.sin_family != AF_INET)
++    asked = bytes + sizeof(header);
++    if (asked[1] != AF_INET && (asked[1] != AF_INET6 || darling_netpath_as_before()))
+         return -EAFNOSUPPORT;
+-    if (destination.sin_len != sizeof(destination))
++    if (asked[0] != (asked[1] == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6)))
+         return -EINVAL;
+-    offset = sizeof(header) + aligned(destination.sin_len);
++    offset = sizeof(header) + aligned(asked[0]);
++    if (length < offset + 8)
++        return -EINVAL;
++    destination.size = asked[1] == AF_INET ? 4 : 16;
++    memcpy(destination.bytes, asked + (asked[1] == AF_INET ? 4 : 8), destination.size);
+     link = bytes + offset;
+     if (link[0] < 8 || link[1] != AF_LINK || offset + aligned(link[0]) != length)
+         return -EINVAL;
+@@ -282,8 +373,21 @@ static int parse_query(const unsigned char* bytes, unsigned long length, struct
+     if ((header.rtm_flags & ~(0x807 | RTF_IFSCOPE)) ||
+         (header.rtm_index && !(header.rtm_flags & RTF_IFSCOPE)))
+         return -EOPNOTSUPP;
++    if ((header.rtm_flags & RTF_IFSCOPE) && header.rtm_index)
++        scope = header.rtm_index;
++    if (link_local(&destination) && (destination.bytes[2] || destination.bytes[3])) {   /* Darwin keeps the interface in the address */
++        scope = destination.bytes[2] << 8 | destination.bytes[3];
++        destination.bytes[2] = destination.bytes[3] = 0;
++    }
++    /* D406: XNU finds the default route for the address that is all zeros, or nothing (ESRCH). Linux takes 0.0.0.0 for this host and says
++     * loopback. Network.framework in a simulator asks exactly this to learn whether there is a network and over which interface. */
++    if (!memcmp(destination.bytes, zero, destination.size) && !darling_netpath_as_before()) {
++        char name[R_IFNAMSIZ];
++        if (cut_off() || (destination.size == 4 && default_route4(fd, scope, name, &scope) < 0))
++            return -ESRCH;
++        destination = destination.size == 4 ? r_far4 : r_far6;
++    }
+     memset(query, 0, sizeof(*query));
+-    query->h.length = offsetof(struct r_request, interface);
+     query->h.type = R_GETROUTE;
+     query->h.flags = R_NL_REQUEST;
+     query->h.seq = header.rtm_seq;
+@@ -291,17 +395,12 @@ static int parse_query(const unsigned char* bytes, unsigned long length, struct
+      * identity supplied in the application's request. This is also the bound
+      * Netlink port ID; another PID's inherited descriptor is declined. */
+     query->h.pid = LINUX_SYSCALL(__NR_getpid);
+-    query->route.family = R_AF_INET;
+-    query->route.dst_len = 32;
+-    query->destination.length = 8;
+-    query->destination.type = R_ATTR_DST;
+-    query->address = destination.sin_addr.s_addr;
+-    if ((header.rtm_flags & RTF_IFSCOPE) && header.rtm_index) {
+-        query->interface.length = 8;
+-        query->interface.type = R_ATTR_OIF;
+-        query->index = header.rtm_index;
+-        query->h.length = sizeof(*query);
+-    }
++    query->route.family = destination.size == 4 ? R_AF_INET : R_AF_INET6;
++    query->route.dst_len = 8 * destination.size;
++    at = attribute(query, 0, R_ATTR_DST, destination.bytes, destination.size);
++    if (scope)
++        at = attribute(query, at, R_ATTR_OIF, &scope, sizeof(scope));
++    query->h.length = offsetof(struct r_request, attributes) + at;
+     return 0;
+ }
+ 
+@@ -314,7 +413,7 @@ long darling_route_socket_write(int fd, const void* buffer, unsigned long length
+     if (length < sizeof(struct rt_msghdr) || length > sizeof(bytes))
+         return -EINVAL;
+     if ((status = user_copy(bytes, buffer, length, 0)) < 0 ||
+-        (status = parse_query(bytes, length, &query)) < 0)
++        (status = parse_query(fd, bytes, length, &query)) < 0)
+         return status;
+     n = LINUX_SYSCALL(__NR_write, fd, &query, query.h.length);
+     if (n < 0)
+@@ -324,7 +423,7 @@ long darling_route_socket_write(int fd, const void* buffer, unsigned long length
+ 
+ /* Kernel route-query replies are single messages. Extra Linux route attributes
+  * are ignored only after their complete framing is validated. */
+-static int route_attributes(const unsigned char* bytes, unsigned long length, uint32_t* destination, uint32_t* index)
++static int route_attributes(const unsigned char* bytes, unsigned long length, struct r_address* destination, uint32_t* index)
+ {
+     struct r_rtmsg route;
+     unsigned long offset = sizeof(route);
+@@ -332,8 +431,9 @@ static int route_attributes(const unsigned char* bytes, unsigned long length, ui
+     if (length < sizeof(route))
+         return -EIO;
+     memcpy(&route, bytes, sizeof(route));
+-    if (route.family != R_AF_INET)
++    if (route.family != R_AF_INET && route.family != R_AF_INET6)
+         return -EAFNOSUPPORT;
++    destination->size = route.family == R_AF_INET ? 4 : 16;
+     while (offset < length) {
+         struct r_attr attribute;
+         if (length - offset < sizeof(attribute))
+@@ -342,11 +442,11 @@ static int route_attributes(const unsigned char* bytes, unsigned long length, ui
+         if (attribute.length < sizeof(attribute) || aligned(attribute.length) > length - offset)
+             return -EIO;
+         if (attribute.type == R_ATTR_DST || attribute.type == R_ATTR_OIF) {
+-            if (attribute.length != 8)
++            if (attribute.length != sizeof(attribute) + (attribute.type == R_ATTR_DST ? destination->size : 4))
+                 return -EIO;
+             if (attribute.type == R_ATTR_DST) {
+                 if (found_destination++) return -EIO;
+-                memcpy(destination, bytes + offset + sizeof(attribute), 4);
++                memcpy(destination->bytes, bytes + offset + sizeof(attribute), destination->size);
+             } else {
+                 if (found_index++) return -EIO;
+                 memcpy(index, bytes + offset + sizeof(attribute), 4);
+@@ -360,16 +460,15 @@ static int route_attributes(const unsigned char* bytes, unsigned long length, ui
+ long darling_route_socket_read(int fd, void* buffer, unsigned long length)
+ {
+     union { uint64_t alignment; unsigned char bytes[R_REPLY_MAX]; } packet;
+-    union { uint64_t alignment; unsigned char bytes[sizeof(struct rt_msghdr) + sizeof(struct sockaddr_in) + 32]; } result;
++    union { uint64_t alignment; unsigned char bytes[sizeof(struct rt_msghdr) + sizeof(struct sockaddr_in6) + 32]; } result;
+     unsigned char* output = result.bytes;
+     struct r_sockaddr_nl sender;
+     struct r_iov iov = { packet.bytes, sizeof(packet.bytes) };
+     struct r_msghdr message = { &sender, sizeof(sender), &iov, 1, NULL, 0, 0 };
+     struct r_nlh header;
+     struct rt_msghdr* reply = (void*)output;
+-    struct sockaddr_in* destination = (void*)(output + sizeof(*reply));
+-    struct sockaddr_dl* link = (void*)(destination + 1);
+-    uint32_t address = 0, index = 0;
++    struct r_address address = { 0 };
++    uint32_t index = 0;
+     char name[R_IFNAMSIZ];
+     unsigned long output_length;
+     int status, error = 0, have_destination = 1;
+@@ -414,7 +513,9 @@ long darling_route_socket_read(int fd, void* buffer, unsigned long length)
+             return status;
+         if (!status)
+             return -EIO;
+-        if ((status = interface_name(index, name)) < 0)
++        if (index != 1 /* Linux's loopback is always the first */ && cut_off())
++            error = ESRCH;
++        else if ((status = interface_name(index, name)) < 0)
+             return status;
+     } else {
+         return -EOPNOTSUPP;
+@@ -429,15 +530,21 @@ long darling_route_socket_read(int fd, void* buffer, unsigned long length)
+     reply->rtm_flags = error ? 0 : RTF_DONE;
+     output_length = sizeof(*reply);
+     if (have_destination) {
+-        destination->sin_len = sizeof(*destination);
+-        destination->sin_family = AF_INET;
+-        destination->sin_addr.s_addr = address;
+-        output_length += sizeof(*destination);
++        unsigned char* destination = output + sizeof(*reply);
++        const struct r_address* far = address.size == 4 ? &r_far4 : &r_far6;
++        destination[0] = address.size == 4 ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
++        destination[1] = address.size == 4 ? AF_INET : AF_INET6;
++        if (link_local(&address))
++            address.bytes[2] = index >> 8, address.bytes[3] = index;
++        if (memcmp(address.bytes, far->bytes, far->size))   /* else the default route: zeros, as it was asked */
++            memcpy(destination + (address.size == 4 ? 4 : 8), address.bytes, address.size);
++        output_length += destination[0];
+     }
+     if (!error) {
+         char linux_name[R_IFNAMSIZ];
+         memcpy(linux_name, name, R_IFNAMSIZ);
+         size_t name_length = darling_ifname_to_bsd(linux_name, name);   /* lab 3 0210 */
++        struct sockaddr_dl* link = (void*)(output + output_length);
+         size_t link_length = sizeof(*link);
+         if (name_length > sizeof(link->sdl_data))
+             link_length += name_length - sizeof(link->sdl_data);
