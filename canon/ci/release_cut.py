@@ -144,7 +144,7 @@ def cut(a: argparse.Namespace, work: Path) -> int:
     notes.write_bytes(C.read_regular(a.notes))
     rows, sums = C.check_assets(assets, number, last, a.commit, a.expect_sums, work, receipt=a.go or (assets / C.RECEIPT).exists())
     extra = [assets / C.RECEIPT] if (assets / C.RECEIPT).exists() else []
-    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, *extra], notes.read_bytes(), title, a.words, work)
+    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, *extra], notes.read_bytes(), title, a.words, work, a.repo)
     if not a.go:
         print('RELEASE-CUT DRY RUN %s, kit %s, at %s: every check passed%s; SHA256SUMS %s; --go --expect-sums with that digest '
               'uploads %d files as an unsigned draft' % (a.tag, number, a.commit[:12], '' if extra else ' but the proof receipt (none yet)',

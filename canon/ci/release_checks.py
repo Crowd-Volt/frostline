@@ -710,10 +710,10 @@ def check_assets(assets: Path, number: str, last: dict[str, str], commit: str, e
     return rows, sums
 
 
-def scrub(paths: list[Path], notes: bytes, title: str, words: Path, work: Path) -> None:
-    """the private list's gate over every file in PATHS, the notes and the title. A failing gate prints the words it found, so
-    its output is never shown here (the workflow's log is public): the refusal names the file, and the gate run by hand on
-    the box says where."""
+def scrub(paths: list[Path], notes: bytes, title: str, words: Path, work: Path, repo: str) -> None:
+    """the private list's gate over every file in PATHS, the notes and the title. The address of REPO, which is released, is no word.
+    A failing gate prints the words it found, so its output is never shown here (the workflow's log is public): the refusal names the
+    file, and the gate run by hand on the box says where."""
     read_regular(words)   # a regular file, not a FIFO that would hang the gate
     extra = work / 'release-text.tar'
     with tarfile.open(extra, 'w') as t:
@@ -722,13 +722,13 @@ def scrub(paths: list[Path], notes: bytes, title: str, words: Path, work: Path) 
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
     for path in [*paths, extra]:
-        p = subprocess.run([PYTHON, '-B', '-I', str(HERE / 'scrub_check.py'), '--gate', '--kit', str(path), '--words', str(words)],
+        p = subprocess.run([PYTHON, '-B', '-I', str(HERE / 'scrub_check.py'), '--gate', '--own-repo', repo, '--kit', str(path), '--words', str(words)],
                            capture_output=True, text=True, timeout=1800, check=False, env=child_env())
         last = (p.stdout.strip().splitlines() or [''])[-1]
         if p.returncode or not last.startswith('SCRUB-GATE PASS'):
             raise Refused('the scrub gate %s %s (exit %d; its output is not shown, it may name a word: run scrub_check.py --gate '
-                          '--kit on that file by hand)' % ('could not read' if p.returncode == 2 else 'refused', path.name,
-                                                             p.returncode))
+                          '--own-repo %s --kit on that file by hand)' % ('could not read' if p.returncode == 2 else 'refused', path.name,
+                                                                         p.returncode, repo))
         print('  scrub: %s' % last[:160])
 
 

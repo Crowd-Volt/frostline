@@ -44,9 +44,9 @@ class Cut(unittest.TestCase):
         self.words = self.tmp / 'WORDS.json'
         self.words.write_text('[]')
         self.world = F.World(C, self.key)
-        self.scrubbed: list[list[Path]] = []
+        self.scrubbed: list[tuple[list[Path], str]] = []
         for name, value in (('run', self.world), ('RELEASE_KEY', self.key.pub), ('LOCKED', None),
-                            ('scrub', lambda paths, notes, title, words, work: self.scrubbed.append(paths))):
+                            ('scrub', lambda paths, notes, title, words, work, repo: self.scrubbed.append((paths, repo)))):
             p = patch.object(C, name, value)
             p.start()
             self.addCleanup(p.stop)
@@ -557,8 +557,10 @@ class Cut(unittest.TestCase):
     def test_the_scrub_gate_reads_the_staged_copy_and_the_receipt(self) -> None:
         self.cut(go=False, expect=None)
         self.assertEqual(len(self.scrubbed), 1)
-        self.assertNotIn(self.dir, {p.parent for p in self.scrubbed[0]})
-        self.assertIn(C.RECEIPT, {p.name for p in self.scrubbed[0]})
+        paths, repo = self.scrubbed[0]
+        self.assertNotIn(self.dir, {p.parent for p in paths})
+        self.assertIn(C.RECEIPT, {p.name for p in paths})
+        self.assertEqual(repo, F.REPO)
 
 
 class Isolated(unittest.TestCase):
