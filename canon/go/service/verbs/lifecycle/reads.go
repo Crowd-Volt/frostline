@@ -69,6 +69,9 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	AppEnded func(ctx context.Context, device string) (record json.RawMessage, ended bool)
 	// Locked says `device lock` holds the device's app out of sight, for its `device list` mark; nil: nothing is marked.
 	Locked func(ctx context.Context, device string) bool
+	// DisplayHeld says that the device's display draws nothing and could not be started again, for its `status`, its `device list` row and
+	// `wait --for ready`; nil: nobody can tell.
+	DisplayHeld func(ctx context.Context, device string) bool
 	// Pool is the warm pool's decision for a caller's environment (hostfacts Stopper.PoolDecision, what that caller's next down
 	// would use), as doctor shows it; nil: no row.
 	Pool func(env map[string]string) lifecycle.PoolDecision

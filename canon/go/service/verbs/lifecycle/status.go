@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/limits"
+	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -78,7 +79,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	body = h.withHostRecords(ctx, c, body)
 	body = h.withTrustedRoots(body, device)
 	if read.Found {
-		body = h.withPaused(ctx, body, device)
+		body = h.withHeldDisplay(ctx, h.withPaused(ctx, body, device), device)
 	}
 	webgl := ""
 	if read.Found {
@@ -375,6 +376,37 @@ func (h *Status) statusMarks(c *service.Request) status.Marks {
 		return status.UnicodeMarks
 	}
 	return h.Marks(c)
+}
+
+// stalled is the state of a device whose app runs and answers while its display draws nothing (`live` says the same word of its screen):
+// it is not ready, since nobody can see it.
+const stalled = "stalled"
+
+// stalledReason is what a person reads of it, and stalledNext the way out: the display starts anew with the app.
+const stalledReason = "the display stands still and did not start again by itself: no new picture comes, though the app may still answer"
+
+func stalledNext() nextstep.Step {
+	return nextstep.Frostline("relaunch").Hint("starts the app and its display again; the app's data stays")
+}
+
+// withHeldDisplay makes `ready` the state `stalled` when the device's own display host says that its clock stands and that it could not
+// start it again. A paused device's display stands because everything does, and its mark says so.
+func (h *Status) withHeldDisplay(ctx context.Context, body []byte, device string) []byte {
+	if h.DisplayHeld == nil || device == bgDevice || device == lsDevice {
+		return body
+	}
+	var answer map[string]json.RawMessage
+	if json.Unmarshal(body, &answer) != nil || rawText(answer, "state") != "ready" || answer["paused"] != nil || !h.DisplayHeld(ctx, device) {
+		return body
+	}
+	said := stalledNext().Said(namedDevice(device))
+	answer["state"], answer["reason"] = mustRaw(stalled), mustRaw(stalledReason)
+	answer["next"], answer["hint"] = mustRaw(said.Next), mustRaw(said.Hint)
+	out, err := json.Marshal(answer)
+	if err != nil {
+		return body
+	}
+	return out
 }
 
 // withPaused adds the `paused` mark of a device that `device pause` stopped: its processes are stopped, so the answer's liveness is

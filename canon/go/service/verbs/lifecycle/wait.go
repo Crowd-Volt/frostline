@@ -623,6 +623,10 @@ func (r *waitRun) probe(ctx context.Context) *waitReport {
 	if s.state != "ready" || r.cond == "ready" && s.soon {
 		return rep
 	}
+	if r.cond == "ready" && s.silent == "" && r.h.DisplayHeld != nil && r.h.DisplayHeld(ctx, r.device) { // it may come back by itself: the wait goes on
+		rep.seen.set("display", stalled)
+		return rep
+	}
 	if r.cond == "ready" && s.silent != "" {
 		rep.stop = &waitStop{message: s.silent, extra: map[string]any{"why": unansweredWhy}, step: unansweredNext(r.device)}
 	}

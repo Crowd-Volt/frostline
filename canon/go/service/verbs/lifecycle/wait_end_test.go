@@ -56,6 +56,35 @@ func TestWaitForReadyKnowsAnAppThatHasEnded(t *testing.T) {
 	}
 }
 
+// A device whose display stands is not ready. It may come back by itself, so the wait goes on; at its end it says what it saw.
+func TestWaitForReadyWaitsForADisplayThatStands(t *testing.T) {
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "state": "ready", "first_ui": true, "supervisor_pid": 7, "t_up": 990.0, "boot_id": "b"}
+	for name, tc := range map[string]struct {
+		args string
+		back float64 // it draws again after so many seconds
+		took float64 // at most
+		ok   bool
+	}{
+		"it comes back":                         {args: `{"cond":["ready"],"timeout":60}`, back: 3, took: 5, ok: true},
+		"it does not":                           {args: `{"cond":["ready"],"timeout":20}`, back: 1000, took: 22},
+		"its first screen was there, and stays": {args: `{"cond":["first-ui"],"timeout":60}`, back: 1000, took: 0, ok: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newWaitRig(t, ready, nil, nil)
+			began := rig.clock
+			rig.h.DisplayHeld = func(context.Context, string) bool { return rig.clock.Sub(began).Seconds() < tc.back }
+			reply, body, _ := rig.run(t, tc.args)
+			took := rig.clock.Sub(began).Seconds()
+			if took > tc.took || tc.ok && tc.took > 0 && took < tc.back || (reply.Code == 0) != tc.ok || body["ok"] != tc.ok {
+				t.Fatalf("after %.2f s: %+v %v", took, reply, body)
+			}
+			if raw, _ := json.Marshal(body); !tc.ok && !strings.Contains(string(raw), `"display":"stalled"`) {
+				t.Fatalf("it does not say what it saw: %s", raw)
+			}
+		})
+	}
+}
+
 // The table is that of look, tap and status (observeverbs.TestEveryReadSaysWhoEndedTheApp).
 func TestWaitForReadySaysWhoEndedTheApp(t *testing.T) {
 	raw, err := os.ReadFile("../../../domain/observe/testdata/app-ends.json")
