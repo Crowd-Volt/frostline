@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"frostline/domain/lifecycle"
@@ -110,6 +111,9 @@ func extractTree(r io.ReaderAt, size int64, dst string) error {
 				return err
 			}
 			written += n
+			if err := dateFile(target, head.ModTime); err != nil {
+				return err
+			}
 		}
 	}
 	// The reader treats an invalid header as the end: require two zero blocks where the entries stopped, then only zeros.
@@ -213,6 +217,19 @@ func (c *countingReader) Read(p []byte) (int, error) {
 		return n, err //nolint:wrapcheck // io.EOF must reach archive/tar as it is
 	}
 	return n, nil
+}
+
+// dateFile gives an unpacked file the date that its archive says: an app shows the date of its own files as the day it was built. An
+// archive that says none (1970 in a tar, 1979 or 1980 in a zip), or one in the future, leaves the hour of the copy. Folders are not dated: a registry app's own date is
+// the hour it was filed.
+func dateFile(path string, date time.Time) error {
+	if date.Year() <= 1980 || date.After(time.Now()) {
+		return nil
+	}
+	if err := os.Chtimes(path, date, date); err != nil {
+		return fmt.Errorf("set the date of %s: %w", filepath.Base(path), err)
+	}
+	return nil
 }
 
 // chmodFile sets exactly mode, whatever the umask made of it.
@@ -410,7 +427,7 @@ func extractZipEntry(w zipEntry, work string) error {
 	if n > declared {
 		return usage("Cannot unpack the app archive: "+entry.Name+" is longer than the archive says", "", "")
 	}
-	return chmodFile(target, mode)
+	return errors.Join(chmodFile(target, mode), dateFile(target, entry.Modified))
 }
 
 func mkdirAll(p string) error {
@@ -560,7 +577,7 @@ func extractTarEntry(archive io.Reader, head *tar.Header, work string, book entr
 		return usage("Cannot unpack the app archive: "+closeErr.Error(), "", "")
 	}
 	book.files[name] = true
-	return chmodFile(target, mode)
+	return errors.Join(chmodFile(target, mode), dateFile(target, head.ModTime))
 }
 
 // copyEarlier makes a hard link of the archive a copy of the file it names, which must be a regular file the archive wrote
@@ -595,7 +612,7 @@ func copyEarlier(book entryBook, work, name string, head *tar.Header, target str
 		return usage("Cannot unpack the app archive: "+closeErr.Error(), "", "")
 	}
 	book.files[name] = true
-	return chmodFile(target, mode)
+	return errors.Join(chmodFile(target, mode), dateFile(target, head.ModTime))
 }
 
 // makeLinks makes the archive's links once every file and folder is written. Each one is first resolved inside the

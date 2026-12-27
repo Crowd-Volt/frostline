@@ -1,0 +1,351 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 09:10:00 +0000
+Subject: [PATCH] fix(files): stat() and getattrlist() give the time a file was
+ born (D409)
+
+What: stat(), lstat(), fstat() and fstatat() fill st_birthtimespec, and getattrlist() gives the same time for ATTR_CMN_CRTIME.
+
+Why: the four calls never wrote the field, so a program read what its memory held before: often zero, 1 January 1970, or a random date.
+getattrlist() gave the time of the last change. Apps show the date (the build date of an app is the birth of its bundle), sort by it, and
+throw out what is old by it.
+
+XNU: vn_stat() gives the birth that the file system keeps (bsd/vfs/vfs_vnops.c). When the time of change is set to before it, HFS+ takes
+the birth back with it (hfs_vnop_setattr() in core/hfs_vnops.c of Apple's published hfs), which is why a copy that keeps its original's date
+is as old as the original. Linux's statx() has the birth and keeps it at the moment of the copy, so the earlier of the two times is the
+answer here.
+
+Known gaps: a birth that went back with a time of change comes forward again when the file is changed later; Linux has no place to keep
+it. ATTR_CMN_CRTIME is accepted by setattrlist() and not stored, as before. A file system that knows no birth gives the time of change, where
+macOS says 0: an app's own files always have one there.
+
+Evidence: guest probe file_birth, and the pull request.
+
+Origin: written for this tree.
+---
+ .../emulation/include/conversion/stat/common.h     |  9 ++++
+ .../bsd/helper/xattr/getattrlist_generic.c         |  8 +--
+ .../emulation/src/conversion/stat/common.c         | 60 ++++++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/stat/fstat.c          | 17 +++---
+ .../src/xnu_syscall/bsd/impl/stat/fstatat.c        | 16 +++---
+ .../src/xnu_syscall/bsd/impl/stat/lstat.c          | 32 +++---------
+ 6 files changed, 92 insertions(+), 50 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
+index 9e85cc8..213ea59 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/stat/common.h
+@@ -187,6 +187,15 @@ struct stat;
+ struct stat64;
+ #endif
+ 
++/* D409: what Linux's stat calls give, and the time a file was born, which they do not have. */
++struct linux_birth {
++	long long sec;
++	long long nsec;
++};
++/* statx(). An empty path with LINUX_AT_EMPTY_PATH asks about the descriptor. Answers a Linux error. */
++long linux_stat_and_birth(int fd, const char* path, int flags, struct linux_stat* lstat, struct linux_birth* birth);
++void stat_set_birth(const struct linux_birth* birth, struct stat* stat);
++
+ void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat);
+ #if defined(__aarch64__) || defined(__arm64__)
+ void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat* stat);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index e2afe23..a820705 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -89,6 +89,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 	char fullPath[4096];
+ 	__SIZE_TYPE__ fullPathLength = 0;
+ 	struct linux_stat st;
++	struct linux_birth birth;
+ 	__SIZE_TYPE__ spaceNeeded = 4; // 4 bytes for the length header
+ 
+ 	if (!alist)
+@@ -136,10 +137,9 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 	 * is ENOENT, not EINVAL merely because this compatibility layer implements
+ 	 * only a subset of getattrlist. */
+ #if HAS_PATH
+-	rv = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &st,
+-		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
++	rv = linux_stat_and_birth(vc.dfd, vc.path, (options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0, &st, &birth);
+ #else
+-	rv = LINUX_SYSCALL(__NR_fstat, fd, &st);
++	rv = linux_stat_and_birth(fd, "", 0x1000 /* AT_EMPTY_PATH */, &st, &birth);
+ #endif
+ 	if (rv < 0)
+ 		return rv;
+@@ -344,7 +344,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			case 0x20: case 0x40: { uint32_t f[2] = {(uint32_t)st.st_ino, 0}; memcpy(next, f, 8); break; }
+ 			case 0x80: { uint32_t f[2] = {(uint32_t)pst.st_ino, 0}; memcpy(next, f, 8); break; }
+ 			case 0x100: PUT32(0); break;
+-			case 0x200: PUTTS(st.st_mtime, st.st_mtime_nsec); break;  /* no birth time in struct stat: modification time */
++			case 0x200: PUTTS(birth.sec, birth.nsec); break;  /* D409 */
+ 			case 0x400: PUTTS(st.st_mtime, st.st_mtime_nsec); break;
+ 			case 0x800: PUTTS(st.st_ctime, st.st_ctime_nsec); break;
+ 			case 0x1000: PUTTS(st.st_atime, st.st_atime_nsec); break;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+index 5dc2995..1638753 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+@@ -7,10 +7,70 @@
+ // NOTE: in this case, platform-include/sys/stat.h is used
+ #include <sys/stat.h>
+ 
++#include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/stat/common.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getuid.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getgid.h>
+ 
++struct linux_statx_time { long long sec; unsigned int nsec; int pad; };
++struct linux_statx {
++	unsigned int mask, blksize;
++	unsigned long long attributes;
++	unsigned int nlink, uid, gid;
++	unsigned short mode, pad;
++	unsigned long long ino, size, blocks, attributes_mask;
++	struct linux_statx_time atime, btime, ctime, mtime;
++	unsigned int rdev_major, rdev_minor, dev_major, dev_minor;
++	unsigned long long spare[14];
++};
++_Static_assert(sizeof(struct linux_statx) == 256, "struct statx of the Linux ABI");
++
++/* a device number as Linux's stat calls write it */
++static unsigned long long device_number(unsigned int major, unsigned int minor)
++{
++	return (minor & 0xff) | (major << 8) | ((unsigned long long) (minor & ~0xffu) << 12);
++}
++
++/* D409: a file whose time of change is set to before its birth is born then, as on HFS+ (hfs_vnop_setattr()): Linux keeps the
++ * hour in which the copy was made. A file system that knows no birth gives the time of change. */
++long linux_stat_and_birth(int fd, const char* path, int flags, struct linux_stat* lstat, struct linux_birth* birth)
++{
++	struct linux_statx x;
++	if (fd < 0 && !path[0])
++		return -9 /* EBADF: a descriptor is asked about, and -100 is Linux's word for the working folder */;
++	long ret = LINUX_SYSCALL(__NR_statx, fd, path, flags | 0x800 /* AT_NO_AUTOMOUNT, as in every stat call */, 0xfff /* STATX_BASIC_STATS | STATX_BTIME */, &x);
++	if (ret < 0)
++		return ret;
++	lstat->st_dev = device_number(x.dev_major, x.dev_minor);
++	lstat->st_ino = x.ino;
++	lstat->st_mode = x.mode;
++	lstat->st_nlink = x.nlink;
++	lstat->st_uid = x.uid;
++	lstat->st_gid = x.gid;
++	lstat->st_rdev = device_number(x.rdev_major, x.rdev_minor);
++	lstat->st_size = x.size;
++	lstat->st_blksize = x.blksize;
++	lstat->st_blocks = x.blocks;
++	lstat->st_atime = x.atime.sec;
++	lstat->st_atime_nsec = x.atime.nsec;
++	lstat->st_mtime = x.mtime.sec;
++	lstat->st_mtime_nsec = x.mtime.nsec;
++	lstat->st_ctime = x.ctime.sec;
++	lstat->st_ctime_nsec = x.ctime.nsec;
++	const struct linux_statx_time* born = (x.mask & 0x800 /* STATX_BTIME */) && (x.btime.sec < x.mtime.sec
++		|| (x.btime.sec == x.mtime.sec && x.btime.nsec <= x.mtime.nsec)) ? &x.btime : &x.mtime;
++	birth->sec = born->sec;
++	birth->nsec = born->nsec;
++	return 0;
++}
++
++void stat_set_birth(const struct linux_birth* birth, struct stat* stat)
++{
++	stat->st_birthtimespec.tv_sec = birth->sec;
++	stat->st_birthtimespec.tv_nsec = birth->nsec;
++}
++
+ void stat_linux_to_bsd(const struct linux_stat* lstat, struct stat* stat)
+ {
+ 	stat->st_dev = lstat->st_dev;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstat.c
+index 132f7c2..6105317 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstat.c
+@@ -1,5 +1,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
+ 
++#include <darling/emulation/conversion/common_at.h>
+ #include <darling/emulation/conversion/stat/common.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+@@ -9,17 +10,15 @@ long sys_fstat(int fd, struct stat* stat)
+ {
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 
+-#ifdef __NR_fstat64
+-	ret = LINUX_SYSCALL(__NR_fstat64, fd, &lstat);
+-#else
+-	ret = LINUX_SYSCALL(__NR_fstat, fd, &lstat);
+-#endif
++	ret = linux_stat_and_birth(fd, "", LINUX_AT_EMPTY_PATH, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
+@@ -28,17 +27,15 @@ long sys_fstat64(int fd, struct stat64* stat)
+ {
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 
+-#ifdef __NR_fstat64
+-	ret = LINUX_SYSCALL(__NR_fstat64, fd, &lstat);
+-#else
+-	ret = LINUX_SYSCALL(__NR_fstat, fd, &lstat);
+-#endif
++	ret = linux_stat_and_birth(fd, "", LINUX_AT_EMPTY_PATH, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd64(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+index 0ecc44a..0cbef49 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+@@ -39,6 +39,7 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
+ 
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 	int linux_flags;
+ 
+ 	if (!path)
+@@ -57,16 +58,13 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
+ 	if (linux_flags == LINUX_AT_INVALID)
+ 		return -EINVAL;
+ 
+-#ifdef __NR_newfstatat
+-	ret = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &lstat, linux_flags);
+-#else
+-	ret = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &lstat, linux_flags);
+-#endif
++	ret = linux_stat_and_birth(vc.dfd, vc.path, linux_flags, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
+@@ -87,6 +85,7 @@ long sys_fstatat64(int fd, const char* path, struct stat64* stat, int flag)
+ 
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 	int linux_flags;
+ 
+ 	if (!path)
+@@ -105,16 +104,13 @@ long sys_fstatat64(int fd, const char* path, struct stat64* stat, int flag)
+ 	if (linux_flags == LINUX_AT_INVALID)
+ 		return -EINVAL;
+ 
+-#ifdef __NR_newfstatat
+-	ret = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &lstat, linux_flags);
+-#else
+-	ret = LINUX_SYSCALL(__NR_fstatat64, vc.dfd, vc.path, &lstat, linux_flags);
+-#endif
++	ret = linux_stat_and_birth(vc.dfd, vc.path, linux_flags, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd64(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
+index 885ddb0..9279768 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
+@@ -10,14 +10,11 @@
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
+-// Frostline: on arm64 Linux there is no lstat/lstat64 syscall, so the newfstatat branch below
+-// is the one compiled. It used to store the result in an unused local, so every error was
+-// dropped: lstat() of a missing path returned 0 with an uninitialised stat (NSFileManager
+-// move then always failed with NSFileWriteFileExistsError/EEXIST).
+ long sys_lstat(const char* path, struct stat* stat)
+ {
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 	struct vchroot_expand_args vc;
+ 
+ 	if (!path)
+@@ -32,22 +29,13 @@ long sys_lstat(const char* path, struct stat* stat)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	#if defined(__NR_lstat64)
+-		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
+-	#elif defined(__NR_lstat)
+-		ret = LINUX_SYSCALL(__NR_lstat, vc.path, &lstat);
+-	#else
+-		#if defined(__NR_newfstatat)
+-			ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+-		#else
+-			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+-		#endif
+-	#endif
++	ret = linux_stat_and_birth(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
+@@ -56,6 +44,7 @@ long sys_lstat64(const char* path, struct stat64* stat)
+ {
+ 	int ret;
+ 	struct linux_stat lstat;
++	struct linux_birth birth;
+ 	struct vchroot_expand_args vc;
+ 
+ 	vc.flags = 0;
+@@ -67,22 +56,13 @@ long sys_lstat64(const char* path, struct stat64* stat)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	#if defined(__NR_lstat64)
+-		ret = LINUX_SYSCALL(__NR_lstat64, vc.path, &lstat);
+-	#elif defined(__NR_lstat)
+-		ret = LINUX_SYSCALL(__NR_lstat, vc.path, &lstat);
+-	#else
+-		#if defined(__NR_newfstatat)
+-			ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+-		#else
+-			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+-		#endif
+-	#endif
++	ret = linux_stat_and_birth(LINUX_AT_FDCWD, vc.path, LINUX_AT_SYMLINK_NOFOLLOW, &lstat, &birth);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	stat_linux_to_bsd64(&lstat, stat);
++	stat_set_birth(&birth, stat);
+ 
+ 	return 0;
+ }
