@@ -89,7 +89,7 @@ private one.
 
 ## Build on macOS, test on Linux
 
-Only Xcode builds iOS apps, so most repositories build on a `macos-26` runner and hand the build to the Linux job.
+Most apps need Xcode to be built, so most repositories build on a `macos-26` runner and hand the build to the Linux job.
 [ios-tests.yml](../canon/ci/examples/ios-on-linux/ios-tests.yml) is a complete workflow that does this: it builds
 with `xcodebuild build-for-testing`, passes the build (encrypted in a public repository), and runs your XCUITests,
 your Maestro flows, and a scripted agent drive on Linux. A sample app comes with it to try first.
