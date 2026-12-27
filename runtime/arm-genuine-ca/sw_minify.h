@@ -79,8 +79,17 @@ static inline void cvmin_average(const uint32_t *taps, unsigned n, uint32_t coun
     for (; x < count; x++) out[x] = cvmin_pixel(taps, n, x);
 }
 
-/* CA::OGL::SW::SamplerData: s, ds, t, dt in 16.16 texels */
-enum { CVMIN_S = 0x34, CVMIN_DS = 0x38, CVMIN_T = 0x3c, CVMIN_DT = 0x40 };
+/* CA::OGL::SW::SamplerData: the unit's coordinate function (a byte), then s, ds, t, dt in 16.16 texels */
+enum { CVMIN_COORD = 0x30, CVMIN_S = 0x34, CVMIN_DS = 0x38, CVMIN_T = 0x3c, CVMIN_DT = 0x40 };
+/* Radial and conic gradients. Their colours lie in a strip one texel high, and (s, t) is no place in it: it is the pixel's place in the
+ * gradient's own space (the centre is 0, 0), from which the sampler takes the texel by the length (coordinate function 1) or the angle (2)
+ * (READ, iOS 26.5: image_sampler<..., true, true, true, true>). s counts in the strip's hundreds of texels and t in its single one, so a
+ * step along the span always looks minified, and taps down the pixel, laid out by ds, landed one or two radii above and below it: a radial
+ * gradient of any view was two faint blobs at its upper and lower edge, an angular one two flat halves (LOOKED AT; CoreGraphics' own drawing
+ * beside it is right). Such a span is the genuine function's: one sample at the pixel's centre, as Apple's shader takes it.
+ * An axial gradient (0) and the wrapped and clamped pictures (3, 5) have real texel coordinates and stay filtered. */
+enum { CVMIN_COORD_RADIAL = 1, CVMIN_COORD_CONIC = 2 };
+static inline int cvmin_computed(const unsigned char *d) { return d[CVMIN_COORD] == CVMIN_COORD_RADIAL || d[CVMIN_COORD] == CVMIN_COORD_CONIC; }
 
 /* taps per axis for a span that steps (ds, dt) texels per pixel: the step's length rounded, at most 4; under 2 (below
  * 1.5 texels) the genuine sampler runs */
@@ -95,7 +104,7 @@ static inline void cvmin_span(const cvmin_fn *row, unsigned idx, void *data, uin
     int32_t ds, dt = 0;
     memcpy(&ds, d + CVMIN_DS, 4);
     if (idx & 5) memcpy(&dt, d + CVMIN_DT, 4);   /* affine or tiled: t steps along the span */
-    unsigned k = cvmin_taps(ds, dt);
+    unsigned k = cvmin_computed(d) ? 1 : cvmin_taps(ds, dt);
     if (k < 2) { row[idx](data, n, out, extra); return; }
     cvmin_fn nearest = row[(idx & 7u) | 2u];   /* not linear, clamped: a tap past the edge repeats the edge texel */
     uint32_t s0, t0, taps[CVMIN_TAPS * CVMIN_CHUNK];
