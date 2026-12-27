@@ -25,6 +25,8 @@
   "net calls",
   "net fake",
   "net clear",
+  "net record",
+  "net replay",
   "net probe",
   "net status",
   "net forward",
@@ -407,6 +409,8 @@
   "net-clear": "net clear",
   "net-fake": "net fake",
   "net-probe": "net probe",
+  "net-record": "net record",
+  "net-replay": "net replay",
   "record": "record",
   "relaunch": "relaunch",
   "report": "report",
@@ -1190,6 +1194,39 @@
    "scope": [
     "drive"
    ]
+  },
+  "net-record": {
+   "cli": [
+    "net",
+    "record"
+   ],
+   "flags": {
+    "--include-errors": "F",
+    "--include-mutations": "F",
+    "--match": "W",
+    "--url": "T"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PO"
+   ],
+   "scope": "drive"
+  },
+  "net-replay": {
+   "cli": [
+    "net",
+    "replay"
+   ],
+   "flags": {
+    "--keep": "F",
+    "--match": "W",
+    "--strict": "F"
+   },
+   "min_pos": 1,
+   "pos": [
+    "PI"
+   ],
+   "scope": "drive"
   },
   "record": {
    "cli": [

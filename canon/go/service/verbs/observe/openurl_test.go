@@ -358,8 +358,9 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, session *p
 type netRig struct {
 	ctx       context.Context // the call's context (nil: the test's)
 	stdin     io.Reader
-	claims    ports.AppClaims // the installed apps' recorded universal-link domains (nil: none kept)
-	input     *os.File        // the file the front sent with the call (an in-file argument)
+	claims    ports.AppClaims                     // the installed apps' recorded universal-link domains (nil: none kept)
+	input     *os.File                            // the file the front sent with the call (an in-file argument)
+	artifact  func(wire.Artifact, *os.File) error // captures out-file artifacts in tests
 	first     *fakeDevice
 	waiting   fakeWaiting // the fakes that wait for a start (made by newRig)
 	second    *fakeDevice
@@ -418,7 +419,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 	}
 	var out, errs bytes.Buffer
 	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: output,
-		Commit: func() error { return nil }, Device: "d1", Stdin: r.stdin}
+		Commit: func() error { return nil }, Artifact: r.artifact, Device: "d1", Stdin: r.stdin}
 	if r.input != nil {
 		call.InputFile, call.InputKind = r.input, wire.FDInFile
 	}

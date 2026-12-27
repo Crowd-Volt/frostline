@@ -63,8 +63,8 @@ func TestCapabilityGatedMethods(t *testing.T) {
 	has := func(s *Surface, path string) bool {
 		return slices.ContainsFunc(s.Entries(), func(e Entry) bool { return e.Path == path })
 	}
-	if has(plain, "d.net.record") || has(tape, "d.net.record") || has(plain, "d.net.replay") {
-		t.Fatal("the network tape has no methods: net record and replay are deleted")
+	if !has(plain, "d.net.record") || !has(tape, "d.net.record") || !has(plain, "d.net.replay") {
+		t.Fatal("zero-proxy net.record and net.replay should be available without capability gating")
 	}
 	if !has(plain, "d.tap") || !has(plain, "d.look") {
 		t.Fatal("core methods missing")
@@ -95,7 +95,7 @@ func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
 				core = append(core, Brief(entry.Signature, briefMembers))
 			}
 		}
-		want := []string{"d.frame (5)", "d.net (5)", "d.state (6)", "d.device (25)", "d.test (2)", "d.artifacts (2)", "d.app (2)", "d.run (2)"}
+		want := []string{"d.frame (5)", "d.net (7)", "d.state (6)", "d.device (25)", "d.test (2)", "d.artifacts (2)", "d.app (2)", "d.run (2)"}
 		description := strings.Join(lines, "\n")
 		switch {
 		case !slices.Equal(signatures, core):
@@ -104,8 +104,8 @@ func TestExecuteDescriptionListsTheCoreAndTheNamespaces(t *testing.T) {
 			t.Errorf("caps %v: namespaces %q", caps, namespaces)
 		case !slices.Contains(lines, surface.catalog.text("saved_check_lifecycle")) || !slices.Contains(lines, surface.catalog.text("several_devices")):
 			t.Errorf("caps %v: a catalog line is missing", caps)
-		case strings.Contains(description, "d.net.record") || len(description) >= 3500:
-			t.Errorf("caps %v: %d bytes or a deleted method", caps, len(description))
+		case len(description) >= 3500:
+			t.Errorf("caps %v: %d bytes (limit 3500)", caps, len(description))
 		}
 	}
 }

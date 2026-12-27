@@ -103,6 +103,8 @@ interface FrostlineNetFaked { id: number; for: string; gives: string; met: numbe
 interface FrostlineNetCalls extends FrostlineResult { calls: FrostlineNetCall[]; total: number; record: string; call?: FrostlineNetCall; hidden?: string[]; fakes?: FrostlineNetFaked[]; unmet?: string[]; not_seen?: string[]; next?: string; hint?: string }
 interface FrostlineNetFake extends FrostlineResult { id: number; for: string; gives: string; in_force: string; note?: string; next?: string; hint?: string }
 interface FrostlineNetCleared extends FrostlineResult { cleared: FrostlineNetFaked[]; left: number; unmet?: string[] }
+interface FrostlineNetRecord extends FrostlineResult { out: string; format: string; recorded: number; bytes: number; match: "exact" | "path"; skipped?: number; deduplicated?: number; not_seen?: string[]; next?: string; hint?: string }
+interface FrostlineNetReplay extends FrostlineResult { loaded: number; strict: boolean; match: "exact" | "path"; cleared?: number; in_force: string; next?: string; hint?: string }
 interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: "on" | "off"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
@@ -151,6 +153,10 @@ type NetCallsOptions = { id?: string | number; url?: string | RegExp; failed?: b
 type NetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
 type NetFakeOptions = { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
 type NetClearOptions = { id?: string | number };
+type NetRecordArguments = { out: string; url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean };
+type NetRecordOptions = { url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean };
+type NetReplayArguments = { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean };
+type NetReplayOptions = { strict?: boolean; match?: "exact" | "path"; keep?: boolean };
 type NetProbeArguments = { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type NetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type StateClearArguments = { app: string; keepKeychain?: boolean };
@@ -214,6 +220,10 @@ type GroupNetCallsOptions = { id?: string | number; url?: string | RegExp; faile
 type GroupNetFakeArguments = { url?: string | RegExp; method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
 type GroupNetFakeOptions = { method?: string; status?: number; json?: unknown; body?: string; file?: string; headers?: { [name: string]: string }; delay?: number; fail?: NetFailure; times?: number };
 type GroupNetClearOptions = { id?: string | number };
+type GroupNetRecordArguments = { out: string; url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean };
+type GroupNetRecordOptions = { url?: string; match?: "exact" | "path"; include_mutations?: boolean; include_errors?: boolean };
+type GroupNetReplayArguments = { file: string; strict?: boolean; match?: "exact" | "path"; keep?: boolean };
+type GroupNetReplayOptions = { strict?: boolean; match?: "exact" | "path"; keep?: boolean };
 type GroupNetProbeArguments = { url: string; timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type GroupNetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contains?: string };
 type GroupStateClearArguments = { app: string; keepKeychain?: boolean };
@@ -298,6 +308,8 @@ interface FrostlineNetNamespace {
   calls(options?: NetCallsOptions): FrostlineNetCalls;
   fake(url: NetFakeArguments | string | RegExp, options?: NetFakeOptions): FrostlineNetFake;
   clear(options?: NetClearOptions): FrostlineNetCleared;
+  record(out: NetRecordArguments | string, options?: NetRecordOptions): FrostlineNetRecord;
+  replay(file: NetReplayArguments | string, options?: NetReplayOptions): FrostlineNetReplay;
   probe(url: NetProbeArguments | string, options?: NetProbeOptions): FrostlineProbe;
   status(options?: Record<string, never>): FrostlineNetStatus;
 }
@@ -392,6 +404,8 @@ interface FrostlineNetGroup {
   calls(options?: GroupNetCallsOptions): FrostlineGroupResult<FrostlineNetCalls>;
   fake(url: GroupNetFakeArguments | string | RegExp, options?: GroupNetFakeOptions): FrostlineGroupResult<FrostlineNetFake>;
   clear(options?: GroupNetClearOptions): FrostlineGroupResult<FrostlineNetCleared>;
+  record(out: GroupNetRecordArguments | string, options?: GroupNetRecordOptions): FrostlineGroupResult<FrostlineNetRecord>;
+  replay(file: GroupNetReplayArguments | string, options?: GroupNetReplayOptions): FrostlineGroupResult<FrostlineNetReplay>;
   probe(url: GroupNetProbeArguments | string, options?: GroupNetProbeOptions): FrostlineGroupResult<FrostlineProbe>;
   status(options?: Record<string, never>): FrostlineGroupResult<FrostlineNetStatus>;
 }

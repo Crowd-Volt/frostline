@@ -226,6 +226,9 @@ func (b *Broker) genericCall(ctx context.Context, s *step, raw map[string]any) (
 	if left, isInt := runjson.Int(reply["left"]); name == "net-clear" && isInt && left == 0 {
 		b.noteFake(b.deviceOf(s.c), false)
 	}
+	if name == "net-replay" && runjson.Truthy(reply["ok"]) {
+		b.noteFake(b.deviceOf(s.c), true)
+	}
 	return merged(runverbs.ProjectVerb(name, reply), kept), nil
 }
 

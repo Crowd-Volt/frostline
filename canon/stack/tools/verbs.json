@@ -407,6 +407,8 @@
     "interface FrostlineNetCalls extends FrostlineResult { calls: FrostlineNetCall[]; total: number; record: string; call?: FrostlineNetCall; hidden?: string[]; fakes?: FrostlineNetFaked[]; unmet?: string[]; not_seen?: string[]; next?: string; hint?: string }",
     "interface FrostlineNetFake extends FrostlineResult { id: number; for: string; gives: string; in_force: string; note?: string; next?: string; hint?: string }",
     "interface FrostlineNetCleared extends FrostlineResult { cleared: FrostlineNetFaked[]; left: number; unmet?: string[] }",
+    "interface FrostlineNetRecord extends FrostlineResult { out: string; format: string; recorded: number; bytes: number; match: \"exact\" | \"path\"; skipped?: number; deduplicated?: number; not_seen?: string[]; next?: string; hint?: string }",
+    "interface FrostlineNetReplay extends FrostlineResult { loaded: number; strict: boolean; match: \"exact\" | \"path\"; cleared?: number; in_force: string; next?: string; hint?: string }",
     "interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: \"on\" | \"off\"; picture?: number[]; code: boolean; code_drawn: boolean; app: { streams: number; discoveries: number; delivered: number; with_code: number; photos: number } }",
     "interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: \"on\" | \"off\" | \"none\"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }",
     "interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }",
@@ -6412,6 +6414,353 @@
     }
    },
    "guesses": []
+  },
+  "net record": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["net record", "free"],
+   "skill": false,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help net.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "out",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "cassette file to write (or - for stdout)",
+     "metavar": "OUT",
+     "const": null,
+     "io_kind": "out-file",
+     "reach": "none"
+    },
+    {
+     "name": "url",
+     "flags": ["--url"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "only record calls whose URL matches this pattern (as net fake reads it)",
+     "metavar": "PART",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "match",
+     "flags": ["--match"],
+     "action": "store",
+     "type": "str",
+     "choices": ["exact", "path"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "URL matching mode stored in the cassette: exact (default) or path (ignore query string)",
+     "metavar": "MODE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "include_mutations",
+     "flags": ["--include-mutations"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "also record POST, PUT, PATCH and DELETE responses (skipped by default)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "include_errors",
+     "flags": ["--include-errors"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "also record HTTP 4xx/5xx responses (skipped by default)",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline net record",
+    "description": null,
+    "epilog": "examples:\n  frostline net record snapshot.json\n  frostline net record snapshot.json --url api.example.test --match path\nCaptures read-only HTTP responses (GET/HEAD/OPTIONS, status 100-399) with sensitive and transport headers stripped into a portable cassette file for frostline net replay.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2, 3, 4, 5, 6]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "net.record",
+    "examples": ["d.net.record(\"snapshot.json\")", "d.net.record(\"snapshot.json\", {url: \"api.example.test\", match: \"path\"})"],
+    "fanout": true,
+    "doc": "Save the running app's captured HTTP responses into a portable deterministic cassette file (frostline.cassette/1) for d.net.replay. By default records read-only calls (GET/HEAD/OPTIONS, status 100-399), strips auth/cookie/transport headers, and keeps the latest response per URL.",
+    "keywords": "network record cassette snapshot har fixture capture deterministic replay vcr",
+    "args": {
+     "out": "string",
+     "url?": "string",
+     "match?": ["\"exact\"", "\"path\""],
+     "include_mutations?": "boolean",
+     "include_errors?": "boolean"
+    },
+    "reply": "FrostlineNetRecord",
+    "optional": false,
+    "route": "net-record",
+    "positionals": ["out"],
+    "options": {"url": "url", "match": "match", "include_mutations": "include-mutations", "include_errors": "include-errors"},
+    "overloads": [
+     "out: string, options?: { url?: string; match?: \"exact\" | \"path\"; include_mutations?: boolean; include_errors?: boolean }"
+    ]
+   },
+   "routes": {
+    "net-record": {
+     "cli": ["net", "record"],
+     "scope": "drive",
+     "pos": ["PO"],
+     "flags": {"--url": "T", "--match": "W", "--include-mutations": "F", "--include-errors": "F"},
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["cassette", "recordnetwork", "snapshot", "vcr"],
+     "call": "d.net.record(\"snapshot.json\")"
+    }
+   ]
+  },
+  "net replay": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "python",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": false,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["net replay", "free"],
+   "skill": false,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help net.",
+   "core_route": null,
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "file",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "cassette file written by frostline net record",
+     "metavar": "FILE",
+     "const": null,
+     "io_kind": "in-file",
+     "reach": "none"
+    },
+    {
+     "name": "strict",
+     "flags": ["--strict"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "fail any request not in the cassette with offline instead of reaching the live network",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "match",
+     "flags": ["--match"],
+     "action": "store",
+     "type": "str",
+     "choices": ["exact", "path"],
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "override the cassette's URL matching mode (exact or path)",
+     "metavar": "MODE",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "keep",
+     "flags": ["--keep"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "keep existing net fake rules instead of replacing them",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline net replay",
+    "description": null,
+    "epilog": "examples:\n  frostline net replay snapshot.json --strict\n  frostline net replay snapshot.json --match path\nLoads every recorded response into the device's fake book (persisted across relaunch). With --strict, unmatched requests fail offline instead of hitting live servers.",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {
+      "title": "positional arguments",
+      "description": null,
+      "members": [1]
+     },
+     {
+      "title": "options",
+      "description": null,
+      "members": [0, 2, 3, 4, 5]
+     }
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "net.replay",
+    "examples": ["d.net.replay(\"snapshot.json\", {strict: true})"],
+    "fanout": true,
+    "doc": "Load a cassette file from d.net.record into the device so every recorded HTTP response replays deterministically across relaunches. With strict: true, unmatched requests fail offline instead of reaching live servers.",
+    "keywords": "network replay cassette snapshot fixture deterministic mock offline vcr",
+    "args": {
+     "file": "string",
+     "strict?": "boolean",
+     "match?": ["\"exact\"", "\"path\""],
+     "keep?": "boolean"
+    },
+    "reply": "FrostlineNetReplay",
+    "optional": false,
+    "route": "net-replay",
+    "positionals": ["file"],
+    "options": {"strict": "strict", "match": "match", "keep": "keep"},
+    "overloads": [
+     "file: string, options?: { strict?: boolean; match?: \"exact\" | \"path\"; keep?: boolean }"
+    ]
+   },
+   "routes": {
+    "net-replay": {
+     "cli": ["net", "replay"],
+     "scope": "drive",
+     "pos": ["PI"],
+     "flags": {"--strict": "F", "--match": "W", "--keep": "F"},
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["replaynetwork", "loadcassette", "deterministicsnapshot"],
+     "call": "d.net.replay(\"snapshot.json\", {strict: true})"
+    }
+   ]
   },
   "net probe": {
    "exposure": "namespace",
@@ -13571,7 +13920,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["calls", "fake", "clear", "probe", "status", "forward"],
+     "choices": ["calls", "fake", "clear", "record", "replay", "probe", "status", "forward"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -13582,6 +13931,8 @@
       {"name": "calls", "help": "the HTTP calls the app made: address, status, time, size, and one in full", "metavar": "calls"},
       {"name": "fake", "help": "answer the app in its server's place: an error, an empty list, no internet, a slow answer", "metavar": "fake"},
       {"name": "clear", "help": "take the fakes back", "metavar": "clear"},
+      {"name": "record", "help": "save captured HTTP responses to a deterministic cassette file for net replay", "metavar": "record"},
+      {"name": "replay", "help": "load a recorded cassette into the device to replay responses deterministically", "metavar": "replay"},
       {"name": "probe", "help": "make a read-only HTTP(S) request inside the app", "metavar": "probe"},
       {
        "name": "status",

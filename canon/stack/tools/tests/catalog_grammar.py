@@ -42,6 +42,8 @@ IO_KINDS = {
     "device media": {"files": "in-file"},
     "device camera": {"image": "in-file"},
     "net fake": {"file": "in-file"},
+    "net record": {"out": "out-file"},
+    "net replay": {"file": "in-file"},
     "device trust": {"certificate": "in-file"},
     "device untrust": {"certificate": "in-file"},
     "up": {"target": "app-or-path", "app": "app-or-path", "secrets": "env-file"},
@@ -237,6 +239,19 @@ REACHES = {
         "fake_json": "none",
     },
     "net clear": {"id": "none"},
+    "net record": {
+        "out": "none",
+        "url": "none",
+        "match": "none",
+        "include_mutations": "none",
+        "include_errors": "none",
+    },
+    "net replay": {
+        "file": "none",
+        "strict": "none",
+        "match": "none",
+        "keep": "none",
+    },
     "record": {
         "element": "none",
         "out": "none",

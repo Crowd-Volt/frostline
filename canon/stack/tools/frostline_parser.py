@@ -211,6 +211,14 @@ def build_parser(
                 "answer the app in its server's place: an error, an empty list, no internet, a slow answer",
             ),
             ("net clear", "take the fakes back"),
+            (
+                "net record",
+                "save captured HTTP responses to a deterministic cassette file for net replay",
+            ),
+            (
+                "net replay",
+                "load a recorded cassette into the device to replay responses deterministically",
+            ),
         ):
             CU.catalog_parser(nets, name, line)
         probe = nets.add_parser(

@@ -593,8 +593,15 @@ func netHuman(verb string, reply *object) string {
 			BodyNote    string            `json:"body_note"`
 			netRow
 		} `json:"call"`
-		ID    int `json:"id"`
-		Total int `json:"total"`
+		ID       int    `json:"id"`
+		Total    int    `json:"total"`
+		Out      string `json:"out"`
+		Recorded int    `json:"recorded"`
+		Skipped  int    `json:"skipped"`
+		Bytes    int    `json:"bytes"`
+		Loaded   int    `json:"loaded"`
+		Match    string `json:"match"`
+		Strict   bool   `json:"strict"`
 	}
 	_ = json.Unmarshal(encode(reply), &a)
 	lines := []string{}
@@ -609,6 +616,18 @@ func netHuman(verb string, reply *object) string {
 		if a.Note != "" {
 			lines = append(lines, a.Note)
 		}
+	case verb == "net record":
+		line := fmt.Sprintf("✓ recorded %d call(s) (%d bytes, match=%s) to %s", a.Recorded, a.Bytes, a.Match, a.Out)
+		if a.Skipped > 0 {
+			line += fmt.Sprintf(" (%d skipped)", a.Skipped)
+		}
+		lines = append(lines, line)
+	case verb == "net replay":
+		mode := "passthrough"
+		if a.Strict {
+			mode = "strict offline"
+		}
+		lines = append(lines, fmt.Sprintf("✓ replaying %d call(s) (%s, match=%s), %s", a.Loaded, mode, a.Match, a.InForce))
 	case verb == "net clear":
 		if len(a.Cleared) == 0 {
 			lines = append(lines, "✓ no fake to clear")
