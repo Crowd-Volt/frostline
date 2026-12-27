@@ -20,6 +20,8 @@ from typing import Any, Never, TextIO, cast
 
 import frostline_errors as ERR
 import frostline_runs as FRU
+import frostline_sessions as SS
+from frostline_appstage import content_signature
 
 from . import app_only, up_effects
 from .host import Host
@@ -480,11 +482,60 @@ def _taken(req: Path) -> bool:
     return False
 
 
+def build_names(staged: dict) -> dict[str, Any]:
+    """what a session's record says of the build it runs, from the receipt of the STAGED one (_relaunch_stage)"""
+    receipt = staged["receipt"]
+    kept = ("bundle_id", "executable", "app_name", "embedded_js_bundle")
+    return {
+        "source": receipt["app"],
+        "dir": staged["dir"],
+        "receipt_sha256": staged["receipt_sha256"],
+        "signature": content_signature(receipt),
+        "version": receipt.get("version"),
+        **{key: receipt[key] for key in kept},
+    }
+
+
+def _left_in_the_folder(app: dict, build: dict[str, str] | str) -> dict | None:
+    """the names of BUILD, which lies in the folder of the session's APP, when the record names another: a `relaunch --app` that was
+    stopped before the runner took its request put it there, and any relaunch after that starts it"""
+    if isinstance(build, str) or build["receipt"] == app.get("receipt_sha256"):
+        return None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        receipt = json.loads((Path(app["dir"]) / "receipt.json").read_bytes())
+        there = {"dir": app["dir"], "receipt_sha256": build["receipt"]}
+        return build_names({"receipt": receipt, **there})
+    return None
+
+
+def _begun_by(cur: dict) -> dict[str, Any]:
+    """what the session record CUR says of the command that began its relaunch (relaunch_by). Empty when that was one of an older
+    version: it names nobody, and what stands there is of a relaunch before it"""
+    by = cur.get("relaunch_by") or {}
+    return by if by.get("t0") == cur.get("relaunch_t0") else {}
+
+
+def relaunch_names(cur: dict) -> dict[str, Any]:
+    """the fields of the session record CUR that name the build its relaunch asked for (relaunch_by), for the write that says the
+    new app is up. Empty for a relaunch of the app as it was"""
+    by = _begun_by(cur)
+    if not by.get("app"):
+        return {}
+    return {
+        "app": {**(cur.get("app") or {}), **by["app"]},
+        "up_decisions": cur.get("up_decisions") or by.get("up_decisions"),
+    }
+
+
 def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
     """The record this relaunch marked `relaunching` and did not finish (REVIEW-1586 B1/B2):
     - its request withdrawn, or never written: `ready`, or `failed` when the supervisor is gone;
     - its request taken by the runner: `ready` with the new generation only when a new app process is alive; else it stays
-      `relaunching` with `relaunch_abandoned`, which the readers report with `next: frostline relaunch` (or `down`).
+      `relaunching` with `relaunch_abandoned`, which the readers report with `next: frostline relaunch` (or `down`), until the
+      supervisor sees the app that the runner started after all (relaunch_left).
+    `ready` names the app that the new one replaced, as a finished relaunch does (_record_dead_app, and the list of devices).
+    Without that the supervisor wrote the old one's end into the record a moment later, and the list said app-exited for as long
+    as the new app ran (MEASURED: 2 of 2 relaunches that were stopped 0.8 s after they began).
     Written only over this call's own record (state and relaunch_t0 unchanged since it wrote them)."""
     if run.t0 is None:
         return None
@@ -504,12 +555,27 @@ def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
         return "ready" if alive else "failed"
     new = host.app_pid(run.s)
     if new not in (None, run.old):
-        fields = {"state": "ready"}
-        now = fields["generation"] = host._generation(run.fr)
+        now = host._generation(run.fr)
         kept = run.app_only and now == run.gen
         for name in ("text", "context") if kept else RELAUNCH_COUNTERS:
             with contextlib.suppress(OSError):
                 host.counter_path(run.s, name).unlink()
+        row = {
+            "generation": now,
+            "t0": run.t0,
+            "from_pid": run.old,
+            "pid": new,
+            "cut_short": True,  # nobody waited for its first picture
+        }
+        fields = {
+            "state": "ready",
+            "generation": now,
+            # the new app's, or none yet (the next input looks for it): input sent to the old one's says ok and is lost
+            "context": host.context_id(run.fr),
+            "relaunches": [*cur.get("relaunches", []), row][-20:],
+            "relaunch_abandoned": None,
+            **relaunch_names(cur),
+        }
         host.write_session(dict(cur, **fields), fields=tuple(fields), expect=expect)
         return "ready"
     abandoned = {
@@ -523,6 +589,44 @@ def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
         expect=expect,
     )
     return "abandoned"
+
+
+def _request_of(host: Host, s: dict, t0: float) -> tuple[Path | None, dict]:
+    """the request that the relaunch begun at T0 wrote for the runner, by its first name, and what it asks for; None when it
+    wrote none"""
+    with contextlib.suppress(OSError, host.Fail):
+        fd, folder = host.control_dir(Path(s["app_run"]))
+        os.close(fd)
+        for at in folder.glob("frostline-relaunch-*"):
+            with contextlib.suppress(OSError, ValueError):
+                body = json.loads(at.read_text())
+                if body.get("t") == t0:
+                    return at.with_suffix(".req"), body
+    return None, {}
+
+
+def relaunch_left(host: Host, cur: dict) -> bool:
+    """The supervisor's part of a relaunch whose command is gone (its worker asks, relaunchCheck in resident-worker/supervise.go,
+    while the record CUR says `relaunching`). The runner carries out the request that it took all the same, and a command that
+    was killed outright settled nothing: both are settled here, by the command's own rule. False: ask again, for the command
+    still runs, or the runner has not brought the new app up yet."""
+    if cur.get("state") != "relaunching":
+        return True
+    t0, by = cur["relaunch_t0"], _begun_by(cur)
+    marked = (cur.get("relaunch_abandoned") or {}).get("t0") == t0
+    if not marked and (not by.get("ino") or SS.runs(by.get("pid"), by.get("ino"))):
+        return False  # nobody is named: an older version's command, which may still run
+    run = _RelaunchRun(s=cur, fr=host.frames(cur))
+    run.req, body = _request_of(host, cur, t0)
+    run.t0, run.old = t0, body.get("from_pid")
+    run.app_only, run.gen = bool(body.get("app_only")), body.get("generation")
+    if marked:
+        run.taken = True  # that is what the mark says
+        if host.app_pid(cur) in (None, run.old):
+            return False
+    left = _settle_relaunch(host, run) == "abandoned"
+    _relaunch_over(host, Path(cur["app_run"]), run.fr)
+    return not left
 
 
 class _RelaunchStopped(BaseException):
@@ -724,8 +828,23 @@ def _relaunch(
         old,
         gen,
     )  # before the mark: a stop right after it still settles it
-    cur.update(state="relaunching", relaunch_t0=t0, relaunch_abandoned=None)
-    host.write_session(cur, fields=("state", "relaunch_t0", "relaunch_abandoned"))
+    mark = {
+        "state": "relaunching",
+        "relaunch_t0": t0,
+        "relaunch_abandoned": None,
+        # who works on it, and from which app: the supervisor finishes what a command leaves that is killed (relaunch_left)
+        "relaunch_by": {
+            "t0": t0,
+            "pid": os.getpid(),
+            "ino": SS.pidfs_inode(os.getpid()),
+            "from_pid": old,
+            # the build it starts, which the record names once it runs, whoever sees that first (relaunch_names)
+            "app": build_names(staged) if staged else _left_in_the_folder(now, build),
+            "up_decisions": staged and staged["up_decisions"],
+        },
+    }
+    cur.update(mark)
+    host.write_session(cur, fields=tuple(mark))
     # after the mark: from here on no other call turns the screen, freezes it, goes home or answers a prompt
     why = app_only.why_not(host, s, a, fr, old)
     if why is None and (staged or now.get("dir")):  # else nothing was ever staged here
@@ -1027,13 +1146,16 @@ def _relaunch(
         {key: phase[key] for key in ("ready_wait_ms", "ready_reason") if key in phase}
     )
     cur = host.read_session() or s
+    names = relaunch_names(cur)
     cur.update(
         state="ready",
         generation=host._generation(fr),
         context=ctx or cur.get("context"),
+        **names,
     )
     cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
-    _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
+    fields = ("state", "generation", "context", "relaunches", *names)
+    _record_relaunch(host, cur, fields, t0)
     services_are_from(build)
     host.counter_set(cur, "reload", home)
     if ctx:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -461,4 +462,67 @@ func TestAHookThatStaysIsNotRepairedOnEveryPass(t *testing.T) {
 		t.Error("a repair is not asked for again")
 	}
 	s.endSteps(time.Second)
+}
+
+// A relaunch whose command is gone leaves the record at `relaunching`, and the runner brings the new app up all the same. The
+// supervisor asks the runtime to settle it: once the command has ended without a word, and once the app that was missing is there.
+func TestARelaunchThatNobodyFinishesIsAskedFor(t *testing.T) {
+	gone := exec.Command("sleep", "30")
+	if err := gone.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pfd, err := pidfdOpen(gone.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ino, ok := pidfsInode(pfd)
+	_ = syscall.Close(pfd)
+	_ = gone.Process.Kill()
+	_ = gone.Wait()
+	if !ok {
+		t.Skip("this kernel cannot tell two processes of one number apart")
+	}
+	own, err := pidfdOpen(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = syscall.Close(own) }()
+	live, _ := pidfsInode(own)
+	sock := filepath.Join(shortDir(t), "core.sock")
+	core := startFakeCore(t, sock)
+	command := func(pid int, ino uint64) map[string]any {
+		return map[string]any{"t0": 1.5, "pid": pid, "ino": ino, "from_pid": 41}
+	}
+	before := command(gone.Process.Pid, ino)
+	before["t0"] = 0.5
+	mark := func(t0 float64) map[string]any { return map[string]any{"t0": t0} }
+	for name, c := range map[string]struct {
+		state   string
+		by      map[string]any // relaunch_by
+		left    map[string]any // relaunch_abandoned
+		app     int            // the app that the supervisor has bound, 0 for none
+		asks    bool
+		settled bool // the record needs no more reads for this
+	}{
+		"its command works on it":                      {state: "relaunching", by: command(os.Getpid(), live), app: 52},
+		"its command was killed":                       {state: "relaunching", by: command(gone.Process.Pid, ino), asks: true},
+		"its command's number went to another process": {state: "relaunching", by: command(os.Getpid(), ino), asks: true},
+		"given up, no app yet":                         {state: "relaunching", by: command(gone.Process.Pid, ino), left: mark(1.5)},
+		"given up, the old app still ends":             {state: "relaunching", by: command(gone.Process.Pid, ino), left: mark(1.5), app: 41},
+		"given up, and the new app is up":              {state: "relaunching", by: command(gone.Process.Pid, ino), left: mark(1.5), app: 52, asks: true},
+		"the one before it was given up":               {state: "relaunching", by: command(os.Getpid(), live), left: mark(0.5), app: 52},
+		"nobody is named, an older kit's record":       {state: "relaunching", app: 52},
+		"an older kit's, after one of this kit":        {state: "relaunching", by: before, app: 52},
+		"done":                                         {state: "ready", by: command(gone.Process.Pid, ino), app: 52, settled: true},
+	} {
+		core.set(map[string]any{"id": "s", "state": c.state, "relaunch_t0": 1.5, "relaunch_by": c.by, "relaunch_abandoned": c.left})
+		s := &supervisor{sid: "s", session: "d1", coreSocket: sock, appTurned: true, appPid: c.app, appVerified: c.app != 0}
+		s.recordCheck()
+		if asks := len(s.queue) == 1 && s.queue[0].event == "relaunch-left"; asks != c.asks || len(s.queue) > 1 {
+			t.Errorf("%s: asked %v, want %v", name, s.queue, c.asks)
+		}
+		if s.appTurned == c.settled {
+			t.Errorf("%s: reads the record again: %v", name, s.appTurned)
+		}
+	}
 }

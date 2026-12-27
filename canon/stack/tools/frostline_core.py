@@ -6159,6 +6159,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
     import frostline_runs as FRU
 
     app_pfd = {'pid': None, 'fd': None, 'ticks': None, 'sig': None}
+    turned = False   # an app ended or came up: a relaunch may be under way, or left by its command
 
     def _close_app_pfd():
         if app_pfd['fd'] is not None:
@@ -6181,6 +6182,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
             return None
 
     def _bind_app_pfd(rp, sig):
+        nonlocal turned
         if not hasattr(os, 'pidfd_open') or rp is None:
             return
         try:
@@ -6207,9 +6209,11 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         if _start_ticks(here) != ticks or FRU.process_of(s, pid) != here:
             os.close(fd)
             return
+        turned = True
         app_pfd.update(pid=pid, fd=fd, ticks=ticks, sig=sig)
 
     def record_app_exit(track=True):
+        nonlocal turned
         if stop_file.exists() or s.get('state') != 'ready' or time.time() >= (s.get('bound_end') or float('inf')):
             return
         rp = _receipt_path()
@@ -6220,7 +6224,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         known_pid = None
         if app_pfd['fd'] is not None:
             if FW.poll_fds([app_pfd['fd']], 0.0):
-                known_pid = app_pfd['pid']
+                known_pid, turned = app_pfd['pid'], True
             elif sig == app_pfd['sig']:
                 return   # validated current app process is still alive in the kernel
             _close_app_pfd()
@@ -6255,6 +6259,11 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
         if state_watch is not None:
             state_watch.drain()
         record_app_exit()
+        if turned:
+            try:
+                turned = not _relaunch_left(s)
+            except Exception as e:   # as _record_dead_app: nothing of a relaunch ends the loop that keeps the device
+                print(f'frostline: a relaunch was not settled: {type(e).__name__}: {e}', file=sys.stderr, flush=True)
         if prefix:
             repair_names(prefix, forward_dir)
         if DEVICE:
@@ -6355,6 +6364,15 @@ def _record_dead_app(s, update, known_pid=None):
         # not when a relaunch has begun since the session was read: it ends this app, and the next one's session does not say so
         update(expect={'relaunch_t0': current.get('relaunch_t0')}, app_exit=evt)
     return pid
+
+
+def _relaunch_left(s: dict) -> bool:
+    """the relaunch that session S's record speaks of is settled when its command is gone; False: ask again (lifecycle.relaunch_left)"""
+    cur = read_session_raw() or {}
+    if cur.get('id') != s['id'] or cur.get('state') != 'relaunching':
+        return True
+    from frostline_commands import lifecycle
+    return lifecycle.relaunch_left(CommandHost(globals(), entry_file=CLI_FILE), cur)
 
 
 def _as_recorded(s: dict) -> dict:
@@ -6571,6 +6589,8 @@ def _supervise_step(sid, event):
         reply['active'] = bool(_FOLLOW.get('active'))
     elif event == 'exec-idle':
         _exec_idle_check(s, stop_file, update)
+    elif event == 'relaunch-left':
+        reply['done'] = stop_file.exists() or _relaunch_left(s)
     elif event == 'psave-control':
         c = _PeriodicSave(s, Path(s['run'])).resolve_control()
         reply['control'] = str(c) if c else ''
@@ -11352,9 +11372,11 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     cur = read_session() or s
     # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost
     ctx = context_id(fr)
-    cur.update(state='ready', generation=_generation(fr), context=ctx)
+    from frostline_commands.lifecycle import relaunch_names
+    names = relaunch_names(cur)
+    cur.update(state='ready', generation=_generation(fr), context=ctx, **names)
     cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
-    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches', *names), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next=ERR.Step('status'))   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
@@ -11584,23 +11606,20 @@ def hide_from_tree(s, shown) -> None:
 
 def _relaunch_after(s, staged):
     """lab 4 L4-0140: the session names its new app (status, the next relaunch's step 8), then prune (§4c step 6)"""
-    from frostline_appstage import content_signature
-    rc = staged['receipt']
+    from frostline_commands.lifecycle import build_names
     cur = read_session() or s
-    app = dict(cur.get('app') or {})
+    app = {**(cur.get('app') or {}), **build_names(staged)}
     try:
         L = _launch_module()
         cur['relaunch_app_decisions'] = {'services': L.app_services_need(staged['dir']), 'webkit': L.app_links_webkit(staged['dir']),
                                          'view services': L.app_links_webkit(staged['dir'], (b'/SafariServices.framework/', b'/AuthenticationServices.framework/'))}
     except Exception:
         pass
-    app.update(source=rc['app'], dir=staged['dir'], receipt_sha256=staged['receipt_sha256'], signature=content_signature(rc), bundle_id=rc['bundle_id'],
-               executable=rc['executable'], app_name=rc['app_name'], version=rc.get('version'), embedded_js_bundle=rc['embedded_js_bundle'])
     cur['app'] = app
     cur.setdefault('up_decisions', staged.get('up_decisions'))   # the next relaunch --app checks against the session's start
     write_session(cur, fields=('app', 'relaunch_app_decisions', 'up_decisions'))
     return {'app': {k: app.get(k) for k in ('display', 'source', 'dir', 'bundle_id', 'receipt_sha256', 'signature')},
-            'pruned': prune_staged(rc['bundle_id'], also_keep=(staged['dir'],))}
+            'pruned': prune_staged(app['bundle_id'], also_keep=(staged['dir'],))}
 
 
 def forward_failure_indicators(session: str | None = None) -> list[str]:

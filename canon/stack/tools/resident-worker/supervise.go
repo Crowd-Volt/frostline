@@ -93,6 +93,9 @@ type supervisor struct {
 	tlReader *bufio.Reader
 	bootNext float64
 
+	appTurned bool    // an app ended or came up, and the record has not been read since, or says `relaunching`
+	leftNext  float64 // when what a relaunch left may be asked for again
+
 	sessRev   int64 // the revision of the session record last parsed
 	repinOn   bool
 	appCgroup string // the app unit's cgroup directory, once found
@@ -848,6 +851,7 @@ func (s *supervisor) appCheck() {
 		_ = syscall.Close(s.appPfd)
 		s.appPfd = -1
 		s.appGone = true
+		s.appTurned = true
 	}
 	if s.appGone && (s.appStepPid != s.appPid || (!s.appDone && errSig != s.appErrSig)) {
 		pid := s.appPid
@@ -928,6 +932,7 @@ func (s *supervisor) bindApp() {
 	}
 	unbind()
 	s.appPid, s.appDone, s.appGone, s.appTicks = pid, false, false, t
+	s.appTurned = true
 	pfd, err := pidfdOpen(here)
 	if err != nil {
 		return
@@ -1002,13 +1007,56 @@ func (s *supervisor) tlScan(mark bool) {
 	}
 }
 
-func (s *supervisor) repinCheck() {
+// recordCheck reads the session's record for what a change of it asks of the supervisor.
+func (s *supervisor) recordCheck() {
 	if wall() < s.repinNext {
 		return
 	}
 	s.repinNext = wall() + 2 // _repin_follow's cadence (#1184 review 4), also while the frame logs are idle
 	doc, rev, found, err := readStoredSession(s.coreSocket, s.session, s.sid)
-	if err != nil || !found || (rev == s.sessRev && !s.repinOn) {
+	if err != nil || !found {
+		return
+	}
+	s.relaunchCheck(doc)
+	if s.device {
+		s.repinCheck(doc, rev)
+	}
+}
+
+// relaunchCheck has a relaunch settled whose command is gone (lifecycle.relaunch_left). The runner goes on with a request that it
+// took, so the new app comes up all the same; the record said `relaunching` for as long as it ran, and look and tap were refused.
+func (s *supervisor) relaunchCheck(doc map[string]any) {
+	if rStr(doc, "state") != "relaunching" {
+		s.appTurned = false
+		return
+	}
+	by, left, t0 := rMap(doc, "relaunch_by"), rMap(doc, "relaunch_abandoned"), rNum(doc, "relaunch_t0")
+	if left != nil && rNum(left, "t0") == t0 { // settled as far as it could be: the new app is what is missing
+		if !s.appVerified || s.appPid == rInt(by, "from_pid") {
+			return
+		}
+	} else if ino := uint64(rNum(by, "ino")); ino == 0 || rNum(by, "t0") != t0 || taskRuns(rInt(by, "pid"), ino) {
+		return // or nobody is named: a command of an older version leaves the one before it there
+	}
+	if wall() >= s.leftNext {
+		s.leftNext = wall() + 5
+		s.request("relaunch-left", nil)
+	}
+}
+
+// taskRuns says whether process pid is the task whose pidfs inode is ino and has not exited (frostline_sessions.runs).
+func taskRuns(pid int, ino uint64) bool {
+	pfd, err := pidfdOpen(pid)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = syscall.Close(pfd) }()
+	is, ok := pidfsInode(pfd)
+	return ok && is == ino && len(pollIn([]int{pfd}, 0)) == 0
+}
+
+func (s *supervisor) repinCheck(doc map[string]any, rev int64) {
+	if rev == s.sessRev && !s.repinOn {
 		return
 	}
 	s.sessRev = rev
@@ -1269,8 +1317,8 @@ func (s *supervisor) iter() (int, bool) {
 		s.repairNext = now + 5
 		s.request("repair", nil)
 	}
-	if s.device {
-		s.repinCheck()
+	if s.device || s.appTurned {
+		s.recordCheck()
 	}
 	s.tlScan(true)
 	if s.tlNew && now >= s.bootNext {
@@ -1304,7 +1352,7 @@ func (s *supervisor) iter() (int, bool) {
 			wait = d
 		}
 	}
-	if s.device {
+	if s.device || s.appTurned {
 		if d := s.repinNext - wall(); d < wait {
 			wait = d
 		}
