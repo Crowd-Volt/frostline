@@ -3,8 +3,9 @@
 From a bare arm64 Linux machine to your app on a device and an agent driving it. About 6 to 12 minutes, most of it the
 install.
 
-**For your own app you also need its arm64 iOS simulator build**, and only Xcode makes one, on a Mac or a macOS CI runner. If you
-have none yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make it for you. Without a build, the
+**For your own app you also need its arm64 iOS simulator build.** Xcode makes one, on a Mac or a macOS CI runner. For a plain Swift
+or Xcode project our [build tools](../buildkit/README.md) (alpha) can make it on Linux; they are a separate setup. If you have no
+build yet, start with [step 4](#4-your-app): the install downloads 9 GB and cannot make one for you. Without a build, the
 Settings app and our sample app still run. An Expo project without native code of its own needs no build
 ([Expo Go](react-native.md#expo-go-no-build), new in release 0.3.0).
 

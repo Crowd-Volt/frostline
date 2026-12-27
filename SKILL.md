@@ -21,7 +21,9 @@ disk, and `sudo ok`. If any is missing, stop and tell the person what is missing
 container. If they have an arm64 Linux box elsewhere, it can be installed there and reached over ssh (step 6).
 
 **Then look for the app, before you install anything.** If the person wants to run an app of their own, Frostline needs its
-arm64 iOS **simulator** build, a `.app` folder. Only Xcode makes one, on a Mac or a macOS CI runner; this machine cannot.
+arm64 iOS **simulator** build, a `.app` folder. Xcode makes one, on a Mac or a macOS CI runner. On this machine only `flb` can,
+for plain Swift and Xcode projects: a separate install that needs the person's own copy of Apple's SDK
+(https://github.com/crowd-volt/frostline/blob/main/buildkit/README.md).
 
 ```sh
 find ~ -name '*.app' -type d -not -path '*/node_modules/*' -prune 2>/dev/null | head

@@ -34,8 +34,9 @@ Frostline takes your app's arm64 simulator build and runs it on an arm64 Linux m
 runners, with no GPU, against Apple's own iOS frameworks. Your agent taps, types, reads the screen and checks every step; you
 can do the same from a shell, a laptop or CI. It is built first for React Native and Expo apps, and for native Swift apps.
 
-You build the app with Xcode, on a Mac or a macOS CI runner. Everything after that happens on Linux. Frostline is alpha
-software: [what works and what does not yet](#what-works-and-what-does-not-yet).
+You build the app with Xcode, on a Mac or a macOS CI runner. A plain Swift or Xcode project can also be built on Linux, with
+our own [build tools](buildkit/README.md), which are new. Everything after that happens on Linux. Frostline is alpha software:
+[what works and what does not yet](#what-works-and-what-does-not-yet).
 
 ## Features
 
@@ -147,8 +148,9 @@ claude mcp add frostline -- ssh you@BOX frostline mcp
 
 **Do I still need a Mac?** The Mac builds your React Native development app once. After that you or your agent edit JavaScript
 and rerun on arm64 Linux, with no Mac in that loop: a saved edit showed on screen in 0.3 s. A native change (a new native
-package, a config plugin, an SDK upgrade or a new icon) needs a new Mac build, on your own Mac or a hosted macOS runner, and so
-does every change to a Swift app. [React Native](docs/react-native.md)
+package, a config plugin, an SDK upgrade or a new icon) needs a new Mac build, on your own Mac or a hosted macOS runner
+([React Native](docs/react-native.md)). A change to a Swift app needs a new build too: on a Mac, or on Linux if our
+[build tools](buildkit/README.md) can build your project.
 
 **Is the box only yours?** Then you are done. To share it, each person gets their own devices, apps, data and login:
 [one person or a team](docs/team.md). **In CI**, the GitHub Action makes a box for each run: [CI](docs/ci.md).
@@ -197,7 +199,7 @@ Read it top to bottom: each layer runs on the one below it.
 |---|---|
 | Your agent (over MCP), a shell, your laptop, CI | Yours |
 | `frostline` and its service on the box | Ours |
-| Your app | Yours, built with Xcode |
+| Your app | Yours, built with Xcode or with our build tools |
 | iOS 26.5 simulator frameworks | Apple's, downloaded from Apple |
 | Display host, touch and keys, services, Metal | Ours. Metal runs on Indium and Mesa |
 | The core: macOS system calls on Linux | Darling, with our patches |
@@ -232,7 +234,8 @@ Read it top to bottom: each layer runs on the one below it.
 | **Camera** | Shows a still picture, a QR code or a test pattern (`frostline device camera set`), not video or a webcam |
 | **Motion sensors, Bluetooth LE** | Work, with values and peripherals you set. Bluetooth LE is the central role only: an app cannot advertise as a peripheral |
 | **Appium, WebdriverIO** | Work through `frostline appium`, one app per run. Installing or removing apps, shake and permissions fail through it, and it is refused on a team box |
-| **Building and shipping** | Not here: you need Xcode to build your app and to send it to the App Store |
+| **Building** | Plain Swift and Xcode projects build on Linux with our [build tools](buildkit/README.md): alpha, and you bring Apple's SDK. React Native, Expo, Flutter, CocoaPods and storyboards need Xcode for now |
+| **Shipping** | Not here: you need Xcode to send your app to the App Store |
 | **App Store downloads** | Do not run: they are encrypted |
 | **Isolation** | Frostline is not a sandbox: run apps you trust, on a machine that holds no secrets ([SECURITY.md](SECURITY.md)) |
 
