@@ -1,5 +1,5 @@
 """release_publish.py, the release-sign workflow's script: `check` checks the box's unsigned draft again from scratch (the pinned
-repository, the tag, a draft prerelease on a commit of main, GitHub's digests against the downloaded bytes, every
+repository, the tag, a draft on a commit of main, GitHub's digests against the downloaded bytes, every
 release_checks check and the receipt), `publish` signs SHA256SUMS last and withdraws the signature whatever goes wrong
 after that, and `state` says what GitHub has. gh, git and the vault are fakes; openssl is the real one."""
 from __future__ import annotations
@@ -44,7 +44,7 @@ class Publish(unittest.TestCase):
         self.words = self.tmp / 'WORDS.json'
         self.words.write_text('[]')
         self.world = F.World(C, self.key)
-        self.world.releases[F.TAG] = {'tag': F.TAG, 'isDraft': True, 'isPrerelease': True, 'targetCommitish': F.COMMIT,
+        self.world.releases[F.TAG] = {'tag': F.TAG, 'isDraft': True, 'isPrerelease': False, 'targetCommitish': F.COMMIT,
                                       'name': TITLE, 'body': 'notes\n',
                                       'files': {p.name: p.read_bytes() for p in self.assets.dir.iterdir()}}
         self.signed: list[bytes] = []
@@ -99,6 +99,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.signed, [], 'nothing is signed after a refusal')
         self.assertNotIn(C.SIGNATURE, self.draft['files'])
         self.assertTrue(self.draft['isDraft'])
+        self.assertEqual(self.world.latest(), F.OLDER)
 
     def test_a_checked_draft_is_signed_last_published_and_read_back(self) -> None:
         rc, line = self.publish()
@@ -110,6 +111,28 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.scrubbed[0][1:], (b'notes\n', TITLE))
         self.assertEqual(sorted(p.name for p in self.scrubbed[0][0]), sorted(set(self.draft['files']) - {C.SIGNATURE}),
                          'the word list reads every file that is published, the receipt too')
+
+    def test_it_comes_out_as_the_latest_release_and_never_before_it_is_public_and_signed(self) -> None:
+        real, shown = self.world.gh, []
+
+        def gh(a: tuple[str, ...]) -> subprocess.CompletedProcess:
+            p = real(a)
+            shown.append((self.world.latest(), self.draft['isDraft'], C.SIGNATURE in self.draft['files']))
+            return p
+        self.world.gh = gh
+        self.assertEqual(self.publish()[0], 0)
+        self.assertEqual({s for s in shown if s[0] == F.TAG}, {(F.TAG, False, True)})
+        self.assertEqual({s[1] for s in shown if s[0] == F.OLDER}, {True})
+        self.assertEqual(self.world.latest(), F.TAG)
+
+    def test_a_release_that_is_taken_back_is_the_latest_no_more(self) -> None:
+        for change in (lambda a: a.update(name='Another title'), lambda a: a.update(isPrerelease=True)):
+            self.world.tag_answer, self.world.late = [F.done(1, err=F.NOT_FOUND)], [change]
+            rc, line = self.publish()
+            self.assertEqual((rc, self.draft['isDraft']), (1, True), line)
+            self.assertTrue(any('--latest' in c for c in self.world.calls))
+            self.assertEqual(self.world.latest(), F.OLDER)
+        self.assertIn('marked as a pre-release', line)
 
     def test_signing_is_after_every_check_and_before_the_upload(self) -> None:
         self.publish()
@@ -133,8 +156,8 @@ class Publish(unittest.TestCase):
             self.refused('signing is locked')
         self.assertEqual(self.world.calls, [])
 
-    def test_only_a_draft_prerelease_on_a_commit_of_main(self) -> None:
-        for change, why in (({'isDraft': False}, 'not a draft prerelease'), ({'isPrerelease': False}, 'not a draft prerelease'),
+    def test_only_a_draft_that_can_be_the_latest_on_a_commit_of_main(self) -> None:
+        for change, why in (({'isDraft': False}, 'is not a draft of that tag'), ({'isPrerelease': True}, 'marked as a pre-release'),
                             ({'targetCommitish': 'main'}, 'not a full commit'), ({'name': 'Frostline 9 (alpha)'}, 'is titled')):
             with self.subTest(change=change):
                 saved = dict(self.draft)
@@ -522,7 +545,15 @@ class Publish(unittest.TestCase):
         self.draft['files'][C.SIGNATURE] = b'sig'
         says(0, 'nothing is public, but it holds a signature: delete SHA256SUMS.sig')
         self.draft['isDraft'], self.world.tag_answer = False, [F.done(out=b'{"object": {"type": "commit", "sha": "%s"}}' % F.COMMIT.encode())]
-        says(0, 'v1.2.3 is PUBLIC and signed', 'Its tag is at %s' % F.COMMIT[:12])
+        says(0, 'v1.2.3 is PUBLIC and signed, but GitHub shows v1.2.2 as the latest release: gh release edit v1.2.3 -R %s --latest' % F.REPO)
+        self.assertEqual(sum(self.clock.slept), C.LATE_S, 'GitHub may only be late')
+        self.clock.slept.clear()
+        self.world.latest_answer = F.done(1, err=F.NOT_FOUND)
+        says(0, 'is PUBLIC and signed, but GitHub shows none that can be read as the latest')
+        self.clock.slept.clear()
+        self.world.latest_answer, self.draft['latest'] = None, True
+        says(0, 'v1.2.3 is PUBLIC and signed, and the latest release. Its tag is at %s' % F.COMMIT[:12])
+        self.assertEqual(self.clock.slept, [])
         del self.draft['files'][C.SIGNATURE]
         says(0, 'is PUBLIC and NOT SIGNED: take it down')
         del self.world.releases[F.TAG]

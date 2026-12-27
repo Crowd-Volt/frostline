@@ -11,8 +11,8 @@ runs between `check` and `publish`: no login to the vault exists while the draft
 
 check:
   1. the draft: REPO is the pinned repository; TAG is vX.Y.Z, its tag does not exist (gh's exact Not Found), and its
-     release is a draft prerelease whose target is a full commit on main (a fresh fetch), and this checkout's
-     release-key.pub is main's;
+     release is a draft, not marked as a pre-release, whose target is a full commit on main (a fresh fetch), and this
+     checkout's release-key.pub is main's;
   2. the files: every file of the draft is downloaded into a fresh 0700 folder, GitHub's digest of each is the downloaded
      bytes, and release_checks.check_assets runs on them as release_cut.py ran it on the build machine: the closed list of
      files, SHA256SUMS against them and DIGEST, the installer, CanvasKit and the sample against the commit, the kit's
@@ -26,13 +26,14 @@ publish:
      title and these notes, and the tag is still free;
   5. signing, last: the vault signs exactly the checked SHA256SUMS bytes, and openssl checks the signature against main's
      release-key.pub. A signature that does not check is a signing failure and is never uploaded;
-  6. the signature is uploaded to the draft, the draft is read back with it, published (which makes the tag at the
-     commit) and read back again, its title and notes included. GitHub is asked again for up to a minute while it is only
-     late; an answer that is wrong fails at once. Whatever goes wrong from the upload on (a refusal, a tool that hangs or
-     dies, a run that is cancelled), the signature is deleted from the release and the release is moved back to draft; if
-     that fails, the last line says the release may be public and must be taken down. The tag stays: the last line says so,
-     and RELEASE.md what a person then does.
-state: one line that says what GitHub has of TAG now. The workflow runs it last, whatever happened before.
+  6. the signature is uploaded to the draft, the draft is read back with it, published as the latest release (which makes
+     the tag at the commit) and read back again, its title and notes included. GitHub is asked again for up to a minute
+     while it is only late; an answer that is wrong fails at once. Whatever goes wrong from the upload on (a refusal, a tool
+     that hangs or dies, a run that is cancelled), the signature is deleted from the release and the release is moved back
+     to draft; if that fails, the last line says the release may be public and must be taken down. The tag stays: the last
+     line says so, and RELEASE.md what a person then does.
+state: one line that says what GitHub has of TAG now, and whether it is the latest release, the one that the repository's
+page shows. The workflow runs it last, whatever happened before.
 
 Nothing is signed until every check passed, and the signature exists only in a 0700 folder of the run until step 6, so a
 run stopped before that leaves no signature anywhere. Exit 0 = done; 1 = refused (the line says why); 2 = gh, the vault or
@@ -88,8 +89,10 @@ def the_draft(repo: str, tag: str) -> dict:
     release = C.view(repo, tag)
     if release is None:
         raise Refused('there is no draft release %s on %s that gh can read' % (tag, repo))
-    if release.get('isDraft') is not True or release.get('isPrerelease') is not True or release.get('tagName') != tag:
-        raise Refused('the release %s is not a draft prerelease of that tag' % tag)
+    if release.get('isDraft') is not True or release.get('tagName') != tag:
+        raise Refused('the release %s is not a draft of that tag' % tag)
+    if release.get('isPrerelease') is not False:
+        raise Refused('the draft %s is marked as a pre-release: GitHub would never show it as the latest' % tag)
     if not C.COMMIT_RE.fullmatch(str(release.get('targetCommitish'))):
         raise Refused('the draft %s targets %r, not a full commit' % (tag, str(release.get('targetCommitish'))[:40]))
     if C.SIGNATURE in release['digests']:
@@ -161,7 +164,7 @@ def put_out(repo: str, tag: str, commit: str, sig: Path, expected: dict, text: t
     if C.run(C.GH, 'release', 'upload', tag, str(sig), '-R', repo).returncode:
         return ['gh could not upload %s' % C.SIGNATURE]   # it may have uploaded part of it
     wrong = C.read_back_soon(repo, tag, commit, expected, draft=True, text=text)
-    if not wrong and C.run(C.GH, 'release', 'edit', tag, '-R', repo, '--draft=false').returncode:
+    if not wrong and C.run(C.GH, 'release', 'edit', tag, '-R', repo, '--latest', '--draft=false').returncode:
         wrong = ['gh could not publish the draft']
     return wrong or C.read_back_soon(repo, tag, commit, expected, draft=False, text=text)
 
@@ -256,6 +259,16 @@ def publish_checked(a: argparse.Namespace, work: Path) -> int:
     return publish(a.repo, a.tag, r['commit'], r['digests'], sums, work, (r['title'], r['notes']))
 
 
+def latest_said(repo: str, tag: str, end: float) -> str:
+    """whether the public release TAG is the one that the repository's page shows, asked again until END. It is no reason to
+    withdraw a good release: a person can set the mark afterwards."""
+    while (shown := C.latest(repo)) != tag and C.time.monotonic() < end:
+        C.time.sleep(C.LATE_STEP_S)
+    if shown == tag:
+        return 'and the latest release'
+    return 'but GitHub shows %s as the latest release: gh release edit %s -R %s --latest' % (shown or 'none that can be read', tag, repo)
+
+
 def state(a: argparse.Namespace, work: Path) -> int:
     """what GitHub has of the release now, in one line. It judges nothing: the steps before it did."""
     end = C.time.monotonic() + C.LATE_S
@@ -268,8 +281,10 @@ def state(a: argparse.Namespace, work: Path) -> int:
     signed = C.SIGNATURE in release['digests']
     if release.get('isDraft') is True:
         said = 'a draft, nothing is public' + (', but it holds a signature: delete %s from it' % C.SIGNATURE if signed else '; not signed')
+    elif not signed:
+        said = 'PUBLIC and NOT SIGNED: take it down'
     else:
-        said = 'PUBLIC and ' + ('signed' if signed else 'NOT SIGNED: take it down')
+        said = 'PUBLIC and signed, ' + latest_said(a.repo, a.tag, end)
     print('RELEASE-STATE %s is %s. Its tag %s' % (a.tag, said, 'is at %s' % tag[:12] if tag else 'does not exist, or cannot be read'))
     return 0
 

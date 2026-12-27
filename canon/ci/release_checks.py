@@ -774,10 +774,20 @@ def view(repo: str, tag: str) -> dict | None:
     return release
 
 
+def latest(repo: str) -> str | None:
+    """the tag of the release that GitHub shows on the repository's page, None when it cannot be read. GitHub never takes a
+    draft or a pre-release for it."""
+    p = run(GH, 'api', 'repos/%s/releases/latest' % repo)
+    try:
+        return str(json.loads(p.stdout)['tag_name']) if not p.returncode else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
 def read_back(repo: str, tag: str, commit: str, expected: dict[str, str], draft: bool,
               text: tuple[str, str] | None = None) -> tuple[list[str], list[str]]:
     """(what is wrong with the release TAG as GitHub has it, what is not there yet). Its assets and digests must be EXPECTED, it
-    is a prerelease, a draft when DRAFT, and once public its tag names COMMIT. TEXT is the (title, notes) that were checked.
+    is no pre-release, a draft when DRAFT, and once public its tag names COMMIT. TEXT is the (title, notes) that were checked.
     GitHub can be some seconds late with what it was just told: an answer that lacks something is late, and an answer that
     says something else is wrong."""
     release = view(repo, tag)
@@ -788,8 +798,8 @@ def read_back(repo: str, tag: str, commit: str, expected: dict[str, str], draft:
     wrong = ['assets differ: %s' % ', '.join(other)] if other else []
     missing = sorted(n for n in expected if not published.get(n))
     late = ['assets or their digests are missing: %s' % ', '.join(missing)] if missing else []
-    if release.get('isPrerelease') is not True:
-        wrong.append('not a prerelease')
+    if release.get('isPrerelease') is not False:
+        wrong.append('it is marked as a pre-release')
     if release.get('tagName') != tag:
         wrong.append('the release is not tagged %s' % tag)
     if text is not None and (release.get('name'), release.get('body') or '') != text:

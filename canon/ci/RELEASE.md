@@ -474,8 +474,8 @@ the checks again, and the signature does not cover it. The file says so in its f
    - with `--go`, the proof receipt names this commit and this `SHA256SUMS`, and says of every row of the table that it passed;
    - the scrub gate finds no word in any file, the receipt, the notes or the title.
 
-   With `--go`, it checks the tag again, makes a draft prerelease targeting the commit with every file and the receipt,
-   and no signature, and reads the draft back. It prints the digest to give the workflow.
+   With `--go`, it checks the tag again, makes a draft targeting the commit with every file and the receipt, and no
+   signature, and reads the draft back. It prints the digest to give the workflow.
 5. **Sign and publish.** This is the step that others see. **No agent approves this run, and none starts it without the word
    of the person who owns the release.** Start the workflow from `main`, in the browser or with this command. Then the
    reviewer approves it, in the browser, in the `release` environment:
@@ -489,7 +489,8 @@ the checks again, and the signature does not cover it. The file says so in its f
 
    **`check`** checks the draft again from scratch, with no login to Azure:
 
-   - the repository is the pinned one, the tag does not exist, and the release is a draft prerelease;
+   - the repository is the pinned one, the tag does not exist, and the release is a draft that is not marked as a
+     pre-release (GitHub would never show one of those as the latest);
    - the draft targets a full commit on `main`, and has the release's title and no signature;
    - it downloads every file of the draft into a fresh 0700 folder, and GitHub's digest of each must be the bytes;
    - every check of step 4 on the files runs again on them, the kit's number and the receipt included;
@@ -501,10 +502,10 @@ the checks again, and the signature does not cover it. The file says so in its f
    2. the vault signs exactly the checked `SHA256SUMS` bytes;
    3. openssl checks the signature against `main`'s `release-key.pub`. A signature that does not verify is a signing
       failure, and it is never uploaded;
-   4. it uploads `SHA256SUMS.sig`, reads the draft back, publishes it (which makes the tag at the commit), and reads the
-      release back. Following an annotated tag, it reaches the commit. Both times the title and the notes must still be the
-      ones it checked. GitHub can be some seconds late: while something is only missing, the tool asks again for up to a
-      minute. An answer that is wrong (another digest, commit, title or text) fails at once.
+   4. it uploads `SHA256SUMS.sig`, reads the draft back, publishes it as the latest release (which makes the tag at the
+      commit), and reads the release back. Following an annotated tag, it reaches the commit. Both times the title and the
+      notes must still be the ones it checked. GitHub can be some seconds late: while something is only missing, the tool
+      asks again for up to a minute. An answer that is wrong (another digest, commit, title or text) fails at once.
 
    Whatever goes wrong from the upload on, the release is moved back to draft and the signature deleted: a refusal, a tool that
    hangs or dies, a run that somebody cancels. It is tried again for up to a minute. If it still fails, the last line says so,
@@ -512,7 +513,11 @@ the checks again, and the signature does not cover it. The file says so in its f
    signature exists only in the run's temporary folder.
 
    **`state`** runs last, whatever happened before, and says in one line what GitHub has now: a draft, or public, signed or not,
-   and where the tag is. Read that line first when a run is red.
+   whether it is the latest release, and where the tag is. Read that line first when a run is red.
+
+   The latest release is the one that the repository's page shows. GitHub never takes a draft for it: until the run publishes
+   it, and again once it is taken back, the page shows the release before. When a public, signed release is not the latest,
+   nothing is withdrawn, and the line names the command that sets the mark.
 
 ### After a failed publication
 
