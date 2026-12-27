@@ -633,6 +633,7 @@ extern uint32_t IOHIDEventGetType(CVTouchEventRef);
 extern double IOHIDEventGetFloatValue(CVTouchEventRef,uint32_t);
 extern long IOHIDEventGetIntegerValue(CVTouchEventRef,uint32_t);
 extern CFArrayRef IOHIDEventGetChildren(CVTouchEventRef);
+extern uint64_t IOHIDEventGetTimeStamp(CVTouchEventRef);
 static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
 #define CV_FIELD_DIGITIZER_IDENTITY ((11u << 16) | 6u)
 /* lab 4 t129: the digitizer event mask's flags above the range/touch/position/identity/attribute/cancel/start bits. Recap
@@ -658,6 +659,38 @@ static int synth_alert_modal(void) {
     if(on<0){const char *v=getenv("LINUX_DISPLAY_SYNTH_ALERT_MODAL");on=!(v&&!strcmp(v,"0"));}
     return on&&cv_system_alert_active();
 }
+/* The time that a UI test's event is told to the app with: the one it came with. testmanagerd plays a gesture from a list and stamps each
+ * event as it sends it (Recap: with the time of sending, and never a later one than it was due), and Apple's simulator hands that on. UIKit takes a
+ * finger's speed from these times: with the time of arrival a move that was held up on its way changed the speed at the lift, and the same throw
+ * of a list ended up to 99 points away from where it ends otherwise (MEASURED, 270 throws on three builds: 21 over 7 points).
+ * NOW for an event without a time or with one from no clock of ours (ahead of NOW, or OLD ticks behind it); never before the event before it.
+ * Under decoded_input_lock. */
+enum { SYNTH_EVENT_OLD_S = 10 };
+static uint64_t synth_event_time(uint64_t due, uint64_t now, uint64_t old) {
+    static uint64_t last;
+    if(!due||due>now||now-due>old)due=now;
+    if(due<last&&last<=now)due=last;
+    return last=due;
+}
+/* The moves of a test's finger are due a sixtieth of a second apart. The player wakes a millisecond early for each and stamps it when it is
+ * awake; on a Mac its thread has a real-time place and wakes evenly, here it is up to 0.8 ms uneven (MEASURED), which is up to 7 points of
+ * a throw. So a move that is less than a millisecond behind the beat of the moves before it is told on the beat: the earliest of them says
+ * where that lies, so no move gets a time later than its own. Another rhythm, or a gap, is told as it is: also one that only comes near to
+ * ours, as moves 17 ms apart. Each of them is a little later on the beat than the one before; the player's own are never a whole
+ * millisecond behind (it stamps none later than due), so the first that is says that this gesture keeps another time. SECOND: ticks in a second.
+ * Under decoded_input_lock. */
+static uint64_t synth_move_time(uint64_t t, int move, uint64_t second) {
+    static uint64_t told;static double part;   /* the move before, as it was told, and what was cut from it to whole ticks */
+    static int other;                          /* this gesture has another rhythm */
+    if(!move){told=0;other=0;return t;}
+    if(told&&t>told&&!other){
+        double step=(double)second/60,since=(double)(t-told)-part;uint64_t beats=(uint64_t)(since/step+0.06);   /* 1 ms is 0.06 of a step */
+        double late=since-(double)beats*step;
+        if(beats&&beats<=3&&late>=0&&late<(double)second/1000){double at=(double)beats*step+part;told+=(uint64_t)at;part=at-(double)(uint64_t)at;return told;}
+        other=beats&&beats<=3&&late>=0&&late<(double)second/500;
+    }
+    told=t;part=0;return t;
+}
 int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
     if(!borrowed)return EINVAL;
     cv_iohid_router router=atomic_load(&injector_router);if(!router)return ENOSYS;
@@ -668,7 +701,9 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
     int error=0;uint32_t type=IOHIDEventGetType((CVTouchEventRef)borrowed);int phase=-1;
     @autoreleasepool {
         CVTouchEventRef source=(CVTouchEventRef)borrowed,event=NULL;
-        struct cv_iohid_route route={0};uint64_t ticks=mach_absolute_time();char stage[96]={0};
+        struct cv_iohid_route route={0};char stage[96]={0};
+        mach_timebase_info_data_t clock={0};mach_timebase_info(&clock);
+        uint64_t now=mach_absolute_time(),ticks=synth_event_time(IOHIDEventGetTimeStamp(source),now,SYNTH_EVENT_OLD_S*1000000000ull*clock.denom/clock.numer);
         if(type==11){
             CFArrayRef children=IOHIDEventGetChildren(source);CFIndex count=children?CFArrayGetCount(children):0;
             /* #2606: XCTest's points are display points normalized by the portrait display size in every orientation, as on
@@ -730,6 +765,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
                     f[k].x+=route.dx;f[k].y+=route.dy;
                 }
                 phase=(int)f[0].phase;
+                {int moves=1;for(uint32_t k=0;k<n;++k)moves&=f[k].phase==1;ticks=synth_move_time(ticks,moves,1000000000ull*clock.denom/clock.numer);}
                 char stage_m[96]={0};
                 event=make_multitouch(route.context_id,f,n,ticks,initial,cv_iohid_transport_registry_id(route.transport),stage_m,sizeof(stage_m));
                 if(!event){error=EIO;goto done;}
@@ -761,6 +797,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             }
             if(!active&&!synth_touching)goto done;
             phase=active?(synth_touching?1:0):2;
+            ticks=synth_move_time(ticks,phase==1,1000000000ull*clock.denom/clock.numer);
             if(phase==0){
                 error=router(x,y,0,0,&contact);if(error)goto done;
                 mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
@@ -825,7 +862,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
     done:
         if(!synth_touching)synth_touching_since=0;else if(!synth_touching_since)synth_touching_since=ticks;
         if(event)CFRelease(event);
-        if(rows++<256)fprintf(stderr,"frostline-synth-input type=%u phase=%d pid=%ld context=%u result=%d\n",type,phase,route.pid,route.context_id,error);
+        if(rows++<256)fprintf(stderr,"frostline-synth-input type=%u phase=%d pid=%ld context=%u result=%d late_us=%.0f\n",type,phase,route.pid,route.context_id,error,
+                             (double)(now-ticks)*clock.numer/clock.denom/1e3);
     }
     pthread_mutex_unlock(&decoded_input_lock);return error;
 }
