@@ -2718,17 +2718,19 @@ def _open_archive(base_fd, prefix, rel):
     return parent, parts[-1], fd
 
 
-def _rm_contents(fd, device, only_suffix=None):
-    """unlink what is in the directory fd without following a link and without leaving its filesystem; with only_suffix, only the
-    plain files of that suffix in it. Returns the bytes freed."""
+def _rm_contents(fd, device, keep=()):
+    """unlink what is in the directory fd without following a link and without leaving its filesystem, all but the names KEEP in it.
+    Returns the bytes freed."""
     freed = 0
     with os.scandir(fd) as it:
         names = [e.name for e in it]
     for name in names:
+        if name in keep:
+            continue
         try:
             st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if stat.S_ISDIR(st.st_mode):
-                if only_suffix or st.st_dev != device:
+                if st.st_dev != device:
                     continue
                 child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
                 try:
@@ -2739,7 +2741,7 @@ def _rm_contents(fd, device, only_suffix=None):
                 finally:
                     os.close(child)
                 os.rmdir(name, dir_fd=fd)
-            elif not only_suffix or (name.endswith(only_suffix) and stat.S_ISREG(st.st_mode)):
+            else:
                 os.unlink(name, dir_fd=fd)
                 freed += st.st_size
         except OSError:
@@ -2751,8 +2753,11 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
     """lab 4 t127: a relaunch archives the generation it leaves as Users/runner.g<N> (the app's home) and frames.g<N>, on the
     device's prefix tmpfs (3.6 GB). Nothing reads the old homes (minus the device's data: carry_device_data), so 40 relaunches of one
     session (a CI suite: MEASURED 11 relaunches = +790 MB, 55-72 MB of home and 18 MB of frames each) filled it, and the app's
-    writes failed with "No space left on device" 22-24 minutes in. Generations older than KEEP lose their app home and their
-    frame captures (*.rgba); the frames.g<N> folders stay, because frostline counts them to know the live generation.
+    writes failed with "No space left on device" 22-24 minutes in. Generations older than KEEP lose their app home.
+
+    Of the frames folders the one just left stays whole; an older one loses all that is in it but lsregister.ready
+    (lsd_app_store_keep). Only its *.rgba went before, and what stayed filled a device after 109 starts, 25 to 54 MB each (a
+    browser view's feed alone, scene.fls1, is up to 32 MB). The empty folder stays, because frostline counts them to know the live generation.
 
     Retention contract: the archived homes of the last KEEP generations stay; an older one is deleted at the first prune pass after a
     relaunch, so a `state_from` source must not be an archived home older than that (it is copied under the same lock as the pass runs
@@ -2768,8 +2773,8 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
         except OSError:
             return 0
         try:
-            for k in range(1, generation - keep + 1):
-                for rel in ('Users/runner.g%d' % k, 'Users/runner.g%d.reset' % k):
+            for k in range(1, generation):
+                for rel in ('Users/runner.g%d' % k, 'Users/runner.g%d.reset' % k) if k <= generation - keep else ():
                     got = _open_archive(base, prefix, rel)
                     if got is None:
                         continue
@@ -2789,7 +2794,7 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
                 if got is not None:
                     parent, name, fd = got
                     try:
-                        freed += _rm_contents(fd, os.fstat(fd).st_dev, only_suffix='.rgba')
+                        freed += _rm_contents(fd, os.fstat(fd).st_dev, keep=('lsregister.ready',))
                     except OSError:
                         pass
                     finally:
@@ -2798,6 +2803,31 @@ def prune_old_generations(prefix, generation, keep=KEEP_GENERATIONS):
         finally:
             os.close(base)
     return freed
+
+
+START_ROOM = 256 << 20   # a start writes its pictures and logs (54 MB were seen), and with --clear-state a home of up to 72 MB
+
+
+def room_for_a_start(prefix, generation, record):
+    """on a device whose disk is nearly full the generations older than GENERATION go before the next start: without room no app
+    comes up, and only `down` helped"""
+    with contextlib.suppress(OSError):
+        st = os.statvfs(prefix)
+        free = st.f_bavail * st.f_frsize
+        if free < START_ROOM:
+            freed = prune_old_generations(prefix, generation)
+            record['launch']['room_cleared'] = {'generation': generation, 'free_bytes': free, 'freed_bytes': freed}
+
+
+def prune_once_it_stands(prefix, generation, within=30.0):
+    """prune_old_generations on a thread of its own, after a relaunch: once the new app's first screen is there (or WITHIN seconds are
+    over: an app without the observer never says so), and behind everything else that wants a processor"""
+    with contextlib.suppress(OSError):
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)   # this thread's alone
+    until = time.monotonic() + within
+    while time.monotonic() < until and guest_lstat(guest_root(prefix), Path(prefix) / 'frames/frostline-ui-ready') is None:
+        time.sleep(0.5)
+    prune_old_generations(prefix, generation)
 
 
 def copy_state_from(prefix, run, state_from, users, generation):
@@ -8565,6 +8595,8 @@ def _generations(S):
                 if args.relaunch_requests and relaunch is None:
                     relaunch = relaunch_take(control)
                     asked_at = time.monotonic() if relaunch else asked_at
+                    if relaunch:
+                        room_for_a_start(prefix, generation - 1, record)   # before anything is written for it
                     if relaunch and (relaunch.get('body') or {}).get('app_only') and device is not None:   # lab 4 L4-0141
                         state, rc_new = app_only_start(prefix, relaunch, dev_app or str(app.resolve()), dev_exe, record,
                                                       proc.pid, SRC)
@@ -8767,6 +8799,7 @@ def _generations(S):
       remove_child_secret_files(prefix)   # metal-16 REV F1: never into frames.gN
       frames_dir = Path(prefix) / 'frames'
       archive_dir(prefix, frames_dir, 'frames.g%d' % generation)   # lab 4 t127 review: noted, so a prune pass checks it is this one
+      room_for_a_start(prefix, generation, record)   # also when the app had ended by itself
       guest_mkdir(groot, frames_dir)
       for name, data in seeded.items():   # the runner's own frames/ inputs (status bar host data)
           guest_write(groot, frames_dir / name, data)
@@ -8844,7 +8877,7 @@ def _generations(S):
                                                   seeded=sorted(seeded), cleared_state=cleared,
                                                   reset_paths=reset, state_from=state_from)
       save()
-      threading.Thread(target=prune_old_generations, args=(prefix, generation), daemon=True).start()   # lab 4 t127
+      threading.Thread(target=prune_once_it_stands, args=(prefix, generation), daemon=True).start()   # lab 4 t127
       generation += 1
     if geo_dir is not None:   # lab 2 t147: what geod fetched in this launch becomes the device's copy (tests save no app data)
         record['geo_cache_end'] = geo_caches(users, geo_dir, seed=False, dropped=record.setdefault('held_caches_dropped', []))
