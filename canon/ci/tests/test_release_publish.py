@@ -57,7 +57,7 @@ class Publish(unittest.TestCase):
             return self.sign_with(sums)
         self.clock = F.Clock()
         for target, name, value in ((C, 'run', self.world), (C, 'time', self.clock), (C, 'RELEASE_KEY', self.key.pub), (C, 'LOCKED', None),
-                                    (C, 'scrub', lambda paths, notes, title, words, work: self.scrubbed.append((paths, notes, title))),
+                                    (C, 'scrub', lambda paths, notes, title, words, work, repo: self.scrubbed.append((paths, notes, title, repo))),
                                     (P, 'sign', sign)):
             p = patch.object(target, name, value)
             p.start()
@@ -108,7 +108,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(self.signed, [(self.assets.dir / 'SHA256SUMS').read_bytes()])
         self.assertFalse(self.draft['isDraft'])
         self.assertIn(C.SIGNATURE, self.draft['files'])
-        self.assertEqual(self.scrubbed[0][1:], (b'notes\n', TITLE))
+        self.assertEqual(self.scrubbed[0][1:], (b'notes\n', TITLE, F.REPO))
         self.assertEqual(sorted(p.name for p in self.scrubbed[0][0]), sorted(set(self.draft['files']) - {C.SIGNATURE}),
                          'the word list reads every file that is published, the receipt too')
 

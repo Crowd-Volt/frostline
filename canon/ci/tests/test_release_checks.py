@@ -285,10 +285,10 @@ class Scrub(unittest.TestCase):
                 work = Path(tempfile.mkdtemp(dir=d))
                 with self.subTest(notes=notes, title=title), patch('sys.stdout'):
                     if ok:
-                        C.scrub([], notes, title, words, work)
+                        C.scrub([], notes, title, words, work, 'Owner/other')
                     else:
                         with self.assertRaisesRegex(C.Refused, 'the scrub gate refused release-text.tar'):
-                            C.scrub([], notes, title, words, work)
+                            C.scrub([], notes, title, words, work, 'Owner/other')
 
     def test_the_gate_refuses_a_word_without_naming_it(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -302,15 +302,15 @@ class Scrub(unittest.TestCase):
             work = d / 'work'
             work.mkdir()
             with patch('sys.stdout'):
-                C.scrub([clean, sums], b'notes\n', 'Frostline 1.2.3 (alpha)', words, work)
+                C.scrub([clean, sums], b'notes\n', 'Frostline 1.2.3 (alpha)', words, work, 'Owner/other')
             (work / 'release-text.tar').unlink()
             with self.assertRaises(C.Refused) as e, patch('sys.stdout'):
-                C.scrub([clean, dirty], b'notes\n', 'Frostline 1.2.3 (alpha)', words, work)
+                C.scrub([clean, dirty], b'notes\n', 'Frostline 1.2.3 (alpha)', words, work, 'Owner/other')
             self.assertIn(dirty.name, str(e.exception))
             self.assertNotIn('zorblaxquent', str(e.exception))
             (work / 'release-text.tar').unlink()
             with self.assertRaises(C.Refused) as e, patch('sys.stdout'):
-                C.scrub([clean], b'zorblaxquent notes\n', 'Frostline 1.2.3 (alpha)', words, work)
+                C.scrub([clean], b'zorblaxquent notes\n', 'Frostline 1.2.3 (alpha)', words, work, 'Owner/other')
             self.assertNotIn('zorblaxquent', str(e.exception))
 
 

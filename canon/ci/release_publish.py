@@ -237,7 +237,7 @@ def check(a: argparse.Namespace, work: Path) -> int:
     assets = download(a.repo, a.tag, draft, work)
     rows, sums = C.check_assets(assets, number, last, commit, a.expect_sums, work, receipt=True)
     notes = str(draft.get('body') or '')
-    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, assets / C.RECEIPT], notes.encode(), title, a.words, work)
+    C.scrub([*(assets / n for n in sorted(rows)), assets / C.SUMS, assets / C.RECEIPT], notes.encode(), title, a.words, work, a.repo)
     a.checked.mkdir(mode=0o700)
     (a.checked / C.SUMS).write_bytes(sums)
     record = json.dumps({'tag': a.tag, 'commit': commit, 'title': title, 'notes': notes, 'digests': draft['digests']}, indent=1).encode()

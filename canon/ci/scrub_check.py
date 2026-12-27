@@ -2,7 +2,7 @@
 """scrub_check.py: how far is the tree (and a kit) from publishable? Counts by class. REPORT ONLY: it exits 0 with hits.
 
   scrub_check.py [--ref REF] [--git-dir DIR] [--kit KIT.tar] [--words FILE] [--json] [--top N]
-  scrub_check.py --gate --kit FILE [--words FILE] [--top N] [--redact]
+  scrub_check.py --gate --kit FILE [--words FILE] [--top N] [--redact] [--own-repo OWNER/NAME]
 
 --gate (2026-12-14, root: the kit-output sweep is a gate) reads only the kit and refuses it (exit 1) when any word of any kind
 is in an entry's header (its name, a link's target, owner names, pax values) or its bytes, text or binary alike, and in every
@@ -17,6 +17,9 @@ old folder name, 34 with the handle and 27 with a lab host name, most of them in
 
 --redact (2026-12-21, the public pull-request check): a FAIL names each entry and the kinds and counts of what it carries, never
 a word it matched, and an entry whose own path carries a word only by its place in the kit. Its output is safe in a public log.
+
+--own-repo (2026-12-27): the address of the repository that is released is public with it, so it is no word, in whatever member it stands.
+It counts only whole: the owner alone, another repository of the owner, a longer name and a path that climbs out of it are still words.
 
 It reads the files of REF (default HEAD) straight from the object store, so a work tree is not needed and an edited or
 untracked file is never counted. Step 0 of a private note: a later release makes it a gate; until then
@@ -549,14 +552,21 @@ REACH = 4096      # each piece also reads this far on both sides: a word (or an 
 WINDOW = 4        # pieces in flight per worker: the parent holds no more than this many of a big member at once
 
 
-def allow_rules(cfg, kit=False):
+# What may follow our own address (allow_pattern's `edge`), as the word list has it: its end, a quote or a space, a version, or a path inside the
+# repository. `owner/name-private` is another repository, and `owner/name/../other` leaves this one.
+NO_WAY_OUT = r"""(?![^\s'"`]*(?:\.\.|%2[eE]|%25|\\))"""
+OWN_EDGE = r"""(?:\.git)?(?:\Z|[\s'"`]|[)#]""" + NO_WAY_OUT + r'|@(?:v|alpha-)\d' + NO_WAY_OUT + '|/' + NO_WAY_OUT + r'[^./\s])'
+
+
+def allow_rules(cfg, kit=False, own_repo=None):
     """[(pattern bytes, path rules or None)], longest literal first: where two literals start at one byte, the longer is taken
     out. An entry's `paths` (optional, the list's own path rules) limits it to those files (fold 4); its
     `edge` (optional, a regular expression) is what must follow it, so `owner/repo` never also allows `owner/repo-private`
     KIT (the gate on a release file): an entry's `kit_paths` also hold, each one exact member name, for a
     file the kit ships under another name than its source's (the kit's LICENSE is canon/stack/legal/LICENSE). The tree and
-    the export read `paths` only, so the repository's own file of that name stays refused."""
-    rules = []
+    the export read `paths` only, so the repository's own file of that name stays refused.
+    OWN_REPO (the gate, --own-repo): the address OWNER/NAME of the repository that is released holds in every member."""
+    rules = [(own_repo.encode(), None, OWN_EDGE)] if own_repo else []
     for a in cfg.get('allow', []):
         if not a.get('literal'):
             continue
@@ -652,11 +662,11 @@ def _gate_piece(item):
     return path, found
 
 
-def gate(kit, cfg, kinds, top, jobs=None, redact=False):
+def gate(kit, cfg, kinds, top, jobs=None, redact=False, own_repo=None):
     """0 when no entry KIT holds names a word of the list in its header or bytes; 1 with the entries that do, most hits first.
     A worker that dies (killed, out of memory) breaks the pool: BrokenProcessPool, which main() reports as CANNOT RUN."""
     names, rx = kinds
-    rules = allow_rules(cfg, kit=True)
+    rules = allow_rules(cfg, kit=True, own_repo=own_repo)
     jobs = jobs or os.cpu_count() or 1
     hits, seen = {}, set()
 
@@ -733,13 +743,16 @@ def main(argv=None):
     ap.add_argument('--gate', action='store_true',
                     help='refuse the --kit (exit 1, any release file) when any word is in it; the tree is not read')
     ap.add_argument('--redact', action='store_true', help='with --gate: never print a matched word or a path that carries one')
+    ap.add_argument('--own-repo', metavar='OWNER/NAME', help='with --gate: the repository that is released; its whole address is no word')
     a = ap.parse_args(argv)
     if a.gate and not a.kit:
         ap.error('--gate needs --kit')
+    if a.own_repo is not None and not (a.gate and re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]*[A-Za-z0-9]', a.own_repo)):
+        ap.error('--own-repo OWNER/NAME goes with --gate')
     try:
         cfg, kinds = load_words(a.words)
         if a.gate:
-            return gate(a.kit, cfg, kinds, max(a.top, 1), redact=a.redact)
+            return gate(a.kit, cfg, kinds, max(a.top, 1), redact=a.redact, own_repo=a.own_repo)
         out = {}
         rows, gen = tree_files(a.ref, a.git_dir)
         scoped = [r for r in rows if file_class(r[1], cfg) is not None]
