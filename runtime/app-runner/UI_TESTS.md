@@ -131,7 +131,10 @@ terminate before each `launch()` kill the target, the reaper treats that as
 an orderly stop (no crash count, no automatic relaunch), observers receive
 the not-running state, and the next open request starts a new process. The
 open completion now waits for a live pid; before, it could return the reaped
-pid, and XCTest reported "did launch, but has since exited or crashed". A
+pid, and XCTest reported "did launch, but has since exited or crashed". It
+also waits until the system knows the new process: a pid is there before its
+program has begun, and on a busy machine XCTest gave up an app that way while
+it was starting. A
 crashed application job now idles until its next open request instead of
 being relaunched behind the test.
 

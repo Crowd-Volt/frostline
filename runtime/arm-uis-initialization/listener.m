@@ -175,6 +175,35 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     int r=linux_display_job_set_launch_options(tag.UTF8String,argc?(const char *)args.bytes:NULL,argc?args.length:0,argc,env.length?env.UTF8String:NULL);
     return r==-1?0:r;
 }
+/* The process handle that an open request is answered with. FrontBoardServices asks it in the caller whether it is valid, and tells a launch
+ * whose handle is not as "The process did launch, but has since exited or crashed." A handle has the process's task name only when the program
+ * has begun, and a job has its number before that: on a busy machine the answer was given in between, and a UI test gave its app up while it was
+ * starting (MEASURED once in 153 starts, and 5 times in 5 with the program held back by 0.3 s or more). So the answer waits for the name: at most
+ * WAIT_MS, and no longer than the process lives. Not for isValid: here that says yes to the number alone, and the caller still said no
+ * (MEASURED, 7 times in 7; with the name 9 starts in 9 are right). */
+@interface NSObject (ArmOpenProcessHandle)
+- (id)taskNameRight;
+- (BOOL)isUsable;
+@end
+static id arm_open_handle(pid_t pid) {
+    Class ph=NSClassFromString(@"BSProcessHandle");
+    return pid>0&&ph&&[ph respondsToSelector:@selector(processHandleForPID:)]?((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),pid):nil;
+}
+static int arm_open_handle_valid(id handle) {
+    if(![handle respondsToSelector:@selector(taskNameRight)])return 1;
+    id name=[handle taskNameRight];
+    return name&&(![name respondsToSelector:@selector(isUsable)]||[name isUsable]);
+}
+enum { ARM_OPEN_STEP_MS = 10 };
+static id arm_open_process_handle(pid_t pid, int wait_ms) {
+    for(int waited=0;;waited+=ARM_OPEN_STEP_MS){
+        id handle=arm_open_handle(pid);int valid=handle&&arm_open_handle_valid(handle);
+        if(!handle||valid||waited>=wait_ms||kill(pid,0)){
+            if(waited)fprintf(stderr,"frostline-open-application program-late pid=%ld waited_ms=%d valid=%d\n",(long)pid,waited,valid);
+            return handle; }
+        usleep(ARM_OPEN_STEP_MS*1000);
+    }
+}
 @interface ArmOpenApplicationTarget : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, copy) int (^deliver)(NSURL *url);
@@ -211,9 +240,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
         if(completion)completion(nil,[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:(vpid==-3||vpid==-4)?1:4
             userInfo:@{NSLocalizedDescriptionKey:vpid==-3?@"the view service did not start":@"no such view service in this launch"}]);
         return; }
-    id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
-    if(ph && [ph respondsToSelector:@selector(processHandleForPID:)])
-        vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);
+    id vproc=arm_open_process_handle((pid_t)vpid,5000);
     if(self.record)self.record(@{@"event":@"open-application-view-service-handle",@"pid":@(vpid),@"handle":@(vproc!=nil)});
     if(completion)completion(vproc,nil);
 }
@@ -282,9 +309,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
                     return;
                 }
             }
-            id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
-            if(vpid>0 && ph && [ph respondsToSelector:@selector(processHandleForPID:)])
-                vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);
+            id vproc=arm_open_process_handle((pid_t)vpid,5000);
             if(self.record)self.record(@{@"event":@"open-application-view-service-handle",@"pid":@(vpid),@"handle":@(vproc!=nil)});
             if(completion)completion(vproc,nil); return; }
     }
