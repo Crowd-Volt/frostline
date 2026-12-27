@@ -181,7 +181,8 @@ static int reserve_plist(const char *plist){return reserve_plist_impl(plist,0);}
 /* "=a,b,c": reserve exactly these MachServices names. The byte scan above also picks up
  * LaunchEvents / activity names (e.g. com.apple.xpc.activity), which would then answer
  * lookups with a right nobody ever services, so a daemon spec can name its services.
- * Returns how many; -1 when one of them could not be reserved (no room, no port, a list longer than the buffer). */
+ * Returns how many; -1 when one of them could not be reserved (no room, a list longer than the buffer). Its port comes later
+ * (bootstrap_reserved_right). */
 static int reserve_names(const char *list,long owner) {
  char nb[JOB_NAMES_BYTES]; int count=0,refused=0; char *save=NULL;
  if(snprintf(nb,sizeof(nb),"%s",list)>=(int)sizeof(nb))return -1;
@@ -828,16 +829,23 @@ static int tag_listed(const char *list,const char *s) {
   q=e?e+1:NULL; }
  return 0;
 }
-/* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no. A service of an app
+/* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no, -1 no, because this
+ * phone's app gets none of these services: for it the name does not exist, and each refusal is answered at once. A service of an app
  * starts when an app asks: the app, its extensions, a view service that draws for it, or a service that an app started before. The phone's
  * own background jobs ask for some of them too (MEASURED on iOS 26.5: securityd for accountsd in every start), and so does the app's
  * keyboard for the password service; those lookups get the answer they had without the job, so an app that uses none of these services
- * runs none. IS tells whether a process is another or one of its descendants (display.c pid_owner_match). */
+ * runs none. IS tells whether a process is another or one of its descendants (display.c pid_owner_match).
+ * LINUX_DISPLAY_APP_JOBS_NOT_FOR lists the apps (bundle ids) that get none of them: iOS's own Settings, which asks five at every start for
+ * rows of its first list. Its own phone has no such jobs (launch.py is_settings); a warm phone has them for whatever app claims it, and
+ * Settings on it started four services while its first picture was drawn: 0.2 s of each start. It asks for the Apple Account over and over
+ * until it gives up, so an answer that waits (display.c ld_refusal_held) would hold its first picture for 3 s (both MEASURED on iOS 26.5). */
 int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*is)(long,long)) {
  const char *jobs=getenv("LINUX_DISPLAY_APP_JOBS"); int job=-1;
  if(!jobs||!*jobs)return 1;
  for(int i=0;i<daemon_count&&job<0;i++)if(daemon_pids[i]==owner)job=i;
  if(job<0||!tag_listed(jobs,daemon_specs[job].tag))return 1;
+ const char *app=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");
+ if(app&&*app&&tag_listed(getenv("LINUX_DISPLAY_APP_JOBS_NOT_FOR"),app))return -1;
  if(tag_listed(getenv("LINUX_DISPLAY_APP_JOB_QUIET_NAMES"),name)||sender==(long)getpid())return 0;
  for(int i=0;i<daemon_count;i++){ const struct daemon_spec *sp=&daemon_specs[i]; long p=daemon_pids[i];
   if(p<=0||p>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)||!is(sender,p))continue;

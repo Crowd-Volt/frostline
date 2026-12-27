@@ -422,6 +422,9 @@ static int fl_image_enables(const struct mach_header *mh) {
     return 0;
 }
 static _Atomic unsigned long fl_rebound_slots, fl_rebound_images;
+/* All eight live in four small libraries that the shared cache keeps together, and nearly every slot of the 1,100 libraries points elsewhere:
+ * the range of the eight says no in one comparison instead of eight. */
+static uintptr_t fl_real_first = UINTPTR_MAX, fl_real_last;
 
 static void fl_rebind_image(const struct mach_header *mh, intptr_t slide) {
     const struct mach_header_64 *h = (const struct mach_header_64 *)mh;
@@ -441,8 +444,9 @@ static void fl_rebind_image(const struct mach_header *mh, intptr_t slide) {
             void **ptrs = (void **)(uintptr_t)(sec->addr + (uint64_t)slide);
             size_t n = (size_t)(sec->size / sizeof(void *));
             for (size_t k = 0; k < n; k++) {
+                if ((uintptr_t)ptrs[k] < fl_real_first || (uintptr_t)ptrs[k] > fl_real_last) continue;
                 for (size_t r = 0; r < FL_NREBIND; r++) {
-                    if (!*fl_rebinds[r].real || ptrs[k] != *fl_rebinds[r].real) continue;
+                    if (ptrs[k] != *fl_rebinds[r].real) continue;
                     if (r == 0 && !enables) break; /* os_log_type_enabled: allowlisted images only */
                     uintptr_t start = (uintptr_t)&ptrs[k] & ~(uintptr_t)(page - 1);
                     if (mprotect((void *)start, (size_t)page, PROT_READ | PROT_WRITE) == 0) {
@@ -486,7 +490,12 @@ __attribute__((constructor)) static void fl_diag_init(void) {
     Dl_info self;
     if (dladdr((const void *)fl_diag_init, &self)) fl_self_header = (const struct mach_header_64 *)self.dli_fbase;
     for (size_t r = 0; r < FL_NREBIND; r++) *fl_rebinds[r].real = dlsym(RTLD_DEFAULT, fl_rebinds[r].name);
-    for (size_t r = 0; r < FL_NREBIND; r++) if (!*fl_rebinds[r].real) fl_enabled = 0; // all or nothing
+    for (size_t r = 0; r < FL_NREBIND; r++) {
+        uintptr_t real = (uintptr_t)*fl_rebinds[r].real;
+        if (!real) fl_enabled = 0; // all or nothing
+        if (real < fl_real_first) fl_real_first = real;
+        if (real > fl_real_last) fl_real_last = real;
+    }
     if (!fl_enabled) {
         fprintf(stderr, "frostline-diag-hooks enabled=0\n");
         return;

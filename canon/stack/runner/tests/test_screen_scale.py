@@ -24,6 +24,15 @@ def macho(load_paths=(), extra=b''):
     return (head + cmds + extra).ljust(8192, b'\x00')
 
 
+def with_strings(load_paths, off, size):
+    """macho() with a segment __TEXT whose only section is its string literals, SIZE bytes at OFF, in a file of 32 KB"""
+    seg = struct.pack('<II16sQQQQiiII', 0x19, 152, b'__TEXT', 0, 32768, 0, 32768, 5, 5, 1, 0)
+    seg += struct.pack('<16s16sQQIIIIIIII', b'__cstring', b'__TEXT', off, size, off, 0, 0, 0, 2, 0, 0, 0)
+    thin = macho(load_paths)
+    n, cmds = struct.unpack('<II', thin[16:24])
+    return bytearray((thin[:16] + struct.pack('<II', n + 1, cmds + len(seg)) + thin[24:32] + seg + thin[32:32 + cmds]).ljust(32768, b'\0'))
+
+
 def bundle(root, exe_bytes=None, flutter=False):
     app = Path(root) / 'X.app'
     app.mkdir()
@@ -182,6 +191,16 @@ class ALinkIsNoCanvas(unittest.TestCase):
 
     def test_sdl2_says_nothing_about_a_spritekit_view(self):
         self.assertEqual(launch.screen_scale_auto(self.app([FW % (f, f) for f in ('OpenGLES', 'SpriteKit')], SDL2))[0], 1)
+
+    def test_the_word_is_looked_for_among_the_strings_only(self):
+        """An app that holds a whole script stack is 377 MB; its string literals, where SDL's word is, are a small part of that."""
+        for where, said in ((9000, 'FROSTLINE_CHILD_ENV_SDL_VIDEO_HIGHDPI_DISABLED'), (20000, None)):
+            for base in (0, 16384):   # a thin file, and the arm64 slice of a fat one
+                with self.subTest(where=where, base=base), tempfile.TemporaryDirectory() as d:
+                    exe = with_strings([FW % ('OpenGLES', 'OpenGLES')], 8192, 4096)
+                    exe[where:where + len(SDL2)] = SDL2
+                    fat = b'\xca\xfe\xba\xbe' + struct.pack('>I5I', 1, 0x0100000c, 0, base, len(exe), 14)
+                    self.assertEqual(launch.sdl2_canvas_env(bundle(d, bytes(fat.ljust(base, b'\0') + exe if base else exe))), said)
 
     def test_the_word_is_for_sdl2_over_opengl_es_only(self):
         for name, app in (('no SDL', self.app([FW % ('OpenGLES', 'OpenGLES')])), ('Metal', self.app([FW % ('Metal', 'Metal')], SDL2))):

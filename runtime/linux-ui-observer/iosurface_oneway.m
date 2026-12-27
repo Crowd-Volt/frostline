@@ -15,6 +15,7 @@
 #import <unistd.h>
 #include "../arm-display/iosurface_ledger.h"
 #include "entry_patch.h"
+#include "fl_image_name.h"
 #ifndef FL_IOSOW_HELPER_ONLY   // 1 in FrostlineWebKitBridge's copy (run.py webkit-iosurface-oneway-compile): WebKit helpers only
 #define FL_IOSOW_HELPER_ONLY 0
 #endif
@@ -344,16 +345,12 @@ static void install(const struct mach_header *header) {
     say("frostline-iosurface-oneway on version=23F77 sites=Inc,Dec,IsInUse,SetBulkAttachments\n");
 }
 
-static void added(const struct mach_header *header, intptr_t slide) {
+static void added(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     if (atomic_load(&g_state)) return;
-    const char *name = NULL;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) if (_dyld_get_image_header(i) == header) { name = _dyld_get_image_name(i); break; }
-    // the simulator's images carry the runtime root in front (DYLD_ROOT_PATH): match the framework's own path at the end
-    static const char tail[] = "/System/Library/Frameworks/IOSurface.framework/IOSurface";
-    size_t n = name ? strlen(name) : 0;
-    if (n < sizeof tail - 1 || strcmp(name + n - (sizeof tail - 1), tail)) return;
-    install(header);
+    const char *name = fl_image_install_name(mh);
+    if (!name || strcmp(name, "/System/Library/Frameworks/IOSurface.framework/IOSurface")) return;
+    install(mh);
 }
 
 /* FROSTLINE_IOSURFACE_ONEWAY_STATS=1: one stderr line every 5 s */

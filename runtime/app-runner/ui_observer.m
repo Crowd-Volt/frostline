@@ -46,6 +46,7 @@ static void fl_err_open(void) {
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include "../linux-ui-observer/fl_image_name.h"
+#include "../linux-ui-observer/early_calendar.h"
 #include <sys/mman.h>
 // L3-0357: per-process snapshots survive a crash and do not grow with shader count.
 // No shader source, compiler text or application data is recorded.
@@ -1335,6 +1336,7 @@ static void fl_ready_arm(void) {
 }
 static void fl_milestones_install(void) {
     fl_milestone("observer-installed", NULL);
+    fl_early_calendar(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));
     dispatch_async(dispatch_get_main_queue(), ^{ fl_milestone("main-runloop", NULL); });
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:UIApplicationDidFinishLaunchingNotification object:nil queue:nil usingBlock:^(NSNotification *n) {

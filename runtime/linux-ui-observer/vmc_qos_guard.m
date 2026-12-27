@@ -10,6 +10,7 @@
 #import <sys/mman.h>
 #import <unistd.h>
 #include "entry_patch.h"
+#include "fl_image_name.h"
 #include "fl_vmc_qos_guard.h"
 #ifndef FL_VMC_QOS_HELPER_ONLY   // 1 in FrostlineWebKitBridge's copy (run.py webkit-vmc-qos-guard-compile): WebKit helpers only
 #define FL_VMC_QOS_HELPER_ONLY 0
@@ -128,16 +129,12 @@ static void install(const struct mach_header *header) {
     say(msg);
 }
 
-static void added(const struct mach_header *header, intptr_t slide) {
+static void added(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     if (atomic_load(&g_state)) return;
-    const char *name = NULL;
-    for (uint32_t i = 0; i < _dyld_image_count(); i++) if (_dyld_get_image_header(i) == header) { name = _dyld_get_image_name(i); break; }
-    // the simulator's images carry the runtime root in front (DYLD_ROOT_PATH): match the framework's own path at the end
-    static const char tail[] = "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox";
-    size_t n = name ? strlen(name) : 0;
-    if (n < sizeof tail - 1 || strcmp(name + n - (sizeof tail - 1), tail)) return;
-    install(header);
+    const char *name = fl_image_install_name(mh);
+    if (!name || strcmp(name, "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox")) return;
+    install(mh);
 }
 
 __attribute__((constructor))

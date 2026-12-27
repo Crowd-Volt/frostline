@@ -121,8 +121,12 @@ int main(void) {
 
 # (file under runtime/, the add-image hook's first line, the helper that decides) — the helper is the hook itself unless named
 HOOKS = [
+    ('app-runner/ax_lookup_cache.m', 'static void fl_ax_image_added(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
     ('app-runner/diag_hooks.m', 'static int fl_image_enables(const struct mach_header *mh) {', '"../linux-ui-observer/fl_image_name.h"'),
     ('app-runner/ui_observer.m', 'static void fl_cvms_added(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
+    ('linux-ui-observer/gl_clip_edge.m', 'static void added(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
+    ('linux-ui-observer/iosurface_oneway.m', 'static void added(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
+    ('linux-ui-observer/vmc_qos_guard.m', 'static void added(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-ui-observer/rb_shadow_guard.m', 'static void rbg_add_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-ui-observer/share_sheet.m', 'static void frostline_ss_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-uikit-mark/uikit_mark.c', 'static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
@@ -162,9 +166,36 @@ class Wiring(unittest.TestCase):
                 body = src[start:src.index('\n}\n', start)]
                 self.assertIn('fl_image_install_name(mh)', body)
                 self.assertNotIn('dladdr(', body)
+                self.assertNotIn('_dyld_image_count(', body)   # a walk of our own is no better
                 hook = first[first.index(' ', 7) + 1:first.index('(')]
-                if hook in ('fl_cvms_added', 'rbg_add_image', 'frostline_ss_image', 'frostline_uikit_image'):
+                if hook in ('fl_ax_image_added', 'fl_cvms_added', 'rbg_add_image', 'frostline_ss_image', 'frostline_uikit_image', 'added'):
                     self.assertIn('_dyld_register_func_for_add_image(%s)' % hook, src)
+
+    def test_the_names_are_the_ones_that_the_libraries_carry(self) -> None:
+        """The three that patch one library of Apple's look for its own name now. With another one the hook waits for ever and says nothing.
+        READ in the libraries of iOS 26.5: each carries its path in the runtime, GLEngine too, which is a library in a .bundle folder."""
+        for rel, name in (
+            ('gl_clip_edge.m', '!strstr(name, "/OpenGLES.framework/GLEngine.bundle/GLEngine")'),
+            ('iosurface_oneway.m', 'strcmp(name, "/System/Library/Frameworks/IOSurface.framework/IOSurface")'),
+            ('vmc_qos_guard.m', 'strcmp(name, "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox")'),
+        ):
+            with self.subTest(rel):
+                src = (RUNTIME / 'linux-ui-observer' / rel).read_text()
+                body = src[src.index('static void added('):]
+                self.assertIn('if (!name || %s) return;' % name, body[:body.index('\n}\n')])
+
+    def test_the_log_hook_compares_a_pointer_with_the_range_of_all_eight_first(self) -> None:
+        """A loop over eight names for each pointer of 1,100 libraries was part of 35 ms of a start. The range has to come from every one of the eight,
+        or one outside it would never be hooked."""
+        src = (RUNTIME / 'app-runner/diag_hooks.m').read_text()
+        added = src[src.index('static void fl_rebind_image('):]
+        first = added.index('if ((uintptr_t)ptrs[k] < fl_real_first || (uintptr_t)ptrs[k] > fl_real_last) continue;')
+        self.assertLess(first, added.index('for (size_t r = 0; r < FL_NREBIND; r++) {'))
+        start = src[src.index('__attribute__((constructor)) static void fl_diag_init('):]
+        every = start[start.index('uintptr_t real = (uintptr_t)*fl_rebinds[r].real;') - 60:]
+        self.assertIn('for (size_t r = 0; r < FL_NREBIND; r++) {', every[:60])
+        self.assertIn('if (real < fl_real_first) fl_real_first = real;\n        if (real > fl_real_last) fl_real_last = real;', every)
+        self.assertLess(start.index('fl_real_last = real;'), start.index('_dyld_register_func_for_add_image(fl_rebind_image)'))
 
 
 if __name__ == '__main__':

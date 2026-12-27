@@ -1,6 +1,6 @@
 """check.py APP [--device NAME] [--only calendar,health,...]: ServiceProbe (build.sh) on a phone, each answer against iOS's own.
 
-Without a question none of launch.py's APP_SERVICE_JOBS may run; then with the questions, and each line must be what iOS answers on a phone where
+Without a question none of launch.py's APP_SERVICE_JOBS may run but the calendar's, which starts early because the app declares the calendar; then with the questions, and each line must be what iOS answers on a phone where
 nobody is signed in. Without the services every line but appleid's is another one. The same questions once more AGAIN_S later: by then the
 services have ended, as the log says, and each has to come back for the next message with what was saved before. In two starts, because some of
 them ask each other for as long as others are there.
@@ -36,6 +36,10 @@ FIRST = ('calendar', 'reminders', 'health', 'enclave', 'accounts', 'products', '
 ENDED = {'calendar': 'calaccessd', 'reminders': 'remindd', 'health': 'healthd', 'accounts': 'accountsd', 'products': 'storekitd', 'games': 'gamed', 'enclave': 'ctkd',
          'dial': 'callservicesd', 'appleid': 'akd', 'passkey': 'authenticationservicesagent', 'devicecheck': 'devicecheckd', 'screentime': 'screentimeagent'}
 AGAIN = {'tv': r'error NSCocoaErrorDomain 4099'}   # the manager keeps the connection that broke
+# What the calendar's service asks at its own start: Spotlight (and with it the photo library) and the widgets. It starts early for this app, which
+# declares the calendar (runtime/linux-ui-observer/early_calendar.h).
+CALENDAR = {'com.apple.' + n for n in ('calaccessd', 'spotlight.IndexAgent', 'corespotlight.receiver.photos', 'chronoservices', 'sessionservices',
+                                       'nano.nanoregistry.paireddeviceregistry', 'extensionkitservice')}
 
 
 def frostline(*args):
@@ -134,11 +138,13 @@ def main():
     wrong = 0
     up(a.app, a.device)
     time.sleep(5)
-    # not of that list: tccd comes for the usage descriptions in the app's Info.plist, the icon service and LaunchServices for an app they see for the first time
+    # not of that list: tccd comes for the usage descriptions in the app's Info.plist, the icon service and LaunchServices for an app they see for the first time,
+    # and the network's state (configd_sim), which every phone starts with its first picture: a message can be there a moment before
     names = set(re.findall(r'linux-display job-demand(?:-message)? name=([\w.]+)', native(a.device, 'job-demand')))
-    started = sorted(n for n in names if not re.fullmatch(r'com\.apple\.(tccd|iconservices|lsd\..*)', n))
-    print('%s  asks nothing: started %s' % ('ok   ' if not started else 'WRONG', ' '.join(started) or 'none of them'))
-    wrong += bool(started)
+    started = sorted(n for n in names if not re.fullmatch(r'com\.apple\.(tccd|iconservices|lsd\..*|SystemConfiguration\..*_sim)', n))
+    right = 'com.apple.calaccessd' in started and set(started) <= CALENDAR
+    print('%s  asks nothing, declares the calendar: started %s' % ('ok   ' if right else 'WRONG', ' '.join(started) or 'none of them'))
+    wrong += not right
     frostline('down', '--device', a.device, '--wait')
     for part in ([n for n in want if n in FIRST], [n for n in want if n not in FIRST]):
         wrong += twice(a.app, a.device, {n: want[n] for n in part}) if part else 0

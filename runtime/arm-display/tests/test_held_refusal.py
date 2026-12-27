@@ -130,7 +130,7 @@ class Held(unittest.TestCase):
     def test_only_a_refused_name_of_a_hosted_job_waits(self):
         line = next(l for l in DISPLAY.split('\n') if 'ld_refusal_held(fe,' in l)
         where = DISPLAY.index(line)
-        self.assertIn('if(error==124&&decoded&&(routine==207||routine==804)&&sender.val[5]!=(uint32_t)getpid())', DISPLAY[where - 300:where])
+        self.assertIn('if(error==124&&!absent&&decoded&&(routine==207||routine==804)&&sender.val[5]!=(uint32_t)getpid())', DISPLAY[where - 300:where])
         self.assertLess(where, DISPLAY.index('registry_try_forward(&raw.h,request.name'))
 
 

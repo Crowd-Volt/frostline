@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 struct bootstrap_lookup {
  uint64_t handle,flags,type,lookup_handle;
@@ -230,16 +231,29 @@ static inline int bootstrap_reserve_port(uint32_t *port) {
  if(kr)mach_port_mod_refs(mach_task_self(),*port,MACH_PORT_RIGHT_RECEIVE,-1);
  return kr;
 }
+/* The right of a reserved name, made when it is first needed: somebody asks for the name, or its job starts. Making it takes some calls to
+ * the kernel, about 0.1 ms, and a phone reserves 401 names while its app waits, of which a start needs some fifty: 46 ms of each start
+ * (MEASURED). Any thread. 0: the kernel gave none, and the log says so: whoever asks hears only that there is no such service. A WebKit name has its right from its reservation and never one after its end. */
+static pthread_mutex_t bootstrap_right_lock=PTHREAD_MUTEX_INITIALIZER;
+static inline uint32_t bootstrap_reserved_right(struct bootstrap_reserved_entry *e) {
+ uint32_t right=__atomic_load_n(&e->send_port,__ATOMIC_ACQUIRE),port=0; int kr=0; static _Atomic unsigned none;
+ if(right)return right;
+ pthread_mutex_lock(&bootstrap_right_lock);
+ if(!e->send_port&&!(kr=bootstrap_reserve_port(&port))){ e->recv_port=port; __atomic_store_n(&e->send_port,port,__ATOMIC_RELEASE); }
+ right=e->send_port;
+ pthread_mutex_unlock(&bootstrap_right_lock);
+ if(kr){ unsigned k=atomic_fetch_add(&none,1)+1;   /* some ask again without a pause */
+  if(k<=16||k%4096==0)fprintf(stderr,"linux-display reserve-refused name=%s reason=%s rc=%d n=%u\n",e->name,bootstrap_reserve_reason(kr),kr,k); }
+ return right;
+}
 static inline int bootstrap_reserve_name(const char *name) {
  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
  if(!name||!*name||strlen(name)>=sizeof(bootstrap_reserved[0].name))return BOOTSTRAP_RESERVE_NAME;
  for(int i=0;i<n;i++)if(!strcmp(bootstrap_reserved[i].name,name))return 0;
  if(n>=BOOTSTRAP_RESERVED_MAX)return BOOTSTRAP_RESERVE_FULL;
- uint32_t port=0; int kr=bootstrap_reserve_port(&port);
- if(kr)return kr;
  strcpy(bootstrap_reserved[n].name,name);
- bootstrap_reserved[n].recv_port=port;
- bootstrap_reserved[n].send_port=port;
+ bootstrap_reserved[n].recv_port=0;   /* bootstrap_reserved_right */
+ bootstrap_reserved[n].send_port=0;
  bootstrap_reserved[n].owner=0;
  bootstrap_reserved[n].moved=0;
  bootstrap_reserved[n].failed_until=0;
@@ -407,7 +421,7 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
   int zero=1; for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])zero=0;
   if(zero)return 0;
  }
- { struct bootstrap_reserved_entry *e0=bootstrap_service_find(r->name); if(e0)return bootstrap_reserved_failed(e0)?124:0; }   /* lab 2 C74 */
+ { struct bootstrap_reserved_entry *e0=bootstrap_service_find(r->name); if(e0)return bootstrap_reserved_failed(e0)||(!bootstrap_webkit_dynamic(e0->name)&&!bootstrap_reserved_right(e0))?124:0; }   /* lab 2 C74 */
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc")) {
   if(!atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire))return 124;
   /* Same genuine BS named endpoint API as FrontBoard: routine804, flags512,
@@ -472,7 +486,7 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
 /* The real right bound to an exact admitted name; 0 when none exists. */
 static inline uint32_t bootstrap_lookup_port(const struct bootstrap_lookup *r) {
  if(!r)return 0;
- { struct bootstrap_reserved_entry *e=bootstrap_service_find(r->name); if(e)return e->send_port; } /* launchd: clients get the send right immediately; messages queue until the owner checks in */
+ { struct bootstrap_reserved_entry *e=bootstrap_service_find(r->name); if(e)return bootstrap_webkit_dynamic(e->name)?e->send_port:bootstrap_reserved_right(e); } /* launchd: clients get the send right immediately; messages queue until the owner checks in */
  { uint32_t registered=bootstrap_registry_lookup(r->name); if(registered)return registered; }
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc"))
   return atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire);

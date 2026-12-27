@@ -51,7 +51,7 @@ int main(void) {
  printf("jobs=%d full=%d ", jobs, full);
  for (int i = 0; i < jobs; i++) for (int k = 0; k < 4; k++) { char n[64]; snprintf(n, sizeof(n), "com.apple.job%d.service%d", i, k); right &= bootstrap_reserved_find(n) != NULL; }
  printf("all found=%d again=%d ", right, job(0, 4));
- int held = atomic_load(&bootstrap_reserved_n), rc = 0;
+ printf("made=%u ", next_port); int held = atomic_load(&bootstrap_reserved_n), rc = 0;
  while ((rc = job(jobs, 1)) == 1) jobs++;
  printf("over the end=%d taken=%d first one kept=%d ", rc, atomic_load(&bootstrap_reserved_n) == BOOTSTRAP_RESERVED_MAX && held < BOOTSTRAP_RESERVED_MAX, bootstrap_reserved_find("com.apple.job0.service0") != NULL);
  bootstrap_reserved_n = 0; no_port = 1; printf("no port=%d ", job(1, 2)); no_port = 0; printf("too long=%d many=%d\n", job(2, 2000), job(3, 120));
@@ -78,8 +78,43 @@ class NameRoom(unittest.TestCase):
             done = subprocess.run([cc, '-O1', '-Wall', '-Wno-unused-function', '-I', str(DISPLAY), '-o', str(exe), str(c)], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr[-3000:])
             out = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=60)
-        self.assertEqual(out.stdout, 'jobs=350 full=0 all found=1 again=4 over the end=-1 taken=1 first one kept=1 no port=-1 too long=-1 many=120\n')
+        self.assertEqual(out.stdout, 'jobs=350 full=0 all found=1 again=4 made=0 over the end=-1 taken=1 first one kept=1 no port=2 too long=-1 many=120\n')
         self.assertIn('reason=table-full', out.stderr)
+
+    def test_a_name_gets_its_right_when_somebody_needs_it(self):
+        """A phone reserves 401 names while its app waits and needs some fifty. MEASURED: their rights were 46 ms of every start."""
+        cc = shutil.which('cc') or shutil.which('gcc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('no C compiler')
+        program = PROGRAM[:PROGRAM.index('@PROVIDER@')] + r'''
+int main(void) {
+ static struct bootstrap_lookup r; const char *n[] = {"com.apple.a", "com.apple.b", "com.apple.c"};
+ for (int i = 0; i < 3; i++) if (bootstrap_reserve_name(n[i])) return 1;
+ printf("reserved=%u ", next_port);
+ strcpy(r.name, n[1]); uint32_t p = bootstrap_lookup_port(&r), q = bootstrap_lookup_port(&r);
+ printf("asked=%u same=%d both=%d ", next_port, p && p == q, bootstrap_reserved_find(n[1])->recv_port == p);
+ strcpy(r.name, n[2]); no_port = 1; printf("none=%u refused=%d ", bootstrap_lookup_port(&r), bootstrap_lookup_error(804, &r));
+ no_port = 0; printf("later=%d error=%d the first untouched=%d\n", bootstrap_lookup_port(&r) != 0, bootstrap_lookup_error(804, &r), !bootstrap_reserved_find(n[0])->send_port);
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as d:
+            c, exe = Path(d) / 't.c', Path(d) / 't'
+            c.write_text(program)
+            done = subprocess.run([cc, '-O1', '-Wall', '-Wno-unused-function', '-I', str(DISPLAY), '-o', str(exe), str(c)], capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stderr[-3000:])
+            said = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=60)
+        self.assertEqual(said.stdout, 'reserved=0 asked=1 same=1 both=1 none=0 refused=124 later=1 error=0 the first untouched=1\n')
+        # without a line of its own the phone would only seem to lack the service; before, such a launch ended with this reason
+        self.assertEqual(said.stderr, ''.join('linux-display reserve-refused name=com.apple.c reason=port-allocation rc=6 n=%d\n' % n for n in (1, 2)))
+
+    def test_whoever_takes_a_name_s_right_makes_it_first(self):
+        """The check-in moves the receive right, the watch of a job's names and DisplayHost's own clients copy one: none of them may take 0."""
+        for head in ('int linux_display_job_watch_owner(', 'int linux_display_start_diagnosticd_stub(', 'int linux_display_reserved_send_right('):
+            self.assertIn('bootstrap_reserved_right(', function(PROVIDER, head), head)
+        self.assertIn('else if(re&&re->owner>0&&pid_owner_match((long)sender.val[5],re->owner)&&(re->moved||bootstrap_reserved_right(re))) {', PROVIDER)
+        self.assertIn('if(none){ failed++; continue; }', function(PROVIDER, 'int linux_display_job_fail('))
+        self.assertIn('if(!e->recv_port||mach_port_get_attributes(', function(PROVIDER, 'int linux_display_job_drain_orphans('))
 
     def test_a_job_s_record_keeps_every_name_that_was_reserved(self):
         """The first pass reserves from the launch list, the start of the job gives the names their owner from its record: a record that cuts
