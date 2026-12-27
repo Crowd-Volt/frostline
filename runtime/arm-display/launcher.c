@@ -223,7 +223,7 @@ static int daemon_text(const char **field,const char *fmt,...) {
 }
 struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; const char *plist,*d_out,*d_err;   /* daemon_text */
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
-                     int crashes, loops; long started; unsigned long long started_ms;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s; lab 3 v196: and ms) */
+                     int on_demand, late_crashes; int crashes, loops; long started; unsigned long long started_ms;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s; lab 3 v196: and ms) */
                      int ext; char xpcname[256]; char extenv[2048]; long prev_pid;
                      int ext_slot; long ext_host;   /* an extension with a process per host: 1 the first, 2.. the others; the host it runs for */
                      /* lab 2 C153: a top-level UIKitApplication job's launch options (FrontBoard open request __Arguments /
@@ -296,6 +296,14 @@ static int daemon_opt_env_refused(const char *k,size_t n) {
  for(unsigned i=0;i<sizeof(pre)/sizeof(pre[0]);i++){ size_t pl=strlen(pre[i]); if(n>=pl&&!strncmp(k,pre[i],pl))return 1; }
  return 0;
 }
+static int tag_listed(const char *list,const char *s);
+/* After how many seconds without anything to do this start of a job may end (job_idle_end.h), 0: never. LINUX_DISPLAY_JOB_IDLE_END=<seconds>,
+ * LINUX_DISPLAY_JOB_IDLE_END_TAGS the jobs (run.py: those whose own launch list lets launchd end them). Each start doubles the time, up to
+ * 64 times: two services that ask each other, or an app that asks now and then, start one again a few times and not for ever. */
+static int daemon_idle_end_s(const char *seconds,const char *tags,const char *tag,int starts) {
+ int s=seconds?atoi(seconds):0; if(s<=0||s>86400||!tag_listed(tags,tag))return 0;
+ return s<<(starts<=1?0:starts>7?6:starts-1);
+}
 static long daemon_spawn(int idx) {
     struct daemon_spec *sp=&daemon_specs[idx];
     const char *tag=sp->tag, *plist=sp->plist, *d_out=sp->d_out, *d_err=sp->d_err;
@@ -311,7 +319,7 @@ static long daemon_spawn(int idx) {
      fprintf(stderr,"linux-display job-env-refused tag=%s reason=no-snapshot (never the live environment)\n",tag);return -15;}
     struct denv e;
     /* lab 2 C153: + launch environment; C180: + Indium. lab 2 t70: every failure below leaves through env_fail (denv_release). */
-    if(denv_init(&e,daemon_env_snapshot,daemon_env_n,47+DAEMON_OPT_ENV_MAX)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+    if(denv_init(&e,daemon_env_snapshot,daemon_env_n,48+DAEMON_OPT_ENV_MAX)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
     {
       /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
       if(!strcmp(tag,"cfprefsd"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON");
@@ -485,6 +493,9 @@ static long daemon_spawn(int idx) {
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }
+      denv_unset(&e,"FROSTLINE_JOB_IDLE_END");
+      { int ends=ukm&&!sp->ext?daemon_idle_end_s(denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END"),denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END_TAGS"),tag,sp->relaunches):0; char es[16];
+        snprintf(es,sizeof(es),"%d",ends); if(ends&&denv_set(&e,"FROSTLINE_JOB_IDLE_END",es)){goto env_fail;} }
       /* os_log of every job: no stream unless the job is a diagnostic DAEMON_LOGS one (spawn_env.h denv_set_os_log_mode). */
       if(denv_set_os_log_mode(&e,tag)){goto env_fail;}
       /* lab 2 C95: an extension job gets its launch request's environment (RBSLaunchContext environment, e.g. ExtensionKit's
@@ -582,6 +593,22 @@ static unsigned daemon_relaunch_throttle(const struct daemon_spec *sp) {
  return left;
 }
 #define DAEMON_CRASH_RESET_S 30        /* lab 2 C74: a job that stayed up this long starts a fresh crash count */
+#define DAEMON_LATE_CRASHES_MAX 10     /* crashes of an on-demand job after that long, in one launch, before they count as a crash loop too */
+/* What the end of a hosted job means for its next start. launchd starts a job on demand again only when somebody asks it: one that crashes
+ * after a while (DAEMON_CRASH_RESET_S) waits for its next message, as after a clean end; before, it was started again at once each time,
+ * whether anybody wanted it or not, for as long as the phone ran. One that dies soon after each start is started again at once, up to
+ * DAEMON_RELAUNCH_MAX times (callers already wait for it). Either way too many crashes are a loop, and its names are refused for a while. */
+struct daemon_end { int demand, loop; };
+static struct daemon_end daemon_end_of(int crashed,long up_s,int on_demand,int *crashes,int *late_crashes) {
+ struct daemon_end end={!crashed,0};
+ if(!crashed||up_s>=DAEMON_CRASH_RESET_S)*crashes=0;
+ if(!crashed)return end;
+ ++*crashes;
+ if(on_demand&&up_s>=DAEMON_CRASH_RESET_S){ end.demand=1; end.loop=++*late_crashes>=DAEMON_LATE_CRASHES_MAX; }
+ else end.loop=*crashes>=DAEMON_RELAUNCH_MAX;
+ if(end.loop){ end.demand=1; *late_crashes=0; }
+ return end;
+}
 #define DAEMON_CRASH_COOLDOWN_S 10     /* lab 2 C74: after a crash loop its names answer 124 this long, then demand-start again */
 #define DAEMON_CRASH_LOOPS_MAX 3       /* lab 2 C74: after this many crash loops its names answer 124 for the rest of the launch */
 static void *daemon_relaunch_main(void *arg) {
@@ -1132,10 +1159,8 @@ static void *daemon_reaper(void *arg) {
    * crashes; a job that stayed up DAEMON_CRASH_RESET_S, or exited cleanly, starts over. A crash loop fails the job's names
    * (queued callers get their error), then they answer 124 for DAEMON_CRASH_COOLDOWN_S and the next lookup starts the job
    * again; after DAEMON_CRASH_LOOPS_MAX loops they answer 124 for the rest of the launch. */
-  if(!crashed||daemon_mono_s()-sp->started>=DAEMON_CRASH_RESET_S)sp->crashes=0;
-  if(crashed)sp->crashes++;
-  int loop=crashed&&sp->crashes>=DAEMON_RELAUNCH_MAX;
-  int demand=!crashed||loop;
+  struct daemon_end end=daemon_end_of(crashed,daemon_mono_s()-sp->started,sp->on_demand&&!daemon_tag_is_top_app(sp->tag),&sp->crashes,&sp->late_crashes);
+  int loop=end.loop,demand=end.demand;
   if(crashed&&!loop)linux_display_job_drain_orphans((long)pid);   /* callers waiting on a name it never checked in */
   linux_display_job_reclaim((long)pid,2000,demand);
   if(loop) {
@@ -1150,7 +1175,7 @@ static void *daemon_reaper(void *arg) {
     fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
    else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x throttled_ms=%u\n",sp->tag,idx,np,sp->relaunches,status,throttled); }
-  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup or message launches it)\n",sp->tag,idx,sp->relaunches);
+  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d status=%x (next message launches it)\n",sp->tag,idx,sp->relaunches,status);
    linux_display_job_demand_arm((long)pid); }   /* idle first: a message already queued starts it at once */
   if(terminated)__atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);   /* lab 2 C154: idle (state 1) before the terminate returns */
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
@@ -1324,11 +1349,11 @@ static int spawn_daemons(char **argv) {
           if(n==tl&&!strncmp(q,tag,n))demand_start=1; q=e?e+1:NULL; } }
       if(demand_start) {
         long placeholder=DAEMON_DEMAND_PLACEHOLDER+daemon_count; char plbuf3[4096]; const char *pl3=NULL;
-        sp->relaunch=1; sp->state=1; daemon_pids[daemon_count]=placeholder;
+        sp->relaunch=1; sp->on_demand=1; sp->state=1; daemon_pids[daemon_count]=placeholder;
         if(plist[0]&&plist[0]!='='&&snprintf(plbuf3,sizeof(plbuf3),"/Volumes/SystemRoot%s/runtime-resources%s",argv[4],plist)<(int)sizeof(plbuf3))pl3=plbuf3;
         int reserved=plist[0]=='='?reserve_names(plist+1,placeholder):pl3?reserve_plist_impl(pl3,placeholder):0;
         linux_display_job_reclaim(placeholder,0,1);
-        fprintf(stderr,"linux-display job-demand-armed tag=%s idx=%d names=%d (first lookup launches it)\n",tag,daemon_count,reserved);
+        fprintf(stderr,"linux-display job-demand-armed tag=%s idx=%d names=%d (first message launches it)\n",tag,daemon_count,reserved);
       } else {
         long pid=daemon_spawn(daemon_count);
         if(pid==-15||pid==-96)return (int)-pid;

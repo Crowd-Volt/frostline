@@ -32,6 +32,7 @@
 #include <errno.h>
 #include "bootstrap_wire.h"
 #include "bootstrap_evidence.h"
+#include "held_refusal.h"
 
 /* The reserved MachService's owner is the spawned job; the process that actually
  * checks in is that job or a descendant of it (mldr execs the real binary), so
@@ -526,6 +527,9 @@ static int job_demand_entry(mach_port_t p) {
  for(int i=0;i<n;i++) if(bootstrap_reserved[i].recv_port==p&&!bootstrap_reserved[i].moved)return i;
  return -1;
 }
+/* The names that were watched once. A phone reserves 409 names and watches some twenty; asking the kernel about each of the 409 for every
+ * waiting message took 0.05 to 0.2 s while an app starts, and the services that its launch needs waited for it (MEASURED). */
+static unsigned char job_demand_watched[BOOTSTRAP_RESERVED_MAX];
 static void job_demand_fire(mach_port_t p) {
  mach_port_move_member(mach_task_self(),p,MACH_PORT_NULL);   /* out of the set first: the message stays queued for the job */
  int i=job_demand_entry(p);
@@ -547,7 +551,7 @@ static void *job_demand_main(void *unused) {
    * message. mps_pset counts the sets a right is in (MEASURED: 1, not the set's name). A member that is no longer demand-armed
    * (a lookup started its job first) leaves the set as well, so its queued message cannot wake this loop again. */
   int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),fired=0;
-  for(int i=0;i<n;i++) if(!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
+  for(int all=0;all<2&&!fired;all++) for(int i=0;i<n;i++) if((all||__atomic_load_n(&job_demand_watched[i],__ATOMIC_ACQUIRE))&&!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
    mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT; memset(&st,0,sizeof(st));
    if(mach_port_get_attributes(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt)||
       !st.mps_pset||!st.mps_msgcount)continue;
@@ -564,17 +568,20 @@ static void job_demand_init(void) {
  pthread_t th; if(pthread_create(&th,NULL,job_demand_main,NULL)){ job_demand_set=MACH_PORT_NULL; return; }
  pthread_detach(th);
 }
-static void job_demand_watch(mach_port_t p) {
+/* 1 when the first message on p, the right of name i, starts its job from now on (one that is queued already does at once), else 0 */
+static int job_demand_watch(long i,mach_port_t p) {
  pthread_once(&job_demand_once,job_demand_init);
- if(!job_demand_set||!p)return;
+ __atomic_store_n(&job_demand_watched[i],1,__ATOMIC_RELEASE);   /* before the right can wake the loop above; it stays */
+ if(!job_demand_set||!p)return 0;
  kern_return_t kr=mach_port_move_member(mach_task_self(),p,job_demand_set);
  if(kr)fprintf(stderr,"linux-display job-demand-watch-refused port=%u kr=%#x\n",p,kr);
+ return !kr;
 }
 /* Watch the rights job <pid> left behind (owner -pid, back with this provider) for a message. Returns how many. */
 int linux_display_job_demand_arm(long pid) {
  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),armed=0;
  for(int i=0;i<n;i++) if(pid>0&&bootstrap_reserved[i].owner==-pid&&!bootstrap_reserved[i].moved&&bootstrap_reserved[i].recv_port) {
-  job_demand_watch(bootstrap_reserved[i].recv_port); armed++; }
+  job_demand_watch(i,bootstrap_reserved[i].recv_port); armed++; }
  fprintf(stderr,"linux-display job-demand-arm owner=%ld rights=%d\n",pid,armed);
  return armed;
 }
@@ -596,7 +603,7 @@ static void *job_notify_main(void *unused) {
    for(int i=0;i<n;i++) if(bootstrap_reserved[i].recv_port==p||bootstrap_reserved[i].send_port==p) {
     bootstrap_reserved[i].recv_port=p; bootstrap_reserved[i].moved=0; found=1;
     fprintf(stderr,"linux-display job-port-returned name=%s owner=%ld\n",bootstrap_reserved[i].name,bootstrap_reserved[i].owner);
-    if(bootstrap_reserved[i].owner<0)job_demand_watch(p);   /* came back after the job's names were marked demand */
+    if(bootstrap_reserved[i].owner<0)job_demand_watch(i,p);   /* came back after the job's names were marked demand */
     break;
    }
    if(!found){ fprintf(stderr,"linux-display job-port-returned unknown port=%u\n",p); mach_port_mod_refs(mach_task_self(),p,MACH_PORT_RIGHT_RECEIVE,-1); }
@@ -1729,6 +1736,35 @@ static void bootstrap_reply_lost(const char *why, const char *name, unsigned sen
  static unsigned logged;
  if(logged++<64)fprintf(stderr,"linux-display bootstrap-reply-lost why=%s service=%s sender=%u rc=%d\n",why,name,sender,rc);
 }
+/* Answers "nobody serves this name" that wait (held_refusal.h). One thread sends them, started with the first. */
+static struct held_refusals ld_held; static struct refusals ld_refusals[BOOTSTRAP_RESERVED_MAX];
+static pthread_mutex_t ld_held_lock=PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t ld_held_more=PTHREAD_COND_INITIALIZER;
+static unsigned long long ld_now_ms(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (unsigned long long)ts.tv_sec*1000ULL+(unsigned long long)ts.tv_nsec/1000000ULL; }
+static void *ld_held_main(void *unused) {
+ (void)unused; pthread_mutex_lock(&ld_held_lock);
+ for(;;) {
+  unsigned long long wait=0; mach_port_t to=held_refusal_due(&ld_held,ld_now_ms(),&wait);
+  if(!to&&!wait){ pthread_cond_wait(&ld_held_more,&ld_held_lock); continue; }
+  pthread_mutex_unlock(&ld_held_lock);
+  if(!to)usleep((useconds_t)wait*1000U);
+  else { xpc_object_t reply=xpc_pipe_create_reply_from_port(to);
+   if(!reply)mach_port_deallocate(mach_task_self(),to);
+   else { xpc_dictionary_set_int64(reply,"error",124); xpc_pipe_routine_reply(reply); xpc_release(reply); } }
+  pthread_mutex_lock(&ld_held_lock);
+ }
+ return NULL;
+}
+/* 1 when the refusal of reserved name e is sent later to REPLY, which is the queue's from then on. The bootstrap thread alone calls it. */
+static int ld_refusal_held(struct bootstrap_reserved_entry *e,mach_port_t reply,unsigned sender) {
+ long i=e-bootstrap_reserved; if(i<0||i>=BOOTSTRAP_RESERVED_MAX||!reply)return 0;
+ unsigned long long now=ld_now_ms(); unsigned wait=refusal_wait_ms(&ld_refusals[i],now);
+ static int started; static unsigned long long held; pthread_t th;
+ if(!wait||(!started&&pthread_create(&th,NULL,ld_held_main,NULL)))return 0;
+ if(!started){ started=1; pthread_detach(th); }
+ pthread_mutex_lock(&ld_held_lock); int kept=held_refusal_add(&ld_held,reply,now+wait); pthread_cond_signal(&ld_held_more); pthread_mutex_unlock(&ld_held_lock);
+ if(kept&&ld_reply_due(++held))fprintf(stderr,"linux-display held-refusal name=%s sender=%u wait_ms=%u n=%llu\n",e->name,sender,wait,held);
+ return kept;
+}
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
  for (;;) {
@@ -2013,8 +2049,11 @@ static void *registry_main(void *unused) {
      { static unsigned gate_own; if(gate_own++<16)fprintf(stderr,"linux-display early-children own-lookup name=%s answered=124 (job requests held)\n",request.name); }
     }
    }
-   /* lab 2 L2-LS-0018: a lookup of a demand-launched job's name starts the job again (the lookup is answered at once
-    * with the provider-held send right; messages queue on the returned receive right until the job checks in). */
+   /* lab 2 L2-LS-0018: a lookup of a demand-launched job's name is answered at once with the provider-held send right. As with
+    * launchd the lookup alone starts nothing: the right is watched, and the first message on it starts the job (job_demand_fire).
+    * libxpc looks a name up when a connection is activated and sends its first message with the client's own first one, so an app
+    * that only makes a store object asks nobody anything (MEASURED: Expo Go looks remindd up at each start, never sends it a message,
+    * and remindd brought searchd along). Where no right can be watched, the lookup starts the job as before. */
    if(!error&&decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {   /* lab 2 C74: not while failed */
     struct bootstrap_reserved_entry *de=bootstrap_service_find(request.name);
     if(de&&de->owner<0){ long old=-de->owner,asker=(long)sender.val[5];
@@ -2022,10 +2061,14 @@ static void *registry_main(void *unused) {
      if(!linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match)){ error=124;
       static unsigned long long quiet; if(ld_reply_due(++quiet))   /* a job may ask without pause */
        fprintf(stderr,"linux-display job-demand-quiet name=%s sender=%ld answered=124 n=%llu\n",de->name,asker,quiet); }
+     else if(!de->moved&&job_demand_watch(de-bootstrap_reserved,de->recv_port)){ static unsigned long long held; if(ld_reply_due(++held))
+       fprintf(stderr,"linux-display job-lookup name=%s old_owner=%ld sender=%ld starts=its-first-message n=%llu\n",de->name,old,asker,held); }
      else { fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld sender=%ld\n",de->name,old,asker);
       linux_display_job_demand_hook(old); } }
    }
   }
+  if(error==124&&decoded&&(routine==207||routine==804)&&sender.val[5]!=(uint32_t)getpid()) { struct bootstrap_reserved_entry *fe=bootstrap_service_find(request.name);   /* its job is gone, or not wanted */
+   if(fe&&ld_refusal_held(fe,raw.h.msgh_remote_port,sender.val[5])){ raw.h.msgh_remote_port=MACH_PORT_NULL; mach_msg_destroy(&raw.h); continue; } }
 #ifdef ARM_UIS_INITIALIZATION
   if(!error&&uis_initialization) {
    int audit_error=uis_capture_child_audit(raw.bytes,length,&request,(uint32_t)routine,request_index-1);

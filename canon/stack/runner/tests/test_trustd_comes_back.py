@@ -36,7 +36,8 @@ class TrustdComesBack(unittest.TestCase):
         """the launcher: only a job with that word is kept for its next lookup, any other job's names fail for good"""
         reaper = LAUNCHER[LAUNCHER.index('if(sp->relaunch&&!daemons_stopping&&w==pid) {'):]
         kept, gone = reaper.split('} else if(!sp->relaunch&&!daemons_stopping&&w==pid) {', 1)
-        self.assertIn('int demand=!crashed||loop;', kept)
+        self.assertIn('int loop=end.loop,demand=end.demand;', kept)
+        self.assertIn('struct daemon_end end={!crashed,0};', LAUNCHER)   # tests/test_held_refusal.py runs that rule
         self.assertIn('linux_display_job_demand_arm((long)pid);', kept)
         self.assertIn('linux_display_job_fail((long)pid,-1);', gone)
 

@@ -66,6 +66,26 @@ int main(void) {
 }
 '''
 
+# Mach as far as a name's watch needs it: the kernel's answer is the test's.
+WATCH = r'''
+#include <pthread.h>
+#include <stdio.h>
+typedef unsigned mach_port_t; typedef int kern_return_t;
+static kern_return_t answer; static mach_port_t moved;
+static mach_port_t mach_task_self(void) { return 1; }
+static kern_return_t mach_port_move_member(mach_port_t task,mach_port_t p,mach_port_t to) { (void)task; (void)to; moved=p; return answer; }
+static mach_port_t job_demand_set; static pthread_once_t job_demand_once=PTHREAD_ONCE_INIT; static unsigned char job_demand_watched[4];
+static void job_demand_init(void) { job_demand_set=9; }
+%s
+int main(void) {
+ int first=job_demand_watch(1,7); printf("a right %%d %%u\n",first,moved);
+ answer=17; printf("the kernel refuses %%d\n",job_demand_watch(2,8));
+ answer=0; printf("no right here %%d\n",job_demand_watch(3,0));
+ job_demand_set=0; printf("nothing to watch with %%d\n",job_demand_watch(1,7));
+ return 0;
+}
+'''
+
 
 class TheRule(unittest.TestCase):
     def test_who_may_start_an_app_service(self):
@@ -85,6 +105,28 @@ class TheRule(unittest.TestCase):
 
 
 class TheAppRuns(unittest.TestCase):
+    def test_a_lookup_alone_starts_nothing(self):
+        """launchd starts a job for its first message. MEASURED: Expo Go looks remindd up at each start and never sends it one."""
+        display = (HERE.parents[3] / 'runtime/arm-display/display.c').read_text()
+        path = display[display.index('if(de&&de->owner<0){ long old=-de->owner'):]
+        path = path[:path.index('linux_display_job_demand_hook(old);')]
+        refused, watched, started = (path.index(x) for x in ('job-demand-quiet name=', 'else if(!de->moved&&job_demand_watch(de-bootstrap_reserved,de->recv_port)){', 'linux-display job-demand name='))
+        self.assertTrue(refused < watched < started, 'who may not start it is refused first; a job starts by a lookup only where no message can be waited for')
+        self.assertNotIn('linux_display_job_demand_hook', path)
+
+    def test_a_name_that_cannot_be_watched_is_not_said_to_be(self):
+        """The look-up starts the job itself then (above): said to be watched, its name would wait for a message that nobody sees."""
+        display = (HERE.parents[3] / 'runtime/arm-display/display.c').read_text()
+        said = run_c(WATCH % function(display, 'static int job_demand_watch('))
+        self.assertEqual(said.splitlines(), ['a right 1 7', 'the kernel refuses 0', 'no right here 0', 'nothing to watch with 0'])
+
+    def test_a_waiting_message_is_looked_for_among_the_watched_names(self):
+        """Not among all 409 of a phone, with a question to the kernel for each: MEASURED, up to 0.2 s for every service while an app starts."""
+        display = (HERE.parents[3] / 'runtime/arm-display/display.c').read_text()
+        loop, watch = (function(display, head) for head in ('static void *job_demand_main(void *unused) {', 'static int job_demand_watch('))
+        self.assertIn('if((all||__atomic_load_n(&job_demand_watched[i],__ATOMIC_ACQUIRE))&&', loop)
+        self.assertLess(watch.index('job_demand_watched[i],1'), watch.index('mach_port_move_member'), 'the name is marked before its message can wake the loop')
+
     def test_an_application_is_a_reported_process(self):
         """Services find an app by RBSProcessBKSLegacyPredicate, which takes only a handle with manageFlags (MEASURED iOS 26.5: a workout session
         ended with HealthKit's error 3 and an outgoing call with CallKit's error 6 while the app was not one)."""

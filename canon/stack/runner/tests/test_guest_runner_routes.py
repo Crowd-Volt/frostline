@@ -8,6 +8,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -140,6 +141,30 @@ class StandbyJobsWait(GuestTree):
         with open(self.log, "ab") as f:
             f.write(RELAUNCHED)
         self.assertEqual(self.wait(), (True, [{"job": "lsd", "pid": 42}]))
+
+    def test_a_job_that_waits_for_its_next_message_is_enough(self) -> None:
+        # The words are the device host's own: a warm phone that rested over half a minute lost every claim of an app with saved
+        # data when only the line of a new start counted.
+        launcher = Path(runner.__file__).parents[1] / "arm-display/launcher.c"
+        said = re.search(
+            r'"(linux-display job-idle tag=%s .*\(next message launches it\))\\n"',
+            launcher.read_text(),
+        )
+        assert said
+        line = re.sub(r"%l?[dx]", "9", said[1].replace("%s", "lsd", 1))
+        with open(self.log, "ab") as f:
+            f.write(line.encode() + b"\n")
+        self.assertEqual(self.wait(), (True, [{"job": "lsd", "pid": None}]))
+
+    def test_another_jobs_rest_is_not_enough(self) -> None:
+        with open(self.log, "ab") as f:
+            f.write(
+                b"linux-display job-idle tag=geod idx=1 relaunches=1 status=9 "
+                b"(next message launches it)\n"
+            )
+        done, out = self.wait()
+        self.assertTrue(done)
+        self.assertIsInstance(out, RuntimeError)
 
     def test_a_link_fifo_or_hard_link_at_the_log_is_not_read(self) -> None:
         self.canary.write_bytes(b"before the exchange\n" + RELAUNCHED)

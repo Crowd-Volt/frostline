@@ -752,6 +752,14 @@ static void fl_axsw_probe_apps(void) {
 }
 
 
+// A look-up of a demand job's name starts nothing, as with launchd: the first message on it does (display.c, job_demand_watch). Nobody sends SpringBoard's
+// helper one before XCUITest asks for an alert, and by then it has to be there with its pid. So one empty message wakes it; the helper never reads its port.
+// It waits for nothing: a port whose queue is full has a helper that was woken before.
+static kern_return_t fl_wake_job(mach_port_t port) {
+    mach_msg_header_t wake = {.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0), .msgh_size = sizeof(wake), .msgh_remote_port = port};
+    return mach_msg(&wake, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof(wake), 0, MACH_PORT_NULL, 0, MACH_PORT_NULL);
+}
+
 // lab 2 t60 C164: the device orientation a UI test sets. XCUIDevice.orientation reaches testmanagerd, which calls
 // BackBoardServices' BKSHIDServicesSetDeviceOrientationForAutomation: MIG simpleroutine 6000012 (NDR + the orientation) to
 // backboardd's com.apple.backboard.hid.services. It then waits for BKSAccelerometer's accelerometer:didChangeDeviceOrientation:,
@@ -941,10 +949,10 @@ int main(int argc, char **argv) {
             return 0;
         }
         fl_orient_start();   // C164
-        if (fl_sb_enabled()) {   // lab 2 t119: start SpringBoard's helper (a demand job) by looking its name up
+        if (fl_sb_enabled()) {   // lab 2 t119: start SpringBoard's helper, a demand job
             mach_port_t sbport = MACH_PORT_NULL;
             kern_return_t kr = bootstrap_look_up(bootstrap_port, "org.frostline.springboard-ax", &sbport);
-            fprintf(stderr, "frostline-axsw springboard-lookup kr=%d\n", kr);
+            fprintf(stderr, "frostline-axsw springboard-lookup kr=%d woken=%#x\n", kr, kr ? 0 : fl_wake_job(sbport));
         }
         const char *relay = getenv("FROSTLINE_AXSW_RELAY") ?: getenv("FROSTLINE_CHILD_ENV_FROSTLINE_AXSW_RELAY") ?: "1";
         if(strcmp(relay,"0")) {

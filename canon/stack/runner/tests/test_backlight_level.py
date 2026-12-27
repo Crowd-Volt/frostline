@@ -96,6 +96,8 @@ int main(void) {
 DYLD = '#include <stdint.h>\nstruct mach_header;\nvoid _dyld_register_func_for_add_image(void (*)(const struct mach_header *, intptr_t));\n'
 DISPATCH = '#define dispatch_get_main_queue() 0\nvoid dispatch_async_f(int queue, void *context, void (*work)(void *));\n'
 IMAGE_NAME = 'static const char *fl_image_install_name(const struct mach_header *mh) { (void)mh; return 0; }\n'
+GETSECT = '#include <stdint.h>\nstruct mach_header_64 { int magic; };\nstatic uint8_t *getsectiondata(const struct mach_header_64 *mh, const char *seg, const char *sect, ' \
+          'unsigned long *size) { (void)mh; (void)seg; (void)sect; (void)size; return 0; }\n'
 # runs the library's constructor as the process NAME and says what it started
 AS_A_PROCESS = r"""
 #include <stdint.h>
@@ -190,7 +192,7 @@ class SystemProcesses(unittest.TestCase):
             shutil.copytree(MARK.parent, d / 'linux-uikit-mark')
             # cfprefsd's own part needs blocks and has its own check below
             (d / 'linux-uikit-mark/cfprefs_flush.h').write_text('static void frostline_cfprefs_flush_init(void) {}\n')
-            for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'dispatch/dispatch.h': DISPATCH,
+            for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'mach-o/getsect.h': GETSECT, 'mach-o/loader.h': '', 'dispatch/dispatch.h': DISPATCH,
                                'linux-ui-observer/fl_image_name.h': IMAGE_NAME, 'run.c': AS_A_PROCESS}.items():
                 (d / path).parent.mkdir(exist_ok=True)
                 (d / path).write_text(text)
