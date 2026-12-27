@@ -368,6 +368,13 @@ static void sa_scene_deactivation_for(int reason, int on) {
     SA_LOG("scene-deactivation on=%d errno=%d\n", on, e);
 }
 static void sa_scene_deactivation(int on) { sa_scene_deactivation_for(__builtin_ctzll(FL_REASON_QUESTION), on); }
+/* The app hears the answer first, and that it is active again when the question has left the glass (system_alert_turn.h). Said at once, it came 3 to 40 ms before
+ * the answer. A question that follows meanwhile keeps the app as it is. */
+static void sa_app_active_again(void) {
+    unsigned serial = sa_serial;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(FL_QUESTION_LEAVES_S * NSEC_PER_SEC)), dispatch_get_global_queue(0, 0), ^{
+        pthread_mutex_lock(&sa_lock); if (serial == sa_serial) sa_scene_deactivation(0); pthread_mutex_unlock(&sa_lock); });
+}
 /* the overlay is composed only while something is in it: a banner, an alert or one of iOS's sheets */
 static void sa_overlay_show(void) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -375,7 +382,7 @@ static void sa_overlay_show(void) {
     [CATransaction commit]; [CATransaction flush];
 }
 static void sa_hide(void) {
-    sa_scene_deactivation(0);
+    sa_app_active_again();
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     sa_alert_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_banner_visible) && !sa_sheet_root.sublayers.count;
     [CATransaction commit];
