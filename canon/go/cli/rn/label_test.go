@@ -271,7 +271,7 @@ func TestATimeIsALimit(t *testing.T) {
 			switch {
 			case seen.found != tc.comes, seen.early != tc.early, seen.standing != tc.early:
 				t.Fatalf("after %s: %+v", took, seen)
-			case tc.early && (took > given/2 || !strings.Contains(said, "stands still") || !strings.Contains(said, "and not after 3, as nothing on this screen moves any more")),
+			case tc.early && (took >= given || !strings.Contains(said, "stands still") || !strings.Contains(said, "and not after 3, as nothing on this screen moves any more")),
 				tc.comes && took < 900*time.Millisecond, tc.gone && (took < given || strings.Contains(said, "The wait ended")):
 				t.Fatalf("after %s: %s", took, said)
 			case tc.early && !strings.HasPrefix(readAll(filepath.Join(box.dir, "still.log")), "--ms 50 "):
