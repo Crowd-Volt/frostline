@@ -150,7 +150,7 @@
      },
      {
       "name": "device",
-      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+      "help": "the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
       "metavar": "device"
      },
      {
@@ -339,6 +339,7 @@
     "KeyboardAction": ["\"add\"", "\"remove\"", "\"list\""],
     "TextSize": ["\"extra-small\"", "\"small\"", "\"medium\"", "\"large\"", "\"extra-large\"", "\"extra-extra-large\"", "\"extra-extra-extra-large\"", "\"accessibility-medium\"", "\"accessibility-large\"", "\"accessibility-extra-large\"", "\"accessibility-extra-extra-large\"", "\"accessibility-extra-extra-extra-large\""],
     "OnOff": ["\"on\"", "\"off\""],
+    "FaceIdAction": ["\"enroll\"", "\"unenroll\"", "\"match\"", "\"no-match\"", "\"status\""],
     "PrivacyAction": ["\"grant\"", "\"revoke\"", "\"reset\""],
     "PrivacyService": ["\"all\"", "\"calendar\"", "\"camera\"", "\"contacts\"", "\"location\"", "\"location-always\"", "\"media-library\"", "\"microphone\"", "\"motion\"", "\"notifications\"", "\"photos\"", "\"photos-add\"", "\"reminders\"", "\"siri\"", "\"speech\"", "\"tracking\""],
     "ForkEnds": ["\"run\"", "\"session\""],
@@ -403,6 +404,7 @@
     "interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: \"on\" | \"off\" | \"none\"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }",
     "interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }",
     "interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }",
+    "interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }",
     "interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }",
     "interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }",
     "interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }",
@@ -456,7 +458,7 @@
    "interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }",
    "interface FrostlineErrorReply { ok: false; error?: string; message?: string; next?: string; hint?: string; or?: string[]; [key: string]: unknown }",
    "interface FrostlineRect { x: number; y: number; w: number; h: number }",
-   "interface FrostlineLook extends FrostlineResult { verdict: \"ok\" | \"blank\" | \"unchanged\"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }",
+   "interface FrostlineLook extends FrostlineResult { verdict: \"ok\" | \"blank\" | \"unchanged\"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; /** a sheet of iOS's own above the app: hint says what answers it */ system_sheet?: { name: string; service: string }; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }",
    "interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }",
    "interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }",
    "interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }"
@@ -8300,6 +8302,129 @@
     }
    ]
   },
+  "device face-id": {
+   "exposure": "namespace",
+   "site": "box",
+   "impl": "go",
+   "parser": "frostline.parser",
+   "json": "global",
+   "human": "frostline_human.render:fallback",
+   "guard": {
+    "device_gate": "owner",
+    "screen": true,
+    "shared_box": "member",
+    "stdin": false,
+    "default_deadline_s": 300,
+    "serve_scope": ["drive"]
+   },
+   "kit": ["frostline.py", "frostline_core.py", "frostline_guard.py", "frostline_human.py", "frostline_parser.py"],
+   "policy": ["device face-id", "free"],
+   "skill": false,
+   "path_verb": true,
+   "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
+   "core_route": "public",
+   "args": [
+    {
+     "name": "help",
+     "flags": ["-h", "--help"],
+     "action": "help",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": "==SUPPRESS==",
+     "required": false,
+     "help": "show this help message and exit",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "change",
+     "flags": [],
+     "action": "store",
+     "type": "str",
+     "choices": ["enroll", "unenroll", "match", "no-match", "status"],
+     "nargs": null,
+     "default": null,
+     "required": true,
+     "help": "enroll (a face is enrolled, as after Settings > Face ID), unenroll, match (the enrolled face looks at the device), no-match (another face does) or status",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "wait",
+     "flags": ["--wait"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "match and no-match: the seconds an app has to ask (default 10, at most 120; 0: it asks already)",
+     "metavar": "SECONDS",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "deadline",
+     "flags": ["--deadline"],
+     "action": "store",
+     "type": "float",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    }
+   ],
+   "cli": {
+    "prog": "frostline device face-id",
+    "description": null,
+    "epilog": "examples:\n  frostline device face-id enroll   (a new device has no face: apps read biometryNotEnrolled)\n  frostline device face-id match   (once the app asks: it gets success)\n  frostline device face-id no-match   (iOS's sheet says Face Not Recognized)",
+    "usage": null,
+    "formatter": "RawDescriptionHelpFormatter",
+    "allow_abbrev": true,
+    "defaults": {},
+    "groups": [
+     {"title": "positional arguments", "description": null, "members": [1]},
+     {"title": "options", "description": null, "members": [0, 2, 3]}
+    ],
+    "mutex": []
+   },
+   "agent": {
+    "path": "device.faceId",
+    "examples": ["d.device.faceId(\"enroll\")", "d.device.faceId(\"match\")", "d.device.faceId(\"no-match\", {wait: 20})"],
+    "fanout": true,
+    "doc": "Answer Face ID, as the Simulator's Features > Face ID menu does. On a new device nobody is enrolled and apps read biometryNotEnrolled (LAError -7), as on a new simulator: d.device.faceId(\"enroll\") first; it stays over a relaunch. When the app asks (LAContext.evaluatePolicy), iOS's own sheet comes up over it, d.look() says so in system_sheet, and touches go to the sheet. d.device.faceId(\"match\") shows the device the enrolled face and answers once the sheet has gone: the app gets success. d.device.faceId(\"no-match\") shows another face: the sheet says Face Not Recognized, and d.tap(\"Try Face ID Again\") or d.tap(\"Cancel\") goes on (the app gets LAError -2 for Cancel). Both wait up to 10 s ({wait: seconds}) for an app to ask and fail when none does. \"status\" changes nothing: enrolled, and asking (the sheet is up). What follows the face is iOS's own. An iPad has Touch ID: the same words, for a fingerprint. The keychain of an iOS for the simulator gives an item with a biometry rule without a face, so test that rule on an iPhone. Code in the app can post the same faces: assert what the app then shows.",
+    "keywords": "face id faceid touch id biometrics biometric biometry enroll enrolled match nomatch lacontext localauthentication evaluatepolicy unlock passkey sheet",
+    "args": {"change": "FaceIdAction", "wait?": "number"},
+    "reply": "FrostlineFaceId",
+    "route": "device-face-id",
+    "positionals": ["change"],
+    "options": {"wait": "wait"},
+    "overloads": ["change: FaceIdAction, options?: { wait?: number }"]
+   },
+   "routes": {
+    "device-face-id": {
+     "cli": ["device", "face-id"],
+     "scope": "drive",
+     "pos": ["W"],
+     "flags": {"--wait": "N"},
+     "choices": [["enroll", "unenroll", "match", "no-match", "status"]],
+     "min_pos": 1
+    }
+   },
+   "guesses": [
+    {
+     "words": ["faceid", "face", "touchid", "biometrics", "biometric", "enroll"],
+     "call": "d.device.faceId(\"enroll\") then d.device.faceId(\"match\")"
+    }
+   ]
+  },
   "device shake": {
    "exposure": "namespace",
    "site": "box",
@@ -12181,7 +12306,7 @@
      "flags": [],
      "action": "subparsers",
      "type": "str",
-     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
+     "choices": ["list", "types", "claim", "rotate", "posture", "pause", "resume", "appearance", "open-url", "clipboard", "push", "privacy", "face-id", "location", "keyboard", "accessibility", "media", "shake", "motion", "camera", "bluetooth", "conditions", "home", "foreground", "lock", "unlock", "hold", "release", "ask", "spawn", "trust", "untrust"],
      "nargs": "A...",
      "default": null,
      "required": true,
@@ -12224,6 +12349,7 @@
       {"name": "clipboard", "help": "read the device's clipboard, or put text on it", "metavar": "clipboard"},
       {"name": "push", "help": "deliver a simulated push notification to the app that is up", "metavar": "push"},
       {"name": "privacy", "help": "grant, revoke or reset a privacy permission of the app that is up", "metavar": "privacy"},
+      {"name": "face-id", "help": "enroll a face, or answer an app that asks for Face ID", "metavar": "face-id"},
       {"name": "location", "help": "set, route or clear the device's simulated location", "metavar": "location"},
       {"name": "keyboard", "help": "enable or disable a third-party keyboard (a keyboard extension of an app this session ran), or list them", "metavar": "keyboard"},
       {"name": "accessibility", "help": "set the text size, the contrast and the motion", "metavar": "accessibility"},

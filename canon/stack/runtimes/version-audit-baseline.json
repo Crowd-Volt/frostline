@@ -461,12 +461,12 @@
   },
   "runtime/arm-display/launcher.c": {
    "offset": {
-    "count": 2,
-    "digest": "0fc619c95518ab2223fbda302d4252fdedf8baf427b5ee8da61c95e0b7926878"
+    "count": 3,
+    "digest": "ed9c9bae643dd0102743c0361de1b3ca318e47560652737fa77fb9293cbd4eac"
    },
    "version": {
-    "count": 3,
-    "digest": "02c2da003295c9e09538794d876ad5112c6a532ec2d31187fe3a094fdfe5f200"
+    "count": 4,
+    "digest": "9cc0b92b2afa53557ded7254bdc578076023dbc826e3865eb6bbc06dde080ad9"
    }
   },
   "runtime/arm-display/linux_child.c": {
@@ -525,6 +525,12 @@
     "digest": "6c6aefecc0ad1eacee1f4a665302c3d563ebf3c823de65fda4c6210d9bf8e8ef"
    }
   },
+  "runtime/arm-display/system_sheet.h": {
+   "version": {
+    "count": 4,
+    "digest": "450ff8fc3f18fd98c2b67679993c73c83fafecebaacc82d51fbd2c17ae9c5425"
+   }
+  },
   "runtime/arm-display/tccd_stub.c": {
    "version": {
     "count": 1,
@@ -555,8 +561,8 @@
     "digest": "067e4037c7518fd1f037ca549ff1d2799a5b42d60e4ad956241376d096a51eb3"
    },
    "version": {
-    "count": 8,
-    "digest": "321d856a95920a78df5f70a71d566471e7b6f324ca23fd486e9aac75f0883a08"
+    "count": 9,
+    "digest": "9d820b9d05877f5c839a9ca86333fe9553f70712bfd82eb4a4df04def9f3cc43"
    }
   },
   "runtime/arm-frontboard-provider/pin_memo.h": {

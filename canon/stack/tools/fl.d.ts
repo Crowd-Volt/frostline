@@ -22,6 +22,7 @@ type BluetoothAction = "set" | "on" | "off" | "clear" | "notify" | "status";
 type KeyboardAction = "add" | "remove" | "list";
 type TextSize = "extra-small" | "small" | "medium" | "large" | "extra-large" | "extra-extra-large" | "extra-extra-extra-large" | "accessibility-medium" | "accessibility-large" | "accessibility-extra-large" | "accessibility-extra-extra-large" | "accessibility-extra-extra-extra-large";
 type OnOff = "on" | "off";
+type FaceIdAction = "enroll" | "unenroll" | "match" | "no-match" | "status";
 type PrivacyAction = "grant" | "revoke" | "reset";
 type PrivacyService = "all" | "calendar" | "camera" | "contacts" | "location" | "location-always" | "media-library" | "microphone" | "motion" | "notifications" | "photos" | "photos-add" | "reminders" | "siri" | "speech" | "tracking";
 type ForkEnds = "run" | "session";
@@ -64,7 +65,7 @@ interface FrostlineGroupFailure { ok: false; error: string; message: string; nex
 interface FrostlineGroupResult<T> { ok: boolean; failed: string[]; devices: ({ device: string } & (T | FrostlineGroupFailure))[]; run_elapsed_ms: number; call_ms: number }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; next?: string; hint?: string; or?: string[]; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
-interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
+interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; tree_truncated?: boolean; tree_note?: string; tree_next?: string; tree_hint?: string; tree_or?: string[]; webgl_note?: string; /** a sheet of iOS's own above the app: hint says what answers it */ system_sheet?: { name: string; service: string }; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_path?: string; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
 interface FrostlineRow { ref?: string; label?: string; role?: string; c?: [number, number]; [key: string]: unknown }
 interface FrostlineRows extends FrostlineResult { rows: FrostlineRow[]; diff?: { added: FrostlineRow[]; removed: FrostlineRow[] } }
 interface FrostlineTree extends FrostlineResult { nodes: { [key: string]: unknown }[]; truncated?: boolean; ax_skipped?: number; ax_budget_hit?: boolean; screen: [number, number]; run_elapsed_ms: number }
@@ -113,6 +114,7 @@ interface FrostlineCamera extends FrostlineResult { change: CameraAction; mode: 
 interface FrostlineBluetooth extends FrostlineResult { change: BluetoothAction; answered: boolean; outcome?: string; radio?: "on" | "off" | "none"; next?: string; app?: { peripherals: number; managers: number; scanning: number; connected: number; subscribed: number; discovered: number; reads: number; writes: number; notifies: number } }
 interface FrostlinePreset { name: string; line: string; what?: string; own?: true; network?: { offline?: true; delay_ms?: number; jitter_ms?: number; down_kbps?: number; up_kbps?: number; loss_pct?: number; drop_every_s?: number; drop_for_s?: number }; ports?: number[]; slower?: number }
 interface FrostlineConditions extends FrostlineResult { conditions: FrostlinePreset | null; outside: string[]; refused: { host?: string; port: number; times: number; why: string }[]; ports?: number[]; since?: string; seed?: number; cpu_percent?: number; carried?: { connections: number; open: number; bytes_down: number; bytes_up: number; packets: number; lost: number; refused: number; lookups: number }; ended?: string; presets?: FrostlinePreset[]; saved?: string; removed?: string; next?: string }
+interface FrostlineFaceId extends FrostlineResult { change: FaceIdAction; enrolled: boolean; asking: boolean; next?: string }
 interface FrostlinePrivacy extends FrostlineResult { change: PrivacyAction; bundle: string; services: PrivacyService[]; next?: string }
 interface FrostlineScene extends FrostlineResult { background?: true; foreground?: true; frame_returned?: boolean; for_s?: number }
 interface FrostlineLock extends FrostlineResult { locked: boolean; already?: true; background?: true; foreground?: true; frame_returned?: boolean; next?: string }
@@ -353,6 +355,14 @@ interface FrostlineDeviceNamespace {
    */
   privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlinePrivacy;
   /**
+   * Answer Face ID, as the Simulator's Features > Face ID menu does. On a new device nobody is enrolled and apps read biometryNotEnrolled (LAError -7), as on a new simulator: d.device.faceId("enroll") first; it stays over a relaunch. When the app asks (LAContext.evaluatePolicy), iOS's own sheet comes up over it, d.look() says so in system_sheet, and touches go to the sheet. d.device.faceId("match") shows the device the enrolled face and answers once the sheet has gone: the app gets success. d.device.faceId("no-match") shows another face: the sheet says Face Not Recognized, and d.tap("Try Face ID Again") or d.tap("Cancel") goes on (the app gets LAError -2 for Cancel). Both wait up to 10 s ({wait: seconds}) for an app to ask and fail when none does. "status" changes nothing: enrolled, and asking (the sheet is up). What follows the face is iOS's own. An iPad has Touch ID: the same words, for a fingerprint. The keychain of an iOS for the simulator gives an item with a biometry rule without a face, so test that rule on an iPhone. Code in the app can post the same faces: assert what the app then shows.
+   * Example: d.device.faceId("enroll")
+   * Example: d.device.faceId("match")
+   * Example: d.device.faceId("no-match", {wait: 20})
+   */
+  faceId(options: { change: FaceIdAction; wait?: number }): FrostlineFaceId;
+  faceId(change: FaceIdAction, options?: { wait?: number }): FrostlineFaceId;
+  /**
    * Shake the device: the app gets UIKit's shake motion (motionBegan, then motionEnded). A development build opens its dev menu, shake-to-undo offers Undo, shake-to-report SDKs open their report. Check what opened with d.look().
    * Example: d.device.shake()
    */
@@ -571,6 +581,8 @@ interface FrostlineDeviceGroup {
   location(options: { change: LocationAction; points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   location(change: LocationAction, options?: { points?: string; speed?: number }): FrostlineGroupResult<FrostlineLocation>;
   privacy(options: { change: PrivacyAction; bundle: string; service: PrivacyService }): FrostlineGroupResult<FrostlinePrivacy>;
+  faceId(options: { change: FaceIdAction; wait?: number }): FrostlineGroupResult<FrostlineFaceId>;
+  faceId(change: FaceIdAction, options?: { wait?: number }): FrostlineGroupResult<FrostlineFaceId>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   shake(): FrostlineGroupResult<FrostlineShake>;
   motion(options: { change: MotionAction; attitude?: string; userAccel?: string; rotation?: string }): FrostlineGroupResult<FrostlineMotion>;

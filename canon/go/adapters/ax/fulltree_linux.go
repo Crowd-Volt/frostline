@@ -13,6 +13,7 @@ import (
 
 const (
 	alertFile    = "frostline-system-alert.json"
+	sheetFile    = "frostline-system-sheet.json"
 	maxAlertRead = 64 << 10
 	// hostedReaders is how many hosted processes are asked at once (the read costs the slowest one, not the sum).
 	hostedReaders = 8
@@ -27,6 +28,7 @@ func (m *Mailbox) Complete(ctx context.Context, resident *validated.Tree, hosted
 	parts := observe.Parts{
 		Hosted: m.hostedTrees(ctx, hostedArg),
 		Alert:  m.alert(ctx),
+		Sheet:  m.sheet(ctx),
 		Hosts: func() ([]observe.RemoteHost, error) {
 			reply, err := m.Command(ctx, "remotehosts", "", m.HostedWait())
 			if err != nil {
@@ -78,6 +80,19 @@ func (m *Mailbox) hostedTrees(ctx context.Context, arg string) []observe.HostedT
 		}
 	}
 	return out
+}
+
+// sheet reads the sheet of iOS's own that is above the app, or nil.
+func (m *Mailbox) sheet(ctx context.Context) *observe.SystemSheet {
+	snapshot, err := m.Dir.ReadFile(ctx, sheetFile, maxAlertRead)
+	if err != nil {
+		return nil
+	}
+	raw, err := io.ReadAll(snapshot.Reader())
+	if err != nil {
+		return nil
+	}
+	return guest.ValidateSheet(raw)
 }
 
 // alert reads the visible system alert, or nil.

@@ -280,7 +280,19 @@ func TestCompleteAddsHostedTreesPlacementOcclusionAndTheAlert(t *testing.T) {
 		t.Fatalf("hidden %v", summary.Hidden)
 	}
 	mu.Lock()
+	before := slices.Clone(asked)
+	mu.Unlock()
+	// the same program as a sheet of iOS's own: it is above the app, so nothing of the app covers it, and the look names it
+	_ = os.WriteFile(filepath.Join(folder, "frostline-system-sheet.json"), fmt.Appendf(nil, `{"pid":%d,"service":"com.apple.LocalAuthenticationUIService","up":true}`, pid), 0o600)
+	_ = os.Remove(filepath.Join(folder, "frostline-system-alert.json"))
+	full, report = mailbox.Complete(context.Background(), &tree, "")
+	summary = full.Labels(observe.LabelOptions{Width: 402, Height: 874, Verbose: true})
+	if summary.SystemSheet == nil || summary.SystemSheet.Name != "Face ID" || len(summary.Labels) != 1 || summary.Labels[0].Label != "Copy" || report.Occluded != 0 {
+		t.Fatalf("a sheet above the app: %+v %+v %+v", summary.SystemSheet, summary.Labels, report)
+	}
+	mu.Lock()
 	defer mu.Unlock()
+	asked = before
 	if len(asked) != 2 || asked[0] != "remotehosts " || asked[1] != "hitremote 60,640;201,730" {
 		t.Fatalf("asked %q", asked)
 	}

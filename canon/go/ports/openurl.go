@@ -106,6 +106,15 @@ type PrivacyState struct {
 	Service string
 }
 
+// FaceState is the display host's answer to a Face request. It is the device's own report.
+type FaceState struct {
+	// Outcome is one word: "done", "not-asked" (match and no-match: Face ID's sheet is not up, so no face was shown), "failed" or
+	// "malformed".
+	Outcome string
+	// Enrolled says that a face is enrolled, Asking that Face ID's sheet is up.
+	Enrolled, Asking bool
+}
+
 // AddMedia's refusals before anything is written: the core's other media calls hold as many bytes as it takes at once, the
 // device's file system has no room for the files and their import, or an app in the device keeps the inbox from being cleared.
 var (
@@ -159,6 +168,10 @@ type URLDevice interface {
 	// Privacy asks the display host to grant, revoke or reset one privacy service of bundle (`device privacy`): action and
 	// service are words the core checked. A host that does not answer within wait is a *ReadError.
 	Privacy(ctx context.Context, action, bundle, service string, wait time.Duration) (PrivacyState, error)
+	// Face tells the display host who stands in front of the device (`device face-id`): "enroll", "unenroll", "match", "no-match", or
+	// "status", which changes nothing. "match" and "no-match" wait up to asked for Face ID's sheet, and a match for its end. A host that
+	// does not answer within wait is a *ReadError.
+	Face(ctx context.Context, word string, asked, wait time.Duration) (FaceState, error)
 	// Location sets the device's simulated location (`device location`): "set" one point, "route" the points one every apart
 	// (already spaced by the core), or "clear" with none. A host that does not answer within wait is a *ReadError.
 	Location(ctx context.Context, change string, points []Coordinate, every, wait time.Duration) (LocationState, error)

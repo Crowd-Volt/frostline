@@ -66,6 +66,7 @@ type Parts struct {
 	Hosts   func() ([]RemoteHost, error)
 	Hit     func(points []Point) (HitAnswer, error)
 	Alert   *AlertFile
+	Sheet   *SystemSheet
 	Windows []Window
 	Hosted  []HostedTree
 }
@@ -233,14 +234,14 @@ func (r *Report) place(nodes []Node, parts *Parts) {
 // occlude marks each visible hosted node the app covers: a view service draws through a remote view in the app's own
 // hierarchy, and the app can put its own content above it. The app hit-tests each node's centre; where its topmost window
 // answers app content the node is not visible (occluded by "app"). An app that shows no remote view leaves the nodes as
-// they are (a sheet another process presents), except a keyboard's: see hideInputViews.
+// they are (a sheet another process presents), except a keyboard's: see hideInputViews. The sheet of iOS's own (Parts.Sheet) is above the app.
 func (r *Report) occlude(nodes []Node, parts *Parts) {
 	if parts.Hit == nil {
 		return
 	}
 	var centres []Point
 	for i := range nodes {
-		if n := &nodes[i]; n.Synthetic == "hosted" && n.Visible != nil && *n.Visible && len(n.Center) == 2 {
+		if n := &nodes[i]; n.Synthetic == "hosted" && n.Visible != nil && *n.Visible && len(n.Center) == 2 && !parts.Sheet.draws(n) {
 			centres = append(centres, Point{roundPlaces(n.Center[0], 1), roundPlaces(n.Center[1], 1)})
 			r.Checked++
 		}
@@ -278,7 +279,7 @@ func (r *Report) occlude(nodes []Node, parts *Parts) {
 	}
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Synthetic != "hosted" || n.Visible == nil || !*n.Visible || len(n.Center) != 2 {
+		if n.Synthetic != "hosted" || n.Visible == nil || !*n.Visible || len(n.Center) != 2 || parts.Sheet.draws(n) {
 			continue
 		}
 		if covered[Point{roundPlaces(n.Center[0], 1), roundPlaces(n.Center[1], 1)}] {
@@ -288,6 +289,9 @@ func (r *Report) occlude(nodes []Node, parts *Parts) {
 		}
 	}
 }
+
+// draws says that n is a node of the sheet.
+func (s *SystemSheet) draws(n *Node) bool { return s != nil && s.PID != 0 && int(n.PID) == s.PID }
 
 // hideInputViews marks every node of a hosted window that holds a UIInputView not visible and returns how many: a custom
 // keyboard is drawn only through the app's remote keyboard view, so when the app shows none its window is not on screen

@@ -220,7 +220,7 @@ func TestNoPlantAtPrivacyStatusIsAnAnswer(t *testing.T) {
 			})
 			start := time.Now()
 			state, err := askPrivacy(t.Context(), dir, "revoke org.example.toy camera", wait)
-			if took := time.Since(start); err == nil || !errors.Is(err, errPrivacyAnswer) || took > wait+2*time.Second {
+			if took := time.Since(start); err == nil || !errors.Is(err, errHostAnswer) || took > wait+2*time.Second {
 				t.Fatalf("read as %+v, %v after %s", state, err, took)
 			}
 		})
@@ -265,7 +265,7 @@ func TestNoPlantAtPrivacyRequestIsWrittenThrough(t *testing.T) {
 				t.Fatal(err)
 			}
 			start := time.Now()
-			if _, err = askPrivacy(t.Context(), dir, "grant org.example.toy camera", wait); !errors.Is(err, errPrivacyAnswer) {
+			if _, err = askPrivacy(t.Context(), dir, "grant org.example.toy camera", wait); !errors.Is(err, errHostAnswer) {
 				t.Fatalf("no host, so no answer: %v", err)
 			}
 			if took := time.Since(start); took > wait+2*time.Second {

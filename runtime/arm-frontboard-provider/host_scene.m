@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <sys/stat.h>   /* lab 2 C170 */
+#include <notify.h>   /* device face-id */
 #include <mach/mach.h>
 /* device privacy: is a TCC service registered (the iOS SDK ships no <servers/bootstrap.h>) */
 extern mach_port_t bootstrap_port;
@@ -1324,6 +1325,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
 /* lab 2 C106: the host's Home / go-to-background action. SpringBoard backgrounds an application by updating its scene's
  * settings to foreground NO (UIKit then moves the scene, and a legacy app's UIApplication, to the background); bringing it
  * back is the reverse diff. Same workspace connection, identity and settings chain as the launch activation and C98. */
+/* the settings this scene has now, for a sheet of the system above it (arm-display/system_sheet.h) */
+- (id)currentSceneSettings {
+    @synchronized(self) {
+        if (_closed || !_createSent || !_sceneSettings) return nil;
+        return ([_parameters respondsToSelector:@selector(settings)] && [_parameters settings]) ? [_parameters settings] : _sceneSettings;
+    }
+}
 - (int)setSceneForeground:(BOOL)foreground why:(NSString *)why {
     id connection=nil,identity=nil,settings=nil;
     @synchronized(self) {
@@ -1555,7 +1563,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia, cvSceneKickFace;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -2159,6 +2167,110 @@ static const char *CVPrivacyOne(const char *bundle,const char *name,const char *
             CVWriteFramesStatus("/frames/.privacy-status.tmp","/frames/privacy-status",line,n,sizeof line);
         });
         fprintf(stderr,"frostline-privacy watching %s\n",CV_PRIVACY_FILE);
+    });
+}
+/* device face-id: who stands in front of the phone, as the Simulator's Features > Face ID menu says it. The core writes
+ * "<seq>\n<status|unenroll|enroll|match|no-match>\n" (tmp then rename) to CV_FACE_FILE; the host does what that menu does on a Mac and
+ * answers "seq=<seq> outcome=<word> enrolled=<0|1> asking=<0|1>\n" in /frames/face-status. An iOS for the simulator has no sensor: its own
+ * BiometricKit reads whether a face is enrolled from the state of one notification and takes two others as what the sensor saw.
+ * Everything after that is iOS's: the sheet, the tries, the codes. No answer of iOS's is written here. A face is heard only while iOS
+ * looks for one, so without Face ID's sheet (system_sheet.h) the outcome is "not-asked" and nothing is posted. Any app can post these
+ * names itself, on a Mac's simulator as here: they are a test's hand, no boundary.
+ * Enrolled stays enrolled at the phone's next start (as a permission does): a file in the phone's home, looked at once at the start. */
+#define CV_FACE_FILE "/frames/face-request"
+/* face-request parser (begin): plain C, compiled on the host by canon/stack/runner/tests/test_face_request.py */
+#define CV_FACE_MAX 64
+enum { CV_FACE_UNENROLL, CV_FACE_ENROLL, CV_FACE_STATUS, CV_FACE_MATCH, CV_FACE_NO_MATCH };
+static const char *const cvFaceWords[]={"unenroll","enroll","status","match","no-match"};
+/* The request's word as its place in cvFaceWords, -1 for a request that is not "<digits>\n<word>\n". *seq is set once the first line is digits. */
+static int CVReadFace(int fd,unsigned long long *seq) {
+    char b[CV_FACE_MAX+1]; size_t n=0; ssize_t r;
+    while (n<CV_FACE_MAX && (r=read(fd,b+n,CV_FACE_MAX-n))>0) n+=(size_t)r;
+    if (n==CV_FACE_MAX || n<2 || b[n-1]!='\n' || memchr(b,0,n)) return -1;
+    b[n-1]=0;
+    char *nl=strchr(b,'\n'); if (!nl || nl==b) return -1;
+    *nl=0;
+    for (char *c=b; *c; c++) if (*c<'0' || *c>'9') return -1;
+    errno=0; unsigned long long v=strtoull(b,NULL,10); if (errno) return -1;
+    *seq=v;
+    for (int i=0; i<(int)(sizeof cvFaceWords/sizeof cvFaceWords[0]); i++) if (!strcmp(nl+1,cvFaceWords[i])) return i;
+    return -1;
+}
+/* face-request parser (end) */
+extern void linux_display_notify_client(int on) __attribute__((weak_import));   /* launcher.c */
+extern long cv_system_sheet_up_ms(const char *bundle) __attribute__((weak_import));   /* arm-display/system_sheet.h; -1 = not up */
+static long CVFaceAsked(void) { return cv_system_sheet_up_ms ? cv_system_sheet_up_ms("com.apple.LocalAuthenticationUIService") : -1; }
+static int cvFaceToken=NOTIFY_TOKEN_INVALID;   /* kept: the state lives as long as somebody holds its name */
+/* the notification whose state says "enrolled": held here from the first use on; 0 when there is no server to hold it */
+static int CVFaceHeld(void) {
+    if (cvFaceToken!=NOTIFY_TOKEN_INVALID) return 1;
+    if (linux_display_notify_client) linux_display_notify_client(1);
+    uint32_t why=notify_register_check("com.apple.BiometricKit.enrollmentChanged",&cvFaceToken);
+    if (why!=NOTIFY_STATUS_OK) { cvFaceToken=NOTIFY_TOKEN_INVALID; fprintf(stderr,"frostline-face no notification server status=%u\n",why); }
+    return why==NOTIFY_STATUS_OK;
+}
+static int CVFaceEnroll(int on) {
+    return CVFaceHeld() && notify_set_state(cvFaceToken,(uint64_t)on)==NOTIFY_STATUS_OK && notify_post("com.apple.BiometricKit.enrollmentChanged")==NOTIFY_STATUS_OK;
+}
+/* what the sensor saw: a face on an iPhone, a finger on an iPad (every iPad profile has Touch ID in its top button: the record's touch-id) */
+static const char *CVFaceName(int match) {
+    if (fl_screen_is_pad()) return match ? "com.apple.BiometricKit_Sim.fingerTouch.match" : "com.apple.BiometricKit_Sim.fingerTouch.nomatch";
+    return match ? "com.apple.BiometricKit_Sim.pearl.match" : "com.apple.BiometricKit_Sim.pearl.nomatch";
+}
+/* The face stays in front of the phone until iOS has had time to see it: the sheet is up before iOS looks for a face, by most of a second at a
+ * phone's first question, and one shown before that is lost (MEASURED iOS 26.5: at once and at 0.6 s lost, at 1.1 s seen; seven wrong faces in
+ * a row are the same "Face Not Recognized" as one). So a new sheet is shown the face from 0.6 s (`from`) to 2.1 s, an older one once.
+ * Each wrong finger is a try of its own (MEASURED: six of them end the question, -1), so that one is shown once, when iOS surely looks: from 2.1 s.
+ * Returns 1 = shown, 0 = no sheet, -1 = failed. */
+static int CVFaceShow(const char *name,long from) {
+    int shown=0;
+    for (long last=-1, up; (up=CVFaceAsked())>=last && up>=0; last=up) {   /* another sheet than the first is another question */
+        if (up<from) { usleep((useconds_t)(from-up)*1000); continue; }
+        if (shown && up>2100) break;
+        if (!CVFaceHeld() || notify_post(name)!=NOTIFY_STATUS_OK) return -1;
+        shown=1;
+        if (up>2100) break;
+        usleep(300000);
+    }
+    return shown;
+}
+- (void)followFace {
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.face",DISPATCH_QUEUE_SERIAL);
+        NSString *kept=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Frostline/face-enrolled"];
+        if (!access(kept.fileSystemRepresentation,F_OK)) fprintf(stderr,"frostline-face kept enrolled=%d\n",CVFaceEnroll(1));
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_FACE_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        CVSceneFileFollow(q,&cvSceneKickFace,"face-request",^{
+            int fd=open(CV_FACE_FILE,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            unsigned long long seq=0; int word=CVReadFace(fd,&seq); close(fd);
+            const char *outcome="done"; uint64_t enrolled=0;
+            if (word<0) outcome="malformed";
+            else if (word==CV_FACE_ENROLL || word==CV_FACE_UNENROLL) {
+                if (!CVFaceEnroll(word==CV_FACE_ENROLL)) outcome="failed";
+                else if (word==CV_FACE_UNENROLL) unlink(kept.fileSystemRepresentation);
+                else {
+                    [NSFileManager.defaultManager createDirectoryAtPath:kept.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+                    /* the app can put a link there: none is followed */
+                    unlink(kept.fileSystemRepresentation);
+                    int mark=open(kept.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0644);
+                    if (mark>=0) close(mark);
+                    else fprintf(stderr,"frostline-face enrolled until the phone's end: its home takes no file\n");
+                }
+            } else if (word==CV_FACE_MATCH || word==CV_FACE_NO_MATCH) {
+                int shown=CVFaceShow(CVFaceName(word==CV_FACE_MATCH),word==CV_FACE_NO_MATCH && fl_screen_is_pad() ? 2100 : 600);
+                if (shown<=0) outcome=shown ? "failed" : "not-asked";
+            }
+            int asking=CVFaceAsked()>=0;
+            if (word>=0 && CVFaceHeld()) (void)notify_get_state(cvFaceToken,&enrolled);   /* an app can have enrolled a face itself, before any word of ours */
+            fprintf(stderr,"frostline-face seq=%llu word=%s outcome=%s enrolled=%d asking=%d\n",seq,word<0 ? "-" : cvFaceWords[word],outcome,enrolled!=0,asking);
+            char line[96]; int n=snprintf(line,sizeof line,"seq=%llu outcome=%s enrolled=%d asking=%d\n",seq,outcome,enrolled!=0,asking);
+            CVWriteFramesStatus("/frames/.face-status.tmp","/frames/face-status",line,n,sizeof line);
+        });
     });
 }
 /* device location: the device's simulated location, as `xcrun simctl location` sets it. The core writes CV_LOCATION_FILE:
@@ -3310,6 +3422,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"location-request")) CVSceneFileKick(&cvSceneKickLocation);
     else if (!strcmp(name,"activity-request")) CVSceneFileKick(&cvSceneKickActivity);
     else if (!strcmp(name,"media-request")) CVSceneFileKick(&cvSceneKickMedia);
+    else if (!strcmp(name,"face-request")) CVSceneFileKick(&cvSceneKickFace);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static void *CVFramesWatchRun(void *unused) {
@@ -3319,7 +3432,7 @@ static void *CVFramesWatchRun(void *unused) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
-            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia);
+            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia); CVSceneFileKick(&cvSceneKickFace);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     return NULL;

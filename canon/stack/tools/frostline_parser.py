@@ -273,7 +273,7 @@ def build_parser(
     if wanted("device"):
         device = sub.add_parser(
             "device",
-            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
+            help="the devices on this box, their settings and tools: list, types, claim, rotate, posture, pause, resume, appearance, open-url, clipboard, push, privacy, face-id, location, keyboard, media, shake, home, foreground, lock, unlock, hold, release, ask, spawn, trust, untrust",
             **ex(
                 "frostline device list",
                 "frostline device rotate landscape-left",
@@ -361,6 +361,11 @@ def build_parser(
             "service",
             choices=PRIVACY_SERVICES,
             help="the permission, or all: " + ", ".join(PRIVACY_SERVICES[1:]),
+        )
+        CU.catalog_parser(
+            group,
+            "device face-id",
+            "enroll a face, or answer an app that asks for Face ID",
         )
         CU.catalog_parser(
             group,

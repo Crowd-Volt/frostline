@@ -740,6 +740,17 @@ int linux_display_job_is_daemon(long pid) {
  for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid)return strncmp(daemon_specs[i].tag,"vs_",3)!=0;
  return 0;
 }
+/* whether pid is one of iOS's own sheets (run.py: the runtime's LaunchAngels jobs in LINUX_DISPLAY_SHEET_TAGS), the only programs that
+ * get a place above the app (system_sheet.h) */
+int linux_display_job_is_sheet(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++){ if(daemon_pids[i]!=pid)continue;
+  const char *tag=daemon_specs[i].tag; size_t n=strlen(tag);
+  for(const char *q=getenv("LINUX_DISPLAY_SHEET_TAGS");q&&*q;){ const char *e=strchr(q,','); size_t k=e?(size_t)(e-q):strlen(q);
+   if(k==n&&!strncmp(q,tag,n))return 1;
+   q=e?e+1:NULL; } }
+ return 0;
+}
 /* lab 2 C184: the host program path of the running hosted job tagged <tag> that pid is, or NULL (a read of the job table, as the
  * view-service check; a job's spec is written once, before its first spawn). */
 const char *linux_display_job_program(long pid,const char *tag) {
@@ -1755,7 +1766,16 @@ static int standby_bind(int argc,char **argv) {
  return 0;
 }
 
+/* This process is up before the phone's notifyd, and iOS's libnotify looks its server up once for a process (a dispatch_once around
+ * bootstrap_look_up2, READ in iOS 26.5): os_log's setup asks in our first tenths of a second, gets "no such service", and from then on
+ * every notify_ call here failed with 9. So the library is off (its own switch, NOTIFY_OPT_DISABLE) until somebody here needs it. */
+void linux_display_notify_client(int on) {
+ uint32_t (*options)(uint32_t)=(uint32_t (*)(uint32_t))dlsym(RTLD_DEFAULT,"notify_set_options");
+ static int was_on; if(on&&__atomic_exchange_n(&was_on,1,__ATOMIC_SEQ_CST))return;
+ if(options)options(on?0x04000000u:0x08000000u);
+}
 int main(int argc,char **argv) {
+ linux_display_notify_client(0);
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  ld_stamp_init();
  /* fix-1215: an image this launcher re-executed (the uncached retry below) starts with an unnamed environment entry under

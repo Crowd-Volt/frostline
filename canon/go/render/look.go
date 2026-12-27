@@ -15,15 +15,16 @@ import (
 type lookText struct {
 	Verdict string `json:"verdict"`
 	nextstep.Said
-	WebGLNote   string          `json:"webgl_note"`
-	LabelsNote  string          `json:"labels_note"`
-	TreeNote    string          `json:"tree_note"`
-	TreeNext    string          `json:"tree_next"`
-	TreeHint    string          `json:"tree_hint"`
-	ImageReason string          `json:"image_reason"`
-	Image       json.RawMessage `json:"image_b64"`
-	InlinePNG   json.RawMessage `json:"png_b64"`
-	SystemAlert json.RawMessage `json:"system_alert"`
+	WebGLNote   string               `json:"webgl_note"`
+	LabelsNote  string               `json:"labels_note"`
+	TreeNote    string               `json:"tree_note"`
+	TreeNext    string               `json:"tree_next"`
+	TreeHint    string               `json:"tree_hint"`
+	ImageReason string               `json:"image_reason"`
+	Image       json.RawMessage      `json:"image_b64"`
+	InlinePNG   json.RawMessage      `json:"png_b64"`
+	SystemAlert json.RawMessage      `json:"system_alert"`
+	SystemSheet *observe.SystemSheet `json:"system_sheet"`
 	// Total is nil for a look that did not read the tree (--labels 0): the count is unknown, not zero.
 	Total         *int                `json:"labels_total"`
 	RowsTotal     *int                `json:"rows_total"`
@@ -103,6 +104,8 @@ func (r *lookText) header() string {
 	switch {
 	case r.SystemAlert != nil:
 		head = "A system alert is showing"
+	case r.SystemSheet != nil:
+		head = r.SystemSheet.Name + " asks, in a sheet of iOS's own above the app"
 	case r.Verdict == "blank":
 		head = "The screen looks blank"
 	case count == nil:

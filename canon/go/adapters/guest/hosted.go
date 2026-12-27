@@ -3,6 +3,7 @@ package guest
 import (
 	"encoding/json"
 	"math"
+	"regexp"
 	"unicode/utf8"
 
 	"frostline/domain/observe"
@@ -80,6 +81,33 @@ func ValidateHit(data []byte) (observe.HitAnswer, error) {
 		return observe.HitAnswer{}, ErrInvalidTree
 	}
 	return observe.HitAnswer{Answers: wire.Answers, RemoteViews: wire.RemoteViews}, nil
+}
+
+// sheetProgram is the shape of a program's identifier. The app can write the file too, and a look says the name in words of its own.
+var sheetProgram = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+// ValidateSheet checks the system-sheet file DisplayHost writes when a sheet of iOS's own comes and when it goes: nil when none is up. A
+// file that is not that record, or that names no program, is no sheet, not an error. The name is ours for a program we know, else the program's own.
+func ValidateSheet(data []byte) *observe.SystemSheet {
+	var wire struct {
+		Service string `json:"service"`
+		PID     int    `json:"pid"`
+		Up      bool   `json:"up"`
+		Touch   bool   `json:"touch"` // the device's sensor is Touch ID's (an iPad)
+	}
+	if len(data) > maxAlertBytes || !utf8.Valid(data) || !strictJSON(data) || json.Unmarshal(data, &wire) != nil || !wire.Up || !sheetProgram.MatchString(wire.Service) {
+		return nil
+	}
+	sheet := &observe.SystemSheet{Service: wire.Service, PID: wire.PID}
+	switch {
+	case sheet.Service != observe.FaceIDSheet:
+		sheet.Name = sheet.Service
+	case wire.Touch:
+		sheet.Name = "Touch ID"
+	default:
+		sheet.Name = "Face ID"
+	}
+	return sheet
 }
 
 // ValidateAlert checks the system-alert file: the alert is there only while its state is "visible" (it is then

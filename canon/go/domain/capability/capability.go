@@ -71,9 +71,11 @@ var catalog = []Capability{ //nolint:gochecknoglobals // a fixed table
 		Missing: []string{"com.apple.dasd"}},
 	{Name: "background-transfers", Title: "Background URLSession transfers", Status: Supported,
 		Services: []string{"com.apple.nsurlsessiond"}},
-	{Name: "biometrics", Title: "Face ID and Touch ID", Status: Unsupported,
-		Detail:   "no command enrolls a face or a finger or answers a match, so LocalAuthentication has no biometry to evaluate",
-		Services: []string{"com.apple.CoreAuthentication.daemon"}},
+	{Name: "biometrics", Title: "Face ID (LocalAuthentication)", Status: Supported, Off: []string{"noappsvc", "noservices", "nosysd"},
+		Detail: "an app that asks gets iOS's own sheet, and frostline device face-id enrolls a face and answers with it or another; an iPad " +
+			"has Touch ID, and the same words answer it",
+		Services: []string{"com.apple.CoreAuthentication.daemon"},
+		Step:     nextstep.Help("device face-id").Hint("nobody is enrolled on a new device")},
 	{Name: "bluetooth-le", Title: "Bluetooth LE (CoreBluetooth central)", Status: Supported, Off: []string{"nosysd"},
 		Detail: "apps that are not Apple's scan, connect, read, write and subscribe to the virtual peripherals frostline device " +
 			"bluetooth set makes, set again after each launch; no app-as-peripheral and no Bluetooth Classic",

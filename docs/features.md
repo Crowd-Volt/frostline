@@ -255,6 +255,7 @@ only while it draws with Metal.
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
 | grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` (`location` and `location-always` too) |
+| answer an app that asks for Face ID | `frostline device face-id enroll` once, then `frostline device face-id match` or `no-match` when iOS's sheet is up |
 | deliver a push notification | `frostline device push com.example.myapp payload.json` |
 | open a URL or a deep link | `frostline device open-url myapp://settings` |
 | read or set the clipboard | `frostline device clipboard --set "hello"` |
@@ -278,6 +279,8 @@ frostline net probe https://api.example.com/health
 
 Limits: a push is simulated on the device, and nothing comes from Apple's servers. As on an iPhone, an open app shows no banner
 unless it asks for one. A camera permission can be granted, and the camera shows a still picture, a QR code or a test pattern.
+Face ID is Apple's simulator's: nobody is enrolled at first, and a keychain item that asks for a face is given without one. Try that
+part on an iPhone.
 
 ## Save and fork app data
 

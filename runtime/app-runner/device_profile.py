@@ -130,6 +130,7 @@ def capabilities(base, profile):
         art.pop('CompatibleDeviceFallback', None)
     c.update({'ScreenDimensionsCapability': dims, 'ArtworkTraits': art,
               'DeviceCornerRadius': float(i['device_corner_radius']), 'DeviceSupportsDynamicIsland': i['dynamic_island'],
+              'pearl-id': i['home_button_type'] == 2, 'touch-id': i['home_button_type'] != 2,   # 2 = no home button: Face ID
               'HomeButtonType': i['home_button_type'], 'IsLargeFormatPhone': i['is_large_format_phone'],
               'HasThinBezel': i['has_thin_bezel'], 'ModelNumber': i['model_number'], 'RegulatoryModelNumber': i['model_number'],
               'ThinningProductType': i['model_identifier'], 'modelIdentifier': i['model_identifier'],

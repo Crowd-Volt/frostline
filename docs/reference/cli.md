@@ -345,6 +345,7 @@ Commands
   clipboard      read or set the clipboard
   push           deliver a simulated push notification
   privacy        grant, revoke or reset a permission
+  face-id        enroll a face, or answer an app that asks for Face ID
   location       set a location or a route
   keyboard       use another app's keyboard
   accessibility  text size, contrast, less motion

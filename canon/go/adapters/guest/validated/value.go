@@ -43,6 +43,7 @@ type Tree struct {
 }
 
 type treeExt struct {
+	sheet   *observe.SystemSheet
 	reply   []byte
 	windows []observe.Window
 }
@@ -92,6 +93,14 @@ func (t Tree) Complete(parts *observe.Parts) (Tree, observe.Report) {
 			out.alert.Buttons = append(out.alert.Buttons, parts.Alert.Buttons[i].Title)
 		}
 	}
+	if parts.Sheet != nil {
+		var ext treeExt
+		if t.ext != nil {
+			ext = *t.ext
+		}
+		ext.sheet = parts.Sheet
+		out.ext = &ext
+	}
 	return out, report
 }
 
@@ -124,6 +133,10 @@ func (t Tree) Labels(opts observe.LabelOptions) observe.LabelSummary {
 		alert := *t.alert
 		alert.Buttons = slices.Clone(alert.Buttons)
 		out.SystemAlert = &alert
+	}
+	if t.ext != nil && t.ext.sheet != nil {
+		sheet := *t.ext.sheet
+		out.SystemSheet = &sheet
 	}
 	return out
 }

@@ -1166,12 +1166,14 @@ static NSMutableArray<NSNumber *> *c64Pids;   /* lab 2 t59 C162: the pid each ta
 static mach_port_t c64SendRight;
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
 extern const char *linux_display_job_program(long pid,const char *tag) __attribute__((weak));   /* lab 2 C184/C186 (launcher.c) */
+extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __attribute__((weak));   /* system_sheet.h: ENOTSUP = not a sheet */
 - (int)startViewServiceListener {
     Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
     Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
     if(!domains||!listeners||!configurations||!linux_display_job_is_ui_application)return ENOSYS;
     NSString *domain=@"org.ios-linux-lab.view-service-ui-initialization",*service=@"com.apple.uis.applicationSupportService";
-    NSArray *refused=@[@"com.apple.frontboard.workspace-service",@"com.apple.frontboard.open"];
+    /* the last: SpringBoard's service for a sheet of the system above the app, for iOS's own sheets alone (arm-display/system_sheet.h) */
+    NSArray *refused=@[@"com.apple.frontboard.workspace-service",@"com.apple.frontboard.open",@"com.apple.springboard.remote-alert-service"];
     NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
     c64Registration=[domains registerDynamicDomainsFromPlist:@{domain:@{@"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":svc}}];
     if(!c64Registration)return EPROTO;
@@ -1186,7 +1188,14 @@ extern const char *linux_display_job_program(long pid,const char *tag) __attribu
         id rc=[configurations configurationWithDomain:domain service:r];if(!rc)return EPROTO;
         id rl=[listeners listenerWithConfiguration:rc handler:^(id connection){
             ArmUISOwnedListener *owner=weakSelf;int result=ENOTSUP;
-            if([r isEqualToString:@"com.apple.frontboard.workspace-service"] && owner && owner->_inputs.frontboard_configure_secondary){
+            BOOL workspace=[r isEqualToString:@"com.apple.frontboard.workspace-service"];
+            if(owner && cv_system_sheet_accept && ![r isEqualToString:@"com.apple.frontboard.open"]){
+                id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+                if([process respondsToSelector:@selector(pid)])
+                    result=cv_system_sheet_accept((__bridge void *)connection,(long)((int (*)(id,SEL))objc_msgSend)(process,@selector(pid)),workspace);
+            }
+            if(result!=ENOTSUP){
+            } else if(workspace && owner && owner->_inputs.frontboard_configure_secondary){
                 id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
                 id object=[process respondsToSelector:@selector(auditToken)]?((id (*)(id,SEL))objc_msgSend)(process,@selector(auditToken)):nil;
                 NSMethodSignature *sig=[object methodSignatureForSelector:@selector(realToken)];

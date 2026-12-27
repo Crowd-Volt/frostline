@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"frostline/domain/observe"
 )
 
 func TestValidateHostedKeepsGoodNodesAndRefusesBadReplies(t *testing.T) {
@@ -30,6 +32,26 @@ func TestAHostedProcessThatShowsNothing(t *testing.T) {
 	for reply, cut := range map[string]bool{`{"status":"ok","nodes":[]}`: false, `{"status":"ok"}`: false, `{"status":"ok","nodes":[],"ax_budget_hit":true}`: true} {
 		if tree, err := ValidateHosted([]byte(reply), 1, "p"); err != nil || len(tree.Nodes) != 0 || (tree.Cut != nil) != cut {
 			t.Errorf("%s: %+v %v", reply, tree, err)
+		}
+	}
+}
+
+func TestValidateSheetIsASheetOnlyWhileUp(t *testing.T) {
+	face := ValidateSheet([]byte(`{"configuration":"x","pid":7,"service":"com.apple.LocalAuthenticationUIService","up":true}`))
+	if face == nil || *face != (observe.SystemSheet{Name: "Face ID", Service: "com.apple.LocalAuthenticationUIService", PID: 7}) {
+		t.Fatalf("Face ID's: %+v", face)
+	}
+	if pad := ValidateSheet([]byte(`{"pid":7,"service":"com.apple.LocalAuthenticationUIService","touch":true,"up":true}`)); pad == nil || pad.Name != "Touch ID" {
+		t.Fatalf("an iPad's: %+v", pad)
+	}
+	if other := ValidateSheet([]byte(`{"pid":7,"service":"com.example.Sheet","up":true}`)); other == nil || other.Name != "com.example.Sheet" || other.Service != other.Name {
+		t.Fatalf("another program's: %+v", other)
+	}
+	for _, none := range []string{`{"up":false}`, `{"up":true}`, `{"service":"x","up":false}`, `{"service":"x","up":1}`, `{"service":"x"`, ``, `[]`,
+		`{"service":"two words","up":true}`, `{"service":"com.example.Sheet\u001b[31m","up":true}`, `{"service":"com.example.Sheet\n","up":true}`,
+		`{"service":"` + strings.Repeat("x", 129) + `","up":true}`} {
+		if got := ValidateSheet([]byte(none)); got != nil {
+			t.Errorf("%s: %+v", none, got)
 		}
 	}
 }
