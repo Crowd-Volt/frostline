@@ -121,6 +121,16 @@ class DeferredReady(unittest.TestCase):
         self.assertEqual(self.watch.by, "ui-ready")
         self.assertIn("within 30 s", self.watch.reason or "")
 
+    def test_an_app_that_shows_a_screen_of_its_own_is_ready_at_once(self) -> None:
+        self.poll(
+            102,
+            "frostline-milestone name=deferred-content FixtureRoot mono_us=1\n"
+            "frostline-milestone name=ui-ready root=Fixture content=own-screen mono_us=2\n",
+        )
+        self.assertEqual(self.watch.ready(), 102)
+        self.assertEqual(self.watch.by, "ui-ready")
+        self.assertIsNone(self.watch.hold_detail)
+
     def test_no_hold_applies_without_a_matching_extension_marker(self) -> None:
         self.timeout_marker(cls="OtherRoot")
         self.assertEqual(self.watch.ready(), 102)

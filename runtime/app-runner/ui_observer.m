@@ -1057,14 +1057,15 @@ static CFRunLoopObserverRef fl_ready_observer;
  * anything (MEASURED Bluesky: the tree at ui-ready held only the status bar; the welcome screen appeared ~4 s later and the
  * first tap was lost 3/3); the stack announces its own first mount with a notification. The kit's shipped extensions name
  * those stacks (frostline_markers.py: deferred_content) and launch.py passes them to the app child as
- * FROSTLINE_DEFERRED_CONTENT = `Class,Class;ContentNotification;LoadedNotification` groups joined by `|`. In an app that
+ * FROSTLINE_DEFERRED_CONTENT = `Class,Class;ContentNotification;LoadedNotification;--arg,--arg;Class=default` groups joined by
+ * `|`, the last three may be left out. In an app that
  * registers one of a group's classes (at image load), ui-ready also needs that group's content notification; the same
  * settled-tree check then runs on the following run-loop pass. If it never comes, ui-ready is reported FL_DEFERRED_WAIT_S
  * after the native tree settled, with content=timeout. No app, bundle or screen is named. */
 #define FL_DEFERRED_WAIT_S 45
 #define FL_AX_READY_CAP_S 15.0   /* ax-launch-cost: ui-ready waits at most this long for the AX start after the first frame */
 #define FL_DEFERRED_MAX 8
-static struct { char *classes, *content, *loaded; } fl_deferred[FL_DEFERRED_MAX];
+static struct { char *classes, *content, *loaded, *args, *again; } fl_deferred[FL_DEFERRED_MAX];
 static unsigned fl_deferred_n;
 static int fl_deferred_app = -1;      /* -1 unknown, 0 no, 1 yes */
 static _Atomic int fl_deferred_shown;
@@ -1076,11 +1077,12 @@ static void fl_deferred_parse(void) {   /* once, before the notification observe
     if (!spec || !*spec || strlen(spec) > 4096) return;
     char *copy = strdup(spec), *group, *save = NULL;
     for (group = strtok_r(copy, "|", &save); group && fl_deferred_n < FL_DEFERRED_MAX; group = strtok_r(NULL, "|", &save)) {
-        char *a = group, *b = strchr(a, ';'), *c = b ? strchr(b + 1, ';') : NULL;
+        char *a = group, *b = strchr(a, ';'), *c = b ? strchr(b + 1, ';') : NULL, *d = c ? strchr(c + 1, ';') : NULL, *e = d ? strchr(d + 1, ';') : NULL;
         if (!b || b == a || !b[1] || b[1] == ';') continue;
-        *b++ = 0; if (c) *c++ = 0;
+        *b++ = 0; if (c) *c++ = 0; if (d) *d++ = 0; if (e) *e++ = 0;
         fl_deferred[fl_deferred_n].classes = a; fl_deferred[fl_deferred_n].content = b;
         fl_deferred[fl_deferred_n].loaded = (c && *c) ? c : NULL;
+        fl_deferred[fl_deferred_n].args = (d && *d) ? d : NULL; fl_deferred[fl_deferred_n].again = (e && *e) ? e : NULL;
         fl_deferred_n++;
     }
 }
@@ -1115,6 +1117,104 @@ static unsigned fl_labelled(UIView *v, CGRect screen, unsigned depth, unsigned *
     return n;
 }
 static double fl_deferred_last_walk;
+/* An app that registers one of those classes can still show a screen of its own (MEASURED, a public app that opens other people's
+ * projects, 4 starts: its home screen, which asks for no script, stood after 15 s; ui-ready came 45 s later and `up` answered after
+ * 85-91 s). What the wait is for is a root VIEW of that stack, which such an app puts into a window before its script is there: with
+ * none in any window it shows (the key window may be another one), something labelled on the screen and both so for FL_OWN_SCREEN_S,
+ * the app's own screen is what there is to see. An app that ships its script keeps the whole wait: its launch picture stands before
+ * its root view does. So does one whose script was named before it started (fl_script_named): it asks for that script while its own
+ * screen stands, and puts the root view up only once the answer is there.
+ * A UILabel and SwiftUI's texts have a label only once the accessibility runtime runs, and that starts at ui-ready (MEASURED: an own
+ * screen of one UILabel kept the whole wait). So with no root view shown for FL_OWN_SCREEN_ASK_S the start is asked for here. */
+#define FL_OWN_SCREEN_S 2
+#define FL_OWN_SCREEN_ASK_S 1
+static double fl_own_screen_s;        /* since when the app shows a screen of its own (0 = it does not) */
+static double fl_no_stack_s;          /* since when no window shows a root view of the stack (0 = one does) */
+static int fl_script_known = -1;      /* the app ships its script, or knows which one to ask for: -1 unknown, 0 no, 1 yes */
+static int fl_stack_view(UIView *v, unsigned depth, unsigned *budget) {   /* 1 = a root view of the stack is under v, or the walk ran out before it could tell */
+    if (!v) return 0;
+    if (depth > 80 || !*budget) return 1;
+    (*budget)--;
+    for (unsigned g = 0; g < fl_deferred_n; g++) {
+        const char *p = fl_deferred[g].classes;
+        char name[128];
+        while (*p) {
+            size_t len = strcspn(p, ",");
+            if (len && len < sizeof name) {
+                memcpy(name, p, len); name[len] = 0;
+                Class c = objc_getClass(name);
+                if (c && [v isKindOfClass:c]) return 1;
+            }
+            p += len; if (*p == ',') p++;
+        }
+    }
+    for (UIView *c in v.subviews) if (fl_stack_view(c, depth + 1, budget)) return 1;
+    return 0;
+}
+static int fl_stack_shown(void) {   /* 1 = a window the app shows holds such a root view */
+    unsigned budget = 4000;
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+        if (![sc isKindOfClass:[UIWindowScene class]] || (sc.activationState != UISceneActivationStateForegroundActive && sc.activationState != UISceneActivationStateForegroundInactive)) continue;
+        for (UIWindow *w in ((UIWindowScene *)sc).windows) if (!w.hidden && fl_stack_view(w, 0, &budget)) return 1;
+    }
+    return 0;
+}
+/* 1 = the app will ask for a script it was given: by one of the group's launch arguments, or it holds the group's class that opens
+ * the last one again by itself, and the user default that remembers one */
+static int fl_script_named(void) {
+    for (unsigned g = 0; g < fl_deferred_n; g++) {
+        for (NSString *arg in fl_deferred[g].args ? [@(fl_deferred[g].args) componentsSeparatedByString:@","] : @[])
+            if ([NSProcessInfo.processInfo.arguments containsObject:arg]) return 1;
+        NSArray<NSString *> *again = fl_deferred[g].again ? [@(fl_deferred[g].again) componentsSeparatedByString:@"="] : nil;
+        if (again.count != 2 || !objc_getClass(again[0].UTF8String)) continue;
+        id last = [NSUserDefaults.standardUserDefaults objectForKey:again[1]];
+        if (last && !([last respondsToSelector:@selector(count)] && ![last count])) return 1;
+    }
+    return 0;
+}
+static int fl_element_shown(id e, CGRect screen, unsigned depth, unsigned *budget) {   /* an element with a label, or a container of one */
+    if (!e || depth > 8 || !*budget) return 0;
+    (*budget)--;
+    @try {
+        if ([e isAccessibilityElement]) return [[e accessibilityLabel] length] && CGRectIntersectsRect([e accessibilityFrame], screen);
+        NSInteger n = [e accessibilityElementCount];
+        for (NSInteger k = 0; n != NSNotFound && k < n && *budget; k++) if (fl_element_shown([e accessibilityElementAtIndex:k], screen, depth + 1, budget)) return 1;
+    } @catch (NSException *x) { (void)x; }
+    return 0;
+}
+/* fl_labelled for the app's own screen: a picture is no element, so its name does not count; SwiftUI's texts are elements of the view
+ * that holds them, not views */
+static int fl_page_shown(UIView *v, CGRect screen, unsigned depth, unsigned *budget) {
+    if (!v || v.hidden || v.alpha < 0.01 || depth > 80 || !*budget) return 0;
+    (*budget)--;
+    if (v.isAccessibilityElement || strstr(class_getName(object_getClass(v)), "HostingView")) { if (fl_element_shown(v, screen, 0, budget)) return 1; }
+    for (UIView *c in v.subviews) if (fl_page_shown(c, screen, depth + 1, budget)) return 1;
+    return 0;
+}
+static int fl_own_screen(UIWindow *key, UIView *root) {
+    if (fl_script_known < 0) fl_script_known = [[NSBundle mainBundle] pathForResource:@"main" ofType:@"jsbundle"] || fl_script_named();
+    if (fl_script_known || atomic_load(&fl_deferred_shown)) return 0;
+    double now = fl_now_s();
+    if (now - fl_deferred_last_walk >= 0.15) {
+        fl_deferred_last_walk = now;
+        unsigned labels = 4000;
+        int stack = fl_stack_shown();
+        if (stack) fl_no_stack_s = 0;
+        else if (!fl_no_stack_s) fl_no_stack_s = now;
+        else if (now - fl_no_stack_s >= FL_OWN_SCREEN_ASK_S) {   /* the first time it starts; each later one is nothing */
+            static int asked;
+            if (!asked++) [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXWanted" object:nil];
+        }
+        if (!stack) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* a still app has no pass of its own */
+        if (stack || !fl_page_shown(root, key.bounds, 0, &labels)) fl_own_screen_s = 0;
+        else if (!fl_own_screen_s) {
+            fl_own_screen_s = now;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, FL_OWN_SCREEN_S * NSEC_PER_SEC + 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* wakes the run loop to look again */
+        }
+        return fl_own_screen_s && now - fl_own_screen_s >= FL_OWN_SCREEN_S;
+    }
+    return 0;
+}
 /* canon4.23 (diagnostic, first app <= 15 s): why ui-ready waited. Each BeforeWaiting pass after arming is counted with the
  * first condition that held it (inactive, no key window in a foreground-active scene, root view not loaded/attached, pending
  * layout, deferred content); the ui-ready detail reports the counts, the first pass and the marker relative to arming.
@@ -1176,6 +1276,7 @@ static void fl_ready_check(void) {
             if (!found) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});   /* poll again */
         } else if (atomic_load(&fl_deferred_shown)) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 160 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{});
         if (found) content = "content";
+        else if (fl_own_screen(key, root.view)) content = "own-screen";
         else if (fl_now_s() - fl_deferred_native_s >= FL_DEFERRED_WAIT_S) content = "timeout";
         else { fl_ready_held[4]++; return; }
     }
