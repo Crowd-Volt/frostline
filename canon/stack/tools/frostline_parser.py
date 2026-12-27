@@ -191,7 +191,7 @@ def build_parser(
     if wanted("net"):
         net = sub.add_parser(
             "net",
-            help="the device's network: probe a backend from the app, the forwards that carry this machine's backends to it",
+            help="the device's network: inspect and fake the app's HTTP calls, probe a backend, or forward ports from this machine",
             **ex(
                 "frostline net fake --status 500   (the app thinks its server is broken)",
                 "frostline net calls",
