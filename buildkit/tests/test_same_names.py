@@ -305,7 +305,7 @@ class WithTheLinkerItself(support.Case):
                 self.assertRegex(done.stderr, r'both have _\w+ and 1 more\.')
         for words in (('-lA', '-lB'), ('-dead_strip', '-force_load', a, '-force_load', b)):
             self.assertIn('error: duplicate symbol: _twice', self.link(*words, code=1).stderr)
-        names = subprocess.run([KIT / 'llvm18/bin/llvm-nm', '-m', self.dir / 'out'], capture_output=True, text=True).stdout
+        names = subprocess.run([KIT / 'llvm23/bin/llvm-nm', '-m', self.dir / 'out'], capture_output=True, text=True).stdout
         self.assertNotIn(' weak ', names)
 
 

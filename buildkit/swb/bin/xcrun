@@ -48,7 +48,7 @@ def tool(name, mac):
         return name
     if mac:                                                     # for this machine: whatever is on PATH, without our fronts
         return shutil.which(name, path=os.pathsep.join(one for one in os.environ.get('PATH', '').split(os.pathsep) if one and Path(one).resolve() != FRONTS))
-    for path in (FRONTS.parent / 'script-bin' / name, FRONTS / name, KIT / 'swift/usr/bin' / name, KIT / 'llvm18/bin' / LLVM.get(name, name)):
+    for path in (FRONTS.parent / 'script-bin' / name, FRONTS / name, KIT / 'swift/usr/bin' / name, *(KIT / one / 'bin' / LLVM.get(name, name) for one in ('llvm23', 'llvm18'))):
         if os.access(path, os.X_OK):
             return str(path)
     return shutil.which(name)

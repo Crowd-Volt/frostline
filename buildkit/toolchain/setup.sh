@@ -188,24 +188,26 @@ PY
 }
 
 llvm_tools() {
-  local key=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA b x=$PREFIX/llvm18.new
+  # lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
+  local new="lld llvm-libtool-darwin llvm-lipo llvm-nm" old="llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-readtapi"
+  local b x=$PREFIX/llvm18.new key; key=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $new $old | tr ' ' -)
   if ! built_from "$PREFIX/llvm23" "$key"; then
-    forget_built "$PREFIX/llvm23"; say "LLVM $LLVM_VER: linker and libtool"
+    forget_built "$PREFIX/llvm23"; say "LLVM $LLVM_VER: linker, libtool, lipo and nm"
     rm -rf "$PREFIX/llvm23"; mkdir -p "$PREFIX/llvm23/bin"
-    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 "LLVM-$LLVM_VER-Linux-ARM64/bin/lld" "LLVM-$LLVM_VER-Linux-ARM64/bin/llvm-libtool-darwin"
+    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 $(printf "LLVM-$LLVM_VER-Linux-ARM64/bin/%s " $new)
     chmod 755 "$PREFIX/llvm23/bin/"*; ln -sfn lld "$PREFIX/llvm23/bin/ld64.lld"
     "$PREFIX/llvm23/bin/ld64.lld" --version | grep -q "LLD $LLVM_VER"
     record_built "$PREFIX/llvm23" "$key"
   fi
   built_from "$PREFIX/llvm18" "$key" && return
-  forget_built "$PREFIX/llvm18"; say "LLVM 18: lipo, otool, nm, dsymutil and others for Mach-O"
+  forget_built "$PREFIX/llvm18"; say "LLVM 18: otool, strip, dsymutil and others for Mach-O"
   rm -rf "$x" "$PREFIX/llvm18"; mkdir -p "$x" "$PREFIX/llvm18/bin" "$PREFIX/llvm18/lib"
   dpkg-deb -x "$DL/$(basename "$LLVM18_URL")" "$x"; dpkg-deb -x "$DL/$(basename "$LIBLLVM18_URL")" "$x"
-  for b in llvm-libtool-darwin llvm-lipo llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-nm llvm-readtapi; do
+  for b in $old; do
     cp -a "$x/usr/lib/llvm-18/bin/$b" "$PREFIX/llvm18/bin/"
   done
   cp -a "$x/usr/lib/llvm-18/lib/"libLLVM.so* "$PREFIX/llvm18/lib/"; cp "$x/usr/share/doc/llvm-18/copyright" "$PREFIX/llvm18/COPYRIGHT"
-  "$PREFIX/llvm18/bin/llvm-libtool-darwin" --version >/dev/null
+  "$PREFIX/llvm18/bin/llvm-strip" --version >/dev/null
   rm -rf "$x"; record_built "$PREFIX/llvm18" "$key"
 }
 
