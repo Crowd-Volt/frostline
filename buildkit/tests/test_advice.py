@@ -176,12 +176,25 @@ class AProgram(Told):
 
 
 class CodeThatDoesNotFit(Told):
+    def test_what_only_an_older_ios_has(self):
+        """The words are clang's. It says them only when the app is made for that iOS or a newer one: for an older one the same line is a warning."""
+        said = "/p/App/a.m:3:4: error: 'UIThing' is unavailable: obsoleted in iOS %s - use the other one"
+        self.assertEqual(self.told(said % '27.0'), 'Only an app that is made for an iOS before 27.0 can use UIThing, in Xcode too. `--ios 26.5` compiles this one for that iOS and changes nothing in the project. '
+                         'If the linker then does not find UIThing, the SDK has lost it, and the code has to do without it')
+        self.assertRegex(self.told(said % '26.0'), r'^Only an app that is made for an iOS before 26\.0 can use UIThing, in Xcode too\. Set IPHONEOS_DEPLOYMENT_TARGET .* to an older one, or do without it$')
+
     def test_what_only_a_newer_ios_has(self):
         self.assertRegex(self.told("/p/App/a.swift:3:4: error: 'topBarPinnedTrailing' is only available in iOS 27.0 or newer"), r'what only iOS 27\.0 has, so it cannot be built for an older one\. ')
 
     def test_a_module_that_needs_a_newer_ios_than_the_app(self):
         said = "/p/App/a.swift:2:8: error: compiling for iOS 12.0, but module 'Deck' has a minimum deployment target of iOS 15.0: /c/Deck.swiftmodule/arm64-apple-ios-simulator.swiftmodule"
         self.assertRegex(self.told(said), r'^The app is made for iOS 12\.0, and Deck for iOS 15\.0 or later\. .* in the Xcode project to 15\.0$')
+
+    def test_a_module_that_needs_a_newer_ios_than_the_person_asked_for(self):
+        failure = listen.Fail('the build failed')
+        failure.said, failure.log = "/p/App/a.swift:2:8: error: compiling for iOS 26.5, but module 'Deck' has a minimum deployment target of iOS 27.0: /c/Deck.swiftmodule", self.file('log')
+        for ios, wanted in (('26.5', r'^Deck is made for iOS 27\.0 or later, so an app that uses it cannot be built with --ios 26\.5$'), ('27.0', 'Raise IPHONEOS_DEPLOYMENT_TARGET'), (None, 'Raise IPHONEOS_DEPLOYMENT_TARGET')):
+            self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top), failure), wanted)
 
     def test_a_type_in_a_preview(self):
         code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'
@@ -260,7 +273,7 @@ class OutsideOfABuild(Told):
         failure = listen.Fail('the build failed')
         failure.said, failure.log, failure.memory = 'a.sh: line 1: jq: command not found', self.file('log'), True
         for jobs in 0, 1:                                       # whatever else was said: without memory a build says many things
-            self.assertEqual(advice.of(Namespace(options=Namespace(jobs=jobs), place=self.top), failure), advice.memory(jobs))
+            self.assertEqual(advice.of(Namespace(options=Namespace(jobs=jobs, ios=None), place=self.top), failure), advice.memory(jobs))
         self.assertIn('--jobs 1 lets one compiler run at a time', advice.memory(0))
         self.assertIn('needs more than there is', advice.memory(1))
 

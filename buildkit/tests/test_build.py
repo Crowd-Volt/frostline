@@ -73,6 +73,13 @@ class Building(support.Case):
         self.assertEqual(self.one().run(), 1)
         self.assertEqual(len(self.said(self.engine)), 1, 'an error in the code is no crash')
 
+    def test_an_older_ios_is_for_the_project_reader(self):
+        for ios, words in ((None, []), ('26.5', ['--ios', '26.5'])):
+            with unittest.mock.patch.dict(os.environ, {'FLB_IOS': ios} if ios else {}):
+                self.one().run()
+            said = self.said(self.tools / 'swb/project.py')[-1]
+            self.assertEqual(said[said.index('--products') + 2:], words)
+
     def test_a_compiler_that_was_ended_from_outside(self):
         """Linux ends one when memory runs out. The lines are the engine's own."""
         records = self.dir / 'work/dd/Build/Intermediates.noindex/XCBuildData/build.db'

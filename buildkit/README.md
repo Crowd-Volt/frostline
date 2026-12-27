@@ -100,6 +100,11 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 The errors come first. Below them `flb` says what to do next, where the project or the log shows it: a file that the project leaves out and which of its pages
 speaks of it, a library that has no part for the simulator, a program that this machine lacks. Where it knows nothing, it adds nothing.
 
+- `flb` builds the configuration `Debug`. When a project has none, it takes the one in which the project's scheme starts the app, and says so; `--config NAME`
+  takes another one.
+- An app that is made for a newer iOS than the phone's does not start there, nor does one whose project names no iOS: that one is made for the SDK's. `flb run`
+  says so before it builds. `--ios 26.5` builds the app for that one and changes nothing in the project; where the code needs the newer iOS, the compiler
+  stops. A Swift package that is an app itself names its iOS in `Package.swift`, and only there it can be changed.
 - A file with very large tables in it can need more memory than the machine has. `--jobs 1` lets one compiler run at a time.
 
 ## How it works
@@ -111,7 +116,7 @@ engine then calls Swift's open compilers, LLVM's linker and, where it would call
 |---|---|
 | `flb` | the command |
 | `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
-| `swb/` | `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs it, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
+| `swb/` | `ahead.py` looks at a project before the build, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs it, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
 | `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |

@@ -116,7 +116,7 @@ class Building(Command):
         for name, text in files.items():
             self.file('App/' + name, text)
         one = flb.Project.__new__(flb.Project)
-        one.root, one.kind, one.config, one.options, one.work = self.dir / 'App', 'swift', 'Debug', Namespace(jobs=1, **options), self.dir / 'work'
+        one.root, one.kind, one.config, one.options, one.work = self.dir / 'App', 'swift', 'Debug', Namespace(**{'jobs': 1, 'ios': None, **options}), self.dir / 'work'
         return one
 
     def info(self, files):
@@ -132,8 +132,24 @@ class Building(Command):
     def test_how_many_compilers_run(self):
         """The engine has a name of its own for the number, and takes all processors where nobody says one"""
         for jobs, wanted in ((0, None), (2, '2')):
-            env = flb.Project(self.file('App/a.swift').parent, Namespace(config='Debug', target=None, jobs=jobs)).environment()
+            env = flb.Project(self.file('App/a.swift').parent, Namespace(config=None, ios=None, target=None, jobs=jobs)).environment()
             self.assertEqual((env.get('SchedulerLaneWidth'), env['BKIT_JOBS']), (wanted, wanted or str(min(8, len(os.sched_getaffinity(0))))))
+
+    def test_an_older_ios_than_the_list_says(self):
+        kit, flb.KIT = flb.KIT, self.kit()
+        self.addCleanup(setattr, flb, 'KIT', kit)
+        for said, asked, made in (('27.0', '26.5', '26.5'), ('18.0', '26.5', '18.0'), ('27.0', None, '27.0')):
+            one = self.project({'App.swift': '', 'Info.plist': plistlib.dumps({'MinimumOSVersion': said})}, ios=asked)
+            self.assertEqual(one.info('App')['MinimumOSVersion'], made)
+
+    def test_a_package_that_names_a_newer_ios(self):
+        kit, flb.KIT = flb.KIT, self.kit()
+        self.addCleanup(setattr, flb, 'KIT', kit)
+        self.stand_in(flb.KIT / 'swift/usr/bin/swift', 'print(%r)' % json.dumps({'platforms': [{'platformName': 'ios', 'version': '27.0'}], 'products': [], 'targets': []}))
+        one = self.project({'Package.swift': ''}, ios='26.5', target=None)
+        one.kind, one.jobs = 'package', 1
+        with self.assertRaisesRegex(flb.Fail, r'Write \.iOS\("26\.5"\) there'):
+            one.package()
 
     def test_an_app_without_scenes_gets_none(self):
         self.assertNotIn('UIApplicationSceneManifest', self.info({'App.swift': 'import UIKit\n@main\nclass A: UIResponder, UIApplicationDelegate {}\n'}))

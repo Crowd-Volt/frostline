@@ -334,14 +334,38 @@ def shaped(objects, folder, own):
         macro_foundation(one, sources[one['guid']])
     # The tools of a build plugin are named in SwiftPM's own products folder; here they are made in this build's.
     kept = json.loads(json.dumps(kept).replace(json.dumps(str(folder / '.build/out/Products'))[1:-1], '$(BUILD_DIR)'))
-    # swift-build remembers an object by its signature, so a changed one needs another.
+    return signed(kept), products
+
+
+def signed(objects):
+    """swift-build remembers an object by its signature, so a changed one needs another."""
     signatures = {}
-    for one in sorted(kept, key=lambda one: one['type'] == 'project'):
+    for one in sorted(objects, key=lambda one: one['type'] == 'project'):
         if one['type'] == 'project':
             one['contents']['targets'] = [signatures.get(name, name) for name in one['contents']['targets']]
         signatures[one['signature']] = '%s_flb%s' % (one['signature'], hashlib.sha1(json.dumps(one['contents'], sort_keys=True).encode()).hexdigest()[:20])
         one['signature'] = signatures[one['signature']]
-    return kept, products
+    return objects
+
+
+def for_ios(objects, version):
+    """The packages' objects, with everything that is made for a newer iOS than VERSION made for that one (`flb build --ios`)"""
+    for one in objects:
+        for settings in all_settings(one['contents']) if one['type'] != 'workspace' else ():
+            lower(settings, version)
+    return signed(objects)
+
+
+OLDEST, VERSION = 'IPHONEOS_DEPLOYMENT_TARGET', re.compile(r'\d+(\.\d+)*')
+
+
+def newer(said, version):
+    """Whether SAID, the text of a setting, is a newer iOS than VERSION"""
+    return isinstance(said, str) and bool(VERSION.fullmatch(said)) and numbers(said) > numbers(version)
+
+
+def lower(settings, version):
+    settings.update({key: version for key, said in settings.items() if key.partition('[')[0] == OLDEST and newer(said, version)})
 
 
 def all_settings(one):
