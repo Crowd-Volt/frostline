@@ -107,7 +107,10 @@ class Listener:
                 self.telling(step)
             # "The file doesn't exist." is all that some steps say; what they were about to do names the file.
             name = '' if where or step not in self.names else self.name(step) + ': '
-            return kind == 'error', '%s%s: %s%s' % (where and where + ': ', kind, name, message.strip())
+            # The engine takes the place in a string catalog out of the words, "en:KEY|==|device.other", and the key is what one looks for there.
+            key = str(place.get('identifier') or '')
+            message = (message.strip() + (' (%s)' % key.replace(':', ': ', 1) if key and key not in message else '')).replace('|==|', ', ')
+            return kind == 'error', '%s%s: %s%s' % (where and where + ': ', kind, name, message)
         elif kind == 'taskComplete':
             said = COLOURS.sub('', ECHO.sub('', ''.join(self.outputs.pop(task, []))))
             if event.get('result') != 'failed' or task in self.told:

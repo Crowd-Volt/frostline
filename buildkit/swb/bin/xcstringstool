@@ -13,11 +13,6 @@ import re
 import sys
 from pathlib import Path
 
-PRINTF_TOKEN = re.compile(r"%(?:%|(?:[0-9]+\$)?[-+ #0']*"
-                          r"(?:[0-9]+|\*)?(?:\.(?:[0-9]+|\*))?"
-                          r"(?:hh|ll|[hlLjztq])?[a-zA-Z@])")
-
-
 def write(path, data):
     """In one step, and open to others, since it goes into the product"""
     path = Path(path)
@@ -58,14 +53,6 @@ def table_xml(table):
     return ('\n'.join([*lines, '</plist>', ''])).encode()
 
 
-def plural_value_type(fmt):
-    if fmt in ('d', 'ld', 'lld', 'u', 'lu', 'llu'):
-        return fmt
-    if isinstance(fmt, str) and re.fullmatch(r'(?:\.[0-9]+)?f', fmt):
-        return 'f'
-    return None
-
-
 def is_new_source(loc):
     """A value of the source language that was taken from the code and never looked at in the catalog"""
     if not isinstance(loc, dict) or len(loc) != 1: return False
@@ -73,7 +60,57 @@ def is_new_source(loc):
     return kind in ('stringUnit', 'stringSet') and isinstance(value, dict) and value.get('state') == 'new'
 
 
-def entries(cat):
+# What Xcode says, word for word.
+NO_NUMBER = ('Plural variation requires referencing the number in the string. To maintain grammatical correctness for strings that do not reference the number of items, '
+             'use separate top-level strings for one and greater than one.')
+TWO_TYPES = 'Cannot infer format specifier for string group because more than one numerical specifier was found'
+TWO_PLACES = 'Cannot reliably infer argument number for plural variation because %{} is used in multiple positions. Use an explicit substitution instead.'
+EMPTY = 'No variations specified'
+UNUSED = "Substitution '{0}' was never referenced. To reference, use %#@{0}@ in some other string"
+# An argument in a text: a part (%#@people@), or a conversion with its place, its flags, width and precision, and its letters. %arg stands for the number of a part and is none, and
+# neither is what has a blank, a ', a # or a * in it: "100% of %lld" has one argument.
+ARGUMENT = re.compile(r"%(?:(?P<percent>%)|(?P<arg>arg)|(?:(?P<place>[1-9][0-9]*)\$)?(?:#@(?P<part>[^@]+)@|(?P<form>[-+0]*[0-9]*(?:\.[0-9]+)?)(?P<type>(?:hh|ll|[hlLjztq])?[a-zA-Z@])))")
+NUMBERS = re.compile(r'(?:hh|ll|[hlqjzt])?[diuoxXDOU]|[lL]?[fFeEgGaA]')
+
+
+class Refused(ValueError):
+    """What is wrong with a catalog, one line each"""
+    def __init__(self, lines):
+        super().__init__('\n'.join(lines)); self.lines = lines
+
+
+def numbers(texts):
+    """[(form, type, place)] of the numbers that TEXTS name, in their order. The form of %2$5.1f is 5.1f, its type f"""
+    found = []
+    for text in texts:
+        counted = 0
+        for one in ARGUMENT.finditer(text):
+            if one['percent'] or one['arg']: continue
+            if not one['place']: counted += 1
+            if one['type'] and NUMBERS.fullmatch(one['type']): found.append((one['form'] + one['type'], one['type'], int(one['place'] or counted)))
+    return found
+
+
+def places_written(text):
+    """TEXT with the place of each argument in it"""
+    counted = iter(range(1, 1000))
+    return ARGUMENT.sub(lambda one: one[0] if one['percent'] or one['arg'] or one['place'] else '%' + str(next(counted)) + '$' + one[0][1:], text)
+
+
+def said_by_the_source(loc):
+    """The texts of the source language, LOC, in which a plural of another language that does not name its number looks for it. The key is not asked."""
+    if not loc: return []
+    if 'stringUnit' in loc: return [loc['stringUnit']['value']]
+    kind, forms = next(iter(loc.get('variations', {}).items()), (None, {}))
+    if kind == 'plural':
+        return [node['stringUnit']['value'] for node in forms.values() if 'stringUnit' in node] if 'other' in forms else []
+    # Of the devices one with a plural is asked, else the text for all others, else the first
+    nodes = [node for _, node in sorted(forms.items()) if 'plural' in node.get('variations', {})] or [forms[name] for name in ('other', *sorted(forms)) if name in forms]
+    return said_by_the_source(nodes[0]) if nodes else []
+
+
+def entries(cat, warn=lambda line: None):
+    """{language: (texts, plurals and devices)} of the catalog CAT; WARN is told what Xcode warns of"""
     src = cat.get("sourceLanguage", "en")
     langs = {src}
     for k, v in cat.get("strings", {}).items():
@@ -81,10 +118,10 @@ def entries(cat):
     for lang in langs:
         if not isinstance(lang, str) or not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", lang):
             raise ValueError(f"invalid string-catalog language: {lang!r}")
-    out = {l: ({}, {}) for l in langs}  # lang -> (strings, stringsdict)
+    out, wrong = {l: ({}, {}) for l in langs}, []  # lang -> (strings, stringsdict)
     for key, v in cat.get("strings", {}).items():
         locs = v.get("localizations") or {}
-        for l in langs:
+        for l in sorted(langs):
             loc = locs.get(l)
             if l == src and is_new_source(loc):
                 continue        # the key is the text already, and Xcode leaves it out
@@ -92,6 +129,7 @@ def entries(cat):
                 if l == src and v.get('extractionState') == 'manual':
                     out[l][0][key] = key
                 continue
+            def place(at): return f' ({l}: {key}' + (f'|==|{at}' if at else '') + ')'
             def unsupported(variation):
                 raise ValueError(f"key {key!r}, language {l!r}: unsupported variation {variation}")
 
@@ -100,17 +138,30 @@ def entries(cat):
                     unsupported(variation)
                 return node['stringUnit']['value']
 
-            def plural_spec(node, fmt, variation, arg=None):
-                if plural_value_type(fmt) is None or set(node) != {'variations'} or set(node['variations']) != {'plural'}:
-                    unsupported(variation + ' (format ' + fmt + ')')
-                variants = node['variations']['plural']
-                if 'other' not in variants or set(variants) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
-                    unsupported(variation + '.plural categories')
-                spec = {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': plural_value_type(fmt)}
-                for category, u in variants.items():
-                    value = unit(u, variation + '.plural.' + category + '.' + ','.join(u))
-                    spec[category] = value.replace('%arg', '%' + (str(arg) + '$' if arg else '') + fmt)
-                return spec
+            def texts(variants, at, inside):
+                """{category: text} of the plural forms VARIANTS, or None when one of them varies further, which Xcode refuses"""
+                further = [category for category, node in variants.items() if 'variations' in node]
+                wrong.extend('Plural case cannot be further varied' + place(inside + 'plural.' + category) for category in further)
+                return None if further else {category: unit(node, at + category) for category, node in variants.items()}
+
+            def plural(variants, inside=''):
+                """The rule for the plural forms VARIANTS, which stand in the device INSIDE; None when there is nothing to write"""
+                values = texts(variants, inside + 'plural.', inside and inside + '|==|')
+                if not values: return None
+                named = numbers(values.values())
+                if len({form for form, _, _ in named}) > 1:
+                    wrong.append(TWO_TYPES + place(inside)); return None
+                if len({at for _, _, at in named}) > 1: warn(TWO_PLACES.format(named[0][0]) + place(inside))
+                if not named and l != src:
+                    named = numbers(said_by_the_source(locs.get(src)))
+                    if len({form for form, _, _ in named}) > 1: named = []
+                if not named:
+                    wrong.append(NO_NUMBER + place(inside)); return None
+                _, kind, at = min(named)
+                # The rule reads its argument and Foundation counts on from there. So the texts say every place.
+                if at > 1: values = {category: places_written(value) for category, value in values.items()}
+                return {'NSStringLocalizedFormatKey': '%' + (f'{at}$' if at > 1 else '') + '#@value@',
+                        'value': {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': kind, **values}}
 
             if set(loc) in ({'stringSet'}, {'stringSet', 'variations'}):
                 group = loc['stringSet']
@@ -130,22 +181,32 @@ def entries(cat):
                 if set(loc) != {'stringUnit', 'substitutions'}:
                     unsupported('substitutions with ' + ','.join(loc))
                 value = unit({'stringUnit': loc['stringUnit']}, 'substitutions.stringUnit')
+                named = {one['part'] for one in ARGUMENT.finditer(value) if one['part']}
                 result = {}
+                for name in sorted(named - set(loc['substitutions'])):
+                    wrong.append(f"Referencing undefined substitution '{name}'" + place(''))
                 for name, sub in loc['substitutions'].items():
                     if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name) or set(sub) - {'argNum', 'formatSpecifier', 'variations'}:
                         unsupported('substitutions.' + name)
-                    arg = sub.get('argNum')
+                    arg, kind = sub.get('argNum'), sub.get('formatSpecifier')
                     if arg is not None and (type(arg) is not int or arg < 1):
                         unsupported('substitutions.' + name + '.argNum')
-                    if plural_value_type(sub.get('formatSpecifier')) is None:
-                        unsupported('substitutions.' + name + ' format ' + str(sub.get('formatSpecifier')))
-                    result[name] = plural_spec({'variations': sub.get('variations', {})}, sub.get('formatSpecifier', ''), 'substitutions.' + name, arg)
+                    form = re.fullmatch(r"([-+ #0']*[0-9]*(?:\.[0-9]+)?)(.+)", kind if isinstance(kind, str) else '')
+                    if not form or not (NUMBERS.fullmatch(form[2]) or form[2] == '@'):
+                        unsupported('substitutions.' + name + ' format ' + str(kind))
+                    if set(sub.get('variations') or {}) != {'plural'}:
+                        unsupported('substitutions.' + name + ' (format ' + kind + ')')
+                    if name not in named:
+                        warn(UNUSED.format(name) + place('substitutions.' + name)); continue
+                    if not sub['variations']['plural']:
+                        wrong.append(EMPTY + place('substitutions.' + name)); continue
+                    values = texts(sub['variations']['plural'], 'substitutions.' + name + '.plural.', 'substitutions.' + name + '|==|')
+                    result[name] = {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': form[2],
+                                    **{category: text.replace('%arg', '%' + (f'{arg}$' if arg else '') + kind) for category, text in (values or {}).items()}}
                     if arg:
                         value = value.replace('%#@' + name + '@', '%' + str(arg) + '$#@' + name + '@')
-                if set(re.findall(r'%[0-9$]*#@([^@]+)@', value)) != set(result):
-                    unsupported('substitutions references')
-                result['NSStringLocalizedFormatKey'] = value
-                out[l][1][key] = result
+                if loc['substitutions']: out[l][1][key] = {'NSStringLocalizedFormatKey': value, **result} if result else value
+                else: out[l][0][key] = value
                 continue
             if set(loc) == {'stringUnit'}:
                 out[l][0][key] = unit(loc, 'stringUnit')
@@ -154,69 +215,25 @@ def entries(cat):
                 unsupported(', '.join(loc))
             kind, variants = next(iter(loc['variations'].items()))
             if kind == 'device':
-                devices = {'iphone', 'ipad', 'ipod', 'mac', 'applewatch', 'appletv', 'applevision', 'other'}
-                if not variants or set(variants) - devices:
-                    unsupported('device ' + ', '.join(variants))
-                values = {d: unit(u, 'device.' + d + '.' + ','.join(u)) for d,u in variants.items()}
-                if 'other' in values:
-                    out[l][0][key] = values.pop('other')
-                if not values:
-                    unsupported('device with only other')
-                out[l][1][key] = {'NSStringDeviceSpecificRuleType': values}
+                values = {}
+                for device, node in variants.items():
+                    if set(node) != {'variations'}: values[device] = unit(node, 'device.' + device + '.' + ','.join(node))
+                    elif device == 'other': wrong.append('Fallback value cannot be further varied' + place('device.other'))
+                    elif set(node['variations']) != {'plural'}: unsupported('device.' + device + '.' + ','.join(node['variations']))
+                    else:
+                        rule = plural(node['variations']['plural'], 'device.' + device)
+                        if rule: values[device] = rule
+                if 'other' in values: out[l][0][key] = values.pop('other')
+                if variants: out[l][1][key] = {'NSStringDeviceSpecificRuleType': values}
             elif kind == 'plural':
-                # Which argument the number is, and its type, stand in the texts and not in the key.
-                if 'other' not in variants or set(variants) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
-                    unsupported('plural categories')
-                types = set(); operands = set(); normalized = {}
-                for category, node in variants.items():
-                    value = unit(node, 'plural.' + category)
-                    tokens = PRINTF_TOKEN.findall(value)
-                    numeric = []; numeric_positions = []; implicit = 1; positions = {}; replacements = []
-                    for token in tokens:
-                        if token == '%%': continue
-                        # A width is allowed: a translator who forgets the $ of %3$lld writes one, and Xcode compiles it as written.
-                        match = re.fullmatch(r'%(?:([1-9][0-9]*)\$)?(?:[1-9][0-9]*)?(lld|llu|ld|lu|d|u|@)', token)
-                        if not match:
-                            unsupported('plural.' + category + ' format ' + token)
-                        position = int(match[1]) if match[1] else implicit
-                        if not match[1]: implicit += 1
-                        # positions that are written down and those that are counted do not meet
-                        slot = (bool(match[1]), position)
-                        if slot in positions and positions[slot] != match[2]:
-                            unsupported('plural.' + category + ' inconsistent argument type')
-                        positions[slot] = match[2]
-                        replacements.append('%' + str(position) + '$' + match[2])
-                        if match[2] != '@':
-                            operands.add(position)
-                            numeric_positions.append(position)
-                            numeric.append(match[2])
-                    if len(numeric) > 1:
-                        unsupported('plural.' + category + ' multiple numeric operands')
-                    if numeric_positions and any(p not in {q for _, q in positions} for p in range(1, numeric_positions[0])):
-                        unsupported('plural.' + category + ' missing preceding argument positions')
-                    types.update(numeric)
-                    # The rule reads its argument and Foundation counts on from there, so the texts say every position when it is not the first.
-                    replacements = iter(replacements)
-                    normalized[category] = PRINTF_TOKEN.sub(
-                        lambda m: '%%' if m[0] == '%%' else next(replacements), value)
-                if not types:
-                    raise ValueError('Plural variation requires referencing the number in the string. '
-                                     'To maintain grammatical correctness for strings that do not reference '
-                                     'the number of items, use separate top-level strings for one and greater '
-                                     f'than one. ({l}: {key})')
-                if len(types) != 1:
-                    unsupported('plural inconsistent numeric formats')
-                if len(operands) != 1:
-                    unsupported('plural inconsistent operand positions')
-                fmt = types.pop(); operand = operands.pop()
-                spec = plural_spec(loc, fmt, 'plural')
-                if operand != 1:
-                    for category, value in normalized.items(): spec[category] = value
-                out[l][1][key] = {'NSStringLocalizedFormatKey': ('%#@value@' if operand == 1 else '%' + str(operand) + '$#@value@'),
-                                  'value': spec}
+                rule = plural(variants)
+                if rule: out[l][1][key] = rule
+            elif kind == 'width':
+                if variants: out[l][1][key] = {'NSStringVariableWidthRuleType': {width: unit(node, 'width.' + width) for width, node in variants.items()}}
             else:
                 unsupported(kind)
 
+    if wrong: raise Refused(wrong)
     return out
 
 
@@ -241,6 +258,9 @@ def generate_symbols(a):
         src = cat.get("sourceLanguage", "en")
         lines = ["import Foundation", "", "private final class _StringSymbolsBundle_%s {}" % re.sub(r"\W", "_", table), "",
                  "@available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)", "extension LocalizedStringResource {"]
+        def of_plural(forms):
+            """One text for all of them: `other`, and where nobody wrote it the last one"""
+            return (forms.get("other") or list(forms.values())[-1])["stringUnit"]["value"]
         def member(key, v):
             """(name with labels, the lines of the member) for the string KEY"""
             unit = ((v.get("localizations") or {}).get(src) or {}).get("stringUnit") or {}
@@ -270,7 +290,7 @@ def generate_symbols(a):
             if "variations" in loc:
                 variants = loc["variations"]
                 if set(variants) == {"plural"}:
-                    value = variants["plural"]["other"]["stringUnit"]["value"]
+                    value = of_plural(variants["plural"])
                 elif set(variants) == {"device"}:
                     value = variants["device"].get("other", {}).get("stringUnit", {}).get("value", key)
                 else:
@@ -292,7 +312,7 @@ def generate_symbols(a):
                 arg = sub.get("argNum", index)
                 if args.get(arg) != "Int" or sub.get("formatSpecifier") != "lld":
                     raise ValueError(f"key {key!r}: unsupported symbol substitution {subname}")
-                replacement = sub["variations"]["plural"]["other"]["stringUnit"]["value"]
+                replacement = of_plural(sub["variations"]["plural"])
                 replacement = replacement.replace("%arg", "%" + str(arg) + "$lld")
                 value = value.replace("%#@" + subname + "@", replacement)
             scan(value)
@@ -369,7 +389,13 @@ def main(a):
         return generate_symbols(a)
     # Everything is read before anything is written.
     catalogs = [(f, json.loads(Path(f).read_text(encoding="utf-8"))) for f in files]
-    compiled = [(f, cat, entries(cat)) for f,cat in catalogs]
+    compiled, wrong = [], []
+    for f, cat in catalogs:
+        try: compiled.append((f, cat, entries(cat, lambda line: dry or print(f'{f}: warning: {line}', file=sys.stderr))))
+        except Refused as refused: wrong += [f'{f}: error: {line}' for line in refused.lines]
+        except (ValueError, KeyError, TypeError, AttributeError) as error: wrong.append(f'{f}: error: {error}')
+    if wrong:
+        print('\n'.join(wrong), file=sys.stderr); return 1
     for f, cat, translated in compiled:
         table = os.path.splitext(os.path.basename(f))[0]
         src = cat.get("sourceLanguage", "en")

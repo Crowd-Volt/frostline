@@ -109,16 +109,16 @@ class Catalog(unittest.TestCase):
             compile_loc(loc)
 
     def test_reject_unimplemented_shapes_with_key_and_variation(self):
-        for loc, kind in [({'variations': {'device': {'iphone': plural(other='items')}}}, 'device.iphone'),
-                          ({'variations': {'width': {}}}, 'width'),
-                          (dict(substitutions={}), 'substitutions'),
-                          (plural(one='item'), 'categories')]:
+        for loc, kind in [({'variations': {'device': {'iphone': {'variations': {'width': {}}}}}}, 'device.iphone'),
+                          ({'variations': {'width': {'20': plural(other='%lld')}}}, 'width.20'),
+                          ({'variations': {'season': {}}}, 'season'),
+                          (dict(substitutions={}), 'substitutions')]:
             with self.subTest(loc=loc), self.assertRaisesRegex(ValueError, 'toy.*' + kind): compile_loc(loc)
 
 class PluralForms(unittest.TestCase):
     def test_literal_suffix_is_not_part_of_the_conversion(self):
         for value, fmt in [('%dkg', 'd'), ('%ldboxes', 'ld'), ('%1$lldunits', 'lld'),
-                           ('%1$dkrát', 'd'), ('%d%%', 'd')]:
+                           ('%1$dkrát', 'd'), ('%d%%', 'd'), ('%%d of %lld', 'lld')]:
             with self.subTest(value=value):
                 entry = compile_loc(plural(one=value, other=value))[1]['toy %lld']
                 self.assertEqual(entry['value']['NSStringFormatValueTypeKey'], fmt)
@@ -162,11 +162,6 @@ class PluralForms(unittest.TestCase):
                 r'Plural variation requires referencing the number in the string.*separate top-level strings.*\(en: '+re.escape(key)+r'\)'):
                 compile_loc(plural(one='One crate',other=value),key)
 
-    def test_a_format_that_is_not_known_is_named(self):
-        for value in ('%02lld crates','%.2f crates','%*lld crates','%2$lld crates','%lld / %lld crates'):
-            with self.subTest(value=value),self.assertRaisesRegex(ValueError,'toy.*plural.other'):
-                compile_loc(plural(other=value))
-
     def test_plural_only_inventory_and_atomic_failure(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);cat=root/'Inventory.xcstrings';out=root/'out'
@@ -179,13 +174,11 @@ class PluralForms(unittest.TestCase):
             bad=root/'Rejected.xcstrings';write('several crates');cat.rename(bad)
             out2=root/'rejected-out'
             for args in ([],['--dry-run']):
-                with self.assertRaisesRegex(ValueError,'Plural variation requires referencing'):
-                    m['main'](['compile',*args,'--output-directory',str(out2),str(bad)])
-                self.assertFalse(out2.exists())
                 failed=subprocess.run([sys.executable,str(support.ROOT / 'swb/bin/xcstringstool'),
                     'compile',*args,'--output-directory',str(out2),str(bad)],capture_output=True,text=True)
                 self.assertNotEqual(failed.returncode,0)
-                self.assertIn('xcstringstool: error: Plural variation requires referencing',failed.stderr)
+                self.assertFalse(out2.exists())
+                self.assertIn(f'{bad}: error: Plural variation requires referencing',failed.stderr)
 
 class Symbols(unittest.TestCase):
     def test_arguments_and_plural_defaults(self):
@@ -263,6 +256,17 @@ class NamedSymbols(unittest.TestCase):
         self.assertIn('static func items(`count` arg1: Int)',text)
         self.assertIn('static func items(`total` arg1: Int)',text)
 
+    def test_a_plural_without_the_form_other_has_a_symbol_too(self):
+        text = self.generate_from({'%lld left': plural(one='%lld is left')})
+        self.assertIn('defaultValue: "\\(arg1) is left"', text)
+
+    def generate_from(self, localizations):
+        with tempfile.TemporaryDirectory() as tmp:
+            cat = Path(tmp) / 'Localizable.xcstrings'
+            cat.write_text(json.dumps({'sourceLanguage': 'en', 'strings': {key: {'extractionState': 'manual', 'localizations': {'en': loc}} for key, loc in localizations.items()}}))
+            m['main'](['generate-symbols', '--language', 'swift', '--output-directory', tmp, str(cat)])
+            return (Path(tmp) / 'GeneratedStringSymbols_Localizable.swift').read_text()
+
     def test_a_key_made_of_plurals_gets_a_label_for_each(self):
         with tempfile.TemporaryDirectory() as tmp:
             cat = Path(tmp) / 'Localizable.xcstrings'
@@ -288,13 +292,137 @@ class Operands(unittest.TestCase):
         self.assertEqual((entry['NSStringLocalizedFormatKey'], entry['value']['other']), ('%#@value@', '%lld tokens for %2$@'))
         self.assertEqual(self.compile('%% %@ %lld token', '%% %@ %lld tokens')['value']['one'], '%% %1$@ %2$lld token')
 
-    def test_the_cases_have_to_agree(self):
-        with self.assertRaisesRegex(ValueError, 'inconsistent operand'):
-            self.compile('%1$lld token', '%1$@ %2$lld tokens')
-
     def test_a_width_where_a_position_was_meant_stays_as_written(self):
         entry = self.compile('%1$@ and %3lld other', '%1$@ and %3lld others')
         self.assertEqual((entry['NSStringLocalizedFormatKey'], entry['value']['other']), ('%#@value@', '%1$@ and %3lld others'))
+
+
+def rule(kind, place=1, **texts):
+    """What stands in a .stringsdict for a plural"""
+    return {'NSStringLocalizedFormatKey': '%#@value@' if place == 1 else '%%%d$#@value@' % place,
+            'value': {'NSStringFormatSpecTypeKey': 'NSStringPluralRuleType', 'NSStringFormatValueTypeKey': kind, **texts}}
+
+
+def device(**values): return {'variations': {'device': values}}
+
+
+def parts(value, **subs):
+    return {**unit(value), 'substitutions': {name: dict(argNum=number, formatSpecifier=form, **plural(one='%arg one', other='%arg ' + name)) for name, (number, form) in subs.items()}}
+
+
+WITHOUT, NUMBER, SAID = plural(other='people talk'), plural(one='%lld person', other='%lld people'), {'one': '%lld person', 'other': '%lld people'}
+
+
+class AsXcode(unittest.TestCase):
+    """Each answer here is the one of Xcode 27.3's xcstringstool to the same catalog."""
+    def said(self, key, **localizations):
+        warned = []
+        try: made = m['entries']({'sourceLanguage': 'en', 'strings': {key: {'localizations': localizations}}}, warned.append)
+        except m['Refused'] as refused: return refused.lines
+        return made, warned
+
+    def rules(self, key, **localizations):
+        made, warned = self.said(key, **localizations)
+        self.assertEqual(warned, [])
+        return {language: tables[1].get(key) for language, tables in made.items()}
+
+    def test_a_plural_without_its_number_takes_it_from_the_source_language(self):
+        for key, en, ko, want in [
+                ('%lld people', NUMBER, WITHOUT, rule('lld', other='people talk')),
+                ('people.count', plural(one='%d person', other='%d people'), WITHOUT, rule('d', other='people talk')),       # the key is not asked
+                ('%.1f people', plural(other='%.1f people'), WITHOUT, rule('f', other='people talk')),
+                ('people.count', unit('%lld people'), WITHOUT, rule('lld', other='people talk')),
+                ('people.count', unit('%@ has %lld'), WITHOUT, rule('lld', 2, other='people talk')),
+                ('%lld people', {'stringUnit': {'state': 'new', 'value': '%lld people'}}, WITHOUT, rule('lld', other='people talk')),
+                ('%lld people', device(iphone=unit('%lld iPhone people'), other=unit('%lld people')), WITHOUT, rule('lld', other='people talk')),
+                ('%lld people', device(iphone=unit('people'), other=unit('%lld people')), WITHOUT, rule('lld', other='people talk')),
+                ('%lld people', device(iphone=unit('%lld iPhone people')), WITHOUT, rule('lld', other='people talk')),
+                ('%lld people', device(iphone=NUMBER, other=unit('humans')), WITHOUT, rule('lld', other='people talk')),
+                ('%lld people', plural(one='%lld person', other='people'), WITHOUT, rule('lld', other='people talk')),
+                ('%lld of %lld', unit('%lld of %lld'), WITHOUT, rule('lld', other='people talk')),                          # and no warning
+                ('%lld people', NUMBER, plural(other=''), rule('lld', other='')),
+                ('%lld people', NUMBER, plural(other='%d people talk'), rule('d', other='%d people talk')),                 # its own number wins
+                ('%lld of %lld', plural(other='of %2$lld'), plural(other='%1$lld of them'), rule('lld', other='%1$lld of them')),
+                ('%lld people', NUMBER, {'variations': {'plural': {}}}, None)]:
+            with self.subTest(key=key, en=en, ko=ko): self.assertEqual(self.rules(key, en=en, ko=ko)['ko'], want)
+
+    def test_a_number_that_is_not_the_first_argument_has_every_place_written(self):
+        got = self.rules('%@ has %lld', en=plural(one='%@ has %lld', other='%1$@ has %2$lld'), ko=plural(other='%@ has things'))
+        self.assertEqual(got, {'en': rule('lld', 2, one='%1$@ has %2$lld', other='%1$@ has %2$lld'), 'ko': rule('lld', 2, other='%1$@ has things')})
+        self.assertEqual(self.rules('%lld of %lld', en=plural(other='of %2$lld'))['en'], rule('lld', 2, other='of %2$lld'))
+        self.assertEqual(self.rules('%lld of %@', en=plural(other='%lld of %@'), ko=plural(other='of %@'))['ko'], rule('lld', other='of %@'))
+
+    def test_the_forms_that_nobody_wrote_and_empty_ones_are_no_mistake(self):
+        self.assertEqual(self.rules('%lld people', en=plural(one='%lld person'))['en'], rule('lld', one='%lld person'))
+        self.assertEqual(self.rules('%lld people', en=plural(zero='', one='', other='%lld people'))['en'], rule('lld', zero='', one='', other='%lld people'))
+        self.assertEqual(self.rules('%lld people', en=plural(one='%lld person', other='people'))['en'], rule('lld', one='%lld person', other='people'))
+
+    def test_letters_widths_and_precisions(self):
+        for form, kind in [*(('%' + one, one) for one in 'i u o x X D O U e E f F g G a A hd hhd ld qd jd zd zu td lf Lf llx'.split()),
+                           ('%5lld', 'lld'), ('%02lld', 'lld'), ('%-5lld', 'lld'), ('%+lld', 'lld'), ('%.3lld', 'lld'), ('%5.1f', 'f'), ('%05.2f', 'f'), ('100% of %lld', 'lld')]:
+            with self.subTest(form=form): self.assertEqual(self.rules(form + ' people', en=plural(other=form + ' people'))['en'], rule(kind, other=form + ' people'))
+
+    def test_names_that_nobody_knows_are_written_as_they_are(self):
+        self.assertEqual(self.rules('%lld people', en=plural(some='%lld some', other='%lld people'))['en'], rule('lld', some='%lld some', other='%lld people'))
+        self.assertEqual(self.said('people', en=device(toaster=unit('toast'), other=unit('humans')))[0]['en'], ({'people': 'humans'}, {'people': {'NSStringDeviceSpecificRuleType': {'toaster': 'toast'}}}))
+        self.assertEqual(self.said('people', en=device(other=unit('humans')))[0]['en'], ({'people': 'humans'}, {'people': {'NSStringDeviceSpecificRuleType': {}}}))
+        self.assertEqual(self.said('people', en=device())[0]['en'], ({}, {}))
+
+    def test_texts_for_a_width(self):
+        self.assertEqual(self.rules('people', en={'variations': {'width': {'20': unit('people'), '40': unit('many people')}}})['en'], {'NSStringVariableWidthRuleType': {'20': 'people', '40': 'many people'}})
+
+    def test_parts_that_are_no_number_and_none_at_all(self):
+        self.assertEqual(self.rules('%@ people', en=parts('%#@people@ talk', people=(1, '@')))['en']['people']['NSStringFormatValueTypeKey'], '@')
+        self.assertEqual(self.said('%lld people', en={**unit('%lld talk'), 'substitutions': {}})[0]['en'], ({'%lld people': '%lld talk'}, {}))
+
+    def test_what_xcode_refuses(self):
+        without = m['NO_NUMBER']
+        for key, localizations, want in [
+                ('%lld people', dict(ko=WITHOUT), [without + ' (ko: %lld people)']),
+                ('%lld people', dict(en=unit('people'), ko=WITHOUT), [without + ' (ko: %lld people)']),
+                ('%lld people', dict(en=plural(one='%lld person'), ko=plural(one='a person')), [without + ' (ko: %lld people)']),            # a plural without `other` is not asked
+                ('%lld people', dict(en=device(iphone=unit('%lld iPhone people'), other=unit('people')), ko=WITHOUT), [without + ' (ko: %lld people)']),
+                ('%lld of %.1f', dict(en=unit('%lld of %.1f'), ko=WITHOUT), [without + ' (ko: %lld of %.1f)']),
+                *((form + ' people', dict(en=plural(other=form + ' people')), [without + ' (en: ' + form + ' people)']) for form in ('% lld', "%'lld", '%#x', '%*lld', '%.*f', '%c', '%s', '%p', '%C', '%S')),
+                ('%lld people', dict(en=parts('%#@people@ talk', people=(1, 'lld')), ko=WITHOUT), [without + ' (ko: %lld people)']),
+                ('people', dict(en=WITHOUT, ko=WITHOUT), [without + ' (en: people)', without + ' (ko: people)']),
+                ('100%% %lld', dict(en=plural(other='100%% done')), [without + ' (en: 100%% %lld)']),
+                ('%lld people', dict(en=plural(one='%arg person', other='%arg people')), [without + ' (en: %lld people)']),
+                *(('%lld people', dict(en=plural(one=first + ' person', other=second + ' people')), [m['TWO_TYPES'] + ' (en: %lld people)']) for first, second in (('%d', '%lld'), ('%.1f', '%f'), ('%lld', '%5lld'))),
+                ('%lld people', dict(en=device(iphone=WITHOUT, other=unit('humans'))), [without + ' (en: %lld people|==|device.iphone)']),
+                ('%lld people', dict(en=device(iphone=NUMBER, other=NUMBER)), ['Fallback value cannot be further varied (en: %lld people|==|device.other)']),
+                ('%lld people', dict(en={'variations': {'plural': {'one': unit('%lld person'), 'other': device(other=unit('%lld humans'))}}}),
+                 ['Plural case cannot be further varied (en: %lld people|==|plural.other)']),
+                ('%lld of %lld', dict(en=parts('%#@people@ and %#@things@', people=(1, 'lld'))), ["Referencing undefined substitution 'things' (en: %lld of %lld)"]),
+                ('%lld people', dict(en={**unit('%#@people@ talk'), 'substitutions': {'people': {'argNum': 1, 'formatSpecifier': 'lld', 'variations': {'plural': {}}}}}),
+                 ['No variations specified (en: %lld people|==|substitutions.people)'])]:
+            with self.subTest(key=key, localizations=localizations): self.assertEqual(self.said(key, **localizations), want)
+
+    def test_two_numbers_are_a_warning_and_the_first_counts(self):
+        made, warned = self.said('%lld of %lld', en=plural(other='%lld of %lld'))
+        self.assertEqual((made['en'][1]['%lld of %lld'], warned), (rule('lld', other='%lld of %lld'), [m['TWO_PLACES'].format('lld') + ' (en: %lld of %lld)']))
+        made, warned = self.said('%lld of %lld', en=plural(one='of %2$lld', other='%1$lld people'))
+        self.assertEqual((made['en'][1]['%lld of %lld'], len(warned)), (rule('lld', one='of %2$lld', other='%1$lld people'), 1))
+
+    def test_a_plural_for_one_device(self):
+        made, _ = self.said('%lld people', en=device(iphone=NUMBER, ipad=plural(other='%lld padders'), other=unit('%lld humans')))
+        self.assertEqual(made['en'], ({'%lld people': '%lld humans'}, {'%lld people': {'NSStringDeviceSpecificRuleType': {'iphone': rule('lld', **SAID), 'ipad': rule('lld', other='%lld padders')}}}))
+
+    def test_a_part_that_no_text_uses_is_a_warning(self):
+        warning = m['UNUSED'].format('things') + ' (en: %lld of %lld|==|substitutions.things)'
+        made, warned = self.said('%lld of %lld', en=parts('%#@people@ talk', people=(1, 'lld'), things=(2, 'lld')))
+        self.assertEqual((sorted(made['en'][1]['%lld of %lld']), warned), (['NSStringLocalizedFormatKey', 'people'], [warning]))
+        made, warned = self.said('%lld of %lld', en=parts('they talk', things=(2, 'lld')))
+        self.assertEqual((made['en'], warned), (({}, {'%lld of %lld': 'they talk'}), [warning]))           # the plain text stands in the table of the plurals
+
+    def test_every_mistake_is_told_with_its_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            files = [str(Path(folder, name + '.xcstrings')) for name in ('One', 'Two')]
+            for file in files: Path(file).write_text(json.dumps({'sourceLanguage': 'en', 'strings': {'people': {'localizations': {'en': WITHOUT, 'ko': WITHOUT}}}}))
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said): self.assertEqual(m['main'](['compile', '--output-directory', folder + '/out', *files]), 1)
+            self.assertEqual(said.getvalue().splitlines(), [f"{file}: error: {m['NO_NUMBER']} ({language}: people)" for file in files for language in ('en', 'ko')])
+            self.assertFalse(Path(folder, 'out').exists())
 
 
 class Sets(unittest.TestCase):
