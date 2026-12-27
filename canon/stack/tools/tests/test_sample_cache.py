@@ -47,7 +47,7 @@ class Sampler(unittest.TestCase):
     def stat_line(pid, started):
         return f'{pid} (name with ) and spaces) S ' + '0 ' * 18 + f'{started} 0\n'
 
-    def sample(self, between='', global_result='', periods=2, rescan=False):
+    def sample(self, between='', global_result='', periods=2, rescan=False, each='', period='0'):
         script = (HERE / 'sample.sh').read_text().replace('/proc/$', str(self.proc) + '/$')
         script = script.replace('/sys/fs/cgroup', str(self.cgroups))
         # Stub the old global search without ever invoking it, and advance the fixture at each real loop boundary.
@@ -59,6 +59,7 @@ pgrep() {{
 turn=0
 sleep() {{
     ((turn += 1))
+    {each or ':'}
     if ((turn == 1)); then
         :
         {between}
@@ -69,7 +70,7 @@ sleep() {{
         path = self.root / 'sample.jsonl'
         # A hang guard only: nothing here is timed. A pass forks some 30 processes (python3 among them) and took 5.4 s at load
         # 106 (12-10) against the 3 s this had; that a FIFO receipt does not block is watched for, not timed (below)
-        out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), '0'],
+        out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), period],
                              capture_output=True, text=True, timeout=60,
                              env=dict(os.environ, APP_MATCH='Foo.app/Foo', MOCK_GLOBAL=global_result,
                                       FROSTLINE_SAMPLE_RESCAN='1' if rescan else '', **self.env))
@@ -172,6 +173,21 @@ sleep() {{
         # the receipt itself is read again now and then, whatever its time says
         self.sample(f': > "{log}"', periods=40)
         self.assertEqual(log.read_text().split().count('python3'), 2)
+
+    def test_a_device_that_does_nothing_is_looked_at_more_rarely(self) -> None:
+        # the looks are a tenth of what a resting device asks of the processor
+        self.pidfile.write_text('300\n')
+        waits, app = self.root / 'waits', self.proc / '300' / 'stat'
+        busy = self.root / 'busy'
+        busy.write_text(f"300 (Foo) S {'0 ' * 10}900 0 {'0 ' * 6}9000 0\n")
+        between = f'echo "$1" >> "{waits}"; if ((turn == 7)); then cp "{busy}" "{app}"; fi'
+        self.sample(periods=10, each=between, period='15')
+        self.assertEqual(waits.read_text().split(), ['15', '30', '45', '60', '60', '60', '60', '15', '30', '45'])
+
+    def test_a_device_without_an_app_is_looked_at_as_ever(self) -> None:
+        waits = self.root / 'waits'
+        self.sample(periods=4, each=f'echo "$1" >> "{waits}"', period='15')
+        self.assertEqual(waits.read_text().split(), ['15'] * 4)
 
     def test_rescan_switch_and_syntax(self):
         script = HERE / 'sample.sh'

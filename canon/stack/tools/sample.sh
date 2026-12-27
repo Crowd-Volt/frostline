@@ -3,9 +3,10 @@
 # darlingserver fds / memfd / darling-memory-entry memfds / RSS, app Linux threads, app total and main-thread CPU
 # ticks (main thread = the app's thread group leader), trustd/securityd CPU ticks. Stops when the run's
 # darlingserver is gone (after it was seen) or after 60 s without one. Capped at 2 MB.
+# While the server and the app ask for under a hundredth of a processor each look waits one PERIOD longer, four at the most.
 # It runs beside every device for as long as the device lives, so a look starts three programs (readlink, df, sleep) and reads the rest itself.
 shopt -s nullglob
-P="$1"; OUT="$2"; PERIOD="${3:-15}"; SEEN=0 LOOKS=0
+P="$1"; OUT="$2"; PERIOD="${3:-15}"; SEEN=0 LOOKS=0 WAIT=$PERIOD USED=
 printf -v T0 '%(%s)T' -1
 SIZE=$(stat -c %s "$OUT" 2>/dev/null || echo 0)
 # written to before each look at the app's receipt: a receipt older than it was there at that look
@@ -222,5 +223,17 @@ while [ "$SIZE" -lt 2000000 ]; do
   echo "$LINE" >> "$OUT"
   SIZE=$((SIZE + ${#LINE} + 1))
   if [ -z "$DS" ] && { [ $SEEN = 1 ] || [ $NOW -gt 300 ]; }; then break; fi
-  sleep "$PERIOD"
+  # ticks are hundredths of a second, so fewer of them than the wait had seconds is less than a hundredth of a processor
+  if [ -n "$DS" ] && [[ $DCPU != null && $ACPU != null ]]; then
+    NOW_USED=$((DCPU + ACPU))
+    if [ -n "$USED" ] && ((NOW_USED >= USED && NOW_USED - USED < WAIT)); then
+      ((WAIT >= 4 * PERIOD)) || WAIT=$((WAIT + PERIOD))
+    else
+      WAIT=$PERIOD
+    fi
+    USED=$NOW_USED
+  else
+    WAIT=$PERIOD USED=
+  fi
+  sleep "$WAIT"
 done
