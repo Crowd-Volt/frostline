@@ -29,9 +29,13 @@ MARK = re.compile(r'\b(error|warning): ')
 NOT_YET = re.compile(r'^(?:error: )?(.* cannot be built on Linux with this version of flb)$', re.M)  # swb/bin/not-yet
 # What the engine adds to a compiler's words: the command once more, and that no file with diagnostics was left.
 ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not read serialized diagnostics file: .*\n?', re.M)
+LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the event has no reason; it stands in what the step printed
+LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
 JAVA_PLACE = re.compile(r'\s+at [\w.$/<>@-]+\(.*\)$')  # a hundred of these stand below what a Java program says
 WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
+# one for each name that the linker took out as nobody uses it, and one for each second object file of a name
+NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
 OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
 
 
@@ -41,10 +45,13 @@ def only_stopped(said):
 
 
 def why(said):
-    """The lines of what a failed step SAID that a person needs: the last ones, with the errors that stand further above"""
+    """The lines of what a failed step SAID that a person needs: the last ones, with the errors that stand further above. Of the linker, its errors."""
+    links = LINK_ERROR.findall(said)
+    if links:
+        return [*(line[:600] for one in links[:5] for line in one.splitlines()), *['... and %d more' % (len(links) - 5)] * (len(links) > 5)]
     gradle = WENT_WRONG.findall(said)
     lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not JAVA_PLACE.match(line)]
-    above = [line for line in lines[:-15] if re.search(r'\berror: ', line)][:3]
+    above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Node writes it with a capital
     return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
 
 
@@ -86,7 +93,7 @@ class Listener:
             place = event.get('location') or {}
             where = ':'.join(str(place[key]) for key in ('path', 'line', 'column') if place.get(key))
             step, message = (event.get('locationContext') or {}).get('taskID'), event.get('message', '')
-            if ECHO.match(message):
+            if ECHO.match(message) or LINKER.match(message):
                 return None
             if NOT_YET.search(message):
                 return self.not_yet(message, step)
@@ -115,18 +122,21 @@ class Listener:
 
 
 def run(command, log, env=None):
-    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each. Raises when it fails."""
-    listener, shown, errors, last = Listener(), set(), 0, []
+    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; those about what a .dSYM leaves out are only counted. Raises when it fails."""
+    listener, shown, errors, left_out, last = Listener(), set(), 0, 0, []
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
                              errors='replace', start_new_session=True)
     try:
-        with open(log, 'w') as kept:
+        with open(log, 'w') as kept, child.stdout:
             for line in child.stdout:
                 kept.write(line)
                 last = last if line.startswith('{') or line.strip().isdigit() else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)
                 if said and said[1] not in shown:
                     shown.add(said[1])
+                    if not said[0] and NOT_IN_DSYM.match(said[1]):
+                        left_out += 1
+                        continue
                     errors += said[0]
                     if errors <= 30:
                         print(said[1], file=sys.stderr, flush=True)
@@ -137,6 +147,8 @@ def run(command, log, env=None):
         except ProcessLookupError:
             pass
         raise
+    if left_out:
+        say('%s about what a .dSYM leaves out: %s' % ('1 warning is' if left_out == 1 else '%d warnings are' % left_out, log))
     if code:
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)

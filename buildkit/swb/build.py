@@ -154,7 +154,7 @@ class Build:
             'FL_LINKER_clang': '--ld-path=%s' % (FRONTS / 'ld64'), 'FL_LINKER_swiftc': '-Xclang-linker --ld-path=%s' % (FRONTS / 'ld64'),
             'XCODE_VERSION_ACTUAL': xcode[0], 'XCODE_PRODUCT_BUILD_VERSION': xcode[1],
             'CODE_SIGNING_REQUIRED': 'NO', 'SWIFT_STDLIB_TOOL_STRIP_BITCODE': 'NO',
-            'ENABLE_USER_SCRIPT_SANDBOXING': 'NO',              # there is no sandbox for scripts here (README.md says so)
+            'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'DISABLE_TASK_SANDBOXING': 'YES',    # a Mac's program makes the sandbox, and there is none here (README.md says so)
             'SWIFT_ENABLE_EXPLICIT_MODULES': 'NO',              # with them swift-build looks through all imports again in every build
             '__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR': 'NO',      # packages for older iOS than the SDK supports are built, with a warning
             # The SDK's C++ library says by #warning that it no longer supports iOS before 15. That stays a warning where a target makes errors of them.

@@ -43,7 +43,7 @@ class Building(support.Case):
         for flags in c, cxx:                                    # C++ reads the first only as long as no project sets the second
             self.assertTrue(flags.startswith('$(inherited) ') and flags.endswith('$(FL_BEFORE_15_$(IPHONEOS_DEPLOYMENT_TARGET:base:base))'), flags)
         self.assertEqual([given.get('FL_BEFORE_15_%d' % major) for major in (12, 14, 15)], ['-Wno-error=#warnings'] * 2 + [None])
-        self.assertEqual(given['SWIFT_ENABLE_EXPLICIT_MODULES'], 'NO')
+        self.assertEqual((given['SWIFT_ENABLE_EXPLICIT_MODULES'], given['DISABLE_TASK_SANDBOXING']), ('NO', 'YES'))
         self.assertTrue(all(value.startswith('$(inherited)') for name, value in given.items() if name.startswith('OTHER_')), 'the project loses its own flags')
         (self.tools / 'sdks.txt').write_text('27.3=2730:24X1\n')
         other, given = self.settings()
