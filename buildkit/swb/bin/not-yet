@@ -1,5 +1,6 @@
 #!/bin/sh
 # Tools of Xcode that these tools have no replacement for yet; each is a link to this file. The build stops and says which one it was.
+# The engine reads the version of some of them out of the file, before it calls them: @(#)PROGRAM:not-yet  PROJECT:flb-1
 name=$(basename "$0")
 case "$name" in
   ibtool) what="storyboards and .xib files";;

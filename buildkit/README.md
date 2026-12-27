@@ -81,9 +81,8 @@ With `--static-swift-stdlib` it would stop at many projects while it writes thei
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 
 These stop the build with a message that says so: storyboards and xibs, also one that is only the launch screen (`UILaunchScreen` in the Info.plist does
-the same without one), Core Data models, Metal shaders, SceneKit's `.scnassets` folders, intent definition files and texture atlases. A Core ML model stops
-the build too, but its message does not say so yet: "Could not parse Apple Generic Version". Build such an app with Xcode for now. A phone here starts that
-build too ([Getting started](../docs/getting-started.md#4-your-app)).
+the same without one), Core Data models, Core ML models, Metal shaders, SceneKit's `.scnassets` folders, intent definition files and texture atlases. Build
+such an app with Xcode for now. A phone here starts that build too ([Getting started](../docs/getting-started.md#4-your-app)).
 
 **Apps of React Native, Expo and Flutter cannot be built with this part of the tools.** They need workspaces and CocoaPods, and the template of each of the
 three puts a storyboard for the launch screen into every new project. `flb` says so when you give it one of them. An app in Swift is not affected, unless it has

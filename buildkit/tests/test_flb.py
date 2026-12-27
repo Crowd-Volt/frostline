@@ -227,10 +227,38 @@ class WhatABuildSays(unittest.TestCase):
         gradle = '* What went wrong:\nCould not build it.\n> No route\n\n* Try:\n> Run with --scan\n\nBUILD FAILED in 5s\n'
         self.assertEqual(self.failed(gradle), ['error: Run it failed:\n  Could not build it.\n  > No route'])
         self.assertEqual(self.failed('no ' + 'x' * 5000), ['error: Run it failed:\n  no %s ...' % ('x' * 597)])
+        node = self.failed("Error: Cannot find module 'yargs'\n" + 'more\n' * 20)[0].splitlines()
+        self.assertEqual(node[1:4], ["  Error: Cannot find module 'yargs'", '  ...', '  more'])
         early = self.failed('x.y: error: no input\n' + 'more\n' * 20)[0].splitlines()
         self.assertEqual((early[1:4], len(early)), (['  x.y: error: no input', '  ...', '  more'], 18))
         many = self.failed('no\n', 'Compiling ' + ', '.join('File%d.swift' % n for n in range(300)))[0].splitlines()[0]
         self.assertTrue(many.endswith('.swift and others failed:') and len(many) < 200, many)
+
+    def test_what_the_linker_says(self):
+        """The engine has an event for it that only says that it failed; the reasons stand in what the step printed"""
+        event = {'kind': 'error', 'locationContext': {'taskID': 1}, 'message': 'Linker command failed with exit code 1 (use -v to see invocation)'}
+        said = 'ld64.lld: warning: old\n' + ''.join('ld64.lld: error: undefined symbol: _f%d\n>>> referenced by a.o\n' % n for n in range(7)) + 'clang: error: linker command failed with exit code 1\n' + 'x\n' * 20
+        (bad, text), = self.heard({'kind': 'taskStarted', 'id': 1, 'executionDescription': 'Link App'}, event, {'kind': 'taskOutput', 'taskID': 1, 'data': said}, {'kind': 'taskComplete', 'id': 1, 'result': 'failed'})
+        self.assertTrue(bad)
+        self.assertEqual(text.splitlines()[:3] + text.splitlines()[-2:],
+                         ['error: Link App failed:', '  ld64.lld: error: undefined symbol: _f0', '  >>> referenced by a.o', '  >>> referenced by a.o', '  ... and 2 more'])
+        self.assertEqual(len(text.splitlines()), 12)
+
+    def test_a_tool_that_the_engine_asks_for_its_version(self):
+        """It reads the version of Core ML's compiler out of the file, and without one it says something about that"""
+        said = b'\n'.join(one for one in (ROOT / 'swb/bin/not-yet').read_bytes().splitlines() if b'@(#)' in one)
+        self.assertRegex(said, rb'@\(#\)PROGRAM:\S+  PROJECT:\S+-\d+$')
+
+    def test_warnings_about_a_dsym_are_counted(self):
+        """There can be hundreds, one for each name that the linker took out. They stand in the log."""
+        lines = ["warning: Generate My App.app.dSYM for My App: (arm64)  could not find symbol '_f' in object file '/c/dd/My App.LinkFileList.merged.a(f.o)'",
+                 'warning: Generate My App.app.dSYM for My App: (arm64)  skipping debug map object with duplicate name and timestamp: 1970-01-01 00:00:00.0 /c/dd/a(f.o)',
+                 'warning: Generate My App.app.dSYM for My App: something else']
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as said:
+            flb.run([sys.executable, '-c', 'print(%r)' % '\n'.join(lines)], folder + '/log')
+            self.assertEqual(said.getvalue().splitlines(), [lines[2], 'flb: 2 warnings are about what a .dSYM leaves out: %s/log' % folder])
+            with open(folder + '/log') as log:
+                self.assertEqual(log.read().splitlines(), lines)
 
     def test_a_step_that_failed_without_a_word(self):
         records = ({'kind': 'taskStarted', 'id': 8, 'ruleInfo': 'ExecuteExternalTool /kit/ld.lld -version_details', 'executionDescription': 'Discovering version info'}, {'kind': 'taskComplete', 'id': 8, 'result': 'failed'},
