@@ -667,4 +667,16 @@ __attribute__((constructor)) static void frostline_status_bar_install(void) {
     const char *on = getenv("LINUX_UI_OBSERVER_STATUS_BAR");
     if (!on || strcmp(on, "1")) return;
     dispatch_async(dispatch_get_main_queue(), ^{ fsb_try(); });
+    /* That first try comes before there is a window, the next one half a second later. MEASURED 12-26: there the app's main thread stood
+     * for 200 ms, as the bar's view classes waited for the accessibility bundles that load after the first picture (text_input.m,
+     * ax_runtime_after_first_frame), and what the app had fetched meanwhile waited with it. So the bar goes in as soon as the first
+     * picture is out (ui_observer.m posts this), in a turn of its own; the tries above stay for a process that never posts it. */
+    __block id token = [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineUIReady" object:nil queue:nil usingBlock:^(NSNotification *note) {
+        (void)note;
+        if (token) { [[NSNotificationCenter defaultCenter] removeObserver:token]; token = nil; }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (fsb_window) return;
+            @try { fsb_install(); } @catch (NSException *x) { FSB_LOG("not yet: exception %s", x.reason.UTF8String ?: "?"); }
+        });
+    }];
 }
