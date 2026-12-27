@@ -188,6 +188,11 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
  * FROSTLINE_SCENE_LAUNCH_ACTIVE=1 restores the old form (scene active from creation). canon4.25 r4: outside the
  * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (the baseline lab route) do not define. */
 #include "../arm-display/system_alert_turn.h"
+/* whether a question of the system stands on the glass (arm-display/system_alert.m) */
+static BOOL questionStands(void) {
+    int (*stands)(void)=(int (*)(void))dlsym(RTLD_DEFAULT,"cv_system_alert_active");
+    return stands && stands();
+}
 #define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
 #define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
 #define CV_FIRST_FRAME_MAX_LAYERS 64   /* lab 2 t139 census row 13: 64 (was 8), = CVGCAOwnedPortraitMaxLayers */
@@ -938,8 +943,8 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                          !signature(NSClassFromString(@"FBSSceneSettingsDiff"),@selector(diffFromSettings:toSettings:),"@32@0:8@16@24"))
                     fprintf(stderr,"frostline-scene-launch abi-differs: active-at-create\n");
                 else {
-                    [settings setDeactivationReasons:FL_REASON_START];
-                    _launchDeactivation=[settings deactivationReasons];
+                    [settings setDeactivationReasons:fl_reasons_at_start(questionStands())];
+                    _launchDeactivation=[settings deactivationReasons] & FL_REASON_START;
                     fprintf(stderr,"frostline-scene-launch inactive-at-create reasons=0x%llx\n",_launchDeactivation);
                 }
             }
@@ -1302,7 +1307,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         id mutable=[settings mutableCopy];
         if (!signature(mutable,@selector(setDeactivationReasons:),"v24@0:8Q16")) refused=@"settings ABI differs";
         else {
-            [mutable setDeactivationReasons:[settings deactivationReasons] & ~_launchDeactivation];
+            [mutable setDeactivationReasons:fl_reasons_when_started([settings deactivationReasons],questionStands())];
             updated=[mutable copy]; diff=[diffs diffFromSettings:settings toSettings:updated];
             if (!diff) refused=@"no diff";
         }

@@ -6,6 +6,7 @@
  *     281 ms later. SpringBoard holds every question back while the start is animated (READ: -[SBUIAnimationController _begin] and __cleanupAnimation call
  *     setForceAlertsToPend:forReason:).
  *   - Answered: the app gets the answer, and is active again 0.42 and 0.44 s after it, when the question has left the glass (2 of 2).
+ *   - A question outlives the app that asked. An app that starts under one hears nothing about being active (3 of 3).
  * An app that hides its page when it stops being active, or that begins its work when it is active, goes by these words. */
 #ifndef FL_SYSTEM_ALERT_TURN_H
 #define FL_SYSTEM_ALERT_TURN_H
@@ -19,5 +20,11 @@
 /* A request that comes now: 1 it waits for its turn, 0 it is shown (or, as an UPDATE of the question that STANDS, changes it). */
 static inline int fl_question_waits(int stands, int update, unsigned long waiting, int app_starts) {
     return stands ? !update : waiting || app_starts;
+}
+/* The reasons that a new scene is made with. */
+static inline unsigned long long fl_reasons_at_start(int stands) { return FL_REASON_START | (stands ? FL_REASON_QUESTION : 0); }
+/* The reasons that are left when its start is over: a question may have been answered before this scene could be told so. */
+static inline unsigned long long fl_reasons_when_started(unsigned long long reasons, int stands) {
+    return reasons & ~(FL_REASON_START | (stands ? 0 : FL_REASON_QUESTION));
 }
 #endif
