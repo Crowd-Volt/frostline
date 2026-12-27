@@ -1,6 +1,7 @@
 """Exercise the sampler loop against synthetic proc and device cgroup records."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -29,6 +30,7 @@ class Sampler(unittest.TestCase):
         self.process(300, ['/apps/Foo.app/Foo'], self.unit)
         self.process(400, ['/apps/Foo.app/Foo'], self.unit)
         self.procs.write_text('100\n')
+        self.env = {}
 
     def process(self, pid, argv, cgroup):
         proc = self.proc / str(pid)
@@ -70,7 +72,7 @@ sleep() {{
         out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), '0'],
                              capture_output=True, text=True, timeout=60,
                              env=dict(os.environ, APP_MATCH='Foo.app/Foo', MOCK_GLOBAL=global_result,
-                                      FROSTLINE_SAMPLE_RESCAN='1' if rescan else ''))
+                                      FROSTLINE_SAMPLE_RESCAN='1' if rescan else '', **self.env))
         self.assertEqual(out.returncode, 0, out.stderr)
         return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -133,6 +135,38 @@ sleep() {{
     def test_receipt_rejects_malformed_text(self):
         self.pidfile.write_text('pid=300\n')
         self.assertIsNone(self.sample(periods=1)[0]['app'])
+
+    def test_a_look_says_what_the_records_hold(self) -> None:
+        server = self.proc / '100'
+        for number, target in enumerate(['/dev/null', '/memfd:darling-ool (deleted)', '/memfd:darling-memory-entry (deleted)', 'socket:[7]']):
+            (server / 'fd' / str(number)).symlink_to(target)
+        fields = ['0'] * 19
+        fields[11], fields[12] = '70', '5'
+        (server / 'stat').write_text(f"100 (a ) b) S {' '.join(fields[1:])} 9000 0\n")
+        self.pidfile.write_text('300\n')
+        (self.proc / '300' / 'task' / '301').mkdir()
+        self.process(500, [f'{self.prefix}/runtime-resources/usr/libexec/trustd'], self.unit)
+        self.procs.write_text('100\n300\n500\n')
+        row = self.sample(periods=1)[0]
+        self.assertEqual([row[k] for k in ('ds', 'ds_fds', 'ds_memfd', 'ds_memory_entry', 'ds_rss_kb', 'ds_cpu')], [100, 4, 2, 1, 12, 75])
+        self.assertEqual([row[k] for k in ('app', 'app_threads', 'app_cpu', 'main_cpu', 'trustd_cpu', 'securityd_cpu')], [300, 2, 0, 0, 0, None])
+        self.assertGreater(row['prefix_free_kb'], 0)
+        self.assertIn(row['prefix_used_pct'], range(101))
+
+    def test_a_look_starts_few_programs(self) -> None:
+        # every device pays for this as long as it lives: thirty programs a look were a quarter of what a resting device asks of the processor
+        tools, log = self.root / 'bin', self.root / 'started'
+        tools.mkdir()
+        for name in ('awk', 'cat', 'date', 'df', 'grep', 'ls', 'ps', 'python3', 'rm', 'sed', 'stat', 'wc'):
+            (tools / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{shutil.which(name)}" "$@"\n')
+            (tools / name).chmod(0o755)
+        self.env = {'PATH': f'{tools}:/usr/bin:/bin'}
+        self.pidfile.write_text('300\n')
+        self.assertEqual([row['app'] for row in self.sample(f': > "{log}"')], [300, 300])
+        self.assertEqual(log.read_text().split(), ['ls', 'df'])
+        # the receipt itself is read again now and then, whatever its time says
+        self.sample(f': > "{log}"', periods=40)
+        self.assertEqual(log.read_text().split().count('python3'), 2)
 
     def test_rescan_switch_and_syntax(self):
         script = HERE / 'sample.sh'
