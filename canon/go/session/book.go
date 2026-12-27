@@ -13,6 +13,7 @@ import (
 type Book struct {
 	err     error
 	store   *Store
+	before  marks // the marks of the moment before the read (Store.owners)
 	records []filed
 	once    sync.Once
 }
@@ -23,11 +24,19 @@ func (s *Store) Book() *Book { return &Book{store: s} }
 func (b *Book) read() ([]filed, error) {
 	b.once.Do(func() {
 		if b.store != nil && !b.store.unopened() {
+			b.before = marksNow()
 			b.records, b.err = b.store.records()
+			if b.err == nil && b.before.ended() { // read once more, as Store.owners does
+				b.before = marksNow()
+				b.records, b.err = b.store.records()
+			}
 		}
 	})
 	return b.records, b.err
 }
+
+// marked is device's mark for the records of the book: a pass that ends after the read changes nothing in them.
+func (b *Book) marked(device string) bool { return b.before.has(device) || unsettledNow(device) }
 
 func (b *Book) owners(device string) []owner {
 	if device == "" {
@@ -43,7 +52,7 @@ func (b *Book) owners(device string) []owner {
 	if err != nil {
 		return unreadable
 	}
-	return b.store.ownersIn(records, device)
+	return b.store.ownersIn(records, device, b.marked(device))
 }
 
 // Owners is Store.Owners from the book's read.
@@ -74,7 +83,7 @@ func (b *Book) Holding(id ID, device string) (role, ends string) {
 	records, _ := b.read() // a read that failed holds nothing: the call's own rows and devices are refused too
 	for _, f := range records {
 		if f.record.ID == id {
-			return b.store.holdingOf(f.record, device)
+			return b.store.holdingOf(f.record, device, b.marked(device))
 		}
 	}
 	return "", ""
