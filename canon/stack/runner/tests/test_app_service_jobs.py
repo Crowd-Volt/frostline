@@ -62,6 +62,11 @@ int main(void) {
  printf("the app, a name that only begins like one %%d\n", linux_display_job_start_wanted("com.apple.quie",a,900,is));
  printf("securityd, another kind of job %%d\n", linux_display_job_start_wanted("com.apple.geod",g,100,is));
  printf("a pid whose job is gone %%d\n", linux_display_job_start_wanted(acc,a,700,is));
+ setenv("LINUX_DISPLAY_APP_JOBS_NOT_FOR","com.apple.Preferences",1); setenv("LINUX_DISPLAY_APP_BUNDLE_ID","com.apple.Preferences.more",1);
+ printf("another app %%d\n", linux_display_job_start_wanted(acc,a,900,is));
+ setenv("LINUX_DISPLAY_APP_BUNDLE_ID","com.apple.Preferences",1);
+ printf("Settings %%d\n", linux_display_job_start_wanted(acc,a,900,is));
+ printf("Settings, another kind of job %%d\n", linux_display_job_start_wanted("com.apple.geod",g,900,is));
  return 0;
 }
 '''
@@ -95,13 +100,21 @@ class TheRule(unittest.TestCase):
         self.assertEqual(dict(line.rsplit(' ', 1) for line in out.splitlines()), {
             'nothing listed': '1', 'the app': '1', 'its extension': '1', 'a view service': '1', "the UI test's app": '1', 'a running app service': '1',
             'securityd': '0', 'a child of securityd': '0', 'DisplayHost itself': '0', 'the app, a quiet name': '0',
-            'the app, a name that only begins like one': '1', 'securityd, another kind of job': '1', 'a pid whose job is gone': '1'})
+            'the app, a name that only begins like one': '1', 'securityd, another kind of job': '1', 'a pid whose job is gone': '1',
+            'another app': '1', 'Settings': '-1', 'Settings, another kind of job': '1'})
 
     def test_the_lookup_asks_the_rule_before_it_starts_a_job(self):
         display = (RUN.parents[1] / 'arm-display/display.c').read_text()
         self.assertEqual(display.count('linux_display_job_demand_hook(old)'), 1)
         lookup = display[display.index('linux-display job-demand name=') - 700:display.index('linux-display job-demand name=')]
-        self.assertIn('if(!linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match)){ error=124;', lookup)
+        self.assertIn('int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match);\n'
+                      '     if(wanted<=0){ error=124; absent=wanted<0;', lookup)
+
+    def test_a_service_that_the_app_never_gets_is_refused_at_once(self):
+        """Settings asks for the Apple Account until it gives up. MEASURED: with an answer that waits a second it drew its first picture 3 s later."""
+        display = (RUN.parents[1] / 'arm-display/display.c').read_text()
+        self.assertEqual(display.count('ld_refusal_held(fe,'), 1)
+        self.assertIn('if(error==124&&!absent&&', display[:display.index('ld_refusal_held(fe,')].rsplit('\n', 2)[1])
 
 
 class TheAppRuns(unittest.TestCase):
@@ -186,6 +199,18 @@ class TheList(unittest.TestCase):
                 (Path(d) / 'receipt.json').write_text(json.dumps({'bundle_id': bundle}))
                 self.assertEqual(launch.is_settings(d), want)
 
+    def test_settings_gets_none_on_a_warm_phone_either(self):
+        """A warm phone has the services for whatever app claims it; Settings on it is told as on a phone of its own (is_settings) that there are none."""
+        run = RUN.read_text()
+        apps = next(ast.literal_eval(n.value) for n in ast.parse(run).body
+                    if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'APP_JOBS_NOT_FOR' for t in n.targets))
+        for app in apps:
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / 'receipt.json').write_text(json.dumps({'bundle_id': app}))
+                self.assertTrue(launch.is_settings(d))
+        self.assertEqual(apps, ('com.apple.Preferences',))
+        self.assertIn("env['LINUX_DISPLAY_APP_JOBS_NOT_FOR'] = ','.join(APP_JOBS_NOT_FOR)", run)
+
     def test_which_phone_gets_them(self):
         """A warm phone is started with Settings when no app is named, and then handed to any app: without the services that app's calendar,
         health data and purchases failed although the same app's own start had them."""
@@ -207,7 +232,7 @@ class TheList(unittest.TestCase):
         self.assertEqual(names, ('com.apple.AuthenticationServices.AutoFill',))
         # each is a demand job
         self.assertIn('args.launchd_demand_job = args.launchd_demand_job + [j for j in args.app_service_job if j not in args.launchd_demand_job]', run)
-        for env in ('LINUX_DISPLAY_APP_JOBS', 'LINUX_DISPLAY_APP_JOB_QUIET_NAMES'):
+        for env in ('LINUX_DISPLAY_APP_JOBS', 'LINUX_DISPLAY_APP_JOB_QUIET_NAMES', 'LINUX_DISPLAY_APP_JOBS_NOT_FOR'):
             self.assertEqual(len(re.findall(r"env\['%s'\]" % env, run)), 1)
 
 

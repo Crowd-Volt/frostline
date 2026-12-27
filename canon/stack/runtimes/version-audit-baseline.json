@@ -53,7 +53,7 @@
   },
   "canon/stack/runner/launch.py": {
    "offset": {
-    "count": 2,
+    "count": 3,
     "digest": "763c10ed8234a59eb10f453c6f1206d11b5ee38c97ced710436e357ed9d12ef9"
    },
    "version": {
@@ -471,8 +471,8 @@
     "digest": "ed9c9bae643dd0102743c0361de1b3ca318e47560652737fa77fb9293cbd4eac"
    },
    "version": {
-    "count": 4,
-    "digest": "9cc0b92b2afa53557ded7254bdc578076023dbc826e3865eb6bbc06dde080ad9"
+    "count": 5,
+    "digest": "cf6f1ade5c8af39e65353230b3804ba71b642ebaea5b76c8d63f51c62278c1e4"
    }
   },
   "runtime/arm-display/linux_child.c": {
@@ -1379,6 +1379,12 @@
     "digest": "e237b1c78b0163a03ea688bee5dc2c840fc839cfd258b4bc67a6962768c0eedf"
    }
   },
+  "runtime/linux-ui-observer/early_calendar.h": {
+   "version": {
+    "count": 1,
+    "digest": "5b0828c0f9c70ac818cc3b26f988f9c40b239260ac55c207730fddbbb1ad9af3"
+   }
+  },
   "runtime/linux-ui-observer/entry_patch.h": {
    "offset": {
     "count": 2,
@@ -1409,8 +1415,8 @@
     "digest": "eaaed754406e992c54225dc4f5d16cd810ea611690420993ef5780ef07a0dbd4"
    },
    "version": {
-    "count": 4,
-    "digest": "6b2afeb083ca66024e1655251b90405b4a14464a92ea22ddeff59c8048e0f452"
+    "count": 5,
+    "digest": "693ffae5cfbec82f0774220af71d8743f2088fd8070f43827ab8a1dc50d4af2a"
    }
   },
   "runtime/linux-ui-observer/glass/glass_hint.m": {

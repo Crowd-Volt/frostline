@@ -1793,7 +1793,7 @@ def sdl2_canvas(im):
     """whether IM holds SDL 2. Its OpenGL ES canvas has the scale the game asks SDL for and not the screen's: one pixel a point, or the
     screen's with SDL_WINDOW_ALLOW_HIGHDPI, which sdl2_canvas_env switches off. So such an app is told the device's scale, its canvas
     costs what it did, and what UIKit draws is sharp (Moonlight: UIKit pages, SDL for sound and game controllers only)."""
-    return _images_containing([im], (SDL2_CANVAS_AT_ONE,)) is not None
+    return _image_string(im, SDL2_CANVAS_AT_ONE)
 
 
 def sdl2_canvas_env(app):
@@ -1806,6 +1806,40 @@ def sdl2_canvas_env(app):
     if any(x.parent == app and _image_links(x, (b'/OpenGLES.framework/',)) and sdl2_canvas(x) for x in _bundle_execs(app)):
         return 'FROSTLINE_CHILD_ENV_' + SDL2_CANVAS_AT_ONE.decode()
     return None
+
+
+def _image_string(im, word):
+    """whether IM (the arm64 slice of a fat file) has WORD among its string literals, __TEXT,__cstring: where the compiler puts what a
+    C program names, so the rest is not read. An app that holds a whole browser or a script stack is large (MEASURED: one of 377 MB,
+    80 ms for the whole file at every start, 1 ms for its strings). An image without that section is read whole."""
+    import mmap
+    import struct
+    try:
+        if not im.is_file() or im.is_symlink():
+            return False
+        with im.open('rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            base = 0
+            if mm[:4] == b'\xca\xfe\xba\xbe':
+                for i in range(min(struct.unpack('>I', mm[4:8])[0], 16)):
+                    cpu, _, off, _, _ = struct.unpack('>5I', mm[8 + 20 * i:28 + 20 * i])
+                    if cpu == 0x0100000c:
+                        base = off
+            if mm[base:base + 4] != b'\xcf\xfa\xed\xfe':
+                return False
+            at = base + 32
+            for _ in range(struct.unpack('<I', mm[base + 16:base + 20])[0]):
+                cmd, size = struct.unpack('<II', mm[at:at + 8])
+                if size < 8:
+                    break
+                if cmd == 0x19 and mm[at + 8:at + 24].rstrip(b'\0') == b'__TEXT':   # LC_SEGMENT_64, its sections behind it
+                    for q in range(at + 72, at + 72 + 80 * struct.unpack('<I', mm[at + 64:at + 68])[0], 80):
+                        if mm[q:q + 16].rstrip(b'\0') == b'__cstring':
+                            n, off = struct.unpack('<QI', mm[q + 40:q + 52])
+                            return mm.find(word, base + off, base + off + n) >= 0
+                at += size
+            return mm.find(word) >= 0
+    except (OSError, ValueError, struct.error):
+        return False
 
 
 def _images_containing(images, needles):

@@ -6594,6 +6594,8 @@ def release_free_heap(collect=True):
 # Names of the app services that the start of every app looks up by itself: UIKit's keyboard asks the password service whether to offer a saved
 # password. The lookup alone starts nothing (it costs 86 MB a phone, MEASURED on iOS 26.5); once the job runs, the name is served.
 APP_JOB_QUIET_NAMES = ('com.apple.AuthenticationServices.AutoFill',)
+# The apps that get none of the app services, whatever phone they run on (launcher.c linux_display_job_start_wanted; launch.py is_settings).
+APP_JOBS_NOT_FOR = ('com.apple.Preferences',)
 
 # After how many seconds without anything to do a service ends that launchd may end (job_idle_end.h; launcher.c doubles it with each start).
 JOB_IDLE_END_S = 30
@@ -10448,7 +10450,8 @@ def main(config=DEFAULT_CONFIG):
             if app_jobs:   # started by an app's question alone (launcher.c linux_display_job_start_wanted)
                 env['LINUX_DISPLAY_APP_JOBS'] = ','.join(app_jobs)
                 env['LINUX_DISPLAY_APP_JOB_QUIET_NAMES'] = ','.join(APP_JOB_QUIET_NAMES)
-                record['app_service_jobs'] = {'tags': app_jobs, 'quiet_names': list(APP_JOB_QUIET_NAMES)}
+                env['LINUX_DISPLAY_APP_JOBS_NOT_FOR'] = ','.join(APP_JOBS_NOT_FOR)
+                record['app_service_jobs'] = {'tags': app_jobs, 'quiet_names': list(APP_JOB_QUIET_NAMES), 'not_for': list(APP_JOBS_NOT_FOR)}
             idle_tags = idle_end_tags(runtime_jobs, demand_tags, args.launchd_job_prewarm)
             if idle_tags:
                 env['LINUX_DISPLAY_JOB_IDLE_END'] = str(JOB_IDLE_END_S)

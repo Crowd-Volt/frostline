@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include "../linux-ui-observer/fl_image_name.h"
 
 static BOOL (*fl_ax_orig_connect)(id, SEL, NSError **);
 static os_unfair_lock fl_ax_lock = OS_UNFAIR_LOCK_INIT;
@@ -119,9 +120,9 @@ static void fl_ax_install(void) {
 static void fl_ax_image_added(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     static int queued;
-    Dl_info info;
     if (__atomic_load_n(&fl_ax_installed, __ATOMIC_ACQUIRE) || __atomic_load_n(&queued, __ATOMIC_ACQUIRE)) return;
-    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, "/AccessibilityUtilities.framework/")) return;
+    const char *name = fl_image_install_name(mh);   // dladdr here: 18 ms of every iOS service's start (MEASURED in assetsd)
+    if (!name || !strstr(name, "/AccessibilityUtilities.framework/")) return;
     if (__atomic_exchange_n(&queued, 1, __ATOMIC_ACQ_REL)) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         for (int i = 0; i < 2000 && !__atomic_load_n(&fl_ax_installed, __ATOMIC_ACQUIRE); i++) {

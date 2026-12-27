@@ -621,7 +621,7 @@ int linux_display_job_watch_owner(long pid) {
  pthread_once(&job_notify_once,job_notify_init);
  if(!job_notify_port)return -1;
  int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),armed=0;
- for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&!bootstrap_reserved[i].moved) {
+ for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&!bootstrap_reserved[i].moved&&bootstrap_reserved_right(&bootstrap_reserved[i])) {
   mach_port_t prev=MACH_PORT_NULL;
   kern_return_t kr=mach_port_request_notification(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_NOTIFY_PORT_DESTROYED,0,
                                                   job_notify_port,MACH_MSG_TYPE_MAKE_SEND_ONCE,&prev);
@@ -674,6 +674,8 @@ int linux_display_job_fail(long pid,int cooldown_s) {
  for(int i=0;i<n;i++) if(pid>0&&(bootstrap_reserved[i].owner==pid||bootstrap_reserved[i].owner==-pid)) {
   struct bootstrap_reserved_entry *e=&bootstrap_reserved[i];
   __atomic_store_n(&e->failed_until,until,__ATOMIC_RELEASE);   /* first, so no lookup hands out the right being destroyed */
+  pthread_mutex_lock(&bootstrap_right_lock); int none=!e->send_port; if(none)e->owner=-pid; pthread_mutex_unlock(&bootstrap_right_lock);
+  if(none){ failed++; continue; }   /* nobody asked for it yet: no right, no message */
   uint32_t port=0;
   if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)||mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)) {
    fprintf(stderr,"linux-display job-fail-refused name=%s\n",e->name); continue; }
@@ -702,7 +704,7 @@ int linux_display_job_drain_orphans(long pid) {
  for(int i=0;i<n;i++) if(pid>0&&(bootstrap_reserved[i].owner==pid||bootstrap_reserved[i].owner==-pid)&&!bootstrap_reserved[i].moved) {
   struct bootstrap_reserved_entry *e=&bootstrap_reserved[i];
   mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT;
-  if(mach_port_get_attributes(mach_task_self(),e->recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt)||!st.mps_msgcount){ e->orphan_deaths=0; continue; }
+  if(!e->recv_port||mach_port_get_attributes(mach_task_self(),e->recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt)||!st.mps_msgcount){ e->orphan_deaths=0; continue; }
   if(++e->orphan_deaths<ORPHAN_DEATHS_MAX)continue;
   uint32_t port=0;
   if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)||mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND))continue;
@@ -797,7 +799,7 @@ static void *diagnosticd_stub_main(void *arg) {
 int linux_display_start_diagnosticd_stub(void) {
  if(display_reserve_name("com.apple.diagnosticd"))return -1;
  struct bootstrap_reserved_entry *e=bootstrap_reserved_find("com.apple.diagnosticd");
- if(!e||e->owner)return -2;
+ if(!e||e->owner||!bootstrap_reserved_right(e))return -2;
  mach_port_limits_t lim={.mpl_qlimit=MACH_PORT_QLIMIT_LARGE};
  kern_return_t kq=mach_port_set_attributes(mach_task_self(),e->recv_port,MACH_PORT_LIMITS_INFO,(mach_port_info_t)&lim,MACH_PORT_LIMITS_INFO_COUNT);
  pthread_t th; int rc=pthread_create(&th,NULL,diagnosticd_stub_main,(void *)(uintptr_t)e->recv_port);
@@ -828,7 +830,7 @@ int linux_display_job_transfer(long old_owner,long new_owner) {
  * launch's managed endpoint. 0 = a right in *port the caller owns. */
 int linux_display_reserved_send_right(const char *name,uint32_t *port) {
  struct bootstrap_reserved_entry *e=name?bootstrap_reserved_find(name):NULL;
- if(!e||!port||!MACH_PORT_VALID(e->send_port))return -1;
+ if(!e||!port||!MACH_PORT_VALID(bootstrap_reserved_right(e)))return -1;
  if(mach_port_mod_refs(mach_task_self(),e->send_port,MACH_PORT_RIGHT_SEND,1)!=KERN_SUCCESS)return -2;
  *port=e->send_port;
  return 0;
@@ -1999,7 +2001,7 @@ static void *registry_main(void *unused) {
   }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
-  int checkin=0, error;
+  int checkin=0, absent=0, error;
   if(routine==805||routine==206) {   /* lab 4 L4-0009: 206 = legacy check-in, same reply */
    /* launchd check-in: the owner's first check-in takes the reserved receive
     * right (MOVE_RECEIVE) and the provider keeps its send right for lookups. */
@@ -2015,7 +2017,7 @@ static void *registry_main(void *unused) {
     fprintf(stderr,"linux-display webkit-dynamic-owner name=%s pid=%ld\n",re->name,re->owner);
    }
    if(!decoded) error=45;
-   else if(re&&re->owner>0&&pid_owner_match((long)sender.val[5],re->owner)) {
+   else if(re&&re->owner>0&&pid_owner_match((long)sender.val[5],re->owner)&&(re->moved||bootstrap_reserved_right(re))) {
     if(!re->moved) {
      re->moved=1; service=re->recv_port; checkin=1;
      if(!strcmp(request.name,"com.apple.iphone.axserver-systemwide")){
@@ -2058,7 +2060,8 @@ static void *registry_main(void *unused) {
     struct bootstrap_reserved_entry *de=bootstrap_service_find(request.name);
     if(de&&de->owner<0){ long old=-de->owner,asker=(long)sender.val[5];
      /* a job of the device host asks through the device host: the phone's own, as DisplayHost itself */
-     if(!linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match)){ error=124;
+     int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match);
+     if(wanted<=0){ error=124; absent=wanted<0;
       static unsigned long long quiet; if(ld_reply_due(++quiet))   /* a job may ask without pause */
        fprintf(stderr,"linux-display job-demand-quiet name=%s sender=%ld answered=124 n=%llu\n",de->name,asker,quiet); }
      else if(!de->moved&&job_demand_watch(de-bootstrap_reserved,de->recv_port)){ static unsigned long long held; if(ld_reply_due(++held))
@@ -2067,7 +2070,7 @@ static void *registry_main(void *unused) {
       linux_display_job_demand_hook(old); } }
    }
   }
-  if(error==124&&decoded&&(routine==207||routine==804)&&sender.val[5]!=(uint32_t)getpid()) { struct bootstrap_reserved_entry *fe=bootstrap_service_find(request.name);   /* its job is gone, or not wanted */
+  if(error==124&&!absent&&decoded&&(routine==207||routine==804)&&sender.val[5]!=(uint32_t)getpid()) { struct bootstrap_reserved_entry *fe=bootstrap_service_find(request.name);   /* its job is gone, or not wanted */
    if(fe&&ld_refusal_held(fe,raw.h.msgh_remote_port,sender.val[5])){ raw.h.msgh_remote_port=MACH_PORT_NULL; mach_msg_destroy(&raw.h); continue; } }
 #ifdef ARM_UIS_INITIALIZATION
   if(!error&&uis_initialization) {
