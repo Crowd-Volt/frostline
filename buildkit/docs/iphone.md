@@ -8,7 +8,7 @@ flb ipa MyApp                                                  # the last line i
 ```
 
 The SDK of an iPhone lies in the same Xcode as that of the simulator, in `Platforms/iPhoneOS.platform/Developer/SDKs`, and
-[the same words](../README.md#apples-sdk) are true for it. Setup makes from it what the compilers need, in minutes and 40 MB. Nothing else of Xcode's is
+[the same words](../README.md#apples-sdk) are true for it. Setup makes from it what the compilers need, in minutes and 70 MB. Nothing else of Xcode's is
 used: what Apple's toolchain links into an app comes here from open sources, LLVM's compiler-rt and Swift's own.
 
 - **The app is signed for nobody.** Its signature is one without a certificate (ad hoc) and says what the entitlements of the project claim, for the app and for
@@ -18,7 +18,7 @@ used: what Apple's toolchain links into an app comes here from open sources, LLV
   another processor, a framework that is linked and not in the app, two bundles with one identifier, an app that can ask for the camera, the contacts,
   the place and so on while its `Info.plist` does not say what for, and one that can ask for push messages, the folder of an app group, Health, a home or NFC
   while its entitlements do not claim that.
-- The configuration is `Release`, or with `--scheme NAME` the one that the scheme archives with. `--config` names another, `--out` says where the `.ipa` goes. A
+- The configuration is `Release`, or with `--scheme NAME` the one that the scheme archives with. `--config` names another, `--out` says where the `.ipa` goes, a folder or a name that ends in `.ipa`. A
   React Native or Expo app has its JavaScript inside.
 - Everything is for arm64, which every iPhone runs.
 

@@ -106,7 +106,7 @@ def command(options):
     for text in programs.wrong(app):
         say('warning: ' + text)
     out = Path(options.out).resolve() if options.out else project.work / (app.stem + '.ipa')
-    if out.is_dir():
+    if out.suffix != '.ipa' or out.is_dir():
         out = out / (app.stem + '.ipa')
     out.parent.mkdir(parents=True, exist_ok=True)
     pack(app, out)
@@ -119,5 +119,5 @@ def command(options):
 
 def add(commands):
     one = flb.project_words(commands.add_parser('ipa', help='build the app for a real iPhone; the last line is the path of the .ipa'))
-    one.add_argument('--out', metavar='PATH', help='where the .ipa goes, a file or a folder (the cache)')
+    one.add_argument('--out', metavar='PATH', help='where it goes: a name that ends in .ipa, or a folder (the cache)')
     one.set_defaults(call=command)

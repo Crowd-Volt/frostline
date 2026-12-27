@@ -180,8 +180,9 @@ class Called(Case):
 
     def test_a_folder_of_swift_files(self):
         done = self.flb('ipa', self.dir / 'Hello', '--out', self.dir / 'made')
-        out = self.dir / 'made'
-        self.assertEqual(done.stdout, '%s\n' % out)
+        out = self.dir / 'made/Hello.ipa'
+        self.assertEqual(done.stdout, '%s\n' % out)                             # a folder, though it was not there
+        self.assertEqual(self.flb('ipa', self.dir / 'Hello', '--out', self.dir / 'other/Mine.ipa').stdout, '%s\n' % (self.dir / 'other/Mine.ipa'))
         self.assertIn('It is signed for nobody', done.stderr)
         with zipfile.ZipFile(out) as made:
             info = plistlib.loads(made.read('Payload/Hello.app/Info.plist'))
