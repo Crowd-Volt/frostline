@@ -508,10 +508,17 @@ def _left_in_the_folder(app: dict, build: dict[str, str] | str) -> dict | None:
     return None
 
 
+def _begun_by(cur: dict) -> dict[str, Any]:
+    """what the session record CUR says of the command that began its relaunch (relaunch_by). Empty when that was one of an older
+    version: it names nobody, and what stands there is of a relaunch before it"""
+    by = cur.get("relaunch_by") or {}
+    return by if by.get("t0") == cur.get("relaunch_t0") else {}
+
+
 def relaunch_names(cur: dict) -> dict[str, Any]:
     """the fields of the session record CUR that name the build its relaunch asked for (relaunch_by), for the write that says the
     new app is up. Empty for a relaunch of the app as it was"""
-    by = cur.get("relaunch_by") or {}
+    by = _begun_by(cur)
     if not by.get("app"):
         return {}
     return {
@@ -605,10 +612,10 @@ def relaunch_left(host: Host, cur: dict) -> bool:
     still runs, or the runner has not brought the new app up yet."""
     if cur.get("state") != "relaunching":
         return True
-    t0, by = cur["relaunch_t0"], cur.get("relaunch_by") or {}
+    t0, by = cur["relaunch_t0"], _begun_by(cur)
     marked = (cur.get("relaunch_abandoned") or {}).get("t0") == t0
     if not marked and (not by.get("ino") or SS.runs(by.get("pid"), by.get("ino"))):
-        return False  # a record that names nobody is an older kit's: its command may still run
+        return False  # nobody is named: an older version's command, which may still run
     run = _RelaunchRun(s=cur, fr=host.frames(cur))
     run.req, body = _request_of(host, cur, t0)
     run.t0, run.old = t0, body.get("from_pid")
@@ -827,6 +834,7 @@ def _relaunch(
         "relaunch_abandoned": None,
         # who works on it, and from which app: the supervisor finishes what a command leaves that is killed (relaunch_left)
         "relaunch_by": {
+            "t0": t0,
             "pid": os.getpid(),
             "ino": SS.pidfs_inode(os.getpid()),
             "from_pid": old,

@@ -491,8 +491,10 @@ func TestARelaunchThatNobodyFinishesIsAskedFor(t *testing.T) {
 	sock := filepath.Join(shortDir(t), "core.sock")
 	core := startFakeCore(t, sock)
 	command := func(pid int, ino uint64) map[string]any {
-		return map[string]any{"pid": pid, "ino": ino, "from_pid": 41}
+		return map[string]any{"t0": 1.5, "pid": pid, "ino": ino, "from_pid": 41}
 	}
+	before := command(gone.Process.Pid, ino)
+	before["t0"] = 0.5
 	mark := func(t0 float64) map[string]any { return map[string]any{"t0": t0} }
 	for name, c := range map[string]struct {
 		state   string
@@ -510,6 +512,7 @@ func TestARelaunchThatNobodyFinishesIsAskedFor(t *testing.T) {
 		"given up, and the new app is up":              {state: "relaunching", by: command(gone.Process.Pid, ino), left: mark(1.5), app: 52, asks: true},
 		"the one before it was given up":               {state: "relaunching", by: command(os.Getpid(), live), left: mark(0.5), app: 52},
 		"nobody is named, an older kit's record":       {state: "relaunching", app: 52},
+		"an older kit's, after one of this kit":        {state: "relaunching", by: before, app: 52},
 		"done":                                         {state: "ready", by: command(gone.Process.Pid, ino), app: 52, settled: true},
 	} {
 		core.set(map[string]any{"id": "s", "state": c.state, "relaunch_t0": 1.5, "relaunch_by": c.by, "relaunch_abandoned": c.left})

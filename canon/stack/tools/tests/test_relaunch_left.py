@@ -108,7 +108,7 @@ class RelaunchLeft(TRI.RelaunchCase):
             )
         return written
 
-    def with_a_build(self) -> subprocess.Popen[str]:
+    def with_a_build(self, *more: str) -> subprocess.Popen[str]:
         """`relaunch --app` with a build that is staged: what the device was started with is WAS"""
         SSF.put(self.d, dict(self.record(), app=WAS))
         staged = {
@@ -122,7 +122,7 @@ class RelaunchLeft(TRI.RelaunchCase):
         (self.d / "staged.json").write_text(json.dumps(staged))
         self.assertIn(NO_BUILD, TRI.CHILD)
         with mock.patch.object(TRI, "CHILD", TRI.CHILD.replace(NO_BUILD, A_BUILD)):
-            return self.start("--app", "/builds/Now.app")
+            return self.start("--app", "/builds/Now.app", *more)
 
     def names_the_build_that_runs(self) -> None:
         rec = self.record()
@@ -160,14 +160,17 @@ class RelaunchLeft(TRI.RelaunchCase):
 
     def test_a_new_build_is_named_by_the_word_that_it_is_ready(self) -> None:
         """the command is killed right after it, before it has looked through the build"""
-        child = self.with_a_build()
-        self.take(child)
-        self.new_app()
-        (self.d / "home").write_text("")
-        self.wait_for(child, (self.d / "after").exists, "never finished")
-        child.kill()
-        child.communicate(timeout=10)
-        self.names_the_build_that_runs()
+        for up, more in (("home", ()), ("first-ui", ("--until", "first-ui"))):
+            with self.subTest(waits_for=up):
+                self.setUp()
+                child = self.with_a_build(*more)
+                self.take(child)
+                self.new_app()
+                (self.d / up).write_text("")
+                self.wait_for(child, (self.d / "after").exists, "never finished")
+                child.kill()
+                child.communicate(timeout=10)
+                self.names_the_build_that_runs()
 
     def test_a_build_that_never_ran_is_not_named(self) -> None:
         child = self.with_a_build()
@@ -220,9 +223,10 @@ class RelaunchLeft(TRI.RelaunchCase):
         self.take(child)
         (self.d / "app-pid").write_text("0")
         self.stop(child, signal.SIGINT)
-        self.assertEqual(self.record()["state"], "relaunching")
+        left = self.record()
+        self.assertEqual(left["state"], "relaunching")
         self.assertFalse(self.supervisor_asks(), "no app is there")
-        self.assertEqual(self.record()["state"], "relaunching")
+        self.assertEqual(self.record(), left, "it has said all that is known")
         self.new_app()
         self.assertTrue(self.supervisor_asks())
         self.says_the_new_app_runs()
@@ -254,7 +258,7 @@ class RelaunchLeft(TRI.RelaunchCase):
         self.assertNotIn("relaunches", self.record())
         self.assertIsNone(self.request(), "the runner could still carry it out")
 
-    def test_killed_before_the_request_was_written(self) -> None:
+    def begun_by_one_that_is_gone(self) -> None:
         gone = subprocess.Popen(["sleep", "30"])
         ino = F.SS.pidfs_inode(gone.pid)
         gone.kill()
@@ -262,11 +266,47 @@ class RelaunchLeft(TRI.RelaunchCase):
         if ino is None:
             self.skipTest("this kernel cannot tell two processes of one number apart")
         (self.d / "control").mkdir()
-        by = {"pid": gone.pid, "ino": ino, "from_pid": OLD}
+        by = {"t0": 1.5, "pid": gone.pid, "ino": ino, "from_pid": OLD}
         left = dict(self.record(), state="relaunching", relaunch_t0=1.5, relaunch_by=by)
         SSF.put(self.d, left)
+
+    def test_killed_before_the_request_was_written(self) -> None:
+        self.begun_by_one_that_is_gone()
         self.assertTrue(self.supervisor_asks())
         self.assertEqual(self.record()["state"], "ready")
+
+    def test_killed_while_the_app_alone_was_replaced(self) -> None:
+        """the display goes on and counts the inputs further: from 1 again, it would take none of the next ones"""
+        self.begun_by_one_that_is_gone()
+        asked = {"t": 1.5, "from_pid": OLD, "generation": 1, "app_only": True}
+        taken = self.d / "control" / "frostline-relaunch-1-ao0001.taken"
+        taken.write_text(json.dumps(asked))
+        (self.d / "app-pid").write_text(str(NEW))
+        self.assertTrue(self.supervisor_asks())
+        rec = self.record()
+        self.assertEqual((rec["state"], rec["generation"]), ("ready", 1))
+        self.assertEqual([row["pid"] for row in rec["relaunches"]], [NEW])
+        counters = sorted(at.name for at in self.d.glob("counter-*"))
+        self.assertEqual(counters, ["counter-plan"])
+
+    def test_a_relaunch_by_an_older_version_after_one_of_this_one(self) -> None:
+        """after a way back to it: its command names nobody, and the record still has who began the relaunch before it, and the build.
+        It works on its request, so that is not withdrawn, and the build before is not named"""
+        self.test_a_new_build_is_named_when_its_relaunch_was_killed()
+        t0, gone = 9e9, self.record()["relaunch_by"]
+        self.assertFalse(F.SS.runs(gone["pid"], gone["ino"]))
+        SSF.put(
+            self.d, dict(self.record(), state="relaunching", relaunch_t0=t0, app=WAS)
+        )
+        request = self.d / "control" / "frostline-relaunch-3.req"
+        request.write_text(json.dumps({"t": t0, "from_pid": NEW, "generation": 3}))
+        self.assertFalse(self.supervisor_asks())
+        self.assertTrue(request.exists(), "taken from a command that is at work")
+        request.rename(request.with_suffix(".taken"))
+        SSF.put(self.d, dict(self.record(), relaunch_abandoned={"t0": t0}))
+        (self.d / "app-pid").write_text("6666")
+        self.assertTrue(self.supervisor_asks())
+        self.assertEqual((self.record()["state"], self.record()["app"]), ("ready", WAS))
 
     def test_a_record_that_does_not_say_who_works_on_it_is_left_alone(self) -> None:
         (self.d / "control").mkdir()

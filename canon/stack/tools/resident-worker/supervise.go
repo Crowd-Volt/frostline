@@ -1030,13 +1030,13 @@ func (s *supervisor) relaunchCheck(doc map[string]any) {
 		s.appTurned = false
 		return
 	}
-	by, left := rMap(doc, "relaunch_by"), rMap(doc, "relaunch_abandoned")
-	if t0 := rNum(doc, "relaunch_t0"); left != nil && rNum(left, "t0") == t0 { // settled as far as it could be: the new app is what is missing
+	by, left, t0 := rMap(doc, "relaunch_by"), rMap(doc, "relaunch_abandoned"), rNum(doc, "relaunch_t0")
+	if left != nil && rNum(left, "t0") == t0 { // settled as far as it could be: the new app is what is missing
 		if !s.appVerified || s.appPid == rInt(by, "from_pid") {
 			return
 		}
-	} else if ino := uint64(rNum(by, "ino")); ino == 0 || taskRuns(rInt(by, "pid"), ino) {
-		return
+	} else if ino := uint64(rNum(by, "ino")); ino == 0 || rNum(by, "t0") != t0 || taskRuns(rInt(by, "pid"), ino) {
+		return // or nobody is named: a command of an older version leaves the one before it there
 	}
 	if wall() >= s.leftNext {
 		s.leftNext = wall() + 5
