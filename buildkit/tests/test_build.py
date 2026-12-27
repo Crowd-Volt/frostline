@@ -1,4 +1,5 @@
 """swb/build.py: what it gives to swift-build, and what it does when that stops. The engine, the compiler and the project reader are stand-ins."""
+import contextlib
 import json
 import os
 import stat
@@ -71,6 +72,19 @@ class Building(support.Case):
         self.stand_in(self.engine, 'print(\'{"kind":"error"}\'); sys.exit(1)')
         self.assertEqual(self.one().run(), 1)
         self.assertEqual(len(self.said(self.engine)), 1, 'an error in the code is no crash')
+
+    def test_a_compiler_that_was_ended_from_outside(self):
+        """Linux ends one when memory runs out. The lines are the engine's own."""
+        records = self.dir / 'work/dd/Build/Intermediates.noindex/XCBuildData/build.db'
+        version = '{"id":9,"kind":"taskComplete","result":"failed","signalled":false,"signature":"[/k/ld.lld, -version_details]"}'
+        whole, step = '{"kind":"buildCompleted","result":"failed"}', '{"id":11,"kind":"taskComplete","result":"failed","signalled":false}'
+        ended, error = '{"id":10,"kind":"taskComplete","result":"cancelled","signalled":true}', '{"kind":"error","message":"cannot open a.o"}'
+        for lines, memory, code, stays in (([version, ended, whole], 0, 1, False), ([ended, step, whole], 0, 0, True), ([ended, error], 1, 1, False), ([ended, error], 0, 0, True), ([error], 1, 0, True), (['{"id":10,"kind":"taskComplete"}'], 1, 0, True)):
+            self.file(str(records.relative_to(self.dir)))
+            self.stand_in(self.engine, 'print(%r)' % '\n'.join(lines))
+            with unittest.mock.patch.object(self.build.listen, 'ended_for_memory', side_effect=[5, 5 + memory]), open(self.dir / 'errors', 'w') as errors, contextlib.redirect_stderr(errors):
+                self.assertEqual((self.one().run(), records.exists()), (code, stays), (lines, memory))
+            self.assertEqual((self.dir / 'errors').read_text().startswith('\nerror: a program of this build was ended'), not stays)
 
     def test_a_circle_of_targets_is_no_success(self):
         self.stand_in(self.engine, 'print("Cycle in dependencies between targets \'A\' and \'B\'")')

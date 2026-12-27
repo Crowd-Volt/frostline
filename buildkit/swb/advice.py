@@ -266,6 +266,13 @@ def included(folder):
     return '. Before that: ' + text if text else ''
 
 
+def memory(jobs):
+    """JOBS: how many compilers the person wanted at once, 0 when nothing was said"""
+    return 'This machine ran out of memory, and Linux ended a part of the build for it. ' + (
+        'A single compiler needs more than there is: build on a machine with more memory, or give this one swap' if jobs == 1 else
+        '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
+
+
 KNOWN = (gone_files, without_simulator, not_made_yet, arm64_left_out, mac_program, no_program, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
 
 
@@ -276,6 +283,8 @@ def after(folder, said, log):
 
 def of(project, failure):
     """The same for flb's PROJECT, whose build ended with FAILURE"""
+    if failure.memory:
+        return memory(project.options.jobs)
     return after(project.place, failure.said, failure.log.read_text(errors='replace'))
 
 

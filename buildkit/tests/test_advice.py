@@ -6,6 +6,8 @@ import os
 import plistlib
 import shutil
 import socket
+import tempfile
+from argparse import Namespace
 
 from support import Case, load, unittest
 
@@ -223,6 +225,27 @@ class WhatABuildSaid(Case):
             listen.run(['sh', '-c', 'echo "gen: jq: command not found"; exit 1'], self.dir / 'log')
         self.assertEqual(told.exception.said, 'gen: jq: command not found')
 
+    def test_a_machine_without_memory(self):
+        """Linux counts the programs that it ended for it, and one of them can be a compiler that says nothing"""
+        for counted, wanted in (([3, 4], True), ([3, 3], False)):
+            with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(listen, 'ended_for_memory', side_effect=counted), self.assertRaises(listen.Fail) as told:
+                listen.run(['sh', '-c', 'exit 1'], self.dir / 'log')
+            self.assertEqual((told.exception.memory, told.exception.more('Do this').memory), (wanted, wanted))
+        self.assertIsInstance(listen.ended_for_memory(), int)
+
+    def test_whose_programs_are_counted(self):
+        """The machine's number has those of other people and of other containers in it"""
+        with tempfile.TemporaryDirectory() as folder:
+            counted = lambda: listen.ended_for_memory(folder + '/proc', folder + '/groups')
+            self.assertEqual(counted(), 0)
+            for path, text, wanted in (('proc/vmstat', 'pgfault 9\noom_kill 40\n', 40), ('proc/self/cgroup', '1:cpu:/x\n0::/user/shell/build\n', 40), ('groups/memory.events', 'oom 9\noom_kill 30\n', 30),
+                                       ('groups/user/shell/memory.events', 'low 0\noom 5\noom_kill 2\noom_group_kill 1\n', 2), ('groups/user/shell/build/memory.events', 'oom_kill 0\n', 0),
+                                       ('proc/self/cgroup', '0::/\n', 30)):
+                os.makedirs(os.path.dirname('%s/%s' % (folder, path)), exist_ok=True)
+                with open('%s/%s' % (folder, path), 'w') as out:
+                    out.write(text)
+                self.assertEqual(counted(), wanted, path)
+
 
 class OutsideOfABuild(Told):
     def test_what_project_yml_includes(self):
@@ -232,6 +255,15 @@ class OutsideOfABuild(Told):
             self.file('repo/App/project.yml', text)
             said.append(advice.included(self.top / 'App').partition(' is not')[0])
         self.assertEqual(said, ['. Before that: App/Made/made.yml'] * 3 + [''] * 2)
+
+    def test_memory(self):
+        failure = listen.Fail('the build failed')
+        failure.said, failure.log, failure.memory = 'a.sh: line 1: jq: command not found', self.file('log'), True
+        for jobs in 0, 1:                                       # whatever else was said: without memory a build says many things
+            self.assertEqual(advice.of(Namespace(options=Namespace(jobs=jobs), place=self.top), failure), advice.memory(jobs))
+        self.assertIn('--jobs 1 lets one compiler run at a time', advice.memory(0))
+        self.assertIn('needs more than there is', advice.memory(1))
+
 
 class Git(Told):
     def test_a_repository_starts_no_program_of_its_own(self):

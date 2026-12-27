@@ -129,6 +129,12 @@ class Building(Command):
         self.assertEqual((info['CFBundleIdentifier'], info['MinimumOSVersion'], info['CFBundleExecutable'], info['DTSDKName']), ('my.app', '18.0', 'App', 'iphonesimulator27.3'))
         self.assertIn('UIApplicationSceneManifest', info)
 
+    def test_how_many_compilers_run(self):
+        """The engine has a name of its own for the number, and takes all processors where nobody says one"""
+        for jobs, wanted in ((0, None), (2, '2')):
+            env = flb.Project(self.file('App/a.swift').parent, Namespace(config='Debug', target=None, jobs=jobs)).environment()
+            self.assertEqual((env.get('SchedulerLaneWidth'), env['BKIT_JOBS']), (wanted, wanted or str(min(8, len(os.sched_getaffinity(0))))))
+
     def test_an_app_without_scenes_gets_none(self):
         self.assertNotIn('UIApplicationSceneManifest', self.info({'App.swift': 'import UIKit\n@main\nclass A: UIResponder, UIApplicationDelegate {}\n'}))
 

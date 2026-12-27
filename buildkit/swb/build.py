@@ -23,6 +23,9 @@ import sys
 from pathlib import Path
 
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+import listen  # noqa: E402
+
 FRONTS, SWIFT = HERE / 'bin', KIT / 'swift/usr/bin'
 # what a login session or a terminal sets and no build needs: swift-build plans everything anew when one variable of its environment changed
 SESSION = re.compile(r'(SSH_|XDG_SESSION|TMUX|TERM|WINDOWID|COLORTERM|STY$|SHLVL$|OLDPWD$|PWD$|_$|DBUS_SESSION|INVOCATION_ID$|JOURNAL_STREAM$|LINES$|COLUMNS$|DISPLAY$|WAYLAND_|LS_COLORS$|LESS|MOTD_SHOWN$|SYSTEMD_EXEC_PID$|MEMORY_PRESSURE_|XDG_VTNR$|'
@@ -206,7 +209,7 @@ class Build:
         most = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
         if soft < most:                                         # it keeps the SDK's headers open, thousands of them
             resource.setrlimit(resource.RLIMIT_NOFILE, (most, hard))
-        said, cycle = [], None
+        said, cycle, ended, killed, failed = [], None, listen.ended_for_memory(), False, False
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env, text=True, errors='replace') as child:
             for line in child.stdout:
                 sys.stdout.write(line)
@@ -214,10 +217,19 @@ class Build:
                     said.append(line)
                 if 'Cycle in dependencies between targets' in line:
                     cycle = line
+                step = '"kind":"taskComplete"' in line and '-version_details' not in line     # lld is asked for its version in a way that it refuses
+                killed |= step and '"signalled":true' in line
+                failed |= step and '"result":"failed"' in line or '"kind":"error"' in line
         sys.stdout.flush()
         if cycle and not child.returncode:                      # it names the circle and then ends as if all were well, with nothing built
             say('two targets need each other, so neither can be built first')
             return 1, ''.join(said)
+        # When a step fails, the engine ends the others by force. A compiler that Linux ends for want of memory is the same to it: it goes on without what that one should
+        # have made and notes the step as done, and the next build came out as good with the old code in it. So the notes go, and everything is looked at once more.
+        if killed and (listen.ended_for_memory() > ended or not failed):
+            print('\nerror: a program of this build was ended from outside before it was done. The next build looks at everything once more', file=sys.stderr, flush=True)   # the engine's last line has no end
+            shutil.rmtree(plans, ignore_errors=True)
+            return child.returncode or 1, ''.join(said)
         return child.returncode, ''.join(said)
 
 
