@@ -1582,7 +1582,7 @@ LAUNCHD_JOB_FILES = {'com.apple.Maps.mapspushd': 'com.apple.Maps.pushdaemon'}   
 
 def jobs_started_again(standby_claim, trustd):
     """The daemons that come back when they have ended, as launchd brings them back (launcher.c, LINUX_DISPLAY_JOB_RELAUNCH_TAGS): after a clean
-    end the next lookup or message starts them. trustd is one on every phone that has it. When it finds its list of revoked certificates
+    end the next message starts them. trustd is one on every phone that has it. When it finds its list of revoked certificates
     damaged it leaves a mark and ends, with status 0, to make a new list at its next start; without that start every secure connection of
     the phone failed from then on (MEASURED). A claim from the warm pool stops the daemons that hold the home itself."""
     return sorted((STANDBY_HOME_JOBS | {'containermanagerd_system'} if standby_claim else set()) | ({'trustd'} if trustd else set()))
@@ -1785,7 +1785,9 @@ def standby_exchange_home(users, staged, device, identity, restartable, anchor, 
 
 
 def standby_wait_home_jobs(device, identity, jobs, log, offset, timeout=8):
-    """The device host's new instances were spawned after the exchange. LOG (RUN/stderr.log) is read on from OFFSET by guest_lines."""
+    """The device host's new instances were spawned after the exchange. LOG (RUN/stderr.log) is read on from OFFSET by guest_lines.
+    A job that was up for a while is not started again at once (launcher.c daemon_end_of): it waits for its next message. Its old
+    process has ended (standby_exchange_home saw it), so whenever it starts it finds the new home."""
     if not jobs:
         return []
     deadline = time.monotonic() + timeout
@@ -1799,6 +1801,10 @@ def standby_wait_home_jobs(device, identity, jobs, log, offset, timeout=8):
                 if time.monotonic() >= deadline:   # a log of 64 MiB of matching lines ends at the deadline too
                     break
                 match = re.search(r'^linux-display job-relaunch tag=(\S+) .* pid=(\d+) ', line)
+                idle = re.search(r'^linux-display job-idle tag=(\S+) .*\(next message launches it\)', line)
+                if idle and (tag := idle[1].removesuffix('_system')) in remaining:
+                    replacements.append({'job': tag, 'pid': None})   # no process until somebody asks it
+                    remaining.remove(tag)
                 if not match:
                     continue
                 tag, pid = match[1].removesuffix('_system'), int(match[2])
@@ -6586,6 +6592,24 @@ def release_free_heap():
 # password. The lookup alone starts nothing (it costs 86 MB a phone, MEASURED on iOS 26.5); once the job runs, the name is served.
 APP_JOB_QUIET_NAMES = ('com.apple.AuthenticationServices.AutoFill',)
 
+# After how many seconds without anything to do a service ends that launchd may end (job_idle_end.h; launcher.c doubles it with each start).
+JOB_IDLE_END_S = 30
+
+
+def job_may_end_idle(job):
+    """Whether a job's own launch list lets launchd end it while it has nothing to do: it counts its transactions (EnableTransactions, or
+    EnablePressuredExit, which implies them), Apple does not refuse it in words (EnablePressuredExit false: locationd, lsd, notifyd and 19
+    more in iOS 26.5) and it is not to be kept running whatever happens (KeepAlive true)."""
+    may = job.get('EnablePressuredExit')
+    return bool(may or job.get('EnableTransactions')) and may is not False and job.get('KeepAlive') is not True
+
+
+def idle_end_tags(jobs, demand_tags, prewarm):
+    """The jobs that end when they have nothing to do, of JOBS (tag: launch list): those that start with a question only, so that the next one
+    brings them back, and that Apple's own list lets end. A job that is started early to be there before the first question stays."""
+    early = {entry.split('@')[0] for entry in (prewarm or '').split(',')}
+    return [tag for tag, job in jobs.items() if tag in demand_tags and tag not in early and job_may_end_idle(job)]
+
 # Names that a running phone adds by itself: an extension job checks in the services of its bundle (display.c extension-checkin-reserve).
 JOB_NAMES_SPARE = 128
 
@@ -10000,6 +10024,7 @@ def main(config=DEFAULT_CONFIG):
         demand_tags = []   # lab 2 C16
         job_sockets = []   # lab 2 C104
         job_users = []   # lab 2 C105: tag=uid for jobs whose plist UserName is not root
+        runtime_jobs = {}   # tag: the launch list of a runtime launchd job (idle_end_tags)
         job_labels = ['sharingd=com.apple.sharingd'] if args.sharingd_daemon else []   # lab 2 C16: launchd's XPC_SERVICE_NAME
         if args.sharingd_daemon:
             # lab 2 C73: Frostline reserves the share services for demand activation; the warm profile starts sharingd after the first UI.
@@ -10025,7 +10050,7 @@ def main(config=DEFAULT_CONFIG):
             # lab 2 t119: SpringBoard's accessibility role for XCUITest, the same helper program as its own demand job
             # (FrostlineSpringBoard): DisplayHost's RunningBoard names it com.apple.springboard, and it serves the system alert
             # DisplayHost draws as SpringBoard's AX tree (interruption monitors, springboard queries). The system-wide helper
-            # starts it by looking its name up. FROSTLINE_UITEST_SB_ALERT=0 = off.
+            # starts it with an empty message. FROSTLINE_UITEST_SB_ALERT=0 = off.
             env['LINUX_DISPLAY_SB_ALERT_AX'] = '0' if fl_switch('FROSTLINE_UITEST_SB_ALERT') == '0' else '1'
             if env['LINUX_DISPLAY_SB_ALERT_AX'] == '1':
                 daemons.append('/%s|=org.frostline.springboard-ax|axspringboard' % (Path(prefix) / 'bin/FrostlineSpringBoard'))
@@ -10184,6 +10209,7 @@ def main(config=DEFAULT_CONFIG):
             # lab 2 C16: launchd starts a job without RunAtLoad/KeepAlive on the first lookup of one of its MachServices.
             if label in args.launchd_demand_job or (args.launchd_demand_start and not job.get('RunAtLoad') and not job.get('KeepAlive')):
                 demand_tags.append(tag)
+            runtime_jobs[tag] = job
             record.setdefault('launchd_jobs', {})[label] = {'program': program, 'host_program': str(host), 'services': names,
                 'arguments': extra, 'tag': tag, 'plist': '%s/%s.plist' % (jdir, label), 'output': ['frames/%s.stdout' % tag, 'frames/%s.stderr' % tag],
                 'start': 'demand' if tag in demand_tags else 'launch'}
@@ -10417,16 +10443,22 @@ def main(config=DEFAULT_CONFIG):
                 env['LINUX_DISPLAY_APP_JOBS'] = ','.join(app_jobs)
                 env['LINUX_DISPLAY_APP_JOB_QUIET_NAMES'] = ','.join(APP_JOB_QUIET_NAMES)
                 record['app_service_jobs'] = {'tags': app_jobs, 'quiet_names': list(APP_JOB_QUIET_NAMES)}
+            idle_tags = idle_end_tags(runtime_jobs, demand_tags, args.launchd_job_prewarm)
+            if idle_tags:
+                env['LINUX_DISPLAY_JOB_IDLE_END'] = str(JOB_IDLE_END_S)
+                env['LINUX_DISPLAY_JOB_IDLE_END_TAGS'] = ','.join(idle_tags)
+                record['launchd_idle_end'] = {'tags': idle_tags, 'seconds': JOB_IDLE_END_S,
+                                              'rule': 'no transaction open for that long: the service ends, its next message starts it; twice as long after each start'}
             if demand_tags:   # lab 2 C16 (demand jobs always relaunch, as launchd's)
                 env['LINUX_DISPLAY_JOB_DEMAND_TAGS'] = ','.join(demand_tags)
-                record['launchd_demand_start'] = {'tags': demand_tags, 'rule': 'plist without RunAtLoad/KeepAlive: first MachServices lookup starts it'}
+                record['launchd_demand_start'] = {'tags': demand_tags, 'rule': 'plist without RunAtLoad/KeepAlive: the first message to one of its MachServices starts it'}
             if relaunch_tags:   # lab 2 L2-LS-0018
                 env['LINUX_DISPLAY_JOB_RELAUNCH_TAGS'] = ','.join(relaunch_tags)
                 record['launchd_job_relaunch'] = {'tags': relaunch_tags, 'crash_relaunch_max': 5, 'throttle_s': 1,
-                                                  'demand': 'a clean exit relaunches on the next lookup of a job name',
+                                                  'demand': 'a clean exit, or a crash of an on-demand job after reset_s, waits for the next message to a job name',
                                                   # lab 2 C74: 5 consecutive crashes (uptime < 30 s) = a crash loop: the names fail
                                                   # (queued callers get errors), answer 124 for 10 s, then demand-start again; 3 loops = off
-                                                  'crash_loop': {'crashes': 5, 'reset_s': 30, 'cooldown_s': 10, 'loops_max': 3}}
+                                                  'crash_loop': {'crashes': 5, 'reset_s': 30, 'late_crashes': 10, 'cooldown_s': 10, 'loops_max': 3}}
             if args.daemon_logs:
                 assert re.fullmatch(r'[a-z0-9_,]+', args.daemon_logs), args.daemon_logs
                 env['LINUX_DISPLAY_DAEMON_LOGS'] = args.daemon_logs

@@ -1,7 +1,7 @@
 // ServiceProbe: asks iOS's own background services what an ordinary app asks of them and says each answer on standard error, one line a question:
 //   SVC <question> <answer> (<milliseconds> ms)
-// Which questions: --ask calendar,reminders,... (all: every one; calls@20: that one 20 s later). Without --ask it asks nothing, so the same app
-// is the one that must cost nothing.
+// Which questions: --ask calendar,reminders,... (all: every one; calls@20: that one 20 s later, its answer named so too, asked with the same
+// store object as the first time, as an app that keeps one). Without --ask it asks nothing, so the same app is the one that must cost nothing.
 // Built and judged by check.py beside it. Our own code; Apple's frameworks are used by their public names.
 #import <Accounts/Accounts.h>
 #import <AuthenticationServices/AuthenticationServices.h>
@@ -47,14 +47,18 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
 @interface Probe : UIResponder <UIApplicationDelegate, SKProductsRequestDelegate, ASAuthorizationControllerDelegate, ASAuthorizationControllerPresentationContextProviding, CXProviderDelegate, HKWorkoutSessionDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, strong) NSMutableArray *kept;
+@property(nonatomic, strong) EKEventStore *events;
+@property(nonatomic, strong) HKHealthStore *body;
 @property(nonatomic, strong) Question *products, *passkey, *workout;
 @end
 
 @implementation Probe
 
+- (EKEventStore *)events { return _events ?: (_events = [EKEventStore new]); }
+- (HKHealthStore *)body { return _body ?: (_body = [HKHealthStore new]); }
+
 - (void)calendar:(Question *)q {
-  EKEventStore *store = [EKEventStore new];
-  [self.kept addObject:store];
+  EKEventStore *store = self.events;
   long before = (long)[EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
   [store requestFullAccessToEventsWithCompletion:^(BOOL yes, NSError *e) {
     if (!yes) return [q say:@"status %ld, access refused, %@", before, wrong(e)];
@@ -73,8 +77,7 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
 }
 
 - (void)reminders:(Question *)q {
-  EKEventStore *store = [EKEventStore new];
-  [self.kept addObject:store];
+  EKEventStore *store = self.events;
   [store requestFullAccessToRemindersWithCompletion:^(BOOL yes, NSError *e) {
     if (!yes) return [q say:@"access refused, %@", wrong(e)];
     EKReminder *r = [EKReminder reminderWithEventStore:store];
@@ -92,8 +95,7 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
 
 - (void)health:(Question *)q {
   if (!HKHealthStore.isHealthDataAvailable) return [q say:@"no health data on this device"];
-  HKHealthStore *store = [HKHealthStore new];
-  [self.kept addObject:store];
+  HKHealthStore *store = self.body;
   HKQuantityType *steps = [HKQuantityType quantityTypeForIdentifier:HKQuantityTypeIdentifierStepCount];
   [store getRequestStatusForAuthorizationToShareTypes:[NSSet setWithObject:steps] readTypes:[NSSet setWithObject:steps] completion:^(HKAuthorizationRequestStatus status, NSError *e) {
     [q say:@"request status %ld, %@", (long)status, wrong(e)];
@@ -102,8 +104,7 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
 
 // The whole way of a fitness app: the question with Health's own sheet (someone, or a script, answers it), one count saved, the sum read back.
 - (void)steps:(Question *)q {
-  HKHealthStore *store = [HKHealthStore new];
-  [self.kept addObject:store];
+  HKHealthStore *store = self.body;
   HKQuantityType *steps = [HKQuantityType quantityTypeForIdentifier:HKQuantityTypeIdentifierStepCount];
   [store requestAuthorizationToShareTypes:[NSSet setWithObject:steps] readTypes:[NSSet setWithObject:steps] completion:^(BOOL asked, NSError *e) {
     if (!asked || [store authorizationStatusForType:steps] != HKAuthorizationStatusSharingAuthorized)
@@ -117,6 +118,30 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
       }]];
     }];
   }];
+}
+
+// What this app saved so far is still there: the events and reminders by their titles, the steps of the last day.
+- (void)left:(Question *)q {
+  EKEventStore *store = self.events;
+  [store requestFullAccessToEventsWithCompletion:^(BOOL yes, NSError *e) {
+    long events = 0;
+    NSPredicate *day = [store predicateForEventsWithStartDate:[NSDate dateWithTimeIntervalSinceNow:-86400] endDate:[NSDate dateWithTimeIntervalSinceNow:86400] calendars:nil];
+    for (EKEvent *o in [store eventsMatchingPredicate:day]) events += [o.title hasPrefix:@"Frostline "];
+    [store requestFullAccessToRemindersWithCompletion:^(BOOL too, NSError *f) {
+      [store fetchRemindersMatchingPredicate:[store predicateForRemindersInCalendars:nil] completion:^(NSArray<EKReminder *> *all) {
+        long reminders = 0;
+        for (EKReminder *o in all) reminders += [o.title hasPrefix:@"Frostline "];
+        [q say:@"events %ld, reminders %ld", events, reminders];
+      }];
+    }];
+  }];
+}
+- (void)walked:(Question *)q {
+  HKQuantityType *steps = [HKQuantityType quantityTypeForIdentifier:HKQuantityTypeIdentifierStepCount];
+  NSPredicate *day = [HKQuery predicateForSamplesWithStartDate:[NSDate dateWithTimeIntervalSinceNow:-86400] endDate:NSDate.date options:HKQueryOptionNone];
+  [self.body executeQuery:[[HKStatisticsQuery alloc] initWithQuantityType:steps quantitySamplePredicate:day options:HKStatisticsOptionCumulativeSum completionHandler:^(HKStatisticsQuery *s, HKStatistics *sum, NSError *e) {
+    [q say:@"sum %.0f, %@", [sum.sumQuantity doubleValueForUnit:HKUnit.countUnit], wrong(e)];
+  }]];
 }
 
 - (void)enclave:(Question *)q {
@@ -266,24 +291,22 @@ static NSString *wrong(NSError *e) { return e ? [NSString stringWithFormat:@"err
 
 - (void)ask:(NSArray<NSString *> *)names {
   if (!self.kept) self.kept = [NSMutableArray array];
-  for (NSString *asked in names) {
-    NSArray *parts = [asked componentsSeparatedByString:@"@"];
-    if (parts.count == 2) {
-      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, [parts[1] intValue] * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self ask:@[ parts[0] ]]; });
-      continue;
-    }
-    NSString *name = asked;
-    SEL s = NSSelectorFromString([name stringByAppendingString:@":"]);
-    Question *q = [Question new];
-    q.name = name;
-    q.began = now();
-    if (![self respondsToSelector:s]) { [q say:@"NO SUCH QUESTION"]; continue; }
-    fprintf(stderr, "SVC-ASK %s\n", name.UTF8String);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{ [q say:@"NO ANSWER in 40 s"]; });
-    @try {
-      ((void (*)(id, SEL, id))[self methodForSelector:s])(self, s, q);
-    } @catch (NSException *x) { [q say:@"exception %@: %@", x.name, x.reason]; }
+  for (NSString *name in names) {
+    NSArray *parts = [name componentsSeparatedByString:@"@"];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (parts.count == 2 ? [parts[1] intValue] : 0) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self ask:parts[0] as:name]; });
   }
+}
+- (void)ask:(NSString *)question as:(NSString *)name {
+  SEL s = NSSelectorFromString([question stringByAppendingString:@":"]);
+  Question *q = [Question new];
+  q.name = name;
+  q.began = now();
+  if (![self respondsToSelector:s]) return [q say:@"NO SUCH QUESTION"];
+  fprintf(stderr, "SVC-ASK %s\n", name.UTF8String);
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 40 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{ [q say:@"NO ANSWER in 40 s"]; });
+  @try {
+    ((void (*)(id, SEL, id))[self methodForSelector:s])(self, s, q);
+  } @catch (NSException *x) { [q say:@"exception %@: %@", x.name, x.reason]; }
 }
 
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
