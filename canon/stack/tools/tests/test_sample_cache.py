@@ -153,17 +153,22 @@ sleep() {{
         self.assertGreater(row['prefix_free_kb'], 0)
         self.assertIn(row['prefix_used_pct'], range(101))
 
+    def test_a_long_list_is_not_read_from_a_pipe(self) -> None:
+        # bash takes a pipe one byte a call: with the 300 descriptors of a device's server that was 13 ms a look instead of 6
+        self.assertNotRegex((HERE / 'sample.sh').read_text(), r'(mapfile|readarray)[^\n]*<<<')
+
     def test_a_look_starts_few_programs(self) -> None:
         # every device pays for this as long as it lives: thirty programs a look were a quarter of what a resting device asks of the processor
         tools, log = self.root / 'bin', self.root / 'started'
         tools.mkdir()
-        for name in ('awk', 'cat', 'date', 'df', 'grep', 'ls', 'ps', 'python3', 'rm', 'sed', 'stat', 'wc'):
+        for name in ('awk', 'cat', 'date', 'df', 'grep', 'ls', 'ps', 'python3', 'readlink', 'rm', 'sed', 'stat', 'wc'):
             (tools / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{shutil.which(name)}" "$@"\n')
             (tools / name).chmod(0o755)
         self.env = {'PATH': f'{tools}:/usr/bin:/bin'}
         self.pidfile.write_text('300\n')
+        (self.proc / '100' / 'fd' / '0').symlink_to('/dev/null')
         self.assertEqual([row['app'] for row in self.sample(f': > "{log}"')], [300, 300])
-        self.assertEqual(log.read_text().split(), ['ls', 'df'])
+        self.assertEqual(log.read_text().split(), ['readlink', 'df'])
         # the receipt itself is read again now and then, whatever its time says
         self.sample(f': > "{log}"', periods=40)
         self.assertEqual(log.read_text().split().count('python3'), 2)

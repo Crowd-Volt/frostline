@@ -3,7 +3,7 @@
 # darlingserver fds / memfd / darling-memory-entry memfds / RSS, app Linux threads, app total and main-thread CPU
 # ticks (main thread = the app's thread group leader), trustd/securityd CPU ticks. Stops when the run's
 # darlingserver is gone (after it was seen) or after 60 s without one. Capped at 2 MB.
-# It runs beside every device for as long as the device lives, so a look starts three programs (ls, df, sleep) and reads the rest itself.
+# It runs beside every device for as long as the device lives, so a look starts three programs (readlink, df, sleep) and reads the rest itself.
 shopt -s nullglob
 P="$1"; OUT="$2"; PERIOD="${3:-15}"; SEEN=0 LOOKS=0
 printf -v T0 '%(%s)T' -1
@@ -181,11 +181,17 @@ while [ "$SIZE" -lt 2000000 ]; do
   NOW=$((NOW - T0))
   if [ -n "$DS" ]; then
     SEEN=1
-    FD=0 MF=0 ME=0
-    mapfile -t ROWS <<< "$(ls -l "/proc/$DS/fd" 2>/dev/null)"
+    MF=0 ME=0
+    LINKS=("/proc/$DS/fd/"*)
+    FD=${#LINKS[@]}
+    # split from a string, not read as lines: bash reads a pipe one byte a call, and those calls were two fifths of a look
+    ROWS=()
+    if ((FD)); then
+      set -f; IFS=$'\n'
+      ROWS=($(readlink -- "${LINKS[@]}" 2>/dev/null))
+      set +f; unset IFS
+    fi
     for ROW in "${ROWS[@]}"; do
-      [[ -n "$ROW" && "$ROW" != total\ * ]] || continue
-      FD=$((FD + 1))
       [[ "$ROW" == *memfd* ]] || continue
       MF=$((MF + 1))
       [[ "$ROW" != *memfd:darling-memory-entry* ]] || ME=$((ME + 1))
