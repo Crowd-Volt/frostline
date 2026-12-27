@@ -58,6 +58,7 @@ static struct {void *begin2,*addContext,*bounds,*seed,*finish,*allowHosted,*lock
     int mode,pad,flip,prevMode,settleMs,boxTop,animShape,undrawnOff;} cvdmg;
 static struct {int armed,skipped,installed;} cvDemand;
 static void cvbl_look_at(const void *update) {(void)update;}
+static void cvbl_look_at_bar(const void *update) {(void)update;}
 static uint64_t nowNS(void) {return 0;}
 static int cvDemandPage(uint64_t now) {(void)now;return 0;}
 %s

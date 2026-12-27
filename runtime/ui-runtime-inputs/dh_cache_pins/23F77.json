@@ -339,6 +339,17 @@
    "source": "arm-genuine-ca/sw_backdrop_luma.h"
   },
   {
+   "id": "sw-backdrop-luma.bar-gate",
+   "kind": "text",
+   "image": "QuartzCore",
+   "offset": "0x12c788",
+   "bytes": "194440f9",
+   "words": [
+    "f9404419"
+   ],
+   "source": "arm-genuine-ca/genuine_ca_output.m"
+  },
+  {
    "id": "demand.raster-slot",
    "kind": "text",
    "image": "QuartzCore",
@@ -1365,9 +1376,11 @@
     "0x239ac0",
     "0x1066c8",
     "0x28cc4c",
-    "0x106a1c"
+    "0x106a1c",
+    "0x12c788"
    ],
    "sizes": [
+    16,
     16,
     16,
     16,
@@ -1390,6 +1403,7 @@
     "genuine_ca_output.m cvDemandInstall",
     "sw_vibrant.h",
     "genuine_ca_output.m cvcard_install",
+    "genuine_ca_output.m cvBarGateInstall",
     "sw_opacity_pair.h"
    ]
   },

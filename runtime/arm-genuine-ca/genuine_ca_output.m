@@ -421,8 +421,10 @@ static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
                           uint32_t flags, uint32_t options) {
     if(cvDemand.armed && (!atomic_load(&cvdmg.hooked) || atomic_load(&cvdmg.own)==update)) {   /* only our own frame may go undrawn */
         cvDemand.skipped=1;cvbl_look_at(update);   /* the places the app wants to hear of: does a change behind one go undrawn */
+        cvbl_look_at_bar(update);
         return 1;  /* let QuartzCore finish and destroy its prepared update */
     }
+    if(atomic_load(&cvdmg.own)==update)cvbl_look_at_bar(update);
     typedef int (*Raster)(void *,void *,void *,void *,uint32_t,uint32_t);
     Raster *vtable=*(Raster **)server;
     return vtable[cvdmg_at->rasterSlot/sizeof(Raster)](server,update,surface,arg,flags,options);
@@ -445,6 +447,30 @@ static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t expected,void
     __atomic_store_n(site,0x94000000u|((uint32_t)(delta>>2)&0x3ffffffu),__ATOMIC_RELEASE);
     sys_icache_invalidate(site,4);
     return mprotect((void *)sp,page,PROT_READ|PROT_EXEC)?errno:0;
+}
+/* BackdropLayer::update's load of its state (cvbl_gate, sw_backdrop_luma.h): x0 is the object, x25 the answer, and the function goes on with everything
+ * else as it was */
+static __attribute__((naked)) void cvBarGate(void) {
+    __asm__ volatile(
+        "stp x29, x30, [sp, #-16]!\n mov x29, sp\n sub sp, sp, #0x210\n"
+        "stp x0, x1, [sp]\n stp x2, x3, [sp, #0x10]\n stp x4, x5, [sp, #0x20]\n stp x6, x7, [sp, #0x30]\n stp x8, x9, [sp, #0x40]\n"
+        "stp x10, x11, [sp, #0x50]\n stp x12, x13, [sp, #0x60]\n stp x14, x15, [sp, #0x70]\n stp x16, x17, [sp, #0x80]\n"
+        "stp q0, q1, [sp, #0x90]\n stp q2, q3, [sp, #0xb0]\n stp q4, q5, [sp, #0xd0]\n stp q6, q7, [sp, #0xf0]\n"
+        "stp q16, q17, [sp, #0x110]\n stp q18, q19, [sp, #0x130]\n stp q20, q21, [sp, #0x150]\n stp q22, q23, [sp, #0x170]\n"
+        "stp q24, q25, [sp, #0x190]\n stp q26, q27, [sp, #0x1b0]\n stp q28, q29, [sp, #0x1d0]\n stp q30, q31, [sp, #0x1f0]\n"
+        "bl _cvbl_gate\n mov x25, x0\n"
+        "ldp q0, q1, [sp, #0x90]\n ldp q2, q3, [sp, #0xb0]\n ldp q4, q5, [sp, #0xd0]\n ldp q6, q7, [sp, #0xf0]\n"
+        "ldp q16, q17, [sp, #0x110]\n ldp q18, q19, [sp, #0x130]\n ldp q20, q21, [sp, #0x150]\n ldp q22, q23, [sp, #0x170]\n"
+        "ldp q24, q25, [sp, #0x190]\n ldp q26, q27, [sp, #0x1b0]\n ldp q28, q29, [sp, #0x1d0]\n ldp q30, q31, [sp, #0x1f0]\n"
+        "ldp x0, x1, [sp]\n ldp x2, x3, [sp, #0x10]\n ldp x4, x5, [sp, #0x20]\n ldp x6, x7, [sp, #0x30]\n ldp x8, x9, [sp, #0x40]\n"
+        "ldp x10, x11, [sp, #0x50]\n ldp x12, x13, [sp, #0x60]\n ldp x14, x15, [sp, #0x70]\n ldp x16, x17, [sp, #0x80]\n"
+        "mov sp, x29\n ldp x29, x30, [sp], #16\n ret\n");
+}
+DH_CACHE_TEXT("sw-backdrop-luma.bar-gate", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x12c788, 0x12c788, 4);
+DH_CACHE_ISLAND("sw-backdrop-luma.bar-gate", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", 0x12c788, 16, 0x12c788);   /* cvdmg_island */
+static void cvBarGateInstall(const void *base) {   /* the squares of the status bar, not in every picture (sw_backdrop_luma.h). Refused: in every one, as before */
+    int error=cvbl_waits?cvdmg_island(base,0x12c788,0xf9404419u,(void *)cvBarGate):EPROTO;
+    cvbl_sq.on=!error;fprintf(stderr,"frostline-bar-gate install=%d\n",error);
 }
 static void cvDemandInstall(const void *base) {
     const unsigned char *image=base;
@@ -1533,7 +1559,7 @@ static int cvIsStatusBar(uint32_t context);
      * (cached_images.h) other code lies there, and that its words differ would be luck, not a rule. So they are not tried on it; each comes
      * back when it finds its place by the UUID, as the others here do. */
     const BOOL byPlace=!fl_cached_image_at(_base);
-    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display and card search"
+    if(!byPlace)fprintf(stderr,"frostline-by-place skipped: this QuartzCore has rows, and raster pool, distance memo, secure display, card search and bar squares"
         " know only the default runtime's places\n");
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
     if(byPlace)(void)cvsw_install(_base);
@@ -1550,6 +1576,7 @@ static int cvIsStatusBar(uint32_t context);
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(cvclk.on)cvDemandInstall(_base);
+    if(byPlace && cvDemand.installed && cvdmg.mode)cvBarGateInstall(_base);   /* needs the damage and the places */
     if(byPlace)cvcard_install(_base);
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
@@ -2281,6 +2308,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     /* L4-0094: the pacing clock woke for an animation with nothing else damaged: one row, so the snapshot update prepares
      * and its final shape (the animated layers) is kept */
     if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
+    /* the squares of the status bar: is their answer due in this picture (sw_backdrop_luma.h). What only the heartbeat drove is no change */
+    const int32_t still[4]={0};int idle=noSignal && dmgOk && !cvdmg.lastAnim;
+    int barDue=cvbl_turn(nowNS(),idle?still:dmgBox,!dmgOk || cvdmg.lastAnim,suppress);
+    if(cvstep_rendering())cvbl_sq.out=0;   /* a take that steps its frames is the same each time: nothing in it may hang on how long a step took */
+    if(barDue)for(int i=0;i<cvbl_sq.n;i++){cvdmg_rect_union(dmgBox,cvbl_sq.at[i]);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);}
     /* L4-0081: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline; after a
      * fallback (a native shot, a render the island did not see) the next frame renders in full. */
     /* somebody else's update may have consumed damage of the contexts it drew (see preValid above): the next frame is full */
@@ -2305,7 +2337,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
     int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
     if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
-    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !cvstep_rendering() && !cvDemandOwed() &&   /* L4-0094: a due animation (v180: a frame step) is never held; r7 review: nor is a tick that owes a pixel request an answer (the held damage would sit in carry while the reader was told "served") */
+    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !barDue && !cvstep_rendering() && !cvDemandOwed() &&   /* L4-0094: a due animation (v180: a frame step) is never held; r7 review: nor is a tick that owes a pixel request an answer (the held damage would sit in carry while the reader was told "served") */
        nowNS()-cvdmg.memoNS[memoHit]<4*(cvPace.periodNS?cvPace.periodNS:16667000ull)){   /* L4-0085: the no-op box again, held */
         cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
         cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;   /* never answers a request: the damage is held, not drawn */
@@ -2341,11 +2373,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     BOOL testFail=!_previous && testFailFirst>0 && testFailFirst--;
     cvDemand.armed=suppress && !testFail;
     cvDemand.skipped=0;
-    atomic_store(&cvdmg.ask,(uint64_t)_width<<32|(uint32_t)_height);
+    atomic_store(&cvdmg.ask,(uint64_t)_width<<32|(uint32_t)_height);cvbl_shut=cvbl_sq.out;
     BOOL drawn=!testFail && [displayName isEqual:_geometry[@"name"]] && [(id)_context layer]==root &&
         _renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
             0,0,&CATransform3DIdentity,0.0,0);
-    atomic_store(&cvdmg.ask,0);
+    atomic_store(&cvdmg.ask,0);cvbl_shut=0;
     if(!drawn) {
         /* lab 3 L3-0315: before the first copy, a failed render is the server not having the hosted context yet (the app's
          * first client-settings diff can name its layer before its first commit reached the server). It was EIO, which ended
@@ -2364,7 +2396,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(cvDemand.skipped) {
         dmgSettled=1;
         {int32_t ch[4];memcpy(ch,dmgBox,sizeof(ch));if(cvdmg.preValid)cvdmg_rect_union(ch,cvdmg.prePB);
-         if(!(noSignal && dmgOk && !cvdmg.lastAnim))cvbl_undrawn(ch,!dmgOk || cvdmg.preAnim || cvdmg.lastAnim);}
+         if(!idle)cvbl_undrawn(ch,!dmgOk || cvdmg.preAnim || cvdmg.lastAnim);}
+        cvbl_turned(cvdmg.preValid && !idle?cvdmg.prePB:still,cvdmg.preValid && cvdmg.preAnim,1);
         /* density-budget: the next drawn frame was full after any unobserved tick (refresh), so every pixel request in a flow's
          * settle, which follows a tick nobody watched, rasterized the whole screen (MEASURED lab 7, 4.38.39: 99 of 99 requests
          * rastered, ~33 a ParityLab flow). Such a tick's damage is the query's box plus what its own update consumed (prePB),
@@ -2387,6 +2420,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         return nil;
     }
     renderEndNS=nowNS();cvbl_drawn=renderEndNS;cvbl_owed=0;
+    cvbl_turned(cvdmg.preValid && !idle?cvdmg.prePB:still,cvdmg.preValid && cvdmg.preAnim,0);
     if(tapArm && _pcReady)[self sceneTapAfterRender:deadline];   /* what moved while it drew, stamped with its media */
     timingClip=clip;
     if(clip)memcpy(timingBox,cvdmg.box,sizeof(timingBox));

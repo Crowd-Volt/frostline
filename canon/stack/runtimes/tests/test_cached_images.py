@@ -340,7 +340,7 @@ class TheSources(unittest.TestCase):
                 self.assertNotIn(name, behind)
                 behind[name] = 'byPlace' in line
         self.assertEqual(sorted(n for n, b in behind.items() if b),
-                         ['cvcard_install', 'cvsdf_install', 'cvsec_install', 'cvsw_install'])
+                         ['cvBarGateInstall', 'cvcard_install', 'cvsdf_install', 'cvsec_install', 'cvsw_install'])
         self.assertEqual({n: not b for n, b in behind.items()}, {n: asks(n) for n in behind})
         self.assertEqual(text.count('\n    if(cvclk.on)cvDemandInstall(_base);\n'), 1)   # without the clock nothing wakes a phone that draws on demand for an animation
 
