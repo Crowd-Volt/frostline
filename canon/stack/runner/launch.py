@@ -610,6 +610,8 @@ APP_SERVICE_JOBS = ('com.apple.calaccessd', 'com.apple.remindd',   # EventKit
                     # MarketplaceKit, the App Intents of widgets and shortcuts
                     'com.apple.managedappdistributiond', 'com.apple.linkd', 'com.apple.siriactionsd',
                     'com.apple.telephonyutilities.callservicesd')   # CallKit, LiveCommunicationKit
+# iOS's own sheets that stand above the app in a place of their own (runtime/arm-display/system_sheet.h). Started by the first question for one
+SYSTEM_SHEETS = ('com.apple.LocalAuthenticationUIService',)   # Face ID: LAContext, a keychain item that asks for a face
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
@@ -1389,7 +1391,8 @@ def main():
     # lab 2 C79: com.apple.audio.audiohald in DisplayHost by default (audio output: AudioQueue, AVAudioPlayer, AVPlayer, AVAudioEngine;
     # microphone input = silence).
     flags += ['--audio-server']
-    flags += ['--view-services'] if 'viewsvc' in tokens and '--runtime-base-layer' in flags else []   # lab 2 C59 (experiment, opt-in)
+    if 'viewsvc' in tokens and '--runtime-base-layer' in flags:   # lab 2 C59
+        flags += ['--view-services'] + [x for label in SYSTEM_SHEETS for x in ('--system-sheet', label)]
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
     # chains/apps/30-min soak clean); dszc = accepted (no-op)
     flags += ['--darlingserver-zerocopy']

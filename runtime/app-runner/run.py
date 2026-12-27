@@ -432,6 +432,33 @@ def _view_host_path(view, guest):
     return p
 
 
+def system_sheet_job(view, label):
+    """--system-sheet: the job of one of iOS's own sheets, from the runtime's LaunchAngels plist (on an iPhone RunningBoard keeps these
+    and starts one when somebody asks for its sheet): {spec, program, services, tag}, or None when this runtime has none of LABEL.
+    The tag has the view services' vs_ in front: a sheet is an app of iOS that draws into a place given to it, as they are."""
+    if not re.fullmatch(r'[A-Za-z0-9._-]+', label):
+        raise RuntimeError('--system-sheet %r: not a job label' % label)
+    def there(guest):
+        try:
+            return _view_host_path(view, guest)
+        except AssertionError:   # this runtime has no such file
+            return None
+    plist = there('/System/Library/LaunchAngels/%s.plist' % label)
+    if not plist:
+        return None
+    import plistlib
+    job = plistlib.loads(plist.read_bytes())
+    program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
+    names = sorted(job.get('MachServices') or {})
+    if job.get('Label') != label or not program.startswith('/') or not names or not all(re.fullmatch(r'[A-Za-z0-9._-]+', n) for n in names):
+        raise RuntimeError('--system-sheet %s: its job names no program or no service' % label)
+    host = there(program)
+    if not host or not host.is_file() or set(str(host)) & set(':|'):
+        return None
+    return {'spec': program if host == Path(view) / program.lstrip('/') else '/' + str(host), 'program': program, 'services': names,
+            'tag': 'vs_' + re.sub(r'[^a-z0-9_]', '', os.path.basename(program).lower())[:40]}
+
+
 def observer_addition_base(src):
     """(folder, installed): where the shipped extensions' observer sources live. Installed: FROSTLINE_HOME/libexec/frostline;
     source tree: canon/extensions beside runtime/."""
@@ -6813,6 +6840,10 @@ def launch_parser(config):
                     '(LaunchServices\' identifierForVendor service in DisplayHost; created once)')
     ap.add_argument('--view-services', action='store_true', help='lab 2 C59: the runtime view-service apps (SBMachServices '
                     'com.apple.uikit.viewservice.*) as demand jobs')
+    ap.add_argument('--system-sheet', action='append', default=[], metavar='LABEL', help='one of iOS\'s own sheets (Face ID\'s: '
+                    'com.apple.LocalAuthenticationUIService): the runtime\'s LaunchAngels job of this label, started by the first question for it '
+                    'and given a place above the app (arm-display/system_sheet.h). A label that this runtime does not have is left out and '
+                    'recorded. Repeatable. Needs --view-services.')
     ap.add_argument('--daemon-logs', default=None, help='lab 2 L2-SS-0012 (diagnostic): comma list of daemon tags whose os_log is '
                     'mirrored to frames/<tag>.stderr (OS_ACTIVITY_DT_MODE).')
     ap.add_argument('--daemon-debug-logs', default=None, help='lab 2 t50 (diagnostic): comma list of --daemon-logs tags that also log '
@@ -10231,6 +10262,17 @@ def main(config=DEFAULT_CONFIG):
                 job_labels.append('%s=UIKitApplication:%s' % (vtag, vbid))
                 record.setdefault('view_services', []).append({'bundle': vbid, 'program': vprog, 'services': vnames, 'tag': vtag})
             env['LINUX_DISPLAY_VIEW_SERVICES'] = '1'   # lab 2 C59b: FrontBoard opens them for their hosts
+            for label in args.system_sheet:
+                sheet = system_sheet_job(vview, label)
+                if sheet is None or sheet['tag'] in vseen:
+                    record.setdefault('system_sheets_absent', []).append(label)
+                    continue
+                vseen.add(sheet['tag'])
+                daemons.append('%s|=%s|%s' % (sheet['spec'], ','.join(sheet['services']), sheet['tag']))
+                demand_tags.append(sheet['tag']); relaunch_tags.append(sheet['tag'])
+                job_labels.append('%s=%s' % (sheet['tag'], label))
+                env['LINUX_DISPLAY_SHEET_TAGS'] = ','.join(x for x in [env.get('LINUX_DISPLAY_SHEET_TAGS'), sheet['tag']] if x)
+                record.setdefault('system_sheets', {})[label] = {k: sheet[k] for k in ('program', 'services', 'tag')}
             # lab 2 C107: touch paths carry the window server's hit-test security analysis (iohid_touch_injector.m), so a view
             # service that requires authentic touches (the document picker) takes them. FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 = none
             # (runner env or FROSTLINE_CHILD_ENV_).

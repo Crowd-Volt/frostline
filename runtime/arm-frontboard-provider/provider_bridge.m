@@ -41,6 +41,7 @@
 - (void)followSceneForeground;
 - (void)followPush;
 - (void)followPrivacy;
+- (void)followFace;
 - (void)followLocation;
 - (void)followActivity;
 - (void)followMedia;
@@ -492,6 +493,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(!e && inputs.with_lease)[target followSceneForeground];   /* device home / device foreground */
     if(!e && inputs.with_lease)[target followPush];   /* device push */
     if(!e && inputs.with_lease)[target followPrivacy];   /* device privacy */
+    if(!e && inputs.with_lease)[target followFace];   /* device face-id */
     if(!e && inputs.with_lease)[target followLocation];   /* device location */
     if(!e && inputs.with_lease)[target followActivity];   /* device open-url: universal links */
     if(!e && inputs.with_lease)[target followMedia];   /* device media add */
@@ -825,6 +827,13 @@ int cv_provider_bridge_set_deactivation(void *opaque,unsigned long long mask,int
             if(!target)return EAGAIN;
             return [target setDeactivationReasons:mask on:on!=0 why:[NSString stringWithUTF8String:why?why:"host"]];
         } @catch(NSException *exception){(void)exception;return EPROTO;}
+    }
+}
+void *cv_provider_bridge_copy_scene_settings(void *opaque) {
+    if(!opaque)return NULL;
+    @autoreleasepool {
+        @try { return (__bridge_retained void *)[[(__bridge CVProviderBridge *)opaque openURLTarget] currentSceneSettings]; }
+        @catch(NSException *exception){(void)exception;return NULL;}
     }
 }
 int cv_provider_bridge_send_actions(void *opaque,void *actions) {   /* lab 2 C51 */

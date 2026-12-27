@@ -23,7 +23,7 @@ const (
 )
 
 var (
-	errPrivacyAnswer = errors.New("display host answered no privacy status")
+	errHostAnswer = errors.New("display host gave no answer")
 	// privacyWord is the only shape of a guest-written outcome or service that counts as an answer.
 	privacyWord = regexp.MustCompile(`^[a-z][a-z-]{0,30}$`)
 )
@@ -40,29 +40,44 @@ func (o observer) Privacy(ctx context.Context, action, bundle, service string, w
 // askPrivacy publishes one privacy request (the checked "<action> <bundle> <service>") in dir and waits up to wait for the
 // display host's answer to it.
 func askPrivacy(ctx context.Context, dir *guest.Directory, request string, wait time.Duration) (ports.PrivacyState, error) {
+	return askHost(ctx, dir, &hostQuestion{request: privacyRequestFile, status: privacyStatusFile, lineMax: privacyLineMax}, request, wait,
+		parsePrivacyStatus)
+}
+
+// hostQuestion is one follower of the display host: the file it reads its requests from and the file it answers in.
+type hostQuestion struct {
+	request, status string
+	lineMax         int64
+}
+
+// askHost publishes "<seq>\n<request>\n" for one follower of the display host and waits up to wait for the answer that names seq.
+func askHost[State any](ctx context.Context, dir *guest.Directory, host *hostQuestion, request string, wait time.Duration,
+	parse func(line string) (State, uint64, bool),
+) (State, error) {
+	var none State
 	watch, err := dir.Watch()
 	if err != nil {
-		return ports.PrivacyState{}, ClassifyRead(err)
+		return none, ClassifyRead(err)
 	}
 	defer func() { _ = watch.Close() }()
 	seq := uint64(time.Now().UnixNano()) //nolint:gosec // the wall clock in ns is positive until 2262
 	// Publish never replaces a name, so the last request goes first; the follower sees no file in between and waits for the next
-	if err = dir.Remove(ctx, privacyRequestFile); err != nil && !guest.IsMissing(err) {
-		return ports.PrivacyState{}, ClassifyRead(fmt.Errorf("clear the last privacy request: %w", err))
+	if err = dir.Remove(ctx, host.request); err != nil && !guest.IsMissing(err) {
+		return none, ClassifyRead(fmt.Errorf("clear the last %s: %w", host.request, err))
 	}
-	if err = dir.Publish(ctx, privacyRequestFile, fmt.Appendf(nil, "%d\n%s\n", seq, request)); err != nil {
-		return ports.PrivacyState{}, ClassifyRead(fmt.Errorf("publish the privacy request: %w", err))
+	if err = dir.Publish(ctx, host.request, fmt.Appendf(nil, "%d\n%s\n", seq, request)); err != nil {
+		return none, ClassifyRead(fmt.Errorf("publish the %s: %w", host.request, err))
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	for {
-		if line, ok := readGuestLine(waitCtx, dir, privacyStatusFile, privacyLineMax); ok {
-			if answer, answerSeq, ok := parsePrivacyStatus(line); ok && answerSeq == seq {
+		if line, ok := readGuestLine(waitCtx, dir, host.status, host.lineMax); ok {
+			if answer, answerSeq, ok := parse(line); ok && answerSeq == seq {
 				return answer, nil
 			}
 		}
 		if err = watch.Wait(waitCtx); err != nil {
-			return ports.PrivacyState{}, ClassifyRead(fmt.Errorf("%w: %w", errPrivacyAnswer, err))
+			return none, ClassifyRead(fmt.Errorf("%w in %s: %w", errHostAnswer, host.status, err))
 		}
 	}
 }

@@ -105,9 +105,20 @@ type SystemAlert struct {
 	Serial  uint64   `json:"serial"`
 }
 
+// FaceIDSheet is the program that draws Face ID's sheet.
+const FaceIDSheet = "com.apple.LocalAuthenticationUIService"
+
+// SystemSheet is a sheet of iOS's own above the app, drawn by a program of the runtime: what a person sees and touches, whatever the app shows.
+type SystemSheet struct {
+	Name    string `json:"name"`
+	Service string `json:"service"`
+	PID     int    `json:"-"` // the program's, whose labels nothing of the app covers
+}
+
 // LabelSummary reports visible labels and why the remaining nodes were omitted.
 type LabelSummary struct {
 	SystemAlert *SystemAlert   `json:"system_alert,omitempty"`
+	SystemSheet *SystemSheet   `json:"system_sheet,omitempty"`
 	Hidden      map[string]int `json:"nodes_hidden,omitempty"`
 	Labels      []LabelRow     `json:"labels"`
 	Examples    []HiddenNode   `json:"nodes,omitempty"`

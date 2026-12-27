@@ -164,10 +164,12 @@ static dispatch_queue_t sbs_changes_q;
 static unsigned sbs_notify_done;   /* sbs_register_pending's bits; only the request thread touches it */
 static const char *const sbs_change_names[SBS_CHANGE_NAMES_N] = {
     "com.apple.LaunchServices.applicationRegistered", "com.apple.LaunchServices.applicationUnregistered" };
+extern void linux_display_notify_client(int on) __attribute__((weak_import));   /* launcher.c: off until somebody asks */
 static uint32_t sbs_register_one(unsigned i, void *ctx) {
     (void)ctx;
     int token = 0;
     const char *why = i ? "unregistered" : "registered";
+    if (linux_display_notify_client) linux_display_notify_client(1);
     uint32_t st = notify_register_dispatch(sbs_change_names[i], &token, sbs_changes_q, ^(int t) { (void)t; sbs_apps_changed(why); });
     SBS_LOG_CAPPED(sbs_n_notify, 16u, "notify-register name=%s status=%u\n", sbs_change_names[i], st);
     return st;

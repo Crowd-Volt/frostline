@@ -130,6 +130,7 @@ REACHES = {
         "wait": "none",
     },
     "device privacy": {"change": "none", "bundle": "none", "service": "none"},
+    "device face-id": {"change": "none", "wait": "none"},
     "device location": {"change": "none", "points": "none", "speed": "none"},
     "device motion": {
         "change": "none",

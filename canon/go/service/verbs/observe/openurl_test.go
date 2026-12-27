@@ -40,6 +40,7 @@ type fakeDevice struct {
 	sceneErr     error      // SetForeground's failure, when it fails
 	pushErr      error      // Push's failure, when it fails
 	privacyErr   error      // Privacy's failure, when it fails
+	faceErr      error      // Face's failure, when it fails
 	checkErr     error      // Check's failure: the device went away during the call
 	awaitErr     error      // AwaitPresent's failure, when it fails
 	regionsErr   error      // SceneRegions' failure, when it fails
@@ -59,6 +60,8 @@ type fakeDevice struct {
 	push         ports.PushState     // the display host's answer to a push
 	privacy      ports.PrivacyState  // the display host's answer to a privacy request
 	privacies    []string            // each Privacy's action, bundle and service, in order
+	face         ports.FaceState     // the display host's answer to a Face request
+	faces        []string            // each Face request, "word how-long-for-the-sheet", in order
 	location     ports.LocationState // the display host's answer to a location request (Points -1: the request's count)
 	locations    []fakeLocation      // each Location request, in order
 	mediaSent    []string            // each AddMedia file as "EXT:bytes", in order
@@ -161,6 +164,14 @@ func (d *fakeDevice) Privacy(ctx context.Context, action, bundle, service string
 		return ports.PrivacyState{}, d.privacyErr
 	}
 	return d.privacy, nil
+}
+
+func (d *fakeDevice) Face(ctx context.Context, word string, asked, _ time.Duration) (ports.FaceState, error) {
+	d.faces = append(d.faces, word+" "+asked.String())
+	if err := ctx.Err(); err != nil {
+		return ports.FaceState{}, err
+	}
+	return d.face, d.faceErr
 }
 
 // fakeLocation is one Location request a fakeDevice took.

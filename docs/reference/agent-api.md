@@ -455,6 +455,17 @@ d.device.privacy(options: { change: PrivacyAction; bundle: string; service: Priv
 Grant, revoke or reset one privacy permission of the app that is up, as xcrun simctl privacy does: d.device.privacy({change: "grant", bundle: "org.example.app", service: "camera"}). grant answers allowed and revoke denied without a prompt; reset makes it not determined again, so the app's next request shows the prompt. "all" sets all of them. location is the place while the app is used, location-always at any time ("all" sets location alone); d.device.location says where the device is. The answer is kept on the device: a relaunch keeps it. The app reads it on its next check of that permission; a revoke does not end the app (iOS ends it), so relaunch for a cold start. These grants are a test convenience inside the device: an app in the device can change its own grants, so a test must not treat the TCC state as a security boundary. ok is the device's own report, and an app in the device can forge or change the request: a test asserts what the app then does (d.look, d.expect).
 Example: d.device.privacy({change: "grant", bundle: "com.example.myapp", service: "photos"})
 
+### `d.device.faceId`
+
+```ts
+d.device.faceId(options: { change: FaceIdAction; wait?: number }): FrostlineFaceId
+```
+
+Answer Face ID, as the Simulator's Features > Face ID menu does. On a new device nobody is enrolled and apps read biometryNotEnrolled (LAError -7), as on a new simulator: d.device.faceId("enroll") first; it stays over a relaunch. When the app asks (LAContext.evaluatePolicy), iOS's own sheet comes up over it, d.look() says so in system_sheet, and touches go to the sheet. d.device.faceId("match") shows the device the enrolled face and answers once the sheet has gone: the app gets success. d.device.faceId("no-match") shows another face: the sheet says Face Not Recognized, and d.tap("Try Face ID Again") or d.tap("Cancel") goes on (the app gets LAError -2 for Cancel). Both wait up to 10 s ({wait: seconds}) for an app to ask and fail when none does. "status" changes nothing: enrolled, and asking (the sheet is up). What follows the face is iOS's own. An iPad has Touch ID: the same words, for a fingerprint. The keychain of an iOS for the simulator gives an item with a biometry rule without a face, so test that rule on an iPhone. Code in the app can post the same faces: assert what the app then shows.
+Example: d.device.faceId("enroll")
+Example: d.device.faceId("match")
+Example: d.device.faceId("no-match", {wait: 20})
+
 ### `d.device.shake`
 
 ```ts

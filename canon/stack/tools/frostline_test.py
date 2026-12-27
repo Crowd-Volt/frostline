@@ -748,7 +748,7 @@ READS = frozenset(('look', 'uitree', 'scene', 'expect', 'wait', 'logs', 'autopsy
                    'state list', 'state save', 'frame status', 'frame stats', 'device list', 'device release', 'device ask', 'test', 'gc'))
 # and those that do only with these first words ('' = without any)
 READ_WORDS = {'device camera': ('status',), 'device motion': ('status',), 'device bluetooth': ('status',), 'device keyboard': ('list',),
-              'device conditions': ('', 'status', 'list'), 'device accessibility': ('',)}
+              'device conditions': ('', 'status', 'list'), 'device face-id': ('status',), 'device accessibility': ('',)}
 MAY_HAVE_LANDED = frozenset(('outcome-unknown', 'timeout', 'device-failed'))   # errors that do not say that nothing reached the phone
 
 

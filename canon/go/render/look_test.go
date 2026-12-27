@@ -37,6 +37,11 @@ func TestLookTextIsTheScreensRealState(t *testing.T) {
 				"system_alert":{"title":"t","message":"m","buttons":["Allow"],"serial":1},"image_b64":"AA==","image_reason":"system-alert"}`,
 			"A system alert is showing\n  Inline image available with --json\n  1,2  button  \"Allow\"\n",
 		},
+		"a sheet of iOS's own": {
+			`{"verdict":"ok","labels_total":1,"labels":[{"x":1,"y":2,"role":"text","label":"Face ID"}],"system_sheet":{"name":"Face ID","service":"s"},
+				"next":"frostline device face-id match"}`,
+			"Face ID asks, in a sheet of iOS's own above the app\n  Next:  frostline device face-id match\n  1,2  text  \"Face ID\"\n",
+		},
 		"unchanged": {
 			`{"verdict":"unchanged","labels_total":0,"labels":[]}`,
 			"Screen: 0 labels, unchanged since the last look\n",

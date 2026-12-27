@@ -48,6 +48,7 @@ static mach_port_t sa_port;
 static CALayer *sa_overlay;            /* persistent container, composed last in every root */
 static CALayer *sa_alert_root, *sa_banner_root;   /* lab 2 C51: alert and notification banner share the overlay */
 static _Atomic int sa_banner_visible;
+#include "system_sheet.h"   /* iOS's own sheets (Face ID) above the app, in the same overlay */
 static CGRect sa_banner_frame;
 static unsigned sa_banner_serial;
 static void (^sa_banner_tap)(void);
@@ -81,6 +82,7 @@ __attribute__((visibility("default"))) CALayer *cv_system_overlay_layer(void) {
         sa_overlay = [CALayer layer];
         sa_overlay.frame = CGRectMake(0, 0, FL_SCREEN_PT_W, FL_SCREEN_PT_H);
         sa_overlay.hidden = YES; sa_overlay.zPosition = 0; sa_overlay.name = @"frostline-system-overlay";
+        sa_sheet_root = [CALayer layer]; sa_sheet_root.frame = sa_overlay.bounds; [sa_overlay addSublayer:sa_sheet_root];   /* system_sheet.h */
         sa_banner_root = [CALayer layer]; sa_banner_root.frame = sa_overlay.bounds; [sa_overlay addSublayer:sa_banner_root];
         sa_alert_root = [CALayer layer]; sa_alert_root.frame = sa_overlay.bounds; [sa_overlay addSublayer:sa_alert_root];
         [CATransaction commit];
@@ -335,18 +337,25 @@ static void sa_draw(void) {
 
 /* lab 2 t120: while an alert is up the frontmost app's scene is deactivated (systemModalAlert, 12), as SpringBoard does
  * (display.c linux_display_scene_deactivation -> host_scene.m). Off: LINUX_DISPLAY_ALERT_DEACTIVATE=0. */
-static void sa_scene_deactivation(int on) {
+static void sa_scene_deactivation_for(int reason, int on) {
     static int enabled = -1;
     if (enabled < 0) { const char *v = getenv("LINUX_DISPLAY_ALERT_DEACTIVATE"); enabled = !(v && !strcmp(v, "0")); }
     if (!enabled) return;
     int (*fn)(unsigned long long, int, const char *) = (int (*)(unsigned long long, int, const char *))dlsym(RTLD_DEFAULT, "linux_display_scene_deactivation");
-    int e = fn ? fn(1ull << 12, on, on ? "system-alert" : "system-alert-gone") : ENOSYS;
+    int e = fn ? fn(1ull << reason, on, on ? "system-alert" : "system-alert-gone") : ENOSYS;
     SA_LOG("scene-deactivation on=%d errno=%d\n", on, e);
+}
+static void sa_scene_deactivation(int on) { sa_scene_deactivation_for(12, on); }
+/* the overlay is composed only while something is in it: a banner, an alert or one of iOS's sheets */
+static void sa_overlay_show(void) {
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    sa_overlay.hidden = !atomic_load(&sa_banner_visible) && !atomic_load(&sa_visible) && !sa_sheet_root.sublayers.count;
+    [CATransaction commit]; [CATransaction flush];
 }
 static void sa_hide(void) {
     sa_scene_deactivation(0);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    sa_alert_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_banner_visible);
+    sa_alert_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_banner_visible) && !sa_sheet_root.sublayers.count;
     [CATransaction commit];
     [CATransaction flush];
 }
@@ -593,7 +602,7 @@ static void sa_banner_hide(unsigned serial, const char *why) {
     if (!atomic_exchange(&sa_banner_visible, 0)) { pthread_mutex_unlock(&sa_lock); return; }
     sa_banner_tap = nil;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    sa_banner_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_visible);
+    sa_banner_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_visible) && !sa_sheet_root.sublayers.count;
     [CATransaction commit]; [CATransaction flush];
     SA_LOG("banner-hide serial=%u why=%s\n", sa_banner_serial, why);
     sa_banner_state(why, nil);

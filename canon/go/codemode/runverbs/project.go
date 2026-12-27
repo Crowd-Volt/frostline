@@ -23,7 +23,7 @@ live running launch_failure remaining_s ready_by app_alive supervisor_alive runt
 shutdown_resources generation relaunch_s boot phases ui format out files frames summary processes role threads
 pid pids stats fps cpu memory rss elapsed_s wall_ms render_ms w h scale native orientation interface followed
 appearance applied_scenes settled changed effect effect_observed steps results supported present_ns
-labels labels_total rows rows_total nodes tree screen diff baseline verdict blank_pct dominant_colour
+labels labels_total system_sheet rows rows_total nodes tree screen diff baseline verdict blank_pct dominant_colour
 hits found matches label x y c confidence text language logs lines cursor source size bytes status
 run runs disk reclaimable planned before after limits down detail checks next ports forwards address host port
 forward_down id reach target_health target_checked_at localhost_mapped localhost_why ended ended_at
@@ -188,7 +188,8 @@ var verbReplyFields = map[string]map[string]string{ //nolint:gochecknoglobals //
 		"points": "the script's own waypoints", "metres": "number"},
 	"device-privacy": {"change": "the script's own change word", "bundle": "the script's own bundle id",
 		"services": "the script's own service names"},
-	"device-shake": {"shaken": "bool", "route": "guest route string, at most 64 runes"},
+	"device-face-id": {"change": "the script's own change word", "enrolled": "bool", "asking": "bool"},
+	"device-shake":   {"shaken": "bool", "route": "guest route string, at most 64 runes"},
 	"device-motion": {"change": "the script's own change word", "mode": "fixed word: set or rest", "attitude": "the script's own angles",
 		"acceleration": "three finite numbers from the guest", "sensors": "four known sensor names, each three integer counts from the guest"},
 	"device-camera": {"change": "the script's own change word", "mode": "fixed word: on or off", "picture": "two positive integers from the guest",

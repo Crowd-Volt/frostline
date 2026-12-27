@@ -157,6 +157,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if shown := len(labels.Labels); shown < labels.LabelCount {
 		out.LabelsNote = fmt.Sprintf("%d of %d labels shown. Pass --all-labels to see all.", shown, labels.LabelCount)
 	}
+	out.Said = observeverbs.AnswerSheet(labels.SystemSheet, c.Device)
 	if note := observe.NoiseNote(labels.Hidden); note != "" {
 		out.LabelsNote = strings.TrimSpace(out.LabelsNote + " " + note)
 	}

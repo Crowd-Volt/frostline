@@ -17,7 +17,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 `frostline up APP --requires keychain,maps` refuses to launch, with the same reasons, when its launch lacks one (a
 `--variant` such as `noliveact` switches its capability off, also one the app's saved recipe replays). The names:
 
-- supported: audio, background-transfers, bluetooth-le (`frostline device bluetooth set` gives apps virtual peripherals to scan, connect and read), calendar, camera (`frostline device camera set` shows apps a picture, a QR code or a test pattern), contacts, contacts-seeding, deep-links, files, files-recents, health, keyboard,
+- supported: audio, background-transfers, biometrics (Face ID: `frostline device face-id enroll`, then `frostline device face-id match` or `no-match` when the app asks), bluetooth-le (`frostline device bluetooth set` gives apps virtual peripherals to scan, connect and read), calendar, camera (`frostline device camera set` shows apps a picture, a QR code or a test pattern), contacts, contacts-seeding, deep-links, files, files-recents, health, keyboard,
   keyboard-extensions, keychain, live-activities, local-notifications, location, maps,
   metal-runtime-shaders (needs `clang-19` and `llvm-19` on the box), motion (`frostline device motion set` moves the device), pasteboard, photo-library, photo-seeding,
   privacy-prompts, safari-view, secure-enclave, share-sheet, spoken-text, thumbnails, webkit, xctest (needs your Xcode's XCTest files on the box)
@@ -29,7 +29,7 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
   translation,
   universal-links (an https link the app's `applinks:` entitlement claims opens in the app; no apple-app-site-association fetch),
   webgl
-- unsupported: background-tasks, biometrics
+- unsupported: background-tasks
 
 Calendar, calls, game-center, health, secure-enclave, sign-in, storekit and translation are answered by iOS's own services, which start when an
 app asks for them. Once an app asks StoreKit or Game Center, iOS's store services connect to Apple by themselves, to its usage reporting

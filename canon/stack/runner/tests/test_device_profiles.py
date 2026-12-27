@@ -185,13 +185,13 @@ class PhonesStayAsTheyWere(unittest.TestCase):
     RECORD = {'capabilities': {'ScreenDimensionsCapability': {'main-screen-width': 402, 'main-screen-height': 874, 'main-screen-scale': 1,
                                                         'main-screen-pitch': 153},
                               'ArtworkTraits': {'ArtworkDeviceIdiom': 'phone', 'ArtworkDeviceSubType': 2622}, 'telephony': True, 'idiom': 'phone'}}
-    BEFORE = {'iphone-16-plus': 'b45d88d32e6fb553',
-              'iphone-16': '0b0051103e36b078',
-              'iphone-17-pro-max': '9492e08ebeb33a0b',
-              'iphone-17': '0d106079658020cf',
-              'iphone-air': '143cda59328e2b4d',
-              'iphone-duo-closed': 'ac021ad1b3fc09e3',
-              'iphone-duo': '61f80f715ac5cbfe'}
+    BEFORE = {'iphone-16-plus': '19ffeabcca676f95',
+              'iphone-16': 'f326dd9a90274b62',
+              'iphone-17-pro-max': '434d98b7b9738da9',
+              'iphone-17': '016f95dbe65c645a',
+              'iphone-air': '071f71ee29a29372',
+              'iphone-duo-closed': '8ba92a5c63fe783f',
+              'iphone-duo': '3c42b7dcc80cb39b'}
 
     def test_not_a_byte_of_an_iphone_changes(self):
         now = {}
@@ -253,8 +253,19 @@ class Capabilities(unittest.TestCase):
         out = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-17.json'))
         want = copy.deepcopy(BASE17)
         del want['capabilities']['MainScreenClass']
+        want['capabilities'].update({'pearl-id': True, 'touch-id': False})   # the sensor, below
         self.assertEqual(out, want)
         self.assertIn('MainScreenClass', BASE17['capabilities'])   # the base is not changed
+
+    def test_the_sensor_is_the_phones_own(self):
+        """A phone without a home button has Face ID, one with it Touch ID: LAContext.biometryType reads these two."""
+        for name in ('iphone-17', 'iphone-16'):
+            has = dp.capabilities(copy.deepcopy(BASE17), dp.load(DEVICES / (name + '.json')))['capabilities']
+            self.assertEqual((has['pearl-id'], has['touch-id']), (True, False), name)
+        old = copy.deepcopy(dp.load(DEVICES / 'iphone-17.json'))
+        old['identity']['home_button_type'] = 0
+        has = dp.capabilities(copy.deepcopy(BASE17), old)['capabilities']
+        self.assertEqual((has['pearl-id'], has['touch-id']), (False, True))
 
     def test_other_size_takes_every_per_size_answer(self):
         c = dp.capabilities(BASE17, dp.load(DEVICES / 'iphone-air.json'))['capabilities']

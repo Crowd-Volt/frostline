@@ -2877,6 +2877,7 @@ static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t 
  * norbstub variant (no runningboard_stub.m) failed to link DisplayHost ("_cv_runningboard_set_foreground" undefined; MEASURED
  * pr-gate #217). Same behaviour when the stub is linked (it exports the symbol). */
 typedef int (*cv_rb_set_foreground_fn)(long,int);
+extern void cv_system_sheet_leave(void) __attribute__((weak));   /* system_sheet.h */
 __attribute__((visibility("default"))) int linux_display_host_home(int foreground,const char *why) {
  long child=atomic_load(&scene_foreground_pid);if(!child)child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
  int se=ENOSYS,re=ENOSYS;
@@ -2887,6 +2888,7 @@ __attribute__((visibility("default"))) int linux_display_host_home(int foregroun
  se=front?cv_provider_bridge_set_foreground(front,foreground,why):EAGAIN;
 #endif
  if(cv_runningboard_set_foreground&&child>0)re=cv_runningboard_set_foreground(child,foreground);
+ if(!foreground&&!se&&cv_system_sheet_leave)cv_system_sheet_leave();   /* after the app: it goes to the background, not back to active first */
  fprintf(stderr,"linux-display host-home foreground=%d why=%s child=%ld scene=%d runningboard=%d\n",foreground,why?why:"",child,se,re);
  return se;
 }
@@ -2901,6 +2903,16 @@ __attribute__((visibility("default"))) int linux_display_scene_deactivation(unsi
  (void)mask;(void)on;(void)why;
 #endif
  return se;
+}
+/* system_sheet.h: what the app in front was granted (safe area, corners, light or dark, orientation) */
+__attribute__((visibility("default"))) void *linux_display_scene_settings_copy(void) {
+#ifdef ARM_FRONTBOARD_PROVIDER
+ void *front=atomic_load(&scene_foreground_owner);
+ if(!front)front=frontboard_provider_owner;
+ return front?cv_provider_bridge_copy_scene_settings(front):NULL;
+#else
+ return NULL;
+#endif
 }
 typedef struct __IOHIDEvent *CVHostEventRef;
 extern uint32_t IOHIDEventGetType(CVHostEventRef);
@@ -3044,6 +3056,11 @@ static mach_port_t vs_hid_port_for(const audit_token_t *audit) {
  pthread_mutex_unlock(&vs_hid_lock);
  return port;
 }
+/* system_sheet.h: a sheet of the system takes the keys while it is up, and gives them back (pid 0: the app) */
+__attribute__((visibility("default"))) void linux_display_keyboard_focus(long pid,uint32_t context) {
+ atomic_store(&vs_hid_focus_context,context);atomic_store(&vs_hid_focus_pid,pid);
+}
+extern int cv_system_sheet_target(long *,uint32_t *) __attribute__((weak));
 #ifdef ARM_IOHID_TRANSPORT_PUBLISH
 static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,struct cv_iohid_route *out) {
  if(!atomic_load(&vs_hid_live))return ENOENT;   /* the single-app path: no hit test */
@@ -3056,6 +3073,9 @@ static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,stru
   int hpid=0;int e=hit?hit(x,y,&context,&hpid):ENOSYS;
   fprintf(stderr,"linux-display iohid-hit x=%.1f y=%.1f rc=%d context=%u pid=%d app_context=%u\n",x,y,e,context,hpid,app_context);
   pid=hpid;why="hit-test";
+  /* a sheet of the system is modal: a touch beside its windows' content goes to it too, never to the app below */
+  { long sheet=0;uint32_t top=0;
+    if(cv_system_sheet_target&&cv_system_sheet_target(&sheet,&top)&&(e||pid!=sheet)){ pid=sheet;context=top;e=0;why="system-sheet"; } }
   int vs=0;
   if(!e&&pid>0){ pthread_mutex_lock(&vs_hid_lock);for(int k=0;k<VS_HID_MAX;k++)vs|=vs_hid[k].t&&vs_hid[k].pid==pid;pthread_mutex_unlock(&vs_hid_lock); }
   /* A custom keyboard's keys and globe are touches in its own process, but the field they type into keeps key focus, as on iOS
