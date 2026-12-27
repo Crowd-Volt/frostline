@@ -6,6 +6,8 @@
   {"classes": ["RCTSurfaceHostingProxyRootView", "RCTRootView", "RCTBridge", "RCTHost", "RCTRootViewFactory"],
    "content": "RCTContentDidAppearNotification",
    "loaded": "RCTJavaScriptDidLoadNotification",
+   "given": {"args": ["--initialUrl", "-RCT_jsLocation"],
+             "again": {"class": "EXDevLauncherController", "default": "expo.devlauncher.recentlyopenedapps"}},
    "ready_hold": {"milestone": "content-did-appear"}}
  ]
 }

@@ -12,6 +12,9 @@ but no stack's names. A shipped extension names them in `libexec/frostline/<name
      "deferred_content": [{"classes": ["RootView"],            # an app that registers one of these classes ...
                            "content": "ContentDidAppear",      # ... is ui-ready after this notification (and content)
                            "loaded": "ScriptDidLoad",         # optional: a milestone only
+                           # optional: how such an app is told which content to fetch. It shows a screen of its own while it
+                           # asks for it: started with one of these arguments, or it holds this class and this user default
+                           "given": {"args": ["--url"], "again": {"class": "Launcher", "default": "launcher.last"}},
                            "ready_hold": {"milestone": "content-did-appear", "quiet_s": 2, "cap_s": 30}}]}
 
 Only files the kit installed are read (installed: owned by root, not writable by group or others; never through a symlink).
@@ -29,6 +32,8 @@ from pathlib import Path
 MAX_BYTES = 64 * 1024
 HOLD_QUIET_S, HOLD_CAP_S, HOLD_MAX_S = 2.0, 30.0, 120.0
 MILESTONE_RX = re.compile(r"[a-z][a-z0-9-]{0,63}")
+ARG_RX = re.compile(r"--?[A-Za-z][A-Za-z0-9_-]{0,63}")
+DEFAULT_RX = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,127}")
 NAME_RX = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.]{0,127}$")
 LIST_KEYS = ("controlled_field_class_prefixes", "alert_classes", "app_log_prefixes")
 KIT_ROOT = Path(__file__).resolve().parents[2]
@@ -71,6 +76,26 @@ def _names(value: object) -> list[str]:
     return list(value)
 
 
+def _given(value: object) -> tuple[list[str], str]:
+    """(launch arguments, `Class=default` or nothing)"""
+    if not isinstance(value, dict):
+        raise ValueError
+    args, again = value.get("args", []), value.get("again")
+    if not isinstance(args, list) or not all(
+        isinstance(a, str) and ARG_RX.fullmatch(a) for a in args
+    ):
+        raise ValueError
+    said = ""
+    if again is not None:
+        if not isinstance(again, dict):
+            raise ValueError
+        default = again.get("default")
+        if not isinstance(default, str) or not DEFAULT_RX.fullmatch(default):
+            raise ValueError
+        said = f"{_names([again.get('class')])[0]}={default}"
+    return list(args), said
+
+
 def _valid(doc: dict) -> dict:
     out: dict = {key: _names(doc.get(key, [])) for key in LIST_KEYS}
     deferred = []
@@ -83,6 +108,8 @@ def _valid(doc: dict) -> dict:
         }
         if entry.get("loaded") is not None:
             item["loaded"] = _names([entry["loaded"]])[0]
+        if entry.get("given") is not None:
+            item["given"] = _given(entry["given"])
         if (hold := entry.get("ready_hold")) is not None:
             if not isinstance(hold, dict):
                 raise ValueError
@@ -142,9 +169,20 @@ def load(root: Path = KIT_ROOT) -> dict:
 
 
 def deferred_content_env(markers: dict) -> str:
-    """the observer's FROSTLINE_DEFERRED_CONTENT: one `Class,Class;ContentNotification;LoadedNotification` group per entry,
-    groups joined by `|`"""
-    return "|".join(
-        f"{','.join(e['classes'])};{e['content']};{e.get('loaded', '')}"
-        for e in markers.get("deferred_content", [])
-    )
+    """the observer's FROSTLINE_DEFERRED_CONTENT: one `Class,Class;ContentNotification;LoadedNotification;--arg,--arg;Class=default`
+    group per entry, groups joined by `|`"""
+    out = []
+    for e in markers.get("deferred_content", []):
+        args, again = e.get("given") or ([], "")
+        out.append(
+            ";".join(
+                (
+                    ",".join(e["classes"]),
+                    e["content"],
+                    e.get("loaded", ""),
+                    ",".join(args),
+                    again,
+                )
+            ).rstrip(";")
+        )
+    return "|".join(out)
