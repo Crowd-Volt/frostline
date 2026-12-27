@@ -27,8 +27,9 @@ Any Xcode from 26.6 on works:
   `usr/lib` dylibs; not headers, docs or x86_64 interfaces) and makes their receipt on this machine ("derived" form).
   `machine.json` records `derived.additions-xct.xctest = {form, version, build, files}`.
 - An older Xcode is refused with its version named. `FROSTLINE_XCT_DERIVED=0` turns the derived form off (26.6 only).
-- Running the installer again without `--xctest-platform` (an update) keeps a "derived" form; passing a different
-  platform replaces it.
+- Running the installer again without `--xctest-platform` (an update) keeps the files of your Xcode in a "derived" form and
+  renews Frostline's own files beside them, so a test draws with the same libraries as `frostline up`; passing a
+  different platform replaces your Xcode's files.
 
 Bundles built against the 27.2 SDK (deployment target up to iOS 26.5) run on the 26.5 runtime. A bundle whose deployment
 target is iOS 27 cannot run on this runtime at all (dyld refuses it).

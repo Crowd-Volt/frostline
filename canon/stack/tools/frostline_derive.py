@@ -229,14 +229,15 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
     if 'root_mode' in layout:
         os.chmod(tmp, layout['root_mode'])
         os.utime(tmp, ns=(layout['root_t_ns'], layout['root_t_ns']))
-    if dest.exists():
-        old = dest.with_name('.%s.old.%d' % (dest.name, os.getpid()))
+    old = dest.with_name('.%s.old.%d' % (dest.name, os.getpid())) if dest.exists() else None
+    if old:
         os.rename(dest, old)
+    os.rename(tmp, dest)   # at once: a stop while the old tree is deleted must not leave the place empty
+    if old:
         for q in [old, *old.rglob('*')]:
             if q.is_dir() and not q.is_symlink():
                 os.chmod(q, 0o700)
         shutil.rmtree(old)
-    os.rename(tmp, dest)
     say(stage='derive', tree=name, files=n, entries=len(layout['entries']))
     return True
 
@@ -331,6 +332,41 @@ def derived_xct_layout(layout, plat_root, version, build):
     kit_entry = next(e for e in layout['entries'] if (e.get('p') or e['path']) == 'receipt.json')
     entries.insert(0, dict(kit_entry, h=rd, s=len(text.encode()), src='xcode'))
     return dict(layout, entries=entries, receipt_sha256=rd), srcs, rp
+
+
+def derive_xct(layout: dict, dest: Path, platform: Path | str, version: str, build: str, layer_root: Path, have: dict | None = None) -> dict:
+    """the tree DEST for test runs: this kit's own files and the XCTest files under PLATFORM, from Xcode VERSION (BUILD), put in place whole.
+    -> its row for machine.json; HAVE, the row of the tree that is there, when that is the same already"""
+    dlayout, srcs, rp = derived_xct_layout(layout, platform, version, build)
+    try:
+        if have and dlayout['receipt_sha256'] == have.get('receipt_sha256') == sha(dest / 'receipt.json'):
+            return have
+        build_tree('additions-xct', dlayout, dest, layer_root, srcs)   # beside DEST first, so its files may come from there
+    finally:
+        with contextlib.suppress(OSError):
+            rp.unlink()
+    receipt = sha(dest / 'receipt.json')
+    assert receipt == dlayout['receipt_sha256'], 'additions-xct receipt differs from the one derived'
+    return {'path': str(dest), 'receipt_sha256': receipt,
+            'xctest': {'form': 'derived', 'version': version, 'build': build,
+                       'files': sum(1 for e in dlayout['entries'] if (e.get('p') or '').startswith('resources/Developer/'))}}
+
+
+def renewed_xct(layout: dict, dest: Path, was: dict, layer_root: Path) -> dict | None:
+    """an update has no Xcode at hand: the XCTest files stay as the tree DEST has them (WAS: its row in machine.json), each with the sum its
+    receipt names, and this kit's own files take the place of the older kit's. The whole tree used to stay, so a UI test went on with the
+    drawing libraries of the kit that first saw the Xcode, while `up` had the new ones. -> the row, or None when the tree is not that one"""
+    row, whole = None, False
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        row = was if sha(dest / 'receipt.json') == was.get('receipt_sha256') else None
+        files = [r for r in json.loads((dest / 'receipt.json').read_text())['resources'] if r['relative'].startswith('Developer/')]
+        whole = bool(files) and all(sha(dest / 'resources' / r['relative']) == r['sha256'] for r in files)
+    if whole:   # also behind an update that ended between the tree and its row
+        try:
+            return derive_xct(layout, dest, dest / 'resources/Developer', was['xctest'].get('version'), was['xctest'].get('build'), layer_root, row)
+        except (SystemExit, OSError) as e:
+            say(stage='derive', tree='additions-xct', kept=f'as an earlier kit made it: {str(e)[:300]}')
+    return row
 
 
 # lab 4 L4-0189 (dogfood 4.34 #4): what --xctest-platform may name, and where the platform's Developer folder is inside each
@@ -548,23 +584,13 @@ def main():
             continue   # an opt-in runtime's spec names the trees it has
         layout = own.get(name) or kit_json(f'{SPEC}/{name}/layout.json')
         dest = out / name
-        if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
+        if name == 'additions-xct' and xct_form is None:   # lab 3 v58: the person gave their Xcode to an earlier derive
             od = (prior.get('derived') or {}).get(name) or {}   # FU-5: this runtime's own earlier tree
-            if od.get('xctest', {}).get('form') == 'derived' and dest.is_dir() and (dest / 'receipt.json').is_file() \
-                    and sha(dest / 'receipt.json') == od.get('receipt_sha256'):
-                derived[name] = od
+            if od.get('xctest', {}).get('form') == 'derived' and (row := renewed_xct(layout, dest, od, root)):
+                derived[name] = row
                 continue
         if name == 'additions-xct' and xct_form == 'derived':
-            dlayout, srcs, rp = derived_xct_layout(layout, xcode['_root'], version, build)
-            try:
-                build_tree(name, dlayout, dest, root, srcs)
-            finally:
-                with contextlib.suppress(OSError):
-                    rp.unlink()
-            derived[name] = {'path': str(dest), 'receipt_sha256': sha(dest / 'receipt.json'),
-                             'xctest': {'form': 'derived', 'version': version, 'build': build,
-                                        'files': sum(1 for e in dlayout['entries'] if (e.get('p') or '').startswith('resources/Developer/'))}}
-            assert derived[name]['receipt_sha256'] == dlayout['receipt_sha256'], name + ' receipt differs from the one derived'
+            derived[name] = derive_xct(layout, dest, xcode['_root'], version, build, root)
             continue
         if not a.force and dest.is_dir() and (dest / 'receipt.json').is_file() and sha(dest / 'receipt.json') == layout['receipt_sha256']:
             derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **pinned.get(name, {}))
