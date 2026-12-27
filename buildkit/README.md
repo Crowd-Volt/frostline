@@ -100,6 +100,8 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 The errors come first. Below them `flb` says what to do next, where the project or the log shows it: a file that the project leaves out and which of its pages
 speaks of it, a library that has no part for the simulator, a program that this machine lacks. Where it knows nothing, it adds nothing.
 
+- A file with very large tables in it can need more memory than the machine has. `--jobs 1` lets one compiler run at a time.
+
 ## How it works
 
 `flb` finds the app target and gives the project to [swift-build](https://github.com/swiftlang/swift-build), the open engine that Xcode builds with. The

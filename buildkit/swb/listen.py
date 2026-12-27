@@ -11,12 +11,12 @@ ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS
 
 
 class Fail(Exception):
-    said, log = '', None                        # of a build that stopped: its errors as a person read them, and the file with all it said
+    said, log, memory = '', None, False         # of a build that stopped: its errors as a person read them, the file with all it said, whether memory ran out
 
     def more(self, text):
         """The same failure with TEXT below it"""
         new = Fail('%s\n%s' % (self, text))
-        new.said, new.log = self.said, self.log
+        new.said, new.log, new.memory = self.said, self.log, self.memory
         return new
 
 
@@ -127,9 +127,25 @@ class Listener:
         return True, 'error: ' + NOT_YET.search(said)[1] + (' (%s)' % self.name(step) if step in self.names else '')
 
 
+def ended_for_memory(proc='/proc', groups='/sys/fs/cgroup'):
+    """How many programs Linux has ended because there was no memory left: of the control group that this build runs in, or of the nearest one above it where Linux counts them.
+    The number of the whole machine has those of other people and containers in it, so it is taken only where there is no other."""
+    try:
+        own = Path(re.search(r'^0::(/.*)$', Path(proc, 'self/cgroup').read_text(), re.M)[1])
+        counts = [Path(groups + str(one), 'memory.events') for one in (own, *own.parents)]
+    except (OSError, TypeError):
+        counts = []
+    for one in [*counts, Path(proc, 'vmstat')]:
+        try:
+            return int(re.search(r'^oom_kill (\d+)$', one.read_text(), re.M)[1])
+        except (OSError, TypeError):
+            pass
+    return 0
+
+
 def run(command, log, env=None):
     """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; those about what a .dSYM leaves out are only counted. Raises when it fails."""
-    listener, shown, errors, left_out, last = Listener(), {}, 0, 0, []
+    listener, shown, errors, left_out, last, ended = Listener(), {}, 0, 0, [], ended_for_memory()
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
                              errors='replace', start_new_session=True)
     try:
@@ -159,5 +175,5 @@ def run(command, log, env=None):
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)
         failure = Fail('the build failed. %sAll it said: %s' % (ELSEWHERE + ' ' if listener.missing else '', log))
-        failure.said, failure.log = '\n'.join([text for text, error in shown.items() if error] or last), Path(log)
+        failure.said, failure.log, failure.memory = '\n'.join([text for text, error in shown.items() if error] or last), Path(log), ended_for_memory() > ended
         raise failure
