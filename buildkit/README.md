@@ -8,6 +8,9 @@ flb run Hello          # build it and show it on a phone; run it again after eac
 flb build MyApp        # an Xcode project of yours; the last line is the path of the .app
 ```
 
+`flb run` gives Frostline a copy of the app under the project's name with eight letters and digits after it, so that two projects whose apps have the same file
+name do not take each other's place. `frostline app list` shows them, and `frostline app remove NAME` takes one away.
+
 This is the first part of a larger set of tools, and it is alpha software. It builds plain Swift and Xcode projects. What it cannot build yet stands
 [below](#what-works-and-what-does-not-yet).
 

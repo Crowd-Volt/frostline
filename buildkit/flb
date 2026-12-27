@@ -399,19 +399,28 @@ def frostline(device, *words, minutes=10):
     return {'ok': False, 'message': 'exit status %d' % done.returncode}
 
 
-def show(app, device):
-    """Start APP on DEVICE, or put it into the phone that flb started there before. Another person's phone is left alone."""
+def add(app, name, device):
+    """Give Frostline a copy of APP under NAME, which stands for the project. Without one it would take the name of the file, and two projects can have an App.app."""
+    answer = frostline(device, 'app', 'add', app, '--name', name, '--no-warm')
+    if not answer.get('ok'):
+        raise Fail('`frostline app add` failed: %s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else ''))
+
+
+def show(app, name, device):
+    """Start APP on DEVICE under NAME (add), or put it into the phone that flb started there before. Another person's phone is left alone."""
     record = cache() / 'phones' / (re.sub(r'\W', '-', device) + '.json')
     mine, now = (read_json(record) or {}).get('session'), frostline(device, 'status')
-    if now.get('state') in ('ready', 'relaunching') and now.get('session'):
-        if now['session'] != mine:
-            raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
-        answer = frostline(device, 'relaunch', '--app', app, '--until', 'ready')
+    up = now.get('state') in ('ready', 'relaunching') and now.get('session')
+    if up and now['session'] != mine:
+        raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
+    add(app, name, device)
+    if up:
+        answer = frostline(device, 'relaunch', '--app', name, '--until', 'ready')      # by its name: a path would make an entry of the file's name
         if answer.get('ok'):
             return 'updated'
         say('the running phone did not take the new build (%s); starting it again' % (answer.get('message') or answer.get('error')))
         frostline(device, 'down')
-    answer = frostline(device, 'up', '--dev', '--minutes', MINUTES, '--app', app)
+    answer = frostline(device, 'up', name, '--dev', '--minutes', MINUTES)
     if answer.get('ok') or answer.get('error') == 'launch-failed':                  # an app that ended at its start leaves its phone on
         record.parent.mkdir(exist_ok=True)
         record.write_text(json.dumps({'session': answer.get('session')}))
@@ -425,21 +434,23 @@ def build(options):
     began = time.monotonic()
     if not BKIT.is_file():
         raise Fail('there is no kit in %s; run toolchain/setup.sh first, or set BKIT_PREFIX' % KIT)
-    app = Project(options.path, options).build()
+    project = Project(options.path, options)
+    app = project.build()
     readable(app)
-    return app, time.monotonic() - began
+    return project, app, time.monotonic() - began
 
 
 def command_build(options):
-    app, seconds = build(options)
+    _, app, seconds = build(options)
     say('built in %.1f s. Start it: frostline up APP, or let flb do both: flb run' % seconds)
     print(app)
 
 
 def command_run(options):
-    app, seconds = build(options)
+    project, app, seconds = build(options)
     began = time.monotonic()
-    how = show(app, options.device)
+    name = re.sub(r'[^\w.-]', '-', '-'.join(filter(None, (project.work.name, options.target))), flags=re.ASCII).lstrip('.-_')   # an entry of its own in Frostline's list for each project
+    how = show(app, name, options.device)
     say('built in %.1f s, %s on the phone %s in %.1f s' % (seconds, how, options.device, time.monotonic() - began))
     say('look: frostline --device %s look --out screen.png    end it: frostline --device %s down' % (options.device, options.device))
     print(app)

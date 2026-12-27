@@ -4,6 +4,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import sys
 import tempfile
 from argparse import Namespace
@@ -326,50 +327,71 @@ print(json.dumps(answer))
         self.addCleanup(environment.stop)
 
     def did(self):
-        return [words[2] for words in self.said(self.phone)]
+        return [words[2] for words in self.said(self.phone) if words[2] != 'app']
 
     def test_the_first_time_and_after_an_edit(self):
-        self.assertEqual(flb.show('/a.app', 'flb'), 'started')
-        self.assertEqual(flb.show('/a.app', 'flb'), 'updated')
+        self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'started')
+        self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'updated')
         self.assertEqual(self.did(), ['status', 'up', 'status', 'relaunch'])
-        self.assertEqual(self.said(self.phone)[1], ['--device', 'flb', 'up', '--dev', '--minutes', '60', '--app', '/a.app', '--json'])
+        added = ['--device', 'flb', 'app', 'add', '/a.app', '--name', 'a-1', '--no-warm', '--json']
+        self.assertEqual(self.said(self.phone)[1:3], [added, ['--device', 'flb', 'up', 'a-1', '--dev', '--minutes', '60', '--json']])
+        self.assertEqual(self.said(self.phone)[4:], [added, ['--device', 'flb', 'relaunch', '--app', 'a-1', '--until', 'ready', '--json']])
 
     def test_a_phone_of_somebody_else_is_left_alone(self):
         self.file('state.json', json.dumps({'state': 'ready', 'session': 'theirs'}))
         with self.assertRaisesRegex(flb.Fail, 'flb did not start it'):
-            flb.show('/a.app', 'flb')
+            flb.show('/a.app', 'a-1', 'flb')
         self.assertEqual(self.did(), ['status'])
 
     def test_a_phone_that_does_not_take_the_app(self):
-        flb.show('/a.app', 'flb')
+        flb.show('/a.app', 'a-1', 'flb')
         self.file('state.json', json.dumps({**json.loads((self.dir / 'state.json').read_text()), 'stuck': True}))
         with contextlib.redirect_stderr(io.StringIO()) as said:
-            self.assertEqual(flb.show('/a.app', 'flb'), 'started')
+            self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'started')
         self.assertIn('it did not answer', said.getvalue())
         self.assertEqual(self.did()[2:], ['status', 'relaunch', 'down', 'up'])
 
+    def test_two_projects_whose_apps_have_one_file_name(self):
+        for one in ('one/App', 'two/.App'):                                 # an entry may not begin with a dot
+            self.file(one + '.xcodeproj/x')
+        with unittest.mock.patch.object(flb.Project, 'build', lambda project: '/%s/App.app' % project.root.parent.name), unittest.mock.patch.object(flb, 'BKIT', ROOT / 'flb'), \
+             unittest.mock.patch.object(flb, 'readable'), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            for folder, target in (('one', None), ('two', None), ('one', 'Other App')):
+                self.file('state.json', '{"state": "stopped"}')
+                flb.command_run(Namespace(path=str(self.dir / folder), config=None, ios=None, target=target, jobs=0, device='flb'))
+        added = [words[4:7] for words in self.said(self.phone) if words[2] == 'app']
+        self.assertEqual([words[0] for words in added], ['/one/App.app', '/two/App.app', '/one/App.app'])
+        self.assertEqual([words[2] for words in added if not re.fullmatch(r'[A-Za-z0-9][\w.-]*', words[2], re.ASCII)], [])
+        self.assertEqual(len({words[2] for words in added}), 3)
+        self.assertEqual([words[3] for words in self.said(self.phone) if words[2] == 'up'], [words[2] for words in added])
+
+    def test_an_app_that_frostline_does_not_take(self):
+        self.stand_in(self.phone, "print(json.dumps({'ok': sys.argv[3] != 'app', 'message': 'no room', 'next': 'make some'}))")
+        with self.assertRaisesRegex(flb.Fail, 'frostline app add` failed: no room\nmake some'):
+            flb.show('/a.app', 'a-1', 'flb')
+
     def test_an_app_that_ends_itself_says_why(self):
         why = "*** Terminating app due to uncaught exception 'Key', reason: 'the key is not set'"
-        self.stand_in(self.phone, 'print(json.dumps({"ok": True, "state": "stopped"} if "status" in sys.argv else {"ok": True, "lines": [%r]} if "logs" in sys.argv else {"ok": False, "message": "app exited"}))' % why)
+        self.stand_in(self.phone, 'print(json.dumps({"ok": True, "state": "stopped"} if {"status", "app"} & set(sys.argv) else {"ok": True, "lines": [%r]} if "logs" in sys.argv else {"ok": False, "message": "app exited"}))' % why)
         with self.assertRaises(flb.Fail) as told:
-            flb.show('/a.app', 'flb')
+            flb.show('/a.app', 'a-1', 'flb')
         self.assertEqual(str(told.exception), 'the phone did not start: app exited\nThe app said: ' + why)
 
     def test_the_phone_of_an_app_that_ended_at_its_start(self):
         self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'launch-failed'}))
         with self.assertRaisesRegex(flb.Fail, 'it did not start'):
-            flb.show('/a.app', 'flb')
-        self.assertEqual(flb.show('/a.app', 'flb'), 'updated')      # the person has mended the app
+            flb.show('/a.app', 'a-1', 'flb')
+        self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'updated')      # the person has mended the app
 
     def test_a_phone_that_somebody_else_started_in_the_same_moment(self):
         self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'device-busy'}))
         for said in ('it did not start', 'flb did not start it'):
             with self.assertRaisesRegex(flb.Fail, said):
-                flb.show('/a.app', 'flb')
+                flb.show('/a.app', 'a-1', 'flb')
 
     def test_no_frostline(self):
         with unittest.mock.patch.dict('os.environ', {'FROSTLINE': str(self.dir / 'nobody')}), self.assertRaisesRegex(flb.Fail, 'not installed'):
-            flb.show('/a.app', 'flb')
+            flb.show('/a.app', 'a-1', 'flb')
 
 
 class Where(Case):
