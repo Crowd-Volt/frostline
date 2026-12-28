@@ -157,6 +157,9 @@ class Wiring(unittest.TestCase):
     def test_a_parked_or_ended_chain_is_not_waited_for(self):
         self.assertRegex(self.chain, r'cg_rests\(&_clock\);\n    if \(stepPark && stepDone && stepPark\(')
         self.assertIn('cg_rests(&_clock);', function(self.text, '- (void)pacingQuietRetire {'))
+        # a link that ends its chain without the next one says so, or its tick would count as one that does not end and the phone as one that stands
+        self.assertRegex(self.chain, r'if \(strong->_closed \|\| strong->_laterEnded \|\| epoch!=strong->_laterEpoch\) \{ \[strong pacingQuietRetire\]; return; \}')
+        self.assertRegex(self.chain, r'CV_LATER_SAMPLES_EXHAUSTED\(i\)\) \{\s+\[self setSamplingThrottled:NO\];\s+\[self pacingQuietRetire\];\s+return;')
 
     def test_the_thread_that_looks_hangs_on_no_dispatch_timer(self):
         run = function(self.text, 'static void *CVFramesWatchRun(')
@@ -172,6 +175,13 @@ class Wiring(unittest.TestCase):
         self.assertRegex(match, r'"display\.demand"\)\) && cvFramesFileWake\) \{\s+cvClockAskedNS=hostNowNS\(\); cvFramesFileWake\(\); return 1; \}')
         scene = match[match.index('"scene.demand")'):match.index('"device-orientation")')]
         self.assertRegex(scene, r'cvFramesFileWake\) \{ cvClockAskedNS=hostNowNS\(\); cvFramesFileWake\(\); \}\s+return 1; \}', 'a reader of the scene asks as well')
+
+    def test_one_look_takes_the_ask_and_tells_what_it_found(self):
+        self.assertLess(self.look.index('if (asked) cg_ask(w,asked);'), self.look.index('int found=cg_look(&_clock,w,now);'), 'an ask counts from the look that heard of it')
+        back = self.look[self.look.index('else if (found==CG_BACK) {'):]
+        self.assertRegex(back, r'"being held"\);\n        w->step=CG_GOES;\n    \}\n    \*stands=w->step==CG_STANDS;\n', 'a clock that goes again is no longer one that stands')
+        self.assertTrue(self.look.endswith('return found==CG_SOON || found==CG_TIMER || found==CG_LINK;\n}'), 'the thread looks again soon only when it is told to')
+        self.assertIn('stands:&stands]) next=CG_AGAIN_MS;', function(self.text, 'static int CVClockLook('))
 
     def test_what_is_done_about_a_lost_tick(self):
         self.assertRegex(self.look, r'found==CG_TIMER\) dispatch_after\(', 'only a new timer makes libdispatch look at its timers again')

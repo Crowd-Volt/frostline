@@ -80,6 +80,7 @@ func TestReadyIsSaidOnceThePhoneAnswersLookAndTap(t *testing.T) {
 		a := &answering{record: tc.record, known: tc.known, serves: tc.serves}
 		r := newWaitRig(t, tc.record, nil, nil)
 		r.h.StatusHost = fakeHost{session: func(context.Context, string) (ports.StatusSession, error) { return statusSession(t, tc.record), nil }, liveness: a.liveness}
+		r.h.DisplayHeld = func(context.Context, string) bool { return tc.code != 0 } // it draws nothing either: that nothing will answer is said at once
 		o, obj, text := r.run(t, `{"cond":["ready"]}`)
 		waited, _ := obj["waited_s"].(float64)
 		message, _ := obj["message"].(string)

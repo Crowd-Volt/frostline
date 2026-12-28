@@ -611,7 +611,7 @@ func TestDeviceListMarksALockedDevice(t *testing.T) {
 }
 
 // A device whose display stands is stalled in its `device list` row, as status says it, and not ready; a paused one, whose display stands
-// with everything else, and an ended one are never asked.
+// with everything else, an ended one and one whose app has ended are never asked.
 func TestDeviceListSaysThatADisplayStands(t *testing.T) {
 	t.Parallel()
 	rec := func(id, device, state string) string {
@@ -619,7 +619,8 @@ func TestDeviceListSaysThatADisplayStands(t *testing.T) {
 			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
 	}
 	reads := psReads(t, map[string]string{"d1": rec("s1", "d1", "ready"), "d2": rec("s2", "d2", "ready"), "d3": rec("s3", "d3", "ended"),
-		"d4": rec("s4", "d4", "ready")})
+		"d4": rec("s4", "d4", "ready"),
+		"d5": strings.Replace(rec("s5", "d5", "ready"), "{", `{"app_exit":{"pid":41,"exit_signal":"SIGTRAP"},`, 1)})
 	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
 	reads.HostCPUs = func() []int { return []int{0} }
 	reads.Paused = func(_ context.Context, device string) bool { return device == "d4" }
@@ -649,7 +650,7 @@ func TestDeviceListSaysThatADisplayStands(t *testing.T) {
 		states[d] = row["state"]
 	}
 	slices.Sort(asked)
-	if states["d1"] != "stalled" || states["d2"] != "ready" || states["d3"] != "ended" || states["d4"] != "ready" || !slices.Equal(asked, []string{"d1", "d2"}) {
+	if states["d1"] != "stalled" || states["d2"] != "ready" || states["d3"] != "ended" || states["d4"] != "ready" || states["d5"] != "app-exited" || !slices.Equal(asked, []string{"d1", "d2"}) {
 		t.Fatalf("states %v, asked %v\n%s", states, asked, buf.String())
 	}
 }

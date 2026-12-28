@@ -27,6 +27,21 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 	return handlers
 }
 
+// The core gives the lifecycle verbs what only the observation of a device knows. Without one of these a verb says less and no error:
+// `status` calls a phone ready whose display stands, or whose app has ended.
+func TestTheLifecycleVerbsAreGivenWhatIsSeenOfADevice(t *testing.T) {
+	deps := &lifecycleverbs.Deps{Reads: &lifecycleverbs.Reads{}}
+	observations(&legacyBridge{}, "", t.TempDir(), 0, deps)
+	for name, missing := range map[string]bool{
+		"Capture": deps.Reads.Capture == nil, "Locked": deps.Reads.Locked == nil,
+		"AppEnded": deps.Reads.AppEnded == nil, "DisplayHeld": deps.Reads.DisplayHeld == nil,
+	} {
+		if missing {
+			t.Errorf("%s is not given", name)
+		}
+	}
+}
+
 // registered turns handler maps into a registry for a test server. A verb declares what authz says of it: a read is read-only,
 // anything else converges. A test that cares about a declaration builds its own Native.
 func registered(tb testing.TB, handlers ...map[string]service.Handler) *service.Natives {
