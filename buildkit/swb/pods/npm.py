@@ -1,6 +1,9 @@
-"""What an Expo project's npm packages bring for a Mac, and have for Linux too."""
+"""What the npm packages of a React Native or Expo project bring for a Mac, and have for Linux too."""
 import json
+import os
+import platform
 import re
+import shutil
 from pathlib import Path
 
 PLUGIN = re.compile(r'(-load-plugin-executable(?: -Xfrontend)? )"([^"#]+)#(\w+)"')
@@ -64,6 +67,24 @@ def macro_plugins(pods, build):
         if new != text:
             file.write_text(new)
     return sorted(missing)
+
+
+def inside(config):
+    """Whether an app of the configuration CONFIG has its JavaScript inside: React Native's own rule (scripts/react-native-xcode.sh)"""
+    return 'Debug' not in config or bool(os.environ.get('FORCE_BUNDLING'))
+
+
+def ready(config):
+    """What is missing for an app with its JavaScript inside, or None. It would fail at the end of a long build."""
+    if inside(config) and platform.machine() != 'x86_64' and not os.environ.get('HERMES_CLI_PATH') and os.environ.get('USE_HERMES') not in ('0', 'false') \
+            and not any(map(shutil.which, ('qemu-x86_64-static', 'qemu-x86_64'))):
+        return 'a %s app has its JavaScript inside, compiled by a program that React Native has only for x86-64. qemu runs it here: sudo apt install qemu-user-static' % config
+    return None
+
+
+def settings():
+    """The build settings for the scripts of these projects"""
+    return ['NODE_OPTIONS=' + node_options(os.environ.get('NODE_OPTIONS')), 'HERMES_CLI_PATH=' + (os.environ.get('HERMES_CLI_PATH') or str(Path(__file__).with_name('hermesc')))]
 
 
 def node_options(given):

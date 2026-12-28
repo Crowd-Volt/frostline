@@ -6,6 +6,7 @@
 flb new Hello          # make a small SwiftUI app
 flb run Hello          # build it and show it on a phone; run it again after each edit
 flb build MyApp        # only build it; the last line is the path of the .app
+flb xcodebuild -scheme MyApp -sdk iphonesimulator build    # or keep the line that your project has for a Mac
 ```
 
 It builds Xcode projects and workspaces, with pods and packages, and apps of React Native and Expo with native code of their own. This is alpha
@@ -66,7 +67,7 @@ Give `flb` the folder that holds the project. It finds the workspace, the `.xcod
 `.swift` files as they are. It builds the app in the configuration `Debug`, or without one of that name in the one in which a scheme of the project
 starts it. With several apps in the project it stops and lists them.
 
-- `--target NAME` says which app, `--config NAME` which configuration
+- `--scheme NAME` builds by a scheme of the project, `--target NAME` one target, `--config NAME` another configuration
 - `--ios 26.5` builds an app that is made for a newer iOS than the phone has for the phone's, and changes nothing in the project. A Swift package
   names its iOS in `Package.swift`, and only there it can be changed
 - `--jobs 1` lets one compiler run at a time, for a machine with little memory
@@ -105,13 +106,14 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 
 | | |
 |---|---|
-| **Projects** | an `.xcodeproj` with its targets, groups, synchronized folders, `.xcconfig` files, frameworks, app extensions and script phases; an `.xcworkspace` with several of them; a Swift package that makes one program; a folder of `.swift` files with asset catalogs, and other files in `Resources` |
+| **Projects** | an `.xcodeproj`, also in Xcode 27's new format `project.xcproj`, with its schemes, targets, groups, synchronized folders, `.xcconfig` files, frameworks, app extensions and script phases; an `.xcworkspace` with several of them; a Swift package that makes one program; a folder of `.swift` files with asset catalogs, and other files in `Resources` |
 | **Languages** | Swift, C, Objective-C, C++ and Objective-C++, also mixed in one target; Swift that uses C++ libraries (`import CxxStdlib`) |
 | **Packages** | local ones and ones from the network, with resources, macros and build plugins |
 | **CocoaPods** | version 1.16.2 comes with the tools, and `flb` installs the pods when the Podfile changed. Pods as static libraries and as frameworks, with resource bundles, scripts and ready-made XCFrameworks that have a part for the simulator |
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
 | **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict` |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
+| **Scripts and CI** | lines of `xcodebuild` as they are, and an action for GitHub's runners: [docs/xcodebuild.md](docs/xcodebuild.md) |
 
 ## What does not work yet
 
@@ -125,7 +127,8 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
   1.14.
 - **Flutter.** `flb` says so when you give it one.
 - **Kotlin.**
-- **Projects in the new `project.xcproj` format.**
+- **Pods in a project of the new `project.xcproj` format**: CocoaPods reads only `project.pbxproj`.
+  `flb xcodebuild -project MyApp.xcodeproj -convert-project pbxproj` puts that in its place.
 - **Tests.**
 - Ready-made frameworks that are included by a name in another case.
 - A view with a `@State` that is declared inside of a `#Preview`.

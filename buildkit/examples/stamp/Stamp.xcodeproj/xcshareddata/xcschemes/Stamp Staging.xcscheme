@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme
+   LastUpgradeVersion = "2700"
+   version = "1.7">
+   <BuildAction
+      parallelizeBuildables = "NO"
+      buildImplicitDependencies = "YES">
+      <PreActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Write BuildStamp.swift"
+               scriptText = "mkdir -p &quot;$SRCROOT/Generated&quot;&#10;cat &gt; &quot;$SRCROOT/Generated/BuildStamp.swift&quot; &lt;&lt;END&#10;// written before each build by the scheme $SCHEME_NAME&#10;enum BuildStamp {&#10;    static let text = &quot;$PRODUCT_NAME $MARKETING_VERSION, $CONFIGURATION&quot;&#10;}&#10;END&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "86CFD08235A9E5C41A1DD2FE"
+                     BuildableName = "Stamp.app"
+                     BlueprintName = "Stamp"
+                     ReferencedContainer = "container:Stamp.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
+      <PostActions>
+         <ExecutionAction
+            ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent
+               title = "Write the record"
+               scriptText = "[ &quot;$ACTION&quot; = clean ] || echo &quot;$FULL_PRODUCT_NAME $MARKETING_VERSION $CONFIGURATION, built by $SCHEME_NAME&quot; &gt; &quot;$BUILT_PRODUCTS_DIR/Stamp.record&quot;&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference
+                     BuildableIdentifier = "primary"
+                     BlueprintIdentifier = "86CFD08235A9E5C41A1DD2FE"
+                     BuildableName = "Stamp.app"
+                     BlueprintName = "Stamp"
+                     ReferencedContainer = "container:Stamp.xcodeproj">
+                  </BuildableReference>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PostActions>
+      <BuildActionEntries>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "7065323F5FF4DDF606FD9E53"
+               BuildableName = "Words.bundle"
+               BlueprintName = "Words"
+               ReferencedContainer = "container:Stamp.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "YES"
+            buildForProfiling = "YES"
+            buildForArchiving = "YES"
+            buildForAnalyzing = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "86CFD08235A9E5C41A1DD2FE"
+               BuildableName = "Stamp.app"
+               BlueprintName = "Stamp"
+               ReferencedContainer = "container:Stamp.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
+      </BuildActionEntries>
+   </BuildAction>
+   <LaunchAction
+      buildConfiguration = "StagingDebug"
+      launchStyle = "0"
+      useCustomWorkingDirectory = "NO"
+      ignoresPersistentStateOnLaunch = "NO"
+      debugDocumentVersioning = "YES"
+      allowLocationSimulation = "YES">
+      <BuildableProductRunnable
+         runnableDebuggingMode = "0">
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "86CFD08235A9E5C41A1DD2FE"
+            BuildableName = "Stamp.app"
+            BlueprintName = "Stamp"
+            ReferencedContainer = "container:Stamp.xcodeproj">
+         </BuildableReference>
+      </BuildableProductRunnable>
+   </LaunchAction>
+   <ArchiveAction
+      buildConfiguration = "Release"
+      revealArchiveInOrganizer = "YES">
+   </ArchiveAction>
+</Scheme>

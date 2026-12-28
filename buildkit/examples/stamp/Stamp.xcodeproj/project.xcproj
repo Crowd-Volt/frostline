@@ -1,0 +1,84 @@
+{
+  "default-configuration": "Release",
+  "configurations": [
+    { "name": "Debug", "file": "Shared.xcconfig" },
+    { "name": "Release", "file": "Shared.xcconfig" },
+    { "name": "StagingDebug", "file": "Staging.xcconfig" },
+  ],
+  "localizations": {
+    "development": "en",
+    "supported": [
+      "Base",
+    ],
+  },
+  "files": [
+    { "path": "Config/Shared.xcconfig" },
+    { "path": "Config/Staging.xcconfig" },
+    { "kind": "folder", "path": "Stamp", "target-membership": [ "Stamp" ] },
+    { "path": "Generated/BuildStamp.swift", "target-membership": [ "Stamp/compile-sources" ] },
+    { "kind": "folder", "path": "Words", "target-membership": [ "Words" ] },
+    {
+      "kind": "group",
+      "name": "Products",
+      "children": [
+        { "path": "<PRODUCTS>/Stamp.app", "id": "28B71D5AC20D7F344100B33E", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/Words.bundle", "id": "33EA565DB58C35BE0D48966B", "type": "wrapper.cfbundle", "index": false },
+      ],
+    },
+  ],
+  "targets": [
+    {
+      "name": "Stamp",
+      "id": "86CFD08235A9E5C41A1DD2FE",
+      "product": "Products/Stamp.app",
+      "product-type": "application",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "script",
+          "name": "Take the words",
+          "run-on-every-build": true,
+          "shell": "/bin/sh",
+          "script": "cp -R \"$BUILT_PRODUCTS_DIR/Words.bundle\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\n",
+        },
+      ],
+      "build-settings": {
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_KEY_UIApplicationSceneManifest_Generation": "YES",
+        "INFOPLIST_KEY_UILaunchScreen_Generation": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "dev.example.Stamp$(ID_ENDING)",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+      },
+    }, {
+      "name": "Words",
+      "id": "7065323F5FF4DDF606FD9E53",
+      "product": "Products/Words.bundle",
+      "product-type": "bundle",
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+      ],
+      "build-settings": {
+        "GENERATE_INFOPLIST_FILE": "YES",
+        "PRODUCT_BUNDLE_IDENTIFIER": "dev.example.Stamp.Words",
+        "PRODUCT_NAME": "$(TARGET_NAME)",
+        "SKIP_INSTALL": "YES",
+      },
+    },
+  ],
+  "build-settings": {
+    "GCC_OPTIMIZATION_LEVEL[config=Debug]": "0",
+    "GCC_OPTIMIZATION_LEVEL[config=StagingDebug]": "0",
+    "ONLY_ACTIVE_ARCH[config=Debug]": "YES",
+    "ONLY_ACTIVE_ARCH[config=StagingDebug]": "YES",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug]": "DEBUG",
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=StagingDebug]": "DEBUG",
+    "SWIFT_COMPILATION_MODE[config=Release]": "wholemodule",
+    "SWIFT_OPTIMIZATION_LEVEL[config=Debug]": "-Onone",
+    "SWIFT_OPTIMIZATION_LEVEL[config=StagingDebug]": "-Onone",
+  },
+  "last-upgrade": "27.0",
+}

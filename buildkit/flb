@@ -4,7 +4,8 @@
   flb new NAME        make a folder NAME with a small SwiftUI app
   flb build PATH      build the app; the last line is the path of the .app
   flb run PATH        build it and show it on a phone; run it again after each edit
-  flb clean PATH      delete what was built for PATH
+  flb xcodebuild ...  do what a line of xcodebuild says that a project has already
+  flb fetch PATH      only fetch the packages and pods; flb clean PATH: delete what was built for PATH
 
 PATH is an Xcode project or workspace, a folder with one of them or with a Podfile, a React Native or Expo project, a Swift package that makes one
 program, or a folder of .swift files.
@@ -42,7 +43,7 @@ sys.path.insert(0, str(SWB))
 sys.modules['flb'] = sys.modules[__name__]              # what a command in a file of its own (swb/commands) gets from `import flb`
 import listen  # noqa: E402
 from kinds import SKIP, kind_of, native_packages  # noqa: E402
-from listen import Fail, read_json, run, say  # noqa: E402
+from listen import Fail, piped, read_json, run, say  # noqa: E402
 
 BKIT = KIT / 'bin/bkit'
 NOT_IN_A_FOLDER = {'.metal', '.storyboard', '.xib', '.xcdatamodeld', '.xcstrings', '.strings', '.stringsdict', '.m', '.mm', '.c', '.cpp', '.mlmodel', '.mlpackage', '.scnassets', '.intentdefinition'}
@@ -118,13 +119,17 @@ class Project:
     base = os.environ                   # what a build gets
 
     def __init__(self, path, options):
-        self.options, self.path = options, Path(path).resolve()
+        self.options, self.path, given = options, Path(path).resolve(), vars(options).get
         if not self.path.exists():
             raise Fail('no such file or folder: %s' % path)
         self.kind, self.root = kind_of(self.path)
         self.place = self.root.parent if self.kind in ('xcodeproj', 'workspace') else self.root             # the folder in which the build runs
-        self.config, self.jobs = options.config or 'Debug', options.jobs or min(8, len(os.sched_getaffinity(0)))
+        self.scheme = given('scheme')
+        self.config = options.config or self.scheme and ours('schemes').configured(self.root, self.scheme) or 'Debug'
+        self.jobs = options.jobs or min(8, len(os.sched_getaffinity(0)))
         self.work = cache() / ('%s-%s' % (re.sub(r'[^A-Za-z0-9_.-]', '-', self.root.stem), hashlib.sha256(str(self.root).encode()).hexdigest()[:8]))
+        self.words, self.settings = given('words') or (), given('settings') or ()     # for swb/build.py, from a line of xcodebuild (swb/commands/xcodebuild.py)
+        self.derived = Path(given('data') or self.work / 'xcode/dd').resolve()
 
     def lock(self):
         self.work.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -141,26 +146,45 @@ class Project:
         try:
             return {'xcodeproj': self.xcode, 'workspace': self.xcode, 'pods': self.pods, 'javascript': self.javascript, 'package': self.package, 'swift': self.folder}[self.kind]()
         except Fail as failure:
-            if failure.log != self.work / 'build.log':
-                raise
-            text = ours('advice').of(self, failure)
+            text = ours('advice').of(self, failure) if failure.log == self.work / 'build.log' else None
+            self.held.close()                   # the failure keeps this project, and a line of xcodebuild can build it once more
             raise failure.more(text) if text else failure
 
     # -------------------------------------------------- an Xcode project or workspace
     def xcode(self, path=None):
-        path = path or self.root
+        path, work = path or self.root, self.work / 'xcode'
         self.place = path.parent
-        target = self.options.target or self.application(path)
-        ours('ahead').look(self, path, target, frostline)
-        work = self.work / 'xcode'
-        more = ['NODE_OPTIONS=' + ours('pods.npm').node_options(os.environ.get('NODE_OPTIONS'))] if self.kind == 'javascript' else []
-        run([BKIT, 'swb', path, target, work, self.config, *more], self.work / 'build.log', env=self.environment())
-        folder = work / 'dd/Build/Products' / (self.config + '-iphonesimulator')
-        made = json.loads((work / 'product.json').read_text())
-        app = folder / made['name']
+        name, scheme = self.chosen(path)
+        self.look(path, name, scheme)
+        more = ours('pods.npm').settings() if self.kind == 'javascript' else []
+        self.command = [BKIT, 'swb', *['--scheme'] * scheme, *(['--data', self.derived] if vars(self.options).get('data') else []), *self.words, path, name, work, self.config, *more, *self.settings]
+        run(self.command, self.work / 'build.log', env=self.environment())
+        return self.product(work, name)
+
+    def product(self, work, name):
+        """The app that was built; None when only packages were fetched"""
+        if '--only' in self.words:
+            return None
+        made = json.loads((work / 'product.json').read_text())['name']
+        app = self.derived / 'Build/Products' / (self.config + '-iphonesimulator') / made
         if app.suffix != '.app' or not app.is_dir():
-            raise Fail('the target %s was built, but it is no app: %s' % (target, app))
+            raise Fail('%s was built, but it is no app%s' % (name, ': %s' % app if made else ''))
         return app
+
+    def look(self, path, name, scheme):
+        """Say before the build what can be seen before it: NAME, a target of PATH or a SCHEME, has no such configuration, or is made for a newer iOS than the phone's"""
+        if '--only' not in self.words:
+            ours('ahead').look(self, path, ours('schemes').find(path, name).runs() if scheme else name, frostline)
+
+    def chosen(self, path):
+        """(the name of what is built of PATH, whether that is a scheme and not a target)"""
+        if self.scheme or self.options.target:
+            return self.scheme or self.options.target, bool(self.scheme)
+        app = self.application(path)
+        try:
+            return ours('schemes').for_app(path, app)
+        except ValueError as error:
+            raise Fail(str(error))
 
     def application(self, path):
         """The one application for iOS in the project or workspace PATH, by name."""
@@ -180,7 +204,7 @@ class Project:
         Podfile or one of the files ALSO, which it reads, changed since flb installed them, unless NPM says that nothing in it is for them (pods/changed.py)."""
         folder = folder or self.root
         lock, installed, mark = folder / 'Podfile.lock', folder / 'Pods/Manifest.lock', self.work / 'pods'
-        asked = [folder / 'Podfile', lock, KIT / 'cocoapods.built-from', KIT / 'swift.built-from', *also]        # Swift: a macro plugin of ours runs only with the compiler that made it
+        asked = [folder / 'Podfile', lock, KIT / 'cocoapods.built-from', KIT / 'swift.built-from', *also]        # Swift: a macro plugin of ours needs the compiler that made it
         def state(): return json.dumps([[str(one), hashlib.sha256(one.read_bytes()).hexdigest() if one.is_file() else None] for one in asked])
         if not installed.is_file() or not lock.is_file() or lock.read_bytes() != installed.read_bytes() or not mark.is_file() \
                 or mark.read_text() != state() and not (npm and npm.plain(mark.read_text(), state())):
@@ -229,11 +253,11 @@ class Project:
 
     # -------------------------------------------------- React Native and Expo
     def javascript(self):
-        """The app without its JavaScript, which it gets from Metro. That is a Debug build, and the only one that is built yet."""
-        if 'Debug' not in self.config:
-            raise Fail('a React Native or Expo app is built only as Debug yet, which takes its JavaScript from Metro')
+        """The app. In a Debug build it takes its JavaScript from Metro; in any other the JavaScript is in it (pods/npm.py)."""
         if not shutil.which('node'):
             raise Fail('Node is not on PATH, and React Native and Expo need it')
+        if missing := ours('pods.npm').ready(self.config):
+            raise Fail(missing)
         place = subprocess.run(['node', '-p', 'require.resolve("react-native/package.json")'], cwd=self.root, capture_output=True, text=True)
         if place.returncode:
             raise Fail('the packages of %s are not installed; run `npm install` there first, or what the project uses in its place' % self.root)
@@ -243,9 +267,9 @@ class Project:
             say('npx expo prebuild makes the folder ios of %s' % self.root)
             run(['npx', 'expo', 'prebuild', '--platform', 'ios', '--no-install'], self.work / 'prebuild.log', cwd=self.root, env={'CI': '1', 'EXPO_NO_TELEMETRY': '1', **os.environ})
         ours('ahead').values(self.root)
-        above = Path(place.stdout.strip()).parents[2]                   # where the packages lie: a folder above in a repository with several apps
+        above = Path(place.stdout.strip()).parents[2]                   # where the packages lie, above in a repository of several apps
         own = [one for one in sorted((self.root / 'modules').rglob('*')) if not {'node_modules', 'build', '.build'} & set(one.relative_to(self.root).parts)] if (self.root / 'modules').is_dir() else []
-        # The names of the files in the project's own modules count and not what is in them: CocoaPods makes its project of the names.
+        # Of the project's own modules the names of the files count: CocoaPods makes its project of them.
         (self.work / 'modules').write_text('\n'.join(map(str, own)))
         changed, folders = ours('pods.changed'), [*dict.fromkeys((self.root, above))]
         locks = [folder / name for folder in folders for name in LOCKS]
@@ -292,8 +316,8 @@ class Project:
             say('warning: not in the app, since only an Xcode project can have such files: %s%s' % (', '.join(left[:5]), ' and %d more' % (len(left) - 5) if len(left) > 5 else ''))
         made, objects = self.work / name, self.work / 'objects'
         objects.mkdir(exist_ok=True)
-        # The compiler keeps its own record of what depends on what, but it compares times in whole seconds: a file saved twice within one second
-        # would count as unchanged. So a file whose content changed loses its object here.
+        # The compiler's own record of what depends on what has times in whole seconds: a file saved twice within one would count as unchanged.
+        # So a file whose content changed loses its object here.
         outputs = {'': {'swift-dependencies': str(objects / 'module.swiftdeps')}}
         before, now = read_json(self.work / 'sources.json') or {}, {}
         for source in map(str, sources):
@@ -522,16 +546,17 @@ def content(app):
 
 
 # ---------------------------------------------------------------- the commands
-def build(options):
+def build(options, kind=None):
     began = time.monotonic()
     if not BKIT.is_file():
         raise Fail('there is no kit in %s; run toolchain/setup.sh first, or set BKIT_PREFIX' % KIT)
-    project = Project(options.path, options)
+    project = (kind or Project)(options.path, options)
     lacks = [one for one in PARTS.get(project.kind, ()) if not (KIT / one).exists()]
-    if lacks:                                                       # the compiler would stop after minutes, with errors that say nothing of it
+    if lacks:                                                       # else the compiler stops after minutes, and says nothing of it
         raise Fail('the kit %s has no %s. It is older than this flb, or its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % (KIT, ' and no '.join(lacks)))
     app = project.build()
-    readable(app)
+    if app:
+        readable(app)
     return project, app, time.monotonic() - began
 
 
@@ -542,13 +567,14 @@ def command_build(options):
 
 
 def command_run(options):
-    kind = kind_of(Path(options.path).resolve())[0] if Path(options.path).exists() else None
-    if kind == 'javascript':
+    asked = Project(options.path, options) if Path(options.path).exists() else None
+    kind, served = asked and asked.kind, bool(asked and asked.kind == 'javascript' and 'Debug' in asked.config)
+    if served:
         metro(options.metro)
     project, app, seconds = build(options)
     began = time.monotonic()
-    name = re.sub(r'[^\w.-]', '-', '-'.join(filter(None, (project.work.name, options.target))), flags=re.ASCII).lstrip('.-_')   # an entry of its own in Frostline's list for each project
-    how = show_with_metro(app, name, options.device, options.metro, project.root) if kind == 'javascript' else show(app, name, options.device)
+    name = re.sub(r'[^\w.-]', '-', '-'.join(filter(None, (project.work.name, options.target or project.scheme))), flags=re.ASCII).lstrip('.-_')   # an entry of its own in Frostline's list for each project
+    how = show_with_metro(app, name, options.device, options.metro, project.root) if served else show(app, name, options.device)
     say('built in %.1f s, %s on the phone %s in %.1f s' % (seconds, how, options.device, time.monotonic() - began))
     say('look: frostline --device %s look --out screen.png    end it: frostline --device %s down' % (options.device, options.device))
     print(app)
@@ -564,7 +590,8 @@ def project_words(one, phone=False):
     """Give the command ONE the words that say which project is built and how, and with PHONE on which phone it is shown"""
     one.add_argument('path', nargs='?', default='.')
     one.add_argument('--target', help='which target, when there are several')
-    one.add_argument('--config', help='the build configuration (Debug)')
+    one.add_argument('--scheme', help='build by this scheme: its targets, its configuration, and its scripts before and after')
+    one.add_argument('--config', help='the build configuration (the one that the scheme runs, else Debug)')
     one.add_argument('--ios', metavar='X.Y', type=lambda text: ours('ahead').version(text), help='build an app that is made for a newer iOS for this one')
     one.add_argument('--jobs', type=int, default=int(os.environ.get('FLB_JOBS') or 0), help='compile jobs at once')
     if phone:
@@ -572,7 +599,8 @@ def project_words(one, phone=False):
     return one
 
 
-def main():
+def the_words():
+    """What reads the words of a call"""
     parser = argparse.ArgumentParser(prog='flb', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--version', action='store_true', help='what this kit was built from')
     commands = parser.add_subparsers(dest='command', metavar='COMMAND')
@@ -581,8 +609,16 @@ def main():
         if name == 'run':
             one.add_argument('--metro', type=int, default=8081, metavar='PORT', help='where Metro of a React Native or Expo project listens (8081)')
         one.set_defaults(call=call)
-    for one in sorted((SWB / 'commands').glob('*.py')):
-        importlib.import_module('commands.' + one.stem).add(commands)
+    names = sorted(one.stem for one in (SWB / 'commands').glob('*.py'))
+    asked = {'build', 'run', 'clean', '--version', *names} & {*sys.argv[1:2]}        # reading all of them doubles flb's start
+    for one in names:
+        if not asked or one in asked:
+            importlib.import_module('commands.' + one).add(commands)
+    return parser
+
+
+def main():
+    parser = the_words()
     options = parser.parse_args()
     if options.version:
         print((KIT / 'VERSION').read_text().strip() if (KIT / 'VERSION').is_file() else 'no kit in %s' % KIT)
@@ -600,4 +636,4 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(piped(main))

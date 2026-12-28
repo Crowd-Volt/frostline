@@ -1,0 +1,12 @@
+// What all targets have in common.
+SDKROOT = iphoneos
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+SWIFT_VERSION = 5.0
+CURRENT_PROJECT_VERSION = 1
+MARKETING_VERSION = 1.0
+TARGETED_DEVICE_FAMILY = 1,2
+CODE_SIGN_STYLE = Automatic
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+ALWAYS_SEARCH_USER_PATHS = NO
+// The schemes build in their own order, because the app takes a bundle that it does not name as a dependency.
+DISABLE_MANUAL_TARGET_ORDER_BUILD_WARNING = YES

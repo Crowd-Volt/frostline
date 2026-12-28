@@ -1,0 +1,46 @@
+swift-build: the console says the build settings of targets (--showBuildSettings).
+Xcode's own console does that for a project, and this one had no word for it. A scheme's scripts get the settings of a target, before the sources that they
+write are there: so nothing is planned. The settings are those of the build itself, with its configuration and what goes on top.
+
+--- a/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
++++ b/Sources/SwiftBuild/ConsoleCommands/SWBServiceConsoleBuildCommand.swift
+@@ -59,4 +59,5 @@
+         var derivedDataPath: Path? = nil
+         var buildAllTargets: Bool = false
++        var showBuildSettings: Bool = false
+ 
+         var iterator = invocation.commandLine.makeIterator()
+@@ -70,4 +71,7 @@
+ 
+                 actionName = name
++
++            case "--showBuildSettings":
++                showBuildSettings = true
+ 
+             case "--allTargets":
+@@ -218,4 +222,25 @@
+             } catch {
+                 return .failure(.failedCommandError(description: error.localizedDescription))
++            }
++
++            // Scheme actions need evaluated settings before package resolution or
++            // build planning (their code may generate sources/frameworks).
++            if showBuildSettings {
++                do {
++                    guard !request.configuredTargets.isEmpty else {
++                        return .failure(.invalidCommandError(description: "error: --showBuildSettings requires --target or --allTargets"))
++                    }
++                    try await session.setSystemInfo(SWBSystemInfo.default())
++                    try await session.setUserInfo(.default)
++                    var values: [String: [String: String]] = [:]
++                    for target in request.configuredTargets {
++                        values[target.guid] = try await session.allExportedMacroNamesAndValues(
++                            level: .target(target.guid), buildParameters: target.parameters ?? request.parameters)
++                    }
++                    let data = try JSONEncoder(outputFormatting: [.sortedKeys, .withoutEscapingSlashes]).encode(values)
++                    return .success(SWBServiceConsoleResult(output: String(decoding: data, as: UTF8.self) + "\n"))
++                } catch {
++                    return .failure(.failedCommandError(description: "error: build settings: \(error.localizedDescription)"))
++                }
+             }
+ 

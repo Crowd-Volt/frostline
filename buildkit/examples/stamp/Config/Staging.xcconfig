@@ -1,0 +1,4 @@
+// The app that testers have beside the one from the store: a name for the phone and a version of its own
+#include "Shared.xcconfig"
+ID_ENDING = .staging
+MARKETING_VERSION = 1.1

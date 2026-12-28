@@ -2,12 +2,17 @@
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS CI runner; `frostline up APP` starts that build here.'
+
+
+# A command can send the words of a build elsewhere, and the name of each step too (swb/commands/xcodebuild.py).
+told, steps = None, False
 
 
 class Fail(Exception):
@@ -22,6 +27,21 @@ class Fail(Exception):
 
 def say(text):
     print('flb: ' + text, file=sys.stderr, flush=True)
+
+
+def piped(main):
+    """MAIN's status, or 141 without a word when nobody reads the output any more (`| head`), as with a program that the closed pipe ends"""
+    try:
+        status = main()
+        sys.stdout.flush()
+        return status
+    except BrokenPipeError:
+        out = select.poll()
+        out.register(sys.stdout, 0)
+        if not out.poll(0):                                     # another pipe or socket: a fault
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())          # Python writes the rest at its end, and would say so again
+        return 141
 
 
 def read_json(path):
@@ -40,8 +60,8 @@ LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
 TRACE = re.compile(r'''\s+at [\w.$/<>@-]+\(.*\)$|/\S+:\d+:in [`'].*'$''')  # a hundred of these stand below what a program in Java or Ruby says
 WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
-# a file of a pod, an npm package or a Swift package; a phase that React Native's or Expo's template has
-OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.swiftmodule[/:]|warning: Compile .*: argument unused during compilation: "
+# a file of a pod, an npm package or a Swift package; the JavaScript of an app and its packages in one file, of which Hermes says a hundred things; a phase that React Native's or Expo's template has
+OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.(swiftmodule|jsbundle)[/:]|warning: Compile .*: argument unused during compilation: "
                     r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
@@ -82,6 +102,7 @@ class Listener:
 
     def hear(self, line):
         """(whether it is an error, text), or None"""
+        self.begun = None
         if not line.startswith('{'):
             if NOT_YET.search(line):
                 return self.not_yet(line, None)
@@ -93,7 +114,8 @@ class Listener:
             return None
         kind, task = event.get('kind'), event.get('taskID', event.get('id'))
         if kind == 'taskStarted':
-            self.names[task], self.above[task] = event.get('executionDescription') or event.get('ruleInfo') or 'a step', event.get('parentID')
+            self.begun = event.get('executionDescription')
+            self.names[task], self.above[task] = self.begun or event.get('ruleInfo') or 'a step', event.get('parentID')
             if str(event.get('ruleInfo')).endswith('/ld.lld -version_details'):  # asked of every linker, and lld refuses
                 self.telling(task)
         elif kind == 'taskOutput':
@@ -161,6 +183,8 @@ def run(command, log, env=None, cwd=None):
                 kept.write(line)
                 last = last if line.startswith('{') or line.strip().isdigit() or TRACE.match(line.rstrip()) else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)
+                if steps and '"taskStarted"' in line and (step := listener.begun):
+                    print(step, file=told, flush=True)
                 if said and said[1] not in shown:
                     shown[said[1]] = said[0]
                     kind = next((one for one in counted.values() if not said[0] and one[0].match(said[1])), None)
@@ -169,7 +193,7 @@ def run(command, log, env=None, cwd=None):
                         continue
                     errors += said[0]
                     if errors <= 30:
-                        print(said[1], file=sys.stderr, flush=True)
+                        print(said[1], file=told or sys.stderr, flush=True)
         code = child.wait()
     except BaseException:
         try:

@@ -1,0 +1,76 @@
+# The line for xcodebuild that you have already
+
+A script or a CI file that builds for the simulator can stay as it is, with `flb` before `xcodebuild`:
+
+```bash
+flb xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -configuration Release \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO clean build
+```
+
+The app is where Xcode puts it, here in `build/Build/Products/Release-iphonesimulator`. Projects, workspaces, schemes, targets, configurations,
+`-xcconfig` and `NAME=VALUE` mean what they mean there, and so do `-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `clean` and the exit
+status. Warnings and errors go to the standard output in the compiler's own form, so that a formatter behind the line still reads them.
+`flb xcodebuild -help` has the whole list.
+
+- **Nothing is passed over in silence.** A line that asks for something else than an arm64 app for the iOS simulator ends with one sentence that says
+  what to write or where to do it: a real iPhone or a Mac, `archive`, `-exportArchive`, `analyze`, `docbuild`. An option that `flb` does not know ends
+  the line too. An option that has no effect here, like `-resultBundlePath`, is named once.
+- A line with neither `-sdk` nor `-destination` means a real iPhone, for Xcode too. Add `-sdk iphonesimulator`.
+- `test`, `build-for-testing` and `test-without-building` are refused before anything is built.
+- `flb` signs nothing for a store, so words about teams and profiles change nothing. The simulator needs none.
+
+## Schemes
+
+A scheme builds all its targets, in its configuration, and runs its own scripts before and after the build with the settings of the target that it
+names. `flb build` and `flb run` take one with `--scheme NAME`. Without that `flb build` and `flb run` build the app alone, but when the scheme of the
+app has such scripts they build by it and say so, because the scripts often write a file that the app needs. `--target NAME` builds without the
+scripts.
+
+A script that fails makes the build fail, as with Xcode 27.3, and when it is one before the build nothing is compiled. They run for
+`flb xcodebuild ... clean` too, with `ACTION=clean`, and begin in a folder for temporary files, so they have to name the project's folder
+(`$SRCROOT`). Scripts of a scheme that is not shared (`xcuserdata`) do not run. Of a scheme's page `Run`, `flb run` takes the configuration only, not
+its arguments, variables or scripts.
+
+## On a runner of GitHub Actions
+
+The action in this folder sets the tools up on `ubuntu-24.04-arm` and builds the app of a pull request there, so no Mac is in the workflow. Its output
+`app` goes into the [test action and the preview action](../../docs/ci.md). `OWNER` is the account that this repository is under, `REF` the commit of
+the release you reviewed:
+
+```yaml
+jobs:
+  ios:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60       # the first run compiles the tools; later ones take them from the cache
+    steps:
+      - uses: actions/checkout@v5
+      - uses: OWNER/frostline/buildkit@REF
+        id: build
+        with:
+          sdk-url: ${{ secrets.IOS_SDK_URL }}       # your own copy of Apple's simulator SDK, in a private place of yours
+          sdk-sha256: ${{ vars.IOS_SDK_SHA256 }}
+          accept-sdk-notice: true                   # see below
+          command: xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -configuration Release -sdk iphonesimulator
+      - uses: OWNER/frostline@REF
+        with:
+          app: ${{ steps.build.outputs.app }}
+          flows: flows/
+```
+
+- **The SDK is yours to bring.** An app is compiled against Apple's iOS simulator SDK, a part of Xcode. Nothing here has it or downloads it from
+  Apple. Pack the folder `iPhoneSimulator.sdk` of your own Xcode (`tar --zstd -cf sdk.tar.zst iPhoneSimulator.sdk`), put it into a private bucket, and
+  give the action a signed address; or fetch it yourself in a step before and name the file with `sdk`. Apple's agreement for Xcode and its SDKs
+  allows them on Apple computers only. Using your copy on this runner is your own decision, and `accept-sdk-notice: true` says that you made it.
+- **It stays out of the cache.** The action keeps the tools and the packages in your repository's cache, by a list of names. The SDK and everything
+  that is made from it are not on that list, so each run makes them anew.
+- **`command`** is what you would write behind `flb`: `xcodebuild` with the line that your project has already, or `build MyExpoApp --config Release`.
+  In a step before the action run `npm ci` or its like when the project needs it, and `sudo apt-get install -y qemu-user-static` when the app has its
+  JavaScript inside.
+- **Without `command`** the action only sets the tools up. The steps after it call `flb`, or `xcodebuild` itself: a program of that name is on the
+  `PATH` then and gives its words to `flb xcodebuild`, so that a script of your project can stay as it is.
+- **The build has no internet.** The packages and the pods come in a step of their own; after it the build reaches nothing but the runner itself. If a
+  script of your project must fetch something in the middle, write `network: true`. By hand it is `flb fetch PATH` and then `flb build PATH`.
+- Errors of the compiler are shown at their lines in the pull request.
+
+A build runs the project's own scripts with the rights of the job. For pull requests from forks GitHub gives the job no secrets, so there is no SDK
+and no build.

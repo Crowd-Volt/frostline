@@ -50,6 +50,9 @@ case "$PREFIX" in *[[:space:]]*) echo "setup.sh: the kit's path must hold no bla
 sum() { cat "$@" | sha256sum | cut -c1-16; }
 tree_sum() { (cd "$1" && find . -type f ! -path './out/*' ! -path './.build/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16; }
 SWIFT_KEY=swift-$SWIFT_SHA
+# lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
+LLVM_NEW="lld llvm-libtool-darwin llvm-lipo llvm-nm" LLVM_OLD="llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-readtapi"
+LLVM_KEY=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $LLVM_NEW $LLVM_OLD | tr ' ' -)
 ENGINE_KEY=engine-$SWB_COMMIT-$SWB_DRIVER_COMMIT-$(sum "$BUILDKIT"/swb/patches/swift-build/*.patch "$BUILDKIT"/swb/patches/swift-driver/*.patch "$HERE/swift-build.resolved")-$SWIFT_SHA
 ACCORD_KEY=accord-$ACCORD_COMMIT-$RUST_VER-$(sum "$BUILDKIT"/assets/patches/*.patch "$BUILDKIT/assets/build.sh")
 MACROS_KEY=macros-$(tree_sum "$BUILDKIT/macros")-$SWIFT_SHA
@@ -153,15 +156,14 @@ fetch() {  # fetch URL SHA256 [NAME]: a checked download, its path on standard o
 }
 
 # ---------------------------------------------------------------- Swift, LLVM's linker and tools, the signer
-downloads() {
+downloads() {  # what the parts that are not there yet are made of; every SDK needs the last one
+  local pids=() p one wanted=()
+  built_from "$PREFIX/swift" "$SWIFT_KEY" || wanted+=("$SWIFT_URL $SWIFT_SHA")
+  { built_from "$PREFIX/llvm23" "$LLVM_KEY" && built_from "$PREFIX/llvm18" "$LLVM_KEY"; } || wanted+=("$LLVM_URL $LLVM_SHA" "$LLVM18_URL $LLVM18_SHA" "$LIBLLVM18_URL $LIBLLVM18_SHA")
+  built_from "$PREFIX/rcodesign" "$RCODESIGN_SHA" || wanted+=("$RCODESIGN_URL $RCODESIGN_SHA")
+  wanted+=("$COMPILER_RT_URL $COMPILER_RT_SHA")
   say "downloads (about 3 GB the first time)"
-  local pids=() p
-  fetch "$SWIFT_URL" "$SWIFT_SHA" >/dev/null & pids+=($!)
-  fetch "$LLVM_URL" "$LLVM_SHA" >/dev/null & pids+=($!)
-  fetch "$LLVM18_URL" "$LLVM18_SHA" >/dev/null & pids+=($!)
-  fetch "$LIBLLVM18_URL" "$LIBLLVM18_SHA" >/dev/null & pids+=($!)
-  fetch "$RCODESIGN_URL" "$RCODESIGN_SHA" >/dev/null & pids+=($!)
-  fetch "$COMPILER_RT_URL" "$COMPILER_RT_SHA" >/dev/null & pids+=($!)
+  for one in "${wanted[@]}"; do fetch "${one% *}" "${one#* }" >/dev/null & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p"; done
 }
 
@@ -197,27 +199,25 @@ swift_header() {
 }
 
 llvm_tools() {
-  # lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
-  local new="lld llvm-libtool-darwin llvm-lipo llvm-nm" old="llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-readtapi"
-  local b x=$PREFIX/llvm18.new key; key=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $new $old | tr ' ' -)
-  if ! built_from "$PREFIX/llvm23" "$key"; then
+  local b x=$PREFIX/llvm18.new
+  if ! built_from "$PREFIX/llvm23" "$LLVM_KEY"; then
     forget_built "$PREFIX/llvm23"; say "LLVM $LLVM_VER: linker, libtool, lipo and nm"
     rm -rf "$PREFIX/llvm23"; mkdir -p "$PREFIX/llvm23/bin"
-    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 $(printf "LLVM-$LLVM_VER-Linux-ARM64/bin/%s " $new)
+    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 $(printf "LLVM-$LLVM_VER-Linux-ARM64/bin/%s " $LLVM_NEW)
     chmod 755 "$PREFIX/llvm23/bin/"*; ln -sfn lld "$PREFIX/llvm23/bin/ld64.lld"
     "$PREFIX/llvm23/bin/ld64.lld" --version | grep -q "LLD $LLVM_VER"
-    record_built "$PREFIX/llvm23" "$key"
+    record_built "$PREFIX/llvm23" "$LLVM_KEY"
   fi
-  built_from "$PREFIX/llvm18" "$key" && return
+  built_from "$PREFIX/llvm18" "$LLVM_KEY" && return
   forget_built "$PREFIX/llvm18"; say "LLVM 18: otool, strip, dsymutil and others for Mach-O"
   rm -rf "$x" "$PREFIX/llvm18"; mkdir -p "$x" "$PREFIX/llvm18/bin" "$PREFIX/llvm18/lib"
   dpkg-deb -x "$DL/$(basename "$LLVM18_URL")" "$x"; dpkg-deb -x "$DL/$(basename "$LIBLLVM18_URL")" "$x"
-  for b in $old; do
+  for b in $LLVM_OLD; do
     cp -a "$x/usr/lib/llvm-18/bin/$b" "$PREFIX/llvm18/bin/"
   done
   cp -a "$x/usr/lib/llvm-18/lib/"libLLVM.so* "$PREFIX/llvm18/lib/"; cp "$x/usr/share/doc/llvm-18/copyright" "$PREFIX/llvm18/COPYRIGHT"
   "$PREFIX/llvm18/bin/llvm-strip" --version >/dev/null
-  rm -rf "$x"; record_built "$PREFIX/llvm18" "$key"
+  rm -rf "$x"; record_built "$PREFIX/llvm18" "$LLVM_KEY"
 }
 
 rcodesign() {

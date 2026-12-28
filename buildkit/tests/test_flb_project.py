@@ -17,11 +17,11 @@ ahead = flb.ours('ahead')
 
 class BeforeTheBuild(Case):
     """What can be read in the project: a configuration that it does not have, an iOS that no phone has"""
-    def one(self, about, phone='26.5', kind='xcodeproj', **options):
+    def one(self, about, phone='26.5', kind='xcodeproj', settings=(), **options):
         """What flb says of a project ABOUT which this is known; and then self.config is the configuration it takes"""
         project = flb.Project.__new__(flb.Project)
         project.options = Namespace(**{'config': None, 'ios': None, 'command': 'run', **options})
-        project.kind, project.config, said = kind, project.options.config or 'Debug', io.StringIO()
+        project.kind, project.config, project.settings, said = kind, project.options.config or 'Debug', settings, io.StringIO()
         with contextlib.redirect_stderr(said), unittest.mock.patch.object(ahead, 'phone_ios', return_value=phone) as self.asked, unittest.mock.patch.object(ahead.reader, 'about', return_value=about), \
                 unittest.mock.patch.object(ahead.reader, 'launch_page', return_value=None):
             ahead.look(project, self.dir / 'App.xcodeproj', 'App', flb.frostline)
@@ -44,9 +44,12 @@ class BeforeTheBuild(Case):
     def test_an_app_whose_scripts_look_for_the_word_debug(self):
         self.one((dict.fromkeys(['Dev', 'Debug-dev', 'Release']), ['Dev']), kind='javascript')
         self.assertEqual(self.config, 'Debug-dev')
-        for kind, names, words in (('javascript', ['Debug-a', 'Debug-b', 'Release'], 'Choose one with --config: Debug-a, Debug-b$'), ('javascript', ['Dev', 'Prod'], 'It has Dev, Prod, and only a Debug app can be built')):
+        for kind, names, words in (('javascript', ['Debug-a', 'Debug-b', 'Release'], 'Choose one with --config: Debug-a, Debug-b$'),
+                                   ('javascript', ['Dev', 'Prod'], 'Choose one with --config: Dev, Prod. No name has the word Debug in it, so the app will have its JavaScript inside$')):
             with self.assertRaisesRegex(flb.Fail, words):
                 self.one((dict.fromkeys(names), []), kind=kind)
+        with self.assertRaisesRegex(flb.Fail, 'has no configuration Beta. Choose one with --config: Debug, Release$'):
+            self.one((dict.fromkeys(['Debug', 'Release']), []), kind='javascript', config='Beta')
 
     def test_an_app_for_a_newer_ios_than_the_phones(self):
         with self.assertRaisesRegex(flb.Fail, r'^App is made for iOS 27\.0 or later, and the phone here runs iOS 26\.5\. `--ios 26\.5` builds it for that one'):
@@ -55,6 +58,21 @@ class BeforeTheBuild(Case):
         for oldest, phone, given in (('27.0', '27.2', {}), ('27.0', None, {}), ('27.0', '26.5', {'ios': '26.5'}), ('26.5', '26.5', {}), (None, '26.5', {}), ('18.0', '26.5', {'ios': '27.0'})):
             self.assertEqual(self.one(({'Debug': oldest}, []), phone, **given), '')
         self.asked.assert_not_called()                          # Frostline is asked only when it matters
+
+    def test_a_line_of_xcodebuild(self):
+        self.assertIn('runs iOS 26.5. `IPHONEOS_DEPLOYMENT_TARGET=26.5` builds it for that one', self.one(({'Debug': '27.0'}, []), command='xcodebuild', words=[]))
+        for name in ('IPHONEOS_DEPLOYMENT_TARGET', 'IPHONEOS_DEPLOYMENT_TARGET[sdk=iphonesimulator*]'):
+            self.assertEqual(self.one(({'Debug': '27.0'}, []), command='xcodebuild', words=[], settings=['A=b', name + '=26.0']), '', 'the line says so itself')
+
+    def test_the_app_that_a_scheme_starts(self):
+        project, schemes = flb.Project.__new__(flb.Project), flb.ours('schemes')
+        with unittest.mock.patch.object(ahead, 'look') as look, unittest.mock.patch.object(schemes, 'find') as find:
+            find.return_value.runs.return_value = 'App'
+            for words, scheme, asked in (((), True, ['App']), ((), False, ['Named']), (('--only', 'packages'), True, [])):
+                look.reset_mock()
+                project.words = words
+                project.look(self.dir, 'Named', scheme)
+                self.assertEqual([one.args[2] for one in look.call_args_list], asked)
 
     def test_a_project_that_names_no_ios(self):
         """It is made for the iOS of the SDK, as in Xcode"""
@@ -151,6 +169,24 @@ class TheWholeCommand(ProjectCase):
         for names, info in ((['Main.storyboard'], None), (['Launch Screen.storyboard', 'Main.storyboard'], None), (['Launch Screen.storyboard', 'Cell.xib'], None), ([], None),
                             (['Launch Screen.storyboard'], {'UILaunchStoryboardName': 'Launch Screen', 'UILaunchScreen': {}}), (['Launch Screen.storyboard'], {})):
             self.assertIsNone(ahead.reader.launch_page(str(self.with_a_storyboard(*names, info=info)), 'App', 'Debug'), names)
+
+    def test_a_storyboard_in_the_format_of_xcode_27(self):
+        """The two lines are for project.pbxproj; without it the build says what it cannot make"""
+        self.file('New.xcodeproj/project.xcproj', json.dumps({'configurations': [{'name': 'Debug'}], 'files': [{'path': 'App', 'kind': 'group', 'children': [{'path': 'Launch.storyboard', 'target-membership': ['App/resources']}]}],
+                                                              'targets': [{'name': 'App', 'product-type': 'application', 'build-phases': ['resources'], 'build-settings': {'INFOPLIST_FILE': 'App/Info.plist'}}]}))
+        self.file('App/Info.plist', plistlib.dumps({'UILaunchStoryboardName': 'Launch'}))
+        path = str(self.dir / 'New.xcodeproj')
+        self.assertEqual(ahead.reader.applications(path), ['App'])
+        self.assertIsNone(ahead.reader.launch_page(path, 'App', 'Debug'))
+
+    def test_a_storyboard_in_the_format_of_xcode_27(self):
+        """The two lines are for project.pbxproj; without it the build says what it cannot make"""
+        self.file('New.xcodeproj/project.xcproj', json.dumps({'configurations': [{'name': 'Debug'}], 'files': [{'path': 'App', 'kind': 'group', 'children': [{'path': 'Launch.storyboard', 'target-membership': ['App/resources']}]}],
+                                                              'targets': [{'name': 'App', 'product-type': 'application', 'build-phases': ['resources'], 'build-settings': {'INFOPLIST_FILE': 'App/Info.plist'}}]}))
+        self.file('App/Info.plist', plistlib.dumps({'UILaunchStoryboardName': 'Launch'}))
+        path = str(self.dir / 'New.xcodeproj')
+        self.assertEqual(ahead.reader.applications(path), ['App'])
+        self.assertIsNone(ahead.reader.launch_page(path, 'App', 'Debug'))
 
 
 if __name__ == '__main__':

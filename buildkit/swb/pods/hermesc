@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# The compiler for the JavaScript of a React Native or Expo app that has it inside (every build that is not Debug).
+#
+# React Native's build phase starts the hermesc in the pod hermes-engine, a program for a Mac. The npm packages have the same one for Linux, but only for x86-64: in
+# hermes-compiler since React Native 0.82, in react-native/sdks/hermesc before. On arm64 it runs through qemu's user mode. The setting HERMES_CLI_PATH names this file (npm.py).
+#
+# The app's own engine reads only what a compiler of its own version wrote, so another version is an error here and not a crash on the phone.
+set -euo pipefail
+fail() { echo "error: hermesc: $*" >&2; exit 1; }
+version() { sed -n 's/^  *"version": *"\([^"]*\)".*/\1/p' "$1" | head -1; }
+native=${REACT_NATIVE_PATH:-}
+[ -n "$native" ] || fail "REACT_NATIVE_PATH is not set; this program is for React Native's build phase"
+package=$("${NODE_BINARY:-node}" -p 'require.resolve("hermes-compiler/package.json", {paths: [process.argv[1]]})' "$native" 2>/dev/null) || package=
+program=${package%/package.json}/hermesc/linux64-bin/hermesc
+if [ -z "$package" ] || [ ! -f "$program" ]; then                  # 0.81 has a hermes-compiler with nothing in it
+  package=$native/package.json program=$native/sdks/hermesc/linux64-bin/hermesc
+fi
+[ -f "$program" ] || fail "the npm packages of this app have no hermesc for Linux: neither hermes-compiler nor $native/sdks/hermesc"
+pod=${PODS_ROOT:-}/Local\ Podspecs/hermes-engine.podspec.json
+if [ -f "$pod" ]; then
+  has=$(version "$pod") mine=$(version "$package")
+  [ -z "$has" ] || [ "$has" = "$mine" ] || fail "the pod hermes-engine is $has and the compiler is $mine; install the npm packages and the pods again"
+fi
+[ -x "$program" ] || { copy=$(mktemp); trap 'rm -f "$copy"' EXIT; cp "$program" "$copy"; chmod 700 "$copy"; program=$copy; }      # some package managers lose the mode
+case $(uname -m) in
+  x86_64) "$program" "$@" ;;
+  *) for one in qemu-x86_64-static qemu-x86_64; do
+       if command -v $one >/dev/null; then $one "$program" "$@"; exit; fi
+     done
+     fail "it is a program for x86-64, and qemu, which runs it here, is missing: sudo apt install qemu-user-static" ;;
+esac

@@ -197,6 +197,12 @@ class Refused(Case):
         for said in (self.SAID, 'Specs satisfying the `Cards (~> 5.0)` dependency were found, but they required a higher minimum deployment target.'):
             self.assertRegex(self.advice(said), r"^(work_one|Cards) needs a newer iOS, .*`platform :ios, 'X\.Y'`")
 
+    def test_a_project_in_the_newer_format(self):
+        said = "Analyzing dependencies\n[!] The plist file at path `%s/My App.xcodeproj/project.pbxproj` doesn't exist.\n" % self.dir
+        self.assertIsNone(self.advice(said))
+        self.file('My App.xcodeproj/project.xcproj')
+        self.assertIn("`flb xcodebuild -project '%s/My App.xcodeproj' -convert-project pbxproj` puts the older one in its place" % self.dir, self.advice(said))
+
     def test_other_words_stay_alone(self):
         self.assertIsNone(self.advice('[!] No `Podfile` found in the project directory.'))
         self.assertIsNone(self.advice(''))
@@ -278,6 +284,11 @@ class Ruby(Case):
 
     def test_what_older_podfiles_ask_of_ruby(self):
         self.assertEqual(self.ruby('puts [File.exists?("."), Dir.exists?("nothing"), Object.new =~ /x/, "x" =~ /x/].to_json'), [True, False, None, 0])
+
+    def test_a_project_file_is_made_beside_the_old_one(self):
+        """The gem Atomos, here a stand-in with the method that says where, takes /tmp, and out of a folder that is mounted twice nothing can be moved to another one"""
+        text = 'module Atomos; end; module Atomos; def self.default_tmpdir_for_file(file, folder) = "/tmp"; end; puts [nil, "/own"].map { |one| Atomos.default_tmpdir_for_file("/a/App.xcodeproj/project.pbxproj", one) }.to_json'
+        self.assertEqual(self.ruby(text), ['/a/App.xcodeproj', '/own'])
 
     def test_the_list_of_all_pods(self):
         """Podfile and Lockfile stand here for CocoaPods' own, with the same methods. A module that has a method `name` of its own is in between."""

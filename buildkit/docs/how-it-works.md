@@ -7,8 +7,10 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 |---|---|
 | `flb` | the command |
 | `swb/commands/` | the commands that have a file of their own; `flb` takes every file there with a function `add` |
+| `action.yml`, `ci/` | the build on a runner of GitHub Actions, and its steps |
 | `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
 | `swb/` | `kinds.py` and `ahead.py` look at a project before the build, `workspace.py`, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs the engine, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
+| `swb/schemes.py`, `swb/xcproj.py`, `swb/xcodeline.py` | what a scheme builds, Xcode 27's format for a project, and the words of `xcodebuild` |
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/script-bin/` | a Mac's `sh`, `cp` and a few others, for the scripts of a build and of a pod |
 | `swb/pods/` | what CocoaPods, and the Podfiles and npm packages that it runs, take from a Mac |
@@ -23,6 +25,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 |---|---|
 | `examples/counter/` | that uses most of what a plain Swift project has; setup builds it at the end |
 | `examples/pods/` | with a Podfile and a pod of its own |
+| `examples/stamp/` | in the new format, whose schemes write a source file before the build and a record after it |
 
 ## Two apps with one file name
 

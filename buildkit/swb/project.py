@@ -1,7 +1,9 @@
 #!/usr/bin/env -S python3 -I -B
 """Turn an .xcodeproj or an .xcworkspace into the project format of swift-build (PIF, a list of JSON objects).
 
-  project.py PROJECT OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --target NAME --products FOLDER [--ios VERSION]
+  project.py PROJECT OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --wanted FILE --products FOLDER [--locked] [--ios VERSION]
+
+FILE names the targets that will be built: {"targets": [{"name", "identity", "project"}], "main": name of the one whose product counts}. build.py says what comes back.
 
 swift-build is the engine inside Xcode, but it reads .xcodeproj files only through Xcode. Both formats name the same things: groups and files, targets, phases,
 rules, configurations. So the objects are written out one by one, with their settings and .xcconfig files as they stand; swift-build evaluates them. The
@@ -35,7 +37,7 @@ GROUPS = {'PBXGroup': 'group', 'PBXVariantGroup': 'variantGroup', 'XCVersionGrou
 # where a copy phase copies to, by the number and by the name that projects write
 SUBFOLDERS = {'0': '<absolute>', '1': '$(WRAPPER_NAME)', '6': '$(EXECUTABLE_FOLDER_PATH)', '7': '$(UNLOCALIZED_RESOURCES_FOLDER_PATH)', '10': '$(FRAMEWORKS_FOLDER_PATH)',
               '11': '$(SHARED_FRAMEWORKS_FOLDER_PATH)', '12': '$(SHARED_SUPPORT_FOLDER_PATH)', '13': '$(PLUGINS_FOLDER_PATH)', '16': '<builtProductsDir>'}
-SUBFOLDER_NAMES = {'AbsolutePath': '0', 'Wrapper': '1', 'Executables': '6', 'Resources': '7', 'Frameworks': '10', 'SharedFrameworks': '11', 'SharedSupport': '12',
+SUBFOLDER_NAMES = {'AbsolutePath': '0', 'None': '0', 'Wrapper': '1', 'Executables': '6', 'Resources': '7', 'Frameworks': '10', 'SharedFrameworks': '11', 'SharedSupport': '12',
                    'PlugIns': '13', 'Product': '16', 'ProductsDirectory': '16'}
 PATHS, PATH_LISTS = ('INFOPLIST_FILE', 'CODE_SIGN_ENTITLEMENTS', 'SWIFT_OBJC_BRIDGING_HEADER', 'GCC_PREFIX_HEADER', 'MODULEMAP_FILE'), ('DEVELOPMENT_ASSET_PATHS',)
 WRAPPERS = ('.app', '.appex', '.framework', '.bundle', '.xctest')
@@ -82,16 +84,18 @@ def script_in_disk_case(text, root):
     return text[:found.start('path')] + ('./' if found['path'].startswith('./') else '') + path + text[found.end('path'):]
 
 
-def xcconfig(path, seen=()):
-    """{setting: text} of an .xcconfig file and those it includes. None when one of them cannot be read."""
+def xcconfig(path, seen=(), read=None):
+    """{setting: text} of an .xcconfig file and those it includes. None when one of them cannot be read. READ, a list, gets the files."""
     if path in seen or not os.path.isfile(path):
         return None
     found = {}
+    if read is not None:
+        read.append(path)
     for line in Path(path).read_text(errors='replace').splitlines():
         line = line.partition('//')[0].strip()
         include = re.match(r'#include(\?)?\s*"([^"]+)"', line)
         if include:
-            more = xcconfig(os.path.join(os.path.dirname(path), include[2]), (*seen, path))
+            more = xcconfig(os.path.join(os.path.dirname(path), include[2]), (*seen, path), read)
             if more is None and not include[1]:
                 return None
             found.update(more or {})
@@ -504,11 +508,41 @@ def launch_page(path, target, config):
             return None
         file = os.path.join(one.p.path, 'project.pbxproj')
         ours = len(names) == 1 and names[0] == '%s.storyboard' % said.get('UILaunchStoryboardName') and 'UILaunchScreen' not in said
-        return (file, names[0], info) if ours and '/* %s in Resources */' % names[0] in Path(file).read_text(errors='replace') else None
+        return (file, names[0], info) if ours and os.path.isfile(file) and '/* %s in Resources */' % names[0] in Path(file).read_text(errors='replace') else None
     return None
 
 
-def convert(path, work, sdk, devroot, ios=None):
+def alone(path, identity, name, ios=None):
+    """(the project PATH with one of its targets as swift-build's objects, the target's identifier). The target has its settings, and neither phases nor anything it needs."""
+    one = Converter(path)
+    one.ios = ios
+    target = identity if identity in one.targets else next((each for each in one.targets if one.o[each]['name'] == name), None)
+    if target is None:
+        raise ValueError('%s has no target %s' % (os.path.basename(path), name))
+    one.targets, one.o[target] = [target], {key: value for key, value in one.o[target].items() if key not in ('dependencies', 'buildPhases', 'buildRules', 'packageProductDependencies', 'fileSystemSynchronizedGroups')}
+    objects = one.objects(one.tree(), {})
+    return [pif('workspace', {'guid': 'WORKSPACE-' + one.p.id, 'name': os.path.basename(path), 'path': path + '/project.xcworkspace', 'projects': [objects[0]['signature']]}), *objects], target
+
+
+def selected(objects, products, wanted):
+    """(swift-build's targets for WANTED in its order, the names of those that are for another platform). A project that lies in several of a workspace's folders gives its targets
+    names of their own (workspace.apart), so the target is looked for in the project that WANTED names."""
+    owners = {signature: os.path.realpath(one['contents']['path']) for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') != 'true' for signature in one['contents']['targets']}
+    targets, left, found = [one for one in objects if one['type'] == 'target'], [], []
+    for one in wanted:
+        project = os.path.realpath(one['project']) if one['project'] else None
+        mine = [each['contents'] for each in targets if each['signature'] in owners and (project is None or owners[each['signature']] == project)]
+        same = [each for each in mine if one['identity'] and (each['guid'] == one['identity'] or each['guid'].startswith(one['identity'] + '-'))] or [each for each in mine if each['name'] == one['name']]
+        if not same and project is None:                        # a package's: its product, or one of its targets
+            same = [each['contents'] for each in targets if each['contents']['guid'] == products.get(one['name'])] or [each['contents'] for each in targets if each['signature'] not in owners and each['contents']['name'] == one['name']]
+        if not same:
+            left.append(one['name'])
+        elif same[0]['guid'] not in [each['guid'] for each in found]:
+            found.append(same[0])
+    return found, left
+
+
+def convert(path, work, sdk, devroot, locked=False, ios=None):
     listed = opened(path)
     for one in listed:
         one.leave_out_other_platforms()
@@ -522,29 +556,35 @@ def convert(path, work, sdk, devroot, ios=None):
         listed[0].folders.packages += workspace.packages(path)
         own = Path(path, workspace.LOCK)
         lock = own.read_bytes() if own.is_file() else lock
-    package_objects, products = packages.resolve(projects, work, sdk, devroot, lock)
+    package_objects, products = packages.resolve(projects, work, sdk, devroot, lock, locked=locked)
     package_objects = packages.for_ios(package_objects, ios) if ios else package_objects
     objects = [one for project, tree in zip(projects, trees) for one in project.objects(tree, products, known)] + package_objects
     whole = pif('workspace', {'guid': 'WORKSPACE-' + listed[0].p.id, 'name': os.path.basename(path), 'path': path if path.endswith('.xcworkspace') else path + '/project.xcworkspace',
                               'projects': [one['signature'] for one in objects if one['type'] == 'project']})
-    return [whole, *objects]
+    return [whole, *objects], products
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('project')
     parser.add_argument('out')
-    for name in ('--packages', '--sdk', '--devroot', '--target', '--products'):
+    for name in ('--packages', '--sdk', '--devroot', '--wanted', '--products'):
         parser.add_argument(name, required=True)
     parser.add_argument('--ios')
+    parser.add_argument('--locked', action='store_true')
     given = parser.parse_args()
-    objects = convert(given.project, given.packages, given.sdk, given.devroot, given.ios)
-    target = next((one['contents'] for one in objects if one['type'] == 'target' and one['contents']['name'] == given.target), None)
-    if target is None:
-        raise ValueError('%s has no target %s for iOS' % (os.path.basename(given.project), given.target))
+    objects, products = convert(given.project, given.packages, given.sdk, given.devroot, given.locked, given.ios)
+    asked = json.loads(Path(given.wanted).read_text())
+    targets, left = selected(objects, products, asked['targets'])
+    at = next((number for number, one in enumerate(targets) if one['name'] == asked['main']), None)
+    if not targets and asked['targets']:
+        raise ValueError('%s has no target %s for iOS' % (os.path.basename(given.project), asked['main'] or ', '.join(left)))
+    if left:
+        warn('left out, for another platform: %s' % ', '.join(left))
     case_names.prepare(objects, given.sdk, Path(given.out).with_name('case-names'), given.products)
     Path(given.out).write_text(json.dumps(objects, indent=1))
-    Path(given.out).with_name('product.json').write_text(json.dumps({'name': target.get('productReference', {}).get('name', '')}))
+    Path(given.out).with_name('product.json').write_text(json.dumps({
+        'name': '' if at is None else targets[at].get('productReference', {}).get('name', ''), 'targets': [one['guid'] for one in targets], 'names': [one['name'] for one in targets], 'left': left, 'before': at or 0}))
 
 
 if __name__ == '__main__':

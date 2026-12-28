@@ -46,6 +46,15 @@ swb/case_names.py
     the idea of a small file under the included name that includes the real header is from x86sim, https://github.com/x86sim/x86sim, commit 462c0f7f,
     tools/launcher/core/src/dev/xcodebuild/sweetpad.rs, GPL-3.0-or-later. The code here is ours.
 
+swb/xcproj.py
+    after tools/launcher/core/src/dev/xcproj.rs of x86sim, as above: translated into Python and changed
+    Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later
+    The names in the format and what they mean are those of https://github.com/apple/xcode-project-format, commit 0a7242a207038472e4a36b29bffb135b94792410, Apache-2.0
+    with the Runtime Library Exception. No code of it is here.
+
+swb/pods/hermesc, swb/pods/npm.py
+    follow the names and the rule in scripts/react-native-xcode.sh of the npm package react-native, MIT. The code here is ours.
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug

@@ -198,14 +198,13 @@ print("[!] CocoaPods did not set the base configuration of your project because 
         self.file('App/ios/Podfile')
         self.assertEqual(self.build('App', **env)[0], 1)
         self.assertEqual(self.said(self.bkit)[-1][1], str(self.dir / 'App/ios/App.xcworkspace'))
-        self.assertRegex(self.said(self.bkit)[-1][-1], r'^NODE_OPTIONS=--require ".*/expo-scan.js"$')
+        self.assertRegex('\n'.join(self.said(self.bkit)[-1][-2:]), r'^NODE_OPTIONS=--require ".*/expo-scan.js"\nHERMES_CLI_PATH=/.*/swb/pods/hermesc$')
         self.assertEqual(self.build('App', **env)[0], 1)
         self.file('App/modules/mine/ios/Mine.swift', 'a')
         self.assertEqual(self.build('App', **env)[0], 2)
         self.file('App/modules/mine/ios/Mine.swift', 'b')       # the compiler sees that by itself
         self.assertEqual(self.build('App', **env)[0], 2)
         self.assertEqual(self.said(self.npx), [])
-        self.assertIn('only as Debug', self.build('App', '--config', 'Release', code=1, **env)[1])
 
     def test_a_new_package(self):
         """The packages lie a folder above. Pods are installed for what is native, and for a package of JavaScript only when something else changed with it."""
@@ -234,6 +233,41 @@ print("[!] CocoaPods did not set the base configuration of your project because 
         for text, warned in ('one\n', True), ('two\n', False):
             self.file('node_modules/words/x', text)
             self.assertEqual('warning: patches/words+1.patch is not in the package' in self.build('App', **env)[1], warned)
+
+    def test_javascript_inside_the_app(self):
+        """Every configuration that has no Debug in its name. The program that compiles it runs through qemu, and its absence is said before a long build."""
+        npm, qemu = flb.ours('pods.npm'), str(self.stand_in(self.dir / 'qemu/qemu-x86_64-static').parent)
+        with unittest.mock.patch('platform.machine', return_value='aarch64'):
+            for config, given, lacks in (('Release', {}, True), ('Release', {'PATH': qemu}, False), ('StagingDebug', {}, False), ('Debug', {'FORCE_BUNDLING': '1'}, True), ('Beta', {'HERMES_CLI_PATH': '/mine'}, False),
+                                         ('Beta', {'USE_HERMES': 'false'}, False)):
+                with self.subTest(config, **given), unittest.mock.patch.dict(os.environ, {'PATH': '/nowhere', **given}, clear=True):
+                    self.assertEqual('sudo apt install qemu-user-static' in (npm.ready(config) or ''), lacks)
+                    self.assertIn('HERMES_CLI_PATH=' + given.get('HERMES_CLI_PATH', str(ROOT / 'swb/pods/hermesc')), npm.settings())
+
+    def test_the_compiler_for_the_javascript(self):
+        """It is the one of the app's own npm packages, and of the version of the pod"""
+        native, pods = self.dir / 'node_modules/react-native', self.dir / 'Pods'
+        self.stand_in(self.dir / 'tools/node', 'print(%r)' % str(self.dir / 'node_modules/hermes-compiler/package.json'))
+        qemu = self.stand_in(self.dir / 'tools/qemu-x86_64-static')
+        self.stand_in(self.dir / 'tools/uname', 'print("aarch64")')
+        env = {'PATH': '%s:%s' % (self.dir / 'tools', os.environ['PATH']), 'REACT_NATIVE_PATH': str(native), 'PODS_ROOT': str(pods)}
+
+        def compiles(code=0):
+            return self.run_tool(ROOT / 'swb/pods/hermesc', '-O', 'a b', code=code, env=env).stderr
+        self.assertIn('have no hermesc for Linux', compiles(1))
+        self.file('node_modules/react-native/package.json', '{\n  "name": "react-native",\n  "version": "0.81.4"\n}')
+        self.file('node_modules/hermes-compiler/package.json', '{\n  "version": "0.14.0"\n}')
+        for package, version in (('react-native/sdks', '0.81.4'), ('hermes-compiler', '0.14.0')):       # 0.81 has the second without a program
+            program = self.stand_in(self.dir / 'node_modules' / package / 'hermesc/linux64-bin/hermesc')
+            self.file('Pods/Local Podspecs/hermes-engine.podspec.json', '{\n  "version": "%s"\n}' % version)
+            compiles()
+            self.assertEqual(self.said(qemu)[-1], [str(program), '-O', 'a b'])
+        program.chmod(0o644)                                    # some package managers lose the mode: a copy of it is started
+        self.stand_in(self.dir / 'tools/qemu-x86_64-static', 'import os; print(os.access(sys.argv[1], os.X_OK), file=sys.stderr)')
+        self.assertEqual(compiles(), 'True\n')
+        self.assertFalse(os.access(program, os.X_OK), 'the package stays as it is')
+        self.file('Pods/Local Podspecs/hermes-engine.podspec.json', '{\n  "version": "0.15.0"\n}')
+        self.assertIn('the pod hermes-engine is 0.15.0 and the compiler is 0.14.0', compiles(1))
 
     def test_a_statement_that_this_compiler_does_not_take(self):
         env = self.javascript('{"dependencies": {"react-native": "1"}}')
