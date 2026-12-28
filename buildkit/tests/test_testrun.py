@@ -1,0 +1,311 @@
+"""swb/testrun.py: the file that describes a run, and what comes out of Frostline's answer. Every sentence of a log here is one that a phone wrote."""
+import json
+import os
+import plistlib
+import sys
+
+from support import ROOT, Case, load, unittest
+
+flb = load('flb')
+sys.path.insert(0, str(ROOT / 'swb'))
+import testlist                     # noqa: E402
+import testrun                      # noqa: E402
+
+FROSTLINE = '''
+import os, plistlib
+words, here = sys.argv[1:], os.path.dirname(os.path.abspath(__file__))
+def option(name): return words[words.index(name) + 1] if name in words else None
+answer = json.load(open(here + '/answer.json'))
+if 'logs' in words:
+    print(json.dumps({'ok': True, 'lines': answer.get('app' if '--service' in words else 'log', {}).get(option('--run'), [])}))
+elif '--list' in words:
+    print(json.dumps(answer['list']))
+elif 'down' in words:
+    print('{"ok": true}')
+elif '--headless' in words:
+    before = sum('--headless' in line for line in open(sys.argv[0] + '.said')) - 1
+    if 'junit' in answer: open(option('--junit'), 'w').write(answer['junit'] if isinstance(answer['junit'], str) else answer['junit'][before])
+    print('\\n'.join(answer['log']['headless']) + '\\n' + json.dumps(answer['said']), file=sys.stderr)
+    sys.exit(answer.get('exit', 0))
+else:
+    print(json.dumps(answer['said']))
+'''
+
+
+class Runs(Case):
+    def setUp(self):
+        super().setUp()
+        self.frostline = self.stand_in(self.dir / 'frostline', FROSTLINE)
+        os.environ['FROSTLINE'] = str(self.frostline)
+        self.addCleanup(os.environ.pop, 'FROSTLINE')
+        self.source = self.file('src/ShopTests.swift', 'import XCTest\n\nfinal class ShopTests: XCTestCase {\n    func testOne() {}\n    func testTwo() {}\n    override class func setUp() {}\n}\n'
+                                'struct Suite {\n    @Test func one() {}\n}\n')
+
+    def bundle(self, kind='hosted', tests=('testOne', 'testTwo'), swift=(), **more):
+        products = self.dir / 'products/ShopTests/Debug-iphonesimulator'
+        path = products / {'hosted': 'Shop.app/PlugIns/ShopTests.xctest', 'ui': 'ShopTests-Runner.app/PlugIns/ShopTests.xctest', 'logic': 'ShopTests.xctest'}[kind]
+        self.file(path / 'Info.plist', plistlib.dumps({'CFBundleExecutable': 'ShopTests'}))
+        if kind != 'logic':
+            self.file(path.parents[1] / 'Info.plist', plistlib.dumps({'CFBundleIdentifier': 'dev.example.Host'}))
+        one = testrun.Bundle('ShopTests', kind, path, products, products / 'Shop.app' if kind != 'logic' else None, [self.source], root=self.dir / 'src')
+        one.tests = [testlist.Test('ShopTests', 'ShopTests', name) for name in tests] + [testlist.Test('ShopTests', suite, name, True, 'ShopTests') for suite, name in swift]
+        for name, value in more.items():
+            setattr(one, name, value)
+        return one
+
+    def phone(self):
+        return testrun.Phone('p', 'flb-my_shop-', self.dir / 'products/ShopTests', self.dir / 'results', 30)
+
+    def ran(self, bundle, tests=(), log=(), app=(), answer=(), junit=None, pictures=()):
+        """What Phone.run() makes of a run with these TESTS, [(name, result, more)], and this LOG"""
+        folder = self.dir / 'evidence'
+        found = [dict({'class': 'ShopTests.ShopTests', 'name': name, 'result': result, 'seconds': 0.5}, **more) for name, result, more in ((*one, {})[:3] for one in tests)]
+        self.file('evidence/summary.json', json.dumps({'tests': found, 'iterations_detail': [{'name': 'start-1'}]}))
+        for name in pictures:
+            self.file('evidence/same-path/0/' + name, b'picture')
+        said = dict({'ok': True, 'finished': True, 'test_dir': str(folder)}, **dict(answer))
+        said = {name: value for name, value in said.items() if value is not None}
+        self.file('answer.json', json.dumps({'said': said, 'log': {'start-1': list(log), 'headless': list(log)}, 'app': {'start-1': list(app)}, **({'junit': junit} if junit else {})}))
+        return self.phone().run(bundle)
+
+    def words(self):
+        """The words of the last call of `frostline test`"""
+        return [one for one in self.said(self.frostline) if 'test' in one][-1]
+
+    # ------------------------------------------------------------ the file
+    def target(self, bundle):
+        phone = self.phone()
+        phone.describe(bundle)
+        said = plistlib.loads(phone.file.read_bytes())
+        self.assertEqual(said['__xctestrun_metadata__'], {'FormatVersion': 2})
+        return said['TestConfigurations'][0]['TestTargets'][0]
+
+    def test_tests_inside_of_an_app(self):
+        one = self.target(self.bundle(variables={'A': '1'}, arguments=['-x'], library=True))
+        self.assertEqual((one['BlueprintName'], one['EnvironmentVariables'], one['CommandLineArguments'], one['IsAppHostedTestBundle']), ('ShopTests', {'A': '1'}, ['-x'], True))
+        self.assertEqual((one['TestHostPath'], one['TestBundlePath'], one['TestHostBundleIdentifier']),
+                         ('__TESTROOT__/Debug-iphonesimulator/Shop.app', '__TESTHOST__/PlugIns/ShopTests.xctest', 'dev.example.Host'))
+        self.assertEqual(one['TestingEnvironmentVariables']['DYLD_INSERT_LIBRARIES'],
+                         '__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib/libXCTestBundleInject.dylib:__TESTHOST__/Frameworks/libflbfailures.dylib')
+        self.assertNotIn('IsUITestBundle', one)
+        self.assertNotIn('OnlyTestIdentifiers', one)
+
+    def test_ui_tests(self):
+        one = self.target(self.bundle('ui', library=True))
+        self.assertEqual((one['IsUITestBundle'], one['TestHostPath'], one['UITargetAppPath']), (True, '__TESTROOT__/Debug-iphonesimulator/ShopTests-Runner.app', '__TESTROOT__/Debug-iphonesimulator/Shop.app'))
+        self.assertEqual(one['TestingEnvironmentVariables']['DYLD_INSERT_LIBRARIES'], '__TESTHOST__/Frameworks/libflbfailures.dylib')
+        self.assertEqual(one['TestingEnvironmentVariables']['FLB_PICTURES'], str(self.dir / 'results/ShopTests/pictures'))
+
+    def test_tests_without_an_app(self):
+        one = self.target(self.bundle('logic', library=True))
+        self.assertEqual((one['TestBundlePath'], one.get('IsAppHostedTestBundle')), ('__TESTROOT__/Debug-iphonesimulator/ShopTests.xctest', None))
+        self.assertEqual(one['TestingEnvironmentVariables']['DYLD_INSERT_LIBRARIES'], '__TESTROOT__/Debug-iphonesimulator/libflbfailures.dylib')
+
+    def test_the_chosen_ones(self):
+        bundle = self.bundle(swift=[('Suite', 'one()')])
+        bundle.chosen = [bundle.tests[1], bundle.tests[2]]
+        self.assertEqual(self.target(bundle)['OnlyTestIdentifiers'], ['ShopTests/testTwo', 'ShopTests.Suite/one()'])
+        logic = self.bundle('logic', chosen=bundle.chosen)
+        self.ran(logic, junit='<testsuites><testcase classname="ShopTests.ShopTests" name="testTwo" time="0.1"/></testsuites>')
+        self.assertEqual([self.words()[at + 1] for at, word in enumerate(self.words()) if word == '--only'], ['ShopTests/testTwo', 'ShopTests.Suite/one()'])
+
+    # ------------------------------------------------------------ which tests there are
+    def test_a_suite_inside_of_a_suite(self):
+        """Frostline 4.12 (stack/xct/xctconfig2.m) reads only names with one / when tests run in an app"""
+        one = self.bundle(tests=('testOne',), swift=[('Suite', 'one()'), ('Suite.Inner', 'deep()'), ('Suite.Inner', 'other()')])
+        old, top, deep, other = one.tests
+        for kind, chosen, said in (('hosted', [old, top], {'OnlyTestIdentifiers': ['ShopTests/testOne', 'ShopTests.Suite/one()']}), ('hosted', [old, deep, other], {'SkipTestIdentifiers': ['ShopTests.Suite/one()']}),
+                                   ('hosted', [deep], {'SkipTestIdentifiers': ['ShopTests.ShopTests/testOne', 'ShopTests.Suite/one()']}), ('logic', [deep], {'OnlyTestIdentifiers': ['ShopTests.Suite/Inner/deep()']})):
+            one.kind, one.chosen = kind, chosen
+            self.assertEqual(testrun.selection(one), said)
+        one = self.bundle(tests=('testOne',), swift=[('Suite', 'one()'), ('Suite.Inner', 'deep()'), ('Suite.Inner', 'other()')])
+        one.chosen = [one.tests[2]]
+        results, lacking = self.ran(one, [(name, 'passed', {'class': 'SwiftTesting'}) for name in ('deep()', 'other()')])
+        self.assertEqual(([each.name for each in results], lacking), (['ShopTests/Suite/Inner/deep()'], []), 'the other ran too, and nobody asked for it')
+
+    def test_the_names_come_from_the_bundle(self):
+        self.file('answer.json', json.dumps({'list': {'ok': True, 'tests': ['ShopTests/testOne'], 'swift_testing': True}}))
+        found = [testlist.Test('ShopTests', 'Suite', 'one()', True, 'Kit')]
+        with unittest.mock.patch.object(testlist, 'swift_tests', return_value=(found, True)), unittest.mock.patch.object(testlist, 'modules', return_value={'ShopTests': 'ModelTests'}):
+            bundle = self.bundle()
+            self.phone().names(bundle)
+            self.assertEqual(([str(one) for one in bundle.tests], bundle.own_choice), (['ShopTests/ShopTests/testOne', 'ShopTests/Suite/one()'], True))
+            package = self.bundle(package=True)
+            self.phone().names(package)
+            self.assertEqual([str(one) for one in package.tests], ['ModelTests/ShopTests/testOne', 'Kit/Suite/one()'], 'a package has several targets in one bundle')
+            found.clear()
+            with self.assertRaisesRegex(flb.Fail, 'names are not in its symbols'):
+                self.phone().names(bundle)
+        self.file('answer.json', json.dumps({'list': {'ok': False, 'message': 'no such bundle'}}))
+        with self.assertRaisesRegex(flb.Fail, 'no such bundle'):
+            self.phone().names(self.bundle())
+
+    # ------------------------------------------------------------ what came out
+    def test_all_is_well(self):
+        bundle = self.bundle(swift=[('Suite', 'one()'), ('Suite', 'many(of:)')])
+        results, lacking = self.ran(bundle, [('testOne', 'passed'), ('testTwo', 'skipped'), ('one()', 'passed', {'class': 'SwiftTesting'}), ('"a name for people"', 'passed', {'class': 'SwiftTesting'})])
+        self.assertEqual([(one.name, one.state, one.right) for one in results], [('ShopTests/ShopTests/testOne', 'passed', True), ('ShopTests/ShopTests/testTwo', 'skipped', True),
+                                                                                ('ShopTests/Suite/one()', 'passed', True), ('ShopTests/"a name for people"', 'passed', True)])
+        self.assertEqual(lacking, [])
+
+    def test_a_test_without_a_result_is_missed(self):
+        for swift, tests, missed in (((), [('testOne', 'passed')], 'ShopTests/ShopTests/testTwo'),
+                                     ([('Suite', 'one()')], [('testOne', 'passed'), ('testTwo', 'passed')], 'ShopTests/Suite/one()'),
+                                     ([('Suite', 'one()'), ('Suite', 'two()')], [('testOne', 'passed'), ('testTwo', 'passed'), ('"people"', 'passed', {'class': 'SwiftTesting'})], 'ShopTests/Suite/')):
+            with self.subTest(missed):
+                results, lacking = self.ran(self.bundle(swift=swift), tests)
+                self.assertIn(missed, ' '.join(one.name for one in results if one.state == 'missing'))
+                self.assertEqual(len(lacking), 1)
+                self.assertIn('no result', lacking[0])
+
+    def test_a_run_that_did_not_come_to_its_end(self):
+        _, lacking = self.ran(self.bundle(), [('testOne', 'passed'), ('testTwo', 'passed')], answer={'ok': False, 'finished': False, 'stops': ['timeout']})
+        self.assertEqual(lacking, ['the run did not come to its end (timeout)'])
+
+    def test_a_class_that_chooses_its_tests_itself(self):
+        results, lacking = self.ran(self.bundle(own_choice=True), [('testOne', 'passed', {'class': 'ShopTests.Other'})])
+        self.assertEqual(([one.state for one in results], lacking), (['passed', 'skipped', 'skipped'], []))
+        self.assertIn('left it out', results[1].failures[0][2])
+        results, lacking = self.ran(self.bundle(own_choice=True), [('testOne', 'passed')])
+        self.assertEqual(len(lacking), 1, 'it ran one of the class, so the other should have run too')
+
+    def test_nothing_ran(self):
+        for tests, log, answer, why in (((), (), {'ok': False, 'message': 'no phone', 'next': 'frostline up'}, 'nothing ran: no phone\nfrostline up'),
+                                        ((), ('frostline test: XCTest needs the Xcode XCTest files: sudo bash install.sh --xctest-platform DIR',), {'ok': False, 'message': 'exit 125 and no answer'},
+                                         'nothing ran: XCTest needs the Xcode XCTest files\nsudo bash install.sh --xctest-platform DIR'),
+                                        ((), ('a line', "*** Terminating app due to uncaught exception 'X'", 'dyld[1]: Library not loaded: @rpath/Kit'), {'ok': False, 'message': 'exit'}, "nothing ran: exit\n*** Terminating app due to uncaught exception 'X'\ndyld")):
+            with self.subTest(why), self.assertRaises(flb.Fail) as said:
+                self.ran(self.bundle(), tests, log, answer=answer)
+            self.assertIn(why, str(said.exception))
+
+    def failed(self, *log, result='failed', kind='hosted', case=None, **more):
+        case = case or {}
+        log = ["Test Case '-[ShopTests.ShopTests testOne]' started.", *log]
+        results, _ = self.ran(self.bundle(kind), [('testOne', result, case), ('testTwo', 'passed')], log, **more)
+        return results[0]
+
+    def test_where_it_failed(self):
+        one = self.failed('/src/Shop.swift:7: error: -[ShopTests.ShopTests testOne] : XCTAssertEqual failed: ("1") is not equal to ("2")', '/src/Shop.swift:9: error: -[ShopTests.ShopTests testOne] : XCTAssertTrue failed',
+                          "Test Case '-[ShopTests.ShopTests testOne]' failed (0.097 seconds).", "Test Case '-[ShopTests.ShopTests testTwo]' started.",
+                          '/src/Shop.swift:20: error: -[ShopTests.ShopTests testTwo] : of another test')
+        self.assertEqual(one.failures, [('/src/Shop.swift', '7', 'XCTAssertEqual failed: ("1") is not equal to ("2")'), ('/src/Shop.swift', '9', 'XCTAssertTrue failed')])
+        one = self.failed('/src/Shop.swift:7: error: -[ShopTests.ShopTests testOne] : not equal:', 'the second line', 'frostline test: /x/xctest died of SIGTRAP')
+        self.assertEqual(one.failures, [('/src/Shop.swift', '7', 'not equal:\nthe second line')])
+
+    def test_a_failure_that_names_no_place(self):
+        one = self.failed('<unknown>:0: error: -[ShopTests.ShopTests testOne] : failed: caught error: "Broken()"', "Test Case '-[ShopTests.ShopTests testOne]' failed (0.1 seconds).")
+        self.assertEqual(one.failures, [(str(self.source), '4', 'failed: caught error: "Broken()"')], 'the line where the test begins')
+
+    def test_the_line_of_a_call(self):
+        tools = self.dir / 'kit'
+        self.stand_in(tools / 'darwin-tools/dsymutil')
+        self.stand_in(tools / 'swift/usr/bin/llvm-symbolizer', 'print("/other/XCTest.swift:3:1\\n\\n%s:0:0\\n\\n%s:5:9\\n\\n%s:4:1\\n")' % ((self.source,) * 3))
+        with unittest.mock.patch.object(testrun, 'KIT', tools):
+            one = self.failed('    t =     4.45s Tap "Add" Button', '    t =     5.25s     Find the "Add" Button', '    t =     7.36s Requesting snapshot of accessibility hierarchy for app with pid 5',
+                              '<unknown>:0: error: -[ShopTests.ShopTests testOne] : Failed to tap "Add" Button: No matches found from input {(', "    Button, label: 'End'", ')}',
+                              'flb: calls of -[ShopTests testOne]: 0x1f30 0x1a04', "Test Case '-[ShopTests.ShopTests testOne]' failed (8.1 seconds).", kind='ui', pictures=['ShopTests.testOne-1.png', 'ShopTests.testOne-1.txt'])
+        self.assertEqual(one.failures, [(str(self.source), '5', 'Failed to tap "Add" Button: No matches found from input {(\n    Button, label: \'End\'\n)}')])
+        self.assertEqual(self.said(tools / 'swift/usr/bin/llvm-symbolizer')[0][-2:], ['0x1f2f', '0x1a03'], 'the call, and not the instruction after it')
+        self.assertEqual((one.step, one.picture), ('Tap "Add" Button', self.dir / 'results/ShopTests/pictures/ShopTests.testOne-1.png'))
+        self.assertEqual(one.picture.read_bytes(), b'picture')
+        self.assertIn('--same-path-rw', self.words())
+        self.assertRegex(self.words()[self.words().index('--name') + 1], r'^flb-my-shop-ShopTests-\d+-\d+$', 'Frostline takes no _ in this name')
+
+    def test_an_app_that_ended(self):
+        main = self.file('src/App/Main.swift')
+        self.file('src/Pods/Other/Main.swift')
+        one = self.failed('/src/UI.swift:25: error: -[ShopTests.ShopTests testOne] : XCTAssertTrue failed', 'flb: the app is not running', kind='ui', app=['Shop/Main.swift:3: Fatal error: planted'])
+        self.assertEqual(one.failures[0][2], 'XCTAssertTrue failed\nThe app had ended by then: %s:3: Fatal error: planted' % main)
+
+    def test_a_program_that_ends_in_a_test(self):
+        one = self.failed('ShopTests/ShopTests.swift:18: Fatal error: planted', "Test Suite 'Selected tests' started at 2026", 'ShopTests/ShopTests.swift:30: Fatal error: of the next start', result='crashed', case={'stop': 'exit'})
+        self.assertEqual(one.failures, [(str(self.source), '18', 'Fatal error: planted')])
+        one = self.failed("*** Terminating app due to uncaught exception 'NSRangeException', reason: 'x'", result='crashed', case={'stop': 'exit'})
+        self.assertEqual(one.failures, [(str(self.source), '4', "*** Terminating app due to uncaught exception 'NSRangeException', reason: 'x'")])
+        one = self.failed(result='crashed', case={'stop': 'test-hang'})
+        self.assertIn('said nothing in the time that it had', one.failures[0][2])
+        one = self.failed(result='crashed', case={'stop': 'exit'})
+        self.assertIn('the program ended in this test', one.failures[0][2])
+
+    def test_a_program_that_ends_in_code_of_others(self):
+        one = self.failed('Swift/ContiguousArrayBuffer.swift:692: Fatal error: Index out of range', result='crashed')
+        self.assertEqual(one.failures, [(str(self.source), '4', 'Fatal error: Index out of range (Swift/ContiguousArrayBuffer.swift:692)')], 'the test is what a person can open')
+        self.file('src/a/Two.swift'), self.file('src/b/Two.swift')
+        self.assertEqual([self.bundle().file(one) for one in ('Shop/Two.swift', 'b/Two.swift', 'Gone.swift')], [None, str(self.dir / 'src/b/Two.swift'), None])
+
+    def test_the_tests_after_a_program_that_ended(self):
+        def junit(**tests): return '<testsuites>%s</testsuites>' % ''.join('<testcase classname="ShopTests.SwiftTesting" name="%s()">%s</testcase>' % (name, inside) for name, inside in tests.items())
+        bundle, no_answer = self.bundle('logic', tests=(), swift=[('Suite', name + '()') for name in 'abcd']), {'ok': False, 'finished': None, 'message': 'exit status 1'}
+        results, lacking = self.ran(bundle, junit=[junit(a='', b='<error/>'), junit(c='<error/>'), junit(d='')], answer=no_answer)
+        self.assertEqual({one.name[-3:]: one.state for one in results}, {'a()': 'passed', 'b()': 'crashed', 'c()': 'crashed', 'd()': 'passed'})
+        self.assertEqual(len(lacking), 1, 'the last run says no reason for its exit status')
+        self.assertEqual([[words[at + 1] for at, one in enumerate(words) if one == '--only'] for words in self.said(self.frostline)], [[], ['ShopTests.Suite/c()', 'ShopTests.Suite/d()'], ['ShopTests.Suite/d()']])
+
+    def test_a_class_that_ends_in_its_setup(self):
+        said = {'ok': False, 'finished': True, 'skipped_classes': ['ShopTests.ShopTests']}
+        results, lacking = self.ran(self.bundle(), [('testZ', 'passed', {'class': 'ShopTests.Other'})], ["Test Suite 'ShopTests' started at 2026", 'ShopTests/ShopTests.swift:6: Fatal error: planted'], answer=said)
+        self.assertEqual([(one.name, one.state) for one in results], [('ShopTests/Other/testZ', 'passed'), ('ShopTests/ShopTests', 'crashed')])
+        self.assertEqual((results[1].failures, lacking), ([(str(self.source), '6', 'Fatal error: planted')], []))
+        results, _ = self.ran(self.bundle(), [('testZ', 'passed', {'class': 'ShopTests.Other'})], answer=said)
+        self.assertEqual(results[1].failures[0][:2], (str(self.source), '3'))
+
+    def test_swift_testing(self):
+        one, lacking = self.ran(self.bundle(tests=(), swift=[('Suite', 'one()'), ('Other', 'one()')]),
+                                [('one()', 'failed', {'class': 'SwiftTesting', 'failures': ['ShopTests.swift:9:5: Expectation failed: a == b']}), ('one() #2', 'passed', {'class': 'SwiftTesting'})])
+        self.assertEqual(one[0].failures, [(str(self.source), '9', 'Expectation failed: a == b')], 'the phone says the name of the file alone')
+        self.assertEqual([each.name for each in one], ['ShopTests/Other/one() or ShopTests/Suite/one()', 'ShopTests/Suite/one()'][:1] + [one[1].name])
+        self.assertEqual(lacking, [])
+
+    def test_the_values_that_swift_testing_saw(self):
+        said = ['◇ Test two(number:) started.', '◇ Test one() started.', '✘ Test two(number:) recorded an issue with 1 argument number → 2 at ShopTests.swift:9:71: Expectation failed: number != 2',
+                '↳ number != 2 → false', '↳   number → 2', '✘ Test one() recorded an issue at ShopTests.swift:10:6: Issue recorded', '↳ so it is', '✘ Test two(number:) with 3 test cases failed after 0.001 seconds with 1 issue.']
+        bundle = self.bundle(tests=(), swift=[('Suite', 'one()'), ('Suite', 'two(number:)')])
+        results, _ = self.ran(bundle, [('one()', 'failed', {'class': 'SwiftTesting', 'failures': ['ShopTests.swift:10:6: Issue recorded']}), ('two(number:)', 'failed', {'class': 'SwiftTesting'})], said)
+        self.assertEqual([one.failures for one in results], [[(str(self.source), '10', 'Issue recorded\n  so it is')], [(str(self.source), '9', 'Expectation failed: number != 2 (with number → 2)\n  number → 2')]])
+
+    def test_objective_c(self):
+        source = self.file('src/Old.m', '#import <XCTest/XCTest.h>\n@interface Old : XCTestCase\n@end\n@implementation Old\n- (void)testThrows { [@[] objectAtIndex:3]; }\n@end\n')
+        self.assertEqual((testrun.declared([source], 'Old', 'testThrows'), testrun.declared([source], 'Old')), ((str(source), '5'), (str(source), '4')))
+
+    def test_without_an_app(self):
+        junit = ('<testsuites><testsuite><testcase classname="ShopTests.ShopTests" name="testOne" time="0.250"><failure message="a">/src/A.swift:3: no\nmore\n/src/A.swift:4: no</failure></testcase>'
+                 '<testcase classname="ShopTests.ShopTests" name="testTwo"><skipped/></testcase></testsuite></testsuites>')
+        results, lacking = self.ran(self.bundle('logic'), junit=junit, answer={'finished': True})
+        self.assertEqual([(one.state, one.seconds, one.failures) for one in results], [('failed', 0.25, [('/src/A.swift', '3', 'no\nmore'), ('/src/A.swift', '4', 'no')]), ('skipped', 0.0, [])])
+        self.assertEqual(lacking, [])
+        self.assertIn('--up=settings', self.words())
+        self.assertNotIn('down', self.words(), 'the phone stays for the next one of this kind')
+        self.assertEqual(self.target(self.bundle('logic', arguments=['-planned']))['CommandLineArguments'], [], 'the program that runs these stops at a word that it does not know')
+        no_answer = {'ok': False, 'finished': None, 'message': 'test ended with exit 1 and no answer'}
+        self.assertEqual(self.ran(self.bundle('logic'), junit=junit, answer=no_answer)[1], [], 'a test failed, and all have a result')
+        self.assertEqual(len(self.ran(self.bundle('logic', tests=('testOne', 'testTwo', 'testLast')), junit=junit, answer=no_answer)[1]), 2)
+        right = junit.replace('<failure message="a">/src/A.swift:3: no\nmore\n/src/A.swift:4: no</failure>', '')
+        self.assertEqual(len(self.ran(self.bundle('logic'), junit=right, answer=no_answer)[1]), 1, 'nothing explains the exit status')
+
+    def test_what_stands_behind_a_failure(self):
+        at = "%s:4: error: -[ShopTests.ShopTests testOne] : no" % self.source
+        results, _ = self.ran(self.bundle(), [('testOne', 'crashed'), ('testTwo', 'passed')], ["Test Case '-[ShopTests.ShopTests testOne]' started.", at, 'a second line', at, 'a second line',
+                                                                                             'ShopTests/ShopTests.swift:6: Fatal error: planted', 'frostline test: xctest died of SIGTRAP'])
+        self.assertEqual([(line, text) for _, line, text in results[0].failures], [('4', 'no\na second line'), ('6', 'Fatal error: planted')], 'each once, and nothing of the phone')
+
+    def test_no_frostline(self):
+        os.environ['FROSTLINE'] = str(self.dir / 'nobody')
+        with self.assertRaisesRegex(flb.Fail, 'not installed'):
+            self.phone().names(self.bundle())
+
+    def test_junit(self):
+        bundle = self.bundle()
+        text = testrun.junit([(bundle, [testrun.Result('A/B/c', 'failed', 1.5, [('/a.swift', '3', 'x < y')]), testrun.Result('A/B/d', 'passed', 0.1), testrun.Result('A/B/e', 'missing'), testrun.Result('A/B/f', 'skipped')],
+                               ['1 of its 4 tests have no result'])])
+        for part in ('tests="4" failures="1" errors="1" skipped="1"', '<testcase classname="A.B" name="c" time="1.500">', '<failure message="/a.swift:3: x &lt; y">', '<error message="missing">', '<skipped />', 'have no result</system-err>'):
+            self.assertIn(part, text)
+
+    def test_files_that_read_themselves(self):
+        a = self.file('t/A/One.swift', 'let here = #filePath\n')
+        b = self.file('t/A/Deep/Two.swift', 'func f(file: StaticString = #file) {}\n')
+        c = self.file('t/B/Three.swift', 'let id = #fileID\n')
+        self.assertEqual(testrun.reads_its_source([a, b, c, self.dir / 'gone.swift']), [self.dir / 't/A'])
+
+
+if __name__ == '__main__':
+    unittest.main()

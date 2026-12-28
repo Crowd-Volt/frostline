@@ -55,14 +55,19 @@ class BeforeTheBuild(Case):
         with self.assertRaisesRegex(flb.Fail, r'^App is made for iOS 27\.0 or later, and the phone here runs iOS 26\.5\. `--ios 26\.5` builds it for that one'):
             self.one(({'Debug': '27.0'}, []))
         self.assertIn('`--ios 26.5` builds it for that one', self.one(({'Debug': '27.0'}, []), command='build'), 'the app may be for somewhere else')
+        for command, more in (('dev', {}), ('test', {'list': False})):
+            with self.assertRaisesRegex(flb.Fail, r'`--ios 26\.5` builds it'):
+                self.one(({'Debug': '27.0'}, []), command=command, **more)
+        self.assertIn('builds it for that one', self.one(({'Debug': '27.0'}, []), command='test', list=True), 'the names of the tests need no phone')
         for oldest, phone, given in (('27.0', '27.2', {}), ('27.0', None, {}), ('27.0', '26.5', {'ios': '26.5'}), ('26.5', '26.5', {}), (None, '26.5', {}), ('18.0', '26.5', {'ios': '27.0'})):
             self.assertEqual(self.one(({'Debug': oldest}, []), phone, **given), '')
         self.asked.assert_not_called()                          # Frostline is asked only when it matters
 
-    def test_a_line_of_xcodebuild(self):
-        self.assertIn('runs iOS 26.5. `IPHONEOS_DEPLOYMENT_TARGET=26.5` builds it for that one', self.one(({'Debug': '27.0'}, []), command='xcodebuild', words=[]))
+    def test_a_line_of_xcodebuild_that_runs_tests(self):
+        with self.assertRaisesRegex(flb.Fail, r'runs iOS 26\.5\. `IPHONEOS_DEPLOYMENT_TARGET=26\.5` builds it for that one'):
+            self.one(({'Debug': '27.0'}, []), command='test', list=False, words=[])
         for name in ('IPHONEOS_DEPLOYMENT_TARGET', 'IPHONEOS_DEPLOYMENT_TARGET[sdk=iphonesimulator*]'):
-            self.assertEqual(self.one(({'Debug': '27.0'}, []), command='xcodebuild', words=[], settings=['A=b', name + '=26.0']), '', 'the line says so itself')
+            self.assertEqual(self.one(({'Debug': '27.0'}, []), command='test', list=False, words=[], settings=['A=b', name + '=26.0']), '', 'the line says so itself')
 
     def test_the_app_that_a_scheme_starts(self):
         project, schemes = flb.Project.__new__(flb.Project), flb.ours('schemes')

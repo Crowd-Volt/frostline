@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""xip_sdk.py XCODE.xip FOLDER: take the iOS simulator SDK out of an Xcode download and nothing else.
+"""xip_sdk.py XCODE.xip FOLDER: take the iOS simulator SDK and the files that tests need out of an Xcode download and nothing else.
 
-You fetch the .xip from Apple yourself. This program reads it on this machine and contacts nobody. It writes FOLDER/iPhoneSimulator.sdk and
-FOLDER/from.json (which Xcode it was, by the SDK's own files). An SDK that is there already is replaced only when the new one is complete.
+You fetch the .xip from Apple yourself. This program reads it on this machine and contacts nobody. It writes FOLDER/iPhoneSimulator.sdk,
+FOLDER/tests (XCTest and Swift Testing, which lie beside the SDK) and FOLDER/from.json (which Xcode it was, by the SDK's own files). What is
+there already is replaced only when the new one is complete.
 
 A .xip is a XAR archive (a header, a compressed table of contents in XML, then the data) with one large member, Content: a "pbzx" stream,
 which is a row of XZ chunks, and in it a cpio archive in the old portable form ("odc"). All three are read here from their descriptions.
@@ -26,7 +27,9 @@ import xml.etree.ElementTree as ET
 import zlib
 from pathlib import Path
 
-SDK = 'Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk/'
+TOP = 'Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/'
+SDK = TOP + 'SDKs/iPhoneSimulator.sdk/'
+PARTS = {SDK: 'iPhoneSimulator.sdk/', TOP + 'Library/': 'tests/Library/', TOP + 'usr/': 'tests/usr/'}
 APP = re.compile(r'Xcode[A-Za-z0-9_.+-]*\.app')
 SUMS = ('sha1', 'sha256', 'sha512')
 MAX_TOC, MAX_CHUNK, MAX_FILES, MAX_BYTES = 16 << 20, 64 << 20, 300_000, 12 << 30
@@ -151,7 +154,7 @@ def entries(stream):
 
 
 def inside(name):
-    """NAME's path below the SDK; None for everything else in Xcode."""
+    """NAME's path below the folder that is made: in the SDK, or in the test files. None for everything else in Xcode."""
     name = name.removeprefix('./')
     parts = name.split('/')
     if name in ('', '.') or not APP.fullmatch(parts[0]):
@@ -159,27 +162,27 @@ def inside(name):
     if '..' in parts or '' in parts or '.' in parts or len(parts) > 64:
         raise Refused('a name in the archive leads elsewhere: %r' % name)
     rest = '/'.join(parts[1:]) + '/'
-    return rest[len(SDK):-1] if rest.startswith(SDK) and rest != SDK else None
+    return next((made + rest[len(top):-1] for top, made in PARTS.items() if rest.startswith(top) and rest != top), None)
 
 
 def stays(path, target):
-    """Whether the link at PATH to TARGET stays in the SDK, by the names alone"""
+    """Whether the link at PATH to TARGET stays in the SDK (or in the test files), by the names alone"""
     at = os.path.normpath(os.path.join(os.path.dirname(path), target))
-    return bool(target) and not os.path.isabs(target) and at != '..' and not at.startswith('../')
+    return bool(target) and not os.path.isabs(target) and at.split('/')[0] == path.split('/')[0]
 
 
 def take(stream, folder):
-    """Write the SDK's files into the new, empty FOLDER. Returns how many."""
+    """Write the SDK and the test files into the new, empty FOLDER. Returns how many files the SDK has."""
     links, whole, empty, total = {}, {}, collections.defaultdict(list), 0
     known = {''}
-    count = 0
+    count = mine = 0
     for name, mode, group, many, when, size in entries(stream):
         path = inside(name)
         if path is None:
             for _ in stream.pieces(size, name):
                 pass
             continue
-        count, total = count + 1, total + size
+        count, total, mine = count + 1, total + size, mine + path.startswith('iPhoneSimulator.sdk/')
         if count > MAX_FILES or total > MAX_BYTES:
             raise Refused('the SDK in this archive is larger than any known one')
         out = os.path.join(folder, path)
@@ -222,11 +225,10 @@ def take(stream, folder):
         if not stays(path, target):
             raise Refused('the link %s leads out of the SDK' % path)
         os.symlink(target, os.path.join(folder, path))
-    top = os.path.join(os.path.realpath(folder), '')
     for path in links:                      # and with all of them there: one may lead through another
-        if not os.path.realpath(os.path.join(folder, path)).startswith(top):
+        if not os.path.realpath(os.path.join(folder, path)).startswith(os.path.join(os.path.realpath(folder), path.split('/')[0], '')):
             raise Refused('the link %s leads out of the SDK' % path)
-    return count
+    return mine
 
 
 def install(xip, folder):
@@ -234,14 +236,14 @@ def install(xip, folder):
     folder.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='.sdk-', dir=folder))
     try:
-        new = work / 'iPhoneSimulator.sdk'
-        new.mkdir(mode=0o755)
+        new, tests = work / 'new/iPhoneSimulator.sdk', work / 'new/tests'
+        new.mkdir(mode=0o755, parents=True)
         with open(xip, 'rb') as f:
             offset, size, name, want = content(f)
             f.seek(offset)
             seen, stream = hashlib.new(name), None
             stream = Stream(chunks(f, size, seen.update))
-            count = take(stream, new)
+            count = take(stream, new.parent)
             while stream.read(1 << 20):          # to the end, for the checksum
                 pass
         if seen.hexdigest() != want:
@@ -252,10 +254,12 @@ def install(xip, folder):
         except (OSError, ValueError, KeyError):
             raise Refused('there is no iOS simulator SDK in this archive')
         (work / 'from.json').write_text(json.dumps(made, indent=1) + '\n')
-        old = folder / 'iPhoneSimulator.sdk'
-        if old.exists():
-            old.rename(work / 'before')
-        new.rename(old)
+        for made_now in (new, tests):
+            old = folder / made_now.name
+            if old.exists():
+                old.rename(work / ('before-' + old.name))
+            if made_now.exists():
+                made_now.rename(old)
         (work / 'from.json').replace(folder / 'from.json')
         return made
     finally:

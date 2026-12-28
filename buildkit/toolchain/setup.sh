@@ -2,10 +2,12 @@
 # Install everything that builds iOS simulator apps on arm64 Linux into ONE folder, the kit. Run it again at any time: a part that is
 # current is left alone (the key it was built from lies beside it, lib/built.sh).
 #
-# usage: setup.sh (--from-xip Xcode.xip | --sdk PATH/iPhoneSimulator.sdk) [--prefix DIR] [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
-#   --from-xip  the Xcode download that you fetched from Apple yourself. Only the simulator SDK is taken out of it, into DIR-sdk beside the kit.
-#               The file is read on this machine and sent nowhere. The sums inside it are checked, Apple's own signature on it is not.
+# usage: setup.sh (--from-xip Xcode.xip | --sdk PATH/iPhoneSimulator.sdk) [--tests PATH] [--prefix DIR] [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
+#   --from-xip  the Xcode download that you fetched from Apple yourself. Only the simulator SDK and the XCTest files are taken out of it, into DIR-sdk
+#               beside the kit. The file is read on this machine and sent nowhere. The sums inside it are checked, Apple's own signature on it is not.
 #   --sdk       an iPhoneSimulator.sdk folder that you copied from your own Mac. The kit links to it and copies nothing.
+#   --tests     what `flb test` needs beside the SDK: the folder iPhoneSimulator.platform of the same Xcode, or its folders Developer/Library and
+#               Developer/usr in a folder of their own. The kit links to it. From a .xip, or an SDK that lies in its platform's folder, it comes by itself.
 #   --prefix    the kit's folder (default ~/buildkit-tc)
 #   --jobs      compile jobs at once, 1 to 16 (default 4)
 #   --accept-sdk-notice  you have read the note about Apple's agreement below and decided; without it setup asks once
@@ -20,13 +22,14 @@ set -euo pipefail
 trap 'echo "setup.sh: failed at line $LINENO: $BASH_COMMAND" >&2; [ -z "${INSTALLING:-}" ] || rm -f "$PREFIX/READY"' ERR
 
 HERE=$(cd "$(dirname "$0")" && pwd); BUILDKIT=$(cd "$HERE/.." && pwd)
-PREFIX=$HOME/buildkit-tc SDK_IN= XIP= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0
+PREFIX=$HOME/buildkit-tc SDK_IN= XIP= TESTS_IN= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0
 usage() { sed -n '2,/^set /p' "$0" | sed -n 's/^# \{0,1\}//p'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) PREFIX=$2; shift 2;;
     --sdk) SDK_IN=$2; shift 2;;
     --from-xip) XIP=$2; shift 2;;
+    --tests) TESTS_IN=$2; shift 2;;
     --jobs) JOBS=$2; shift 2;;
     --accept-sdk-notice) ACCEPTED=1; shift;;
     --no-apt) NO_APT=1; shift;;
@@ -92,6 +95,14 @@ if [ -n "$XIP" ]; then
   echo "setup.sh: taking the simulator SDK out of $(basename "$XIP") (several minutes)"
   python3 -I "$HERE/lib/xip_sdk.py" "$XIP" "$PREFIX-sdk"
   SDK_IN=$(realpath "$PREFIX-sdk/iPhoneSimulator.sdk")
+fi
+test_files() { python3 -I -B "$BUILDKIT/swb/testfiles.py" "$1"; }       # the folder that holds them, or what is missing
+if [ -n "$TESTS_IN" ]; then
+  TESTS_IN=$(test_files "$TESTS_IN") || exit 2
+else
+  for near in "$(dirname "$SDK_IN")/tests" "$(dirname "$SDK_IN")/.."; do
+    [ ! -d "$near/Library/Frameworks/XCTest.framework" ] || { TESTS_IN=$(test_files "$near") || echo "setup.sh: warning: the kit will not run tests" >&2; break; }
+  done
 fi
 SDK_VERSION=$(sdk_version "$SDK_IN")
 [[ "$SDK_VERSION" =~ ^[0-9]+([.][0-9]+)+$ ]] || { echo "setup.sh: $SDK_IN/SDKSettings.json names no version" >&2; exit 2; }
@@ -304,6 +315,7 @@ register_sdk() {
   local d=$PREFIX/sdk/iphonesimulator$SDK_VERSION target=arm64-apple-ios$SDK_VERSION-simulator key rt=$DL/$(basename "$COMPILER_RT_URL") build
   build=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1] + "/System/Library/CoreServices/SystemVersion.plist", "rb"))["ProductBuildVersion"])' "$SDK_IN")
   mkdir -p "$d"; ln -sfn "$SDK_IN" "$d/SDK"; ln -sfn "$(basename "$d")" "$PREFIX/sdk/default"
+  [ -z "$TESTS_IN" ] || ln -sfn "$TESTS_IN" "$d/tests"
   say "SDK $SDK_VERSION ($build): the helper functions clang calls, from LLVM's compiler-rt"
   local profile=$d/libclang_rt.profile_iossim.a resources
   key=rt-$COMPILER_RT_SHA-$build-$SWIFT_SHA-$(sum "$HERE/builtins-runtime.py")

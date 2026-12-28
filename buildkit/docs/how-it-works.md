@@ -11,6 +11,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
 | `swb/` | `kinds.py` and `ahead.py` look at a project before the build, `workspace.py`, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs the engine, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
 | `swb/schemes.py`, `swb/xcproj.py`, `swb/xcodeline.py` | what a scheme builds, Xcode 27's format for a project, and the words of `xcodebuild` |
+| `swb/test*.py`, `swb/testing/` | `testplan.py` reads what a scheme and a test plan say, `testlist.py` finds the names of the tests, `testrun.py` runs them on a phone |
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/script-bin/` | a Mac's `sh`, `cp` and a few others, for the scripts of a build and of a pod |
 | `swb/pods/` | what CocoaPods, and the Podfiles and npm packages that it runs, take from a Mac |
@@ -27,6 +28,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `examples/counter/` | that uses most of what a plain Swift project has; setup builds it at the end |
 | `examples/pods/` | with a Podfile and a pod of its own |
 | `examples/stamp/` | in the new format, whose schemes write a source file before the build and a record after it |
+| `examples/checklist/` | with tests of every kind |
 
 ## Two apps with one file name
 

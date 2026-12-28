@@ -433,6 +433,32 @@ class Targets(ProjectCase):
         path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos'}}, 'TC': {'baseConfigurationReference': 'S'}, 'S': {'isa': 'PBXFileReference', 'path': 'Gone.xcconfig', 'sourceTree': '<group>'}})
         self.assertEqual(project.about(str(path), 'App')[0], {'Debug': None}, 'the file that cannot be read may name one')
 
+    def test_the_tests_of_its_packages(self):
+        manifest = 'let package = Package(name: "%s", targets: [.target(name: "%s"), .testTarget(\n  name: "%sTests", dependencies: [])])'
+        for name in ('Near', 'Listed', 'Other', 'Kits/deep/Third', 'Kits/deep/Third/Inside', 'Kits/.build/Fetched'):
+            self.file('Packages/%s/Package.swift' % name, manifest % ((os.path.basename(name),) * 3))
+        path = self.project({'L': {'isa': 'XCLocalSwiftPackageReference', 'relativePath': 'Packages/Near'}, 'A': {'isa': 'PBXFileReference', 'lastKnownFileType': 'wrapper', 'path': 'Packages/Listed', 'sourceTree': '<group>'},
+                             'M': {'isa': 'XCLocalSwiftPackageReference', 'relativePath': 'Packages/Gone'}, 'F': {'isa': 'PBXFileSystemSynchronizedRootGroup', 'path': 'Packages/Kits', 'sourceTree': '<group>'}}, groups=['A', 'F'])
+        self.assertEqual(project.package_tests(str(path)), {'NearTests': self.dir / 'Packages/Near', 'ListedTests': self.dir / 'Packages/Listed', 'ThirdTests': self.dir / 'Packages/Kits/deep/Third'})
+
+    def test_the_tests_of_a_project(self):
+        unit, ui = 'com.apple.product-type.bundle.unit-test', 'com.apple.product-type.bundle.ui-testing'
+        def target(name, kind, settings, **more):
+            return {name: {'isa': 'PBXNativeTarget', 'name': name, 'productType': kind, 'buildConfigurationList': name + 'L', 'productReference': name + 'R', **more},
+                    name + 'R': {'isa': 'PBXFileReference', 'path': name + '.xctest', 'sourceTree': 'BUILT_PRODUCTS_DIR'},
+                    name + 'L': {'isa': 'XCConfigurationList', 'buildConfigurations': [name + 'C']}, name + 'C': {'isa': 'XCBuildConfiguration', 'name': 'Debug', 'buildSettings': settings}}
+        needs = {'D': {'isa': 'PBXTargetDependency', 'target': 'T'}}
+        path = self.project({'P': {'targets': ['T', 'Inside', 'Alone', 'Taps', 'Mac', 'Hosted']}, **needs,
+                             **target('Inside', unit, {'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/App.app/App'}, dependencies=['D'], buildPhases=['S'], fileSystemSynchronizedGroups=['F']),
+                             **target('Alone', unit, {'TEST_HOST': ''}, dependencies=['D']), **target('Taps', ui, {'TEST_TARGET_NAME': 'App'}),
+                             **target('Mac', unit, {'SDKROOT': 'macosx'}), **target('Hosted', unit, {'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/App.app/Contents/MacOS/App'}),
+                             'S': {'isa': 'PBXSourcesBuildPhase', 'files': ['B']}, 'B': {'isa': 'PBXBuildFile', 'fileRef': 'A'}, 'A': {'isa': 'PBXFileReference', 'path': 'One.swift', 'sourceTree': '<group>'},
+                             'F': {'isa': 'PBXFileSystemSynchronizedRootGroup', 'path': 'More', 'sourceTree': '<group>'}}, groups=['A', 'F'], files=['One.swift', 'More/a/Two.swift'])
+        found = {one['name']: one for one in project.tests(str(path))}
+        self.assertEqual({name: (one['kind'], one['app'], one['product']) for name, one in found.items()},
+                         {'Inside': ('unit', 'App', 'Inside.xctest'), 'Alone': ('unit', None, 'Alone.xctest'), 'Taps': ('ui', 'App', 'Taps.xctest')})
+        self.assertEqual(found['Inside']['sources'], [str(self.dir / 'One.swift'), str(self.dir / 'More/a/Two.swift')])
+
 
 if __name__ == '__main__':
     unittest.main()

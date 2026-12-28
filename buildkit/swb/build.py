@@ -41,6 +41,7 @@ HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import listen  # noqa: E402
 import store  # noqa: E402
+import testfiles  # noqa: E402
 
 FRONTS, SWIFT = HERE / 'bin', KIT / 'swift/usr/bin'
 # what a login session or a terminal sets and no build needs: swift-build plans everything anew when one variable of its environment changed
@@ -100,6 +101,7 @@ class Build:
         self.derived = Path(data).resolve() if data else self.work / 'dd'
         self.devroot, self.data = self.work / 'devroot', self.derived / 'Build'
         self.platform = self.devroot / 'Platforms/iPhoneSimulator.platform'
+        self.tests = testfiles.of_kit(KIT, 'iphonesimulator' + self.version)            # Xcode's own test files, when the kit has them
         self.env = {name: value for name, value in os.environ.items() if not SESSION.match(name)}
         self.env.update(
             PATH=os.pathsep.join([str(FRONTS), str(SWIFT), os.environ['PATH']]), FL_SDK=str(self.sdk), FL_DEVELOPER_DIR=str(self.devroot),
@@ -218,11 +220,16 @@ class Build:
             'FamilyName': 'iOS', 'FamilyDisplayName': 'iOS', 'FamilyIdentifier': 'ios', 'FamilyPlatforms': {'Device': 'iphoneos', 'Simulator': 'iphonesimulator'},
             'IsDeploymentPlatform': True,
             'DefaultProperties': {'DEFAULT_COMPILER': 'com.apple.compilers.llvm.clang.1_0', 'DEPLOYMENT_TARGET_SETTING_NAME': 'IPHONEOS_DEPLOYMENT_TARGET',
-                                  'COMPRESS_PNG_FILES': 'NO', 'STRIP_PNG_TEXT': 'NO', 'NO_XCTEST': 'YES'},
+                                  'COMPRESS_PNG_FILES': 'NO', 'STRIP_PNG_TEXT': 'NO', **(testfiles.SETTINGS if self.tests else {'NO_XCTEST': 'YES'})},
             # what every product's Info.plist gets
             'AdditionalInfo': {'CFBundleSupportedPlatforms': ['iPhoneSimulator'], 'DTPlatformName': 'iphonesimulator', 'DTPlatformVersion': self.version,
                                'DTPlatformBuild': '$(PLATFORM_PRODUCT_BUILD_VERSION)', 'DTSDKBuild': '$(SDK_PRODUCT_BUILD_VERSION)', 'DTSDKName': '$(SDK_NAME)', 'DTCompiler': '$(GCC_VERSION)',
                                'DTXcode': '$(XCODE_VERSION_ACTUAL)', 'DTXcodeBuild': '$(XCODE_PRODUCT_BUILD_VERSION)', 'MinimumOSVersion': '$($(DEPLOYMENT_TARGET_SETTING_NAME))'}}))
+        for name in ('Library', 'usr/lib'):                                             # as in Xcode's own platform, where every build can see them
+            if self.tests:
+                link(self.platform / 'Developer' / name, self.tests / name)
+            else:
+                (self.platform / 'Developer' / name).unlink(missing_ok=True)
         link(self.platform / 'Developer/usr/bin/strip', FRONTS / 'mach-strip')          # by its place: `strip` on the PATH is this machine's
 
     def helpers(self):
@@ -271,7 +278,9 @@ class Build:
             'SWIFT_ENABLE_EXPLICIT_MODULES': 'NO',              # with them swift-build looks through all imports again in every build
             '__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR': 'NO',      # packages for older iOS than the SDK supports are built, with a warning
             # The SDK's C++ library says by #warning that it no longer supports iOS before 15. That stays a warning where a target makes errors of them.
-            **{'FL_BEFORE_15_%d' % major: '-Wno-error=#warnings' for major in range(2, 15)}}
+            **{'FL_BEFORE_15_%d' % major: '-Wno-error=#warnings' for major in range(2, 15)},
+            # For test bundles alone, which look for XCTest: XCTest finds the tests of Swift Testing through this library, and names a private framework that the linker reads.
+            'FL_TESTS_YES': '-lXCTestSwiftSupport -Xlinker -F$(PLATFORM_DIR)/Developer/Library/PrivateFrameworks'}
         before_15 = '$(FL_BEFORE_15_$(IPHONEOS_DEPLOYMENT_TARGET:base:base))'       # twice: 13.4.1 has two dots
         other_case = '-idirafter "%s"' % (self.work / 'case-names')                 # case_names.py
         # The store of compiled files is for C++, and for C that imports no modules. Tests look for files beside __FILE__, which the store writes in another way.
@@ -286,7 +295,7 @@ class Build:
             'OTHER_SWIFT_FLAGS': '$(inherited) -resource-dir %s -Isystem %s -Xcc -idirafter -Xcc %s -Xcc -idirafter -Xcc "%s" -Xcc -fno-define-target-os-macros -runtime-compatibility-version none '
                                  '-Xfrontend -enable-cross-import-overlays %s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins),
             # -L: libswiftCxx.a and libswiftCxxStdlib.a, which Swift that reads C++ asks for. -lc++: Apple's toolchain adds it to every program by itself
-            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++'
+            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++ $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'
                              % (self.sdk / 'System/Library/SubFrameworks', darwin / 'iphonesimulator', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
             'OTHER_LDRFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER))',
             # clang takes a prefix header that is compiled as a module of the same name for a module of C++20. Included as text it is the same code.

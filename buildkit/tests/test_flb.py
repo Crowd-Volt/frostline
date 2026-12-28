@@ -279,7 +279,9 @@ class WhatABuildSays(unittest.TestCase):
 
     def test_plain_lines(self):
         self.assertEqual(self.heard('Compiling a.swift\n', '/a.swift:3:1: error: cannot find x in scope\n', '/a.swift:4:1: warning: unused\n', 'error: build failed\n',
-                                    "warning: '--build-system native' has been deprecated and will be removed\n"),
+                                    "warning: '--build-system native' has been deprecated and will be removed\n",
+                                    'warning: --multiroot-data-file is an *unsupported* option which can be removed at any time; do not rely on it\n',
+                                    'ld64.lld: warning: /kit/sdk/iphonesimulator27.3/libclang_rt.iossim.a(os_version_check.o) has version 27.3.0, which is newer than target minimum of 18.0.0\n'),
                          [(True, '/a.swift:3:1: error: cannot find x in scope'), (False, '/a.swift:4:1: warning: unused')])
 
     def test_events(self):

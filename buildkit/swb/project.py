@@ -31,6 +31,7 @@ import workspace
 
 KIT = Path(__file__).resolve().parents[1]
 APPLICATION = 'com.apple.product-type.application'
+TESTS = {'com.apple.product-type.bundle.unit-test': 'unit', 'com.apple.product-type.bundle.ui-testing': 'ui'}
 PHASES = {'PBXSourcesBuildPhase': 'sources', 'PBXFrameworksBuildPhase': 'frameworks', 'PBXResourcesBuildPhase': 'resources', 'PBXHeadersBuildPhase': 'headers',
           'PBXCopyFilesBuildPhase': 'copy-files', 'PBXShellScriptBuildPhase': 'shell-script'}
 GROUPS = {'PBXGroup': 'group', 'PBXVariantGroup': 'variantGroup', 'XCVersionGroup': 'versionGroup'}
@@ -272,6 +273,28 @@ class Converter:
                 text = VARIABLE.sub(lambda found: one['name'] if 'TARGET_NAME' in found.groups() else self.setting(target, found[1] or found[2]) or '$', text)
         return text + ending if ending in WRAPPERS and text and '$' not in text and '/' not in text else path
 
+    def sources(self, target):
+        """The files that TARGET compiles, and those in its synchronized folders whether it compiles them or not"""
+        one, found = self.o[target], []
+        for phase in one.get('buildPhases') or []:
+            if self.o.get(phase, {}).get('isa') == 'PBXSourcesBuildPhase':
+                found += [self.p.path_of(self.o[build]['fileRef']) for build in self.o[phase].get('files') or [] if self.o.get(build, {}).get('fileRef') in self.o]
+        for folder in one.get('fileSystemSynchronizedGroups') or []:
+            found += [str(file) for file in sorted(Path(self.p.path_of(folder)).rglob('*')) if file.is_file()]
+        return list(dict.fromkeys(found))
+
+    def tested(self, target, config):
+        """The name of the application that the tests of TARGET run in or use, or None. Tests inside of an app name its program, UI tests its target."""
+        one = self.o[target]
+        if TESTS[one['productType']] == 'unit' and self.setting(target, 'TEST_HOST', config) == '':
+            return None                                                                 # written down as none
+        said = self.setting(target, 'TEST_TARGET_NAME', config)
+        for name in one.get('dependencies') or []:
+            app = self.o.get(self.o.get(name, {}).get('target'), {})
+            if app.get('productType') == APPLICATION and said in (None, app['name']):
+                return app['name']
+        return said
+
     # ------------------------------------------------------------ phases and rules
     def script(self, text):
         """A script's text, with the Mac's own programs that this machine does not have called by name: the kit's fronts are on its PATH."""
@@ -510,6 +533,30 @@ def launch_page(path, target, config):
         ours = len(names) == 1 and names[0] == '%s.storyboard' % said.get('UILaunchStoryboardName') and 'UILaunchScreen' not in said
         return (file, names[0], info) if ours and os.path.isfile(file) and '/* %s in Resources */' % names[0] in Path(file).read_text(errors='replace') else None
     return None
+
+
+def tests(path, config='Debug'):
+    """The test targets for iOS in a project or a workspace: {name, kind ('unit' or 'ui'), product, app, sources, project}"""
+    return [{'name': name, 'kind': TESTS[product], 'product': one.product_name(target), 'app': one.tested(target, config), 'sources': one.sources(target), 'project': one.p.path}
+            for one in opened(path) for target, name, product, _ in one.p.targets() if product in TESTS and one.platform(target, config) == 'ios'
+            and '/Contents/MacOS/' not in (one.setting(target, 'TEST_HOST', config) or '')]                   # inside of a Mac's app, in a project that says no platform
+
+
+def package_tests(path):
+    """{test target: folder} of the Swift packages that belong to a project or a workspace itself, by the text of their manifests"""
+    folders, found = workspace.packages(path) if path.endswith('.xcworkspace') else [], {}
+    for one in opened(path):
+        folders += [os.path.join(one.p.folder, each['relativePath']) for each in one.o.values() if each.get('isa') == 'XCLocalSwiftPackageReference']
+        folders += [one.p.path_of(name) for name, each in one.o.items() if each.get('isa') == 'PBXFileReference']
+        for name in (name for name, each in one.o.items() if each.get('isa') == 'PBXFileSystemSynchronizedRootGroup'):          # a folder of packages can be one of these
+            for folder, below, files in os.walk(one.p.path_of(name)):
+                folders += [folder] if 'Package.swift' in files else []
+                below[:] = [] if 'Package.swift' in files else sorted(each for each in below if not each.startswith('.'))
+    for folder in dict.fromkeys(map(os.path.realpath, folders)):
+        file = Path(folder, 'Package.swift')
+        for name in re.findall(r'\.testTarget\(\s*name:\s*"([^"]+)"', file.read_text(errors='replace') if file.is_file() else ''):
+            found.setdefault(name, Path(folder))
+    return found
 
 
 def alone(path, identity, name, ios=None):

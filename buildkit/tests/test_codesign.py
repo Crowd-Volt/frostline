@@ -133,6 +133,11 @@ class Signer(support.Case):
         self.assertNotIn(b'\xfa\xde\x0c\xc0', exe.read_bytes())
         self.assertEqual(appex.read_bytes(), macho())
 
+    def test_the_debug_symbols_of_a_test_bundle_are_not_signed(self):
+        b, _ = self.bundle('App.app', macho())
+        self.sign(str(b))
+        words = self.said(self.signer)[-1]
+        self.assertEqual(words[words.index('--exclude') + 1], '**/*.dSYM/**')
 
     def test_what_it_does_not_know_it_refuses(self):
         target = self.d / 'App'
