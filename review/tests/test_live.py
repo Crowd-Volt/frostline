@@ -469,7 +469,10 @@ class LiveTests(unittest.TestCase):
         self.assertLess(at[0], 5000)     # counted from the stream's own start, not the machine's
         scene_on(self)
         t = time.monotonic()
-        self.assertEqual(beats(self.records('alpha:frames', lambda _: time.monotonic() - t > 1.2)), [])
+        with mock.patch.object(live, 'PING_S', 0.4):     # the ping ends the wait: at its 10 s it came in the moment the reader gave up
+            got = self.records('alpha:frames', lambda _: time.monotonic() - t > 1.2)
+        self.assertTrue([h for h, _ in got if 'ping' in h])
+        self.assertEqual(beats(got), [])
 
     def test_a_frostline_with_the_first_form_alone_is_asked_for_that(self):
         scene_on(self, drawn=True)

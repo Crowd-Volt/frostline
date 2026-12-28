@@ -2958,6 +2958,17 @@ __attribute__((visibility("default"))) int linux_display_scene_deactivation(unsi
 #endif
  return se;
 }
+/* system_alert.m: whether the app in front is still being started. Under a UI test it has its place (the pid) before it has its scene. */
+__attribute__((visibility("default"))) int linux_display_scene_starting(void) {
+#ifdef ARM_FRONTBOARD_PROVIDER
+ void *front=atomic_load(&scene_foreground_owner);
+ if(!front&&atomic_load(&scene_foreground_pid))return 1;
+ if(!front)front=frontboard_provider_owner;
+ return front?cv_provider_bridge_starting(front):0;
+#else
+ return 0;
+#endif
+}
 /* system_sheet.h: what the app in front was granted (safe area, corners, light or dark, orientation) */
 __attribute__((visibility("default"))) void *linux_display_scene_settings_copy(void) {
 #ifdef ARM_FRONTBOARD_PROVIDER

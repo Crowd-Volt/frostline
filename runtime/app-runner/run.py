@@ -6690,6 +6690,8 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_TEXT_POLL', '1', ('app', 'hosted')),   # text-command readers: the old 50 ms poll, no watch (#1094)
     ('FROSTLINE_PACING_QUIET', '0', ('DisplayHost',)),   # genuine CA clock: the every-period still-screen tick (#1095)
     ('FROSTLINE_SCENE_FILE_POLL', '1', ('DisplayHost',)),   # DisplayHost's /frames watch: none (the clock never sleeps) (#1095)
+    ('FROSTLINE_CLOCK_GUARD', '0', ('DisplayHost',)),   # DisplayHost: nobody looks after a display clock that lost its next tick
+    ('FROSTLINE_CLOCK_TEST', '1', ('DisplayHost',)),   # DisplayHost, for a test on a phone: /frames/clock-test throws one tick of the clock away
     ('FROSTLINE_GLASS_HINT_DIR_CACHE', '0', ('DisplayHost',)),   # glass_ca.c: look up the hint files on every render (#1099)
     ('FROSTLINE_SW_RASTER_WAKE', 'all', ('DisplayHost',)),   # sw-raster pool: wake every helper on every job (#1099)
     ('FROSTLINE_GLASS_HINT_QUIET', '0', ('app', 'hosted')),   # glass hinters (app and view services): the fixed 100 ms tick (#1099)

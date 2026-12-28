@@ -47,11 +47,23 @@ void *_Block_copy(const void *b) { return (void *)b; }
 void _Block_release(const void *b) { (void)b; }
 
 static float told = -1;
-static void tell(void *block, float luma) { (void)block; told = luma; }
+static int words;
+static void tell(void *block, float luma) { (void)block; told = luma; words += luma >= 0; }
 /* the whole block of update_backdrop_luma: 0x48 bytes, the layer at +0x20 and its client at +0x40 */
 static struct { uint64_t zero, size; } about = {0, 0x48};
 static struct { void *isa; int flags, reserved; void (*invoke)(void *, float); void *about; uint64_t layer, rest[3]; uint32_t client, pid; } block = {.invoke = tell, .about = &about, .layer = 1, .client = 1};
 _Static_assert(sizeof block == 0x48, "a whole block");
+/* an update of the display with one backdrop that asks for its brightness, the layer ID of client 1 (READ: see cvbl_listening) */
+static char update[0x240], entry[0x10], node[0x110], layer[0x90], object[0x20], state[0x20], context[0x20];
+static void lists(uint64_t id) {
+    static char *data = object; char *p; uint32_t flags = 0x403, client = 1;
+    memset(update, 0, sizeof update);
+    if (id) { p = entry; memcpy(update + 0x230, &p, 8); }
+    p = node; memcpy(entry + 8, &p, 8); p = layer; memcpy(node + 0x20, &p, 8); p = state; memcpy(node + 0x100, &p, 8);
+    p = (char *)&data; memcpy(layer + 0x88, &p, 8); p = context; memcpy(state + 0x10, &p, 8);
+    memcpy(object + 0xc, &flags, 4); memcpy(object + 0x10, &id, 8); memcpy(context + 0x10, &client, 4);
+    cvbl_listening(update);
+}
 enum { W = 8, H = 4, ROW = 48 };
 static unsigned char pixels[ROW * H], surface[0x100];
 static unsigned shift_of_test;
@@ -112,6 +124,16 @@ int main(int argc, char **argv) {
     printf("black %.3f kept %d\n", told, (int)cvbl_kept);
     memcpy(s + shift_of_test + 0x48, &mark, 8);
     printf("luma %d %.3f %d %.3f protected %d\n", a, half, b, full, cvbl_calculate(0, s, all, &block));
+    memset(s + shift_of_test + 0x48, 0, 8);
+#define SAYS(place) (words = 0, (void)cvbl_calculate(0, s, place, &block), words)
+    block.layer = 2;
+    int never[2] = {SAYS(all), SAYS(all)};   /* nobody said who listens */
+    lists(2);
+    int first = SAYS(all), again = SAYS(all), other = SAYS(right), again2 = SAYS(right);
+    lists(2); int on = SAYS(right);
+    lists(3); lists(2); int back = SAYS(right);   /* its page went and came */
+    lists(0); lists(2); int back2 = SAYS(right);
+    printf("told %d %d %d %d %d %d %d %d %d\n", never[0], never[1], first, again, other, again2, on, back, back2);
     return 0;
 }
 """
@@ -186,6 +208,20 @@ class SwBackdropLuma(unittest.TestCase):
     def test_26_5_gets_the_words_it_always_got(self) -> None:
         out = self.run_build("ios-26.5-23F77", "match")
         self.assertEqual(out["words"], ["52a080c8", "52a082ca", "1"])
+
+    def test_a_word_that_still_holds_is_not_said_again(self) -> None:
+        """a tap on a tab drew the page once more, and the app heard its brightness again just after it had stopped listening: back on that page UIKit
+        began with that number, and the edge under the tab bar was dark where a Mac's simulator shows it bright"""
+        self.assertEqual(self.run_build("ios-26.5-23F77", "match")["told"], "1 1 1 0 1 0 0 1 1".split())
+        self.assertEqual(self.run_build("ios-27.2-24B8117", "match")["told"], ["1"] * 9)   # its block was not read: every word goes out
+
+    def test_the_display_says_who_listens_before_each_of_its_own_pictures(self) -> None:
+        """also before one that is not drawn: nobody says it otherwise, and every word goes out again without any other sign"""
+        text = (CA / "genuine_ca_output.m").read_text()
+        raster = text[text.index("static int cvDemandRaster(void *server") :]
+        says = "if(atomic_load(&cvdmg.own)==update)cvbl_listening(update);"
+        self.assertEqual(text.count("cvbl_listening("), 1)
+        self.assertLess(raster.index(says), raster.index("if(cvDemand.armed &&"))
 
     def test_a_difference_leaves_quartzcore_alone(self) -> None:
         for build in BUILDS:

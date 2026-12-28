@@ -90,6 +90,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		} else if live && h.Locked != nil && h.Locked(ctx, s.device()) { // a paused device's frames are not read
 			row["locked"] = true
 		}
+		if live && row["state"] == "ready" && row["paused"] == nil && h.DisplayHeld != nil && h.DisplayHeld(ctx, s.device()) {
+			row["state"] = stalled // as status says it
+		}
 		if k := memoryKill(s, row, h.now()); k != nil {
 			kills = append(kills, k)
 		}

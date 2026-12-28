@@ -11,6 +11,7 @@
 #include <string.h>
 #include <math.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <time.h>
 #include <sys/stat.h>   /* lab 2 C170 */
@@ -187,7 +188,12 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
  * commit), or CV_LAUNCH_ACTIVATE_FALLBACK_S after the client finished creating the scene, whichever comes first.
  * FROSTLINE_SCENE_LAUNCH_ACTIVE=1 restores the old form (scene active from creation). canon4.25 r4: outside the
  * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (the baseline lab route) do not define. */
-#define CV_LAUNCH_DEACTIVATION_REASONS (1ull<<5)
+#include "../arm-display/system_alert_turn.h"
+/* whether a question of the system stands on the glass (arm-display/system_alert.m) */
+static BOOL questionStands(void) {
+    int (*stands)(void)=(int (*)(void))dlsym(RTLD_DEFAULT,"cv_system_alert_active");
+    return stands && stands();
+}
 #define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
 #define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
 #define CV_FIRST_FRAME_MAX_LAYERS 64   /* lab 2 t139 census row 13: 64 (was 8), = CVGCAOwnedPortraitMaxLayers */
@@ -638,6 +644,52 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     return value==[NSNull null] ? nil : value;
 }
 
+/* clock-guard-begin (test_clock_guard.py compiles this region) */
+/* Does the display's clock still go? The clock is a chain: each link runs a sample and hangs up the next one by one timer, and a wake (a commit, a touch, a
+ * file in /frames) helps only a chain that went to sleep on purpose. A chain that is awake hangs on that one timer. When it is lost, the phone shows its
+ * last picture for good while the app goes on and answers. MEASURED: all dispatch timers of a clock in one process hang on one kernel timer; one that was
+ * set for the very moment it was set at never fired (core patch D454), and `look` then timed out until the app was started again.
+ * So the thread of the /frames watch, which waits in poll() and on no dispatch timer, looks after each chain: whenever it wakes anyway (every 5 s, and
+ * four times a second while somebody reads the scene) and a moment after somebody asked for a picture. A link that is overdue, or that did not run after such a request, is looked at once more (a phone that was
+ * paused has late links too, and they come by themselves); then
+ *  1. a new timer is set: libdispatch looks at all its timers again, and those whose time has come run;
+ *  2. the link is hung up anew and runs at once, without a timer, and once more when that one does not come either;
+ *  3. after two seconds of it, or when a sample does not end, the display is held: that is said, and the link is still hung up anew at each look.
+ * The chain writes cg_chain on the scene's queue; cg_watch is the looking thread's own. Pure C, no Apple API. */
+enum { CG_LATE_MS = 250, CG_AGAIN_MS = 100, CG_LINK_MS = 500, CG_HELD_MS = 2000, CG_SAMPLE_MS = 10000, CG_ASK_LOOKS = 40 };
+typedef struct { _Atomic uint64_t due, began, ran; } cg_chain;   /* the hung-up link's time (0: none), when the running one began (0: none), when the last one began */
+typedef struct { uint64_t since, at, link, seen, asked; int step, looks; } cg_watch;
+enum { CG_FINE, CG_SOON, CG_TIMER, CG_LINK, CG_HELD, CG_BACK };
+enum { CG_GOES, CG_LATE, CG_TIMER_SET, CG_LINK_HUNG, CG_STANDS };   /* cg_watch.step */
+static inline void cg_hung(cg_chain *c, uint64_t due) { atomic_store(&c->began,0); atomic_store(&c->due,due ? due : 1); }
+static inline void cg_runs(cg_chain *c, uint64_t now) { atomic_store(&c->due,0); atomic_store(&c->ran,now); atomic_store(&c->began,now ? now : 1); }
+static inline void cg_rests(cg_chain *c) { atomic_store(&c->due,0); atomic_store(&c->began,0); }   /* the chain ended, or its link is parked: nothing is waited for */
+static inline void cg_ask(cg_watch *w, uint64_t when) { if (!w->asked) { w->asked=when; w->looks=0; } }   /* somebody wants a picture since then: a link has to run, asleep or awake */
+/* One look. CG_SOON: look again in CG_AGAIN_MS. CG_TIMER, CG_LINK: do that, and look again. CG_HELD once, CG_BACK once (w->step says what had been done). */
+static inline int cg_look(cg_chain *c, cg_watch *w, uint64_t now) {
+    const uint64_t ms=1000000ull, ran=atomic_load(&c->ran), due=atomic_load(&c->due), began=atomic_load(&c->began);
+    if (w->asked && (ran>=w->asked || (!due && !began) || ++w->looks>CG_ASK_LOOKS)) w->asked=0;   /* answered; or the clock ended, or time itself stands (a held device clock) */
+    int overdue=due && now>due && now-due>=CG_LATE_MS*ms, unanswered=due && w->asked && now-w->asked>=CG_LATE_MS*ms;
+    int endless=!due && began && now>began && now-began>=CG_SAMPLE_MS*ms;
+    if (w->step!=CG_GOES && (ran!=w->seen || (!due && !began))) return CG_BACK;   /* the caller sets the step back */
+    if (!overdue && !unanswered && !endless) return w->step!=CG_GOES || w->asked ? CG_SOON : CG_FINE;
+    if (w->step==CG_GOES) { w->since=endless ? began : overdue ? due : w->asked; w->seen=ran; w->at=now; w->step=CG_LATE; return CG_SOON; }
+    if (endless) { if (w->step==CG_STANDS) return CG_FINE; w->step=CG_STANDS; return CG_HELD; }   /* the queue is busy with it: a new link would only wait behind it */
+    if (w->step==CG_LINK_HUNG && now-w->at>=CG_HELD_MS*ms) { w->step=CG_STANDS; return CG_HELD; }
+    if (w->step>=CG_LINK_HUNG) {
+        if (now-w->link<CG_LINK_MS*ms) return w->step==CG_STANDS ? CG_FINE : CG_SOON;
+        w->link=now; return CG_LINK;
+    }
+    if (now-w->at<CG_AGAIN_MS*ms) return CG_SOON;
+    w->at=w->link=now;
+    return ++w->step==CG_TIMER_SET ? CG_TIMER : CG_LINK;
+}
+/* How long the thread waits: until its next look, and never past the watch's own recheck of /frames, which an ask that ends the wait early must not put off. */
+static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now) {
+    uint64_t spent=(now-checked)/1000000ull; int left=spent>=(uint64_t)recheck ? 0 : recheck-(int)spent;
+    return next<left ? next : left;
+}
+/* clock-guard-end */
 @interface CVFrontBoardHostScene () {
     audit_token_t _child;
     NSData *_audit;
@@ -656,6 +708,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSUInteger _laterEpoch, _laterSamples, _laterDiffsApplied, _reservedEvents;
     NSUInteger _chainGen, _chainNext, _chainEpoch; BOOL _chainLinked, _chainKickable; id _chainKickQueue;   /* lab 3 v171 quiet tick; the queue is set once */
     _Atomic int _pacingQuiet;   /* lab 3 v176: this chain sleeps on a quiet delay (genuine_ca_output.m cv_gca_pacing_next_delay_q) */
+    cg_chain _clock; cg_watch _clockWatch;   /* does the chain go (clock-guard above) */
     BOOL _laterEnded, _laterInFlight;
     BOOL _followScene;            /* opt-in: retain every accepted diff, sample the latest */
     BOOL _followRenderEnded;      /* independent of live settings authority / _laterEnded */
@@ -682,7 +735,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     BOOL _samplingThrottled;
     BOOL _handshake, _createSent, _closed, _diffObserved;
     /* lab 3 v55 L3-0306: launch activation */
-    unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
+    unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated, _launchTold;
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
     long _launchOrientationOverride;   /* lab 2 C184: this scene's own launch orientation (0 = the process's C90 value) */
@@ -691,6 +744,8 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     id _sceneSettings; uint64_t _createNS;
 }
 - (void)pacingKickSoon;
+- (BOOL)clockLook:(uint64_t)now asked:(uint64_t)asked stands:(BOOL *)stands;
+- (BOOL)drawsNoMore;
 @end
 static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet tick */
 static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* lab 3 v189 posture P3, below */
@@ -930,7 +985,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             [settings setDisplayConfiguration:_display];
             [settings setFrame:CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)];
             [settings setForeground:YES]; [settings setOccluded:NO];
-            /* lab 3 v55 L3-0306: launch foreground-inactive (see CV_LAUNCH_DEACTIVATION_REASONS). */
+            /* lab 3 v55 L3-0306: launch foreground-inactive (FL_REASON_START). */
             {   const char *la=getenv("FROSTLINE_SCENE_LAUNCH_ACTIVE");
                 if (la && !strcmp(la,"1")) fprintf(stderr,"frostline-scene-launch active-at-create (FROSTLINE_SCENE_LAUNCH_ACTIVE=1)\n");
                 else if (!signature(settings,@selector(setDeactivationReasons:),"v24@0:8Q16") ||
@@ -938,8 +993,8 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                          !signature(NSClassFromString(@"FBSSceneSettingsDiff"),@selector(diffFromSettings:toSettings:),"@32@0:8@16@24"))
                     fprintf(stderr,"frostline-scene-launch abi-differs: active-at-create\n");
                 else {
-                    [settings setDeactivationReasons:CV_LAUNCH_DEACTIVATION_REASONS];
-                    _launchDeactivation=[settings deactivationReasons];
+                    [settings setDeactivationReasons:fl_reasons_at_start(questionStands())];
+                    _launchDeactivation=[settings deactivationReasons] & FL_REASON_START;
                     fprintf(stderr,"frostline-scene-launch inactive-at-create reasons=0x%llx\n",_launchDeactivation);
                 }
             }
@@ -1264,7 +1319,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     [self record:@{@"event":@"host-create-callout-returned",@"scene_delivered":@NO,
         @"scope_note":@"One-way secure-coder send returned; actual app creation requires client evidence."}];
 }
-/* lab 3 v55 L3-0306: launch activation (CV_LAUNCH_DEACTIVATION_REASONS). Under the monitor: schedule the clear on the
+/* lab 3 v55 L3-0306: launch activation (FL_REASON_START). Under the monitor: schedule the clear on the
  * host's BS queue. The earlier schedule wins; a later one only runs if none has fired (launchActivate is idempotent). */
 - (void)armLaunchActivation:(double)seconds why:(NSString *)why {
     if (!_launchDeactivation || _launchActivated || _closed || !_queue ||
@@ -1282,6 +1337,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         [self armLaunchActivation:CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S why:@"after-first-commit"];
     }
 }
+/* A question of the system waits until the app was told that it is active (arm-display/system_alert.m). */
+- (BOOL)isStarting { @synchronized(self) { return _launchDeactivation && !_launchTold && !_closed; } }
+- (void)launchTold {
+    @synchronized(self) { _launchTold=YES; }
+    void (*over)(void)=(void (*)(void))dlsym(RTLD_DEFAULT,"cv_system_alert_start_over");
+    if (over) over();
+}
 - (void)launchActivate:(NSString *)why {
     id connection=nil,identity=nil,settings=nil; uint64_t createNS=0;
     @synchronized(self) {
@@ -1295,7 +1357,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         id mutable=[settings mutableCopy];
         if (!signature(mutable,@selector(setDeactivationReasons:),"v24@0:8Q16")) refused=@"settings ABI differs";
         else {
-            [mutable setDeactivationReasons:[settings deactivationReasons] & ~_launchDeactivation];
+            [mutable setDeactivationReasons:fl_reasons_when_started([settings deactivationReasons],questionStands())];
             updated=[mutable copy]; diff=[diffs diffFromSettings:settings toSettings:updated];
             if (!diff) refused=@"no diff";
         }
@@ -1305,7 +1367,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     double ms=createNS ? (double)(hostNowNS()-createNS)/1e6 : -1;
     if (refused) {
         fprintf(stderr,"frostline-scene-launch activate-refused why=%s error=%s\n",why.UTF8String,refused.UTF8String);
-        [self record:@{@"event":@"launch-activation-refused",@"why":why,@"error":refused}];return;
+        [self record:@{@"event":@"launch-activation-refused",@"why":why,@"error":refused}];[self launchTold];return;
     }
     @synchronized(self) {
         _sceneSettings=updated;
@@ -1317,6 +1379,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         fprintf(stderr,"frostline-scene-launch activate-completion error=%s\n",error ? error.localizedDescription.UTF8String : "none");
         CVFrontBoardHostScene *owner=weakSelf;
         if (owner) [owner record:@{@"event":@"launch-activation-completion",@"error":error.localizedDescription ?: [NSNull null]}];
+        [owner launchTold];   /* only now: a question that follows the update at once is one word to UIKit with it, and the app hears neither */
     }];
     fprintf(stderr,"frostline-scene-launch activate-sent why=%s ms_after_create=%.1f reasons=0x%llx->0x%llx\n",why.UTF8String,ms,
         [settings deactivationReasons],[updated deactivationReasons]);
@@ -3383,7 +3446,7 @@ static uint32_t cvKeyboardContext(void) {
 /* lab 3 v176 (review of #1095, design section 3): DisplayHost's /frames watch thread (frostline.frames-watch, fl_dir_watch.h). It
  * wakes the genuine CA clock (cv_gca_pacing_wake, which also clears its 100 ms probe caches) when a native shot request or the
  * native record switch appears, independently of the touch injector's progress, and on every RESCAN (an overflow or a lost watch:
- * a file may have been missed). A host reader wakes it too: one of pixels with each write of display.demand, one of the scene
+ * a file may have been missed). The same thread looks whether the clock goes at all (CVClockLook). A host reader wakes it too: one of pixels with each write of display.demand, one of the scene
  * with each new request in scene.demand (CVSceneAsked). The clock sleeps only while this watch is armed (cv_gca_pacing_set_armed). Armed, it blocks in
  * poll() for up to CV_FRAMES_WATCH_RECHECK_MS, then re-checks the path's identity (fl_dw_same: an ancestor moved or a mount
  * covering /frames changes the inode at the path with no self event on the watched one; review of the idle stack, 11-22) and
@@ -3408,11 +3471,34 @@ static int CVSceneAsked(const char *path, uint64_t *want, int *left) {
     --*left; return 1;
 }
 /* scene-asked-end */
+/* For the test on a phone alone (FROSTLINE_CLOCK_TEST=1 in DisplayHost's environment), a word in /frames/clock-test: "awake" throws the next tick of a clock that goes away
+ * once it is hung up, "asleep" one of a clock that sleeps, "any N" the next N whatever they are, "stuck" makes one sample take 14 s, "lane"
+ * ends the render lane as an error of the renderer does. */
+enum { CV_CLOCK_AWAKE = 1, CV_CLOCK_ASLEEP, CV_CLOCK_ANY, CV_CLOCK_STUCK, CV_CLOCK_LANE };
+static _Atomic int cvClockTest, cvClockTestCount;
+static int CVClockTestOn(void) { static int on=-1; if (on<0) { const char *e=getenv("FROSTLINE_CLOCK_TEST"); on=e && !strcmp(e,"1"); } return on; }
+static void CVClockTestRead(void) {
+    char word[12]={0}; int fd=open("/frames/clock-test",O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK); if (fd<0) return;
+    ssize_t n=read(fd,word,sizeof word-1); close(fd); if (n<=0) return;
+    atomic_store(&cvClockTestCount,!strncmp(word,"any ",4) ? atoi(word+4) : 1);
+    atomic_store(&cvClockTest,!strncmp(word,"awake",5) ? CV_CLOCK_AWAKE : !strncmp(word,"asleep",6) ? CV_CLOCK_ASLEEP : !strncmp(word,"any ",4) ? CV_CLOCK_ANY : !strncmp(word,"stuck",5) ? CV_CLOCK_STUCK : !strncmp(word,"lane",4) ? CV_CLOCK_LANE : 0);
+}
+static BOOL CVClockThrowsAway(const _Atomic int *quiet) {
+    int want=atomic_load(&cvClockTest), asleep=want && atomic_load((_Atomic int *)quiet);
+    if (!want || want>=CV_CLOCK_STUCK || want==(asleep ? CV_CLOCK_AWAKE : CV_CLOCK_ASLEEP)) return NO;
+    if (atomic_fetch_sub(&cvClockTestCount,1)<=1) atomic_store(&cvClockTest,0);
+    fprintf(stderr,"frostline-clock test: a tick was thrown away, %s\n",asleep ? "asleep" : "awake"); return YES;
+}
+static BOOL CVClockTestIs(int what) { if (atomic_load(&cvClockTest)!=what) return NO; atomic_store(&cvClockTest,0); return YES; }
+static uint64_t cvClockAskedNS;   /* the watch thread's: when somebody asked for a picture, noted before the wake so that a link which runs at once is the answer */
 static int CVFramesWatchMatch(const char *name, void *unused) {
     static uint64_t sceneWant; static int sceneLeft;   /* this thread's alone */
     (void)unused;
-    if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record") || !strcmp(name,"display.demand")) && cvFramesFileWake) cvFramesFileWake();
-    else if (!strcmp(name,"scene.demand")) { if (CVSceneAsked("/frames/scene.demand",&sceneWant,&sceneLeft) && cvFramesFileWake) cvFramesFileWake(); }
+    if ((!strcmp(name,"frostline-native-shot.req") || !strcmp(name,"frostline-native-record") || !strcmp(name,"display.demand")) && cvFramesFileWake) {
+        cvClockAskedNS=hostNowNS(); cvFramesFileWake(); return 1; }   /* somebody wants a picture: the thread looks whether the clock goes (CVClockLook) */
+    else if (!strcmp(name,"scene.demand")) {   /* a reader of the scene is there and writes four times a second: the thread looks at each write, and a request is an ask */
+        if (CVSceneAsked("/frames/scene.demand",&sceneWant,&sceneLeft) && cvFramesFileWake) { cvClockAskedNS=hostNowNS(); cvFramesFileWake(); }
+        return 1; }
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
     else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
@@ -3423,18 +3509,51 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"activity-request")) CVSceneFileKick(&cvSceneKickActivity);
     else if (!strcmp(name,"media-request")) CVSceneFileKick(&cvSceneKickMedia);
     else if (!strcmp(name,"face-request")) CVSceneFileKick(&cvSceneKickFace);
+    else if (!strcmp(name,"clock-test") && CVClockTestOn()) CVClockTestRead();
     return 0;   /* keep waiting: the thread only dispatches */
+}
+static NSHashTable *CVHostKickScenes;   /* the paced scenes (below, with the quiet tick) */
+static pthread_mutex_t CVHostKickLock=PTHREAD_MUTEX_INITIALIZER;
+/* The one file about the display that a host reader looks at (`status`): it is there while nothing new can be seen, because the clock is held or the render lane has
+ * ended, and says since when. */
+#define CV_CLOCK_FILE "/frames/display-held"
+/* One look after every paced scene's chain (clock-guard above); the time until the next one in ms. This thread's alone. */
+static int CVClockLook(void) {
+    static int off=-1; static BOOL said; BOOL held=NO; int next=CV_FRAMES_WATCH_RECHECK_MS;
+    if (off<0) { const char *e=getenv("FROSTLINE_CLOCK_GUARD"); off=e && !strcmp(e,"0"); }   /* the way back: nobody looks after the clock */
+    if (off) { cvClockAskedNS=0; return next; }
+    @autoreleasepool {
+        NSArray *scenes;
+        pthread_mutex_lock(&CVHostKickLock); scenes=CVHostKickScenes.allObjects; pthread_mutex_unlock(&CVHostKickLock);
+        uint64_t now=hostNowNS();
+        for (CVFrontBoardHostScene *scene in scenes) {
+            BOOL stands=NO;
+            if ([scene clockLook:now asked:cvClockAskedNS stands:&stands]) next=CG_AGAIN_MS;
+            held|=stands || [scene drawsNoMore];
+        }
+        cvClockAskedNS=0;
+        if (held!=said) {
+            said=held; char line[64]; int n=snprintf(line,sizeof line,"held at_ms=%llu\n",(unsigned long long)(now/1000000ull));
+            if (held) CVWriteFramesStatus("/frames/.display-held.tmp",CV_CLOCK_FILE,line,n,sizeof line); else unlink(CV_CLOCK_FILE);
+        }
+    }
+    return next;
 }
 static void *CVFramesWatchRun(void *unused) {
     (void)unused; pthread_setname_np("frostline.frames-watch");
-    for (;;)
-        if (fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,CV_FRAMES_WATCH_RECHECK_MS,CVFramesWatchMatch,NULL)==FL_DW_RESCAN) {
+    int next=CV_FRAMES_WATCH_RECHECK_MS; uint64_t checked=hostNowNS();
+    for (;;) {
+        int woken=fl_dir_watch_wait(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,cg_wait(next,CV_FRAMES_WATCH_RECHECK_MS,checked,hostNowNS()),CVFramesWatchMatch,NULL);
+        if (woken!=FL_DW_MATCH) checked=hostNowNS();
+        next=CVClockLook();
+        if (woken==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
             CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
             CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia); CVSceneFileKick(&cvSceneKickFace);
             if (cvFramesFileWake) cvFramesFileWake();
         }
+    }
     return NULL;
 }
 /* lab 3 v177 (whole-stack review of #1104): the glass hint watch (frostline.glass-watch). glass_ca.c reads the app's and the view
@@ -3479,6 +3598,7 @@ static void CVFramesWatchStart(void) {
     dispatch_once(&once,^{
         cvFramesFileWake=(void (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_wake");
         void (*setArmed)(const _Atomic int *)=(void (*)(const _Atomic int *))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_set_armed");
+        unlink(CV_CLOCK_FILE);   /* said by the display host before this one */
         fl_dir_watch_init(&cvFramesWatch,"/frames",FL_IN_CLOSE_WRITE|FL_IN_MOVED_TO|FL_IN_CREATE,"frames",getenv("FROSTLINE_SCENE_FILE_POLL"));
         /* lab 3 v177 (whole-stack review): no thread = no watcher. A failed create closes the watch (armed stays 0), so the
          * clock keeps the every-period tick and its 100 ms probes instead of sleeping on a watch nobody drains. */
@@ -3499,8 +3619,6 @@ static int (*cvQuietClear)(_Atomic int *);
  * saw the event (QuartzCore's committing thread, the injector) while the chain sleeps on a long quiet delay. The kick takes no
  * lock the render path holds: it only queues -pacingKick on each paced scene's own serial queue, where the pending link is
  * retired (its generation no longer matches) and the same sample index is chained again with a fresh delay. */
-static NSHashTable *CVHostKickScenes;
-static pthread_mutex_t CVHostKickLock=PTHREAD_MUTEX_INITIALIZER;
 static void CVHostPacingKick(void) {
     @autoreleasepool {
         NSArray *scenes;
@@ -3513,6 +3631,7 @@ static void CVHostPacingKick(void) {
  * out kicks for nothing. */
 - (void)pacingQuietRetire {
     if (cvQuietClear) cvQuietClear(&_pacingQuiet);
+    cg_rests(&_clock);
 }
 - (void)pacingKickSoon {
     id queue=_chainKickQueue; __weak CVFrontBoardHostScene *weakSelf=self;   /* never _queue: teardown clears it on another thread */
@@ -3527,7 +3646,43 @@ static void CVHostPacingKick(void) {
     }
     [self chainLaterSample:next epoch:epoch queue:_chainKickQueue];
 }
+/* One look of the /frames watch's thread at this chain (clock-guard above); YES: look again soon. It takes no lock that the scene's queue may hold. */
+- (BOOL)clockLook:(uint64_t)now asked:(uint64_t)asked stands:(BOOL *)stands {
+    cg_watch *w=&_clockWatch;
+    if (asked) cg_ask(w,asked);
+    int found=cg_look(&_clock,w,now); unsigned long long ms=(unsigned long long)((now-w->since)/1000000ull);
+    if (found==CG_TIMER) dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{});
+    else if (found==CG_LINK) [self chainAgainSoon];
+    else if (found==CG_HELD) fprintf(stderr,"frostline-clock held for_ms=%llu by=%s\n",ms,atomic_load(&_clock.began) ? "a sample that does not end" : "a tick that does not come");
+    else if (found==CG_BACK) {
+        static unsigned n;   /* this thread's */
+        if (w->step>=CG_TIMER_SET && atomic_load(&_clock.ran)!=w->seen && (++n<=4096 || !(n&(n-1))))
+            fprintf(stderr,"frostline-clock stood n=%u for_ms=%llu went on after=%s\n",n,ms,w->step==CG_TIMER_SET ? "a new timer" : w->step==CG_LINK_HUNG ? "a new link" : "being held");
+        w->step=CG_GOES;
+    }
+    *stands=w->step==CG_STANDS;
+    return found==CG_SOON || found==CG_TIMER || found==CG_LINK;
+}
+/* The render lane or the sampling has ended by an error (endRenderLane, in the log) while the app lives: the clock may go on, and no tick draws. Only a new display host
+ * helps. An app that has ended took its lane with it, which is no fault of the display. */
+- (BOOL)drawsNoMore { return !_closed && (_followRenderEnded || _laterEnded) && !kill((pid_t)_child.val[5],0); }
+/* The link of a clock that stands is hung up anew and runs at once: no timer is asked for it. The old one, should it ever come, finds another generation. */
+- (void)chainAgainSoon {
+    id queue=_chainKickQueue; __weak CVFrontBoardHostScene *weakSelf=self; uint64_t ran=atomic_load(&_clock.ran);
+    if (queue) [queue performAfter:0 withBlock:^{ [weakSelf chainAgainAfter:ran]; }];
+}
+- (void)chainAgainAfter:(uint64_t)ran {
+    NSUInteger next, epoch;
+    @synchronized(self) {
+        if (!_chainLinked || _closed || _laterEnded || _chainEpoch!=_laterEpoch || atomic_load(&_clock.ran)!=ran) return;   /* it came meanwhile */
+        _chainGen++; _chainLinked=NO; next=_chainNext; epoch=_chainEpoch;
+    }
+    [self chainLaterSample:next epoch:epoch queue:_chainKickQueue atOnce:YES];
+}
 - (void)chainLaterSample:(NSUInteger)i epoch:(NSUInteger)epoch queue:(id)queue {
+    [self chainLaterSample:i epoch:epoch queue:queue atOnce:NO];
+}
+- (void)chainLaterSample:(NSUInteger)i epoch:(NSUInteger)epoch queue:(id)queue atOnce:(BOOL)atOnce {
     BOOL throttled; NSUInteger gen;
     @synchronized(self) {
         _chainLinked=NO;
@@ -3566,6 +3721,7 @@ static void CVHostPacingKick(void) {
     /* Keep presenting the accepted scene under P34 backpressure. Use a fresh
      * delay on each link so an overdue damage grid cannot spin the BS queue. */
     if (throttled) due=CV_HOST_THROTTLED_SAMPLE_S;
+    if (atOnce) due=0;
     @synchronized(self) { gen=++_chainGen; _chainNext=i; _chainEpoch=epoch; _chainLinked=YES; }
     __weak CVFrontBoardHostScene *weakSelf=self;
     void (^link)(void)=^{
@@ -3574,8 +3730,11 @@ static void CVHostPacingKick(void) {
             if (gen!=strong->_chainGen) return;
             strong->_chainLinked=NO;
         }
+        cg_runs(&strong->_clock,hostNowNS());
+        if (CVClockTestIs(CV_CLOCK_STUCK)) { fprintf(stderr,"frostline-clock test: a sample that takes 14 s\n"); sleep(14); }
+        if (CVClockTestIs(CV_CLOCK_LANE)) @synchronized(strong) { [strong endRenderLane:fail(ECANCELED,@"A test ended it.") site:"test"]; }
         if (throttled) @synchronized(strong) {
-            if (strong->_closed || strong->_laterEnded || epoch!=strong->_laterEpoch) return;
+            if (strong->_closed || strong->_laterEnded || epoch!=strong->_laterEpoch) { [strong pacingQuietRetire]; return; }
             if (strong->_samplingThrottled) {
                 strong->_samplesThrottled++;
                 [strong recordSamplingBudget:'P'];
@@ -3604,7 +3763,10 @@ static void CVHostPacingKick(void) {
     static int (*stepPark)(void (^)(void)); static void (*stepDone)(void); static int stepLooked;
     if (!stepLooked) { stepLooked=1; stepPark=(int (*)(void (^)(void)))dlsym(RTLD_MAIN_ONLY,"cv_gca_frame_step_park");
         stepDone=(void (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_frame_step_done"); }
+    cg_rests(&_clock);
     if (stepPark && stepDone && stepPark(^{ [queue performAfter:0 withBlock:^{ link(); stepDone(); }]; })) return;
+    cg_hung(&_clock,hostNowNS()+(uint64_t)((due>0 ? due : 0)*1e9));
+    if (CVClockThrowsAway(&_pacingQuiet)) return;
     [queue performAfter:(due>0 ? due : 0) withBlock:link];
 }
 /* Owned clock sample of the latest previously accepted genuine settings. Not an

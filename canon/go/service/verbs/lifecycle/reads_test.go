@@ -610,6 +610,50 @@ func TestDeviceListMarksALockedDevice(t *testing.T) {
 	}
 }
 
+// A device whose display stands is stalled in its `device list` row, as status says it, and not ready; a paused one, whose display stands
+// with everything else, and an ended one are never asked.
+func TestDeviceListSaysThatADisplayStands(t *testing.T) {
+	t.Parallel()
+	rec := func(id, device, state string) string {
+		return `{"id":"` + id + `","device":"` + device + `","state":"` + state + `","prefix":"/s/dn-aaaaaa/p","t_up":1000,` +
+			`"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	}
+	reads := psReads(t, map[string]string{"d1": rec("s1", "d1", "ready"), "d2": rec("s2", "d2", "ready"), "d3": rec("s3", "d3", "ended"),
+		"d4": rec("s4", "d4", "ready")})
+	reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+	reads.HostCPUs = func() []int { return []int{0} }
+	reads.Paused = func(_ context.Context, device string) bool { return device == "d4" }
+	var mu sync.Mutex
+	var asked []string
+	reads.DisplayHeld = func(_ context.Context, device string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, device)
+		return device != "d2"
+	}
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{"all":true}`)
+	if out, err := (&Devices{Reads: reads}).Handle(t.Context(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	var reply struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(buf.Bytes(), &reply); err != nil {
+		t.Fatalf("%v %s", err, buf.String())
+	}
+	states := map[string]any{}
+	for _, row := range reply.Devices {
+		d, _ := row["device"].(string)
+		states[d] = row["state"]
+	}
+	slices.Sort(asked)
+	if states["d1"] != "stalled" || states["d2"] != "ready" || states["d3"] != "ended" || states["d4"] != "ready" || !slices.Equal(asked, []string{"d1", "d2"}) {
+		t.Fatalf("states %v, asked %v\n%s", states, asked, buf.String())
+	}
+}
+
 // A warm-pool refill's standby is marked on its row from its first state (booting, launching), not only once it reads standby: an
 // idle wait that leaves standbys out of its count read a booting refill as a live device (canary-lite script-paths, lab). A claimed
 // standby is a launch again and a plain device is no standby; `live` still counts all three.

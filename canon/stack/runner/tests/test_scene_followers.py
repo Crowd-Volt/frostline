@@ -69,9 +69,9 @@ class SceneFollowerWiring(unittest.TestCase):
 
     def test_a_request_for_the_scene_wakes_the_clock_and_a_beat_does_not(self):
         """a still screen's clock sleeps up to 5 s, and who asks for the scene must not wait for that. The page is also written
-        four times a second while somebody reads: those writes wake nothing"""
+        four times a second while somebody reads: those writes wake no clock"""
         match = function(self.text, 'static int CVFramesWatchMatch(')
-        self.assertRegex(match, r'"scene.demand"\)\) \{ if \(CVSceneAsked\("/frames/scene.demand",&sceneWant,&sceneLeft\) && cvFramesFileWake\) cvFramesFileWake\(\); \}')
+        self.assertRegex(match, r'"scene.demand"\)\) \{[^\n]*\n\s+if \(CVSceneAsked\("/frames/scene.demand",&sceneWant,&sceneLeft\) && cvFramesFileWake\) \{[^}]*cvFramesFileWake\(\); \}')
         region = self.text.split('/* scene-asked-begin', 1)[1].split('*/', 1)[1].split('/* scene-asked-end', 1)[0]
         main = '''
 int main(int argc, char **argv) {

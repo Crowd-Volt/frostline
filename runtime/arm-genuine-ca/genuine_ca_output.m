@@ -419,6 +419,7 @@ static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /
 
 static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
                           uint32_t flags, uint32_t options) {
+    if(atomic_load(&cvdmg.own)==update)cvbl_listening(update);   /* who still asks for a brightness: before this picture answers */
     if(cvDemand.armed && (!atomic_load(&cvdmg.hooked) || atomic_load(&cvdmg.own)==update)) {   /* only our own frame may go undrawn */
         cvDemand.skipped=1;cvbl_look_at(update);   /* the places the app wants to hear of: does a change behind one go undrawn */
         cvbl_look_at_bar(update);

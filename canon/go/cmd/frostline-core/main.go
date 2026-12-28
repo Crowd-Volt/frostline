@@ -34,7 +34,6 @@ import (
 	"frostline/domain/observe"
 	"frostline/domain/principal"
 	"frostline/internal/lastwords"
-	"frostline/internal/sampler"
 	"frostline/private"
 	"frostline/schema"
 	"frostline/service"
@@ -242,7 +241,7 @@ func serve(args []string) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	if notify != nil {
-		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
+		go workspace.KeepAlive(h, notify)
 		go srv.EndWhenStuck(h)
 	}
 	select {
@@ -374,7 +373,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Conditions: &conditions.Host{State: state, Kit: home, UID: uid, Owners: bridge.owners},
 	}
 	lifecycle.WaitScreen, lifecycle.Reads.Capture, lifecycle.Reads.Locked = verbs.WaitScreen(), verbs.CaptureState, verbs.Locked
-	lifecycle.Reads.AppEnded = verbs.AppEnded
+	lifecycle.Reads.AppEnded, lifecycle.Reads.DisplayHeld = verbs.AppEnded, hostfacts.DisplayHeld(state, uid, bridge.owners)
 	verbs.Stats = lifecycle.StatsHandle()
 	family := verbs.Family()
 	asked := &webgl.Watch{Logs: verbs.Logs, Apps: hostfacts.WebGLApps{State: state, UID: uid}} // an app that asked for WebGL: `look` and `down`
