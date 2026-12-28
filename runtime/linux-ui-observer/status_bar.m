@@ -23,7 +23,7 @@
  *
  * canon4.4 host data source: with LINUX_UI_OBSERVER_STATUS_BAR_DATA=<path> (runner --status-bar-host) the cellular,
  * wifi and battery entries come from a JSON file the runner writes from the Linux host before launch (and anyone may
- * rewrite during the run; it is re-read at every minute tick): {"cellular_bars": 0-4 or null (no modem: entry disabled),
+ * rewrite during the run; it is re-read at every minute tick): {"cellular_bars": 0-4 or null (no modem: four faint dots on an iPhone, nothing on an iPad),
  * "wifi_bars": 0-3 or null (no link: disabled), "battery_percent": 0-100, "battery_state": 0 unplugged / 1 charging /
  * 2 charged, "source": {...}}. The entries stay UIKit's own classes (copies of staticDisplayData's), set through their
  * genuine setters (ABI-checked); without the file the demo values stay.
@@ -109,6 +109,33 @@ static void fsb_set_int(id e, const char *sel, NSInteger v) {
 static void fsb_set_bool(id e, const char *sel, BOOL v) {
     if (fsb_typed(e, sel, "v20@0:8B16")) ((void (*)(id, SEL, BOOL))objc_msgSend)(e, sel_registerName(sel), v);
 }
+/* The faint dots are a picture, not something to read: a phone without a modem has always the same, and "Cellular" among an app's words would
+ * be a second one beside the row of that name in Settings. With a modem or the demo data the bars are read as before. */
+static BOOL fsb_dots;
+static id fsb_dots_label(id self, SEL cmd) {
+    if (fsb_dots) return nil;
+    struct objc_super up = {self, class_getSuperclass(object_getClass(self))};
+    return ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(&up, cmd);
+}
+static BOOL fsb_dots_element(id self, SEL cmd) {
+    if (fsb_dots) return NO;
+    struct objc_super up = {self, class_getSuperclass(object_getClass(self))};
+    return ((BOOL (*)(struct objc_super *, SEL))objc_msgSendSuper)(&up, cmd);
+}
+static void fsb_quiet_dots(UIView *v) {
+    Class bars = NSClassFromString(@"_UIStatusBarCellularSignalView");
+    if (bars && object_getClass(v) == bars) {
+        Class quiet = NSClassFromString(@"_UIStatusBarCellularSignalQuietView");
+        if (!quiet && (quiet = objc_allocateClassPair(bars, "_UIStatusBarCellularSignalQuietView", 0))) {
+            class_addMethod(quiet, @selector(accessibilityLabel), (IMP)fsb_dots_label, "@16@0:8");
+            class_addMethod(quiet, @selector(accessibilityValue), (IMP)fsb_dots_label, "@16@0:8");
+            class_addMethod(quiet, @selector(isAccessibilityElement), (IMP)fsb_dots_element, "B16@0:8");
+            objc_registerClassPair(quiet);
+        }
+        if (quiet) object_setClass(v, quiet);
+    }
+    for (UIView *s in v.subviews) fsb_quiet_dots(s);
+}
 static id fsb_static_data;
 static NSString *fsb_host_seen;
 /* canon4.4: the host status-bar data source (see the header). Returns YES when entries were applied. */
@@ -128,7 +155,11 @@ static BOOL fsb_apply_host(id data) {
     NSNumber *wb = [j[@"wifi_bars"] isKindOfClass:NSNumber.class] ? j[@"wifi_bars"] : nil;
     NSNumber *bp = [j[@"battery_percent"] isKindOfClass:NSNumber.class] ? j[@"battery_percent"] : nil;
     NSNumber *bs = [j[@"battery_state"] isKindOfClass:NSNumber.class] ? j[@"battery_state"] : nil;
-    fsb_set_bool(cell, "setEnabled:", cb != nil);
+    /* No modem: Apple's simulator shows an iPhone's four bars as faint dots (status 1 = no service). An iPad without one shows nothing. */
+    BOOL dots = !cb && !fl_screen_is_pad();
+    fsb_set_bool(cell, "setEnabled:", cb || dots);
+    fsb_dots = dots;
+    if (dots) { fsb_set_int(cell, "setStatus:", 1); fsb_set_int(cell, "setRawValue:", 0); fsb_set_int(cell, "setDisplayValue:", 0); }
     if (cb) { NSInteger v = MAX(0, MIN(4, cb.integerValue)); fsb_set_int(cell, "setRawValue:", v); fsb_set_int(cell, "setDisplayValue:", v); }
     fsb_set_bool(wifi, "setEnabled:", wb != nil);
     if (wb) { NSInteger v = MAX(0, MIN(3, wb.integerValue)); fsb_set_int(wifi, "setRawValue:", v); fsb_set_int(wifi, "setDisplayValue:", v); }
@@ -157,6 +188,7 @@ static void fsb_push_time(void) {
     fsb_set_time(d);
     fsb_apply_host(d);
     ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("updateWithData:"), d);
+    if (fsb_dots) fsb_quiet_dots(fsb_bar);
 }
 
 static void fsb_arm_clock(void) {
@@ -322,6 +354,33 @@ static void fsb_follow(const char *why) {
     if (fsb_luma_group) ((void (*)(id, SEL, BOOL))objc_msgSend)(fsb_luma_group, sel_registerName("setPaused:"), YES);
     if (!automatic || !fsb_luma_group) fsb_show(automatic ? fsb_writing_on(first) : fsb_cur_style, @{}, why);
     else if (!fsb_window.hidden) ((void (*)(id, SEL, NSUInteger))objc_msgSend)(fsb_luma_group, sel_registerName("unpauseAfterSeedingWithLumaLevel:"), first);
+}
+
+/* The island bar as SpringBoard lays it out: UIKit's provider for the screen's size with SpringBoard's edges (screen_geometry.h). Nil when
+ * the class or the method is another one: the caller then takes UIKit's provider as it is. */
+static fl_status_bar_edges fsb_edges;
+static NSDirectionalEdgeInsets fsb_edge_insets(id self, SEL cmd) {
+    (void)self; (void)cmd;
+    return NSDirectionalEdgeInsetsMake(fsb_edges.top, fsb_edges.leading, 0, fsb_edges.trailing);
+}
+static NSString *fsb_island_provider(UIScreen *screen, CGRect island) {
+    BOOL medium = fl_status_bar_is_medium(screen.fixedCoordinateSpace.bounds.size.width);   /* the same on its side */
+    NSString *name = medium ? @"_UIStatusBarVisualProvider_DynamicSplitMedium" : @"_UIStatusBarVisualProvider_DynamicSplit";
+    NSString *own = medium ? @"_UIStatusBarVisualProvider_DynamicSplitMediumEdges" : @"_UIStatusBarVisualProvider_DynamicSplitEdges";
+    Class base = NSClassFromString(name), made = NSClassFromString(own);
+    if (!base) return nil;
+    SEL edges = sel_registerName("edgeInsets");
+    Method m = class_getInstanceMethod(base, edges);
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc || strcmp(enc, "{NSDirectionalEdgeInsets=dddd}16@0:8")) { FSB_LOG("edges refused: ABI differs (%s)", enc ?: "no method"); return name; }
+    double corner = fsb_typed(screen, "_displayCornerRadius", "d16@0:8") ? ((double (*)(id, SEL))objc_msgSend)(screen, sel_registerName("_displayCornerRadius")) : 0;
+    fsb_edges = fl_status_bar_insets(corner, island.origin.y, screen.nativeScale);
+    if (!made && (made = objc_allocateClassPair(base, own.UTF8String, 0))) {
+        class_addMethod(made, edges, (IMP)fsb_edge_insets, enc);
+        objc_registerClassPair(made);
+    }
+    FSB_LOG("island bar medium=%d corner=%.1f edges top=%.2f leading=%.2f trailing=%.2f", medium, corner, fsb_edges.top, fsb_edges.leading, fsb_edges.trailing);
+    return made ? own : name;
 }
 
 /* -[UIScreen _exclusionArea] (the sensor housing / Dynamic Island shape) comes from the app's display-info provider.
@@ -560,12 +619,22 @@ static BOOL fsb_install(void) {
      * carry: it chose _UIStatusBarVisualProvider_LegacyPhone (20 pt, carrier name, centred time; MEASURED c4.3-e1).
      * The device identity does (P39: MobileGestalt DeviceSupportsDynamicIsland = 1), so the island phone provider is used,
      * as SpringBoard on an iPhone 17 does. LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER overrides. */
+    /* device-sizes step 1: the island rect is the device profile's (FROSTLINE_SCREEN_ISLAND="x,y,w,h" points, run.py
+     * --device-profile; Mac probe per size, a private note). Unset or malformed = the iPhone 17 rect above. */
+    CGRect islandRect = CGRectMake(138.33, 14.0, 125.34, 36.67);
+    {   const char *ir = getenv("FROSTLINE_SCREEN_ISLAND"); double ix, iy, iw, ih; char end;
+        if (ir && *ir) {
+            if (sscanf(ir, "%lf,%lf,%lf,%lf%c", &ix, &iy, &iw, &ih, &end) == 4 && ix >= 0 && iy >= 0 && iw > 0 && ih > 0 &&
+                ix + iw <= width && iy + ih <= 120) islandRect = CGRectMake(ix, iy, iw, ih);
+            else FSB_LOG("FROSTLINE_SCREEN_ISLAND malformed (%s): the iPhone 17 rect", ir);
+        }
+    }
     const char *forced = getenv("LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER");
     NSString *providerName = forced && *forced ? @(forced) : nil;
     if (!providerName) {
         BOOL (*mg)(CFStringRef) = (BOOL (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGGetBoolAnswer");
         BOOL island = mg ? mg(CFSTR("DeviceSupportsDynamicIsland")) : NO;
-        if (island && NSClassFromString(@"_UIStatusBarVisualProvider_DynamicSplit")) providerName = @"_UIStatusBarVisualProvider_DynamicSplit";
+        if (island) providerName = fsb_island_provider(ws.screen, islandRect);
         FSB_LOG("MobileGestalt DeviceSupportsDynamicIsland=%d (MGGetBoolAnswer %s)", island, mg ? "found" : "missing");
     }
     if (providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"]) {
@@ -580,16 +649,6 @@ static BOOL fsb_install(void) {
      * Dynamic Island's rect (zero here: items clipped at y 0 around x 201, MEASURED c4.3-1). iPhone 17 island at 402 pt:
      * x 138.3..263.7, y 14.0..50.7 (MEASURED, Mac sim iPhone 17 01-home-top@3x.png black pill / 3). */
     BOOL island_provider = providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"];
-    /* device-sizes step 1: the island rect is the device profile's (FROSTLINE_SCREEN_ISLAND="x,y,w,h" points, run.py
-     * --device-profile; Mac probe per size, a private note). Unset or malformed = the iPhone 17 rect above. */
-    CGRect islandRect = CGRectMake(138.33, 14.0, 125.34, 36.67);
-    {   const char *ir = getenv("FROSTLINE_SCREEN_ISLAND"); double ix, iy, iw, ih; char end;
-        if (ir && *ir) {
-            if (sscanf(ir, "%lf,%lf,%lf,%lf%c", &ix, &iy, &iw, &ih, &end) == 4 && ix >= 0 && iy >= 0 && iw > 0 && ih > 0 &&
-                ix + iw <= width && iy + ih <= 120) islandRect = CGRectMake(ix, iy, iw, ih);
-            else FSB_LOG("FROSTLINE_SCREEN_ISLAND malformed (%s): the iPhone 17 rect", ir);
-        }
-    }
     if (island_provider && fsb_responds(bar, "setAvoidanceFrame:"))
         ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), islandRect);
     Class providerClass = providerName ? NSClassFromString(providerName) : Nil;
@@ -620,6 +679,7 @@ static BOOL fsb_install(void) {
     FSB_LOG("data source=%s", host ? "host" : "staticDisplayData");
     ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("updateWithData:"), data);
     [bar setNeedsLayout]; [bar layoutIfNeeded];
+    if (fsb_dots) fsb_quiet_dots(bar);
     id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
     fsb_window = w; fsb_bar = bar;
     if (fl_screen_is_pad()) {   /* UIWindowScene.effectiveGeometry is observable: it changes with every turn */

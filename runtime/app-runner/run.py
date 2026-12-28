@@ -788,7 +788,7 @@ def host_status_bar():
     modems = sorted(x.name for x in Path('/sys/class/net').glob('wwan*')) + sorted(x.name for x in Path('/dev').glob('cdc-wdm*'))
     if modems:
         out['cellular_bars'] = 4
-    out['source']['cellular'] = {'modems': modems} if modems else 'no modem on the host: cellular entry disabled'
+    out['source']['cellular'] = {'modems': modems} if modems else 'no modem on the host: no service'
     batteries = []
     for d in sorted(Path('/sys/class/power_supply').glob('*')):
         try:
