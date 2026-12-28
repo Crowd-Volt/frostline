@@ -59,7 +59,8 @@ LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the even
 LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
 TRACE = re.compile(r'''\s+at [\w.$/<>@-]+\(.*\)$|/\S+:\d+:in [`'].*'$''')  # a hundred of these stand below what a program in Java or Ruby says
-WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
+# What Gradle says about a failure: the file, when it is one of the build's own, and what is wrong. Other paragraphs follow.
+WENT_WRONG = re.compile(r'(?:^\* Where:\n(.+)\n\n)?^\* What went wrong:\n(.+(?:\n+(?!\* ).+)*)', re.M)
 # a file of a pod, an npm package or a Swift package; the JavaScript of an app and its packages in one file, of which Hermes says a hundred things; a phase that React Native's or Expo's template has
 OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.(swiftmodule|jsbundle)[/:]|warning: Compile .*: argument unused during compilation: "
                     r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
@@ -80,7 +81,7 @@ def why(said):
     if links:
         return [*(line[:600] for one in links[:5] for line in one.splitlines()), *['... and %d more' % (len(links) - 5)] * (len(links) > 5)]
     gradle = WENT_WRONG.findall(said)
-    lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not TRACE.match(line)]
+    lines = [line for line in '\n'.join(gradle[-1] if gradle else [said]).splitlines() if line.strip() and not TRACE.match(line)]
     above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Node writes it with a capital
     return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
 
@@ -127,7 +128,7 @@ class Listener:
             place = event.get('location') or {}
             where = ':'.join(str(place[key]) for key in ('path', 'line', 'column') if place.get(key))
             step, message = (event.get('locationContext') or {}).get('taskID'), event.get('message', '')
-            if ECHO.match(message) or LINKER.match(message):
+            if ECHO.match(message) or LINKER.match(message) or message.rstrip().endswith('error:'):       # the last: "Script compilation error:", and what it is stands below
                 return None
             if NOT_YET.search(message):
                 return self.not_yet(message, step)

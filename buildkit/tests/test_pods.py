@@ -226,7 +226,7 @@ class Refused(Case):
         self.assertIsNone(self.advice('[!] Invalid `Podfile` file: set FOO first.\n'))
 
     def test_a_framework_in_kotlin(self):
-        self.assertRegex(self.advice("[!] Invalid `shared.podspec` file:\n\n    'pod install' should be executed after\n            ./gradlew :shared:generateDummyFramework\n"), '^This framework is written in Kotlin, .*on a Mac')
+        self.assertRegex(self.advice("[!] Invalid `shared.podspec` file:\n\n    'pod install' should be executed after\n            ./gradlew :shared:generateDummyFramework\n"), "^This pod is a module in Kotlin, .* :path => '../shared', then build again$")
 
     def test_a_folder_without_a_project(self):
         said = "[!] Could not automatically select an Xcode project. Specify one in your Podfile like so:\n\n    project 'path/to/Project.xcodeproj'\n"

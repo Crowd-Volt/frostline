@@ -31,6 +31,7 @@ OTHER_LICENCE_DIRS = {
     'canon/go/cli/reviewflow/wrapper.js': {'MIT'},
     'canon/go/review': {'MIT'},
     'buildkit/swb/compat/': {'Apache-2.0'},
+    'buildkit/swb/kotlin/flb.init.gradle': {'MIT'},
     'buildkit/metal/more_functions.h': {'0BSD'},
 }
 # Files whose header names a third-party component's licence, not their own.

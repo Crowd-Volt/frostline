@@ -6,7 +6,6 @@ case "$name" in
   ibtool) what="storyboards and .xib files";;
   momc|mapc) what="Core Data models";;
   compileSceneKitShaders) what="SceneKit shader caches (.scncache)";;
-  kotlin-framework) what="Kotlin Multiplatform frameworks";;
   TextureAtlas|TextureConverter) what="texture atlases";;
   *) what="$name";;
 esac

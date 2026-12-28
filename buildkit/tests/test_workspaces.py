@@ -133,23 +133,6 @@ class Scripts(ProjectCase):
         for text in ('swiftlint', '"${PODS_ROOT}/SwiftGen/bin/swiftgen"', 'MyPods/SwiftLint/swiftlint'):
             self.assertEqual(scripts.for_linux(text, 'x'), text)
 
-    def test_a_framework_in_kotlin(self):
-        """The phase of Kotlin's template, the same for its Swift export, and that of its pods. The sentence comes in Gradle's place, and only where the phase would have started it."""
-        kit = self.kit()
-        template = 'if [ "YES" = "$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED" ]; then\n  exit 0\nfi\ncd "$SRCROOT/.."\n./gradlew :shared:embedAndSignAppleFrameworkForXcode\n'
-        pod = 'set -ev\nROOT="$PODS_TARGET_SRCROOT"\n"$ROOT/../gradlew" -p "$ROOT" $PATH_OF_KOTLIN:syncFramework \\\n  -Pkotlin.native.cocoapods.archs="$ARCHS"\n'
-        self.stand_in(self.dir / 'gradlew')
-        env = {'SRCROOT': str(self.dir / 'App'), 'PODS_TARGET_SRCROOT': str(self.dir / 'App'), 'PATH': '%s:%s' % (kit / 'swb/bin', os.environ['PATH'])}
-        for text in (template, template.replace('embedAndSignAppleFrameworkForXcode', 'embedSwiftExportForXcode'), pod):
-            with self.subTest(text):
-                (self.dir / 'App').mkdir(exist_ok=True)
-                done = self.run_tool(kit / 'swb/bin/mac-sh', '-c', scripts.for_linux(text), env=env, code=69)
-                self.assertIn('error: Kotlin Multiplatform frameworks cannot be built on Linux with this version of flb\n', done.stderr)
-        self.run_tool(kit / 'swb/bin/mac-sh', '-c', scripts.for_linux(template), env={**env, 'OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED': 'YES'})
-        self.assertEqual(self.said(self.dir / 'gradlew'), [])
-        for text in ('./gradlew assemble\n', '# ./gradlew :shared:embedAndSignAppleFrameworkForXcode\n', 'echo embedAndSignAppleFrameworkForXcode\n'):
-            self.assertEqual(scripts.for_linux(text), text)
-
     def test_the_command_sh(self):
         for text, wanted in (
                 ('/bin/cp -R -X a b', 'cp -R -X a b'), ('echo /bin/cp', 'echo /bin/cp'),

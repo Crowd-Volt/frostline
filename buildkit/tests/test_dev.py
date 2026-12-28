@@ -411,6 +411,29 @@ class TheProject(Dev):
         self.turn(loop)
         self.assertEqual(len(self.started), 1)
 
+    def test_kotlin_code_beside_the_project_is_watched(self):
+        phase = 'cd "$SRCROOT/.." && ./gradlew :shared:embedAndSignAppleFrameworkForXcode'
+        self.file('App/A.xcodeproj/project.pbxproj', '''// !$*UTF8*$!
+{ rootObject = P; objects = {
+    P = {isa = PBXProject; targets = (T); };
+    T = {isa = PBXNativeTarget; name = A; productType = "com.apple.product-type.application"; buildPhases = (S); dependencies = (); };
+    S = {isa = PBXShellScriptBuildPhase; shellScript = "%s"; };
+}; }''' % phase.replace('"', '\\"'))
+        self.file('settings.gradle.kts', 'include(":shared")')
+        kotlin, written = self.file('shared/src/commonMain/kotlin/Tally.kt', 'one'), self.file('shared/build/classes/Tally.klib', 'one')
+        loop = self.loop()
+        loop.project.kind = 'xcodeproj'
+        loop.live.kept = False
+        self.save(self.a, 'one')
+        self.turn(loop)
+        self.started.clear()
+        self.save(written, 'what Gradle makes is nobody\'s edit')
+        self.turn(loop)
+        self.assertEqual(self.started, [])
+        self.save(kotlin, 'another')
+        self.turn(loop)
+        self.assertEqual(len(self.started), 1)
+
 
 class ForAProgram(Dev):
     def test_all_that_happens_as_lines_of_json(self):
