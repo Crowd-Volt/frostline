@@ -128,7 +128,7 @@ class Engine(Folders):
         self.modules = {
             name: Module(self.tools, r, self.out, began) for name, r in by_name(records).items() if any(f.startswith(project) and '/.build/' not in f for f in r['files'])
         }
-        self.pending, self.parts, self.early = [], {}, set()
+        self.pending, self.parts, self.early, self.marks = [], {}, set(), 0         # the app has room for so many marks (FLBLive.m), and this is another one
         with self.looking:
             self._folders(began)
         with ThreadPoolExecutor(4) as several:

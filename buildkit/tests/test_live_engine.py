@@ -162,6 +162,16 @@ class Edits(Pretend):
         self.assertEqual([p['id'] for p in r['parts']], [0, 1])
         self.assertEqual([p['id'] for p in self.edit('four')['parts']], [2, 3], 'a number is given once')
 
+    def test_each_app_counts_its_marks_from_the_beginning(self):
+        self.begin()
+        self.a.write_text('three')
+        first = [part['id'] for part in self.engine.edit([self.a])['parts']]
+        self.a.write_text('four')
+        self.assertGreater(min(part['id'] for part in self.engine.edit([self.a])['parts']), max(first), 'one app never gets a number twice')
+        self.begin()
+        self.a.write_text('five')
+        self.assertEqual([part['id'] for part in self.engine.edit([self.a])['parts']], first)
+
     def test_marks_that_do_not_compile_are_left_out_and_nothing_is_known_then(self):
         self.begin()
         r = self.edit('shy')
