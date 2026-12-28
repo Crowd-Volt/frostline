@@ -28,12 +28,13 @@ def look(project, path, target, ask):
 
 def choose(project, path, names, started):
     """Xcode's templates call the configuration for development Debug, and a project can have only names of its own. Then it is the one in which a scheme starts the app."""
-    fits = [one for one in names if 'Debug' in one] if project.kind == 'javascript' else names        # their scripts look for that word
-    able = fits if fits and not project.options.config else names
+    fits = [one for one in names if 'Debug' in one] if project.kind in ('flutter', 'javascript') else names        # their scripts look for that word
+    able = fits if project.kind == 'flutter' or fits and not project.options.config else names
     started = [one for one in started if one in fits]
     likely = [one for one in started if DEBUG.search(one)] or started or [one for one in fits if DEBUG.search(one)] or fits
-    if project.options.config or len(likely) != 1 and not started:
-        raise Fail('%s has no configuration %s. Choose one with --config: %s%s' % (path.name, project.config, ', '.join(able), '' if fits else '. No name has the word Debug in it, so the app will have its JavaScript inside'))
+    if project.options.config or project.kind == 'flutter' or len(likely) != 1 and not started:                      # Flutter's own tool had to know it before
+        raise Fail('%s has no configuration %s. %s' % (path.name, project.config, 'It has %s, and only a Debug app can be built' % ', '.join(names) if not able else
+                                                                'Choose one with --config: %s%s' % (', '.join(able), '' if fits else '. No name has the word Debug in it, so the app will have its JavaScript inside')))
     say('%s has no configuration Debug; %s is taken%s. --config takes another one: %s' % (path.name, likely[0], ', in which a scheme of the project starts the app' if started else '', ', '.join(names)))
     project.config = likely[0]
 

@@ -1,4 +1,4 @@
-"""swb/bin/mach-strip: what llvm-strip would spoil, and the commands it does not know."""
+"""swb/bin/mach-strip: what llvm-strip would spoil, and the commands it does not know; swb/bin/bitcode_strip."""
 import hashlib
 import struct
 import sys
@@ -157,6 +157,53 @@ class Strip(support.Case):
     def test_an_option_it_does_not_know_is_an_error(self):
         path = self.file('Library', library((b'__text',)))
         self.assertIn('-u', self.run_tool(self.front, '-u', path, code=1).stderr)
+
+
+
+class BitcodeStrip(support.Case):
+    """In a program each segment has its name; an object has one segment without a name, and in it the sections of all."""
+    def image(self, *names, kind=2):
+        return support.macho(kind, b''.join(segment(one.encode(), 0, 8) for one in names), len(names))
+
+    def old(self, *names):
+        """The same for a processor of 32 bits"""
+        body = b''.join(struct.pack('<II16s', 0x1, 56, one.encode()) + bytes(32) for one in names)
+        return struct.pack('<7I', 0xfeedface, 12, 9, 6, len(names), len(body), 0) + body
+
+    def object(self, name):
+        body = struct.pack('<II16sQQQQIIII', 0x19, 232, b'', 0, 8, 0, 8, 7, 7, 2, 0) + b''.join(struct.pack('<16s16sQQIIIIIIII', b'__x', one, *[0] * 10) for one in (b'__TEXT', name.encode()))
+        return support.macho(1, body, 1)
+
+    def files(self, name):
+        return {'thin': self.image('__TEXT', name), 'universal': support.universal(self.image('__TEXT'), self.image('__TEXT', name)), 'for 32 bits too': support.universal(self.old('__TEXT', name), self.image('__TEXT')),
+                'an archive': support.archive({'a.o': self.object('__DATA'), 'a_very_long_name.o': self.object(name)}, bsd=True), 'an object': self.object(name)}
+
+    def strip(self, *words, code=0):
+        return self.run_tool(support.ROOT / 'swb/bin/bitcode_strip', *words, code=code).stderr
+
+    def test_a_file_without_bitcode_stays_as_it_is(self):
+        out = self.dir / 'out/Flutter'
+        for name, data in self.files('__DATA').items():
+            path = self.file('Flutter', data)
+            path.chmod(0o755)
+            for words in ((path, '-m', '-o', path), ('-r', path, '-o', out)):              # Flutter's own form first: in its place
+                with self.subTest(name, words=words):
+                    self.strip(*words)
+                    self.assertEqual((words[-1].read_bytes(), words[-1].stat().st_mode & 0o777), (data, 0o755))
+
+    def test_bitcode_is_not_passed_on(self):
+        for name, data in self.files('__LLVM').items():
+            with self.subTest(name):
+                self.assertIn('has bitcode in it', self.strip(self.file('Flutter', data), '-m', '-o', self.dir / 'out', code=1))
+                self.assertFalse((self.dir / 'out').exists())
+
+    def test_all_else_is_refused(self):
+        path, out = self.file('Flutter', self.image('__TEXT')), self.dir / 'out'
+        for words in ((path, '-l', '-o', out), (path, '-o', out), (path, '-r'), (path, path, '-r', '-o', out), (path, '-r', '-m', '-o', out)):
+            self.assertIn('only INPUT -r|-m -o OUTPUT', self.strip(*words, code=1))
+        self.assertIn('is no Mach-O file', self.strip(self.file('text', 'no program'), '-r', '-o', out, code=1))
+        self.assertIn('No such file', self.strip(self.dir / 'gone', '-r', '-o', out, code=1))
+        self.assertIn('is a broken file', self.strip(self.file('cut', self.image('__TEXT')[:40]), '-r', '-o', out, code=1))
 
 
 if __name__ == '__main__':

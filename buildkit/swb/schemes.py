@@ -110,7 +110,7 @@ def about(path):
 
 
 def as_text(found):
-    """FOUND, from about(), in the words of `xcodebuild -list`, line by line: programs read them"""
+    """FOUND, from about(), in the words of `xcodebuild -list`, line by line: Flutter's tool reads them"""
     said = ['Information about %s "%s":' % (found['kind'], found['name'])]
     for title, rows in (('Targets', found.get('targets')), ('Build Configurations', found.get('configurations')), ('Schemes', found['schemes'])):
         if rows is not None:

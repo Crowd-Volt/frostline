@@ -31,11 +31,13 @@ finished app showed the same each time. In an app of 18 modules they were on the
 one 0.7 s (0.6 to 1.8 s). The one that could not go live was there with the build, after 19 s. The very first edit after an installation takes about
 ten seconds more, once for each SDK. `flb dev` builds in a folder of its own, so the first one compiles everything once more, also after `flb run`.
 
-## JavaScript and Kotlin
+## JavaScript, Flutter and Kotlin
 
 An edit of **JavaScript** in a React Native or Expo app goes through Metro, which `flb dev` starts if none runs for this project, and ends with it. It
 says when React has drawn the edit, or that no page uses it, or which component lost its state. What the native build reads (Swift, a pod, `app.json`)
 is built.
+
+For a **Flutter** app `flb dev` is `flb run --hot`: there you press `r` after a save.
 
 An edit of **Kotlin** is built, and the app starts again with it.
 

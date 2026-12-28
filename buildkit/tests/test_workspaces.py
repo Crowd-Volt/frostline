@@ -298,7 +298,7 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         self.assertEqual(self.run_tool(kit / 'swb/bin/xcodebuild', '-version').stdout, 'Xcode 27.3\nBuild version 27C47\n')
 
     def test_xcodebuild_says_what_a_project_holds(self):
-        """line by line as Xcode prints it"""
+        """line by line as Xcode prints it: Flutter's tool reads this"""
         kit, project_file = self.kit(), self.file('app/One.xcodeproj/project.pbxproj', """// !$*UTF8*$!
 { archiveVersion = 1; objectVersion = 56; rootObject = P; objects = {
   P = { isa = PBXProject; buildConfigurationList = L; mainGroup = G; targets = (A, B); };
@@ -330,7 +330,7 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         self.file('app/One.xcodeproj/xcshareddata/xcschemes/Shared.xcscheme')
         self.assertEqual(ask('-list', '-project', 'app/One.xcodeproj', '-clonedSourcePackagesDirPath', 'x', '-skipPackageUpdates', cwd=self.dir).stdout.rstrip('\n') + '\n', text % 'Shared')
         self.assertEqual(ask('-resolvePackageDependencies', '-skipPackageUpdates').stdout, '')
-        self.assertIn('Two.xcodeproj does not exist', ask('-list', '-project', 'Two.xcodeproj', code=66).stderr)            # Xcode's status for it
+        self.assertIn('Two.xcodeproj does not exist', ask('-list', '-project', 'Two.xcodeproj', code=66).stderr)            # Flutter reads the status 66 as "no project"
         self.assertIn('holds 0 projects', ask('-list', cwd=self.dir, code=66).stderr)
         self.assertIn('-workspace', ask('-list', '-workspace', 'x', code=65).stderr)
         project_file.write_text('no project')

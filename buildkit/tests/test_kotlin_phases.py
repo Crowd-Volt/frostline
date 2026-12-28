@@ -322,11 +322,11 @@ class Started(unittest.TestCase):
 class Asked(PhaseCase):
     """Who asks for it: flb before anything else, and build.py for those that call `bkit swb` themselves"""
     def test_flb_asks_before_it_installs_pods(self):
-        for kind, asked in (('pods', True), ('xcodeproj', True), ('workspace', True), ('javascript', True), ('package', False), ('swift', False)):
+        for kind, asked in (('pods', True), ('xcodeproj', True), ('workspace', True), ('javascript', True), ('flutter', True), ('package', False), ('swift', False)):
             with self.subTest(kind):
                 project = object.__new__(flb.Project)
                 project.kind, project.root, project.base, project.options, seen = kind, self.dir, {'A': '1'}, types.SimpleNamespace(target='App'), []
-                for name in ('xcode', 'pods', 'javascript', 'package', 'folder'):
+                for name in ('xcode', 'pods', 'javascript', 'flutter', 'package', 'folder'):
                     setattr(project, name, lambda: seen.append(project.base))
                 with patch.object(project, 'lock', lambda: None), patch.object(flb.ours('kotlin.phases'), 'ready', lambda *words: {'words': words}):
                     project.build()

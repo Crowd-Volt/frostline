@@ -125,21 +125,21 @@ class Xcrun(support.Case):
 
     def test_another_sdk_is_an_error(self):
         for name in ('iphoneos', 'macosx', 'watchsimulator'):
-            self.assertIn(name, self.call('--sdk', name, '--show-sdk-path', code=72))
+            self.assertIn('SDK "%s" cannot be located' % name, self.call('--sdk', name, '--show-sdk-path', code=1))        # the words and the status that Dart's build hooks wait for
 
     def test_while_pods_are_installed_the_simulator_stands_in(self):
         """the words of glog's script, which has no platform then"""
         pods = {'FL_IPHONE_SDK': 'simulator'}
         self.assertEqual(self.call('-find', '-sdk', 'iphoneos', 'cc', **pods), str(self.tools / 'swb/script-bin/cc'))
         self.assertEqual(self.call('-sdk', 'iphoneos', '--show-sdk-path', **pods), self.call('--show-sdk-path'))
-        self.assertIn('macosx', self.call('--sdk', 'macosx', '--show-sdk-path', code=72, **pods))
+        self.assertIn('macosx', self.call('--sdk', 'macosx', '--show-sdk-path', code=1, **pods))
 
     def test_a_tool_that_reads_no_sdk_runs_for_a_real_iphone_too(self):
         lipo = self.stand_in(self.tools / 'swb/bin/lipo')
         self.call('--sdk', 'iphoneos', 'lipo', '-info', 'a')
         self.assertEqual(self.said(lipo), [['-info', 'a']])
         self.assertEqual(self.call('-sdk', 'iphoneos', '-find', 'lipo'), str(lipo))
-        self.assertIn('iphoneos', self.call('--sdk', 'iphoneos', 'clang', '-c', 'a.c', code=72))
+        self.assertIn('iphoneos', self.call('--sdk', 'iphoneos', 'clang', '-c', 'a.c', code=1))
 
     def test_tools_come_from_the_kit(self):
         self.stand_in(self.tools / 'llvm23/bin/llvm-nm')

@@ -80,7 +80,8 @@ def main(words):
     mac = name.startswith('macosx')
     the_same = name.startswith('iphoneos') and not question and words[:1] and words[0] in WITHOUT_SDK
     if not mac and not the_same and not name.startswith('iphonesimulator') and Path(name).resolve() != sdk().resolve() or mac and question:
-        fail('the SDK "%s" is not on this machine; there is the one of the iOS simulator' % name)
+        # In Apple's words and with its status: the build hooks of Dart packages ask for every SDK, and take this for "not installed".
+        fail('SDK "%s" cannot be located on this machine; there is the one of the iOS simulator' % name, 1)
     if question:
         print(answer(question))
         return

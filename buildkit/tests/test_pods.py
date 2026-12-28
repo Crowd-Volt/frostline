@@ -295,6 +295,32 @@ class Ruby(Case):
         text = 'module Atomos; end; module Atomos; def self.default_tmpdir_for_file(file, folder) = "/tmp"; end; puts [nil, "/own"].map { |one| Atomos.default_tmpdir_for_file("/a/App.xcodeproj/project.pbxproj", one) }.to_json'
         self.assertEqual(self.ruby(text), ['/a/App.xcodeproj', '/own'])
 
+    def test_a_target_for_tests_that_the_project_does_not_have(self):
+        """CocoaPods' own classes are stand-ins again, with the methods that are called."""
+        text = '''Definition = Struct.new(:name, :parent, :children, :non_inherited_dependencies) { def root? = parent.nil? }
+            module Pod
+              class Podfile
+                module DSL
+                  def target(name, options = nil)
+                    before = current_target_definition
+                    before.children << (@now = Definition.new(name, before, [], []))
+                    yield if block_given?
+                    @now = before
+                  end
+                  def pod(name) = @now.non_inherited_dependencies << name
+                end
+                include DSL
+                def current_target_definition = @now ||= Definition.new('Pods', nil, [], [])
+              end
+            end
+            one = Pod::Podfile.new
+            one.target('Tests') { }
+            one.target('Runner') { one.pod('a'); one.target('Tests') { %s } }
+            puts one.current_target_definition.children.map { |each| [each.name, each.children.map(&:name)] }.to_json'''
+        for name, inside, left in (('Tests', '', []), ('Others', '', ['Tests']), ('Tests', "one.pod('b')", ['Tests']), ('Tests', "one.target('More')", ['Tests'])):
+            with self.subTest(name, inside=inside):
+                self.assertEqual(self.ruby(text % inside, FL_PODS_WITHOUT=name), [['Tests', []], ['Runner', left]])
+
     def test_the_list_of_all_pods(self):
         """Podfile and Lockfile stand here for CocoaPods' own, with the same methods. A module that has a method `name` of its own is in between."""
         text = '''module Odd; def self.name(a) = raise; end

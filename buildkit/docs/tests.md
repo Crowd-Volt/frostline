@@ -40,7 +40,8 @@ project, or else the one that tests the most; `--scheme` and `--plan` name anoth
 first one that is switched on is taken, and each test runs once. A project whose schemes test nothing runs all its tests in Debug, or those of its
 Swift packages when it has none of its own, with the versions of other packages that the project's lock file names.
 
-A React Native app takes its JavaScript from Metro at port 8081 in its tests too, so start Metro first when they look at what is on the screen.
+The tests of a Flutter app lie in `ios/RunnerTests`; those written in Dart are `flutter test`. A React Native app takes its JavaScript from Metro at
+port 8081 in its tests too, so start Metro first when they look at what is on the screen.
 
 After tests without an app Frostline keeps an empty phone ready under that name, as it does after other phones (about 300 MB of memory). The next ones
 begin sooner with it; `frostline --device flb-test down` ends it.

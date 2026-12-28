@@ -317,6 +317,14 @@ class WhatABuildSays(unittest.TestCase):
         for said, count in ((trace, 0), ('Fatal Python error: init_sys_streams: no way\n' + trace, 0), ('a.xib: error: no such colour\n' + trace, 1), ('Traceback\nValueError\n', 1)):
             self.assertEqual(len(self.heard({'kind': 'taskOutput', 'taskID': 7, 'data': said}, {'kind': 'taskComplete', 'taskID': 7, 'result': 'failed'})), count, said)
 
+    def test_a_question_to_a_list_is_no_error(self):
+        said = 'Info.plist: Could not extract value, error: No value at that key path or invalid key path: NSBonjourServices'
+        start, event = {'kind': 'taskStarted', 'taskID': 7, 'executionDescription': 'Thin Binary'}, {'kind': 'error', 'locationContext': {'taskID': 7}, 'message': said}
+        out = {'kind': 'taskOutput', 'taskID': 7, 'data': said + '\n'}
+        self.assertEqual(self.heard(start, event, out, {'kind': 'taskComplete', 'taskID': 7, 'result': 'succeeded'}), [])
+        told = self.heard(start, event, out, {'kind': 'taskComplete', 'taskID': 7, 'result': 'failed'})  # the step failed: all its words
+        self.assertEqual([(bad, said in line) for bad, line in told], [(True, True)])
+
     def test_an_error_is_not_told_twice(self):
         self.assertEqual(self.heard({'kind': 'taskStarted', 'taskID': 7}, {'kind': 'taskOutput', 'taskID': 7, 'data': 'a.swift:1:1: error: bad\n'},
                                     {'kind': 'error', 'location': {'path': 'a.swift', 'line': 1, 'column': 1}, 'locationContext': {'taskID': 7}, 'message': 'bad'},
@@ -368,14 +376,15 @@ class WhatABuildSays(unittest.TestCase):
 class Phone(Case):
     """The phone is a stand-in that keeps its state in a file."""
     DOES = '''
-import os
+import os, re
 state, words = %r, sys.argv[3:]
 now = json.load(open(state)) if os.path.exists(state) else {'state': 'stopped'}
 answer = {'ok': True}
 if words[0] == 'status': answer = {**now, 'ok': True}
 elif words[0] == 'up':
     if 'fails' in now: answer.update(ok=False, error=now['fails'], message='it did not start')
-    now = {'state': 'ready', 'session': 's%%d' %% (now.get('n', 0) + 1), 'n': now.get('n', 0) + 1}; answer['session'] = now['session']
+    now = {'state': 'ready', 'session': 's%%d' %% (now.get('n', 0) + 1), 'n': now.get('n', 0) + 1}; answer['session'] = now['session']; now['given'] = sys.stdin.read() if '--secrets' in words else None
+elif words[0] == 'logs': answer['lines'] = [line for line in now.get('log', []) if re.search(words[words.index('--grep') + 1], line)]
 elif words[0] == 'down': now = {'state': 'stopped', 'n': now.get('n', 0)}
 elif words[0] == 'relaunch' and now.get('stuck'): answer = {'ok': False, 'message': 'it did not answer'}
 json.dump(now, open(state, 'w'))
@@ -400,6 +409,73 @@ print(json.dumps(answer))
         self.assertEqual(self.said(self.phone)[1], ['--device', 'flb', 'app', 'add', '/a.app', '--name', 'a-1', '--no-warm', '--json'])
         self.assertEqual(self.said(self.phone)[2], ['--device', 'flb', 'up', 'a-1', '--dev', '--minutes', '60', '--json'])
         self.assertEqual(self.said(self.phone)[4:], [self.said(self.phone)[1], ['--device', 'flb', 'relaunch', '--app', 'a-1', '--until', 'ready', '--json']])
+
+    def test_an_app_with_arguments_starts_anew(self):
+        for _ in range(2):
+            self.assertEqual(flb.show('/a.app', 'a-1', 'flb', ['--one=1', '--two']), 'started')
+        self.assertEqual(self.did(), ['status', 'up', 'status', 'down', 'up'])
+        self.assertEqual(self.said(self.phone)[2][-3:], ['--app-arg=--one=1', '--app-arg=--two', '--json'])
+
+    def test_an_app_with_arguments_after_one_without(self):
+        flb.show('/a.app', 'a-1', 'flb')
+        self.assertEqual(flb.show('/a.app', 'a-1', 'flb', ['--one=1']), 'started')
+        self.assertEqual(self.did(), ['status', 'up', 'status', 'down', 'up'])
+
+    def test_the_app_after_one_with_arguments_starts_anew_too(self):
+        """`frostline relaunch` gives an app the arguments of the start before"""
+        flb.show('/a.app', 'a-1', 'flb', ['--one=1'])
+        self.assertEqual([flb.show('/a.app', 'a-1', 'flb') for _ in range(2)], ['started', 'updated'])
+        self.assertEqual(self.did(), ['status', 'up', 'status', 'down', 'up', 'status', 'relaunch'])
+        self.assertFalse([word for word in self.said(self.phone)[6] if 'app-arg' in word])
+
+    def test_the_variables_of_an_app(self):
+        """They go the way of a key, so that no command shows a value"""
+        flb.show('/a.app', 'a-1', 'flb', ['--one=1'], {'A': 'yes', 'B': 'no'})
+        self.assertEqual(self.said(self.phone)[2][-6:], ['--app-arg=--one=1', '--secrets', '-', '--secret-env=A=A', '--secret-env=B=B', '--json'])
+        self.assertEqual(json.loads(json.loads((self.dir / 'state.json').read_text())['given']), {'A': 'yes', 'B': 'no'})
+
+    LISTENING = 'Runner[2:3] flutter: The Dart VM service is listening on http://127.0.0.1:8123/aB3_-x9=/'
+
+    def test_the_address_of_a_dart_vm(self):
+        log = ['Runner[2:3] GET http://127.0.0.1:8123/another=/', self.LISTENING, 'x listening on http://127.0.0.1:81230/other=/', 'Runner[2:3] flutter: Observatory listening on http://127.0.0.1:8124/old=/']
+        self.file('state.json', json.dumps({'state': 'ready', 'log': log}))
+        self.assertEqual([flb.said_address('flb', port) for port in (8123, 8124)], ['http://127.0.0.1:8123/aB3_-x9=/', 'http://127.0.0.1:8124/old=/'])
+        with self.assertRaisesRegex(flb.Fail, 'did not say the address'):
+            flb.said_address('flb', 8125, seconds=0)
+
+    def test_the_phone_ends_with_the_tool_that_stays(self):
+        def stops():
+            raise KeyboardInterrupt
+
+        def stay(does):
+            tool = unittest.mock.Mock(stay=unittest.mock.Mock(side_effect=lambda address: does()), port=8123)
+            try:
+                return flb.stay(tool, 'flb')
+            finally:
+                tool.stay.assert_called_once_with('http://127.0.0.1:8123/aB3_-x9=/')
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+        for ends, want in ((lambda: 3, None), (stops, KeyboardInterrupt), (lambda: os.kill(os.getpid(), signal.SIGHUP), SystemExit), (lambda: os.kill(os.getpid(), signal.SIGTERM), SystemExit)):
+            self.file('state.json', json.dumps({'state': 'ready', 'log': [self.LISTENING]}))
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                if want:
+                    with self.assertRaises(want):
+                        stay(ends)
+                else:
+                    self.assertEqual(stay(ends), 3)
+            self.assertEqual(self.did()[-1], 'down')
+            self.assertIn('the phone flb has ended', said.getvalue())
+        for answer, want in (({'message': 'no answer'}, 'the phone flb did not end (no answer). End it: frostline --device flb down'), ({'error': 'no-session', 'message': 'none'}, 'the phone flb has ended')):
+            self.stand_in(self.phone, 'print(json.dumps(%r))' % {'ok': False, 'lines': [self.LISTENING], **answer})
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                stay(lambda: 0)
+            self.assertIn(want, said.getvalue())
+
+    def test_the_phone_ends_when_the_app_says_no_address(self):
+        self.file('state.json', json.dumps({'state': 'ready'}))
+        with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(flb.time, 'monotonic', side_effect=[0, 1000]), self.assertRaisesRegex(flb.Fail, 'did not say the address'):
+            flb.stay(unittest.mock.Mock(port=8123), 'flb')
+        self.assertEqual(self.did(), ['logs', 'down'])
 
     def test_the_phone_of_an_app_that_ended_at_its_start(self):
         self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'launch-failed'}))
@@ -434,7 +510,7 @@ print(json.dumps(answer))
              unittest.mock.patch.object(flb, 'readable'), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             for folder, target in (('one', None), ('two', None), ('one', 'Other App')):
                 self.file('state.json', '{"state": "stopped"}')
-                flb.command_run(Namespace(path=str(self.dir / folder), config='Debug', target=target, jobs=None, ios=None, device='flb', metro=8081))
+                flb.command_run(Namespace(path=str(self.dir / folder), config='Debug', target=target, jobs=None, ios=None, hot=False, device='flb', metro=8081))
         added = [words[4:7] for words in self.said(self.phone) if words[2] == 'app']
         self.assertEqual([words[0] for words in added], ['/one/Runner.app', '/two/Runner.app', '/one/Runner.app'])
         self.assertEqual([words[2] for words in added if not re.fullmatch(r'[A-Za-z0-9][\w.-]*', words[2], re.ASCII)], [])
@@ -457,7 +533,7 @@ print(json.dumps(answer))
         self.file('App/x.swift')
         with unittest.mock.patch.object(flb, 'build', lambda options: (flb.Project(options.path, options), Path('/App.app'), 1.0)), unittest.mock.patch.object(flb, 'show', return_value='started'), \
              contextlib.redirect_stderr(io.StringIO()) as said, contextlib.redirect_stdout(io.StringIO()) as out:
-            flb.command_run(Namespace(path=str(self.dir / 'App'), config='Debug', target=None, jobs=None, ios=None, device='demo', metro=8081))
+            flb.command_run(Namespace(path=str(self.dir / 'App'), config='Debug', target=None, jobs=None, ios=None, device='demo', metro=8081, hot=False))
         self.assertIn('see and use it in a browser: frostline --device demo view\n', said.getvalue())
         self.assertEqual(out.getvalue(), '/App.app\n')
 
@@ -508,14 +584,14 @@ class OtherPeoplesWarnings(Case):
         lines = ['/p/App/ios/Pods/One/a.m:1:2: warning: one', '/p/App/node_modules/x/b.mm:3:4: warning: two', '/c/dd/Build/Products/Debug-iphonesimulator/XCFrameworkIntermediates/R/c.h:5:6: warning: three',
                  "warning: Run script build phase '[CP-User] [Hermes] Replace Hermes' will be run",
                  "warning: Run custom shell script '[Expo] Configure project': The @ExpoModule class 'CoreModule' is internal",
-                 '/c/dd/Build/Products/Release-iphonesimulator/main.jsbundle:9:1: warning: the variable "Blob" was not declared', '/c/dd/Build/Products/Debug-iphonesimulator/Expo/Expo.swiftmodule/arm64-apple-ios-simulator.swiftmodule:1:1: warning: a type moved', '/p/App/ios/App/d.m:7:8: warning: ours', '/p/App/ios/Pods/One/a.m:1:2: error: four',
+                 '/h/.pub-cache/hosted/pub.dev/x-1.0/ios/x.m:1:2: warning: five', '/c/dd/Build/Products/Release-iphonesimulator/main.jsbundle:9:1: warning: the variable "Blob" was not declared', '/c/dd/Build/Products/Debug-iphonesimulator/Expo/Expo.swiftmodule/arm64-apple-ios-simulator.swiftmodule:1:1: warning: a type moved', '/p/App/ios/App/d.m:7:8: warning: ours', '/p/App/ios/Pods/One/a.m:1:2: error: four',
                  "warning: Generate My App.app.dSYM for My App: (arm64)  could not find symbol '_f' in object file '/c/dd/My App.LinkFileList.merged.a(f.o)'",
                  'warning: Generate My App.app.dSYM for My App: (arm64)  skipping debug map object with duplicate name and timestamp: 1970-01-01 00:00:00.0 /c/dd/a(f.o)', 'warning: Generate My App.app.dSYM for My App: something else']
         command = self.stand_in(self.dir / 'tool', 'print(%r)' % '\n'.join(lines))
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
             flb.run([command], self.dir / 'log')
-        self.assertEqual(said.getvalue().splitlines(), [lines[7], lines[8], lines[11], 'flb: 7 warnings are about code of pods and packages: %s' % (self.dir / 'log'),
+        self.assertEqual(said.getvalue().splitlines(), [lines[8], lines[9], lines[12], 'flb: 8 warnings are about code of pods and packages: %s' % (self.dir / 'log'),
                                                          'flb: 2 warnings are about what a .dSYM leaves out: %s' % (self.dir / 'log')])
         self.assertEqual((self.dir / 'log').read_text().splitlines(), lines)
 
@@ -527,6 +603,15 @@ class WithoutAnError(Case):
         with contextlib.redirect_stderr(said), self.assertRaises(flb.Fail):
             flb.run([self.stand_in(self.dir / 'tool', 'print(%r); sys.exit(1)' % text)], self.dir / 'log')
         self.assertEqual(said.getvalue().split(), text.partition('/kit')[0].split())
+
+
+class WithoutRust(Case):
+    def test_the_way_to_get_it(self):
+        for line, wanted in (('rustup not found in PATH.', True), ('sh: 3: cargo: not found', True), ('build.sh: line 7: cargo: command not found', True), ('error: cargo is late', False)):
+            said = io.StringIO()
+            with self.subTest(line), contextlib.redirect_stderr(said), self.assertRaises(flb.Fail):
+                flb.run([self.stand_in(self.dir / 'tool', 'print(%r); sys.exit(1)' % line)], self.dir / 'log')
+            self.assertEqual('rustup target add aarch64-apple-ios-sim' in said.getvalue(), wanted, line)
 
 
 if __name__ == '__main__':

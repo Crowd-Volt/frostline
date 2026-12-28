@@ -26,6 +26,19 @@ end)
 [File, Dir].each { |place| place.define_singleton_method(:exists?) { |path| exist?(path) } unless place.respond_to?(:exists?) }
 Object.class_eval { def =~(_other) = nil } unless Object.method_defined?(:=~)         # any object could be asked
 
+# ---------------------------------------------------------------- a target for tests that the project does not have
+# Flutter's own Podfile names RunnerTests, and a project from before Flutter 3.10 has no such target. flb asks again with FL_PODS_WITHOUT=NAME: that one is left out when it
+# stands inside another target and asks for no pod of its own.
+module BuildkitWithout
+  def target(name, options = nil, &block)
+    return super unless ENV['FL_PODS_WITHOUT'] == name.to_s && !current_target_definition.root?
+    parent = current_target_definition
+    super
+    own = parent.children.find { |one| one.name == name.to_s }
+    parent.children.delete(own) if own && own.children.empty? && own.non_inherited_dependencies.empty?
+  end
+end
+
 # ---------------------------------------------------------------- a file is made beside the one whose place it takes
 # The gem that writes project files makes them in /tmp and moves them. It looks whether that is the same disk, but a folder that is mounted at a second place is one too, and
 # nothing can be moved out of it: `pod install` ended with "Invalid cross-device link" in some containers.
@@ -60,7 +73,7 @@ module BuildkitSpecs
 
   # All of them are read later than this file, so each is taken when its body ends. The name comes from Module itself: a module can have a method `name` of its own.
   def self.wait
-    left = { 'Pod::Podfile::DSL' => ->(one) { one.prepend(Podfile) }, 'Pod::Lockfile' => ->(one) { one.singleton_class.prepend(Lockfile) },
+    left = { 'Pod::Podfile::DSL' => ->(one) { one.prepend(Podfile, BuildkitWithout) }, 'Pod::Lockfile' => ->(one) { one.singleton_class.prepend(Lockfile) },
              'Atomos' => ->(one) { one.singleton_class.prepend(BuildkitBeside) } }
     trace = TracePoint.new(:end) do |at|
       change = left.delete(Module.instance_method(:name).bind_call(at.self)) if at.self.is_a?(Module)
