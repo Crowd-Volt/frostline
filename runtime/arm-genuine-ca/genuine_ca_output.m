@@ -164,6 +164,7 @@ static struct {
     /* The function these islands sit in also draws what an app asks for: snapshotView's copies, captures. ask = the target of our
      * own render while it is in flight, own = the update that render prepared, others = updates of somebody else (cvdmg_own) */
     _Atomic uint64_t ask; void *_Atomic own; _Atomic unsigned others,othersNew;
+    int strip;   /* this picture keeps the rows of its request alone, not what its update changed besides (cvbl_strip) */
 } cvdmg;
 static void cvdmg_rect_union(int32_t a[4],const int32_t b[4]) {   /* a |= b (x,y,w,h; empty = w or h <= 0) */
     if(b[2]<=0 || b[3]<=0)return;
@@ -211,7 +212,7 @@ static void cvdmg_union(void *slot,const void *fullShape) {
     /* clipped: keep = requested box | the update's own damage; render keep plus the 2 px edge margin */
     int32_t k[4];memcpy(k,cvdmg.keepReq,16);
     if(pb[2]>0 && !(k[2]>0 && pb[0]>=k[0] && pb[1]>=k[1] && pb[0]+pb[2]<=k[0]+k[2] && pb[1]+pb[3]<=k[1]+k[3]))cvdmg.preWidened++;
-    cvdmg_rect_union(k,pb);
+    if(!cvdmg.strip || cvdmg.preAnim)cvdmg_rect_union(k,pb);
     /* L4-0094: the update's own damage (pb: e.g. an animated layer QuartzCore prepares, the blinking caret) can widen the clip
      * into a glass element's sample area that the request did not touch. A clip that cuts a sample area shades the glass from
      * a truncated region (MEASURED, probe searchable with the animation clock: the search field's glass 1-2 levels off on 373
@@ -415,6 +416,25 @@ static int cvDemandSuppressed(void) {
 static int cvDemandPending(void) {
     return fldemand_owed_mode(cvDemand.installed,&cvDemand.st,&cvDemand.src,"/frames/display.demand",nowNS());
 }
+/* cvunseen-begin (compiled by canon/stack/runner/tests/test_unseen_motion.py) */
+/* A page that moves for good and that nobody looks at. Each tick asked QuartzCore for a whole update, with every layer of the page prepared and none
+ * drawn (MEASURED: an app whose hidden page beats on, 60 ticks a second, 2.5 to 4.5 ms each). Two things need that update: the places the app wants to
+ * hear of (cvbl_look_at), and an animation QuartzCore runs itself. The damage query answers the rest for about 0.5 ms: what changed, for
+ * the record that every wait of the host reads, and whether an animation runs. So while nothing else asks for a picture, a tick only queries, and the
+ * update is prepared once in CV_UNSEEN_PREPARE_NS. The app is not told and does not wait: its clock, its commits and their answers do not hang on this
+ * one. What a skipped tick changed is kept (BOX here, cvdmg.undrawn for the next drawn picture). */
+#define CV_UNSEEN_PREPARE_NS 250000000ull
+struct cvunseen {uint64_t preparedNS;int owed;int32_t box[4];uint64_t skips;};
+/* 1: query only. ALONE: nobody looks and nothing but a commit asks for this tick */
+static int cvunseen_skip(const struct cvunseen *s,uint64_t now,int alone,int damage) {
+    return alone && damage && s->preparedNS && now-s->preparedNS<CV_UNSEEN_PREPARE_NS;
+}
+static void cvunseen_skipped(struct cvunseen *s) {s->owed=1;s->skips++;}
+/* a page that stopped: its last change is prepared too, no later than the others */
+static int cvunseen_due(const struct cvunseen *s,uint64_t now) {return s->owed && now-s->preparedNS>=CV_UNSEEN_PREPARE_NS;}
+static void cvunseen_prepared(struct cvunseen *s,uint64_t now) {s->preparedNS=now;s->owed=0;}
+/* cvunseen-end */
+static struct cvunseen cvUnseen;
 static int cvDemandOwed(void) {return cvDemand.st.seen!=cvDemand.st.served;}   /* a request this render answers */
 
 static int cvDemandRaster(void *server, void *update, void *surface, void *arg,
@@ -2314,6 +2334,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     int barDue=cvbl_turn(nowNS(),idle?still:dmgBox,!dmgOk || cvdmg.lastAnim,suppress);
     if(cvstep_rendering())cvbl_sq.out=0;   /* a take that steps its frames is the same each time: nothing in it may hang on how long a step took */
     if(barDue)for(int i=0;i<cvbl_sq.n;i++){cvdmg_rect_union(dmgBox,cvbl_sq.at[i]);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);}
+    /* nobody looks and the app's answers are the same for a while: only a few rows, the rest stays owed to the next picture (cvbl_strip) */
+    int32_t rows[4];int strip=owed && demandQuiet && dmgOk && !cvDemand.refresh && !cvdmg.settleFull && cvdmg.fallback<=0 && !cvdmg.glassAnim && !cvdmg.lastAnim &&
+        !atomic_load(&cvdmg.othersNew) && !cvst.active && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && cvbl_strip(nowNS(),rows);
+    if(strip){cvdmg_rect_union(cvdmg.undrawn,dmgBox);memcpy(dmgBox,rows,sizeof(dmgBox));}
+    cvdmg.strip=strip;
     /* L4-0081: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline; after a
      * fallback (a native shot, a render the island did not see) the next frame renders in full. */
     /* somebody else's update may have consumed damage of the contexts it drew (see preValid above): the next frame is full */
@@ -2394,10 +2419,13 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             fail(error,EAGAIN,@"Genuine synchronous named-display render failed before the first copy; retried.");return nil;}
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
     cvDemand.armed=0;
+    if(!cvDemand.skipped)memset(cvUnseen.box,0,sizeof(cvUnseen.box));
     if(cvDemand.skipped) {
         dmgSettled=1;
         {int32_t ch[4];memcpy(ch,dmgBox,sizeof(ch));if(cvdmg.preValid)cvdmg_rect_union(ch,cvdmg.prePB);
-         if(!idle)cvbl_undrawn(ch,!dmgOk || cvdmg.preAnim || cvdmg.lastAnim);}
+         cvdmg_rect_union(ch,cvUnseen.box);   /* what the ticks before it changed, now that the places are known */
+         if(!idle || cvUnseen.box[2]>0)cvbl_undrawn(ch,!dmgOk || cvdmg.preAnim || cvdmg.lastAnim);
+         memset(cvUnseen.box,0,sizeof(cvUnseen.box));}
         cvbl_turned(cvdmg.preValid && !idle?cvdmg.prePB:still,cvdmg.preValid && cvdmg.preAnim,1);
         /* density-budget: the next drawn frame was full after any unobserved tick (refresh), so every pixel request in a flow's
          * settle, which follows a tick nobody watched, rasterized the whole screen (MEASURED lab 7, 4.38.39: 99 of 99 requests
@@ -2420,6 +2448,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         fail(error,EAGAIN,@"Unobserved compositor update prepared without rasterization.");
         return nil;
     }
+    cvbl_looked(nowNS(),owed,strip);
+    if(strip)cvdmg_rect_union(cvdmg.undrawn,cvdmg.prePB);   /* drawn, and not kept */
     renderEndNS=nowNS();cvbl_drawn=renderEndNS;cvbl_owed=0;
     cvbl_turned(cvdmg.preValid && !idle?cvdmg.prePB:still,cvdmg.preValid && cvdmg.preAnim,0);
     if(tapArm && _pcReady)[self sceneTapAfterRender:deadline];   /* what moved while it drew, stamped with its media */
@@ -2447,11 +2477,11 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         cvdmg.clipped++;
     } else if(cvdmg.mode)cvdmg.full++;
     if(cvdmg.mode){static uint64_t lastStat;uint64_t t=nowNS();if(t-lastStat>=1000000000ull){lastStat=t;
-        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu widened=%llu carried=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu settles=%llu undrawn=%llu/%llu/%llu\n",
+        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu widened=%llu carried=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu settles=%llu undrawn=%llu/%llu/%llu unseen=%llu\n",
             (unsigned long long)cvdmg.frames,(unsigned long long)cvdmg.clipped,(unsigned long long)cvdmg.full,(unsigned long long)cvdmg.skipped,
             (unsigned long long)cvdmg.preWidened,(unsigned long long)cvdmg.carried,(unsigned long long)cvdmg.memoSkips,(unsigned long long)cvdmg.glassGrown,(unsigned long long)cvdmg.glassGrownPre,
             (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.settles,
-            (unsigned long long)cvdmg.undrawnTicks,(unsigned long long)cvdmg.undrawnRefresh,(unsigned long long)cvdmg.undrawnClipped);
+            (unsigned long long)cvdmg.undrawnTicks,(unsigned long long)cvdmg.undrawnRefresh,(unsigned long long)cvdmg.undrawnClipped,(unsigned long long)cvUnseen.skips);
         if(cvdmg.snapAnim)fprintf(stderr,"frostline-damage-snapanim n=%llu\n",(unsigned long long)cvdmg.snapAnim);}}
     if(cvdmg.mode && dmgOk){cvdmg.prev=dmgSeed;cvdmg.frames++;}
     const unsigned char *p=actual.bytes;BOOL nonzero=NO;
@@ -2910,6 +2940,25 @@ static void cvst_drawn(double render, uint32_t owned) {
     if(k==STQ_SETTLE_WALKS && stq_moved(&cvst.q))k++;
     cvst.settle[k]++;
 }
+/* cvUnseen's tick: YES when the damage query was enough. Everything that asks for a picture, or for an update of its own, says no here */
+- (BOOL)unseenTick:(uint64_t)now damage:(BOOL)damage asked:(BOOL)asked {
+    int alone=!asked && cvdmg.mode && !cvdmg.undrawnOff && cvDemand.installed && _previous && cvclk.on && !(cvclk.next<1e300) && !cvclk.due &&
+        !cvdmg.settleFull && !cvdmg.glassAnim && cvdmg.fallback<=0 && !(cvdmg.carry[2]>0) && !cvGlassRedraw.pending && _pcSettle<=0 &&
+        now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) && !cvbl_kept && !cvbl_due(now) && !cvst.active && !cvstep_rendering() &&
+        !cvNativeRequested() && !cvNativeRecording() && !cvNRecOn && !cvDemandPending();
+    if(!cvunseen_skip(&cvUnseen,now,alone,damage) || !cvDemandSuppressed())return NO;
+    int32_t box[4]={0};uint32_t seed=0;int tail=cvdmg.animTail,ok=0;
+    void *c=_pcById(_context.contextId);ok=cvdmg_collect(c,_width,_height,box,&seed);if(c)_pcRelease(c);
+    if(!ok || cvdmg.lastAnim){cvdmg.animTail=tail;return NO;}   /* the tick's own query asks again: the baseline did not move */
+    cvdmg.prev=seed;
+    if(box[2]>0 && box[3]>0){
+        cvact_publish((uint32_t)_width,(uint32_t)_height,box,nowNS(),0,cvDemand.st.served);
+        if(!cvDemand.refresh)cvdmg_rect_union(cvdmg.undrawn,box);
+        cvdmg_rect_union(cvUnseen.box,box);cvbl_undrawn(box,0);cvbl_turn(now,box,0,1);
+    }
+    cvunseen_skipped(&cvUnseen);
+    return YES;
+}
 - (BOOL)pacingWantsFrame {
     static int probe=-1;
     if(probe<0){probe=getenv("FROSTLINE_COMMIT_PROBE") && !strcmp(getenv("FROSTLINE_COMMIT_PROBE"),"1") && _pcReady;
@@ -2983,11 +3032,16 @@ static void cvst_drawn(double render, uint32_t owned) {
         if(m>=cvclk.next){if(!want){cvclk.wakes++;if(cvclk.lines++<400)fprintf(stderr,"frostline-animclock wake t=%llu media=%.4f next=%.4f late_ms=%.2f\n",
                 (unsigned long long)now,m,cvclk.next,(m-cvclk.next)*1e3);}
             want=YES;cvclk.due=1;}}
+    if(cvunseen_due(&cvUnseen,now))want=YES;
+    if(now<cvInputUntilNS)cvbl_pace_new();
     if(cvstep_rendering())want=YES;   /* lab 3 v180: a requested frame step always renders (after every hold rule) */
     if(cvDemandPending())want=YES;   /* r7: a pixel request or lease beat the compositor has not answered */
     cvActNoSignal=mode==2 && want && !damage && !broke && !glassRedraw && _pcSettle<=0 && now>=cvInputUntilNS &&
         !(cvBoostUntilNS && now<cvBoostUntilNS) && !cvclk.due && !cvstep_rendering() && !cvNativeRequested() && !cvNRecOn &&
         !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim));
+    BOOL unseen=mode==2 && want && [self unseenTick:now damage:damage asked:broke || glassRedraw];
+    if(unseen){want=NO;_pcSeedHash=h;_pcRestEqual=NO;}
+    else if(want)cvunseen_prepared(&cvUnseen,now);
     _pcPendingHash=h;
     if(mode==2) {
         if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;
@@ -2997,10 +3051,10 @@ static void cvst_drawn(double render, uint32_t owned) {
          if(!cvPace.gridNS || now<cvPace.gridNS)cvPace.gridNS=now;
          else cvPace.gridNS+=(now+P/2-cvPace.gridNS)/P*P;}
         if(damage)cvPace.lastDamageNS=now;
-        cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
+        cvPace.lastTickRendered=want || unseen;if(want)cvPace.lastRenderStartNS=now;   /* a queried tick keeps the period too */
         /* lab 3 v171: nothing to do now and nothing can change without an event the quiet clock is woken by */
         cvPace.calmGen=wakeGen;
-        cvPace.calm=cvQuietEnabled() && !want && !damage && !cvbl_kept && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
+        cvPace.calm=cvQuietEnabled() && !want && !damage && !cvUnseen.owed && !cvbl_kept && _pcSettle<=0 && now>=cvInputUntilNS && !(cvBoostUntilNS && now<cvBoostUntilNS) &&
             now-cvPace.lastDamageNS>=(uint64_t)CV_QUIET_CALM_MS*1000000ull && !cvNativeWanted && !cvNRecOn &&
             !(cvst.active && stq_waits(&cvst.q)) &&   /* the scene tap still has pictures for a reader */
             !(cvdmg.mode && (cvdmg.carry[2]>0 || cvdmg.glassAnim || (cvdmg.settleMs && cvdmg.clippedSinceFull)));

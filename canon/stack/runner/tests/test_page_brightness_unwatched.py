@@ -128,10 +128,10 @@ class UnwatchedPage(unittest.TestCase):
         delay = extract(text, "double cv_gca_pacing_next_delay_q(_Atomic int *quiet) {", "\n}\n")
         self.assertRegex(delay, re.escape("uint64_t o=cvbl_owed;if(o){"))
         self.assertIn("renderEndNS=nowNS();cvbl_drawn=renderEndNS;cvbl_owed=0;", text)
-        # an undrawn tick says what it changed, once; nothing else in the host does
+        # an undrawn tick says what it changed, once: one that was prepared, and one that only queried (test_unseen_motion)
         undrawn = extract(text, "    if(cvDemand.skipped) {", "Unobserved compositor update prepared without rasterization.")
         self.assertIn("cvbl_undrawn(ch,", undrawn)
-        self.assertEqual(text.count("cvbl_undrawn("), 1)
+        self.assertEqual(text.count("cvbl_undrawn("), 2)
         # only our own undrawn frame says where the places are
         raster = extract(text, "static int cvDemandRaster(", "\n}\n")
         self.assertIn("cvDemand.skipped=1;cvbl_look_at(update);", raster)
