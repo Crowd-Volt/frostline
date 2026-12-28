@@ -215,6 +215,14 @@ class SwBackdropLuma(unittest.TestCase):
         self.assertEqual(self.run_build("ios-26.5-23F77", "match")["told"], "1 1 1 0 1 0 0 1 1".split())
         self.assertEqual(self.run_build("ios-27.2-24B8117", "match")["told"], ["1"] * 9)   # its block was not read: every word goes out
 
+    def test_the_display_says_who_listens_before_each_of_its_own_pictures(self) -> None:
+        """also before one that is not drawn: nobody says it otherwise, and every word goes out again without any other sign"""
+        text = (CA / "genuine_ca_output.m").read_text()
+        raster = text[text.index("static int cvDemandRaster(void *server") :]
+        says = "if(atomic_load(&cvdmg.own)==update)cvbl_listening(update);"
+        self.assertEqual(text.count("cvbl_listening("), 1)
+        self.assertLess(raster.index(says), raster.index("if(cvDemand.armed &&"))
+
     def test_a_difference_leaves_quartzcore_alone(self) -> None:
         for build in BUILDS:
             for mode in ("uuid", "words", "slot"):
