@@ -4,7 +4,7 @@
 #   bkit clang ARGS...    compile or link C and Objective-C (bkit clang++ for C++ and Objective-C++)
 #   bkit spm ARGS...      `swift build` of a package for the simulator; --target-swiftc FLAG and --target-linker FLAG add a flag for the
 #                         package's own code only, not for its macros and plugins, which run on this machine
-#   bkit swb PROJECT TARGET WORK CONFIGURATION     one target of an Xcode project through swift-build (swb/build.py)
+#   bkit swb PROJECT TARGET WORK CONFIGURATION [NAME=VALUE]...     one target of an Xcode project or workspace through swift-build (swb/build.py)
 #   bkit sign APP         sign an app ad hoc
 #   bkit version          what the kit was built from
 set -euo pipefail

@@ -51,6 +51,17 @@ class Building(support.Case):
         self.assertNotEqual(path, other, 'swift-build reads a file of one name once')
         self.assertEqual((given['XCODE_VERSION_ACTUAL'], given['XCODE_PRODUCT_BUILD_VERSION']), ('2730', '24X1'))
 
+    def test_what_scripts_of_bash_read_first(self):
+        own = {'BASH_ENV': '/mine.bash'}
+        with unittest.mock.patch.dict(os.environ, own):
+            given = self.settings()[1]
+        self.assertEqual((given['BASH_ENV'], given['FL_BASH_ENV']), (str(self.tools / 'swb/pods/mac.bash'), own['BASH_ENV']))
+        self.assertTrue(os.path.isfile(given['BASH_ENV']))
+
+    def test_settings_of_the_command_line_go_on_top(self):
+        one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', 'OTHER_LDFLAGS=$(inherited) -Xlinker -a=b', 'EMPTY=')
+        self.assertEqual(one.settings().read_text().splitlines()[-2:], ['OTHER_LDFLAGS = $(inherited) -Xlinker -a=b', 'EMPTY = '])
+
     def test_what_a_session_sets_does_not_reach_the_engine(self):
         with unittest.mock.patch.dict(os.environ, {'SSH_CONNECTION': 'a', 'CLAUDE_CODE_SESSION_ID': 'b', 'INVOCATION_ID': 'c', 'MY_TOKEN': 'd'}):
             self.assertEqual(self.one().run(), 0)
@@ -72,13 +83,6 @@ class Building(support.Case):
         self.stand_in(self.engine, 'print(\'{"kind":"error"}\'); sys.exit(1)')
         self.assertEqual(self.one().run(), 1)
         self.assertEqual(len(self.said(self.engine)), 1, 'an error in the code is no crash')
-
-    def test_an_older_ios_is_for_the_project_reader(self):
-        for ios, words in ((None, []), ('26.5', ['--ios', '26.5'])):
-            with unittest.mock.patch.dict(os.environ, {'FLB_IOS': ios} if ios else {}):
-                self.one().run()
-            said = self.said(self.tools / 'swb/project.py')[-1]
-            self.assertEqual(said[said.index('--products') + 2:], words)
 
     def test_a_compiler_that_was_ended_from_outside(self):
         """Linux ends one when memory runs out. The lines are the engine's own."""

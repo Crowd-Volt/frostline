@@ -1,0 +1,3 @@
+# What the `configure` of a pod's own sources reads (CONFIG_SITE in toolchain/pod). glog 0.3.5, which React Native up to 0.80 compiles, does not know an arm64 machine with Linux.
+build_alias=$(uname -m)-unknown-linux-gnu
+cross_compiling=yes

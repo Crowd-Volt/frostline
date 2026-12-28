@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I -B
-"""Turn an .xcodeproj into the project format of swift-build (PIF, a list of JSON objects).
+"""Turn an .xcodeproj or an .xcworkspace into the project format of swift-build (PIF, a list of JSON objects).
 
-  project.py PROJECT.xcodeproj OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --target NAME --products FOLDER [--ios VERSION]
+  project.py PROJECT OUT.json --packages FOLDER --sdk SDK --devroot FOLDER --target NAME --products FOLDER [--ios VERSION]
 
 swift-build is the engine inside Xcode, but it reads .xcodeproj files only through Xcode. Both formats name the same things: groups and files, targets, phases,
 rules, configurations. So the objects are written out one by one, with their settings and .xcconfig files as they stand; swift-build evaluates them. The
@@ -11,6 +11,7 @@ import hashlib
 import itertools
 import json
 import os
+import plistlib
 import re
 import shlex
 import sys
@@ -22,7 +23,9 @@ import case_names
 import filetypes
 import packages
 import pbx
+import scripts
 import syncgroups
+import workspace
 
 KIT = Path(__file__).resolve().parents[1]
 APPLICATION = 'com.apple.product-type.application'
@@ -294,11 +297,13 @@ class Converter:
                 if not all(isinstance(line, str) for line in text):
                     raise ValueError('the script "%s" is a list in which not every entry is text' % one.get('name', 'Run Script'))
                 text = '\n'.join(text)
-            if shell == '/bin/sh':
-                shell = str(KIT / 'swb/bin/mac-sh')             # a Mac's sh is bash
+            if shell.split()[0] in ('sh', '/bin/sh'):
+                shell = ' '.join([str(KIT / 'swb/bin/mac-sh'), *shell.split()[1:]])         # a Mac's sh is bash
             elif not os.path.exists(shell.split()[0]) and shell.startswith('/bin/'):
                 warn('%s is not installed here; bash runs the script "%s"' % (shell, one.get('name', 'Run Script')))
                 shell = '/bin/bash'
+            if os.path.basename(shell.split()[0]) in ('mac-sh', 'bash'):
+                text = scripts.for_linux(text, one.get('name', ''))
             made.update(name=one.get('name', 'Run Script'), shellPath=shell, scriptContents=self.script(script_in_disk_case(text, self.p.folder)),
                         originalObjectID=name, inputFilePaths=one.get('inputPaths') or [], outputFilePaths=one.get('outputPaths') or [],
                         inputFileListPaths=one.get('inputFileListPaths') or [], outputFileListPaths=one.get('outputFileListPaths') or [],
@@ -407,7 +412,8 @@ class Converter:
         return made
 
     def add_packages(self, made, products):
-        """Name the targets of the packages' products, {name: identifier}, in this project's targets."""
+        """Name the targets of the packages' products, {name: identifier}, in this project's targets. A product that a target only depends on is linked too, as Xcode does:
+        CocoaPods writes no more than that."""
         for target in made:
             one = self.o[target['guid']]
             uses = list(one.get('packageProductDependencies') or [])
@@ -423,62 +429,105 @@ class Converter:
                     warn('the build plugin %s of the target %s does not run here' % (name.partition(':')[2], target['name']))
                 elif name:
                     warn('%s uses the package product %s, which no package has' % (target['name'], name))
+            unlinked = [self.o[use]['productName'] for use in one.get('packageProductDependencies') or [] if use in self.o and not any(build.get('productRef') == use for build in build_files)]
+            unlinked = [name for name in dict.fromkeys(unlinked) if name in products] if one['isa'] == 'PBXNativeTarget' else []
+            if unlinked:
+                link = next((phase for phase in target['buildPhases'] if phase['type'].endswith('.frameworks')), None)
+                if link is None:
+                    link = {'guid': target['guid'] + '-LINK', 'type': syncgroups.PHASE + 'frameworks', 'buildFiles': []}
+                    target['buildPhases'].append(link)
+                # Xcode puts the objects into a static library in the other order.
+                link['buildFiles'] += [{'guid': '%s-LINK-%s' % (target['guid'], name), 'targetReference': products[name]} for name in reversed(unlinked)]
             for phase in target.get('buildPhases', []):
                 for build in phase['buildFiles']:
                     if build.get('targetReference', '').startswith('@package:'):
                         build['targetReference'] = products.get(build['targetReference'][9:])
                 phase['buildFiles'] = [build for build in phase['buildFiles'] if build.get('targetReference', True)]
 
-    def objects(self, tree, products):
-        """This project as swift-build's objects, the project itself first"""
+    def objects(self, tree, products, known=None):
+        """This project as swift-build's objects, the project itself first. KNOWN: the identifiers of the projects before it (workspace.apart)."""
         root = self.p.root
         targets = [self.target(name) for name in self.targets if name not in self.left_out]
         self.add_packages(targets, products)
-        made = [pif('target', target) for target in targets]
-        return [pif('project', {
+        whole = {
             'guid': self.p.id, 'path': self.p.path, 'projectDirectory': self.p.folder, 'projectName': os.path.splitext(os.path.basename(self.p.path))[0], 'projectIsPackage': 'false',
-            'targets': [one['signature'] for one in made], 'groupTree': tree, 'buildConfigurations': self.configurations(root),
+            'groupTree': tree, 'buildConfigurations': self.configurations(root),
             'defaultConfigurationName': self.o[root['buildConfigurationList']].get('defaultConfigurationName', 'Release'), 'developmentRegion': root.get('developmentRegion', 'en'),
-            'knownRegions': root.get('knownRegions') or [], 'classPrefix': (root.get('attributes') or {}).get('CLASSPREFIX', '')}), *made]
+            'knownRegions': root.get('knownRegions') or [], 'classPrefix': (root.get('attributes') or {}).get('CLASSPREFIX', '')}
+        whole, *targets = workspace.apart([whole, *targets], self.p.path, {} if known is None else known)
+        made = [pif('target', target) for target in targets]
+        return [pif('project', {**whole, 'targets': [one['signature'] for one in made]}), *made]
 
 
-def applications(xcodeproj, config='Debug'):
-    """The names of the project's applications for iOS"""
-    one = Converter(xcodeproj)
-    return [name for target, name, product, _ in one.p.targets() if product == APPLICATION and one.platform(target, config) == 'ios']
+def opened(path):
+    """The projects that PATH is or lists, each as a Converter"""
+    return [Converter(one) for one in (workspace.projects(path) if path.endswith('.xcworkspace') else [path])]
 
 
-def about(xcodeproj, target):
+def applications(path, config='Debug'):
+    """The names of the applications for iOS in a project or a workspace"""
+    return [name for one in opened(path) for target, name, product, _ in one.p.targets() if product == APPLICATION and one.platform(target, config) == 'ios']
+
+
+def about(path, target):
     """What is known of TARGET before it is built: ({configuration: the oldest iOS that it is made for, see oldest_ios}, the configurations in which the schemes in the repository
     start it)"""
-    one, oldest, started = Converter(xcodeproj), {}, []
-    for identifier in [identifier for identifier, name, _, _ in one.p.targets() if name == target][:1]:
+    projects, oldest, started = opened(path), {}, []
+    for one, identifier in ((one, identifier) for one in projects for identifier, name, _, _ in one.p.targets() if name == target):
         for each in one.o[one.o[identifier]['buildConfigurationList']]['buildConfigurations']:
             name = one.o[each]['name']
             oldest[name] = one.oldest_ios(identifier, name)
-    for scheme in sorted(Path(xcodeproj, 'xcshareddata/xcschemes').glob('*.xcscheme')):
+        break
+    for folder in dict.fromkeys([path, *(one.p.path for one in projects)]):
+        for scheme in sorted(Path(folder, 'xcshareddata/xcschemes').glob('*.xcscheme')):
+            try:
+                action = ElementTree.parse(scheme).getroot().find('LaunchAction')
+            except ElementTree.ParseError:
+                continue
+            if action is not None and any(one.get('BlueprintName') == target for one in action.iter('BuildableReference')):
+                started.append(action.get('buildConfiguration'))
+    return oldest, [one for one in dict.fromkeys(started) if one in oldest]
+
+
+def launch_page(path, target, config):
+    """(the project's file, the storyboard's name, the Info.plist) when a storyboard for the launch page is the only interface file that TARGET takes, and the project says so in
+    the ordinary way; else None"""
+    for one, identifier in ((one, identifier) for one in opened(path) for identifier, name, _, _ in one.p.targets() if name == target):
+        used = [one.o.get(one.o.get(build, {}).get('fileRef'), {}) for phase in one.o[identifier].get('buildPhases') or [] for build in one.o.get(phase, {}).get('files') or []]
+        names = [os.path.basename(file.get('name') or file.get('path') or '') for file in used]
+        names = [name for name in names if name.endswith(syncgroups.INTERFACES[:2])]
+        info = PROJECT_FOLDER.sub('.', (one.setting(identifier, 'INFOPLIST_FILE', config) or '').strip('"'))
+        info = os.path.normpath(os.path.join(one.p.folder, info))
         try:
-            action = ElementTree.parse(scheme).getroot().find('LaunchAction')
-        except ElementTree.ParseError:
-            continue
-        if action is not None and any(each.get('BlueprintName') == target for each in action.iter('BuildableReference')):
-            started.append(action.get('buildConfiguration'))
-    return oldest, [name for name in dict.fromkeys(started) if name in oldest]
+            said = plistlib.loads(Path(info).read_bytes())
+        except (OSError, ValueError):
+            return None
+        file = os.path.join(one.p.path, 'project.pbxproj')
+        ours = len(names) == 1 and names[0] == '%s.storyboard' % said.get('UILaunchStoryboardName') and 'UILaunchScreen' not in said
+        return (file, names[0], info) if ours and '/* %s in Resources */' % names[0] in Path(file).read_text(errors='replace') else None
+    return None
 
 
-def convert(xcodeproj, work, sdk, devroot, ios=None):
-    main = Converter(xcodeproj)
-    main.leave_out_other_platforms()
-    projects = main.everyone()
+def convert(path, work, sdk, devroot, ios=None):
+    listed = opened(path)
+    for one in listed:
+        one.leave_out_other_platforms()
+    projects = list({each.p.path: each for one in listed for each in one.everyone()}.values())
+    left_out = set().union(*(one.left_out for one in projects))
     for one in projects:
-        one.ios = ios
+        one.left_out, one.ios = left_out, ios
     trees = [one.tree() for one in projects]                    # first: a synchronized folder can hold a package
-    package_objects, products = packages.resolve(projects, work, sdk, devroot)
+    lock, known = packages.lock_file(listed[0]), {}
+    if path.endswith('.xcworkspace'):
+        listed[0].folders.packages += workspace.packages(path)
+        own = Path(path, workspace.LOCK)
+        lock = own.read_bytes() if own.is_file() else lock
+    package_objects, products = packages.resolve(projects, work, sdk, devroot, lock)
     package_objects = packages.for_ios(package_objects, ios) if ios else package_objects
-    objects = [one for project, tree in zip(projects, trees) for one in project.objects(tree, products)] + package_objects
-    workspace = pif('workspace', {'guid': 'WORKSPACE-' + main.p.id, 'name': os.path.basename(main.p.path), 'path': main.p.path + '/project.xcworkspace',
-                                  'projects': [one['signature'] for one in objects if one['type'] == 'project']})
-    return [workspace, *objects]
+    objects = [one for project, tree in zip(projects, trees) for one in project.objects(tree, products, known)] + package_objects
+    whole = pif('workspace', {'guid': 'WORKSPACE-' + listed[0].p.id, 'name': os.path.basename(path), 'path': path if path.endswith('.xcworkspace') else path + '/project.xcworkspace',
+                              'projects': [one['signature'] for one in objects if one['type'] == 'project']})
+    return [whole, *objects]
 
 
 def main():

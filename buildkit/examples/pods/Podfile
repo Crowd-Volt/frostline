@@ -1,0 +1,7 @@
+# The pod lies in this repository. The first `pod install` on a machine still asks CocoaPods' server for its list of pods.
+platform :ios, '17.0'
+use_frameworks!
+
+target 'Shelf' do
+  pod 'Stones', path: 'Stones'
+end

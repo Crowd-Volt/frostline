@@ -1,0 +1,12 @@
+#!/bin/bash
+# cp for scripts that were written on a Mac, where GNU's does something else.
+#   cp -R FOLDER/ TO   copies what is in FOLDER. GNU copies FOLDER itself when TO is there.
+#   -X                 leaves extended attributes out. GNU's never takes them along and does not know the option.
+options=()
+while [[ ${1-} == -?* && $1 != -- ]]; do            # a Mac reads options up to the first name
+  if [[ $1 == --* ]]; then options+=("$1"); else word=${1//X/}; [[ $word == - ]] || options+=("$word"); fi
+  shift
+done
+names=("$@")
+for ((i = 0; i < $# - 1; i++)); do [[ ${names[i]} == */ ]] && names[i]+=.; done
+exec /bin/cp "${options[@]}" "${names[@]}"

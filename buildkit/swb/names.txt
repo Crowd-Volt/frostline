@@ -8,12 +8,14 @@ swb/bin/coremlc not-yet
 swb/bin/fl-clang++ fl-clang
 swb/bin/intentbuilderc not-yet
 swb/bin/ibtool not-yet
+swb/bin/kotlin-framework not-yet
 swb/bin/mapc not-yet
 swb/bin/metal not-yet
 swb/bin/metallib not-yet
 swb/bin/momc not-yet
 swb/bin/scntool not-yet
-swb/bin/xcodebuild not-yet
 swb/script-bin/c++ clang
 swb/script-bin/cc clang
 swb/script-bin/clang++ clang
+swb/script-bin/sh ../bin/mac-sh
+swb/script-bin/type command

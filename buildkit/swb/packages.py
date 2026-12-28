@@ -243,15 +243,15 @@ def write(path, text):
         path.write_text(text)
 
 
-def resolve(projects, work, sdk, devroot, triple='arm64-apple-ios-simulator'):
-    """(objects of swift-build for the packages of PROJECTS, {product: identifier of its target})"""
+def resolve(projects, work, sdk, devroot, lock, triple='arm64-apple-ios-simulator'):
+    """(objects of swift-build for the packages of PROJECTS, {product: identifier of its target}). LOCK is the content of their Package.resolved, or None."""
     found, uses = asked_for(projects)
     if not found and not uses:
         return [], {}
     folder = Path(work).resolve() / 'umbrella'
     (folder / 'Sources/Umbrella').mkdir(parents=True, exist_ok=True)
     write(folder / 'Sources/Umbrella/umbrella.swift', '// written by flb\n')
-    swiftpm, lines, lock = SwiftPM(folder, devroot), sorted(line for line, _ in found.values()), lock_file(projects[0])
+    swiftpm, lines = SwiftPM(folder, devroot), sorted(line for line, _ in found.values())
     own = {name: path for name, (_, path) in found.items() if path}
     asked = hashlib.sha256(json.dumps([lines, sorted(uses, key=str), sdk, triple, (KIT / 'VERSION').read_text() if (KIT / 'VERSION').is_file() else '',
                                        hashlib.sha256(lock or b'').hexdigest(), Path(__file__).read_text(), str(folder)]).encode()).hexdigest()

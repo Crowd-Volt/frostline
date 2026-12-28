@@ -21,8 +21,9 @@ clearance yet (see NOTICE in the source repository).
      MIT, its LICENSE), canon/darling/tests/identity/fixtures (unmodified darlingserver files, GPL-3.0-or-later per
      their headers), runtime/*/baseline/source files listed in NOTICE-darling.md (darlingserver, GPL-3.0);
      in the build tools, what buildkit/NOTICE names: buildkit/macros/Sources/FoundationMacros (two unchanged files of
-     swift-foundation and a list of its macros) and buildkit/swb/compat (written after a file of Swift), both Apache-2.0
-     with the Swift Runtime Library Exception (its LICENSE.txt is beside the macros);
+     swift-foundation and a list of its macros), buildkit/swb/compat (written after a file of Swift) and
+     buildkit/swb/pods/CompilerPlugin.swift (an unchanged file of swift-syntax), all Apache-2.0 with the Swift Runtime
+     Library Exception (its LICENSE.txt is beside the macros);
      upstream Indium's own test in runtime/indium-metal/lab/tests/viewport-origin (0BSD) and its unchanged
      runtime/indium-metal/msl/make-metallib.py (0BSD; "the LICENSE file at the root" in its header is Indium's);
      test fixtures that WebKit's ANGLE (BSD-3-Clause) generated: runtime/indium-metal/msl/tests/angle-*.metal;

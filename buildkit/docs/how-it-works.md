@@ -1,0 +1,29 @@
+# How it works
+
+`flb` finds the app target and gives the project to [swift-build](https://github.com/swiftlang/swift-build), the open engine that Xcode builds with.
+The engine then calls Swift's open compilers, LLVM's linker and, where it would call a tool of Xcode's, a program of ours or another open one.
+
+| Folder of `buildkit/` | What is in it |
+|---|---|
+| `flb` | the command |
+| `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
+| `swb/` | `workspace.py`, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs the engine, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
+| `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
+| `swb/script-bin/` | a Mac's `sh`, `cp` and a few others, for the scripts of a build and of a pod |
+| `swb/pods/` | what CocoaPods, and the Podfiles and npm packages that it runs, take from a Mac |
+| `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
+| `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |
+| `assets/` | our changes to accord, the compiler for asset catalogs |
+| `tests/` | tests that need neither a phone nor Apple's SDK: `python3 -m unittest discover -s buildkit/tests` |
+
+## The examples
+
+| Folder | An Xcode project |
+|---|---|
+| `examples/counter/` | that uses most of what a plain Swift project has; setup builds it at the end |
+| `examples/pods/` | with a Podfile and a pod of its own |
+
+## Two apps with one file name
+
+`flb run` gives Frostline a copy of the app under the name of the project's folder and eight letters and digits, so that two projects whose apps have
+the same file name do not take each other's place.

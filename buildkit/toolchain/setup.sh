@@ -53,7 +53,8 @@ SWIFT_KEY=swift-$SWIFT_SHA
 ENGINE_KEY=engine-$SWB_COMMIT-$SWB_DRIVER_COMMIT-$(sum "$BUILDKIT"/swb/patches/swift-build/*.patch "$BUILDKIT"/swb/patches/swift-driver/*.patch "$HERE/swift-build.resolved")-$SWIFT_SHA
 ACCORD_KEY=accord-$ACCORD_COMMIT-$RUST_VER-$(sum "$BUILDKIT"/assets/patches/*.patch "$BUILDKIT/assets/build.sh")
 MACROS_KEY=macros-$(tree_sum "$BUILDKIT/macros")-$SWIFT_SHA
-if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY"; exit 0; fi
+PODS_KEY=cocoapods-$(sum "$HERE/gems.txt")
+if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY" "$PODS_KEY"; exit 0; fi
 
 # ---------------------------------------------------------------- Apple's SDK
 sdk_version() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/SDKSettings.json"))["Version"])' "$1" 2>/dev/null; }
@@ -116,8 +117,8 @@ NICE=(nice -n 19)
 export BKIT_JOBS=$JOBS
 
 PACKAGES="binutils ca-certificates curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
-libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 make pkg-config python3 tzdata unzip
-xz-utils zlib1g-dev"
+libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 make pkg-config python3 rsync ruby tzdata
+unzip xz-utils zlib1g-dev"
 package_lists() {  # package_lists SUDO: `apt-get update`, which does not wait for another one (a fresh machine updates itself), unlike the install after it
   local try out
   for try in {1..180}; do
@@ -145,7 +146,7 @@ fetch() {  # fetch URL SHA256 [NAME]: a checked download, its path on standard o
   local file=$DL/${3:-$(basename "${1//%2F/-}")}
   if ! { [ -f "$file" ] && echo "$2  $file" | sha256sum -c --status; }; then
     curl -fsSL --compressed --retry 3 -o "$file.part" "$1"         # a server can send a file packed without being asked to
-    echo "$2  $file.part" | sha256sum -c --status || { echo "setup.sh: $1 has another sha256 than the one pinned in versions.env" >&2; rm -f "$file.part"; exit 1; }
+    echo "$2  $file.part" | sha256sum -c --status || { echo "setup.sh: $1 has another sha256 than the one pinned in $HERE" >&2; rm -f "$file.part"; exit 1; }
     mv "$file.part" "$file"
   fi
   printf '%s\n' "$file"
@@ -186,6 +187,14 @@ PY
   ln -sfn ../../../swb/bin/sed "$PREFIX/swift.new/usr/bin/sed"
   mv "$PREFIX/swift.new" "$PREFIX/swift"; record_built "$PREFIX/swift" "$SWIFT_KEY"
 }
+swift_header() {
+  # In a Debug build this header of Swift's keeps every inline function that a module has for C++, for the debugger. The open clang then goes round in
+  # circles over an optional of an optional ("recursive template instantiation exceeded maximum depth"). So they are kept only where they are used, as in Release.
+  local header=$PREFIX/swift/usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h
+  [ "$(grep -cxF '#if 0 && defined(DEBUG) && __has_attribute(used)' "$header")" = 0 ] || return 0
+  [ "$(grep -cxF '#if defined(DEBUG) && __has_attribute(used)' "$header")" = 1 ] || { echo "setup.sh: $header is another one than the one of Swift $SWIFT_VER" >&2; exit 1; }
+  sed -i '/^#if defined(DEBUG) && __has_attribute(used)$/s/#if /#if 0 \&\& /' "$header"
+}
 
 llvm_tools() {
   # lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
@@ -216,6 +225,17 @@ rcodesign() {
   forget_built "$PREFIX/rcodesign"; rm -rf "$PREFIX/rcodesign"; mkdir -p "$PREFIX/rcodesign"
   tar -xzf "$DL/$(basename "${RCODESIGN_URL//%2F/-}")" -C "$PREFIX/rcodesign" --strip-components=1
   record_built "$PREFIX/rcodesign" "$RCODESIGN_SHA"
+}
+
+cocoapods() {  # with Ubuntu's Ruby; the gems lie in the kit, so nothing of the user's own Ruby changes
+  built_from "$PREFIX/cocoapods" "$PODS_KEY" && return
+  forget_built "$PREFIX/cocoapods"; say "CocoaPods"
+  local name sum files=()
+  while read -r name sum; do case "$name" in \#*) ;; *) files+=("$(fetch "https://rubygems.org/downloads/$name.gem" "$sum")");; esac; done < "$HERE/gems.txt"
+  rm -rf "$PREFIX/cocoapods"
+  /usr/bin/gem install --local --ignore-dependencies --no-document --norc --install-dir "$PREFIX/cocoapods" --bindir "$PREFIX/cocoapods/bin" "${files[@]}" >"$LOG/cocoapods.log" 2>&1 \
+    || { tail -20 "$LOG/cocoapods.log" >&2; exit 1; }
+  record_built "$PREFIX/cocoapods" "$PODS_KEY"
 }
 
 # ---------------------------------------------------------------- compilers that this kit builds from source
@@ -304,15 +324,26 @@ register_sdk() {
     "${NICE[@]}" python3 -I "$HERE/lib/prebuild-modules.py" "$PREFIX" "$d/SDK" --jobs "$JOBS" >"$LOG/modules.log" 2>&1 || { tail -30 "$LOG/modules.log" >&2; exit 1; }
     record_built "$out" "$key"
   fi
+  out=$PREFIX/darwin-resource/iphonesimulator/CxxStdlib.swiftmodule
+  key=cxx-$SWIFT_COMMIT-$build-$SWIFT_SHA-$(printf %s "$CXX_FLAGS" | cat - "$HERE/lib/cxx-modules.py" | sha256sum | cut -c1-16)
+  if ! built_from "$out" "$key"; then
+    forget_built "$out"; rm -rf "$out"; say "Swift's modules for C++"
+    local src=$PREFIX/src/swift
+    rm -rf "$src"; git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --no-checkout --branch "swift-$SWIFT_VER-RELEASE" https://github.com/swiftlang/swift "$src"
+    [ "$(git -C "$src" rev-parse HEAD)" = "$SWIFT_COMMIT" ] || { echo "setup.sh: Swift's $SWIFT_VER is another commit than the pinned one" >&2; exit 1; }
+    git -C "$src" sparse-checkout set --no-cone /stdlib/public/Cxx/ /utils/availability-macros.def; git -C "$src" checkout -q
+    "${NICE[@]}" python3 -I "$HERE/lib/cxx-modules.py" "$PREFIX" "$d/SDK" "$src" "$CXX_FLAGS" >"$LOG/cxx.log" 2>&1 || { tail -30 "$LOG/cxx.log" >&2; exit 1; }
+    rm -rf "$src"; record_built "$out" "$key"
+  fi
 }
 
-checks() {  # the app that `flb new` writes, and an Xcode project of ours
+checks() {  # the app that `flb new` writes, and two projects of ours
   [ "$CHECKS" = 1 ] || return 0
   # From here on the kit is only read. The builds below wait for the installer's lock, so it is shared with them now.
   unset BKIT_INSTALL_LOCKED; /usr/bin/python3 -I -B "$HERE/lib/kit_install_lock.py" shared 8
   local work app; work=$(mktemp -d)
-  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"
-  for app in Hello Counter; do
+  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"; cp -a "$BUILDKIT/examples/pods" "$work/Shelf"
+  for app in Hello Counter Shelf; do
     say "sample app: $app"
     FLB_CACHE=$work/cache "${NICE[@]}" "$PREFIX/bin/flb" build "$work/$app" --jobs "$JOBS" >"$LOG/sample-$app.log" 2>&1 || { tail -40 "$LOG/sample-$app.log" >&2; rm -rf "$work"; exit 1; }
   done
@@ -322,8 +353,10 @@ checks() {  # the app that `flb new` writes, and an Xcode project of ours
 packages
 downloads
 swift_toolchain
+swift_header
 llvm_tools
 rcodesign
+cocoapods
 layout "$PREFIX" "$BUILDKIT"
 asset_compiler
 rm -rf "$PREFIX/.rust" "$PREFIX/.cargo-home"

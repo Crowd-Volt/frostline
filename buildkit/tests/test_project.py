@@ -281,13 +281,13 @@ class Settings(ProjectCase):
 
     def test_an_older_ios_than_the_projects(self):
         """flb build --ios"""
-        def made_for(ios, whole=None, target=None):
-            """What the project and its target say, when WHOLE stands in the project's settings and TARGET in the target's"""
-            path = self.project({'PC': {'buildSettings': {'SDKROOT': 'iphoneos', **({'IPHONEOS_DEPLOYMENT_TARGET': whole} if whole else {})}}}, settings={'IPHONEOS_DEPLOYMENT_TARGET': target} if target else {})
-            one = project.Converter(str(path))
+        def made_for(ios, project=None, target=None):
+            one = project_of = globals()['project'].Converter(str(self.project({'PC': {'buildSettings': {'SDKROOT': 'iphoneos', **({'IPHONEOS_DEPLOYMENT_TARGET': project} if project else {})}}},
+                                                                               settings={'IPHONEOS_DEPLOYMENT_TARGET': target} if target else {})))
             one.leave_out_other_platforms()
             one.ios = ios
-            return [each['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET') for each in one.objects(one.tree(), {})]
+            objects = project_of.objects(one.tree(), {})
+            return [each['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET') for each in objects]
         self.assertEqual(made_for(None, '27.0', '27.0'), ['27.0', '27.0'])
         self.assertEqual(made_for('26.5', '27.0', '27.0'), ['26.5', '26.5'])
         self.assertEqual(made_for('26.5', '17.0', '27.0'), ['17.0', '26.5'])
@@ -299,6 +299,10 @@ class Settings(ProjectCase):
         one.leave_out_other_platforms()
         one.ios = '26.5'
         self.assertEqual(one.objects(one.tree(), {})[1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), '26.5')
+        with unittest.mock.patch.object(project.packages, 'resolve', return_value=([], {})), unittest.mock.patch.object(project.packages, 'for_ios', return_value=[]) as older:
+            for ios, asked in (None, []), ('26.5', [([], '26.5')]):
+                project.convert(str(self.dir / 'App.xcodeproj'), str(self.dir / 'packages'), '/sdk', '/devroot', ios=ios)
+                self.assertEqual([one.args for one in older.call_args_list], asked)
 
 
 class Phases(ProjectCase):

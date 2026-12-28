@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -I -B
+"""Give files that were written again with the same content the time back that they had. swift-build knows a changed file by size and time.
+
+  keep-times save RECORD PATH...      write down every file under the PATHs
+  keep-times save RECORD --outputs    the same for the files that a script phase says it writes (SCRIPT_OUTPUT_FILE_0 and on), but for very large ones
+  keep-times restore RECORD           whatever has the same content gets its old time"""
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def files(paths):
+    for path in map(Path, paths):
+        yield from [path] if path.is_file() else [one for one in sorted(path.rglob('*')) if one.is_file()]
+
+
+def outputs():
+    named = [Path(os.environ.get('SCRIPT_OUTPUT_FILE_%d' % number, '')) for number in range(int(os.environ.get('SCRIPT_OUTPUT_FILE_COUNT') or 0))]
+    return [one for one in named if one.is_file() and one.stat().st_size < 1 << 26]
+
+
+def content(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def main(words):
+    if len(words) > 1 and words[0] == 'save':
+        record = {}
+        for path in outputs() if words[2:] == ['--outputs'] else files(words[2:]):
+            now = path.stat()
+            record[str(path)] = [now.st_size, content(path), now.st_atime_ns, now.st_mtime_ns]
+        Path(words[1]).write_text(json.dumps(record))
+    elif len(words) == 2 and words[0] == 'restore':
+        for path, (size, before, read, written) in json.loads(Path(words[1]).read_text() or '{}').items():
+            if os.path.isfile(path) and os.path.getsize(path) == size and os.stat(path).st_mtime_ns != written and content(path) == before:
+                os.utime(path, ns=(read, written))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

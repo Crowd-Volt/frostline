@@ -1,0 +1,3 @@
+#!/bin/bash
+# command and type are programs too on a Mac, and Ruby starts them as such: React Native asks `command -v ccache` and `type -a node` while pods are installed.
+"$(basename "$0")" "$@"

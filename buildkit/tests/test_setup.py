@@ -81,6 +81,12 @@ class Pins(unittest.TestCase):
         self.assertRegex(given['SWIFT_SIGNER'], r'^[0-9A-F]{40}\b')
         self.assertGreater(len([name for name in given if name.endswith('_SHA')]), 5)
 
+    def test_every_gem_has_a_sum(self):
+        lines = [line for line in (ROOT / 'toolchain/gems.txt').read_text().splitlines() if line[0] != '#']
+        self.assertGreater(len(lines), 30)
+        for line in lines:
+            self.assertRegex(line, r'^[\w-]+-\d[\w.-]* [0-9a-f]{64}$')
+
     def test_every_package_of_the_engine_is_pinned(self):
         pins = json.loads((ROOT / 'toolchain/swift-build.resolved').read_text())['pins']
         for one in pins:
@@ -108,6 +114,33 @@ if len(open(sys.argv[0] + '.said').readlines()) < 3:
         self.function('package_lists', '! package_lists ""', **env)
         self.assertIn('no network', (self.dir / 'apt.log').read_text())
 
+    def test_the_source_of_swift_is_the_pinned_commit(self):
+        self.stand_in(self.dir / 'bin/git', "print('another' if 'rev-parse' in sys.argv else '', end='')")
+        (self.dir / 'kit').mkdir()
+        text = SETUP.read_text()
+        part = text[text.index('    local src=$PREFIX/src/swift\n'):text.index('    git -C "$src" sparse-checkout')].replace('local ', '')
+        done = self.run_tool('bash', '-euc', part + 'echo went on', code=1,
+                             env={'PATH': '%s:%s' % (self.dir / 'bin', os.environ['PATH']), 'PREFIX': str(self.dir / 'kit'), 'SWIFT_VER': '6', 'SWIFT_COMMIT': 'the pinned one'})
+        self.assertIn('another commit than the pinned one', done.stderr)
+        self.assertNotIn('went on', done.stdout)
+
+    def test_the_header_of_swift_that_goes_round_in_circles(self):
+        header, line = 'swift/usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h', '#if defined(DEBUG) && __has_attribute(used)\n'
+        file = self.file(header, '#pragma once\n' + line + '#endif\n')
+        for _ in range(2):
+            self.function('swift_header', 'swift_header', PREFIX=str(self.dir))
+            self.assertEqual(file.read_text(), '#pragma once\n#if 0 && defined(DEBUG) && __has_attribute(used)\n#endif\n')
+        self.file(header, line * 2)
+        self.function('swift_header', '! (swift_header)', PREFIX=str(self.dir), SWIFT_VER='7')
+
+    def test_the_gems_are_installed_without_the_settings_of_the_user(self):
+        given = '''built_from() { false; }; forget_built() { :; }; record_built() { :; }; fetch() { echo "$PREFIX/${1##*/}"; }
+            /usr/bin/gem() { printf '%s\\n' "$@" > "$PREFIX/words"; }; cocoapods'''
+        self.function('cocoapods', given, PREFIX=str(self.dir), LOG=str(self.dir), HERE=str(SETUP.parent), PODS_KEY='1')
+        words = (self.dir / 'words').read_text().splitlines()
+        self.assertLessEqual({'--norc', '--local', '--ignore-dependencies'}, set(words), 'a .gemrc can name another folder or another server')
+        self.assertIn(str(self.dir / 'cocoapods-1.16.2.gem'), words)
+
     def test_the_apps_at_the_end(self):
         lock = self.file('kit.install.lock')
         flb = self.stand_in(self.dir / 'kit/bin/flb', '''
@@ -119,7 +152,7 @@ sys.exit(not os.path.isdir(sys.argv[2]))
 ''' % (str(ROOT / 'flb'), str(lock)))
         self.function('checks', 'exec 8<>"$PREFIX.install.lock"; python3 "$HERE/lib/kit_install_lock.py" exclusive 8; CHECKS=1 NICE=() JOBS=1; checks',
                       PREFIX=str(self.dir / 'kit'), HERE=str(SETUP.parent), BUILDKIT=str(ROOT), LOG=str(self.dir), TMPDIR=str(self.dir))
-        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter')])
+        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Shelf')])
 
 
 class Built(Case):
@@ -177,8 +210,9 @@ class Layout(Case):
         self.assertFalse((kit / 'swb/bin/old-tool').exists(), 'a tool that is no longer ours stays behind')
         self.assertFalse((kit / 'swb/patches').exists())
         # what comes from a download is not here, and everything else that is linked must be
-        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18|llvm23)/', os.readlink(one))]
+        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18)/', os.readlink(one))]
         self.assertEqual([name for name in missing if os.path.basename(name) not in ('lipo', 'dsymutil')], [])
+        self.assertEqual({one.name for one in (kit / 'docs').iterdir()}, {one.name for one in (ROOT / 'docs').iterdir()}, 'the pages that the README beside them names')
         for name in ('bin/flb', 'bin/bkit', 'swb/bin/actool', 'darwin-tools/libtool'):
             self.assertTrue(os.access(kit / name, os.X_OK), name)
 
@@ -201,6 +235,36 @@ class ToolsOfLLVM(Case):
         key = re.search(r'key=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
         said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('new="a b" old=c', 'new=a old="b c"', 'new=a old=c')]
         self.assertEqual((said[0] == said[1], len(set(said))), (True, 2), said)
+
+
+class ModulesForCxx(Case):
+    """toolchain/lib/cxx-modules.py, with a compiler that writes down its words"""
+
+    def test_what_swifts_own_files_say(self):
+        source, sdk = self.dir / 'swift', self.sdk('iPhoneSimulator.sdk')
+        for name in ('b.swift', 'a.swift', 'std/std.swift', 'std/Chrono.swift', 'std/String.swift', 'cxxshim/libcxxshim.h', 'cxxshim/libcxxstdlibshim.h', 'cxxshim/libcxxshim.modulemap'):
+            self.file('swift/stdlib/public/Cxx/' + name, name)
+        for place, feature in (('', 'One'), ('std/', 'Two')):
+            self.file('swift/stdlib/public/Cxx/%sCMakeLists.txt' % place, '  # -enable-experimental-feature Not\n  -enable-experimental-feature %s\n  -disable-upcoming-feature X\n' % feature)
+        self.file('swift/utils/availability-macros.def', '# ours\n\nSwiftStdlib 6.2:iOS 26.0\n')
+        swiftc = self.stand_in(self.dir / 'kit/swift/usr/bin/swiftc', """
+from pathlib import Path
+for option in ('-o', '-emit-module-path'):
+    Path(sys.argv[sys.argv.index(option) + 1]).write_text(option)
+""")
+        self.stand_in(self.dir / 'kit/swift/usr/bin/llvm-ar', 'open(sys.argv[2], "w").write("archive")')
+        self.run_tool(sys.executable, LIB / 'cxx-modules.py', self.dir / 'kit', sdk, source, '-enable-upcoming-feature Three')
+        first, second = self.said(swiftc)
+        for words, own, files in ((first, 'One', ['a.swift', 'b.swift']), (second, 'Two', ['std.swift', 'Chrono.swift', 'String.swift'])):
+            self.assertEqual([os.path.basename(one) for one in words if one.endswith('.swift')], files)
+            self.assertIn('-enable-experimental-feature %s' % own, ' '.join(words))
+            self.assertNotIn('Not', words)
+            self.assertIn('-define-availability -Xfrontend SwiftStdlib 6.2:iOS 26.0', ' '.join(words))
+            self.assertIn('Three', words)
+        out = self.dir / 'kit/darwin-resource/iphonesimulator'
+        self.assertEqual(sorted(str(one.relative_to(out)) for one in out.rglob('*') if one.is_file()), [
+            'Cxx.swiftmodule/arm64-apple-ios-simulator.swiftmodule', 'CxxStdlib.swiftmodule/arm64-apple-ios-simulator.swiftmodule',
+            'libcxxshim.h', 'libcxxshim.modulemap', 'libcxxstdlibshim.h', 'libswiftCxx.a', 'libswiftCxxStdlib.a'])
 
 
 class HelperFunctions(unittest.TestCase):

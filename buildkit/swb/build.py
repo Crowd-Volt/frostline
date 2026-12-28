@@ -1,7 +1,9 @@
 #!/usr/bin/env -S python3 -I -B
 """Build one target of an Xcode project for the iOS simulator with swift-build, the engine inside Xcode.
 
-  build.py PROJECT.xcodeproj TARGET WORK CONFIGURATION        (called by `bkit swb`, which sets SDK, SDK_VERSION and IOSSIM_RT)
+  build.py PROJECT TARGET WORK CONFIGURATION [NAME=VALUE]...     (called by `bkit swb`, which sets SDK, SDK_VERSION and IOSSIM_RT)
+
+  PROJECT is an .xcodeproj or an .xcworkspace. Each NAME=VALUE is a build setting that goes on top of all others, as on xcodebuild's command line.
 
   WORK/project.pif.json   the project in swift-build's format (project.py)
   WORK/product.json       {"name": "App.app"}, what the target makes
@@ -55,7 +57,8 @@ def link(path, to):
 
 
 class Build:
-    def __init__(self, project, target, work, config):
+    def __init__(self, project, target, work, config, *more):
+        self.more = [one.partition('=')[::2] for one in more]
         self.project, self.target, self.work, self.config = Path(project).resolve(), target, Path(work).resolve(), config
         self.sdk, self.version = Path(os.environ['SDK']), os.environ['SDK_VERSION']
         self.devroot, self.data = self.work / 'devroot', self.work / 'dd/Build'
@@ -159,6 +162,8 @@ class Build:
             'XCODE_VERSION_ACTUAL': xcode[0], 'XCODE_PRODUCT_BUILD_VERSION': xcode[1],
             'CODE_SIGNING_REQUIRED': 'NO', 'SWIFT_STDLIB_TOOL_STRIP_BITCODE': 'NO',
             'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'DISABLE_TASK_SANDBOXING': 'YES',    # a Mac's program makes the sandbox, and there is none here (README.md says so)
+            'BASH_ENV': HERE / 'pods/mac.bash',                 # a setting reaches the scripts of a build in their environment
+            **({'FL_BASH_ENV': os.environ['BASH_ENV']} if os.environ.get('BASH_ENV') else {}),
             'SWIFT_ENABLE_EXPLICIT_MODULES': 'NO',              # with them swift-build looks through all imports again in every build
             '__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR': 'NO',      # packages for older iOS than the SDK supports are built, with a warning
             # The SDK's C++ library says by #warning that it no longer supports iOS before 15. That stays a warning where a target makes errors of them.
@@ -173,13 +178,13 @@ class Build:
             # -fno-define-target-os-macros: Swift sees TARGET_OS_SIMULATOR and its like only when the SDK's header defines them, not when clang has them built in.
             'OTHER_SWIFT_FLAGS': '$(inherited) -resource-dir %s -Isystem %s -Xcc -idirafter -Xcc %s -Xcc -idirafter -Xcc "%s" -Xcc -fno-define-target-os-macros -runtime-compatibility-version none '
                                  '-Xfrontend -enable-cross-import-overlays %s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins),
-            # -lc++: Apple's toolchain adds it to every program by itself
-            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s %s %s -lc++'
-                             % (self.sdk / 'System/Library/SubFrameworks', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
+            # -L: libswiftCxx.a and libswiftCxxStdlib.a, which Swift that reads C++ asks for. -lc++: Apple's toolchain adds it to every program by itself
+            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++'
+                             % (self.sdk / 'System/Library/SubFrameworks', darwin / 'iphonesimulator', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
             'OTHER_LDRFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER))',
             # clang takes a prefix header that is compiled as a module of the same name for a module of C++20. Included as text it is the same code.
             'GCC_PRECOMPILE_PREFIX_HEADER': 'NO'}
-        text = ''.join('%s = %s\n' % one for one in plain.items()) + ''.join('%s[sdk=iphonesimulator*] = %s\n' % one for one in simulator.items())
+        text = ''.join('%s = %s\n' % one for one in plain.items()) + ''.join('%s[sdk=iphonesimulator*] = %s\n' % one for one in simulator.items()) + ''.join('%s = %s\n' % one for one in self.more)
         # swift-build knows the file by its name and reads it once, so the name changes with the content.
         path = self.work / 'settings' / (hashlib.sha256(text.encode()).hexdigest()[:16] + '.xcconfig')
         write(path, text)
@@ -235,7 +240,7 @@ class Build:
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 5:
+    if len(sys.argv) < 5 or not all('=' in one for one in sys.argv[5:]):
         sys.exit(__doc__)
     try:
         sys.exit(Build(*sys.argv[1:]).run())

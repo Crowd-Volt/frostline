@@ -6,14 +6,20 @@
   flb run PATH        build it and show it on a phone; run it again after each edit
   flb clean PATH      delete what was built for PATH
 
-PATH is an Xcode project (.xcodeproj, or a folder with one in it), a Swift package that makes one program, or a folder of .swift files.
-Build only projects you trust: a build runs the project's own scripts, macros and package plugins, with your rights.
+PATH is an Xcode project or workspace, a folder with one of them or with a Podfile, a React Native or Expo project, a Swift package that makes one
+program, or a folder of .swift files.
+Build only projects you trust: a build runs the project's own scripts, macros and package plugins, and those of its pods and npm packages, with your rights.
 
-What flb builds lies in its cache ($FLB_CACHE, else ~/.cache/flb), nothing in the project. The compilers come from the kit that
-toolchain/setup.sh installed; the phone is Frostline's (`frostline up`, `frostline relaunch`)."""
+What flb builds lies in its cache ($FLB_CACHE, else ~/.cache/flb), nothing in the project. Two programs that it calls do write there, as on a Mac:
+`pod install` (Pods, Podfile.lock, the workspace, and the pods in the .xcodeproj) and, for an Expo project without a folder ios, `expo prebuild` (that folder,
+package.json, app.json).
+Of a few packages of older React Native and Expo versions flb changes one statement in place and says
+so (swb/pods/repairs.py). The compilers come from the kit that toolchain/setup.sh installed; the phone is Frostline's (`frostline up`, `frostline relaunch`,
+`frostline rn up`)."""
 import argparse
 import fcntl
 import hashlib
+import http.client
 import importlib
 import json
 import os
@@ -26,6 +32,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.request
 import zlib
 from pathlib import Path
 
@@ -34,17 +41,20 @@ HERE = Path(__file__).resolve().parent
 KIT = Path(os.environ.get('BKIT_PREFIX') or (HERE.parent if (HERE / 'bkit').is_file() else Path.home() / 'buildkit-tc'))
 sys.path.insert(0, str((HERE.parent if (HERE / 'bkit').is_file() else HERE) / 'swb'))
 import listen  # noqa: E402
-from listen import ELSEWHERE, Fail, read_json, run, say  # noqa: E402
+from kinds import SKIP, kind_of, native_packages  # noqa: E402
+from listen import Fail, read_json, run, say  # noqa: E402
 
 BKIT = KIT / 'bin/bkit'
-SKIP = {'.build', 'build', 'DerivedData', 'Pods', 'node_modules', 'Tests', '.git'}
 NOT_IN_A_FOLDER = {'.metal', '.storyboard', '.xib', '.xcdatamodeld', '.xcstrings', '.strings', '.stringsdict', '.m', '.mm', '.c', '.cpp', '.mlmodel', '.mlpackage', '.scnassets', '.intentdefinition'}
 DEVICE = 'flb'
+LOCKS = ('package.json', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb')
 OPEN = Path('/var/tmp')            # for a home that is closed to other accounts
 MINUTES = 60
-XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that build it'
+# what a kind of project needs of the kit beside the compilers
+PARTS = {'pods': ('cocoapods.built-from',), 'javascript': ('cocoapods.built-from', 'swift.built-from', 'darwin-resource/iphonesimulator/CxxStdlib.swiftmodule')}
 
 
+# ---------------------------------------------------------------- where things are built
 def ours(name):
     """a module of the kit's"""
     if str(KIT / 'swb') not in sys.path:
@@ -52,7 +62,6 @@ def ours(name):
     return importlib.import_module(name)
 
 
-# ---------------------------------------------------------------- where things are built
 def enterable(folder):
     return all(one.stat().st_mode & 0o001 for one in (folder, *folder.parents))
 
@@ -106,12 +115,14 @@ def submodules(folder):
 
 
 class Project:
+    base = os.environ                   # what a build gets
+
     def __init__(self, path, options):
         self.options, self.path = options, Path(path).resolve()
         if not self.path.exists():
             raise Fail('no such file or folder: %s' % path)
         self.kind, self.root = kind_of(self.path)
-        self.place = self.root.parent if self.kind == 'xcodeproj' else self.root             # the folder in which the build runs
+        self.place = self.root.parent if self.kind in ('xcodeproj', 'workspace') else self.root             # the folder in which the build runs
         self.config, self.jobs = options.config or 'Debug', options.jobs or min(8, len(os.sched_getaffinity(0)))
         self.work = cache() / ('%s-%s' % (re.sub(r'[^A-Za-z0-9_.-]', '-', self.root.stem), hashlib.sha256(str(self.root).encode()).hexdigest()[:8]))
 
@@ -128,19 +139,22 @@ class Project:
         self.lock()
         submodules(self.root if self.root.is_dir() else self.root.parent)
         try:
-            return {'xcodeproj': self.xcode, 'package': self.package, 'swift': self.folder}[self.kind]()
+            return {'xcodeproj': self.xcode, 'workspace': self.xcode, 'pods': self.pods, 'javascript': self.javascript, 'package': self.package, 'swift': self.folder}[self.kind]()
         except Fail as failure:
             if failure.log != self.work / 'build.log':
                 raise
             text = ours('advice').of(self, failure)
             raise failure.more(text) if text else failure
 
-    # -------------------------------------------------- an Xcode project
-    def xcode(self):
-        target = self.options.target or self.application()
-        ours('ahead').look(self, self.root, target, frostline)
+    # -------------------------------------------------- an Xcode project or workspace
+    def xcode(self, path=None):
+        path = path or self.root
+        self.place = path.parent
+        target = self.options.target or self.application(path)
+        ours('ahead').look(self, path, target, frostline)
         work = self.work / 'xcode'
-        run([BKIT, 'swb', self.root, target, work, self.config], self.work / 'build.log', env=self.environment())
+        more = ['NODE_OPTIONS=' + ours('pods.npm').node_options(os.environ.get('NODE_OPTIONS'))] if self.kind == 'javascript' else []
+        run([BKIT, 'swb', path, target, work, self.config, *more], self.work / 'build.log', env=self.environment())
         folder = work / 'dd/Build/Products' / (self.config + '-iphonesimulator')
         made = json.loads((work / 'product.json').read_text())
         app = folder / made['name']
@@ -148,17 +162,97 @@ class Project:
             raise Fail('the target %s was built, but it is no app: %s' % (target, app))
         return app
 
-    def application(self):
-        """The project's one application for iOS, by name."""
+    def application(self, path):
+        """The one application for iOS in the project or workspace PATH, by name."""
         try:
-            apps = ours('project').applications(str(self.root), self.config)
+            apps = ours('project').applications(str(path), self.config)
         except ValueError as error:
             raise Fail(str(error))
         if not apps:
-            raise Fail('%s has no app for iOS; name another target with --target' % self.root.name)
+            raise Fail('%s has no app for iOS; name another target with --target' % path.name)
         if len(apps) > 1:
-            raise Fail('%s has several apps: %s. Choose one with --target' % (self.root.name, ', '.join(apps)))
+            raise Fail('%s has several apps: %s. Choose one with --target' % (path.name, ', '.join(apps)))
         return apps[0]
+
+    # -------------------------------------------------- CocoaPods
+    def pods(self, folder=None, also=(), npm=None):
+        """The workspace that CocoaPods makes in FOLDER, where the Podfile is. The pods are installed again when they are not what Podfile.lock says, or when the
+        Podfile or one of the files ALSO, which it reads, changed since flb installed them, unless NPM says that nothing in it is for them (pods/changed.py)."""
+        folder = folder or self.root
+        lock, installed, mark = folder / 'Podfile.lock', folder / 'Pods/Manifest.lock', self.work / 'pods'
+        asked = [folder / 'Podfile', lock, KIT / 'cocoapods.built-from', KIT / 'swift.built-from', *also]        # Swift: a macro plugin of ours runs only with the compiler that made it
+        def state(): return json.dumps([[str(one), hashlib.sha256(one.read_bytes()).hexdigest() if one.is_file() else None] for one in asked])
+        if not installed.is_file() or not lock.is_file() or lock.read_bytes() != installed.read_bytes() or not mark.is_file() \
+                or mark.read_text() != state() and not (npm and npm.plain(mark.read_text(), state())):
+            say('pod install in %s' % folder)
+            self.pod_install(folder)
+            for one in ours('pods.npm').macro_plugins(folder / 'Pods', self.macro_plugin):
+                say('warning: this macro plugin is for a Mac, and its package has none for Linux; what is compiled with it fails: %s' % one)
+            if npm:
+                npm.keep()
+        mark.write_text(state())
+        for one in ours('pods.repairs').repair(folder):                 # before every build: `npm ci` brings the old files back
+            say(one)
+        made = [one for one in sorted(folder.glob('*.xcworkspace')) if 'Pods/Pods.xcodeproj' in (one / 'contents.xcworkspacedata').read_text()]
+        if len(made) != 1:
+            raise Fail('`pod install` made no workspace in %s' % folder if not made else '%s has several workspaces with pods: %s' % (folder, ', '.join(one.name for one in made)))
+        return self.xcode(made[0])
+
+    def pod_install(self, folder):
+        log = self.work / 'pods.log'
+        try:
+            run([KIT / 'bin/pod', 'install'], log, cwd=folder, env=self.environment())
+        except Fail as failure:
+            advice = ours('pods.refused').advice(folder, log.read_text(errors='replace'))
+            raise failure.more(advice) if advice else failure
+
+    def macro_plugin(self, folder, module):
+        """The program for the macros MODULE that the Swift package FOLDER makes. It lies in an npm package, which has it ready for a Mac alone. Each content is built once for
+        all projects, with this kit's compiler, whose libraries it needs."""
+        ways = ours('pods.macros')
+        made = cache() / 'macros' / ways.key(KIT, folder) / module
+        if not made.is_file():
+            say('the macros %s come for a Mac alone; building them from their source, once for all projects' % module)
+            work, log = self.work / 'macros', self.work / 'macros.log'
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.copytree(folder, work / 'source', ignore=shutil.ignore_patterns('.build'))
+            plugin = ways.quick(KIT / 'swift/usr', work / 'source', module, work / 'quick', log)
+            if not plugin:
+                say('they need more than the compiler has ready; building that too (minutes)')
+                command, names = ways.slow(KIT / 'swift/usr', work / 'source', module, work / 'made')
+                run([*command, '-j', self.jobs], log)
+                plugin = next(one for one in names if one.is_file())
+            made.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(plugin, made)
+            shutil.rmtree(work)
+        return made
+
+    # -------------------------------------------------- React Native and Expo
+    def javascript(self):
+        """The app without its JavaScript, which it gets from Metro. That is a Debug build, and the only one that is built yet."""
+        if 'Debug' not in self.config:
+            raise Fail('a React Native or Expo app is built only as Debug yet, which takes its JavaScript from Metro')
+        if not shutil.which('node'):
+            raise Fail('Node is not on PATH, and React Native and Expo need it')
+        place = subprocess.run(['node', '-p', 'require.resolve("react-native/package.json")'], cwd=self.root, capture_output=True, text=True)
+        if place.returncode:
+            raise Fail('the packages of %s are not installed; run `npm install` there first, or what the project uses in its place' % self.root)
+        if not (self.root / 'ios').is_dir():
+            if 'expo' not in native_packages(self.root):
+                raise Fail('%s has no folder ios' % self.root)
+            say('npx expo prebuild makes the folder ios of %s' % self.root)
+            run(['npx', 'expo', 'prebuild', '--platform', 'ios', '--no-install'], self.work / 'prebuild.log', cwd=self.root, env={'CI': '1', 'EXPO_NO_TELEMETRY': '1', **os.environ})
+        ours('ahead').values(self.root)
+        above = Path(place.stdout.strip()).parents[2]                   # where the packages lie: a folder above in a repository with several apps
+        own = [one for one in sorted((self.root / 'modules').rglob('*')) if not {'node_modules', 'build', '.build'} & set(one.relative_to(self.root).parts)] if (self.root / 'modules').is_dir() else []
+        # The names of the files in the project's own modules count and not what is in them: CocoaPods makes its project of the names.
+        (self.work / 'modules').write_text('\n'.join(map(str, own)))
+        changed, folders = ours('pods.changed'), [*dict.fromkeys((self.root, above))]
+        locks = [folder / name for folder in folders for name in LOCKS]
+        for one in changed.taken_away(folders):
+            say("warning: patches/%s is not in the package that it is for: an install of packages put that back as it came. Run your project's patches again (npx patch-package)" % one)
+        return self.pods(self.root / 'ios', [*locks, self.root / 'ios/Podfile.properties.json', self.work / 'modules', *(one for one in own if one.suffix == '.podspec' or one.name == 'expo-module.config.json')],
+                         changed.Npm(self.work / 'npm.json', folders, locks))
 
     # -------------------------------------------------- a Swift package with one program
     def package(self):
@@ -322,52 +416,6 @@ class Project:
         return app
 
 
-def kind_of(path):
-    """('xcodeproj' | 'package' | 'swift', the folder that is it)"""
-    if path.suffix == '.xcodeproj':
-        return refuse_pods(path.parent) or ('xcodeproj', path)
-    if path.name == 'Package.swift':
-        return 'package', path.parent
-    if path.suffix == '.xcworkspace':
-        raise Fail('workspaces are not supported yet; give the .xcodeproj')
-    if not path.is_dir():
-        raise Fail('%s is neither an Xcode project nor a folder' % path)
-    projects = sorted(path.glob('*.xcodeproj'))
-    if len(projects) > 1:
-        raise Fail('%s holds several projects, give one of them: %s' % (path, ', '.join(one.name for one in projects)))
-    if projects:
-        return refuse_pods(path) or ('xcodeproj', projects[0])
-    if (path / 'pubspec.yaml').is_file() or (path / 'package.json').is_file():
-        raise Fail('%s looks like a React Native, Expo or Flutter project. This version of flb does not build those yet. %s' % (path, ELSEWHERE))
-    for name, maker in (('project.yml', 'xcodegen generate'), ('Project.swift', 'tuist generate')):
-        if (path / name).is_file():
-            raise Fail('%s has a %s and no Xcode project yet; make it with `%s` first%s%s' % (path, name, maker, *((XCODEGEN, ours('advice').included(path)) if name == 'project.yml' else ('', ''))))
-    below, package = projects_below(path), (path / 'Package.swift').is_file()
-    if below:
-        raise Fail('%s%s; these projects lie below it, give one of them: %s' % (path, ' is a Swift package (give its Package.swift to build that)' if package else ' holds no Xcode project itself',
-                                                                                ', '.join(str(one.relative_to(path)) for one in below[:8])))
-    if package:
-        return 'package', path
-    if any(path.rglob('*.swift')):
-        return 'swift', path
-    raise Fail('%s holds no Xcode project, no Swift package and no .swift files' % path)
-
-
-def projects_below(folder):
-    """The Xcode projects up to four folders below FOLDER, the nearest first"""
-    found, level = [], [folder]
-    for _ in range(5):
-        level = [one for each in level for one in sorted(each.iterdir()) if one.is_dir() and not one.is_symlink() and one.name[0] != '.' and one.name not in SKIP | {'Carthage', 'vendor'}]
-        found += [one for one in level if one.suffix == '.xcodeproj']
-        level = [one for one in level if not one.suffix]
-    return found
-
-
-def refuse_pods(folder):
-    if (folder / 'Podfile').is_file():
-        raise Fail('%s uses CocoaPods, which this version of flb does not build yet' % folder)
-
-
 def sdk_version():
     settings = read_json(KIT / 'sdk/default/SDK/SDKSettings.json')
     if not settings:
@@ -381,11 +429,11 @@ def versions(info, option='-Xlinker'):
 
 
 # ---------------------------------------------------------------- the phone
-def frostline(device, *words, minutes=10):
-    """The answer of `frostline --device DEVICE WORDS --json`."""
+def frostline(device, *words, minutes=10, given=None):
+    """The answer of `frostline --device DEVICE WORDS --json`. GIVEN: what it reads from its input"""
     command = [os.environ.get('FROSTLINE') or 'frostline', '--device', device, *map(str, words), '--json']
     try:
-        done = subprocess.run(command, stdout=subprocess.PIPE, text=True, timeout=60 * minutes)
+        done = subprocess.run(command, input=given, stdout=subprocess.PIPE, text=True, timeout=60 * minutes)
     except FileNotFoundError:
         raise Fail('Frostline is not installed here (no `frostline` on PATH)')
     except subprocess.TimeoutExpired:
@@ -429,12 +477,59 @@ def show(app, name, device):
     return 'started'
 
 
+def metro(port):
+    """Stop when Metro, which gives an app its JavaScript, does not answer on PORT."""
+    try:
+        direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))             # http_proxy is for other machines
+        with direct.open('http://127.0.0.1:%d/status' % port, timeout=10) as answer:
+            running = b'running' in answer.read(200)
+    except (OSError, http.client.HTTPException):                                            # nobody there, or a program that is not Metro
+        running = False
+    if not running:
+        raise Fail('Metro does not answer on 127.0.0.1:%d. Start it in another terminal, in the folder of the project, and leave it running:\n'
+                   '  Expo:          EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start --localhost --port %d\n'
+                   '  React Native:  npx react-native start --host 127.0.0.1 --port %d' % (port, port, port))
+
+
+def show_with_metro(app, name, device, port, root=Path()):
+    """Start APP on DEVICE under NAME with the JavaScript from Metro. A native build that the phone has already is left as it runs: Metro brings the changes of the JavaScript.
+    ROOT: the folder with its package.json."""
+    record = cache() / 'phones' / (re.sub(r'\W', '-', device) + '.json')
+    mine, now, build = read_json(record) or {}, frostline(device, 'status'), content(app)
+    up = now.get('state') in ('ready', 'relaunching') and now.get('session')
+    if up and now['session'] != mine.get('session'):
+        raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
+    if up and mine.get('build') == build and mine.get('port') == port:
+        return 'running already'
+    if up:
+        frostline(device, 'rn', 'down')
+    add(app, name, device)
+    answer = frostline(device, 'rn', 'up', name, '--port', port)
+    if not answer.get('ok'):
+        raise Fail('`frostline rn up` failed: %s%s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else '',
+                                                          ours('advice').for_metro(answer, 'expo' in native_packages(root))))
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(json.dumps({'session': frostline(device, 'status').get('session'), 'build': build, 'port': port}))
+    return 'started'
+
+
+def content(app):
+    """What names the build APP: all that is in its files. Their times say nothing, since a script of React Native writes one of them in every build."""
+    whole = hashlib.sha256()
+    for one in sorted(one for one in Path(app).rglob('*') if one.is_file()):
+        whole.update(('%s %d\n' % (one.relative_to(app), one.stat().st_size)).encode() + one.read_bytes())
+    return whole.hexdigest()
+
+
 # ---------------------------------------------------------------- the commands
 def build(options):
     began = time.monotonic()
     if not BKIT.is_file():
         raise Fail('there is no kit in %s; run toolchain/setup.sh first, or set BKIT_PREFIX' % KIT)
     project = Project(options.path, options)
+    lacks = [one for one in PARTS.get(project.kind, ()) if not (KIT / one).exists()]
+    if lacks:                                                       # the compiler would stop after minutes, with errors that say nothing of it
+        raise Fail('the kit %s has no %s. It is older than this flb, or its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % (KIT, ' and no '.join(lacks)))
     app = project.build()
     readable(app)
     return project, app, time.monotonic() - began
@@ -447,10 +542,13 @@ def command_build(options):
 
 
 def command_run(options):
+    kind = kind_of(Path(options.path).resolve())[0] if Path(options.path).exists() else None
+    if kind == 'javascript':
+        metro(options.metro)
     project, app, seconds = build(options)
     began = time.monotonic()
     name = re.sub(r'[^\w.-]', '-', '-'.join(filter(None, (project.work.name, options.target))), flags=re.ASCII).lstrip('.-_')   # an entry of its own in Frostline's list for each project
-    how = show(app, name, options.device)
+    how = show_with_metro(app, name, options.device, options.metro, project.root) if kind == 'javascript' else show(app, name, options.device)
     say('built in %.1f s, %s on the phone %s in %.1f s' % (seconds, how, options.device, time.monotonic() - began))
     say('look: frostline --device %s look --out screen.png    end it: frostline --device %s down' % (options.device, options.device))
     print(app)
@@ -533,6 +631,7 @@ def main():
         one.add_argument('--jobs', type=int, default=int(os.environ.get('FLB_JOBS') or 0), help='compile jobs at once')
         if name == 'run':
             one.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE') or DEVICE, help='the phone\'s name (%s)' % DEVICE)
+            one.add_argument('--metro', type=int, default=8081, metavar='PORT', help='where Metro of a React Native or Expo project listens (8081)')
         one.set_defaults(call=call)
     options = parser.parse_args()
     if options.version:
@@ -542,13 +641,12 @@ def main():
         parser.print_help()
         return 2
     try:
-        options.call(options)
+        return options.call(options) or 0
     except Fail as error:
         say(str(error))
         return 1
     except KeyboardInterrupt:
         return 130
-    return 0
 
 
 if __name__ == '__main__':
