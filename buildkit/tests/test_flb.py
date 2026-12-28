@@ -5,6 +5,7 @@ import json
 import os
 import plistlib
 import re
+import shutil
 import signal
 import sys
 import tempfile
@@ -110,6 +111,39 @@ class New(Command):
             with self.subTest(name):
                 self.assertIn('the name is a letter', self.flb('new', name, code=1).stderr)
         self.assertFalse(outside.exists())
+
+
+class FilesOfCommands(Command):
+    """A command can be a file in swb/commands: flb finds it there, and `import flb` gives it the flb that runs"""
+    def test_a_file_makes_a_command(self):
+        kit = self.kit()
+        (kit / 'bin/bkit').touch()
+        shutil.copy(ROOT / 'flb', kit / 'bin/flb')
+        self.file('kit/swb/commands/shout.py', '''import flb
+from listen import Fail
+
+class Loud(flb.Project):
+    def said(self):
+        return self.kind.upper()
+
+def shout(options):
+    if options.device == 'nobody':
+        raise Fail('nobody hears it')
+    print(Loud(options.path, options).said(), options.jobs, flb.KIT, flb.__name__)
+    return 5
+
+def add(commands):
+    flb.project_words(commands.add_parser('shout', help='say it loudly'), phone=True).set_defaults(call=shout)
+''')
+        self.file('App/a.swift')
+        def call(*words, code): return self.run_tool(sys.executable, kit / 'bin/flb', *words, code=code, cwd=self.dir, env={'FLB_CACHE': str(self.dir / 'cache'), 'BKIT_PREFIX': str(kit)})
+        self.assertEqual(call('shout', 'App', '--jobs', 3, code=5).stdout, 'SWIFT 3 %s __main__\n' % kit)
+        self.assertEqual(call('shout', 'App', '--device', 'nobody', code=1).stderr, 'flb: nobody hears it\n')
+        self.assertRegex(call('--help', code=0).stdout, r'new +make a folder[^\n]*\n +shout +say it loudly')
+
+    def test_the_tests_and_the_commands_have_one_flb(self):
+        self.assertIs(load('flb'), flb)
+        self.assertIs(sys.modules['flb'], flb)
 
 
 class Building(Command):

@@ -26,13 +26,15 @@ with open(%r, 'a') as out:
 
 
 def load(path, name=None):
-    """A script of this checkout as a module"""
+    """A script of this checkout as a module. There is one `flb` for all tests, because the files of swb/commands use it too."""
+    if path == 'flb' and 'flb' in sys.modules:
+        return sys.modules['flb']
     path = ROOT / path
     name = name or 'buildkit_' + path.stem.replace('-', '_')
     sys.path.insert(0, str(path.parent))
     try:
         loader = SourceFileLoader(name, str(path))
-        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+        module = sys.modules[name] = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
         loader.exec_module(module)
         return module
     finally:
