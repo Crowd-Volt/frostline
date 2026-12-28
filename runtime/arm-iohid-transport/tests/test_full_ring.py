@@ -28,6 +28,7 @@ SHIM = '''#define _GNU_SOURCE
 #include "screen_geometry.h"
 #include "iohid_ring.h"
 typedef int BOOL;
+enum { NO, YES };
 typedef struct { unsigned val[8]; } audit_token_t;
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 struct event { int32_t phase; uint32_t n, slot[5], how[5]; uint32_t edge[5]; double x[5], y[5]; uint64_t ticks; double initial; char rest[496]; };   /* as large as a touch */
@@ -94,6 +95,8 @@ static void display_to_scene(double *x, double *y) { (void)x; (void)y; }
 static int window_gone(uint32_t w) { (void)w; return 0; }
 static uint32_t input_window(uint32_t c, long pid) { (void)pid; return c; }
 enum { PLAN_NO_WINDOW = -1, PLAN_FINGER_DOWN = -2 };
+static int scale = 1;
+static int time_scale(void) { return scale; }
 '''
 MAKE = '''
 static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phase, uint64_t ticks, double initial, uint64_t sender, char *stage,
@@ -123,7 +126,7 @@ static int lease(void *c, audit_token_t *a, uint64_t *g) { (void)c; if (renewing
 static struct injector one = {.transport = &phone, .read_live_lease = lease};
 void begin(void) {
     memset(&phone, 0, sizeof(phone)); phone.started = 1; cv_iohid_ring_init(phone.ring, 0x4000);
-    now_ticks = 24000000ull * 100; got_n = publishes = asked_ms = gone = hold_clock = again = 0; stop_at = go_on_at = UINT64_MAX; late_by = 0;
+    now_ticks = 24000000ull * 100; got_n = publishes = asked_ms = gone = hold_clock = again = 0; stop_at = go_on_at = UINT64_MAX; late_by = 0; scale = 1;
 }
 void wakes_late(int at_ms, int by_ms) { late_at = now_ticks + (uint64_t)at_ms * 24000; late_by = (uint64_t)by_ms * 24000; }
 /* the app stops reading STOP_MS from now (-1: never) and goes on FULL_MS after the first event that found the ring full */
@@ -132,12 +135,26 @@ void stands(long long stop_ms, long long full_ms) {
 }
 void and_again(void) { again = 1; }
 void reads_again(void) { again = 0; go_on_at = now_ticks; stop_at = UINT64_MAX; app_reads(); }
+void goes_on_in(int ms) { go_on_at = now_ticks + (uint64_t)ms * 24000; }
+void reads_one_and_another_comes(void) {
+    uint32_t size = 0; int notify; struct event other = {.phase = 1, .n = 1}; const unsigned char *e = cv_iohid_ring_peek(phone.ring, 0, &size);
+    cv_iohid_ring_consume(phone.ring, e, size); cv_iohid_ring_enqueue(phone.ring, 0, &other, sizeof(other), &notify);
+}
 void app_ends(void) { gone = 1; phone.retired = 1; }
 void clock_held(int on) { tick_every = now_ticks; hold_clock = on; }
+static int taken;
 int play(int index, const void *steps, unsigned n, uint32_t *late) {
     static struct cv_plan plan; memset(&plan, 0, sizeof(plan));
     plan.header = (struct cv_plan_header){CV_PLAN_MAGIC, CV_PLAN_VERSION, 9, n}; memcpy(plan.steps, steps, n * sizeof(struct cv_plan_step));
-    *late = 0; int rc = run_plan(&one, index, &plan, late); return rc;
+    struct plan_end end = {0}; int rc = run_plan(&one, index, &plan, &end); *late = end.late_ms; taken = (int)end.sent; return rc;
+}
+int took(void) { return taken; }   /* how many events the last plan's sender is told of */
+void scaled(int n) { scale = n; }
+void after_a_failure(void) { back_off(); }
+/* the time told for steps sent at NOW and due at DUE, in ms, one after the other */
+void told_for(const double *now, const double *due, double *told, int n) {
+    struct plan_pace pace = {0};
+    for (int k = 0; k < n; ++k) told[k] = step_time(&pace, (uint64_t)(now[k] * 24e3), (uint64_t)(due[k] * 24e3), PLAN_OVERDUE_MS * 24000) / 24e3;
 }
 int owed(void) { return lift_owed(); }
 void rest(int ms) { pass((uint64_t)ms * 24000); }
@@ -168,7 +185,9 @@ def cut(text, start, end):
 def program(text):
     return (SHIM + cut(text, 'enum {\n    CV_PLAN_MAGIC', 'static BOOL signature(') + cut(text, 'struct cv_finger {', '\n') + '\n' + MAKE
             + cut(text, 'static void sleep_until_ticks(', '\n}\n') + '\n}\n'
-            + cut(text, "/* lab 2 C69: the plan's routing anchor", '/* Outcome file for the driver') + CALL)
+            + cut(text, 'static int host_ms(', '\n') + '\n'
+            + cut(text, "/* lab 2 C69: the plan's routing anchor", '/* Outcome file for the driver')
+            + cut(text, 'static void back_off(void) {', '\n}\n') + '\n}\n' + CALL)
 
 
 def swipe(steps=60, every=8):
@@ -337,6 +356,7 @@ class FullRingTest(unittest.TestCase):
                 rc, late = self.play(steps)
                 self.assertEqual((rc, late), (EAGAIN, 0))   # the error as before
                 self.assertLess(self.c.clock_ms() - began, 2000 + 60 * 8)
+                self.assertGreater(self.c.took(), 0)   # its sender is told that some of it arrived: nobody sends it again
                 self.assertEqual(self.c.owed(), EAGAIN)
                 before = self.c.sent()
                 for _ in range(50):
@@ -385,14 +405,107 @@ class FullRingTest(unittest.TestCase):
         self.assertEqual(self.play([(UP, 0, 60, 60)])[0], 0)
         self.assertEqual([e[0] for e in self.events()].count(2), 1)
 
-    def test_a_tap_that_lacks_only_its_lift_is_a_tap(self):
+    def test_a_tap_that_was_answered_with_an_error_presses_nothing_later(self):
         self.c.stands(0, FOR_EVER)
         self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23 + [(DOWN, 50, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)
+        self.assertEqual(self.c.took(), 24)
         self.c.reads_again()
         self.assertEqual(self.c.owed(), 0)
         self.c.rest(5)
         self.assertEqual([e[0] for e in self.events()[-2:]], [0, 2])
-        self.assertFalse(self.c.edge(self.c.seen() - 1, 0) & 0x80)
+        self.assertTrue(self.c.edge(self.c.seen() - 1, 0) & 0x80)   # cancelled
+
+    def test_a_plan_of_which_nothing_arrived_says_so(self):
+        self.assertEqual(self.play([(DOWN, 0, 9, 9), (UP, 0, 9, 9)])[0], 0)
+        self.c.stands(0, FOR_EVER)
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23)[0], 0)   # full now
+        self.assertEqual(self.play([(DOWN, 0, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)
+        self.assertEqual((self.c.took(), self.c.owed()), (0, 0))
+
+    def test_keys_that_are_down_are_let_go(self):
+        ctrl, left = (0, 0, 0, 7, 224), (0, 0, 0, 7, 80)   # delay, x, y, page, usage
+        self.c.stands(0, FOR_EVER)
+        chord = [(KEY_DOWN, *ctrl), (KEY_DOWN, *left), (KEY_UP, *left), (KEY_UP, *ctrl)]
+        for full, want in (21, [(21, 224)]), (22, [(21, 80), (21, 224)]), (23, [(21, 224)]):
+            with self.subTest(full=full):
+                self.c.begin()
+                self.c.stands(0, FOR_EVER)
+                self.assertEqual(self.play([(MOVE, 0, 9, 9)] * full + chord)[0], EAGAIN)
+                self.c.reads_again()
+                self.assertEqual(self.c.owed(), 0)
+                self.c.rest(5)
+                ups = [(p, int(f[0][1])) for p, f in self.events()[24:]]
+                self.assertEqual(ups, want)
+
+    def test_a_key_that_is_let_go_in_a_plan_of_its_own_is_let_go(self):
+        self.assertEqual(self.play([(KEY_DOWN, 0, 0, 0, 7, 224)])[0], 0)
+        self.assertEqual(self.c.owed(), 0)   # held on purpose
+        self.c.stands(0, FOR_EVER)
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23)[0], 0)   # full now
+        self.assertEqual(self.play([(KEY_UP, 0, 0, 0, 7, 224)])[0], EAGAIN)
+        self.c.reads_again()
+        self.c.owed()
+        self.c.rest(5)
+        self.assertEqual(self.events()[-1], (21, [(0, 224, 0)]))
+
+    def test_an_owed_key_does_not_stand_for_a_lift(self):
+        self.assertEqual(self.play([(DOWN, 0, 9, 9), (KEY_DOWN, 0, 0, 0, 7, 224)])[0], 0)
+        self.c.stands(0, FOR_EVER)
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23)[0], 0)   # full now
+        self.assertEqual(self.play([(KEY_UP, 0, 0, 0, 7, 224)])[0], EAGAIN)
+        self.c.reads_again()
+        self.assertEqual(self.play([(UP, 0, 9, 9)])[0], 0)
+        self.assertEqual([e[0] for e in self.events()[-2:]], [21, 2])   # the key, then the finger
+
+    def test_an_owed_lift_that_finds_the_ring_still_full_is_kept(self):
+        for keys in 0, 1:
+            with self.subTest(keys=keys):
+                self.c.begin()
+                self.c.stands(0, FOR_EVER)
+                last = [(KEY_DOWN, 0, 0, 0, 7, 224), (KEY_UP, 0, 0, 0, 7, 224)] if keys else [(DOWN, 0, 9, 9), (UP, 0, 9, 9)]
+                self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23 + last)[0], EAGAIN)
+                self.c.reads_one_and_another_comes()
+                before = self.c.sent()
+                self.assertEqual(self.c.owed(), EAGAIN)
+                self.assertEqual(self.c.sent(), before + 1)   # it was tried: the app had read
+                self.assertEqual(self.c.owed(), EAGAIN)
+                self.assertEqual(self.c.sent(), before + 1)   # and waits again from where the app stands now
+                self.c.reads_again()
+                self.assertEqual(self.c.owed(), 0)
+                self.c.rest(5)
+                self.assertEqual(self.events()[-1][0], 21 if keys else 2)
+
+    def test_the_lift_goes_in_the_pause_after_a_plan_that_failed(self):
+        self.c.stands(40, FOR_EVER)
+        self.play(swipe())
+        self.c.goes_on_in(200)
+        began = self.c.clock_ms()
+        self.c.after_a_failure()
+        self.assertAlmostEqual(self.c.clock_ms() - began, 500)
+        k = self.c.seen() - 1
+        self.assertEqual(self.c.phase(k), 2)
+        self.assertLess(self.c.read_ms(k) - began, 215)   # as soon as the app reads, not after the pause
+
+    def test_the_limits_are_time_of_the_host(self):
+        """with a time scale of 10 the device's clock and sleeps are ten times slower, and the sender waits its 10 s all the same"""
+        self.c.scaled(10)
+        self.c.stands(0, FOR_EVER)
+        began = self.c.clock_ms()
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23 + [(DOWN, 0, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)
+        self.assertLess(self.c.clock_ms() - began, 210)
+        began = self.c.clock_ms()
+        self.assertEqual(self.play([(DOWN, 0, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)   # the owed lift's wait
+        self.assertLess(self.c.clock_ms() - began, 210)
+        began = self.c.clock_ms()
+        self.c.after_a_failure()
+        self.assertAlmostEqual(self.c.clock_ms() - began, 50)
+
+    def test_the_time_told_never_goes_back(self):
+        """a step 3 ms late has the time it was sent; the next one, due 1 ms after it and sent late, would be told with an earlier one"""
+        now, due = [100, 111, 120], [100, 108, 109]
+        told = (ctypes.c_double * 3)()
+        self.c.told_for((ctypes.c_double * 3)(*now), (ctypes.c_double * 3)(*due), told, 3)
+        self.assertEqual(list(told), [100, 111, 111])
 
     def test_a_finger_that_is_up_is_not_taken_away_again(self):
         """the second touch of a double tap, or of two pinches, did not get in: the first one was whole"""
@@ -436,8 +549,10 @@ class FullRingTest(unittest.TestCase):
 
     def test_the_answer_says_that_it_took_longer_only_when_it_did(self):
         text = INJECTOR.read_text()
-        self.assertIn('if (late_ms) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\\"stretched_ms\\":%u", late_ms);', text)
-        self.assertIn('write_late_result(index, error ? "abort" : "done", error, late_ms);', text)
+        self.assertIn('if (end->late_ms) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\\"stretched_ms\\":%u", end->late_ms);', text)
+        self.assertIn('if (error) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\\"sent\\":%u", end->sent);', text)
+        self.assertIn('write_plan_result(index, error ? "abort" : "done", error, &end);', text)
+        self.assertIn('if (error) back_off();', text)
         plan = cut(text, 'static int run_plan(', '/* Outcome file for the driver')
         self.assertNotIn('cv_iohid_transport_publish(', plan)   # each step of a plan goes the way that waits
         loop = cut(text, 'static void *run(void *context) {', '\n}\n')

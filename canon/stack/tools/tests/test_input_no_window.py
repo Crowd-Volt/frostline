@@ -2,6 +2,7 @@
 "no-window" (iohid_touch_injector.m). Many callers of send_plan (a flow's steps) do not look at the status, so send_plan itself
 fails. The result is written before the plan here, so nothing has to play the phone."""
 
+import argparse
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any, cast
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -39,11 +41,11 @@ class InputNoWindowTest(unittest.TestCase):
         self.s = {"id": f"no-window-{id(self)}", "context": 7}
         fl.STATE.mkdir(parents=True, exist_ok=True)
 
-    def send(self, *statuses: str, retry: bool = True) -> tuple[int, dict]:
-        """one input; the phone answers its first, second ... plan with STATUSES"""
+    def send(self, *statuses: str, retry: bool = True, **more: int) -> tuple[int, dict]:
+        """one input; the phone answers its first, second ... plan with STATUSES, and MORE beside each"""
         for n, status in enumerate(statuses, 1):
             (self.fr / f"frostline-plan-result-{n}.json").write_text(
-                json.dumps({"plan": n, "status": status, "errno": 0})
+                json.dumps({"plan": n, "status": status, "errno": 0, **more})
             )
         return fl._send_plan(
             self.s,
@@ -124,8 +126,42 @@ class InputNoWindowTest(unittest.TestCase):
     def test_a_window_that_came_meanwhile_takes_the_second_try(self) -> None:
         self.assertEqual(self.send("no-window", "done")[1]["status"], "done")
 
-    def test_the_other_answers_stay_as_they_were(self) -> None:
-        self.assertEqual(self.send("abort", "abort")[1]["status"], "abort")
+    def test_an_input_of_which_nothing_arrived_is_tried_again(self) -> None:
+        self.assertEqual(self.send("abort", "abort", sent=0)[1]["status"], "abort")
+        self.assertTrue((self.fr / "frostline-input-plan-2.bin").exists())
+
+    def test_an_input_that_had_begun_is_never_sent_twice(self) -> None:
+        """a tap whose finger was down would be two taps, a pinch two pinches; many callers do not look at the status, so it fails"""
+        with self.assertRaises(fl.Fail) as e:
+            self.send("abort", "done", sent=1)
+        self.assertIn("broke off", str(e.exception))
+        self.assertFalse((self.fr / "frostline-input-plan-2.bin").exists())
+
+    def test_an_injector_that_does_not_say_how_much_may_have_sent_some(self) -> None:
+        with self.assertRaises(fl.Fail):
+            self.send("abort", "done")
+        self.assertFalse((self.fr / "frostline-input-plan-2.bin").exists())
+
+    def test_who_sends_a_text_in_pieces_hears_that_it_broke_off(self) -> None:
+        self.assertEqual(self.send("abort", retry=False, sent=1)[1]["status"], "abort")
+
+    def test_a_pinch_that_waited_for_the_app_says_how_long(self) -> None:
+        from frostline_commands import input as commands
+
+        for said, want in (({"stretched_ms": 320}, 320), ({}, None)):
+            args = argparse.Namespace(x=201.0, y=437.0, scale=1.5, ms="600")
+            with (
+                mock.patch.object(fl, "live_session", lambda: self.s),
+                mock.patch.object(fl, "screen_size", lambda *_: (402, 874)),
+                mock.patch.object(fl, "scene_orientation", lambda *_: 1),
+                mock.patch.object(fl, "session_time_scale", lambda *_: 1),
+                mock.patch.object(fl, "action_point", lambda *_: (201.0, 437.0, {})),
+                mock.patch.object(
+                    fl, "send_plan", return_value=(1, {"status": "done", **said})
+                ),
+            ):
+                got = commands.pinch(args, cast(Any, fl))
+            self.assertEqual((got["ok"], got.get("stretched_ms")), (True, want))
 
     def test_done_is_done(self) -> None:
         self.assertEqual(self.send("done")[1]["status"], "done")

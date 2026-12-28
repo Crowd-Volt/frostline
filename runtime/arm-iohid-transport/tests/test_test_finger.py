@@ -18,6 +18,8 @@ typedef int BOOL;
 enum { NO, YES };
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 static uint64_t clock_ticks, lift_at;   /* 24 MHz, as on the machine: a tick is 125/3 ns */
+int scale = 1;
+static int host_ms(int ms) { return ms / scale; }
 double slow = 1;   /* how much longer than asked a sleep takes; 0: a take holds the clock */
 static void mach_timebase_info(mach_timebase_info_data_t *t) { t->numer = 125; t->denom = 3; }
 static uint64_t mach_absolute_time(void) { return clock_ticks; }

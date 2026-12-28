@@ -621,7 +621,7 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		if logged {
 			return d.logged(cur, fr, gen, p, tapSteps(x, y, hold), planTimeout, deadline, cancelled)
 		}
-		// version 1: frostline_core._send_plan's one retry on an abort (no request ID, no at-most-once)
+		// version 1: frostline_core._send_plan's one retry on an abort of which the app has nothing (no request ID, no at-most-once)
 		n, status, _, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), 2, planTimeout, deadline, cancelled,
 			func() error { return expireRows(cur) })
 		if err != nil {
@@ -881,7 +881,7 @@ func step(kind uint32, x, y float64, delay uint32) []byte {
 }
 
 // sendPlan is frostline_core._send_plan on a pinned directory: up to attempts publications (version 1 retries once with
-// a re-read context id on an abort; version 2 passes 1). sent reports whether any plan was published: after that, a
+// a re-read context id on an abort of which the app has nothing; version 2 passes 1). sent reports whether any plan was published: after that, a
 // failure leaves the outcome unknown. late is by how many milliseconds the gesture was stretched. prePublish (the screen refs' expiry) runs only once every check before the first
 // publication has passed, immediately before it (VERIFY-1422 L1).
 func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, awaitFor time.Duration, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, late int, sent bool, err error) {
@@ -919,7 +919,10 @@ func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attem
 		if ms, ok := value["stretched_ms"].(float64); ok && ms >= 1 && ms <= planLateMax { // guest-written: bounded
 			late = int(ms)
 		}
-		if st == "done" || attempt == attempts {
+		// a plan of which the app has a part is not sent again: a tap whose finger was down would be two taps. An injector that does not say
+		// how much it sent may have sent some.
+		begun := st == "abort" && value["sent"] != 0.0
+		if st == "done" || begun || attempt == attempts {
 			return n, status, late, sent, nil
 		}
 		if c, cerr := contextFromFrames(fr, deadline, cancelled); cerr == nil && c > 0 {
