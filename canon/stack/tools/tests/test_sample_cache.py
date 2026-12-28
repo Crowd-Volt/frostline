@@ -1,6 +1,7 @@
 """Exercise the sampler loop against synthetic proc and device cgroup records."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -29,6 +30,7 @@ class Sampler(unittest.TestCase):
         self.process(300, ['/apps/Foo.app/Foo'], self.unit)
         self.process(400, ['/apps/Foo.app/Foo'], self.unit)
         self.procs.write_text('100\n')
+        self.env = {}
 
     def process(self, pid, argv, cgroup):
         proc = self.proc / str(pid)
@@ -45,7 +47,7 @@ class Sampler(unittest.TestCase):
     def stat_line(pid, started):
         return f'{pid} (name with ) and spaces) S ' + '0 ' * 18 + f'{started} 0\n'
 
-    def sample(self, between='', global_result='', periods=2, rescan=False):
+    def sample(self, between='', global_result='', periods=2, rescan=False, each: str = '', period: str = '0'):
         script = (HERE / 'sample.sh').read_text().replace('/proc/$', str(self.proc) + '/$')
         script = script.replace('/sys/fs/cgroup', str(self.cgroups))
         # Stub the old global search without ever invoking it, and advance the fixture at each real loop boundary.
@@ -57,6 +59,7 @@ pgrep() {{
 turn=0
 sleep() {{
     ((turn += 1))
+    {each or ':'}
     if ((turn == 1)); then
         :
         {between}
@@ -67,10 +70,10 @@ sleep() {{
         path = self.root / 'sample.jsonl'
         # A hang guard only: nothing here is timed. A pass forks some 30 processes (python3 among them) and took 5.4 s at load
         # 106 (12-10) against the 3 s this had; that a FIFO receipt does not block is watched for, not timed (below)
-        out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), '0'],
+        out = subprocess.run(['bash', '-c', prelude + script, 'sample.sh', str(self.prefix), str(path), period],
                              capture_output=True, text=True, timeout=60,
                              env=dict(os.environ, APP_MATCH='Foo.app/Foo', MOCK_GLOBAL=global_result,
-                                      FROSTLINE_SAMPLE_RESCAN='1' if rescan else ''))
+                                      FROSTLINE_SAMPLE_RESCAN='1' if rescan else '', **self.env))
         self.assertEqual(out.returncode, 0, out.stderr)
         return [json.loads(line) for line in path.read_text().splitlines()]
 
@@ -133,6 +136,58 @@ sleep() {{
     def test_receipt_rejects_malformed_text(self):
         self.pidfile.write_text('pid=300\n')
         self.assertIsNone(self.sample(periods=1)[0]['app'])
+
+    def test_a_look_says_what_the_records_hold(self) -> None:
+        server = self.proc / '100'
+        for number, target in enumerate(['/dev/null', '/memfd:darling-ool (deleted)', '/memfd:darling-memory-entry (deleted)', 'socket:[7]']):
+            (server / 'fd' / str(number)).symlink_to(target)
+        fields = ['0'] * 19
+        fields[11], fields[12] = '70', '5'
+        (server / 'stat').write_text(f"100 (a ) b) S {' '.join(fields[1:])} 9000 0\n")
+        self.pidfile.write_text('300\n')
+        (self.proc / '300' / 'task' / '301').mkdir()
+        self.process(500, [f'{self.prefix}/runtime-resources/usr/libexec/trustd'], self.unit)
+        self.procs.write_text('100\n300\n500\n')
+        row = self.sample(periods=1)[0]
+        self.assertEqual([row[k] for k in ('ds', 'ds_fds', 'ds_memfd', 'ds_memory_entry', 'ds_rss_kb', 'ds_cpu')], [100, 4, 2, 1, 12, 75])
+        self.assertEqual([row[k] for k in ('app', 'app_threads', 'app_cpu', 'main_cpu', 'trustd_cpu', 'securityd_cpu')], [300, 2, 0, 0, 0, None])
+        self.assertGreater(row['prefix_free_kb'], 0)
+        self.assertIn(row['prefix_used_pct'], range(101))
+
+    def test_a_long_list_is_not_read_from_a_pipe(self) -> None:
+        # bash takes a pipe one byte a call: with the 300 descriptors of a device's server that was 13 ms a look instead of 6
+        self.assertNotRegex((HERE / 'sample.sh').read_text(), r'(mapfile|readarray)[^\n]*<<<')
+
+    def test_a_look_starts_few_programs(self) -> None:
+        # every device pays for this as long as it lives: thirty programs a look were a quarter of what a resting device asks of the processor
+        tools, log = self.root / 'bin', self.root / 'started'
+        tools.mkdir()
+        for name in ('awk', 'cat', 'date', 'df', 'grep', 'ls', 'ps', 'python3', 'readlink', 'rm', 'sed', 'stat', 'wc'):
+            (tools / name).write_text(f'#!/bin/sh\necho {name} >> "{log}"\nexec "{shutil.which(name)}" "$@"\n')
+            (tools / name).chmod(0o755)
+        self.env = {'PATH': f'{tools}:/usr/bin:/bin'}
+        self.pidfile.write_text('300\n')
+        (self.proc / '100' / 'fd' / '0').symlink_to('/dev/null')
+        self.assertEqual([row['app'] for row in self.sample(f': > "{log}"')], [300, 300])
+        self.assertEqual(log.read_text().split(), ['readlink', 'df'])
+        # the receipt itself is read again now and then, whatever its time says
+        self.sample(f': > "{log}"', periods=40)
+        self.assertEqual(log.read_text().split().count('python3'), 2)
+
+    def test_a_device_that_does_nothing_is_looked_at_more_rarely(self) -> None:
+        # the looks are a tenth of what a resting device asks of the processor
+        self.pidfile.write_text('300\n')
+        waits, app = self.root / 'waits', self.proc / '300' / 'stat'
+        busy = self.root / 'busy'
+        busy.write_text(f"300 (Foo) S {'0 ' * 10}900 0 {'0 ' * 6}9000 0\n")
+        between = f'echo "$1" >> "{waits}"; if ((turn == 7)); then cp "{busy}" "{app}"; fi'
+        self.sample(periods=10, each=between, period='15')
+        self.assertEqual(waits.read_text().split(), ['15', '30', '45', '60', '60', '60', '60', '15', '30', '45'])
+
+    def test_a_device_without_an_app_is_looked_at_as_ever(self) -> None:
+        waits = self.root / 'waits'
+        self.sample(periods=4, each=f'echo "$1" >> "{waits}"', period='15')
+        self.assertEqual(waits.read_text().split(), ['15'] * 4)
 
     def test_rescan_switch_and_syntax(self):
         script = HERE / 'sample.sh'
