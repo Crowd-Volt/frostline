@@ -27,6 +27,7 @@
 #include <objc/runtime.h>
 #include "../arm-display/screen_geometry.h"
 #include "plan_claim.h"
+#include "iohid_ring.h"
 
 typedef struct __IOHIDEvent *CVTouchEventRef;
 extern CVTouchEventRef IOHIDEventCreateDigitizerEvent(const void *, uint64_t,
@@ -956,7 +957,114 @@ static void plan_touch_phases(const struct cv_plan *plan, int *touches, int *lif
     }
 }
 
-static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
+/* An app that reads late. The ring to it holds a dozen or two touches; a busy machine can keep the app from reading for longer than that, and a
+ * full ring takes nothing, so the same event can be sent again without being there twice. The plan waits until the app reads and goes on:
+ *  - No step is left out, and their order stays.
+ *  - The steps after it keep their distance from each other: the timetable starts again at the step that waited, instead of sending all that
+ *    is overdue at once into a ring that has just got room.
+ *  - The app is told the times of a finger that did not wait (LAG): UIKit takes a finger's speed from them, and a pause just before the lift
+ *    would end a throw.
+ * After PLAN_STILL_MS in which the app reads nothing, or PLAN_LATE_MS of waiting in one plan, the plan ends with the error as before. Together
+ * with the wait for a test's finger and for an owed lift that is less than the 10 s that a sender waits beyond the plan's own time.
+ * Counted by the clock and by the sleeps, whichever ends first: a frame-step take holds the clock. */
+enum { PLAN_STILL_MS = 2000, PLAN_LATE_MS = 4000 };
+enum { PLAN_OVERDUE_MS = 4 };
+struct plan_pace {
+    uint64_t lag;       /* how far the times told to the app are behind the clock */
+    uint64_t late;      /* how much later than planned the plan ends */
+    uint64_t waited;    /* for the app, in the whole plan */
+    uint64_t told;      /* the last time told */
+    uint32_t head;      /* where the app stood in the ring when it was full last */
+};
+/* The time told to the app for a step that is sent NOW and was DUE: the time of sending. A step that is OVERDUE_BY ticks late or more has it from the
+ * timetable: when DisplayHost itself stood, the steps go out at once, and with one time for all of them a list was thrown seven times as far
+ * (MEASURED: 4,800 points instead of 660, DisplayHost stopped for 300 ms before the lift). Never before the step before it. */
+static uint64_t step_time(struct plan_pace *pace, uint64_t now, uint64_t due, uint64_t overdue_by) {
+    uint64_t t = (now > due && now - due >= overdue_by ? due : now) - pace->lag;
+    if (t < pace->told) t = pace->told;
+    return pace->told = t;
+}
+/* whether the app has read nothing since it stood at HEAD in a ring that was full */
+static int ring_stands(struct cv_iohid_transport *transport, uint32_t head) {
+    struct cv_iohid_transport_state now;
+    return !cv_iohid_transport_copy_state(transport, &now) && now.started && !now.retired && now.head == head && now.head != now.tail;
+}
+/* Sends EVENT, whose time is TICKS and which was due at *DUE. */
+static int publish_step(struct injector *i, const void *event, const audit_token_t *audit, uint64_t generation, uint64_t ticks,
+                        uint64_t *due, struct plan_pace *pace) {
+    struct cv_iohid_publish_result result = {0};
+    int error = cv_iohid_transport_publish(i->transport, event, audit, generation, &result);
+    if (error != EAGAIN || result.ring_result != CV_IOHID_RING_OVERRUN) return error;
+    mach_timebase_info_data_t tb = {0};
+    mach_timebase_info(&tb);
+    double ms = (double)tb.numer / tb.denom / 1e6, before = (double)pace->waited * ms;
+    uint64_t began = mach_absolute_time();
+    for (int slept = 1; slept <= PLAN_STILL_MS; ++slept) {
+        double waited = (double)(mach_absolute_time() - began) * ms;
+        if (waited >= PLAN_STILL_MS || before + waited >= PLAN_LATE_MS) break;
+        usleep(1000);
+        /* asked again now and then in any case: the app may have read between the refusal and the look at where it stood */
+        if (slept % 16 && ring_stands(i->transport, result.head)) continue;
+        error = cv_iohid_transport_publish(i->transport, event, audit, generation, &result);
+        if (error == EAGAIN && result.ring_result == CV_IOHID_RING_OVERRUN) continue;
+        if (!error) {
+            uint64_t now = mach_absolute_time();
+            pace->lag = now - ticks;
+            pace->waited += now - began;
+            if (now > *due) { pace->late += now - *due; *due = now; }
+        }
+        return error;
+    }
+    pace->head = result.head;
+    return EAGAIN;
+}
+
+/* The fingers that a plan has down, as the app was told; and the lift that is still owed to an app after a plan that ended with a full ring.
+ * It is sent as soon as the app reads again: a finger that stays down is a finger the app waits for, and the next touch would be a part of it.
+ * A gesture that lacks more than its lift is cancelled, as when the system takes a touch away: a lift in the middle of it would throw a list or
+ * press a button, and nobody asked for that.
+ * Injector thread only. */
+struct plan_fingers {
+    int multi; uint32_t on;   /* by slot */
+    struct cv_finger at[CV_MAX_FINGERS];
+};
+static struct {
+    int on, cancel;
+    struct injector to; audit_token_t audit; uint64_t generation; uint32_t context, head; double initial_seconds;
+    struct plan_fingers fingers;
+} owed_lift;
+#define CV_DIGITIZER_CANCEL 0x80u   /* kIOHIDDigitizerEventCancel */
+static void owe_lift(const struct injector *to, const audit_token_t *audit, uint64_t generation, uint32_t context, double initial_seconds,
+                     const struct plan_fingers *fingers, uint32_t head, int cancel) {
+    if (!fingers->on) return;
+    owed_lift.to = *to; owed_lift.audit = *audit; owed_lift.generation = generation; owed_lift.context = context;
+    owed_lift.initial_seconds = initial_seconds; owed_lift.fingers = *fingers; owed_lift.head = head; owed_lift.cancel = cancel; owed_lift.on = 1;
+    memset(plan_edges, 0, sizeof(plan_edges));
+}
+/* 0: nothing is owed (any more); EAGAIN: the app has not read yet */
+static int lift_owed(void) {
+    if (!owed_lift.on) return 0;
+    if (ring_stands(owed_lift.to.transport, owed_lift.head)) return EAGAIN;
+    struct cv_finger f[CV_MAX_FINGERS]; uint32_t n = 0;
+    for (uint32_t slot = 0; slot < CV_MAX_FINGERS; ++slot) {
+        if (!(owed_lift.fingers.on & (1u << slot))) continue;
+        f[n] = owed_lift.fingers.at[slot]; f[n].phase = 2; if (owed_lift.cancel) f[n].edge |= CV_DIGITIZER_CANCEL; ++n;
+    }
+    uint64_t sender_id = cv_iohid_transport_registry_id(owed_lift.to.transport), ticks = mach_absolute_time();
+    char stage[96] = {0};
+    CVTouchEventRef event = !sender_id || !n ? NULL : owed_lift.fingers.multi ?
+        make_multitouch(owed_lift.context, f, n, ticks, owed_lift.initial_seconds, sender_id, stage, sizeof(stage)) :
+        make_touch(owed_lift.context, f[0].x, f[0].y, 2, ticks, owed_lift.initial_seconds, sender_id, stage, sizeof(stage), -1, f[0].edge);
+    struct cv_iohid_publish_result result = {0};
+    int error = event ? cv_iohid_transport_publish(owed_lift.to.transport, event, &owed_lift.audit, owed_lift.generation, &result) : ESTALE;
+    if (event) CFRelease(event);
+    if (error == EAGAIN && result.ring_result == CV_IOHID_RING_OVERRUN) { owed_lift.head = result.head; return EAGAIN; }
+    owed_lift.on = 0;   /* lifted; or the app it was owed to is gone, and its finger with it */
+    record(&owed_lift.to, "{\"event\":\"frostline-owed-lift\",\"fingers\":%u,\"cancelled\":%d,\"errno\":%d}", n, owed_lift.cancel, error);
+    return 0;
+}
+
+static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan, uint32_t *late_ms) {
     if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION)
         return publish_device_orientation(i, plan_index, plan->steps[0].arg);
     if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_APPEARANCE)
@@ -974,6 +1082,14 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     if (plan_anchor(plan, &px, &py, &keys_only) && !keys_only && wait_for_test_finger()) {
         record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"finger-down\"}", plan_index);
         return PLAN_FINGER_DOWN;
+    }
+    if (owed_lift.on && lifts && !(plan_anchor(plan, &px, &py, &keys_only) && !keys_only)) owed_lift.on = 0;   /* this plan is the lift, sent again */
+    for (int waited = 0; lift_owed(); ++waited) {
+        if (waited >= PLAN_STILL_MS) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"owed-lift\"}", plan_index);
+            return EAGAIN;
+        }
+        usleep(1000);
     }
     if (router) {
         double ax, ay; int key_only;
@@ -1029,6 +1145,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     int in_gesture = 0;
     uint64_t gesture_start = mach_absolute_time();
     uint64_t step_due = gesture_start;   /* L4-0073 */
+    struct plan_pace pace = {0};
+    struct plan_fingers fingers = {0};
     input_activity();   /* canon4.12 */
     record(i, "{\"event\":\"frostline-plan-start\",\"plan\":%d,\"steps\":%u,\"context_id\":%u}",
            plan_index, plan->header.step_count, context);
@@ -1048,6 +1166,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         input_gate();   /* lab 3 v181 */
         uint64_t ticks = mach_absolute_time();
         int phase = -1;
+        ticks = step_time(&pace, ticks, step_due, PLAN_OVERDUE_MS * 1000000ull * timebase.denom / timebase.numer);
+        double tx = 0, ty = 0; uint32_t edge = 0;
         CVTouchEventRef event = NULL;
         if (s->kind == CV_STEP_TOUCH_FRAME) {
             struct cv_finger f[CV_MAX_FINGERS]; uint32_t n = s->arg; int downs = 0, ups = 0;
@@ -1068,12 +1188,17 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                 record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"multitouch-construct\",\"detail\":\"%s\"}", plan_index, stage);
                 return EIO;
             }
-            struct cv_iohid_publish_result result = {0};
-            int error = cv_iohid_transport_publish(i->transport, event, &audit, generation, &result);
+            int error = publish_step(i, event, &audit, generation, ticks, &step_due, &pace);
             CFRelease(event);
             if (error) {
                 record(i, "{\"event\":\"frostline-publish-error\",\"plan\":%d,\"step\":%u,\"errno\":%d}", plan_index, k, error);
+                if (error == EAGAIN) owe_lift(i, &audit, generation, context, initial_seconds, &fingers, pace.head, 1);
                 return error;
+            }
+            fingers.multi = 1;
+            for (uint32_t j = 0; j < n; ++j) {
+                fingers.at[f[j].slot] = f[j];
+                if (f[j].phase == 2) fingers.on &= ~(1u << f[j].slot); else fingers.on |= 1u << f[j].slot;
             }
             ++published; ++moves;
             int active = 0; for (uint32_t j = 0; j < n; ++j) active += f[j].phase != 2;
@@ -1107,10 +1232,10 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                 gesture_start = ticks;
             }
             char attribute_stage[96] = {0};
-            double tx = s->x + rdx, ty = s->y + rdy;   /* C69: rdx/rdy */
+            tx = s->x + rdx; ty = s->y + rdy;   /* C69: rdx/rdy */
             if (i != &routed) display_to_scene(&tx, &ty);   /* C90 */
             event = make_touch(context, tx, ty, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage), -1, fl_edge_of_touch(&plan_edges[0], phase, s->x, s->y));
+                               attribute_stage, sizeof(attribute_stage), -1, edge = fl_edge_of_touch(&plan_edges[0], phase, s->x, s->y));
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {
@@ -1124,9 +1249,12 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                    plan_index);
             return EIO;
         }
-        struct cv_iohid_publish_result result = {0};
-        int error = cv_iohid_transport_publish(i->transport, event, &audit, generation, &result);
+        int error = publish_step(i, event, &audit, generation, ticks, &step_due, &pace);
         CFRelease(event);
+        if (phase >= 0 && (!error || phase == 2)) {   /* a lift that did not go through may be a whole plan: its finger went down in one before */
+            fingers.multi = 0; fingers.on = !error && phase == 2 ? 0 : fingers.on || phase != 1;
+            fingers.at[0] = (struct cv_finger){tx, ty, 0, (uint32_t)phase, edge};
+        }
         /* lab 4 L4-0096: a touch-down or key-down asks DisplayHost's pacing clock to sample every 2 ms until the response is
          * presented (genuine_ca_output.m cv_gca_input_boost, same process; looked up once, absent = no boost) */
         if (!error && (phase == 0 || s->kind == CV_STEP_KEY_DOWN)) {
@@ -1138,6 +1266,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             ++errors;
             record(i, "{\"event\":\"frostline-publish-error\",\"plan\":%d,\"step\":%u,\"errno\":%d}",
                    plan_index, k, error);
+            if (error == EAGAIN) owe_lift(i, &audit, generation, context, initial_seconds, &fingers, pace.head, phase != 2);
             return error;
         }
         ++published;
@@ -1156,21 +1285,29 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     }
     record(i, "{\"event\":\"frostline-plan-done\",\"plan\":%d,\"published\":%llu,\"errors\":%llu}",
            plan_index, (unsigned long long)published, (unsigned long long)errors);
+    if (pace.late) {
+        *late_ms = (uint32_t)((double)pace.late * timebase.numer / timebase.denom / 1e6 + 0.5);
+        record(i, "{\"event\":\"frostline-plan-stretched\",\"plan\":%d,\"ms\":%u}", plan_index, *late_ms);
+    }
     return 0;
 }
 
-/* Outcome file for the driver: /frames/frostline-plan-result-<n>.json (tmp + rename). */
-static void write_result(int plan_index, const char *status, int error) {
+/* Outcome file for the driver: /frames/frostline-plan-result-<n>.json (tmp + rename). LATE_MS: how much longer than planned the gesture took,
+ * because the app read late; said only when it did. */
+static void write_late_result(int plan_index, const char *status, int error, uint32_t late_ms) {
     char tmp[96], path[96], body[160];
     snprintf(tmp, sizeof(tmp), "/frames/.frostline-plan-result-%d.tmp", plan_index);
     snprintf(path, sizeof(path), "/frames/frostline-plan-result-%d.json", plan_index);
-    int n = snprintf(body, sizeof(body), "{\"plan\":%d,\"status\":\"%s\",\"errno\":%d}\n", plan_index, status, error);
+    int n = snprintf(body, sizeof(body), "{\"plan\":%d,\"status\":\"%s\",\"errno\":%d", plan_index, status, error);
+    if (late_ms) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"stretched_ms\":%u", late_ms);
+    n += snprintf(body + n, sizeof(body) - (size_t)n, "}\n");
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return;
     if (write(fd, body, (size_t)n) != n) { close(fd); unlink(tmp); return; }
     close(fd);
     rename(tmp, path);
 }
+static void write_result(int plan_index, const char *status, int error) { write_late_result(plan_index, status, error, 0); }
 
 /* lab 2 C47: a system alert hosted by DisplayHost (arm-display/system_alert.m) is modal: while one is up it takes every
  * plan (a tap on one of its buttons answers it) and nothing reaches the app. Weak default: no alert module linked. */
@@ -1214,7 +1351,7 @@ static int cv_plan_watch_match(const char *name, void *unused) {
     return !strncmp(name, "frostline-input-plan-", 21);
 }
 
-enum { CV_PLAN_WATCH_RECHECK_MS = 1000 };
+enum { CV_PLAN_WATCH_RECHECK_MS = 1000, CV_PLAN_OWED_RECHECK_MS = 20 };
 
 static void *run(void *context) {
     struct injector *i = context;
@@ -1245,7 +1382,7 @@ static void *run(void *context) {
                 long long since = (long long)(now.tv_sec - last_plan.tv_sec) * 1000 + (now.tv_nsec - last_plan.tv_nsec) / 1000000;
                 /* armed: the next plan event or the 1 s re-check; unarmed or forced: the old 2/8 ms poll; RESCAN: claim at once */
                 fl_dir_watch_wait(&watch, last_plan.tv_sec && since < CV_PLAN_ACTIVE_MS ? CV_PLAN_POLL_ACTIVE_MS : CV_PLAN_POLL_MS,
-                                  CV_PLAN_WATCH_RECHECK_MS, cv_plan_watch_match, NULL);
+                                  lift_owed() ? CV_PLAN_OWED_RECHECK_MS : CV_PLAN_WATCH_RECHECK_MS, cv_plan_watch_match, NULL);
             }
         }
         clock_gettime(CLOCK_MONOTONIC, &last_plan);
@@ -1270,11 +1407,12 @@ static void *run(void *context) {
             write_result(index, "done", 0);
             continue;
         }
-        int error = run_plan(i, index, plan);
+        uint32_t late_ms = 0;
+        int error = run_plan(i, index, plan, &late_ms);
         if (error == PLAN_NO_WINDOW) { write_result(index, "no-window", ENXIO); continue; }
         if (error == PLAN_FINGER_DOWN) { write_result(index, "finger-down", EBUSY); continue; }
-        write_result(index, error ? "abort" : "done", error);
-        if (error) usleep(500000);   /* e.g. a lease mid-renewal: back off, keep serving plans */
+        write_late_result(index, error ? "abort" : "done", error, late_ms);
+        for (int n = 0; error && n < 50; ++n) { lift_owed(); usleep(10000); }   /* e.g. a lease mid-renewal: back off, keep serving plans */
     }
     fl_dir_watch_close(&watch);
     free(plan);

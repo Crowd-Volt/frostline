@@ -37,6 +37,8 @@ type tapParams struct {
 type tapResult struct {
 	Injector string       `json:"injector"`
 	Plan     model.PlanID `json:"plan"`
+	// StretchedMS: the gesture waited for an app that read it late.
+	StretchedMS int64 `json:"stretched_ms"`
 }
 
 type logParams struct {

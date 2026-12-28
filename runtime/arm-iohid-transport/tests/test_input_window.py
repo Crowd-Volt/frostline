@@ -114,7 +114,7 @@ class InputWindowTest(unittest.TestCase):
     def test_the_injector_asks_before_it_sends_and_says_when_nothing_took_it(self):
         text = INJECTOR.read_text()
         plan = text[text.index('static int run_plan('):text.index('/* Outcome file for the driver')]
-        asked, first_send = plan.index('input_window(context, (long)audit.val[5])'), plan.index('cv_iohid_transport_publish(')
+        asked, first_send = plan.index('input_window(context, (long)audit.val[5])'), plan.index('publish_step(')
         self.assertLess(plan.index('i->read_live_lease('), asked)
         self.assertLess(asked, first_send)
         self.assertIn('if (i != &routed)', plan[:asked])   # a plan for a view service has its window from the hit test

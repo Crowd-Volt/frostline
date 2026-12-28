@@ -76,7 +76,8 @@ func (d *GestureDevice) Inject(ctx context.Context, plan *model.InputPlan, id mo
 	if err := json.Unmarshal(raw, &result); err != nil || result.Injector != want || result.Plan <= 0 {
 		return nil, ErrProtocol
 	}
-	receipt := model.Receipt{Session: plan.Session, AppEpoch: plan.AppEpoch, RequestID: id, At: d.Clock.Now(), InjectorPlan: result.Plan}
+	receipt := model.Receipt{Session: plan.Session, AppEpoch: plan.AppEpoch, RequestID: id, At: d.Clock.Now(), InjectorPlan: result.Plan,
+		StretchedMS: max(result.StretchedMS, 0)}
 	if await == 0 {
 		return model.QueuedReceipt{Receipt: receipt}, nil
 	}

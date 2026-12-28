@@ -105,7 +105,7 @@ func (d *ctrlDevice) logged(cur map[string]any, fr string, gen int, p map[string
 		return map[string]any{"plan": int(n), "injector": "queued"}, nil
 	}
 	// REVIEW-1422 H3: never a second plan for one ID (the injector cannot prove nothing was sent)
-	n, status, sent, err := d.sendPlan(cur, fr, steps, 1, awaitFor, deadline, cancelled, expire)
+	n, status, late, sent, err := d.sendPlan(cur, fr, steps, 1, awaitFor, deadline, cancelled, expire)
 	if sent {
 		receipt = map[string]any{"plan": int(n), "injector": status} // guest-written: evidence only
 		if status == "" {
@@ -122,5 +122,9 @@ func (d *ctrlDevice) logged(cur map[string]any, fr string, gen int, p map[string
 	case status != "done":
 		return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
 	}
-	return map[string]any{"plan": int(n), "injector": status}, nil
+	reply := map[string]any{"plan": int(n), "injector": status}
+	if late > 0 { // the app read late, and the gesture waited for it
+		reply["stretched_ms"] = late
+	}
+	return reply, nil
 }

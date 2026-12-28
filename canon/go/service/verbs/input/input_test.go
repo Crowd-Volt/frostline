@@ -87,7 +87,9 @@ type box struct { //nolint:govet // read order
 	held    *inputverbs.HeldClock
 	// waiting: the frozen device still holds an input it has not played
 	waiting bool
-	judge   *judge
+	// stretched is by how many ms the app's late reading stretched the gesture
+	stretched int64
+	judge     *judge
 	// outdated: the device's supervisor predates "plan"
 	outdated bool
 	scale    model.TimeScale
@@ -169,6 +171,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	receipt := domaintest.Receipt()
 	receipt.RequestID, receipt.InjectorPlan, receipt.At = model.RequestID(id), 7, b.clock.Now()+1_500_000
+	receipt.StretchedMS = b.stretched
 	delivered := fake.ReceiptStep{Receipt: model.DeliveredReceipt{Receipt: receipt.Receipt}}
 	if b.held != nil {
 		delivered.Receipt = model.QueuedReceipt(receipt)
@@ -391,6 +394,22 @@ func TestASwipeAtATimeScaleCarriesAppTimeAndTheHostWaitsForAllOfIt(t *testing.T)
 	has(t, got, `"time_scale":16`)
 	if strings.Contains(got.raw, `"effect"`) || b.awaits[0] < 64*time.Second {
 		t.Fatalf("await %s: %s", b.awaits[0], got.raw)
+	}
+}
+
+// The app read the touches late and the gesture waited for it: the answer says by how much, and says nothing when it did not.
+func TestAGestureThatWasStretchedSaysSo(t *testing.T) {
+	for name, argv := range map[string][]string{
+		"swipe": {"swipe", "200", "600", "200", "300", "400"},
+		"drag":  {"swipe", "200", "600", "200", "300", "400", "--hold-ms", "300"},
+	} {
+		b := newBox(t)
+		if got := b.run(name, argv...); strings.Contains(got.raw, "stretched") {
+			t.Fatalf("%s: %s", name, got.raw)
+		}
+		late := newBox(t)
+		late.stretched = 320
+		has(t, late.run(name, argv...), `"injector":"done","stretched_ms":320`)
 	}
 }
 

@@ -448,6 +448,8 @@ type sent struct {
 	queued   bool
 	plan     model.PlanID
 	deviceNS model.HostDurationNS
+	// stretched is by how many milliseconds the gesture took longer than planned: the app read it late.
+	stretched int64
 }
 
 func (s *sent) injector() string {
@@ -526,7 +528,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 		return out, &delivery{err: err, started: started, device: out.deviceNS}
 	}
 	info, _ := model.ReceiptOf(res.Receipt)
-	out.plan = info.InjectorPlan
+	out.plan, out.stretched = info.InjectorPlan, info.StretchedMS
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
 	if later {
 		began := time.Now()

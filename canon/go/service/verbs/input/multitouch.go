@@ -129,14 +129,16 @@ func (w *cancelled) Write(p []byte) (int, error) {
 
 // multitouchReply keeps the Python reply's key order.
 type multitouchReply struct { //nolint:govet // wire key order
-	OK        bool         `json:"ok"`
-	Fingers   int          `json:"fingers"`
-	Duration  json.Number  `json:"duration_ms"`
-	Frames    int          `json:"frames"`
-	Plan      model.PlanID `json:"plan"`
-	Injector  string       `json:"injector"`
-	Semantics string       `json:"semantics"`
-	FrameUsed *int64       `json:"frame_ms_used,omitempty"`
+	OK       bool         `json:"ok"`
+	Fingers  int          `json:"fingers"`
+	Duration json.Number  `json:"duration_ms"`
+	Frames   int          `json:"frames"`
+	Plan     model.PlanID `json:"plan"`
+	Injector string       `json:"injector"`
+	// Stretched: the gesture took so many ms longer than asked, for the app read it late.
+	Stretched int64  `json:"stretched_ms,omitempty"`
+	Semantics string `json:"semantics"`
+	FrameUsed *int64 `json:"frame_ms_used,omitempty"`
 	*Watched
 	footer
 }
@@ -202,7 +204,7 @@ func (h *Multitouch) handle(ctx context.Context, request Request, args *schema.G
 		keepAction(ctx, &o.device.Call, "gesture", nil, o.before)
 	}
 	body := &multitouchReply{OK: true, Fingers: len(paths), Duration: number(last - first), Frames: gesture.Frames(steps), Plan: out.plan,
-		Injector: out.injector(), Semantics: semantics, Watched: out.watched}
+		Injector: out.injector(), Stretched: out.stretched, Semantics: semantics, Watched: out.watched}
 	if semantics == "frames" && used != want {
 		body.FrameUsed = &used
 	}
