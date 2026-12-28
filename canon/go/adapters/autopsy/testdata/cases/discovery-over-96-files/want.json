@@ -14,7 +14,7 @@
   "verdict": {
    "kind": "unknown",
    "severity": "unknown",
-   "summary": "No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: \"f096.log\": the scan reads at most 96 files: 14 from here on were not read.",
+   "summary": "No crash, abort, hang, or limit failure detected in available run artifacts.",
    "signal": null,
    "exit_code": null,
    "fault_address": null,
@@ -25,220 +25,40 @@
    "stack_frames": [],
    "evidence": [
     {
-     "file": "f092.log",
+     "file": "f106.log",
      "line": 1,
-     "excerpt": "Unimplemented syscall (401) file 92"
+     "excerpt": "Unimplemented syscall (401) file 106"
     },
     {
-     "file": "f093.log",
+     "file": "f107.log",
      "line": 1,
-     "excerpt": "Unimplemented syscall (402) file 93"
+     "excerpt": "Unimplemented syscall (402) file 107"
     },
     {
-     "file": "f094.log",
+     "file": "f108.log",
      "line": 1,
-     "excerpt": "Unimplemented syscall (403) file 94"
+     "excerpt": "Unimplemented syscall (403) file 108"
     },
     {
-     "file": "f095.log",
+     "file": "f109.log",
      "line": 1,
-     "excerpt": "Unimplemented syscall (404) file 95"
-    }
-   ]
-  },
-  "scan_cut": {
-   "total": 1,
-   "returned": 1,
-   "items": [
-    {
-     "file": "f096.log",
-     "line": null,
-     "byte": null,
-     "why": "the scan reads at most 96 files: 14 from here on were not read"
+     "excerpt": "Unimplemented syscall (404) file 109"
     }
    ]
   },
   "anomalies": {
-   "total_seen": 96,
+   "total_seen": 110,
    "returned": 50,
    "cap": 50,
    "counts_by_kind": {
     "mach_xpc_miss": 0,
-    "enosys_syscall": 96,
+    "enosys_syscall": 110,
     "limit_hit": 0,
     "cgroup_oom": 0,
     "cgroup_pids_max": 0,
     "daemon_crash_loop": 0
    },
    "items": [
-    {
-     "kind": "enosys_syscall",
-     "file": "f046.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 404 (syscall_404) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 404,
-      "name": "syscall_404"
-     },
-     "excerpt": "Unimplemented syscall (404) file 46"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f047.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 405 (syscall_405) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 405,
-      "name": "syscall_405"
-     },
-     "excerpt": "Unimplemented syscall (405) file 47"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f048.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 406 (syscall_406) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 406,
-      "name": "syscall_406"
-     },
-     "excerpt": "Unimplemented syscall (406) file 48"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f049.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 400 (syscall_400) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 400,
-      "name": "syscall_400"
-     },
-     "excerpt": "Unimplemented syscall (400) file 49"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f050.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 401 (syscall_401) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 401,
-      "name": "syscall_401"
-     },
-     "excerpt": "Unimplemented syscall (401) file 50"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f051.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 402 (syscall_402) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 402,
-      "name": "syscall_402"
-     },
-     "excerpt": "Unimplemented syscall (402) file 51"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f052.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 403 (syscall_403) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 403,
-      "name": "syscall_403"
-     },
-     "excerpt": "Unimplemented syscall (403) file 52"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f053.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 404 (syscall_404) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 404,
-      "name": "syscall_404"
-     },
-     "excerpt": "Unimplemented syscall (404) file 53"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f054.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 405 (syscall_405) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 405,
-      "name": "syscall_405"
-     },
-     "excerpt": "Unimplemented syscall (405) file 54"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f055.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 406 (syscall_406) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 406,
-      "name": "syscall_406"
-     },
-     "excerpt": "Unimplemented syscall (406) file 55"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f056.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 400 (syscall_400) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 400,
-      "name": "syscall_400"
-     },
-     "excerpt": "Unimplemented syscall (400) file 56"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f057.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 401 (syscall_401) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 401,
-      "name": "syscall_401"
-     },
-     "excerpt": "Unimplemented syscall (401) file 57"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f058.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 402 (syscall_402) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 402,
-      "name": "syscall_402"
-     },
-     "excerpt": "Unimplemented syscall (402) file 58"
-    },
-    {
-     "kind": "enosys_syscall",
-     "file": "f059.log",
-     "line": 1,
-     "detail": "Unimplemented BSD syscall 403 (syscall_403) -> ENOSYS",
-     "code": "ENOSYS",
-     "syscall": {
-      "number": 403,
-      "name": "syscall_403"
-     },
-     "excerpt": "Unimplemented syscall (403) file 59"
-    },
     {
      "kind": "enosys_syscall",
      "file": "f060.log",
@@ -670,6 +490,174 @@
       "name": "syscall_404"
      },
      "excerpt": "Unimplemented syscall (404) file 95"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f096.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 405 (syscall_405) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 405,
+      "name": "syscall_405"
+     },
+     "excerpt": "Unimplemented syscall (405) file 96"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f097.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 406 (syscall_406) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 406,
+      "name": "syscall_406"
+     },
+     "excerpt": "Unimplemented syscall (406) file 97"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f098.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 400 (syscall_400) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 400,
+      "name": "syscall_400"
+     },
+     "excerpt": "Unimplemented syscall (400) file 98"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f099.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 401 (syscall_401) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 401,
+      "name": "syscall_401"
+     },
+     "excerpt": "Unimplemented syscall (401) file 99"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f100.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 402 (syscall_402) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 402,
+      "name": "syscall_402"
+     },
+     "excerpt": "Unimplemented syscall (402) file 100"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f101.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 403 (syscall_403) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 403,
+      "name": "syscall_403"
+     },
+     "excerpt": "Unimplemented syscall (403) file 101"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f102.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 404 (syscall_404) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 404,
+      "name": "syscall_404"
+     },
+     "excerpt": "Unimplemented syscall (404) file 102"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f103.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 405 (syscall_405) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 405,
+      "name": "syscall_405"
+     },
+     "excerpt": "Unimplemented syscall (405) file 103"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f104.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 406 (syscall_406) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 406,
+      "name": "syscall_406"
+     },
+     "excerpt": "Unimplemented syscall (406) file 104"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f105.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 400 (syscall_400) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 400,
+      "name": "syscall_400"
+     },
+     "excerpt": "Unimplemented syscall (400) file 105"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f106.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 401 (syscall_401) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 401,
+      "name": "syscall_401"
+     },
+     "excerpt": "Unimplemented syscall (401) file 106"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f107.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 402 (syscall_402) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 402,
+      "name": "syscall_402"
+     },
+     "excerpt": "Unimplemented syscall (402) file 107"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f108.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 403 (syscall_403) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 403,
+      "name": "syscall_403"
+     },
+     "excerpt": "Unimplemented syscall (403) file 108"
+    },
+    {
+     "kind": "enosys_syscall",
+     "file": "f109.log",
+     "line": 1,
+     "detail": "Unimplemented BSD syscall 404 (syscall_404) -> ENOSYS",
+     "code": "ENOSYS",
+     "syscall": {
+      "number": 404,
+      "name": "syscall_404"
+     },
+     "excerpt": "Unimplemented syscall (404) file 109"
     }
    ]
   },
@@ -685,68 +673,62 @@
   "hints": {
    "suspected_layer": "unknown",
    "confidence": "low",
-   "rationale": "No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
+   "rationale": "Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
    "next_actions": [
-    {
-     "layer": "unknown",
-     "action": "Search the whole native log for an abort or a fatal line the scan did not read.",
-     "command": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'",
-     "evidence": []
-    },
     {
      "layer": "unknown",
      "action": "Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs.",
      "command": "frostline autopsy --json",
      "evidence": [
-      "f092.log:1",
-      "f093.log:1",
-      "f094.log:1",
-      "f095.log:1"
+      "f106.log:1",
+      "f107.log:1",
+      "f108.log:1",
+      "f109.log:1"
      ],
      "evidence_sources": [
       {
-       "source": "f092.log:1",
+       "source": "f106.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f093.log:1",
+       "source": "f107.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f094.log:1",
+       "source": "f108.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f095.log:1",
+       "source": "f109.log:1",
        "trust": "app-writable"
       }
      ]
     },
     {
      "layer": "runtime",
-     "action": "Review 0 Mach/XPC miss(es) and 96 ENOSYS syscall(s) recorded before failure.",
+     "action": "Review 0 Mach/XPC miss(es) and 110 ENOSYS syscall(s) recorded before failure.",
      "command": "frostline autopsy --json",
      "evidence": [
-      "f092.log:1",
-      "f093.log:1",
-      "f094.log:1",
-      "f095.log:1"
+      "f106.log:1",
+      "f107.log:1",
+      "f108.log:1",
+      "f109.log:1"
      ],
      "evidence_sources": [
       {
-       "source": "f092.log:1",
+       "source": "f106.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f093.log:1",
+       "source": "f107.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f094.log:1",
+       "source": "f108.log:1",
        "trust": "app-writable"
       },
       {
-       "source": "f095.log:1",
+       "source": "f109.log:1",
        "trust": "app-writable"
       }
      ]
@@ -754,23 +736,23 @@
    ]
   },
   "artifacts": {
-   "files_scanned": 96,
-   "files_skipped": 14,
+   "files_scanned": 110,
+   "files_skipped": 0,
    "refused_symlinks": [],
    "notes": [],
    "truncated_lines": 0
   },
   "redacted": true,
   "artifact_errors": {},
-  "truncated": true,
-  "next": "frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
+  "truncated": false,
+  "next": "frostline autopsy --json"
  },
  "human": [
-  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in what was read, but the scan was cut: \"f096.log\": the scan reads at most 96 files: 14 from here on were not read.",
-  "  Anomalies 96 total (50 shown): enosys_syscall=96",
-  "  Suspect   unknown (low): No fatal evidence was found in the part of the run that was read, but the scan was cut (scan_cut): the app may have died in the part that was not.",
-  "  Next      Search the whole native log for an abort or a fatal line the scan did not read.",
-  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [f092.log:1, f093.log:1, f094.log:1, f095.log:1]",
-  "  Command   frostline logs --run run-001 --native --all --grep 'frostline-abort|libc\\+\\+abi|Fatal error|Unhandled JS Exception'"
+  "Autopsy run-001 [unknown / unknown]: No crash, abort, hang, or limit failure detected in available run artifacts.",
+  "  Anomalies 110 total (50 shown): enosys_syscall=110",
+  "  Suspect   unknown (low): Insufficient crash or timeout artifacts in the run directory to classify a root cause.",
+  "  Next      Reproduce it and run frostline autopsy while the device is up (it adds the live threads), then read the native logs. [f106.log:1, f107.log:1, f108.log:1, f109.log:1]",
+  "  Next      Review 0 Mach/XPC miss(es) and 110 ENOSYS syscall(s) recorded before failure. [f106.log:1, f107.log:1, f108.log:1, f109.log:1]",
+  "  Command   frostline autopsy --json"
  ]
 }

@@ -42,10 +42,10 @@
      "why": "the folder walk stops at 4096 entries: this folder and the ones after it were not all listed"
     },
     {
-     "file": "bulk/f0095.log",
+     "file": "bulk/f0511.log",
      "line": null,
      "byte": null,
-     "why": "the scan reads at most 96 files: 3999 from here on were not read"
+     "why": "the scan reads at most 512 files: 3583 from here on were not read"
     }
    ]
   },
@@ -128,7 +128,7 @@
   },
   "artifacts": {
    "files_scanned": 1,
-   "files_skipped": 3999,
+   "files_skipped": 3583,
    "refused_symlinks": [],
    "notes": [],
    "truncated_lines": 0
