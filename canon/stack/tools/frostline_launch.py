@@ -310,6 +310,7 @@ def run_through_service(
         if notify and isinstance(reply.get("pid"), int):
             notify.core_pid = reply["pid"]
         sock.settimeout(None)
+        mask = wait_small(sock) if kind in ("supervise", "tree") else None
         wake_r, wake_w = os.pipe()
         os.set_blocking(wake_w, False)
         # REV-2646 #3: a call inside a waiting `supervise` (queued_writer) must leave that process's signals and descriptors as
@@ -318,6 +319,8 @@ def run_through_service(
             sig: signal.signal(sig, lambda n, _f: os.write(wake_w, bytes([n])))
             for sig in FORWARD
         }
+        if mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         try:
             while True:
                 watched = [sock, wake_r] + ([notify.sock] if notify else [])
@@ -354,6 +357,21 @@ def service_answer(sock: socket.socket) -> dict[str, Any]:
         ) from e
 
 
+def wait_small(sock: socket.socket) -> set[int]:
+    """A device's two stand-ins only wait for its whole life: the kit's Go helper (resident-worker/launchwait.go) does the rest of
+    run_through_service in less memory. This returns when it cannot, or when a stop has come already, and Python waits. The stop
+    signals are blocked from here on, so that one is there for Python's handlers.
+    -> the signal mask to put back once they are in place"""
+    import frostline_resident
+
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, FORWARD)
+    if not signal.sigpending() & set(FORWARD):  # Go unblocks them before it listens
+        fd = sock.fileno()
+        rest = frostline_resident.rest_text(FORWARD, ("f", fd))
+        frostline_resident.become(["launch-wait", str(fd)], [fd], rest)
+    return old
+
+
 SIDE_S = 30.0  # a side tool's whole run (a write of one small file)
 
 
@@ -375,7 +393,11 @@ def finish(msg: dict[str, object]) -> int:
     """The process ended: exit as it did (a signal is raised again on this process, which is what the unit's own accounting expects)."""
     sig = msg.get("signal")
     if isinstance(sig, int):
-        signal.signal(sig, signal.SIG_DFL)
+        if sig not in (
+            signal.SIGKILL,
+            signal.SIGSTOP,
+        ):  # always the default action: the kernel refuses to set it
+            signal.signal(sig, signal.SIG_DFL)
         os.kill(os.getpid(), sig)
         return 128 + sig
     code = msg.get("exit")

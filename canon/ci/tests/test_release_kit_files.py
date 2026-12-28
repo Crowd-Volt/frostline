@@ -78,6 +78,21 @@ class Origins(unittest.TestCase):
             self.assertIsNone(self.why({'libexec/frostline-core': code + b' code'}))
         self.assertIsNone(self.why({'prebuilt/abc/meta.json': b'{}', 'prebuilt-dnssd/abc/make-Daemon.stdout': b'cc x.c\n'}))
 
+    def test_a_compiled_module_is_made_again_from_the_source_beside_it(self) -> None:
+        pyc, rel, text = K.kit_pyc(), 'stack/tools/module.py', b'x = 1\n'
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'a').write_bytes(text)
+            (Path(d) / 'b').write_bytes(b'x = 2\n')
+            good, other = pyc.made(Path(d) / 'a', rel), pyc.made(Path(d) / 'b', rel)
+        self.commit['canon/' + rel] = text
+        self.assertIsNone(self.why({rel: text, pyc.compiled(rel): good}))
+        for at, data in [*((pyc.compiled(rel), data) for data in (other, good[:16] + other[16:], good + b'\0', SCRIPT, b'')),
+                         ('stack/tools/module.pyc', good), (pyc.compiled('stack/tools/helper.py'), good)]:   # no such source in the kit
+            with self.subTest(at=at, data=data[:30]):
+                why = self.why({rel: text, at: data})
+                self.assertIn('the kit holds 1 file(s) that are not', str(why))
+                self.assertIn(': %s (' % at, str(why))
+
     def test_what_the_builder_writes_itself_is_made_again_and_compared(self) -> None:
         made = K.made_again(F.COMMIT, self.commit.__getitem__)
         self.assertEqual(set(made), set(K.MADE_AGAIN))

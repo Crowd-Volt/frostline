@@ -1609,7 +1609,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * syscall and user stack): 130 Linux syscalls/s each (a Darwin stat is about 13 under Darling: vchroot lookup, getdents64, pid and
  * time calls) and 10 timer fires/s each, on DisplayHost's two busiest dispatch workers (0.004 and 0.0047 core). Now an inotify
  * watch of /frames kicks the follower of "device-orientation" or "appearance" when that file is renamed or written there, and the
- * follower runs its unchanged handler at once (stat, compare inode and mtime, apply). The timer stays as a safety net: 1 s while
+ * follower runs its unchanged handler at once (stat, compare inode and mtime, apply). The timer stays as a safety net: 5 s while
  * the watch is live, 100 ms otherwise.
  * lab 3 v174 (review of #1098): the watch is the followers' own thread (frostline.scene-watch), not the touch injector's plan
  * watch, so a scene change is delivered while the injector runs a long gesture or a queue of plans (v172 drained it only between
@@ -1623,9 +1623,12 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * lab 3 v176: the followers' watch is DisplayHost's one /frames
  * watch thread (frostline.frames-watch, fl_dir_watch.h; it also carries the quiet tick's native-file wake), which replaces the
  * thread above and its overflow fix: an overflow or a lost watch reopens against the current path and kicks the followers, a
- * dead descriptor cannot spin, and the followers' timers read the watch's armed state (1 s armed, 100 ms otherwise).
+ * dead descriptor cannot spin, and the followers' timers read the watch's armed state (5 s armed, 100 ms otherwise).
  * FROSTLINE_SCENE_FILE_POLL=1 (DisplayHost's environment; run.py ROLLBACK_SWITCHES) = the old poll only: no watch, no kicks. */
-enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 1000 };
+/* The safety net beside an armed watch is 5 s, as long as the watch thread takes to see that the path has become another one
+ * (CV_FRAMES_WATCH_RECHECK_MS), which kicks every follower. At 1 s the ten followers of today were ten wake-ups a second of a phone
+ * at rest and a fifth of what DisplayHost asked of the processor there (MEASURED, twelve phones), for files that nobody had written. */
+enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 5000 };
 static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia, cvSceneKickFace;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
@@ -1655,7 +1658,7 @@ static void CVSceneFileFollow(dispatch_queue_t q,_Atomic(void *) *slot,const cha
                               20*NSEC_PER_MSEC);
     /* lab 3 v177 (whole-stack review): the cadence follows the watch's armed state from the timer AND the kick. The watch thread
      * kicks on every RESCAN (a loss, an overflow, a re-arm), so a watch that goes down switches this timer to 100 ms at once
-     * instead of after the old 1 s period. */
+     * instead of after a whole period. */
     dispatch_block_t retime=^{
         int want=fl_dir_watch_armed(&cvFramesWatch) ? CV_SCENE_FILE_RECHECK_MS : CV_SCENE_FILE_POLL_MS;
         if (want!=period) {

@@ -6,6 +6,7 @@
   pinned        other people's files (PINNED): the commit holds their digests
   filled in     the lists setup lays iOS out by, and their receipts (FILLED): the commit's own texts with a sha256 in each of
                 their holes, so every path and link in them is the commit's, and every digest of a library of ours
+  compiled      the kit's own modules, compiled by Python (canon/stack/kit/kit_pyc.py): made once more from the source beside each, and compared
   built         what the build machine compiled, and its records about that (BUILT). Here its word is all there is. A compiled
                 file is looked at by its first four bytes only: it may hold anything, a script too. A record may hold anything
                 as well. The one record that says what is started is the recipe, stack/core.json, and it may point only to
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -26,6 +28,7 @@ import sys
 from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path
+from types import ModuleType
 
 BUILDER = 'canon/stack/kit/make_kit412.py'
 INFRA = 'infra/runtime-verdict10/'
@@ -292,6 +295,15 @@ def astray(tree: Path) -> list[str]:
     return ['%s %s' % (RECIPE, key) for key in sorted(wrong)]
 
 
+def kit_pyc() -> ModuleType:
+    """the builder's own judge of the modules it compiled: each is held to the source beside it in the kit, by compiling that again"""
+    spec = importlib.util.spec_from_file_location('kit_pyc', Path(__file__).resolve().parents[1] / 'stack/kit/kit_pyc.py')
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str], bytes]) -> str | None:
     """why the unpacked kit TREE holds a file that is neither COMMIT's nor one of the other three kinds; None when it holds none.
     BLOBS: {path: git's id of its content} of every file of COMMIT."""
@@ -304,8 +316,11 @@ def refusal(tree: Path, commit: str, blobs: dict[str, str], read: Callable[[str]
     if not isinstance(canvaskit, dict):
         return '%s of %s pins no CanvasKit (%s)' % (CANVASKIT_PINS[0], commit[:12], CANVASKIT_PINS[1])
     wrong, held = astray(tree) + listed_files(tree), {folder: {} for folder in PINNED}
+    wrong += [line.partition(':')[0] for line in kit_pyc().problems(tree)]   # whatever else a compiled file's module is, it is judged below
     for path in sorted(p for p in tree.rglob('*') if p.is_file()):
         rel, data = path.relative_to(tree).as_posix(), path.read_bytes()
+        if rel.endswith('.pyc'):
+            continue
         folder = next((f for f in PINNED if rel.startswith(f)), None)
         if folder:
             held[folder][rel.removeprefix(folder)] = hashlib.sha256(data).hexdigest()

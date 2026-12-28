@@ -79,7 +79,7 @@ class DoctorAbsorbsSelftest(unittest.TestCase):
                 )
         self.assertEqual((rows[None]["status"], rows[None]["fix"]), ("ok", None))
         self.assertIn(
-            "on: the runner of an idle device that has the device host",
+            "on: a device's runner parks 30 s after its app's start, or five minutes after the last relaunch or freeze",
             rows[None]["saw"],
         )
         off = rows["parking off (admin)"]

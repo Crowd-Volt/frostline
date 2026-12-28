@@ -325,6 +325,27 @@ func TestARelaunchRefusesABuildForALaterIOS(t *testing.T) {
 	}
 }
 
+// A parked runner is told before the runtime's step starts, and only for a relaunch that goes to the step.
+func TestARelaunchWakesTheRunnerBeforeItsStep(t *testing.T) {
+	var did []string
+	h := &Relaunch{Wake: func(_ context.Context, device string) { did = append(did, "wake "+device) },
+		Runtime: &fake.Runtime{RelaunchFn: func(ports.RunAs, *ports.RelaunchSpec) (ports.Report, error) {
+			did = append(did, "step")
+			return fake.ReportOf(`{"ok":true,"session":"s1","device":"mia-1","state":"ready"}`), nil
+		}},
+		Add: (&addHarness{store: &fakeStore{existing: map[string]lifecycle.InstalledApp{"Runner": {}}, needs: map[string]string{"Runner": later}}}).handler()}
+	for args, want := range map[string]string{`{}`: "wake mia-1,step", `{"app":"Runner"}`: ""} { // the second needs a later iOS
+		did = nil
+		c := &service.Request{Output: wire.OutputJSON, Stdout: io.Discard, Stderr: io.Discard, Args: folderArgs(t, "relaunch", args), Device: "mia-1"}
+		if _, err := h.Handle(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(did, ","); got != want {
+			t.Errorf("%s did %q, want %q", args, got, want)
+		}
+	}
+}
+
 // The folder that `relaunch --app` brings is filed for the runtime its device runs.
 func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	store := &oneName{fakeStore: &fakeStore{}}

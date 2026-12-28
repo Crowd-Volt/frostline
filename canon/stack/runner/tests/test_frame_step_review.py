@@ -191,7 +191,7 @@ class ParkReview(unittest.TestCase):
         fn = RUN[RUN.index('def runner_park_ready(S, L, grace=False):'):]
         fn = fn[:fn.index('\ndef ')]
         self.assertIn("page is not None and page.park_busy()", fn)
-        self.assertLess(fn.index("if page is not None and grace:"), fn.index('if grace:'))   # before the grace path returns
+        self.assertLess(fn.index("if grace and (page is not None"), fn.index('if grace:'))   # before the grace path returns
 
     def test_the_page_lives_in_the_generation_loop_and_the_runner_end(self):
         gens = RUN[RUN.index('def _generations(S):'):]

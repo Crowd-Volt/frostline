@@ -15,6 +15,7 @@ import os
 import signal
 import stat
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 NAME = 'frostline-resident'
@@ -119,6 +120,32 @@ def verified_fd(path, root_owned=False):
     except BaseException:
         os.close(fd)
         raise
+
+
+
+def rest_text(signals: Sequence[int], *items: tuple[str, int]) -> str:
+    """The argument with which the helper first waits at rest, without its runtime, until one of SIGNALS or of ITEMS comes: a
+    descriptor to read ("f"), a process that ends ("p"), a descriptor to lock ("l"). resident-worker/rest.go says how it is read."""
+    return f'@r00{sum(1 << (int(s) - 1) for s in signals):016x}' + ''.join(f'{kind}{number:08x}' for kind, number in items)
+
+
+def become(args: list[str], fds: Sequence[int], rest: str = '') -> None:
+    """This process, which only waits from here on, goes on as the kit's Go helper ARGS with the descriptors FDS and its own
+    0, 1 and 2: same PID, same children. It returns when that cannot be: no helper in this kit, or not one this box runs.
+    REST (rest_text): what it waits for before it is awake at all."""
+    helper = None
+    try:
+        helper = verified_fd(binary())
+        for fd in fds:
+            os.set_inheritable(fd, True)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(f'/proc/self/fd/{helper}', [str(binary()), *([rest] if rest else []), *args])
+    except OSError:
+        for fd in fds:
+            os.set_inheritable(fd, False)
+        if helper is not None:
+            os.close(helper)
 
 
 def seal(record):

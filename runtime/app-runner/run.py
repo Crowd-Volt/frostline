@@ -1126,6 +1126,13 @@ def relaunch_take(control):
     return None
 
 
+def wake_taken(control):
+    """the core's word that a relaunch is about to follow (CONTROL/frostline-wake-*.req), which wakes a parked runner: read once"""
+    for req in control.glob('frostline-wake-*.req'):
+        with contextlib.suppress(OSError):
+            req.unlink()
+
+
 def relaunch_retry_due(control, generation, previous, ran_s, left_s):
     """A relaunched DisplayHost chain that dies at its start is started once more without a request, only while the
     relaunch call still waits (it leaves relaunch-over.g<N> when it ends): a later restart would be a generation no record
@@ -1661,10 +1668,15 @@ def lsd_store_stage(anchor, lsdb, kept, stage='', user=False):
     """copy the kept LaunchServices store files KEPT into lsd's folder LSDB, each as STAGE + its name (lab 3 v196: a standby stages
     them under names lsd never reads, '.claim-'; the frozen claim window renames them in). Returns [(staged, live)]. SEC-2525 F3:
     LSDB is in the device's prefix, so each copy is a new O_EXCL file made by the directory fd below ANCHOR and renamed over its
-    name: a link or FIFO the guest left there is replaced, never written or chmodded through. D355: USER (a device at uid 501) also
-    stages each System file under lsd's user name for it (lsd_user_name), unless KEPT holds that name."""
+    name: a link or FIFO the guest left there is replaced, never written or chmodded through. D355: USER (a device at uid 501) gets
+    each System file under lsd's user name for it (lsd_user_name), unless KEPT holds that name, and none under a System name: lsd
+    at 501 does not open those, and the folder lies in the device's memory, 8.3 MiB for the pair."""
     pairs, names = [], {f.name for f in kept}
-    for f, live in [(f, f.name) for f in kept] + [(f, u) for f in kept if user and (u := lsd_user_name(f.name)) not in names | {None}]:
+    for f in kept:
+        live = lsd_user_name(f.name) if user else None
+        if live in names:
+            continue
+        live = live or f.name
         staged = Path(lsdb) / (stage + live)
         with guest_parent(anchor, staged) as (d, name), open(f, 'rb') as src:
             tmp, fd = _guest_temp(d, name, mode=0o660)
@@ -1916,6 +1928,18 @@ def ptracer_for(server_pid, server_path):
     return '%d:%d' % (server_pid, inode)
 
 
+def generation_end_fds(proc):
+    """([an fd that is readable once the generation has ended], [those of them the caller closes]): a device host's channel, or a
+    pidfd of the runner's own child; both empty when there is none (the loop then looks every few seconds)"""
+    if hasattr(proc, 'channel'):
+        return [proc.channel.fileno()], []
+    try:
+        fd = os.pidfd_open(proc.pid)
+    except (AttributeError, OSError, TypeError):
+        return [], []
+    return [fd], [fd]
+
+
 def end_generation(proc, sig):
     """lab 3 v160: a DeviceHost generation by its pidfd and verified tree; any other launch by its own session"""
     if hasattr(proc, 'kill_tree'):
@@ -2006,7 +2030,7 @@ def lsd_store_files(lsdb):
 
 LSD_STORE_CAP = 64 << 20   # one store file; MEASURED 1.0-4.6 MB (System-*.csstore: lab 2 t20lsw1 4485120 B, lab 5 r32 hot set 4550656 B)
 # what one save copies into the account's cache, else nothing: lsd writes two store files (the System and SystemDataOnly pair; INFERRED
-# ~5.6 MB together); at 501 (D355) a kept store has 4 names (the pair, also under lsd's user names): 6 = one pair of room; 2 x LSD_STORE_CAP in all
+# ~5.6 MB together); one that an older runner kept at 501 (D355) has 4 names (the pair, also under lsd's user names): 6 = one pair of room; 2 x LSD_STORE_CAP in all
 LSD_STORE_COUNT, LSD_STORE_TOTAL_CAP = 6, 2 * LSD_STORE_CAP
 
 
@@ -2207,10 +2231,11 @@ def lsd_system_store_keep(prefix, lsdb, record, t0, bound_s, stop, user=False):
         record['lsd_system_store'] = {**rec, **out}
 
 
-def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900):
+def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900, user=False):
     """keep lsd's store once this launch's own registration finished (failed=0) and lsd has written it (changed since the
-    launch began, then unchanged for 1.5 s). The first generation's ready file is frames/ (frames.g1/ after a relaunch)."""
-    groot = guest_root(prefix)
+    launch began, then unchanged for 1.5 s). The first generation's ready file is frames/ (frames.g1/ after a relaunch).
+    D355: lsd of a device at 501 (USER) writes its user names, and only those are in the folder (lsd_store_stage)."""
+    groot, main = guest_root(prefix), 'com.apple.LaunchServices-' if user else 'System-'
     start, last, stable, ready = lsd_guest_store(groot, lsdb), None, 0, None
     t_end = time.monotonic() + deadline_s
     while time.monotonic() < t_end:
@@ -2225,7 +2250,7 @@ def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900):
             if ready != b'failed=0':
                 return
         cur = lsd_guest_store(groot, lsdb)
-        if not cur or cur == start or not any(n.startswith('System-') for n, _, _ in cur):
+        if not cur or cur == start or not any(n.startswith(main) for n, _, _ in cur):
             continue
         stable = stable + 1 if cur == last else 0
         last = cur
@@ -4684,6 +4709,14 @@ def guest_server_patch(h, anchor, nofile_soft):
     enter.guest_guarded = True
 
 
+def harness_ready(h, run, limits, nofile_soft):
+    """what a run puts on the harness it has loaded before it starts a darlingserver: LIMITS, this launch's, in place of the harness's own, and the
+    guarded start. A runner that comes back from the Go worker has loaded the harness anew and does it again: without the first a phone that starts a
+    server of its own for each generation (one without a device host) ended at its first relaunch after a rest ('prlimit' is not in list)."""
+    h.limits = lambda: list(limits)
+    guest_server_patch(h, run, nofile_soft)
+
+
 def guarded_server(h, exec_dir, build, prefix):
     """a new harness Server for EXEC_DIR, only once guest_server_patch has put its guarded start on it (else RuntimeError)"""
     if not getattr(h.Server.__enter__, 'guest_guarded', False):
@@ -5008,8 +5041,8 @@ class TimePage:
         ends) it puts a held or pending clock back to live time at the live scale and hands DisplayHost's parked link and the input
         gate back, then notes it in CONTROL/frostline-time-page.warden.json. On a normal end it finds nothing held and exits.
         HELPER: a descriptor of the kit's checked Go helper (clock_helper), which does all of this itself in a third of the memory
-        (clockhold.go); None: Python does. Whichever waits also writes: a program that had to start first would leave the phone
-        standing still for that long."""
+        (clockhold.go) and waits before its runtime starts (rest.go); None: Python does. Whichever waits also writes: a program that
+        had to start first would leave the phone standing still for that long."""
         import subprocess
         import sys
         import textwrap
@@ -5022,7 +5055,7 @@ class TimePage:
             own = [str(self.fd), str(ctl), str(wait), str(note_dir or '')]
             ways = [[sys.executable, '-I', '-S', '-c', textwrap.dedent(self.WARDEN)]]
             if helper is not None:
-                ways.insert(0, [f'/proc/self/fd/{helper}', 'clock-hold'])
+                ways.insert(0, [f'/proc/self/fd/{helper}', '@r%018xl%08x' % (0, wait), 'clock-hold'])
             try:
                 for way in ways:
                     try:
@@ -7619,15 +7652,18 @@ _PARK_S_KEYS = ('INFRA', 'SRC', 'LIMITS', 'additions', 'app', 'app_copy', 'args'
                 'prefix_id')   # SEC-2525 L2: a resumed runner refuses a swapped prefix too
 _PARK_L_KEYS = ('generation', 'start', 'snapshots', 'servers', 'prev_request', 'gen_start', 'policy_offset', 'policy_checked',
                 'killed_app', 'gen_hang', 'gen_apps', 'dev_app', 'dev_exe', 'dev_registered', 'live_receipts', 'gen_reg_key',
-                'dyld_cache_pending', 'server_dir', 'device_generation_offset', 'asked_at')
+                'dyld_cache_pending', 'server_dir', 'device_generation_offset', 'asked_at', 'relaunched')
 _PARK_ALLOWED = {('builtins', n) for n in ('set', 'frozenset', 'bytearray', 'complex', 'slice', 'range')} | {
     ('pathlib', 'PosixPath'), ('pathlib', 'PurePosixPath'), ('pathlib._local', 'PosixPath'), ('argparse', 'Namespace'),
     ('collections', 'OrderedDict'), ('collections', 'defaultdict'), ('_codecs', 'encode'), ('copyreg', '_reconstructor'),
     ('builtins', 'object')}
 RUNNER_PARK = {'tried': None, 'why': None, 'latched': None}
-# A runner parks once nobody has started, relaunched or frozen its app for this long. Coming back takes it 0.3 s (MEASURED lab, 12-23,
-# Python and its code), which somebody who works on the app would pay at every relaunch.
+# A runner parks once nobody has relaunched or frozen its app for this long. Coming back takes it 0.3 s (MEASURED lab, 12-23, Python and
+# its code), which somebody who works on the app would pay at every relaunch. An app that was only started, by itself or by taking a
+# warm phone, has shown no such somebody: its runner waits for the last look at the start (20 s) and little more, and the first relaunch
+# pays the way back once.
 PARK_QUIET_S = 300.0
+PARK_FIRST_S = 30.0
 PAUSED_S = 15.0   # the runner's loop passes at least every 5 s; a longer gap is a pause of the whole device
 
 
@@ -7839,25 +7875,27 @@ def runner_park_ready(S, L, grace=False):
     stays = [why for why, holds in (   # every one that holds: with only the first named, taking it away showed the next (12-23)
         ('XCTest sessions keep the Python runner', S.get('xct')),
         ('idle parking requires relaunch requests (omit norelaunch from --variant)', not args.relaunch_requests),
-        ('idle parking requires DeviceHost (add device to --variant)', L.get('kept_server') is None or L.get('device') is None),
         ('launch secrets', ls.get('env') or ls.get('args') or ls.get('redact'))) if holds]
     if stays:
         return '; '.join(stays)
     page = TIME_PAGE.get('page')   # its only writer and its switch and take service live in this process
-    if page is not None and grace:   # a minute at most, and often a relaunch in it
-        return _park_wait('the app has just ended')
+    if grace and (page is not None or L.get('device') is None):   # a minute at most, and often a relaunch in it; without a device
+        return _park_wait('the app has just ended')                # host nothing of the ended generation is left to hand over
     if grace:
         return _park_threads_idle(S)
     if L.get('relaunch') is not None or not L.get('policy_checked') or len(L.get('snapshots') or ()) < 4:
         return _park_wait('the app is starting')
     if L['generation'] > 1 and not L.get('gen_hang') and not (Path(S['prefix']) / 'frames/client-pid.txt').exists():
         return _park_wait('the app is starting')
-    if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S or page is not None and page.park_busy():
-        return _park_wait('the app was started, relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
+    asked = time.monotonic() - L.get('asked_at', float('-inf'))
+    if not L.get('relaunched') and asked < PARK_FIRST_S:
+        return _park_wait('the app was started less than %d s ago' % PARK_FIRST_S)
+    if L.get('relaunched') and asked < PARK_QUIET_S or page is not None and page.park_busy():
+        return _park_wait('the app was relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
     if icons_due(L.get('record') or {}, L['generation']) or questions_due(args, L.get('record') or {}, L['generation']):
         return _park_wait('its drawn icons are being kept')
-    proc = L.get('proc')
-    if getattr(proc, 'pidfd', None) is None or proc.returncode is not None:
+    proc, dead = L.get('proc'), L.get('server_dead')   # a server that died takes its app along
+    if proc is None or proc.returncode is not None or L.get('device') is not None and getattr(proc, 'pidfd', None) is None or dead and dead.is_set():
         return _park_wait('the app is ending')
     return _park_threads_idle(S)
 
@@ -7957,17 +7995,24 @@ def _runner_park(S, L, fr, sleepers, grace=None):
         return why
     with contextlib.suppress(OSError):   # this process's verdicts are written; the store goes over as data, reopened on use
         _VERDICTS is not None and _VERDICTS.flush()
+    # without a device host the app is this runner's own child, and its darlingserver this generation's (kept: none)
     device, kept, proc, page = L['device'], L['kept_server'], L['proc'], TIME_PAGE.get('page')
     left, saving = [], time.time()
+    server = kept if kept is not None else L['server']
+    gen_fd = device.channel.fileno() if device is not None else park_pidfd(proc)   # readable once the generation has ended
+    if gen_fd is None:
+        return _park_wait('the app is ending')   # the loop reads it
+    reap_fd = getattr(proc, 'stage_reap_fd', None)   # the pipe of a directly started stage one, read at the generation's end
     if grace is None and S.get('geo_dir') is not None:   # as the loop does every 15 s; `down` ends a parked runner without a save
         record['geo_cache_end'] = geo_caches(S['users'], S['geo_dir'], seed=False, left=left,
                                              dropped=record.setdefault('held_caches_dropped', []))
     state = {'sleepers': sleepers, 'time_page': page, 'archive_ids': dict(_ARCHIVE_IDS), 'S': {k: S.get(k) for k in _PARK_S_KEYS}, 'L': {k: L.get(k) for k in _PARK_L_KEYS},
              'loaded': {n: (p, d) for n, (p, d, _) in _LOADED.items()}, 'verdicts': _VERDICTS,
-             'gen': {'pid': proc.pid, 'ticks': proc.ticks, 'gen': proc.gen},
-             'device': {'pid': device.pid, 'fd': device.channel.fileno(), 'pidfd': park_pidfd(device)},
-             'kept': {'pid': kept.proc.pid, 'argv': kept.argv, 'exec_dir': kept.exec_dir, 'prefix': kept.prefix,
-                      'pidfd': park_pidfd(kept.proc)},
+             'gen': {'pid': proc.pid, 'pidfd': gen_fd, 'reap_fd': reap_fd} if device is None else
+                    {'pid': proc.pid, 'ticks': proc.ticks, 'gen': proc.gen},
+             'device': None if device is None else {'pid': device.pid, 'fd': device.channel.fileno(), 'pidfd': park_pidfd(device)},
+             'server': {'pid': server.proc.pid, 'argv': server.argv, 'exec_dir': server.exec_dir, 'prefix': server.prefix,
+                        'pidfd': park_pidfd(server.proc), 'kept': kept is not None},
              'self_sha256': sha(PROVIDER_ENTRYPOINT)}
     if grace is not None:
         state.update(at='grace', grace=grace)
@@ -7990,12 +8035,13 @@ def _runner_park(S, L, fr, sleepers, grace=None):
     except OSError as error:
         return 'state file: %r' % (error,)
     S['save']()   # result.json is current when the worker takes over (it only refreshes the live shader counters)
-    kept_fds = S['park_fds'] + (page.park_fds() if page is not None else [])
+    kept_fds = (S['park_fds'] + (page.park_fds() if page is not None else []) + ([reap_fd] if reap_fd is not None else [])
+                + ([gen_fd] if device is not None else []))   # a pidfd of park_pidfd's is inheritable, and closed with the rest
     for fd in kept_fds:
         os.set_inheritable(fd, True)
-    os.set_inheritable(device.channel.fileno(), True)
     rec = {'state_file': str(path), 'state_sha256': hashlib.sha256(data).hexdigest(), 'state_bytes': len(data),
-           'channel_fd': device.channel.fileno(), 'device_pid': device.pid, 'kept_server_pid': kept.proc.pid,
+           'channel_fd': gen_fd if device is not None else None, 'generation_pidfd': gen_fd if device is None else None,
+           'device_pid': device.pid if device is not None else None, 'kept_server_pid': server.proc.pid,
            'generation_pid': proc.pid, 'control': str(control), 'run_dir': str(run),
            'deadline_monotonic': L['start'] + args.seconds if grace is None else min(grace, L['start'] + args.seconds),
            'teardown_wakes': grace is not None,
@@ -8016,8 +8062,7 @@ def _runner_park(S, L, fr, sleepers, grace=None):
     try:
         why = fr.park('runner', rec, resume, tools_dir=os.path.join(os.environ['FROSTLINE_HOME'], 'stack/tools'),
                       hold=(signal.SIGINT,))   # best-effort across exec switches; `down` is the guaranteed cleanup path
-    finally:
-        os.set_inheritable(device.channel.fileno(), False)   # still here
+    finally:   # still here
         while _PARK_PIDFDS:
             os.close(_PARK_PIDFDS.pop())
         for fd in kept_fds:
@@ -8157,8 +8202,8 @@ def _resident_module_any():
 
 
 
-def _adopt_kept_server(h, k, run):
-    """go-device-worker r2: the kept darlingserver a parked runner left, as the harness's Server object; its server.log reopened
+def _adopt_server(h, k, run):
+    """go-device-worker r2: the darlingserver a parked runner left (the kept one, or its generation's own), as the harness's Server object; its server.log reopened
     by guest_log below the write root RUN (a link or FIFO there is replaced, never appended through)"""
     srv = h.Server.__new__(h.Server)
     srv.exec_dir, srv.prefix, srv.argv = k['exec_dir'], k['prefix'], k['argv']
@@ -8201,6 +8246,10 @@ def runner_resume_main(state, rec):
     S.update(save=save, shader_inputs_changed=shader_inputs_changed, command=_resume_command(S, save), pending=[], _resume=state)
     if state.get('sleepers') and hasattr(S.get('base_layer_cache'), 'rearm'):   # r3: every way back re-arms them
         S['base_layer_cache'].rearm(state['sleepers'])
+    if S.get('control'):
+        wake_taken(Path(S['control']))   # whatever woke it: one left behind would wake the next park for nothing
+    if rec.get('event') == 'wake':   # as if somebody had just asked for the app: it stays for the relaunch that follows
+        state['L']['asked_at'] = time.monotonic()
     if rec.get('event') == 'caches':
         record['runner_park']['cache_saves'] = int(record['runner_park'].get('cache_saves', 0)) + 1
     runner_park_note(S, parked=False, resumed=rec.get('event'), stays='go worker failed: %s' % rec.get('why') if rec.get('event') == 'stay' else None)
@@ -8211,7 +8260,7 @@ def runner_resume_main(state, rec):
     # server, the device host and the generation are this runner's again (their cleanup is registered), not before.
     S['_interrupt'] = rec.get('event') == 'interrupt'
     try:
-        guest_server_patch(S['h'], run, (record.get('darlingserver_nofile') or {}).get('soft'))
+        harness_ready(S['h'], run, S['LIMITS'], (record.get('darlingserver_nofile') or {}).get('soft'))
         _generations(S)
     except Exception as e:
         import traceback
@@ -8252,7 +8301,7 @@ def _generations(S):
     kept_server, lsd_keep = None, None
     server_dead = threading.Event()
     server_death_lock = threading.Lock()
-    kept_dead_now = None   # #1212 review 4: a resumed runner's synchronous check of the kept server
+    server_dead_now = None   # #1212 review 4: a resumed runner's synchronous check of its server
 
     def server_watch(srv):
         # lab 3 v141 (#759): wait on this run's darlingserver (the kept one, or a generation's own); if it exits before
@@ -8327,15 +8376,18 @@ def _generations(S):
     if R is not None:   # go-device-worker r2: the same darlingserver and device host, still this PID's children
         import atexit
         import socket
-        kept_server, device = _adopt_kept_server(h, R['kept'], run), _resident_module_any().AdoptedChild(R['device']['pid'], pidfd=R['device']['pidfd'])
+        resumed_server = _adopt_server(h, R['server'], run)
+        kept_server = resumed_server if R['server']['kept'] else None
+        if R['device'] is not None:
+            device = _resident_module_any().AdoptedChild(R['device']['pid'], pidfd=R['device']['pidfd'])
+            device.channel = socket.socket(fileno=R['device']['fd'])
+            os.set_inheritable(R['device']['fd'], False)
+            global DEVICE_CHANNEL
+            DEVICE_CHANNEL = DEVICE_CHANNEL or load('device_channel', SRC / 'app-runner/device_channel.py')
         S.update(device=device, kept_server=kept_server)
-        device.channel = socket.socket(fileno=R['device']['fd'])
-        os.set_inheritable(R['device']['fd'], False)
-        global DEVICE_CHANNEL
-        DEVICE_CHANNEL = DEVICE_CHANNEL or load('device_channel', SRC / 'app-runner/device_channel.py')
         generation, start = R['L']['generation'], R['L']['start']   # r3 live: the watcher reads them at once on a dead server
-        kept_dead_now = server_watch(kept_server)   # lab 3 v141 (#759): a death while parked is recorded now, as the watcher does
-        atexit.register(kept_server.stop)
+        server_dead_now = server_watch(resumed_server)   # lab 3 v141 (#759): a death while parked is recorded now, as the watcher does
+        atexit.register(resumed_server.stop)
     elif args.relaunch_requests and args.relaunch_keep_server:
         # canon4.7 P73: one darlingserver for all generations (stopped after the last one, or by run.sh's
         # PID-scoped cleanup if this runner dies first)
@@ -8540,10 +8592,10 @@ def _generations(S):
       server_dir = run if generation == 1 else run / ('server-g%d' % generation)
       if generation > 1:
           guest_mkdir(run, server_dir, exist_ok=True)   # SEC-H2: a link the guest put at server-gN is refused, not followed
-      with (KeptServer(kept_server) if kept_server is not None else frame_step_server(
-              lambda: guarded_server(h, server_dir, build, prefix), server_dir, prefix, h,
-              frame_step_fallback(S) if generation == 1 else None)) as server:
-        if kept_server is None:
+      with (KeptServer(kept_server) if kept_server is not None else StartedServer(resumed_server) if R is not None else
+            frame_step_server(lambda: guarded_server(h, server_dir, build, prefix), server_dir, prefix, h,
+                              frame_step_fallback(S) if generation == 1 else None)) as server:
+        if kept_server is None and R is None:
             server_watch(server)   # lab 3 v141 (#759): a generation's own server
         # lab 3 v166 D253: mldr grants ptrace (Yama ptrace_scope 1) only to this darlingserver ("PID:START", checked here
         # and again by mldr; see ptracer_for); it refuses to start otherwise. execve re-adds the variable for every
@@ -8562,7 +8614,7 @@ def _generations(S):
             # checked server, or exec's mldr finds __mldr_ptracer unset and refuses to start
             record['launch']['env'] = env
             control_launch_write(control, record['launch']['argv'], env, args.device_host)
-        fresh, log_notes = generation == 1 and device is None, []   # lab 2 C55: the device host created them
+        fresh, log_notes = generation == 1 and device is None and R is None, []   # lab 2 C55: the device host created them (or a parked runner)
         # SEC-H2: reopened O_NOFOLLOW; a link or FIFO the app left at the name is replaced, never appended through
         with guest_log(run, run / 'stdout.log', fresh, log_notes) as out, guest_log(run, run / 'stderr.log', fresh, log_notes) as err, \
                 contextlib.suppress(_GraceResume):
@@ -8581,7 +8633,7 @@ def _generations(S):
                 prev_request = relaunch['request'] if relaunch else None
                 relaunch = None
                 gen_start, gen_apps = time.monotonic(), {'apps': [], 'stages': []}
-                asked_at = gen_start   # when somebody last started or relaunched the app (runner_park_ready)
+                asked_at, relaunched = gen_start, generation > 1   # when somebody last asked for the app, and how (runner_park_ready)
                 policy_offset, policy_checked = err.tell(), bootstrap is None   # lab 3 v161 (#1023 review A)
                 if integrity['revoked']:   # lab 4 L4-0048: no generation starts on a revoked input
                     raise RuntimeError('launch input integrity revoked: ' + integrity['revoked'])
@@ -8695,13 +8747,19 @@ def _generations(S):
             else:   # go-device-worker r2: the generation the parked worker watched
                 L = R['L']
                 prev_request, relaunch, gen_start, gen_apps = L['prev_request'], None, L['gen_start'], L['gen_apps']
-                asked_at = L.get('asked_at', gen_start)
+                asked_at, relaunched = L.get('asked_at', gen_start), L.get('relaunched', generation > 1)
                 policy_offset, policy_checked, killed_app, gen_hang = L['policy_offset'], L['policy_checked'], L['killed_app'], L['gen_hang']
-                proc = DEVICE_CHANNEL.DeviceGeneration.adopt(device.channel, device.pid, R['gen']['gen'], R['gen']['pid'], R['gen']['ticks'])
-                DEVICE_CURRENT[0] = proc
+                if device is not None:
+                    proc = DEVICE_CHANNEL.DeviceGeneration.adopt(device.channel, device.pid, R['gen']['gen'], R['gen']['pid'], R['gen']['ticks'])
+                    DEVICE_CURRENT[0] = proc
+                else:   # this runner's own child: the PID stayed, and the pidfd pins it
+                    proc = _resident_module_any().AdoptedChild(R['gen']['pid'], pidfd=R['gen']['pidfd'])
+                    proc.stage_reap_fd = R['gen']['reap_fd']
+                    if proc.stage_reap_fd is not None:
+                        os.set_inheritable(proc.stage_reap_fd, False)
                 R = None
-                if kept_dead_now is not None:   # #1212 review 4: a server that died while parked is known before this
-                    kept_dead_now()             # generation's exit is read (no unrequested-exit grace on a dead server)
+                if server_dead_now is not None:   # #1212 review 4: a server that died while parked is known before this
+                    server_dead_now()             # generation's exit is read (no unrequested-exit grace on a dead server)
                     if server_dead.is_set() and not record['server_death'].get('teardown'):
                         try:
                             proc.kill_tree()
@@ -8711,15 +8769,7 @@ def _generations(S):
             _watch_mod = _load_watch_module()
             _ctl_watch = (_watch_mod.PathWatch([(control, _watch_mod.IN_CREATE | _watch_mod.IN_MOVED_TO)])
                           if args.relaunch_requests and _watch_mod is not None else None)
-            _extra_fds, _owned_fds = [], []
-            if hasattr(proc, 'channel'):
-                _extra_fds.append(proc.channel.fileno())
-            elif hasattr(os, 'pidfd_open') and isinstance(getattr(proc, 'pid', None), int):
-                try:
-                    _pfd = os.pidfd_open(proc.pid)
-                    _extra_fds.append(_pfd); _owned_fds.append(_pfd)
-                except OSError:
-                    pass
+            _extra_fds, _owned_fds = generation_end_fds(proc)
             try:
              if _resume_held_int:   # #1212 review 2: a SIGINT held across the resume (or the parked one) arrives here
                  _resume_held_int = False
@@ -8754,7 +8804,7 @@ def _generations(S):
                     break
                 if args.relaunch_requests and relaunch is None:
                     relaunch = relaunch_take(control)
-                    asked_at = time.monotonic() if relaunch else asked_at
+                    asked_at, relaunched = (time.monotonic(), True) if relaunch else (asked_at, relaunched)
                     if relaunch:
                         room_for_a_start(prefix, generation - 1, record)   # before anything is written for it
                     if relaunch and (relaunch.get('body') or {}).get('app_only') and device is not None:   # lab 4 L4-0141
@@ -8844,10 +8894,11 @@ def _generations(S):
                         _ctl_watch = None
                         for _fd in _owned_fds:
                             os.close(_fd)
-                        _owned_fds, _extra_fds = [], [proc.channel.fileno()] if hasattr(proc, 'channel') else []
+                        _extra_fds, _owned_fds = [], []
                         out.flush()
                         err.flush()
                         _why = runner_park(S, locals())
+                        _extra_fds, _owned_fds = generation_end_fds(proc)   # still here
                         _ctl_watch = (_watch_mod.PathWatch([(control, _watch_mod.IN_CREATE | _watch_mod.IN_MOVED_TO)])
                                       if args.relaunch_requests and _watch_mod is not None else None)
                         if str(_why).startswith(_park_wait('')):   # it changed in this moment: the next pass looks again
@@ -9078,7 +9129,9 @@ def _generations(S):
     if args.software_display:
         assert app_copy == app and not app.is_symlink()
         native = record['display_provider']['native']
-        assert guest_sha(guest_root(prefix), Path(prefix) / 'bin/DisplayHost', native['bytes'])[0] == native['sha256']
+        assert sha(bootstrap) == native['sha256']   # what ran
+        if (record.get('display_provider') or {}).get('artifact_origin') == 'dev-overlay':
+            assert guest_sha(guest_root(prefix), Path(prefix) / 'bin/DisplayHost', native['bytes'])[0] == native['sha256']
     if args.uis_initialization:
         # Match display.c's finite emitter: ARM_UIS_EVIDENCE_BOUND=1024 initialization
         # rows plus the independent raw audit message.
@@ -9695,11 +9748,10 @@ def main(config=DEFAULT_CONFIG):
         preparation_stage('app-authenticated')
         h = load('frozen_hello', LAB / 'arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.py')
         native = h.native_root(h.LOCK['compiler']['root'], need=args.prebuilt_store is None)   # the lane's folder; <NATIVE_BUILD> to replay
-        h.limits = lambda: LIMITS.copy()
         # canon4.35.3: darlingserver (and only it: the harness Server's argv) starts with a raised soft RLIMIT_NOFILE
         record['darlingserver_nofile'] = ds_nofile = darlingserver_nofile(fl_switch('DARLINGSERVER_NOFILE', ''))
         record['darlingserver_task_fd_cap'] = darlingserver_task_fd_cap(fl_switch('DARLINGSERVER_TASK_FD_CAP', ''), ds_nofile['soft'])
-        guest_server_patch(h, run, ds_nofile['soft'])
+        harness_ready(h, run, LIMITS, ds_nofile['soft'])
         if os.environ.get('FROSTLINE_RUNTIME_TRANSFER'):   # canon4.10 P99: installed box: the closure receipt + manifest (metadata)
             # frostline derive's copy (STATE/derived/runtime-transfer): the manifest uncompressed, so the import-only kit can ship it
             # tokenised; it is checked by the receipt's own sha256 of it, as hello's reader checks the xz's contents
@@ -9760,7 +9812,8 @@ def main(config=DEFAULT_CONFIG):
                                           'prefix': str(mdns_prefix)},
                                 'serve': {'path': str(args.dns_sd_serve), 'sha256': args.dns_sd_serve_sha256},
                                 'host_DNS_changed': False, 'network_qualified': False}
-        prefix, files = h.make_prefix(str(dns_namespace if dns_namespace else run), build, str(app / receipt['executable']))
+        # no program into the prefix: the app is started where it was staged, and a copy of it would lie in memory for the device's whole life
+        prefix, files = h.make_prefix(str(dns_namespace if dns_namespace else run), build, None)
         prefix_id = prefix_identity(prefix)   # SEC-H2: a relaunch checks the prefix is still this directory (_generations)
         if dns_namespace is not None:
             assert Path(prefix) == dns_namespace / 'p', 'app and DNS-SD prefixes differ'
@@ -10822,6 +10875,16 @@ def main(config=DEFAULT_CONFIG):
                 # Exact image copies let genuine bundleForClass resource lookup
                 # use the additive view. Pinned-site authentication stays active.
                 env['DYLD_ROOT_PATH'] = '/Volumes/SystemRoot' + record['resource_view']['dyld_root']
+            if runtime_cache is None and env.get('LINUX_DISPLAY_FB_UIKITCORE'):
+                # The view holds a copy of UIKitCore (resource_view.UIKITCORE_IMAGE_HASHES), and the library cache is built from the view. The
+                # loader takes a library from the cache only for the file it was built from, so for the runtime's own file, the same bytes,
+                # DisplayHost loaded all of UIKitCore beside the cache and wrote its data anew in every device.
+                relative = 'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore'
+                copy = next((c for c in record['resource_view'].get('image_copies') or [] if c['relative'] == relative), None)
+                seen = Path(record['resource_view'].get('dyld_root') or '/nowhere') / relative
+                if copy and copy['sha256'] == framework_inputs['UIKitCore']['sha256'] and seen.is_file():
+                    env['LINUX_DISPLAY_FB_UIKITCORE'] = '/Volumes/SystemRoot' + str(seen)
+                    framework_inputs['UIKitCore']['path'] = str(seen)
         if args.stable_simulator_root:
             # lab 2 L2-LS-0020: one simulator root per view generation. The generation view (L4-0052) is mounted at this launch's
             # prefix; its links are written for any <namespace>/dn-XXXXXXXX/p/runtime-resources, so a second read-only bind of the
@@ -10949,7 +11012,7 @@ def main(config=DEFAULT_CONFIG):
                                                    'files': {f.name: sha(f) for f in acached}}
                     else:
                         threading.Thread(target=lsd_app_store_keep, args=(Path(prefix), lsdb, adir, akey, str(Path(app).resolve())),
-                                         daemon=True).start()
+                                         kwargs={'user': not args.guest_root}, daemon=True).start()
                         record['lsd_app_store'] = {'source': 'save', 'key': akey, 'cache': str(adir)}
         if args.launchd_job and not os.path.lexists(Path(prefix) / 'Volumes'):
             # lab 2 L2-LS-0011: the Darling host escape /Volumes/SystemRoot is virtual, but /Volumes itself is looked up on disk.
@@ -12478,10 +12541,8 @@ def main(config=DEFAULT_CONFIG):
                 files['bin/DisplayHost'] = overlay.copy_to_prefix(executable, destination, overlay_doc['artifacts']['display_host'])
                 applied_overlays['display_host'] = files['bin/DisplayHost']
                 record['display_provider']['artifact_origin'] = 'dev-overlay'
-            else:
-                shutil.copyfile(executable, destination)
-                destination.chmod(0o755)
-                files['bin/DisplayHost'] = sha(destination)
+            # Without an overlay there is no copy in the prefix: what starts is the one below, outside the guest's write roots, and the
+            # prefix lies in memory (3.5 MiB a device that nobody opened but the check at the run's end).
             if display_overlay is not None:
                 record['dev_overlay']['display_host_generation'] = run.name
                 record['dev_overlay']['display_host_sha256'] = files['bin/DisplayHost']
@@ -12502,7 +12563,7 @@ def main(config=DEFAULT_CONFIG):
             else:
                 shutil.copyfile(executable, bootstrap)
             bootstrap.chmod(0o500)
-            raw = [build['artifacts'][h.MLDR]['path'], str(bootstrap or destination), build['artifacts'][h.MLDR]['path'],
+            raw = [build['artifacts'][h.MLDR]['path'], str(bootstrap), build['artifacts'][h.MLDR]['path'],
                    str(app_copy / receipt['executable']), env['__mldr_sockpath'], prefix, *app_arguments]
             # The client and its Linux child inherit this write boundary. Only this new run (and the folders below) accept writes;
             # SEC-H2: of the device's own data only its Indium shader cache (indium_cache_grant), never R/tmp.

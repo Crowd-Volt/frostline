@@ -467,8 +467,8 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
             "name": "idle parking",
             "status": "ok",
             "saw": off
-            or "on: the runner of an idle device that has the device host (--dev, or an app that needs the extra system services) "
-            "parks; frostline status names why one stays (runner_park.stays); variant nopark keeps one in Python",
+            or "on: a device's runner parks 30 s after its app's start, or five minutes after the last relaunch or freeze; "
+            "frostline status names why one stays (runner_park.stays); variant nopark keeps one in Python",
             "fix": off
             and f"ask the box admin: remove {FR.PARK_SETTING} or write on in it; your core takes it at its next start with no device up",
         }

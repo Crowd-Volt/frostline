@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include "entry_patch.h"
 #include "first_copy.h"
+#include "fl_image_name.h"
 #include "stub_slot.h"
 
 static uint32_t fl_numer, fl_denom;
@@ -141,7 +142,7 @@ static int fl_restub(const struct mach_header_64 *mh, intptr_t slide, void *from
 }
 
 static void fl_try(const struct mach_header *mh, intptr_t slide, const char *name) {
-    if (!name || !strstr(name, "/libswift_Concurrency.dylib") || atomic_exchange(&fl_done, 1))
+    if (atomic_exchange(&fl_done, 1))
         return;
     int a = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_set_timer, (void *)fl_set_timer);
     int b = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_after_f, (void *)fl_after_f);
@@ -152,9 +153,9 @@ static void fl_try(const struct mach_header *mh, intptr_t slide, const char *nam
 }
 
 static void fl_image_added(const struct mach_header *mh, intptr_t slide) {
-    Dl_info info;
-    if (!atomic_load(&fl_done) && dladdr(mh, &info))
-        fl_try(mh, slide, info.dli_fname);
+    const char *name = fl_image_install_name(mh);   // an app's own copy carries @rpath/libswift_Concurrency.dylib
+    if (!name || strcmp(fl_image_leaf(name), "libswift_Concurrency.dylib") || atomic_load(&fl_done)) return;
+    fl_try(mh, slide, name);
 }
 
 __attribute__((constructor)) static void frostline_swift_deadline_install(void) {

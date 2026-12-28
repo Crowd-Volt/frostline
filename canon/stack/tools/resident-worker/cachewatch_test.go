@@ -111,6 +111,7 @@ func TestRequestsWakeOnlyWhoAnswersThem(t *testing.T) {
 	}{
 		{"frostline-relaunch-1.req", false, "relaunch"}, {"frostline-relaunch-1.req.tmp", true, ""}, {"frostline-time-scale-1.req", true, "time-page"},
 		{"frostline-time-scale-1.req", false, ""}, {"frostline-time-scale-1.taken", true, ""}, {"frostline-time-scale-1.json", true, ""},
+		{"frostline-wake-relaunch.req", false, "wake"}, {".frostline-wake-relaunch.req.tmp", false, ""}, {"frostline-wake-relaunch", false, ""},
 	} {
 		if got := (&runnerPark{timePage: tc.page}).request(tc.name); got != tc.want {
 			t.Errorf("%s (page %v): %q, want %q", tc.name, tc.page, got, tc.want)

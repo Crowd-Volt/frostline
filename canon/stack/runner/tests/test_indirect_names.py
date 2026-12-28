@@ -17,6 +17,7 @@ SEARCHD = (RUNTIME / 'app-runner/ax_lookup_cache.m').read_text()
 
 # The Mach-O structures the two files use (names and layout: the format's own).
 LOADER = r"""
+#pragma once
 #include <stdint.h>
 struct mach_header { uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags; };
 struct mach_header_64 { uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved; };
@@ -25,7 +26,12 @@ struct segment_command_64 { uint32_t cmd, cmdsize; char segname[16]; uint64_t vm
 struct section_64 { char sectname[16], segname[16]; uint64_t addr, size; uint32_t offset, align, reloff, nreloc, flags, reserved1, reserved2, reserved3; };
 struct symtab_command { uint32_t cmd, cmdsize, symoff, nsyms, stroff, strsize; };
 struct dysymtab_command { uint32_t cmd, cmdsize, before[12], indirectsymoff, nindirectsyms, after[4]; };
-enum { LC_SYMTAB = 2, LC_DYSYMTAB = 11, LC_SEGMENT_64 = 25, SECTION_TYPE = 0xff, S_NON_LAZY_SYMBOL_POINTERS = 6, S_LAZY_SYMBOL_POINTERS = 7 };
+struct dylib_command { uint32_t cmd, cmdsize; struct { union { uint32_t offset; } name; uint32_t rest[3]; } dylib; };
+#define MH_MAGIC_64 0xfeedfacfu
+#define LC_LOAD_WEAK_DYLIB 0x80000018u
+#define LC_REEXPORT_DYLIB 0x8000001fu
+#define LC_LOAD_UPWARD_DYLIB 0x80000023u
+enum { LC_SYMTAB = 2, LC_DYSYMTAB = 11, LC_LOAD_DYLIB = 12, LC_ID_DYLIB = 13, LC_SEGMENT_64 = 25, SECTION_TYPE = 0xff, S_NON_LAZY_SYMBOL_POINTERS = 6, S_LAZY_SYMBOL_POINTERS = 7 };
 #define INDIRECT_SYMBOL_LOCAL 0x80000000u
 #define INDIRECT_SYMBOL_ABS 0x40000000u
 #define SEG_LINKEDIT "__LINKEDIT"
@@ -44,6 +50,7 @@ PROGRAM = r"""
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include "fl_image_name.h"
 #include "indirect_names.h"
 static void fl_glTexImage2D(void) {}
 static void fl_glTexSubImage2D(void) {}
@@ -55,6 +62,10 @@ static atomic_int g_rebound;
 static const char strings[] = "\0_glTexImage2D\0_malloc\0_glDeleteTextures\0_g";   /* the last one has no end */
 enum { TEXIMAGE = 1, MALLOC = 15, DELETE = 23, SHORT = 41, NO_NAME = 0, OUTSIDE = 44 };
 static const uint32_t offsets[] = {TEXIMAGE, MALLOC, DELETE, NO_NAME, OUTSIDE, SHORT};
+static uint32_t library(char *p, uint32_t kind, const char *name) {
+    struct dylib_command *d = (void *)p; d->cmd = kind; d->cmdsize = (uint32_t)(sizeof *d + strlen(name) + 8) / 8 * 8; d->dylib.name.offset = sizeof *d;
+    strcpy(p + sizeof *d, name); return d->cmdsize;
+}
 int main(int c, char **v) {
     _Static_assert(sizeof strings == OUTSIDE, "the string table ends with its zero cut off below");
     char last = v[2][0]; uint32_t entries = (uint32_t)atoi(v[3]), start = (uint32_t)atoi(v[4]), slots = (uint32_t)atoi(v[5]);
@@ -69,7 +80,14 @@ int main(int c, char **v) {
     linkedit->vmaddr = 4096; linkedit->fileoff = 4096; p += linkedit->cmdsize;
     struct symtab_command *st = (void *)p; *st = (struct symtab_command){LC_SYMTAB, sizeof *st, (uint32_t)at[1], sizeof offsets / 4, (uint32_t)at[2], sizeof strings - 1}; p += sizeof *st;
     struct dysymtab_command *dst = (void *)p; dst->cmd = LC_DYSYMTAB; dst->cmdsize = sizeof *dst; dst->indirectsymoff = (uint32_t)at[0]; dst->nindirectsyms = entries;
-    mh->ncmds = v[1][0] == 'w' ? 4 : 3;      /* whole, or without its last table */
+    mh->magic = MH_MAGIC_64; mh->ncmds = v[1][0] == 'c' ? 3 : 4;      /* 'cut' is without its last table */
+    p += sizeof *dst;
+    if (v[1][0] == 'i' || v[1][0] == 'a') {   /* a library of iOS or of an app; after the comma what it links */
+        p += library(p, LC_ID_DYLIB, v[1][0] == 'i' ? "/System/Library/Frameworks/One.framework/One" : "@rpath/One.framework/One");
+        p += library(p, v[1][3] == 'w' ? LC_LOAD_WEAK_DYLIB : LC_LOAD_DYLIB, v[1][3] == '-' ? "/usr/lib/libSystem.B.dylib" : "/System/Library/Frameworks/OpenGLES.framework/OpenGLES");
+        mh->ncmds += 2;
+    }
+    mh->sizeofcmds = (uint32_t)(p - (char *)(mh + 1));
     for (uint32_t i = 0; i < entries; i++) ((uint32_t *)(memory + at[0]))[i] = (uint32_t)strtoul(v[6 + i], 0, 0);
     for (size_t i = 0; i < sizeof offsets / 4; i++) ((struct nlist_64 *)(memory + at[1]))[i].n_un.n_strx = offsets[i];
     memcpy(memory + at[2], strings, sizeof strings - 1);
@@ -95,6 +113,10 @@ CASES = [
     ('a section that starts past the entries', 'whole', 'entries', [IMAGE], 9, 2, '..'),
     ('no entries', 'whole', 'entries', [], 0, 2, '..'),
     ('no table of entries', 'cut', 'entries', [IMAGE], 0, 1, '.'),
+    ('a library of iOS that links OpenGLES', 'io,gl', 'entries', [IMAGE, MALLOC, DELETE], 0, 3, 'ImD'),
+    ('a library of iOS that links it weakly', 'io,weak', 'entries', [IMAGE, MALLOC, DELETE], 0, 3, 'ImD'),
+    ('a library of iOS without it is not looked through', 'io,-', 'entries', [IMAGE, MALLOC, DELETE], 0, 3, '.m.'),
+    ('a library of an app without it', 'ap,-', 'entries', [IMAGE, MALLOC, DELETE], 0, 3, 'ImD'),
 ]
 # Each check of the header, and what the header is without it.
 CHECKS = [
@@ -134,7 +156,7 @@ class IndirectNames(unittest.TestCase):
         folder.mkdir()
         (folder / 'indirect_names.h').write_text(header)
         flags = ['-g', '-Wall', '-Wextra', '-Werror', '-Wno-pointer-arith', '-fsanitize=address,undefined', '-fno-sanitize-recover']
-        subprocess.run([self.cc, *flags, '-I', folder, '-I', self.dir, self.dir / 'names.c', '-o', folder / 'names'], check=True)
+        subprocess.run([self.cc, *flags, '-I', folder, '-I', self.dir, '-I', HEADER.parent, self.dir / 'names.c', '-o', folder / 'names'], check=True)
         return folder / 'names'
 
     def run_case(self, program: Path, case: tuple) -> tuple[int, str, str]:

@@ -323,17 +323,17 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
 
 - **The device runtime stays Python:** the runner that starts and keeps each device, setup, the shared caches and the
   namespace service. It uses close to no CPU between calls. No date: it moves only if it ever costs speed or density.
-- **An idle device's runner parks when the device has the device host.** That is so with `--dev`, and for an app that needs the
-  extra system services. Once nobody has started, relaunched or frozen its app for five minutes, the runner hands over in
-  place (same process) to a small Go worker, and comes back to Python for the next relaunch, the next `frame freeze`, a change in
+- **An idle device's runner parks.** Half a minute after the start of an app that nobody has relaunched or frozen, and five minutes
+  after the last relaunch or freeze of one that somebody works on, the runner hands over
+  in place (same process) to a small Go worker, and comes back to Python for the next relaunch, the next `frame freeze`, a change in
   the data it keeps for the device's next launch (the map caches and the certificate checks of `trustd`), one check of the
-  shared runtime, or the end. Coming back takes 0.3 s; `look`, `tap` and the other calls do not need it. That check is due an
-  hour after the last one, once in a device's life: the parked devices of a box then come back at about the same time, take their
-  memory back while it runs, and park again. If it finds the runtime changed in place, it ends the device, parked or not. A device
-  without the device host keeps its runner, with about 54 MiB of private memory (measured on 12 idle devices).
+  shared runtime, or the end of the app. Coming back takes 0.3 s; `look`, `tap` and the other calls do not need it. That check is
+  due an hour after the last one, once in a device's life: the parked devices of a box then come back at about the same time, take
+  their memory back while it runs, and park again. If it finds the runtime changed in place, it ends the device, parked or not.
 
-  `frostline status` names every reason why a runner stays (`runner_park.stays`); one that starts with `busy:` goes away by itself. A runner also never parks for a `frostline test xctest`
-  run, a device started with `--variant norelaunch` or `nodevice` or with launch secrets, or a dev overlay. Two switches turn
+  `frostline status` names every reason why a runner stays (`runner_park.stays`); one that starts with `busy:` goes away by itself.
+  A runner also never parks for a `frostline test xctest`
+  run, a device started with `--variant norelaunch` or with launch secrets, or a dev overlay. Two switches turn
   parking off: `--variant nopark` for one device (Code Mode: `d.up(app, {park: false})`;
   relaunch requests stay on; the app's saved launch settings still replay beside it, and it is never saved with them;
   turning parking off for one run also means a cold start: that run does not take a warm standby), and `off` in the box

@@ -10,4 +10,5 @@ output=$(realpath -m -- "$1")
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.25.14}" GOOS="${GOOS:-linux}" GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 GOFLAGS=
 if [[ "$GOARCH" == arm64 ]]; then export GOARM64="${GOARM64:-v8.0}"; fi
-go build -mod=vendor -buildvcs=false -trimpath -ldflags='-s -w -buildid=' -o "$output" .
+entry=; if [[ "$GOARCH" == arm64 ]]; then entry=' -E main.restEntry'; fi   # rest.go: a wait begins before the runtime
+go build -mod=vendor -buildvcs=false -trimpath -ldflags="-s -w -buildid=$entry" -o "$output" .

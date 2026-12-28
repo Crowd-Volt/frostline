@@ -432,7 +432,7 @@ class ServerLog(GuestTree):
                     runner, "_resident_module_any", lambda: resident
                 ):
                     done, srv = finishes(
-                        lambda: runner._adopt_kept_server(h, kept, self.run_dir)
+                        lambda: runner._adopt_server(h, kept, self.run_dir)
                     )
                 self.assertTrue(done)
                 with srv.log as f:
@@ -673,7 +673,8 @@ class ServerPatch(GuestTree):
 
     def test_main_and_a_resumed_runner_both_patch(self) -> None:
         src = function_source("main")
-        self.assertIn("guest_server_patch(h, run, ", src)
+        self.assertIn("harness_ready(h, run, ", src)
+        self.assertIn("guest_server_patch(h, run, ", function_source("harness_ready"))
         self.assertNotIn("h.Server.__enter__ =", src)
         h = self.harness()
         seen = []

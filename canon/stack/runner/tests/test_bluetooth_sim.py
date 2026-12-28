@@ -62,6 +62,18 @@ class Gate(unittest.TestCase):
         self.assertLess(refuse, main.index('flbt_create_mach_service(SERVICE'))
 
 
+    def test_a_request_wakes_the_job_and_the_timer_rests(self):
+        """Without an app's manager only requests change anything: the folder wakes the job, and the timer looks every 2 s, not every 250 ms (the core waits 3 s)"""
+        pace, main = body(self.src, 'pace'), body(self.src, 'main')
+        self.assertIn('!folder || countClients(^BOOL(Client *c) { return c.ready && !c.apple; }) > 0', pace)   # no watch: as often as before
+        self.assertIn('often ? 250 * NSEC_PER_MSEC : 2 * NSEC_PER_SEC', pace)
+        self.assertRegex(main, r'open\("/frames", O_RDONLY \| O_DIRECTORY \| O_NOFOLLOW \| O_CLOEXEC\)')
+        self.assertRegex(main, r'dispatch_source_create\(DISPATCH_SOURCE_TYPE_VNODE, \(uintptr_t\)frames, DISPATCH_VNODE_WRITE, q\)')
+        self.assertEqual(main.count('_set_event_handler(folder, look)') + main.count('_set_event_handler(timer, look)'), 2)
+        self.assertEqual(len(re.findall(r'\bpace\(\);', self.src)), 3)   # at the start, at each look, and once an app has said who it is
+        self.assertEqual(self.src.count('dispatch_source_set_timer(timer,'), 1)
+
+
 class Reach(unittest.TestCase):
     src = SHIM.read_text()
     code = re.sub(r'//[^\n]*', '', src)
@@ -72,7 +84,7 @@ class Reach(unittest.TestCase):
         for name in ('dataWithContentsOf', 'contentsOfFile', 'NSTask', 'NSFileManager'):
             self.assertNotIn(name, self.code, name)
         opens = re.findall(r'\bopen\(([^,]*),\s*([^,)]*)', self.src)
-        self.assertEqual(sorted(path for path, _ in opens), ['STATUS_PATH ".new"', 'f->path'])
+        self.assertEqual(sorted(path for path, _ in opens), ['"/frames"', 'STATUS_PATH ".new"', 'f->path'])   # the folder to be woken by it only
         for _, flags in opens:
             self.assertIn('O_NOFOLLOW', flags)
         for name in ('RADIO_PATH', 'NOTIFY_PATH', 'STATUS_PATH'):

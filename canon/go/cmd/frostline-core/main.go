@@ -423,6 +423,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 			Exit:     hostfacts.WaitExit,
 		},
 		Runtime: runtime,
+		Wake:    hostfacts.WakeRunner(state, uid, bridge.owners),
 		Slots:   slots.New(""),
 		Boost:   boost,
 		Tests:   lv.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},

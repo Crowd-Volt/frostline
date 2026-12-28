@@ -139,6 +139,8 @@ HOOKS = [
     ('linux-ui-observer/vmc_qos_guard.m', 'static void added(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-ui-observer/rb_shadow_guard.m', 'static void rbg_add_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-ui-observer/share_sheet.m', 'static void frostline_ss_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
+    ('linux-ui-observer/swift_deadline.m', 'static void fl_image_added(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
+    ('linux-ui-observer/extension_registry.m', 'static void frostline_ext_image(const struct mach_header *mh, intptr_t slide) {', '"fl_image_name.h"'),
     ('linux-uikit-mark/uikit_mark.c', 'static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) {', '"../linux-ui-observer/fl_image_name.h"'),
 ]
 
@@ -182,17 +184,20 @@ class Wiring(unittest.TestCase):
                     self.assertIn('_dyld_register_func_for_add_image(%s)' % hook, src)
 
     def test_the_names_are_the_ones_that_the_libraries_carry(self) -> None:
-        """The three that patch one library of Apple's look for its own name now. With another one the hook waits for ever and says nothing.
-        READ in the libraries of iOS 26.5: each carries its path in the runtime, GLEngine too, which is a library in a .bundle folder."""
-        for rel, name in (
-            ('gl_clip_edge.m', '!strstr(name, "/OpenGLES.framework/GLEngine.bundle/GLEngine")'),
-            ('iosurface_oneway.m', 'strcmp(name, "/System/Library/Frameworks/IOSurface.framework/IOSurface")'),
-            ('vmc_qos_guard.m', 'strcmp(name, "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox")'),
+        """The five that wait for one library look for its own name now. With another one the hook waits for ever and says nothing.
+        READ in the libraries of iOS 26.5: each carries its path in the runtime, GLEngine too, which is a library in a .bundle folder.
+        ExtensionFoundation lies in two folders and carries the public one in both. An app's own copy of libswift_Concurrency carries @rpath."""
+        for rel, hook, name in (
+            ('gl_clip_edge.m', 'added', '!strstr(name, "/OpenGLES.framework/GLEngine.bundle/GLEngine")'),
+            ('iosurface_oneway.m', 'added', 'strcmp(name, "/System/Library/Frameworks/IOSurface.framework/IOSurface")'),
+            ('vmc_qos_guard.m', 'added', 'strcmp(name, "/System/Library/Frameworks/MediaToolbox.framework/MediaToolbox")'),
+            ('extension_registry.m', 'frostline_ext_image', 'strcmp(name, "/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation")'),
+            ('swift_deadline.m', 'fl_image_added', 'strcmp(fl_image_leaf(name), "libswift_Concurrency.dylib") || atomic_load(&fl_done)'),
         ):
             with self.subTest(rel):
                 src = (RUNTIME / 'linux-ui-observer' / rel).read_text()
-                body = src[src.index('static void added('):]
-                self.assertIn('if (!name || %s) return;' % name, body[:body.index('\n}\n')])
+                body = src[src.index(f'static void {hook}('):]
+                self.assertIn(f'if (!name || {name}) return;', body[:body.index('\n}\n')])
 
     def test_the_log_hook_compares_a_pointer_with_the_range_of_all_eight_first(self) -> None:
         """A loop over eight names for each pointer of 1,100 libraries was part of 35 ms of a start. The range has to come from every one of the eight,

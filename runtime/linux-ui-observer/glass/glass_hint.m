@@ -74,18 +74,42 @@ static NSPointerArray *gh_platters;    /* weak _UITabBarPlatterView */
 static NSPointerArray *gh_lenses;      /* weak _UILiquidLensView */
 static NSPointerArray *gh_tabbars;     /* phase I: weak UIKit._UITabBarPlatterView (Swift name), for the glyph watcher only */
 
+/* What a scan asks of a class, found once: a scan asked every view and layer for its class's name as a new string, four and more times,
+ * and that was half of what a resting app cost the machine (MEASURED: twelve resting devices, 45 of 100 samples of the app). The
+ * names are the same as before; a class keeps its name for as long as it lives. Main thread only, like the scans. */
+enum { GH_IS_BACKDROP = 1, GH_KIND_BACKDROP = 2, GH_SAYS_BACKDROP = 4, GH_IS_PLATTER = 8, GH_IS_TABBAR = 16, GH_IS_LENS = 32 };
+static unsigned gh_class_bits(Class c) {
+    NSString *n = NSStringFromClass(c);
+    Class backdrop = NSClassFromString(@"CABackdropLayer");
+    return ([n isEqualToString:@"CABackdropLayer"] ? GH_IS_BACKDROP : 0) | (backdrop && [c isSubclassOfClass:backdrop] ? GH_KIND_BACKDROP : 0) |
+           ([n containsString:@"Backdrop"] ? GH_SAYS_BACKDROP : 0) | ([n isEqualToString:@"_UITabBarPlatterView"] ? GH_IS_PLATTER : 0) |
+           ([n hasSuffix:@"._UITabBarPlatterView"] ? GH_IS_TABBAR : 0) | ([n isEqualToString:@"_UILiquidLensView"] ? GH_IS_LENS : 0);
+}
+static unsigned gh_class(Class c) {
+    static struct { const void *c; unsigned bits; } seen[512];   /* an app shows a few dozen classes; one that finds no room is asked anew */
+    if (!c) return 0;
+    const void *key = (__bridge const void *)c;
+    size_t at = (size_t)(((uint64_t)(uintptr_t)key >> 3) * 0x9E3779B97F4A7C15ull >> 55);
+    for (size_t i = 0; i < 8; i++) {
+        size_t k = (at + i) % (sizeof(seen) / sizeof(seen[0]));
+        if (seen[k].c == key) return seen[k].bits;
+        if (!seen[k].c) { seen[k].bits = gh_class_bits(c); seen[k].c = key; return seen[k].bits; }
+    }
+    return gh_class_bits(c);
+}
+
 static void gh_walk(UIView *v, int depth, int *budget) {
     if (!v || depth > 80 || --*budget < 0 || v.hidden) return;
-    NSString *cn = NSStringFromClass([v class]);
+    unsigned is = gh_class([v class]);
     if ([v isKindOfClass:[UIVisualEffectView class]]) {
         id effect = ((UIVisualEffectView *)v).effect;
         if (effect && [NSStringFromClass([effect class]) isEqualToString:@"UIGlassEffect"]) { [gh_glassviews addPointer:(__bridge void *)v]; return; }
     }
-    if ([cn isEqualToString:@"_UITabBarPlatterView"]) [gh_platters addPointer:(__bridge void *)v];
+    if (is & GH_IS_PLATTER) [gh_platters addPointer:(__bridge void *)v];
     /* phase I (MEASURED l2i-c2): the class is Swift's UIKit._UITabBarPlatterView, so the exact match above never fires and
      * no view-level platter group is written (unchanged here: the tab bar uses the backdrop-scan group) */
-    if ([cn hasSuffix:@"._UITabBarPlatterView"] && gh_tabbars.count < 8) [gh_tabbars addPointer:(__bridge void *)v];
-    if ([cn isEqualToString:@"_UILiquidLensView"]) { [gh_lenses addPointer:(__bridge void *)v]; return; }
+    if ((is & GH_IS_TABBAR) && gh_tabbars.count < 8) [gh_tabbars addPointer:(__bridge void *)v];
+    if (is & GH_IS_LENS) { [gh_lenses addPointer:(__bridge void *)v]; return; }
     for (UIView *s in v.subviews) gh_walk(s, depth + 1, budget);
 }
 
@@ -108,7 +132,7 @@ static double gh_radius(UIView *v, CGRect r) {
 }
 
 static BOOL gh_is_glass_backdrop(CALayer *l) {
-    if (![NSStringFromClass([l class]) isEqualToString:@"CABackdropLayer"]) return NO;
+    if (!(gh_class([l class]) & GH_IS_BACKDROP)) return NO;
     for (id f in l.filters) {
         @try { if ([[f valueForKey:@"type"] isEqual:@"glassBackground"]) return YES; } @catch (NSException *x) { (void)x; }
     }
@@ -116,7 +140,7 @@ static BOOL gh_is_glass_backdrop(CALayer *l) {
 }
 
 static double gh_vblur_radius(CALayer *l) {
-    if (![NSStringFromClass([l class]) containsString:@"Backdrop"]) return -1;
+    if (!(gh_class([l class]) & GH_SAYS_BACKDROP)) return -1;
     for (id f in l.filters) {
         @try { if ([[f valueForKey:@"type"] isEqual:@"variableBlur"]) return [[f valueForKey:@"inputRadius"] doubleValue]; } @catch (NSException *x) { (void)x; }
     }
@@ -165,10 +189,11 @@ static void gh_hidden_cf(CALayer *l) {
 static void gh_scan(CALayer *l, int depth, int *budget) {
     if (!l || depth > 60 || --*budget < 0) return;
     gh_hidden_cf(l);   /* lab 2 C90 */
+    unsigned is = gh_class([l class]);
     /* phase D (MEASURED g48 vs g50): the selected-tab pill is _UITabSelectionView's own CABackdropLayer (gaussianBlur 2
      * + colorMatrix, groupName "<UITabSelectionView: ...>"); at its default scale CA's SW blur upsamples it into a
      * blocky smear, at scale 1 it is a clean pill. Lift it like the glass. */
-    if ([NSStringFromClass([l class]) isEqualToString:@"CABackdropLayer"]) {
+    if (is & GH_IS_BACKDROP) {
         NSString *gn = nil; @try { gn = [[l valueForKey:@"groupName"] description]; } @catch (NSException *x) { (void)x; }
         if (gn && [gn containsString:@"UITabSelectionView"]) {
             double sc = 0; @try { sc = [[l valueForKey:@"scale"] doubleValue]; } @catch (NSException *x) { (void)x; }
@@ -178,7 +203,7 @@ static void gh_scan(CALayer *l, int depth, int *budget) {
     /* lab 2 glass phase K: the same for every blurred backdrop whose capture surface would be under 16 px on its short side
      * (MEASURED, parity probe: the sheet grabber is a 34.6x14.4 pt UICABackdropLayer [colorMatrix, gaussianBlur 30] at scale
      * 0.25, a 9x4 px surface that CA's SW path draws opaque black in light and dark; the sim draws grey 149/118). */
-    if ([l isKindOfClass:NSClassFromString(@"CABackdropLayer")] && !gh_is_glass_backdrop(l)) {
+    if ((is & GH_KIND_BACKDROP) && !gh_is_glass_backdrop(l)) {
         double sc = 0; @try { sc = [[l valueForKey:@"scale"] doubleValue]; } @catch (NSException *x) { (void)x; }
         CGFloat shortSide = MIN(l.bounds.size.width, l.bounds.size.height);
         if (sc > 0 && sc < 0.999 && shortSide > 0 && shortSide * sc < 16) {
@@ -1371,17 +1396,23 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
  *  - any main run loop pass that is not a rest tick's own (a touch, a timer, a network callback, a scene or trait change,
  *    a CA animation's start) makes the tick active at once: its next run is 100 ms later. This only shortens the reaction
  *    (review M3: a pass can be shared with the rest tick, or run in a mode the observer misses); the rest check above is the
- *    guarantee, at most GH_REST_NS later.
+ *    guarantee, at most GH_REST_NS later;
+ *  - once a rest has lasted GH_REST_CALM_S with no pass but its own, the check runs every GH_REST_LONG_NS: the check was 85 of
+ *    100 parts of what a resting app costs (MEASURED: twelve resting devices), and only a change that no pass of the main run loop
+ *    goes with can wait for it. Any pass ends the rest as before, and the next one begins with a check a second.
  * The on-demand trigger files (probe, image and gradient diagnostics) are looked at on every rescan tick and every rest tick
- * (at least once a second) instead of every tick. FROSTLINE_GLASS_HINT_QUIET=0 (app env, or the FROSTLINE_CHILD_ENV_ form; the
+ * (at least every GH_REST_LONG_NS) instead of every tick. FROSTLINE_GLASS_HINT_QUIET=0 (app env, or the FROSTLINE_CHILD_ENV_ form; the
  * runner forwards it) keeps the fixed 100 ms tick and its per-tick trigger checks. */
 #define GH_FAST_NS (NSEC_PER_SEC / 10)
 #define GH_REST_NS NSEC_PER_SEC
+#define GH_REST_CALM_S 5
+#define GH_REST_LONG_NS (4 * NSEC_PER_SEC)
 #define GH_IDLE_TICKS 2
 #define GH_REST_REFRESH 5
 static dispatch_source_t gh_timer;
 static int gh_quiet = 1, gh_resting;
 static unsigned gh_idle;
+static unsigned gh_rest_s;   /* seconds of this rest until it is a long one, GH_REST_CALM_S from then on */
 static unsigned long gh_passes, gh_rest_pass;   /* main run loop passes (before waiting); the rest tick's own */
 static unsigned long gh_rests, gh_wakes_up;
 /* #1224 merge with the rest guard: in a frame-step take the timer runs on the take grid (gh_timer_fired); the rest guard neither
@@ -1394,8 +1425,12 @@ static void gh_set_fast(uint64_t first_ns) {
 }
 static void gh_set_rest(void) {   /* called from a tick: the pass that ends after it is the tick's own */
     if (gh_on_grid) { gh_idle = 0; return; }   /* no rest in a take */
-    gh_resting = 1; gh_idle = 0; gh_rests++; gh_rest_pass = gh_passes + 1;
+    gh_resting = 1; gh_idle = 0; gh_rest_s = 0; gh_rests++; gh_rest_pass = gh_passes + 1;
     dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)GH_REST_NS), GH_REST_NS, GH_REST_NS / 10);
+}
+static void gh_rest_on(void) {   /* a rest tick found nothing: the rest goes on, and after a while with fewer ticks */
+    if (gh_on_grid || gh_rest_s >= GH_REST_CALM_S || ++gh_rest_s < GH_REST_CALM_S) return;
+    dispatch_source_set_timer(gh_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)GH_REST_LONG_NS), GH_REST_LONG_NS, GH_REST_NS / 10);
 }
 /* main run loop, before it sleeps: one pass done. A pass that did not run a rest tick wakes the tick. */
 static void gh_pass(CFRunLoopObserverRef o, CFRunLoopActivity act, void *info) {
@@ -1511,8 +1546,8 @@ static void gh_tick(void) {
     if (!gh_quiet) { gh_tick_work(NO, NO, YES); return; }
     if (gh_resting) {
         gh_rest_pass = gh_passes + 1;   /* this pass is the rest tick's own */
-        int why = gh_rest_check(++rest_ticks % GH_REST_REFRESH == 0);
-        if (why) { gh_set_fast(GH_FAST_NS); gh_tick_work(YES, NO, NO); }
+        int why = gh_rest_check(++rest_ticks % GH_REST_REFRESH == 0 || gh_rest_s >= GH_REST_CALM_S);
+        if (why) { gh_set_fast(GH_FAST_NS); gh_tick_work(YES, NO, NO); } else gh_rest_on();
         if (rest_ticks % 60 == 0) gh_tick_log("resting", rest_ticks);
         return;
     }

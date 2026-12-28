@@ -159,6 +159,30 @@ class OwnCacheLaunch(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'differs from the pinned UIS input'):
                 self.frameworks(t, None, lambda p: '0' * 64)
 
+    def test_the_display_host_opens_the_uikitcore_that_the_library_cache_was_built_from(self):
+        """the view's copy of the same bytes: the loader finds it in the cache, and does not load the runtime's own file beside it"""
+        relative = 'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore'
+        node = statement("runtime_cache is None and env.get('LINUX_DISPLAY_FB_UIKITCORE')")
+        before = '/Volumes/SystemRoot/runtime/' + relative
+        with tempfile.TemporaryDirectory() as t:
+            copy = Path(t) / relative
+            copy.parent.mkdir(parents=True)
+            copy.write_bytes(b'x')
+
+            def named(view, cache=None, env=None):
+                inputs = {'UIKitCore': {'path': '/runtime/' + relative, 'sha256': 'f5', 'bytes': 1}}
+                ctx = {'env': {'LINUX_DISPLAY_FB_UIKITCORE': before} if env is None else env, 'runtime_cache': cache, 'framework_inputs': inputs,
+                       'record': {'resource_view': view}, 'Path': Path}
+                execute(node, ctx)
+                return ctx['env'].get('LINUX_DISPLAY_FB_UIKITCORE'), inputs['UIKitCore']
+            same = {'dyld_root': t, 'image_copies': [{'relative': 'other', 'sha256': 'f5'}, {'relative': relative, 'sha256': 'f5'}]}
+            self.assertEqual(named(same), ('/Volumes/SystemRoot' + str(copy), {'path': str(copy), 'sha256': 'f5', 'bytes': 1}))
+            kept = (before, {'path': '/runtime/' + relative, 'sha256': 'f5', 'bytes': 1})
+            for view in ({'view_root': t}, dict(same, image_copies=[{'relative': relative, 'sha256': '00'}]), dict(same, dyld_root='/nowhere'), dict(same, dyld_root=None)):
+                self.assertEqual(named(view), kept)   # no copy, other bytes, or no file: the runtime's own, as before
+            self.assertEqual(named(same, cache=ROW), kept)   # a runtime that brings its cache is asked by the install name
+            self.assertIsNone(named(same, env={})[0])
+
     def test_a_cached_runtimes_frameworks_are_named_and_known_by_uuid(self):
         cache = synthetic.own_cache.admit(self.layer / 'RuntimeRoot', ROW)
         inputs, env = self.frameworks('/nowhere', cache)
