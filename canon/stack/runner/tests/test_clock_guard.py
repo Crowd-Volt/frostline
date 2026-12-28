@@ -161,6 +161,11 @@ class Wiring(unittest.TestCase):
         self.assertRegex(self.chain, r'if \(strong->_closed \|\| strong->_laterEnded \|\| epoch!=strong->_laterEpoch\) \{ \[strong pacingQuietRetire\]; return; \}')
         self.assertRegex(self.chain, r'CV_LATER_SAMPLES_EXHAUSTED\(i\)\) \{\s+\[self setSamplingThrottled:NO\];\s+\[self pacingQuietRetire\];\s+return;')
 
+    def test_a_scene_is_looked_after_from_its_first_tick_until_it_is_closed(self):
+        self.assertIn('[CVHostKickScenes addObject:self];', self.chain)
+        # a scene that is closed while its tick is lost would be held for as long as anybody keeps it, beside the one that took its place
+        self.assertRegex(self.text, r'_closed=YES; _phase=@"invalidated";\n        \[self setSamplingThrottled:NO\];\n        \[self pacingQuietRetire\];')
+
     def test_the_thread_that_looks_hangs_on_no_dispatch_timer(self):
         run = function(self.text, 'static void *CVFramesWatchRun(')
         self.assertRegex(run, r'int woken=fl_dir_watch_wait\(&cvFramesWatch,CV_FRAMES_WATCH_FAST_MS,cg_wait\(next,CV_FRAMES_WATCH_RECHECK_MS,checked,hostNowNS\(\)\),CVFramesWatchMatch,NULL\);\n'
@@ -189,7 +194,9 @@ class Wiring(unittest.TestCase):
         again = function(self.text, '- (void)chainAgainSoon {')
         self.assertIn('[queue performAfter:0 withBlock:', again)
         after = function(self.text, '- (void)chainAgainAfter:(uint64_t)ran {')
-        self.assertIn('atomic_load(&_clock.ran)!=ran) return;', after)   # the old tick came meanwhile: no second chain beside it
+        # no second chain beside one that runs, no new one for a scene that is closed or over, and none when the old tick came meanwhile
+        self.assertIn('if (!_chainLinked || _closed || _laterEnded || _chainEpoch!=_laterEpoch || atomic_load(&_clock.ran)!=ran) return;', after)
+        self.assertRegex(self.chain, r'gen=\+\+_chainGen; _chainNext=i; _chainEpoch=epoch; _chainLinked=YES; \}\n    __weak', 'a link that is not noted is never hung up anew')
         self.assertIn('_chainGen++;', after)
         self.assertIn('atOnce:YES];', after)
         self.assertIn('if (atOnce) due=0;', self.chain)
@@ -197,6 +204,9 @@ class Wiring(unittest.TestCase):
     def test_the_host_says_when_its_display_is_held_and_takes_it_back(self):
         look = function(self.text, 'static int CVClockLook(')
         self.assertRegex(look, r'if \(held\) CVWriteFramesStatus\([^;]*CV_CLOCK_FILE[^;]*\); else unlink\(CV_CLOCK_FILE\);')
+        # written once and taken away once: with the word lost the page would stay, and a phone that draws again would be called stalled for good
+        self.assertRegex(look, r'        if \(held!=said\) \{\n            said=held; char line')
+        self.assertRegex(look, r'\n        \}\n        cvClockAskedNS=0;\n        if \(held!=said\)', 'an ask is handed to each scene once: noted anew at each look, it would never be let go')
         self.assertIn('unlink(CV_CLOCK_FILE);', function(self.text, 'static void CVFramesWatchStart(void) {'))
         self.assertEqual(re.findall(r'#define CV_CLOCK_FILE "([^"]+)"', self.text), ['/frames/display-held'])
         self.assertIn('frostline-clock stood n=%u for_ms=%llu went on after=%s', self.look)
