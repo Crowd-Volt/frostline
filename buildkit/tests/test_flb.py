@@ -195,6 +195,11 @@ class WhatABuildSays(unittest.TestCase):
         one = flb.listen.Listener()
         return [said for said in (one.hear(line if isinstance(line, str) else json.dumps(line)) for line in lines) if said]
 
+    def test_the_key_of_a_string_catalog_stays_with_what_is_said_of_it(self):
+        place = {'path': '/a/Words.xcstrings', 'identifier': 'en:%lld left|==|substitutions.parts'}     # the engine takes it out of a warning, and leaves it in an error
+        self.assertEqual(self.heard({'kind': 'warning', 'location': place, 'message': 'Never referenced'}, {'kind': 'error', 'location': {'path': '/a/Words.xcstrings'}, 'message': 'Bad (ko: a|==|device.other)'}),
+                         [(False, '/a/Words.xcstrings: warning: Never referenced (en: %lld left, substitutions.parts)'), (True, '/a/Words.xcstrings: error: Bad (ko: a, device.other)')])
+
     def test_plain_lines(self):
         self.assertEqual(self.heard('Compiling a.swift\n', '/a.swift:3:1: error: cannot find x in scope\n', '/a.swift:4:1: warning: unused\n', 'error: build failed\n',
                                     "warning: '--build-system native' has been deprecated and will be removed\n"),
