@@ -1029,7 +1029,7 @@ struct plan_fingers {
     struct cv_finger at[CV_MAX_FINGERS];
 };
 static struct {
-    int on, cancel;
+    int on, cancel, error;   /* ERROR: what the last one ended with */
     struct injector to; audit_token_t audit; uint64_t generation; uint32_t context, head; double initial_seconds;
     struct plan_fingers fingers;
 } owed_lift;
@@ -1059,7 +1059,7 @@ static int lift_owed(void) {
     int error = event ? cv_iohid_transport_publish(owed_lift.to.transport, event, &owed_lift.audit, owed_lift.generation, &result) : ESTALE;
     if (event) CFRelease(event);
     if (error == EAGAIN && result.ring_result == CV_IOHID_RING_OVERRUN) { owed_lift.head = result.head; return EAGAIN; }
-    owed_lift.on = 0;   /* lifted; or the app it was owed to is gone, and its finger with it */
+    owed_lift.error = error; owed_lift.on = 0;   /* lifted; or the app it was owed to is gone, and its finger with it */
     record(&owed_lift.to, "{\"event\":\"frostline-owed-lift\",\"fingers\":%u,\"cancelled\":%d,\"errno\":%d}", n, owed_lift.cancel, error);
     return 0;
 }
@@ -1083,7 +1083,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"finger-down\"}", plan_index);
         return PLAN_FINGER_DOWN;
     }
-    if (owed_lift.on && lifts && !(plan_anchor(plan, &px, &py, &keys_only) && !keys_only)) owed_lift.on = 0;   /* this plan is the lift, sent again */
+    /* This plan is the lift, sent again: the owed one goes to where the finger is, also when that is not the app or its lease is being renewed. */
+    int again = owed_lift.on && lifts && !(plan_anchor(plan, &px, &py, &keys_only) && !keys_only);
     for (int waited = 0; lift_owed(); ++waited) {
         if (waited >= PLAN_STILL_MS) {
             record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"owed-lift\"}", plan_index);
@@ -1091,6 +1092,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
         }
         usleep(1000);
     }
+    if (again) return owed_lift.error;
     if (router) {
         double ax, ay; int key_only;
         struct cv_iohid_route route = {0};

@@ -42,7 +42,7 @@ typedef int (*cv_iohid_router)(double, double, int, uint32_t, struct cv_iohid_ro
 
 struct got { struct event e; uint64_t at; };
 static uint64_t now_ticks, stop_at, full_for, go_on_at, tick_every;   /* 24 MHz; the app reads each millisecond unless it stands */
-static int gone, publishes, asked_ms, got_n, hold_clock;
+static int gone, publishes, asked_ms, got_n, hold_clock, again;
 static struct got got[4096];
 static struct cv_iohid_transport phone;
 
@@ -53,6 +53,7 @@ static void app_reads(void) {
         if (got_n < 4096) { memcpy(&got[got_n].e, entry + 4, sizeof(struct event)); got[got_n++].at = now_ticks; }
         cv_iohid_ring_consume(phone.ring, entry, size);
     }
+    if (again && now_ticks >= go_on_at) { stop_at = now_ticks; go_on_at = UINT64_MAX; }   /* it has read, and stands again */
 }
 static void pass(uint64_t ticks) {
     for (uint64_t to = now_ticks + ticks; now_ticks < to;) { now_ticks += to - now_ticks < 24000 ? to - now_ticks : 24000; app_reads(); }
@@ -116,18 +117,21 @@ static CVTouchEventRef make_key(uint32_t context, uint32_t page, uint32_t usage,
 }
 '''
 CALL = '''
-static int lease(void *c, audit_token_t *a, uint64_t *g) { (void)c; memset(a, 0, sizeof(*a)); *g = 7; return 0; }
+static int renewing;
+void lease_renews(int on) { renewing = on; }
+static int lease(void *c, audit_token_t *a, uint64_t *g) { (void)c; if (renewing) return ESTALE; memset(a, 0, sizeof(*a)); *g = 7; return 0; }
 static struct injector one = {.transport = &phone, .read_live_lease = lease};
 void begin(void) {
     memset(&phone, 0, sizeof(phone)); phone.started = 1; cv_iohid_ring_init(phone.ring, 0x4000);
-    now_ticks = 24000000ull * 100; got_n = publishes = asked_ms = gone = hold_clock = 0; stop_at = go_on_at = UINT64_MAX; late_by = 0;
+    now_ticks = 24000000ull * 100; got_n = publishes = asked_ms = gone = hold_clock = again = 0; stop_at = go_on_at = UINT64_MAX; late_by = 0;
 }
 void wakes_late(int at_ms, int by_ms) { late_at = now_ticks + (uint64_t)at_ms * 24000; late_by = (uint64_t)by_ms * 24000; }
 /* the app stops reading STOP_MS from now (-1: never) and goes on FULL_MS after the first event that found the ring full */
 void stands(long long stop_ms, long long full_ms) {
     stop_at = stop_ms < 0 ? UINT64_MAX : now_ticks + (uint64_t)stop_ms * 24000; full_for = (uint64_t)full_ms * 24000; go_on_at = UINT64_MAX;
 }
-void reads_again(void) { go_on_at = now_ticks; stop_at = UINT64_MAX; app_reads(); }
+void and_again(void) { again = 1; }
+void reads_again(void) { again = 0; go_on_at = now_ticks; stop_at = UINT64_MAX; app_reads(); }
 void app_ends(void) { gone = 1; phone.retired = 1; }
 void clock_held(int on) { tick_every = now_ticks; hold_clock = on; }
 int play(int index, const void *steps, unsigned n, uint32_t *late) {
@@ -352,7 +356,9 @@ class FullRingTest(unittest.TestCase):
     def test_the_lift_goes_before_the_next_touch(self):
         self.c.stands(40, FOR_EVER)
         self.play(swipe())
+        began = self.c.clock_ms()
         self.assertEqual(self.play([(DOWN, 50, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)   # the app still stands: nothing of this one is sent
+        self.assertLess(self.c.clock_ms() - began, 2100)
         self.c.reads_again()
         self.assertEqual(self.play([(DOWN, 50, 9, 9), (UP, 0, 9, 9)])[0], 0)
         self.assertEqual([e[0] for e in self.events()[-4:]], [1, 2, 0, 2])
@@ -368,6 +374,17 @@ class FullRingTest(unittest.TestCase):
         self.assertEqual([e[0] for e in self.events()].count(2), 1)
         self.assertFalse(self.c.edge(self.c.seen() - 1, 0) & 0x80)
 
+    def test_a_lift_that_is_sent_again_is_not_lost_with_the_lease(self):
+        self.assertEqual(self.play([(DOWN, 0, 9, 9)])[0], 0)
+        self.c.stands(0, FOR_EVER)
+        self.assertEqual(self.play([(MOVE, 0, 60, 60)] * 23)[0], 0)   # full now
+        self.assertEqual(self.play([(UP, 0, 60, 60)])[0], EAGAIN)
+        self.c.reads_again()
+        self.c.lease_renews(1)
+        self.addCleanup(self.c.lease_renews, 0)
+        self.assertEqual(self.play([(UP, 0, 60, 60)])[0], 0)
+        self.assertEqual([e[0] for e in self.events()].count(2), 1)
+
     def test_a_tap_that_lacks_only_its_lift_is_a_tap(self):
         self.c.stands(0, FOR_EVER)
         self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23 + [(DOWN, 50, 9, 9), (UP, 0, 9, 9)])[0], EAGAIN)
@@ -376,6 +393,19 @@ class FullRingTest(unittest.TestCase):
         self.c.rest(5)
         self.assertEqual([e[0] for e in self.events()[-2:]], [0, 2])
         self.assertFalse(self.c.edge(self.c.seen() - 1, 0) & 0x80)
+
+    def test_a_finger_that_is_up_is_not_taken_away_again(self):
+        """the second touch of a double tap, or of two pinches, did not get in: the first one was whole"""
+        for first, second in ([(DOWN, 0, 9, 9), (UP, 0, 9, 9)], [(DOWN, 0, 9, 9)]), (pinch(3, 0), pinch(3, 0)[:3]):
+            with self.subTest(steps=len(first)):
+                self.c.begin()
+                self.c.stands(0, FOR_EVER)
+                fill = 24 - sum(s[0] != FINGER for s in first)
+                self.assertEqual(self.play([(MOVE, 0, 9, 9)] * fill + first + second)[0], EAGAIN)
+                self.assertEqual(self.c.owed(), 0)
+                self.c.reads_again()
+                self.c.rest(5)
+                self.assertEqual(self.c.seen(), 24)
 
     def test_an_app_that_ended_is_owed_nothing(self):
         self.c.stands(40, FOR_EVER)
@@ -392,10 +422,11 @@ class FullRingTest(unittest.TestCase):
 
     def test_an_app_that_reads_a_little_now_and_then_cannot_hold_a_plan_for_ever(self):
         self.c.stands(0, 1900)
-        steps, began = swipe(), self.c.clock_ms()
+        self.c.and_again()
+        steps, began = swipe(120), self.c.clock_ms()
         rows, late = (Step * len(steps))(*[Step(*s) for s in steps]), ctypes.c_uint32()
-        self.assertEqual(self.c.play(1, rows, len(steps), ctypes.byref(late)), 0)
-        self.assertLessEqual(self.c.clock_ms() - began, 4000 + 60 * 8 + 10)
+        self.assertEqual(self.c.play(1, rows, len(steps), ctypes.byref(late)), EAGAIN)
+        self.assertLessEqual(self.c.clock_ms() - began, 4000 + 120 * 8 + 10)
 
     def test_a_held_clock_does_not_hold_the_wait(self):
         self.c.stands(0, FOR_EVER)
