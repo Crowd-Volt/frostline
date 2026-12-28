@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -59,7 +60,10 @@ func TestWaitForReadyKnowsAnAppThatHasEnded(t *testing.T) {
 // A device whose display stands is not ready. It may come back by itself, so the wait goes on; at its end it says what it saw.
 func TestWaitForReadyWaitsForADisplayThatStands(t *testing.T) {
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "state": "ready", "first_ui": true, "supervisor_pid": 7, "t_up": 990.0, "boot_id": "b"}
+	noTime := maps.Clone(ready) // ready, and its record does not say when the first picture came
+	delete(noTime, "first_ui")
 	for name, tc := range map[string]struct {
+		of   map[string]any // the session's record; nil: ready
 		args string
 		back float64 // it draws again after so many seconds
 		took float64 // at most
@@ -68,9 +72,14 @@ func TestWaitForReadyWaitsForADisplayThatStands(t *testing.T) {
 		"it comes back":                         {args: `{"cond":["ready"],"timeout":60}`, back: 3, took: 5, ok: true},
 		"it does not":                           {args: `{"cond":["ready"],"timeout":20}`, back: 1000, took: 22},
 		"its first screen was there, and stays": {args: `{"cond":["first-ui"],"timeout":60}`, back: 1000, took: 0, ok: true},
+		"a first screen is not asked to go on":  {of: noTime, args: `{"cond":["first-ui"],"timeout":60}`, back: 1000, took: 0, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			rig := newWaitRig(t, ready, nil, nil)
+			doc := tc.of
+			if doc == nil {
+				doc = ready
+			}
+			rig := newWaitRig(t, doc, nil, nil)
 			began := rig.clock
 			rig.h.DisplayHeld = func(context.Context, string) bool { return rig.clock.Sub(began).Seconds() < tc.back }
 			reply, body, _ := rig.run(t, tc.args)
