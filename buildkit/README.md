@@ -4,7 +4,8 @@
 
 ```bash
 flb new Hello          # make a small SwiftUI app
-flb run Hello          # build it and show it on a phone; run it again after each edit
+flb run Hello          # build it and show it on a phone
+flb dev Hello          # the same, and then each edit that you save goes to the phone by itself
 flb test MyApp         # run the unit tests and UI tests of a project of yours
 flb build MyApp        # only build it; the last line is the path of the .app
 flb xcodebuild -scheme MyApp -sdk iphonesimulator build    # or keep the line that your project has for a Mac
@@ -91,10 +92,11 @@ export PATH=~/.local/bin:$PATH         # Ubuntu does this at login, once the fol
 
 ### On the phone
 
-The phone is called `flb` (`--device NAME` takes another one). Run `flb run` again after an edit; it compiles what changed. `frostline tap`,
-`frostline look` and the rest work as with any app ([Getting started](../docs/getting-started.md)). `frostline app list` shows what `flb` put there,
-each app under the name of its folder and eight letters and digits, and `frostline app remove NAME` takes one away. `frostline --device flb down` ends
-the phone.
+The phone is called `flb` (`--device NAME` takes another one). `flb dev` stays in the terminal until Ctrl-C. A save of a view or a function is on the
+phone in about a second, on the page where you are, and `flb` says whether what you see is right: [An edit on the phone](docs/dev.md).
+`frostline tap`, `frostline look` and the rest work as with any app ([Getting started](../docs/getting-started.md)). `frostline app list` shows what
+`flb` put there, each app under the name of its folder and eight letters and digits, and `frostline app remove NAME` takes one away.
+`frostline --device flb down` ends the phone.
 
 ### When a build stops
 
@@ -115,6 +117,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
 | **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict` |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
+| **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
 | **Scripts and CI** | lines of `xcodebuild` as they are, and an action for GitHub's runners: [docs/xcodebuild.md](docs/xcodebuild.md) |
 

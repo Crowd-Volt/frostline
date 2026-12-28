@@ -1,5 +1,6 @@
 """swb/schemes.py: which schemes a project has, those that Xcode makes by itself too, and what each says about a build"""
 import contextlib
+import io
 import os
 import sys
 
@@ -102,6 +103,13 @@ class Schemes(Case):
         self.assertEqual(found(), [], 'the one with the name of the app counts, and it has none')
         self.shared('App', scheme(entry('App', 'App.app'), before=script('a')))
         self.assertEqual(found(), ['App'])
+
+    def test_it_is_said_once(self):
+        """`flb dev` asks before every build"""
+        self.shared('First', scheme(entry('App', 'App.app'), before=script('a')))
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual([schemes.for_app(self.path, 'App') for _ in range(3)], [('First', True)] * 3)
+        self.assertEqual(said.getvalue().count('the scheme First starts this app and has scripts'), 1)
 
     def test_the_configuration_of_a_scheme_by_its_folder(self):
         self.shared('App', scheme(''))

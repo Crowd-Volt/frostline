@@ -5,6 +5,12 @@ for the others, those with a native module that Expo Go does not have, and for b
 one in Ubuntu's own packages is older), and the project's packages installed (`npm install`, or what the project uses).
 
 ```bash
+flb dev MyExpoApp      # starts Metro too, and each edit goes to the phone
+```
+
+Or by hand, with two terminals:
+
+```bash
 # Metro, in the folder of the project; it stays. For bare React Native: npx react-native start --host 127.0.0.1
 EXPO_UNSTABLE_BONJOUR=0 NODE_OPTIONS=--dns-result-order=ipv4first npx expo start --localhost
 # in another terminal
