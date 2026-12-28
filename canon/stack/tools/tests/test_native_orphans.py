@@ -100,6 +100,27 @@ class Orphans(unittest.TestCase):
         self.assertFalse(gone.exists())
         self.assertTrue(live.exists() and (self.tmp / 'something-else').exists())
 
+    def test_a_look_for_them_lists_no_past_launch(self) -> None:
+        """every `status` looks: with many past launches of some eighty links each that was a good part of its time"""
+        import frostline_core as F
+        run = self.t / 'launch/r/20261228T000000Z-0001'
+        gone = run / 'native' / f'native-rec-{dead_pid()}-1'
+        beside = self.t / 'dn-1/native' / gone.name
+        for folder in (gone, beside):
+            folder.mkdir(parents=True)
+        (run / 'part.o').symlink_to(self.t / 'elsewhere')
+        listed, scandir = [], os.scandir
+
+        def seen(path: str = '.') -> object:
+            listed.append(str(path))
+            return scandir(path)
+        with mock.patch.object(F, 'R', self.t), mock.patch.object(os, 'scandir', seen):
+            found = F.native_raw_orphans()
+        self.assertEqual([f['path'] for f in found['folders']], [str(gone), str(beside)])
+        self.assertNotIn(str(run), listed)
+        with mock.patch.object(F, 'R', self.t / 'nothing yet'):
+            self.assertEqual(F.native_raw_orphans()['count'], 0)
+
     def test_gc_lists_then_reclaims_what_a_killed_take_left(self):
         import frostline_core as F
         gone = self.host(dead_pid(), 1, size=2 << 20)
