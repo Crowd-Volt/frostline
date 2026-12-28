@@ -3,6 +3,7 @@ import json
 import os
 import plistlib
 import sys
+from xml.etree import ElementTree
 
 from support import ROOT, Case, load, unittest
 
@@ -292,6 +293,11 @@ class Runs(Case):
         os.environ['FROSTLINE'] = str(self.dir / 'nobody')
         with self.assertRaisesRegex(flb.Fail, 'not installed'):
             self.phone().names(self.bundle())
+
+    def test_a_value_that_xml_cannot_hold(self):
+        text = testrun.junit([(self.bundle(), [testrun.Result('A/B/c', 'failed', 1.5, [('/a.swift', '3', '"\x1b[31mred\x00" is not "\N{SLICE OF PIZZA}\ud800"')])], [])])
+        said = ElementTree.fromstring(text.encode()).find('.//failure').text
+        self.assertEqual(said, '/a.swift:3: "\N{REPLACEMENT CHARACTER}[31mred\N{REPLACEMENT CHARACTER}" is not "\N{SLICE OF PIZZA}\N{REPLACEMENT CHARACTER}"')
 
     def test_junit(self):
         bundle = self.bundle()

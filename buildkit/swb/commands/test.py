@@ -347,6 +347,8 @@ def test(options):
 def tested(options):
     began = time.monotonic()
     project, runs = flb.checked(Tests(options.path, options)), flb.ours('testrun')
+    if options.junit and not Path(options.junit).resolve().parent.is_dir():          # said now, and not after all tests have run
+        raise Fail('--junit: there is no folder %s' % Path(options.junit).resolve().parent)
     if not options.list:
         runs.free(options.device)
     bundles = project.build()

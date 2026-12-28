@@ -130,6 +130,11 @@ class FlbTest(Case):
         self.assertRegex(done.stdout, r'\n4 tests: 2 passed, 2 failed, in ')
         self.assertEqual((self.dir / 'out.xml').read_text().count('<failure'), 2)
 
+    def test_a_file_for_the_results_that_cannot_be_written(self):
+        done = self.flb('--junit', self.dir / 'nowhere/out.xml', code=1)
+        self.assertIn('--junit: there is no folder %s' % (self.dir / 'nowhere'), done.stderr)
+        self.assertEqual((done.stdout, self.said(self.bkit)), ('', []), 'said before anything is built')
+
     def test_a_loop_that_fails_often_and_a_value_that_is_a_document(self):
         self.tests['ChecklistTests']['TitleTests/testA'] = 'failed'
         self.tests['wrong'] = ['/src/A.swift:3: %s\n%s' % ('x' * 1000, 'line\n' * 20), *('/src/A.swift:%d: wrong' % line for line in range(4, 12))]

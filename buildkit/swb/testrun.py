@@ -28,6 +28,7 @@ READS_ITS_SOURCE = re.compile(rb'#file(?:Path)?\b|\b__FILE__\b')
 # "✘ Test adds(n:) recorded an issue with 1 argument n → 2 at Sums.swift:9:5: Expectation failed: ..." and the values below it
 ISSUE = r'^\S+ Test %s recorded an issue(?: with \d+ arguments? (?P<given>.+?))? at (?P<place>[^\s:]+:\d+)(?::\d+)?: (?P<text>.*(?:\n↳ .*)*)'
 FAILURES = 'libflbfailures.dylib'                                                  # testing/failures.m; it lies in the Frameworks of the app that the tests run in, or beside a bundle without one
+NOT_IN_XML = re.compile('[^\t\n\r -\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]')         # XML has no way to write these, as the colours of a terminal in a value
 # what XCTest does by itself between the steps of a test
 BY_ITSELF = re.compile(r'Start Test at |Set Up$|Tear Down$|Collecting debug information|Requesting snapshot|Capturing |Added attachment|Some attachments were deleted')
 
@@ -455,7 +456,7 @@ def junit(outcomes):
         if lacking:
             ElementTree.SubElement(suite, 'system-err').text = '\n'.join(lacking)
     ElementTree.indent(top)
-    return ElementTree.tostring(top, encoding='unicode', xml_declaration=True) + '\n'
+    return NOT_IN_XML.sub('\N{REPLACEMENT CHARACTER}', ElementTree.tostring(top, encoding='unicode', xml_declaration=True)) + '\n'
 
 
 def told(failure):
