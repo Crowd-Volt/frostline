@@ -91,6 +91,14 @@ class TestFingerTest(unittest.TestCase):
         slow.value = 0
         self.assertNotEqual(self.waits(0.5, 0)[0], 0)   # it comes back
 
+    def test_three_seconds_are_the_hosts_with_a_time_scale(self):
+        scale = ctypes.c_int.in_dll(self.c, 'scale')
+        self.addCleanup(setattr, scale, 'value', 1)
+        scale.value = 10   # the device's clock is ten times slower, and the sender waits its 10 s all the same
+        rc, took = self.waits(0.5, 0)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(0.3 <= took <= 0.31, took)
+
     def test_a_finger_left_behind_by_a_test_that_ended_is_given_up(self):
         self.assertEqual(self.waits(31, 0), (0, 0.0))
         self.assertFalse(self.c.still_down())

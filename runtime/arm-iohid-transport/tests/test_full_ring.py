@@ -140,6 +140,7 @@ void reads_one_and_another_comes(void) {
     uint32_t size = 0; int notify; struct event other = {.phase = 1, .n = 1}; const unsigned char *e = cv_iohid_ring_peek(phone.ring, 0, &size);
     cv_iohid_ring_consume(phone.ring, e, size); cv_iohid_ring_enqueue(phone.ring, 0, &other, sizeof(other), &notify);
 }
+void reads_one(void) { uint32_t size = 0; const unsigned char *e = cv_iohid_ring_peek(phone.ring, 0, &size); cv_iohid_ring_consume(phone.ring, e, size); }
 void app_ends(void) { gone = 1; phone.retired = 1; }
 void clock_held(int on) { tick_every = now_ticks; hold_clock = on; }
 static int taken;
@@ -437,6 +438,30 @@ class FullRingTest(unittest.TestCase):
                 ups = [(p, int(f[0][1])) for p, f in self.events()[24:]]
                 self.assertEqual(ups, want)
 
+    def test_a_finger_is_lifted_once_when_only_the_key_beside_it_finds_the_ring_full(self):
+        self.c.stands(0, FOR_EVER)
+        both = [(DOWN, 0, 9, 9), (KEY_DOWN, 0, 0, 0, 7, 224), (MOVE, 0, 20, 20)]
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 22 + both)[0], EAGAIN)
+        before, tries = self.c.sent(), 0
+        while self.c.sent() < before + 2 and tries < 4:   # until the finger went and the key was refused
+            self.c.reads_one()
+            before, tries = self.c.sent(), tries + 1
+            self.assertEqual(self.c.owed(), EAGAIN)
+        self.c.reads_again()
+        self.assertEqual(self.c.owed(), 0)
+        self.c.rest(5)
+        self.assertEqual([e[0] for e in self.events()].count(2), 1)
+        self.assertEqual(self.events()[-1][0], 21)
+
+    def test_more_keys_than_a_plan_keeps_are_no_harm(self):
+        """eight are let go; nobody holds nine"""
+        self.c.stands(0, FOR_EVER)
+        self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 4 + [(KEY_DOWN, 0, 0, 0, 7, 4 + k) for k in range(21)])[0], EAGAIN)
+        self.c.reads_again()
+        self.assertEqual(self.c.owed(), 0)
+        self.c.rest(5)
+        self.assertEqual([int(f[0][1]) for p, f in self.events() if p == 21], list(range(11, 3, -1)))
+
     def test_a_key_that_is_let_go_in_a_plan_of_its_own_is_let_go(self):
         self.assertEqual(self.play([(KEY_DOWN, 0, 0, 0, 7, 224)])[0], 0)
         self.assertEqual(self.c.owed(), 0)   # held on purpose
@@ -499,6 +524,13 @@ class FullRingTest(unittest.TestCase):
         began = self.c.clock_ms()
         self.c.after_a_failure()
         self.assertAlmostEqual(self.c.clock_ms() - began, 50)
+        self.c.begin()
+        self.c.scaled(10)
+        self.c.stands(0, 190)
+        self.c.and_again()   # it reads a little, again and again: 4 s of the host are 400 ms here
+        began = self.c.clock_ms()
+        self.assertEqual(self.play(swipe(120))[0], EAGAIN)
+        self.assertLess(self.c.clock_ms() - began, 410 + 120 * 8)
 
     def test_the_time_told_never_goes_back(self):
         """a step 3 ms late has the time it was sent; the next one, due 1 ms after it and sent late, would be told with an earlier one"""
