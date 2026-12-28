@@ -544,6 +544,68 @@ func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
 	}
 }
 
+// The app of a device can run and answer while its display draws nothing: such a device is stalled, not ready, and the answer has the way
+// out. A device that is paused, or whose app has ended, is said to be that.
+func TestStatusDoesNotSayReadyOfADisplayThatStands(t *testing.T) {
+	t.Parallel()
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	host := fakeHost{
+		session: func(context.Context, string) (ports.StatusSession, error) {
+			return statusSession(t, ready), nil
+		},
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
+	}
+	gone := fakeSteps{"status": {"state": json.RawMessage(`"app-exited"`)}}
+	for name, tc := range map[string]struct {
+		steps        fakeSteps
+		want         string
+		held, paused bool
+	}{
+		"it draws":              {want: "ready"},
+		"it stands":             {held: true, want: "stalled"},
+		"the device is paused":  {held: true, paused: true, want: "ready"},
+		"its app has ended too": {held: true, steps: gone, want: "app-exited"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			steps := tc.steps
+			if steps == nil {
+				steps = fakeSteps{}
+			}
+			h := statusHandlerOf(host, steps, func() time.Time { return time.Unix(200, 0) }, nil)
+			h.Paused = func(context.Context, string) bool { return tc.paused }
+			h.DisplayHeld = func(_ context.Context, device string) bool { return tc.held && device == "alice" }
+			c := statusCall(t, "alice", "alice")
+			var out statusOut
+			c.Stdout = &out
+			if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+				t.Fatalf("%v %+v", err, o)
+			}
+			var res struct {
+				State  string `json:"state"`
+				Reason string `json:"reason"`
+				Next   string `json:"next"`
+				Hint   string `json:"hint"`
+			}
+			if err := json.Unmarshal([]byte(out.String()), &res); err != nil || res.State != tc.want {
+				t.Fatalf("%v, want %s: %q", err, tc.want, out.String())
+			}
+			if tc.want == "stalled" && (res.Reason == "" || res.Next != "frostline --device alice relaunch" || res.Hint == "") {
+				t.Fatalf("no reason or no way out: %q", out.String())
+			}
+			out.Reset()
+			c.Output = wire.OutputHuman
+			if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+				t.Fatalf("%v %+v", err, o)
+			}
+			stands := strings.Contains(out.String(), "Stalled: the display stands") && strings.Contains(out.String(), "  Next  frostline --device alice relaunch")
+			if stands != (tc.want == "stalled") || stands == strings.Contains(out.String(), "Running") && tc.want != "app-exited" {
+				t.Fatalf("what a person reads: %q", out.String())
+			}
+		})
+	}
+}
+
 // Asking the app for its capture state can take a while, and the app can end meanwhile: the answer says that it did, and how.
 func TestStatusSaysThatTheAppEndedWhileItWasAsked(t *testing.T) {
 	t.Parallel()

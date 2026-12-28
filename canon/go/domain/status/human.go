@@ -284,6 +284,9 @@ func statusLines(m Marks, o object) []string {
 		}
 		return []string{m.OK + " Running  (session " + session + dtPart + ", up " + HumanTime(up) + left + lean + ")"}
 	}
+	if st == "stalled" {
+		return append([]string{m.Warn + " Stalled: " + o.str("reason") + "  (session " + session + ")"}, wayLines(o)...)
+	}
 	if o.truthy("app_gone") || o.truthy("server_died") {
 		what := o.str("server_died")
 		if o.truthy("app_gone") {
