@@ -28,12 +28,12 @@ class IPadStatusBar(unittest.TestCase):
             )
 
     def test_nothing_else_of_the_ipad_runs_unasked(self) -> None:
-        """the turn is watched only on an iPad, and its answer does nothing but fsb_fit; the fifth place chooses where the page's brightness is measured"""
+        """the turn is watched only on an iPad, and its answer does nothing but fsb_fit; the fifth place chooses where the page's brightness is measured, the sixth leaves out the phone's faint bars"""
         install = body("fsb_install")
         asked = install.index("if (fl_screen_is_pad()) {")
         self.assertLess(asked, install.index("addObserver:fsb_geometry"))
         self.assertEqual(SOURCE.count("addObserver:fsb_geometry"), 1)
-        self.assertEqual(SOURCE.count("fl_screen_is_pad()"), 5)
+        self.assertEqual(SOURCE.count("fl_screen_is_pad()"), 6)
         self.assertIn("BOOL pad = fl_screen_is_pad();", body("fsb_luma_install"))
 
     def test_an_ipads_height_is_asked_with_its_type_and_follows_a_turn(self) -> None:

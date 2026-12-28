@@ -511,8 +511,8 @@
     "digest": "1fa6b3c1acf1e635d69849cbbbdd76fdaaeb12a35317cb663fcf672b6de57efe"
    },
    "version": {
-    "count": 3,
-    "digest": "324799559e09e8b0a5f1ac3b788d86de05cc1541416ea6b46f57fb2b7c51494e"
+    "count": 4,
+    "digest": "60e042b756adcaae408ad69d65a6f81af60caaadf7e9b374d834ad29bf914d89"
    }
   },
   "runtime/arm-display/springboard_services_wire.h": {

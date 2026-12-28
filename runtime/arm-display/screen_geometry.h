@@ -190,6 +190,19 @@ static inline uint32_t fl_edge_of_touch(uint32_t *kept, int phase, double x, dou
 static inline int fl_panel_hosted_level(double level) {
     return level >= 1e6 && level < 1e8;
 }
+/* The two choices of an iPhone's status bar in which SpringBoard's own class (SystemStatusUI) differs from the copy in UIKit that
+ * status_bar.m uses (READ, 26.5). A screen up to 402 points wide has the medium bar, smaller writing and icons; UIKit's copy says 393,
+ * which leaves out the iPhone 17. And the parts stand further out the rounder the screen's corners are and the lower its island
+ * lies; UIKit's copy has 17 and 18 for every screen. */
+static inline int fl_status_bar_is_medium(double width) { return width > 0 && width <= 402; }
+typedef struct { double top, leading, trailing; } fl_status_bar_edges;
+static inline fl_status_bar_edges fl_status_bar_insets(double corner, double island_top, double scale) {
+    if (!(scale >= 1 && scale <= 4)) scale = 1;
+    if (!(corner > 0 && corner < 200)) corner = 55;
+    if (!(island_top > 14 && island_top < 120)) island_top = 14;
+    double round = __builtin_floor((corner - 55) * scale / 10) / scale, low = __builtin_floor((island_top - 14) * scale / -3) / scale;
+    return (fl_status_bar_edges){round, round + low + 17, round + low + 18};
+}
 /* Whether genuine_ca_output.m hosts a context on the unrotated panel: only in a rotated composition, and only in the keyboard
  * band. The compositor hosts by it and records the same contexts for the touch injector, so drawing and touch delivery cannot
  * disagree. */
