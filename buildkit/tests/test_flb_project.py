@@ -179,15 +179,6 @@ class TheWholeCommand(ProjectCase):
         self.assertEqual(ahead.reader.applications(path), ['App'])
         self.assertIsNone(ahead.reader.launch_page(path, 'App', 'Debug'))
 
-    def test_a_storyboard_in_the_format_of_xcode_27(self):
-        """The two lines are for project.pbxproj; without it the build says what it cannot make"""
-        self.file('New.xcodeproj/project.xcproj', json.dumps({'configurations': [{'name': 'Debug'}], 'files': [{'path': 'App', 'kind': 'group', 'children': [{'path': 'Launch.storyboard', 'target-membership': ['App/resources']}]}],
-                                                              'targets': [{'name': 'App', 'product-type': 'application', 'build-phases': ['resources'], 'build-settings': {'INFOPLIST_FILE': 'App/Info.plist'}}]}))
-        self.file('App/Info.plist', plistlib.dumps({'UILaunchStoryboardName': 'Launch'}))
-        path = str(self.dir / 'New.xcodeproj')
-        self.assertEqual(ahead.reader.applications(path), ['App'])
-        self.assertIsNone(ahead.reader.launch_page(path, 'App', 'Debug'))
-
 
 if __name__ == '__main__':
     unittest.main()

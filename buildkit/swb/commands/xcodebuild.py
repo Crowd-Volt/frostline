@@ -3,7 +3,7 @@
   flb xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build
   flb xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator SETTING=value clean build
 
-Actions: build (when none is named), clean; test, build-for-testing and test-without-building when these tools have `flb test`.
+Actions: build (when none is named), clean. These tools do not run tests yet: test, build-for-testing and test-without-building are refused.
 Which project:   -project FILE, -workspace FILE, else the one in this folder
 What is built:   -scheme NAME, or -target NAME (more than once); -configuration NAME; NAME=VALUE and -xcconfig FILE for build settings
 For what:        -sdk iphonesimulator, or -destination with platform=iOS Simulator. There is no other platform here.
@@ -79,9 +79,11 @@ class Call:
         if asked:
             return self.answer(asked)
         actions = line.actions or ['build']
+        for one in actions:
+            if one in xcodeline.TESTS:
+                raise Refused('%s: these tools build an app and do not run its tests yet: leave the action out, or %s' % (one, xcodeline.ON_A_MAC), SOFTWARE)
         line.refuse(self.sdk)
         self.path = self.container()
-        self.command = self.tests(actions)                      # before anything is built
         if line.has('-resultBundlePath'):
             line.without.append('-resultBundlePath (no result bundle is written)')
         if line.has('-scheme', '-target') and all(line.has(one) for one in ('-scheme', '-target')):
@@ -90,10 +92,9 @@ class Call:
             say('no effect here: ' + ', '.join(line.without))
         failed = 0
         for action in actions:
-            code = {'clean': self.clean, 'build': self.build, 'build-for-testing': self.build_for_testing}.get(action, self.test)()
+            code = {'clean': self.clean, 'build': self.build}[action]()
             if code or not line.has('-quiet'):
-                name = {'build-for-testing': 'TEST BUILD', 'test-without-building': 'TEST EXECUTE'}.get(action, action.upper())
-                print('\n** %s %s **\n' % (name, 'FAILED' if code else 'SUCCEEDED'), flush=True)
+                print('\n** %s %s **\n' % (action.upper(), 'FAILED' if code else 'SUCCEEDED'), flush=True)
             if code and action != 'clean':
                 return code
             failed = failed or code                             # a clean whose scripts fail does not stop what comes after it, as with Xcode
@@ -133,8 +134,7 @@ class Call:
         schemes = flb.ours('schemes')
         try:
             if scheme:
-                found, action = schemes.find(self.path, scheme), 'test' if set(line.actions) & set(xcodeline.TESTS) else 'build'
-                config = line.one('-configuration') or found.configuration(action)
+                config = line.one('-configuration') or schemes.find(self.path, scheme).configuration()
             elif self.path.suffix == '.xcworkspace' and '--only' not in words:
                 raise Refused('a workspace is built by a scheme: name one with -scheme. `flb xcodebuild -list -workspace %s` names them' % self.path.name)
             elif self.path.suffix == '.xcworkspace':
@@ -215,35 +215,6 @@ class Call:
             shutil.rmtree(project.derived / 'Build', ignore_errors=True)
         project.held.close()
         return 0
-
-    # ------------------------------------------------------------ tests: swb/commands/test.py
-    def tests(self, actions):
-        asked = [one for one in actions if one in xcodeline.TESTS]
-        if not asked:
-            return None
-        if self.line.has('-testProductsPath', '-xctestrun'):
-            raise Refused('%s with a file of test products is not done here: use the action test with the project and the scheme' % asked[0], SOFTWARE)
-        if self.is_package():
-            raise Refused('%s: name a project or a workspace; the tests of a Swift package run with `flb test %s`' % (asked[0], self.path), SOFTWARE)
-        return flb.ours('commands.test')
-
-    def build_for_testing(self):
-        return self.build('--for', 'Testing')
-
-    def test(self):
-        line, given = self.line, self.options()
-        words = ['test', given.path, '--config', given.config, '--jobs', str(given.jobs)]
-        for option, ours in (('-scheme', '--scheme'), ('-testPlan', '--plan'), ('-only-testing', '--only'), ('-skip-testing', '--skip')):
-            for one in line.given.get(option, []):
-                words += [ours, one]
-        options = flb.the_words().parse_args(words)
-        options.words, options.settings, options.data = given.words, given.settings, given.data
-        try:
-            code = options.call(options) or 0
-        except Fail as failure:
-            say(str(failure))
-            return DATA
-        return {0: 0, 1: DATA}.get(code, SOFTWARE)
 
     # ------------------------------------------------------------ questions
     def answer(self, asked):

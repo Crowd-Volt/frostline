@@ -237,10 +237,9 @@ class Commands(Case):
         self.assertEqual(self.asked()[:3], ['--only', 'packages', '--locked'])
 
     def test_tests_that_are_refused_before_anything_is_built(self):
-        self.assertIn('test-without-building with a file of test products is not done here',
-                      self.flb('build', 'test-without-building', '-xctestrun', 'A.xctestrun', '-scheme', 'Stamp', *SIMULATOR, code=70).stderr)
-        self.file('app/Only/Package.swift')
-        self.assertRegex(self.flb('build', 'test', '-scheme', 'Only', *SIMULATOR, code=70, cwd='app/Only').stderr, r'test: name a project or a workspace; the tests of a Swift package run with `flb test /.*/app/Only`')
+        for words in (['test'], ['build', 'test-without-building', '-xctestrun', 'A.xctestrun'], ['clean', 'build-for-testing']):
+            self.assertIn('%s: these tools build an app and do not run its tests yet: leave the action out, or ' % next(one for one in words if 'test' in one),
+                          self.flb(*words, '-scheme', 'Stamp', *SIMULATOR, code=70).stderr)
         self.assertEqual(self.said(self.bkit), [])
 
     def test_an_app_of_a_scheme_in_flb_itself(self):
