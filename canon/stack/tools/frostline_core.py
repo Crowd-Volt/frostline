@@ -10219,7 +10219,8 @@ LOOK_PATIENCE_S = 5.0
 class PictureChange:
     """whether the picture differs from the one before an input, for good: before(app time, tiles) for each look before the input, then
     feed(app time, tiles). Only what already moved before the input is left out (a caret, a spinner): a tile that moved then counts
-    once it has stood for `stands` seconds, as a switch in the same tile as a caret does. Any other tile that differs counts at once,
+    once it has stood for `stands` seconds, as after a caret that went, or once it has shown nothing for that long that it showed before
+    and is no spinner's: a letter typed beside a caret, which goes on blinking. Any other tile that differs counts at once,
     one of a spinner that appeared by the input too, though the settle says of both spinners that they keep moving. When
     frames were missing and it was watched for SPINNER_MOVES_S only, a tile that was not seen to move may still be a caret's: it counts
     once it has differed for a while, turning or not, as a caret comes back to the picture before. Watched for less, any tile may be one
@@ -10232,6 +10233,9 @@ class PictureChange:
         self.last: list[int] = []
         self.stood: list[float] = []
         self.away: list[float] = []
+        self.fresh: list[float] = []
+        self.paused: list[bool] = []
+        self.looks: list[list[int]] = []
         self.at = -math.inf
         self.seen = self.longest = 0.0
 
@@ -10240,6 +10244,7 @@ class PictureChange:
         self.seen, self.at = self.seen + t - self.at if t - self.at <= STAND_GAP_S else 0.0, t
         self.moved.update(i for i, (a, b) in enumerate(zip(self.base, tiles, strict=True)) if a != b)
         self.base = tiles
+        self.looks.append(tiles)
         self.longest = max(self.longest, self.seen)
         self.watched = self.seen >= LOOK_BEFORE_S
         return self.watched
@@ -10248,20 +10253,34 @@ class PictureChange:
         """whether nothing moved in the picture before the input"""
         return self.watched and not self.moved
 
+    def _blinks(self, i: int, tile: int, more: float, *, seen: bool) -> bool:
+        """whether tile i has shown nothing for `stands` seconds that it showed before the input, and stood in that time for longer than a
+        spinner's does. A caret that nothing happened to is back at what it showed before within half a second, when the looks before the
+        input were enough to have seen it stand."""
+        if i not in self.moved or self.longest < SPINNER_MOVES_S or not seen or any(look[i] == tile for look in self.looks):
+            self.fresh[i], self.paused[i] = 0.0, False
+            return False
+        self.fresh[i] += more
+        self.paused[i] = self.paused[i] or self.stood[i] >= SPINNER_MOVES_S
+        return self.paused[i] and self.fresh[i] >= self.stands
+
     def feed(self, t: float, tiles: list[int]) -> bool:
         if not self.last:
             self.last, self.stood, self.away, self.at = tiles, [0.0] * len(tiles), [0.0] * len(tiles), t
+            self.fresh, self.paused = [0.0] * len(tiles), [False] * len(tiles)
         more, self.at = t - self.at, t
         seen, last, self.last = more <= STAND_GAP_S, self.last, tiles
         changed = False
         for i, (base, tile) in enumerate(zip(self.base, tiles, strict=True)):
             if tile == base:
-                self.stood[i] = self.away[i] = 0.0
+                self.stood[i] = self.away[i] = self.fresh[i] = 0.0
+                self.paused[i] = False
                 continue
             self.stood[i] = self.stood[i] + more if seen and tile == last[i] else 0.0
             self.away[i] = self.away[i] + more if seen and last[i] != base else 0.0
             known = i not in self.moved and (self.watched or (self.longest >= SPINNER_MOVES_S and self.away[i] >= self.stands))
-            changed = changed or known or self.stood[i] >= self.stands
+            blinks = self._blinks(i, tile, more, seen=seen)
+            changed = changed or known or blinks or self.stood[i] >= self.stands
         return changed
 
 

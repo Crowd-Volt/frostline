@@ -1,5 +1,7 @@
 package observe
 
+import "slices"
+
 const (
 	// CaretStands is longer than a blinking caret's tile ever stands still, in app seconds (half a second at most).
 	CaretStands = 1.0
@@ -14,7 +16,8 @@ const (
 )
 
 // PictureChange says whether the picture differs from the one before an input, for good. Only what already moved before the input is left
-// out (a caret, a spinner): a tile that moved then counts once it has stood for a while, as a switch in the same tile as a caret does.
+// out (a caret, a spinner): a tile that moved then counts once it has stood for a while, as after a caret that went, or once it has
+// shown nothing for that long that it showed before and is no spinner's: a letter typed beside a caret, which goes on blinking.
 // Any other tile that differs counts at once, one of a spinner that appeared by the input too, though the settle says of both spinners
 // that they keep moving. When frames were missing and it was watched for SpinnerMoves only, a tile
 // that was not seen to move may still be a caret's: it counts once it has differed for a while, turning or not, as a caret comes back to
@@ -24,6 +27,9 @@ type PictureChange struct {
 	base, last []uint32
 	stood      []float64
 	away       []float64
+	fresh      []float64
+	paused     []bool
+	looks      [][]uint32
 	stands     float64
 	at         float64
 	seen       float64
@@ -54,7 +60,7 @@ func (p *PictureChange) Before(t float64, tiles []uint32) bool {
 			p.moved[i] = true
 		}
 	}
-	p.base, p.longest = tiles, max(p.longest, p.seen)
+	p.base, p.longest, p.looks = tiles, max(p.longest, p.seen), append(p.looks, tiles)
 	p.watched = p.seen >= LookBefore
 	return p.watched
 }
@@ -65,6 +71,24 @@ func (p *PictureChange) Watched() { p.watched = true }
 // Still says that nothing moved in the picture before the input.
 func (p *PictureChange) Still() bool { return p.watched && len(p.moved) == 0 }
 
+// shown says whether one of the looks before the input had this tile at i.
+func (p *PictureChange) shown(i int, tile uint32) bool {
+	return slices.ContainsFunc(p.looks, func(look []uint32) bool { return look[i] == tile })
+}
+
+// blinks says whether tile i has shown nothing for stands that it showed before the input, and stood in that time for longer than a
+// spinner's does. A caret that nothing happened to is back at what it showed before within half a second, when the looks before the input
+// were enough to have seen it stand.
+func (p *PictureChange) blinks(i int, tile uint32, more float64, seen bool) bool {
+	if !p.moved[i] || p.longest < SpinnerMoves || !seen || p.shown(i, tile) {
+		p.fresh[i], p.paused[i] = 0, false
+		return false
+	}
+	p.fresh[i] += more
+	p.paused[i] = p.paused[i] || p.stood[i] >= SpinnerMoves
+	return p.paused[i] && p.fresh[i] >= p.stands
+}
+
 // Feed takes one look at t (app seconds) after the input and says whether the picture has changed.
 func (p *PictureChange) Feed(t float64, tiles []uint32) bool {
 	if len(tiles) != len(p.base) {
@@ -72,12 +96,13 @@ func (p *PictureChange) Feed(t float64, tiles []uint32) bool {
 	}
 	if p.last == nil {
 		p.last, p.stood, p.away, p.at = tiles, make([]float64, len(tiles)), make([]float64, len(tiles)), t
+		p.fresh, p.paused = make([]float64, len(tiles)), make([]bool, len(tiles))
 	}
 	more, seen := t-p.at, t-p.at <= StandGap
 	changed := false
 	for i, tile := range tiles {
 		if tile == p.base[i] {
-			p.stood[i], p.away[i] = 0, 0
+			p.stood[i], p.away[i], p.fresh[i], p.paused[i] = 0, 0, 0, false
 			continue
 		}
 		if p.stood[i] += more; !seen || tile != p.last[i] {
@@ -87,7 +112,8 @@ func (p *PictureChange) Feed(t float64, tiles []uint32) bool {
 			p.away[i] = 0
 		}
 		known := !p.moved[i] && (p.watched || p.longest >= SpinnerMoves && p.away[i] >= p.stands)
-		changed = changed || known || p.stood[i] >= p.stands
+		blinks := p.blinks(i, tile, more, seen)
+		changed = changed || known || blinks || p.stood[i] >= p.stands
 	}
 	p.last, p.at = tiles, t
 	return changed

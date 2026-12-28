@@ -97,7 +97,7 @@ func TestExpectChangeIsJudgedByThePicture(t *testing.T) {
 	}
 	bar := []observe.ActivityRead{{Count: 5, Box: glass}, {Count: 9, Box: glass}, {Count: 14, Box: glass}}
 	var moving []observe.ActivityRead // the glass never rests: a look every time
-	var blinking, turning, both [][]uint32
+	var blinking, turning, both, typed, gone [][]uint32
 	carets := []observe.ActivityRead{bar[0]} // the glass came to rest, and the record names the caret
 	spinner := observe.Box{210, 400, 20, 20}
 	var spins []observe.ActivityRead // no glass: the record names the spinner
@@ -113,6 +113,10 @@ func TestExpectChangeIsJudgedByThePicture(t *testing.T) {
 		turn[spinnerTile] += uint32(i % 8) //nolint:gosec // small
 		two := append([]uint32(nil), blink...)
 		two[spinnerTile] = turn[spinnerTile]
+		letter, label := slices.Clone(blink), slices.Clone(turn) // another picture under the caret, and under the spinner
+		letter[caretTile] += 20
+		label[spinnerTile] += 20
+		typed, gone = append(typed, letter), append(gone, label)
 		blinking, turning, both = append(blinking, blink), append(turning, turn), append(both, two)
 	}
 	onCaret := tiles(1)
@@ -168,6 +172,8 @@ func TestExpectChangeIsJudgedByThePicture(t *testing.T) {
 		{name: "a caret blinks under the glass, and the settle took it for a change", rest: now, was: blinking, frames: blinking, after: moving, done: changed},
 		{name: "a switch beside that caret", rest: now, was: blinking, frames: [][]uint32{at(40)}, after: moving, done: everywhere, met: true},
 		{name: "a switch in the same tile as that caret", rest: now, was: blinking, frames: [][]uint32{onCaret}, after: moving, met: true},
+		{name: "a letter typed beside that caret, which goes on blinking", rest: now, was: blinking, frames: typed, after: moving, done: changed, met: true},
+		{name: "another picture under a spinner: it cannot be told from its turning", rest: now, was: turning, frames: gone, after: moving, done: spinning},
 		{name: "another tab beside that caret", rest: now, was: blinking, frames: [][]uint32{after}, after: moving, met: true},
 		{name: "no picture: the record alone judges", rest: quiet, after: bar, met: true},
 	} {

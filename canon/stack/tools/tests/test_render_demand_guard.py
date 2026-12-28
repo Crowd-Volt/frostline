@@ -279,6 +279,9 @@ class ExpectChangeByThePicture(unittest.TestCase):
         self.assertTrue(self.judge([picture((60, 170))], around, blink, 2.5))
         # one in the caret's own tile stands
         self.assertTrue(self.judge([picture((80, 310))], said, blink, 2.5))
+        # a letter typed beside it, and it goes on blinking
+        typed = ([picture((70, 300), (80, 310))] * 8 + [picture((80, 310))] * 8) * 20
+        self.assertTrue(self.judge(typed, said, blink, 2.5))
         page = picture(*((x, y) for x in (20, 200, 380) for y in (150, 400, 700)))
         self.assertTrue(self.judge([page], said, blink, 2.5))
 
