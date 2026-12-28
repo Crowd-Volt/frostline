@@ -829,6 +829,13 @@ int cv_provider_bridge_set_deactivation(void *opaque,unsigned long long mask,int
         } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
 }
+int cv_provider_bridge_starting(void *opaque) {
+    if(!opaque)return 0;
+    @autoreleasepool {
+        @try { CVFrontBoardHostScene *target=[(__bridge CVProviderBridge *)opaque openURLTarget]; return !target || [target isStarting]; }
+        @catch(NSException *exception){(void)exception;return 0;}
+    }
+}
 void *cv_provider_bridge_copy_scene_settings(void *opaque) {
     if(!opaque)return NULL;
     @autoreleasepool {

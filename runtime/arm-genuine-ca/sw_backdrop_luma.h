@@ -109,10 +109,11 @@ static _Atomic int cvbl_hold;
  * Only a place that its app last heard to be bright waits. A new one is told at once. The place is the layer and its client, as QuartzCore's block names
  * them (update_backdrop_luma +0x2661a0: 64 bits at +0x20, 32 at +0x40, the block 0x48 long; of another length: nobody waits). */
 enum { CVBL_BLACK_NS = 310000000, CVBL_LOOK_NS = 50000000, CVBL_PLACES = 32 };
-typedef struct { void *block; float luma; int empty; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
-static struct { uint64_t layer; uint32_t client; int bright, looked; uint64_t since, until, seen; cvbl_done *kept; } cvbl_place[CVBL_PLACES];
+typedef struct { void *block; float luma; int empty; uint64_t cover; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
+static struct { uint64_t layer; uint32_t client; int bright, looked; uint64_t since, until, seen; cvbl_done *kept; int heard; float told; uint64_t cover; } cvbl_place[CVBL_PLACES];
 static pthread_mutex_t cvbl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the render asks, the pacing clock sends */
 static _Atomic int cvbl_kept;   /* how many answers wait: the clock does not rest meanwhile */
+static int cvbl_listed;   /* the display says who listens (cvbl_listening): else every word is said */
 static int cvbl_waits;   /* this build's block is the one above: else every answer goes out at once */
 static int (*cvbl_bar)(uint32_t context);   /* whether that CA context is the status bar's window (genuine_ca_output.m); nobody can say: no */
 static uint64_t cvbl_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
@@ -154,13 +155,20 @@ static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) 
         return;
     }
     old = p->kept; p->kept = NULL;
-    if (!same) { p->layer = layer; p->client = client; p->bright = d->empty; }   /* an app that has drawn nothing yet: a new place waits with that */
+    if (!same) { p->layer = layer; p->client = client; p->bright = d->empty; p->heard = 0; }   /* an app that has drawn nothing yet: a new place waits with that */
+    if (p->heard && !old && d->luma == p->told && d->cover == p->cover && !(cvbl_bar && cvbl_bar(client))) {   /* it listens still, and knows it (cvbl_listening) */
+        p->seen = now;
+        pthread_mutex_unlock(&cvbl_lock);
+        cvbl_answer(d, -1);
+        return;
+    }
     p->seen = now;
     if (black && p->bright) {
         if (!old) { p->since = now; p->until = now + CVBL_BLACK_NS; p->looked = 0; }
         if (now - p->since < CVBL_BLACK_NS) { p->kept = d; out = NULL; }
     }
     if (out) p->bright = !black;
+    p->heard = out != NULL && cvbl_listed; p->told = d->luma; p->cover = d->cover;
     cvbl_kept += (p->kept != NULL) - (old != NULL);
     pthread_mutex_unlock(&cvbl_lock);
     if (old) cvbl_answer(old, same ? -1 : 0);   /* a newer answer stands for it; one that has to make room goes out */
@@ -175,10 +183,42 @@ static int cvbl_look_again(uint64_t now) {
         __typeof__(cvbl_place[0]) *p = &cvbl_place[i];
         if (!p->kept) continue;
         if (!p->looked) { if (now >= p->until - CVBL_LOOK_NS) { p->looked = 1; owed = 1; if (p->until < now + CVBL_LOOK_NS) p->until = now + CVBL_LOOK_NS; } }
-        else if (now >= p->until) { cvbl_answer(p->kept, 0); p->kept = NULL; p->bright = 0; cvbl_kept--; }
+        else if (now >= p->until) { cvbl_answer(p->kept, 0); p->kept = NULL; p->bright = 0; p->heard = 0; cvbl_kept--; }
     }
     pthread_mutex_unlock(&cvbl_lock);
     return owed;
+}
+/* The same word is not said twice to a place that listens on. With a GPU QuartzCore copies the page behind a backdrop anew only when something changed there;
+ * here every drawn picture is a new copy, so an app heard the same number after each of them, also while a finger lay on a tab and the page stood still.
+ * One such word came when the app had just stopped listening for the page it was leaving (MEASURED iOS 26.5, 6 changes of tabs of 6). UIKit forgets its
+ * number there, kept this one instead, and began with it on the way back: the edge under the tab bar was dark over a page of middle brightness. A
+ * simulator on a Mac shows it bright and leaves it so (3 returns of 3): it begins with nothing, which is bright, and the number that comes then is the one
+ * it had before, for which UIKit lays nothing out (READ, ScrollEdgeEffectView: its callback compares with the last number it passed on).
+ * So a copy that shows what the last one showed (the same mean and the same coverage, to the bit) says nothing. A place that is not measured in an update
+ * of the display has stopped listening, or its page is gone: it is told anew when it comes back. */
+static void cvbl_listening(const void *update) {   /* each update of the display, before it is drawn */
+    uint64_t id[CVBL_PLACES]; uint32_t client[CVBL_PLACES]; int n = 0;
+    const char *e, *node, *layer, *state, *context; const char *const *data; uint32_t flags;
+    if (!cvbl_waits || cvbl_hold || !update) return;
+    for (memcpy(&e, (const char *)update + 0x230, sizeof e); e && n < CVBL_PLACES; memcpy(&e, e, sizeof e)) {
+        memcpy(&node, e + 8, sizeof node);
+        if (!node) continue;
+        memcpy(&layer, node + 0x20, sizeof layer); memcpy(&state, node + 0x100, sizeof state);
+        if (!layer || !state) continue;
+        memcpy(&data, layer + 0x88, sizeof data); memcpy(&context, state + 0x10, sizeof context);
+        if (!data || !*data || !context) continue;
+        memcpy(&flags, *data + 0xc, sizeof flags);
+        if ((flags & 0x4ff) != 0x403) continue;
+        memcpy(&id[n], *data + 0x10, sizeof id[n]); memcpy(&client[n++], context + 0x10, sizeof client[0]);
+    }
+    pthread_mutex_lock(&cvbl_lock);
+    cvbl_listed = 1;
+    for (int i = 0; i < CVBL_PLACES; i++) {
+        int there = 0;
+        for (int k = 0; k < n && !there; k++) there = cvbl_place[i].layer == id[k] && cvbl_place[i].client == client[k];
+        if (!there) cvbl_place[i].heard = 0;
+    }
+    pthread_mutex_unlock(&cvbl_lock);
 }
 /* A tick that nobody looks at is prepared and not drawn (genuine_ca_output.m, cvDemandRaster), and what is not drawn is not measured. So the app heard
  * nothing of a page that turned while nobody looked, and whoever looked next saw the bar of the page before (MEASURED iOS 26.5, a page that turns black
@@ -374,7 +414,7 @@ static int cvbl_calculate(void *ctx, void *surface, const int32_t *bounds, void 
     cvbl_done *d = malloc(sizeof *d);
     if (!d) return 0;
     d->block = _Block_copy(block);
-    d->luma = luma; d->empty = !cov;
+    d->luma = luma; d->empty = !cov; d->cover = cov;
     if (!d->block) { free(d); return 0; }
     cvbl_measured(block);
     cvbl_tell(block, d, cvbl_now(), 0);
