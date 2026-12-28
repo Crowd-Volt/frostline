@@ -21,8 +21,8 @@ import (
 
 var _ service.Expecter = (*Verbs)(nil)
 
-// prepare opens the screen, reads the conditions and arms them. ok is false when refused is the call's whole outcome.
-func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *service.Conditions) (e *expectation,
+// prepare opens the screen, reads the conditions and arms them; fromNow: no input comes, the command itself waits for them. ok is false when refused is the call's whole outcome.
+func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *service.Conditions, fromNow bool) (e *expectation,
 	refused service.Reply, ok bool) {
 	obs, refused, ok := v.opened(ctx, c, r, r.verb)
 	if !ok {
@@ -32,7 +32,7 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *s
 		return nil, r.failed(inBackground(hold)), false
 	}
 	geometry := obs.Geometry()
-	e = &expectation{run: r, obs: obs, visible: want.Visible, gone: want.Gone, contains: want.Contains, change: want.Change,
+	e = &expectation{run: r, obs: obs, visible: want.Visible, gone: want.Gone, contains: want.Contains, change: want.Change, fromNow: fromNow,
 		navigated: want.Navigated, allowUnread: want.AllowUnread, step: "step", width: int(geometry.Width), height: int(geometry.Height)}
 	if want.Step != nil && *want.Step != "" {
 		e.step = *want.Step
@@ -62,7 +62,7 @@ type judging struct{ e *expectation }
 func (v *Verbs) Arm(ctx context.Context, c *service.Request, started time.Time, want *service.Conditions) (service.Expecting, *service.Reply) {
 	r := v.begin(c, string(c.Verb))
 	r.started = started
-	e, refused, ok := v.prepare(ctx, c, r, want)
+	e, refused, ok := v.prepare(ctx, c, r, want, false)
 	if !ok {
 		return nil, &refused
 	}

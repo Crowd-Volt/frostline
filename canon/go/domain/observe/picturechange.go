@@ -68,6 +68,14 @@ func (p *PictureChange) Before(t float64, tiles []uint32) bool {
 // Watched says that one look before the input was enough: nothing moves.
 func (p *PictureChange) Watched() { p.watched = true }
 
+// FromFirst compares with the first look, not the last: for a command that waits for a change and sends no input, one that comes during
+// the looks is a change too. Its tile moved, so it counts once it stands.
+func (p *PictureChange) FromFirst() {
+	if len(p.looks) != 0 {
+		p.base = p.looks[0]
+	}
+}
+
 // Still says that nothing moved in the picture before the input.
 func (p *PictureChange) Still() bool { return p.watched && len(p.moved) == 0 }
 

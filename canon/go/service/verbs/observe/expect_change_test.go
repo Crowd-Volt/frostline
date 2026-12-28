@@ -122,6 +122,44 @@ func TestExpectChangeBesideACaretWithAShortLimitOrALabel(t *testing.T) {
 	}
 }
 
+// `expect --change` sends no input: it waits for a change "from now". One that comes while the picture is looked at first is a change
+// too, a caret or a spinner is none, and the looks are a part of its time.
+func TestExpectChangeFromNowCountsWhatComesDuringTheLooks(t *testing.T) {
+	t.Parallel()
+	page := slices.Repeat([][]uint32{tiles(1)}, 5) // it changes a quarter of a second after the command began
+	var blink, spin [][]uint32
+	var moving []observe.ActivityRead
+	for i := range 400 {
+		on, turn := tiles(1), tiles(1)
+		if i%20 < 11 {
+			on[20] = 9
+		}
+		turn[20] = uint32(i%8 + 2) //nolint:gosec // small
+		blink, spin = append(blink, on), append(spin, turn)
+		moving = append(moving, observe.ActivityRead{Count: uint64(i + 2), Box: observe.Box{0, 13, 402, 861}}) //nolint:gosec // small
+	}
+	for _, tc := range []struct {
+		name   string
+		frames [][]uint32
+		met    bool
+	}{
+		{"the page changes during the looks", append(page, tiles(2)), true},
+		{"it changes after them", append(slices.Repeat([][]uint32{tiles(1)}, 30), tiles(2)), true},
+		{"a caret", blink, false},
+		{"a spinner", spin, false},
+		{"nothing", [][]uint32{tiles(1)}, false},
+	} {
+		o := &fakeObserver{screens: []ports.Screen{screenOf()}, frames: tc.frames, age: 200 * time.Millisecond, records: moving}
+		got := serve(t, o, "expect", `{"change":true,"timeout":4}`)
+		if got.flag("ok") != tc.met {
+			t.Errorf("%s: met %v, want %v: %s", tc.name, !tc.met, tc.met, got.stdout)
+		}
+		if took := o.clock.now.Sub(time.Unix(1000, 0)); !tc.met && (took < 4*time.Second || took > 4100*time.Millisecond) {
+			t.Errorf("%s: a limit of 4 s took %v", tc.name, took)
+		}
+	}
+}
+
 // A tap on an empty place of a page with a tab bar: the bar's glass moves under every touch and damages the whole screen for more than a
 // second, without changing a pixel. "The screen changes" was met by that alone, beside effect.screen_changed: false. The damage says
 // when to look, the picture whether anything changed.

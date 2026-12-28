@@ -45,7 +45,7 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 	}
 	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
 		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated), AllowUnread: flag(args.AllowUnread)}
-	e, refused, ok := v.prepare(ctx, c, r, want)
+	e, refused, ok := v.prepare(ctx, c, r, want, true)
 	if !ok {
 		return refused, nil
 	}
@@ -86,6 +86,9 @@ type expectation struct { //nolint:govet // read order
 	height      int
 	contains    bool
 	change      bool
+	// fromNow says that no input comes: a change is one from the moment the command began, the looks before the watch included, and they
+	// are a part of its time.
+	fromNow     bool
 	navigated   bool
 	allowUnread bool
 	// busy says the display had changed in the 50 ms before the watch began: a screen already moving makes "it changed" prove little.
@@ -130,13 +133,21 @@ func (e *expectation) wanted() []string {
 func (e *expectation) arm(ctx context.Context) *service.Failure {
 	if e.change {
 		// The activity signal (a prepared CA update damaged the content) says when to look, and the picture whether it changed (changedNow).
-		e.lookBefore(ctx)
+		if !e.fromNow {
+			e.lookBefore(ctx, lookPatience)
+		}
 		e.epoch = e.run.clock.Now()
 		e.watch = observe.NewActivityWatch(int64(e.width), int64(e.height))
 		e.feed(ctx)
 		e.armedAt = e.watch.Count()
 		age, known := e.obs.LastChangeAge(ctx)
 		e.busy = known && age < activityBusy
+		if e.fromNow {
+			e.lookBefore(ctx, min(lookPatience, time.Duration(e.timeout/2*float64(time.Second))))
+			if e.picture != nil {
+				e.picture.FromFirst()
+			}
+		}
 	}
 	if e.navigated {
 		began := e.run.clock.Now()
@@ -160,7 +171,7 @@ func (e *expectation) arm(ctx context.Context) *service.Failure {
 // look, when that still holds after it: a busy machine may have drawn no spinner for so long, and the look draws it. Else, and where it
 // cannot be told, the screen is watched for LookBefore: the record's boxes do not name what moves, beside a tab bar's glass each is the
 // whole screen. When too few frames come, what differs later must stand; without any there is no picture.
-func (e *expectation) lookBefore(ctx context.Context) {
+func (e *expectation) lookBefore(ctx context.Context, patience time.Duration) {
 	clock := e.run.clock
 	still := func() bool {
 		rest, told := e.obs.LastChangeAge(ctx)
@@ -169,7 +180,7 @@ func (e *expectation) lookBefore(ctx context.Context) {
 	watched, stop := e.obs.App().While(ctx)
 	defer stop()
 	began := clock.Now()
-	for end := began.Add(lookPatience * time.Duration(e.run.scale)); watched.Err() == nil && clock.Now().Before(end); {
+	for end := began.Add(patience * time.Duration(e.run.scale)); watched.Err() == nil && clock.Now().Before(end); {
 		rested := still()
 		if frame, _, err := e.obs.Tiles(watched, false); err == nil {
 			if e.picture == nil {
@@ -360,6 +371,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 	r, clock := e.run, e.run.clock
 	n := float64(r.scale)
 	t0 := clock.Now()
+	if e.fromNow && e.change {
+		t0 = e.epoch
+	}
 	deadline := t0.Add(time.Duration(e.timeout * n * float64(time.Second)))
 	needTree := len(e.visible) != 0 || len(e.gone) != 0 || e.navigated
 	tw := newTreeWait(e.obs, clock, 300*time.Millisecond)
