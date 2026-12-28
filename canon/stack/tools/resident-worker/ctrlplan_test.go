@@ -47,6 +47,17 @@ func TestAStretchedPlanSaysByHowMuchAndNothingElseIsBelieved(t *testing.T) {
 	}
 }
 
+func TestATapThatWaitedForTheAppIsStillAnswered(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done", "stretched_ms": 320})
+	got := callV2(t, f, 2, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": "late", "epoch": r["epoch"], "generation": r["generation"]})
+	if res, ok := got["result"].(map[string]any); !ok || res["injector"] != "done" || res["stretched_ms"] != 320.0 {
+		t.Fatal(got)
+	}
+}
+
 func TestAPlanIsPublishedOnceAndItsStepsReachTheMailbox(t *testing.T) {
 	f := newFixture(t)
 	f.start(t)

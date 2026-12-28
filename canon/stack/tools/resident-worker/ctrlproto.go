@@ -301,9 +301,9 @@ func checkResult(method string, result map[string]any) error {
 		plan, ok1 := result["plan"].(int)
 		inj, ok2 := result["injector"].(string)
 		known := 2
-		if late, there := result["stretched_ms"]; there && method == "plan" { // only a plan's, and only when it was
+		if late, there := result["stretched_ms"]; there { // only when it was
 			if ms, ok := late.(int); !ok || ms < 1 || ms > planLateMax {
-				return ctrlRefuse("invalid plan result")
+				return ctrlRefuse("invalid stretch")
 			}
 			known++
 		}
