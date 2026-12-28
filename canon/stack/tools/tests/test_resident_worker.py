@@ -65,6 +65,8 @@ def worker_binary():
 
 
 COMM = 'frostline-resid'   # the name the worker gives itself (resident-worker/main.go lean())
+NAMED = 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do n=$(cat /proc/$PPID/comm); [ "$n" = exe ] || break; sleep .05; done; echo "$n" >&2'
+# (what a runner says of the worker's name: one that goes to rest starts itself anew, and is "exe" until it has named itself)
 
 
 def comm(pid):
@@ -345,7 +347,7 @@ class LaunchWorker(unittest.TestCase):
         self.addCleanup(os.close, mine)
         self.addCleanup(os.close, other)
         for helper in (True, False):
-            _, said, _ = self.one_run(['sh', '-c', f'cat /proc/$PPID/comm >&2; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
+            _, said, _ = self.one_run(['sh', '-c', f'{NAMED}; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
             self.assertNotIn('open', said)
             self.assertEqual(said.startswith(COMM), helper, said)
         odd = 'caf\udce9'   # a path in Latin-1: Go's JSON would change it, so Python stays
