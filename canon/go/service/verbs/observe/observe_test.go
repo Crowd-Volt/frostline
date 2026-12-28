@@ -73,6 +73,7 @@ type fakeObserver struct {
 	background bool // `device home` sent the app to the background
 	locked     bool // `device lock` holds it there
 	exited     bool
+	noDisplay  bool // there is no activity record
 }
 
 func (o *fakeObserver) App() ports.AppLife                       { return &o.life }
@@ -129,7 +130,7 @@ func (o *fakeObserver) Hits(_ context.Context, ids []observe.NodeID) (map[observ
 	}
 	return o.hits, nil
 }
-func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, true }
+func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, !o.noDisplay }
 func (o *fakeObserver) ActivityRecord(context.Context) (observe.ActivityRead, bool) {
 	if len(o.records) == 0 {
 		return observe.ActivityRead{}, false

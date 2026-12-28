@@ -285,6 +285,8 @@ class ExpectChangeByThePicture(unittest.TestCase):
         self.assertFalse(self.judge(blink, said, blink, 2.5))
         few = [still, still, None]  # no frame comes any more: too few to know it
         self.assertFalse(self.judge(blink, said, few, 2.5))
+        turning = [picture((210 + 6 * (i % 4), 400)) for i in range(1, 400)]
+        self.assertFalse(self.judge(turning, said, few, 2.5))
         self.assertTrue(self.judge([picture((60, 170))], said, few, 2.5))
         # a switch beside it counts, and so does another page
         self.assertTrue(self.judge([picture((60, 170))], said, blink, 2.5))
@@ -297,6 +299,34 @@ class ExpectChangeByThePicture(unittest.TestCase):
         self.assertTrue(self.judge(typed, said, blink, 2.5))
         page = picture(*((x, y) for x in (20, 200, 380) for y in (150, 400, 700)))
         self.assertTrue(self.judge([page], said, blink, 2.5))
+
+    def test_a_letter_beside_a_caret_is_a_change_and_the_caret_is_none(self) -> None:
+        # one second, a look every 0.05 s: 1 is on, 2 off, with its fades; the last look before the input was in a fade,
+        # which no look sees twice
+        def cycle(add: int, fade: int) -> list[list[int]]:
+            fades = {10: fade + 10, 15: fade + 15}
+            return [[add + fades.get(i, 1 if i < 11 else 2)] for i in range(20)]
+
+        def judge(was: list[list[int]], gap: float, looks: list[list[int]]) -> float:
+            at = 0.0
+            p = F.PictureChange(was[0], 1.0)
+            for i, look in enumerate(was):
+                p.before(i * 0.05, look)
+            for i in range(120):
+                at += 0.05 + (gap if i % 16 == 15 else 0.0)
+                if p.feed(at, looks[i % len(looks)]):
+                    return at
+            return 0.0
+
+        known = cycle(0, 5)[:16]
+        self.assertEqual(judge(known, 0, cycle(0, 50)), 0)
+        self.assertAlmostEqual(judge(known, 0, cycle(100, 5)), 1.1, delta=0.1)
+        # it never stands as long as a caret does
+        self.assertEqual(judge(known, 0, [[100 + i // 6] for i in range(120)]), 0)
+        # the caret may have been back in the time without a look
+        self.assertEqual(judge(known, 0.5, cycle(100, 5)), 0)
+        # two looks in a fade are too few to know the caret
+        self.assertEqual(judge([[30], [31]], 0, cycle(0, 5)), 0)
 
     def test_a_short_limit_takes_no_caret_for_a_change(self) -> None:
         # it stands for half a second, and half of a limit of one second is no longer than that

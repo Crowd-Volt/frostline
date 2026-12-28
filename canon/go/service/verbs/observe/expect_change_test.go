@@ -160,6 +160,21 @@ func TestExpectChangeFromNowCountsWhatComesDuringTheLooks(t *testing.T) {
 	}
 }
 
+// Without a display there is no frame to wait for.
+func TestExpectChangeDoesNotWaitForADisplayThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{true, false} {
+		o := &fakeObserver{screens: []ports.Screen{screenOf()}, noDisplay: gone}
+		a := newAround(o, "tap")
+		if _, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Change: true, Timeout: seconds(4)}); refused != nil {
+			t.Fatal(a.stdout.String())
+		}
+		if waited := o.clock.now.Sub(time.Unix(1000, 0)); (waited == 0) != gone || waited > lookPatience {
+			t.Errorf("no display %v: waited %v", gone, waited)
+		}
+	}
+}
+
 // A tap on an empty place of a page with a tab bar: the bar's glass moves under every touch and damages the whole screen for more than a
 // second, without changing a pixel. "The screen changes" was met by that alone, beside effect.screen_changed: false. The damage says
 // when to look, the picture whether anything changed.
@@ -244,6 +259,7 @@ func TestExpectChangeIsJudgedByThePicture(t *testing.T) {
 		{name: "the same, and the machine was too busy to draw it for a while", rest: quiet, starved: true, was: turning, frames: turning, after: moving, done: spinning},
 		{name: "the same, and the first frames did not come", rest: now, was: late, frames: turning, after: moving, done: spinning},
 		{name: "a caret, and too few frames came to know it", rest: now, was: few, frames: blinking, after: moving, done: changed},
+		{name: "a spinner, and too few frames came to know it", rest: now, was: few, frames: turning, after: moving, done: spinning},
 		{name: "a switch, and too few frames came", rest: now, was: few, frames: [][]uint32{at(40)}, after: moving, met: true},
 		{name: "a spinner appears, and frames came for half a second only", rest: now, was: half, frames: both, after: moving, done: everywhere, met: true},
 		{name: "a caret, and frames came for half a second only", rest: now, was: half, frames: blinking, after: moving, done: changed},
