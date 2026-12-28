@@ -10968,7 +10968,7 @@ class Expect:
             if raw:
                 tiles = tile_hashes(raw, size=self.size)
                 if self.picture is None:
-                    self.picture = PictureChange(tiles, min(CARET_STANDS_S, self.timeout / 2))
+                    self.picture = PictureChange(tiles, min(CARET_STANDS_S, max(LOOK_BEFORE_S, self.timeout / 2)))
                 if self.picture.before(time.monotonic() / self.n, tiles):
                     return
                 if rested and still():
@@ -11007,6 +11007,18 @@ class Expect:
                 return False   # not sure: look again
             self.looked = count, tile_hashes(raw, size=self.size)
         return self.picture.feed(now / self.n, self.looked[1])
+
+    def _pause(self, wait: float, *, changed: bool) -> bool:
+        """waits for the next read of the labels; whether the screen has changed by then. Beside something that moved before the input the
+        picture is looked at all the while: the reads are further apart than STAND_GAP_S, and nothing would ever be seen to stand."""
+        if changed or self.picture is None or self.picture.still():
+            time.sleep(wait)
+            return changed
+        end = time.time() + wait
+        while not changed and (left := end - time.time()) > 0:
+            time.sleep(min(left, 0.05))
+            changed = self._changed()
+        return changed
 
     def _unmet(self, nodes, unread: str = ''):
         out = []
@@ -11060,7 +11072,10 @@ class Expect:
                                         'little here: wait --still first, or expect a label'} if self.busy else {}))
             if time.time() >= deadline:
                 break
-            time.sleep(rest if need_tree else 0.05)
+            if need_tree:
+                changed = self._pause(rest, changed=changed)
+            else:
+                time.sleep(0.05)
         import frostline_look as LK
 
         def public_nodes(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:

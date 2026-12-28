@@ -173,7 +173,7 @@ func (e *expectation) lookBefore(ctx context.Context) {
 		rested := still()
 		if frame, _, err := e.obs.Tiles(watched, false); err == nil {
 			if e.picture == nil {
-				e.picture = observe.NewPictureChange(frame.Tiles, min(observe.CaretStands, e.timeout/2))
+				e.picture = observe.NewPictureChange(frame.Tiles, min(observe.CaretStands, max(observe.LookBefore, e.timeout/2)))
 			}
 			if e.picture.Before(clock.Now().Sub(began).Seconds()/float64(e.run.scale), frame.Tiles) {
 				return
@@ -182,6 +182,8 @@ func (e *expectation) lookBefore(ctx context.Context) {
 				e.picture.Watched()
 				return
 			}
+		} else if _, known := e.obs.Activity(watched); !known {
+			return // there is no display to wait for
 		}
 		if clock.Wait(watched, expectPixelPeriod) != nil {
 			return
@@ -239,6 +241,25 @@ func (e *expectation) changedNow(ctx context.Context) bool {
 		e.looked, e.lookedAt = frame.Tiles, count
 	}
 	return e.picture.Feed(e.run.clock.Now().Sub(e.epoch).Seconds()/float64(e.run.scale), e.looked)
+}
+
+// pause waits for the next read of the labels, and says whether the screen has changed by then. Beside something that moved before the
+// input the picture is looked at all the while: the reads are further apart than StandGap, and nothing would ever be seen to stand.
+func (e *expectation) pause(ctx context.Context, tw *treeWait, deadline time.Time, changed bool) bool {
+	for {
+		now := e.run.clock.Now()
+		remaining := deadline.Sub(now)
+		if changed || e.picture == nil || e.picture.Still() {
+			tw.pause(ctx, remaining)
+			return changed
+		}
+		tw.pause(ctx, min(remaining, expectPixelPeriod))
+		changed = e.changedNow(ctx)
+		count, known := e.obs.Activity(ctx)
+		if now = e.run.clock.Now(); changed || ctx.Err() != nil || !now.Before(deadline) || tw.due(now, count, known) {
+			return changed
+		}
+	}
 }
 
 // searches says that one label is all it wants. Only then may a look go on where the last one stopped: what is wanted together must
@@ -442,7 +463,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 		remaining := deadline.Sub(clock.Now())
 		switch {
 		case needTree:
-			tw.pause(watched, remaining)
+			changed = e.pause(watched, tw, deadline, changed)
 		default:
 			if count, known := e.obs.Activity(ctx); known {
 				_ = e.obs.AwaitPresent(watched, count, min(remaining, expectPixelPeriod))

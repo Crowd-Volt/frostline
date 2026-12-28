@@ -138,6 +138,14 @@ class Guard(unittest.TestCase):
 
 GLASS = (0, 13, 402, 861)  # a tab bar's glass, which moves under every touch
 W, H = 402, 874
+SAVE = {
+    "i": 1,
+    "vis": True,
+    "label": "Save",
+    "cls": "UILabel",
+    "c": [90, 300],
+    "f": [70, 290, 40, 20],
+}
 
 
 def picture(*spots: tuple[int, int]) -> bytes:
@@ -163,6 +171,7 @@ class ExpectChangeByThePicture(unittest.TestCase):
         rest: float | None = 0.03,  # how long before the input that was
         box: tuple[int, int, int, int] = GLASS,  # what the record names
         starved: bool = False,  # a busy machine had drawn nothing for a while
+        visible: Sequence[str] = (),  # a label that is wanted too
     ) -> bool:
         """frames: the picture before the input (the last one, when something moved then), and those after it"""
         dev = Device()
@@ -195,11 +204,15 @@ class ExpectChangeByThePicture(unittest.TestCase):
             patch.object(F.time, "monotonic", lambda: now[0]),
             patch.object(F.time, "sleep", tick),
             patch.object(F, "_last_present_age", lambda s: age[0]),
-            patch.object(F, "get_tree", lambda *a, **k: {"nodes": []}),
+            patch.object(
+                F,
+                "get_tree",
+                lambda *a, **k: {"nodes": [SAVE]},
+            ),
             patch.object(F, "forward_failure_indicators", lambda _id: []),
             patch.object(F.Expect, "_evidence", lambda self, nodes: {"visible": []}),
         ):
-            e = F.Expect(s, change=True, timeout=timeout).arm()
+            e = F.Expect(s, visible, change=True, timeout=timeout).arm()
             if was:
                 seen = iter(frames)
             acted.append(1)
@@ -280,10 +293,25 @@ class ExpectChangeByThePicture(unittest.TestCase):
         # one in the caret's own tile stands
         self.assertTrue(self.judge([picture((80, 310))], said, blink, 2.5))
         # a letter typed beside it, and it goes on blinking
-        typed = ([picture((70, 300), (80, 310))] * 8 + [picture((80, 310))] * 8) * 20
+        typed = ([picture((70, 300), (80, 310))] * 11 + [picture((80, 310))] * 9) * 9
         self.assertTrue(self.judge(typed, said, blink, 2.5))
         page = picture(*((x, y) for x in (20, 200, 380) for y in (150, 400, 700)))
         self.assertTrue(self.judge([page], said, blink, 2.5))
+
+    def test_a_short_limit_takes_no_caret_for_a_change(self) -> None:
+        # it stands for half a second, and half of a limit of one second is no longer than that
+        blink = ([picture((70, 300))] * 11 + [picture()] * 9) * 20
+        for timeout in (0.3, 0.8, 1.0, 1.2):
+            self.assertFalse(self.judge(blink, None, blink, timeout), timeout)
+        still = [picture((80, 310))]  # what stands is a change all the same
+        self.assertTrue(self.judge(still, None, blink, 1.0))
+
+    def test_beside_a_label_the_picture_is_still_looked_at(self) -> None:
+        # the labels are read three times a second: too far apart to see that anything stands
+        blink = ([picture((70, 300))] * 11 + [picture()] * 9) * 20
+        switch = [picture((80, 310))]
+        self.assertTrue(self.judge(switch, None, blink, 2.5, visible=["Save"]))
+        self.assertFalse(self.judge(blink, None, blink, 2.5, visible=["Save"]))
 
     def test_what_moved_before_must_be_seen_to_stand(self) -> None:
         # a busy machine leaves a second between two looks: a caret that is the same in both has not stood for that second

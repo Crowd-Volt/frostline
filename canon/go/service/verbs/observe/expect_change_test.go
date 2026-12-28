@@ -75,6 +75,53 @@ func TestExpectChangeJudgesWhatTheSettleRead(t *testing.T) {
 	}
 }
 
+// A caret stands for half a second: half of a limit of one second is no longer than that. What stands is a change all the same. And beside
+// a label the picture is still looked at between two reads of the labels, which are too far apart to see that anything stands.
+func TestExpectChangeBesideACaretWithAShortLimitOrALabel(t *testing.T) {
+	t.Parallel()
+	var blink [][]uint32
+	for i := range 400 {
+		frame := tiles(1)
+		if i%20 < 11 {
+			frame[20] = 9
+		}
+		blink = append(blink, frame)
+	}
+	other := tiles(1)
+	other[20] = 7
+	var moving []observe.ActivityRead
+	for i := range uint64(800) {
+		moving = append(moving, observe.ActivityRead{Count: i + 2, Box: observe.Box{0, 13, 402, 861}})
+	}
+	label := ports.Screen{Nodes: []observe.Node{on(1, "Save", 200, 300)}, RunMS: 30}
+	for _, tc := range []struct { //nolint:govet // read order
+		name    string
+		timeout float64
+		visible []string
+		frames  [][]uint32
+		met     bool
+	}{
+		{"a caret, 0.3 s", 0.3, nil, blink, false},
+		{"a caret, 0.8 s", 0.8, nil, blink, false},
+		{"a caret, 1 s", 1, nil, blink, false},
+		{"a caret, 1.2 s", 1.2, nil, blink, false},
+		{"another picture, 1 s", 1, nil, [][]uint32{other}, true},
+		{"another picture and a label", 4, []string{"Save"}, [][]uint32{other}, true},
+		{"a caret and a label", 4, []string{"Save"}, blink, false},
+	} {
+		o := &fakeObserver{screens: []ports.Screen{label}, frames: blink, age: 30 * time.Millisecond, records: []observe.ActivityRead{{Count: 1}}}
+		a := newAround(o, "tap")
+		expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Change: true, Visible: tc.visible, Timeout: seconds(tc.timeout)})
+		if refused != nil || expecting == nil {
+			t.Fatalf("%s: %+v %s", tc.name, refused, a.stdout.String())
+		}
+		o.records, o.recordAt, o.frames, o.frame = moving, 0, tc.frames, 0
+		if met := expecting.Check(t.Context(), &service.InputDone{}).Failed == nil; met != tc.met {
+			t.Errorf("%s: met %v, want %v", tc.name, met, tc.met)
+		}
+	}
+}
+
 // A tap on an empty place of a page with a tab bar: the bar's glass moves under every touch and damages the whole screen for more than a
 // second, without changing a pixel. "The screen changes" was met by that alone, beside effect.screen_changed: false. The damage says
 // when to look, the picture whether anything changed.
