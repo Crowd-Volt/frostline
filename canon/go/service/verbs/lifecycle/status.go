@@ -396,7 +396,7 @@ func (h *Status) withHeldDisplay(ctx context.Context, body []byte, device string
 		return body
 	}
 	var answer map[string]json.RawMessage
-	if json.Unmarshal(body, &answer) != nil || rawText(answer, "state") != "ready" || answer["paused"] != nil || !h.DisplayHeld(ctx, device) {
+	if json.Unmarshal(body, &answer) != nil || answer == nil || rawText(answer, "state") != "ready" || answer["paused"] != nil || !h.DisplayHeld(ctx, device) {
 		return body
 	}
 	said := stalledNext().Said(namedDevice(device))
