@@ -83,7 +83,7 @@ class Reader:
             g = self.doc.ref(gid, at)
             if g.tag != 'geometry':
                 self.doc.fail(at, '#%s is a <%s>, not a <geometry>' % (gid, g.tag))
-            self.geometries[gid] = mesh_geometry(self.doc, g)
+            self.geometries[gid] = mesh_geometry(self.doc, g) or {'vertex_count': 0}     # a mesh may have no primitives at all
             if self.geometries[gid]['vertex_count'] == 0:
                 self.doc.warn(g, 'geometry %s has no vertices; it is not attached' % gid)
         g = self.geometries[gid]

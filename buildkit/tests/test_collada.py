@@ -313,6 +313,12 @@ class MaterialsSkinsLights(unittest.TestCase):
         self.assertIsNone(d['nodes'][0].get('geometry'))
         self.assertTrue(any('has no vertices' in w for w in d['warnings']), d['warnings'])
 
+    def test_a_mesh_without_any_primitives_is_warned_and_not_attached(self):
+        body = TRI[:TRI.index('<polylist')] + TRI[TRI.index('</mesh>'):]
+        d = collada.read(doc(body + scene('<node id="a"><instance_geometry url="#g"/></node><node id="b"><instance_geometry url="#g"/></node>')))
+        self.assertEqual([n.get('geometry') for n in d['nodes']], [None, None])
+        self.assertEqual(sum('has no vertices' in w for w in d['warnings']), 1, d['warnings'])
+
     def test_absolute_image_path_is_found_by_name_in_the_folder(self):
         root = tempfile.mkdtemp(dir=FOLDER); os.makedirs(os.path.join(root, 'textures'))
         Path(os.path.join(root, 'textures', 'a.png')).write_bytes(b'png')
