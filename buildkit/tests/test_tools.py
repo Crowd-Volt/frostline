@@ -177,14 +177,8 @@ class ForTheEngine(support.Case):
 
     def test_a_tool_that_is_not_there_yet_says_what_it_is_for(self):
         tools = self.kit() / 'swb/bin'
-        for name, what in (('ibtool', 'storyboards'), ('momc', 'Core Data'), ('metal', 'Metal shaders'), ('coremlc', 'Core ML'), ('intentbuilderc', 'Siri intents'), ('scntool', 'SceneKit'), ('TextureAtlas', 'texture atlases')):
+        for name, what in (('ibtool', 'storyboards'), ('momc', 'Core Data'), ('compileSceneKitShaders', 'SceneKit shader caches'), ('TextureAtlas', 'texture atlases')):
             self.assertIn(what, self.run_tool(tools / name, '-c', 'x', code=69).stderr)
-
-    def test_intents_that_nobody_can_find_are_said(self):
-        source = self.file('A.swift', 'import SwiftUI\nimport AppIntents\n')
-        for text, warns in (('%s\n' % source, True), ('%s\n' % self.file('B.swift', 'import SwiftUI\n'), False)):
-            done = self.run_tool(BIN / 'appintentsmetadataprocessor', '--source-file-list', self.file('list', text), '--module-name', 'App')
-            self.assertEqual('warning' in done.stderr, warns)
 
 
 class Libtool(support.Case):
@@ -220,7 +214,7 @@ class Publish(support.Case):
 class ShortcutPhrases(support.Case):
     def test_the_answer_is_an_empty_list(self):
         """Without one the engine warns in every build that it cannot read the answer."""
-        done = self.run_tool(self.kit() / 'swb/bin/appshortcutstringsprocessor', '--source-file', 'AppShortcuts.xcstrings')
+        done = self.run_tool(self.kit() / 'swb/bin/appshortcutstringsprocessor', '--source-file', self.file('AppShortcuts.xcstrings', '{"strings": {}}'))
         self.assertEqual((json.loads(done.stdout), done.stderr), ([], ''))
 
 

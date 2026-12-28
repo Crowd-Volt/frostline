@@ -183,6 +183,11 @@ class SynchronizedFolders(ProjectCase):
         self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Model.xcdatamodeld'])
         self.assertEqual(self.files(app, 'resources'), ['Guide.help', 'Guide.help', 'Look.icon', 'web'])
 
+    def test_models_and_intent_definitions_are_compiled_and_have_classes(self):
+        app = self.folder(['App.swift', 'Price.mlmodel', 'Base.lproj/Tea.intentdefinition', 'de.lproj/Tea.strings'])['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Price.mlmodel', 'Tea.intentdefinition'])
+        self.assertEqual(sorted(str(one.get('intentsCodegenVisibility')) for one in phases(app)['sources']['buildFiles']), ['None', 'project', 'public'])
+
     def test_a_link_that_leads_back(self):
         self.file('App/App.swift')
         (self.dir / 'App/again').symlink_to(self.dir / 'App')
@@ -229,6 +234,18 @@ class FilesAndGroups(ProjectCase):
             'B': {'isa': 'PBXBuildFile', 'fileRef': 'F', 'platformFilter': 'ios', 'settings': {'ATTRIBUTES': ['Weak', 'CodeSignOnCopy', 'RemoveHeadersOnCopy'], 'COMPILER_FLAGS': '-w'}}}, groups=['F'])
         self.assertEqual(phase['buildFiles'], [{'guid': 'B', 'fileReference': 'F', 'platformFilters': [{'platform': 'ios', 'environment': ''}], 'codeSignOnCopy': 'true',
                                                 'removeHeadersOnCopy': 'true', 'shouldLinkWeakly': 'true', 'additionalCompilerOptions': '-w'}])
+
+    def test_who_gets_the_classes_of_a_model_and_of_an_intent_definition(self):
+        """The engine makes no classes unless the file in its phase says for whom."""
+        for path, attributes, whom in (('A.mlmodel', [], 'project'), ('A.mlpackage', ['Public'], 'public'), ('A.mlmodel', ['Private'], 'private'), ('A.intentdefinition', [], 'public'),
+                                       ('A.intentdefinition', ['no_codegen'], 'no_codegen'), ('A.intentdefinition', ['project_codegen'], 'project'), ('A.swift', [], None)):
+            for languages in ((False, True) if path == 'A.intentdefinition' else (False,)):
+                with self.subTest(path, attributes=attributes, languages=languages):
+                    file = {'isa': 'PBXFileReference', 'path': path, 'sourceTree': '<group>'}
+                    phase = self.phase({'isa': 'PBXSourcesBuildPhase', 'files': ['B']}, groups=['V'], objects={
+                        'B': {'isa': 'PBXBuildFile', 'fileRef': 'V', 'settings': {'ATTRIBUTES': attributes}},
+                        **({'V': {'isa': 'PBXVariantGroup', 'name': path, 'sourceTree': '<group>', 'children': ['F']}, 'F': {**file, 'name': 'Base', 'path': 'Base.lproj/' + path}} if languages else {'V': file})})
+                    self.assertEqual(phase['buildFiles'][0].get('intentsCodegenVisibility'), whom)
 
 
 class Settings(ProjectCase):

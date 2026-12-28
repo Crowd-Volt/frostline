@@ -69,6 +69,8 @@ jobs:
   `PATH` then and gives its words to `flb xcodebuild`, so that a script of your project can stay as it is.
 - **The build has no internet.** The packages and the pods come in a step of their own; after it the build reaches nothing but the runner itself. If a
   script of your project must fetch something in the middle, write `network: true`. By hand it is `flb fetch PATH` and then `flb build PATH`.
+- **Core ML models and SceneKit's scenes** are converted on a phone, and the action installs none: a project with such files does not build on a
+  runner yet.
 - Errors of the compiler are shown at their lines in the pull request.
 
 A build runs the project's own scripts with the rights of the job. For pull requests from forks GitHub gives the job no secrets, so there is no SDK

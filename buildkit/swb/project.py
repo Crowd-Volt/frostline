@@ -311,6 +311,8 @@ class Converter:
         made = {'guid': name, 'type': syncgroups.PHASE + PHASES[one['isa']], 'buildFiles': []}
         for build in one.get('files') or []:
             file = self.build_file(build) if build in self.o else None
+            if file and one['isa'] == 'PBXSourcesBuildPhase' and self.classes(self.o[build]):
+                file['intentsCodegenVisibility'] = self.classes(self.o[build])               # for models too
             made['buildFiles'] += [file] if file else []
         after = flag(one.get('runOnlyForDeploymentPostprocessing') == '1')
         if one['isa'] == 'PBXCopyFilesBuildPhase':
@@ -367,6 +369,13 @@ class Converter:
         if settings.get('COMPILER_FLAGS'):
             made['additionalCompilerOptions'] = settings['COMPILER_FLAGS']
         return made
+
+    def classes(self, build):
+        """filetypes.classes for one file of a phase, which can stand for the same file in several languages"""
+        file = self.o.get(build.get('fileRef'), {})
+        kinds = [filetypes.of(one) for one in (file, *(self.o.get(each, {}) for each in file.get('children') or [])) if one.get('isa') == 'PBXFileReference']
+        attributes = (build.get('settings') or {}).get('ATTRIBUTES') or []
+        return next((found for found in (filetypes.classes(kind, attributes) for kind in kinds) if found), None)
 
     def product_of_another(self, proxy):
         """The target in another project whose product PROXY stands for"""

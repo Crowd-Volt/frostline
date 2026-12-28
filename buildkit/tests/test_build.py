@@ -77,7 +77,9 @@ class Building(support.Case):
             self.assertRegex(flags, r'(page"|MODULES\)\)) \$\(FL_STORE_IN_\$\(WRAPPER_EXTENSION\)\)')
         self.assertEqual(given['FL_STORE_IN_xctest'], '"-fdepscan-prefix-map=/^page="')
         self.assertEqual([given.get('FL_BEFORE_15_%d' % major) for major in (12, 14, 15)], ['-Wno-error=#warnings'] * 2 + [None])
-        self.assertEqual((given['SWIFT_ENABLE_EXPLICIT_MODULES'], given['DISABLE_TASK_SANDBOXING']), ('NO', 'YES'))
+        self.assertEqual(given['SWIFT_ENABLE_EXPLICIT_MODULES'], 'NO')
+        self.assertEqual(given['DISABLE_TASK_SANDBOXING'], 'YES', 'the engine runs the compiler of models in the sandbox-exec of a Mac')
+        self.assertEqual(self.one().env['FL_ON_PHONE'], str(self.dir.parent / 'on-phone'), 'beside the folders of all projects')
         self.assertTrue(all(value.startswith('$(inherited)') for name, value in given.items() if name.startswith('OTHER_')), 'the project loses its own flags')
         (self.tools / 'sdks.txt').write_text('27.3=2730:24X1\n')
         other, given = self.settings()
@@ -185,6 +187,15 @@ else:
                 self.assertEqual(words[words.index('--ios'):] if '--ios' in words else [], more)
                 self.scheme()
                 self.assertEqual(self.alone.call_args.args[-1], ios or None, 'the settings that a script of the scheme gets')
+
+    def test_what_was_left_out_is_told_after_a_good_build_alone(self):
+        """swb/left_out.py"""
+        for engine, more, told in ('', {}, True), ('sys.exit(1)', {}, False), ('', {'only': 'packages'}, False):
+            self.stand_in(self.engine, engine)
+            one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', **more)
+            with unittest.mock.patch.object(one.run.__globals__['left_out'], 'told', return_value=['Metal: wave is not there']), contextlib.redirect_stdout(io.StringIO()) as out:
+                one.run()
+            self.assertEqual('warning: Metal: wave is not there\n' in out.getvalue(), told, (engine, more))
 
     def test_clean(self):
         """The scripts run then too. What lies in a folder of the caller's goes only when these tools made it."""

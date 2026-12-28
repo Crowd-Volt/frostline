@@ -55,6 +55,11 @@ swb/xcproj.py
 swb/pods/hermesc, swb/pods/npm.py
     follow the names and the rule in scripts/react-native-xcode.sh of the npm package react-native, MIT. The code here is ours.
 
+swb/coreml/generate.py, swb/coreml/model.py, swb/coreml/flcoreml.m
+    which classes a Core ML model gets, and how the compiler of the system is asked, follows x86sim, as above, commit 462c0f7f,
+    tools/launcher/core/src/dev/coremlc/{swift,objc,names,spec}.rs and host/coremlc/coremlc.m, translated and changed
+    Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later
+
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
@@ -86,6 +91,7 @@ CocoaPods 1.16.2 and the gems it needs (toolchain/gems.txt)
                                             MIT, but for addressable (Apache-2.0), escape and ffi (BSD-3-Clause), rexml (BSD-2-Clause),
                                             benchmark, httpclient, logger and securerandom (Ruby's licence)
 accord                                      MIT, see above; the crates it is built with are named in its Cargo.lock
+Indium (metal/UPSTREAM)                     0BSD, Copyright Darling Developers; compiled with clang 19 and LLVM 19 (Ubuntu's packages)
 
 NOT IN THIS FOLDER
 

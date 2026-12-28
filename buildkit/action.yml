@@ -75,6 +75,8 @@ runs:
           ~/buildkit-tc/cocoapods.built-from
           ~/buildkit-tc/macros
           ~/buildkit-tc/macros.built-from
+          ~/buildkit-tc/metal
+          ~/buildkit-tc/metal.built-from
           ~/buildkit-tc/libexec
           ~/buildkit-tc/bin/accord
           ~/buildkit-tc/bin/accord.built-from
@@ -110,6 +112,8 @@ runs:
           ~/buildkit-tc/cocoapods.built-from
           ~/buildkit-tc/macros
           ~/buildkit-tc/macros.built-from
+          ~/buildkit-tc/metal
+          ~/buildkit-tc/metal.built-from
           ~/buildkit-tc/libexec
           ~/buildkit-tc/bin/accord
           ~/buildkit-tc/bin/accord.built-from

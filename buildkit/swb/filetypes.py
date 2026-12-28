@@ -41,3 +41,16 @@ def of(one):
     """The type of a file reference of a project file"""
     said = next((value for value in (one.get('explicitFileType'), one.get('lastKnownFileType')) if value not in (None, '', 'undefined', 'unknown')), None)
     return ALIASES.get(said, said) if said else by_name(one.get('path') or one.get('name') or '')
+
+
+def classes(kind, attributes):
+    """Whom the classes are for that a build makes from a file of KIND, or None when it makes none: an intent definition's are public and a model's belong to the project, unless
+    the file's ATTRIBUTES in its target say otherwise. swift-build makes none on its own."""
+    if kind == 'file.intentdefinition':
+        for word, whom in (('NoIntentClassGeneration', 'no_codegen'), ('no_codegen', 'no_codegen'), ('project_codegen', 'project'), ('private_codegen', 'private'), ('Private', 'private')):
+            if word in attributes:
+                return whom
+        return 'public'
+    if kind in ('file.mlmodel', 'folder.mlpackage'):
+        return 'public' if 'Public' in attributes else 'private' if 'Private' in attributes else 'project'
+    return None

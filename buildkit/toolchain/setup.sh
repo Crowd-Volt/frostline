@@ -47,6 +47,7 @@ case "$PREFIX" in *[[:space:]]*) echo "setup.sh: the kit's path must hold no bla
 . "$HERE/lib/built.sh"
 . "$HERE/versions.env"
 . "$HERE/lib/layout.sh"
+. "$HERE/lib/on-phone.sh"
 . "$BUILDKIT/assets/UPSTREAM"; ACCORD_URL=$UPSTREAM_URL ACCORD_COMMIT=$UPSTREAM_COMMIT
 
 # ---------------------------------------------------------------- what each compiled part is built from
@@ -60,7 +61,8 @@ ENGINE_KEY=engine-$SWB_COMMIT-$SWB_DRIVER_COMMIT-$(sum "$BUILDKIT"/swb/patches/s
 ACCORD_KEY=accord-$ACCORD_COMMIT-$RUST_VER-$(sum "$BUILDKIT"/assets/patches/*.patch "$BUILDKIT/assets/build.sh")
 MACROS_KEY=macros-$(tree_sum "$BUILDKIT/macros")-$SWIFT_SHA
 PODS_KEY=cocoapods-$(sum "$HERE/gems.txt")
-if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY" "$PODS_KEY"; exit 0; fi
+METAL_KEY=metal-$(tree_sum "$BUILDKIT/metal")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/msl")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/indium-patches")
+if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY" "$PODS_KEY" "$METAL_KEY"; exit 0; fi
 
 # ---------------------------------------------------------------- Apple's SDK
 sdk_version() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/SDKSettings.json"))["Version"])' "$1" 2>/dev/null; }
@@ -130,8 +132,8 @@ say() { awk -v a="$T0" -v b="$EPOCHREALTIME" -v m="$*" 'BEGIN{printf "[setup %6.
 NICE=(nice -n 19)
 export BKIT_JOBS=$JOBS
 
-PACKAGES="binutils ca-certificates curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
-libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 make pkg-config python3 rsync ruby tzdata
+PACKAGES="binutils ca-certificates clang-19 curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
+libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 llvm-19 llvm-19-dev make patch pkg-config python3 rsync ruby tzdata
 unzip xz-utils zlib1g-dev"
 package_lists() {  # package_lists SUDO: `apt-get update`, which does not wait for another one (a fresh machine updates itself), unlike the install after it
   local try out
@@ -310,6 +312,13 @@ engine() {
   "$PREFIX/bin/swbuild" --help >/dev/null 2>&1 || { echo "setup.sh: the engine does not start" >&2; exit 1; }
 }
 
+metal_compiler() {  # with Ubuntu's clang 19, whose plugins the phone's compiler is
+  built_from "$PREFIX/metal" "$METAL_KEY" && return
+  forget_built "$PREFIX/metal"; say "the compiler for Metal shaders"
+  JOBS=$JOBS BUILD_DIR=$PREFIX/src/metal "${NICE[@]}" "$BUILDKIT/metal/build.sh" "$PREFIX/metal" >"$LOG/metal.log" 2>&1 || { tail -30 "$LOG/metal.log" >&2; exit 1; }
+  rm -rf "$PREFIX/src/metal"; record_built "$PREFIX/metal" "$METAL_KEY"
+}
+
 # ---------------------------------------------------------------- made from the user's SDK, in the kit only
 register_sdk() {
   local d=$PREFIX/sdk/iphonesimulator$SDK_VERSION target=arm64-apple-ios$SDK_VERSION-simulator key rt=$DL/$(basename "$COMPILER_RT_URL") build
@@ -347,6 +356,13 @@ register_sdk() {
     "${NICE[@]}" python3 -I "$HERE/lib/cxx-modules.py" "$PREFIX" "$d/SDK" "$src" "$CXX_FLAGS" >"$LOG/cxx.log" 2>&1 || { tail -30 "$LOG/cxx.log" >&2; exit 1; }
     rm -rf "$src"; record_built "$out" "$key"
   fi
+  out=$PREFIX/on-phone
+  key=on-phone-$(sum "$BUILDKIT"/swb/coreml/flcoreml.m "$BUILDKIT"/swb/scenekit/flscnbuild.m "$HERE/lib/on-phone.sh")-$build-$SWIFT_SHA
+  if ! built_from "$out" "$key"; then
+    forget_built "$out"; say "the programs that compile Core ML models and scenes on a phone"
+    on_phone "$PREFIX" >"$LOG/on-phone.log" 2>&1 || { tail -30 "$LOG/on-phone.log" >&2; exit 1; }
+    record_built "$out" "$key"
+  fi
 }
 
 checks() {  # the app that `flb new` writes, and two projects of ours
@@ -373,11 +389,12 @@ layout "$PREFIX" "$BUILDKIT"
 asset_compiler
 rm -rf "$PREFIX/.rust" "$PREFIX/.cargo-home"
 macro_plugins
+metal_compiler
 engine
 register_sdk
-printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s macros-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
+printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s macros-%s metal-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
   "$(printf %s "$ENGINE_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$ACCORD_KEY" | sha256sum | cut -c1-12)" \
-  "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
+  "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$METAL_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
   "$SDK_VERSION" > "$PREFIX/VERSION"
 checks
 cp "$PREFIX/VERSION" "$PREFIX/READY"

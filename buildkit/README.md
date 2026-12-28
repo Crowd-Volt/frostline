@@ -36,9 +36,9 @@ export PATH=~/buildkit-tc/bin:$PATH
 
 Setup installs the Ubuntu packages it needs with `sudo` (`--no-apt` only names them). Everything else goes into one folder, `~/buildkit-tc`
 (`--prefix DIR` takes another one), with the SDK beside it in `~/buildkit-tc-sdk`. It fetches Swift, LLVM's tools, CocoaPods and a signing tool, each
-checked against a sum in this folder. The engine, the compiler for asset catalogs, the macro plugins and a few helper functions of clang it compiles
-from source, at pinned versions and with our patches. That takes about 20 minutes on 4 processors. After an update run it again without `--from-xip`:
-it builds again only what changed.
+checked against a sum in this folder. The engine, the compilers for asset catalogs and Metal shaders, the macro plugins and a few helper functions of
+clang it compiles from source, at pinned versions and with our patches. That takes about 20 minutes on 4 processors. After an update run it again
+without `--from-xip`: it builds again only what changed.
 
 To remove the tools, delete `~/buildkit-tc*`, `~/.cache/buildkit` and `~/.cache/flb` (or `/var/tmp/flb-NAME`, [see below](#where-things-lie)). The
 folders of the package managers may belong to other projects of yours too: `~/.cache/org.swift.swiftpm`, `~/.swiftpm`, `~/.cache/CocoaPods`,
@@ -115,7 +115,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **Packages** | local ones and ones from the network, with resources, macros and build plugins |
 | **CocoaPods** | version 1.16.2 comes with the tools, and `flb` installs the pods when the Podfile changed. Pods as static libraries and as frameworks, with resource bundles, scripts and ready-made XCFrameworks that have a part for the simulator |
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
-| **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict` |
+| **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md) |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
@@ -127,8 +127,8 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
 
 - **Builds for a real iPhone and for the App Store.** `flb` makes apps for the simulator alone.
 - **These stop the build with a message that says so:** storyboards and xibs, also one that is only the launch screen (`UILaunchScreen` in the
-  Info.plist does the same without one), Core Data models, Metal shaders, Core ML models, SceneKit's `.scnassets` folders, intent definition files and
-  texture atlases.
+  Info.plist does the same without one), Core Data models, texture atlases and SceneKit's shader caches (`.scncache`).
+- **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).
 - **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint and SwiftFormat; a `Podfile.lock` that needs a CocoaPods before
   1.14.
 - **Flutter.** `flb` says so when you give it one.
@@ -137,7 +137,6 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
   `flb xcodebuild -project MyApp.xcodeproj -convert-project pbxproj` puts that in its place.
 - Ready-made frameworks that are included by a name in another case.
 - A view with a `@State` that is declared inside of a `#Preview`.
-- App Intents are compiled, but their description is not written, so Shortcuts and Siri do not see them.
 
 ## Where things lie
 

@@ -5,10 +5,7 @@ name=$(basename "$0")
 case "$name" in
   ibtool) what="storyboards and .xib files";;
   momc|mapc) what="Core Data models";;
-  metal|metallib) what="Metal shaders (.metal)";;
-  coremlc|coremlcompiler) what="Core ML models (.mlmodel, .mlpackage)";;
-  intentbuilderc) what="Siri intents (.intentdefinition)";;
-  scntool|copySceneKitAssets) what="SceneKit files (.scn, .scnassets)";;
+  compileSceneKitShaders) what="SceneKit shader caches (.scncache)";;
   kotlin-framework) what="Kotlin Multiplatform frameworks";;
   TextureAtlas|TextureConverter) what="texture atlases";;
   *) what="$name";;
