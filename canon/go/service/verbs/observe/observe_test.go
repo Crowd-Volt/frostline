@@ -62,6 +62,8 @@ type fakeObserver struct {
 	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
 	stalls int
 	age    time.Duration // how long ago the display changed
+	// drawnAge, when set, is that age once a frame was asked for: a busy machine had drawn no spinner for a while.
+	drawnAge time.Duration
 	// presents, when set, is how often the display presents a frame: AwaitPresent returns at the next one.
 	presents   time.Duration
 	recordAt   int
@@ -155,7 +157,17 @@ func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Durat
 	return nil
 }
 func (o *fakeObserver) Tiles(_ context.Context, _ bool) (observe.Hashes, observe.Grid, error) {
+	if len(o.frames) == 0 {
+		return observe.Hashes{}, observe.Grid{}, errors.New("no frame")
+	}
 	frame := observe.Hashes{Tiles: o.frames[min(o.frame, len(o.frames)-1)]}
+	if o.drawnAge != 0 {
+		o.age = o.drawnAge
+	}
+	if frame.Tiles == nil {
+		o.frame++
+		return observe.Hashes{}, observe.Grid{}, errors.New("this frame did not come")
+	}
 	if o.cells != nil {
 		frame.Cells = o.cells[min(o.frame, len(o.cells)-1)]
 	}

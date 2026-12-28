@@ -10204,6 +10204,67 @@ class ScreenWatch:
         return None
 
 
+CARET_STANDS_S = 1.0   # a blinking caret's tile stands still for half a second at most (app time): one that stood this long is no caret's
+# how long the picture is watched before an input when something moved within CARET_STANDS_S (app time): longer than a caret's tile
+# (0.55 s) or a system spinner's (0.3 s) stands still, so each of them moves in that time
+LOOK_BEFORE_S = 0.75
+SPINNER_MOVES_S = 0.4   # longer than a system spinner's tile stands still (app time): looks for that long tell a spinner, not yet a caret
+# the longest time between two looks that still is watching (app time). A busy machine can leave a second between them, and a caret or a
+# spinner is then the same in both: what was counted until then begins again
+STAND_GAP_S = 0.25
+# how long the looks before an input are waited for: the display of a busy machine can leave every request for a frame unanswered for seconds
+LOOK_PATIENCE_S = 5.0
+
+
+class PictureChange:
+    """whether the picture differs from the one before an input, for good: before(app time, tiles) for each look before the input, then
+    feed(app time, tiles). Only what already moved before the input is left out (a caret, a spinner): a tile that moved then counts
+    once it has stood for `stands` seconds, as a switch in the same tile as a caret does. Any other tile that differs counts at once,
+    one of a spinner that appeared by the input too, though the settle says of both spinners that they keep moving. When
+    frames were missing and it was watched for SPINNER_MOVES_S only, a tile that was not seen to move may still be a caret's: it counts
+    once it has differed for a while, turning or not, as a caret comes back to the picture before. Watched for less, any tile may be one
+    that moves. Go: observe.PictureChange."""
+
+    def __init__(self, base: list[int], stands: float) -> None:
+        self.base, self.stands = base, stands
+        self.moved: set[int] = set()
+        self.watched = False
+        self.last: list[int] = []
+        self.stood: list[float] = []
+        self.away: list[float] = []
+        self.at = -math.inf
+        self.seen = self.longest = 0.0
+
+    def before(self, t: float, tiles: list[int]) -> bool:
+        """whether the screen has been watched for LOOK_BEFORE_S now"""
+        self.seen, self.at = self.seen + t - self.at if t - self.at <= STAND_GAP_S else 0.0, t
+        self.moved.update(i for i, (a, b) in enumerate(zip(self.base, tiles, strict=True)) if a != b)
+        self.base = tiles
+        self.longest = max(self.longest, self.seen)
+        self.watched = self.seen >= LOOK_BEFORE_S
+        return self.watched
+
+    def still(self) -> bool:
+        """whether nothing moved in the picture before the input"""
+        return self.watched and not self.moved
+
+    def feed(self, t: float, tiles: list[int]) -> bool:
+        if not self.last:
+            self.last, self.stood, self.away, self.at = tiles, [0.0] * len(tiles), [0.0] * len(tiles), t
+        more, self.at = t - self.at, t
+        seen, last, self.last = more <= STAND_GAP_S, self.last, tiles
+        changed = False
+        for i, (base, tile) in enumerate(zip(self.base, tiles, strict=True)):
+            if tile == base:
+                self.stood[i] = self.away[i] = 0.0
+                continue
+            self.stood[i] = self.stood[i] + more if seen and tile == last[i] else 0.0
+            self.away[i] = self.away[i] + more if seen and last[i] != base else 0.0
+            known = i not in self.moved and (self.watched or (self.longest >= SPINNER_MOVES_S and self.away[i] >= self.stands))
+            changed = changed or known or self.stood[i] >= self.stands
+        return changed
+
+
 def tiles_in(rect, start_row=STATUS_ROWS, *, size):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
     sw, sh = size
@@ -10835,6 +10896,11 @@ class Expect:
         self.step = step or 'step'
         self.base_sha = None
         self.base_nodes = None
+        # what --expect-change compares the picture with (picture None: none was drawn, the activity record alone judges)
+        self.picture: PictureChange | None = None
+        self.looked = None          # (activity count, tiles) of the last look
+        self.armed = None           # the activity count before the input
+        self.drawn = False          # the input's settle saw the picture change
         self.ignore_motion = None
         self.busy = False
 
@@ -10855,15 +10921,73 @@ class Expect:
 
     def arm(self):
         """before the action: what the screen is now"""
-        if self.change:   # r7: the activity signal (a prepared CA update damaged the content), never a frame
+        if self.change:   # the activity record says when to look, the picture says whether it changed (_changed)
+            self._look_before()
             self.base_sha = DEMAND.ActivityWatch(lambda: screen_activity(self.s), size=self.size,
                                                  status_rows=STATUS_ROWS).feed(time.monotonic())
+            self.armed = self.base_sha.last
             # damage in the 50 ms behind us (no wait ahead): a screen already moving makes "it changed" prove nothing
             age = _last_present_age(self.s)
             self.busy = age is not None and age < 0.05
         if self.navigated:
             self.base_nodes = get_tree(self.s).get('nodes', [])
         return self
+
+    def _look_before(self) -> None:
+        """the picture before the input, and which of its tiles move. A screen where nothing was drawn for CARET_STANDS_S needs one look,
+        when that still holds after it: a busy machine may have drawn no spinner for so long, and the look draws it. Else, and where it
+        cannot be told, the screen is watched for LOOK_BEFORE_S: the record's boxes do not name what moves, beside a tab bar's glass
+        each is the whole screen. When too few frames come, what differs later must stand; without any there is no picture."""
+        def still() -> bool:
+            rest = _last_present_age(self.s)
+            return rest is not None and rest >= CARET_STANDS_S
+
+        end = time.monotonic() + LOOK_PATIENCE_S * self.n
+        while settle_pixels_on() and time.monotonic() < end:
+            rested = still()
+            raw = settle_frame(self.s)
+            if raw:
+                tiles = tile_hashes(raw, size=self.size)
+                if self.picture is None:
+                    self.picture = PictureChange(tiles, min(CARET_STANDS_S, self.timeout / 2))
+                if self.picture.before(time.monotonic() / self.n, tiles):
+                    return
+                if rested and still():
+                    self.picture.watched = True
+                    return
+            elif present_count(self.s) is None:
+                return   # there is no display to wait for
+            time.sleep(0.05)
+
+    def acted(self, out):
+        """what the input's own settle saw: the region that keeps moving, and whether the picture changed (it may have changed back)"""
+        self.ignore_motion = out.get('animating') or self.ignore_motion
+        self.drawn = bool((out.get('effect') or {}).get('screen_changed'))
+
+    def _changed(self) -> bool:
+        """whether the screen changed since arm(). The activity record tells what was damaged, not what looks different: a tab bar's
+        glass moves under every touch, one on an empty place too, and damages the whole screen without changing a pixel. So the
+        record says when to look and the picture whether it changed. Every update is a reason to look, whatever its box: the record
+        keeps only the last one's, which may be the clock's after a button changed, or a spinner's that the input made appear.
+        Without a picture the record alone judges."""
+        w = self.base_sha
+        if w is None:
+            return False
+        now = time.monotonic()
+        w.feed(now)
+        if self.picture is None:
+            return w.changed
+        if w.last in (None, self.armed):
+            return False
+        if self.drawn and self.picture.still():   # by the settle's word, which a caret has too
+            return True
+        # beside something that moved before, a look is never used twice: that nothing was drawn since may be the machine's doing
+        if self.looked is None or self.looked[0] != w.last or not self.picture.still():
+            count, raw = w.last, settle_frame(self.s)
+            if not raw:
+                return False   # not sure: look again
+            self.looked = count, tile_hashes(raw, size=self.size)
+        return self.picture.feed(now / self.n, self.looked[1])
 
     def _unmet(self, nodes, unread: str = ''):
         out = []
@@ -10888,8 +11012,7 @@ class Expect:
         alone = len(self.visible) == 1 and not (self.gone or self.navigated or self.change or self.pixels)
         word: dict[str, Any] = {'extra': search_word()} if alone else {}
         while True:
-            if not changed and self.base_sha is not None:
-                changed = self.base_sha.feed(time.monotonic()).changed
+            changed = changed or self._changed()
             unmet = []
             if need_tree:
                 tree = get_tree(self.s, **word)
@@ -17314,8 +17437,7 @@ def main(*, headless_tree=None):
             if isinstance(out, dict) and out.get('ok') is False:
                 out['expect'] = {'skipped': 'the action itself failed'}
             else:
-                if out and out.get('animating'):
-                    exp.ignore_motion = out['animating']
+                exp.acted(out or {})
                 try:
                     out = dict(out or {}, expect=exp.check())
                 except Fail as failure:

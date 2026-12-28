@@ -24,6 +24,9 @@ const (
 	expectTimeoutS    = 10.0
 	expectNavChanges  = 2
 	expectPixelPeriod = 50 * time.Millisecond
+	// lookPatience is how long the looks before an input are waited for: the display of a busy machine can leave every request for a frame
+	// unanswered for seconds.
+	lookPatience = 5 * time.Second
 	// unreadScreen is the unmet entry when the time ran out before any read after the arm answered: nothing is known about
 	// the screen, so no condition on it counts as holding (--gone would hold on no labels).
 	unreadScreen = "the screen could not be read before the timeout"
@@ -57,14 +60,21 @@ func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, 
 }
 
 type expectation struct { //nolint:govet // read order
-	run       *run
-	obs       ports.Observer
-	step      string
-	visible   []string
-	gone      []string
-	pixels    []observe.PixelSpec
-	watch     *observe.ActivityWatch
-	epoch     time.Time
+	run     *run
+	obs     ports.Observer
+	step    string
+	visible []string
+	gone    []string
+	pixels  []observe.PixelSpec
+	watch   *observe.ActivityWatch
+	epoch   time.Time
+	// picture is what --change compares the screen with, nil when none was drawn (the activity record alone judges then); looked is the last
+	// look, lookedAt the activity count it was made at, and armedAt the count before the input. drawn says that the input's own settle saw the picture change.
+	picture   *observe.PictureChange
+	looked    []uint32
+	lookedAt  uint64
+	armedAt   uint64
+	drawn     bool
 	baseNodes []observe.Node
 	// baseLocator is the screen --navigated compares with, baseCut what was not read of it, and moving a region that kept moving
 	// since: it is left out of both.
@@ -119,10 +129,12 @@ func (e *expectation) wanted() []string {
 // arm notes what the screen is now, before the action the expectation is about.
 func (e *expectation) arm(ctx context.Context) *service.Failure {
 	if e.change {
-		// The activity signal (a prepared CA update damaged the content), never a frame: a blinking caret or a spinner is not a change.
+		// The activity signal (a prepared CA update damaged the content) says when to look, and the picture whether it changed (changedNow).
+		e.lookBefore(ctx)
 		e.epoch = e.run.clock.Now()
 		e.watch = observe.NewActivityWatch(int64(e.width), int64(e.height))
 		e.feed(ctx)
+		e.armedAt = e.watch.Count()
 		age, known := e.obs.LastChangeAge(ctx)
 		e.busy = known && age < activityBusy
 	}
@@ -142,6 +154,39 @@ func (e *expectation) arm(ctx context.Context) *service.Failure {
 		e.baseNodes, e.baseLocator, e.baseCut = screen.Nodes, screen.Locator, screen.Cut
 	}
 	return nil
+}
+
+// lookBefore keeps the picture before the input, and which of its tiles move. A screen where nothing was drawn for CaretStands needs one
+// look, when that still holds after it: a busy machine may have drawn no spinner for so long, and the look draws it. Else, and where it
+// cannot be told, the screen is watched for LookBefore: the record's boxes do not name what moves, beside a tab bar's glass each is the
+// whole screen. When too few frames come, what differs later must stand; without any there is no picture.
+func (e *expectation) lookBefore(ctx context.Context) {
+	clock := e.run.clock
+	still := func() bool {
+		rest, told := e.obs.LastChangeAge(ctx)
+		return told && rest.Seconds() >= observe.CaretStands
+	}
+	watched, stop := e.obs.App().While(ctx)
+	defer stop()
+	began := clock.Now()
+	for end := began.Add(lookPatience * time.Duration(e.run.scale)); watched.Err() == nil && clock.Now().Before(end); {
+		rested := still()
+		if frame, _, err := e.obs.Tiles(watched, false); err == nil {
+			if e.picture == nil {
+				e.picture = observe.NewPictureChange(frame.Tiles, min(observe.CaretStands, e.timeout/2))
+			}
+			if e.picture.Before(clock.Now().Sub(began).Seconds()/float64(e.run.scale), frame.Tiles) {
+				return
+			}
+			if rested && still() {
+				e.picture.Watched()
+				return
+			}
+		}
+		if clock.Wait(watched, expectPixelPeriod) != nil {
+			return
+		}
+	}
 }
 
 // replay gives the activity watch the records the input's settle read, at the times they were read. The record keeps only the
@@ -166,6 +211,34 @@ func (e *expectation) feed(ctx context.Context) {
 		read = &record
 	}
 	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
+}
+
+// changedNow says whether the screen has changed since arm. The activity record tells what was damaged, not what looks different: a tab
+// bar's glass moves under every touch, one on an empty place too, and damages the whole screen without changing a pixel. So the record
+// says when to look and the picture whether it changed. Every update is a reason to look, whatever its box: the record keeps only the
+// last one's, which may be the clock's after a button changed, or a spinner's that the input made appear. Without a picture the record
+// alone judges.
+func (e *expectation) changedNow(ctx context.Context) bool {
+	e.feed(ctx)
+	if e.picture == nil {
+		return e.watch.Changed()
+	}
+	if e.watch.Count() == e.armedAt {
+		return false
+	}
+	still := e.picture.Still()
+	if e.drawn && still { // by the settle's word, which a caret has too
+		return true
+	}
+	// Beside something that moved before, a look is never used twice: that nothing was drawn since may be the machine's doing.
+	if count := e.watch.Count(); e.looked == nil || count != e.lookedAt || !still {
+		frame, _, err := e.obs.Tiles(ctx, false)
+		if err != nil {
+			return false // not sure: look again
+		}
+		e.looked, e.lookedAt = frame.Tiles, count
+	}
+	return e.picture.Feed(e.run.clock.Now().Sub(e.epoch).Seconds()/float64(e.run.scale), e.looked)
 }
 
 // searches says that one label is all it wants. Only then may a look go on where the last one stopped: what is wanted together must
@@ -290,10 +363,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *serv
 		if end := endedApp(ctx, &watched, e.obs); end != nil {
 			return nil, e.appEnded(end, t0, nodes, changed)
 		}
-		if !changed {
-			e.feed(ctx)
-			changed = e.watch.Changed()
-		}
+		changed = changed || e.changedNow(watched)
 		unmet = unmet[:0]
 		if needTree {
 			read, err := tw.read(watched, false, false)

@@ -76,6 +76,10 @@ func (j *judging) Check(ctx context.Context, done *service.InputDone) service.Ex
 		e.moving = &model.Rect{X: done.Moving[0], Y: done.Moving[1], Width: done.Moving[2], Height: done.Moving[3]}
 	}
 	e.replay(done.Activity)
+	var effect struct {
+		ScreenChanged bool `json:"screen_changed"`
+	}
+	e.drawn = json.Unmarshal(done.Effect, &effect) == nil && effect.ScreenChanged
 	e.afterInput = true
 	answer, f := e.check(ctx, r.call.RunOwnerOnly)
 	if f == nil {

@@ -142,7 +142,7 @@ func (o observer) activity(ctx context.Context) (frames.Activity, bool) {
 }
 
 // ActivityReader reads a device's display activity record (its count and last damage box) for a tap's settle, whose own samples
-// are pixel captures: --expect-change judges the record.
+// are pixel captures: --expect-change looks at the picture when the record says that something was drawn.
 func ActivityReader(state string, uid uint32, session *ControlSession) func(context.Context) (model.Activity, bool) {
 	return func(ctx context.Context) (model.Activity, bool) {
 		activity, ok := readActivity(ctx, state, uid, session)
