@@ -357,7 +357,7 @@ static void fsb_follow(const char *why) {
 }
 
 /* The island bar as SpringBoard lays it out: UIKit's provider for the screen's size with SpringBoard's edges (screen_geometry.h). Nil when
- * the class or the method is another one: the caller then takes UIKit's provider as it is. */
+ * the class is missing: the caller then leaves the choice to UIKit. A method of another form: UIKit's provider with its own edges. */
 static fl_status_bar_edges fsb_edges;
 static NSDirectionalEdgeInsets fsb_edge_insets(id self, SEL cmd) {
     (void)self; (void)cmd;
