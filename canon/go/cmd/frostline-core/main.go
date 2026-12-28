@@ -34,7 +34,6 @@ import (
 	"frostline/domain/observe"
 	"frostline/domain/principal"
 	"frostline/internal/lastwords"
-	"frostline/internal/sampler"
 	"frostline/private"
 	"frostline/schema"
 	"frostline/service"
@@ -242,7 +241,7 @@ func serve(args []string) error {
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
 	if notify != nil {
-		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
+		go workspace.KeepAlive(h, notify)
 		go srv.EndWhenStuck(h)
 	}
 	select {
