@@ -322,16 +322,42 @@ class IconSet(unittest.TestCase):
             self.keep(phone, icons), {"kept": "no: __cache_info__ is too large"}
         )
 
-    def test_a_claimed_phone_goes_by_the_app_that_claims_it(self) -> None:
-        """a phone from the pool starts for no app: the claim's receipt decides, and the set goes into the home that app runs in"""
+    def test_a_warm_phone_has_the_pictures_before_anything_runs_in_it(self) -> None:
+        """the folder's manager answers nothing for a folder that comes into a running phone, and the icon service ended at that"""
+        boot = RUNNER[RUNNER.index("standby_home = standby_home_start(args") :]
+        start = "\n        icons_start(args, record, receipt, prefix, users) "
+        self.assertLess(boot.index(start), boot.index("_generations(_gen_state)"))
         claim = RUNNER[RUNNER.index("dev_app, rc_claim = relaunch_app_verify(") :]
-        start = "icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)"
-        self.assertLess(claim.index(start), claim.index("standby_exchange_home("))
-        cold = "        if not args.standby_claim:\n            icons_start(args, record, receipt, prefix, users)\n"
-        self.assertEqual(RUNNER.count(cold), 1)
+        claim = claim[: claim.index("standby_exchange_home(")]
+        self.assertEqual(claim.count("icons_start("), 1)
+        exchanged = "            if exchange:\n                record.pop('icons', None)\n                icons_start(args, record, rc_claim, prefix, standby_seed)\n"
+        self.assertEqual(
+            claim.count(exchanged), 1, "never into the home that the phone runs with"
+        )
+        gone = "icons_other_app(record, prefix, rc_claim, args.runtime_base_layer)"
+        self.assertLess(claim.index(gone), claim.index(exchanged))
+        self.assertEqual(RUNNER.count(start), 1, "every start: no condition")
         self.assertEqual(
             RUNNER.count("icons_start("), 3, "the claim, the start, the def"
         )
+
+    def test_a_claim_keeps_the_phone_s_home_only_when_both_apps_are_alike(self) -> None:
+        mine = self.receipt("Mine.app")
+        rebuilt = self.receipt("Mine.app", Preferences=b"another build")
+        copied = self.receipt(Preferences=b"a build with the runtime's name")
+        for phone, claimed, fits in (
+            (self.receipt(), self.receipt(), True),
+            (self.receipt(), mine, False),
+            (self.receipt(), copied, False),
+            (mine, self.receipt(), False),
+            (mine, mine, True),
+            (mine, rebuilt, True),
+        ):
+            record: dict[str, Any] = {"daemon_indium_metal": LAYER}
+            runner.icons_start(self.args, record, phone, *self.phone())
+            self.assertEqual(
+                runner.icons_claim(self.args, record, claimed, phone), fits, claimed
+            )
 
     def test_a_launch_waits_a_second_at_most_for_another_phone(self) -> None:
         icons, phone = self.of(), self.phone()
@@ -502,7 +528,9 @@ class IconSet(unittest.TestCase):
             doc["files"]["../../x"] = "0"
             (cdir / "complete.json").write_text(json.dumps(doc))
 
-        def another_file(cdir: Path) -> None:  # whole, by its digest, and no name of the service's
+        def another_file(
+            cdir: Path,
+        ) -> None:  # whole, by its digest, and no name of the service's
             doc = json.loads((cdir / "complete.json").read_text())
             (cdir / "other.plist").write_bytes(b"x")
             doc["files"]["other.plist"] = hashlib.sha256(b"x").hexdigest()

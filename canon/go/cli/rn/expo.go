@@ -211,13 +211,10 @@ func (p *expoProject) version(name string) string {
 }
 
 // nativePackages are the project's packages with native iOS code and the pods each one is built as, as Expo's own linking tool
-// finds them for a build.
+// finds them for a build. It knows Expo's modules and React Native's in two questions, each a node of its own; both run at once.
 func (p *expoProject) nativePackages(ctx context.Context) (map[string][]string, error) {
-	pods := map[string][]string{}
-	out, err := p.tool(ctx, "autolinking", "resolve", "--platform", "apple", "--json")
-	if err != nil {
-		return nil, err
-	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 	var expo struct {
 		Modules []struct {
 			Name string `json:"packageName"`
@@ -225,17 +222,6 @@ func (p *expoProject) nativePackages(ctx context.Context) (map[string][]string, 
 				Name string `json:"podName"`
 			} `json:"pods"`
 		} `json:"modules"`
-	}
-	if err = json.Unmarshal(out, &expo); err != nil {
-		return nil, fmt.Errorf("rn: %w", err)
-	}
-	for _, m := range expo.Modules {
-		for _, pod := range m.Pods {
-			pods[m.Name] = append(pods[m.Name], pod.Name)
-		}
-	}
-	if out, err = p.tool(ctx, "autolinking", "react-native-config", "--platform", "ios", "--json"); err != nil {
-		return nil, err
 	}
 	var native struct {
 		Dependencies map[string]struct {
@@ -246,13 +232,38 @@ func (p *expoProject) nativePackages(ctx context.Context) (map[string][]string, 
 			} `json:"platforms"`
 		} `json:"dependencies"`
 	}
-	if err = json.Unmarshal(out, &native); err != nil {
-		return nil, fmt.Errorf("rn: %w", err)
+	second := make(chan error, 1)
+	go func() { second <- p.toolJSON(ctx, &native, "react-native-config", "--platform", "ios", "--json") }()
+	if err := p.toolJSON(ctx, &expo, "resolve", "--platform", "apple", "--json"); err != nil {
+		stop()
+		<-second // its node has ended before this returns
+		return nil, err
+	}
+	if err := <-second; err != nil {
+		return nil, err
+	}
+	pods := map[string][]string{}
+	for _, m := range expo.Modules {
+		for _, pod := range m.Pods {
+			pods[m.Name] = append(pods[m.Name], pod.Name)
+		}
 	}
 	for name, dep := range native.Dependencies {
 		pods[name] = append(pods[name], strings.TrimSuffix(filepath.Base(dep.Platforms.IOS.Podspec), ".podspec"))
 	}
 	return pods, nil
+}
+
+// toolJSON is Expo's linking tool's answer to one question, read into answer.
+func (p *expoProject) toolJSON(ctx context.Context, answer any, question ...string) error {
+	out, err := p.tool(ctx, "autolinking", question...)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(out, answer); err != nil {
+		return fmt.Errorf("rn: %w", err)
+	}
+	return nil
 }
 
 // podRx is one built pod of a Podfile.lock ("  - ExpoFont (58.0.3):", "  - RNSVG/common (15.1):").
@@ -413,13 +424,24 @@ func httpsOnly(next *http.Request, via []*http.Request) error {
 // cannot run (no network, an SDK whose list is not there) stops nothing and says so. warning is what a person must know though the
 // project opens.
 func (e *Env) fits(ctx context.Context, p *expoProject) (warning string, err error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var have map[string]bool
+	lists := make(chan error, 1)
+	go func() { // Expo's lists come over the network while node looks at the project
+		var lerr error
+		have, lerr = p.insideExpoGo(ctx)
+		lists <- lerr
+	}()
 	native, err := p.nativePackages(ctx)
 	if errors.Is(err, errNoNode) {
 		return "", err
 	}
-	var have map[string]bool
 	if err == nil {
-		have, err = p.insideExpoGo(ctx)
+		err = <-lists
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 	if err != nil {
 		e.say("rn up: could not check whether every native package of this project is in Expo Go (%v); going on", err)

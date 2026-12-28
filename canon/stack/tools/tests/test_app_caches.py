@@ -124,11 +124,17 @@ class LaunchEnvironment(unittest.TestCase):
             "FROSTLINE_APP_DATA_STORE",
             "FROSTLINE_LAUNCH_SECRETS",
             "FROSTLINE_APP_DATA",
+            "FROSTLINE_STANDBY_STORE",
         )
         self.d = Path(scratch_dir(self.addCleanup))
 
     def env(
-        self, store: Path | None, *, device: str = "d1", overlay: object = None
+        self,
+        store: Path | None,
+        *,
+        device: str = "d1",
+        overlay: object = None,
+        standby: str | None = None,
     ) -> dict[str, str]:
         """the environment the supervisor of a launch with STORE on DEVICE starts with"""
         from frostline_commands import up_effects
@@ -152,12 +158,17 @@ class LaunchEnvironment(unittest.TestCase):
         )
         host.APP_DATA = self.d / "appdata"
         host.app_data_device.return_value = device
+        host.app_data_store = lambda bundle_id: host.APP_DATA / device / bundle_id
         host._webgl_saved.return_value = ""
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None
         host._cache_launch_warning.return_value = None
         host._publish_launch_secrets.return_value = (None, 0)
-        session = {"id": "s1", "app_data": {"store": str(store)} if store else None}
+        session = {
+            "id": "s1",
+            "app_data": {"store": str(store)} if store else None,
+            "app": {"bundle_id": standby or "com.a"},
+        }
         staged = mock.Mock(session=session, sid="s1", run=run, launch_secrets_file=None)
         intent = mock.Mock(overlay_source=None, overlay_expected=overlay, replayed={})
         reservation = mock.Mock(
@@ -169,14 +180,46 @@ class LaunchEnvironment(unittest.TestCase):
             contextlib.suppress(Started),
         ):
             up_effects.start_supervisor(
-                argparse.Namespace(no_wait=True), host, intent, reservation, staged
+                argparse.Namespace(no_wait=True, standby=bool(standby)),
+                host,
+                intent,
+                reservation,
+                staged,
             )
         # only the cache variables: a failure message never prints the rest of the caller's environment
         return {
             k: v
             for k, v in seen.items()
-            if k in ("FROSTLINE_GEO_CACHE_DIR", "FROSTLINE_DEVICE_DATA")
+            if k
+            in (
+                "FROSTLINE_GEO_CACHE_DIR",
+                "FROSTLINE_DEVICE_DATA",
+                "FROSTLINE_STANDBY_STORE",
+            )
         }
+
+    def test_a_warm_phone_is_named_what_its_app_saved_and_no_other_start_is(
+        self,
+    ) -> None:
+        store = self.d / "appdata/d1/com.a"
+        plain = {"FROSTLINE_DEVICE_DATA": str(self.d / "appdata/d1")}
+        self.assertEqual(self.env(None, standby="com.a"), plain)  # it saved nothing
+        for home in ("home", "home.old"):  # .old: a save was cut short
+            (store / home).mkdir(parents=True)
+            self.assertEqual(
+                self.env(None, standby="com.a"),
+                {**plain, "FROSTLINE_STANDBY_STORE": str(store)},
+            )
+            shutil.rmtree(store)
+        (store / "home").mkdir(parents=True)
+        self.assertEqual(self.env(None, standby="com.b"), plain)
+        self.assertEqual(self.env(None), plain)  # no warm phone: an app without data
+        self.assertEqual(self.env(None, standby="com.a", overlay=object()), {})
+        self.assertEqual(self.env(None, standby="com.a", device="bg"), {})
+        with mock.patch.dict(os.environ, {"FROSTLINE_APP_DATA": "off"}):
+            self.assertEqual(self.env(None, standby="com.a"), plain)
+        with mock.patch.dict(os.environ, {"FROSTLINE_STANDBY_STORE": "/other"}):
+            self.assertEqual(self.env(None), plain)  # never the caller's word
 
     def test_two_apps_on_one_device_are_named_their_own_cache_folders(self) -> None:
         device = self.d / "appdata/d1"
@@ -427,6 +470,24 @@ def _launch(names: set[str]) -> dict:
     }
     exec(compile(ast.Module(body=body, type_ignores=[]), str(LAUNCH_PY), "exec"), ns)
     return ns
+
+
+class WarmPhoneStore(unittest.TestCase):
+    """launch.py --standby-store: what a warm phone starts with, and what its tree is shown for it"""
+
+    def test_only_a_warm_phone_of_an_app_gets_the_flag(self) -> None:
+        flags = _launch({"standby_store_flags"})["standby_store_flags"]
+        env = {"FROSTLINE_STANDBY_STORE": "/s/appdata/d1/com.a"}
+        named = ["--standby-store", "/s/appdata/d1/com.a"]
+        self.assertEqual(flags(env, {"standby", "device"}, True), named)
+        self.assertEqual(flags(env, {"device"}, True), [])
+        self.assertEqual(flags(env, {"standby"}, False), [])
+        self.assertEqual(flags({}, {"standby"}, True), [])
+        self.assertEqual(
+            flags({**env, "FROSTLINE_MAP_FILL": "1"}, {"standby"}, True), []
+        )
+        off = {**env, "FROSTLINE_STANDBY_HOME": "0"}
+        self.assertEqual(flags(off, {"standby"}, True), [])
 
 
 class Throwaway(unittest.TestCase):

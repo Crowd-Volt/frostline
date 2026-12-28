@@ -83,6 +83,43 @@ class DispatchBudget(unittest.TestCase):
                         f"Unexpected imports before {command}: {sorted(unexpected)}",
                     )
 
+    def test_a_start_builds_only_its_own_declarations(self) -> None:
+        """the core starts a new process for every start of an app: all 55 declarations took a quarter of its time (26 of 112 ms)"""
+        child = """
+import dataclasses, json, sys
+read, made = [], []
+loads, process = json.loads, dataclasses._process_class
+def counted_loads(text, *a, **k):
+    read.append(len(text))
+    return loads(text, *a, **k)
+def counted_process(cls, *a, **k):
+    made.append(cls.__name__)
+    return process(cls, *a, **k)
+json.loads, dataclasses._process_class = counted_loads, counted_process
+import frostline_core as core
+core._parse_dispatch(["_runtime", "up"])
+from frostline_commands import lifecycle
+core._parse_dispatch(["up", "settings"])
+core._parse_dispatch(["relaunch"])
+held = getattr(core.NAMES, "catalog", None)
+print("frostline_commands.specs" in sys.modules, held and held.cache_info().currsize)
+print(sum(n > 1 << 17 for n in read))
+print(*sorted(n for n in made if n.endswith("Args")))
+"""
+        with tempfile.TemporaryDirectory() as state:
+            out = subprocess.run(
+                [sys.executable, "-B", "-c", child],
+                env={**environment(state), "PYTHONPATH": str(TOOLS)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(
+            out.stdout.splitlines(),
+            ["False 0", "1", "RelaunchArgs UpArgs"],
+            out.stderr[-2000:],
+        )
+
     @unittest.skipIf(
         os.geteuid() == 0, "root may bypass proc-root restrictions with CAP_SYS_PTRACE"
     )

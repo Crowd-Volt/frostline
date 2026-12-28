@@ -5,9 +5,11 @@ Every account runs its own core and its own devices (tenancy P3, canon/docs/ARBI
 the rules here are only about spelling and about the names the runtime keeps for itself. Who may use a box and how many devices
 each account may run is the arbiter's (frostline_arbiter.py, a set of operations of the namespace service)."""
 
+import functools
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 DEVICE_NAME_LIMIT = 16
 DEVICE_RE = rf"[0-9A-Za-z][0-9A-Za-z-]{{0,{DEVICE_NAME_LIMIT - 1}}}"
@@ -32,13 +34,20 @@ def device_name_error(name: object, *, allow_auto: bool = True) -> str | None:
     return None
 
 
+@functools.cache
+def catalog() -> dict[str, Any]:
+    """verbs.json, the kit's one catalog of verbs. Reading it is 3 ms of every start of the CLI, so the modules of one start share
+    one reading; the core lets go of it once they are loaded (cache_clear)."""
+    return json.loads(
+        Path(__file__).with_name("verbs.json").read_text(encoding="utf-8")
+    )
+
+
 def _core_steps() -> frozenset[str]:
     """the verbs the catalog (verbs.json, the kit's) marks core_role "step": the core runs them itself, nobody types them. The Go
     service (schema.VerbRole) reads the same catalog, so the two cannot disagree on who may run `_runtime`."""
     try:
-        verbs = json.loads(
-            Path(__file__).with_name("verbs.json").read_text(encoding="utf-8")
-        )["operations"]
+        verbs = catalog()["operations"]
     except (OSError, ValueError, KeyError) as error:
         raise SystemExit(
             f"frostline: the kit has no readable verb catalog (verbs.json): {error}"

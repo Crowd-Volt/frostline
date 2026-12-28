@@ -178,6 +178,21 @@ def show(kind: str, name: str, device: str, state: Path, uid: int) -> int:
         return show_dir(kind, name, device, sfd, fd, leaf, stack)
 
 
+def already_shown(kind: str, name: str, device: str, state: Path) -> bool:
+    """whether `show KIND NAME DEVICE` has nothing to do: DEVICE has a mount there, of the very file that NAME is now. Asks the kernel,
+    without the service; False when that cannot be told."""
+    source, target = state / SHOWN[kind] / name, state / device / 'v' / kind / name
+    flags = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
+    with contextlib.ExitStack() as stack:
+        try:
+            below, fd, sfd = fds = [os.open(p, flags) for p in (target.parent, target, source)]
+        except OSError:
+            return False
+        for x in fds:
+            stack.callback(os.close, x)
+        return mnt_id(fd) != mnt_id(below) and same_file(fd, sfd)
+
+
 def hold(cache: str, name: str, device: str, state: Path, uid: int) -> int:
     """`hold CACHE DEVICE/APP dn-XXXXXXXX` (HELD_CACHES): the app's own cache folder on disk, STATE/appdata/DEVICE/APP/geo-cache/...,
     becomes the folder its daemon uses in the phone's home, STATE/dn-XXXXXXXX/p/Users/runner/..., writable, nosuid and nodev. Both are

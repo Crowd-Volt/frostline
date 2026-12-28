@@ -100,6 +100,8 @@ def build_parser(
             "SCENE",
         ):
             from frostline_commands import interactive_specs as specs
+        elif symbol in ("UP", "RELAUNCH"):
+            from frostline_commands import launch_specs as specs
         else:
             from frostline_commands import specs
         register(sub, getattr(specs, symbol), name=name, examples=examples)

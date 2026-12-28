@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
@@ -643,6 +644,48 @@ func TestAnAppGetsTheRoomOfOldRecords(t *testing.T) {
 		filed, failed := h.installUpload(t.Context(), c, ports.RunAs{}, &fake.Runtime{}, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
 		if failed != nil || filed.Cleared != went || asked != 1 || len(held) != 0 {
 			t.Errorf("up (%v): %+v, %+v, asked %d, still held %v", first, filed, failed, asked, held)
+		}
+	}
+}
+
+// The runtime checks a launch while the build is taken in. The build that is installed already does not wait for the answer, as the launch makes
+// the same check itself; a new one is filed, and room is made for it, only after a yes.
+func TestAnUploadIsCheckedWhileItIsTakenIn(t *testing.T) {
+	installed := &ports.AppAdded{Name: "Probe", Path: "/state/apps/Probe.app", Build: "b1"}
+	answered := make(chan struct{})
+	slow := &fake.Runtime{AdmitFn: func(ports.RunAs, *ports.BootSpec) error {
+		select {
+		case <-answered:
+		case <-time.After(20 * time.Second):
+			t.Error("a build that is installed waited for the check")
+		}
+		return nil
+	}}
+	same := &addHarness{store: &fakeStore{same: map[string]*ports.AppAdded{"Probe": installed}}}
+	c, _ := folderCall(t, 4<<20)
+	filed, failed := same.handler().installUpload(t.Context(), c, ports.RunAs{}, slow, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
+	close(answered)
+	if failed != nil || filed == nil || filed.Path != installed.Path || same.store.plan != nil {
+		t.Errorf("the installed build: %+v, %+v, plan %+v", filed, failed, same.store.plan)
+	}
+
+	no := &fake.Runtime{AdmitFn: func(ports.RunAs, *ports.BootSpec) error {
+		return &ports.StopFailure{Class: "busy", Message: "this device is somebody else's"}
+	}}
+	for name, h := range map[string]*addHarness{
+		"a new build":       {store: &fakeStore{}},
+		"a build cut short": {store: &fakeStore{stageErr: errors.New("copy: context canceled")}},
+		"a full disk":       {store: &fakeStore{}, fits: &ports.RoomError{What: "short", Step: nextstep.Frostline("gc"), Free: 8, Want: 11}},
+	} {
+		add := h.handler()
+		add.State = &fake.Runtime{WayOutFn: func(ports.RunAs, uint64, uint64) (ports.WayOut, error) {
+			t.Errorf("%s: room was made for a launch that is refused", name)
+			return ports.WayOut{}, nil
+		}}
+		c, _ = folderCall(t, 4<<20)
+		filed, failed = add.installUpload(t.Context(), c, ports.RunAs{}, no, &ports.BootSpec{}, "/x/Probe.app", "", startsUp)
+		if filed != nil || failed == nil || !strings.Contains(failed.Message, "somebody else's") || h.store.plan != nil {
+			t.Errorf("%s: %+v, %+v, plan %+v", name, filed, failed, h.store.plan)
 		}
 	}
 }

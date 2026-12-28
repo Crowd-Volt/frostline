@@ -49,6 +49,15 @@ type Booter interface {
 	Relaunch(ctx context.Context, as RunAs, spec *RelaunchSpec) (Report, error)
 }
 
+// StepsAhead is a Booter whose next step can stand ready before it is asked for: loaded, without a request, and good for the
+// one call with the same device and environment.
+type StepsAhead interface {
+	// Prepare has n steps of `up` ready for as.
+	Prepare(as RunAs, n int)
+	// Dismiss ends those of as that nobody asked.
+	Dismiss(as RunAs)
+}
+
 // BootArg is one launch argument: verbatim text, or the name of a launch secret whose value the runtime reads (BootSpec.Secrets).
 type BootArg struct {
 	Text   *string

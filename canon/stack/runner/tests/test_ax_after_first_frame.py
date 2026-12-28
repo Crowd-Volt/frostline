@@ -78,6 +78,22 @@ class AfterFirstFrame(unittest.TestCase):
         self.assertLess(tail.index('dispatch_async(dispatch_get_main_queue()'), tail.index('ax_runtime_lazy_tree(@"after-first-frame")'))
         self.assertLess(tail.index('ax_runtime_lazy_tree(@"after-first-frame")'), tail.index('postNotificationName:@"FrostlineAXStarted"'))
 
+    def test_the_loads_begin_with_the_first_window_and_the_start_waits_for_the_first_frame(self) -> None:
+        f = function(TEXT, 'static void ax_runtime_after_first_frame(void)')
+        early = f[f.index('getenv("FROSTLINE_AX_EARLY")'):]
+        self.assertIn('UIWindowDidBecomeVisibleNotification', early)
+        self.assertIn('{ (void)note; load(); }', early)   # the loads alone: nothing of the start
+        self.assertNotIn('start()', early)
+        # the start needs both, the first frame (stage 1) and the loads, and whichever comes later runs it, once
+        start = f[f.index('    start = ^{'):f.index('void (^begin)')]
+        self.assertLess(start.index('if (stage != 1 || loads != 2) return;'), start.index('ax_runtime_lazy_tree('))
+        self.assertLess(start.index('stage = 2;'), start.index('postNotificationName'))
+        self.assertLess(f.index('loads = 2;'), f.index('start();'))
+        # inside the note nobody listens for the end yet (test_the_handshake...): a start whose loads are there goes to the next pass
+        begin = f[f.index('void (^begin)'):f.index('getenv("FROSTLINE_AX_EARLY")')]
+        self.assertIn('dispatch_async(dispatch_get_main_queue(), ^{ start(); });', begin)
+        self.assertEqual(begin.count('start()'), 1)
+
     def test_the_app_build_installs_it_after_the_runtime_mode_is_known(self) -> None:
         ctor = function(TEXT, '__attribute__((constructor)) static void frostline_text_input_install(void)')
         app = ctor[ctor.index('#endif'):]

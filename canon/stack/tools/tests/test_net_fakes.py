@@ -218,6 +218,7 @@ class WaitingFakes(unittest.TestCase):
         given = argparse.Namespace(no_warm=False)
         cli = mock.Mock(
             _warm_given=lambda _a, _dest: False,
+            _claim_arguments_refused=lambda _a: None,
             _net_fakes_waiting=fl._net_fakes_waiting,
         )
         (self.rows / "n1.json").write_text(BOOK)

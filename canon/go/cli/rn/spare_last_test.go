@@ -11,6 +11,7 @@ import (
 // called off by that name.
 func TestRnUpCallsOffTheSpareOfAnEndedSessionThatStandsUnderLast(t *testing.T) {
 	box := newFakeBox(t, false)
+	box.behindContext()
 	writeFile(t, filepath.Join(box.dir, "status"), `{"ok":true,"supervisor_alive":false,"state":"ended","session":null,"free":true,"last":{"session":"s-old","state":"ended"}}`)
 	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
 	if code != 0 || !ok(result) {

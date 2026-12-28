@@ -47,11 +47,12 @@ class SharedDNSSDTests(unittest.TestCase):
         tree = self.tree = ast.parse((TOOL / 'app-runner/run.py').read_text())
         main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
         self.main = main
-        startup = next(n for n in ast.walk(main) if isinstance(n, ast.If)
-                       and any(isinstance(x, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'daemon_argv' for t in x.targets) for x in n.body))
-        upto = next(i for i, x in enumerate(startup.body) if isinstance(x, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == 'daemon_argv' for t in x.targets))
-        self.startup_code = compile(ast.Module(body=startup.body[:upto + 1], type_ignores=[]), '<daemon-argv-only>', 'exec')
+        start = [n for n in ast.walk(main) if isinstance(n, ast.Assign) and 'dns_sd_start(' in ast.unparse(n)]
+        self.assertEqual(len(start), 1, 'run.py starts the daemon once')
+        self.startup_code = compile(ast.Module(body=start, type_ignores=[]), '<daemon-start-only>', 'exec')
+        self.functions = compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('dns_output_check', 'dns_sd_start')
+                                                  or isinstance(n, ast.Assign) and ast.unparse(n).startswith('DNS_SD_')],
+                                            type_ignores=[]), '<daemon-functions>', 'exec')
 
     def options(self):
         return types.SimpleNamespace(dns_sd_serve=self.helper_path,
@@ -59,13 +60,17 @@ class SharedDNSSDTests(unittest.TestCase):
             dns_sd_sha256='synthetic-build-pin', seconds=90)
 
     def argv(self):
-        state = dict(args=self.options(), run=self.run, dns_namespace=self.namespace, record={'dns_sd': {}},
-                     workspace=self.workspace, Path=Path, os=os, stat=stat, json=json, min=min,
-                     INFRA=self.work / 'infra')   # the launch infrastructure's copy of the guard is not serve.py's sibling
-        check = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == 'dns_output_check')
-        exec(compile(ast.Module(body=[check], type_ignores=[]), '<dns-output-check>', 'exec'), state)
-        exec(self.startup_code, state)
-        return state['daemon_argv']
+        for old in self.run.glob('dns-sd.*'):   # each start has a run folder of its own; this one is used again
+            old.unlink()
+        started = []
+        # what main() has is not what a function of the module has: the functions see the module's names alone
+        module = dict(Path=Path, os=os, stat=stat, json=json, min=min, TimePage=types.SimpleNamespace(launch_helper=lambda pid: None),
+                      subprocess=types.SimpleNamespace(DEVNULL=None, Popen=lambda argv, **_: started.append(argv) or types.SimpleNamespace(pid=0)))
+        exec(self.functions, module)
+        record = {'dns_sd': {}}
+        exec(self.startup_code, dict(module, args=self.options(), run=self.run, record=record, workspace=self.workspace))
+        self.assertEqual(started, [record['dns_sd']['argv']])
+        return started[0]
 
     def test_daemon_argv_takes_the_output_the_host_made(self):
         # each device keeps its own run folders: launch.py (prepare_run) makes the daemon's output before the device's tree starts,
@@ -77,7 +82,7 @@ class SharedDNSSDTests(unittest.TestCase):
         argv = self.argv()
         self.assertEqual(Path(argv[argv.index('--out')+1]), self.out)
         self.assertEqual(Path(argv[argv.index('--source-guard')+1]), TOOL / 'arm-cpu-query/source_guard.py')
-        self.assertEqual(argv[argv.index('--seconds')+1], '110')
+        self.assertEqual(argv[argv.index('--seconds')+1], '710')
         serve = load('dns_serve_preallocated', 'arm-dnssd/serve.py')
         with patch.object(serve, 'ROOT', self.work):
             identity = json.loads(argv[argv.index('--preallocated-out-identity')+1])

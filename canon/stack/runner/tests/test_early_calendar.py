@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 RUNTIME = Path(__file__).resolve().parents[4] / "runtime"
 HEADER = RUNTIME / "linux-ui-observer/early_calendar.h"
@@ -59,6 +60,7 @@ int main(void) {
     absent = 1; app("a phone without the service", (const char *[]){"NSCalendarsUsageDescription", 0});
     absent = 0; full = 1; app("a full queue", (const char *[]){"NSCalendarsUsageDescription", 0});
     printf("given back %d\n", given_back);
+    full = 0; setenv("LINUX_UI_OBSERVER_EARLY_CALENDAR", "0", 1); app("few processors", (const char *[]){"NSCalendarsUsageDescription", 0});
     return 0;
 }
 """
@@ -82,8 +84,18 @@ class EarlyCalendar(unittest.TestCase):
         self.assertEqual(
             said,
             "nothing readable\nno calendar\ncalendar\n" + started + "full access\n" + started + "write only\n" + started
-            + "a phone without the service\n" + ASKS + SAYS % "0x44e" + "a full queue\n" + ASKS + SENDS + SAYS % "0x10000004" + "given back 1\n",
+            + "a phone without the service\n" + ASKS + SAYS % "0x44e" + "a full queue\n" + ASKS + SENDS + SAYS % "0x10000004" + "given back 1\nfew processors\n",
         )
+
+    def test_a_machine_with_few_processors_says_so(self) -> None:
+        source = (RUNTIME / "app-runner/run.py").read_text()
+        rule = source[source.index("def cpu_list_count(") : source.index("# canon4.25 goal 6: the launch bounds")]
+        names: dict[str, Any] = {}
+        exec(compile(rule, "run.py", "exec"), names)
+        count = names["cpu_list_count"]
+        self.assertEqual([count(x) for x in ("0", "0-1", "1,3", "0-2,2", "4-7", "0,2-4")], [1, 2, 2, 3, 4, 4])
+        self.assertEqual(names["EARLY_SERVICE_CPUS"], 4)
+        self.assertRegex(source, r"if cpu_list_count\(args\.cpu_list\) < EARLY_SERVICE_CPUS:\n\s*env\['LINUX_UI_OBSERVER_EARLY_CALENDAR'\] = '0'")
 
     def test_the_app_sends_it_before_its_own_code_runs(self) -> None:
         call = "fl_early_calendar(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));"

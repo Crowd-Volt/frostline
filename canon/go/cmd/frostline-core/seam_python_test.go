@@ -289,6 +289,17 @@ func seamSteps(t *testing.T) map[string]seamStep {
 			_, err := runtime(s).Boot(ctx, as, marked(as))
 			return run(err)
 		}},
+		"Runtime.Prepare": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			runtime(s).Prepare(as, 1) // the real step loads, waits, and reads this launch's request
+			_, err := runtime(s).Boot(ctx, as, marked(as))
+			return run(err)
+		}},
+		"Runtime.Dismiss": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
+			runtime(s).Prepare(as, 1)
+			runtime(s).Dismiss(as) // it leaves without a word, and the launch starts its own
+			_, err := runtime(s).Boot(ctx, as, marked(as))
+			return run(err)
+		}},
 		"Runtime.Settle": {parsed: step("up", "up"), call: func(ctx context.Context, s *seam, as ports.RunAs) error {
 			// the token is what Boot hands back (up_effects.carry), here of a launch whose run left nothing
 			token, err := json.Marshal(map[string]any{"session": "gone", "run": s.state + "/runs/gone", "pid": 0, "device": as.Device,

@@ -1392,15 +1392,14 @@ static int spawn_daemons(char **argv) {
  return 0;
 }
 static char *secret_argv_keep;   /* metal-16: the app child's __mldr_secret_argv value, for an app-only respawn */
-static int app_child_environment(void) {
  /* lab 2 L2-LS-0024: install before launch. LINUX_DISPLAY_WAIT_READY=<guest path>:<seconds>: the app starts once a provider
   * install helper (the LaunchServices registration helper, as installd finishes an install before a launch) wrote that file,
   * or after the bound. */
- { const char *w=getenv("LINUX_DISPLAY_WAIT_READY");
-   if(w&&*w){ char wp[512]; int secs=30; const char *c=strchr(w+1,':');   /* lab 2 C57: path:secs[:tag] (guest paths have no ':') */ size_t n=c?(size_t)(c-w):strlen(w); if(c)secs=atoi(c+1);
+static void wait_ready(const char *w) {
+     char wp[512]; int secs=30; const char *c=strchr(w+1,':');   /* lab 2 C57: path:secs[:tag] (guest paths have no ':') */ size_t n=c?(size_t)(c-w):strlen(w); if(c)secs=atoi(c+1);
      if(secs<1||secs>120)secs=30;
-     if(n<sizeof(wp)){ memcpy(wp,w,n); wp[n]=0; int t=0; for(;t<secs*10&&access(wp,F_OK);t++)usleep(100000);
-       fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d\n",wp,!access(wp,F_OK),t*100);
+     if(n<sizeof(wp)){ memcpy(wp,w,n); wp[n]=0; int t=0; for(;t<secs*100&&access(wp,F_OK);t++)usleep(10000);
+       fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d\n",wp,!access(wp,F_OK),t*10);
        /* lab 2 C57: <path>:<seconds>:<job tag>: when the install helper has not finished at the bound, restart it once (and a
         * local lsd, whose boot it waits on) and wait again, instead of launching an unregistered app. An unregistered app has
         * no LaunchServices identity: pasted then treats the app's own copy as a paste from another app and puts up the paste
@@ -1413,11 +1412,34 @@ static int app_child_environment(void) {
          for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,"lsd")&&daemon_pids[i]>0&&daemon_pids[i]<DAEMON_DEMAND_PLACEHOLDER){ lp=daemon_pids[i]; kill((pid_t)lp,SIGKILL); }
          if(hi>=0&&hp>0&&hp<DAEMON_DEMAND_PLACEHOLDER){ kill((pid_t)hp,SIGKILL); usleep(300000); long np=daemon_spawn(hi);
            fprintf(stderr,"linux-display wait-ready-retry tag=%s killed=%ld lsd_killed=%ld new=%ld\n",rt+1,hp,lp,np);
-           for(t=0;t<secs*10&&access(wp,F_OK);t++)usleep(100000);
-           fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d retry=1\n",wp,!access(wp,F_OK),t*100); }
+           for(t=0;t<secs*100&&access(wp,F_OK);t++)usleep(10000);
+           fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d retry=1\n",wp,!access(wp,F_OK),t*10); }
          else fprintf(stderr,"linux-display wait-ready-retry tag=%s skipped (no running job, idx=%d pid=%ld)\n",rt+1,hi,hp);
        } }
-     unsetenv("LINUX_DISPLAY_WAIT_READY"); } }
+}
+/* An app whose observer stands at the gate (app_gate.h) is started beside its registration: this thread waits in the launcher's place and opens
+ * the gate when the wait has ended, however it did. */
+#define APP_GATE "/frames/frostline-app-gate"
+static void app_gate_open(void) {
+ int fd=open(APP_GATE,O_WRONLY|O_CREAT|O_TRUNC,0644); if(fd>=0)close(fd);
+ fprintf(stderr,"linux-display app-gate opened=%d\n",fd>=0);
+}
+static void *app_gate_main(void *arg) { wait_ready(arg); app_gate_open(); free(arg); return NULL; }
+/* whether the app may start now: its registration has ended, or it waits for it itself */
+static void app_registered(const char *w) {
+ const char *may=getenv("LINUX_DISPLAY_APP_GATE"),*colon=strchr(w+1,':'); char said[300]; pthread_t th;
+ int secs=colon?atoi(colon+1):30; if(secs<1||secs>120)secs=30;
+ char *mine=may&&!strcmp(may,"1")&&access(APP_GATE,F_OK)?strdup(w):NULL;
+ if(mine){
+  snprintf(said,sizeof(said),"%s:%d",APP_GATE,2*secs+10);   /* the wait, its one repetition and what lies between */
+  if(!setenv("LINUX_UI_OBSERVER_GATE",said,1)&&!pthread_create(&th,NULL,app_gate_main,mine)){ pthread_detach(th); return; }
+  unsetenv("LINUX_UI_OBSERVER_GATE"); free(mine);
+ }
+ wait_ready(w);
+}
+static int app_child_environment(void) {
+ { const char *w=getenv("LINUX_DISPLAY_WAIT_READY"); if(w&&*w){ app_registered(w); unsetenv("LINUX_DISPLAY_WAIT_READY"); } }
+ unsetenv("LINUX_DISPLAY_APP_GATE");
  daemon_prewarm_app_launch();   /* lab 2 C44: the app launch begins now */
  { const char *d=getenv("LINUX_DISPLAY_APP_DELAY");
    if(d&&*d){ int sec=atoi(d); if(sec>0&&sec<300) sleep(sec); } }
@@ -1756,10 +1778,13 @@ static int device_host_loop(int argc,char **argv) {
 /* lab 3 v194 (Wave 2C r2): a warm-pool standby generation. DisplayHost, its display, render server and FrontBoard host are
  * up; nothing that names the app has run (its identity keys are unset and argv[2] is a missing path). Tell the runner, then
  * block on the bind channel for the claimed app: one message "bind 1\n" + request lines in the device request grammar
- * (env/unset/argv; the same reserved keys refused), applied to this image's own environment and argv. The rest of main()
+ * (env/unset/argv; the same reserved keys refused), applied to this image's own environment and argv: 2 is the app's program, 5 and
+ * up its arguments, named in order and all of them, since they take the place of the ones it was started with. The rest of main()
  * then runs exactly as in any device generation. Returns 0 (no channel, or bound), -1 (the runner closed it: no claim, end
  * without an app), or an exit code. */
-static int standby_bind(int argc,char **argv) {
+enum { BIND_ARGS_MAX=56 };   /* argv 5 to 60, what a generation's request carries too (device_host_loop) */
+static int standby_bind(int *argcp,char ***argvp) {
+ int argc=*argcp; char **argv=*argvp;
  int ch=linux_display_bind_channel();
  if(ch<0)return 0;
  char m[96]; int n=snprintf(m,sizeof(m),"R %d\n",(int)getpid());
@@ -1771,21 +1796,26 @@ static int standby_bind(int argc,char **argv) {
  int head=0; unsigned asked=0;
  if(got<0||got>=(long)sizeof(lines)||(lines[got]=0,sscanf(lines,"bind %u\n%n",&asked,&head)!=1)||!head||asked!=1){
   fprintf(stderr,"linux-display standby-bind refused bytes=%ld\n",got);linux_display_bind_channel_close();return 24; }
- int napplied=0,refused=0;
- char *program=NULL;
+ int napplied=0,refused=0,nargs=0;
+ char *program=NULL,*args[BIND_ARGS_MAX];
  for(char *save=NULL,*l=strtok_r(lines+head,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
   char *t=strchr(l,'\t');
   if(!t){refused++;continue;}
   *t++=0;
   if(!strcmp(l,"argv")){
-   if(argc<=2||program||strncmp(t,"2\t/",3)||!t[3]||!(program=strdup(t+2))){refused++;continue;}
+   char *value=strchr(t,'\t'),*end=NULL; long at=strtol(t,&end,10);
+   if(argc<5||!value||end!=value){refused++;continue;}
+   value++;
+   if(at==2){ if(program||value[0]!='/'||!value[1]||!(program=strdup(value))){refused++;continue;} }
+   else if(at!=5+nargs||nargs>=BIND_ARGS_MAX||!(args[nargs]=strdup(value))){refused++;continue;}
+   else nargs++;
   } else if(!strcmp(l,"env")||!strcmp(l,"unset")){
    int unset=!strcmp(l,"unset");
    char *eq=unset?NULL:strchr(t,'=');
    if(!unset&&!eq){refused++;continue;}
    if(eq)*eq++=0;
    int wait=!strcmp(t,"LINUX_DISPLAY_WAIT_READY");
-   if(device_key_reserved(t)||(unset&&!wait)||(!wait&&strcmp(t,"LINUX_DISPLAY_DAEMONS")&&
+   if(device_key_reserved(t)||(unset&&!wait)||(!wait&&strcmp(t,"LINUX_DISPLAY_DAEMONS")&&strcmp(t,"LINUX_DISPLAY_JOB_PREWARM")&&
       strcmp(t,"LINUX_DISPLAY_APP_BUNDLE_ID")&&strcmp(t,"LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME")&&
       strcmp(t,"LINUX_UI_OBSERVER_BUNDLE"))||(unset?unsetenv(t):setenv(t,eq,1))){refused++;continue;}
   } else {refused++;continue;}
@@ -1795,6 +1825,8 @@ static int standby_bind(int argc,char **argv) {
  const char *service=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
  const char *observer=getenv("LINUX_UI_OBSERVER_BUNDLE");
  if(!program||!bid||!*bid||(service&&strcmp(service,bid))||(observer&&strcmp(observer,bid)))refused++;
+ char **bound=nargs&&!refused?calloc((size_t)nargs+6,sizeof(char *)):NULL;
+ if(nargs&&!refused&&!bound)refused++;
  if(!refused){
   /* The claimed home has been restored. Re-read state DisplayHost loaded from the standby home. */
   extern void cv_notification_settings_reload(void) __attribute__((weak_import));
@@ -1805,11 +1837,16 @@ static int standby_bind(int argc,char **argv) {
  linux_display_bind_channel_close();
  if(refused||sent!=n){
   fprintf(stderr,"linux-display standby-bind failed lines=%d refused=%d ack=%d\n",napplied,refused,sent==n);
-  free(program);
+  free(program); free(bound);
+  while(nargs)free(args[--nargs]);
   return 24;
  }
  argv[2]=program;
- fprintf(stderr,"linux-display standby-bind bound lines=%d program=%s\n",napplied,program);
+ if(bound){
+  memcpy(bound,argv,5*sizeof(char *)); memcpy(bound+5,args,(size_t)nargs*sizeof(char *));
+  *argcp=5+nargs; *argvp=bound;
+ }
+ fprintf(stderr,"linux-display standby-bind bound lines=%d arguments=%d program=%s\n",napplied,*argcp-5,program);
  return 0;
 }
 
@@ -1897,7 +1934,7 @@ int main(int argc,char **argv) {
  { extern int linux_display_start_diagnosticd_stub(void);
    const char *ds=getenv("LINUX_DISPLAY_DIAGNOSTICD_STUB");
    if(ds&&!strcmp(ds,"1")){ int dr=linux_display_start_diagnosticd_stub(); unsetenv("LINUX_DISPLAY_DIAGNOSTICD_STUB"); if(dr)return 14; } }
- if(device_child){ int b=standby_bind(argc,argv);   /* lab 3 v194: a standby generation waits here for its app */
+ if(device_child){ int b=standby_bind(&argc,&argv);   /* lab 3 v194: a standby generation waits here for its app */
    if(b<0){
 #ifdef ARM_UIS_INITIALIZATION
     linux_display_finish();

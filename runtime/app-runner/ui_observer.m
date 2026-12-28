@@ -47,6 +47,7 @@ static void fl_err_open(void) {
 #include <mach-o/getsect.h>
 #include "../linux-ui-observer/fl_image_name.h"
 #include "../linux-ui-observer/early_calendar.h"
+#include "../linux-ui-observer/app_gate.h"
 #include <sys/mman.h>
 // L3-0357: per-process snapshots survive a crash and do not grow with shader count.
 // No shader source, compiler text or application data is recorded.
@@ -1595,6 +1596,7 @@ static void fl_xct_description_install(unsigned attempt){
 }
 
 __attribute__((constructor)) static void install_observer(void) {
+    fl_app_gate();
     const char *n = getenv("LINUX_UI_OBSERVER_NONCE"), *b = getenv("LINUX_UI_OBSERVER_BUNDLE");
     if (!n || !b || !*n || strlen(n) > 64 || !*b || strlen(b) >= sizeof(expected_bundle)) return;
     for (const char *p = n; *p; ++p) if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return;

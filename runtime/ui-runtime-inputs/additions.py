@@ -85,18 +85,20 @@ def sha(path):
 
 def _tree(directory):
     """relative path -> 'dir' | 'file'; refuses symlinks and other types."""
-    out = {}
-    for root, dirnames, filenames in os.walk(directory):
-        for name in dirnames + filenames:
-            p = Path(root) / name
-            mode = p.lstat().st_mode
-            rel = str(p.relative_to(directory))
-            if stat.S_ISDIR(mode):
-                out[rel] = 'dir'
-            elif stat.S_ISREG(mode):
-                out[rel] = 'file'
-            else:
-                raise AssertionError('additive tree entry is not a plain file or directory: ' + rel)
+    out, folders = {}, ['']
+    while folders:   # texts, not Paths: 1,000 files, read at each boot of a phone
+        below = folders.pop()
+        with os.scandir(os.path.join(directory, below)) as entries:
+            for entry in entries:
+                rel = below + entry.name
+                mode = entry.stat(follow_symlinks=False).st_mode
+                if stat.S_ISDIR(mode):
+                    out[rel] = 'dir'
+                    folders.append(rel + '/')
+                elif stat.S_ISREG(mode):
+                    out[rel] = 'file'
+                else:
+                    raise AssertionError('additive tree entry is not a plain file or directory: ' + rel)
     return out
 
 
@@ -118,18 +120,20 @@ def verify(directory, digest):
     expected = {NAME: 'file', 'receipt.json': 'file', RESOURCES: 'dir'}
     for item in record['resources']:
         relative = item['relative']
-        assert not relative.startswith('/') and '..' not in Path(relative).parts, 'resource path escapes'
+        assert not relative.startswith('/') and '..' not in relative.split('/'), 'resource path escapes'
         assert relative != RELATIVE
-        path = directory / RESOURCES / relative
-        assert not path.is_symlink() and path.is_file(), 'resource missing: ' + relative
-        assert path.stat().st_size == item['size'] and sha(path) == item['sha256'], 'resource bytes changed: ' + relative
+        path = '%s/%s/%s' % (directory, RESOURCES, relative)
+        held = os.lstat(path) if os.path.lexists(path) else None
+        assert held is not None and stat.S_ISREG(held.st_mode), 'resource missing: ' + relative
+        assert held.st_size == item['size'] and sha(path) == item['sha256'], 'resource bytes changed: ' + relative
         mode = item.get('mode', 0o444)
         assert mode in (0o444, 0o555), 'resource mode is neither read-only nor read-only executable: ' + relative
         expected[RESOURCES + '/' + relative] = 'file'
-        for parent in Path(RESOURCES + '/' + relative).parents:
-            if str(parent) != '.':
-                expected[str(parent)] = 'dir'
-        resources.append({'relative': relative, 'source': str(path), 'size': item['size'],
+        parent = os.path.dirname(RESOURCES + '/' + relative)
+        while parent not in expected:
+            expected[parent] = 'dir'
+            parent = os.path.dirname(parent)
+        resources.append({'relative': relative, 'source': path, 'size': item['size'],
                           'sha256': item['sha256'], 'origin': item['origin'], 'mode': mode})
     assert _tree(directory) == expected, 'additive tree inventory changed'
     return {'directory': str(directory), 'receipt_sha256': digest, 'file': str(source),

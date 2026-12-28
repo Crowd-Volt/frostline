@@ -584,6 +584,15 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
             ns["_up_warm"](T.up_args(no_wait=True))
         self.assertEqual(cf.published, [])
 
+    def test_the_request_names_the_apps_arguments_in_order(self) -> None:
+        for given in ([], ["-b", "1", "", "-a"]):
+            box = T.Box(self)
+            cf = ClaimFakes(self, box)
+            ns = box_ns(self, box, _real_claim=True, **cf.fakes)
+            claimable(box, ns)
+            ns["_up_warm"](T.up_args(no_wait=True, app_arg=given))
+            self.assertEqual([x["app_arguments"] for x in cf.published], [given])
+
     def test_the_result_never_reports_a_successor(self) -> None:
         box = T.Box(self)
         cf = ClaimFakes(self, box)

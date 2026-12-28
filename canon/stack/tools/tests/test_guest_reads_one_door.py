@@ -136,8 +136,12 @@ OPENERS: dict[str, str] = {
 ALLOWED: dict[str, tuple[int, str]] = {
     # run.py's setup: the prefix is made fresh and empty (asserted) and filled before the app's first generation starts
     "runtime/app-runner/run.py:main": (
-        64,  # -2: no second copy of DisplayHost in the device's bin; +1 icons_start: the runtime's drawn icons, written through guest_write into the home; +1 questions_start: the icons of the system's questions, the same way; +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup; -4: the provider shas moved to main.provider_dylib; +1 steal-shims: chmod 0755 of /bin/FrostlineBluetooth in the fresh prefix, as for /bin/FrostlineLocation
+        61,  # -3: the name service, its two logs and the reads of its folder R/arm-dnssd/runs moved to dns_sd_start and dns_sd_ready; -2: no second copy of DisplayHost in the device's bin; +1 icons_start: the runtime's drawn icons, written through guest_write into the home; +1 questions_start: the icons of the system's questions, the same way; +1 #2881: end_on_term(control), R/control/<run name> (host-owned, made by control_dir), in setup; -4: the provider shas moved to main.provider_dylib; +1 steal-shims: chmod 0755 of /bin/FrostlineBluetooth in the fresh prefix, as for /bin/FrostlineLocation
         "before: main's setup, every call above the _generations() hand-off",
+    ),
+    "runtime/app-runner/run.py:dns_sd_start": (
+        2,
+        "before: main's setup calls it once, before a program of the device runs; both logs are made with O_EXCL",
     ),
     "runtime/app-runner/run.py:main.attach_stable": (
         3,
@@ -227,6 +231,10 @@ ALLOWED: dict[str, tuple[int, str]] = {
     "tools/frostline_core.py:cmd_supervise": (
         1,
         "host: the supervisor's own control descriptor",
+    ),
+    "tools/frostline_core.py:show_to_tree": (
+        1,
+        "host: what the mount service shows beside the prefix; O_PATH and no last link, to compare two mounts, never read",
     ),
     "tools/frostline_mount.py:mount_verb": (
         1,

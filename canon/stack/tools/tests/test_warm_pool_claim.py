@@ -5,7 +5,9 @@ import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
+from _scratch import scratch_dir
 from warm_pool_fixture import load
 
 HERE = Path(__file__).resolve().parent
@@ -107,10 +109,13 @@ class ClaimShowsItsOwnEntries(unittest.TestCase):
             },
         )
 
-    def show(self, s: dict, shown: list, rc: int = 0, fail_at: int = -1) -> list:
+    def show(
+        self, s: dict, shown: list, rc: int = 0, fail_at: int = -1, there: tuple = ()
+    ) -> list:
         from unittest import mock
 
         import frostline_launch
+        import frostline_mount
 
         calls = self.calls = []
 
@@ -119,8 +124,15 @@ class ClaimShowsItsOwnEntries(unittest.TestCase):
             refused = argv[0] == "show" and (fail_at < 0 or len(calls) == fail_at + 1)
             return (rc if refused else 0), "refused: test"
 
-        with mock.patch.object(frostline_launch, "mount_request", ask):
-            self.ns["show_to_tree"](s, shown)
+        with (
+            mock.patch.object(frostline_launch, "mount_request", ask),
+            mock.patch.object(
+                frostline_mount,
+                "already_shown",
+                lambda kind, name, device, state: (kind, name) in there,
+            ),
+        ):
+            self.made = self.ns["show_to_tree"](s, shown)
         return calls
 
     def test_the_app_and_the_apps_own_store_are_shown_to_the_standbys_own_namespace(
@@ -149,6 +161,46 @@ class ClaimShowsItsOwnEntries(unittest.TestCase):
         data = self.root / "appdata/default"
         self.assertTrue((data / "com.example.app").is_dir())
         self.assertTrue((data / ".com.example.app.lock").is_file())
+
+    def test_what_the_phone_has_since_its_start_is_not_asked_for(self) -> None:
+        shown = self.ns["claim_shown"](
+            self.root / "frostline-apps/a1b2",
+            self.root / "appdata/default/com.example.app",
+        )
+        s = {"prefix": "/st/dn-0123abcd/p"}
+        self.assertEqual(self.show(s, shown, there=tuple(shown)), [])
+        self.assertEqual(self.made, [])
+        self.assertEqual(
+            self.show(s, shown, there=(shown[0], shown[2])),
+            [["show", "appdata", "default/com.example.app", "dn-0123abcd"]],
+        )
+        self.assertEqual(self.made, [shown[1]])  # a claim that fails takes this away, not the phone's own
+        with self.assertRaises(Fail):
+            self.show(s, shown, rc=32, there=(shown[0],))
+        self.assertEqual([x for x in self.calls if x[0] == "umount"], [])
+
+    def test_what_the_phone_has_of_the_app_it_started_for(self) -> None:
+        """its saved data and the lock beside it, when they are there and the claim does not show them itself"""
+        os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent.parent))  # the machine of this test may have no kit
+        os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-claim-"))
+        import frostline_core as F
+
+        state, data = self.root / "state", self.root / "state/appdata"
+        prefix = state / "dn-0123abcd/p"
+        s = {"prefix": str(prefix), "app": {"bundle_id": "com.first"}}
+        store = [("appdata", "dev/com.first"), ("appdata", "dev/.com.first.lock")]
+        with (
+            mock.patch.object(F, "APP_DATA", data),
+            mock.patch.object(F, "app_data_device", lambda: "dev"),
+        ):
+            self.assertEqual(F.shown_for_its_app(s, []), [])  # it saved nothing yet
+            view = prefix.parent / "v/appdata/dev"
+            (view / "com.first").mkdir(parents=True)
+            (view / ".com.first.lock").touch()
+            self.assertEqual(F.shown_for_its_app(s, [("apps", "x")]), store)
+            self.assertEqual(F.shown_for_its_app(s, store), [])  # the same app
+            self.assertEqual(F.shown_for_its_app({"app": s["app"]}, []), [])
+            self.assertEqual(F.shown_for_its_app({"prefix": str(prefix)}, []), [])
 
     def test_nothing_outside_the_two_containers_is_shown(self) -> None:
         self.assertEqual(

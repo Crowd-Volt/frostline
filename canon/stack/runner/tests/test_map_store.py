@@ -365,13 +365,13 @@ class Start(Case):
         self.assertEqual((users / GEO / "ActiveTileGroup.pbd").read_bytes(), b"later")
 
     def test_every_way_into_a_home_gives_them(self) -> None:
-        """a start, a claimed phone and a cleared app: geo_caches(seed) with the copy each time"""
+        """a start, a warm phone with its app's home, a claimed phone and a cleared app: geo_caches(seed) with the copy each time"""
         calls = re.findall(
             r"geo_caches\((?!users, cache_dir, seed=True)([^\n]*)",
             held.RUN_PY.read_text(),
         )
         seeds = [c for c in calls if "seed=False" not in c]
-        self.assertEqual(len(seeds), 3, seeds)
+        self.assertEqual(len(seeds), 4, seeds)
         for call in seeds:
             self.assertIn("base=", call)
         # and a claimed phone's saved home leaves its old links out, as a start's does (test_a_saved_home_never_brings_its_links_back)

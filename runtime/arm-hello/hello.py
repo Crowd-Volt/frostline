@@ -595,7 +595,7 @@ class Server:
             if self.proc.poll() is not None or time.monotonic() > deadline:
                 self.stop()
                 raise Refused("darlingserver did not create its socket (exit %s)" % self.proc.returncode)
-            time.sleep(0.05)
+            time.sleep(0.002)   # it is there after 5 ms
         return self
 
     def stop(self):

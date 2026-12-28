@@ -91,6 +91,7 @@ type Session struct {
 	ShellOf func(pid int) *agentsession.Record
 	// Typed says that the agent itself typed the command that process is (session.Store.Typed); nil says no.
 	Typed func(pid int) bool
+	ahead *ahead // told of the devices whose warm phone waits (Family shares it with up)
 	// State is the state folder: runs/ID under it receives the projections.
 	State string
 	mu    sync.Mutex // guards lists
@@ -103,7 +104,7 @@ var errStandbyUnreached = errors.New("the phone kept ready for this device does 
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine")
+var errSessionUsage = errors.New("usage: _session get|wait|put|merge|list|live|prepared-take|prepared-refill DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session run-copies | _session app-launch-put ENTRY [--doc JSON] | _session mine")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -115,6 +116,7 @@ func (h *Session) Native() service.Native {
 //
 //	_session get DEVICE                  → {"doc": {...}|null, "rev": N}
 //	_session get DEVICE --expect {"id": S} → {"doc": {...}, "key": K} session S at the key K a swap moved it to, or {"doc": null}
+//	_session wait DEVICE --doc {"rev": N, "ms": M} → as get, once the record's revision is no longer N, or after M ms (Session.wait)
 //	_session put DEVICE --doc D          → {"wrote": true, "rev": N}      replace
 //	_session merge DEVICE --doc D --fields F [--expect E]  → {"wrote": bool, "rev": N}   compare-and-set merge
 //	_session list [CURSOR]               → {"sessions": {DEVICE: doc}, "next": CURSOR?} one reply-sized page of one
@@ -314,6 +316,8 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 			return h.moved(ctx, key, id)
 		}
 		return map[string]any{"doc": rawOrNull(got, found), "rev": rev}, nil
+	case "wait":
+		return h.answerOnChange(ctx, key, doc)
 	case "put":
 		kept, noteErr := h.withCoreNote(ctx, key, doc)
 		if noteErr != nil {
@@ -380,6 +384,41 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		return map[string]any{"wrote": true}, nil
 	}
 	return nil, errSessionUsage
+}
+
+// waitMax bounds one _session wait: under its Python caller's own limit for an answer (frostline_corecall.CALL_TIMEOUT_S, 10 s),
+// which asks again.
+const waitMax = 5 * time.Second
+
+// answerOnChange is get's answer once the record at key has another revision than the caller read, or as it stands after the caller's
+// time: a step that waits for its session (a warm phone's claim) hears of a change when it is written, and looks on no timer.
+func (h *Session) answerOnChange(ctx context.Context, key string, doc []byte) (any, error) {
+	var asked struct {
+		Rev int64 `json:"rev"`
+		MS  int64 `json:"ms"`
+	}
+	if json.Unmarshal(doc, &asked) != nil || asked.MS < 0 {
+		return nil, fmt.Errorf("%w: a wait's --doc is {\"rev\": N, \"ms\": M}", errSessionUsage)
+	}
+	left := time.NewTimer(time.Duration(min(asked.MS, waitMax.Milliseconds())) * time.Millisecond)
+	defer left.Stop()
+	for over := false; ; {
+		changed := h.Store.SessionsChanged(key) // taken before the read: a write between the read and the wait is not missed
+		got, rev, found, err := h.Store.Session(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if over || rev != asked.Rev {
+			return map[string]any{"doc": rawOrNull(got, found), "rev": rev}, nil
+		}
+		select {
+		case <-changed:
+		case <-left.C:
+			over = true
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // swap exchanges the keys of device a's session idA and device b's session idB in one transaction (bet2 prepared devices,
@@ -533,7 +572,7 @@ func (h *Session) Changed(key string) <-chan struct{} { return h.Store.SessionsC
 // merge is a compare-and-set merge of the record at key, projected to its run folder when it wrote.
 func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage, own []lifecycle.BoxState) (bool, int64, error) {
 	before, stored := h.freeStandby(ctx, key, fields)
-	if before != "" && standbyClaimed(stored, doc, fields, before) {
+	if h.Freezer != nil && before != "" && standbyClaimed(stored, doc, fields, before) {
 		// SEC-3471 F2: a claim of a free standby thaws it, confirmed, before it writes. A thaw that fails refuses the claim
 		// (not written: the claimer reads "the standby is no longer free" and launches cold), so no claim's request is ever
 		// published to a frozen runner.
@@ -547,7 +586,8 @@ func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []st
 				h.keepRunCopy(ctx, merged)
 			}
 		}
-		h.standbyWrite(ctx, key, "") // released already; a claim that did not land leaves it free, watched again
+		h.ahead.standby(key, true, false) // whoever claimed it has its step
+		h.standbyWrite(ctx, key, "")      // released already; a claim that did not land leaves it free, watched again
 		if err != nil {
 			return false, 0, err
 		}
@@ -576,7 +616,7 @@ func standbyField(field string) bool {
 // freeStandby is the unit of the free standby the record at key holds before a write of fields (nil: the whole record), or "",
 // and the record as read.
 func (h *Session) freeStandby(ctx context.Context, key string, fields []string) (string, []byte) {
-	if h.Freezer == nil || fields != nil && !slices.ContainsFunc(fields, standbyField) {
+	if h.Freezer == nil && h.ahead == nil || fields != nil && !slices.ContainsFunc(fields, standbyField) {
 		return "", nil
 	}
 	stored, _, found, err := h.Store.Session(ctx, key)
@@ -622,12 +662,16 @@ func isNullField(v json.RawMessage) bool {
 // standbyWrite tells the freezer what a write made of the record at key that held the free standby on before ("" none): one no
 // longer free there is released (thawed) before the write is answered, and a free one is watched.
 func (h *Session) standbyWrite(ctx context.Context, key, before string) {
-	if h.Freezer == nil {
+	if h.Freezer == nil && h.ahead == nil {
 		return
 	}
 	unit, free := "", false
 	if stored, _, found, err := h.Store.Session(ctx, key); err == nil && found {
 		unit, free = lifecycle.FreeStandby(stored)
+	}
+	h.ahead.standby(key, before != "", free)
+	if h.Freezer == nil {
+		return
 	}
 	if before != "" && (!free || unit != before) {
 		_ = h.Freezer.Release(ctx, key, before) // not a claim (thawed before its write): an expiry or a stop goes on, logged

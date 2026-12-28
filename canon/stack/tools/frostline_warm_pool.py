@@ -116,8 +116,10 @@ def _standby_decisions(
     staged_dir: str | Path,
     app_path: str | Path,
     recipe: dict[str, Any],
+    metal: dict[str, Any] | None = None,
 ) -> Record:
-    """launch.py's own per-app rules (never copies of them) for one staged app dir: what a standby must already have"""
+    """launch.py's own per-app rules (never copies of them) for one staged app dir: what a standby must already have.
+    METAL: the Metal rule's answer when this command has it already (metal_refused); each answer starts two programs"""
     probe = Path(staged_dir)
     out = {
         "services": L.app_services_need(str(probe)),
@@ -131,11 +133,10 @@ def _standby_decisions(
         "sdl2": L.sdl2_canvas_env(Path(app_path)),
     }
     try:
-        out["metal"] = bool(
-            L.flutter_metal_auto(
-                str(probe), L.expand(recipe) if hasattr(L, "expand") else recipe
-            ).get("need")
+        rule = metal or L.flutter_metal_auto(
+            str(probe), L.expand(recipe) if hasattr(L, "expand") else recipe
         )
+        out["metal"] = bool(rule.get("need"))
     except Exception:  # noqa: BLE001 - unknown: refuse below rather than guess
         out["metal"] = None
     return out
@@ -529,7 +530,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             raise fl.Fail("no-session", "the standby names no app run yet")
         stage("session_checked")
         d, digest, rc = fl.stage_app(app)
-        fl.metal_refused(
+        metal = fl.metal_refused(
             d, getattr(a, "variant", None), getattr(a, "target", None) or app
         )
         stage("app_staged")
@@ -559,6 +560,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 d,
                 Path(d) / "expanded" / rc["app_name"],
                 json.loads((fl.CANON / "core.json").read_text()),
+                metal,
             )
         stage("app_decisions")
         why = fl._standby_refusal(prof, want)
@@ -679,8 +681,10 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                 sb = dict(again.get("standby") or {}, **claim)
                 cur["standby"] = sb
             # the claim's app and store are shown to the standby's tree only once the claim is its own, before the request
-            fl.show_to_tree(s, entries)
-            shown = entries
+            # and what it has of another app's saved data since its start goes
+            if gone := fl.shown_for_its_app(s, entries):
+                fl.hide_from_tree(s, gone)
+            shown = fl.show_to_tree(s, entries)
             stage("show")
             fl.control_write(
                 cfd,
@@ -693,6 +697,9 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                     "app_data_store": str(store) if store else None,
                     "clear_state": bool(getattr(a, "clear_state", False)),
                     "claim_bound_end": sb["claim_bound_end"],
+                    "app_arguments": [
+                        str(x) for x in getattr(a, "app_arg", None) or []
+                    ],
                 },
             )
         except BaseException:
@@ -737,19 +744,19 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
     deadline = getattr(a, "_t_begin", t0) + (
         float(a.timeout) if a.timeout is not None else fl.DEFAULT_UP_TIMEOUT
     )
-    taken = None
+    taken, rev = None, 0
     while time.time() < deadline:
         s = fl.read_session() or {}
         if (
             s.get("id") != sid
         ):  # lab 3 v198 (P2-6): a successor is never this claim's result
             break
-        if taken is None and (_ctl / "frostline-claim.taken").exists():
-            taken = round(time.time() - t0, 3)
         if s.get("state") in ("ready", "failed", "ended") or not fl.supervisor_alive(s):
             break
-        time.sleep(0.05 if s.get("state") == "first-ui" else 0.1)
+        rev = fl._session_change(rev, min(CLAIM_LOOK_S, deadline - time.time()))
     s = fl.read_session() or {}
+    with contextlib.suppress(OSError):  # when the runner took it: its one rename
+        taken = round((_ctl / "frostline-claim.taken").stat().st_ctime - t0, 3)
     if s.get("id") != sid:
         raise fl.Fail(
             "launch-failed",
@@ -850,6 +857,7 @@ STANDBY_COST_GB = 1.1  # lab 3 v197 MEASURED: one idle standby's PSS with its ru
 POOL_PSI_REFILL = 1.0  # PSI memory "some avg10" (%) from which no refill starts
 POOL_PSI_EXPIRE = 5.0  # ... from which an unclaimed standby ends itself (lab 2 t177: 8-13 % avg60 = first frame 19-56 s)
 POOL_LOCK_WAIT_S = 30.0
+CLAIM_LOOK_S = 1.0  # a claim hears of its session's changes; this often it looks whether the supervisor still lives
 POOL_REQUEST_TTL_S = 120.0  # lab 3 v198 (REVIEW-1266 P2-8): a refill request older than this (or from another boot) boots nothing
 STANDBY_BOOTING = (
     "booting",
@@ -859,7 +867,6 @@ STANDBY_BOOTING = (
 WARM_PLAIN_ONLY = (
     "label",  # dj-field B2: a pooled claim returns before the label is written
     "name",
-    "app_arg",
     "secrets",
     "secret_env",
     "take_over_data",
@@ -899,6 +906,7 @@ WARM_DEFAULT_ONLY = (
     "runtime",  # ios27 R1c: a standby boots the default runtime; an opt-in one launches plain
 )
 WARM_CLAIM_OK = (
+    "app_arg",  # the claim carries them to the app (_claim_arguments_refused: but no secret one)
     "requires",  # the core checks it before the launch; nothing of the device depends on it
     "private",  # the core gives the device its word before the launch, and the claim marks its run
     "target",
@@ -1004,6 +1012,26 @@ def _warm_given(fl: ModuleType, a: argparse.Namespace, dest: str) -> bool:
     return v not in (None, False, [], "", 0)
 
 
+# what one message to a waiting phone carries for its app: run.py's LAUNCH_ARGUMENTS_MAX less the language's four, and half its 64 KiB
+CLAIM_ARGUMENTS_MAX = 52
+CLAIM_ARGUMENTS_BYTES = 32768
+
+
+def _claim_arguments_refused(fl: ModuleType, a: argparse.Namespace) -> str | None:
+    """why a claim cannot carry this `up`'s --app-arg and --secret-arg to its app, or None"""
+    given = getattr(a, "app_arg", None) or []
+    if any(isinstance(x, fl._SecretRef) for x in given):
+        return "--secret-arg needs a plain launch"
+    if any(set(x) & set("\0\t\r\n") for x in given):
+        return "an --app-arg with a tab or a line break needs a plain launch"
+    if (
+        len(given) > CLAIM_ARGUMENTS_MAX
+        or sum(len(x.encode()) for x in given) > CLAIM_ARGUMENTS_BYTES
+    ):
+        return "that many --app-arg need a plain launch"
+    return None
+
+
 def _warm_mismatch(
     fl: ModuleType, a: argparse.Namespace, s: dict[str, Any], now: float | None = None
 ) -> str | None:
@@ -1015,6 +1043,8 @@ def _warm_mismatch(
     for dest in WARM_PLAIN_ONLY:
         if fl._warm_given(a, dest):
             return "--{} needs a plain launch".format(dest.replace("_", "-"))
+    if why := fl._claim_arguments_refused(a):
+        return why
     if fl._net_fakes_waiting():
         return "net fake: the app must meet it from its first call"
     for dest in WARM_DEFAULT_ONLY:
@@ -1195,6 +1225,7 @@ def _pool_up(fl: ModuleType, a: argparse.Namespace) -> Record | None:
     t0 = time.time()
     warm = {"path": "plain", "why": None}
     a._warm = warm
+    fl._app_args_public(a)  # refused before the spare is claimed or ended for it
     a._t_begin = getattr(
         a, "_t_begin", t0
     )  # lab 3 v198 (REVIEW-1266 P2-9): the claim's host timeout counts from here, not from its publication

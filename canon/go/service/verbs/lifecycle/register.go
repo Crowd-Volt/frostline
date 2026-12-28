@@ -184,8 +184,15 @@ func (d *Deps) Family() service.Family {
 	down.Reads = reads
 	d.stats = &Stats{Reads: reads}
 	down.ups = &launches{}
+	steps := newAhead(rt)
+	if s, ok := down.Sessions.(*Session); ok && s != nil {
+		s.ahead = steps
+	}
+	if d.Sessions != nil { // the runtime's own writes: a warm phone is ready, claimed or over by one of them
+		d.Sessions.ahead = steps
+	}
 	line := &Line{}
-	up := &Up{Line: line, Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
+	up := &Up{Line: line, Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, ahead: steps, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Wake: d.Wake, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")

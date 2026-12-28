@@ -137,6 +137,11 @@ class FakeSessions:
                 "doc": copy.deepcopy(self.docs.get(device)),
                 "rev": self.rev.get(device, 0),
             }
+        if action == "wait":  # the real one waits; here nobody else writes meanwhile
+            return {
+                "doc": copy.deepcopy(self.docs.get(device)),
+                "rev": self.rev.get(device, 0),
+            }
         if action == "put":
             self.docs[device] = copy.deepcopy(arg["doc"])
             self.rev[device] = self.rev.get(device, 0) + 1

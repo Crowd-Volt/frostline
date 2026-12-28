@@ -268,6 +268,7 @@ import frostline_ui as U      # noqa: E402
 import frostline_cliux as CU   # noqa: E402  (tooling lane, audit row 14: did-you-mean, --minutes, help --json)
 import frostline_guard as G   # noqa: E402  (tooling lane: stdin only for verbs that read it; --timeout on every verb)
 import frostline_errors as ERR   # noqa: E402  (tooling lane, audit section 7: errors that say what to do next)
+NAMES.catalog.cache_clear()   # read once for the modules above; a supervisor lives for hours and needs it no more
 ARGV, GFLAGS = H.strip_global_flags(sys.argv[1:])
 HUMAN = not H.wants_json(GFLAGS['json'])
 UIO = U.UI(json_out=not HUMAN, verbose=GFLAGS['verbose'], quiet=GFLAGS['quiet'])
@@ -584,6 +585,16 @@ def read_session_raw():
         set_device(None if got['key'] == SS.SOLO else got['key'])
         s = got['doc']
     return s
+
+
+def _session_change(rev: int, wait_s: float) -> int:
+    """Until this device's stored record is no longer the one of revision REV (0: none was read yet), WAIT_S at most; the revision it
+    has then. A core that cannot say (it is starting anew) costs a tenth of a second, and the caller looks for itself."""
+    try:
+        return SS.wait(SS.key(DEVICE), rev, wait_s)[1]
+    except OSError:
+        time.sleep(max(0.0, min(0.1, wait_s)))
+        return rev
 
 
 def live_session(need_ready=True):
@@ -983,6 +994,7 @@ class ReadyWatch:
         self.deferred_candidate = self.deferred_launch_body = self.deferred_anchor = self.deferred_launch_labels = self.deferred_last_present = None
         self.deferred_past_launch = self.deferred_labels_sampled = self.deferred_saw_blank = False
         self.deferred_candidate_at = self.deferred_sample_at = self.deferred_still_since = 0.0
+        self.deferred_drawn: tuple[float, bytes] | None = None   # the last frame asked for, and when
         self.app_clock_scale = session_time_scale(s)
         self.warm_dev = str(s.get('id') or '').startswith('add-warm-') and not app.get('embedded_js_bundle')
         self.warm_last, self.warm_anchor, self.warm_quiet_t0 = None, None, 0.0
@@ -1078,6 +1090,16 @@ class ReadyWatch:
         except OSError:
             return None
 
+    def _deferred_frame(self, timeout: float) -> bytes | None:
+        """The screen for one look at an app with deferred content. The last one again while the display says that nothing has changed
+        since it was asked for: each frame asked for is drawn, by the processors that the app starts on."""
+        asked, age = time.time(), _last_present_age(self.s)
+        if self.deferred_drawn is not None and age is not None and asked - age < self.deferred_drawn[0]:
+            return self.deferred_drawn[1]
+        raw = frame_bytes(self.s, timeout=timeout)
+        self.deferred_drawn = (asked, raw) if raw else None
+        return raw
+
     def _check_deferred_frame(self, raw: bytes | None, body: bytes, width: int, labels: set[str] | None, now: float) -> None:
         if not body:
             self.deferred_anchor = None
@@ -1092,9 +1114,9 @@ class ReadyWatch:
         pixels = len(body) // 4
         if past_launch != self.deferred_past_launch or not small_change(
                 self.deferred_anchor, body, int(pixels * HOME_STABLE_SHARE), w=width):
-            self.deferred_anchor, self.deferred_still_since = body, now
+            # it has stood since the display's last change, which can be long before this look; since now when nobody can tell
+            self.deferred_anchor, self.deferred_still_since = body, now - (_last_present_age(self.s) or 0.0)
             self.deferred_past_launch = past_launch
-            return
         if past_launch and self._deferred_settled(now):
             self._finish_deferred(now, 'no-baseline' if self.deferred_launch_body is None else None)
 
@@ -1256,7 +1278,7 @@ class ReadyWatch:
             if timeout is None:
                 raw = frame_bytes(self.s)
             elif timeout > 0:
-                raw = frame_bytes(self.s, timeout=timeout)
+                raw = self._deferred_frame(timeout)
         sw, sh = screen_size(self.s, raw=raw) if raw else (SCREEN_W, SCREEN_H)
         body = raw[STATUS_ROWS * sw * 4:] if raw else b''
         content = bool(body) and body != body[:4] * (len(body) // 4)
@@ -1300,6 +1322,8 @@ class ReadyWatch:
                 elif self.deferred and re.search(rb'(?:^| )content=content(?: |$)', m.group(1)):
                     self.deferred_candidate = m.group(1)
                     self.deferred_candidate_at = time.time()
+                    if not sample_deferred:
+                        self.deferred_sample_at = 0.0   # the next look is now
                 else:
                     self._mark_ready(m.group(1), now)
             self._poll_hold(data, now)
@@ -1326,6 +1350,8 @@ class ReadyWatch:
         if self.deferred_candidate is not None:
             if sample_deferred:
                 self._check_deferred_frame(raw, body if content else b'', sw, labels, time.time())
+                if self.deferred_past_launch and self.deferred_anchor is not None:   # look again when it has stood long enough, not a pace later
+                    self.deferred_sample_at = min(self.deferred_sample_at, max(now, self.deferred_still_since + self.DEFERRED_STABLE_S * self.app_clock_scale))
                 self.finish_deferred_wait(time.time())
             return
         if self.tree is None and now - self.t0 > self.grace:
@@ -1362,14 +1388,18 @@ class ReadyWatch:
         settle (native, after EARLY_S) or grace (frame-stable) phase samples frames"""
         window = min(self.EARLY_S, self.grace) if (self.settle and not self.deferred) else self.grace
         if self.deferred_candidate is not None and self.ready() is None:
-            return max(0.0, min(self.DEFERRED_FRAME_S, self.deferred_deadline() - time.time()))
+            return max(0.0, min(self.DEFERRED_FRAME_S, self.deferred_deadline() - time.time(), self.deferred_sample_at - time.time()))
         if self.hold_detail is not None:
             return self.DEFERRED_FRAME_S
         if self.deferred and self.ready() is None:
-            return self.DEFERRED_FRAME_S
+            return max(0.01, min(self.DEFERRED_FRAME_S, self.deferred_sample_at - time.time()))
         if self.tree is None and self.pixel is None and time.time() - self.t0 < window:
             return max(0.01, min(self.POLL_FAST_S, 0.25))
         return 0.25
+
+    def awaits_word(self) -> bool:
+        """the app's own line is awaited: a look at the screen, when one is due, keeps its own pace (deferred_sample_at)"""
+        return self.path is not None and self.hold_detail is None and self.deferred_candidate is None and (self.deferred or self.interval() < 0.25)
 
 
 class AppEnded:
@@ -1400,8 +1430,28 @@ class AppEnded:
         return pid if now - self.since >= self.SURE_S else None
 
 
-def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None, ended: AppEnded | None = None):
-    """until the app is ready, the time is up or the launch ends (None); the app's pid when it ended meanwhile"""
+class _LaunchNews:
+    """The supervisor's rest between two looks at a launch: it ends when one of PATHS (a file that grows, a folder that gets a name)
+    has something new, after LONGEST_S at the latest. FLOOR_S lies between two looks: a launch writes hundreds of lines a second."""
+    FLOOR_S, LONGEST_S = 0.01, 0.25
+
+    def __init__(self, grows=(), gets=()) -> None:
+        import frostline_watch as W
+        self.watch = W.PathWatch([(p, W.IN_MODIFY | W.IN_CREATE | W.IN_MOVED_TO) for p in (*grows, *gets)])
+
+    def rest(self, longest: float = LONGEST_S) -> None:
+        time.sleep(min(self.FLOOR_S, max(0.0, longest)))
+        self.watch.wait(armed_timeout=max(0.0, longest - self.FLOOR_S), unarmed_timeout=self.LONGEST_S)
+
+    def close(self) -> None:
+        self.watch.close()
+
+
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None, boost=None, ended: AppEnded | None = None,
+                    news: _LaunchNews | None = None):
+    """until the app is ready, the time is up or the launch ends (None); the app's pid when it ended meanwhile. NEWS: ends the rest
+    between two looks when the launch's log has a new line, while the app's own word is all that is awaited (a look at the screen
+    keeps its pace)"""
     while proc.poll() is None and watch.ready() is None and not stop_file.exists():
         hold_deadline = watch.hold_deadline()
         now = time.time()
@@ -1418,7 +1468,11 @@ def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_c
         if watch.ready() is None:
             if ended is not None and (gone := ended.pid()) is not None:
                 return gone
-            time.sleep(watch.interval())
+            rest = watch.interval()
+            if news is not None and watch.awaits_word():
+                news.rest(rest)
+            else:
+                time.sleep(rest)
     return None
 
 
@@ -4815,13 +4869,19 @@ def _net_fakes_count(text: str | None) -> int:
     return 0
 
 
+def _app_args_public(a: argparse.Namespace) -> list[str | _SecretRef]:
+    """the app's arguments, --app-arg and --secret-arg in order; refused when an --app-arg shows what belongs into --secrets"""
+    given = list(getattr(a, 'app_arg', None) or [])
+    if any(CU.app_arg_exposes_url(value) for value in given if not isinstance(value, _SecretRef)):
+        raise Fail('usage', CU.APP_ARG_URL_ERROR, next=ERR.Step('help', 'up'))
+    return given
+
+
 def _launch_secrets(a, sid):
     """canon4.26 goal 2: --secret-env VAR=NAME / --secret-arg NAME from --secrets (a JSON object; - = stdin). Writes the values
     for the runner to a 0600 file; returns (path, what the session may keep: names only). Values are never printed. The fakes of
     `net fake` that wait for this start go the same private way."""
-    args_all = list(getattr(a, 'app_arg', None) or [])
-    if any(CU.app_arg_exposes_url(value) for value in args_all if not isinstance(value, _SecretRef)):
-        raise Fail('usage', CU.APP_ARG_URL_ERROR, next=ERR.Step('help', 'up'))
+    args_all = _app_args_public(a)
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
     if not refs and not sec_env:
@@ -5228,7 +5288,7 @@ def _warm_cli():
         PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _pool_store_why=_pool_store_why, _room_why=_room_why,
-        _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
+        _claim_arguments_refused=_claim_arguments_refused, _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
         _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _webgl_saved=_webgl_saved, _mem_available_gb=_mem_available_gb,
@@ -5244,16 +5304,17 @@ def _warm_cli():
         _standby_idle_s=_standby_idle_s, _standby_lock=_standby_lock, _standby_refusal=_standby_refusal,
         _standby_rules_key=_standby_rules_key, _standby_stop=_standby_stop, _up_warm=_up_warm,
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given, _net_fakes_waiting=_net_fakes_waiting,
+        _app_args_public=_app_args_public, _SecretRef=_SecretRef,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
         app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
-        show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, metal_refused=metal_refused,
+        show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, shown_for_its_app=shown_for_its_app, metal_refused=metal_refused,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
         launch_controller_done=launch_controller_done, live_sessions=live_sessions, own_app_run=own_app_run,
         parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, release_dead_mounts=release_dead_mounts, stage_app=stage_app,
         stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
         write_session=write_session,
-        read_session_raw=read_session_raw,
+        read_session_raw=read_session_raw, _session_change=_session_change,
     ))
 
 
@@ -5264,14 +5325,14 @@ def _warm_call(name: str, *args: object, **kwargs: object) -> Any:  # noqa: ANN4
 
 
 # the warm-pool module's functions as this CLI calls them (_warm_call binds the CLI)
-(_claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
+(_claim_arguments_refused, _claim_bound_check, _claim_ui_deadline, _device_trust_roots, _pool_cancel_request, _pool_cgroup_headroom_gb, _pool_discard,
  _pool_decision_why, _pool_epoch, _pool_evict_for_capacity, _pool_line_why, _pool_lock, _pool_memory, _pool_psi_some10,
  _pool_reclaim_path, _pool_refill, _pool_refill_decision, _pool_refill_once, _pool_request_path, _pool_should_yield, _pool_staged_app,
  _pool_standbys, _pool_up, _pool_wait_gone, _pool_wait_standby, _pool_withdraw, _proc_start_wall, _process_age_s, _session_bound_end,
  _standby_decisions, _standby_expire, _standby_idle_s, _standby_lock, _standby_profile_decisions, _standby_refusal,
  _standby_rules_key, _standby_stop, _standby_variant_refused, _supervise_standby, _up_warm, _warm_env_settings, _warm_given,
  _warm_kit_id, _warm_mismatch, _warm_pool_args, _warm_trust_digest) = (_warm_partial(_warm_call, n) for n in (
-    '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
+    '_claim_arguments_refused', '_claim_bound_check', '_claim_ui_deadline', '_device_trust_roots', '_pool_cancel_request', '_pool_cgroup_headroom_gb',
     '_pool_discard', '_pool_decision_why', '_pool_epoch', '_pool_evict_for_capacity', '_pool_line_why', '_pool_lock', '_pool_memory',
     '_pool_psi_some10', '_pool_reclaim_path', '_pool_refill', '_pool_refill_decision', '_pool_refill_once', '_pool_request_path',
     '_pool_should_yield', '_pool_staged_app', '_pool_standbys', '_pool_up', '_pool_wait_gone', '_pool_wait_standby',
@@ -5739,8 +5800,12 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
     watch = ReadyWatch(s, grace=60.0)
     claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
     limit = min(time.time() + 120, claim_deadline)
-    gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost,
-                           ended=None if s.get('xct') else AppEnded(s))   # a test runner ends when its tests have run: that is no crash
+    news = _LaunchNews(grows=[p for p in [watch._find()] if p])
+    try:
+        gone = _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update, boost=boost, news=news,
+                               ended=None if s.get('xct') else AppEnded(s))   # a test runner ends when its tests have run: that is no crash
+    finally:
+        news.close()
     if boost:
         boost.end()
     if gone is not None and not stop_file.exists():
@@ -5816,7 +5881,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     recipe_sha = s['recipe_sha256']
     env = dict(os.environ, RECIPE=str(RECIPE), RECIPE_SHA=recipe_sha, OS_ACTIVITY_MODE='disable',
                CANON3_VARIANT=s['variant'], APP_SECONDS=str(s['app_seconds']), CANON3_CENSUS='0',
-               RUN_VARIANT=str(CANON / 'runner/run.sh'), FRONT_GZIP='1')
+               RUN_VARIANT=str(CANON / 'runner/run.sh'), FRONT_GZIP='1',
+               FROSTLINE_APP_CPUS=FC.app_cpus(set((s['variant'] or '').split('+'))))   # known here: run.sh starts no Python to ask
     env.pop('FROSTLINE_LOCK_FD', None)
     app = s.get('app')
     if app:   # lab 2 wave 1 (H11): a generic app input
@@ -5895,6 +5961,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     deadline = (_claim_ui_deadline(s, time.time()) if (s.get('standby') or {}).get('claimed_at')   # lab 3 v198 (P2-9)
                 else time.time() + (s.get('ui_timeout') or 300))
     boost = LaunchBoost(s)
+    news = _LaunchNews(grows=[tl_path], gets=[stop_file.parent])   # the monitor's row of the first picture, a down
     while time.time() < deadline and proc.poll() is None and not stop_file.exists():
         if not boost.tick() and DEVICE:
             _repin_follow(s['id'])   # canon4.20 goal 3: moved while booting
@@ -5919,7 +5986,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             if app_pid(s) is None:   # generic app exited before its first UI (e.g. dyld): stop waiting
                 update(app_exited_before_ui=time.time())
                 break
-        time.sleep(0.25)
+        news.rest()
+    news.close()
     if first_ui is None:
         _trace_abort(s)
     if overlay_source is not None:
@@ -7670,10 +7738,13 @@ def _forward_dir(device_dir=None):
 
 def _forward_session():
     """for the forward agent: the device's live session as {'id', 'unit'} once launch.py made its controller (just before
-    systemd-run: the agent admits nothing until the unit's cgroup exists), {'id', 'starting'} before, None when none is live"""
+    systemd-run: the agent admits nothing until the unit's cgroup exists), {'id', 'starting'} before and for a warm phone that no `up` has
+    taken: a forward is armed for the app that comes, and outlives a spare that this app cannot use. None when none is live"""
     s = read_session()
     if not s or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         return None
+    if s.get('standby') and not s['standby'].get('claimed_at'):
+        return {'id': s['id'], 'starting': True}   # nobody's phone yet: the `up` that comes takes it, or ends it and starts one
     if not (unit := launch_unit(s)):   # SEC-2632 F1: the recorded unit, once its controller exists
         return {'id': s['id'], 'starting': True}
     return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix'), 'variant': s.get('variant')}
@@ -11600,11 +11671,15 @@ def _metal_mismatch(device_metal_on, want_metal):
 
 def metal_refused(app_dir, variant, target, app=None):
     """first-run-metal 12-14: refuse, before anything boots, an app launch.py's Metal rule says draws with Metal on a host that
-    cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice."""
+    cannot give it (metal_refusal: the fix), instead of a ready but blank screen. indiummetal / noindiummetal are the user's choice.
+    Returns the rule's answer, None when it was not asked."""
     if not {'indiummetal', 'noindiummetal'} & set((variant or '').split('+')) and (L := _launch_module()):
-        if r := L.metal_refusal(L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)):
+        rule = L.flutter_metal_auto(app_dir, L.expand(json.loads(RECIPE.read_text())), app=app)
+        if r := L.metal_refusal(rule):
             raise Fail('unsupported', r['message'], why='metal', missing=r['missing'], instead='frostline up %s %s' % (ERR.shell_word(target), r['or']),
                        next=ERR.Step(hint='or start it all the same: ' + r['or'], ways=[_packages_next(r['missing']), ERR.Step('up', target, *r['or'].split()[:2])]))
+        return rule
+    return None
 
 
 def variant_refused(variant: str | None, saved_for: str | None = None) -> None:
@@ -11735,17 +11810,20 @@ def claim_shown(app_dir, store) -> list[tuple[str, str]]:
     return shown
 
 
-def show_to_tree(s, shown) -> None:
+def show_to_tree(s, shown) -> list[tuple[str, str]]:
     """Show each (kind, name) of SHOWN to the session's tree under its own dn-*/v (frostline_mount show, asked of the namespace
     service; a show over an older bind of the same name replaces it); an appdata entry is made on the host first. The tree sees
     only its own state: a claim, and the live slot a relaunch --app swapped by rename, are shown before the runner uses them.
-    A failed show detaches what this call showed before it."""
+    What the tree has already, as a phone that started with this app's own folders does, is not asked for again. Answers what this call
+    showed; a failed show detaches that."""
     prefix = s.get('prefix')
     if not prefix or not shown:
-        return
+        return []
     import appdata
     import frostline_launch
+    import frostline_mount
     done: list[tuple[str, str]] = []
+    device = Path(prefix).parent
     try:
         for kind, name in shown:
             try:
@@ -11753,13 +11831,26 @@ def show_to_tree(s, shown) -> None:
                     appdata.prepare_shown(APP_DATA, name)
             except (OSError, ValueError) as e:
                 raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, e)) from None
-            rc, err = frostline_launch.mount_request(['show', kind, name, Path(prefix).parent.name])
+            if frostline_mount.already_shown(kind, name, device.name, device.parent):
+                continue
+            rc, err = frostline_launch.mount_request(['show', kind, name, device.name])
             if rc:
                 raise Fail('launch-failed', 'cannot show %s %s to the device: %s' % (kind, name, err.strip()[-300:]))
             done.append((kind, name))
     except BaseException:
         hide_from_tree(s, done)
         raise
+    return done
+
+
+def shown_for_its_app(s, entries) -> list[tuple[str, str]]:
+    """what the tree of the free warm phone S has of the saved data of the app that it started for (up_effects.standby_store) and a claim that
+    shows ENTRIES has no use for: another app, or this one without its data"""
+    if not s.get('prefix'):
+        return []
+    view = Path(s['prefix']).parent / 'v'
+    own = claim_shown(None, app_data_store((s.get('app') or {}).get('bundle_id')))
+    return [x for x in own if x not in entries and os.path.lexists(view / x[0] / x[1])]
 
 
 def hide_from_tree(s, shown) -> None:
@@ -17457,6 +17548,8 @@ def main(*, headless_tree=None):
         from frostline_commands.interactive_specs import COMMANDS
 
         registered = COMMANDS[a.cmd]
+    elif a.cmd == '_runtime':   # no declaration of its own, and every start of an app is one: it reads none of the other verbs'
+        registered = None
     else:
         from frostline_commands import registry
 

@@ -163,11 +163,11 @@ class UserStore(unittest.TestCase):
 
     def test_every_stage_and_app_key_follows_the_device_user(self) -> None:
         main = function_source("main")
-        self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 2)
-        self.assertEqual(main.count("user=not args.guest_root)"), 3)   # the system and app stages, the app key
+        self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 3)   # the third: what a warm phone starts with
+        self.assertEqual(main.count("user=not args.guest_root)"), 5)   # the three stages, the app keys of a launch and of a warm phone
         self.assertIn("kwargs={'user': not args.guest_root}, daemon=True).start()", main)   # the app store's keeper
         self.assertIn("'.claim-',\n", function_source("_generations"))
-        for fn in ("_generations", "standby_lsd_kept"):
+        for fn in ("_generations", "standby_lsd_cache"):
             self.assertIn("user=not args.guest_root)", function_source(fn), fn)
 
 

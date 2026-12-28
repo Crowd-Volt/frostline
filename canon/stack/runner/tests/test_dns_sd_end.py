@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -114,6 +115,64 @@ class DnsSdEnd(unittest.TestCase):
         walk(gen, [])
         self.assertEqual(len(calls), 1, 'one end route')
         self.assertFalse([c for c in calls[0] if 'xct' in c], calls)
+
+
+class Beside(unittest.TestCase):
+    """the helper boots beside the preparation of the launch; the launch waits for what is left of that before the device starts"""
+    def setUp(self):
+        out = tempfile.TemporaryDirectory()
+        self.addCleanup(out.cleanup)
+        self.out, self.record = Path(out.name), {'dns_sd': {'out': out.name}}
+
+    def helper(self, code):
+        proc = subprocess.Popen([sys.executable, '-c', code, str(self.out)], start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
+        return proc
+
+    def test_the_start_makes_one_process_of_its_own_on_that_folder(self):
+        """by the module itself, as main() calls it: a name that only main() has would end every launch here"""
+        serve = self.out / 'serve.py'
+        serve.write_text("import sys; a = sys.argv; open(a[a.index('--out') + 1] + '/ready.json', 'w').write('{\"pid\": 9}')")
+        run = self.out / 'run'
+        run.mkdir()
+        os.chmod(self.out, 0o700)
+        args = types.SimpleNamespace(seconds=90, dns_sd_serve=serve, dns_sd_build='b', dns_sd_sha256='s')
+        record = {'dns_sd': {}}
+        with patch.object(runner.TimePage, 'launch_helper'):
+            proc = runner.dns_sd_start(args, run, record, self.out, {'inode': 1})
+        self.addCleanup(proc.wait)
+        runner.dns_sd_ready(proc, record)
+        self.assertEqual((record['dns_sd']['ready'], record['dns_sd']['seconds']), ({'pid': 9}, 710))
+
+    def test_it_is_there_as_long_as_the_device_however_long_the_preparation_took(self):
+        """the device's bound begins when the preparation ends; the name service is up since its beginning"""
+        for bound, most in ((60, 86420), (1380, 86420), (3600, 86420), (86400, 86420)):
+            args = types.SimpleNamespace(seconds=bound, dns_sd_serve=self.out / 'none.py', dns_sd_build='b', dns_sd_sha256='s')
+            run = self.out / ('run-%d' % bound)
+            run.mkdir()
+            record = {'dns_sd': {}}
+            with patch.object(runner.subprocess, 'Popen', return_value=types.SimpleNamespace(pid=os.getpid())), patch.object(runner.TimePage, 'launch_helper'):
+                runner.dns_sd_start(args, run, record, self.out, {})
+            given = int(record['dns_sd']['argv'][-1])
+            self.assertEqual(given, record['dns_sd']['seconds'])
+            self.assertLessEqual(given, most)   # serve.py takes no more
+            self.assertGreaterEqual(given, min(most, bound + 300), bound)   # `up` waits 300 s for a first picture
+
+    def test_it_waits_for_the_one_that_is_not_there_yet(self):
+        proc = self.helper("import sys, time; time.sleep(0.4); open(sys.argv[1] + '/ready.json', 'w').write('{\"pid\": 7}'); time.sleep(60)")
+        runner.dns_sd_ready(proc, self.record)
+        self.assertEqual(self.record['dns_sd']['ready'], {'pid': 7})
+
+    def test_one_that_refused_fails_the_launch_with_its_own_word(self):
+        proc = self.helper("import sys; open(sys.argv[1] + '/result.json', 'w').write('{\"errors\": [\"UDP port 5353 (mDNS) is held by another program\"]}')")
+        with self.assertRaisesRegex(RuntimeError, 'socket startup failed: UDP port 5353 .mDNS. is held by another program'):
+            runner.dns_sd_ready(proc, self.record)
+
+    def test_it_starts_with_the_prefix_and_is_waited_for_before_the_device(self):
+        body = ast.unparse(next(n for n in ast.parse(SOURCE.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == 'main'))
+        order = [body.index(x) for x in ("dns_process = dns_sd_start(args, run, record, *dns_output_check(workspace.output_root(), run.name))", "preparation_stage('prefix-created')", 'additions.install(',
+                                         "preparation_stage('compiled-linked')", 'dns_sd_ready(dns_process, record)', "preparation_stage('launch-ready')")]
+        self.assertEqual(order, sorted(order))
 
 
 class NoResolverFile(unittest.TestCase):

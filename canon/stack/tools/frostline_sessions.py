@@ -10,6 +10,7 @@ down)."""
 import contextlib
 import errno
 import json
+import math
 import os
 import select
 import signal
@@ -79,6 +80,7 @@ def _call(action: str, device: str | None = None, **args: object) -> dict[str, A
 READS = frozenset(
     {
         "get",
+        "wait",
         "list",
         "live",
         "run-get",
@@ -277,6 +279,17 @@ def read(device: str) -> dict[str, Any] | None:
         return held.pop(device, None) and None
     held[device] = dict(doc)
     return doc
+
+
+def wait(device: str, rev: int, wait_s: float) -> tuple[dict[str, Any] | None, int]:
+    """the stored record of a device and its revision, as soon as that is no longer REV (what the last call answered; 0: none yet),
+    or as it stands after WAIT_S (one call waits 5 s at most). The core hears of each write itself, so nothing is looked at on a
+    timer."""
+    got = _call(
+        "wait", device, doc={"rev": rev, "ms": max(0, math.ceil(wait_s * 1000))}
+    )
+    doc = got.get("doc")
+    return (doc if isinstance(doc, dict) else None), int(got.get("rev") or 0)
 
 
 def write(device: str, doc: Mapping[str, Any]) -> None:

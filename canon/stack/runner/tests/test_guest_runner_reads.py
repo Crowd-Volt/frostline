@@ -553,7 +553,8 @@ class StoreStage(GuestTree):
         src = function_source("main")
         self.assertNotIn("shutil.copyfile(f, lsdb", src)
         self.assertNotIn("os.chmod(lsdb", src)
-        self.assertEqual(src.count("lsd_store_stage(guest_root(prefix), lsdb, "), 2)
+        # the system's, the launch's app's and the one that a warm phone starts with
+        self.assertEqual(src.count("lsd_store_stage(guest_root(prefix), lsdb, "), 3)
         self.assertIn(
             "guest_mkdir(guest_root(prefix), Path(prefix) / 'shared-resources/var/db/lsd'",
             src,

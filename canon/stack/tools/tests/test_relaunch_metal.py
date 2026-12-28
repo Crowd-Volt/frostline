@@ -150,10 +150,10 @@ class MetalRefusedTest(unittest.TestCase):
         self.assertTrue(str(e.exception.extra['instead']).startswith('frostline up Habo --variant noindiummetal'))
 
     def test_explicit_variant_and_usable_host_launch(self) -> None:
-        self.ns['metal_refused'](str(self.d), 'device+noindiummetal', 'Habo')
-        self.ns['metal_refused'](str(self.d), 'indiummetal', 'Habo')
+        self.assertIsNone(self.ns['metal_refused'](str(self.d), 'device+noindiummetal', 'Habo'))
+        self.assertIsNone(self.ns['metal_refused'](str(self.d), 'indiummetal', 'Habo'))
         self.rule = dict(self.rule, on=True)
-        self.ns['metal_refused'](str(self.d), None, 'Habo')
+        self.assertEqual(self.ns['metal_refused'](str(self.d), None, 'Habo'), self.rule)   # a claim goes by it (_standby_decisions)
 
 
 if __name__ == '__main__':

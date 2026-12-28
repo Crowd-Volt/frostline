@@ -25,6 +25,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+import frostline_cliux as CU  # noqa: E402
 import frostline_sessions as SS  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from warm_pool_fixture import load  # noqa: E402
@@ -76,6 +77,9 @@ NAMES = {
     "_pool_wait_gone",
     "_room_why",
     "_free_standby",  # root 12-13: a solo up beside free standbys
+    "_app_args_public",
+    "_claim_arguments_refused",
+    "_SecretRef",
     "busy_if_devices",
     "_machine_busy",
     "_same_up_in_line",
@@ -86,6 +90,7 @@ CONSTS = {
     "QUEUE_BARE_S",
     "STANDBY_BOOTING",
     "WARM_POOL_CLAIM_MINUTES",
+    "CLAIM_LOOK_S",
     "STANDBY_COST_GB",
     "POOL_PSI_REFILL",
     "POOL_PSI_EXPIRE",
@@ -95,6 +100,8 @@ CONSTS = {
     "WARM_CLAIM_OK",
     "WARM_ENV_IGNORED",
     "WARM_ENV_TOO",
+    "CLAIM_ARGUMENTS_MAX",
+    "CLAIM_ARGUMENTS_BYTES",
     "DEVICE_RAM_GB",
     "RAM_RESERVE_GB",
     "POOL_REQUEST_TTL_S",
@@ -137,6 +144,7 @@ def _load(**fakes: object) -> Record:
         "sys": sys,
         "Fail": Fail,
         "contextlib": contextlib,
+        "CU": CU,
         "CLI_FILE": str(HERE.parent / "frostline_core.py"),
         "subprocess": __import__("subprocess"),
         "math": __import__("math"),
@@ -550,6 +558,23 @@ class Mismatch(unittest.TestCase):
         )
         self.assertIsNone(self.ns["_warm_mismatch"](up_args(time_scale=1), self.s))
 
+    def test_the_apps_arguments_go_with_the_claim(self) -> None:
+        secret = self.ns["_SecretRef"]
+        for given, why in (
+            (["-RCT_jsLocation", "127.1.2.3:8081", "", "ü=1"], None),
+            (["-x"] * 52, None),
+            (["-x", secret("token")], "--secret-arg"),
+            (["two\nlines"], "line break"),
+            (["a\tb"], "tab"),
+            (["-x"] * 53, "that many"),
+            (["ü" * 16385], "that many"),
+        ):
+            said = self.ns["_warm_mismatch"](up_args(app_arg=given), self.s)
+            if why is None:
+                self.assertIsNone(said, given)
+            else:
+                self.assertIn(why, said, given)
+
     def test_kit_runtime_and_environment(self) -> None:
         (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text(
             "m2"
@@ -647,6 +672,15 @@ class PoolUp(unittest.TestCase):
         self.assertEqual(self.box.claims, [])
         self.assertEqual([x[1] for x in self.box.stops], ["sb-1"])
         self.assertIn("discard_s", a._warm)
+
+    def test_an_argument_that_shows_a_secret_is_refused_and_the_spare_stays(
+        self,
+    ) -> None:
+        self.box.standby(self.ns)
+        with self.assertRaises(Fail) as cm:
+            self.ns["_pool_up"](up_args(app_arg=["--url", "https://h/?token=1"]))
+        self.assertEqual(cm.exception.kind, "usage")
+        self.assertEqual((self.box.claims, self.box.stops), ([], []))
 
     def test_no_warm_discards(self) -> None:
         self.box.standby(self.ns)

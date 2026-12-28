@@ -345,12 +345,12 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     # (dn-*/v/appdata/<device> is a plain folder of these binds)
     import appdata
     shown = []
-    for flag in ('--device-data', '--app-data-store'):
+    for flag in ('--device-data', '--app-data-store', '--standby-store'):
         path = flag_value(argv, flag)
         parts = Path(path).relative_to(state).parts if path and Path(path).is_relative_to(state / 'appdata') else ()
         names = ['%s/%s' % (parts[1], c) for c in appdata.DEVICE_CACHES   # SEC-3490 F1: the daemons' cache only to their launch
                  if c != '.frostline-indium-daemon' or '--daemon-indium-cache' in argv] if len(parts) >= 2 else []
-        if flag == '--app-data-store' and len(parts) == 3:
+        if flag != '--device-data' and len(parts) == 3:
             names = appdata.store_shown(state.joinpath(*parts)) + names
         shown += [n for n in names if n not in shown]
     for name in shown:
@@ -381,6 +381,15 @@ def tree_grant(state, argv, prefix, ctl, stable_key, msl_cache):
     home = 'protected/views/.ns-' + ns.name[3:]
     grant.append({'kind': 'dir', 'path': spare, 'from': home})
     return grant, {'FROSTLINE_VIEW_BUILD_NS': str(state / spare), 'FROSTLINE_VIEW_BUILD_HOME': str(state / home)}
+
+
+def standby_store_flags(env, tokens, app_route):
+    """the runner's --standby-store: the saved data (FROSTLINE_STANDBY_STORE, frostline up --standby) that a warm phone starts with. Not for
+    the start without an app that fetches the maps of this machine, and off with FROSTLINE_STANDBY_HOME=0."""
+    store = env.get('FROSTLINE_STANDBY_STORE')
+    if not store or not app_route or 'standby' not in tokens or env.get('FROSTLINE_MAP_FILL') == '1' or env.get('FROSTLINE_STANDBY_HOME') == '0':
+        return []
+    return ['--standby-store', store]
 
 
 def geo_cache_flags(state, run_name, stored, env):
@@ -1512,6 +1521,8 @@ def main():
     stored = bool(app_data and not overlay_requested and args.app_directory and not args.xct)   # route-exception: app_data
     if stored:
         flags += ['--app-data-store', app_data]
+    # a warm phone starts with the saved data of the app it was started for; that is saved to only once a claim has named it
+    flags += standby_store_flags(os.environ, tokens, bool(args.app_directory and not args.xct and not overlay_requested))   # route-exception: app_data
     flags += launch_secrets_flags(os.environ)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     # lab 4 L4-0114/L4-0119: the provider's daemons map the admitted shared cache by default (L4-0074 was opt-in). MEASURED lab 4

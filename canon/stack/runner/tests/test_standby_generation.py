@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -40,12 +41,49 @@ class Lines(unittest.TestCase):
                  'env\tLINUX_DISPLAY_DAEMONS=a|b|lsregister|/Volumes/SystemRoot/a/Ice.app', 'unset\tLINUX_DISPLAY_WAIT_READY']
         self.assertEqual(runner.standby_bind_lines(claim), (claim, None))
 
+    def test_settings_starts_the_services_it_waits_for(self):
+        jobs = {'com.apple.lsd': {'tag': 'lsd'}, 'com.apple.searchd': {'tag': 'searchd'}, 'com.apple.pasteboard.pasted': {'tag': 'pasted'},
+                'com.apple.iconservices.iconservicesagent': {'tag': 'iconservicesagent'}}
+        env = dict(ENV, LINUX_DISPLAY_JOB_PREWARM='pasted@0,lsd@ui,kbd@ui')
+        want = ['env\tLINUX_DISPLAY_JOB_PREWARM=pasted@0,kbd@ui,lsd@+0,searchd@+0,iconservicesagent@+0']
+        self.assertEqual(runner.early_job_lines([], env, jobs), want)   # the launch's own app
+        self.assertEqual(runner.standby_bind_lines(want), (want, None))   # the generation that waits takes it
+        other = ['argv\t2\t/a/Ice.app/Ice', 'env\tLINUX_DISPLAY_APP_BUNDLE_ID=x.ice']
+        self.assertEqual(runner.early_job_lines(other, env, jobs), [])   # another app in Settings' phone keeps the launch's own list
+        settings = ['env\tLINUX_DISPLAY_APP_BUNDLE_ID=com.apple.Preferences']
+        self.assertEqual(runner.early_job_lines(settings, {'LINUX_DISPLAY_APP_BUNDLE_ID': 'x.ice'}, {'com.apple.searchd': {'tag': 'searchd'}}),
+                         ['env\tLINUX_DISPLAY_JOB_PREWARM=searchd@+0'])   # only what this launch hosts
+        self.assertEqual(runner.early_job_lines(settings, env, {}), [])
+        text = (ROOT / 'runtime/app-runner/run.py').read_text()   # and each generation is asked for with it, before the bind takes the lines
+        self.assertLess(text.index('gen_lines += early_job_lines('), text.index('= standby_bind_lines(gen_lines)'))
+
     def test_any_other_start_line_is_a_fresh_generation(self):
         for extra in ('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=4', 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION',
                       'argv\t3\t/other', 'standby\t1', 'argc\t5'):
             lines, why = runner.standby_bind_lines(['argv\t2\t/a/Ice.app/Ice', extra])
             self.assertIsNone(lines)
             self.assertIn(extra.split('\t')[1][:10], why)
+
+    def test_every_generation_of_a_claimed_phone_gets_the_apps_arguments(self):
+        # a phone starts with none, and its device host hands on what the phone started with: the lines name all of them each time
+        args = SimpleNamespace(standby_claim=True, language='en', locale='en_US')
+        record = {'app_arguments_extra': runner.standby_claim_arguments({'app_arguments': ['-b', '', 'ü 1']})}
+        lines = runner.claimed_argument_lines(args, record)
+        self.assertEqual(lines, ['argv\t5\t-b', 'argv\t6\t', 'argv\t7\tü 1', 'argv\t8\t-AppleLanguages', 'argv\t9\t(en)',
+                                 'argv\t10\t-AppleLocale', 'argv\t11\ten_US'])
+        self.assertEqual(runner.standby_bind_lines(lines), (lines, None))   # the generation that waits takes them
+        self.assertEqual(runner.claimed_argument_lines(args, {}), [])   # none given: what the phone started with stays
+        args.standby_claim = False
+        self.assertEqual(runner.claimed_argument_lines(args, record), [])   # a launch of its own has them in its argv
+
+    def test_arguments_that_no_line_carries_are_refused(self):
+        for given in ('-x', [1], ['a\nb'], ['a\tb'], ['a\0b']):
+            with self.assertRaises(RuntimeError, msg=given):
+                runner.standby_claim_arguments({'app_arguments': given})
+        args = SimpleNamespace(standby_claim=True, language='en', locale='en_US')
+        self.assertEqual(len(runner.claimed_argument_lines(args, {'app_arguments_extra': ['-x'] * 52})), 56)
+        with self.assertRaises(RuntimeError):
+            runner.claimed_argument_lines(args, {'app_arguments_extra': ['-x'] * 53})
 
     def test_supported_reads_the_sealed_launcher(self):
         with tempfile.TemporaryDirectory() as d:
@@ -165,7 +203,7 @@ class Fallback(unittest.TestCase):
                 return server
             make_server.__enter__ = SimpleNamespace(guest_guarded=True)   # the guarded start guest_server_patch puts on it
             state = dict(
-                args=SimpleNamespace(standby_claim=True, relaunch_requests=True, relaunch_keep_server=True,
+                args=SimpleNamespace(standby_claim=True, runtime_base_layer=None, relaunch_requests=True, relaunch_keep_server=True,
                                      device_host=True, seconds=100, textinputui_input=None,
                                      lsd_register_app=False, guest_root=False),
                 generation=1, start=runner.time.monotonic(), prefix=root, run=root, control=control, app=root,
@@ -205,7 +243,8 @@ class Fallback(unittest.TestCase):
                                 pid_identity=Mock(return_value=SimpleNamespace(why_refused=lambda *_: None)),
                                 relaunch_app_verify=Mock(return_value=('/claimed.app', {'bundle_id': 'claim', 'executable': 'Claim'})),
                                 device_requests=Mock(return_value=['argv\t2\t/claimed.app/Claim']), device_reg_key=Mock(),
-                                standby_lsd_kept=Mock(return_value=[]), device_host_stop=Mock(), record_unit_cgroup=Mock()):
+                                standby_lsd_kept=Mock(return_value=[]), standby_lsd_keep=Mock(), device_host_stop=Mock(),
+                                record_unit_cgroup=Mock()):
                 with self.assertRaises(StartedFallback):
                     runner._generations(state)
                 runner._runner_end(state)
@@ -394,6 +433,19 @@ with open(sys.argv[1], 'rb'):
         self.assertEqual(runner.standby_lsd_kept(types.SimpleNamespace(**dict(vars(args), guest_root=False)), record, app, source), [])
         seeded = dict(record, lsd_system_store={'source': 'seed', 'key': 'k1'})
         self.assertEqual(runner.standby_lsd_kept(args, seeded, app, source), [], 'a launch that seeds the system store registers')
+        # a claim keeps what it registers under the same key, where nothing is kept yet, and never where a plain up would keep nothing
+        with patch.object(runner, 'lsd_app_store_keep') as keep:
+            prefix = self.users.parent / 'p'
+            self.assertFalse(runner.standby_lsd_keep(args, record, app, source, prefix), 'it is kept already')
+            self.assertFalse(runner.standby_lsd_keep(args, seeded, app, source, prefix))
+            (adir / 'complete.json').unlink()
+            self.assertTrue(runner.standby_lsd_keep(args, record, app, source, prefix))
+            for _ in range(100):
+                if keep.called:
+                    break
+                time.sleep(0.01)
+            keep.assert_called_once_with(prefix, prefix / 'shared-resources/var/db/lsd', adir, adir.name.removeprefix('app-'), str(app.resolve()))
+            (adir / 'complete.json').write_text('{}')
         two = dict(record, lsd_register_app={'bundles': ['a', 'b']})
         self.assertEqual(runner.standby_lsd_kept(args, two, app, source), [], 'a UI test runner bundle is registered too')
 
