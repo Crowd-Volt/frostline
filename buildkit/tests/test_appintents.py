@@ -98,6 +98,18 @@ class Records(Case):
                 self.assertEqual(list(made['actions']), ['Brew'])
                 self.assertIn('Siri and Shortcuts do not offer %s: this form is not translated on Linux yet: %s' % (wrong['typeName'][4:], words), said)
 
+    def test_what_this_file_does_not_foresee_stops_no_build(self):
+        inside = [intent(name) for name in ('Tea.Add', 'Milk.Add')]
+        made, said = self.made(STRENGTH, BREW, *inside)
+        self.assertEqual(list(made['actions']), ['Brew'])
+        for name in ('Tea.Add', 'Milk.Add'):
+            self.assertIn('do not offer %s: this form is not translated on Linux yet: two types have this name' % name, said)
+        empty = intent('Empty', more=[fixed('parameterSummary', call('AppIntents.IntentParameterSummary<App.Empty>'))])
+        made, said = self.made(STRENGTH, BREW, empty, intent('Odd', more=[fixed('authenticationPolicy', {'valueKind': 'Enum', 'value': 'x'})]))
+        self.assertEqual(list(made['actions']), ['Brew'])
+        self.assertIn('do not offer Empty', said)
+        self.assertIn('do not offer Odd', said)
+
     def test_what_a_parameter_may_say(self):
         def facts(**named):
             return [one for name, (kind, value) in sorted(named.items()) for one in ('LNValueType' + name, {kind: value if kind == 'array' else {'wrapper': value}})]

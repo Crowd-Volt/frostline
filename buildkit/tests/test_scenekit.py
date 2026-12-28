@@ -1,4 +1,5 @@
 """SceneKit's files: which are converted and which are copied, and what is done with a file that a phone wrote (swb/scenekit/scnassets.py). SceneKit itself is a stand-in here."""
+import os
 import plistlib
 
 import phone
@@ -79,6 +80,21 @@ class Scenes(phone.OnPhone):
         self.file('art.scnassets/b.scn', 'another')
         self.copied()
         self.assertEqual(self.asked(), ['up', 'run', 'run'])
+
+    def test_a_folder_with_more_scenes_than_are_kept(self):
+        kept, program = self.dir / 'kept', self.tools / 'swb/onphone.py'
+        program.write_text(program.read_text().replace('KEPT, FRESH = 400', 'KEPT, FRESH = 2'))
+        for name in 'abcd':
+            self.file('art.scnassets/%s.scn' % name, name)
+        self.copied()
+        self.assertEqual(sum(one.is_dir() for one in kept.iterdir()), 4)
+        for one in kept.iterdir():
+            os.utime(one, (1, 1))
+        self.file('art.scnassets/e.scn', 'e')                   # all names in the folder count for each scene, so all are made again
+        self.file('art.scnassets/a.scn', 'another')
+        self.copied()
+        self.assertLessEqual({'a.scn', 'e.scn'}, {one.name for one in (self.dir / 'out/art.scnassets').iterdir()})
+        self.assertEqual(sum(one.stat().st_mtime == 1 for one in kept.iterdir() if one.is_dir()), 0, 'what nobody used goes')
 
     def test_an_image_of_a_scene_is_named_from_its_folder_on(self):
         for name in ('grass.png', 'more/a b.png', 'one/twice.png', 'two/twice.png'):

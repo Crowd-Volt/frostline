@@ -1,11 +1,16 @@
 """The description of an app's App Intents, as Xcode's appintentsmetadataprocessor writes it: Metadata.appintents/extract.actionsdata. The Swift compiler says what an intent is made
 of (.swiftconstvalues, JSON). Each form is translated as it was seen in Xcode's own output; a form that was not seen is left out, by its name, and nothing is guessed."""
+import collections
 import json
 from pathlib import Path
 
 
 class Unsupported(ValueError):
     pass
+
+
+# What a form that nobody has seen yet can end in, while it is translated: that intent is left out by name, and the app builds
+UNKNOWN = (Unsupported, KeyError, IndexError, TypeError, AttributeError)
 
 
 def require(condition, feature):
@@ -177,10 +182,9 @@ class Translator:
     def __init__(self, types, *, deployment_target=None, deployment_aware=True):
         self.deployment_target = deployment_target
         self.deployment_aware = deployment_aware
-        names = [short(t['typeName']) for t in types]
-        require(len(names) == len(set(names)), 'colliding unqualified type names')
-        self.types = {t['typeName']: t for t in types}
-        self.left_out = {}
+        names = collections.Counter(short(t['typeName']) for t in types)
+        self.types = {t['typeName']: t for t in types if names[short(t['typeName'])] == 1}
+        self.left_out = {t['typeName']: 'two types have this name, each inside of another type' for t in types if t['typeName'] not in self.types}      # the record knows a type by its last name
         self.enums = {}
         self.entities = {}
         self.queries = {}
@@ -545,7 +549,7 @@ class Translator:
                 if a['shortTitle']['valueKind'] != 'NilLiteral':
                     shortcut['shortTitle'] = localized(a['shortTitle'])
                 result.append(shortcut)
-            except (Unsupported, KeyError) as e:
+            except UNKNOWN as e:
                 self.warn(t['typeName'], str(e))
         return result
 
@@ -557,7 +561,7 @@ class Translator:
             if conforms(t, 'AppEnum'):
                 try:
                     self.enums[t['typeName']] = self.enum(t)
-                except (Unsupported, KeyError) as e:
+                except UNKNOWN as e:
                     self.warn(t['typeName'], str(e))
         result['enums'] = list(self.enums.values())
         for t in self.types.values():
@@ -565,7 +569,7 @@ class Translator:
                 try:
                     require(not conforms(t, 'TransientEntity'), 'transient entity')
                     self.entity_query(t)
-                except (Unsupported, KeyError) as e:
+                except UNKNOWN as e:
                     self.warn(t['typeName'], str(e))
         result['entities'] = {short(k): v for k,v in self.entities.items()}
         result['queries'] = {short(k): v for k,v in self.queries.items()}
@@ -573,7 +577,7 @@ class Translator:
             if conforms(t, 'AppIntent'):
                 try:
                     result['actions'][short(t['typeName'])] = self.action(t)
-                except (Unsupported, KeyError) as e:
+                except UNKNOWN as e:
                     self.warn(t['typeName'], str(e))
             elif conforms(t, 'EntityQuery') and t['typeName'] not in self.queries:
                 self.warn(t['typeName'], 'entity/query metadata and capabilities')
@@ -584,7 +588,7 @@ class Translator:
                     result['autoShortcuts'] = self.shortcuts(t, result['actions'])
                     result['autoShortcutProviderMangledName'] = t['mangledTypeName']
                     result['shortcutTileColor'] = 14
-                except (Unsupported, KeyError) as e:
+                except UNKNOWN as e:
                     self.warn(t['typeName'], str(e))
         return result
 

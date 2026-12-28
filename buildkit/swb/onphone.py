@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
@@ -19,7 +20,7 @@ import publish  # noqa: E402
 
 FROSTLINE = os.environ.get('FROSTLINE') or 'frostline'
 DEVICE = os.environ.get('FL_TOOL_DEVICE') or 'flb-u%d' % os.getuid()             # a name has at most sixteen characters
-KEPT = 400                  # results of the past that stay, the last used ones
+KEPT, FRESH = 400, 86400    # so many results stay, the last used ones; and all that a build of the last day used, since it can still ask for them
 
 
 class NoPhone(Exception):
@@ -107,6 +108,14 @@ def content(*parts):
     return total.hexdigest()[:32]
 
 
+def there(name):
+    """Whether something was made for NAME already. It counts as used now, so nothing takes it away before it is taken."""
+    with contextlib.suppress(OSError):
+        os.utime(cache() / name)
+        return True
+    return False
+
+
 def once(name, make):
     """The folder that MAKE(folder) fills, made once for NAME"""
     folder = cache() / name
@@ -119,6 +128,8 @@ def once(name, make):
             with contextlib.suppress(OSError):                  # another step was faster with the same
                 fresh.rename(folder)
         for old in sorted((one for one in cache().iterdir() if one.is_dir() and not one.name.startswith('.')), key=lambda one: one.stat().st_mtime)[:-KEPT]:
-            shutil.rmtree(old, ignore_errors=True)
+            with contextlib.suppress(OSError):                  # another step was faster here too
+                if old.stat().st_mtime < time.time() - FRESH:
+                    shutil.rmtree(old, ignore_errors=True)
     os.utime(folder)
     return folder

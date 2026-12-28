@@ -242,7 +242,7 @@ def made(items, copied, name):
     """[the folder with what became of each item], from this machine's memory or made on a phone now. All that are new are made together."""
     listing = '\n'.join(sorted([inside for _, _, inside in items] + [inside for _, inside in copied]))      # an image is found by its name in the folder
     keys = ['scene-' + onphone.content(kind, inside, name if kind == 'particles' else listing, path, onphone.tool('flscnbuild'), HERE / 'collada.py', HERE / 'document.py', Path(__file__).resolve()) for kind, path, inside in items]
-    new = [i for i, key in enumerate(keys) if not (onphone.cache() / key).is_dir()]
+    new = [i for i, key in enumerate(keys) if not onphone.there(key)]
     with tempfile.TemporaryDirectory(prefix='scenes-') as base:
         work, out = Path(base) / 'in', Path(base) / 'out'
         work.mkdir()
