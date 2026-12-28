@@ -5115,10 +5115,17 @@ static void lg_install(void) {
 }
 #endif
 
+#include "touch_beat.h"
+#if FROSTLINE_HOSTED_TREE
+#include "ax_test_answers.h"
+#endif
+
 __attribute__((constructor)) static void frostline_text_input_install(void) {
     km_install();   /* lab 2 t121: every app, both routes (the UI-test build returns early below) */
     as_install();
+    tb_start();   /* a tap that fits into one picture of a slow app */
 #if FROSTLINE_HOSTED_TREE
+    at_start();   /* what Apple's test asks the app: the names of its tabs, what can be tapped */
     snprintf(ti_prefix, sizeof(ti_prefix), "frostline-hosted-%d-text", (int)getpid());
     /* lab 2 C99: announce the process only once its main queue runs. Its tree is read on the main queue, and a hosted job
      * whose main thread has not reached its run loop (MEASURED: every ui-tree read took 4.2 s, the CLI's per-process budget,

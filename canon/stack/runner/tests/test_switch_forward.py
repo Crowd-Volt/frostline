@@ -98,8 +98,9 @@ CONSUMER_SOURCES = {
                     'arm-genuine-ca/genuine_ca_output.m', 'arm-genuine-ca/sw_raster_pool.h', 'arm-genuine-ca/sw_minify.h',
                     'arm-genuine-ca/sw_opacity_pair.h',
                     'arm-display/glass/glass_ca.c', 'arm-display/glass/hint_cache.h'),
-    'app': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),            # LinuxUIObserver.dylib
-    'hosted': ('app-runner/text_input.m', 'linux-ui-observer/glass/glass_hint.m', *PIECES),         # FrostlineHostedTree.dylib
+    # text_input.m and the two headers it includes with a switch of their own
+    'app': ('app-runner/text_input.m', 'app-runner/touch_beat.h', 'linux-ui-observer/glass/glass_hint.m', *PIECES),   # LinuxUIObserver.dylib
+    'hosted': ('app-runner/text_input.m', 'app-runner/touch_beat.h', 'app-runner/ax_test_answers.h', 'linux-ui-observer/glass/glass_hint.m', *PIECES),   # FrostlineHostedTree.dylib
     'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
     'core': ('../canon/darling/series/0389-D406-an-app-is-told-of-the-network-that-there-is.patch',),   # libsystem_kernel, in every process
 }

@@ -101,9 +101,11 @@ refuses at once. `--variant noappsvc` starts none of these services. Tests that 
 - **A tap sent by another caller in the moment `relaunch` replaces the app can be lost.** Taps meant for the old app are refused
   once the new one runs. For about 0.06 s before that, a tap can still be accepted and reach neither app. Send input after
   `relaunch` has answered.
-- **A permission prompt can come up after `relaunch` for the app that is gone.** The first question of a device can take several
-  seconds to become a prompt. When only the app is replaced in that time, the prompt still appears, over the new app. Answer it,
-  or run `relaunch` again: a prompt that is on the screen makes the device's services start again too, which takes it away.
+- **A permission prompt can come up after `relaunch` for the app that is gone.** iOS draws the icon of a question before it shows
+  it. Frostline has the icons drawn once, in the background after the installation; a question asked before that takes 4 to 6
+  seconds to become a prompt, later ones about a tenth of a second. When only the app is replaced in that time, the prompt still
+  appears, over the new app. Answer it, or run `relaunch` again: a prompt that is on the screen makes the device's services start
+  again too, which takes it away.
 - **A third-party keyboard is one of the app under test** (`frostline device keyboard add`). A keyboard of a separate
   keyboard app is not on the device: `relaunch --app` takes only new builds of the session's own app (`app-differs`).
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre, SceneKit) need `clang-19`, `llvm-19` and

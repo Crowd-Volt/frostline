@@ -3338,6 +3338,13 @@ def icons_other_app(record, prefix, receipt=None, base_layer=None):
         raise RuntimeError('%s could not be removed: the icon service would go on showing old icons' % own)
 
 
+def icons_begin(record, generation):
+    """the phone's first processes run now: icons_look and questions_look count their time from here. A start that has to make the shared cache
+    first (the setup's own, on a new account) spends minutes between the seeding of the home and this moment, and both had given up at the first look"""
+    if generation == 1 and record.get('icons'):
+        record['icons']['since'] = time.monotonic()
+
+
 def icons_due(record, generation):
     """the runner looks at this phone's icons again (icons_look): it takes part, runs its first app and may still draw"""
     return generation == 1 and bool(record.get('icons')) and not record['icons'].get('done')
@@ -3455,11 +3462,154 @@ def icon_set_keep(prefix, home, root, icons, base_layer):
 def icon_sets_retire(root, of):
     """throw away the sets another drawing layer drew for the runtime of the set OF, and what a killed save left (the caller holds the lock)"""
     for cdir in [p for p in Path(root).iterdir() if p.is_dir()]:
-        doc = icon_set_doc(cdir)
+        doc = icon_set_doc(cdir) or questions_doc(cdir)
         with contextlib.suppress(KeyError, TypeError):
             if not cdir.name.startswith('.') and doc and (doc['of']['runtime'] != of['runtime'] or doc['of']['layer'] == of['layer']):
                 continue
         lsd_store_drop(cdir)
+
+
+# The icons of the system's questions. Apple's permission service (tccd) shows a question only once the icon above it lies in its own tmp
+# folder (QUESTION_FOLDER: the microphone with the blue hand), and the icon service draws it with Apple's shaders, translated and compiled
+# anew on every phone: the question stood 4.2 to 5.9 s after the app had asked, with the file already there after 0.06 to 0.1 s, on a Mac
+# after 0.2 to 0.3 s (MEASURED iOS 26.5). So Apple's own Settings has them all drawn once (question_icons.m), on a quiet phone where no other app
+# runs, and each phone starts with those that its app can ask for.
+# - What is kept comes from a phone that ran the runtime's own app and no tool of a person's (icons_due, icon_set_keep), never from an app's phone.
+# - One set per runtime and drawing layer, beside the sets of the drawn icons and under their lock. A file is named by its question and scale.
+# - The service puts the hand on the other side for a language written from right to left: such a phone draws its own, as before.
+QUESTION_FOLDER = Path('tmp/com.apple.tccd')
+QUESTION_FILE = re.compile(r'(kTCCService[A-Za-z]{1,64})@[1-3]x\.png')
+QUESTION_DRAWN = re.compile(r'(?:kTCCService)?([A-Za-z]{1,64}@[1-3]x\.png)')   # for Settings the service leaves the first word out of the name
+QUESTION_DONE = Path('tmp/frostline-question-icons')   # question_icons.m writes it when every icon was asked for
+QUESTION_FILES_MAX, QUESTION_BYTES_MAX, QUESTION_WAIT_S = 128, 16 << 20, 150.0   # 26.5: 25 files
+QUESTION_RIGHT_TO_LEFT = {'ar', 'ckb', 'dv', 'fa', 'he', 'ps', 'sd', 'ug', 'ur', 'yi'}
+QUESTION_USES = {   # the text an app must declare before it may ask -> the questions
+    'NSBluetoothAlwaysUsageDescription': ('BluetoothAlways',), 'NSCalendarsFullAccessUsageDescription': ('Calendar',),
+    'NSCalendarsUsageDescription': ('Calendar',), 'NSCalendarsWriteOnlyAccessUsageDescription': ('Calendar',),
+    'NSCameraUsageDescription': ('Camera',), 'NSContactsUsageDescription': ('AddressBook',), 'NSFaceIDUsageDescription': ('FaceID',),
+    'NSFocusStatusUsageDescription': ('FocusStatus',), 'NSHomeKitUsageDescription': ('Willow',), 'NSMicrophoneUsageDescription': ('Microphone',),
+    'NSMotionUsageDescription': ('Motion',), 'NSPhotoLibraryAddUsageDescription': ('PhotosAdd',), 'NSPhotoLibraryUsageDescription': ('Photos', 'PhotosAdd'),
+    'NSRemindersFullAccessUsageDescription': ('Reminders',), 'NSRemindersUsageDescription': ('Reminders',),
+    'NSSpeechRecognitionUsageDescription': ('SpeechRecognition',)}
+
+
+def questions_set(args, record):
+    """{'set': name, 'of': what it stands for} of the icons of the questions, or None: no --icon-sets, no genuine permission service, no drawing
+    layer, or a language that has them the other way round"""
+    layer = record.get('daemon_indium_metal')
+    if (not getattr(args, 'icon_sets', None) or 'com.apple.tccd' not in (args.launchd_job or []) or not layer or fl_switch('FROSTLINE_QUESTION_ICONS') == '0'
+            or re.split('[-_]', args.device_language or 'en')[0] in QUESTION_RIGHT_TO_LEFT):
+        return None
+    of = {'schema': 'question-icons/1', 'runtime': args.runtime_base_layer_receipt, 'layer': {k: v for k, v in layer.items() if k not in ('scope', 'env')}}
+    return {'set': 'questions-' + hashlib.sha256(json.dumps(of, sort_keys=True).encode()).hexdigest()[:24], 'of': of}
+
+
+def questions_doc(cdir):
+    """the set's complete.json, or None when there is no whole set"""
+    try:
+        doc = json.loads((cdir / 'complete.json').read_text())
+        return doc if doc['of']['schema'] == 'question-icons/1' and doc['files'] and all(QUESTION_FILE.fullmatch(n) for n in doc['files']) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def questions_app(record, app):
+    """the app that asks: under a UI test the app under test, not the runner APP"""
+    target = (record.get('uitest_target_job') or {}).get('program')
+    return Path(target).parent if target else Path(app)
+
+
+def questions_start(args, record, prefix, home, app):
+    """a launch of APP starts in HOME: the icons of the questions it declares lie there before it can ask. Never fails a launch."""
+    try:
+        if not (icons := questions_set(args, record)):
+            return
+        if getattr(args, 'draw_question_icons', False):   # questions_look: `setup` and the worker after a `down` wait for its word
+            record['question_icons'] = {**icons, 'drawing': True}
+            return
+        info = plistlib.loads((questions_app(record, app) / 'Info.plist').read_bytes())
+        ask = sorted({'kTCCService' + q for key, qs in QUESTION_USES.items() if isinstance(info.get(key), str) and info[key].strip() for q in qs})
+        t0, cdir, out = time.monotonic(), Path(args.icon_sets) / icons['set'], {**icons, 'ask': ask, 'placed': 0}
+        record['question_icons'] = out
+        if not ask:
+            return
+        with icon_sets_lock(cdir.parent, ICON_LOCK_S):
+            if not (doc := questions_doc(cdir)):
+                out['why'] = 'no set yet'
+                return
+            files = {n: (cdir / n).read_bytes() for n in doc['files'] if QUESTION_FILE.fullmatch(n)[1] in ask}
+            if any(hashlib.sha256(data).hexdigest() != doc['files'][n] for n, data in files.items()):
+                lsd_store_drop(cdir)
+                out['why'] = 'the set was not whole: thrown away'
+                return
+            os.utime(cdir / 'complete.json')   # used now (frostline_gc.retire_icon_sets)
+        for name, data in files.items():
+            guest_write(guest_root(prefix), Path(home) / QUESTION_FOLDER / name, data, mode=0o600, parents=True)
+        out.update(placed=len(files), seconds=round(time.monotonic() - t0, 3))
+    except Exception as error:   # noqa: BLE001 - a cache only
+        record['question_icons'] = {'error': repr(error)[:300]}
+
+
+def questions_due(args, record, generation):
+    """this phone draws the icons of the questions (--draw-question-icons): the runtime's own app alone runs in it (icon_set) and is not through"""
+    icons = record.get('icons')
+    return bool(getattr(args, 'draw_question_icons', False)) and generation == 1 and bool(icons) and not icons.get('other_app') and 'drawn' not in (
+        record.get('question_icons') or {})
+
+
+def questions_look(args, record, prefix, home):
+    """one look: when Settings has asked for every icon (QUESTION_DONE), what the service drew becomes the set. -> True when the record changed"""
+    icons, anchor = questions_set(args, record), guest_root(prefix)
+    if not icons:
+        record['question_icons'] = {'drawn': 'no: this phone has no such service'}
+        return True
+    if questions_doc(Path(args.icon_sets) / icons['set']):
+        record['question_icons'] = {**icons, 'drawn': 'no: they are kept already'}
+        return True
+    if guest_lstat(anchor, Path(home) / QUESTION_DONE) is None:
+        if time.monotonic() - record['icons']['since'] < QUESTION_WAIT_S:
+            return False
+        record['question_icons'] = {**icons, 'drawn': 'no: Settings did not say that it was through'}
+        return True
+    record['question_icons'] = {**icons, 'drawn': questions_keep(args, icons, anchor, Path(home) / QUESTION_FOLDER)}
+    return True
+
+
+def questions_keep(args, icons, anchor, folder):
+    """the pictures in the service's FOLDER become the set ICONS: regular files by their names, bounded, read before the lock. -> what was done"""
+    cdir = Path(args.icon_sets) / icons['set']
+    tmp = cdir.parent / ('.%s.%s' % (cdir.name, os.urandom(6).hex()))
+    try:
+        with ExitStack() as undo:
+            undo.callback(shutil.rmtree, tmp, ignore_errors=True)
+            d = guest_dir(anchor, folder)
+            undo.callback(os.close, d)
+            names = sorted(n for n in os.listdir(d) if QUESTION_DRAWN.fullmatch(n))
+            if not names or len(names) > QUESTION_FILES_MAX:
+                return 'no: %d pictures' % len(names)
+            files, left = {}, QUESTION_BYTES_MAX
+            for name in names:
+                fd, st = guest_open(d, name, name)
+                with open(fd, 'rb') as src:
+                    left -= st.st_size
+                    if left < 0:
+                        return 'no: %s is too large' % name
+                    data = files['kTCCService' + QUESTION_DRAWN.fullmatch(name)[1]] = src.read(st.st_size)
+                if not data.startswith(b'\x89PNG\r\n\x1a\n'):
+                    return 'no: %s is no picture' % name
+            if os.path.lexists(anchor / 'exec'):   # asked after the read, as icon_set_keep
+                return "no: a person's tool ran in this phone"
+            undo.enter_context(icon_sets_lock(cdir.parent, ICON_LOCK_S))
+            tmp.mkdir()
+            for name, data in files.items():
+                (tmp / name).write_bytes(data)
+            (tmp / 'complete.json').write_text(json.dumps({'of': icons['of'], 'files': {n: hashlib.sha256(data).hexdigest() for n, data in files.items()}}))
+            lsd_store_drop(cdir)
+            os.rename(tmp, cdir)
+            icon_sets_retire(cdir.parent, icons['of'])
+            return len(files)
+    except Exception as error:   # noqa: BLE001 - guest bytes and a cache only
+        return 'no: ' + repr(error)[:200]
 
 
 def app_data_restore(users, store, seeded, prefix, *, staged=False, held=()):
@@ -6706,6 +6856,8 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
     ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
     ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
+    ('FROSTLINE_TOUCH_BEAT', '0', ('app', 'hosted')),   # touch_beat.h: a tap within one picture of a slow game comes and goes in one go
+    ('FROSTLINE_AX_TEST_ANSWERS', '0', ('hosted',)),   # ax_test_answers.h: a UI test hears of tabs and hidden buttons as Apple's code has it
     ('DARLING_NETPATH', '0', ('core',)),   # the core's route.c (D406), in every process: the network is the loopback, of no kind
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
@@ -6859,6 +7011,8 @@ def launch_parser(config):
     ap.add_argument('--lsd-register-app', action='store_true', help='lab 2 L2-LS-0015: register the app bundle with the hosted lsd '
                     '(installer registration, frames/lsregister.stderr).')
     ap.add_argument('--icon-sets', type=Path, help="the account's folder of the runtime's drawn icons (icon_set)")
+    ap.add_argument('--draw-question-icons', action='store_true', help="a quiet phone: Apple's own Settings has the icons of the system's "
+                    'questions drawn for --icon-sets (questions_look)')
     ap.add_argument('--lsd-system-store', default=None, help='lab 2 L2-LS-0014: cache directory for the seeded LaunchServices system '
                     'store (per runtime base layer receipt + core record).')
     ap.add_argument('--view-ls-bundles', action='store_true', help='lab 2 L2-LS-0019: the resource view makes every directory from a '
@@ -7700,7 +7854,7 @@ def runner_park_ready(S, L, grace=False):
         return _park_wait('the app is starting')
     if time.monotonic() - L.get('asked_at', float('-inf')) < PARK_QUIET_S or page is not None and page.park_busy():
         return _park_wait('the app was started, relaunched or frozen less than %d minutes ago, or is frozen' % (PARK_QUIET_S / 60))
-    if icons_due(L.get('record') or {}, L['generation']):
+    if icons_due(L.get('record') or {}, L['generation']) or questions_due(args, L.get('record') or {}, L['generation']):
         return _park_wait('its drawn icons are being kept')
     proc = L.get('proc')
     if getattr(proc, 'pidfd', None) is None or proc.returncode is not None:
@@ -8325,6 +8479,7 @@ def _generations(S):
                 claim_mark('restore_staged')
             exchange = restored is not None and restored['restore'] == 'restored'
             icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)
+            questions_start(args, record, prefix, standby_seed if exchange else users, dev_app)
             if store:   # the claimed app's own caches take the place of the standby's empty throwaway
                 geo_dir = S['geo_dir'] = claim_geo_cache(args, store, geo_dir, control)
                 if geo_dir is not None:
@@ -8535,6 +8690,7 @@ def _generations(S):
                         proc.stage_reap_fd = reap_r
                 record['launch']['pid'] = proc.pid
                 integrity['app_session'] = proc.pid
+                icons_begin(record, generation)
                 killed_app, gen_hang = None, False
             else:   # go-device-worker r2: the generation the parked worker watched
                 L = R['L']
@@ -8677,6 +8833,8 @@ def _generations(S):
                         pass
                 if icons_due(record, generation) and icons_look(args, record, prefix, users):
                     save()
+                if questions_due(args, record, generation) and questions_look(args, record, prefix, users):
+                    save()
                 if RUNNER_PARK['tried'] != (generation, len(snapshots), policy_checked):   # go-device-worker r2: idle -> Go
                     _why = runner_park_ready(S, locals())
                     if _why is None:
@@ -8714,7 +8872,7 @@ def _generations(S):
                     if generation > 1 and not gen_hang and not (Path(prefix) / 'frames/client-pid.txt').exists():
                         wait_s = min(wait_s, max(0.1, 45.0 - (now_m - gen_start)))
                     wait_s = min(wait_s, max(0.1, 5.0 - (now_m - record.get('_shader_count_saved_at', 0))))
-                    if icons_due(record, generation):
+                    if icons_due(record, generation) or questions_due(args, record, generation):
                         wait_s = min(wait_s, 1.0)
                 _wake_fds = _extra_fds + (TIME_PAGE['page'].wake_fds() if TIME_PAGE.get('page') is not None else [])
                 if _ctl_watch is not None:
@@ -8877,6 +9035,8 @@ def _generations(S):
           if geo_dir is not None and (missing := [key for key, how in carried.items() if how != 'carried']):   # as a launch seeds it
               record['launch']['generations'][-1]['geo_cache'] = geo_caches(users, geo_dir, keys=missing, base=args.map_store)
       forget_voice_load(groot, users)
+      if cleared or body.get('app_dir') or body.get('app'):   # an empty tmp folder, or another app with other questions
+          questions_start(args, record, prefix, users, dev_app or app)
       record['launch']['generations'][-1].update(leftover_killed=leftover, frames_archive='frames.g%d' % generation,
                                                   seeded=sorted(seeded), cleared_state=cleared,
                                                   reset_paths=reset, state_from=state_from)
@@ -11812,6 +11972,8 @@ def main(config=DEFAULT_CONFIG):
                     'mechanism': '23F77 MediaToolbox vmc2AdjustQualityOfService entry branch (LC_UUID + SHA-256 of the first 0x60 bytes '
                                  'checked, run-time trampoline); a step up at level 1 (non-droppable frames) or above returns at once'}
                 record['iosurface_oneway'] = {'source_sha256': sha(observer_o2('iosurface-oneway-compile', 'iosurface_oneway.m')), 'ledger_sha256': sha(SRC / 'arm-display/iosurface_ledger.h'), 'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib (+ FrostlineWebKitBridge for WebKit helpers)', 'env': 'FROSTLINE_IOSURFACE_ONEWAY=0 (off; on by default), _STATS=1; DisplayHost LINUX_DISPLAY_IOSURFACE_ONEWAY=0 = off for every app', 'mechanism': 'metal-batch-15: 23F77 IOSurface client Inc/Dec/IsInUse/SetBulkAttachments entry branches (LC_UUID + 16 entry bytes checked); own plain count, 15/16 sent one way, IsInUse = own || the read-only page the server gives holders'}
+                record['question_icons_ask'] = {'source_sha256': sha(observer_o2('question-icons-compile', 'question_icons.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_DRAW_QUESTION_ICONS=1 (a quiet phone: launch.py)'}
                 record['gradient_space'] = {'source_sha256': sha(gs_source), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'label': 'STOPGAP until the render server colour-matches gradient spaces',
                     'mechanism': '-[CAGradientLayer _copyRenderLayer:layerFlags:commitFlags:] answers colors/locations/colorSpace with '
@@ -12437,6 +12599,7 @@ def main(config=DEFAULT_CONFIG):
         save()
         if not args.standby_claim:
             icons_start(args, record, receipt, prefix, users)
+            questions_start(args, record, prefix, users, app)
         if fl_switch('FROSTLINE_GROUP_CONTAINERS_MCM') != '0':   # lab 2 C106 ("On My iPhone"); canon4.28: or FROSTLINE_CHILD_ENV_
             try:
                 record['group_containers_mcm'] = publish_group_containers(users)

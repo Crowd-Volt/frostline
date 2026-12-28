@@ -57,10 +57,14 @@ class PermissionRoutes(unittest.TestCase):
             target_info.write_bytes(plistlib.dumps({microphone: 'Record audio'}))
 
             self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, hosted), (contacts,))
-            self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, ui))
+            # the app under a UI test asks as the same app of an `up`: a refusal nobody saw is no answer of the user's
+            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, ui), (microphone,))
+            # an app that hosts a test bundle: nobody answers there, so only the stores that a daemon asks about
+            (host / 'Info.plist').write_bytes(plistlib.dumps({contacts: 'Open Contacts', microphone: 'Record audio'}))
+            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, hosted), (contacts,))
 
             target_info.write_bytes(plistlib.dumps({contacts: 'Choose a contact', microphone: 'Record audio'}))
-            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, ui), (contacts,))
+            self.assertEqual(LAUNCH.app_tcc_prompt_need(root, set(), True, ui), (microphone, contacts))
             self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), False, ui))
             self.assertIsNone(LAUNCH.app_tcc_prompt_need(root, set(), True, {'mode': 'logic'}))
             for opt_out in ('notestparity', 'notccprompt', 'noservices', 'notccd'):

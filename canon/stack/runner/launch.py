@@ -822,6 +822,9 @@ def main():
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
     print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)
+    draw_questions = os.environ.get('FROSTLINE_DRAW_QUESTION_ICONS') == '1' and base_layer_default   # frostline_core _own_apps_make
+    if draw_questions:
+        tokens.add('tccdjob')
     tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, xct)
     if tcc_prompts:
         tokens.add('tccdjob')
@@ -1384,6 +1387,9 @@ def main():
     flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if not overlay_requested and 'lsd' in tokens else []   # lab 2 L2-LS-0014
     # the runtime's drawn icons, handed to every phone that runs one of its own apps (run.py icon_set)
     flags += ['--icon-sets', str(FC.protected_dir(pcfg, 'icon-sets'))] if metal_daemons and not overlay_requested else []
+    # a quiet phone has the icons of the system's questions drawn, for every phone after it (run.py questions_set)
+    flags += ['--draw-question-icons', '--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_DRAW_QUESTION_ICONS=1'] if (
+        draw_questions and metal_daemons and not overlay_requested) else []
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
@@ -2007,7 +2013,8 @@ def metal_readahead(paths):
 def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
     """Select genuine TCC for eligible apps with a usage description for an interactive prompt.
 
-    XCTest uses the policy of Contacts, calendars and reminders for the app under test. Explicit jobs and opt-outs retain precedence.
+    The app under a UI test is asked about as the same app of an `up`; an app that only hosts a test bundle about the stores of Contacts,
+    calendars and reminders. Explicit jobs and opt-outs retain precedence.
     """
     if (not app_directory or not base_layer_default or
             tokens & {'tccdjob', 'services', 'noservices', 'noautoservices', 'notccd', 'nol3v27', 'notccprompt'}):
@@ -2017,13 +2024,16 @@ def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
     # a daemon asks for the app (its audit token): only the genuine tccd asks the user then, and knows whose question it is
     stores = ('NSContactsUsageDescription', 'NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription',
               'NSCalendarsWriteOnlyAccessUsageDescription', 'NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription')
-    keys = ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription') + stores
+    # the camera and speech: without the genuine tccd the app's question is refused at once and nobody sees it
+    keys = ('NSMicrophoneUsageDescription', 'NSCameraUsageDescription', 'NSSpeechRecognitionUsageDescription', 'NSMotionUsageDescription') + stores
+    keys += ('NSPhotoLibraryUsageDescription', 'NSPhotoLibraryAddUsageDescription', 'NSFocusStatusUsageDescription')   # and these
     ui_target = None
     if xct is not None:
         if xct.get('mode') not in ('hosted', 'ui') or not test_route_parity(xct['mode'], tokens):
             return None
-        keys = stores
         ui_target = xct.get('ui_target')
+        # nobody answers a question inside a hosted test; a UI test sees it, as on a Mac, and answers it or leaves it
+        keys = stores if ui_target is None else keys
     if ui_target is not None:
         name = ui_target.get('app_name') if isinstance(ui_target, dict) else None
         if not isinstance(name, str) or Path(name).name != name or not name.endswith('.app'):

@@ -98,7 +98,11 @@ class EnvKeep(unittest.TestCase):
         table = rollback_switches()
         self.assertIn("FROSTLINE_SW_BENT", table)
         self.assertIn("FROSTLINE_SW_OPACITY_PAIR", table)
-        table += ["FROSTLINE_ICON_SET", "FROSTLINE_HELD_CACHES"]  # the runner's own
+        table += [  # the runner's own
+            "FROSTLINE_ICON_SET",
+            "FROSTLINE_QUESTION_ICONS",
+            "FROSTLINE_HELD_CACHES",
+        ]
         self.assertEqual(
             [name for name in table if not passed(name)],
             [],

@@ -205,6 +205,12 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
 - The app under test has the motion sensors that an app has after `frostline up`: a phone that lies still. While it runs,
   `frostline device motion`, `device camera` and `device shake` go to it, not to the test's runner; between two launches of
   the app they answer `gone`. What they set lasts as long as that launch of the app.
+- The app under test asks the person as on a Mac: for the camera, the microphone, photos, speech, motion, contacts, calendars,
+  reminders, notifications, location. The question belongs to `com.apple.springboard`: `springboard.buttons["Allow"].tap()`
+  answers it, a monitor from `addUIInterruptionMonitor` is called at the next touch on the app, and without either XCTest's own
+  handler declines it at that touch. A test that never touches anything leaves the question on the screen. (Up to 0.4.0 the
+  camera, the microphone, photos, speech and motion were declined in a UI test without a question;
+  `--variant notccprompt` still does that, for contacts, calendars and reminders too.)
 - Variant tokens: `notestmanagerd` leaves the test daemons out; `noaxserver` leaves the accessibility servers out.
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same
   for the system-wide accessibility server.
