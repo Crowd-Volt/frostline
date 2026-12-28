@@ -197,7 +197,8 @@ func TestExpectChangeIsJudgedByThePicture(t *testing.T) {
 	}
 	bar := []observe.ActivityRead{{Count: 5, Box: glass}, {Count: 9, Box: glass}, {Count: 14, Box: glass}}
 	var moving []observe.ActivityRead // the glass never rests: a look every time
-	var blinking, turning, both, typed, gone [][]uint32
+	var blinking, both, typed, gone [][]uint32
+	turning := make([][]uint32, 0, 400)
 	carets := []observe.ActivityRead{bar[0]} // the glass came to rest, and the record names the caret
 	spinner := observe.Box{210, 400, 20, 20}
 	var spins []observe.ActivityRead // no glass: the record names the spinner
