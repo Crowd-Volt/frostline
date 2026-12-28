@@ -3983,6 +3983,20 @@ def _own_apps_missing(s: dict[str, Any]) -> str | None:
     return key if isinstance(key, str) and re.fullmatch('[0-9a-f]{24}', key) and not _own_apps_kept(key) else None
 
 
+def _question_icons_kept(name: str) -> bool:
+    return (Path(FC.protected_dir(CFG, 'icon-sets')) / name / 'complete.json').is_file()
+
+
+def _question_icons_missing(s: dict[str, Any]) -> str | None:
+    """the set with the icons of the system's questions that phone S looked for and did not find (run.py questions_start), so that its app
+    waited seconds for the first question; None: it had them, somebody drew them since, or its app may ask nothing"""
+    import frostline_runs as FRU
+    app_run = s.get('app_run') or own_app_run(s)
+    icons = ((FRU.read_guest_json(Path(app_run) / 'result.json') if app_run else None) or {}).get('question_icons')
+    name = icons.get('set') if isinstance(icons, dict) and icons.get('why') else None
+    return name if isinstance(name, str) and re.fullmatch('questions-[0-9a-f]{24}', name) and not _question_icons_kept(name) else None
+
+
 def _pool_store_why(s: dict[str, Any]) -> str | None:
     """a standby starts lsd from the kept LaunchServices store and never makes one (run.py --standby-claim), so a refill asks whether the phone
     before it (S) started from a kept one or left one"""
@@ -15610,8 +15624,10 @@ def cmd_cache_build(a):
                             cancel.set()
                             return
                 threading.Thread(target=oom_watch, daemon=True).start()
+                # Apple's Settings also has the icons of the system's questions drawn: the first question on this machine finds them (question_icons.m)
+                asked = dict(env, FROSTLINE_DRAW_QUESTION_ICONS='1') if Path(a.app).name == 'Preferences.app' else env
                 for attempt in range(BG_LAUNCH_RETRIES + 1):   # 12-08 lab 4/lab 3: a launch refused for a moment no longer fails the build
-                    stdout, stderr, up_exit, error = _bg_launch([*me, *_UP_STEP], env, 1700, stdin=_up_request(
+                    stdout, stderr, up_exit, error = _bg_launch([*me, *_UP_STEP], asked, 1700, stdin=_up_request(
                         '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
                         '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus()), *(['--variant', a.variant] if a.variant else [])), cancel=cancel)
                     try:
@@ -16267,14 +16283,15 @@ def _bg_restale_items(me, env, items):
     return rows
 
 
-def _icons_drawn(app_run: str | None, limit: float = 40.0) -> dict | None:
-    """wait until this launch of Settings has kept the runtime's drawn icons (run.py icons_look, about 20 s after its start), at most
-    LIMIT s. -> what its record says of them, or None when it takes no part"""
+def _icons_drawn(app_run: str | None, limit: float = 90.0) -> dict | None:
+    """wait until this launch of Settings has kept the runtime's drawn icons (run.py icons_look, about 20 s after its start) and those of the
+    system's questions if it was asked for them (questions_look), at most LIMIT s. -> what its record says of the first, or None when it takes no part"""
     import frostline_runs as FRU
     end = time.monotonic() + limit
     while app_run:
-        icons = (FRU.read_guest_json(Path(app_run) / 'result.json') or {}).get('icons')
-        if not icons or icons.get('done') or time.monotonic() > end:
+        record = FRU.read_guest_json(Path(app_run) / 'result.json') or {}
+        icons, questions = record.get('icons'), record.get('question_icons') or {}
+        if not icons or icons.get('done') and not (questions.get('drawing') and 'drawn' not in questions) or time.monotonic() > end:
             return icons
         time.sleep(1)
     return None
@@ -16721,9 +16738,13 @@ def _own_apps_write(row: dict[str, Any]) -> None:
 def _own_apps_after_down() -> dict[str, Any] | None:
     """A start without a kept list of iOS's own apps makes one, 20 s of its time, and keeps it only when no saved app data came into its home
     (run.py lsd_system_store_start: the next phones of this account trust the list). So where every app has saved data, each start paid for it
-    again: other accounts after an update, an update without its first start. This `down` asks the background worker for one start without saved data."""
+    again: other accounts after an update, an update without its first start. This `down` asks the background worker for one start without saved data.
+    The same start has the icons of the system's questions drawn, once an app came that may ask one and they were not there (_question_icons_missing)."""
     s = read_session() or {}
-    if not INSTALLED or DEVICE in (BG_DEVICE, LS_DEVICE) or s.get('state') not in ('ended', 'failed') or not (key := _own_apps_missing(s)):
+    if not INSTALLED or DEVICE in (BG_DEVICE, LS_DEVICE) or s.get('state') not in ('ended', 'failed'):
+        return None
+    key, icons = _own_apps_missing(s), _question_icons_missing(s)
+    if not key and not icons:
         return None
     runtime = next((t[len('runtime.'):] for t in (s.get('variant') or '').split('+') if t.startswith('runtime.')), None)
     app = H.runtime_layer(CFG, runtime)
@@ -16735,8 +16756,8 @@ def _own_apps_after_down() -> dict[str, Any] | None:
     if tries.get(runtime or '', 0) >= OWN_APPS_TRIES:   # by iOS, not by the key: a guest can write the record that names it
         return {'skipped': 'its last quiet starts kept none'}
     _own_apps_write({'store': key, 'runtime': runtime, 'app': str(app), 'kit': kit, 'due': True, 'tries': tries,
-                     'asked': s.get('ended') or time.time()})   # when the phone was gone: this job begins later than an `up` typed right after the `down`
-    return _cache_spawn(app, '', why="the list of iOS's own apps", ls_only=True)   # a job that runs already makes the list by its own start
+                     'asked': s.get('ended') or time.time(), **({'icons': icons} if icons else {})})   # when the phone was gone: this job begins later than an `up` typed right after the `down`
+    return _cache_spawn(app, '', why="the list of iOS's own apps" if key else "the icons of the system's questions", ls_only=True)   # a job that runs already makes the list by its own start
 
 
 def _phone_started_since(t: float) -> bool:
@@ -16752,14 +16773,19 @@ def _own_apps_make(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         return None
     t0, said = time.time(), 'kept meanwhile'
     asked = min(want.get('asked') or t0, t0)   # the `down`: this worker needs a moment to begin, and `down` then `up` in one line does not wait
-    if not _own_apps_kept(want['store']):
+    icons = want.get('icons')
+
+    def all_kept() -> bool:
+        return (not want['store'] or _own_apps_kept(want['store'])) and (not icons or _question_icons_kept(icons))
+    if not all_kept():
         while not (called := _phone_started_since(asked)) and time.time() - t0 < OWN_APPS_WAIT_S:
             time.sleep(1)
         room, facts = _pool_memory(OWN_APPS_ROOM_GB)
         said = 'a phone started' if called else None if room else facts['why']
     if said is None:
-        name = 'prewarm-%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), want['store'][:6])   # install.sh KIT_JOBS: an update ends it
-        out, _, _, _ = _bg_launch([*me, *_UP_STEP], env, 520, stdin=_up_request(
+        name = 'prewarm-%s-%s' % (time.strftime('%Y%m%dT%H%M%S', time.gmtime()), (want['store'] or (icons or '')[-6:])[:6])   # install.sh KIT_JOBS: an update ends it
+        drawing = dict(env, FROSTLINE_DRAW_QUESTION_ICONS='1') if icons else env   # launch.py: this Settings asks for them all (question_icons.m)
+        out, _, _, _ = _bg_launch([*me, *_UP_STEP], drawing, 520, stdin=_up_request(
             '--ephemeral', '--name', name, '--app', want['app'], '--minutes', '10', '--timeout', '400', '--ui-timeout', '400', '--cpus', _bg_cpus(),
             *(['--runtime', want['runtime']] if want['runtime'] else [])))
         try:
@@ -16770,8 +16796,8 @@ def _own_apps_make(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         def ended() -> bool:   # by that `up` (it ends this start before it writes a record of its own), or by an update
             s = SS.read(BG_DEVICE) or {}
             return s.get('id') == name and bool(s.get('stop_by'))
-        until = time.time() + (120 if up.get('ok') else 0)   # Settings shows before lsd's list is saved
-        while not (kept := _own_apps_kept(want['store'])) and not ended() and time.time() < until:
+        until = time.time() + (120 if up.get('ok') else 0)   # Settings shows before lsd's list is saved, and before the icons are drawn
+        while not (kept := all_kept()) and not ended() and time.time() < until:
             time.sleep(1)
         called = bool(up.get('stopped_by')) or ended()
         _bg_launch(down_own(me, name, "the list of iOS's own apps: its own launch"), env, 180)

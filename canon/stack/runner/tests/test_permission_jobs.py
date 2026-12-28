@@ -27,7 +27,8 @@ class PermissionJobs(unittest.TestCase):
     def test_interactive_permission_declarations(self):
         stores = ('NSContactsUsageDescription', 'NSCalendarsUsageDescription', 'NSCalendarsFullAccessUsageDescription',
                   'NSCalendarsWriteOnlyAccessUsageDescription', 'NSRemindersUsageDescription', 'NSRemindersFullAccessUsageDescription')
-        for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription') + stores:
+        for key in ('NSMicrophoneUsageDescription', 'NSCameraUsageDescription', 'NSSpeechRecognitionUsageDescription', 'NSMotionUsageDescription', *stores,
+                    'NSPhotoLibraryUsageDescription', 'NSPhotoLibraryAddUsageDescription', 'NSFocusStatusUsageDescription'):
             with self.subTest(key=key):
                 self.write_info({key: 'Synthetic permission request'})
                 self.assertEqual(self.need(), (key,))
@@ -46,7 +47,7 @@ class PermissionJobs(unittest.TestCase):
         self.assertIsNone(LAUNCH.app_tcc_prompt_need(None, set(), True, None))
 
     def test_unrelated_and_empty_declarations_do_not_enable_jobs(self):
-        for info in ({}, {'NSCameraUsageDescription': 'Synthetic camera'},
+        for info in ({}, {'NSBluetoothAlwaysUsageDescription': 'Synthetic radio'},
                      {'NSMicrophoneUsageDescription': '   '}, {'NSMotionUsageDescription': True}):
             with self.subTest(info=info):
                 self.write_info(info)

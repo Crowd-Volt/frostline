@@ -289,8 +289,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 35,
-    "digest": "b2b9b57e83a81e0e5a2d063d797caf968f62c2c5ec368289eed6f334eb3cfe19"
+    "count": 37,
+    "digest": "975aee70edcc3137503f3b138e8f0d14eec9bca588b8bedb5ceb6ebd24dd4f95"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -307,6 +307,12 @@
    "version": {
     "count": 2,
     "digest": "6df2571c039409534fddcc18e4129a546ce62affac2bc4b7daf9688f1770abd5"
+   }
+  },
+  "runtime/app-runner/touch_beat.h": {
+   "offset": {
+    "count": 1,
+    "digest": "d513c8b5856868acbd0ddc2c220ae180af84e85fc749699a7c3e6944c751fd25"
    }
   },
   "runtime/app-runner/ui_observer.m": {

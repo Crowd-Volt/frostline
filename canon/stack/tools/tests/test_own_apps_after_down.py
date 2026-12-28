@@ -22,6 +22,9 @@ import frostline_core as F  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
 
 STORE = "0123" * 6  # as run.py names a list
+QUESTIONS = (
+    "questions-" + "89ab" * 6
+)  # and a set of the icons of the system's questions
 SECOND = "ios-27.2-24B8117-arm64"
 Record = dict[str, Any]
 
@@ -74,11 +77,17 @@ class _Machine(unittest.TestCase):
         self.now += s
 
     def phone(
-        self, store: object = None, variant: str = "", state: str = "ended"
+        self,
+        store: object = None,
+        variant: str = "",
+        state: str = "ended",
+        **record: object,
     ) -> None:
         run = self.root / "run"
         run.mkdir(exist_ok=True)
-        (run / "result.json").write_text(json.dumps({"lsd_system_store": store}))
+        (run / "result.json").write_text(
+            json.dumps({"lsd_system_store": store, **record})
+        )
         self.sessions["d1"] = {
             "id": "a",
             "device": "d1",
@@ -91,6 +100,11 @@ class _Machine(unittest.TestCase):
 
     def keep(self, key: str = STORE) -> None:
         d = self.root / "lsd-store" / key
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "complete.json").write_text("{}")
+
+    def keep_questions(self, name: str = QUESTIONS) -> None:
+        d = self.root / "icon-sets" / name
         d.mkdir(parents=True, exist_ok=True)
         (d / "complete.json").write_text("{}")
 
@@ -141,6 +155,34 @@ class AfterDown(_Machine):
                 self.assertIsNone(F._own_apps_after_down())
         self.keep()
         self.assertIsNone(F._own_apps_after_down())
+        self.spawn.assert_not_called()
+
+    def test_an_app_that_waited_for_its_question_has_the_icons_drawn(self) -> None:
+        """run.py questions_start says `why` when it found no set: the app may ask, and its question had to wait for the drawing"""
+        missed = {"set": QUESTIONS, "ask": ["kTCCServiceCamera"], "why": "no set yet"}
+        self.keep()
+        self.phone({"source": "cache", "key": STORE}, question_icons=missed)
+        self.assertEqual(F._own_apps_after_down(), {"state": "building"})
+        self.assertIn("questions", self.spawn.call_args.kwargs["why"])
+        note = self.note()
+        self.assertEqual((note["store"], note["icons"]), (None, QUESTIONS))
+        self.phone({"source": "seed", "key": "f" * 24}, question_icons=missed)
+        F._own_apps_after_down()  # one start for both
+        note = self.note()
+        self.assertEqual((note["store"], note["icons"]), ("f" * 24, QUESTIONS))
+        self.spawn.reset_mock()
+        self.keep_questions()
+        for record in (
+            missed,  # drawn since
+            {"set": "questions-" + "0" * 24, "placed": 1},  # had them
+            {"set": "questions-" + "0" * 24, "ask": [], "placed": 0},  # asks nothing
+            {"set": "../../x", "why": "no set yet"},  # a guest can write the record
+            {"set": 5, "why": "no set yet"},
+            "words",
+        ):
+            with self.subTest(record=record):
+                self.phone({"source": "cache", "key": STORE}, question_icons=record)
+                self.assertIsNone(F._own_apps_after_down())
         self.spawn.assert_not_called()
 
     def test_a_list_no_start_keeps_is_given_up_until_the_next_kit(self) -> None:
@@ -209,7 +251,8 @@ class TheWorker(_Machine):
     def launch(
         self, argv: list[str], env: Record, timeout: float, stdin: str | None = None
     ) -> tuple[str, str, int, None]:
-        del env, timeout
+        del timeout
+        self.drawing = env.get("FROSTLINE_DRAW_QUESTION_ICONS") if stdin else None
         words = json.loads(stdin)["spec"]["words"] if stdin else []
         self.launched.append((argv, words))
         return json.dumps(self.up() if words else {}), "", 0, None
@@ -244,6 +287,45 @@ class TheWorker(_Machine):
         self.assertTrue(re.fullmatch(jobs[1], name), name)  # an update ends it
         self.assertEqual((row["said"], row["due"], row["tries"]), ("kept", False, {}))
         self.assertIsNone(F._own_apps_make(["me"], {}))  # once
+
+    def test_the_same_start_has_the_icons_of_the_questions_drawn(self) -> None:
+        drew: list[object] = []
+
+        def up() -> Record:
+            drew.append(self.drawing)
+            return {"ok": True}
+
+        self.up = up
+        real = self.sleep
+
+        def sleep(s: float) -> None:  # the runner keeps them some seconds later
+            real(s)
+            if self.now >= 1025.0:
+                self.keep_questions()
+
+        missed = {"set": QUESTIONS, "ask": ["kTCCServiceCamera"], "why": "no set yet"}
+        for store in (None, STORE):
+            with self.subTest(store=store):
+                self.now, self.launched[:] = 1000.0, []
+                if store:
+                    self.keep()
+                self.phone({"source": "cache", "key": store}, question_icons=missed)
+                F._own_apps_after_down()
+                with mock.patch.object(F.time, "sleep", sleep):
+                    row = F._own_apps_make(["me"], {"A": "1"}) or {}
+                self.assertEqual((row["said"], row["tries"]), ("kept", {}))
+                self.assertGreaterEqual(row["seconds"], 25)
+                name = self.launched[0][1][self.launched[0][1].index("--name") + 1]
+                jobs = (TOOLS.parent / "kit/install.sh").read_text()
+                pattern = re.search(r"^KIT_JOBS='(.*)'$", jobs, re.M)
+                assert pattern
+                self.assertTrue(re.fullmatch(pattern[1], name), name)
+                (self.root / "icon-sets" / QUESTIONS / "complete.json").unlink()
+        self.assertEqual(drew, ["1", "1"])
+        self.phone({"source": "seed", "key": "e" * 24})
+        F._own_apps_after_down()
+        F._own_apps_make(["me"], {})
+        self.assertEqual(drew[2:], [None], "a start for the list alone draws nothing")
 
     def test_the_second_ios_is_started_by_its_key(self) -> None:
         self.phone({"source": "seed", "key": STORE}, "runtime." + SECOND)
