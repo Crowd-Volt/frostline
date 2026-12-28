@@ -22,8 +22,8 @@ container. If they have an arm64 Linux box elsewhere, it can be installed there 
 
 **Then look for the app, before you install anything.** If the person wants to run an app of their own, Frostline needs its
 arm64 iOS **simulator** build, a `.app` folder. Xcode makes one, on a Mac or a macOS CI runner. On this machine only `flb` can,
-for Xcode projects, also those of React Native, Expo and CocoaPods, but no storyboards and no Flutter yet: a separate
-install that needs the person's own copy of Apple's SDK
+for Xcode projects, also those of React Native, Expo and CocoaPods, but no Flutter yet: a separate install
+that needs the person's own copy of Apple's SDK
 (https://github.com/crowd-volt/frostline/blob/main/buildkit/README.md).
 
 ```sh

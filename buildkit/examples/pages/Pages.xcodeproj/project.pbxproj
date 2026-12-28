@@ -1,0 +1,79 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 77;
+	objects = {
+		B00000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {LastUpgradeCheck = 2700; };
+			buildConfigurationList = B00000000000000000000002;
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = B00000000000000000000005;
+			productRefGroup = B00000000000000000000006;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (B00000000000000000000007);
+		};
+		B00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000003, B00000000000000000000004); defaultConfigurationName = Release; };
+		B00000000000000000000005 = {isa = PBXGroup; children = (B00000000000000000000008, B00000000000000000000006); sourceTree = "<group>"; };
+		B00000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B00000000000000000000009); name = Products; sourceTree = "<group>"; };
+		B00000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+				GENERATE_INFOPLIST_FILE = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			}; name = Debug; };
+		B00000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SWIFT_VERSION = 5.0;
+				GENERATE_INFOPLIST_FILE = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				MARKETING_VERSION = 1.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			}; name = Release; };
+
+		/* the app: every file in the folder Pages */
+		B00000000000000000000007 /* Pages */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000013;
+			buildPhases = (B00000000000000000000010, B00000000000000000000011, B00000000000000000000012);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B00000000000000000000008);
+			name = Pages;
+			productName = Pages;
+			productReference = B00000000000000000000009;
+			productType = "com.apple.product-type.application";
+		};
+		B00000000000000000000008 /* Pages */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Pages; sourceTree = "<group>"; };
+		B00000000000000000000009 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Pages.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B00000000000000000000010 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000011 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000012 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		B00000000000000000000013 = {isa = XCConfigurationList; buildConfigurations = (B00000000000000000000014, B00000000000000000000015); defaultConfigurationName = Release; };
+		B00000000000000000000014 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UIMainStoryboardFile = Main;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.example.Pages;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			}; name = Debug; };
+		B00000000000000000000015 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+				INFOPLIST_KEY_UILaunchStoryboardName = LaunchScreen;
+				INFOPLIST_KEY_UIMainStoryboardFile = Main;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.example.Pages;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			}; name = Release; };
+	};
+	rootObject = B00000000000000000000001 /* Project object */;
+}

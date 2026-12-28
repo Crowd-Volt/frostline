@@ -1,0 +1,80 @@
+#!/usr/bin/env -S python3 -I -B
+"""momc and mapc for swift-build on Linux: Core Data models and mapping models, compiled by fl-ibtool (../../fl-ibtool, SweetPad's compilers) without a phone.
+
+  momc [--sdkroot SDK] [--iphonesimulator-deployment-target V] [--module M] MODEL.xcdatamodeld FOLDER/
+  momc --action generate [--swift-version V] [--module M] MODEL.xcdatamodeld FOLDER        the classes that Xcode generates (../momc_codegen.py)
+  mapc ... MAPPING.xcmappingmodel OUTPUT.cdm
+
+A class name that begins with "." means "in the app's own module". fl-ibtool leaves such a name as it is, so it is written out here, in a copy."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
+import publish
+
+COMPILER = HERE.parents[1] / 'bin/fl-ibtool'
+VALUED = {'--sdkroot', '--module', '--action', '--swift-version', '--print-diagnostic-categories',
+          *('--%s-deployment-target' % one for one in ('iphonesimulator', 'iphoneos', 'macosx', 'watchos', 'tvos', 'xros'))}
+RELATIVE = re.compile(rb'(representedClassName|customClassName)="\.')
+
+
+def main(tool, words):
+    if words == ['--version']:
+        print('%s (fl-ibtool)' % tool)
+        return
+    options, paths, dry, rest = {}, [], False, iter(words)
+    for word in rest:
+        if word in VALUED:
+            options[word] = next(rest, '')
+        elif word == '--dry-run':
+            dry = True
+        elif word.startswith('-'):
+            sys.exit('error: %s: the option %s is not known on Linux' % (tool, word))
+        else:
+            paths.append(word)
+    if options.get('--action', 'compile') == 'generate':
+        import momc_codegen
+        sys.exit(momc_codegen.main(words))
+    if len(paths) != 2:
+        sys.exit('error: %s takes one input and one output' % tool)
+    source, out = Path(paths[0]), Path(paths[1])
+    if tool == 'momc' and (paths[1].endswith('/') or out.is_dir() and out.suffix not in ('.momd', '.mom')):
+        out /= source.stem + ('.momd' if source.suffix == '.xcdatamodeld' else '.mom')
+    if dry:
+        print(out)
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.%s-' % tool, dir=out.parent) as work:
+        if tool == 'momc':
+            source = named(source, options.get('--module', ''), Path(work))
+        made = Path(work) / 'out' / out.name
+        made.parent.mkdir()
+        done = subprocess.run([str(COMPILER), tool, *(part for pair in options.items() if pair[0] != '--action' for part in pair), str(source), str(made)],
+                              stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, text=True, errors='replace')
+        if done.returncode or not made.exists():
+            sys.exit('%s\nerror: %s could not compile %s' % (done.stdout.strip(), tool, paths[0]))
+        sys.stderr.write(''.join(line + '\n' for line in done.stdout.splitlines() if 'warning: ' in line))
+        publish.publish(made, out)
+
+
+def named(source, module, work):
+    """SOURCE, or a copy of it in which the names that begin with "." have the module before them"""
+    texts = [one for one in source.rglob('contents') if RELATIVE.search(one.read_bytes())]
+    if not texts:
+        return source
+    copy = work / source.name
+    shutil.copytree(source, copy)
+    for one in texts:
+        path = copy / one.relative_to(source)
+        path.write_bytes(RELATIVE.sub(lambda found: found[1] + b'="' + module.encode() + b'.' if module else found[1] + b'="', path.read_bytes()))
+    return copy
+
+
+if __name__ == '__main__':
+    main('mapc' if os.path.basename(sys.argv[0]) == 'mapc' else 'momc', sys.argv[1:])

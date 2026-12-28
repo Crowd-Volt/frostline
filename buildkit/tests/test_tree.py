@@ -56,15 +56,15 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.names(one for one in self.files if one.is_symlink()), [])
 
     def test_every_large_file_is_known(self):
-        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift',
+        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift', 'fl-ibtool/Cargo.lock',
                  'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each
         self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large), [])
 
     def test_what_comes_from_others_is_in_the_notice(self):
         notice = (ROOT / 'NOTICE').read_text()
-        for path in ('macros/Sources/FoundationMacros/PredicateMacro.swift', 'swb/patches/swift-build', 'swb/patches/swift-driver', 'assets/patches', 'swb/compat/CompatibilityConcurrency.c'):
+        for path in ('macros/Sources/FoundationMacros/PredicateMacro.swift', 'swb/patches/swift-build', 'swb/patches/swift-driver', 'assets/patches', 'fl-ibtool/patches', 'swb/compat/CompatibilityConcurrency.c'):
             self.assertIn(path, notice)
-        for name in ('assets/UPSTREAM', 'toolchain/versions.env'):
+        for name in ('assets/UPSTREAM', 'fl-ibtool/UPSTREAM', 'toolchain/versions.env'):
             for commit in re.findall(r'^(?:UPSTREAM|SWB|SWB_DRIVER)_COMMIT=([0-9a-f]{40})$', (ROOT / name).read_text(), re.M):
                 self.assertIn(commit, notice, '%s names another commit than NOTICE' % name)
         head = re.compile(rb'(?i)copyright (\(c\)|\d{4})|SPDX-License-Identifier|licensed under ')

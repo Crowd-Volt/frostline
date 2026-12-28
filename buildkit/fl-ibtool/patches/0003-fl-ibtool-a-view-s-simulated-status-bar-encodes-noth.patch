@@ -1,0 +1,15 @@
+SweetPad: the simulated status bar of a view is a hint for the editor and is not written into the nib.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 8ac2da8..044803d 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -185,6 +185,8 @@ const IGNORED: &[&str] = &[
+     "accessibility",
+     "freeformSimulatedSizeMetrics",
+     "simulatedScreenMetrics",
++    // The simulated status bar on a top-level view: Interface Builder canvas only.
++    "simulatedStatusBarMetrics",
+ ];
+ 
+ impl<'a> Encoder<'a> {

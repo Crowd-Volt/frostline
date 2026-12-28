@@ -1,0 +1,133 @@
+#!/usr/bin/env -S python3 -I -B
+"""ibtool for swift-build on Linux: storyboards and xibs are compiled by fl-ibtool (../../fl-ibtool, SweetPad's compiler), which runs on this machine and needs no phone.
+
+  ibtool [--module M] [--minimum-deployment-target V] [--target-device D]... --compilation-directory FOLDER INPUT
+  ibtool ... --compile OUTPUT INPUT
+  ibtool --link FOLDER INPUT.storyboardc...
+
+What fl-ibtool does not know it refuses by name, and the build stops there; a feature is never left out without a word. Options that only shape Xcode's
+report are taken and have no effect. --fl-companion-strings-... comes from our patch 0015 of swift-build: a storyboard with a Base localization has a file
+of strings per language, and the engine says which of them this call puts into the product."""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import ib_input
+import publish
+
+COMPILER = HERE.parents[1] / 'bin/fl-ibtool'
+HEAD = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">'
+EMPTY = HEAD + '<dict/></plist>\n'
+VERSION = HEAD + '<dict><key>com.apple.ibtool.version</key><dict><key>bundle-version</key><string>24506</string><key>short-bundle-version</key><string>26.3</string></dict></dict></plist>\n'
+IGNORED = ('--output-format', '--platform', '--sdk', '--target-name', '--localization', '--dependencies', '--flatten', '--strip')
+
+
+def stop(text):
+    sys.exit('ibtool: error: ' + text)
+
+
+def options(words):
+    parser = argparse.ArgumentParser(prog='ibtool', allow_abbrev=False)
+    for name in ('--compilation-directory', '--compile', '--link', '--output-partial-info-plist', '--module', '--minimum-deployment-target', '--fl-companion-strings-directory', *IGNORED):
+        parser.add_argument(name)
+    for name in ('--target-device', '--companion-strings-file', '--fl-companion-strings-output'):
+        parser.add_argument(name, action='append', default=[])
+    for name in ('--errors', '--warnings', '--notices', '--auto-activate-custom-fonts', '--fl-companion-strings-copied'):
+        parser.add_argument(name, action='store_true')
+    parser.add_argument('inputs', nargs='*')
+    return parser.parse_args(words)
+
+
+def look(source):
+    """Say in plain words what fl-ibtool could only call a wrong document."""
+    try:
+        root = ET.parse(source).getroot()
+        if root.tag == 'archive':
+            stop('%s is in the format of Xcode 4 and older; open it once in a newer Xcode' % source)
+        if not root.get('targetRuntime', 'iOS.CocoaTouch').startswith('iOS.CocoaTouch'):
+            stop('%s is not for iOS (%s)' % (source, root.get('targetRuntime')))
+        ib_input.validate(source)
+    except (ET.ParseError, OSError, ValueError) as error:
+        stop('%s: %s' % (source, error))
+
+
+def shortened(source, work):
+    """A copy of SOURCE in WORK without the constraints for something that is not in the file; SOURCE itself when it has none. The copy keeps the names of the file
+    and of its folder (Base.lproj)."""
+    data, gone = ib_input.without_dangling_constraints(source)
+    if data is None:
+        return source
+    copy = Path(work) / 'source' / Path(source).resolve().parent.name / Path(source).name
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(data)
+    print('%s: warning: left out %d constraints for %s, which is not in the file' % (source, len(gone), ', '.join(dict.fromkeys(item for _, item in gone))[:200]), file=sys.stderr)
+    return str(copy)
+
+
+def compile_one(source, given):
+    look(source)
+    stem, storyboard = Path(source).stem, source.endswith('.storyboard')
+    out = Path(given.compile) if given.compile else Path(given.compilation_directory) / (stem + ('.storyboardc' if storyboard else '.nib'))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.ibtool-', dir=out.parent) as work:
+        made = Path(work) / out.name
+        words = [COMPILER, 'ibtool', '--errors', '--warnings', '--output-format', 'human-readable-text']
+        words += ['--module', given.module] if given.module else []
+        words += ['--minimum-deployment-target', given.minimum_deployment_target] if given.minimum_deployment_target else []
+        words += [word for device in given.target_device for word in ('--target-device', device)]
+        words += ['--compile', made] if given.compile else ['--compilation-directory', work]
+        done = subprocess.run([str(word) for word in [*words, os.path.abspath(shortened(source, work))]], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors='replace')
+        said = (done.stdout + done.stderr).splitlines()
+        for line in said:
+            if 'warning: ' in line:
+                print('%s: warning: %s' % (source, line.split('warning: ', 1)[1]), file=sys.stderr)
+        if done.returncode or not made.exists():
+            stop('%s: %s' % (source, next((line.split('error: ', 1)[1] for line in said if 'error: ' in line), 'fl-ibtool ended with status %d' % done.returncode)))
+        publish.publish(made, out)
+
+
+def companions(given):
+    """Put the strings files of the document's other languages into the product, those that the engine left to this call"""
+    if not given.companion_strings_file or given.fl_companion_strings_copied:
+        return
+    if not given.fl_companion_strings_directory:
+        stop('there are --companion-strings-file for %s, and nobody said where they go' % ', '.join(given.inputs))
+    owned = {os.path.abspath(one) for one in given.fl_companion_strings_output}
+    for pair in given.companion_strings_file:
+        region, _, path = pair.partition(':')
+        if not path or '/' in region or region in ('', '.', '..'):
+            stop('--companion-strings-file takes REGION:PATH, not %r' % pair)
+        out = os.path.abspath(os.path.join(given.fl_companion_strings_directory, region + '.lproj', os.path.basename(path)))
+        if not owned or out in owned:
+            publish.publish(path, out)
+
+
+def main(words):
+    if '--version' in words:
+        sys.stdout.write(VERSION)
+        return
+    given = options(words)
+    if given.output_partial_info_plist:
+        Path(given.output_partial_info_plist).write_text(EMPTY)
+    if given.link:
+        for source in given.inputs:
+            region = os.path.basename(os.path.dirname(os.path.abspath(source)))
+            publish.publish(source, os.path.join(given.link, region if region.endswith('.lproj') else '', os.path.basename(source)))
+    elif given.inputs:
+        if bool(given.compile) == bool(given.compilation_directory):
+            stop('one of --compile and --compilation-directory is needed')
+        for source in given.inputs:
+            compile_one(source, given)
+        companions(given)
+    sys.stdout.write(EMPTY)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

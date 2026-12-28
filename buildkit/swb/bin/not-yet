@@ -3,8 +3,6 @@
 # The engine reads the version of some of them out of the file, before it calls them: @(#)PROGRAM:not-yet  PROJECT:flb-1
 name=$(basename "$0")
 case "$name" in
-  ibtool) what="storyboards and .xib files";;
-  momc|mapc) what="Core Data models";;
   compileSceneKitShaders) what="SceneKit shader caches (.scncache)";;
   TextureAtlas|TextureConverter) what="texture atlases";;
   *) what="$name";;

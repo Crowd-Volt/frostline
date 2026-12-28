@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23727" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="one-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23721"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="System colors in document resources" minToolsVersion="11.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="one-sc-001">
+            <objects>
+                <viewController id="one-vc-001" customClass="PagesController" customModuleProvider="target" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="one-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="393" height="852"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="From a storyboard" textAlignment="center" lineBreakMode="tailTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="one-lb-001">
+                                <rect key="frame" x="20" y="160" width="353" height="30"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="24"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" text="" textAlignment="center" lineBreakMode="tailTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="one-lb-002">
+                                <rect key="frame" x="20" y="210" width="353" height="30"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="one-bt-001">
+                                <rect key="frame" x="20" y="260" width="353" height="34"/>
+                                <state key="normal" title="Keep a page"/>
+                                <connections>
+                                    <action selector="keep:" destination="one-vc-001" eventType="touchUpInside" id="one-ac-001"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                        <viewLayoutGuide key="safeArea" id="one-sa-001"/>
+                        <color key="backgroundColor" systemColor="systemBackgroundColor"/>
+                        <constraints>
+                            <constraint firstItem="one-lb-001" firstAttribute="centerX" secondItem="one-sa-001" secondAttribute="centerX" id="one-cn-001"/>
+                            <constraint firstItem="one-lb-001" firstAttribute="top" secondItem="one-sa-001" secondAttribute="top" constant="100" id="one-cn-002"/>
+                            <constraint firstItem="one-lb-002" firstAttribute="centerX" secondItem="one-sa-001" secondAttribute="centerX" id="one-cn-003"/>
+                            <constraint firstItem="one-lb-002" firstAttribute="top" secondItem="one-lb-001" secondAttribute="bottom" constant="20" id="one-cn-004"/>
+                            <constraint firstItem="one-bt-001" firstAttribute="centerX" secondItem="one-sa-001" secondAttribute="centerX" id="one-cn-005"/>
+                            <constraint firstItem="one-bt-001" firstAttribute="top" secondItem="one-lb-002" secondAttribute="bottom" constant="20" id="one-cn-006"/>
+                        </constraints>
+                    </view>
+                    <connections>
+                        <outlet property="count" destination="one-lb-002" id="one-ou-001"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="one-fr-001" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <resources>
+        <systemColor name="systemBackgroundColor">
+            <color white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+        </systemColor>
+    </resources>
+</document>

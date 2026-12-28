@@ -1,0 +1,14 @@
+# fl-ibtool: SweetPad's iOS Interface Builder, Core Data model and mapping model compilers (MIT), built alone.
+# The upstream files are in upstream/ (pristine, see UPSTREAM); build.sh applies patches/ to a scratch copy.
+[workspace]
+resolver = "2"
+members = ["crates/sweetpad-lib", "crates/fl-ibtool"]
+
+[workspace.package]
+version = "0.1.36"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+strip = true

@@ -74,7 +74,13 @@ assets/patches/*.patch
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
     MIT; the changes are under the same licence
 
-The text of the MIT licence, for accord, CocoaPods, Expo, fmt, react-native-screens and the file of x86sim:
+fl-ibtool/patches/*.patch, fl-ibtool/crates/
+    changes to SweetPad, https://github.com/sweetpad-dev/sweetpad, tag cli-v0.1.36, commit 0e0ea1ffa1c3a526dcc48bb8ca980b34e366b3ad, and what is needed
+    to build the files that fl-ibtool/UPSTREAM lists alone; 0006 and 0007 hold later work of SweetPad's own, see fl-ibtool/NOTICE
+    Copyright (c) 2024 Yevenii Hyzyla
+    MIT; the changes are under the same licence
+
+The text of the MIT licence, for accord, CocoaPods, Expo, fmt, react-native-screens, SweetPad and the file of x86sim:
 
     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the
     "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,
@@ -95,11 +101,11 @@ Swift 6.4.2, swift-build, swift-driver, swift-syntax and the packages in toolcha
 LLVM 23.1.3 (lld, llvm-libtool-darwin, llvm-lipo, llvm-nm), LLVM 18 (Ubuntu's packages), compiler-rt 21.1.8
                                             Apache License 2.0 with LLVM Exceptions
 rcodesign 0.29.0 (apple-platform-rs)        Mozilla Public License 2.0
-Rust 1.92.0                                 Apache License 2.0 or MIT; only while accord is compiled
+Rust 1.92.0                                 Apache License 2.0 or MIT; only while accord and fl-ibtool are compiled
 CocoaPods 1.16.2 and the gems it needs (toolchain/gems.txt)
                                             MIT, but for addressable (Apache-2.0), escape and ffi (BSD-3-Clause), rexml (BSD-2-Clause),
                                             benchmark, httpclient, logger and securerandom (Ruby's licence)
-accord                                      MIT, see above; the crates it is built with are named in its Cargo.lock
+accord, SweetPad                            MIT, see above; the crates they are built with are named in their Cargo.lock
 Indium (metal/UPSTREAM)                     0BSD, Copyright Darling Developers; compiled with clang 19 and LLVM 19 (Ubuntu's packages)
 
 FETCHED BY flb FROM ITS OWN HOME WHEN AN APP WITH KOTLIN MULTIPLATFORM IS BUILT, ONTO THE MACHINE OF THE PERSON WHO BUILDS (versions and sums: swb/kotlin/pins.json)

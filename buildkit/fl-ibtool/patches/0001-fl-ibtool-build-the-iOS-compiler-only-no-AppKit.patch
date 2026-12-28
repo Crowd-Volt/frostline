@@ -1,0 +1,43 @@
+SweetPad: the compiler for iOS documents without the one for macOS.
+The modules for AppKit are not built, and a macOS document is refused by name.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index 395d184..8c69a7f 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -12,7 +12,6 @@
+ // doesn't go through `Output`.
+ #![allow(clippy::print_stdout)]
+ 
+-mod appkit;
+ mod localization;
+ mod nib;
+ mod output;
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard.rs b/sweetpad-cli/src/cli/ibtool/storyboard.rs
+index 50391d2..b3750a4 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard.rs
+@@ -18,7 +18,8 @@ mod controllers;
+ 
+ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compiled, String> {
+     if document.attr("targetRuntime") == Some("MacOSX.Cocoa") {
+-        return super::appkit::compile_storyboard(document, options);
++        // Frostline builds the iOS compiler only: the AppKit one embeds a macOS color profile.
++        return Err("a macOS storyboard; fl-ibtool compiles iOS documents only".to_string());
+     }
+     controllers::compile(document, options)
+ }
+diff --git a/sweetpad-cli/src/cli/ibtool/xib.rs b/sweetpad-cli/src/cli/ibtool/xib.rs
+index bc7fd41..bd3d99f 100644
+--- a/sweetpad-cli/src/cli/ibtool/xib.rs
++++ b/sweetpad-cli/src/cli/ibtool/xib.rs
+@@ -14,7 +14,8 @@ pub(super) fn compile(
+     deployment_major: Option<u32>,
+ ) -> Result<Vec<u8>, String> {
+     if document.attr("type") == Some("com.apple.InterfaceBuilder3.Cocoa.XIB") {
+-        return super::appkit::compile(document, options);
++        // Frostline builds the iOS compiler only: the AppKit one embeds a macOS color profile.
++        return Err("a macOS XIB; fl-ibtool compiles iOS documents only".to_string());
+     }
+     if document.attr("type") != Some("com.apple.InterfaceBuilder3.CocoaTouch.XIB") {
+         return Err("this isn't an iOS XIB".to_string());

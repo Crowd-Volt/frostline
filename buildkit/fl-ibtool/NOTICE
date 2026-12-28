@@ -1,0 +1,8 @@
+fl-ibtool contains code from SweetPad (https://github.com/sweetpad-dev/sweetpad), tag cli-v0.1.36,
+commit 0e0ea1ffa1c3a526dcc48bb8ca980b34e366b3ad: the iOS Interface Builder compiler, the Core Data model compiler and
+the mapping model compiler (sweetpad-cli/src/cli) and five library modules (sweetpad-lib/src). SweetPad is released under
+the MIT licence, Copyright (c) 2024 Yevenii Hyzyla; its text is in ../NOTICE, which setup.sh installs with the binary.
+Two patches hold later work of SweetPad's, under the same licence: 0006 its commit 969ba7db8c8ae924f0c19e26777f786186f06075 with the file
+file_name.rs, as far as it is about the files that are built here, and 0007 the files uikit/display_p3.rs and uikit/system_colors.rs as they
+stand at its commit e49ce18eb7e25841d52351f2f408f921a83cd765.
+Frostline's changes are the patches in patches/ and the two small crates in crates/ that build those files alone.

@@ -1,0 +1,21 @@
+SweetPad: the simulated bars of a view in a xib are hints for the editor and are not written into the nib.
+ibtool of Xcode 27.3 made one and the same file of seven small xib files of ours, six with a navigation bar, a toolbar or a tab bar and one without any, for a
+view and for a table view.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 2745b6a..c8de137 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -187,8 +187,11 @@ const IGNORED: &[&str] = &[
+     "accessibility",
+     "freeformSimulatedSizeMetrics",
+     "simulatedScreenMetrics",
+-    // The simulated status bar on a top-level view: Interface Builder canvas only.
++    // The simulated bars on a top-level view: Interface Builder canvas only.
+     "simulatedStatusBarMetrics",
++    "simulatedNavigationBarMetrics",
++    "simulatedToolbarMetrics",
++    "simulatedTabBarMetrics",
+ ];
+ 
+ impl<'a> Encoder<'a> {

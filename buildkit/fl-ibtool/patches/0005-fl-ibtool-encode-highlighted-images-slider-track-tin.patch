@@ -1,0 +1,131 @@
+SweetPad: more properties of UIKit's controls.
+Highlighted images, the two track tints of a slider, clear buttons, the styles of activity indicators and bars, and the colour of a text view.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 7362e93..63eddb1 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -372,6 +372,21 @@ impl Encoder<'_> {
+             self.system_color("labelColor", Fallback::White(0.0, 1.0))
+         };
+         self.graph.set(object, "UITextColor", color);
++        // Frostline: the clear button.
++        let clear = enumeration(
++            element,
++            "clearButtonMode",
++            &[
++                ("never", 0),
++                ("whileEditing", 1),
++                ("unlessEditing", 2),
++                ("always", 3),
++            ],
++            0,
++        )?;
++        if clear != 0 {
++            self.graph.set(object, "UIClearButtonMode", clear);
++        }
+         let border = enumeration(
+             element,
+             "borderStyle",
+@@ -635,6 +650,16 @@ impl Encoder<'_> {
+                 );
+             }
+         }
++        // Frostline: the scroll indicator style.
++        let indicator = enumeration(
++            element,
++            "indicatorStyle",
++            &[("default", 0), ("black", 1), ("white", 2)],
++            0,
++        )?;
++        if indicator != 0 {
++            self.graph.set(object, "UIIndicatorStyle", indicator);
++        }
+         Ok(())
+     }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index d049d6f..b745d26 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -29,6 +29,16 @@ impl Encoder<'_> {
+                     let color = self.color(color)?;
+                     self.graph.set(object, "UIThumbTintColor", color);
+                 }
++                // Frostline: the track tints.
++                for (attribute, key) in [
++                    ("minimumTrackTintColor", "UIMinimumTintColor"),
++                    ("maximumTrackTintColor", "UIMaximumTintColor"),
++                ] {
++                    if let Some(color) = keyed(element, "color", attribute) {
++                        let color = self.color(color)?;
++                        self.graph.set(object, key, color);
++                    }
++                }
+                 self.graph.set(object, "UIBehavioralStyle", 0_i64);
+             }
+             "activityIndicatorView" => self.activity_indicator(element, object)?,
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/images.rs b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+index d41b358..4eda439 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/images.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/images.rs
+@@ -10,6 +10,11 @@ impl Encoder<'_> {
+             let image = self.image(name, source.attr("catalog"), reference)?;
+             self.graph.set(object, "UIImage", image);
+         }
++        // Frostline: the image a highlighted image view shows (highlightedImage="NAME").
++        if let Some(name) = element.attr("highlightedImage") {
++            let image = self.image(name, None, None)?;
++            self.graph.set(object, "UIHighlightedImage", image);
++        }
+         if let Some(configuration) = element.child("preferredSymbolConfiguration") {
+             let configuration = self.symbol_configuration(configuration)?;
+             self.graph
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index b08bb96..0005a67 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -84,6 +84,16 @@ impl Encoder<'_> {
+                 if element.name == "toolbar" {
+                     self.graph.set(object, "UIBarPosition", 1_i64);
+                 }
++                // Frostline: the bar style (barStyle="black").
++                let style = enumeration(
++                    element,
++                    "barStyle",
++                    &[("default", 0), ("black", 1), ("blackTranslucent", 2)],
++                    0,
++                )?;
++                if style != 0 {
++                    self.graph.set(object, "UIBarStyle", style);
++                }
+                 self.graph.set(
+                     object,
+                     "UIBarTranslucence",
+@@ -334,6 +344,26 @@ impl Encoder<'_> {
+             let font = self.font(element.child("fontDescription"))?;
+             let paragraph = self.graph.object("NSMutableParagraphStyle");
+             self.graph.set(paragraph, "NSTabStops", Value::Nil);
++            // Frostline: a plain text view's alignment and text color.
++            if element.attr("textAlignment").is_some() {
++                let alignment = enumeration(
++                    element,
++                    "textAlignment",
++                    &[
++                        ("left", 0),
++                        ("center", 1),
++                        ("right", 2),
++                        ("justified", 3),
++                        ("natural", 4),
++                    ],
++                    4,
++                )?;
++                self.graph.set(paragraph, "NSAlignment", alignment);
++            }
++            if let Some(color) = keyed(element, "color", "textColor") {
++                let color = self.color(color)?;
++                self.graph.set(object, "UITextColor", color);
++            }
+             let font_key = self.graph.string("NSFont");
+             let paragraph_key = self.graph.string("NSParagraphStyle");
+             let attributes = self.graph.dictionary(

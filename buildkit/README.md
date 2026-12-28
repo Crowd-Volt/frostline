@@ -36,9 +36,9 @@ export PATH=~/buildkit-tc/bin:$PATH
 
 Setup installs the Ubuntu packages it needs with `sudo` (`--no-apt` only names them). Everything else goes into one folder, `~/buildkit-tc`
 (`--prefix DIR` takes another one), with the SDK beside it in `~/buildkit-tc-sdk`. It fetches Swift, LLVM's tools, CocoaPods and a signing tool, each
-checked against a sum in this folder. The engine, the compilers for asset catalogs and Metal shaders, the macro plugins and a few helper functions of
-clang it compiles from source, at pinned versions and with our patches. That takes about 20 minutes on 4 processors. After an update run it again
-without `--from-xip`: it builds again only what changed.
+checked against a sum in this folder. The engine, the compilers for asset catalogs, storyboards and Metal shaders, the macro plugins and a few helper
+functions of clang it compiles from source, at pinned versions and with our patches. That takes about 20 minutes on 4 processors. After an update run
+it again without `--from-xip`: it builds again only what changed.
 
 To remove the tools, delete `~/buildkit-tc*`, `~/.cache/buildkit` and `~/.cache/flb` (or `/var/tmp/flb-NAME`, [see below](#where-things-lie)). The
 folders of the package managers may belong to other projects of yours too: `~/.cache/org.swift.swiftpm`, `~/.swiftpm`, `~/.cache/CocoaPods`,
@@ -75,10 +75,9 @@ starts it. With several apps in the project it stops and lists them.
   names its iOS in `Package.swift`, and only there it can be changed
 - `--jobs 1` lets one compiler run at a time, for a machine with little memory
 
-**React Native and Expo**: a new project has a storyboard for its launch screen, and `flb` prints the two lines that put a plain page in its place.
-They need Metro in a Debug build, and an Expo project that uses only the modules of Expo Go needs no build at all: [React Native and
-Expo](docs/react-native.md). **Kotlin Multiplatform**: give it the folder of the iOS app, `iosApp` in most projects, and install Java first: [Kotlin
-Multiplatform](docs/kotlin.md).
+**React Native and Expo** need Metro in a Debug build, and an Expo project that uses only the modules of Expo Go needs no build at all: [React Native
+and Expo](docs/react-native.md). **Kotlin Multiplatform**: give it the folder of the iOS app, `iosApp` in most projects, and install Java first:
+[Kotlin Multiplatform](docs/kotlin.md).
 
 **A project that XcodeGen makes** has a `project.yml` and no `.xcodeproj`, and needs `xcodegen generate` first, as on a Mac.
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) is not a part of these tools. It runs on Linux, and the kit's Swift builds it in a few minutes:
@@ -117,7 +116,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **CocoaPods** | version 1.16.2 comes with the tools, and `flb` installs the pods when the Podfile changed. Pods as static libraries and as frameworks, with resource bundles, scripts and ready-made XCFrameworks that have a part for the simulator |
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
 | **Kotlin** | 2.1 to 2.5, called from Swift or with a screen in Compose: [docs/kotlin.md](docs/kotlin.md) |
-| **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md) |
+| **Resources** | asset catalogs with app icons, storyboards and xibs, Core Data models, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md) |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
 | **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
@@ -128,8 +127,8 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 Build such an app with Xcode for now. A phone here starts that build too ([Getting started](../docs/getting-started.md#4-your-app)).
 
 - **Builds for a real iPhone and for the App Store.** `flb` makes apps for the simulator alone.
-- **These stop the build with a message that says so:** storyboards and xibs, also one that is only the launch screen (`UILaunchScreen` in the
-  Info.plist does the same without one), Core Data models, texture atlases and SceneKit's shader caches (`.scncache`).
+- **These stop the build with a message that says so:** texture atlases, SceneKit's shader caches (`.scncache`), and whatever the compiler for
+  storyboards and xibs does not know yet. A storyboard whose names would lie outside the build folder is refused.
 - **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).
 - **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint and SwiftFormat; a `Podfile.lock` that needs a CocoaPods before
   1.14.

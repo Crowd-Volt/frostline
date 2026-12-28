@@ -24,6 +24,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
 | `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |
 | `assets/` | our changes to accord, the compiler for asset catalogs |
+| `fl-ibtool/` | storyboards, xibs and Core Data models, from SweetPad's source |
 | `tests/` | tests that need neither a phone nor Apple's SDK: `python3 -m unittest discover -s buildkit/tests` |
 
 ## The examples
@@ -31,6 +32,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | Folder | An Xcode project |
 |---|---|
 | `examples/counter/` | that uses most of what a plain Swift project has; setup builds it at the end |
+| `examples/pages/` | with storyboards and a Core Data model |
 | `examples/pods/` | with a Podfile and a pod of its own |
 | `examples/stamp/` | in the new format, whose schemes write a source file before the build and a record after it |
 | `examples/checklist/` | with tests of every kind |

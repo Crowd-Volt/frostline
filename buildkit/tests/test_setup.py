@@ -69,8 +69,8 @@ class Before(Case):
         def keys():
             return self.run_tool('bash', self.dir / 'tree/toolchain/setup.sh', '--keys', env=self.machine()).stdout.split()
         before = keys()
-        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('macros/Sources/SwiftUIMacros', 3), ('metal', 5), ('../runtime/indium-metal/msl', 5),
-                           ('../runtime/indium-metal/indium-patches', 5)):
+        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('fl-ibtool/patches', 3), ('macros/Sources/SwiftUIMacros', 4), ('metal', 6), ('../runtime/indium-metal/msl', 6),
+                           ('../runtime/indium-metal/indium-patches', 6)):
             one = sorted(each for each in (self.dir / 'tree' / path).iterdir() if each.is_file())[0]
             one.write_text(one.read_text() + '\n')
             now = keys()
@@ -180,7 +180,7 @@ sys.exit(not os.path.isdir(sys.argv[2]))
 ''' % (str(ROOT / 'flb'), str(lock)))
         self.function('checks', 'exec 8<>"$PREFIX.install.lock"; python3 "$HERE/lib/kit_install_lock.py" exclusive 8; CHECKS=1 NICE=() JOBS=1; checks',
                       PREFIX=str(self.dir / 'kit'), HERE=str(SETUP.parent), BUILDKIT=str(ROOT), LOG=str(self.dir), TMPDIR=str(self.dir))
-        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Shelf')])
+        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Pages'), ('build', 'Shelf')])
 
 
 class Built(Case):

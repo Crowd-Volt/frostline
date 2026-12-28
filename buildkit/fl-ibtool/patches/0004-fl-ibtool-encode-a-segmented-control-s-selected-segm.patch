@@ -1,0 +1,22 @@
+SweetPad: the tint of a segmented control's selected segment.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 7f859ca..b08bb96 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -223,6 +223,15 @@ impl Encoder<'_> {
+             "UISelectedSegmentIndex",
+             integer(element, "selectedSegmentIndex")?.unwrap_or(-1),
+         );
++        // Interface Builder's selected segment tint (a <color key="selectedSegmentTintColor">).
++        self.control_colors(
++            element,
++            object,
++            &[(
++                "selectedSegmentTintColor",
++                "UISegmentedControlSelectedSegmentTintColor",
++            )],
++        )?;
+         Ok(())
+     }
+ 

@@ -1,0 +1,13 @@
+[package]
+name = "sweetpad-lib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The five SweetPad library modules fl-ibtool uses (XML and plist readers, Xcode hashes)."
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+unicode-normalization = "0.1"
