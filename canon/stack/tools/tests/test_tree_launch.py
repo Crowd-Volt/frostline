@@ -27,8 +27,11 @@ import frostline_mount
 import frostline_nsguard as guard
 import frostline_resident
 import frostline_tree as tree
-from test_resident_worker import COMM, comm, worker_binary
-from test_resident_worker import wait_for as wait_until
+
+# Its import makes a state folder, which the steps that are killed would leave behind.
+if __name__ != "__main__" or sys.argv[1:2] == ["fixture"]:
+    from test_resident_worker import COMM, comm, worker_binary
+    from test_resident_worker import wait_for as wait_until
 
 VIEW_CACHE = tree.TOOLS.parents[2] / "runtime/ui-runtime-inputs/view_cache.py"
 HELPER = Path(tree.__file__).resolve()
