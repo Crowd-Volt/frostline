@@ -65,6 +65,7 @@ OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|chec
                     r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
+STORE = re.compile(r'build: (?!warning)(.* store of compiled files.*)')       # what came from it (store.py)
 OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
 
 
@@ -106,6 +107,8 @@ class Listener:
         if not line.startswith('{'):
             if NOT_YET.search(line):
                 return self.not_yet(line, None)
+            if STORE.match(line):
+                return False, 'flb: ' + STORE.match(line)[1]
             found = MARK.search(line)
             return (found[1] == 'error', line.rstrip()) if found and not OURS.match(line) else None
         try:

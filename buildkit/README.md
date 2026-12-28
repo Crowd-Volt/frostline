@@ -149,6 +149,8 @@ There are two exceptions, both in what `pod install` and `npm` fetched. For Expo
 few packages of older React Native and Expo versions have a statement that these compilers do not take: `flb` writes another one that means the same
 into the file, and [says so](docs/react-native.md#older-versions).
 
+C++ and Objective-C++ are compiled once for all your projects and kept, 10 GB at most: [Compiled C++ is kept](docs/store.md).
+
 [How it works](docs/how-it-works.md) says what happens in a build and what is in each folder here. `examples/` has small apps to try.
 
 ## Licence

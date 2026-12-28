@@ -43,6 +43,22 @@ os.makedirs(app, exist_ok=True); open(app + '/Info.plist', 'w').write('x'); open
         done = self.flb('build', *words, '--target', 'App', code=code, **env)
         return len(self.said(self.pod)), done.stderr
 
+    def test_what_an_install_writes_again_with_the_same_content_keeps_its_time(self):
+        self.stand_in(self.pod, self.MADE + """
+os.makedirs('build/generated/ios/rnthing', exist_ok=True)
+open('build/generated/ios/rnthing/Props.h', 'w').write('same')
+open('build/generated/ios/Modules.mm', 'w').write(open('Podfile').read())
+sys.exit('stop' in open('Podfile').read())""")
+        self.file('App/Podfile', 'one')
+        made = [self.dir / 'App/build/generated/ios' / name for name in ('rnthing/Props.h', 'Modules.mm')]
+        for podfile, code in ('one', 0), ('two', 0), ('stop', 1):
+            self.file('App/Podfile', podfile)
+            for one in made:
+                if one.exists():
+                    os.utime(one, (1000, 1000))
+            self.build('App', code=code)
+            self.assertEqual([one.stat().st_mtime == 1000 for one in made], [podfile != 'one', False], podfile)
+
     def test_pods_are_installed_when_something_changed(self):
         self.file('App/Podfile', 'platform :ios')
         self.assertEqual(self.build('App')[0], 1)
@@ -330,8 +346,10 @@ import os
 state = os.environ['STATE']; now = json.load(open(state)) if os.path.exists(state) else {}
 words = sys.argv[3:-1]; answer = {'ok': True}
 if words[0] == 'status': answer = now or {'state': 'absent'}
+elif words[:2] == ['rn', 'up'] and now: answer = {'ok': False, 'message': 'the selected device is already up'}
 elif words[:2] == ['rn', 'up']: now = {'state': 'ready', 'session': 's%d' % len(open(sys.argv[0] + '.said').readlines())}
-elif words[:2] == ['rn', 'down']: now = {}
+elif words[:2] == ['rn', 'down']: now = {'state': 'standby', 'session': 'next'}
+elif words[0] == 'down': now = {}
 json.dump(now, open(state, 'w')); print(json.dumps(answer))"""
 
     def setUp(self):
@@ -357,7 +375,7 @@ json.dump(now, open(state, 'w')); print(json.dumps(answer))"""
         self.assertEqual(self.calls(), [])
         self.file(self.app / 'Trail', 'another')
         self.assertEqual(flb.show_with_metro(self.app, 'trail-1', 'mine', 8081), 'started')
-        self.assertEqual([one[:2] for one in self.calls()], [['rn', 'down'], ['app', 'add'], ['rn', 'up']])
+        self.assertEqual([one[:2] for one in self.calls()], [['rn', 'down'], ['app', 'add'], ['rn', 'up'], ['down'], ['rn', 'up']])
         self.assertEqual(flb.show_with_metro(self.app, 'trail-1', 'mine', 8082), 'started')
         self.assertEqual(self.calls()[-1][-1], '8082')
 

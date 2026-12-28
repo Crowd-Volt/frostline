@@ -9,6 +9,10 @@ or every build would compile them again and link the app. The same is done for w
 another one, as in another terminal or for an agent, and this one writes a module map, which all that imports the pod reads. No other phase gets that: one that ends with
 `touch` of a stamp says with the new time that something else is new, and a phase that waits for the stamp would not run, and the app would have the old files.
 
+One phase of Expo builds a framework inside of its npm package, and leaves a sum of all that it is made from beside it. Every `yarn add` puts the package back as it came, without
+the framework, so with the next build all Swift that imports it was compiled again, for a new package of plain JavaScript too. A copy stays in the build folder now and is
+put back when the framework is gone. Expo's own script then compares the sums, and builds it when they differ.
+
 The pods of SwiftLint and SwiftFormat bring a program for the Mac. A phase that runs one of them would stop the build; bin/mac-linter takes its place.
 
 A framework in Kotlin is made by a phase that starts Gradle. Kotlin has no compiler for iOS that runs on this Linux, so the phase says that (bin/not-yet) and does not
@@ -25,6 +29,18 @@ WRITES_SOURCES = {'[Expo] Configure project': '"${PODS_ROOT}/Target Support File
 LINTERS = re.compile(r'''(?<![\w/${}])(?:[^\s"'();|&=]*/)?(?:Pods|\$PODS_ROOT|\$\{PODS_ROOT\})/(?:SwiftLint/swiftlint|SwiftFormat/CommandLineTool/swiftformat)\b''')
 KEEP_TIMES = '''kept_times=$(mktemp); keep-times save "$kept_times" %s
 trap 'keep-times restore "$kept_times"; rm -f "$kept_times"' EXIT
+'''
+BUILDS_FRAMEWORK = '[CP-User] Build ExpoModulesJSI xcframework'
+KEEP_FRAMEWORK = '''kept=$TARGET_TEMP_DIR/kept-framework made=$PODS_TARGET_SRCROOT/Products/ExpoModulesJSI.xcframework
+take() { # take FROM TO: the slices of FROM that are built, where TO has none ($3 = "") or another one
+  for slice in "$1"/*/; do
+    one=$2/$(basename "$slice")
+    [ -s "$slice/.build-hash" ] && { [ ! -s "$one/.build-hash" ] || [ -n "$3" ] && ! cmp -s "$slice/.build-hash" "$one/.build-hash"; } || continue
+    rm -rf "$one" "$one.part"; mkdir -p "$2"; cp -a "$slice" "$one.part" && mv "$one.part" "$one"
+  done
+}
+take "$kept" "$made" ""
+trap 'take "$made" "$kept" newer' EXIT
 '''
 COPIES_HEADERS = 'Copy generated compatibility header'
 KEEP_OUTPUTS = 'if [ -e "${SCRIPT_OUTPUT_FILE_0:-}" ]; then ' + KEEP_TIMES % '--outputs' + 'fi\n'       # not in the first build, where there is none
@@ -71,4 +87,4 @@ def for_linux(text, name=''):
     """The script TEXT of the phase NAME"""
     whole = ONE_FILE.fullmatch(text)
     text = 'sh %s\n' % whole[1] if whole else plain_sh(LINTERS.sub('mac-linter', KOTLIN.sub('kotlin-framework || exit; ', text)))
-    return (KEEP_TIMES % WRITES_SOURCES[name] if name in WRITES_SOURCES else KEEP_OUTPUTS if name == COPIES_HEADERS else '') + text
+    return (KEEP_TIMES % WRITES_SOURCES[name] if name in WRITES_SOURCES else KEEP_OUTPUTS if name == COPIES_HEADERS else KEEP_FRAMEWORK if name == BUILDS_FRAMEWORK else '') + text

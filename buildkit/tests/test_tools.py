@@ -238,7 +238,7 @@ class Names(support.Case):
     def test_the_python_ones_read_nothing_from_the_projects_folder(self):
         for one in [*BIN.iterdir(), *(BIN.parent / 'script-bin').iterdir()]:
             first = one.read_text().split('\n', 1)[0]
-            self.assertIn(first, ('#!/usr/bin/env -S python3 -I -B', '#!/bin/sh', '#!/bin/bash') if one.suffix != '.py' else (first,), one)
+            self.assertIn(first, ('#!/usr/bin/env -S python3 -I -B', '#!/usr/bin/env -S python3 -I -S -B', '#!/bin/sh', '#!/bin/bash') if one.suffix != '.py' else (first,), one)
 
     def test_a_script_shell_that_is_named_sh_is_bash(self):
         self.assertEqual(subprocess.run([str(BIN / 'mac-sh'), '-c', 'a=(1 2); echo ${#a[@]}'], capture_output=True, text=True).stdout, '2\n')

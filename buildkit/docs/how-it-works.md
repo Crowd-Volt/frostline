@@ -14,6 +14,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/script-bin/` | a Mac's `sh`, `cp` and a few others, for the scripts of a build and of a pod |
 | `swb/pods/` | what CocoaPods, and the Podfiles and npm packages that it runs, take from a Mac |
+| `swb/store.py` | the store of compiled C++ |
 | `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
 | `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |
 | `assets/` | our changes to accord, the compiler for asset catalogs |

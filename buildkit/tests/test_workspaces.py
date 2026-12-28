@@ -214,6 +214,42 @@ class Scripts(ProjectCase):
         self.assertGreater(made.stat().st_mtime, 1000)
         self.assertEqual(os.listdir(self.dir / 'temporary'), [])
 
+    def test_the_framework_that_expo_builds_in_its_package_outlives_an_install(self):
+        """`yarn add` puts the package back as it came. A stand-in for Expo's script builds when the sum beside the framework is another one, and stops badly when the source says so."""
+        kit, package = self.kit(), self.dir / 'node_modules/expo-modules-jsi/apple'
+        made = package / 'Products/ExpoModulesJSI.xcframework/ios-simulator'
+        source = self.file(package / 'source', 'one')
+        self.file(package / 'scripts/build-xcframework.sh', """cd "$PODS_TARGET_SRCROOT"; slice=Products/ExpoModulesJSI.xcframework/ios-simulator
+            [ "$(cat $slice/.build-hash 2>/dev/null)" = "$(cat source)" ] && exit
+            rm -rf $slice; mkdir -p $slice/A.framework/Headers; cp source "$slice/A.framework/Headers/a file.h"; ln -s Headers $slice/A.framework/link; [ "$(cat source)" != bad ] || exit 3; cp source $slice/.build-hash""")
+        phase = self.phase({'isa': 'PBXShellScriptBuildPhase', 'name': '[CP-User] Build ExpoModulesJSI xcframework', 'shellScript': '"${PODS_TARGET_SRCROOT}/scripts/build-xcframework.sh"'})['scriptContents']
+        env = {'PODS_TARGET_SRCROOT': str(package), 'TARGET_TEMP_DIR': str(self.dir / 'build of a pod'), 'PATH': '%s:%s' % (kit / 'swb/bin', os.environ['PATH'])}
+
+        def build(code=0):
+            self.assertEqual(self.run_tool(kit / 'swb/bin/mac-sh', '-c', phase, env=env, code=code).stderr, '')
+            return (made / 'A.framework/Headers/a file.h').read_text()
+        self.assertEqual(build(), 'one')
+        header, kept = made / 'A.framework/Headers/a file.h', self.dir / 'build of a pod/kept-framework/ios-simulator/A.framework/Headers/a file.h'
+        os.utime(kept, (1000, 1000))
+        for stub in False, True:
+            shutil.rmtree(package / 'Products')
+            if stub:                                            # what `pod install` lays there when it finds nothing
+                self.file(made / '.build-hash'), self.file(made / 'A.framework/A')
+            self.assertEqual(build(), 'one')
+            self.assertEqual((header.stat().st_mtime, os.readlink(made / 'A.framework/link'), os.listdir(made.parent)), (1000, 'Headers', ['ios-simulator']), 'it was built again')
+        source.write_text('two')
+        self.assertEqual(build(), 'two')
+        os.utime(kept, (2000, 2000))
+        shutil.rmtree(package / 'Products')
+        self.assertEqual((build(), header.stat().st_mtime), ('two', 2000), 'the newer one is not the one that is kept')
+        shutil.rmtree(package / 'Products')
+        source.write_text('three')
+        self.assertEqual(build(), 'three', 'the kept one is old')
+        source.write_text('bad')
+        build(3)
+        source.write_text('three')
+        self.assertEqual((build(), (made / '.build-hash').read_text()), ('three', 'three'), 'half of one is never kept')
+
 
 class CommandsOfAMac(Case):
     def test_cp(self):

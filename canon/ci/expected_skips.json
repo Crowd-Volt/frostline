@@ -63,8 +63,8 @@
   },
   {
    "reason": "BKIT_PREFIX names no kit",
-   "why": "links with the compilers and the linker that buildkit/toolchain/setup.sh installs, 7 GB that a runner does not have. The other tests of that file ask a stand-in for the linker; this one runs where a kit is: BKIT_PREFIX=KIT python3 -m unittest discover -s buildkit/tests",
-   "max": 1
+   "why": "compile and link with what buildkit/toolchain/setup.sh installs, 7 GB that a runner does not have. The other tests of buildkit ask a stand-in; these run where a kit is: BKIT_PREFIX=KIT python3 -m unittest discover -s buildkit/tests",
+   "max": 18
   }
  ]
 }
