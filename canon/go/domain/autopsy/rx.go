@@ -17,7 +17,7 @@ const (
 	refusedSymlinksCap = 64
 	notesCap           = 32
 	cutsCap            = 8
-	maxScanFiles       = 96
+	maxScanFiles       = 512 // a phone at rest has about 110 files to read, and up to three more for each service it starts; the time budget bounds the reading
 	maxIPSFiles        = 6
 	maxFileBytes       = 2 << 20 // a text log is read whole up to here
 	headSliceBytes     = 256 << 10

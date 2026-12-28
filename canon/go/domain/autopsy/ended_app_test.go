@@ -177,6 +177,50 @@ func TestTheRawBootstrapRequestsAreNoLogs(t *testing.T) {
 	}
 }
 
+// A healthy phone in use: hundreds of records and of marks of the commands it took, which the scan never reads, beside the two logs
+// of each of its services. All that can be read is read, so its autopsy says "ok"; and a daemon's last words in the last file count.
+func TestAHealthyPhoneInUseIsOK(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for i := range 2 * maxScanFiles {
+		files[fmt.Sprintf("uis-initialization-%d.json", i)] = "{}"
+		files[fmt.Sprintf("frostline-text-cmd-%d.taken", i)] = ""
+		files[fmt.Sprintf("frostline-text-cmd-%d.started", i)] = `{"queued_ms":1}`
+	}
+	const services = 60 // twice what a phone has: 120 logs and the app's own
+	for i := range services {
+		files[fmt.Sprintf("service%02d.stderr", i)] = "a line\n"
+		files[fmt.Sprintf("service%02d.stdout", i)] = "a line\n"
+	}
+	ready := NewObj("state", "ready", "ui", true)
+	out := autopsyOf("a line of the app\n", ready, memFolder(files))
+	if v := out.Obj("verdict"); v.Str("kind") != "ok" {
+		t.Errorf("%q, %q", v.Str("kind"), v.Str("summary"))
+	}
+	scanned, _ := out.Obj("artifacts").Get("files_scanned").(int64)
+	skipped, _ := out.Obj("artifacts").Get("files_skipped").(int64)
+	if scanned != 2*services+1 || skipped != 0 {
+		t.Errorf("%d files were read and %d left out", scanned, skipped)
+	}
+	files["zz-last.txt"] = "Unimplemented syscall (451)\n"
+	if n, _ := autopsyOf("a line of the app\n", ready, memFolder(files)).Obj("anomalies").Get("total_seen").(int64); n != 1 {
+		t.Errorf("the last file was not read: %d anomalies", n)
+	}
+}
+
+// Past the bound the answer still says that it did not read all, and never "ok".
+func TestMoreLogsThanTheScanReads(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for i := range maxScanFiles + 4 { // and the app's own log
+		files[fmt.Sprintf("f%04d.log", i)] = "a line\n"
+	}
+	out := autopsyOf("a line of the app\n", NewObj("state", "ready", "ui", true), memFolder(files))
+	if v := out.Obj("verdict"); v.Str("kind") != "unknown" || !strings.Contains(v.Str("summary"), "5 from here on were not read") {
+		t.Errorf("%q, %q", v.Str("kind"), v.Str("summary"))
+	}
+}
+
 // memFolder is a phone's frames folder held in memory.
 type memFolder map[string]string
 

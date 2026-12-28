@@ -115,6 +115,10 @@ func deliberate() map[string]string {
 		"ok-but-truncated", "oversized-json-and-jsonl-are-reported-01", "ok-is-not-said-past-a-cut", "redact-long-lines"} {
 		out[c] = cut
 	}
+	// a phone at rest has more than 96 files to read: the scan reads up to 512, so these cases of 110 and of 101 files are read whole
+	for _, c := range []string{"discovery-over-96-files", "ok-but-truncated"} {
+		out[c] = "every file is read; Python read 96"
+	}
 	// SEC-2608: a line too long to keep that holds a death mark is a cut (redact-long-lines' 9 KB fatal line), and a long log's middle,
 	// read for its death lines only, is said: sampled lists it, and a summary of no death names it
 	const sampled = "sampled names the long log's middle read for its death lines only, and a summary of no death says so, the file quoted"

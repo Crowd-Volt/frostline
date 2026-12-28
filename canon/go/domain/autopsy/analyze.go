@@ -154,6 +154,23 @@ func filePriority(rel string) int {
 	return 5
 }
 
+// scanned says whether the log scan reads a file of this name (lower case). A file it does not read takes no place among the
+// maxScanFiles and is not told as left out: a phone in use has hundreds of them, more with every read of its screen, and with them on
+// the list its autopsy never said "ok", only that something was not read.
+func scanned(low string) bool {
+	switch low {
+	case "memory.events", "pids.events", "pids.current", "pids.max", "cgroup.events":
+		return false // the controller's counters, read by name
+	}
+	if hasSuffixAny(low, []string{".ips", ".json", ".jsonl"}) {
+		return false // records: the ones that matter are read as such, by their own readers
+	}
+	// bootstrap-<n>.msg are the raw requests of the phone's processes to its bootstrap server, up to 512 a phone: bytes, no lines.
+	// frostline-<command>-<n>.taken and .started say that the phone took command n of a tool and began it: empty, or how long it waited.
+	return (!strings.HasPrefix(low, "bootstrap-") || !strings.HasSuffix(low, ".msg")) &&
+		(!strings.HasPrefix(low, "frostline-") || !hasSuffixAny(low, []string{".taken", ".started"}))
+}
+
 // Analyze is analyze_run: it reads the run and the folders its evidence is in, and answers the autopsy object.
 func Analyze(src *Source, opt Options) *Obj {
 	t0 := opt.Now()
@@ -231,9 +248,7 @@ func Analyze(src *Source, opt Options) *Obj {
 			if e == ".ips" {
 				ipsFiles = append(ipsFiles, namedRoot{r, rel})
 			}
-			// bootstrap-<n>.msg are the raw requests of the phone's processes to its bootstrap server, up to 512 a phone: bytes, no
-			// lines. They filled the list of a phone in use, so its autopsy never said "ok", only that something was not read.
-			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] || e == ".msg" && strings.HasPrefix(low, "bootstrap-") {
+			if hasSuffixAny(low, skipBuildSuffixes) || binaryExts[e] || !scanned(low) {
 				return true
 			}
 			found = append(found, discovered{root: r, rel: rel, priority: filePriority(rel)})
@@ -368,11 +383,6 @@ func Analyze(src *Source, opt Options) *Obj {
 		if !budget.TimeLeft() {
 			budget.Cut(d.root.Display(d.rel), 0, 0, "the time budget ran out before this file and the ones after it were read")
 			break
-		}
-		low := strings.ToLower(baseName(d.rel))
-		if hasSuffixAny(low, []string{".ips", ".json", ".jsonl"}) || low == "memory.events" || low == "pids.events" || low == "pids.current" ||
-			low == "pids.max" || low == "cgroup.events" {
-			continue
 		}
 		lines := d.root.ReadLines(d.rel)
 		if len(lines) == 0 {
