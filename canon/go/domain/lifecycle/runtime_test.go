@@ -39,6 +39,21 @@ func TestVersionBelowComparesNumbers(t *testing.T) {
 	}
 }
 
+// What an app saves under another iOS lies beside what it saves under the default one, and the key says both the device and the iOS.
+func TestEachIOSHasAKeyOfItsOwnForWhatADevicesAppsSave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ device, variant, key, name, version string }{
+		{"", "", "default", "default", ""}, {"auto", "lean", "default", "default", ""}, {"d1", "", "d1", "d1", ""},
+		{"", "runtime.ios-27.2-24B8117-arm64", "default.ios-27.2", "default", "27.2"},
+		{"d-ios-1", "lean+runtime.ios-27.2-24B8117-arm64", "d-ios-1.ios-27.2", "d-ios-1", "27.2"},
+	} {
+		key := StoreKey(tc.device, tc.variant)
+		if device, version := StoreDevice(key); key != tc.key || device != tc.name || version != tc.version || StoreKeyOn(tc.device, version) != key {
+			t.Errorf("%q %q: %q, of %q on %q", tc.device, tc.variant, key, device, version)
+		}
+	}
+}
+
 // A printed `up` of a phone that runs another iOS names it, by the version a person types.
 func TestTheIOSOfAVariantAsAFlagOfUp(t *testing.T) {
 	t.Parallel()

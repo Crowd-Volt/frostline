@@ -44,6 +44,35 @@ func RuntimeWords(variant string) []string {
 	return []string{"--runtime", key}
 }
 
+// otherIOS stands behind a device's name in the key of what its apps save under another iOS than the default one: default.ios-27.2. No
+// device name has a dot in it. As OTHER_IOS in canon/stack/tools/frostline_names.py.
+const otherIOS = ".ios-"
+
+// StoreKey is the data key of device under the iOS that a launch's variant names: PushDataKey, and that iOS behind it when it is not the
+// default one. An iOS brings the keychain and its own databases in the home up to itself, and an older one throws away what it cannot
+// read, so a home stays with the iOS that wrote it. As app_data_key in canon/stack/tools/frostline_core.py.
+func StoreKey(device, variant string) string {
+	words := RuntimeWords(variant)
+	if len(words) != 2 {
+		return PushDataKey(device)
+	}
+	return StoreKeyOn(device, words[1])
+}
+
+// StoreKeyOn is StoreKey for an iOS by its version, "" for the default one.
+func StoreKeyOn(device, version string) string {
+	if version == "" {
+		return PushDataKey(device)
+	}
+	return PushDataKey(device) + otherIOS + version
+}
+
+// StoreDevice is the device whose data key names, and the version of the iOS that wrote it, "" for the default one.
+func StoreDevice(key string) (device, version string) {
+	device, version, _ = strings.Cut(key, otherIOS)
+	return device, version
+}
+
 // PickRuntime is the runtime want names: its version (27.2 or ios-27.2), build, descriptor key or setup key, matched exactly. No
 // other runtime stands in for one that does not match. `frostline setup --key` reads names the same way (runtime_named).
 func PickRuntime(rts []Runtime, want string) (Runtime, bool) {

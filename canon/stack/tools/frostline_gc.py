@@ -103,7 +103,7 @@ def is_pinned(path, names):
 
 def is_proof(key: str) -> bool:
     """whether a session or saved-data key (the device being its last @-part) names a proof's device"""
-    return PROOF_DEVICE.fullmatch(key.rsplit('@', 1)[-1]) is not None
+    return PROOF_DEVICE.fullmatch(_device_of(key)) is not None
 
 
 def keeps_data(key: str, session: Mapping, pin_names: set) -> bool:
@@ -880,6 +880,14 @@ def open_session_devices(state_dir: str | os.PathLike) -> set:
     return out
 
 
+OTHER_IOS = '.ios-'   # frostline_names.OTHER_IOS: the daily cleanup unit runs this file alone (python3 -I), so it imports none of ours
+
+
+def _device_of(key: str) -> str:
+    """the device whose saved data STATE/appdata/KEY is: the last @-part, without the iOS behind the name (frostline_core.app_data_key)"""
+    return key.rsplit('@', 1)[-1].split(OTHER_IOS, 1)[0]
+
+
 def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collection[str], older_than_h: float, now: float, t_end: float, clock: Callable[[], float] = time.time,
                          pin_names: Collection[str] = ()) -> dict:
     """Saved app data of ended agent sessions and proofs (STATE/appdata/KEY, the device being the last @-part of KEY, named a-ID
@@ -894,7 +902,7 @@ def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collecti
         for e in os.scandir(appdata_root):
             if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
                 continue
-            device = e.name.rsplit('@', 1)[-1]
+            device = _device_of(e.name)
             if ((device.startswith(SESSION_DEVICE_PREFIX) or is_proof(device)) and device not in live_devices
                     and device not in pin_names and not is_pinned(e.path, pin_names)):
                 with contextlib.suppress(OSError):   # the newest write in the folder, in each bundle's store and what sits in it
@@ -925,7 +933,7 @@ def retire_old_device_caches(appdata_root: str | os.PathLike, live_devices: Coll
     out = []
     with contextlib.suppress(OSError):
         for e in os.scandir(appdata_root):
-            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False) or e.name.rsplit('@', 1)[-1] in live_devices:
+            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False) or _device_of(e.name) in live_devices:
                 continue
             with contextlib.suppress(OSError):
                 if appdata.retire_device_cache(e.path):

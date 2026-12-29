@@ -1482,7 +1482,7 @@ def _cmd_test(
     # clears the host app's saved data on this device (a prior `up` of the same bundle) before the target launches fresh.
     if getattr(a, "clear_state", False):
         cleared = host.app_data_clear(
-            host.app_data_store(receipt["bundle_id"], dev or host.app_data_device()),
+            host.app_data_store(receipt["bundle_id"], dev, a.variant),
             keychain=host._clear_keychain(a),
             force=bool(getattr(a, "force", False)),
         )

@@ -4631,7 +4631,7 @@ def up_progress(s, run, now=None):
     return out
 
 
-APP_DATA = R / 'appdata'   # canon4.25 goal 1: <state>/appdata/<device>/<bundle id>/home (+ meta.json)
+APP_DATA = R / 'appdata'   # canon4.25 goal 1: <state>/appdata/<app_data_key: device, and its iOS>/<bundle id>/home (+ meta.json)
 BUNDLE_ID_RE = r'[0-9A-Za-z][0-9A-Za-z._-]{0,254}'
 
 
@@ -4642,6 +4642,15 @@ def app_data_device(device='__current__'):
     if device != '__current__':
         return device or 'default'
     return _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else 'default'
+
+
+def app_data_key(device: 'str | None' = '__current__', variant: 'str | None' = '') -> str:
+    """the folder of APP_DATA that holds what apps save on DEVICE under the iOS that VARIANT names: the device's name for the default iOS,
+    and the name with that iOS behind it for another one (default.ios-27.2; no device name has a dot in it). An iOS brings the keychain and
+    its own databases in the home up to itself, and an older one throws away what it cannot read, so a home stays with the iOS
+    that wrote it. As StoreKey in canon/go/domain/lifecycle/runtime.go."""
+    words = ERR.runtime_words({'variant': variant})
+    return app_data_device(device) + (NAMES.OTHER_IOS + words[1] if words else '')
 
 
 def _snapshot_member_dir():
@@ -4720,7 +4729,24 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
                    next=ERR.Step('state', 'list', hint="your snapshots; to start from another device's app data there is `fork`, on that device"))
     if snapshot_bundle != bundle_id:
         raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
+    wrote, runs = _saved_by(_forked_from(snapshot)), _saved_by(Path(store).parent.name)
+    if wrote and wrote > runs:
+        ios = '.'.join(map(str, wrote))
+        raise Fail('usage', 'snapshot %s holds what iOS %s saved, and an older iOS cannot read all of it' % (source, ios),
+                   next=ERR.Step('up', bundle_id, '--from', source, '--runtime', ios))
     return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
+
+
+def _forked_from(snapshot: Path) -> str:
+    try:
+        return str(json.loads((snapshot / 'meta.json').read_text()).get('forked_from') or '')
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
+def _saved_by(key: str) -> tuple[int, ...]:
+    """the iOS that a folder of APP_DATA names (app_data_key) as numbers, () for the default one"""
+    return tuple(int(x) for x in key.partition(NAMES.OTHER_IOS)[2].split('.') if x.isdecimal())
 
 
 def _snapshot_app_target(name):
@@ -4741,10 +4767,11 @@ def app_data_busy_next(other: str) -> 'ERR.Step':
     return ERR.Step('device', 'list', hint=f'end {where} first if you started it, or {own}')
 
 
-def app_data_store(bundle_id, device=None):
+def app_data_store(bundle_id, device=None, variant=''):
+    """the saved data of an app on DEVICE (the one this command names when None) under the iOS that the launch's VARIANT names"""
     if not re.fullmatch(BUNDLE_ID_RE, bundle_id or '') or '..' in bundle_id:
         return None
-    return APP_DATA / (device or app_data_device()) / bundle_id
+    return APP_DATA / app_data_key(device or '__current__', variant) / bundle_id
 
 
 KEYCHAIN_REL = Path('Library/Keychains')   # canon4.33 L4-0184: the simulator keychain (simctl keeps it across a reinstall)
@@ -5343,7 +5370,7 @@ def _warm_cli():
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given, _net_fakes_waiting=_net_fakes_waiting,
         _app_args_public=_app_args_public, _SecretRef=_SecretRef,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
-        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
+        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_key=app_data_key, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
         show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, shown_for_its_app=shown_for_its_app, metal_refused=metal_refused,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
@@ -11918,7 +11945,7 @@ def shown_for_its_app(s, entries) -> list[tuple[str, str]]:
     if not s.get('prefix'):
         return []
     view = Path(s['prefix']).parent / 'v'
-    own = claim_shown(None, app_data_store((s.get('app') or {}).get('bundle_id')))
+    own = claim_shown(None, app_data_store((s.get('app') or {}).get('bundle_id'), variant=s.get('variant')))
     return [x for x in own if x not in entries and os.path.lexists(view / x[0] / x[1])]
 
 

@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/room"
 )
 
@@ -73,7 +74,11 @@ func savedDevice(account, key string) (string, bool) {
 	} else if key == "default" {
 		device = ""
 	}
-	return device, device == "" || savedDeviceName.MatchString(device)
+	name, _ := lifecycle.StoreDevice(device) // the data of another iOS is under the device's name too
+	if account == "" && name == "default" {
+		return "", true
+	}
+	return name, name == "" || savedDeviceName.MatchString(name)
 }
 
 // SavedStores is account's saved-data stores under root with the size each one's meta.json records, for a refusal to name.

@@ -392,7 +392,7 @@ class HostMadeDeviceData(unittest.TestCase):
         self.assertEqual(self.launch.private_dir(self.state / '.frostline-indium', 'cache'), self.state / '.frostline-indium')
         self.assertEqual(runner.INDIUM_CACHE, '.frostline-indium')
         up = (ROOT / 'canon/stack/tools/frostline_commands/up_effects.py').read_text()   # `up` names the device's own folder
-        self.assertIn('env["FROSTLINE_DEVICE_DATA"] = str(host.APP_DATA / host.app_data_device())', up)
+        self.assertIn('env["FROSTLINE_DEVICE_DATA"] = str(\n            host.APP_DATA / host.app_data_key(variant=s.get("variant"))\n        )', up)
 
 if __name__ == '__main__':
     unittest.main()

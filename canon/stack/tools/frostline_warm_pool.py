@@ -583,7 +583,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         if os.environ.get("FROSTLINE_APP_DATA", "") != "off" and not getattr(
             a, "ephemeral", False
         ):
-            store = fl.app_data_store(rc["bundle_id"])
+            store = fl.app_data_store(rc["bundle_id"], variant=s.get("variant"))
         if (
             store is not None
         ):  # as `up`: the app's own saved home on this device, one live session per home

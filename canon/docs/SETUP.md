@@ -286,7 +286,9 @@ the setup key all name it; a name that matches none is refused with the ones the
   leaves machine.json, so no `up` starts on it any more, and every account gets the new machine.json at once: new phones on iOS 26.5 start
   through all of it. A machine.json that cannot be written ends the removal here, with nothing taken away. After that its folder is renamed and
   removed, with the launch inputs, the views that show it and what a cut-off download left. Ctrl-C in the middle names the same command
-  again, which finishes it. Apps and their saved data stay.
+  again, which finishes it. Apps and their saved data stay, those of phones on iOS 27.2 too.
+- **Saved data.** The home of an app is `appdata/DEVICE/BUNDLE` for the default iOS and `appdata/DEVICE.ios-27.2/BUNDLE` for this one (a device's
+  name has no dot). The newer iOS writes the keychain in a form that the older one does not read, so neither gets the other's.
 
 In machine.json the runtime is `runtimes.KEY`; the top level stays the default's.
 

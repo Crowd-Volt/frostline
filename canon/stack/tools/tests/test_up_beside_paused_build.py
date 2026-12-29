@@ -44,7 +44,7 @@ class PausedBuild(unittest.TestCase):
                 APP_DATA=Path(tmp),
                 ADMIT_SEEN={},
             )
-            host.app_data_device.return_value = "d1"
+            host.app_data_key.return_value = "d1"
             host._webgl_saved.return_value = ""
             host._bg_freeze.return_value = frozen
             host._cache_launch_warning.return_value = None

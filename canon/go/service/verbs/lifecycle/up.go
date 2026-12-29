@@ -235,8 +235,7 @@ func (h *Up) holdsData(ctx context.Context, device string) bool {
 	if err != nil {
 		return true
 	}
-	key := dataKey(device)
-	return slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == key })
+	return slices.ContainsFunc(stores, func(s appdata.Store) bool { return ofDevice(s.Key, device) })
 }
 
 // launched settles the claim claimStarted made once the launch has answered, however it answered: with MADE, the run this call's

@@ -306,7 +306,7 @@ func (h *State) endPrivate(ctx context.Context, c *service.Request, started time
 	}
 	out := []any{}
 	for i := range stores {
-		if stores[i].Key != dataKey(device) {
+		if !ofDevice(stores[i].Key, device) {
 			continue
 		}
 		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: stores[i].Key, Bundle: stores[i].Bundle}, false, true)

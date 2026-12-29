@@ -982,6 +982,23 @@ def app_record(
     }
 
 
+def kept_home(a: argparse.Namespace, host: Host, s: dict[str, Any]) -> Path | None:
+    """where this launch's app keeps its data on this device, or None when it keeps none. Each iOS has a home of its own there: an older
+    one cannot read what a later one wrote."""
+    if (
+        not s.get("app")
+        or getattr(a, "xct", None)
+        or host.DEVICE in (host.BG_DEVICE, host.LS_DEVICE)
+        or getattr(a, "ephemeral", False)
+        or os.environ.get("FROSTLINE_APP_DATA", "") == "off"
+    ):
+        return None
+    return cast(
+        "Path | None",
+        host.app_data_store(s["app"]["bundle_id"], variant=s.get("variant")),
+    )
+
+
 def stage_launch(
     a: argparse.Namespace,
     host: Host,
@@ -1138,15 +1155,7 @@ def stage_launch(
     # device and saved back when the launch ends (run.sh, before the prefix goes); --clear-state wipes it first (a fresh device;
     # the scoreboard and the gate pass it). Internal launches (cache, order records, LaunchServices prep), XCTest runs and
     # FROSTLINE_APP_DATA=off neither read nor write it (--ephemeral).
-    store = None
-    if (
-        s.get("app")
-        and not getattr(a, "xct", None)
-        and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE)
-        and not getattr(a, "ephemeral", False)
-        and os.environ.get("FROSTLINE_APP_DATA", "") != "off"
-    ):
-        store = host.app_data_store(s["app"]["bundle_id"])
+    store = kept_home(a, host, s)
     if getattr(a, "take_over_data", None) and (
         store is None or getattr(a, "clear_state", False)
     ):
@@ -1314,7 +1323,9 @@ def standby_store(a: argparse.Namespace, host: Host, s: dict[str, Any]) -> str |
         or os.environ.get("FROSTLINE_APP_DATA") == "off"
     ):
         return None
-    store = host.app_data_store((s.get("app") or {}).get("bundle_id"))
+    store = host.app_data_store(
+        (s.get("app") or {}).get("bundle_id"), variant=s.get("variant")
+    )
     if store is None or not any((store / x).is_dir() for x in ("home", "home.old")):
         return None  # it saved nothing yet
     return str(store)
@@ -1350,7 +1361,9 @@ def start_supervisor(
     store = (s.get("app_data") or {}).get("store")
     if overlay_expected is None and host.DEVICE not in (host.BG_DEVICE, host.LS_DEVICE):
         # the device's own folder (launch.py: its Indium shader cache, the stores a standby claim may name)
-        env["FROSTLINE_DEVICE_DATA"] = str(host.APP_DATA / host.app_data_device())
+        env["FROSTLINE_DEVICE_DATA"] = str(
+            host.APP_DATA / host.app_data_key(variant=s.get("variant"))
+        )
         if store:  # lab 2 t147: geod's and trustd's caches are the app's own, kept in its store (a launch without one keeps none)
             import appdata
 

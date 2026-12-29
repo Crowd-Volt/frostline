@@ -75,7 +75,10 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	case refusal != nil:
 		return h.refuse(c, started, refusal)
 	}
-	key := dataKey(string(c.Device))
+	key, err := h.savedKey(ctx, string(c.Device), bundle, nil)
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
+	}
 	store := h.Files.Store(key, bundle)
 	if store == "" {
 		return h.refuse(c, started, pushUsage(fmt.Sprintf("bundle id %s cannot name a data store", observe.PyRepr(bundle))))
@@ -132,10 +135,15 @@ func (h *Push) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 			rows[i]["running"] = true
 		}
 	}
-	res := map[string]any{"ok": true, "app": filepath.Base(app), "bundle_id": bundle, "device": key, "to": to, "pushed": rows,
+	res := map[string]any{"ok": true, "app": filepath.Base(app), "bundle_id": bundle, "to": to, "pushed": rows,
 		"running": live != ""}
+	putDevice(res, key)
 	if live == "" {
-		res["next"] = nextstep.Frostline("up", strings.TrimSuffix(filepath.Base(shown), ".app")).Hint("it finds the files in its home")
+		words := []string{"up", strings.TrimSuffix(filepath.Base(shown), ".app")}
+		if _, version := lifecycle.StoreDevice(key); version != "" {
+			words = append(words, "--runtime", version)
+		}
+		res["next"] = nextstep.Frostline(words...).Hint("it finds the files in its home")
 	}
 	return h.reply(c, "state push", started, res, func(m status.Marks) []string { return pushLines(m, res, rows) })
 }
@@ -255,7 +263,7 @@ func pushLines(m status.Marks, o map[string]any, rows []map[string]any) []string
 	if len(rows) == 1 {
 		plural = ""
 	}
-	lines := []string{fmt.Sprintf("%s Pushed %d item%s into %v on device %v%s", m.OK, len(rows), plural, o["app"], o["device"], suffix)}
+	lines := []string{fmt.Sprintf("%s Pushed %d item%s into %v on device %v%s", m.OK, len(rows), plural, o["app"], deviceAndIOS(o), suffix)}
 	for _, r := range rows {
 		lines = append(lines, fmt.Sprintf("  %v", r["path"]))
 	}

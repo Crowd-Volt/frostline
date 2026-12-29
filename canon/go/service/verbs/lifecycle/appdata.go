@@ -66,9 +66,17 @@ func stateLines(m status.Marks, o map[string]any) []string {
 	case "save":
 		return []string{fmt.Sprintf("%s Saved snapshot %s of %s", m.OK, name, bundle)}
 	case "restore":
-		return []string{fmt.Sprintf("%s Restored snapshot %s into %s on device %s", m.OK, name, bundle, strField(o, "device"))}
+		return []string{fmt.Sprintf("%s Restored snapshot %s into %s on device %s", m.OK, name, bundle, deviceAndIOS(o))}
 	}
 	return listLines(o)
+}
+
+// deviceAndIOS is the device of a row, with the iOS that wrote its data when it is not the default one.
+func deviceAndIOS(row map[string]any) string {
+	if version := strField(row, "runtime"); version != "" {
+		return strField(row, "device") + " (iOS " + version + ")"
+	}
+	return strField(row, "device")
 }
 
 // clearedLines is frostline_human.r_data's erase half.
@@ -78,7 +86,7 @@ func clearedLines(m status.Marks, o map[string]any) []string {
 	for _, row := range cleared {
 		r, _ := row.(map[string]any)
 		if r["cleared"] != nil && r["cleared"] != false {
-			lines = append(lines, fmt.Sprintf("%s Erased %s on device %s", m.OK, strField(r, "bundle_id"), strField(r, "device")))
+			lines = append(lines, fmt.Sprintf("%s Erased %s on device %s", m.OK, strField(r, "bundle_id"), deviceAndIOS(r)))
 		}
 	}
 	if len(lines) == 0 {
@@ -105,7 +113,7 @@ func listLines(o map[string]any) []string {
 		}
 		for _, row := range rows {
 			r, _ := row.(map[string]any)
-			lines = append(lines, fmt.Sprintf("%-10s %-*s  %7.1f MB  %s", strField(r, "device"), width, strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
+			lines = append(lines, fmt.Sprintf("%-10s %-*s  %7.1f MB  %s", deviceAndIOS(r), width, strField(r, "bundle_id"), num(r, "bytes")/1e6, strField(r, "saved_at")))
 		}
 		lines = append(lines, "Erase one: frostline state clear NAME   (or: frostline up NAME --clear-state)")
 	}

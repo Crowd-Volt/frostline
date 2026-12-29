@@ -537,7 +537,7 @@ class ClaimFakes:
             _launch_module=lambda: None,
             _standby_refusal=lambda prof, want: None,
             _webgl_saved=lambda bid: "",
-            app_data_store=lambda bid: None,
+            app_data_store=lambda bid, variant="": None,
             H=SimpleNamespace(app_info=lambda app: {}, launch_settings=lambda a: {}),
             control_dir=lambda own: (os.open(ctl, os.O_RDONLY), ctl),
             write_session=write_session,
