@@ -1,6 +1,6 @@
-# Frostline 0.4.0: known issues and limits
+# Frostline 0.5.0: known issues and limits
 
-Release 0.4.0 is build 4.39.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.5.0 is build 4.40.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -356,7 +356,7 @@ spends most of its time in is Go end to end: `look`, `tap`, `type`, `swipe`, `ke
   says anything but `on` or `off` keeps parking off. `frostline doctor`
   shows the setting the account's core took.
 - **`up`, `down` and `relaunch`** call Python steps (about 20 Python processes for an `up`, 15 for a `down`). They move to
-  Go by 2026-12-31.
+  Go later; there is no date.
 - **`test`, `record`, `report`, `setup`, `gc`, `doctor`, `autopsy`, `run`, `help`, `update`, `frame`,
   `net`, `device rotate|appearance|trust|untrust`, `artifacts` and `token`** run all or part of their work in Python. They
   move to Go by 2027-01-31.
