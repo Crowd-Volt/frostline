@@ -8,7 +8,8 @@
 is in an entry's header (its name, a link's target, owner names, pax values) or its bytes, text or binary alike, and in every
 folder: notes and tests ship in a kit too. What a file or member is comes from its first bytes: a tar (plain, gzip,
 bzip2, xz or zstd) is read member by member, a compressed stream is unpacked and a zip entry by entry, nested up to 4 deep, and
-one the gate cannot open (7z, rar, lz4, a broken stream) is CANNOT RUN, never packed bytes that pass. An allow literal (longest
+one the gate cannot open (7z, rar, lz4, a broken stream) is CANNOT RUN, never packed bytes that pass. The
+strings of a compiled Python file are read each by itself (spelled_apart). An allow literal (longest
 first, optionally limited to `paths`) is taken out of the header and the bytes first. release.py promote runs it on every file
 it would publish (SEC pre-flip sweep row 21), the notes and the title, and a public kit build runs it on its output. A member is
 cut into pieces every CPU scans at once (one 240 MB setup manifest on one worker took over 600 s, MEASURED 12-15 on the 4.38.40
@@ -626,12 +627,61 @@ def _gate_start(names, rx, rules, parent):
     _GATE.update(names=names, rx=rx, rules=rules, cache={})
 
 
+# marshal's objects in format 2, which a kit's compiled Python files have (canon/stack/kit/kit_pyc.py): the bytes that follow the
+# one-letter mark of a plain one, and those whose mark is followed by a length or a count
+PYC_PLAIN = {b'N': 0, b'T': 0, b'F': 0, b'.': 0, b'S': 0, b'i': 4, b'g': 8, b'y': 16}
+PYC_TEXT, PYC_GROUP = (b's', b't', b'u'), (b'(', b'<', b'>')
+
+
+def spelled_apart(data):
+    """The compiled Python file DATA with the one-letter mark in front of each of its objects made a quote, every other byte as it
+    was. A string's text ends where the next object's mark stands, so a name was read as one letter longer than it is: a word at
+    a string's end was missed where the list asks for a word's end, and an allowed name was not known. A quote closes the string,
+    as in its source. The stream is walked to its last byte; one that is not exactly what this reads comes back as it was, and is
+    searched so."""
+    if data[2:4] != b'\r\n':
+        return data
+    out, at, todo = bytearray(data), 16, [None]   # None: an object; a number: that many bytes
+
+    def number():
+        if at + 4 > len(data):
+            raise ValueError
+        return int.from_bytes(data[at:at + 4], 'little', signed=True)
+    try:
+        while todo:
+            step = todo.pop()
+            if step is not None:
+                at += step
+                continue
+            mark, out[at], at = data[at:at + 1], ord("'"), at + 1
+            if mark in PYC_PLAIN:
+                at += PYC_PLAIN[mark]
+            elif mark == b'c':   # five numbers, eight objects, the first line's number, two objects (Python 3.11 and later)
+                todo += [None, None, 4] + [None] * 8 + [20]
+            elif mark == b'l':
+                at += 4 + 2 * abs(number())
+            elif mark in PYC_TEXT + PYC_GROUP:
+                size = number()
+                at += 4
+                if not 0 <= size <= len(data) - at - len(todo):   # what is still to come has a byte at least, each
+                    return data
+                at += size if mark in PYC_TEXT else 0
+                todo += [None] * (size if mark in PYC_GROUP else 0)
+            else:
+                return data
+    except (IndexError, ValueError):
+        return data
+    return bytes(out) if at == len(data) else data
+
+
 def pieces(entries, budget):
     """(path, header, bytes, lo, hi) per piece of every entry and of everything inside it (expand): the piece's own words start
     in [lo, hi) of bytes, which reach REACH further on both sides. The first piece also carries the header, so a word in it
     counts once."""
     for entry in entries:
         for path, header, data in expand(*entry, budget):
+            if path.endswith('.pyc'):
+                data = spelled_apart(data)
             for start in range(0, max(len(data), 1), PIECE):
                 left = max(0, start - REACH)
                 yield (path, header if start == 0 else b'', data[left:start + PIECE + REACH], start - left,
