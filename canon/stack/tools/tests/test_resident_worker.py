@@ -313,6 +313,46 @@ class LaunchWorker(unittest.TestCase):
         self.assertEqual((name, left), (COMM, 0), err)
         self.assertTrue(wait_for(lambda: not Path(f'/proc/{int(said)}').exists(), 10), 'its compile runs on')
 
+    def test_a_shader_service_that_ends_is_started_again(self) -> None:
+        """MEASURED without this: every new shader of the phone failed after 20 s from then on, and nothing said why. The launch worker is
+        at rest when the service ends, wakes, starts the same command, and rests again."""
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        root = Path(scratch_dir(prefix='fl-msl-again-'))
+        self.addCleanup(shutil.rmtree, root, True)
+        run, up = root / 'run', root / 'up'
+        run.mkdir()
+        plan = {'kind': 'k', 'argv': ['sh', '-c', f'for i in $(seq 400); do [ -e {root}/enough ] && break; sleep .05; done; exit 3'],
+                'env': {'PATH': '/usr/bin:/bin'}, 'timeout': 60, 'output_root': str(root)}
+        (run / 'launch.json').write_text(json.dumps(plan))
+        # a compile that runs goes with the service that started it
+        argv = ['/bin/sh', '-c', f'sleep 300 & echo "$$ $! $1 $FLMSL_X" >> {up}; wait', 'fl-shader-service', 'cache']
+        parent = ('import json, os, subprocess, sys\n'
+                  'argv = json.loads(sys.argv[3])\n'
+                  'p = subprocess.Popen(argv, start_new_session=True)\n'
+                  'os.execv(sys.argv[1], [sys.argv[1], "launch-worker", "--sha256", sys.argv[2], "--shader-service", str(p.pid), "--shader-argv", sys.argv[3]])\n')
+        worker = subprocess.Popen([sys.executable, '-c', parent, str(binary), Path(f'{binary}.sha256').read_text().split()[0], json.dumps(argv)],
+                                  cwd=run, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, env={'PATH': '/usr/bin:/bin', 'FLMSL_X': 'no'})
+        self.addCleanup(worker.kill)
+
+        def ran() -> list[list[str]]:
+            return [x.split() for x in up.read_text().splitlines()] if up.exists() else []
+        self.assertTrue(wait_for(lambda: len(ran()) == 1, 10), 'no service')
+        time.sleep(.5)
+        os.kill(int(ran()[0][0]), signal.SIGKILL)
+        self.assertTrue(wait_for(lambda: len(ran()) == 2, 20), 'the service that was killed did not come back')
+        self.assertEqual(ran()[1][2:], ['cache'])   # the same command, without the developer's switches
+        self.assertTrue(wait_for(lambda: not Path(f'/proc/{ran()[0][1]}').exists(), 5), 'its compile runs on')
+        self.assertTrue(Path(f'/proc/{ran()[1][0]}').exists())
+        time.sleep(.5)
+        self.assertEqual(len(ran()), 2)
+        (root / 'enough').write_text('')
+        _, err = worker.communicate(timeout=20)
+        self.assertEqual((worker.returncode, json.loads((run / 'completion.json').read_text())['actual_native_exit']), (0, 3), err)
+        self.assertIn('the shader compiler had ended; started again as ', err)
+        self.assertTrue(wait_for(lambda: not Path(f'/proc/{ran()[1][0]}').exists(), 5), 'the second service outlives the runner')
+
     def test_the_service_is_started_once_when_the_go_exec_fails(self) -> None:
         polite = 'trap "echo term >> $1/said; exit" TERM; echo $$ >> $1/up; while :; do sleep .05; done'
         name, said, _, err, left = self.shader_run('', polite, broken=True)
