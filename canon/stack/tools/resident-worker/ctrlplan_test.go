@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,64 @@ func callPlan(t *testing.T, f *fixture, id int, params map[string]any) map[strin
 		f.conn = f.dial(t)
 	}
 	return rawCall(t, f.conn, b)
+}
+
+func TestAStretchedPlanSaysByHowMuchAndNothingElseIsBelieved(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
+	for i, c := range []struct{ said, want any }{{320, 320.0}, {nil, nil}, {0, nil}, {-5, nil}, {"320", nil}, {1e12, nil}} {
+		n := i + 1
+		value := map[string]any{"status": "done"}
+		if c.said != nil {
+			value["stretched_ms"] = c.said
+		}
+		answer(t, f.frames, fmt.Sprintf("frostline-input-plan-%d.bin", n), fmt.Sprintf("frostline-plan-result-%d.json", n), value)
+		got := callPlan(t, f, n+1, planParams(fmt.Sprintf("late-%d", n), r["epoch"], r["generation"], 5000, step(2, 10, 20, 8)))
+		if res, ok := got["result"].(map[string]any); !ok || res["injector"] != "done" || res["stretched_ms"] != c.want {
+			t.Fatalf("%v: %v", c.said, got)
+		}
+	}
+}
+
+func TestATapOfAnOlderCallerIsTriedAgainOnlyWhenNothingOfItArrived(t *testing.T) {
+	for name, c := range map[string]struct {
+		said  map[string]any
+		again bool
+	}{
+		"nothing sent": {map[string]any{"status": "abort", "sent": 0}, true},
+		"finger down":  {map[string]any{"status": "abort", "sent": 1}, false},
+		"not said":     {map[string]any{"status": "abort"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.start(t)
+			answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", c.said)
+			want := "abort"
+			if c.again {
+				want = "done"
+				answer(t, f.frames, "frostline-input-plan-2.bin", "frostline-plan-result-2.json", map[string]any{"status": "done"})
+			}
+			got := call(t, f.dial(t), 1, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0})
+			if res, ok := got["result"].(map[string]any); !ok || res["injector"] != want {
+				t.Fatal(got)
+			}
+			if _, err := os.Stat(filepath.Join(f.frames, "frostline-input-plan-2.bin")); (err == nil) != c.again {
+				t.Fatalf("second plan: %v, want %v", err == nil, c.again)
+			}
+		})
+	}
+}
+
+func TestATapThatWaitedForTheAppIsStillAnswered(t *testing.T) {
+	f := newFixture(t)
+	f.start(t)
+	r := callV2(t, f, 1, "ping", map[string]any{})["result"].(map[string]any)
+	answer(t, f.frames, "frostline-input-plan-1.bin", "frostline-plan-result-1.json", map[string]any{"status": "done", "stretched_ms": 320})
+	got := callV2(t, f, 2, "tap", map[string]any{"x": 1, "y": 2, "hold_ms": 0, "rid": "late", "epoch": r["epoch"], "generation": r["generation"]})
+	if res, ok := got["result"].(map[string]any); !ok || res["injector"] != "done" || res["stretched_ms"] != 320.0 {
+		t.Fatal(got)
+	}
 }
 
 func TestAPlanIsPublishedOnceAndItsStepsReachTheMailbox(t *testing.T) {

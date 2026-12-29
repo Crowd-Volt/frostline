@@ -32,6 +32,7 @@ const (
 	textReceiptLimit  = 4 * 1024 * 1024
 	planReceiptLimit  = 64 * 1024
 	planTimeout       = 10 * time.Second
+	planLateMax       = 3_600_000  // the longest stretch of a gesture that is believed, in ms
 	actMagic          = 0x43414C46 // 'FLAC'
 	actOffset         = 192
 	actSize           = 4 + 4 + 8 + 8 + 8 + 4*4 + 8 + 4 + 4
@@ -620,8 +621,8 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		if logged {
 			return d.logged(cur, fr, gen, p, tapSteps(x, y, hold), planTimeout, deadline, cancelled)
 		}
-		// version 1: frostline_core._send_plan's one retry on an abort (no request ID, no at-most-once)
-		n, status, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), 2, planTimeout, deadline, cancelled,
+		// version 1: frostline_core._send_plan's one retry on an abort of which the app has nothing (no request ID, no at-most-once)
+		n, status, _, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), 2, planTimeout, deadline, cancelled,
 			func() error { return expireRows(cur) })
 		if err != nil {
 			return nil, err
@@ -880,10 +881,10 @@ func step(kind uint32, x, y float64, delay uint32) []byte {
 }
 
 // sendPlan is frostline_core._send_plan on a pinned directory: up to attempts publications (version 1 retries once with
-// a re-read context id on an abort; version 2 passes 1). sent reports whether any plan was published: after that, a
-// failure leaves the outcome unknown. prePublish (the screen refs' expiry) runs only once every check before the first
+// a re-read context id on an abort of which the app has nothing; version 2 passes 1). sent reports whether any plan was published: after that, a
+// failure leaves the outcome unknown. late is by how many milliseconds the gesture was stretched. prePublish (the screen refs' expiry) runs only once every check before the first
 // publication has passed, immediately before it (VERIFY-1422 L1).
-func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, awaitFor time.Duration, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, sent bool, err error) {
+func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, awaitFor time.Duration, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, late int, sent bool, err error) {
 	for attempt := 1; attempt <= attempts; attempt++ {
 		n, err = d.publishPlan(cur, fr, steps, deadline, cancelled, prePublish)
 		prePublish = nil
@@ -891,7 +892,7 @@ func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attem
 			sent = true
 		}
 		if err != nil {
-			return n, status, sent, err
+			return n, status, late, sent, err
 		}
 		result := fr + fmt.Sprintf("/frostline-plan-result-%d.json", n)
 		until := time.Now().Add(awaitFor)
@@ -903,28 +904,34 @@ func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attem
 			}
 			time.Sleep(5 * time.Millisecond)
 			if serr := stopping(cancelled, true); serr != nil {
-				return n, status, sent, serr
+				return n, status, late, sent, serr
 			}
 		}
 		if value == nil {
-			return n, status, sent, cfail("timeout", fmt.Sprintf("no injector result for plan %d", n), map[string]any{"plan": n})
+			return n, status, late, sent, cfail("timeout", fmt.Sprintf("no injector result for plan %d", n), map[string]any{"plan": n})
 		}
 		pruneAt(fr, "plan", n)
 		st, ok := value["status"].(string)
 		if !ok || st == "" || len(st) > 64 {
-			return n, status, sent, cfail("device-failed", fmt.Sprintf("the injector result for plan %d has no usable status", n), map[string]any{"plan": n})
+			return n, status, late, sent, cfail("device-failed", fmt.Sprintf("the injector result for plan %d has no usable status", n), map[string]any{"plan": n})
 		}
 		status = st
-		if st == "done" || attempt == attempts {
-			return n, status, sent, nil
+		if ms, ok := value["stretched_ms"].(float64); ok && ms >= 1 && ms <= planLateMax { // guest-written: bounded
+			late = int(ms)
+		}
+		// a plan of which the app has a part is not sent again: a tap whose finger was down would be two taps. An injector that does not say
+		// how much it sent may have sent some.
+		begun := st == "abort" && value["sent"] != 0.0
+		if st == "done" || begun || attempt == attempts {
+			return n, status, late, sent, nil
 		}
 		if c, cerr := contextFromFrames(fr, deadline, cancelled); cerr == nil && c > 0 {
 			if err := d.withLock("input.lock", deadline, cancelled, func() error { return d.counterSet("context", c) }); err != nil {
-				return n, status, sent, err
+				return n, status, late, sent, err
 			}
 		}
 	}
-	return n, status, sent, nil
+	return n, status, late, sent, nil
 }
 
 // withLock runs fn holding the named mailbox lock, released by defer (a recovered panic never keeps it: VERIFY-1422 M4).

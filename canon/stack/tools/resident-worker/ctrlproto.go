@@ -300,7 +300,14 @@ func checkResult(method string, result map[string]any) error {
 	case "tap", "plan":
 		plan, ok1 := result["plan"].(int)
 		inj, ok2 := result["injector"].(string)
-		if len(result) != 2 || !ok1 || !ok2 || plan < 1 || plan > 2147483646 || inj == "" || len(inj) > 64 {
+		known := 2
+		if late, there := result["stretched_ms"]; there { // only when it was
+			if ms, ok := late.(int); !ok || ms < 1 || ms > planLateMax {
+				return ctrlRefuse("invalid stretch")
+			}
+			known++
+		}
+		if len(result) != known || !ok1 || !ok2 || plan < 1 || plan > 2147483646 || inj == "" || len(inj) > 64 {
 			return ctrlRefuse("invalid tap result")
 		}
 	case "tree", "look":

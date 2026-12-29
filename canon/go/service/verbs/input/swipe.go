@@ -211,6 +211,8 @@ type swipeReply struct { //nolint:govet // wire key order
 	Fingers  int            `json:"fingers,omitempty"` // only with --fingers
 	Plan     model.PlanID   `json:"plan"`
 	Injector string         `json:"injector"`
+	// Stretched: the gesture took so many ms longer than asked, for the app read it late.
+	Stretched int64 `json:"stretched_ms,omitempty"`
 	*Watched
 	footer
 }
@@ -227,6 +229,8 @@ type dragReply struct { //nolint:govet // wire key order
 	Steps    int            `json:"steps"`
 	Plan     model.PlanID   `json:"plan"`
 	Injector string         `json:"injector"`
+	// Stretched: the gesture took so many ms longer than asked, for the app read it late.
+	Stretched int64 `json:"stretched_ms,omitempty"`
 	*Watched
 	footer
 }
@@ -344,7 +348,7 @@ func (h *Swipe) serve(ctx context.Context, request Request, parsed *swipeCall) (
 		ease = "linear"
 	}
 	body := &swipeReply{OK: true, From: numbers(from), To: numbers(to), Duration: moveMS, Ease: ease, Plan: out.plan,
-		Injector: out.injector(), Watched: out.watched}
+		Injector: out.injector(), Stretched: out.stretched, Watched: out.watched}
 	if parsed.fingers > 1 {
 		body.Fingers = parsed.fingers
 	}
@@ -426,7 +430,7 @@ func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to
 		}
 	}
 	body := &dragReply{OK: true, From: numbers(from), To: numbers(to), Hold: holdMS, After: afterMS,
-		Duration: number(path[len(path)-1].TMS), Frames: frames, Steps: len(steps), Plan: out.plan, Injector: out.injector(),
+		Duration: number(path[len(path)-1].TMS), Frames: frames, Steps: len(steps), Plan: out.plan, Injector: out.injector(), Stretched: out.stretched,
 		Watched: out.watched}
 	reply := Reply{Body: body, Watched: out.watched, DeviceNS: out.deviceNS,
 		Text: fmt.Sprintf("✓ swipe %g %g → %g %g (held %d ms)", from[0], from[1], to[0], to[1], holdMS)}

@@ -18,6 +18,8 @@ typedef int BOOL;
 enum { NO, YES };
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
 static uint64_t clock_ticks, lift_at;   /* 24 MHz, as on the machine: a tick is 125/3 ns */
+int scale = 1;
+static int host_ms(int ms) { return ms / scale; }
 double slow = 1;   /* how much longer than asked a sleep takes; 0: a take holds the clock */
 static void mach_timebase_info(mach_timebase_info_data_t *t) { t->numer = 125; t->denom = 3; }
 static uint64_t mach_absolute_time(void) { return clock_ticks; }
@@ -88,6 +90,14 @@ class TestFingerTest(unittest.TestCase):
         self.assertTrue(3.0 <= took <= 3.1, took)
         slow.value = 0
         self.assertNotEqual(self.waits(0.5, 0)[0], 0)   # it comes back
+
+    def test_three_seconds_are_the_hosts_with_a_time_scale(self):
+        scale = ctypes.c_int.in_dll(self.c, 'scale')
+        self.addCleanup(setattr, scale, 'value', 1)
+        scale.value = 10   # the device's clock is ten times slower, and the sender waits its 10 s all the same
+        rc, took = self.waits(0.5, 0)
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(0.3 <= took <= 0.31, took)
 
     def test_a_finger_left_behind_by_a_test_that_ended_is_given_up(self):
         self.assertEqual(self.waits(31, 0), (0, 0.0))

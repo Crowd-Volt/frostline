@@ -93,6 +93,8 @@ def pinch(a: argparse.Namespace, host: Host) -> Result:
         "frames": host._frames(plan),
         "plan": n,
         "injector": r.get("status"),
+        # the app read it late, and the fingers waited for it
+        **({"stretched_ms": r["stretched_ms"]} if r.get("stretched_ms") else {}),
     }
 
 

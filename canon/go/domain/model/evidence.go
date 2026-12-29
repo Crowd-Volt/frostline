@@ -14,6 +14,9 @@ type Receipt struct {
 	At        MonotonicNS
 	// InjectorPlan is the device injector's plan number, or 0 when the route does not report one.
 	InjectorPlan PlanID
+	// StretchedMS is by how many milliseconds the gesture took longer than planned because the app read it late; 0 when it did not. Only the
+	// call that sent it hears it: the journal does not keep it.
+	StretchedMS int64
 }
 
 // Validate checks the receipt identity.
@@ -22,6 +25,9 @@ func (r Receipt) Validate() error {
 		return err
 	}
 	if err := require(r.InjectorPlan >= 0, "injector plan number"); err != nil {
+		return err
+	}
+	if err := require(r.StretchedMS >= 0, "gesture stretch"); err != nil {
 		return err
 	}
 	return require(r.AppEpoch >= 0 && r.At >= 0 && r.RequestID != "", "receipt identity")
