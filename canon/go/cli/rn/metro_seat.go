@@ -79,13 +79,20 @@ func tryLock(file *os.File, how int) bool {
 	return syscall.Flock(int(file.Fd()), how|syscall.LOCK_NB) == nil // #nosec G115 -- a descriptor number
 }
 
+// letGo gives a lock back at once. Closing the file is not enough: a program that this process starts at that moment has a copy of
+// every open file until its exec, and holds the lock as long.
+func letGo(file *os.File) {
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) // #nosec G115 -- a descriptor number
+	_ = file.Close()
+}
+
 // free says whether nobody holds the named lock now.
 func (m *metroSeat) free(name string) bool {
 	file, err := m.open(name)
 	if err != nil {
 		return false
 	}
-	defer func() { _ = file.Close() }()
+	defer letGo(file)
 	return tryLock(file, syscall.LOCK_EX)
 }
 
@@ -126,7 +133,7 @@ func (m *metroSeat) share(ctx context.Context, phone string) (leave func(), err 
 		}
 	}
 	return func() {
-		_ = m.use.Close()
+		letGo(m.use)
 		endUnusedMetro(context.WithoutCancel(ctx), filepath.Dir(m.dir), m.dir, leaveWait)
 	}, nil
 }
@@ -145,7 +152,7 @@ func (m *metroSeat) end(ctx context.Context) {
 			return
 		}
 		err = lockwait.Within(context.WithoutCancel(ctx), gone, syscall.LOCK_EX, metroStopWait)
-		_ = gone.Close()
+		letGo(gone)
 		if err == nil && signal == syscall.SIGTERM {
 			_ = syscall.Kill(-group, syscall.SIGKILL) // a helper that let the file go; nothing left is no error
 			return
@@ -153,7 +160,7 @@ func (m *metroSeat) end(ctx context.Context) {
 	}
 }
 
-func (m *metroSeat) closeDoor() { _ = m.door.Close() }
+func (m *metroSeat) closeDoor() { letGo(m.door) }
 
 // endUnusedMetro ends the Metro of one seat when no session uses it. When the door stays shut, somebody else is deciding about
 // this port and sees the same.
