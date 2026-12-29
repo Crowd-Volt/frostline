@@ -659,6 +659,7 @@ var lifecycleMarks = [][]byte{
 	// (a separate file, read whole up to maxFileBytes).
 	[]byte("BUG IN "), []byte("Disconnect with invalid receive port"), []byte("Invalid wlh state"), []byte("RCTRedBox"),
 	[]byte("daemon-spawn"), []byte("daemon-reaped"),
+	[]byte("service-joined"), []byte("job-demand-armed"), []byte("extension-spawn"), // whose crash is not the app's (asked.go)
 }
 
 // deathLine says whether a line can be death evidence: a line of the middle of a long log is kept when it is, and a line too long to

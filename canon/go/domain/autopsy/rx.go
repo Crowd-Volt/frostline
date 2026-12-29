@@ -102,6 +102,9 @@ var (
 	// D367 (#3039): the runner's copy, made at the server's death, of darlingserver's own d187-fatal-signal line, or line=none
 	rxServerFatal = py(`^frostline-server-fatal pid=(\d{1,18}) (?:sig=(\d{1,3}) code=(-?\d{1,10}) addr=0x([0-9a-f]{1,16}) sender_pid=(\d{1,10}) tid=(\d{1,10}) thread=(main|worker|unknown)|line=none)$`)
 	rxDaemonSpawn = py(`^linux-display\s+daemon-spawn\s+tag=(\S+)\s+pid=(\d{1,18})`)
+	// iOS's own programs that a question starts: a service that the app's question brought, one that was laid ready at the phone's start,
+	// and an extension that a framework of the app asked for
+	rxAsked       = py(`^linux-display\s+(?:service-joined\s+name=\S+\s+sender=\d{1,18}\s+label=\S+\s+tag=(\S+)|job-demand-armed\s+tag=(\S+)\s+idx=\d{1,18}|extension-spawn\s+tag=(\S+)\s+idx=\d{1,18}\s+pid=\d{1,18}\s+service=com\.apple\.\S+)`)
 	rxDaemonReap  = py(`^linux-display\s+daemon-reaped\s+idx=(\d{1,18})\s+(?:tag=(\S+)\s+)?waited=(-?\d{1,18})\s+status=([0-9a-fA-F]{1,16})`)
 	rxLdFatal     = py(`linux-display\s+fatal\s+(\S+?)(?:=(-?\d{1,18}))?\s*$`)
 	rxXpcBad      = py(`(?i)\b1102\b|unknown service|not found|invalid|failed`)

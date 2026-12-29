@@ -194,6 +194,8 @@ type evidence struct {
 	reaps         map[string][]loopReap
 	spawns        map[string][]pathLine
 	counts        map[string]int64
+	asked         map[string]bool // the logs, by their tag, of iOS's own programs that a question starts
+	setAside      []string        // how such programs ended, in the order read
 	serverDeath   *serverDeath
 	anomalies     []*Obj
 	nativeFaults  []*nativeFault
@@ -226,7 +228,7 @@ type cgroupHit struct {
 
 func newEvidence(b *Budget, s scrubber) *evidence {
 	e := &evidence{b: b, s: s, pidTags: map[string]string{}, runnerPIDTags: map[string]string{}, reaps: map[string][]loopReap{},
-		spawns: map[string][]pathLine{}, counts: map[string]int64{}}
+		spawns: map[string][]pathLine{}, counts: map[string]int64{}, asked: map[string]bool{}}
 	for _, k := range anomalyKinds {
 		e.counts[k] = 0
 	}
@@ -561,6 +563,10 @@ func (e *evidence) scanLine(st *scanState, l Line, disp, low, procHint string, r
 	}
 
 	// 3) DisplayHost and launcher lifecycle lines
+	if m := rxAsked.FindStringSubmatch(line); m != nil {
+		e.asked[strings.ToLower(m[1]+m[2]+m[3])] = true
+		return
+	}
 	if m := rxDaemonSpawn.FindStringSubmatch(line); m != nil && runnerWritten {
 		e.pidTags[m[2]], e.runnerPIDTags[m[2]] = m[1], m[1]
 		e.spawns[m[1]] = append(e.spawns[m[1]], pathLine{file: disp, text: m[2], line: ln})
