@@ -489,12 +489,19 @@ class Host(unittest.TestCase):
         self.assertEqual(self.p.stdout.readline(), "up\n")
         self.assertTrue(wait_for(lambda: self.waits(self.p.pid)))
 
-    def call(self) -> str:
-        """what a caller that is no core hears"""
-        with tree.endpoint(self.state, self.state) as conn:
-            conn.settimeout(20)
-            conn.send(b"{}")
-            return conn.recv(4096).decode()
+    def call(self, again: int = 4) -> str:
+        """what a caller that is no core hears. It is refused by who it is, so the answer can come before its request is sent (then the
+        send breaks), and a request that comes between the last look for one and the close takes the answer with it (then it asks again)"""
+        try:
+            with tree.endpoint(self.state, self.state) as conn:
+                conn.settimeout(20)
+                with contextlib.suppress(BrokenPipeError):
+                    conn.send(b"{}")
+                return conn.recv(4096).decode()
+        except ConnectionResetError:
+            if not again:
+                raise
+        return self.call(again - 1)
 
     def test_a_caller_that_is_not_the_core_is_told_why(self) -> None:
         for _ in range(3):
