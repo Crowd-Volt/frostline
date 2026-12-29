@@ -138,7 +138,7 @@ class SeveralAccounts(unittest.TestCase):
         for uid, name in enumerate(self.ODD, 2001):
             self.account(name, uid)
         reads = re.findall(r"while (.*read -r acct uid st)( <&4)?; do", INSTALL)
-        self.assertEqual((len(reads), len({r[0] for r in reads})), (3, 1), reads)
+        self.assertEqual((len(reads), len({r[0] for r in reads})), (4, 1), reads)
         rc, out, _ = self.run_lines(
             f"RUN_ACCOUNT='x y' RUN_UID=1002 RUN_STATE='{self.t}/x y'",
             f'guard_accounts | while {reads[0][0]}; do echo "$acct|$uid|$st"; done',

@@ -476,7 +476,15 @@ class TheKitWithoutAManifest(unittest.TestCase):
                 S.RD, "catalog", return_value=S.RD.catalog() | {"docs": nobody_measured}
             ),
         ):
+            nobody_measured[second]["status"] = (
+                "partial"  # data only: said, not refused
+            )
             got = S.RD.check_catalog(Path(t))
+            nobody_measured[second]["status"] = "opt-in"  # a person can ask for it
+            with self.assertRaisesRegex(
+                S.RD.DescriptorError, "nor a pinned fingerprint"
+            ):
+                S.RD.check_catalog(Path(t))
         self.assertEqual(got["unstaged_partial"], [second])
 
     def test_the_layout_route_needs_the_manifest(self) -> None:

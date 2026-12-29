@@ -39,12 +39,21 @@ Examples
   frostline setup --json
   # use a runtime you already have
   frostline setup --import-from ~/Downloads/iOS_26.5.dmg
+  # iOS 27.2 (early) too, beside iOS 26.5 (23 GB more)
+  frostline setup --runtime 27.2
+  # take it off again
+  frostline setup --runtime 27.2 --remove
   # one file with this machine's prepared runtime
   frostline setup --export /data/fl-state.zst
   # set up from it (no download)
   ssh a cat /data/fl-state.zst | frostline setup --import -
 
 Flags
+  --runtime VERSION       another iOS beside iOS 26.5, for example 27.2, which is early (--list
+                          names them); then: frostline up APP --runtime VERSION
+  --remove                with --runtime VERSION: take that iOS off this machine again, and what a
+                          download of it that was cut off left. Your apps, their data and iOS 26.5
+                          stay
   --cache-dir DIR         where the runtime lives (default $FROSTLINE_STATE/cache on an installed
                           box)
   --import-from PATH      an existing runtime: .simruntime, RuntimeRoot or an Xcode .dmg (no
@@ -201,8 +210,8 @@ Flags
   --time-scale N                run the device clocks at 1/N (2..1000)
   --scale {1,2,3}               the screen scale the app sees: 1, 2 or 3 (default 3)
   --device-type NAME            device model: an id, a name or WxH (default iphone-17)
-  --runtime VERSION             the iOS runtime the device runs, by version (27.2) or setup key:
-                                one that frostline setup --key KEY set up and derived (frostline
+  --runtime VERSION             the iOS runtime the device runs, by version (27.2, early) or setup
+                                key: one that frostline setup --runtime VERSION set up (frostline
                                 setup --list); default: the kit's default runtime
   --app APP                     the path of a simulator .app (or give its name as NAME)
   --dev                         keep the device host up for relaunch --app

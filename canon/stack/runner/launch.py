@@ -2166,7 +2166,7 @@ def runtime_bound(recipe, m, key):
     descriptor (frostline_runtimes.own_lists). A tree with no list is left out; one that has a list and is not on this box is refused.
     A runtime that brings its own library cache says so in runtime_base.own_cache: it runs on that one, and nothing is composed."""
     if key not in (m.get('runtimes') or {}):
-        raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --key %s`.' % (key, key))
+        raise SystemExit('frostline: the %s runtime is not set up on this box for this kit: run `frostline setup --runtime %s`.' % (key, key))
     import frostline_runtimes   # stack/tools, on the path for trust_roots
     d = frostline_runtimes.loader().load_descriptor(key)
     if d['status'] == 'partial':   # a clean refusal
@@ -2185,7 +2185,7 @@ def runtime_bound(recipe, m, key):
     recipe['view_trees'] = [name for name in VIEW_TREES if name in derived]
     lacks = [name for name in VIEW_TREES if name not in derived and layout(name)]
     if lacks:   # a phone without its fonts or its ICU data would start and be wrong
-        raise SystemExit('frostline: the %s runtime lacks its %s files on this box: run `frostline setup --key %s`.' % (key, lacks[0], key))
+        raise SystemExit('frostline: the %s runtime lacks its %s files on this box: run `frostline setup --runtime %s`.' % (key, lacks[0], key))
     for k, name in ADDITION_TREES:
         listed = layout(name)
         if k in recipe and listed:

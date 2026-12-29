@@ -137,7 +137,7 @@ class UpArgs:
         None,
         "--runtime",
         metavar="VERSION",
-        help="the iOS runtime the device runs, by version (27.2) or setup key: one that frostline setup --key KEY set up and derived (frostline setup --list); default: the kit's default runtime",
+        help="the iOS runtime the device runs, by version (27.2, early) or setup key: one that frostline setup --runtime VERSION set up (frostline setup --list); default: the kit's default runtime",
     )
     no_wait: bool = flag(
         False,

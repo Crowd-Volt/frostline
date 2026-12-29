@@ -11,6 +11,7 @@ import json
 import mmap
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -156,6 +157,23 @@ class BootUnit(unittest.TestCase):
             "write_unit(uid)", source
         )  # attach writes the unit through the one writer
         self.assertNotIn("/opt/frostline", source)
+
+    def test_a_setup_stopped_by_hand_has_the_last_word(self) -> None:
+        """Ctrl-C reaches everybody on the terminal: the store tool's own traceback stood where the setup says what to type next"""
+        setup = "import time\ntry:\n    print('up', flush=True)\n    time.sleep(60)\nexcept KeyboardInterrupt:\n    time.sleep(0.3)\n    print('kept')\n    raise SystemExit(130)"
+        tool = f"import sys\nsys.path.insert(0, {str(TOOLS)!r})\nimport frostline_store as S\nsys.exit(S.run_setup([sys.executable, '-c', {setup!r}], {{}}))"
+        with subprocess.Popen(
+            [sys.executable, "-c", tool],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as run:
+            assert run.stdout is not None
+            self.assertEqual(run.stdout.readline(), "up\n")
+            os.killpg(run.pid, signal.SIGINT)
+            out, err = run.communicate(timeout=30)
+        self.assertEqual((run.returncode, out, err), (130, "kept\n", ""))
 
     def test_an_unversioned_kits_prefix_is_the_recorded_one(self) -> None:
         with scratch() as root:
@@ -901,6 +919,21 @@ class PruneViews(unittest.TestCase):
         self.assertEqual(list(self.stage.iterdir()), [])
         self.assertEqual(out["kept"][self.key["prev"]], "an installed kit uses it")
         self.assertGreater(out["bytes"], 0)
+
+    def test_the_view_of_an_ios_that_was_taken_off_goes_too(self) -> None:
+        # the key names the runtime where an account has the store; root sees it at the store's own place
+        for kit, there in (("new", True), ("prev", False)):
+            name = f"cache/runtimes/ios-{kit}/RuntimeRoot"
+            (self.store / "cache/runtimes").mkdir(parents=True, exist_ok=True)
+            if there:
+                (self.store / name).mkdir(parents=True)
+            donor = self.own / self.key[kit] / "donor.json"
+            key = {
+                "view_source": self.source[kit],
+                "runtime_root": f"{S.STATE_TARGET}/{name}",
+            }
+            donor.write_text(json.dumps({"key": key}))
+        self.assertEqual(self.prune()["removed"], self.keys("prev", "gone", "gone2"))
 
     def leave_aside(self, kit: str, identity: str | None = "as built") -> Path:
         """the account's note about its view, whose record names IDENTITY"""
@@ -1652,15 +1685,15 @@ class RootWaitsOnNothingInAView(unittest.TestCase):
         """frostline_store.py build with the setup steps recorded, not run: the environment of each."""
         envs: list[dict[str, str]] = []
 
-        def run(argv: list[str], env: dict[str, str], **_: object) -> mock.Mock:
+        def run(argv: list[str], env: dict[str, str]) -> int:
             envs.append(env)
-            return mock.Mock(returncode=0)
+            return 0
 
         args = types.SimpleNamespace(
             store=str(self.store), min_free_gb=0, setup_args=[], xctest_platform=None
         )
         with (
-            mock.patch.object(S.subprocess, "run", run),
+            mock.patch.object(S, "run_setup", run),
             mock.patch.object(S, "normalize"),
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -1687,6 +1720,50 @@ class RootWaitsOnNothingInAView(unittest.TestCase):
         ):
             self.build()  # a first install: no service, no namespace
         refresh.assert_not_called()
+
+    def test_a_command_that_was_cut_off_refreshes_every_live_namespace_too(
+        self,
+    ) -> None:
+        """machine.json may be another file by then, and with the old one no account starts a phone, on any iOS"""
+        second = "ios-27.2-24B8117-arm64"
+        args = types.SimpleNamespace(
+            store=str(self.store),
+            min_free_gb=0,
+            setup_args=[],
+            xctest_platform=None,
+            key=second,
+            prefix="/opt/frostline",
+        )
+        for command, answers in (
+            (S.build, {0: 0, 2: 2, 130: 130, 1: None}),
+            (S.remove_runtime, {0: 0, 1: 1, 3: 3, 130: 130}),
+        ):
+            for rc, answer in answers.items():
+                with (
+                    self.subTest(command=command.__name__, rc=rc),
+                    mock.patch.object(S, "run_setup", return_value=rc) as run,
+                    mock.patch.object(S, "normalize"),
+                    mock.patch.object(S, "prune_published") as prune,
+                    mock.patch.object(S, "refresh_live_namespaces") as refresh,
+                    contextlib.redirect_stdout(io.StringIO()),
+                    contextlib.redirect_stderr(io.StringIO()) as said,
+                ):
+                    if answer is None:  # it did not say itself why it ended
+                        with self.assertRaises(SystemExit):
+                            command(args)
+                        self.assertIn("setup failed (rc 1)", said.getvalue())
+                    else:
+                        self.assertEqual(command(args), answer)
+                        self.assertEqual(said.getvalue(), "")
+                    self.assertEqual(refresh.call_count, 1)
+                    self.assertEqual(
+                        run.call_count, 2 if command is S.build and not rc else 1
+                    )
+                    if command is S.remove_runtime:  # the views of it go once it is off
+                        self.assertEqual(
+                            prune.mock_calls,
+                            [mock.call(self.store, prefix="/opt/frostline")][: not rc],
+                        )
 
     def assert_outside_every_view(self, path: Path) -> None:
         for source in (self.store, S.own_dir(self.store, os.getuid())):

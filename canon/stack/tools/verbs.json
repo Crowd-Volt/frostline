@@ -812,7 +812,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "the iOS runtime the device runs, by version (27.2) or setup key: one that frostline setup --key KEY set up and derived (frostline setup --list); default: the kit's default runtime",
+     "help": "the iOS runtime the device runs, by version (27.2, early) or setup key: one that frostline setup --runtime VERSION set up (frostline setup --list); default: the kit's default runtime",
      "metavar": "VERSION",
      "const": null,
      "reach": "none"
@@ -1583,7 +1583,7 @@
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take. sleepIdle: S puts it to sleep after S seconds without a call and your next one wakes it: no CPU while you think, and the app stands still meanwhile.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (another iOS version, early, set up with frostline setup --runtime; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take. sleepIdle: S puts it to sleep after S seconds without a call and your next one wakes it: no CPU while you think, and the app stands still meanwhile.",
     "keywords": "launch start open app expo react native metro project folder boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -18626,6 +18626,34 @@
      "reach": "none"
     },
     {
+     "name": "runtime",
+     "flags": ["--runtime"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "another iOS beside iOS 26.5, for example 27.2, which is early (--list names them); then: frostline up APP --runtime VERSION",
+     "metavar": "VERSION",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "remove",
+     "flags": ["--remove"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "with --runtime VERSION: take that iOS off this machine again, and what a download of it that was cut off left. Your apps, their data and iOS 26.5 stay",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "cache_dir",
      "flags": ["--cache-dir"],
      "action": "store",
@@ -19108,7 +19136,7 @@
    "cli": {
     "prog": "frostline setup",
     "description": "Get the iOS 26.5 simulator runtime from Apple, check every file, and prepare this machine to run apps.",
-    "epilog": "examples:\n  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n  frostline setup --status        what is installed\n  frostline setup --verify --deep  re-check every file of the installed runtime\n  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n  frostline setup --export /data/fl-state.zst   one file with this machine's prepared runtime\n  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n",
+    "epilog": "examples:\n  frostline setup                 download, check and prepare (about 12 min on a 4-CPU VM)\n  frostline setup --status        what is installed\n  frostline setup --verify --deep  re-check every file of the installed runtime\n  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n  frostline setup --runtime 27.2   iOS 27.2 (early) too, beside iOS 26.5 (23 GB more)\n  frostline setup --runtime 27.2 --remove   take it off again\n  frostline setup --export /data/fl-state.zst   one file with this machine's prepared runtime\n  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -19156,7 +19184,9 @@
        34,
        35,
        36,
-       37
+       37,
+       38,
+       39
       ]
      }
     ],
