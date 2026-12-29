@@ -195,6 +195,26 @@ class RealUnit(unittest.TestCase):
             (done.returncode, done.stdout.strip()), (0, "went-on"), done.stderr
         )
 
+    def test_the_runner_ends_the_sampler_too(self) -> None:
+        """nobody else does when the supervisor was killed"""
+        unit = FUN.new_name()
+        with subprocess.Popen(
+            FUN.in_helper_scope(unit, "sample", ["sleep", "60"]), start_new_session=True
+        ) as sampler:
+            end = time.monotonic() + 15
+            while not FUN.inspect(unit) and time.monotonic() < end:
+                time.sleep(0.05)
+            self.assertTrue(FUN.inspect(unit))
+            done = subprocess.run(
+                [sys.executable, "-I", str(Path(FUN.__file__)), "stop", unit],
+                capture_output=True,
+                timeout=60,
+                check=False,
+            )
+            left = FUN.inspect(unit)
+            sampler.kill()
+        self.assertEqual((done.returncode, left), (0, []))
+
 
 if __name__ == "__main__":
     unittest.main()

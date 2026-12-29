@@ -878,6 +878,10 @@ func (m *monitorPark) loop() (code int) {
 			st.Reason = "explicit-keepalive-release"
 			return m.back("end", "")
 		}
+		if supervisorGone(os.Getenv("FROSTLINE_SUPERVISOR")) {
+			st.Reason = "supervisor-gone"
+			return m.back("end", "")
+		}
 		if chunk := m.readStderr(); len(chunk) > 0 {
 			m.takeStderr(chunk)
 		}
@@ -916,6 +920,15 @@ func (m *monitorPark) framePass(now float64, releasing bool) {
 			m.frame(digest, body, now)
 		}
 	}
+}
+
+// supervisorGone is monitor.py's supervisor_gone: the process that started this run ("PID INODE") was killed. A run nobody
+// supervises, and a kernel that cannot tell two processes of one number apart (inode 0), are never judged.
+func supervisorGone(named string) bool {
+	number, inode, _ := strings.Cut(named, " ")
+	pid, perr := strconv.Atoi(number)
+	ino, ierr := strconv.ParseUint(inode, 10, 64)
+	return perr == nil && ierr == nil && pid > 0 && ino > 0 && !taskRuns(pid, ino)
 }
 
 func lexists2(p string) bool { // Path.exists(): follows links

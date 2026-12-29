@@ -237,11 +237,12 @@ def stop(
     unit: str | None, timeout: float = 60.0, helpers: bool = True
 ) -> tuple[list[str], list[str]]:
     """End the launch: (what was still running when this was asked, what is left). Safe to repeat. The helper scopes go first,
-    so that none of them acts on the unit's end. run.sh, which runs in one of them, ends the unit alone (HELPERS off)."""
+    so that none of them acts on the unit's end. run.sh, which runs in the first of them, ends all but that one (HELPERS off):
+    nobody else ends the sampler when the supervisor was killed, and it looks for the device for up to five minutes."""
     if not unit:
         return [], []
     found = inspect(unit, helpers)
-    for helper in HELPERS if helpers else ():
+    for helper in HELPERS if helpers else HELPERS[1:]:
         _kill(_group(helper_scope(unit, helper)), timeout)
     _kill(cgroup(unit), timeout)
     # the unit's stop job: systemd runs its ExecStopPost (the launch's own cleanup) and answers when that is over
