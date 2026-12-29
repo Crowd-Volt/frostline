@@ -289,6 +289,7 @@ __attribute__((constructor)) static void fl_ax_negcache_init(void) {
 //    uses Spotlight pays nothing. Kill switch FROSTLINE_SEARCHD_READY_INDEX=0 (no readying and no hold).
 #import <mach/mach.h>
 #import "../linux-ui-observer/indirect_names.h"
+#include "../linux-ui-observer/shared_slots.h"
 #import <objc/message.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -357,6 +358,10 @@ static int fl_sd_rebind(const struct mach_header_64 *mh, intptr_t slide, const c
                 done++;
             }
         }
+    }
+    if (!done && fl_shared_stubs((const struct mach_header *)mh, slide, &(uint32_t *){NULL})) {   // iOS 27: no table of its own
+        *real = want;
+        done = fl_stubs_rebind((const struct mach_header *)mh, slide, want, repl);
     }
     fprintf(stderr, "frostline-rebind %s rebound=%d\n", symbol, done);
     return done;

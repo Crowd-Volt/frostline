@@ -17,10 +17,12 @@
 // Hooking: dyld_sim here does not apply __DATA,__interpose tuples of the inserted observer (MEASURED canon4.7 c4.7-d1:
 // hid_receipts.m's interposed IOHIDEventSystemClientRegisterEventCallback never ran). So every image's bound symbol
 // pointers (__got, __auth_got, __la_symbol_ptr, __nl_symbol_ptr) that hold the real function's address are rebound to
-// the hook, for the images present now and each image added later; the observer's own image is skipped.
+// the hook, for the images present now and each image added later; the observer's own image is skipped. Where iOS's libraries share
+// one table (iOS 27) its entries are, and os_log_type_enabled, which only some libraries get, in their stubs (shared_slots.h).
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include "../linux-ui-observer/fl_image_name.h"
+#include "../linux-ui-observer/shared_slots.h"
 #include <os/log.h>
 #include <os/lock.h>
 #include <execinfo.h>
@@ -457,6 +459,12 @@ static void fl_rebind_image(const struct mach_header *mh, intptr_t slide) {
                 }
             }
         }
+    }
+    if (!slots) {
+        void *from[FL_NREBIND], *to[FL_NREBIND];
+        for (size_t r = 0; r < FL_NREBIND; r++) { from[r] = r ? *fl_rebinds[r].real : NULL; to[r] = fl_rebinds[r].hook; }   // 0: below
+        slots = (unsigned long)fl_shared_rebind(mh, slide, from, to, (int)FL_NREBIND);
+        if (enables) slots += (unsigned long)fl_stubs_rebind(mh, slide, (void *)real_os_log_type_enabled, fl_rebinds[0].hook);
     }
     if (slots) { atomic_fetch_add(&fl_rebound_slots, slots); atomic_fetch_add(&fl_rebound_images, 1); }
     if (enables) atomic_fetch_add(&fl_enable_images_bound, 1);

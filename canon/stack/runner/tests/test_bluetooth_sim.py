@@ -123,7 +123,7 @@ class Wiring(unittest.TestCase):
         at = launch.index("flags += ['--bluetooth-service']")
         guard = launch.rindex("'--runtime-base-layer' in flags", 0, at)
         self.assertIn("'nosysd' not in tokens", launch[guard:at])
-        self.assertIn('SYSTEM_DEMAND_JOBS', launch[guard:at])
+        self.assertIn('system_demand_jobs(tokens, runtime)', launch[guard:at])
 
     def test_the_export_ships_the_source(self):
         lines = (REPO / 'canon' / 'ci' / 'export' / 'WHITELIST').read_text().splitlines()

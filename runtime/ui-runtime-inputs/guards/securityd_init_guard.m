@@ -126,6 +126,10 @@ static void preflight(id self,SEL cmd,Completion completion,BOOL delay) {
   originalPreflight(self,cmd,completion,delay);
  });
 }
+/* known places (begin): where preflightWithCompletion:delay: stands in the services whose two methods were read: iOS 26.5 (23F77) and
+ * 27.2 (24B8117). They make the same calls in the same order there, with the same types and the same variables. */
+static int known_place(unsigned long place) { return place==0x4d8b8||place==0x40fb0; }
+/* known places (end) */
 __attribute__((constructor)) static void install(void) {
  char path[4096];uint32_t length=sizeof(path);if(_NSGetExecutablePath(path,&length))return;
  const char *last=strrchr(path,'/');if(strcmp(last ? last+1 : path,"securityd"))return;
@@ -134,8 +138,9 @@ __attribute__((constructor)) static void install(void) {
  Method i=class_getInstanceMethod(cls,sel_registerName("initSyncEnginesWithPrivateDB:sharedDB:withCompletion:"));
  initOperation=class_getInstanceVariable(cls,"_initializeEnginesOperation");Dl_info image={0};IMP imp=p ? method_getImplementation(p) : NULL;
  if(!p||!i||!initOperation||ivar_getOffset(initOperation)!=32||method_getNumberOfArguments(p)!=4||method_getNumberOfArguments(i)!=5||
-    !dladdr((void *)imp,&image)||(uintptr_t)imp-(uintptr_t)image.dli_fbase!=0x4d8b8) {
-  fprintf(stderr,"frostline-kcsharing init-guard ABI mismatch; refused\n");_exit(78);
+    !dladdr((void *)imp,&image)||!known_place((uintptr_t)imp-(uintptr_t)image.dli_fbase)) {
+  /* another service than those: it runs as Apple made it. Ending it here took the whole keychain from every app of iOS 27.2 */
+  fprintf(stderr,"frostline-kcsharing init-guard not installed: this keychain service is not one of those read\n");return;
  }
  originalPreflight=(void *)method_setImplementation(p,(IMP)preflight);originalInit=(void *)method_setImplementation(i,(IMP)initEngines);
  fprintf(stderr,"frostline-kcsharing init-guard installed preflight_type=%s init_type=%s\n",method_getTypeEncoding(p),method_getTypeEncoding(i));

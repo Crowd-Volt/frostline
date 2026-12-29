@@ -259,8 +259,8 @@
   },
   "runtime/app-runner/job_identity.c": {
    "version": {
-    "count": 1,
-    "digest": "8c55e9a0534b2675e956644357a3b993307a5e4fb6c860011ba0de7e34ce13eb"
+    "count": 2,
+    "digest": "d675e846f8938ecd507af861c4c3c554f8f13c2420824f03ea2c4ff1ba4d98f1"
    }
   },
   "runtime/app-runner/net_probe_policy.h": {
@@ -275,8 +275,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 38,
-    "digest": "f8c53fb8908f974f818d5e5e2094b691e3b5121f8b0b17a01fbed2f31cfcc8c4"
+    "count": 44,
+    "digest": "a234032c421a68815f0e41fab88fa53cb180134694b93e983d1a5752141c7e24"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -493,8 +493,8 @@
   },
   "runtime/arm-display/runningboard_stub.m": {
    "version": {
-    "count": 6,
-    "digest": "b69d5bf620523ab27e7cd85a47d37b6617a63c76d3710062ea53028c7b9142e4"
+    "count": 8,
+    "digest": "ea33657100d0b5ddc08d87b93b08414a70ac7d155faaee3b51c782f25bdd6b84"
    }
   },
   "runtime/arm-display/screen_geometry.h": {
@@ -983,8 +983,8 @@
     "digest": "1e4eb2b508255fbe880e9e30f2fdf5b390c359f1b2ab5c874cb0e74bef1e054c"
    },
    "version": {
-    "count": 1,
-    "digest": "75c9ba5485b78e8193eb6d4540af37533e41febb5fbe658a0c97bdd0acab83af"
+    "count": 2,
+    "digest": "20aefeace0dd2a65a8700970b65def6ac3f9fe31497fe4255ae300267b2e8f72"
    }
   },
   "runtime/arm-workqueue/activity_id.c": {
@@ -1535,6 +1535,12 @@
     "digest": "96a379597cbd717f257f25a0ae9e26540f51ba3a3edd84cd7bc4bb89cac89af1"
    }
   },
+  "runtime/linux-uikit-mark/first_extensions.h": {
+   "version": {
+    "count": 1,
+    "digest": "15374c4bd58ea3ac9f96b414358c497492316cb03316ccdbe3ed1227b1460fa5"
+   }
+  },
   "runtime/linux-uikit-mark/job_idle_end.h": {
    "version": {
     "count": 1,
@@ -1571,8 +1577,8 @@
   },
   "runtime/linux-xpc-service/xpc_service_role.m": {
    "offset": {
-    "count": 2,
-    "digest": "1ffdc8a342fa020ad6deff3ebcdc9a4ec6dfcefc65aec6bcdc39c4a0296e5739"
+    "count": 3,
+    "digest": "12803ab101d8f9004edae83f4259bbcde4ce27d21dac8f68d9ce72887c235979"
    },
    "version": {
     "count": 4,
@@ -1634,13 +1640,21 @@
   "runtime/ui-runtime-inputs/guards/securityd_init_guard.m": {
    "offset": {
     "count": 1,
-    "digest": "7222ac7f56dbbf3c1a24fbe1409659798688c38be19f516be526267e1399b4bc"
+    "digest": "7a50e7064b1feb184fac2e93c1c36b9cad71b56f6538167be5cc891832290a10"
+   },
+   "version": {
+    "count": 1,
+    "digest": "4b3a5212a5f8ed883b23d1bd35f0eb28a71ea99bf1d60e8d88a00f2b899918b5"
    }
   },
   "runtime/ui-runtime-inputs/guards/tls19.m": {
    "offset": {
-    "count": 8,
-    "digest": "1728afc0295a6574870567e6576295b018e50ba50af9f336599d4e705b2562d3"
+    "count": 6,
+    "digest": "7155517845e28b85e9a52e2550a5b312c6a3c3d52c2c49d3fcb1e06b919de374"
+   },
+   "version": {
+    "count": 2,
+    "digest": "1b63cb84632695033da89134df54e3d45a9ea983838bf1c94ce5a90a973d19be"
    }
   },
   "runtime/ui-runtime-inputs/leaf_aliases.py": {
@@ -1707,6 +1721,12 @@
     "digest": "383543f948a848ca3ba324efffb87161d161a78e9ebc813c5961392ee449215a"
    }
   },
+  "runtime/ui-runtime-inputs/test_securityd_init_guard.py": {
+   "offset": {
+    "count": 1,
+    "digest": "c26d980311da2c5d5d66fa73b3310f3e40491fbfe2791157dd67fccf6177e417"
+   }
+  },
   "runtime/ui-runtime-inputs/test_service_table.py": {
    "version": {
     "count": 4,
@@ -1717,6 +1737,16 @@
    "version": {
     "count": 1,
     "digest": "5b72b8e77438f8baf9a5695623380e44188d0d6584c6d23d1a7e512d2383e5e1"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_tls_guard.py": {
+   "offset": {
+    "count": 4,
+    "digest": "dc9dbb2047b52853904ae8b058e2e7bec0a6e7e89badba1b7a23d3eb9b1771da"
+   },
+   "version": {
+    "count": 2,
+    "digest": "eb36f80d0d1a82a3e0adbdbd54f20de4ebd08357a2026669745b883ec7743502"
    }
   }
  },

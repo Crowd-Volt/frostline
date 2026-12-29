@@ -16,10 +16,12 @@
  *
  * Who may ask is Apple's rule (SBRemoteAlertHandleServer _shouldAllowAuditToken:forDefinition:, READ 26.5): the asker's own entitlement
  * com.apple.springboard.remote-alert, never for CarPlay. On top of it the name is served only to the runtime's own sheets, the jobs of
- * run.py --system-sheet; the app under test and its extensions get another endpoint, which does not have this service.
+ * run.py --system-sheet, and to the one daemon that asks for a sheet it does not draw (LINUX_DISPLAY_SHEET_ASKERS: on iOS 27 tccd, for the
+ * second page of the question for the contacts); the app under test and its extensions get another endpoint, which does not have this
+ * service. Such a daemon gets the alert's handle and no place of its own.
  * What the sheet decides (a face that matched or not) goes between it and coreauthd and is never seen or answered here.
  *
- * Only alerts whose definition names a scene are served. The older form (a view controller of a view service, serviceName and
+ * Only alerts whose definition names the program of a scene are served. The older form (a view controller of a view service, serviceName and
  * viewControllerClassName) is refused with its names in the log.
  *
  * SpringBoardUIServices is loaded with the first alert, so a phone whose app asks for none pays for one listener and no more.
@@ -39,6 +41,7 @@
 extern void *linux_display_scene_settings_copy(void) __attribute__((weak));
 extern void linux_display_keyboard_focus(long pid, uint32_t context) __attribute__((weak));
 extern int linux_display_job_is_sheet(long pid) __attribute__((weak));   /* launcher.c */
+extern int linux_display_job_asks_for_sheets(long pid) __attribute__((weak));
 extern long linux_display_job_open_view_service(const char *bundle_id, int wait_ms) __attribute__((weak));
 static void sa_overlay_show(void), sa_scene_deactivation_for(int reason, int on);   /* system_alert.m */
 static CALayer *sa_sheet_root;
@@ -206,7 +209,8 @@ static NSString *sh_program(id definition) {
 }
 - (FrostlineSheet *)makeFor:(id)definition configuration:(id)context asker:(id)asker {
     NSString *program = sh_program(definition), *name = sh_send0(definition, @"configurationIdentifier");
-    if (!program.length || ![name isKindOfClass:[NSString class]] || !name.length) {
+    if (![name isKindOfClass:[NSString class]]) name = nil;   /* tccd names the program alone: UIKit takes the scene its Info.plist has for alerts */
+    if (!program.length) {
         SH_LOG("refused: no scene in the definition (service %s, view controller %s)\n",
                [sh_send0(definition, @"serviceName") description].UTF8String ?: "none",
                [sh_send0(definition, @"viewControllerClassName") description].UTF8String ?: "none");
@@ -215,7 +219,7 @@ static NSString *sh_program(id definition) {
     FrostlineSheet *s = [FrostlineSheet new];
     s.handle = [NSUUID UUID].UUIDString; s.bundle = program; s.configuration = name; s.configurationContext = context; s.client = asker;
     [self.sheets addObject:s];
-    SH_LOG("handle %s program=%s scene=%s asker=%ld\n", s.handle.UTF8String, program.UTF8String, name.UTF8String, sh_pid(asker));
+    SH_LOG("handle %s program=%s scene=%s asker=%ld\n", s.handle.UTF8String, program.UTF8String, name.UTF8String ?: "its own", sh_pid(asker));
     return s;
 }
 - (id)createRemoteAlertHandleContextWithDefinition:(id)definition configurationContext:(id)context {
@@ -228,7 +232,7 @@ static NSString *sh_program(id definition) {
     @synchronized(self) {
         id asker = [self asker]; if (!asker) return @[];
         NSMutableArray *out = [NSMutableArray array]; NSString *program = sh_program(definition), *name = sh_send0(definition, @"configurationIdentifier");
-        for (FrostlineSheet *s in self.sheets) if ([s.bundle isEqual:program] && [s.configuration isEqual:name]) [out addObject:[self contextOf:s]];
+        for (FrostlineSheet *s in self.sheets) if ([s.bundle isEqual:program] && (s.configuration == name || [s.configuration isEqual:name])) [out addObject:[self contextOf:s]];
         if (!out.count && [allowed respondsToSelector:@selector(boolValue)] && [allowed boolValue]) {
             FrostlineSheet *s = [self makeFor:definition configuration:context asker:asker]; if (s) [out addObject:[self contextOf:s]]; }
         return out;
@@ -291,7 +295,7 @@ static void sh_grant(id to, id from) {
         if (!fl_screen_is_pad() && sh_can(settings, facing)) ((void (*)(id, SEL, long))objc_msgSend)(settings, facing, 1);
         ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, NSSelectorFromString(@"setForeground:"), YES);
         ((void (*)(id, SEL, BOOL))objc_msgSend)(settings, NSSelectorFromString(@"setOccluded:"), NO);
-        sh_set(settings, @"setConfigurationIdentifier:", s.configuration);
+        if (s.configuration) sh_set(settings, @"setConfigurationIdentifier:", s.configuration);
         if (s.configurationContext) sh_set(client, @"setInitialRemoteAlertConfigurationContext:", s.configurationContext);
         if (s.activationContext) sh_set(client, @"setInitialRemoteAlertActivationContext:", s.activationContext);
         sh_set(parameters, @"setSettings:", settings); sh_set(parameters, @"setClientSettings:", client);
@@ -432,9 +436,11 @@ static BOOL sh_start(void) {
         FrostlineSheetHost *h = [FrostlineSheetHost new]; h.queue = q; sh_host = h; });
     return sh_host != nil;
 }
-/* listener.m hands over the two kinds of connections it accepted for a running sheet program; 0: configured, the caller activates it */
+/* listener.m hands over the two kinds of connections it accepted for a running sheet program, and the first kind for a daemon that asks for
+ * one; 0: configured, the caller activates it */
 __attribute__((visibility("default"))) int cv_system_sheet_accept(void *opaque, long pid, int workspace) {
-    if (!linux_display_job_is_sheet || !linux_display_job_is_sheet(pid)) return ENOTSUP;
+    BOOL asks = !workspace && linux_display_job_asks_for_sheets && linux_display_job_asks_for_sheets(pid);
+    if (!asks && (!linux_display_job_is_sheet || !linux_display_job_is_sheet(pid))) return ENOTSUP;
     if (!sh_start()) return EPROTO;
     id connection = (__bridge id)opaque; FrostlineSheetHost *h = sh_host; int e;
     if (workspace) {

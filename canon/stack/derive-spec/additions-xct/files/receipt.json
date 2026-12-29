@@ -4759,17 +4759,17 @@
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.3 P51 (lab 3 verdict16 securityd_init_guard.m 6c2126a2, byte-identical build 95658f3a): securityd-only bounded asynchronous SQLite BUSY KCSharing engine-init retry; local SecItem unchanged",
+   "origin": "Frostline canon4.3 P51 (lab 3 verdict16 securityd_init_guard.m 6c2126a2, byte-identical build b761b3a4): securityd-only bounded asynchronous SQLite BUSY KCSharing engine-init retry; local SecItem unchanged",
    "relative": "usr/lib/libFrostlineSecuritydInitGuard.dylib",
-   "sha256": "95658f3a3c7f1e9c2f4dad6a5b9bc0711249964f39fcf7767b9e6ee741543b97",
-   "size": 60904
+   "sha256": "b761b3a4d3420ac1b4c29baebf1754c06abfc8a3cc0ba9f3116ca5ecc5fdcc91",
+   "size": 60840
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build 9d3be201): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
+   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build 0b217ca4): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
    "relative": "usr/lib/libFrostlineTLS19.dylib",
-   "sha256": "9d3be20124e26755f9fd11211c2c93575b3006c74088348ec73b47f5929d5a9f",
-   "size": 71672
+   "sha256": "0b217ca4b27dd605a50cead7fbd20357725973da098bf28be74d11019c4e6106",
+   "size": 55160
   },
   {
    "origin": "core-sbx2 re-export stub: /usr/lib/libnetwork.dylib re-exports nw_protocol_* from Network.framework/Network (genuine 23F77 tree lacks this file; ld -dylib -install_name /usr/lib/libnetwork.dylib -reexport_framework Network)",

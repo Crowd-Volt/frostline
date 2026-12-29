@@ -54,11 +54,11 @@ static inline int fl_entry_movable(uint32_t word) {
 /* Calls of the function at SITE go to TO; *REAL runs the function as it was, and is set before the branch can be seen. NULL when all is
  * well, else what to say: off, and nothing was changed, or on with a page that stayed writable. */
 static inline const char *fl_entry_detour(void *function, void *to, void **real) {
-    uint32_t *site = function;
+    uint32_t *site = (uint32_t *)function;
     for (int i = 0; i < 4; i++)
         if (!site || !fl_entry_movable(site[i])) return "off: the function has another entry";
     size_t page = (size_t)getpagesize();
-    uint32_t *tramp = mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    uint32_t *tramp = (uint32_t *)mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (tramp == MAP_FAILED) return "off: no trampoline";
     memcpy(tramp, site, 16);
     fl_entry_write(tramp + 4, (uint64_t)(site + 4));

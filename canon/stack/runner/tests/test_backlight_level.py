@@ -14,9 +14,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_macho import LOADER_H   # noqa: E402
 
 RUNTIME = Path(__file__).resolve().parents[4] / 'runtime'
 MARK = RUNTIME / 'linux-uikit-mark/uikit_mark.c'
@@ -93,10 +97,11 @@ int main(void) {
 '''
 
 
+FLUSH = 'static void sys_icache_invalidate(void *at, unsigned long size) { (void)at; (void)size; }\n'
 DYLD = '#include <stdint.h>\nstruct mach_header;\nvoid _dyld_register_func_for_add_image(void (*)(const struct mach_header *, intptr_t));\n'
 DISPATCH = '#define dispatch_get_main_queue() 0\nvoid dispatch_async_f(int queue, void *context, void (*work)(void *));\n'
 IMAGE_NAME = 'static const char *fl_image_install_name(const struct mach_header *mh) { (void)mh; return 0; }\n'
-GETSECT = '#include <stdint.h>\nstruct mach_header_64 { int magic; };\nstatic uint8_t *getsectiondata(const struct mach_header_64 *mh, const char *seg, const char *sect, ' \
+GETSECT = '#include <stdint.h>\n#include <mach-o/loader.h>\nstatic uint8_t *getsectiondata(const struct mach_header_64 *mh, const char *seg, const char *sect, ' \
           'unsigned long *size) { (void)mh; (void)seg; (void)sect; (void)size; return 0; }\n'
 # runs the library's constructor as the process NAME and says what it started
 AS_A_PROCESS = r"""
@@ -196,7 +201,11 @@ class SystemProcesses(unittest.TestCase):
             (d / 'linux-uikit-mark/system_power.h').write_text('static void frostline_power_init(void) {}\n')
             (d / 'linux-uikit-mark/names_of_nobody.h').write_text('static void frostline_names_init(void) {}\n')
             (d / 'linux-uikit-mark/service_pauses.h').write_text('static void frostline_service_pauses_init(void) {}\n')
-            for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'mach-o/getsect.h': GETSECT, 'mach-o/loader.h': '', 'dispatch/dispatch.h': DISPATCH,
+            (d / 'linux-uikit-mark/first_extensions.h').write_text('static void frostline_first_extensions_init(void) {}\n')
+            (d / 'linux-ui-observer').mkdir()
+            for header in ('shared_slots.h', 'stub_slot.h', 'entry_patch.h'):
+                shutil.copy(RUNTIME / 'linux-ui-observer' / header, d / 'linux-ui-observer')
+            for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'mach-o/getsect.h': GETSECT, 'mach-o/loader.h': LOADER_H, 'libkern/OSCacheControl.h': FLUSH, 'dispatch/dispatch.h': DISPATCH,
                                'linux-ui-observer/fl_image_name.h': IMAGE_NAME, 'run.c': AS_A_PROCESS}.items():
                 (d / path).parent.mkdir(exist_ok=True)
                 (d / path).write_text(text)

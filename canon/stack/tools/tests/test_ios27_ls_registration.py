@@ -60,7 +60,33 @@ class RegistrationFallback(unittest.TestCase):
             self.src,
         )
         assert call is not None
-        self.assertEqual(call.group(1), "@[d]")
+        self.assertEqual(call.group(1), "installs")
+
+    def test_modern_call_gets_the_app_first_and_a_record_for_each_extension(
+        self,
+    ) -> None:
+        """iOS 27 reads no nested list: without a record of its own an extension is not known, and never starts"""
+        block = self.src[
+            self.src.index("NSMutableArray *installs") : self.src.index("id promise = ")
+        ]
+        self.assertTrue(
+            block.startswith(
+                "NSMutableArray *installs = [NSMutableArray arrayWithObject:d];"
+            )
+        )
+        self.assertRegex(
+            block,
+            r"for \(NSString \*xid in plugins\) \{\s*NSMutableDictionary \*x = \[plugins\[xid\] mutableCopy\];\s*"
+            r'x\[@"ApplicationType"\] = @"PluginKitPlugin";\s*\[installs addObject:x\];',
+        )
+
+    def test_the_legacy_call_gets_what_it_always_got(self) -> None:
+        """iOS 26 registers with the first call: the app's dictionary with the nested list, no array"""
+        self.assertIn('if (plugins.count) d[@"_LSBundlePlugins"] = plugins;', self.src)
+        self.assertLess(
+            self.src.index("ok = [ws registerApplicationDictionary:d];"),
+            self.src.index("NSMutableArray *installs"),
+        )
 
 
 if __name__ == "__main__":

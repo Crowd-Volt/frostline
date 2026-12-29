@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <malloc/malloc.h>
+#include "../linux-ui-observer/shared_slots.h"
 #include "wkb_webgl.h"   /* helper roles (wkb_helpers) and the WebGL receipt (run.py --webgl) */
 
 extern char **environ;
@@ -77,7 +78,8 @@ static int32_t wkb_main_index(void) {
 
 /* GOT rebinding (dyld_sim here does not apply this image's __interpose tuples to other images' binds: MEASURED
  * l4-wk6). Every pointer slot in __got/__auth_got/__la_symbol_ptr/__nl_symbol_ptr of the matching images that holds
- * the resolved address of `old` is rewritten to `replacement`. suffix NULL = the main executable only. */
+ * the resolved address of `old` is rewritten to `replacement`. suffix NULL = the main executable only. Where the library has no table
+ * of its own (iOS 27) its stubs are aimed at an entry of ours (shared_slots.h). */
 static int wkb_rebind(const char *suffix, const void *old, const void *replacement) {
     int changed = 0;
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
@@ -85,6 +87,7 @@ static int wkb_rebind(const char *suffix, const void *old, const void *replaceme
         if (suffix ? (!name || strlen(name) < strlen(suffix) || strcmp(name + strlen(name) - strlen(suffix), suffix)) : (int32_t)i != wkb_main_index()) continue;
         const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        changed += fl_stubs_rebind(_dyld_get_image_header(i), slide, old, replacement);
         const struct load_command *lc = (const void *)(mh + 1);
         for (uint32_t c = 0; c < mh->ncmds; c++, lc = (const void *)((const char *)lc + lc->cmdsize)) {
             if (lc->cmd != LC_SEGMENT_64) continue;

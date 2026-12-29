@@ -27,6 +27,7 @@ launch_spec.loader.exec_module(launch)
 
 GLYPHS = "CoreServices/CoreGlyphs.bundle"
 VOICES = "PrivateFrameworks/TextToSpeechMauiSupport.framework"
+LOGO = "PrivateFrameworks/AuthKitUI.framework"
 SPEECH = "Library/Preferences/com.apple.SpeakSelection.plist"
 
 
@@ -69,9 +70,70 @@ class MacSideBundles(unittest.TestCase):
         self.assertEqual(runner.link_mac_side_bundles(self.prefix, (VOICES,)), [])
         self.assertFalse(mine.is_symlink())
 
-    def test_the_list_has_the_button_and_the_voices(self) -> None:
+    def test_the_list_has_the_buttons_and_the_voices(self) -> None:
         self.assertIn(GLYPHS, runner.MAC_SIDE_BUNDLES)
         self.assertIn(VOICES, runner.MAC_SIDE_BUNDLES)
+
+    def test_the_logo_is_for_ios_27_and_ios_26_5_keeps_the_button_it_has(self) -> None:
+        self.assertNotIn(LOGO, runner.MAC_SIDE_BUNDLES)
+        self.assertEqual(runner.MAC_SIDE_BUNDLES_27, (*runner.MAC_SIDE_BUNDLES, LOGO))
+        source = (ROOT / "runtime/app-runner/run.py").read_text()
+        self.assertEqual(
+            source.count(
+                "link_mac_side_bundles(prefix, MAC_SIDE_BUNDLES if own_row is None else MAC_SIDE_BUNDLES_27)"
+            ),
+            1,
+        )
+
+
+class MovedFrameworks(unittest.TestCase):
+    """The private name of a framework that Apple made public. An iOS with a library cache of its own knows only the public one, so the
+    old name has to lead there as it does on a Mac: Foundation opens FileProvider by it when an app takes a picked photo."""
+
+    def setUp(self) -> None:
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.prefix, self.runtime = Path(held.name) / "p", Path(held.name) / "RuntimeRoot"
+        library = self.runtime / "System/Library"
+        (library / "PrivateFrameworks").mkdir(parents=True)
+        for name in ("FileProvider", "LinkPresentation"):
+            (library / f"Frameworks/{name}.framework").mkdir(parents=True)
+            (library / f"PrivateFrameworks/{name}.framework").symlink_to(
+                f"../Frameworks/{name}.framework"
+            )
+        (library / "PrivateFrameworks/FinanceKitUI.framework").mkdir()
+        (self.prefix / "System/Library/Frameworks").mkdir(parents=True)
+
+    def test_the_old_name_is_the_public_folder_and_no_other_place(self) -> None:
+        self.assertEqual(
+            runner.link_moved_frameworks(self.prefix, self.runtime),
+            ["FileProvider", "LinkPresentation"],
+        )
+        old = "System/Library/PrivateFrameworks/FileProvider.framework"
+        self.assertEqual(   # the loader appends the name to this and finds it in the cache
+            (self.prefix / old).resolve(),
+            (self.prefix / "System/Library/Frameworks/FileProvider.framework").resolve(),
+        )
+        self.assertEqual(
+            os.readlink(self.prefix / old / "Info.plist"),
+            f"/Volumes/SystemRoot{self.runtime}/System/Library/Frameworks/FileProvider.framework/Info.plist",
+        )
+
+    def test_what_is_there_already_stays(self) -> None:
+        mine = self.prefix / "System/Library/Frameworks/FileProvider.framework"
+        mine.mkdir()
+        self.assertEqual(
+            runner.link_moved_frameworks(self.prefix, self.runtime),
+            ["LinkPresentation"],
+        )
+        self.assertEqual(list(mine.iterdir()), [])
+
+    def test_only_an_ios_with_its_own_library_cache_gets_them(self) -> None:
+        source = (ROOT / "runtime/app-runner/run.py").read_text()
+        self.assertRegex(
+            source,
+            r"if own_row is not None:[^\n]*\n\s+record\['moved_frameworks'\] = link_moved_frameworks\(",
+        )
 
 
 class MapPictures(unittest.TestCase):

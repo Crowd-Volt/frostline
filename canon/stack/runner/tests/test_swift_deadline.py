@@ -1,6 +1,7 @@
 """Host tests for the Swift pauses (runtime/linux-ui-observer/swift_deadline.m): the conversion of a deadline, cut from the source as it is,
 and stub_slot.h, which aims a cached library's import stub at a slot of ours. The stubs are made here and read back by a decoder
 written on its own, not by the header's. On a phone only: how long a pause takes (runtime/linux-ui-observer/pauses)."""
+import ast
 import re
 import shutil
 import subprocess
@@ -40,6 +41,26 @@ int main(int c, char **v) {
     }
     return c < 4;
 }
+'''
+TRY = r'''
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+struct mach_header { int x; }; struct mach_header_64 { int x; };
+static uint32_t fl_numer = 1, fl_denom = 1; static atomic_int fl_done;
+static void fl_real_set_timer(void) {} static void fl_real_after_f(void) {} static void fl_set_timer(void) {} static void fl_after_f(void) {}
+static const char *table, *stubs; static int asked;   /* asked: bit 0 the timer's stubs, bit 1 the other's */
+static int which(const void *from, const void *to) {
+    int i = from == (void *)fl_real_after_f;
+    return to == (i ? (void *)fl_after_f : (void *)fl_set_timer) ? i : 9;   /* 9: the wrong function */
+}
+static int fl_rebind(const struct mach_header_64 *m, intptr_t s, void *from, void *to) { (void)m; (void)s; return table[which(from, to)] - '0'; }
+static int fl_stubs_rebind(const struct mach_header *m, intptr_t s, const void *from, const void *to) {
+    (void)m; (void)s; int i = which(from, to); asked |= 1 << i; return stubs[i] - '0';
+}
+'''
+TRY_MAIN = r'''
+int main(int c, char **v) { (void)c; struct mach_header m = {0}; table = v[1]; stubs = v[2]; fl_try(&m, 0, "x"); printf("%d\n", asked); return 0; }
 '''
 MONOTONIC, WALL = 1 << 63, 3 << 62
 STUB = 0x201592118
@@ -103,6 +124,17 @@ class SwiftDeadline(unittest.TestCase):
     def test_a_library_that_is_not_rebound_says_so(self):
         self.assertIn('NOT REBOUND', SOURCE)
 
+    def test_each_of_the_two_calls_is_led_here_by_the_librarys_table_or_else_by_its_stubs(self):
+        """iOS 26.5's library has a table of its own, iOS 27's only stubs, and an app's own copy may have one of the two calls in either"""
+        function = re.search(r'^static void fl_try\(.*?^}', SOURCE, re.S | re.M)[0]
+        (self.dir / 'try.c').write_text(TRY + function + TRY_MAIN)
+        subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', self.dir / 'try.c', '-o', self.dir / 'try'], check=True)
+        for table, stubs, said in (('11', '00', (0, False)), ('00', '11', (3, False)), ('10', '01', (2, False)), ('01', '10', (1, False)),
+                                   ('00', '10', (3, True)), ('00', '00', (3, True))):
+            with self.subTest(table=table, stubs=stubs):
+                done = subprocess.run([self.dir / 'try', table, stubs], capture_output=True, text=True, check=True)
+                self.assertEqual((int(done.stdout), 'NOT REBOUND' in done.stderr), said)
+
 
 class Services(unittest.TestCase):
     """A service of iOS has the same pauses as an app: it loads no library of an app's, so its own carries the mend and calls it."""
@@ -114,11 +146,42 @@ class Services(unittest.TestCase):
         self.assertIn('frostline_service_pauses_init();', mark.read_text().split('__attribute__((constructor))', 1)[1])
         self.assertRegex(part.read_text(), r'#define FL_SWIFT_DEADLINE_CALLED\n#include "../linux-ui-observer/swift_deadline.m"\n')
         launcher = (self.RUNTIME / 'arm-display/launcher.c').read_text()
-        said = launcher.index('denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")')
-        self.assertGreater(launcher.rindex('if(sp->service){', 0, said), launcher.rindex('denv_unset(&e,"XPC_SERVICE_NAME")', 0, said))
         self.assertEqual(launcher.count('FROSTLINE_SERVICE_PAUSES'), 1)
-        # nowhere else: the phone's own background jobs carry the library too, and nobody has looked at what a longer pause does to them
+        self.assertGreater(launcher.index('denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")'), launcher.index('static long daemon_spawn(int idx) {'))
         self.assertRegex(part.read_text(), r'static void frostline_service_pauses_init\(void\) \{\n    if \(!getenv\("FROSTLINE_SERVICE_PAUSES"\)\) return;\n')
+
+    def test_which_service_gets_them(self):
+        """One that an app's question brought, on every iOS; the phone's own (securityd) on iOS 27 only, where securityd asked for iCloud without a rest
+        and used a processor (MEASURED); an app under test never, it has a library of its own. The launcher's own lines, with a job and an environment."""
+        launcher = (self.RUNTIME / 'arm-display/launcher.c').read_text()
+        start = launcher.index('      { const char *every=denv_get(&e,"LINUX_DISPLAY_JOB_PAUSES");')
+        lines = launcher[start:launcher.index('goto env_fail;} }\n', start) + len('goto env_fail;} }\n')]
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('needs a C compiler')
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder, 't.c')
+            source.write_text(r"""
+#include <stdio.h>
+#include <string.h>
+struct denv { const char *every, *given; }; struct job { int service; };
+static const char *denv_get(struct denv *e, const char *k) { return strcmp(k, "LINUX_DISPLAY_JOB_PAUSES") ? 0 : e->every; }
+static void denv_unset(struct denv *e, const char *k) { if (!strcmp(k, "LINUX_DISPLAY_JOB_PAUSES")) e->every = 0; }
+static int denv_set(struct denv *e, const char *k, const char *v) { (void)k; e->given = v; return 0; }
+static int daemon_tag_is_top_app(const char *tag) { return !strncmp(tag, "app_", 4); }
+static void one(const char *every, int service, const char *tag) { struct denv e = {every, 0}; struct job j = {service}, *sp = &j;
+%s
+ printf("%%s%%s ", e.given ? e.given : "none", e.every ? "+left" : ""); return; env_fail: return; }
+int main(void) { one(0, 0, "securityd"); one(0, 1, "homed"); one("1", 0, "securityd"); one("1", 1, "homed"); one("1", 0, "app_t"); one("0", 0, "securityd"); return 0; }
+""" % lines)
+            subprocess.run([cc, '-w', '-o', source.with_suffix(''), source], check=True)
+            self.assertEqual(subprocess.run([source.with_suffix('')], capture_output=True, text=True, check=True).stdout.split(), ['none', '1', '1', '1', 'none', 'none'])
+        text = (self.RUNTIME / 'app-runner/run.py').read_text()
+        scope = {}
+        body = [n for n in ast.parse(text).body if getattr(n, 'name', None) == 'job_pauses']
+        exec(compile(ast.Module(body, []), 'run.py', 'exec'), scope)
+        self.assertEqual([scope['job_pauses'](own_cache) for own_cache in (True, False)], ['1', ''])
+        self.assertIn("            pauses = job_pauses(own_row is not None)\n            if pauses:\n                env['LINUX_DISPLAY_JOB_PAUSES'] = pauses\n", text)
 
     def test_that_copy_neither_starts_by_itself_nor_silences_an_extensions(self):
         """the library is in extensions too: with a mark of its own there the extension's copy would leave the work to one that nobody calls"""

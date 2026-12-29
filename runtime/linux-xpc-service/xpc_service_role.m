@@ -27,6 +27,8 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../linux-ui-observer/entry_patch.h"
+#include "../linux-ui-observer/shared_slots.h"
 
 extern xpc_connection_t fxs_xpc_connection_create_mach_service(const char *name, dispatch_queue_t q, uint64_t flags)
     __asm__("_xpc_connection_create_mach_service");
@@ -182,6 +184,28 @@ static struct fxs_target {
 };
 #define FXS_TARGETS (sizeof(fxs_targets) / sizeof(fxs_targets[0]))
 
+/* iOS 27 brings its libraries in Apple's own cache, where a library calls another one directly: there is no slot to rewrite, and an
+ * extension's xpc_main ended its process ("An XPC service cannot be launched directly", MEASURED on 24B8117: 0 slots). So there the
+ * function itself leads to ours, for every caller. iOS 26 keeps the slots, and nothing of it is written here. */
+static int fxs_calls_are_direct(void) {
+    static int direct = -1;
+    if (direct < 0) direct = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
+    return direct;
+}
+/* b, br, ret (with or without a signed address): the function may end here */
+static int fxs_may_end(uint32_t word) {
+    return (word & 0xfc000000u) == 0x14000000u || (word & 0xfebff000u) == 0xd61f0000u;
+}
+/* Every call of the function at SITE goes to TO; Apple's own is not needed again, so nothing of it is kept. NULL when all is well. */
+static const char *fxs_lead_entry(uint32_t *site, const void *to) {
+    for (int i = 0; i < 4; i++)   /* 16 bytes are written, and all of them must be this function's */
+        if (fxs_may_end(site[i])) return "off: the function is too short";
+    uintptr_t page = (uintptr_t)getpagesize(), at = (uintptr_t)site & ~(page - 1);
+    size_t size = (uintptr_t)site + 16 - at;
+    if (mprotect((void *)at, size, PROT_READ | PROT_WRITE | PROT_EXEC)) return "off: no page to write";
+    fl_entry_write(site, (uint64_t)to);
+    return mprotect((void *)at, size, PROT_READ | PROT_EXEC) ? "on, its code page stays writable" : NULL;
+}
 static int fxs_rebind_into(struct fxs_target *t, const struct mach_header *mh, intptr_t slide, const char *name, int first) {
     int main = t->main && fxs_image_is(mh, name, NULL), hit = main;
     for (int k = 0; !hit && t->images[k]; k++) hit = fxs_image_is(mh, name, t->images[k]);
@@ -231,9 +255,11 @@ static void fxs_image_added(const struct mach_header *mh, intptr_t slide) {
     for (size_t t = 0; t < FXS_TARGETS; t++) {
         struct fxs_target *x = &fxs_targets[t];
         if (x->old) fxs_rebind_into(x, mh, slide, name, 0);
-        else if ((x->old = dlsym(RTLD_DEFAULT, x->symbol)))
+        else if ((x->old = dlsym(RTLD_DEFAULT, x->symbol))) {
+            if (fxs_calls_are_direct()) FXS_LOG("%s leads to ours at its entry: %s", x->symbol, fxs_lead_entry((uint32_t *)x->old, x->replacement) ?: "on");
             for (uint32_t i = 0, count = _dyld_image_count(); i < count; i++)
                 fxs_rebind_into(x, _dyld_get_image_header(i), _dyld_get_image_vmaddr_slide(i), _dyld_get_image_name(i), 1);
+        }
     }
 }
 
@@ -308,6 +334,7 @@ static void fxs_uncaught(NSException *e) {
 #include <stdarg.h>
 #include <dirent.h>
 #include <sys/fsgetpath.h>
+#include "../linux-ui-observer/file_by_number.h"
 #include <sys/mount.h>
 #define FXS_FS_N 10
 static void *fxs_fs_old[FXS_FS_N], *fxs_fs_new[FXS_FS_N];
@@ -318,19 +345,6 @@ static CFUUIDRef (*fxs_real_fsuuid)(dev_t);
 static int (*fxs_real_getattrlist)(const char *, void *, void *, size_t, unsigned int), (*fxs_real_fgetattrlist)(int, void *, void *, size_t, unsigned int);
 static _Atomic unsigned long fxs_fs_docid, fxs_fs_volfs;
 static int (*fxs_real_open)(const char *, int, ...), (*fxs_real_openat)(int, const char *, int, ...);
-static int fxs_volfs_walk(const char *dir, dev_t dev, ino_t ino, int depth, unsigned *budget, char *out) {
-    DIR *d = opendir(dir); if (!d) return 0;
-    struct dirent *e; int found = 0;
-    while (!found && (e = readdir(d)) && *budget) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        (*budget)--;
-        char p[MAXPATHLEN]; if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p) continue;
-        struct stat st; if (lstat(p, &st)) continue;
-        if (st.st_ino == ino && st.st_dev == dev) { strlcpy(out, p, MAXPATHLEN); found = 1; break; }
-        if (S_ISDIR(st.st_mode) && depth > 0) found = fxs_volfs_walk(p, dev, ino, depth - 1, budget, out);
-    }
-    closedir(d); return found;
-}
 static int fxs_volfs(const char *path, char *out) {   /* "/.vol/<dev>/<id>" -> a path on that device with that inode */
     if (!path || strncmp(path, "/.vol/", 6)) return 0;
     char *end; long dev = strtol(path + 6, &end, 10); if (*end != '/') return 0;
@@ -338,7 +352,7 @@ static int fxs_volfs(const char *path, char *out) {   /* "/.vol/<dev>/<id>" -> a
     fsid_t fsid = {{(int32_t)dev, 0}};
     if (fsgetpath(out, MAXPATHLEN, &fsid, id) > 0) return 1;
     const char *home = getenv("HOME"); unsigned budget = 50000;
-    return home && fxs_volfs_walk(home, (dev_t)dev, (ino_t)id, 12, &budget, out);
+    return home && fl_file_by_number(home, (dev_t)dev, (ino_t)id, 12, &budget, out);
 }
 static int fxs_open(const char *p, int fl, ...) {
     int m = 0; if (fl & O_CREAT) { va_list ap; va_start(ap, fl); m = va_arg(ap, int); va_end(ap); }
@@ -453,6 +467,7 @@ static void fxs_fs_image_added(const struct mach_header *mh0, intptr_t slide) {
                 }
         }
     }
+    fl_shared_rebind(mh0, slide, fxs_fs_old, fxs_fs_new, FXS_FS_N);
 }
 static void fxs_fs_compat_init(void) {
     const char *fc = getenv("FROSTLINE_XPC_FS_COMPAT");

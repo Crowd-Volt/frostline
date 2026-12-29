@@ -1,11 +1,13 @@
 /* A service of iOS that has no business on the internet finds no server's name (launcher.c names_of_nobody, service_table.py ONLINE): DisplayHost gives it
  * DNSSD_UDS_PATH with a place where nobody answers. iOS's own name client looks at that variable only in a program that issetugid() says has changed its
  * user, which none here has, and goes to the phone's name service otherwise (READ in libsystem_dnssd of 26.5, MEASURED: Apple's servers were asked all the
- * same). So in such a service, and for that library alone, the question is answered with yes; everybody else in the program gets the true answer. */
+ * same). So in such a service, and for that library alone, the question is answered with yes; everybody else in the program gets the true answer. On iOS 27
+ * that library shares its table with all the others: there its own way to the function is turned (shared_slots.h). */
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <sys/mman.h>
+#include "../linux-ui-observer/shared_slots.h"
 
 #define FROSTLINE_NAMES_OF_NOBODY "/private/tmp/com.apple.dnssd.none"
 
@@ -35,7 +37,7 @@ static void frostline_names_init(void) {
     for (uint32_t i = 0; asked && !changed && i < _dyld_image_count(); i++) {
         const struct mach_header *image = _dyld_get_image_header(i);
         const char *name = fl_image_install_name(image);
-        if (name && !strcmp(name, "/usr/lib/system/libsystem_dnssd.dylib")) changed = frostline_names_in(image, asked);
+        if (name && !strcmp(name, "/usr/lib/system/libsystem_dnssd.dylib")) changed = frostline_names_in(image, asked) + (unsigned)fl_stubs_rebind(image, _dyld_get_image_vmaddr_slide(i), asked, (const void *)(uintptr_t)frostline_names_changed_user);
     }
     if (!changed) fprintf(stderr, "frostline-names-of-nobody: this runtime's name client is not the one it knows; the service may find a server's name\n");
 }

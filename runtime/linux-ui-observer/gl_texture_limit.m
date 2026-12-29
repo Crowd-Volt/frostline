@@ -15,6 +15,7 @@
 #import <unistd.h>
 #import "fl_image_name.h"
 #import "indirect_names.h"
+#include "shared_slots.h"
 
 /*
  * lab 3 v59 (L3-0327): OpenGL ES textures above the renderer's size limit are stored at a reduced resolution instead of
@@ -219,6 +220,9 @@ static int may_hold_gl(const struct mach_header_64 *mh) {
 }
 
 static void image_added(const struct mach_header *mh0, intptr_t slide) {
+    void *const shared[] = {(void *)real_teximage, (void *)real_subimage, (void *)real_delete};   // iOS 27: one table for all of its libraries
+    void *const ours[] = {(void *)fl_glTexImage2D, (void *)fl_glTexSubImage2D, (void *)fl_glDeleteTextures};
+    atomic_fetch_add(&g_rebound, fl_shared_rebind(mh0, slide, shared, ours, 3));
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     struct fl_names names;
     if (!may_hold_gl(mh) || !fl_names_of(mh, slide, &names)) return;

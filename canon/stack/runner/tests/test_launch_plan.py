@@ -264,11 +264,17 @@ class ARuntimeThatBringsItsOwnCache(unittest.TestCase):
         gone, come = [r for r in a if r not in b], [r for r in b if r not in a]
         own = ['--runtime-base-layer', '--runtime-base-layer-receipt', '--runtime-additions', '--runtime-additions-receipt', '--font-input',
                '--font-receipt']
+        jobs = [r for r in come if r[0] == '--launchd-demand-job']   # from iOS 27 on another service asks whether an app may notify
+        self.assertEqual([r[1:] for r in jobs], [('com.apple.usernotificationsd',)])
+        sheets = [r for r in come if r[0] == '--system-sheet']       # and the question for the contacts has a second page, an app of iOS's
+        self.assertEqual([r[1:] for r in sheets], [('/Applications/LimitedAccessPromptView.app',)])
+        jobs += sheets
+        come = [r for r in come if r not in jobs]
         self.assertEqual([r[0] for r in come], own)
         self.assertEqual(sorted(r[0] for r in gone), sorted(own + [
             '--runtime-composition', '--runtime-receipt', '--dyld-cache-root', '--dyld-cache-tools', '--glyph-input', '--glyph-receipt',
             '--extra-font-input', '--extra-font-receipt', '--icu-input', '--icu-receipt', '--textinputui-input', '--textinputui-receipt']))
-        self.assertEqual([r[0] for r in a if r not in gone], [r[0] for r in b if r not in come])   # the rest in the same order
+        self.assertEqual([r[0] for r in a if r not in gone], [r[0] for r in b if r not in come and r not in jobs])   # the rest in the same order
         values = dict(r for r in come if len(r) == 2)
         folder = 'STATE/derived/runtimes/%s/' % F.FAKE_SETUP_KEY
         self.assertEqual(values['--runtime-base-layer'], 'STATE/cache/runtimes/%s.simruntime/Contents/Resources' % F.FAKE_SETUP_KEY)

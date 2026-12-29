@@ -7,7 +7,8 @@
 // Included by uikit_mark.c: its dylib is already in every job DisplayHost starts. This part does something only in a job that gets
 // FROSTLINE_JOB_IDLE_END=<seconds> (launcher.c daemon_spawn; run.py takes the jobs from their own launch lists):
 // - transactions are turned on, as launchd turns them on for such a job (xpc_transactions_enable);
-// - what libxpc tells the kernel (proc_set_dirty, which Darling's does not keep) is heard here instead: the pointer in libxpc's own table;
+// - what libxpc tells the kernel (proc_set_dirty, which Darling's does not keep) is heard here instead: the pointer in libxpc's own table, on
+//   iOS 27 the one entry of the table all libraries share (shared_slots.h; nobody but libxpc calls it);
 // - a service that has had nothing to do for that long writes its preferences and calls xpc_transaction_try_exit_clean, which ends the
 //   program when the count is still 0, under libxpc's own lock, and does nothing otherwise.
 // One thread, asleep while there is something to do; it wakes at most once in that time. A runtime whose libxpc lacks one of these keeps its
@@ -24,6 +25,7 @@
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
+#include "../linux-ui-observer/shared_slots.h"
 #include "idle_clock.h"
 
 static struct {
@@ -83,7 +85,6 @@ static void *fl_idle_main(void *unused) {
 }
 
 static void fl_idle_image(const struct mach_header *mh, intptr_t slide) {
-    (void)slide;
     const char *name = fl_idle.rebound ? NULL : fl_image_install_name(mh);
     if (!name || strcmp(name, "/usr/lib/system/libxpc.dylib")) return;
     static const char *const segments[] = {"__DATA_CONST", "__DATA", "__AUTH_CONST"}, *const sections[] = {"__got", "__auth_got", "__la_symbol_ptr"};
@@ -99,6 +100,8 @@ static void fl_idle_image(const struct mach_header *mh, intptr_t slide) {
                 fl_idle.rebound++;
             }
         }
+    void *const from[] = {(void *)(uintptr_t)fl_idle.set_dirty}, *const to[] = {(void *)(uintptr_t)fl_idle_set_dirty};
+    if (!fl_idle.rebound) fl_idle.rebound += (unsigned)fl_shared_rebind(mh, slide, from, to, 1);
 }
 
 static void frostline_job_idle_end_init(void) {
