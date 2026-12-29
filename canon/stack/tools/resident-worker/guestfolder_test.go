@@ -294,7 +294,7 @@ func TestParkedMonitorReadsTheFrameFilesBeneathFrames(t *testing.T) {
 	present := make([]byte, 24)
 	binary.LittleEndian.PutUint32(present[0:4], monPresentMagic)
 	binary.LittleEndian.PutUint32(present[4:8], 1)
-	frame := bytes.Repeat([]byte{7}, monFrameBytes)
+	frame := bytes.Repeat([]byte{7}, 402*874*4)
 	cases := []struct {
 		name   string
 		plant  func(t *testing.T, frames string)
@@ -335,7 +335,7 @@ func TestParkedMonitorReadsTheFrameFilesBeneathFrames(t *testing.T) {
 			must2605(t, err)
 			defer func() { _ = log.Close() }()
 			m := &monitorPark{logFd: int(log.Fd()), presentFd: -1, buf: make([]byte, 256<<10),
-				st: monState{Prefix: prefix, T0: wall(), UniqueFrames: map[string]monFrame{}}}
+				st: monState{Prefix: prefix, T0: wall(), UniqueFrames: map[string]monFrame{}, FrameSize: [2]int64{402, 874}}}
 			defer m.closePresent()
 			if !within(3*time.Second, func() { m.framePass(1, false) }) {
 				t.Fatal("the parked monitor waited on a frame file")

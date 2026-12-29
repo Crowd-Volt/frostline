@@ -33,7 +33,7 @@ const (
 	monScanS, monIdleScanS, monFullFrameS, monPresentFallbackS = 1.0, 5.0, 1.0, 2.0
 	monCPUIdleS, monCPUFastS, monActiveS, monIdleSleepS        = 5.0, 60.0, 5.0, 1.0
 	monFastWaitS, monUnarmedS, monYoungS, monFullRescanS       = 0.08, 0.25, 3.0, 60.0
-	monFrameBytes, monBodyOffset                               = 402 * 874 * 4, 64 * 402 * 4
+	monBodyRows                                                = 64   // the status bar draws above them
 	monIgnoreDecided                                           = -1.0 // scanner.ignore[pid] is True in monitor.py
 	monPresentMagic                                            = 0x52504c46
 )
@@ -124,6 +124,7 @@ type monState struct {
 	LastChange    float64             `json:"last_change"`
 	FrameKey      *string             `json:"frame_key"` // hex of the present record's 16 bytes
 	RgbaSig       []int64             `json:"rgba_sig"`  // ino, mtime_ns, size
+	FrameSize     [2]int64            `json:"frame_size"`
 	Reason        string              `json:"reason"`
 }
 
@@ -143,8 +144,6 @@ type monitorPark struct {
 	clk         float64
 	btime       float64
 	busyAt      float64 // the last change that was not alone (monLoneS)
-	known       map[string]string
-	knownBody   map[string]string
 	markers     []monMarker
 	msRx        *regexp.Regexp
 	// decoded state
@@ -156,6 +155,7 @@ type monitorPark struct {
 	countPending []byte
 	presentFd    int
 	presentIno   uint64
+	presentSize  [2]int64
 	watch        *pathWatch
 	sigR, sigW   int
 	buf          []byte
@@ -232,7 +232,7 @@ func safeNewMonitor(rec map[string]any, raw []byte, resume []string) (m *monitor
 	m = &monitorPark{st: whole.State, resume: resume, keepFds: rInts(rec, "keep_fds"), logFd: rInt(rec, "log_fd"),
 		stderrFd: rInt(rec, "stderr_fd"), sigtermBack: rBool(rec, "sigterm_back"), loopMinS: rNum(rec, "loop_min_s"),
 		clk: rNum(rec, "clk"), btime: rNum(rec, "btime"), presentFd: -1, sigR: -1, sigW: -1,
-		known: map[string]string{}, knownBody: map[string]string{}, live: map[int]bool{}}
+		live: map[int]bool{}}
 	st := &m.st
 	if m.logFd <= 2 || m.stderrFd <= 2 || m.clk <= 0 || st.UIFirst == nil || st.EvalAt == nil || st.Prefix == "" ||
 		st.Out == "" || st.Bound <= 0 {
@@ -243,12 +243,6 @@ func safeNewMonitor(rec map[string]any, raw []byte, resume []string) (m *monitor
 		if syscall.Fstat(f, &s) != nil || s.Mode&syscall.S_IFMT != syscall.S_IFREG {
 			return nil, fmt.Errorf("fd %d is not a regular file", f)
 		}
-	}
-	for k, v := range rMap(rec, "known") {
-		m.known[k], _ = v.(string)
-	}
-	for k, v := range rMap(rec, "known_body") {
-		m.knownBody[k], _ = v.(string)
 	}
 	// A record of the wrong shape panics here, and safeNewMonitor's recover makes that its error.
 	for _, x := range rec["markers"].([]any) { //nolint:forcetypeassert // safeNewMonitor recovers a wrong-shaped record
@@ -455,17 +449,17 @@ func (m *monitorPark) readStat(pid int) *monProc {
 		Start: m.btime + float64(start)/m.clk, Cmdline: cmdline}
 }
 
-var unitRx = regexp.MustCompile(`"unit": "([^"]+)"`)
-
-func launchUnits(out string) []string {
+// launchUnits: own, the unit the supervisor named (FROSTLINE_LAUNCH_UNIT), and the observer units launch.stdout names. The device
+// can write that file, so it never says which unit is the launch's own.
+func launchUnits(out, own string) []string {
 	raw, err := readGuestFile(out+"/launch.stdout", launchStdoutMax)
 	if err != nil {
 		return nil
 	}
 	text := strings.ToValidUTF8(string(raw), "\uFFFD")
 	set := map[string]bool{}
-	for _, x := range unitRx.FindAllStringSubmatch(text, -1) {
-		set[x[1]] = true
+	if own != "" {
+		set[own] = true
 	}
 	for _, line := range pySplitlines(text) {
 		f := strings.Fields(line)
@@ -521,7 +515,7 @@ func (m *monitorPark) scan() []*monProc {
 	}
 	if len(m.st.Units) == 0 && now-m.st.TUnits > 0.5 {
 		m.st.TUnits = now
-		m.st.Units = launchUnits(m.st.Out)
+		m.st.Units = launchUnits(m.st.Out, os.Getenv("FROSTLINE_LAUNCH_UNIT"))
 	}
 	d, err := os.Open("/proc")
 	if err != nil {
@@ -605,7 +599,8 @@ func (m *monitorPark) framesDir() int {
 	return fd
 }
 
-// presentKey: the 16 bytes after the present record's magic and version, hex, or nil.
+// presentKey: the 16 bytes after the present record's magic and version, hex, or nil. It notes the screen's size, which the
+// record says after them.
 func (m *monitorPark) presentKey(dfd int) *string {
 	var s syscall.Stat_t
 	if dfd < 0 || statBeneath(dfd, monPresentName, &s) != nil {
@@ -625,7 +620,7 @@ func (m *monitorPark) presentKey(dfd int) *string {
 		}
 		m.presentFd, m.presentIno = fd, fs.Ino
 	}
-	b := make([]byte, 24)
+	b := make([]byte, 56)
 	n, err := syscall.Pread(m.presentFd, b, 0)
 	if err != nil {
 		m.closePresent()
@@ -635,6 +630,9 @@ func (m *monitorPark) presentKey(dfd int) *string {
 	le := func(x []byte) uint32 { return uint32(x[0]) | uint32(x[1])<<8 | uint32(x[2])<<16 | uint32(x[3])<<24 }
 	if len(b) < 24 || le(b[0:4]) != monPresentMagic || le(b[4:8]) != 1 {
 		return nil
+	}
+	if len(b) == 56 {
+		m.presentSize = [2]int64{int64(le(b[48:52])), int64(le(b[52:56]))}
 	}
 	h := hex.EncodeToString(b[8:24])
 	return &h
@@ -667,19 +665,35 @@ func sameKey(a, b *string) bool {
 	return *a == *b
 }
 
-// hashFrame reads the whole display.rgba as monitor.py's read_bytes() does and returns (sha256 of all, sha256 of rows
-// >= 64, ok). ok is false when the file is missing, refused or not exactly one 402x874 frame (no more than one frame and a
-// chunk is read).
-func (m *monitorPark) hashFrame(dfd int) (string, string, bool) {
+// frameSized: display.rgba of SIZE bytes is one frame of the screen as it was, or as the present record says it is now (a phone
+// that folds).
+func (m *monitorPark) frameSized(size int64) bool {
+	for _, s := range [][2]int64{m.st.FrameSize, m.presentSize} {
+		w, h := s[0], s[1]
+		if w >= 200 && w <= 2000 && h >= 200 && h <= 3000 && w*h*4 == size { // the sizes frostline_devices accepts
+			m.st.FrameSize = s
+			return true
+		}
+	}
+	return false
+}
+
+// hashFrame reads the whole display.rgba and returns (sha256, nothing is drawn below the status bar, ok). ok is false when the
+// file is missing, refused or not exactly one frame (no more than one frame and a chunk is read).
+func (m *monitorPark) hashFrame(dfd int) (string, bool, bool) {
 	if dfd < 0 {
-		return "", "", false
+		return "", false, false
 	}
 	fd, err := openRegularAt(dfd, monRgbaName, syscall.O_RDONLY)
 	if err != nil {
-		return "", "", false
+		return "", false, false
 	}
 	defer func() { _ = syscall.Close(fd) }()
-	all, body := sha256.New(), sha256.New()
+	var s syscall.Stat_t
+	if syscall.Fstat(fd, &s) != nil || !m.frameSized(s.Size) {
+		return "", false, false
+	}
+	bodyAt, all, blank := monBodyRows*m.st.FrameSize[0]*4, sha256.New(), true
 	var off int64
 	for {
 		n, err := syscall.Read(fd, m.buf)
@@ -687,39 +701,22 @@ func (m *monitorPark) hashFrame(dfd int) (string, string, bool) {
 			continue
 		}
 		if err != nil {
-			return "", "", false
+			return "", false, false
 		}
 		if n <= 0 {
 			break
 		}
 		chunk := m.buf[:n]
 		all.Write(chunk)
-		if end := off + int64(n); end > monBodyOffset {
-			start := int64(0)
-			if off < monBodyOffset {
-				start = monBodyOffset - off
-			}
-			body.Write(chunk[start:])
+		if blank && off+int64(n) > bodyAt {
+			blank = len(bytes.TrimLeft(chunk[max(0, bodyAt-off):], "\x00")) == 0
 		}
 		off += int64(n)
-		if off > monFrameBytes {
-			return "", "", false
+		if off > s.Size {
+			return "", false, false
 		}
 	}
-	if off != monFrameBytes {
-		return "", "", false
-	}
-	return hex.EncodeToString(all.Sum(nil)), hex.EncodeToString(body.Sum(nil)), true
-}
-
-func (m *monitorPark) knownName(digest, bodyDigest string) *string {
-	if n, ok := m.known[digest]; ok && n != "" {
-		return &n
-	}
-	if n, ok := m.knownBody[bodyDigest]; ok && n != "" {
-		return &n
-	}
-	return nil
+	return hex.EncodeToString(all.Sum(nil)), blank, off == s.Size
 }
 
 // --- stderr --------------------------------------------------------------------------------------------------------------
@@ -916,8 +913,8 @@ func (m *monitorPark) framePass(now float64, releasing bool) {
 	if key == nil || !sameKey(key, st.FrameKey) || !sameSig(curSig, st.RgbaSig) || releasing ||
 		now-st.LastFullFrame >= fallback {
 		st.FrameKey, st.RgbaSig, st.LastFullFrame = key, curSig, now
-		if digest, body, ok := m.hashFrame(dfd); ok {
-			m.frame(digest, body, now)
+		if digest, blank, ok := m.hashFrame(dfd); ok {
+			m.frame(digest, blank, now)
 		}
 	}
 }
@@ -936,7 +933,7 @@ func lexists2(p string) bool { // Path.exists(): follows links
 	return syscall.Stat(p, &s) == nil
 }
 
-func (m *monitorPark) frame(digest, body string, now float64) {
+func (m *monitorPark) frame(digest string, blank bool, now float64) {
 	st := &m.st
 	if st.FrameLast != nil && *st.FrameLast == digest {
 		return
@@ -944,12 +941,16 @@ func (m *monitorPark) frame(digest, body string, now float64) {
 	d := digest
 	st.FrameLast = &d
 	m.changed(now)
-	known := m.knownName(digest, body)
+	var known *string
+	if blank {
+		name := "blank"
+		known = &name
+	}
 	if _, ok := st.UniqueFrames[digest]; !ok && len(st.UniqueFrames) < 200 {
 		idx := len(st.UniqueFrames)
 		st.UniqueFrames[digest] = monFrame{Index: idx, T: pyRound(wall()-st.T0, 3), Known: known}
 		m.emit(kv{"event", "frame"}, kv{"index", idx}, kv{"sha256", digest}, kv{"known", known},
-			kv{"bytes", monFrameBytes}, kv{"after_eval", st.EvalAt != nil})
+			kv{"bytes", st.FrameSize[0] * st.FrameSize[1] * 4}, kv{"after_eval", st.EvalAt != nil})
 	} else {
 		m.emit(kv{"event", "frame-repeat"}, kv{"sha256", digest}, kv{"known", known})
 	}
