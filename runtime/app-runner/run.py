@@ -11010,7 +11010,7 @@ def main(config=DEFAULT_CONFIG):
                 record['launchd_job_users']['volume_apfs'] = vol_apfs
             if job_sockets and os.environ.get('FROSTLINE_JOB_SOCKETS', '1') != '0':   # lab 2 C104 (FROSTLINE_JOB_SOCKETS=0: off)
                 env['LINUX_DISPLAY_JOB_SOCKETS'] = ','.join(job_sockets)
-                record['launchd_job_sockets'] = {'sockets': job_sockets, 'path': '/private/tmp/com.apple.launchd.fl/<name>',
+                record['launchd_job_sockets'] = {'sockets': job_sockets, 'path': '/private/tmp/launchd/<name>',
                                                  'rule': 'Unix Sockets of a hosted job: created on its first launch_activate_socket'}
             app_jobs = [record['launchd_jobs'][j]['tag'] for j in args.app_service_job if j in record.get('launchd_jobs', {})]
             if app_jobs:   # started by an app's question alone (launcher.c linux_display_job_start_wanted)

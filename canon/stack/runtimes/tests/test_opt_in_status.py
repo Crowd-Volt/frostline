@@ -217,6 +217,23 @@ class SetupOptIn(unittest.TestCase):
                 (state / 'machine.json').write_text(json.dumps(m))
                 self.assertFalse(S.derive_stale(F.FAKE_SETUP_KEY))
 
+    def test_an_xcode_given_later_reaches_the_ios_beside_the_default(self):
+        """a person sets the second iOS up first and gives their Xcode afterwards, with the same kit: the default alone had its files, and
+        `frostline setup --runtime` said that the second one was set up already"""
+        with tempfile.TemporaryDirectory() as t:
+            home, state = Path(t) / 'home', Path(t) / 'state'
+            (home / 'stack').mkdir(parents=True)
+            state.mkdir()
+            (home / 'stack/KIT-FILES.json').write_text(json.dumps({'content_sha256': 'kit'}))
+            for given, had, stale in ((None, None, False), ('one', None, True), ('one', 'one', False), ('two', 'one', True), (None, 'one', True)):
+                m = {'kit_recipe_sha256': 'kit', 'derived': {'additions-xct': {'receipt_sha256': given}} if given else {},
+                     'runtimes': {F.FAKE_SETUP_KEY: {'kit_recipe_sha256': 'kit', 'xctest_from': had}}}
+                (state / 'machine.json').write_text(json.dumps(m))
+                with (self.subTest(given=given, had=had), mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(home), 'FROSTLINE_STATE': str(state)}),
+                      mock.patch('frostline_derive.xctest_given', return_value=True)):
+                    self.assertFalse(S.derive_stale())
+                    self.assertEqual(S.derive_stale(F.FAKE_SETUP_KEY), stale)
+
     def test_list_rows_name_the_status(self):
         rows = {k: dict(v) for k, v in S.BUILDS.items()}
         rows[F.FAKE_SETUP_KEY] = dict(rows[S.DEFAULT_KEY])

@@ -11513,6 +11513,20 @@
      "reach": "none"
     },
     {
+     "name": "runtime",
+     "flags": ["--runtime"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "the iOS to test on, by version, as frostline up --runtime (default: the kit's default iOS)",
+     "metavar": "VERSION",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "same_path",
      "flags": ["--same-path"],
      "action": "append",
@@ -11796,7 +11810,8 @@
        33,
        34,
        35,
-       36
+       36,
+       37
       ]
      }
     ],
@@ -11831,6 +11846,7 @@
      "language?": "string",
      "locale?": "string",
      "deviceType?": "string",
+     "runtime?": "string",
      "list?": "boolean",
      "clearState?": "boolean",
      "keepKeychain?": "boolean"
@@ -11861,12 +11877,13 @@
      "language": "language",
      "locale": "locale",
      "deviceType": "device-type",
+     "runtime": "runtime",
      "list": "list",
      "clearState": "clear-state",
      "keepKeychain": "keep-keychain"
     },
     "overloads": [
-     "project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: \"on\" | \"off\"; nonBlinkingCursor?: \"on\" | \"off\"; autocorrect?: \"on\" | \"off\"; prediction?: \"on\" | \"off\"; language?: string; locale?: string; deviceType?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }"
+     "project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: \"on\" | \"off\"; nonBlinkingCursor?: \"on\" | \"off\"; autocorrect?: \"on\" | \"off\"; prediction?: \"on\" | \"off\"; language?: string; locale?: string; deviceType?: string; runtime?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }"
     ],
     "cli_only_flags": {
      "--same-path": "shows a host folder inside the device: outside the jail",
@@ -11908,6 +11925,7 @@
       "--language": "W",
       "--locale": "W",
       "--device-type": "W",
+      "--runtime": "W",
       "--clear-state": "F",
       "--keep-keychain": "F"
      },

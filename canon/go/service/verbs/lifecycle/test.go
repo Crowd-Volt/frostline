@@ -2,6 +2,7 @@ package lifecycleverbs
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
@@ -500,6 +502,13 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
 		return h.refuse(c, started, cliFail("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
 	}
+	variant, refused := h.testsRunOn(deref(args.Runtime), deref(args.Variant))
+	if refused != nil {
+		return h.refuse(c, started, refused)
+	}
+	if failed := h.foldingType(deref(args.DeviceType), deref(args.Variant)); failed != nil {
+		return h.refuse(c, started, failed)
+	}
 	tgt := launchTarget(c)
 	if !list && tgt.Device == "" {
 		device, failed := h.pickDevice(ctx)
@@ -525,8 +534,11 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if failed != nil {
 		return h.refuse(c, started, failed)
 	}
-	drop := []string{"--evidence-dir", "--junit", "--xctestrun", "--same-path", "--path-alias", "--name"}
+	drop := []string{"--evidence-dir", "--junit", "--xctestrun", "--same-path", "--path-alias", "--name", "--runtime", "--variant"} // both are in variant
 	argv := words(c.Args.Argv(), drop, isSet(args.ClearState), positional(c.Args.Argv()))
+	if variant != "" {
+		argv = append(argv, "--variant="+variant)
+	}
 	argv = append(argv, "--xctestrun="+xr, "--path-alias="+p.base+"="+p.tree, "--evidence-dir="+st.evidence)
 	for _, m := range same {
 		argv = append(argv, "--same-path="+m)
@@ -562,6 +574,50 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 		return h.refuse(c, started, h.callerPaths(f, st, deref(args.EvidenceDir)))
 	}
 	return h.answer(ctx, c, started, args, st, plain(res))
+}
+
+// testsRunOn is the variant of a test run on the iOS that --runtime names, another one than the default as the token runtime.KEY, as the launch
+// of an app has it; the token in --variant itself names one too. It refuses, before anything is staged, an iOS this kit lacks, one it holds as
+// data only, one this box has not set up, and one whose launch inputs hold no XCTest files: setup takes those the default iOS was given.
+func (h *Test) testsRunOn(runtime, variant string) (string, *service.Failure) {
+	want := cmp.Or(strings.TrimSpace(runtime), lifecycle.RuntimeOf(variant))
+	if want == "" {
+		return variant, nil
+	}
+	if h.Runtimes == nil {
+		return "", cliFail("unsupported", "This core reads no iOS runtimes, so it cannot test on --runtime "+want+".", nil)
+	}
+	rts, err := h.Runtimes()
+	if err != nil {
+		return "", cliFail("unsupported", "The kit's iOS runtimes could not be read: "+err.Error(), map[string]any{"next": nextstep.Frostline("doctor")})
+	}
+	rt, ok := lifecycle.PickRuntime(rts, want)
+	if !ok {
+		return "", cliFail("usage", fmt.Sprintf("This kit has no iOS runtime %q.", want), map[string]any{
+			"runtimes": runtimeNames(rts), "next": nextstep.Frostline("setup", "--list").Hint("it names this kit's runtimes")})
+	}
+	tokens := slices.DeleteFunc(variantTokens(variant), func(tok string) bool { return strings.HasPrefix(tok, "runtime.") })
+	if rt.Default {
+		return strings.Join(tokens, "+"), nil
+	}
+	label := fmt.Sprintf("iOS %s (%s)", rt.Version, rt.Build)
+	switch setUp := []string{"setup", "--runtime", rt.Version}; { // a list, as runtimeChoice's
+	case rt.Status == "partial":
+		return "", cliFail("unsupported", label+" is data only in this kit: it runs no tests. Nothing was started.", map[string]any{
+			"runtime": rt.SetupKey, "next": nextstep.Frostline("setup", "--list").Hint("it names the runtimes this kit launches")})
+	case !rt.Derived:
+		return "", cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
+			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...)})
+	case !rt.Tests:
+		next := nextstep.Frostline(setUp...).Hint("it takes the XCTest files that the default iOS has")
+		if !slices.ContainsFunc(rts, func(r lifecycle.Runtime) bool { return r.Default && r.Tests }) {
+			next = nextstep.Frostline("setup", "--help").Hint("copy Xcode.app from a Mac (Xcode 26.6 or later) and give its path to the installer's option " +
+				"--xctest-platform, as root: every iOS on this machine gets the XCTest files")
+		}
+		return "", cliFail("unsupported", label+" has no XCTest files of your Xcode yet, so it runs no tests. Nothing was started.", map[string]any{
+			"runtime": rt.SetupKey, "next": next})
+	}
+	return strings.Join(append(tokens, "runtime."+rt.SetupKey), "+"), nil
 }
 
 // okLine is frostline_human.render's line for a verb with no renderer of its own: the verb's first four plain values.

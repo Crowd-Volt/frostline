@@ -1757,6 +1757,8 @@ Flags
   --locale LOCALE             the device region format, e.g. fr_FR (as frostline up --locale)
   --device-type NAME          device screen size and identity (as frostline up --device-type;
                               list: frostline device types)
+  --runtime VERSION           the iOS to test on, by version, as frostline up --runtime (default:
+                              the kit's default iOS)
   --same-path HOST[=GUEST]    also show this host directory at its own path inside the device
                               (e.g. the project source a test reads)
   --same-path-rw              the test may write in the --same-path folders; the files it adds or

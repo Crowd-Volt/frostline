@@ -42,7 +42,7 @@ func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
 			continue
 		}
 		if rt, ok := runtimeRow(raw); ok {
-			rt.Derived = machine.derived(&rt)
+			rt.Derived, rt.Tests = machine.derived(&rt)
 			out = append(out, rt)
 		}
 	}
@@ -76,10 +76,14 @@ func runtimeRow(raw []byte) (lifecycle.Runtime, bool) {
 
 // machineRecord is what ReadRuntimes reads of machine.json: the kit recipe the default was derived for and the other runtimes'.
 type machineRecord struct {
-	Runtimes map[string]struct {
-		KitRecipe string `json:"kit_recipe_sha256"`
-	} `json:"runtimes"`
-	KitRecipe string `json:"kit_recipe_sha256"`
+	Runtimes map[string]machineInputs `json:"runtimes"`
+	machineInputs
+}
+
+// machineInputs is one runtime's launch inputs: the kit they were derived for and the trees they are.
+type machineInputs struct {
+	Derived   map[string]json.RawMessage `json:"derived"`
+	KitRecipe string                     `json:"kit_recipe_sha256"`
 }
 
 func readMachine(state string) machineRecord {
@@ -90,13 +94,13 @@ func readMachine(state string) machineRecord {
 	return m
 }
 
-func (m *machineRecord) derived(rt *lifecycle.Runtime) bool {
-	if m.KitRecipe == "" {
-		return false
+// derived says whether rt's launch inputs are this kit's, and whether XCTest's files are among them.
+func (m *machineRecord) derived(rt *lifecycle.Runtime) (here, tests bool) {
+	in := m.machineInputs
+	if !rt.Default {
+		in = m.Runtimes[rt.SetupKey]
 	}
-	if rt.Default {
-		return true
-	}
-	other, ok := m.Runtimes[rt.SetupKey]
-	return ok && other.KitRecipe == m.KitRecipe
+	here = m.KitRecipe != "" && in.KitRecipe == m.KitRecipe
+	_, tests = in.Derived["additions-xct"]
+	return here, here && tests
 }

@@ -6,6 +6,7 @@ import copy
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -188,10 +189,86 @@ class Derived(unittest.TestCase):
         with self.assertRaises(AssertionError):
             view.verify(derived['font']['path'], hashlib.sha256(path.read_bytes()).hexdigest())
 
-    def test_xctest_files_are_refused_and_not_forgotten(self):
+    def given(self):
+        """the XCTest files that the default runtime was given on this box: {path below Developer/: (its bytes, its mode)}"""
+        files = {'Library/Frameworks/XCTest.framework/XCTest': 0o555, 'Library/PrivateFrameworks/XCTestCore.framework/XCTestCore': 0o555,
+                 'Library/Xcode/Agents/xctest': 0o555, 'Library/Xcode/Agents/XCTRunner.app/Info.plist': 0o444, 'usr/lib/libXCTestBundleInject.dylib': 0o555}
+        tree = self.kit.state / 'derived/additions-xct'
+        for rel, mode in files.items():
+            D.write(tree / 'resources/Developer' / rel, rel.encode())
+            (tree / 'resources/Developer' / rel).chmod(mode)
+        receipt = json.dumps({'resources': [{'relative': 'Developer/' + rel, 'sha256': D.sha(rel.encode())} for rel in files]}).encode()
+        D.write(tree / 'receipt.json', receipt)
+        machine = self.kit.state / 'machine.json'
+        machine.write_text(json.dumps(dict(json.loads(machine.read_text()), derived={'additions-xct': {
+            'path': str(tree), 'receipt_sha256': D.sha(receipt), 'xctest': {'form': 'pinned', 'version': '26.6', 'build': '17F113'}}})))
+        return {'Developer/' + rel: (rel.encode(), mode) for rel, mode in files.items()}
+
+    def test_it_takes_the_xctest_files_that_the_default_runtime_has(self):
+        developer = self.given()
+        derived = self.derive()
+        self.assertEqual(sorted(derived), ['additions-glass', 'additions-xct', 'font'])
+        tests = derived['additions-xct']
+        self.assertEqual(self.kit.machine()['runtimes'][D.FAKE]['xctest_from'], self.kit.machine()['derived']['additions-xct']['receipt_sha256'])
+        self.assertEqual(tests['xctest'], {'form': 'derived', 'version': '26.6', 'build': '17F113', 'files': len(developer)})
+        got = self.checks('additions').verify(tests['path'], tests['receipt_sha256'])   # as a launch checks them
+        self.assertEqual({r['relative']: (Path(r['source']).read_bytes(), r['mode']) for r in got['resources']}, OURS | developer)
+        self.assertEqual((Path(got['file']).read_bytes(), got['runtime_build']), (TRAMP, F.FAKE_BUILD))
+        self.assertEqual(self.derive(), derived)
+        machine = self.kit.machine()   # a launch of a test takes them, with the receipt this box made
+        sys.path.insert(0, str(STACK / 'runner'))
+        self.addCleanup(sys.path.remove, str(STACK / 'runner'))
+        import launch
+        runtimes = load('frostline_runtimes_kit', self.kit.home / 'stack/tools/frostline_runtimes.py')
+        recipe = {'runtime_base': {}, 'additions_glass': {'receipt_sha256': 'of 26.5'}, 'additions_xct': {'receipt_sha256': 'of 26.5'}}
+        with mock.patch.object(launch, 'FL_HOME', self.kit.home), mock.patch.dict(sys.modules, {'frostline_runtimes': runtimes}):
+            self.assertIn('additions_xct', launch.runtime_bound(recipe, machine, D.FAKE)[0])
+
+    def test_a_row_says_which_file_of_the_runtime_it_stands_in_for(self):
+        """iOS 27.2 brings XCTestSupport and XCTAutomationSupport for its test daemon; the first test run on it was refused for that"""
+        self.given()
+        support, same = ('Library/PrivateFrameworks/XCTestCore.framework/XCTestCore', 'usr/lib/libXCTestBundleInject.dylib')
+        root = self.kit.cache / 'runtimes' / D.FAKE / 'RuntimeRoot/Developer'
+        D.write(root / support, b'of the runtime itself')
+        D.write(root / same, same.encode())
+        tests = self.derive()['additions-xct']
+        rows = json.loads((Path(tests['path']) / 'receipt.json').read_text())['resources']
+        self.assertEqual({r['relative']: r['replaces'] for r in rows if 'replaces' in r}, {'Developer/' + support: D.sha(b'of the runtime itself')})
+        got = self.checks('additions').verify(tests['path'], tests['receipt_sha256'])
+        self.assertEqual({r['relative'] for r in got['resources'] if 'replaces' in r}, {'Developer/' + support})
+
+    def test_xctest_files_that_changed_since_are_not_taken(self):
+        self.given()
+        D.write(self.kit.state / 'derived/additions-xct/receipt.json', b'{"other": 1}')
+        self.assertEqual(sorted(self.derive()), ['additions-glass', 'font'])
+
+    def test_one_changed_xctest_file_is_not_given_a_new_receipt(self):
+        """the receipt of the default runtime's tree is the right one, a file beside it is not: a list made from it would call it right"""
+        self.given()
+        file = self.kit.state / 'derived/additions-xct/resources/Developer/usr/lib/libXCTestBundleInject.dylib'
+        file.unlink()
+        D.write(file, b'other')
+        self.assertEqual(sorted(self.derive()), ['additions-glass', 'font'])
+        self.assertIsNone(self.kit.machine()['runtimes'][D.FAKE]['xctest_from'])   # the same Xcode given again is taken then
+        import frostline_setup as S
+        D.write(self.kit.home / 'stack/KIT-FILES.json', json.dumps({'content_sha256': self.kit.machine()['kit_recipe_sha256']}).encode())
+        with mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(self.kit.home), 'FROSTLINE_STATE': str(self.kit.state)}):
+            self.assertFalse(S.derive_stale(D.FAKE))   # the next derive would find the same: `frostline setup --runtime` never ended
+            file.unlink()
+            D.write(file, b'usr/lib/libXCTestBundleInject.dylib')
+            self.assertTrue(S.derive_stale(D.FAKE))
+
+    def test_the_same_xctest_files_are_not_laid_down_twice(self):
+        self.given()
+        tree = Path(self.derive()['additions-xct']['path'])
+        was = tree.stat().st_ino
+        self.derive()
+        self.assertEqual(tree.stat().st_ino, was)
+
+    def test_xctest_files_of_its_own_are_refused_with_the_way(self):
         r = self.kit.derive('--key', D.FAKE, '--xctest-platform', str(self.kit.root))
         self.assertEqual(r.returncode, 1)
-        self.assertIn('runs no XCTest on iOS 99.0 (99Z99) arm64 yet', r.stderr)
+        self.assertIn('iOS 99.0 (99Z99) arm64 takes the XCTest files that the default runtime has', r.stderr)
 
     def test_a_partial_runtime_is_still_refused(self):
         path = self.kit.home / 'stack/runtimes' / (F.FAKE_KEY + '.json')

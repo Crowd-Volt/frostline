@@ -1359,6 +1359,29 @@ def _headless_step(
     return {"exit": code}
 
 
+def _ios_of(variant: str | None) -> str | None:
+    """the setup key of the iOS that VARIANT names (its token runtime.KEY), None for the default one"""
+    words = (variant or "").split("+")
+    return next((w[8:] for w in words if w.startswith("runtime.")), None)
+
+
+def _without_ios(variant: str | None) -> str:
+    """VARIANT without the iOS in it: `up` takes that as `runtime`, writes the token itself and tells the launcher which one was asked for"""
+    words = (variant or "").split("+")
+    return "+".join(w for w in words if w and not w.startswith("runtime."))
+
+
+def _derived_for(state: Path, variant: str | None) -> dict:
+    """what setup made on this box for the iOS a launch of VARIANT runs (machine.json: the default's, or runtimes[KEY]'s), {} for nothing"""
+    try:
+        machine = json.loads((state / "machine.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    key = _ios_of(variant)
+    inputs = (machine.get("runtimes") or {}).get(key) if key else machine
+    return (inputs or {}).get("derived") or {}
+
+
 def _cmd_test(
     host: Host,
     a: "TestArgs | argparse.Namespace",
@@ -1373,13 +1396,7 @@ def _cmd_test(
     if (
         host.INSTALLED and not getattr(a, "list", False)
     ):  # canon4.16 (lab 3 v36): without the user's Xcode XCTest files the launcher had no additions-xct (KeyError); C155: --list needs none
-        try:
-            derived = (
-                json.loads((host.R / "machine.json").read_text()).get("derived") or {}
-            )
-        except (OSError, ValueError):
-            derived = {}
-        if "additions-xct" not in derived:
+        if "additions-xct" not in _derived_for(host.R, a.variant):
             raise host.Fail(
                 "usage",
                 "frostline test needs your Xcode's XCTest files on this machine (Xcode 26.6 or later, e.g. 27.2)",
@@ -1404,6 +1421,8 @@ def _cmd_test(
     try:
         recipe = json.loads((host.CANON / "core.json").read_text())
         pick = (recipe.get("additions_xct") or {}).get("path")
+        if _ios_of(a.variant):  # another iOS has a tree of its own
+            pick = _derived_for(host.R, a.variant)["additions-xct"]["path"]
         platform = (
             Path(pick.replace("${STATE}", str(host.R))) / "resources" if pick else None
         )
@@ -1516,7 +1535,8 @@ def _cmd_test(
                 name=iname,
                 ui_test=bool(cfg.get("ui_target")),
                 minutes=a.minutes,
-                variant=a.variant or "",
+                variant=_without_ios(a.variant),
+                runtime=_ios_of(a.variant),
                 timeout=60,
                 no_wait=True,
                 app=None,

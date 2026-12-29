@@ -1440,7 +1440,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             elif kind == 'addition':
                 item = addition_sources[str(q.relative_to(root))]
                 if os.path.lexists(original):
-                    assert original.is_file() and sha(original) == item['sha256'], 'runtime addition differs from base file'
+                    # "replaces": the one file of this runtime that a file of Xcode's stands in for (frostline_derive.py)
+                    assert original.is_file() and sha(original) in (item['sha256'], item.get('replaces')), 'runtime addition differs from base file'
                 with open(item['source'], 'rb') as f, q.open('xb') as out:
                     shutil.copyfileobj(f, out)
                 q.chmod(item.get('mode', 0o444))

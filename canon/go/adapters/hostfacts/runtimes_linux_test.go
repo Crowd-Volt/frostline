@@ -44,6 +44,16 @@ func runtimeKit(t *testing.T) string {
 	return home
 }
 
+func testsOf(rts []lifecycle.Runtime) string {
+	out := ""
+	for _, r := range rts {
+		if r.Tests {
+			out += r.Version + " "
+		}
+	}
+	return out
+}
+
 func derivedOf(rts []lifecycle.Runtime) map[string]bool {
 	out := map[string]bool{}
 	for _, r := range rts {
@@ -71,19 +81,25 @@ func TestReadRuntimesMarksWhatThisStateDerived(t *testing.T) {
 		t.Fatalf("no machine.json: nothing derived: %v", d)
 	}
 	for _, tc := range []struct {
-		machine          string
+		machine, tests   string
 		dflt, opt, other bool
 	}{
-		{`{"kit_recipe_sha256":"aa"}`, true, false, false},
-		{`{"kit_recipe_sha256":"aa","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa"}}}`, true, true, false},
-		{`{"kit_recipe_sha256":"bb","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa"}}}`, true, false, false},
-		{`not json`, false, false, false},
+		{`{"kit_recipe_sha256":"aa"}`, "", true, false, false},
+		{`{"kit_recipe_sha256":"aa","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa"}}}`, "", true, true, false},
+		{`{"kit_recipe_sha256":"aa","derived":{"additions-xct":{}},"runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa","derived":{"font":{}}}}}`,
+			"26.5 ", true, true, false},
+		{`{"kit_recipe_sha256":"aa","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa","derived":{"additions-xct":{}}}}}`, "99.0 ", true, true, false},
+		{`{"kit_recipe_sha256":"bb","runtimes":{"ios-99.0-99Z99-arm64":{"kit_recipe_sha256":"aa","derived":{"additions-xct":{}}}}}`, "", true, false, false},
+		{`not json`, "", false, false, false},
 	} {
 		writeFile(t, filepath.Join(state, "machine.json"), tc.machine)
 		rts, _ := ReadRuntimes(home, state)
 		d := derivedOf(rts)
 		if d["ios-26.5-23F77-arm64"] != tc.dflt || d["ios-99.0-99Z99-arm64"] != tc.opt || d["ios-27.2-24B8117-arm64"] != tc.other {
 			t.Fatalf("%s: %v", tc.machine, d)
+		}
+		if got := testsOf(rts); got != tc.tests {
+			t.Fatalf("%s: tests run on %q, want %q", tc.machine, got, tc.tests)
 		}
 	}
 }

@@ -1611,6 +1611,12 @@ class TestArgs:
         metavar="NAME",
         help="device screen size and identity (as frostline up --device-type; list: frostline device types)",
     )
+    runtime: str | None = flag(
+        None,
+        "--runtime",
+        metavar="VERSION",
+        help="the iOS to test on, by version, as frostline up --runtime (default: the kit's default iOS)",
+    )
     same_path: tuple[str, ...] = flag(
         (),
         "--same-path",
