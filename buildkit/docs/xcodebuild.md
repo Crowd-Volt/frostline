@@ -9,22 +9,21 @@ flb xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -configuration Release
 
 The app is where Xcode puts it, here in `build/Build/Products/Release-iphonesimulator`. Projects, workspaces, schemes, targets, configurations,
 `-xcconfig` and `NAME=VALUE` mean what they mean there, and so do `-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `clean` and the exit
-status. Warnings and errors go to the standard output in the compiler's own form, so that a formatter behind the line still reads them.
-`flb xcodebuild -help` has the whole list.
+status. So do `test`, `build-for-testing` and `test-without-building`, for [tests](tests.md). Warnings and errors go to the standard output in the
+compiler's own form, so that a formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
 
 - **Nothing is passed over in silence.** A line that asks for something else than an arm64 app for the iOS simulator ends with one sentence that says
   what to write or where to do it: a real iPhone or a Mac, `archive`, `-exportArchive`, `analyze`, `docbuild`. An option that `flb` does not know ends
   the line too. An option that has no effect here, like `-resultBundlePath`, is named once.
 - A line with neither `-sdk` nor `-destination` means a real iPhone, for Xcode too. Add `-sdk iphonesimulator`.
-- `test`, `build-for-testing` and `test-without-building` are refused before anything is built.
 - `flb` signs nothing for a store, so words about teams and profiles change nothing. The simulator needs none.
 
 ## Schemes
 
 A scheme builds all its targets, in its configuration, and runs its own scripts before and after the build with the settings of the target that it
-names. `flb build` and `flb run` take one with `--scheme NAME`. Without that `flb build` and `flb run` build the app alone, but when the scheme of the
-app has such scripts they build by it and say so, because the scripts often write a file that the app needs. `--target NAME` builds without the
-scripts.
+names. `flb build`, `flb run` and `flb test` take one with `--scheme NAME`. Without that `flb build` and `flb run` build the app alone, but when the
+scheme of the app has such scripts they build by it and say so, because the scripts often write a file that the app needs. `--target NAME` builds
+without the scripts.
 
 A script that fails makes the build fail, as with Xcode 27.3, and when it is one before the build nothing is compiled. They run for
 `flb xcodebuild ... clean` too, with `ACTION=clean`, and begin in a folder for temporary files, so they have to name the project's folder

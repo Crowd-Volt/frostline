@@ -61,6 +61,21 @@ class Xip(Case):
         self.assertEqual([oct((sdk / one).stat().st_mode & 0o777) for one in ('usr/bin/tool', 'usr/include/a.h')], ['0o755', '0o644'])
         self.assertEqual(sorted(os.listdir(self.dir / 'out')), ['from.json', 'iPhoneSimulator.sdk'])
 
+    def test_the_files_for_tests_come_along(self):
+        top, sdk = './Xcode.app/' + xip_sdk.TOP, entry(IN + 'SDKSettings.json', SETTINGS)
+        made = self.take([sdk, entry(top + 'Library/Frameworks/XCTest.framework/XCTest', b'code'), link(top + 'Library/Frameworks/XCTest.framework/a', 'XCTest'), entry(top + 'usr/lib/libXCTestSwiftSupport.dylib', b'more'),
+                          entry(top + 'Applications/Simulator.app/x', b'no'), entry(top + 'Library2/x', b'no')])
+        tests = self.dir / 'out/tests'
+        self.assertEqual(sorted(str(one.relative_to(tests)) for one in tests.rglob('*') if not one.is_dir()),
+                         ['Library/Frameworks/XCTest.framework/XCTest', 'Library/Frameworks/XCTest.framework/a', 'usr/lib/libXCTestSwiftSupport.dylib'])
+        self.assertEqual(made['files'], 1, 'those of the SDK')
+        self.assertEqual([xip_sdk.stays('tests/usr/lib/a', target) for target in ('../b', '../../../iPhoneSimulator.sdk/b', '../../../../b')], [True, False, False])
+        with self.assertRaisesRegex(xip_sdk.Refused, 'leads out'):
+            self.take([sdk, link(top + 'usr/lib/a', '../../../iPhoneSimulator.sdk/SDKSettings.json')])
+        self.assertTrue((tests / 'usr/lib/libXCTestSwiftSupport.dylib').is_file())
+        self.take([sdk])
+        self.assertFalse(tests.exists(), 'they would be of another Xcode than the SDK')
+
     def test_one_file_with_several_names(self):
         self.take([entry(IN + 'SDKSettings.json', SETTINGS), entry(IN + 'a', inode=7, links=2), entry(IN + 'b', b'bytes', inode=7, links=2), entry(IN + 'empty')])
         sdk = self.dir / 'out/iPhoneSimulator.sdk'

@@ -5,6 +5,7 @@
 ```bash
 flb new Hello          # make a small SwiftUI app
 flb run Hello          # build it and show it on a phone; run it again after each edit
+flb test MyApp         # run the unit tests and UI tests of a project of yours
 flb build MyApp        # only build it; the last line is the path of the .app
 flb xcodebuild -scheme MyApp -sdk iphonesimulator build    # or keep the line that your project has for a Mac
 ```
@@ -52,7 +53,8 @@ downloads it.** You bring your own copy, in one of two ways:
   Apple**, only with archives in that form that we packed ourselves, one of them with the whole SDK. If it stops at yours, take the second way, and
   please open an issue.
 - `--sdk iPhoneSimulator.sdk`: the folder, copied from a Mac of yours. It lies in
-  `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs`.
+  `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs`. Tests need [two more folders](docs/tests.md#the-xctest-files) of
+  the same Xcode.
 
 **Apple's agreement for Xcode and its SDKs allows them on Apple computers only.** Using the SDK on Linux is your own decision, and so is what your use
 of it means. Setup says this once and asks before it goes on (`--accept-sdk-notice` answers for a script). The SDK and everything that is made from it
@@ -113,6 +115,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
 | **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict` |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
+| **Tests** | unit tests and UI tests, in XCTest and Swift Testing: [docs/tests.md](docs/tests.md) |
 | **Scripts and CI** | lines of `xcodebuild` as they are, and an action for GitHub's runners: [docs/xcodebuild.md](docs/xcodebuild.md) |
 
 ## What does not work yet
@@ -129,7 +132,6 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
 - **Kotlin.**
 - **Pods in a project of the new `project.xcproj` format**: CocoaPods reads only `project.pbxproj`.
   `flb xcodebuild -project MyApp.xcodeproj -convert-project pbxproj` puts that in its place.
-- **Tests.**
 - Ready-made frameworks that are included by a name in another case.
 - A view with a `@State` that is declared inside of a `#Preview`.
 - App Intents are compiled, but their description is not written, so Shortcuts and Siri do not see them.

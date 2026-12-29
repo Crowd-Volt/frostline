@@ -60,6 +60,10 @@ def in_the_line(project):
     return said[-1] if said else None
 
 
+def needs_a_phone(options):
+    return options.command in ('run', 'dev') or options.command == 'test' and not options.list
+
+
 def older_phone(project, target, oldest, ask, why=''):
     """An app for a newer iOS than the phone's does not start there. That is said before the build, which can take minutes. Frostline is asked only for an app that could be one."""
     phone = phone_ios(ask) if packages.newer(oldest, FIRST_PHONE) else None
@@ -67,7 +71,7 @@ def older_phone(project, target, oldest, ask, why=''):
         way = '--ios ' + phone if vars(project.options).get('words') is None else '%s=%s' % (packages.OLDEST, phone)         # the second at the end of a line of xcodebuild
         text = ('%s is made for iOS %s or later%s, and the phone here runs iOS %s. `%s` builds it for that one and changes nothing in the project; where the app uses what only a newer '
                 'iOS has, the compiler says so' % (target, oldest, why, phone, way))
-        if project.options.command == 'run':
+        if needs_a_phone(project.options):
             raise Fail(text)
         say(text)
 

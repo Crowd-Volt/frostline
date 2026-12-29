@@ -37,6 +37,12 @@ class Before(Case):
         old = self.file('old/SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator26.5', 'Version': '26.5'})).parent
         self.setup('--sdk', old, '--accept-sdk-notice', why='needs an iOS 27 SDK, this one is 26.5')
 
+    def test_the_files_for_tests(self):
+        sdk = self.sdk('iPhoneSimulator.sdk')
+        self.setup('--sdk', sdk, '--accept-sdk-notice', '--tests', self.dir, why='holds no Library/Frameworks/XCTest.framework')
+        self.file('Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework/XCTest')
+        self.setup('--sdk', sdk, '--accept-sdk-notice', '--tests', self.dir / 'Xcode.app', why='are not complete. Missing: Library/Frameworks/XCTest.framework/XCTest')
+
     def test_a_kit_that_has_an_sdk_is_not_asked_about_it_again(self):
         self.file('kit/sdk/default/SDK/SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator26.5', 'Version': '26.5'}))
         said = self.run_tool('bash', SETUP, '--prefix', self.dir / 'kit', code=2, env=self.machine()).stderr

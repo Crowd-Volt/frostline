@@ -4,6 +4,7 @@
   flb new NAME        make a folder NAME with a small SwiftUI app
   flb build PATH      build the app; the last line is the path of the .app
   flb run PATH        build it and show it on a phone; run it again after each edit
+  flb test PATH       build the tests of a project or a package and run them on a phone of their own; --only NAME takes some
   flb xcodebuild ...  do what a line of xcodebuild says that a project has already
   flb fetch PATH      only fetch the packages and pods; flb store: the compiled C++ that is kept; flb clean PATH: delete what was built for PATH
 
@@ -550,14 +551,19 @@ def content(app):
 
 
 # ---------------------------------------------------------------- the commands
-def build(options, kind=None):
-    began = time.monotonic()
+def checked(project):
+    """Stop when the kit is not there, or older than this flb"""
     if not BKIT.is_file():
         raise Fail('there is no kit in %s; run toolchain/setup.sh first, or set BKIT_PREFIX' % KIT)
-    project = (kind or Project)(options.path, options)
     lacks = [one for one in PARTS.get(project.kind, ()) if not (KIT / one).exists()]
     if lacks:                                                       # else the compiler stops after minutes, and says nothing of it
         raise Fail('the kit %s has no %s. It is older than this flb, or its setup was stopped. Run toolchain/setup.sh again; it makes only what is missing' % (KIT, ' and no '.join(lacks)))
+    return project
+
+
+def build(options, kind=None):
+    began = time.monotonic()
+    project = checked((kind or Project)(options.path, options))
     app = project.build()
     if app:
         readable(app)

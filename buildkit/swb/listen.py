@@ -66,7 +66,7 @@ OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|chec
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
 STORE = re.compile(r'build: (?!warning)(.* store of compiled files.*)')       # what came from it (store.py)
-OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
+OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated|warning: --multiroot-data-file is an \*unsupported\* option|ld64\.lld: warning: \S*/libclang_rt\.iossim\.a\()")  # about how we call SwiftPM, not about the project
 
 
 def only_stopped(said):

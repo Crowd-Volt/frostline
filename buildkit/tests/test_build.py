@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import stat
 import unittest.mock
 from pathlib import Path
@@ -82,6 +83,24 @@ class Building(support.Case):
         other, given = self.settings()
         self.assertNotEqual(path, other, 'swift-build reads a file of one name once')
         self.assertEqual((given['XCODE_VERSION_ACTUAL'], given['XCODE_PRODUCT_BUILD_VERSION']), ('2730', '24X1'))
+
+    def test_the_files_for_tests(self):
+        developer = self.dir / 'work/devroot/Platforms/iPhoneSimulator.platform/Developer'
+
+        def properties():
+            one = self.one()
+            one.platform_folder()
+            return plistlib.loads((developer.parent / 'Info.plist').read_bytes())['DefaultProperties']
+        self.assertEqual((properties().get('NO_XCTEST'), (developer / 'Library').exists()), ('YES', False))
+        for part in ('Library/Frameworks/XCTest.framework', 'usr/lib'):
+            (self.tools / 'sdk/iphonesimulator27.3/tests' / part).mkdir(parents=True)
+        self.assertEqual((properties()['NO_XCTEST'], (developer / 'Library/Frameworks/XCTest.framework').is_dir(), (developer / 'usr/lib').is_dir()), ('NO', True, True))
+        self.assertIn('$(PLATFORM_DIR)/Developer/Library/Frameworks', properties()['TEST_FRAMEWORK_SEARCH_PATHS'])
+        _, given = self.settings()
+        self.assertTrue(given['OTHER_LDFLAGS[sdk=iphonesimulator*]'].endswith('$(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'), 'only what looks for XCTest links it')
+        self.assertIn('-lXCTestSwiftSupport', given['FL_TESTS_YES'])
+        (self.tools / 'sdk/iphonesimulator27.3/tests').rename(self.dir / 'gone')
+        self.assertEqual((properties().get('NO_XCTEST'), (developer / 'Library').is_symlink()), ('YES', False))
 
     def test_what_scripts_of_bash_read_first(self):
         own = {'BASH_ENV': '/mine.bash'}
