@@ -69,6 +69,25 @@ class Before(Case):
             before = now
 
 
+class Downloads(Case):
+    def test_only_what_the_missing_parts_need_is_fetched(self):
+        """Three gigabytes come once: a runner that has the parts from its cache fetches the source for the SDK's helper functions and nothing else"""
+        text = SETUP.read_text()
+        self.file('part.sh', '. %s/built.sh\n. %s/versions.env\nPREFIX=%s/kit\nfetch() { echo "${1##*/}" >> %s/fetched; }\nsay() { :; }\n%s\n%s\n"$@"\n' % (
+            LIB, ROOT / 'toolchain', self.dir, self.dir, '\n'.join(re.findall(r'^(?:SWIFT|LLVM)_KEY=.*$', text, re.M)), re.search(r'^downloads\(\) \{.*?^\}', text, re.M | re.S)[0]))
+
+        def fetched():
+            self.file('fetched')
+            self.run_tool('bash', '-eu', self.dir / 'part.sh', 'downloads')
+            return sorted(re.split(r'[-_.]', one)[0].lower() for one in (self.dir / 'fetched').read_text().split())
+        self.assertEqual(fetched(), ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm', 'swift'])
+        for part, key, left in (('swift', '$SWIFT_KEY', ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm']), ('llvm23', '$LLVM_KEY', ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm']),
+                                ('llvm18', '$LLVM_KEY', ['apple', 'compiler']), ('rcodesign', '$RCODESIGN_SHA', ['compiler'])):
+            (self.dir / 'kit' / part).mkdir(parents=True)
+            self.run_tool('bash', '-eu', self.dir / 'part.sh', 'eval', 'record_built "$PREFIX/%s" "%s"' % (part, key))
+            self.assertEqual(fetched(), left, part)
+
+
 class Pins(unittest.TestCase):
     def test_every_download_has_a_sum(self):
         text = (ROOT / 'toolchain/versions.env').read_text()
@@ -221,7 +240,7 @@ class ToolsOfLLVM(Case):
     """Two releases of LLVM share the work, and each has only the tools that setup.sh takes out of its archive"""
     def test_each_tool_lies_where_it_is_looked_for(self):
         setup, kit = (ROOT / 'toolchain/setup.sh').read_text(), self.dir / 'kit'
-        lists = dict(zip(('llvm23', 'llvm18'), (words.split() for words in re.search(r'local new="([^"]*)" old="([^"]*)"', setup).groups())))
+        lists = dict(zip(('llvm23', 'llvm18'), (words.split() for words in re.search(r'LLVM_NEW="([^"]*)" LLVM_OLD="([^"]*)"', setup).groups())))
         lists['llvm23'].append('ld64.lld')                           # a second name for lld
         subprocess.run(['bash', '-euc', '. "$1/toolchain/versions.env"; . "$1/toolchain/lib/layout.sh"; layout "$2" "$1"', 'x', str(ROOT), str(kit)], check=True)
         texts = [os.readlink(one) if one.is_symlink() else one.read_text(errors='replace') for one in kit.rglob('*') if one.is_symlink() or one.is_file()]
@@ -232,8 +251,8 @@ class ToolsOfLLVM(Case):
 
     def test_another_list_of_tools_renews_a_kit(self):
         """Else a kit from before looks current and lacks the tool that moved"""
-        key = re.search(r'key=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
-        said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('new="a b" old=c', 'new=a old="b c"', 'new=a old=c')]
+        key = re.search(r'^LLVM_KEY=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
+        said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('LLVM_NEW="a b" LLVM_OLD=c', 'LLVM_NEW=a LLVM_OLD="b c"', 'LLVM_NEW=a LLVM_OLD=c')]
         self.assertEqual((said[0] == said[1], len(set(said))), (True, 2), said)
 
 

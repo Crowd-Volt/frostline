@@ -9,7 +9,7 @@ from support import ROOT, unittest
 
 COMPILED = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca', b'\x7fELF', b'!<arch>\n', b'NIBArchive', b'BOMStore', b'bplist00', b'xar!', b'pbzx', b'CPCH')
 OF_AN_SDK = ('.swiftinterface', '.apinotes', '.tbd', '.swiftmodule', '.modulemap', '.dylib', '.a', '.o', '.car', '.nib', '.pcm', '.xip', '.mobileprovision', '.p12', '.cer')
-TEXT = ('', '.md', '.py', '.sh', '.c', '.h', '.m', '.rs', '.swift', '.env', '.toml', '.lock', '.txt', '.json', '.plist', '.pbxproj', '.xcconfig', '.patch', '.resolved', '.yml', '.storyboard', '.xib',
+TEXT = ('', '.md', '.py', '.sh', '.c', '.h', '.m', '.rs', '.swift', '.env', '.toml', '.lock', '.txt', '.json', '.plist', '.pbxproj', '.xcproj', '.xcconfig', '.patch', '.resolved', '.yml', '.storyboard', '.xib',
         '.strings', '.xcstrings', '.entitlements', '.xcscheme', '.gitignore')
 
 

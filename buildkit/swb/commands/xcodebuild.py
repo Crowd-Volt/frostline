@@ -1,0 +1,320 @@
+"""flb xcodebuild WORDS...: a line of xcodebuild, as it stands in a script or in the file of a CI, done with these tools.
+
+  flb xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build
+  flb xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator SETTING=value clean build
+
+Actions: build (when none is named), clean. These tools do not run tests yet: test, build-for-testing and test-without-building are refused.
+Which project:   -project FILE, -workspace FILE, else the one in this folder
+What is built:   -scheme NAME, or -target NAME (more than once); -configuration NAME; NAME=VALUE and -xcconfig FILE for build settings
+For what:        -sdk iphonesimulator, or -destination with platform=iOS Simulator. There is no other platform here.
+Where it lies:   -derivedDataPath FOLDER (then the app is in FOLDER/Build/Products/CONFIGURATION-iphonesimulator), -clonedSourcePackagesDirPath FOLDER
+Questions:       -list, -showBuildSettings, -showdestinations, -showsdks, -version (the first two and -showsdks with -json); -resolvePackageDependencies fetches the packages
+                 -convert-project pbxproj puts the older format in the place of Xcode 27's project.xcproj
+Also:            -quiet, -jobs N, -onlyUsePackageVersionsFromResolvedFile
+
+What the line asks for and these tools cannot do ends it with one sentence that says what to do instead. A word that they do not know ends it too. What has no effect
+here is said once. The warnings and errors of a build go to the standard output, as xcodebuild's do, and what flb itself says to the other one.
+Statuses are those of xcodebuild: 0; 64 for a mistake in the line; 65 when the build failed; 66 when there is no such project; 70 for what cannot be done here."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import flb
+import xcodeline
+from listen import Fail, say
+from xcodeline import DATA, NO_INPUT, SOFTWARE, USAGE, Refused
+
+
+def add(commands):
+    # no word of the line is one of flb's own: with another sign for options all of them come through as they are
+    one = commands.add_parser('xcodebuild', add_help=False, prefix_chars='\0', help="do what a line of xcodebuild says: a project's own, with its options and settings")
+    one.add_argument('words', nargs='*')
+    one.set_defaults(call=run)
+
+
+def run(options):
+    try:
+        return Call(xcodeline.Line(options.words)).run()
+    except Refused as refused:
+        print('xcodebuild: error: %s' % refused, file=sys.stderr)
+        return refused.status
+
+
+class Lined(flb.Project):
+    """A project that is built as a line of xcodebuild says. What comes out need not be an app, and a question makes nothing."""
+    def look(self, path, name, scheme):
+        pass                                                    # the configuration of a line is known by now, and no phone is asked for
+
+    def product(self, work, name):
+        made = '--only' not in self.words and json.loads((work / 'product.json').read_text())['name']
+        if not made:
+            return None
+        place = self.derived / 'Build/Products' / (self.config + '-iphonesimulator') / made
+        if not place.exists():                                  # a setting of the line says another place, SYMROOT or CONFIGURATION_BUILD_DIR
+            log = self.work / 'settings.log'
+            flb.run([*self.command[:2], '--only', 'settings', *self.command[2:]], log, env=self.environment())
+            values = next((one for one in self.values(log).values() if one.get('FULL_PRODUCT_NAME') == made), {})
+            place = Path(values.get('TARGET_BUILD_DIR', place.parent)) / made
+        if not place.exists():
+            raise Fail('%s was built, but it is not at %s' % (name, place))
+        return place
+
+    def values(self, log):
+        """{target: {setting: value}}, which build.py wrote into LOG as its last line"""
+        made = json.loads((self.work / 'xcode/product.json').read_text())
+        said = next((json.loads(line) for line in reversed(log.read_text().splitlines()) if line.startswith('{')), {})
+        return {name: said[one] for one, name in zip(made['targets'], made['names']) if one in said}
+
+
+class Call:
+    def __init__(self, line):
+        self.line, self.sdk = line, json.loads((flb.KIT / 'sdk/default/SDK/SDKSettings.json').read_text())['Version'] if (flb.KIT / 'sdk/default/SDK/SDKSettings.json').is_file() else ''
+
+    def run(self):
+        line, asked = self.line, self.line.question()
+        if asked:
+            return self.answer(asked)
+        actions = line.actions or ['build']
+        for one in actions:
+            if one in xcodeline.TESTS:
+                raise Refused('%s: these tools build an app and do not run its tests yet: leave the action out, or %s' % (one, xcodeline.ON_A_MAC), SOFTWARE)
+        line.refuse(self.sdk)
+        self.path = self.container()
+        if line.has('-resultBundlePath'):
+            line.without.append('-resultBundlePath (no result bundle is written)')
+        if line.has('-scheme', '-target') and all(line.has(one) for one in ('-scheme', '-target')):
+            line.without.append('-target %s (the scheme says what is built)' % ' '.join(line.given['-target']))
+        if line.without:
+            say('no effect here: ' + ', '.join(line.without))
+        failed = 0
+        for action in actions:
+            code = {'clean': self.clean, 'build': self.build}[action]()
+            if code or not line.has('-quiet'):
+                print('\n** %s %s **\n' % (action.upper(), 'FAILED' if code else 'SUCCEEDED'), flush=True)
+            if code and action != 'clean':
+                return code
+            failed = failed or code                             # a clean whose scripts fail does not stop what comes after it, as with Xcode
+        return failed
+
+    # ------------------------------------------------------------ which project, which targets, where
+    def container(self):
+        """The project, the workspace or the folder of a package that the line means, as xcodebuild finds it"""
+        line, here = self.line, Path.cwd()
+        if line.has('-project') and line.has('-workspace'):
+            raise Refused('the line names a project and a workspace: name one of them')
+        for option in ('-project', '-workspace'):
+            if line.has(option):
+                path = Path(line.one(option))
+                if not path.is_dir() or path.suffix != {'-project': '.xcodeproj'}.get(option, '.xcworkspace'):
+                    raise Refused("'%s' does not exist" % path if not path.is_dir() else "'%s' is not what %s takes" % (path, option), NO_INPUT)
+                return path.absolute()
+        projects, workspaces = (sorted(here.glob(ending)) for ending in ('*.xcodeproj', '*.xcworkspace'))
+        for option, found in (('-project', projects), ('-workspace', workspaces)):
+            if len(found) > 1:
+                raise Refused('the folder %s holds %s; name the one to build with %s' % (here, ', '.join(one.name for one in found), option), NO_INPUT)
+            if found:
+                return found[0]
+        if (here / 'Package.swift').is_file():
+            return here
+        raise Refused('the folder %s does not contain an Xcode project, a workspace or a package' % here, NO_INPUT)
+
+    def is_package(self):
+        return self.path.suffix not in ('.xcodeproj', '.xcworkspace')
+
+    def data(self):
+        return Path(self.line.one('-derivedDataPath')).absolute() if self.line.has('-derivedDataPath') else None
+
+    def options(self, *words):
+        """What flb.Project gets for this line. WORDS are more words for swb/build.py."""
+        line, scheme, targets = self.line, self.line.one('-scheme'), self.line.given.get('-target', [])
+        schemes = flb.ours('schemes')
+        try:
+            if scheme:
+                config = line.one('-configuration') or schemes.find(self.path, scheme).configuration()
+            elif self.path.suffix == '.xcworkspace' and '--only' not in words:
+                raise Refused('a workspace is built by a scheme: name one with -scheme. `flb xcodebuild -list -workspace %s` names them' % self.path.name)
+            elif self.path.suffix == '.xcworkspace':
+                config = 'Debug'
+            else:
+                known = schemes.about(self.path)
+                config = line.one('-configuration') or known['default']
+                targets = targets or known['targets'][:1]
+            if '--only' not in words or line.has('-configuration'):
+                schemes.has_configuration(self.path, config)
+        except ValueError as error:
+            raise Refused(str(error), DATA)
+        words = [*words, *(['--packages', Path(line.one('-clonedSourcePackagesDirPath')).absolute()] if line.has('-clonedSourcePackagesDirPath') else [])]
+        for one in (os.environ.get('XCODE_XCCONFIG_FILE'), *line.given.get('-xcconfig', [])):
+            if one and not Path(one).is_file():
+                raise Refused("'%s' does not exist" % one, NO_INPUT)
+            words += ['--xcconfig', Path(one).absolute()] if one else []
+        words += [word for one in ([] if scheme else targets[1:]) for word in ('--also', one)]
+        words += ['--jobs', line.one('-jobs')] if line.has('-jobs') else []
+        words += ['--locked'] * line.has('-onlyUsePackageVersionsFromResolvedFile', '-disableAutomaticPackageResolution')
+        ours = {'SDKROOT', 'ONLY_ACTIVE_ARCH', 'CODE_SIGN_IDENTITY', 'ARCHS'}              # looked at in xcodeline.py, or the simulator's own
+        settings = [one for one in line.settings if xcodeline.SETTING.fullmatch(one)[1] not in ours]
+        return argparse.Namespace(path=str(self.path), scheme=scheme, target=None if scheme else targets[0] if targets else None, config=config, words=words, settings=settings, data=self.data(),
+                                  command='xcodebuild', ios=None,
+                                  jobs=int(line.one('-jobs') or os.environ.get('FLB_JOBS') or 0))
+
+    # ------------------------------------------------------------ actions
+    def build(self, *words):
+        if self.is_package():
+            return self.package()
+        flb.listen.told, flb.listen.steps = sys.stdout, not self.line.has('-quiet')
+        try:
+            project, app, seconds = flb.build(self.options(*words), Lined)
+        except Fail as failure:
+            say(str(failure))
+            return DATA
+        finally:
+            flb.listen.told, flb.listen.steps = None, False
+        app = self.place(app) if app else None
+        say('%s in %.1f s%s' % ({'packages': 'fetched', 'clean': 'deleted'}.get(words[-1] if words else None, 'built'), seconds, ': %s' % app if app else ''))
+        return 0
+
+    def place(self, app):
+        """Where the line wants what was built, APP. xcodebuild puts a target without a scheme into the folder of the project: there is a link then."""
+        if self.line.has('-target') and not self.line.has('-scheme') and not self.data():
+            folder = self.path.parent / 'build' / app.parent.name
+            if folder.is_symlink() or not folder.exists():
+                folder.parent.mkdir(exist_ok=True)
+                folder.unlink(missing_ok=True)
+                folder.symlink_to(app.parent)
+                return folder / app.name
+            say('warning: %s is there already and is no link of ours, so it stays as it is' % folder)
+        return app
+
+    def package(self):
+        """A product of the Swift package in this folder"""
+        line = self.line
+        if not line.has('-scheme'):
+            raise Refused('a Swift package is built by a scheme: name one of its products with -scheme')
+        if line.has('-xcconfig', '-clonedSourcePackagesDirPath'):
+            raise Refused('-xcconfig and -clonedSourcePackagesDirPath are not done for a Swift package without a project: leave them out', SOFTWARE)
+        data = self.data() or flb.cache() / ('package-' + self.path.name)
+        done = subprocess.run([flb.KIT / 'swb/bin/xcodebuild', 'build', '-scheme', line.one('-scheme'), '-sdk', 'iphonesimulator', '-configuration', line.one('-configuration') or 'Debug', '-derivedDataPath', data, *line.settings])
+        return DATA if done.returncode else 0
+
+    def clean(self):
+        """Delete what these tools built for this line, and nothing else. The scripts of a scheme run then too."""
+        if self.is_package():
+            shutil.rmtree(flb.cache() / ('package-' + self.path.name), ignore_errors=True)
+            return 0
+        options = self.options()
+        scheme = options.scheme and flb.ours('schemes').find(self.path, options.scheme)
+        if scheme and (scheme.actions('Pre') or scheme.actions('Post')):
+            return self.build('--only', 'clean')
+        project = Lined(str(self.path), options)
+        project.lock()
+        if not self.data() or (project.derived / 'made-by-flb').is_file():
+            shutil.rmtree(project.derived / 'Build', ignore_errors=True)
+        project.held.close()
+        return 0
+
+    # ------------------------------------------------------------ questions
+    def answer(self, asked):
+        line = self.line
+        if asked in ('-help', '-usage'):
+            print(__doc__)
+            return 0
+        if asked == '-version':
+            return self.version(line.rest)
+        if asked == '-showsdks':
+            row = {'canonicalName': 'iphonesimulator' + self.sdk, 'displayName': 'Simulator - iOS ' + self.sdk, 'platform': 'iphonesimulator', 'sdkVersion': self.sdk}
+            print(json.dumps([row], indent=2) if line.has('-json') else 'iOS Simulator SDKs:\n\t%s          \t-sdk %s\n' % (row['displayName'], row['canonicalName']))
+            return 0
+        if asked in xcodeline.SETUP or asked.startswith('-download'):
+            wanted = line.one(asked)
+            if asked == '-downloadPlatform' and wanted.lower() not in ('ios', 'ios simulator'):
+                raise Refused('-downloadPlatform %s: these tools build for the iOS simulator only: %s' % (wanted, xcodeline.ON_A_MAC), SOFTWARE)
+            say('nothing to do for %s: these tools come whole with toolchain/setup.sh, with the simulator SDK %s that it was given' % (' '.join(filter(None, (asked, wanted))), self.sdk))
+            return 0
+        self.path = self.container()
+        if asked == '-convert-project':
+            return self.convert(line.one(asked))
+        if asked == '-list':
+            if self.is_package():
+                raise Refused("-list for a Swift package is not answered here: `swift package describe` names its products, and each is a scheme", SOFTWARE)
+            try:
+                known = flb.ours('schemes').about(self.path)
+            except ValueError as error:
+                raise Refused(str(error), DATA)
+            print(flb.ours('schemes').as_json(known) if line.has('-json') else flb.ours('schemes').as_text(known))
+            return 0
+        if asked == '-showdestinations':
+            if not line.has('-scheme'):
+                raise Refused('-showdestinations needs a scheme: name it with -scheme')
+            print('\n\n\tAvailable destinations for the "%s" scheme:\n\t\t{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }' % line.one('-scheme'))
+            return 0
+        if self.is_package():
+            raise Refused('%s for a Swift package without a project is not done here: a build fetches what it needs' % asked, SOFTWARE)
+        if asked == '-resolvePackageDependencies':
+            return self.resolve()
+        return self.show_settings()
+
+    def convert(self, form):
+        """Put project.pbxproj in the place of project.xcproj, for the tools that know only the older one, CocoaPods among them"""
+        if form not in ('pbxproj', 'xcproj'):
+            raise Refused("-convert-project %s: the formats are 'pbxproj' and 'xcproj'" % form)
+        if self.path.suffix != '.xcodeproj':
+            raise Refused('-convert-project is for one project: name it with -project')
+        if form == 'xcproj':
+            raise Refused('-convert-project xcproj is not done here, and not needed: only Xcode writes that format, and these tools read both', SOFTWARE)
+        newer, older = self.path / 'project.xcproj', self.path / 'project.pbxproj'
+        if not older.is_file():
+            try:
+                text = flb.ours('pbx').older(newer)
+            except (OSError, ValueError) as error:
+                raise Refused('%s cannot be converted: %s' % (newer, error), DATA)
+            whole = older.with_name('.project.pbxproj.new')
+            whole.write_text(text)
+            whole.replace(older)
+            newer.unlink()
+        say('the project is in %s' % older)
+        return 0
+
+    def version(self, words):
+        if words[:1] != ['-sdk']:
+            return subprocess.run([flb.KIT / 'swb/bin/xcodebuild', '-version']).returncode
+        if len(words) < 2 or words[1] not in ('iphonesimulator', 'iphonesimulator' + self.sdk):
+            raise Refused('-version -sdk %s: the only SDK here is iphonesimulator%s' % (' '.join(words[1:2]), self.sdk), SOFTWARE)
+        place = (flb.KIT / 'sdk/default/SDK').resolve()
+        known = {'SDKVersion': self.sdk, 'Path': str(place), 'PlatformVersion': self.sdk, 'PlatformPath': str(place.parents[2])}
+        if words[2:] and words[2] not in known:
+            raise Refused('-version -sdk %s %s: these can be asked: %s' % (words[1], words[2], ', '.join(known)), SOFTWARE)
+        print(known[words[2]] if words[2:] else 'iPhoneSimulator%s.sdk - Simulator - iOS %s (iphonesimulator%s)\n%s\n' % (self.sdk, self.sdk, self.sdk, '\n'.join('%s: %s' % one for one in known.items())))
+        return 0
+
+    def resolve(self):
+        code = self.build('--only', 'packages')
+        if not code:
+            project = Lined(str(self.path), self.options())
+            state = flb.read_json(project.work / 'xcode/packages/umbrella/.build/workspace-state.json') or {'object': {'dependencies': []}}
+            rows = [(one['packageRef']['name'], one['packageRef']['location'], one['state'].get('checkoutState', {})) for one in state['object']['dependencies']]
+            print('Resolved source packages:' if rows else 'There are no packages to fetch')
+            for name, place, at in rows:
+                print('  %s: %s @ %s' % (name, place, at.get('version') or at.get('branch') or at.get('revision', 'local')[:7]))
+        return code
+
+    def settings(self):
+        """{target: {name: value}} for what the line builds"""
+        try:
+            project, _, _ = flb.build(self.options('--only', 'settings'), Lined)
+        except Fail as failure:
+            raise Refused(str(failure), DATA)
+        return project.values(project.work / 'build.log')
+
+    def show_settings(self):
+        self.line.refuse(self.sdk)
+        found, action = self.settings(), (self.line.actions or ['build'])[0]
+        if self.line.has('-json'):
+            print(json.dumps([{'action': action, 'buildSettings': values, 'target': name} for name, values in found.items()], indent=2, sort_keys=True, ensure_ascii=False))
+        else:
+            for name, values in found.items():
+                print('Build settings for action %s and target %s:\n%s' % (action, '"%s"' % name if ' ' in name else name, ''.join('    %s = %s\n' % one for one in sorted(values.items()))))
+        return 0

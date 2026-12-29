@@ -20,7 +20,7 @@ def look(project, path, target, ask):
     if oldest and project.config not in oldest:
         choose(project, path, list(oldest), started)
     launch_page(project, path, target)
-    made_for, why = oldest.get(project.config), ''
+    made_for, why = in_the_line(project) or oldest.get(project.config), ''
     if project.options.ios and (made_for == '' or packages.newer(made_for, project.options.ios)):      # it makes nothing newer than it is
         made_for = project.options.ios
     if made_for == '':
@@ -31,10 +31,11 @@ def look(project, path, target, ask):
 def choose(project, path, names, started):
     """Xcode's templates call the configuration for development Debug, and a project can have only names of its own. Then it is the one in which a scheme starts the app."""
     fits = [one for one in names if 'Debug' in one] if project.kind == 'javascript' else names        # their scripts look for that word
+    able = fits if fits and not project.options.config else names
     started = [one for one in started if one in fits]
     likely = [one for one in started if DEBUG.search(one)] or started or [one for one in fits if DEBUG.search(one)] or fits
     if project.options.config or len(likely) != 1 and not started:
-        raise Fail('%s has no configuration %s. %s' % (path.name, project.config, 'Choose one with --config: ' + ', '.join(fits) if fits else 'It has %s, and only a Debug app can be built' % ', '.join(names)))
+        raise Fail('%s has no configuration %s. Choose one with --config: %s%s' % (path.name, project.config, ', '.join(able), '' if fits else '. No name has the word Debug in it, so the app will have its JavaScript inside'))
     say('%s has no configuration Debug; %s is taken%s. --config takes another one: %s' % (path.name, likely[0], ', in which a scheme of the project starts the app' if started else '', ', '.join(names)))
     project.config = likely[0]
 
@@ -53,12 +54,19 @@ def launch_page(project, path, target):
                    % (target, shlex.quote('/%s in Resources/d' % re.sub(r'([][\\/.*^$])', r'\\\1', name)), shlex.quote(file), shlex.quote(str(packages.KIT / 'swb/bin/PlistBuddy')), shlex.quote(info)))
 
 
+def in_the_line(project):
+    """The iOS that the settings of a line of xcodebuild name"""
+    said = [one.partition('=')[2] for one in project.settings if one.partition('=')[0].partition('[')[0] == packages.OLDEST]
+    return said[-1] if said else None
+
+
 def older_phone(project, target, oldest, ask, why=''):
     """An app for a newer iOS than the phone's does not start there. That is said before the build, which can take minutes. Frostline is asked only for an app that could be one."""
     phone = phone_ios(ask) if packages.newer(oldest, FIRST_PHONE) else None
     if phone and packages.newer(oldest, phone):
-        text = ('%s is made for iOS %s or later%s, and the phone here runs iOS %s. `--ios %s` builds it for that one and changes nothing in the project; where the app uses what only a newer '
-                'iOS has, the compiler says so' % (target, oldest, why, phone, phone))
+        way = '--ios ' + phone if vars(project.options).get('words') is None else '%s=%s' % (packages.OLDEST, phone)         # the second at the end of a line of xcodebuild
+        text = ('%s is made for iOS %s or later%s, and the phone here runs iOS %s. `%s` builds it for that one and changes nothing in the project; where the app uses what only a newer '
+                'iOS has, the compiler says so' % (target, oldest, why, phone, way))
         if project.options.command == 'run':
             raise Fail(text)
         say(text)

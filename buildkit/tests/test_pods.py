@@ -35,6 +35,11 @@ class Command(Case):
         env = {'PATH': '%s:%s' % (self.dir / 'tools', os.environ['PATH']), 'BASH_ENV': str(ROOT / 'swb/pods/mac.bash'), 'FL_BASH_ENV': str(before)}
         if not os.path.exists('/usr/bin/xcrun'):
             self.assertEqual(self.run_tool('bash', '-c', '/usr/bin/xcrun --find clang; echo $before', env=env).stdout, "the kit's\nyes\n")
+        for path, name in load('swb/packages.py').MAC_TOOLS.items():       # in a file that a phase starts, as in the phase itself
+            if not os.path.exists(path):
+                self.stand_in(self.dir / 'tools' / name, 'import sys\nprint(%r, *sys.argv[1:])' % name)
+                with self.subTest(path):
+                    self.assertEqual(self.run_tool('bash', '-c', 'said=$(%s "a b" 2>/dev/null || true); echo "$said"' % path, env=env).stdout, name + ' a b\n')
         env['FL_BASH_ENV'] = env['BASH_ENV']                       # a build that a script of a build starts
         self.assertEqual(self.run_tool('bash', '-c', 'echo once', env=env).stdout, 'once\n')
 
@@ -197,6 +202,12 @@ class Refused(Case):
         for said in (self.SAID, 'Specs satisfying the `Cards (~> 5.0)` dependency were found, but they required a higher minimum deployment target.'):
             self.assertRegex(self.advice(said), r"^(work_one|Cards) needs a newer iOS, .*`platform :ios, 'X\.Y'`")
 
+    def test_a_project_in_the_newer_format(self):
+        said = "Analyzing dependencies\n[!] The plist file at path `%s/My App.xcodeproj/project.pbxproj` doesn't exist.\n" % self.dir
+        self.assertIsNone(self.advice(said))
+        self.file('My App.xcodeproj/project.xcproj')
+        self.assertIn("`flb xcodebuild -project '%s/My App.xcodeproj' -convert-project pbxproj` puts the older one in its place" % self.dir, self.advice(said))
+
     def test_other_words_stay_alone(self):
         self.assertIsNone(self.advice('[!] No `Podfile` found in the project directory.'))
         self.assertIsNone(self.advice(''))
@@ -278,6 +289,11 @@ class Ruby(Case):
 
     def test_what_older_podfiles_ask_of_ruby(self):
         self.assertEqual(self.ruby('puts [File.exists?("."), Dir.exists?("nothing"), Object.new =~ /x/, "x" =~ /x/].to_json'), [True, False, None, 0])
+
+    def test_a_project_file_is_made_beside_the_old_one(self):
+        """The gem Atomos, here a stand-in with the method that says where, takes /tmp, and out of a folder that is mounted twice nothing can be moved to another one"""
+        text = 'module Atomos; end; module Atomos; def self.default_tmpdir_for_file(file, folder) = "/tmp"; end; puts [nil, "/own"].map { |one| Atomos.default_tmpdir_for_file("/a/App.xcodeproj/project.pbxproj", one) }.to_json'
+        self.assertEqual(self.ruby(text), ['/a/App.xcodeproj', '/own'])
 
     def test_the_list_of_all_pods(self):
         """Podfile and Lockfile stand here for CocoaPods' own, with the same methods. A module that has a method `name` of its own is in between."""

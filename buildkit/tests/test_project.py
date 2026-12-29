@@ -91,11 +91,6 @@ class Reading(ProjectCase):
             with self.subTest(text[:20]), self.assertRaisesRegex(pbx.NotAProject, 'App.xcodeproj/project.pbxproj is no Xcode project'):
                 pbx.Project(str(path))
 
-    def test_the_format_of_xcode_27_is_named(self):
-        self.file('New.xcodeproj/project.xcproj')
-        with self.assertRaisesRegex(pbx.NotAProject, 'xcodebuild -convert-project'):
-            pbx.Project(str(self.dir / 'New.xcodeproj'))
-
     def test_where_a_file_lies(self):
         one = pbx.Project(str(self.project({
             'P': {'projectDirPath': 'src'}, 'A': {'isa': 'PBXGroup', 'path': 'App', 'sourceTree': '<group>', 'children': ['B', 'C', 'D']},
@@ -155,8 +150,11 @@ class SynchronizedFolders(ProjectCase):
     def test_a_file_for_one_named_phase(self):
         app = self.folder(['App.swift', 'tool.js'], folder={'exceptions': ['E']}, target={'buildPhases': ['C']},
                           C={'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '7', 'dstPath': 'web'},
-                          E={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': ['tool.js']})['App']
+                          E={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': ['tool.js'],
+                             'attributesByRelativePath': {'tool.js': ['CodeSignOnCopy', 'RemoveHeadersOnCopy']}, 'platformFiltersByRelativePath': {'tool.js': ['ios']}})['App']
         self.assertEqual(self.files(app, 'copy-files'), ['tool.js'])
+        self.assertEqual([{key: value for key, value in one.items() if key not in ('guid', 'fileReference')} for one in phases(app)['copy-files']['buildFiles']],
+                         [{'codeSignOnCopy': 'true', 'removeHeadersOnCopy': 'true', 'platformFilters': [{'platform': 'ios', 'environment': ''}]}])
         self.assertEqual(self.files(app, 'resources'), [])
 
     def test_the_targets_own_information_list_is_not_copied(self):
@@ -299,6 +297,9 @@ class Settings(ProjectCase):
         one.leave_out_other_platforms()
         one.ios = '26.5'
         self.assertEqual(one.objects(one.tree(), {})[1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), '26.5')
+        for ios, wanted in (None, None), ('26.5', '26.5'):                                  # one target alone, for the scripts of a scheme
+            objects, _ = project.alone(str(self.dir / 'App.xcodeproj'), None, 'App', ios)
+            self.assertEqual(objects[-1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), wanted)
         with unittest.mock.patch.object(project.packages, 'resolve', return_value=([], {})), unittest.mock.patch.object(project.packages, 'for_ios', return_value=[]) as older:
             for ios, asked in (None, []), ('26.5', [([], '26.5')]):
                 project.convert(str(self.dir / 'App.xcodeproj'), str(self.dir / 'packages'), '/sdk', '/devroot', ios=ios)

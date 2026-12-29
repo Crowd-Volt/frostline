@@ -29,7 +29,7 @@ class Workspaces(ProjectCase):
         """({name: project}, {(project, name): target}, what was said)"""
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
-            objects = project.convert(path, str(self.dir / 'packages'), str(self.dir / 'sdk'), str(self.dir / 'devroot'))
+            objects, _ = project.convert(path, str(self.dir / 'packages'), str(self.dir / 'sdk'), str(self.dir / 'devroot'))
         by_signature = {one['signature']: one['contents'] for one in objects}
         projects = [by_signature[name] for name in objects[0]['contents']['projects']]
         return {one['projectName']: one for one in projects}, {(one['projectName'], target['name']): target for one in projects for target in map(by_signature.get, one['targets'])}, said.getvalue()
@@ -88,7 +88,7 @@ class Workspaces(ProjectCase):
         self.file(self.dir / 'App.xcworkspace' / workspace.LOCK, 'the workspace')
         self.file('App.xcodeproj/' + packages.LOCK, 'the project')
         asked = []
-        with unittest.mock.patch.object(packages, 'resolve', lambda projects, work, sdk, devroot, lock: asked.append((packages.asked_for(projects)[0], lock)) or ([], {})):
+        with unittest.mock.patch.object(packages, 'resolve', lambda projects, work, sdk, devroot, lock, locked: asked.append((packages.asked_for(projects)[0], lock)) or ([], {})):
             self.convert(path)
             project.convert(str(self.dir / 'App.xcodeproj'), 'w', 's', 'd')
         self.assertEqual(asked[0], ({'core': ('.package(path: "%s")' % (self.dir / 'Core'), str(self.dir / 'Core'))}, b'the workspace'))
@@ -277,6 +277,45 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         kit = self.kit()
         self.file(kit / 'sdks.txt', '27.2=2720:27B52\n27.3=2730:27C47\n')
         self.assertEqual(self.run_tool(kit / 'swb/bin/xcodebuild', '-version').stdout, 'Xcode 27.3\nBuild version 27C47\n')
+
+    def test_xcodebuild_says_what_a_project_holds(self):
+        """line by line as Xcode prints it"""
+        kit, project_file = self.kit(), self.file('app/One.xcodeproj/project.pbxproj', """// !$*UTF8*$!
+{ archiveVersion = 1; objectVersion = 56; rootObject = P; objects = {
+  P = { isa = PBXProject; buildConfigurationList = L; mainGroup = G; targets = (A, B); };
+  G = { isa = PBXGroup; children = (); sourceTree = "<group>"; };
+  A = { isa = PBXNativeTarget; name = One; buildConfigurationList = L; productType = "com.apple.product-type.application"; };
+  B = { isa = PBXAggregateTarget; name = Two; buildConfigurationList = L; };
+  L = { isa = XCConfigurationList; buildConfigurations = (D, R); defaultConfigurationName = Debug; };
+  D = { isa = XCBuildConfiguration; name = Debug; buildSettings = { }; };
+  R = { isa = XCBuildConfiguration; name = Release; buildSettings = { }; };
+}; }""")
+
+        def ask(*words, code=0, cwd=self.dir / 'app'):
+            return self.run_tool(kit / 'swb/bin/xcodebuild', *words, cwd=cwd, code=code)
+        text = """Information about project "One":
+    Targets:
+        One
+        Two
+
+    Build Configurations:
+        Debug
+        Release
+
+    If no build configuration is specified and -scheme is not passed then "Debug" is used.
+
+    Schemes:
+        %s
+"""
+        self.assertEqual(ask('-list').stdout.rstrip('\n') + '\n', text % 'One\n        Two')
+        self.file('app/One.xcodeproj/xcshareddata/xcschemes/Shared.xcscheme')
+        self.assertEqual(ask('-list', '-project', 'app/One.xcodeproj', '-clonedSourcePackagesDirPath', 'x', '-skipPackageUpdates', cwd=self.dir).stdout.rstrip('\n') + '\n', text % 'Shared')
+        self.assertEqual(ask('-resolvePackageDependencies', '-skipPackageUpdates').stdout, '')
+        self.assertIn('Two.xcodeproj does not exist', ask('-list', '-project', 'Two.xcodeproj', code=66).stderr)            # Xcode's status for it
+        self.assertIn('holds 0 projects', ask('-list', cwd=self.dir, code=66).stderr)
+        self.assertIn('-workspace', ask('-list', '-workspace', 'x', code=65).stderr)
+        project_file.write_text('no project')
+        self.assertIn('cannot be read', ask('-list', code=65).stderr)
 
     def test_xcodebuild_builds_a_product_of_a_package(self):
         kit, words = self.kit(), ['build', '-scheme', 'JSI', '-sdk', 'iphonesimulator', '-destination', 'generic/platform=iOS Simulator', '-configuration', 'Debug', '-quiet']

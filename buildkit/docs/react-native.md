@@ -30,7 +30,9 @@ whose folder `ios` you let `expo prebuild --clean` make anew, they are needed ag
 
 ## Good to know
 
-- Only a **Debug build** is made. It takes its JavaScript from Metro.
+- A **Debug build** takes its JavaScript from Metro. With `--config Release`, or any other configuration that has no `Debug` in its name, the
+  JavaScript is **inside the app**, compiled for Hermes, and no Metro is needed. React Native has that compiler for Linux only as a program for
+  x86-64, so on arm64 it runs through qemu: `sudo apt install qemu-user-static`. `flb` says so before the build when it is missing.
 - For a Debug build `flb run` looks for Metro at port 8081, or where `--metro PORT` says. When none answers it says so and gives the line that starts
   one.
 - The first build of a large app takes long: Expo's default template with three more native modules took 9 minutes on 4 processors, and seconds after

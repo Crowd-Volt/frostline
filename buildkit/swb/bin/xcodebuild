@@ -1,7 +1,9 @@
 #!/usr/bin/env -S python3 -I -B
-"""xcodebuild for the scripts of a project. It answers two things and stops at everything else.
+"""xcodebuild for the scripts of a project. It answers these and stops at everything else.
 
   xcodebuild -version                               the Xcode that the kit's SDK comes in
+  xcodebuild -list [-project FILE]                  the targets, configurations and schemes of a project
+  xcodebuild -resolvePackageDependencies            nothing: the packages come when the app is built
   xcodebuild build -scheme NAME [-sdk iphonesimulator] [-destination 'generic/platform=iOS Simulator'] [-configuration NAME]
              [-derivedDataPath FOLDER] [NAME=VALUE]...
       in the folder of a Swift package: its product NAME, as Expo builds its package expo-modules-jsi. A dynamic library becomes a framework in
@@ -17,9 +19,12 @@ from pathlib import Path
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / 'swb'))
 import listen  # noqa: E402
+import schemes  # noqa: E402
 
 WITH_VALUE = {'-scheme', '-sdk', '-destination', '-configuration', '-derivedDataPath'}
 NO_EFFECT = {'build', '-quiet', '-parallelizeTargets', '-disableAutomaticPackageResolution', '-skipPackagePluginValidation', '-skipMacroValidation'}
+ASKED_WITH = {'-project', '-clonedSourcePackagesDirPath'}
+WITHOUT_MEANING = {'-list', '-resolvePackageDependencies', '-skipPackagePluginValidation', '-skipPackageSignatureValidation', '-skipPackageUpdates', '-skipMacroValidation'}
 SETTING = re.compile(r'([A-Za-z_]\w*)=(.*)')
 # a project with one target that uses the package's product: that is how swift-build builds a product
 PROJECT = '''// !$*UTF8*$!
@@ -38,15 +43,36 @@ PROJECT = '''// !$*UTF8*$!
 '''
 
 
-def stop(text):
+def stop(text, status=65):
     print('error: xcodebuild: ' + text, file=sys.stderr)
-    sys.exit(65)
+    sys.exit(status)
 
 
 def version():
     sdk = json.loads((KIT / 'sdk/default/SDK/SDKSettings.json').read_text())['Version']
     build = re.search(r'^%s=\S+:(\S+)' % re.escape(sdk), (KIT / 'sdks.txt').read_text() if (KIT / 'sdks.txt').is_file() else '', re.M)
     print('Xcode %s\nBuild version %s' % (sdk, build[1] if build else 'unknown'))
+
+
+def question(words):
+    """-list and -resolvePackageDependencies. The answer has Xcode's own form, line by line, for a program that reads it. 66 is Xcode's status for a project that is not there."""
+    given, rest = {}, iter(words)
+    for word in rest:
+        if word in ASKED_WITH:
+            given[word] = next(rest, '')
+        elif word not in WITHOUT_MEANING:
+            stop('%s with %s is not known on Linux' % (word, words[-1]))
+    if '-list' not in words:
+        return
+    found = [Path(given['-project'])] if '-project' in given else sorted(Path.cwd().glob('*.xcodeproj'))
+    if len(found) != 1:
+        stop('the folder %s holds %d projects; name one with -project' % (Path.cwd(), len(found)), 66)
+    if not found[0].is_dir():
+        stop('%s does not exist' % found[0], 66)
+    try:
+        print(schemes.as_text(schemes.about(found[0])))
+    except ValueError as error:
+        stop('%s cannot be read: %s' % (found[0], error))
 
 
 def package(words):
@@ -85,5 +111,7 @@ def package(words):
 if __name__ == '__main__':
     if sys.argv[1:] in (['-version'], ['--version']):
         version()
+    elif {'-list', '-resolvePackageDependencies'} & set(sys.argv[1:]):
+        question(sys.argv[1:])
     else:
         package(sys.argv[1:])

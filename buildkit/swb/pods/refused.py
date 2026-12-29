@@ -14,11 +14,16 @@ WRONG = re.compile(r'^\[!\] Invalid `Podfile` file: (?:\S*Podfile:\d+: )?syntax 
 KOTLIN = re.compile(r'gradlew \S*:generateDummyFramework')
 
 NEWER = re.compile(r"^Specs satisfying the `([\w+.-]+)[^\n]*` dependency were found, but they required a higher minimum deployment target", re.M)
+OLDER_ONLY = re.compile(r"^\[!\] The plist file at path `(.+)/project\.pbxproj` doesn't exist", re.M)
 WANTS = re.compile(r"""\.(?:platform\s*=\s*:ios\s*,|ios\.deployment_target\s*=)\s*['"]([\d.]+)['"]""")
 
 
 def advice(folder, said):
     """A sentence for the person, or None. SAID: the whole output of `pod install` in FOLDER."""
+    newer = OLDER_ONLY.search(said)
+    if newer and (Path(newer[1]) / 'project.xcproj').is_file():
+        return ('CocoaPods 1.16.2 knows only the older format of a project, on a Mac too, and %s is in that of Xcode 27. `flb xcodebuild -project %s -convert-project pbxproj` puts the older one in its place'
+                % (newer[1], shlex.quote(newer[1])))
     plugin, file, pod = PLUGIN.search(said), OTHER_FILE.search(said), NEWER.search(said)
     if plugin:
         return ('This puts the plugin into the CocoaPods of these tools: GEM_HOME=%s gem install --no-document %s\nWhen a part of it is written in C, it needs `sudo apt-get install ruby-dev` first' % (

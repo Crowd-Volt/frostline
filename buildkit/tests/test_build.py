@@ -4,14 +4,38 @@ import json
 import os
 import stat
 import unittest.mock
+from pathlib import Path
 
 import support
+
+# build.py reads settings and schemes with these; what it starts is a stand-in for project.py
+project, schemes = (support.load('swb/%s.py' % name, name) for name in ('project', 'schemes'))
 
 MAKES = '''
 import os
 out = sys.argv[sys.argv.index('-o') + 1] if '-o' in sys.argv else sys.argv[-1] if '-output' in sys.argv else sys.argv[2] if 'rcs' in sys.argv else None
 print('/kit/clang/21') if '-print-resource-dir' in sys.argv else open(out, 'w').close()
 '''
+# project.py: the identifier of a target is its name with ID behind it, and what stands before the main one is built before it
+PROJECT = '''
+import os
+from pathlib import Path
+word = lambda name: sys.argv[sys.argv.index(name) + 1]
+wanted = json.load(open(word('--wanted')))
+names = [one['name'] for one in wanted['targets']]
+Path(sys.argv[2]).with_name('product.json').write_text(json.dumps({'name': 'App.app', 'targets': [one + '-ID' for one in names], 'names': names, 'left': [], 'before': names.index(wanted['main']) if wanted['main'] in names else 0}))
+'''
+SCHEME = '''<Scheme version="1.7"><BuildAction %s>
+<PreActions><ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+  <ActionContent title="Before" scriptText="echo $ACTION, before $NAME of $SCHEME_NAME in $PWD &gt;&gt; PLACE/said.txt; exit BEFORE"><EnvironmentBuildable>
+    <BuildableReference BlueprintIdentifier="A1" BuildableName="App.app" BlueprintName="App" ReferencedContainer="container:App.xcodeproj"/></EnvironmentBuildable></ActionContent></ExecutionAction></PreActions>
+<PostActions><ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+  <ActionContent title="After" scriptText="echo after &gt;&gt; PLACE/said.txt; exit AFTER"/></ExecutionAction></PostActions>
+<BuildActionEntries>
+<BuildActionEntry buildForRunning="YES" buildForTesting="NO"><BuildableReference BlueprintIdentifier="P1" BuildableName="Plug.bundle" BlueprintName="Plug" ReferencedContainer="container:App.xcodeproj"/></BuildActionEntry>
+<BuildActionEntry buildForRunning="YES"><BuildableReference BlueprintIdentifier="A1" BuildableName="App.app" BlueprintName="App" ReferencedContainer="container:App.xcodeproj"/></BuildActionEntry>
+<BuildActionEntry buildForRunning="NO" buildForTesting="YES"><BuildableReference BlueprintIdentifier="T1" BuildableName="Tests.xctest" BlueprintName="Tests" ReferencedContainer="container:App.xcodeproj"/></BuildActionEntry>
+</BuildActionEntries></BuildAction><LaunchAction buildConfiguration="Beta"/></Scheme>'''
 
 
 class Building(support.Case):
@@ -20,7 +44,7 @@ class Building(support.Case):
         self.tools = self.kit()
         for name in ('swift/usr/bin/clang', 'swift/usr/bin/llvm-ar', 'swb/bin/lipo'):
             self.stand_in(self.tools / name, MAKES)
-        self.stand_in(self.tools / 'swb/project.py')
+        self.stand_in(self.tools / 'swb/project.py', PROJECT)
         self.engine = self.stand_in(self.tools / 'bin/swbuild', 'import os; json.dump(dict(os.environ), open(%r, "w"))' % str(self.dir / 'environment'))
         given = {'SDK': str(self.tools / 'sdk/default/SDK'), 'SDK_VERSION': '27.3', 'IOSSIM_RT': '/kit/rt.a'}
         patch = unittest.mock.patch.dict(os.environ, given)
@@ -32,7 +56,7 @@ class Building(support.Case):
         return self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug')
 
     def settings(self):
-        path = self.one().settings()
+        path = Path(self.one().settings()['commandLineConfigPath'])
         return path, dict(line.split(' = ', 1) for line in path.read_text().splitlines())
 
     def test_the_settings(self):
@@ -59,8 +83,110 @@ class Building(support.Case):
         self.assertTrue(os.path.isfile(given['BASH_ENV']))
 
     def test_settings_of_the_command_line_go_on_top(self):
-        one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', 'OTHER_LDFLAGS=$(inherited) -Xlinker -a=b', 'EMPTY=')
-        self.assertEqual(one.settings().read_text().splitlines()[-2:], ['OTHER_LDFLAGS = $(inherited) -Xlinker -a=b', 'EMPTY = '])
+        """But flags for the compilers take the place of the project's, and ours stay behind them: without ours nothing links."""
+        own = self.file('Own.xcconfig', '#include "More.xcconfig"\nOTHER_CFLAGS = -DOWN\n')
+        more = self.file('More.xcconfig', 'A = 1\n')
+
+        def given():
+            one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', 'OTHER_LDFLAGS=$(inherited) -Xlinker -a=b', 'EMPTY=', 'SITE=https://a.b//c',
+                                   'ARCHS=x86_64', 'GCC_PREPROCESSOR_DEFINITIONS[sdk=iphonesimulator*]=X=1', xcconfigs=[str(own)])
+            with unittest.mock.patch('sys.stderr') as said:
+                files = one.settings()
+            return files, ''.join(call.args[0] for call in said.write.call_args_list)
+        files, said = given()
+        top, below = (Path(files[name]).read_text().splitlines() for name in ('commandLineConfigPath', 'environmentConfigPath'))
+        self.assertEqual(top[-3:], ['EMPTY = ', 'SITE = https:/$()/a.b/$()/c', 'GCC_PREPROCESSOR_DEFINITIONS[sdk=iphonesimulator*] = X=1'], 'and // begins a comment there')
+        self.assertEqual(below[:2], ['#include "%s"' % own, 'OTHER_LDFLAGS = $(inherited) -Xlinker -a=b'])
+        self.assertIn('ARCHS=x86_64 has no effect; these tools build with arm64', said)
+        more.write_text('A = 2\n')
+        self.assertNotEqual(given()[0]['environmentConfigPath'], files['environmentConfigPath'], 'swift-build reads a file of one name once')
+        with self.assertRaisesRegex(ValueError, 'the setting TITLE holds a line break'):        # the next line would be a setting of its own
+            self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', 'TITLE=a\nOTHER_LDFLAGS = -b').settings()
+
+    def scheme(self, words='', before=0, after=0, **more):
+        """The build of a scheme whose scripts end with the statuses BEFORE and AFTER, and what the engine was asked for each time: the targets, and whether they are built side by side"""
+        self.file('App.xcodeproj/project.pbxproj', '// !$*UTF8*$!\n{ objects = { P0 = { isa = PBXProject; targets = (); }; }; rootObject = P0; }\n')
+        self.file('App.xcodeproj/xcshareddata/xcschemes/Everything.xcscheme', (SCHEME % words).replace('PLACE', str(self.dir)).replace('BEFORE', str(before)).replace('AFTER', str(after)))
+        for one in ('asked', 'said.txt'):
+            self.file(one)
+        self.stand_in(self.engine, '''
+asked = json.load(open(sys.argv[sys.argv.index('--buildRequestFile') + 1]))
+if '--showBuildSettings' in sys.argv:
+    print(json.dumps({'App': {'NAME': 'the app'}}))
+else:
+    open(%r, 'a').write(json.dumps([[one['guid'] for one in asked['configuredTargets']], asked['useParallelTargets'], asked['useImplicitDependencies'], asked['parameters']['configurationName']]) + '\\n')
+''' % str(self.dir / 'asked'))
+        one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'Everything', str(self.dir / 'work'), 'Debug', scheme=True, **more)
+        with unittest.mock.patch.object(project, 'alone', return_value=({}, 'A1')) as alone:
+            code = one.run()
+        self.alone = alone
+        return code, [json.loads(line) for line in (self.dir / 'asked').read_text().splitlines()]
+
+    def test_a_scheme_builds_all_its_targets_and_runs_its_scripts(self):
+        code, asked = self.scheme()
+        self.assertEqual((code, asked), (0, [[['Plug-ID'], True, True, 'Debug'], [['Plug-ID', 'App-ID'], True, True, 'Debug']]), 'a script of the app takes what the target before it made')
+        self.assertEqual((self.dir / 'said.txt').read_text(), 'build, before the app of Everything in %s/work/actions\nafter\n' % self.dir)
+        self.assertEqual(self.alone.call_args.args, (str(self.dir / 'App.xcodeproj'), 'A1', 'App', None))
+        with unittest.mock.patch.dict('os.environ', FLB_IOS='26.5'):
+            self.scheme()
+        self.assertEqual(self.alone.call_args.args[3], '26.5', 'flb build --ios: its scripts hear of that iOS too')
+
+    def test_a_scheme_in_manual_order_for_tests(self):
+        code, asked = self.scheme('parallelizeBuildables="NO" buildImplicitDependencies="NO"', purpose='Testing')
+        self.assertEqual((code, asked), (0, [[['App-ID', 'Tests-ID'], False, False, 'Debug']]))
+
+    def test_a_script_that_fails(self):
+        code, asked = self.scheme(before=3)
+        self.assertEqual((code, asked), (1, []), 'nothing is built')
+        self.assertNotIn('after', (self.dir / 'said.txt').read_text())
+        code, asked = self.scheme(after=3)
+        self.assertEqual((code, len(asked)), (1, 2))
+
+    def test_the_last_line_of_the_engine_ends(self):
+        self.stand_in(self.engine, 'sys.stdout.write("error: build failed"); sys.exit(1)')
+        with unittest.mock.patch('sys.stdout') as out:
+            self.assertEqual(self.one().run(), 1)
+        self.assertEqual(out.write.call_args.args, ('error: build failed\n',))
+
+    def test_an_older_ios_reaches_the_reader(self):
+        """flb build --ios"""
+        reader = self.tools / 'swb/project.py'
+        for ios, more in ('', []), ('26.5', ['--ios', '26.5']):
+            with unittest.mock.patch.dict(os.environ, {'FLB_IOS': ios}):
+                self.assertEqual(self.one().run(), 0)
+                words = self.said(reader)[-1]
+                self.assertEqual(words[words.index('--ios'):] if '--ios' in words else [], more)
+                self.scheme()
+                self.assertEqual(self.alone.call_args.args[-1], ios or None, 'the settings that a script of the scheme gets')
+
+    def test_clean(self):
+        """The scripts run then too. What lies in a folder of the caller's goes only when these tools made it."""
+        for mark in (False, True):
+            made = self.file('DD/Build/Products/a')
+            code, asked = self.scheme(only='clean', data=str(self.dir / 'DD'))
+            self.assertEqual((code, asked, made.exists()), (0, [], not mark))
+            self.assertRegex((self.dir / 'said.txt').read_text(), r'^clean, before the app .*\nafter\n$')
+
+    def test_after_a_build_that_failed_no_script_runs(self):
+        self.stand_in(self.tools / 'swb/project.py', 'sys.exit(1)')
+        self.assertEqual(self.scheme()[0], 1)
+        self.assertNotIn('after', (self.dir / 'said.txt').read_text())
+        self.scheme('runPostActionsOnFailure="YES"')
+        self.assertIn('after', (self.dir / 'said.txt').read_text())
+
+    def test_folders_of_the_callers_choice(self):
+        one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', data=str(self.dir / 'DD'), packages=str(self.dir / 'Packages'), jobs=3)
+        self.assertEqual(one.run(), 0)
+        words = self.said(self.engine)[-1]
+        self.assertEqual(words[words.index('--derivedDataPath') + 1], str(self.dir / 'DD/Build'))
+        self.assertEqual(json.loads((self.dir / 'work/request.json').read_text())['schedulerLaneWidthOverride'], 3)
+        self.assertEqual((self.dir / 'work/packages/umbrella/.build').resolve(), self.dir / 'Packages')
+        for kit, stays in ((None, True), ('another kit', False)):       # what another compiler made goes from there too, and only that
+            made, mine = self.file('DD/Build/Products/a'), self.file('DD/mine')
+            if kit:
+                (self.tools / 'VERSION').write_text(kit)
+            self.assertEqual(one.run(), 0)
+            self.assertEqual((made.exists(), mine.exists()), (stays, True))
 
     def test_what_a_session_sets_does_not_reach_the_engine(self):
         with unittest.mock.patch.dict(os.environ, {'SSH_CONNECTION': 'a', 'CLAUDE_CODE_SESSION_ID': 'b', 'INVOCATION_ID': 'c', 'MY_TOKEN': 'd'}):

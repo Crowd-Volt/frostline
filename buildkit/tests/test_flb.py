@@ -1,5 +1,6 @@
 """The command flb: which project a folder is, what it says of a build, and how it treats the phone. Compilers and phone are stand-ins."""
 import contextlib
+import importlib
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import plistlib
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 from argparse import Namespace
@@ -140,6 +142,35 @@ def add(commands):
         self.assertEqual(call('shout', 'App', '--jobs', 3, code=5).stdout, 'SWIFT 3 %s __main__\n' % kit)
         self.assertEqual(call('shout', 'App', '--device', 'nobody', code=1).stderr, 'flb: nobody hears it\n')
         self.assertRegex(call('--help', code=0).stdout, r'new +make a folder[^\n]*\n +shout +say it loudly')
+        # the others are not read for it: with all of them each call of flb took twice as long to start
+        self.file('kit/swb/commands/other.py', 'raise SystemExit("other was read")')
+        self.assertEqual(call('shout', 'App', '--jobs', 3, code=5).stdout, 'SWIFT 3 %s __main__\n' % kit)
+        self.assertIn('no kit', call('--version', code=0).stdout)
+        for words in (('--help',), ('shuot',), ()):
+            self.assertIn('other was read', call(*words, code=1).stderr, 'all of them have to be named')
+
+    def test_who_reads_the_output_goes_away(self):
+        """`flb test | head`: no lines of Python's behind what was asked for. Another broken pipe is a fault and stays one"""
+        kit = self.kit()
+        (kit / 'bin/bkit').touch()
+        shutil.copy(ROOT / 'flb', kit / 'bin/flb')
+        for name, words in (('many', 'for n in range(100000): print("line", n)'), ('few', 'print("one"); time.sleep(0.3); print("two")'), ('other', 'raise BrokenPipeError("the phone")')):
+            self.file('kit/swb/commands/%s.py' % name, 'import time\ndef go(options):\n    %s\n    return 0\ndef add(commands): commands.add_parser("%s").set_defaults(call=go)\n' % (words, name))
+        for name, status, says in (('many', 141, ''), ('few', 141, ''), ('other', 1, 'BrokenPipeError: the phone')):
+            with self.subTest(name):
+                one = subprocess.Popen([sys.executable, kit / 'bin/flb', name], env={**os.environ, 'BKIT_PREFIX': str(kit)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                one.stdout.close() if name == 'few' else one.stdout.readline() and one.stdout.close()
+                said = one.stderr.read()
+                one.stderr.close()
+                self.assertEqual(one.wait(30), status, said)
+                self.assertRegex(said, says + r'\n?\Z' if says else r'\A\Z')
+
+    def test_a_command_has_the_name_of_its_file(self):
+        """flb reads only the file that has the name of the command"""
+        for file in sorted((ROOT / 'swb/commands').glob('*.py')):
+            made = unittest.mock.Mock()
+            importlib.import_module('commands.' + file.stem).add(made)
+            self.assertEqual([call.args for call in made.add_parser.call_args_list], [(file.stem,)])
 
     def test_the_tests_and_the_commands_have_one_flb(self):
         self.assertIs(load('flb'), flb)
@@ -208,7 +239,7 @@ class Building(Command):
         self.file('App/A.swift'), self.file('App/Shared/b.txt', 'b'), self.file('beside.txt', 'x')
         (self.dir / 'App/Resources').mkdir()
         (self.dir / 'App/Resources/b.txt').symlink_to('../Shared/b.txt')
-        one = flb.Project(self.dir / 'App', Namespace(config='Debug', target=None, jobs=1))
+        one = flb.Project(self.dir / 'App', Namespace(config='Debug', target=None, jobs=1, ios=None))
         one.work = self.dir / 'work'
         one.work.mkdir()
         app = one.bundle(self.file('program', 'x'), 'App', {})
@@ -402,6 +433,18 @@ print(json.dumps(answer))
         self.assertEqual(len({words[2] for words in added}), 3)
         self.assertEqual([words[3] for words in self.said(self.phone) if words[2] == 'up'], [words[2] for words in added])
 
+    def test_an_app_with_its_javascript_inside_asks_for_no_metro(self):
+        self.file('App/package.json', '{"dependencies": {"react-native": "1"}}')
+        self.file('App/ios/App.xcodeproj/x')
+        with unittest.mock.patch.object(flb, 'build', lambda options: (flb.Project(options.path, options), Path('/App.app'), 1.0)), \
+             unittest.mock.patch.object(flb, 'metro') as metro, unittest.mock.patch.object(flb, 'show_with_metro', return_value='started') as with_metro, \
+             contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            for config, asked in (('Release', 0), ('Debug', 1)):
+                self.file('state.json', '{"state": "stopped"}')
+                flb.command_run(Namespace(path=str(self.dir / 'App'), config=config, target=None, jobs=None, ios=None, hot=False, device='flb', metro=8081))
+                self.assertEqual((metro.call_count, with_metro.call_count), (asked, asked))
+        self.assertEqual([words[4] for words in self.said(self.phone) if words[2] == 'app'], ['/App.app'])
+
     def test_an_app_that_frostline_does_not_take(self):
         self.stand_in(self.phone, "print(json.dumps({'ok': sys.argv[3] != 'app', 'message': 'no room', 'next': 'make some'}))")
         with self.assertRaisesRegex(flb.Fail, 'frostline app add` failed: no room\nmake some'):
@@ -449,14 +492,14 @@ class OtherPeoplesWarnings(Case):
         lines = ['/p/App/ios/Pods/One/a.m:1:2: warning: one', '/p/App/node_modules/x/b.mm:3:4: warning: two', '/c/dd/Build/Products/Debug-iphonesimulator/XCFrameworkIntermediates/R/c.h:5:6: warning: three',
                  "warning: Run script build phase '[CP-User] [Hermes] Replace Hermes' will be run",
                  "warning: Run custom shell script '[Expo] Configure project': The @ExpoModule class 'CoreModule' is internal",
-                 '/c/dd/Build/Products/Debug-iphonesimulator/Expo/Expo.swiftmodule/arm64-apple-ios-simulator.swiftmodule:1:1: warning: a type moved', '/p/App/ios/App/d.m:7:8: warning: ours', '/p/App/ios/Pods/One/a.m:1:2: error: four',
+                 '/c/dd/Build/Products/Release-iphonesimulator/main.jsbundle:9:1: warning: the variable "Blob" was not declared', '/c/dd/Build/Products/Debug-iphonesimulator/Expo/Expo.swiftmodule/arm64-apple-ios-simulator.swiftmodule:1:1: warning: a type moved', '/p/App/ios/App/d.m:7:8: warning: ours', '/p/App/ios/Pods/One/a.m:1:2: error: four',
                  "warning: Generate My App.app.dSYM for My App: (arm64)  could not find symbol '_f' in object file '/c/dd/My App.LinkFileList.merged.a(f.o)'",
                  'warning: Generate My App.app.dSYM for My App: (arm64)  skipping debug map object with duplicate name and timestamp: 1970-01-01 00:00:00.0 /c/dd/a(f.o)', 'warning: Generate My App.app.dSYM for My App: something else']
         command = self.stand_in(self.dir / 'tool', 'print(%r)' % '\n'.join(lines))
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
             flb.run([command], self.dir / 'log')
-        self.assertEqual(said.getvalue().splitlines(), [lines[6], lines[7], lines[10], 'flb: 6 warnings are about code of pods and packages: %s' % (self.dir / 'log'),
+        self.assertEqual(said.getvalue().splitlines(), [lines[7], lines[8], lines[11], 'flb: 7 warnings are about code of pods and packages: %s' % (self.dir / 'log'),
                                                          'flb: 2 warnings are about what a .dSYM leaves out: %s' % (self.dir / 'log')])
         self.assertEqual((self.dir / 'log').read_text().splitlines(), lines)
 

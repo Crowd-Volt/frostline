@@ -1,0 +1,170 @@
+"""What the words behind `xcodebuild` ask for, and which of it these tools do.
+
+read() takes a line apart. A word that is not known here ends it: a build that passes over a word would look like the one that was asked for and be another. What is known
+and cannot be done is refused in one sentence that says what to do instead. What has no effect here is in Line.without, for one sentence too; words that ask for what these
+tools do anyway (-skipMacroValidation: nothing is asked about macros) are taken in silence.
+
+The names of the options are those of `xcodebuild -help` and of its man page; the statuses are those of sysexits(3), which xcodebuild uses."""
+import re
+
+USAGE, DATA, NO_INPUT, SOFTWARE = 64, 65, 66, 70
+ON_A_MAC = 'do that on a Mac or on a macOS runner'
+SIMULATOR = "-destination 'generic/platform=iOS Simulator'"
+ACTIONS = ('build', 'clean', 'test', 'build-for-testing', 'test-without-building')
+TESTS = ('test', 'build-for-testing', 'test-without-building')
+REFUSED_ACTIONS = {
+    'archive': 'archive makes an app for a real iPhone or a Mac, and these tools build for the iOS simulator only: build here with the action build and %s, and archive on a Mac or on a macOS runner' % SIMULATOR,
+    'install': 'install makes an app for a real iPhone or a Mac, and these tools build for the iOS simulator only: use the action build and %s' % SIMULATOR,
+    'installsrc': 'installsrc is not done here: copy the folder of the project',
+    'analyze': 'analyze is not done here, because Xcode\'s analyzer is not a part of these tools: leave the action out, or ' + ON_A_MAC,
+    'docbuild': 'docbuild is not done here, because docc is not a part of these tools: leave the step out, or ' + ON_A_MAC}
+
+# ---- options with a word behind them
+TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
+         '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
+         '-downloadPlatform', '-downloadComponent', '-convert-project'}
+SWITCHES = {'-enableCodeCoverage': 'code coverage is not measured', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
+IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
+               '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance', '-test-iterations',
+               '-test-repetition-relaunch-enabled', '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
+               '-maximum-concurrent-test-simulator-destinations', '-maximum-concurrent-test-device-destinations', '-testLanguage', '-testRegion', '-enablePerformanceTestsDiagnostics',
+               '-test-enumeration-style', '-test-enumeration-format', '-test-enumeration-output-path',
+               '-archivePath', '-exportPath', '-exportOptionsPlist', '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
+               '-codesizeProfileOutputDir', '-packageDependencySCMToRegistryTransformation', '-platform', '-osVersion', '-modelCode', '-architecture'}
+FULFILLED_VALUES = {'-packageFingerprintPolicy', '-packageSigningEntityPolicy', '-destination-timeout', '-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID'}
+
+# ---- options that stand alone
+QUESTIONS = ('-version', '-list', '-showsdks', '-showdestinations', '-showBuildSettings', '-resolvePackageDependencies', '-help', '-usage')
+FLAGS = {'-quiet', '-verbose', '-json', '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', *QUESTIONS}
+FULFILLED = {'-skipPackagePluginValidation', '-skipMacroValidation', '-skipPackageSignatureValidation', '-skipPackageUpdates', '-parallelizeTargets', '-hideShellScriptEnvironment',
+             '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', '-skipUnavailableActions'}
+IDLE = {'-showBuildTimingSummary', '-disablePackageRepositoryCache', '-retry-tests-on-failure', '-run-tests-until-failure', '-includeScreenshots', '-mergeImport'}
+SETUP = {'-runFirstLaunch', '-checkFirstLaunchStatus', '-license', '-downloadAllPlatforms', '-prepareDeviceSupport'}
+REFUSED = {
+    '-exportArchive': '-exportArchive makes a file for the App Store or for a real iPhone, and these tools make neither: ' + ON_A_MAC,
+    '-exportNotarizedApp': '-exportNotarizedApp is for apps of a Mac: ' + ON_A_MAC,
+    '-create-xcframework': '-create-xcframework is not done here, because the parts for a real iPhone cannot be built: ' + ON_A_MAC,
+    '-exportLocalizations': '-exportLocalizations is not done here: ' + ON_A_MAC, '-importLocalizations': '-importLocalizations is not done here: ' + ON_A_MAC,
+    '-alltargets': '-alltargets is not done here: name the targets with -target, or a scheme that builds them with -scheme',
+    '-dry-run': '-dry-run is not done here: -showBuildSettings says what a build would take', '-n': '-n is not done here: -showBuildSettings says what a build would take',
+    '-showTestPlans': '-showTestPlans is not done here: the test plans are the files *.xctestplan of the project',
+    '-showBuildSettingsForIndex': '-showBuildSettingsForIndex is not done here: -showBuildSettings -json gives the settings of each target',
+    '-enumerate-tests': '-enumerate-tests is not done here', '-importPlatform': '-importPlatform is not done here: toolchain/setup.sh takes the SDK',
+    '-importComponent': '-importComponent is not done here: toolchain/setup.sh installs all parts of these tools',
+    '-find-executable': '-find-executable is not answered here: the tools lie in the folder that toolchain/setup.sh made, under other names than in Xcode',
+    '-find-library': '-find-library is not answered here: the libraries lie in the folder that toolchain/setup.sh made',
+    '-deleteComponent': '-deleteComponent is not done here: Xcode\'s components are not on this machine',
+    '-showComponent': '-showComponent is not answered here: Xcode\'s components are not on this machine',
+    '-checkForNewerComponents': '-checkForNewerComponents is not answered here: toolchain/setup.sh of a newer release brings what is newer'}
+KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED, *IDLE, *SETUP, *REFUSED}
+ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan'}
+SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
+DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
+JOBS = 'IDEBuildOperationMaxNumberOfConcurrentCompileTasks'
+
+
+class Refused(Exception):
+    def __init__(self, text, status=USAGE):
+        super().__init__(text)
+        self.status = status
+
+
+class Line:
+    """The words of one line. .actions in their order, .given {option: [values]}, .settings ['NAME=VALUE'], .without what has no effect here"""
+    def __init__(self, words):
+        self.actions, self.given, self.settings, self.without = [], {}, [], []
+        rest = iter(words)
+        for word in rest:
+            option, colon, value = word.partition(':')
+            if colon and option in ('-only-testing', '-skip-testing'):
+                self.given.setdefault(option, []).append(value)
+            elif word in TAKEN or word in SWITCHES or word in IDLE_VALUES or word in FULFILLED_VALUES:
+                value = next(rest, None)
+                if value is None or (value in KNOWN and value.startswith('-')):
+                    raise Refused("the option '%s' needs a word behind it" % word)
+                if word in ONCE and word in self.given and self.given[word] != [value]:
+                    raise Refused("the option '%s' may stand in a line once: %s, %s" % (word, self.given[word][0], value))
+                self.given.setdefault(word, []).append(value)
+                if word in IDLE_VALUES:
+                    self.without.append('%s %s' % (word, value))
+            elif word in REFUSED:
+                raise Refused(REFUSED[word], SOFTWARE)
+            elif word in FLAGS or word in SETUP or word in FULFILLED or word in IDLE:
+                self.given.setdefault(word, []).append('')
+                if word in IDLE:
+                    self.without.append(word)
+                if word in ('-version', '-license'):                # `-version -sdk iphonesimulator Path`, `-license accept`
+                    self.rest = list(rest)
+            elif SETTING.fullmatch(word):
+                self.settings.append(word)
+            elif DEFAULT.fullmatch(word):
+                name, value = DEFAULT.fullmatch(word).groups()
+                self.given.setdefault('-jobs', []).append(value) if name == JOBS else self.without.append(word)
+            elif word in ACTIONS or word in REFUSED_ACTIONS:
+                self.actions.append(word)
+            elif word.startswith('-'):
+                raise Refused("invalid option '%s': these tools do not know it, so nothing was done. `flb xcodebuild -help` names those that they know" % word)
+            else:
+                raise Refused("Unknown build action '%s'. The actions are %s" % (word, ', '.join(ACTIONS)), DATA)
+
+    def one(self, option):
+        """The value of OPTION, or None"""
+        return self.given[option][-1] if option in self.given else None
+
+    def has(self, *options):
+        return any(one in self.given for one in options)
+
+    def value(self, setting):
+        """The value of the build SETTING on the line, without the quotes that some shells leave in it"""
+        found = [SETTING.fullmatch(one)[2].strip('"\' ') for one in self.settings if SETTING.fullmatch(one)[1] == setting]
+        return found[-1] if found else None
+
+    def question(self):
+        """The first option that asks something and builds nothing"""
+        return next((one for one in (*QUESTIONS, *sorted(SETUP), '-downloadPlatform', '-downloadComponent', '-convert-project') if one in self.given), None)
+
+    def refuse(self, version):
+        """Raise for what cannot be built here. VERSION is that of the SDK."""
+        for action in self.actions:
+            if action in REFUSED_ACTIONS:
+                raise Refused(REFUSED_ACTIONS[action], SOFTWARE)
+        for option, idle in SWITCHES.items():
+            if (self.one(option) or 'NO').upper() == 'YES':
+                if idle is None:
+                    raise Refused('%s YES is not done here, because the simulator has no library for it: leave the option out, or %s' % (option, ON_A_MAC), SOFTWARE)
+                self.without.append('%s YES (%s)' % (option, idle))
+        if self.one('-toolchain') not in (None, 'XcodeDefault', 'com.apple.dt.toolchain.XcodeDefault'):
+            raise Refused('-toolchain %s: these tools build with the Swift that toolchain/setup.sh installed and no other: leave the option out' % self.one('-toolchain'), SOFTWARE)
+        self.platform(version)
+        self.processor()
+
+    def platform(self, version):
+        sdk, named = self.one('-sdk') or self.value('SDKROOT'), False
+        if sdk:
+            name = re.sub(r'.*/([^/]+)\.sdk/?$', r'\1', sdk).lower()
+            if not name.startswith('iphonesimulator'):
+                raise Refused('-sdk %s: these tools build for the iOS simulator only: write -sdk iphonesimulator, or %s' % (sdk, ON_A_MAC), SOFTWARE)
+            if name not in ('iphonesimulator', 'iphonesimulator' + version):
+                raise Refused('-sdk %s: the SDK here is iphonesimulator%s: write -sdk iphonesimulator, or run toolchain/setup.sh with the other SDK' % (sdk, version), SOFTWARE)
+            named = True
+        for one in self.given.get('-destination', []):
+            words = dict(part.strip().partition('=')[::2] for part in one.split(','))
+            platform = words.get('generic/platform') or words.get('platform')
+            if not platform and not ('id' in words or 'name' in words):
+                raise Refused("-destination '%s' names no platform: write %s" % (one, SIMULATOR), SOFTWARE)
+            if platform and platform.lower() != 'ios simulator':
+                raise Refused("-destination '%s': these tools build for the iOS simulator only: write %s, or %s" % (one, SIMULATOR, ON_A_MAC), SOFTWARE)
+            if words.get('arch', 'arm64') != 'arm64':
+                raise Refused("-destination '%s': these tools build for arm64 only: leave arch= out" % one, SOFTWARE)
+            named = True
+        if not named:
+            raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone, and these tools build for the iOS simulator only: add -sdk iphonesimulator', SOFTWARE)
+
+    def processor(self):
+        archs = [self.one('-arch')] if self.has('-arch') else (self.value('ARCHS') or 'arm64').split()
+        if 'arm64' not in archs and '$(ARCHS_STANDARD)' not in archs:
+            raise Refused('%s: these tools build for arm64 only, which is what an iPhone and the simulator on an Apple computer have: write ARCHS=arm64 or nothing'
+                          % ('-arch ' + self.one('-arch') if self.has('-arch') else 'ARCHS=' + self.value('ARCHS')), SOFTWARE)
+        for name in ('EXCLUDED_ARCHS', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]'):
+            if 'arm64' in (self.value(name) or '').split():
+                raise Refused('%s=%s leaves out arm64, and these tools build for nothing else: leave the setting out' % (name, self.value(name)), SOFTWARE)

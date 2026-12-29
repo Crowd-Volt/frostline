@@ -1,6 +1,13 @@
-"""Reads project.pbxproj, the file in which an .xcodeproj keeps its project: an old property list of objects that name each other by identifier."""
+"""Reads project.pbxproj, the file in which an .xcodeproj keeps its project: an old property list of objects that name each other by identifier.
+A project in the newer format of Xcode 27 (xcproj.py) comes out as the same objects."""
+import contextlib
+import io
+import json
 import os
 import re
+import sys
+
+import xcproj
 
 TOKEN = re.compile(r'\s*(?://[^\n]*|/\*.*?\*/|("(?:[^"\\]|\\.)*")|([{}();=,])|([^\s{}();=,"]+))', re.S)
 ESCAPES = {'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', '"': '"', "'": "'", '\\': '\\'}
@@ -65,19 +72,63 @@ def parse(text):
     return value()
 
 
+def written(value, depth=0):
+    """What parse() gives as VALUE, as a project.pbxproj has it"""
+    pad = '\t' * depth
+    if isinstance(value, dict):
+        return '{\n%s%s}' % (''.join('%s\t%s = %s;\n' % (pad, written(key), written(one, depth + 1)) for key, one in value.items()), pad)
+    if isinstance(value, list):
+        return '(\n%s%s)' % (''.join('%s\t%s,\n' % (pad, written(one, depth + 1)) for one in value), pad)
+    return value if re.fullmatch(r'(?!.*//)[A-Za-z0-9_./]+', value) else json.dumps(value, ensure_ascii=False)
+
+
+# where a copy phase copies to, by the name in Xcode 27 and by the number before it
+SUBFOLDERS = {'None': '0', 'Wrapper': '1', 'Executables': '6', 'Resources': '7', 'Frameworks': '10', 'SharedFrameworks': '11', 'SharedSupport': '12', 'PlugIns': '13', 'Java': '15', 'Product': '16'}
+
+
+def older(path):
+    """The text of a project.pbxproj for the project.xcproj at PATH, as Xcode 16 wrote it: CocoaPods 1.16.2 does not read what Xcode 27 writes. A word of it that is not
+    known here is a mistake: it would be gone."""
+    said = io.StringIO()
+    with open(path, encoding='utf-8') as stream, contextlib.redirect_stderr(said):
+        document = convert(stream.read())
+    if said.getvalue():
+        raise NotAProject(said.getvalue().strip().removeprefix('warning: '))
+    document['objectVersion'] = document['objects'][document['rootObject']]['preferredProjectObjectVersion'] = '77'
+    for one in document['objects'].values():
+        if 'dstSubfolder' in one:
+            place = one.pop('dstSubfolder')
+            if place not in SUBFOLDERS:
+                raise NotAProject('the older format has no copy phase that copies to %s' % place)
+            one['dstSubfolderSpec'] = SUBFOLDERS[place]
+    document['objects'] = dict(sorted(document['objects'].items(), key=lambda one: (one[1]['isa'], one[0])))
+    text = '// !$*UTF8*$!\n%s\n' % written(document)
+    if parse(text) != document:
+        raise NotAProject('it cannot be written in the older format')
+    return text
+
+
+def convert(text):
+    try:
+        return xcproj.convert(text)
+    except ValueError as error:
+        raise NotAProject(error) from error
+
+
 class Project:
     def __init__(self, xcodeproj):
         self.path = os.path.abspath(xcodeproj)
-        self.dir, self.file = os.path.dirname(self.path), os.path.join(self.path, 'project.pbxproj')
-        if not os.path.isfile(self.file):
-            if os.path.isfile(os.path.join(self.path, 'project.xcproj')):
-                raise NotAProject('%s is in the newer format of Xcode 27 (project.xcproj), which these tools do not read yet. Xcode writes the older one with '
-                                  '"xcodebuild -convert-project"' % self.path)
+        self.dir = os.path.dirname(self.path)
+        there = [name for name in ('project.pbxproj', xcproj.FILE) if os.path.isfile(os.path.join(self.path, name))]
+        if not there:
             raise NotAProject('%s holds no project.pbxproj' % self.path)
+        if len(there) > 1:
+            print('warning: %s holds %s; the first one is read' % (self.path, ' and '.join(there)), file=sys.stderr)
+        self.file = os.path.join(self.path, there[0])
         with open(self.file, encoding='utf-8', errors='replace') as stream:
             text = stream.read()
         try:
-            document = parse(text)
+            document = convert(text) if there[0] == xcproj.FILE else parse(text)
             self.o, self.id = document['objects'], document['rootObject']
             self.root = self.o[self.id]
         except (IndexError, KeyError, TypeError, NotAProject) as error:

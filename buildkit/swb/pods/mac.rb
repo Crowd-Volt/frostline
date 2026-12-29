@@ -26,6 +26,13 @@ end)
 [File, Dir].each { |place| place.define_singleton_method(:exists?) { |path| exist?(path) } unless place.respond_to?(:exists?) }
 Object.class_eval { def =~(_other) = nil } unless Object.method_defined?(:=~)         # any object could be asked
 
+# ---------------------------------------------------------------- a file is made beside the one whose place it takes
+# The gem that writes project files makes them in /tmp and moves them. It looks whether that is the same disk, but a folder that is mounted at a second place is one too, and
+# nothing can be moved out of it: `pod install` ended with "Invalid cross-device link" in some containers.
+module BuildkitBeside
+  def default_tmpdir_for_file(file, folder) = folder || File.dirname(file)
+end
+
 # ---------------------------------------------------------------- the list of all pods
 # `source 'https://github.com/CocoaPods/Specs.git'`, the line of older Podfiles, makes CocoaPods clone the whole history of that list, over a gigabyte. Its server has
 # the same podspecs one by one. The Podfile.lock keeps the name that the Podfile uses.
@@ -51,9 +58,10 @@ module BuildkitSpecs
     private :generate_spec_repos
   end
 
-  # Both classes are read later than this file, so each is taken when its body ends. The name comes from Module itself: a module can have a method `name` of its own.
+  # All of them are read later than this file, so each is taken when its body ends. The name comes from Module itself: a module can have a method `name` of its own.
   def self.wait
-    left = { 'Pod::Podfile::DSL' => ->(one) { one.prepend(Podfile) }, 'Pod::Lockfile' => ->(one) { one.singleton_class.prepend(Lockfile) } }
+    left = { 'Pod::Podfile::DSL' => ->(one) { one.prepend(Podfile) }, 'Pod::Lockfile' => ->(one) { one.singleton_class.prepend(Lockfile) },
+             'Atomos' => ->(one) { one.singleton_class.prepend(BuildkitBeside) } }
     trace = TracePoint.new(:end) do |at|
       change = left.delete(Module.instance_method(:name).bind_call(at.self)) if at.self.is_a?(Module)
       change&.call(at.self)
