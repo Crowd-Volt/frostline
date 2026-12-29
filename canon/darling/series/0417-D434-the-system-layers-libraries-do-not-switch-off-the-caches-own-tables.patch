@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 20:55:00 +0000
+Subject: [PATCH] perf(mldr): our three system libraries do not switch off the
+ tables of iOS 27.2's own library cache (D434)
+
+What: in a runtime build that elfcalls/sim_names.c has a row for, the loader's answer to "is any library of the cache overridden?" is no
+while the only ones are libsystem_kernel, libsystem_platform and libsystem_pthread. Any other library that stands in the place of one in
+the cache makes it a yes, as before, and that yes is Apple's function's own.
+
+Why: iOS 27.2 runs with the library cache that Apple built, and those three come from this tree, from files. dyld counts them, and says
+yes. libswiftCore then does not use the table of conformances that the cache brings, but searches the lists of every loaded library for
+each conformance, and libobjc walks the categories of every library. MEASURED on 24B8117, a start of Settings: 3.2 of the 6.9 s of
+processor time of the app's process were in that search, 0.03 of 4.4 s with this. The three are plain C. No class, no category, no Swift
+type and no conformance is in them or in the ones they replace, so what is ready in the cache holds as if they were not there. iOS 26.5
+runs with a cache built here, which has the three inside: there the answer was no already.
+
+How: dyld raises its count in one place, right after the loader for such a library was added to its list, under its lock. That function
+begins with a branch to one that looks at this last loader and keeps how many of the count are the three; Apple's function goes on and
+counts, because dyld's own fixups read the count. The function that answers compares the two numbers. The words that were read are
+compared before anything is written, as for D412.
+
+Evidence: canon/darling/tests/run_sim_names_test.sh, and the pull request.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/sim_names.c | 134 ++++++++++++++++++++++++++++++----
+ 1 file changed, 120 insertions(+), 14 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/sim_names.c b/src/startup/mldr/elfcalls/sim_names.c
+index c538c61..578ef5c 100644
+--- a/src/startup/mldr/elfcalls/sim_names.c
++++ b/src/startup/mldr/elfcalls/sim_names.c
+@@ -12,8 +12,23 @@
+ // That call goes through sim_names_before_sim, which finds the image where it is mapped and lets matchesPath begin with a branch to
+ // sim_names_matches. Nothing is changed in a process whose runtime is not one of sim_builds, on a word that is not the one read in that
+ // build, or in any file. Off then means as before: slower, never wrong.
++//
++// D434: libraries that take the place of ones in the cache
++//
++// "Is any library of the cache overridden?" is a question of libswiftCore and libobjc. Swift's lists in the cache are looked up in a table
++// that the cache brings only while the answer is no: with a yes the runtime searches the lists of every loaded library one entry after the
++// other for each conformance it needs, and libobjc walks the categories of every library. In a runtime that comes with Apple's own cache the
++// answer was always yes, because the three libraries of the system layer (system_layer below) are this tree's and are loaded from files.
++// They are plain C: no class, no category, no Swift type, no conformance is in them or in the ones they replace, so what the two runtimes
++// have ready in the cache is as good as without them.
++//
++// dyld counts such libraries when it makes a loader for one, under its lock. sim_names_counts looks at the loader that was just added and
++// keeps how many of the count are the system layer's; then Apple's function counts, as before. sim_names_overridden says no while there is
++// no other one, and asks Apple's function else: any other library in the place of one in the cache is a yes, as it was. The count itself,
++// which dyld's own fixups read, is not changed.
+ #include <fcntl.h>
+ #include <limits.h>
++#include <stdatomic.h>
+ #include <stdbool.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -36,16 +51,28 @@ struct sim_build
+ 	const char* name;
+ 	uint8_t uuid[16];
+ 	uint32_t matches_path; // JustInTimeLoader::matchesPath(RuntimeState const&, char const*) const, from the image's header
+-	struct { uint32_t at, word; } words[7]; // the entry that sim_names_apple holds, and the four that say how a loader lies in memory
++	uint32_t overridden;   // D434: APIs::dyld_shared_cache_some_image_overridden(); APIs is the RuntimeState
++	uint32_t counts;       // D434: RuntimeState::incOverriddenCachedDylibCount(), whose one caller, JustInTimeLoader::make, has just added the loader
++	struct { uint32_t at, word; } words[22]; // the entries that sim_names_apple* hold, and the words that say how a loader and the state lie in memory
+ };
+ static const struct sim_build sim_builds[] = {
+-	{ "24B8117", { 0xd7, 0x53, 0xcb, 0xa8, 0xf4, 0xed, 0x38, 0x13, 0xb9, 0x1c, 0xc6, 0xf0, 0x49, 0x18, 0xfc, 0xf4 }, 0x1f334, {
++	{ "24B8117", { 0xd7, 0x53, 0xcb, 0xa8, 0xf4, 0xed, 0x38, 0x13, 0xb9, 0x1c, 0xc6, 0xf0, 0x49, 0x18, 0xfc, 0xf4 }, 0x1f334, 0x9058, 0x1916c, {
+ 		{ 0x1f334, 0xd101c3ff }, { 0x1f338, 0xa90457f6 }, { 0x1f33c, 0xa9054ff4 }, { 0x1f340, 0xa9067bfd },
+ 		{ 0x1f354, 0xf9401416 },   // ldr x22, [x0, #0x28]
+ 		{ 0x1f368, 0x36a00256 },   // tbz w22, #20
+-		{ 0x1f3b0, 0xf9403660 } } }, // ldr x0, [x19, #0x68]
++		{ 0x1f3b0, 0xf9403660 },   // ldr x0, [x19, #0x68]
++		{ 0x9058, 0xd100c3ff }, { 0x905c, 0xa9014ff4 }, { 0x9060, 0xa9027bfd }, { 0x9064, 0x910083fd },
++		{ 0x9068, 0xb9441813 },    // ldr w19, [x0, #0x418]
++		{ 0x1916c, 0xa9bd6ffc }, { 0x19170, 0xa9014ff4 }, { 0x19174, 0xa9027bfd }, { 0x19178, 0x910083fd },
++		{ 0x19188, 0xb9041809 },   // str w9, [x0, #0x418]
++		{ 0x17380, 0xa942a688 },   // RuntimeState::add: ldp x8, x9, [x20, #0x28]
++		{ 0x1738c, 0xf8297913 },   //                    str x19, [x8, x9, lsl #3]
++		{ 0x20864, 0x36b000c8 },   // JustInTimeLoader::overridesDylibInCache: tbz w8, #22
++		{ 0x2184c, 0x97ffd6c0 },   // JustInTimeLoader::make: bl RuntimeState::add
++		{ 0x2186c, 0x97ffde40 } } }, //                      bl RuntimeState::incOverriddenCachedDylibCount
+ };
+-enum { SIM_HEADER = 0x20 /* loadAddress(): ldr x0, [x0, #0x20] */, SIM_BITS = 0x28, SIM_PSEUDO = 0x68, SIM_OTHER_NAME = 20 };
++enum { SIM_HEADER = 0x20 /* loadAddress(): ldr x0, [x0, #0x20] */, SIM_BITS = 0x28, SIM_PSEUDO = 0x68, SIM_OTHER_NAME = 20,
++	SIM_OVERRIDES = 22, SIM_LOADED = 0x28 /* the list of loaders, then how many there are */, SIM_OVERRIDDEN_COUNT = 0x418 };
+ 
+ // the entry of host dyld's last call: sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; str xzr, [sp, #8]
+ static const uint32_t last_call_words[4] = { 0xd10083ff, 0xa9017bfd, 0x910043fd, 0xf90007ff };
+@@ -53,11 +80,13 @@ static const uint32_t last_call_words[4] = { 0xd10083ff, 0xa9017bfd, 0x910043fd,
+ static const struct sim_build* sim_build;
+ static struct stat sim_file;
+ 
+-__attribute__((visibility("hidden"))) uint64_t sim_names_apple_rest, sim_names_last_call_rest;
++__attribute__((visibility("hidden"))) uint64_t sim_names_apple_rest, sim_names_overridden_rest, sim_names_counts_rest, sim_names_last_call_rest;
+ __attribute__((visibility("hidden"))) bool sim_names_apple(const uint8_t* loader, const void* state, const char* path);
++__attribute__((visibility("hidden"))) bool sim_names_apple_overridden(const uint8_t* apis);
++__attribute__((visibility("hidden"))) void sim_names_apple_counts(uint8_t* state);
+ __attribute__((visibility("hidden"))) void sim_names_before_sim(void);
+ 
+-// Both begin with the four words that the branch took the place of, none of which depends on where it is, and go on behind them.
++// All begin with the four words that the branch took the place of, none of which depends on where it is, and go on behind them.
+ __asm__(
+ "	.text\n"
+ "	.p2align 2\n"
+@@ -72,6 +101,28 @@ __asm__(
+ "	ldr x16, [x16, :lo12:sim_names_apple_rest]\n"
+ "	br x16\n"
+ "	.size sim_names_apple, .-sim_names_apple\n"
++"	.hidden sim_names_apple_overridden\n"
++"	.type sim_names_apple_overridden, %function\n"
++"sim_names_apple_overridden:\n"
++"	sub sp, sp, #0x30\n"
++"	stp x20, x19, [sp, #0x10]\n"
++"	stp x29, x30, [sp, #0x20]\n"
++"	add x29, sp, #0x20\n"
++"	adrp x16, sim_names_overridden_rest\n"
++"	ldr x16, [x16, :lo12:sim_names_overridden_rest]\n"
++"	br x16\n"
++"	.size sim_names_apple_overridden, .-sim_names_apple_overridden\n"
++"	.hidden sim_names_apple_counts\n"
++"	.type sim_names_apple_counts, %function\n"
++"sim_names_apple_counts:\n"
++"	stp x28, x27, [sp, #-0x30]!\n"
++"	stp x20, x19, [sp, #0x10]\n"
++"	stp x29, x30, [sp, #0x20]\n"
++"	add x29, sp, #0x20\n"
++"	adrp x16, sim_names_counts_rest\n"
++"	ldr x16, [x16, :lo12:sim_names_counts_rest]\n"
++"	br x16\n"
++"	.size sim_names_apple_counts, .-sim_names_apple_counts\n"
+ "	.hidden sim_names_before_sim\n"
+ "	.type sim_names_before_sim, %function\n"
+ "sim_names_before_sim:\n"
+@@ -131,17 +182,62 @@ __attribute__((visibility("hidden"))) bool sim_names_matches(const uint8_t* load
+ 	return name != NULL && strcmp(path, name) == 0;
+ }
+ 
+-// The branch at the entry of a function in [start, end), which becomes writable as a whole for that moment, so that it stays one mapping
+-static const char* branch(uint8_t* start, uint8_t* end, uint8_t* site, void* to)
++// D434: is this a loader of one of the three libraries that this tree brings in the place of Apple's?
++static bool system_layer(const uint8_t* loader)
++{
++	static const char* const names[] = { "/usr/lib/system/libsystem_kernel.dylib", "/usr/lib/system/libsystem_platform.dylib", "/usr/lib/system/libsystem_pthread.dylib" };
++	const uint8_t* mh;
++	const char* name;
++	uint64_t bits;
++
++	memcpy(&bits, loader + SIM_BITS, 8);
++	memcpy(&mh, loader + SIM_HEADER, 8);
++	if (!(bits >> SIM_OVERRIDES & 1) || (name = install_name(mh)) == NULL)
++		return false;
++	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
++		if (strcmp(name, names[i]) == 0)
++			return true;
++	return false;
++}
++
++static _Atomic uint32_t system_layer_count; // of the ones that dyld has counted; raised before dyld's count, under dyld's lock
++
++// RuntimeState::incOverriddenCachedDylibCount, asked with the loader that the count is raised for as the last one of the list
++__attribute__((visibility("hidden"))) void sim_names_counts(uint8_t* state)
++{
++	const uint8_t* const* list;
++	uint64_t size;
++
++	memcpy(&list, state + SIM_LOADED, 8);
++	memcpy(&size, state + SIM_LOADED + 8, 8);
++	if (size != 0 && system_layer(list[size - 1]))
++		atomic_fetch_add(&system_layer_count, 1);
++	sim_names_apple_counts(state);
++}
++
++// APIs::dyld_shared_cache_some_image_overridden, asked from any thread
++__attribute__((visibility("hidden"))) bool sim_names_overridden(const uint8_t* apis)
++{
++	uint32_t count = __atomic_load_n((const uint32_t*) (apis + SIM_OVERRIDDEN_COUNT), __ATOMIC_ACQUIRE);
++
++	return count > atomic_load(&system_layer_count) && sim_names_apple_overridden(apis);
++}
++
++// The branches at the entries of functions in [start, end), which becomes writable as a whole for that moment, so that it stays one mapping
++struct branch { uint8_t* site; void* to; };
++
++static const char* branch(uint8_t* start, uint8_t* end, const struct branch* branches, size_t count)
+ {
+ 	uint32_t words[2] = { 0x58000050 /* ldr x16, #8 */, 0xd61f0200 /* br x16 */ };
+-	uint64_t target = (uint64_t) to;
+ 
+ 	if (mprotect(start, (size_t) (end - start), PROT_READ | PROT_WRITE) != 0)
+ 		return "its page is not to be written";
+-	memcpy(site, words, 8);
+-	memcpy(site + 8, &target, 8);
+-	__builtin___clear_cache((char*) site, (char*) site + SIM_ENTRY);
++	for (size_t i = 0; i < count; i++)
++	{
++		memcpy(branches[i].site, words, 8);
++		memcpy(branches[i].site + 8, &branches[i].to, 8);
++		__builtin___clear_cache((char*) branches[i].site, (char*) branches[i].site + SIM_ENTRY);
++	}
+ 	return mprotect(start, (size_t) (end - start), PROT_READ | PROT_EXEC) != 0 ? "its page does not get its rights back" : NULL;
+ }
+ 
+@@ -182,8 +278,16 @@ __attribute__((visibility("hidden"), used)) void sim_names_sim_is_mapped(void)
+ 			why = "other words";
+ 	if (why == NULL)
+ 	{
++		const struct branch branches[] = {
++			{ (uint8_t*) start + sim_build->matches_path, (void*) sim_names_matches },
++			{ (uint8_t*) start + sim_build->overridden, (void*) sim_names_overridden },
++			{ (uint8_t*) start + sim_build->counts, (void*) sim_names_counts },
++		};
++
+ 		sim_names_apple_rest = start + sim_build->matches_path + SIM_ENTRY;
+-		why = branch((uint8_t*) start, (uint8_t*) end, (uint8_t*) start + sim_build->matches_path, (void*) sim_names_matches);
++		sim_names_overridden_rest = start + sim_build->overridden + SIM_ENTRY;
++		sim_names_counts_rest = start + sim_build->counts + SIM_ENTRY;
++		why = branch((uint8_t*) start, (uint8_t*) end, branches, sizeof(branches) / sizeof(branches[0]));
+ 	}
+ 	if (why != NULL)
+ 		fprintf(stderr, "darling: sim-names off build=%s reason=%s\n", sim_build->name, why);
+@@ -213,8 +317,10 @@ void sim_names_arm(const char* root, unsigned long last_call)
+ 		why = "host dyld's last call has another entry";
+ 	else
+ 	{
++		const struct branch call = { (uint8_t*) last_call, (void*) sim_names_before_sim };
++
+ 		sim_names_last_call_rest = last_call + SIM_ENTRY;
+-		why = branch((uint8_t*) at, (uint8_t*) ((last_call + SIM_ENTRY + page - 1) & ~(page - 1)), (uint8_t*) last_call, (void*) sim_names_before_sim);
++		why = branch((uint8_t*) at, (uint8_t*) ((last_call + SIM_ENTRY + page - 1) & ~(page - 1)), &call, 1);
+ 	}
+ 	if (why != NULL)
+ 		fprintf(stderr, "darling: sim-names off build=%s reason=%s\n", sim_build->name, why);

@@ -159,11 +159,11 @@ index 664c178..4a251b8 100644
  	if (expect_dylinker && lr->tpidrro_emulation != NULL)
  	{
 -		lr->dyld_main_thread = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, "__main_thread", slide) : 0;
--		lr->dyld_last_call = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, SIM_NAMES_LAST_CALL, slide) : 0; // D446
+-		lr->dyld_last_call = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, SIM_NAMES_LAST_CALL, slide) : 0; // D412
 +		unsigned long found[2] = { 0, 0 };
 +
 +		if (symtab != NULL)
-+			dylinker_symbols(fd, fat_offset, symtab, slide, 2, (const char* const[]){ "__main_thread", SIM_NAMES_LAST_CALL }, found); // D446
++			dylinker_symbols(fd, fat_offset, symtab, slide, 2, (const char* const[]){ "__main_thread", SIM_NAMES_LAST_CALL }, found); // D412
 +		lr->dyld_main_thread = found[0];
 +		lr->dyld_last_call = found[1];
  	}
