@@ -158,7 +158,7 @@ class NotStarted(unittest.TestCase):
 #include <string.h>
 #define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L
 #define DAEMON_CRASH_COOLDOWN_S 10
-static struct daemon_spec { char tag[16]; int state, relaunch, relaunches, service, by_app, given_up; const char *label; } daemon_specs[2]={{"other",0,1,0,0,0,0,0},{"cald",1,1,0,'d',1,0,"com.apple.cald"}};
+static struct daemon_spec { char tag[16]; int state, relaunch, relaunches, service, by_app, given_up; const char *label; unsigned long long let_in_ms; } daemon_specs[2]={{"other",0,1,0,0,0,0,0,0},{"cald",1,1,0,'d',1,0,"com.apple.cald",0}};
 static long daemon_pids[2]={70,DAEMON_DEMAND_PLACEHOLDER+1}, answer; static int daemon_count=2, ends_at_once, no_thread;
 static int linux_display_job_fail(long owner,int cooldown) { printf("failed %ld for %d\n",owner>=DAEMON_DEMAND_PLACEHOLDER?owner-DAEMON_DEMAND_PLACEHOLDER:owner,cooldown); return 2; }
 static long daemon_spawn(int idx) { daemon_pids[idx]=answer; if(ends_at_once)daemon_specs[idx].state=1; return answer; }
@@ -167,7 +167,8 @@ static int at_once(pthread_t *th,void *a,void *(*run)(void *),void *arg) { (void
 #define pthread_detach(th) (void)(th)
 #undef stderr
 #define stderr stdout
-''' + ''.join(function(LAUNCHER, x) for x in ('static void service_given_up(', 'static void daemon_not_started(', 'static long daemon_start(', 'static void *daemon_relaunch_main(', 'static void daemon_demand(long old_owner) {')) + r'''
+''' + ''.join(function(LAUNCHER, x) for x in ('static void service_given_up(', 'static void daemon_not_started(')) + 'static int service_has_room(int idx,long *now,long *most) { (void)idx; *now=*most=0; return 1; }\n' +
+                    ''.join(function(LAUNCHER, x) for x in ('static long daemon_start(', 'static void *daemon_relaunch_main(', 'static void daemon_demand(long old_owner) {')) + r'''
 static void ask(const char *what,long owner,long says) { answer=says; printf("%s\n",what); daemon_demand(owner); printf("state %d pid %ld\n",daemon_specs[1].state,daemon_pids[1]>=DAEMON_DEMAND_PLACEHOLDER?-1:daemon_pids[1]); }
 int main(void) {
  long first=daemon_pids[1];
@@ -183,6 +184,50 @@ int main(void) {
             'no process, and it ran before', 'failed 80 for 10', 'linux-display job-not-started tag=cald idx=1 error=-11 names_failed=2 cooldown_s=10', 'state 1 pid 80',
             'one that ends before we look', 'state 1 pid 82', 'and is asked again', 'state 0 pid 83',
             'not confined', 'state 0 pid -96'])   # daemon_spawn has refused its names for good
+
+    def test_a_burst_of_services_leaves_the_app_its_threads(self):
+        """MEASURED on iOS 26.5: a hundred services in one moment took all 4,096 threads and processes that a phone may have, and the
+        kernel then refused the app its own. All of them have started before their threads are there."""
+        with tempfile.TemporaryDirectory() as d:
+            got = run_c(r'''
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define SERVICE_FILES "%s"
+#define DAEMON_CRASH_COOLDOWN_S 10
+struct daemon_spec { char tag[16]; int state, service, by_app, given_up; const char *label; unsigned long long let_in_ms; };
+static struct daemon_spec daemon_specs[120]; static long daemon_pids[120]; static int daemon_count=120; static unsigned long long at=100000;
+static unsigned long long daemon_mono_ms(void) { return at; }
+static int linux_display_job_fail(long owner,int cooldown) { (void)owner; (void)cooldown; return 1; }
+static int spawned; static long daemon_spawn(int idx) { spawned++; daemon_pids[idx]=1000+idx; return 1000+idx; }
+#undef stderr
+#define stderr stdout
+''' % d + LAUNCHER[LAUNCHER.index('static void service_given_up('):LAUNCHER.index('static void *daemon_relaunch_main(')] + r'''
+static void file(const char *name,const char *text) { char p[600]; snprintf(p,sizeof(p),SERVICE_FILES "%s",name); for(char *q=p+1;(q=strchr(q,'/'));q++){ *q=0; mkdir(p,0700); *q='/'; } FILE *f=fopen(p,"w"); fputs(text,f); fclose(f); }
+static void burst(const char *what,int from,int n) { int before=spawned,refused=0; for(int i=from;i<from+n;i++)refused+=daemon_start(i)==-95; printf("%s: %d started, %d refused\n",what,spawned-before,refused); }
+int main(void) {
+ for(int i=0;i<120;i++){ daemon_specs[i].service=i<110?'d':0; daemon_specs[i].label="com.apple.cald"; daemon_specs[i].by_app=i==70; daemon_pids[i]=5000+i; }
+ burst("nobody can say",0,1); at+=60000;
+ char own[80]; snprintf(own,sizeof(own),"/proc/%ld/cgroup",(long)getpid()); file(own,"0::/a.slice/phone.service\n");
+ file("/sys/fs/cgroup/a.slice/phone.service/pids.max","4096\n"); file("/sys/fs/cgroup/a.slice/phone.service/pids.current","500\n");
+ burst("three",0,3); at+=60000;
+ burst("a hundred",0,100); printf("asked again, pid %ld\n",daemon_pids[99]); burst("the phone's own jobs",110,10);
+ at+=20000; burst("while they are young",100,5); at+=10000; burst("half a minute later",100,5); at+=60000;
+ file("/sys/fs/cgroup/a.slice/phone.service/pids.current","3040\n"); burst("near the limit",0,1);
+ file("/sys/fs/cgroup/a.slice/phone.service/pids.current","3032\n"); burst("one place left",0,1); at+=60000;
+ file("/sys/fs/cgroup/a.slice/phone.service/pids.max","max\n"); burst("no limit",0,100);
+ return 0; }
+''')
+        self.assertEqual([x for x in got if not x.startswith('linux-display') and 'Frostline' not in x], [
+            'nobody can say: 1 started, 0 refused', 'three: 3 started, 0 refused', 'a hundred: 64 started, 36 refused', 'asked again, pid 5099',
+            "the phone's own jobs: 10 started, 0 refused", 'while they are young: 0 started, 5 refused', 'half a minute later: 5 started, 0 refused',
+            'near the limit: 0 started, 1 refused', 'one place left: 1 started, 0 refused', 'no limit: 100 started, 0 refused'])
+        self.assertIn('linux-display service-no-room label=com.apple.cald tasks=500 started_lately=64 limit=4096', got)
+        self.assertEqual([x for x in got if 'Frostline' in x], [GIVEN_UP % 'was not started: too many run at once, and this phone has 500 of the 4096 threads and processes it may have'])
 
     def test_what_does_not_stay_up_is_said_once_and_only_when_the_app_asked_for_it(self):
         got = run_c(r'''

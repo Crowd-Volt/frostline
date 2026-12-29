@@ -246,6 +246,7 @@ struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; co
                       * asked for it, and whether it was said that it does not stay up (service_given_up) */
                      const char *label,*jobenv,*quiet; int service, may_end, for_app, declared, online, without, by_app, given_up;
                      int unserved;   /* ends in a row that left the message it was started for (daemon_left_it) */
+                     unsigned long long let_in_ms;   /* when a service was last let start (service_has_room) */
                      int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
@@ -672,16 +673,54 @@ static void service_given_up(struct daemon_spec *sp,const char *what) {
 /* A job that somebody waits for could not be started: the machine has no thread or process left. The message lies in our port, nobody would ever take
  * it, and the asker would wait for good. So the job's names are refused for a while, as after a crash loop, and the first question after that tries again.
  * BEFORE: whom the names belong to, by which the next question finds the job. */
-static void daemon_not_started(int idx,long before,long error) {
+static void daemon_not_started(int idx,long before,long error,const char *what) {
  struct daemon_spec *sp=&daemon_specs[idx]; int k=before>0?linux_display_job_fail(before,DAEMON_CRASH_COOLDOWN_S):0;
  __atomic_store_n(&daemon_pids[idx],before,__ATOMIC_RELEASE);
  __atomic_store_n(&sp->state,1,__ATOMIC_RELEASE);
  fprintf(stderr,"linux-display job-not-started tag=%s idx=%d error=%ld names_failed=%d cooldown_s=%d\n",sp->tag,idx,error,k,DAEMON_CRASH_COOLDOWN_S);
- service_given_up(sp,"could not be started");
+ service_given_up(sp,what);
+}
+/* A phone may have a number of threads and processes, all its programs together (its unit's TasksMax). An app that asks for a hundred services in
+ * one moment brought it there (MEASURED, iOS 26.5: some 50 threads for each while they start, 4,096 of 4,096 after seven seconds), and from then on
+ * the kernel refuses a new thread to whoever asks, the app too. So a service of iOS, and nothing else, starts only while three quarters are not
+ * reached. All of a burst have started before their threads are there, so each that was let in within the last half minute counts as SERVICE_THREADS
+ * more. The count is read at a start and at no other time. Five services that an app asks at once end up under 1,400. */
+#define SERVICE_THREADS 40
+#define SERVICE_YOUNG_MS 30000
+#ifndef SERVICE_FILES
+#define SERVICE_FILES "/Volumes/SystemRoot"   /* the machine's own files as this program sees them */
+#endif
+static int small_file(const char *path,char *to,size_t size) {
+ int fd=open(path,O_RDONLY|O_CLOEXEC); if(fd<0)return 0;
+ ssize_t n=read(fd,to,size-1); close(fd);
+ to[n>0?n:0]=0; return n>0;
+}
+/* 1: there is room, or nobody can say (no such files, no limit). *NOW and *MOST: the threads and processes there are and may be */
+static int service_has_room(int idx,long *now,long *most) {
+ static pthread_mutex_t one=PTHREAD_MUTEX_INITIALIZER;   /* two starts at the same moment count each other */
+ char group[512],path[640],text[32]; struct daemon_spec *sp=&daemon_specs[idx]; int young=1; *now=*most=0;
+ if(!sp->service)return 1;
+ snprintf(path,sizeof(path),SERVICE_FILES "/proc/%ld/cgroup",(long)getpid());
+ if(!small_file(path,group,sizeof(group))||strncmp(group,"0::/",4))return 1;
+ group[strcspn(group,"\n")]=0;
+ snprintf(path,sizeof(path),SERVICE_FILES "/sys/fs/cgroup%s/pids.max",group+3); if(small_file(path,text,sizeof(text)))*most=atol(text);   /* "max": 0 */
+ pthread_mutex_lock(&one);
+ snprintf(path,sizeof(path),SERVICE_FILES "/sys/fs/cgroup%s/pids.current",group+3); if(small_file(path,text,sizeof(text)))*now=atol(text);
+ unsigned long long ms=daemon_mono_ms();
+ for(int i=0;i<daemon_count;i++)young+=i!=idx&&daemon_specs[i].let_in_ms&&ms-daemon_specs[i].let_in_ms<SERVICE_YOUNG_MS;
+ int room=*most<=0||*now+(long)young*SERVICE_THREADS<=*most/4*3;
+ sp->let_in_ms=room?ms:0;
+ pthread_mutex_unlock(&one);
+ if(!room)fprintf(stderr,"linux-display service-no-room label=%s tasks=%ld started_lately=%d limit=%ld\n",sp->label,*now,young-1,*most);
+ return room;
 }
 static long daemon_start(int idx) {
- long before=daemon_pids[idx],pid=daemon_spawn(idx);
- if(pid<=0&&pid!=-96)daemon_not_started(idx,before,pid);   /* -96: daemon_spawn has failed the names itself */
+ long before=daemon_pids[idx],pid,now,most;
+ if(!service_has_room(idx,&now,&most)){ char what[160];
+  snprintf(what,sizeof(what),"was not started: too many run at once, and this phone has %ld of the %ld threads and processes it may have",now,most);
+  daemon_not_started(idx,before,-95,what); return -95; }
+ pid=daemon_spawn(idx);
+ if(pid<=0&&pid!=-96)daemon_not_started(idx,before,pid,"could not be started");   /* -96: daemon_spawn has failed the names itself */
  return pid;
 }
 static void *daemon_relaunch_main(void *arg) {
@@ -699,7 +738,7 @@ static void daemon_demand(long old_owner) {
   /* lab 2 C44: atomic 1 -> 2, so a prewarm start and a real first lookup cannot both launch the job */
   int idle=1; if(!__atomic_compare_exchange_n(&daemon_specs[i].state,&idle,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
   daemon_specs[i].relaunches++;
-  pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_not_started(i,old_owner,-1);
+  pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_not_started(i,old_owner,-1,"could not be started");
  }
 }
 /* device media add: host_scene.m's media follower starts the import helper (run.py: the demand-armed job "mediaimport" with no

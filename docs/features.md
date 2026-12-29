@@ -561,6 +561,7 @@ of its use, on a Mac neither. What needs it ends with the framework's own error.
 ```
 
 `frostline logs --native` also says so, once, when a service that your app's question started ends again and again or cannot be started.
+An app that asks for some fifty services in half a minute gets an error for each further one, so that the phone keeps threads for the app itself.
 Plain `frostline logs` is the JavaScript console and has none of these lines.
 
 A service that only your app's question started finds no server on the internet for itself. Purchases, sign-in, translation and calendars your
