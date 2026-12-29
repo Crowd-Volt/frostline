@@ -183,8 +183,9 @@ def inputs(revision: str, app: Path, flow: Path, forward: list[str], up: list[st
         named = reads_runner(text, os.environ)
         if named:
             raise Refused("%s reads the runner's own %s" % (file, ', '.join(named[:5])))
-    # Frostline's own switches; the device's name is the runner's and says nothing of what it shows
-    switches = sorted([k, v] for k, v in os.environ.items() if k.startswith('FROSTLINE_') and k != 'FROSTLINE_DEVICE')
+    # Frostline's own switches, and those of its core that `up` takes too (DARLING_NETPATH: verbs.json env_keep); the device's name is the
+    # runner's and says nothing of what it shows
+    switches = sorted([k, v] for k, v in os.environ.items() if k.startswith(('FROSTLINE_', 'DARLING')) and k != 'FROSTLINE_DEVICE')
     return {'format': FORMAT, 'revision': revision, 'app': [app.name, files_of(app)], 'flow': rows, 'up': up, 'forward': forward,
             'before_flow': before_flow, 'data': data, 'kit': kit(up), 'switches': switches, 'time_zone': time_zone(), 'scripts': scripts()}
 

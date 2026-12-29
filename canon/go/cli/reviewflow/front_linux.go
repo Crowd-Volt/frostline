@@ -366,12 +366,12 @@ func (j *Job) collect(s *state) (string, error) {
 
 func (j *Job) unit() string { return "frostline-review-" + filepath.Base(j.Dir) }
 
-// passed are the variables a job is given of its caller's: who it is and where its things are, by name.
+// passed are the variables a job is given of its caller's: who it is, where its things are and the switches of its phones, by name.
 func passed(environ []string) []string {
 	var names []string
 	for _, entry := range environ {
 		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "FROSTLINE_") || strings.HasPrefix(name, "XDG_") || slices.Contains([]string{"HOME", "USER", "LOGNAME", "PATH", "LANG", "TZ", "DBUS_SESSION_BUS_ADDRESS"}, name) {
+		if strings.HasPrefix(name, "FROSTLINE_") || strings.HasPrefix(name, "DARLING") || strings.HasPrefix(name, "XDG_") || slices.Contains([]string{"HOME", "USER", "LOGNAME", "PATH", "LANG", "TZ", "DBUS_SESSION_BUS_ADDRESS"}, name) {
 			names = append(names, name)
 		}
 	}

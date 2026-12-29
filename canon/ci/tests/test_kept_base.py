@@ -107,6 +107,11 @@ class Name(Case):
         other('data', self.name(data='fixtures 2'))
         other('kit of the same version', self.name(FAKE_KIT='k2'))
         other("Frostline's own switch", self.name(FROSTLINE_CPU_BUDGET='2'))
+        core = [k for k in json.loads((ROOT / 'canon/stack/tools/verbs.json').read_text())['env_keep'] if k.startswith('DARLING')]
+        self.assertIn('DARLING_NETPATH', core)
+        for switch in core:
+            other(switch, self.name(**{switch: '0'}))
+            other(switch + ', another value', self.name(**{switch: '1'}))
         other('time zone', self.name(TZ='Asia/Tokyo'))
         app = self.apps['base']
 
@@ -121,7 +126,7 @@ class Name(Case):
         changed("app's link", lambda: ((app / 'link').unlink(), (app / 'link').symlink_to('B')), lambda: ((app / 'link').unlink(), (app / 'link').symlink_to('A')))
         text = self.flow.read_text()
         changed('flow', lambda: self.flow.write_text(text + '- back\n'), lambda: self.flow.write_text(text))
-        self.assertEqual(len(seen), 18)
+        self.assertEqual(len(seen), 18 + 2 * len(core))
 
     def test_a_script_of_the_preview_changed_alone_is_another_name(self) -> None:
         root = self.root / 'checkout'

@@ -227,8 +227,9 @@ changed it, so that a later page says "No change" where there is one. Without `k
   the server is often the pull request's own. A hash of its files does it: `keep-base: ${{ hashFiles('head/mock-server/**') }}`.
   With only `true` the base is recorded each time.
 - **What must be the same:** the base's commit, every file of the app, the flow and the flows it can run, the device and the other words
-  `frostline up` gets, the kit with its iOS, `forward`, `before-flow`, the time zone and the preview's own scripts. Otherwise the base is
-  recorded anew. A native app built again from the same commit is seldom the same to the byte: keep its build by commit too.
+  `frostline up` gets, Frostline's switches in the job's environment (`FROSTLINE_...`, `DARLING...`), the kit with its iOS, `forward`,
+  `before-flow`, the time zone and the preview's own scripts. Otherwise the base is recorded anew. A native app built again from the same
+  commit is seldom the same to the byte: keep its build by commit too.
 - **What is kept:** for each device, the pictures of the states, their accessibility trees and a record of the flow: the same files as
   in the bundles' artifact. No variable of the runner is in it, and a flow that reads one is not kept. Anyone who can read the
   repository can open a pull request and read a cache, so show no private data in a preview.
