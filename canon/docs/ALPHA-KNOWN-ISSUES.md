@@ -40,9 +40,9 @@ Every other service of iOS 26.5 that an app asks for starts the same way, at its
 (29 of the 200 that came up were still there two minutes later: they keep something to do, HealthKit's and HomeKit's among them).
 Those that nobody signed in, no radio and no home screen would leave without work never start; one line in `frostline logs --native` and in `frostline look`
 names the service, the framework and the reason. A service that only an app's question starts asks the internet nothing for itself, unless its
-answer to the app comes from there (purchases, sign-in, translation, a subscribed calendar). The weather, the music catalogue, an app's iCloud database
-and the check of its associated domains reach no server and answer with an error or with nothing. One way is still open: iOS's iCloud service,
-which some other services ask as well, now and then has iOS's download service ask `gateway.icloud.com`. An app that asks for a service of its
+answer to the app comes from there (purchases, sign-in, translation, a subscribed calendar). The weather, the music catalogue
+and the check of an app's associated domains reach no server and answer with an error or with nothing. iOS's iCloud service (`cloudd`) does not start:
+it would ask Apple's servers although nobody is signed in. CloudKit answers with an error at once. An app that asks for a service of its
 own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), and the service 10 to 90 MB while it runs. Tests that run inside the app (`frostline test xctest` without an app under test) do not have them yet.
 
 ## Apps

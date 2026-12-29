@@ -564,8 +564,8 @@ of its use, on a Mac neither. What needs it ends with the framework's own error.
 Plain `frostline logs` is the JavaScript console and has none of these lines.
 
 A service that only your app's question started finds no server on the internet for itself. Purchases, sign-in, translation and calendars your
-app subscribes to do reach theirs, and iOS's iCloud service can still reach Apple's through iOS's download service. Web addresses that your app lists as its own (associated domains) are not
-checked with Apple.
+app subscribes to do reach theirs. Web addresses that your app lists as its own (associated domains) are not checked with Apple. iOS's iCloud
+service does not start at all: CloudKit answers your app with an error at once.
 
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 

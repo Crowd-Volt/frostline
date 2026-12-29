@@ -7098,16 +7098,6 @@ def idle_end_tags(jobs, demand_tags, prewarm):
     return [tag for tag, job in jobs.items() if tag in demand_tags and tag not in early and job_may_end_idle(job)]
 
 
-JOB_USERNAME = 'fileproviderd,geod,iconservicesagent,cloudd'
-
-
-def service_users(table, username):
-    """The tags of services that start on demand (TABLE) and get the identity library, as LINUX_DISPLAY_JOB_USERS has them. They are no jobs of the
-    launch, so the launch's own rule does not reach them. cloudd ends at each of its starts without that library (job_identity.c: the path of the
-    shared cache), and an app that asks for its iCloud account would wait through five of them."""
-    return ['cloudd=501'] if table is not None and (username == 'all' or 'cloudd' in username.split(',')) else []
-
-
 def services_on_demand(args, record, SRC):
     """DisplayHost's environment for the services of iOS that start when an app asks for them (launcher.c linux_display_service_take_in): the table
     of all of the runtime's services and the folder their programs lie in. FROSTLINE_LAZY_SERVICES=0 leaves them out, FROSTLINE_LAZY_TRY=<label,...>
@@ -10795,10 +10785,9 @@ def main(config=DEFAULT_CONFIG):
                     job_sockets.append('%s=%s' % (sname, skey))
             # lab 2 C105: launchd runs a job as its plist's UserName; under Darling every process is euid 0, and fileproviderd then
             # denies all IPC ("Running as euid 0"). Such a job sees uid/gid 501 (mobile) through FrostlineJobIdentity.dylib.
-            # FROSTLINE_JOB_USERNAME: comma list of tags, 'all' (every such job) or '0' (off). cloudd ends at its start without the other thing
-            # that the library answers (job_identity.c: the path of the shared cache).
+            # FROSTLINE_JOB_USERNAME: comma list of tags (default fileproviderd), 'all' (every such job) or '0' (off).
             # The icon service gets its account's name too, or it throws its drawn icons away at every start (job_identity.c, ICON_GROUP).
-            ju = os.environ.get('FROSTLINE_JOB_USERNAME', JOB_USERNAME)
+            ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod,iconservicesagent')
             if job.get('UserName') not in (None, 'root') and ju != '0' and (ju == 'all' or tag in ju.split(',')):
                 job_users.append('%s=501%s' % (tag, ':' + job['UserName'] if tag == 'iconservicesagent' else ''))
             relaunch_tags.append(tag)
@@ -11017,7 +11006,6 @@ def main(config=DEFAULT_CONFIG):
                 assert re.fullmatch(r'[a-z0-9_]+@(\+?[0-9]{1,6}|ui)(,[a-z0-9_]+@(\+?[0-9]{1,6}|ui))*', args.launchd_job_prewarm), args.launchd_job_prewarm   # lab 2 C73: @ui
                 env['LINUX_DISPLAY_JOB_PREWARM'] = args.launchd_job_prewarm
                 record['launchd_job_prewarm'] = {'spec': args.launchd_job_prewarm, 'rule': 'tag@0 at arming, tag@+N N ms after the app launch begins, tag@ui after the app\'s first UI (lab 2 C73); via the demand path'}
-            job_users += service_users(args.service_table, os.environ.get('FROSTLINE_JOB_USERNAME', JOB_USERNAME))
             if job_users:   # lab 2 C105 (the identity dylib is compiled below)
                 env['LINUX_DISPLAY_JOB_USERS'] = ','.join(job_users)
                 env['LINUX_DISPLAY_DAEMON_IDENTITY'] = '/bin/FrostlineJobIdentity.dylib'

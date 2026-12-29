@@ -62,6 +62,10 @@ NEVER = {
     'MobileAsset.DownloadService.Builtin': "it downloads Apple's assets, hundreds of megabytes",
     'MobileAsset.ManifestStorageService': "it belongs to the download of Apple's assets",
     'findmy.findmylocated': 'it is Find My, which needs an Apple Account',
+    # MEASURED on iOS 26.5: with it, iOS's download service asked gateway.icloud.com on phones whose app wanted a hundred services, in 2 of 2 rounds, and
+    # not on the version before. INFERRED that this one is the cause: it alone asks that service without having done so before. Kept from it, it
+    # asks again without end and the app waits for good (MEASURED). Not started, CloudKit gets its refusal at once
+    'cloudd': "it would ask Apple's iCloud servers, and nobody is signed in here",
     'amsengagementd': "it fetches Apple's own offers for the App Store",
     'parsecd': "it fetches web suggestions from Apple's servers, and takes more than two processors while they do not answer",
     # the parts of a phone that SpringBoard lives with
@@ -156,7 +160,7 @@ LAUNCHS_OWN = ('trustd', 'securityd', 'notifyd', 'cfprefsd.xpc.daemon', 'cfprefs
 # other devices. MEASURED on iOS 26.5: with them one question about health brought 34 programs and one about the calendar 25; without them both get
 # the same answer, from a few. So they start for an app, and for a service of iOS unless it is one of DOES_WITHOUT.
 FOR_AN_APP_ALONE = (
-    'dasd', 'biomed', 'cloudd', 'cdpd', 'syncdefaultsd', 'followupd', 'businessservicesd', 'recentsd', 'email.maild', 'icloudmailagent',
+    'dasd', 'biomed', 'cdpd', 'syncdefaultsd', 'followupd', 'businessservicesd', 'recentsd', 'email.maild', 'icloudmailagent',
     'appleaccountd', 'familycircled', 'countryd', 'eligibilityd', 'keychainsharingmessagingd', 'TrustedPeersHelper', 'mediaremoted', 'passd', 'financed', 'swcd',
     'donotdisturbd', 'mobiletimerd', 'replicatord', 'localizationswitcherd', 'deviceaccessd', 'intelligencecontextd',
     'textunderstandingd', 'ScreenTimeAgent', 'ManagedSettingsAgent', 'routined', 'assistantd', 'siri.context.service', 'corespeechd', 'mediastream.mstreamd',
@@ -173,21 +177,14 @@ DOES_WITHOUT = (
 
 # What may ask the internet: those of the services above whose answer to the app comes from there. Every other one of the table finds no server's name
 # (launcher.c names_of_nobody): its own housekeeping would tell Apple of a phone that somebody runs a test on. MEASURED on iOS 26.5: with the names
-# answered, one start of each asked for 25 servers of Apple's 4,000 times, nearly all of it for itself. The same for four whose answer does lie there,
-# because nothing asked for them before: cloudd (the app's iCloud database, which an app without a team's signature is refused without any server),
-# swcd (it has Apple fetch every web address that the app declares), itunescloudd and weatherd.
+# answered, one start of each asked for 25 servers of Apple's 4,000 times, nearly all of it for itself. The same for three whose answer does lie there,
+# because nothing asked for them before: swcd (it has Apple fetch every web address that the app declares), itunescloudd and weatherd.
+# Such a service finds nobody who fetches for it either (launcher.c linux_display_service_kept_in).
 ONLINE = (
     'accountsd', 'akd', 'AuthenticationServicesCore.AuthenticationServicesAgent',   # sign-in and passkeys
     'storekitd', 'appstored', 'amsaccountsd', 'itunesstored', 'managedappdistributiond',   # purchases
     'calaccessd', 'remindd',   # a calendar that the app subscribes to
     'translationd', 'gamed', 'devicecheckd', 'videosubscriptionsd', 'shazamd')
-
-# A service that finds no server's name finds nobody who fetches for it either (launcher.c linux_display_service_kept_in), but this one asks iOS's
-# download service which of its own downloads still run before it answers anybody. MEASURED on iOS 26.5: refused, it asked again without end, and an app
-# that wanted to know whether there is an iCloud account heard nothing for two minutes; with that one answer it says no in two seconds, as on a Mac. It is a gap in the rule above:
-# with many services beside it, it also had gateway.icloud.com asked that way, on 2 of 7 phones whose app asked for 44 services
-# each (MEASURED).
-ASKS_FOR_ITS_DOWNLOADS = ('cloudd',)
 
 # A service that the start of every app asks for by itself: UIKit's keyboard wants to know whether there is a saved password, CoreText whether
 # somebody installed a font. They answered nothing before and an app that never uses them would pay for them.
@@ -489,7 +486,7 @@ def table(rows):
         if any('|' in x for x in [*job['arguments'], *env]):
             raise ValueError('%s: an argument holds the sign that divides them' % job['label'])
         short = job['label'].removeprefix('com.apple.')
-        fields = (job['kind'] + STATES[job['state']] + ('i' if job['idle'] else '-') + ('w' if short in ONLINE else 's' if short in ASKS_FOR_ITS_DOWNLOADS else '-') + ('o' if short in DOES_WITHOUT else '-'), job['label'], job['tag'], job['program'] or NONE, ','.join(job['names']),
+        fields = (job['kind'] + STATES[job['state']] + ('i' if job['idle'] else '-') + ('w' if short in ONLINE else '-') + ('o' if short in DOES_WITHOUT else '-'), job['label'], job['tag'], job['program'] or NONE, ','.join(job['names']),
                   '|'.join(job['arguments']) or NONE, '|'.join(env) or NONE, job['reached'] or NONE, job['why'] or NONE)
         line = '\t'.join(_text(f) for f in fields).encode() + b'\n'
         for name in job['names']:

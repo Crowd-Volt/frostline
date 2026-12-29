@@ -241,10 +241,10 @@ struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; co
                      int top_app;
                      /* a service of iOS that joined because an app asked for one of its names (linux_display_service_take_in): its label, the environment of
                       * its launch list (K=V|...), the names that start nothing; 'x': an XPC service of a framework; whether it may end when idle;
-                      * whether it starts for an app alone (service_table.py FOR_AN_APP_ALONE); whether the app declares that it uses it; whether it may ask the internet (ONLINE); whether it may
-                      * ask nsurlsessiond (also ASKS_FOR_ITS_DOWNLOADS); whether it does without those that start for an app alone (DOES_WITHOUT); whether the app itself
+                      * whether it starts for an app alone (service_table.py FOR_AN_APP_ALONE); whether the app declares that it uses it; whether it may ask the internet (ONLINE);
+                      * whether it does without those that start for an app alone (DOES_WITHOUT); whether the app itself
                       * asked for it, and whether it was said that it does not stay up (service_given_up) */
-                     const char *label,*jobenv,*quiet; int service, may_end, for_app, declared, online, downloads, without, by_app, given_up;
+                     const char *label,*jobenv,*quiet; int service, may_end, for_app, declared, online, without, by_app, given_up;
                      int unserved;   /* ends in a row that left the message it was started for (daemon_left_it) */
                      int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
@@ -923,11 +923,10 @@ static int asked_for_app(long sender,int (*chain)(long,long *,int)) {
  return !sp?job==-1:sp->service?sp->without?3:2:sp->ext||!strncmp(sp->tag,"vs_",3)||daemon_tag_is_top_app(sp->tag);
 }
 /* nsurlsessiond fetches under its own name for whoever asks it. A service that finds no server's name itself (service_table.py ONLINE) would have it asked
- * there: MEASURED on iOS 26.5, the service behind an app's iCloud folder has a file of Apple's servers fetched that way. For it the name does not exist,
- * unless it answers nobody before it has heard which of its own downloads still run (ASKS_FOR_ITS_DOWNLOADS). */
+ * there: MEASURED on iOS 26.5, the service behind an app's iCloud folder has a file of Apple's servers fetched that way. For it the name does not exist. */
 int linux_display_service_kept_in(const char *name,long sender,int (*chain)(long,long *,int)) {
  if(strncmp(name,"com.apple.nsurlsessiond",23))return 0;
- int job=job_of(sender,chain); return job>=0&&daemon_specs[job].service&&!daemon_specs[job].downloads;
+ int job=job_of(sender,chain); return job>=0&&daemon_specs[job].service&&!daemon_specs[job].online;
 }
 /* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no, -1 no, because this phone's
  * app gets none of these services: for it the name does not exist, and each refusal is answered at once (Settings asks for the Apple Account over
@@ -1258,7 +1257,7 @@ int linux_display_service_take_in(const char *name,long sender,int (*chain)(long
   pthread_mutex_unlock(&ext_spawn_lock); free(args); return service_failed(name,label,"names-or-memory",kept); }
  sp->dargv[0]=(char *)daemon_image; sp->dargv[1]=(char *)sp->ppath;
  for(char *a=*args?args:NULL;a&&dn<11;){ char *next=strchr(a,'|'); if(next)*next++=0; sp->dargv[dn++]=a; a=next; }
- sp->service=job.field[SVC_KIND][0]; sp->may_end=job.field[SVC_KIND][2]=='i'; sp->for_app=job.field[SVC_KIND][1]=='a'; sp->online=job.field[SVC_KIND][3]=='w'; sp->downloads=sp->online||job.field[SVC_KIND][3]=='s'; sp->without=job.field[SVC_KIND][4]=='o'; sp->by_app=who==1; sp->relaunch=1; sp->on_demand=1; sp->state=1;
+ sp->service=job.field[SVC_KIND][0]; sp->may_end=job.field[SVC_KIND][2]=='i'; sp->for_app=job.field[SVC_KIND][1]=='a'; sp->online=job.field[SVC_KIND][3]=='w'; sp->without=job.field[SVC_KIND][4]=='o'; sp->by_app=who==1; sp->relaunch=1; sp->on_demand=1; sp->state=1;
  daemon_pids[idx]=placeholder; __atomic_store_n(&daemon_count,idx+1,__ATOMIC_RELEASE);
  linux_display_job_reclaim(placeholder,0,1);   /* its names are marked: the first message starts it */
  pthread_mutex_unlock(&ext_spawn_lock);

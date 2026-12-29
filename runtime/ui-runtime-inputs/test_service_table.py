@@ -122,7 +122,6 @@ class TheFile(unittest.TestCase):
         self.assertFalse({'sleepd', 'dmd'} & set(T.FOR_AN_APP_ALONE), 'healthd and ScreenTimeAgent look these names up without pause where nobody has them')
         self.assertFalse(set(T.ONLINE) & (set(T.NEVER) | set(T.PLAYED) | set(T.EVERY_START) | set(T.LAUNCHS_OWN)))
         self.assertEqual(set(T.ONLINE) - set(T.DOES_WITHOUT), set(), 'a service that the phone did not have before finds no server: nothing of it leaves the phone')
-        self.assertFalse(set(T.ASKS_FOR_ITS_DOWNLOADS) & (set(T.ONLINE) | set(T.NEVER) | set(T.PLAYED)))
         self.assertFalse(set(T.NEVER) & set(T.PLAYED) | set(T.PLAYED) & set(T.EVERY_START) | set(T.NEVER) & set(T.EVERY_START))
 
     def test_what_would_tell_apple_something_or_take_the_machine_has_its_line(self):
@@ -130,12 +129,11 @@ class TheFile(unittest.TestCase):
         self.assertEqual({'ap.adprivacyd', 'ap.promotedcontentd', 'ap.PromotedContentJetService', 'webkit.adattributiond', 'rtcreportingd', 'geoanalyticsd', 'parsec-fbf', 'parsecd',
                           'securityuploadd', 'feedbackd', 'diagnosticextensionsd', 'iCloudDriveCore.telemetry-disk-checker', 'proactive.AppleIntelligenceReportingProcessingService',
                           'metricmeasurement.MetricMeasurementHelper', 'triald', 'trial.TrialArchivingService', 'SiriTTSService.TrialProxy', 'mlhostd', 'mlruntimed', 'amsengagementd',
-                          'apsd', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
+                          'apsd', 'cloudd', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
                           'MobileAsset.DownloadService.Builtin', 'assetsubscriptiond', 'cloudphotod', 'assetsd.nebulad', 'photoanalysisd', 'suggestd', 'intelligenceplatformd',
                           'knowledgeconstructiond', 'siriknowledged', 'siriinferenced', 'peopled', 'biomesyncd', 'modelmanagerd', 'logd'} - set(T.NEVER), set())
-        self.assertEqual(T.ASKS_FOR_ITS_DOWNLOADS, ('cloudd',), 'another one would have its files fetched by nsurlsessiond')
-        self.assertLessEqual({'cloudd', 'passd', 'appleaccountd', 'dasd', 'biomed', 'syncdefaultsd', 'mediaremoted'}, set(T.FOR_AN_APP_ALONE))
-        self.assertFalse({'passd', 'cloudd', 'homed'} & set(T.DOES_WITHOUT), 'passd without its partner asks again for good, and the app that asked it stands still')
+        self.assertLessEqual({'passd', 'appleaccountd', 'dasd', 'biomed', 'syncdefaultsd', 'mediaremoted'}, set(T.FOR_AN_APP_ALONE))
+        self.assertFalse({'passd', 'homed'} & set(T.DOES_WITHOUT), 'passd without its partner asks again for good, and the app that asked it stands still')
         self.assertLessEqual({'com.apple.passd.in-app-payment', 'com.apple.geoanalyticsd', 'com.apple.logd', 'com.apple.runningboard'}, set(T.QUIET_NAMES))
 
     def test_a_field_that_would_break_its_line_is_refused(self):
@@ -155,7 +153,7 @@ class ARealRuntime(unittest.TestCase):
             self.skipTest('no iOS 26.5 runtime here')
         rows = T.jobs(roots[0])
         have = {r['label'].removeprefix('com.apple.') for r in rows}
-        for rule in (T.NEVER, T.PLAYED, T.EVERY_START, T.REACHED_BY, T.LAUNCHS_OWN, T.FOR_AN_APP_ALONE, T.ONLINE, T.ASKS_FOR_ITS_DOWNLOADS, T.DOES_WITHOUT):
+        for rule in (T.NEVER, T.PLAYED, T.EVERY_START, T.REACHED_BY, T.LAUNCHS_OWN, T.FOR_AN_APP_ALONE, T.ONLINE, T.DOES_WITHOUT):
             self.assertEqual([x for x in rule if x not in have], [])
         named = set()
         for r in rows:
@@ -167,6 +165,9 @@ class ARealRuntime(unittest.TestCase):
         # asked for by every app, every web view, every file picker, every test: nothing starts, and the names are not the app's own question
         states = {r['label']: r['state'] for r in rows}
         self.assertEqual({states['com.apple.' + x] for x in ('fontservicesd', 'webprivacyd', 'appprotectiond', 'distnoted.xpc.daemon')}, {'every-start'})
+        # iCloud's service by each of its names, so that no app starts it by another door
+        icloud = next(r for r in rows if r['label'] == 'com.apple.cloudd')
+        self.assertEqual((icloud['state'], icloud['reached'], icloud['names']), ('never', 'CloudKit', ['com.apple.cloudasset.cloudd', 'com.apple.cloudd', 'com.apple.cloudd.cache-delete']))
         self.assertGreater(len(rows), 400)
         self.assertLess(len(T.table(rows)), 400000)
         shown = subprocess.run([sys.executable, '-B', '-I', str(HERE / 'service_table.py'), str(roots[0]), '--json'], capture_output=True, text=True, check=True)

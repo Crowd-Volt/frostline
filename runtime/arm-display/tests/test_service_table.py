@@ -67,7 +67,8 @@ JOBS = [
     ('LaunchDaemons', {'Label': 'com.apple.mobile.installd', 'Program': '/usr/libexec/installd', 'MachServices': {'com.apple.mobile.installd': True}}),
     ('LaunchDaemons', {'Label': 'com.apple.biomed', 'Program': '/usr/libexec/biomed', 'MachServices': {'com.apple.biome': True}}),
     ('LaunchDaemons', {'Label': 'com.apple.akd', 'Program': '/usr/libexec/akd', 'MachServices': {'com.apple.akd': True}}),
-    ('LaunchDaemons', {'Label': 'com.apple.cloudd', 'Program': '/usr/libexec/cloudd', 'MachServices': {'com.apple.cloudd': True}}),
+    ('LaunchDaemons', {'Label': 'com.apple.cloudd', 'Program': '/usr/libexec/cloudd',
+                       'MachServices': {'com.apple.cloudasset.cloudd': True, 'com.apple.cloudd': True, 'com.apple.cloudd.cache-delete': True}}),
     ('LaunchDaemons', {'Label': 'com.apple.nameless', 'Program': '/usr/libexec/nameless'}),
     ('LaunchDaemons', {'Label': 'com.apple.pass', 'Program': '/usr/libexec/pass', 'MachServices': {'com.apple.AuthenticationServices.AutoFill': True, 'com.apple.pass': True}}),
     ('LaunchAgents', {'Label': 'com.apple.second', 'ProgramArguments': ['/usr/libexec/other/cald'], 'MachServices': {'com.apple.second': True, 'com.apple.cal': True}}),
@@ -333,13 +334,23 @@ int main(void) {
         self.assertLess(lookup.index('if(!error&&decoded&&(routine==207||routine==804)&&linux_display_service_kept_in(request.name'), lookup.index('linux_display_job_demand_hook) {'),
                         'before the look-up could start it')
 
-    def test_a_service_that_first_asks_for_its_own_downloads_may(self):
-        """MEASURED on iOS 26.5: cloudd, refused, asked again without end and answered no app. It still finds no server's name itself."""
-        got = self.run_with('''
- ask("the app","com.apple.cloudd",900); daemon_pids[5]=600; daemon_specs[5].live=1;
- printf("kept in %d online %d\\n",linux_display_service_kept_in("com.apple.nsurlsessiond",600,chain),daemon_specs[5].online);
+    def test_icloud_s_service_starts_for_nobody_and_the_app_is_told_once(self):
+        """MEASURED on iOS 26.5: with it, phones asked gateway.icloud.com, which they never did before. Whoever asks gets the refusal at once."""
+        got = self.run_with(r'''
+ int cal=job("cald",600,1,0); daemon_specs[cal].service='d'; daemon_specs[cal].label="com.apple.cald";
+ ask("the app","com.apple.cloudd",900); ask("the app again","com.apple.cloudd",900); ask("its extension","com.apple.cloudd",300); ask("a view service","com.apple.cloudd",400);
+ ask("a UI test's app","com.apple.cloudd",500); ask("a service that an app started","com.apple.cloudd",600); ask("securityd","com.apple.cloudd",100);
+ ask("by another name","com.apple.cloudasset.cloudd",900); ask("by the third","com.apple.cloudd.cache-delete",900);
+ printf("declared %d jobs=%d\n",linux_display_service_declared("dev.frostline.declared.com.apple.cloudd",900,chain),daemon_count);
 ''')
-        self.assertIn('kept in 0 online 0', got)
+        self.assertEqual([x for x in got if '->' in x or x.startswith('declared')], [
+            'the app com.apple.cloudd -> 0 jobs=6', 'the app again com.apple.cloudd -> 0 jobs=6', 'its extension com.apple.cloudd -> 0 jobs=6', 'a view service com.apple.cloudd -> 0 jobs=6',
+            "a UI test's app com.apple.cloudd -> 0 jobs=6", 'a service that an app started com.apple.cloudd -> 0 jobs=6', 'securityd com.apple.cloudd -> 0 jobs=6',
+            'by another name com.apple.cloudasset.cloudd -> 0 jobs=6', 'by the third com.apple.cloudd.cache-delete -> 0 jobs=6', 'declared 1 jobs=6'])
+        self.assertFalse([x for x in got if 'service-joined' in x or x.startswith('start ')], got)
+        self.assertEqual([x for x in got if x.startswith('Frostline: ') and ' com.apple.cloudd ' in x], [
+            "Frostline: the app asked iOS for com.apple.cloudd (CloudKit), which does not run on this phone: it would ask Apple's iCloud servers, and nobody is signed in here. "
+            "What needs it ends with the framework's own error."])
 
     def test_what_the_phone_hosts_already_joins_no_second_time(self):
         got = self.run_with(r'''
