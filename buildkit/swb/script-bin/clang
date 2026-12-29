@@ -2,7 +2,8 @@
 """clang, clang++, cc and c++ for the scripts of a project. Xcode's compile for the SDK in $SDKROOT; the open ones compile for this machine.
 
   - What the command itself says decides: a target, or the oldest iOS it is for (-mios-simulator-version-min=...), or an Apple processor (-arch).
-  - A link with options that only a linker of Linux has is one for this machine: Rust links the programs of its own build that way.
+  - Then the options do. Some only a linker of Linux has: Rust links the programs of its own build that way. Some only Apple's has: a script of Expo makes an empty
+    library with them while pods are installed.
   - Else a script of a build compiles for the app. A script that takes $SDKROOT out of its environment gets a program for this machine, as on a Mac.
 A link for the app uses the kit's linker."""
 import os
@@ -16,6 +17,7 @@ NAME = 'clang++' if sys.argv[0].endswith('++') else 'clang'
 OLDEST = '-miphonesimulator-version-min=', '-mios-simulator-version-min='
 OF_LINUX = re.compile(r'(-Wl,(.*,)?)?(--as-needed|--no-as-needed|-z|--eh-frame-hdr|--gc-sections|--version-script|-soname|-Bstatic|-Bdynamic|--start-group|--hash-style|--dynamic-linker)([,=].*)?'
                       r'|-lgcc(_s)?|-static-libgcc|-fuse-ld=(bfd|gold|mold)')
+OF_APPLE = {'-dynamiclib', '-bundle', '-install_name', '-framework'}
 NO_LINK = {'-c', '-S', '-E', '-M', '-MM', '-fsyntax-only', '-dumpmachine', '--version', '-print-resource-dir'}
 
 
@@ -25,14 +27,15 @@ def told(words, env):
     target = after.get('-target') or after.get('--target') or next((word.partition('=')[2] for word in words if word.startswith('--target=')), None)
     oldest = next((word.partition('=')[2] for word in words if word.startswith(OLDEST)), None)
     says_nothing = not target and not oldest and '-arch' not in words
-    if target and '-apple-' not in target or says_nothing and (not env.get('SDKROOT') or any(map(OF_LINUX.fullmatch, words))):
+    if target and '-apple-' not in target or says_nothing and (not env.get('SDKROOT') and not OF_APPLE & set(words) or any(map(OF_LINUX.fullmatch, words))):
         return None
-    if words.count('-arch') > 1:
+    processors = {word for before, word in zip(words, words[1:]) if before == '-arch'}
+    if len(processors) > 1:
         sys.exit('clang: error: one -arch at a time on Linux')
     more = []
     if not target:
         processor = after.get('-arch', 'arm64')
-        if '-arch' in words:
+        while '-arch' in words:                                 # the same one twice, as React Native's script for glog says it
             at = words.index('-arch')
             words = words[:at] + words[at + 2:]
         target = '%s-apple-ios%s-simulator' % (processor, oldest or env.get('IPHONEOS_DEPLOYMENT_TARGET', ''))

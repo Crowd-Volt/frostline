@@ -37,6 +37,12 @@ class Before(Case):
         old = self.file('old/SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator26.5', 'Version': '26.5'})).parent
         self.setup('--sdk', old, '--accept-sdk-notice', why='needs an iOS 27 SDK, this one is 26.5')
 
+    def test_the_files_for_tests(self):
+        sdk = self.sdk('iPhoneSimulator.sdk')
+        self.setup('--sdk', sdk, '--accept-sdk-notice', '--tests', self.dir, why='holds no Library/Frameworks/XCTest.framework')
+        self.file('Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/Library/Frameworks/XCTest.framework/XCTest')
+        self.setup('--sdk', sdk, '--accept-sdk-notice', '--tests', self.dir / 'Xcode.app', why='are not complete. Missing: Library/Frameworks/XCTest.framework/XCTest')
+
     def test_a_kit_that_has_an_sdk_is_not_asked_about_it_again(self):
         self.file('kit/sdk/default/SDK/SDKSettings.json', json.dumps({'CanonicalName': 'iphonesimulator26.5', 'Version': '26.5'}))
         said = self.run_tool('bash', SETUP, '--prefix', self.dir / 'kit', code=2, env=self.machine()).stderr
@@ -57,16 +63,38 @@ class Before(Case):
 
     def test_the_keys_change_with_what_a_part_is_built_from(self):
         shutil.copytree(ROOT, self.dir / 'tree', ignore=shutil.ignore_patterns('__pycache__'))
+        for name in ('msl', 'indium-patches'):                  # the compiler for shaders is the phone's
+            shutil.copytree(ROOT.parent / 'runtime/indium-metal' / name, self.dir / 'runtime/indium-metal' / name, ignore=shutil.ignore_patterns('__pycache__'))
 
         def keys():
             return self.run_tool('bash', self.dir / 'tree/toolchain/setup.sh', '--keys', env=self.machine()).stdout.split()
         before = keys()
-        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('macros/Sources/SwiftUIMacros', 3)):
+        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('macros/Sources/SwiftUIMacros', 3), ('metal', 5), ('../runtime/indium-metal/msl', 5),
+                           ('../runtime/indium-metal/indium-patches', 5)):
             one = sorted(each for each in (self.dir / 'tree' / path).iterdir() if each.is_file())[0]
             one.write_text(one.read_text() + '\n')
             now = keys()
             self.assertEqual([at for at, (a, b) in enumerate(zip(before, now)) if a != b], [part], path)
             before = now
+
+
+class Downloads(Case):
+    def test_only_what_the_missing_parts_need_is_fetched(self):
+        """Three gigabytes come once: a runner that has the parts from its cache fetches the source for the SDK's helper functions and nothing else"""
+        text = SETUP.read_text()
+        self.file('part.sh', '. %s/built.sh\n. %s/versions.env\nPREFIX=%s/kit\nfetch() { echo "${1##*/}" >> %s/fetched; }\nsay() { :; }\n%s\n%s\n"$@"\n' % (
+            LIB, ROOT / 'toolchain', self.dir, self.dir, '\n'.join(re.findall(r'^(?:SWIFT|LLVM)_KEY=.*$', text, re.M)), re.search(r'^downloads\(\) \{.*?^\}', text, re.M | re.S)[0]))
+
+        def fetched():
+            self.file('fetched')
+            self.run_tool('bash', '-eu', self.dir / 'part.sh', 'downloads')
+            return sorted(re.split(r'[-_.]', one)[0].lower() for one in (self.dir / 'fetched').read_text().split())
+        self.assertEqual(fetched(), ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm', 'swift'])
+        for part, key, left in (('swift', '$SWIFT_KEY', ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm']), ('llvm23', '$LLVM_KEY', ['apple', 'compiler', 'libllvm18', 'llvm', 'llvm']),
+                                ('llvm18', '$LLVM_KEY', ['apple', 'compiler']), ('rcodesign', '$RCODESIGN_SHA', ['compiler'])):
+            (self.dir / 'kit' / part).mkdir(parents=True)
+            self.run_tool('bash', '-eu', self.dir / 'part.sh', 'eval', 'record_built "$PREFIX/%s" "%s"' % (part, key))
+            self.assertEqual(fetched(), left, part)
 
 
 class Pins(unittest.TestCase):
@@ -80,6 +108,12 @@ class Pins(unittest.TestCase):
                 self.assertRegex(given[name], r'^[0-9a-f]{40}$', name)
         self.assertRegex(given['SWIFT_SIGNER'], r'^[0-9A-F]{40}\b')
         self.assertGreater(len([name for name in given if name.endswith('_SHA')]), 5)
+
+    def test_every_gem_has_a_sum(self):
+        lines = [line for line in (ROOT / 'toolchain/gems.txt').read_text().splitlines() if line[0] != '#']
+        self.assertGreater(len(lines), 30)
+        for line in lines:
+            self.assertRegex(line, r'^[\w-]+-\d[\w.-]* [0-9a-f]{64}$')
 
     def test_every_package_of_the_engine_is_pinned(self):
         pins = json.loads((ROOT / 'toolchain/swift-build.resolved').read_text())['pins']
@@ -108,6 +142,33 @@ if len(open(sys.argv[0] + '.said').readlines()) < 3:
         self.function('package_lists', '! package_lists ""', **env)
         self.assertIn('no network', (self.dir / 'apt.log').read_text())
 
+    def test_the_source_of_swift_is_the_pinned_commit(self):
+        self.stand_in(self.dir / 'bin/git', "print('another' if 'rev-parse' in sys.argv else '', end='')")
+        (self.dir / 'kit').mkdir()
+        text = SETUP.read_text()
+        part = text[text.index('    local src=$PREFIX/src/swift\n'):text.index('    git -C "$src" sparse-checkout')].replace('local ', '')
+        done = self.run_tool('bash', '-euc', part + 'echo went on', code=1,
+                             env={'PATH': '%s:%s' % (self.dir / 'bin', os.environ['PATH']), 'PREFIX': str(self.dir / 'kit'), 'SWIFT_VER': '6', 'SWIFT_COMMIT': 'the pinned one'})
+        self.assertIn('another commit than the pinned one', done.stderr)
+        self.assertNotIn('went on', done.stdout)
+
+    def test_the_header_of_swift_that_goes_round_in_circles(self):
+        header, line = 'swift/usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h', '#if defined(DEBUG) && __has_attribute(used)\n'
+        file = self.file(header, '#pragma once\n' + line + '#endif\n')
+        for _ in range(2):
+            self.function('swift_header', 'swift_header', PREFIX=str(self.dir))
+            self.assertEqual(file.read_text(), '#pragma once\n#if 0 && defined(DEBUG) && __has_attribute(used)\n#endif\n')
+        self.file(header, line * 2)
+        self.function('swift_header', '! (swift_header)', PREFIX=str(self.dir), SWIFT_VER='7')
+
+    def test_the_gems_are_installed_without_the_settings_of_the_user(self):
+        given = '''built_from() { false; }; forget_built() { :; }; record_built() { :; }; fetch() { echo "$PREFIX/${1##*/}"; }
+            /usr/bin/gem() { printf '%s\\n' "$@" > "$PREFIX/words"; }; cocoapods'''
+        self.function('cocoapods', given, PREFIX=str(self.dir), LOG=str(self.dir), HERE=str(SETUP.parent), PODS_KEY='1')
+        words = (self.dir / 'words').read_text().splitlines()
+        self.assertLessEqual({'--norc', '--local', '--ignore-dependencies'}, set(words), 'a .gemrc can name another folder or another server')
+        self.assertIn(str(self.dir / 'cocoapods-1.16.2.gem'), words)
+
     def test_the_apps_at_the_end(self):
         lock = self.file('kit.install.lock')
         flb = self.stand_in(self.dir / 'kit/bin/flb', '''
@@ -119,7 +180,7 @@ sys.exit(not os.path.isdir(sys.argv[2]))
 ''' % (str(ROOT / 'flb'), str(lock)))
         self.function('checks', 'exec 8<>"$PREFIX.install.lock"; python3 "$HERE/lib/kit_install_lock.py" exclusive 8; CHECKS=1 NICE=() JOBS=1; checks',
                       PREFIX=str(self.dir / 'kit'), HERE=str(SETUP.parent), BUILDKIT=str(ROOT), LOG=str(self.dir), TMPDIR=str(self.dir))
-        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter')])
+        self.assertEqual([(words[0], os.path.basename(words[1])) for words in self.said(flb)], [('new', 'Hello'), ('build', 'Hello'), ('build', 'Counter'), ('build', 'Shelf')])
 
 
 class Built(Case):
@@ -177,8 +238,9 @@ class Layout(Case):
         self.assertFalse((kit / 'swb/bin/old-tool').exists(), 'a tool that is no longer ours stays behind')
         self.assertFalse((kit / 'swb/patches').exists())
         # what comes from a download is not here, and everything else that is linked must be
-        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18|llvm23)/', os.readlink(one))]
+        missing = [str(one.relative_to(kit)) for one in kit.rglob('*') if one.is_symlink() and not one.exists() and not re.match(r'(\.\./)+(swift|llvm18)/', os.readlink(one))]
         self.assertEqual([name for name in missing if os.path.basename(name) not in ('lipo', 'dsymutil')], [])
+        self.assertEqual({one.name for one in (kit / 'docs').iterdir()}, {one.name for one in (ROOT / 'docs').iterdir()}, 'the pages that the README beside them names')
         for name in ('bin/flb', 'bin/bkit', 'swb/bin/actool', 'darwin-tools/libtool'):
             self.assertTrue(os.access(kit / name, os.X_OK), name)
 
@@ -187,7 +249,7 @@ class ToolsOfLLVM(Case):
     """Two releases of LLVM share the work, and each has only the tools that setup.sh takes out of its archive"""
     def test_each_tool_lies_where_it_is_looked_for(self):
         setup, kit = (ROOT / 'toolchain/setup.sh').read_text(), self.dir / 'kit'
-        lists = dict(zip(('llvm23', 'llvm18'), (words.split() for words in re.search(r'local new="([^"]*)" old="([^"]*)"', setup).groups())))
+        lists = dict(zip(('llvm23', 'llvm18'), (words.split() for words in re.search(r'LLVM_NEW="([^"]*)" LLVM_OLD="([^"]*)"', setup).groups())))
         lists['llvm23'].append('ld64.lld')                           # a second name for lld
         subprocess.run(['bash', '-euc', '. "$1/toolchain/versions.env"; . "$1/toolchain/lib/layout.sh"; layout "$2" "$1"', 'x', str(ROOT), str(kit)], check=True)
         texts = [os.readlink(one) if one.is_symlink() else one.read_text(errors='replace') for one in kit.rglob('*') if one.is_symlink() or one.is_file()]
@@ -198,9 +260,39 @@ class ToolsOfLLVM(Case):
 
     def test_another_list_of_tools_renews_a_kit(self):
         """Else a kit from before looks current and lacks the tool that moved"""
-        key = re.search(r'key=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
-        said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('new="a b" old=c', 'new=a old="b c"', 'new=a old=c')]
+        key = re.search(r'^LLVM_KEY=(llvm-.*)$', (ROOT / 'toolchain/setup.sh').read_text(), re.M)[1]
+        said = [subprocess.run(['bash', '-euc', 'LLVM_SHA=1 LLVM18_SHA=2 LIBLLVM18_SHA=3; %s; echo %s' % (lists, key)], capture_output=True, text=True, check=True).stdout for lists in ('LLVM_NEW="a b" LLVM_OLD=c', 'LLVM_NEW=a LLVM_OLD="b c"', 'LLVM_NEW=a LLVM_OLD=c')]
         self.assertEqual((said[0] == said[1], len(set(said))), (True, 2), said)
+
+
+class ModulesForCxx(Case):
+    """toolchain/lib/cxx-modules.py, with a compiler that writes down its words"""
+
+    def test_what_swifts_own_files_say(self):
+        source, sdk = self.dir / 'swift', self.sdk('iPhoneSimulator.sdk')
+        for name in ('b.swift', 'a.swift', 'std/std.swift', 'std/Chrono.swift', 'std/String.swift', 'cxxshim/libcxxshim.h', 'cxxshim/libcxxstdlibshim.h', 'cxxshim/libcxxshim.modulemap'):
+            self.file('swift/stdlib/public/Cxx/' + name, name)
+        for place, feature in (('', 'One'), ('std/', 'Two')):
+            self.file('swift/stdlib/public/Cxx/%sCMakeLists.txt' % place, '  # -enable-experimental-feature Not\n  -enable-experimental-feature %s\n  -disable-upcoming-feature X\n' % feature)
+        self.file('swift/utils/availability-macros.def', '# ours\n\nSwiftStdlib 6.2:iOS 26.0\n')
+        swiftc = self.stand_in(self.dir / 'kit/swift/usr/bin/swiftc', """
+from pathlib import Path
+for option in ('-o', '-emit-module-path'):
+    Path(sys.argv[sys.argv.index(option) + 1]).write_text(option)
+""")
+        self.stand_in(self.dir / 'kit/swift/usr/bin/llvm-ar', 'open(sys.argv[2], "w").write("archive")')
+        self.run_tool(sys.executable, LIB / 'cxx-modules.py', self.dir / 'kit', sdk, source, '-enable-upcoming-feature Three')
+        first, second = self.said(swiftc)
+        for words, own, files in ((first, 'One', ['a.swift', 'b.swift']), (second, 'Two', ['std.swift', 'Chrono.swift', 'String.swift'])):
+            self.assertEqual([os.path.basename(one) for one in words if one.endswith('.swift')], files)
+            self.assertIn('-enable-experimental-feature %s' % own, ' '.join(words))
+            self.assertNotIn('Not', words)
+            self.assertIn('-define-availability -Xfrontend SwiftStdlib 6.2:iOS 26.0', ' '.join(words))
+            self.assertIn('Three', words)
+        out = self.dir / 'kit/darwin-resource/iphonesimulator'
+        self.assertEqual(sorted(str(one.relative_to(out)) for one in out.rglob('*') if one.is_file()), [
+            'Cxx.swiftmodule/arm64-apple-ios-simulator.swiftmodule', 'CxxStdlib.swiftmodule/arm64-apple-ios-simulator.swiftmodule',
+            'libcxxshim.h', 'libcxxshim.modulemap', 'libcxxstdlibshim.h', 'libswiftCxx.a', 'libswiftCxxStdlib.a'])
 
 
 class HelperFunctions(unittest.TestCase):

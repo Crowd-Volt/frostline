@@ -13,7 +13,7 @@ import (
 
 // routeView runs `frostline view` (cli/view) on this machine, as this account. Its link holds the account's token, so it is
 // shown only to a direct shell: an agent's call, a forced-command key or a context never starts or reads it.
-func (app *frontend) routeView(ctx context.Context, tokens []string, jsonMode bool, contextName string) (int, bool) {
+func (app *frontend) routeView(ctx context.Context, tokens []string, jsonMode bool, contextName, device string) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "view" {
 		return 0, false
 	}
@@ -33,7 +33,9 @@ func (app *frontend) routeView(ctx context.Context, tokens []string, jsonMode bo
 		return refuse(render.ClientPermission, "frostline view needs a direct shell as your Unix account: its link holds your token",
 			nextstep.Words("run view in your own terminal"))
 	}
-	env := view.Env{Kit: configuredKit(), CLI: viewCLI(), State: local.StateDir(), Home: app.getenv("HOME"), Units: view.UserUnits()}
+	options.Device = device
+	env := view.Env{Kit: configuredKit(), CLI: viewCLI(), State: local.StateDir(), Home: app.getenv("HOME"), Units: view.UserUnits(),
+		Tailnet: view.TailnetAddress}
 	if env.Home == "" {
 		env.Home, _ = os.UserHomeDir()
 	}

@@ -24,16 +24,57 @@ swb/compat/CompatibilityConcurrency.c
     Copyright (c) 2014-2021 Apple Inc. and the Swift project authors
     Apache License 2.0 with Runtime Library Exception
 
+swb/pods/CompilerPlugin.swift
+    from swift-syntax, https://github.com/swiftlang/swift-syntax, tag swift-6.4.2-RELEASE, Sources/SwiftCompilerPlugin/CompilerPlugin.swift, unchanged
+    Copyright (c) 2023 Apple Inc. and the Swift project authors
+    Apache License 2.0 with Runtime Library Exception: macros/Sources/FoundationMacros/LICENSE.txt
+
+swb/pods/expo-scan.js, swb/pods/npm.py
+    quote a line of expo-modules-autolinking and follow the names in expo-modules-macros, https://github.com/expo/expo, MIT,
+    Copyright (c) 2015-present 650 Industries, Inc. (aka Expo). The code here is ours.
+
+swb/pods/repairs.py
+    quotes the statements that it replaces, and one that takes their place, all MIT: from expo-modules-core and expo-modules-jsi, https://github.com/expo/expo, as above;
+    from react-native-screens, https://github.com/software-mansion/react-native-screens, Copyright (c) 2018 Software Mansion <swmansion.com>;
+    from fmt, https://github.com/fmtlib/fmt, Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+
+examples/pods/Shelf.xcodeproj
+    the two script phases whose names begin with [CP] are written by CocoaPods, https://github.com/CocoaPods/CocoaPods, into every project, MIT,
+    Copyright (c) 2011 Eloy Durán and Fabio Pelosin
+
 swb/case_names.py
     the idea of a small file under the included name that includes the real header is from x86sim, https://github.com/x86sim/x86sim, commit 462c0f7f,
     tools/launcher/core/src/dev/xcodebuild/sweetpad.rs, GPL-3.0-or-later. The code here is ours.
+
+swb/xcproj.py
+    after tools/launcher/core/src/dev/xcproj.rs of x86sim, as above: translated into Python and changed
+    Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later
+    The names in the format and what they mean are those of https://github.com/apple/xcode-project-format, commit 0a7242a207038472e4a36b29bffb135b94792410, Apache-2.0
+    with the Runtime Library Exception. No code of it is here.
+
+swb/pods/hermesc, swb/pods/npm.py
+    follow the names and the rule in scripts/react-native-xcode.sh of the npm package react-native, MIT. The code here is ours.
+
+swb/coreml/generate.py, swb/coreml/model.py, swb/coreml/flcoreml.m
+    which classes a Core ML model gets, and how the compiler of the system is asked, follows x86sim, as above, commit 462c0f7f,
+    tools/launcher/core/src/dev/coremlc/{swift,objc,names,spec}.rs and host/coremlc/coremlc.m, translated and changed
+    Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later
+
+swb/kotlin/flb.init.gradle
+    from x86sim, https://github.com/x86sim/x86sim, commit 462c0f7f, tools/dev/kmp/ios-kmp.init.gradle, and changed
+    Copyright (c) 2026 Joshua Warren
+    MIT
+
+swb/kotlin/native.py, swb/kotlin/framework.py
+    written after tools/launcher/core/src/dev/build/kmp.rs of the same commit of x86sim, GPL-3.0-or-later: how Kotlin's compiler is told that it runs on a Mac, and which
+    words of a Gradle project it is given
 
 assets/patches/*.patch
     changes to accord, https://github.com/MiloLug/dine-accord, commit 405ddf992c5837e55b51b41cb742f165e1bfe378
     Copyright (c) 2026 Stanislaw Pitucha, Copyright (c) 2026 MiloLug
     MIT; the changes are under the same licence
 
-The text of the MIT licence, for accord:
+The text of the MIT licence, for accord, CocoaPods, Expo, fmt, react-native-screens and the file of x86sim:
 
     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the
     "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,
@@ -55,7 +96,21 @@ LLVM 23.1.3 (lld, llvm-libtool-darwin, llvm-lipo, llvm-nm), LLVM 18 (Ubuntu's pa
                                             Apache License 2.0 with LLVM Exceptions
 rcodesign 0.29.0 (apple-platform-rs)        Mozilla Public License 2.0
 Rust 1.92.0                                 Apache License 2.0 or MIT; only while accord is compiled
+CocoaPods 1.16.2 and the gems it needs (toolchain/gems.txt)
+                                            MIT, but for addressable (Apache-2.0), escape and ffi (BSD-3-Clause), rexml (BSD-2-Clause),
+                                            benchmark, httpclient, logger and securerandom (Ruby's licence)
 accord                                      MIT, see above; the crates it is built with are named in its Cargo.lock
+Indium (metal/UPSTREAM)                     0BSD, Copyright Darling Developers; compiled with clang 19 and LLVM 19 (Ubuntu's packages)
+
+FETCHED BY flb FROM ITS OWN HOME WHEN AN APP WITH KOTLIN MULTIPLATFORM IS BUILT, ONTO THE MACHINE OF THE PERSON WHO BUILDS (versions and sums: swb/kotlin/pins.json)
+
+Kotlin/Native, from https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-native-prebuilt
+                                            Apache License 2.0, Copyright 2010-2024 JetBrains s.r.o. and Kotlin Programming Language contributors; what it
+                                            holds of others is listed in its folder licenses
+Kotlin/Native 2.4.21 for arm64 Linux, an unofficial build, with LLVM and libffi, from https://github.com/voize-gmbh/kotlin
+                                            Apache License 2.0; LLVM: Apache License 2.0 with LLVM Exceptions; libffi: MIT
+Gradle, Kotlin's plugins and the libraries of the app
+                                            fetched by the project's own gradlew, each under its own licence
 
 NOT IN THIS FOLDER
 

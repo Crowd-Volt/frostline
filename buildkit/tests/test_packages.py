@@ -42,7 +42,7 @@ def versions(case):
     asked = []
 
     class SwiftPM:
-        def __init__(self, folder, devroot):
+        def __init__(self, folder, devroot, locked=False):
             self.folder, self.checkouts = folder, folder / '.build/checkouts'
 
         def resolve(self):
@@ -79,6 +79,13 @@ class AskedFor(ProjectCase):
                                  target={'packageProductDependencies': ['U', 'W'], 'buildPhases': ['X']})
         self.assertEqual(found, {'tools': ('.package(url: "https://example.com/a/Tools.git", from: "1.0.0")', None), 'local': ('.package(path: "%s")' % (self.dir / 'Local'), str(self.dir / 'Local'))})
         self.assertEqual(uses, {('Tools', 'tools'), ('Mine', None)})
+
+    def test_traits_that_the_project_asks_for(self):
+        self.file('Local/Package.swift')
+        found, _ = self.asked({'P': {'packageReferences': ['A', 'B']}, 'A': {**self.REMOTE, 'traits': ['default', 'Loud']}, 'B': {'isa': 'XCLocalSwiftPackageReference', 'relativePath': 'Local', 'traits': ['Loud']}})
+        lines = [line for line, _ in found.values()]
+        self.assertEqual(lines, ['.package(url: "https://example.com/a/Tools.git", from: "1.0.0", traits: ["default", "Loud"])', '.package(path: "%s", traits: ["Loud"])' % (self.dir / 'Local')])
+        self.assertEqual([packages.umbrella(some).splitlines()[0] for some in (lines, ['.package(path: "a")'])], ['// swift-tools-version:6.1', '// swift-tools-version:5.9'])
 
     def test_a_folder_with_an_accent(self):
         self.file('Modèles/Package.swift')
@@ -120,6 +127,23 @@ class AskedFor(ProjectCase):
             self.file(path / packages.LOCK, lock)
             project.convert(str(path), str(self.dir / 'work'), 's', 'd')
             self.assertEqual((len(asked), asked[-1]), (times, lock))
+
+    def test_only_the_versions_of_the_lock_file(self):
+        """`xcodebuild -onlyUsePackageVersionsFromResolvedFile`: SwiftPM may take no others, and without a lock file nothing is asked"""
+        path, given = str(self.project({'P': {'packageReferences': ['A']}, 'A': self.REMOTE})), []
+        with unittest.mock.patch.object(packages, 'SwiftPM', side_effect=lambda *words: given.append(words[2]) or 1 / 0), self.assertRaisesRegex(packages.Failed, 'the project has no such file'):
+            project.convert(path, str(self.dir / 'work'), 's', 'd', locked=True)
+        self.assertEqual(given, [])
+        self.file(path + '/' + packages.LOCK, '1')
+        for locked in (True, False):
+            with unittest.mock.patch.object(packages, 'SwiftPM', side_effect=lambda *words: given.append(words[2]) or 1 / 0), self.assertRaises(ZeroDivisionError):
+                project.convert(path, str(self.dir / 'work'), 's', 'd', locked=locked)
+        self.assertEqual(given, [True, False])
+        self.stand_in(self.dir / 'swift')
+        with unittest.mock.patch.object(packages, 'SWIFT', str(self.dir / 'swift')):
+            for locked in given:
+                packages.SwiftPM(self.dir, 'd', locked).resolve()
+        self.assertEqual(['--force-resolved-versions' in words for words in self.said(self.dir / 'swift')], given)
 
 
 class AsXcodeHasThem(Case):

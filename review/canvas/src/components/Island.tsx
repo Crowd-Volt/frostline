@@ -12,11 +12,12 @@ export interface IslandMessage {
   onClick?: () => void
 }
 
-export function Island({ msg }: { msg: IslandMessage | null }) {
+/** inHand: a tint in place of the outline, and words that need it take a second line */
+export function Island({ msg, inHand, className = 'pointer-events-none fixed inset-x-0 top-[10px] z-40 flex justify-center' }: { msg: IslandMessage | null; inHand?: boolean; className?: string }) {
   const reduce = useReducedMotion()
   const spring = reduce ? { duration: 0.15 } : { type: 'spring' as const, bounce: 0.18, duration: 0.5 }
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-[10px] z-40 flex justify-center">
+    <div className={className}>
       <AnimatePresence>
         {msg ? (
           <motion.div
@@ -30,9 +31,12 @@ export function Island({ msg }: { msg: IslandMessage | null }) {
             role="status"
             aria-live="polite"
             className={cx(
-              'pointer-events-auto flex h-9 items-center overflow-hidden border bg-[#141414]/95 pl-3.5 shadow-[0_10px_30px_rgba(0,0,0,0.5)] backdrop-blur-md',
+              'pointer-events-auto flex max-w-full items-center overflow-hidden pl-3.5',
+              inHand ? 'min-h-11 py-1' : 'h-9 border bg-island/95 shadow-[0_10px_30px_rgba(0,0,0,0.5)] backdrop-blur-md',
               msg.action ? 'pr-1' : 'pr-3.5',
-              msg.tone === 'needs' ? 'border-orange/35' : msg.tone === 'control' ? 'border-blue/35' : 'border-line',
+              inHand
+                ? msg.tone === 'needs' ? 'bg-needs' : msg.tone === 'control' ? 'bg-control' : 'bg-raised-2'
+                : msg.tone === 'needs' ? 'border-orange/35' : msg.tone === 'control' ? 'border-blue/35' : 'border-line',
               msg.onClick ? 'cursor-pointer' : '',
             )}
             onClick={msg.onClick}
@@ -45,17 +49,18 @@ export function Island({ msg }: { msg: IslandMessage | null }) {
                 animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
                 exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6, filter: 'blur(3px)', transition: { duration: 0.12 } }}
                 transition={reduce ? { duration: 0.15 } : { type: 'spring', bounce: 0, duration: 0.32 }}
-                className="flex items-center gap-2.5 whitespace-nowrap text-ui"
+                className={cx('flex min-w-0 items-center gap-2.5 text-ui', !inHand && 'whitespace-nowrap')}
               >
-                {msg.tone === 'needs' ? <span className="size-2 rounded-full bg-orange" /> : null}
-                {msg.tone === 'control' ? <span className="size-2 rounded-full bg-blue" /> : null}
+                {msg.tone === 'needs' ? <span className="size-2 shrink-0 rounded-full bg-orange" /> : null}
+                {msg.tone === 'control' ? <span className="size-2 shrink-0 rounded-full bg-blue" /> : null}
                 {msg.tone === 'busy' ? <Spinner /> : null}
-                <span className={cx(msg.tone === 'quiet' ? 'text-fg-2' : 'text-fg')}>{msg.text}</span>
+                <span className={cx(inHand ? 'line-clamp-2' : 'truncate', msg.tone === 'quiet' ? 'text-fg-2' : 'text-fg')}>{msg.text}</span>
                 {msg.action ? (
                   <button
                     className={cx(
-                      'press ml-1 inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-ui font-medium',
-                      msg.tone === 'needs' ? 'bg-orange text-black' : 'bg-blue text-blue-ink',
+                      'press ml-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-ui font-medium',
+                      inHand && 'h-9 px-4',
+                      msg.tone === 'needs' ? 'bg-orange text-orange-ink' : 'bg-blue text-blue-ink',
                     )}
                     onClick={(e) => {
                       e.stopPropagation()

@@ -97,10 +97,11 @@ class Folders:
             changed, routed, facts = set(), {}, {}
             for one in (self.o[name] for name in self.o[root].get('exceptions') or [] if name in self.o):
                 paths = one.get('membershipExceptions') or []
-                if one['isa'] == 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet':
-                    routed.update({path: one['buildPhase'] for path in paths if one.get('buildPhase') in by_identity})
+                if one.get('buildPhase') in by_identity:
+                    routed.update(dict.fromkeys(paths, one['buildPhase']))
                 elif one.get('target') == identity:
                     changed.update(paths)
+                if one.get('buildPhase') in by_identity or one.get('target') == identity:
                     for key, kind in (('attributesByRelativePath', 'attributes'), ('additionalCompilerFlagsByRelativePath', 'flags'), ('platformFiltersByRelativePath', 'platforms')):
                         for path, value in (one.get(key) or {}).items():
                             facts.setdefault(path, {})[kind] = value
@@ -126,8 +127,9 @@ class Folders:
                     build['additionalCompilerOptions'] = fact['flags']
                 if path in routed:
                     by_identity[routed[path]]['buildFiles'].append(build)
-                elif kind in filetypes.COMPILED and not path.startswith('/Localized/'):
-                    phase('sources')['buildFiles'].append(build)
+                elif kind in filetypes.COMPILED and (not path.startswith('/Localized/') or kind == 'file.intentdefinition'):
+                    whom = filetypes.classes(kind, fact.get('attributes', []))
+                    phase('sources')['buildFiles'].append({**build, **({'intentsCodegenVisibility': whom} if whom else {})})
                 elif kind in filetypes.HEADERS:
                     if 'framework' in mine.get('productType', '') or 'library' in mine.get('productType', ''):
                         phase('headers')['buildFiles'].append({**build, **({'headerVisibility': fact['role']} if fact.get('role') else {})})

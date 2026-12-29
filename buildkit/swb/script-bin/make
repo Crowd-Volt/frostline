@@ -1,0 +1,3 @@
+#!/bin/sh
+# make whose recipes run in a Mac's sh. GNU make takes /bin/sh and ignores SHELL of the environment. --eval comes before the Makefile, so a SHELL that it sets itself counts.
+exec /usr/bin/make --eval "SHELL = $(dirname "$(readlink -f "$0")")/../bin/mac-sh" "$@"

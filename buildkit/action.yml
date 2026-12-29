@@ -1,0 +1,147 @@
+name: Frostline build
+description: Set up the tools that build iOS simulator apps on an Arm64 Linux runner, with your own copy of Apple's SDK, and build an app with them if you name a command.
+inputs:
+  sdk:
+    description: Your iPhoneSimulator.sdk on this runner, as a folder, or packed as .tar, .tar.gz, .tar.xz, .tar.zst or .zip; a step of yours before this one brought it from a private place. Or the Xcode .xip that you downloaded from Apple
+    required: false
+    default: ''
+  sdk-url:
+    description: Instead of sdk, the https address of your packed SDK in a private place of yours, such as a signed address of your bucket. Keep it in a secret
+    required: false
+    default: ''
+  sdk-sha256:
+    description: With sdk-url, the sha256 of that file
+    required: false
+    default: ''
+  sdk-header:
+    description: 'With sdk-url, a line for the head of the request, such as "Authorization: Bearer ...". Keep it in a secret'
+    required: false
+    default: ''
+  accept-sdk-notice:
+    description: Must be true. Apple's agreement for Xcode and its SDKs allows them on Apple computers only; using your copy on this runner is your own decision (buildkit/README.md, "Apple's SDK")
+    required: true
+  command:
+    description: What to build, as the words behind flb, such as "xcodebuild -scheme MyApp -sdk iphonesimulator -derivedDataPath build" or "build MyExpoApp --config Release". Default nothing; later steps then call flb or xcodebuild themselves
+    required: false
+    default: ''
+  working-directory:
+    description: The folder in which the command runs
+    required: false
+    default: '.'
+  network:
+    description: true lets the build itself reach the internet. By default only the step before it does, which fetches the packages and pods
+    required: false
+    default: 'false'
+  cache:
+    description: Keep the tools, and the packages that the build fetches, in the actions cache. Nothing of Apple's goes there, and nothing that is made from it
+    required: false
+    default: 'true'
+outputs:
+  app:
+    description: With command, the path of the app that was built, for the app or head-app of Frostline's other actions
+    value: ${{ steps.build.outputs.app }}
+  tools-cached:
+    description: true when the tools came from the cache
+    value: ${{ steps.tools.outputs.cache-hit || 'false' }}
+runs:
+  using: composite
+  steps:
+    - name: Check the runner and the inputs
+      id: check
+      shell: bash
+      env:
+        FL_SDK: ${{ inputs.sdk }}
+        FL_SDK_URL: ${{ inputs.sdk-url }}
+        FL_SDK_SHA256: ${{ inputs.sdk-sha256 }}
+        FL_ACCEPT: ${{ inputs.accept-sdk-notice }}
+        FL_COMMAND: ${{ inputs.command }}
+      run: bash "$GITHUB_ACTION_PATH/ci/action.sh" check
+    # The list names what is kept, file by file: the SDK and all that is made from it lie in other folders of the kit (sdk, darwin-resource) and cannot slip in.
+    - name: Restore the tools
+      id: tools
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/buildkit-tc/swift
+          ~/buildkit-tc/swift.built-from
+          ~/buildkit-tc/llvm18
+          ~/buildkit-tc/llvm18.built-from
+          ~/buildkit-tc/llvm23
+          ~/buildkit-tc/llvm23.built-from
+          ~/buildkit-tc/rcodesign
+          ~/buildkit-tc/rcodesign.built-from
+          ~/buildkit-tc/cocoapods
+          ~/buildkit-tc/cocoapods.built-from
+          ~/buildkit-tc/macros
+          ~/buildkit-tc/macros.built-from
+          ~/buildkit-tc/metal
+          ~/buildkit-tc/metal.built-from
+          ~/buildkit-tc/libexec
+          ~/buildkit-tc/bin/accord
+          ~/buildkit-tc/bin/accord.built-from
+        key: buildkit-${{ steps.check.outputs.tools }}
+    - name: Take the SDK
+      id: sdk
+      shell: bash
+      env:
+        FL_SDK: ${{ inputs.sdk }}
+        FL_SDK_URL: ${{ inputs.sdk-url }}
+        FL_SDK_SHA256: ${{ inputs.sdk-sha256 }}
+        FL_SDK_HEADER: ${{ inputs.sdk-header }}
+      run: bash "$GITHUB_ACTION_PATH/ci/action.sh" sdk
+    - name: Set up the tools
+      shell: bash
+      env:
+        FL_SDK: ${{ steps.sdk.outputs.sdk }}
+      run: bash "$GITHUB_ACTION_PATH/ci/action.sh" setup
+    - name: Keep the tools
+      if: inputs.cache == 'true' && steps.tools.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/buildkit-tc/swift
+          ~/buildkit-tc/swift.built-from
+          ~/buildkit-tc/llvm18
+          ~/buildkit-tc/llvm18.built-from
+          ~/buildkit-tc/llvm23
+          ~/buildkit-tc/llvm23.built-from
+          ~/buildkit-tc/rcodesign
+          ~/buildkit-tc/rcodesign.built-from
+          ~/buildkit-tc/cocoapods
+          ~/buildkit-tc/cocoapods.built-from
+          ~/buildkit-tc/macros
+          ~/buildkit-tc/macros.built-from
+          ~/buildkit-tc/metal
+          ~/buildkit-tc/metal.built-from
+          ~/buildkit-tc/libexec
+          ~/buildkit-tc/bin/accord
+          ~/buildkit-tc/bin/accord.built-from
+        key: buildkit-${{ steps.check.outputs.tools }}
+    - name: Restore the packages
+      if: inputs.cache == 'true' && inputs.command != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/org.swift.swiftpm/repositories
+          ~/.cache/org.swift.swiftpm/artifacts
+          ~/.cache/CocoaPods
+          ~/Library/Caches/ReactNative
+        key: buildkit-packages-${{ hashFiles('**/Package.resolved', '**/Podfile.lock', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml') }}
+        restore-keys: buildkit-packages-
+    - name: Fetch the packages
+      if: inputs.command != ''
+      shell: bash
+      env:
+        FL_COMMAND: ${{ inputs.command }}
+        FL_FOLDER: ${{ inputs.working-directory }}
+      run: bash "$GITHUB_ACTION_PATH/ci/action.sh" fetch
+    - name: Build
+      id: build
+      if: inputs.command != ''
+      shell: bash
+      env:
+        FL_COMMAND: ${{ inputs.command }}
+        FL_FOLDER: ${{ inputs.working-directory }}
+        FL_NETWORK: ${{ inputs.network }}
+      run: bash "$GITHUB_ACTION_PATH/ci/action.sh" build

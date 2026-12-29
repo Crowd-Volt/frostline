@@ -91,11 +91,6 @@ class Reading(ProjectCase):
             with self.subTest(text[:20]), self.assertRaisesRegex(pbx.NotAProject, 'App.xcodeproj/project.pbxproj is no Xcode project'):
                 pbx.Project(str(path))
 
-    def test_the_format_of_xcode_27_is_named(self):
-        self.file('New.xcodeproj/project.xcproj')
-        with self.assertRaisesRegex(pbx.NotAProject, 'xcodebuild -convert-project'):
-            pbx.Project(str(self.dir / 'New.xcodeproj'))
-
     def test_where_a_file_lies(self):
         one = pbx.Project(str(self.project({
             'P': {'projectDirPath': 'src'}, 'A': {'isa': 'PBXGroup', 'path': 'App', 'sourceTree': '<group>', 'children': ['B', 'C', 'D']},
@@ -155,8 +150,11 @@ class SynchronizedFolders(ProjectCase):
     def test_a_file_for_one_named_phase(self):
         app = self.folder(['App.swift', 'tool.js'], folder={'exceptions': ['E']}, target={'buildPhases': ['C']},
                           C={'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '7', 'dstPath': 'web'},
-                          E={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': ['tool.js']})['App']
+                          E={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': ['tool.js'],
+                             'attributesByRelativePath': {'tool.js': ['CodeSignOnCopy', 'RemoveHeadersOnCopy']}, 'platformFiltersByRelativePath': {'tool.js': ['ios']}})['App']
         self.assertEqual(self.files(app, 'copy-files'), ['tool.js'])
+        self.assertEqual([{key: value for key, value in one.items() if key not in ('guid', 'fileReference')} for one in phases(app)['copy-files']['buildFiles']],
+                         [{'codeSignOnCopy': 'true', 'removeHeadersOnCopy': 'true', 'platformFilters': [{'platform': 'ios', 'environment': ''}]}])
         self.assertEqual(self.files(app, 'resources'), [])
 
     def test_the_targets_own_information_list_is_not_copied(self):
@@ -184,6 +182,11 @@ class SynchronizedFolders(ProjectCase):
                           folder={'explicitFolders': ['web']})['App']
         self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Model.xcdatamodeld'])
         self.assertEqual(self.files(app, 'resources'), ['Guide.help', 'Guide.help', 'Look.icon', 'web'])
+
+    def test_models_and_intent_definitions_are_compiled_and_have_classes(self):
+        app = self.folder(['App.swift', 'Price.mlmodel', 'Base.lproj/Tea.intentdefinition', 'de.lproj/Tea.strings'])['App']
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Price.mlmodel', 'Tea.intentdefinition'])
+        self.assertEqual(sorted(str(one.get('intentsCodegenVisibility')) for one in phases(app)['sources']['buildFiles']), ['None', 'project', 'public'])
 
     def test_a_link_that_leads_back(self):
         self.file('App/App.swift')
@@ -231,6 +234,18 @@ class FilesAndGroups(ProjectCase):
             'B': {'isa': 'PBXBuildFile', 'fileRef': 'F', 'platformFilter': 'ios', 'settings': {'ATTRIBUTES': ['Weak', 'CodeSignOnCopy', 'RemoveHeadersOnCopy'], 'COMPILER_FLAGS': '-w'}}}, groups=['F'])
         self.assertEqual(phase['buildFiles'], [{'guid': 'B', 'fileReference': 'F', 'platformFilters': [{'platform': 'ios', 'environment': ''}], 'codeSignOnCopy': 'true',
                                                 'removeHeadersOnCopy': 'true', 'shouldLinkWeakly': 'true', 'additionalCompilerOptions': '-w'}])
+
+    def test_who_gets_the_classes_of_a_model_and_of_an_intent_definition(self):
+        """The engine makes no classes unless the file in its phase says for whom."""
+        for path, attributes, whom in (('A.mlmodel', [], 'project'), ('A.mlpackage', ['Public'], 'public'), ('A.mlmodel', ['Private'], 'private'), ('A.intentdefinition', [], 'public'),
+                                       ('A.intentdefinition', ['no_codegen'], 'no_codegen'), ('A.intentdefinition', ['project_codegen'], 'project'), ('A.swift', [], None)):
+            for languages in ((False, True) if path == 'A.intentdefinition' else (False,)):
+                with self.subTest(path, attributes=attributes, languages=languages):
+                    file = {'isa': 'PBXFileReference', 'path': path, 'sourceTree': '<group>'}
+                    phase = self.phase({'isa': 'PBXSourcesBuildPhase', 'files': ['B']}, groups=['V'], objects={
+                        'B': {'isa': 'PBXBuildFile', 'fileRef': 'V', 'settings': {'ATTRIBUTES': attributes}},
+                        **({'V': {'isa': 'PBXVariantGroup', 'name': path, 'sourceTree': '<group>', 'children': ['F']}, 'F': {**file, 'name': 'Base', 'path': 'Base.lproj/' + path}} if languages else {'V': file})})
+                    self.assertEqual(phase['buildFiles'][0].get('intentsCodegenVisibility'), whom)
 
 
 class Settings(ProjectCase):
@@ -281,13 +296,13 @@ class Settings(ProjectCase):
 
     def test_an_older_ios_than_the_projects(self):
         """flb build --ios"""
-        def made_for(ios, whole=None, target=None):
-            """What the project and its target say, when WHOLE stands in the project's settings and TARGET in the target's"""
-            path = self.project({'PC': {'buildSettings': {'SDKROOT': 'iphoneos', **({'IPHONEOS_DEPLOYMENT_TARGET': whole} if whole else {})}}}, settings={'IPHONEOS_DEPLOYMENT_TARGET': target} if target else {})
-            one = project.Converter(str(path))
+        def made_for(ios, project=None, target=None):
+            one = project_of = globals()['project'].Converter(str(self.project({'PC': {'buildSettings': {'SDKROOT': 'iphoneos', **({'IPHONEOS_DEPLOYMENT_TARGET': project} if project else {})}}},
+                                                                               settings={'IPHONEOS_DEPLOYMENT_TARGET': target} if target else {})))
             one.leave_out_other_platforms()
             one.ios = ios
-            return [each['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET') for each in one.objects(one.tree(), {})]
+            objects = project_of.objects(one.tree(), {})
+            return [each['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET') for each in objects]
         self.assertEqual(made_for(None, '27.0', '27.0'), ['27.0', '27.0'])
         self.assertEqual(made_for('26.5', '27.0', '27.0'), ['26.5', '26.5'])
         self.assertEqual(made_for('26.5', '17.0', '27.0'), ['17.0', '26.5'])
@@ -299,6 +314,13 @@ class Settings(ProjectCase):
         one.leave_out_other_platforms()
         one.ios = '26.5'
         self.assertEqual(one.objects(one.tree(), {})[1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), '26.5')
+        for ios, wanted in (None, None), ('26.5', '26.5'):                                  # one target alone, for the scripts of a scheme
+            objects, _ = project.alone(str(self.dir / 'App.xcodeproj'), None, 'App', ios)
+            self.assertEqual(objects[-1]['contents']['buildConfigurations'][0]['buildSettings'].get('IPHONEOS_DEPLOYMENT_TARGET'), wanted)
+        with unittest.mock.patch.object(project.packages, 'resolve', return_value=([], {})), unittest.mock.patch.object(project.packages, 'for_ios', return_value=[]) as older:
+            for ios, asked in (None, []), ('26.5', [([], '26.5')]):
+                project.convert(str(self.dir / 'App.xcodeproj'), str(self.dir / 'packages'), '/sdk', '/devroot', ios=ios)
+                self.assertEqual([one.args for one in older.call_args_list], asked)
 
 
 class Phases(ProjectCase):
@@ -427,6 +449,32 @@ class Targets(ProjectCase):
             self.assertEqual(project.about(str(path), 'App')[0], {'Debug': wanted})
         path = self.project({'P': {'targets': ['T']}, 'PC': {'buildSettings': {'SDKROOT': 'iphoneos'}}, 'TC': {'baseConfigurationReference': 'S'}, 'S': {'isa': 'PBXFileReference', 'path': 'Gone.xcconfig', 'sourceTree': '<group>'}})
         self.assertEqual(project.about(str(path), 'App')[0], {'Debug': None}, 'the file that cannot be read may name one')
+
+    def test_the_tests_of_its_packages(self):
+        manifest = 'let package = Package(name: "%s", targets: [.target(name: "%s"), .testTarget(\n  name: "%sTests", dependencies: [])])'
+        for name in ('Near', 'Listed', 'Other', 'Kits/deep/Third', 'Kits/deep/Third/Inside', 'Kits/.build/Fetched'):
+            self.file('Packages/%s/Package.swift' % name, manifest % ((os.path.basename(name),) * 3))
+        path = self.project({'L': {'isa': 'XCLocalSwiftPackageReference', 'relativePath': 'Packages/Near'}, 'A': {'isa': 'PBXFileReference', 'lastKnownFileType': 'wrapper', 'path': 'Packages/Listed', 'sourceTree': '<group>'},
+                             'M': {'isa': 'XCLocalSwiftPackageReference', 'relativePath': 'Packages/Gone'}, 'F': {'isa': 'PBXFileSystemSynchronizedRootGroup', 'path': 'Packages/Kits', 'sourceTree': '<group>'}}, groups=['A', 'F'])
+        self.assertEqual(project.package_tests(str(path)), {'NearTests': self.dir / 'Packages/Near', 'ListedTests': self.dir / 'Packages/Listed', 'ThirdTests': self.dir / 'Packages/Kits/deep/Third'})
+
+    def test_the_tests_of_a_project(self):
+        unit, ui = 'com.apple.product-type.bundle.unit-test', 'com.apple.product-type.bundle.ui-testing'
+        def target(name, kind, settings, **more):
+            return {name: {'isa': 'PBXNativeTarget', 'name': name, 'productType': kind, 'buildConfigurationList': name + 'L', 'productReference': name + 'R', **more},
+                    name + 'R': {'isa': 'PBXFileReference', 'path': name + '.xctest', 'sourceTree': 'BUILT_PRODUCTS_DIR'},
+                    name + 'L': {'isa': 'XCConfigurationList', 'buildConfigurations': [name + 'C']}, name + 'C': {'isa': 'XCBuildConfiguration', 'name': 'Debug', 'buildSettings': settings}}
+        needs = {'D': {'isa': 'PBXTargetDependency', 'target': 'T'}}
+        path = self.project({'P': {'targets': ['T', 'Inside', 'Alone', 'Taps', 'Mac', 'Hosted']}, **needs,
+                             **target('Inside', unit, {'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/App.app/App'}, dependencies=['D'], buildPhases=['S'], fileSystemSynchronizedGroups=['F']),
+                             **target('Alone', unit, {'TEST_HOST': ''}, dependencies=['D']), **target('Taps', ui, {'TEST_TARGET_NAME': 'App'}),
+                             **target('Mac', unit, {'SDKROOT': 'macosx'}), **target('Hosted', unit, {'TEST_HOST': '$(BUILT_PRODUCTS_DIR)/App.app/Contents/MacOS/App'}),
+                             'S': {'isa': 'PBXSourcesBuildPhase', 'files': ['B']}, 'B': {'isa': 'PBXBuildFile', 'fileRef': 'A'}, 'A': {'isa': 'PBXFileReference', 'path': 'One.swift', 'sourceTree': '<group>'},
+                             'F': {'isa': 'PBXFileSystemSynchronizedRootGroup', 'path': 'More', 'sourceTree': '<group>'}}, groups=['A', 'F'], files=['One.swift', 'More/a/Two.swift'])
+        found = {one['name']: one for one in project.tests(str(path))}
+        self.assertEqual({name: (one['kind'], one['app'], one['product']) for name, one in found.items()},
+                         {'Inside': ('unit', 'App', 'Inside.xctest'), 'Alone': ('unit', None, 'Alone.xctest'), 'Taps': ('ui', 'App', 'Taps.xctest')})
+        self.assertEqual(found['Inside']['sources'], [str(self.dir / 'One.swift'), str(self.dir / 'More/a/Two.swift')])
 
 
 if __name__ == '__main__':

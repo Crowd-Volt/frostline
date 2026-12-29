@@ -275,7 +275,8 @@ def sign(paths, ent, preserve, digests):
     if ent is None and 'entitlements' not in preserve:
         # Apple's signer writes no entitlements then. rcodesign takes over those of the old signature, so that one goes first.
         stripped = without_entitlements(paths[0])
-    cmd = [SIGNER, 'sign']
+    # The debug symbols of a test bundle lie beside it, inside of the app. They are no program, and rcodesign cannot sign them.
+    cmd = [SIGNER, 'sign', '--exclude', '**/*.dSYM/**']
     if ent:
         cmd += ['--entitlements-xml-file', ent]
     for digest in digests or []:

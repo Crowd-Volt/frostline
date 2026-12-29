@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+build/
+*.podspec
+Pods/
+*.xcworkspace/
+xcuserdata/

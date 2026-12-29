@@ -108,9 +108,11 @@ static _Atomic int cvbl_hold;
  * before the end lets QuartzCore ask again if anything changed, and a newer answer takes the place of the one that is kept.
  * Only a place that its app last heard to be bright waits. A new one is told at once. The place is the layer and its client, as QuartzCore's block names
  * them (update_backdrop_luma +0x2661a0: 64 bits at +0x20, 32 at +0x40, the block 0x48 long; of another length: nobody waits). */
+#define CVBL_STEP (1.0f / 64)   /* QuartzCore tells the brightness in steps of this size */
 enum { CVBL_BLACK_NS = 310000000, CVBL_LOOK_NS = 50000000, CVBL_PLACES = 32 };
 typedef struct { void *block; float luma; int empty; uint64_t cover; } cvbl_done;   /* the block as a C pointer (ARC: no object in a C struct) */
 static struct { uint64_t layer; uint32_t client; int bright, looked; uint64_t since, until, seen; cvbl_done *kept; int heard; float told; uint64_t cover; } cvbl_place[CVBL_PLACES];
+static _Atomic int cvbl_news;   /* an answer that its app did not have yet went out, or one is kept */
 static pthread_mutex_t cvbl_lock = PTHREAD_MUTEX_INITIALIZER;   /* the render asks, the pacing clock sends */
 static _Atomic int cvbl_kept;   /* how many answers wait: the clock does not rest meanwhile */
 static int cvbl_listed;   /* the display says who listens (cvbl_listening): else every word is said */
@@ -167,6 +169,7 @@ static void cvbl_tell(const void *block, cvbl_done *d, uint64_t now, int sharp) 
         if (!old) { p->since = now; p->until = now + CVBL_BLACK_NS; p->looked = 0; }
         if (now - p->since < CVBL_BLACK_NS) { p->kept = d; out = NULL; }
     }
+    if (!out || old || !same || d->luma - p->told >= CVBL_STEP || p->told - d->luma >= CVBL_STEP) cvbl_news = 1;   /* before D can be gone. OLD: TOLD was kept, not said */
     if (out) p->bright = !black;
     p->heard = out != NULL && cvbl_listed; p->told = d->luma; p->cover = d->cover;
     cvbl_kept += (p->kept != NULL) - (old != NULL);
@@ -228,6 +231,23 @@ static void cvbl_listening(const void *update) {   /* each update of the display
  * runs an animation of its own it does not say where, nor does a build whose layout nobody read: those are owed one a second. */
 enum { CVBL_OWED_NS = 250000000, CVBL_OWED_ANYWHERE_NS = 1000000000 };
 static _Atomic uint64_t cvbl_drawn, cvbl_owed;   /* the last drawn picture, and when the next one is due (0: nothing is owed). The lane writes, the clock reads */
+/* A page that moves for good and that nobody watches (a headline that turns, a mark that beats) was drawn whole four times a second, only to say the
+ * same brightness again (MEASURED: about 50 ms of processor in all threads for each, so 0.2 of a processor for good. A mark of 60 x 60 points is
+ * enough: the change QuartzCore reports is a box around it and every glass that samples the page, so nearly the screen). After CVBL_SAME of them in a
+ * row without news only the rows of the status bar's squares are drawn (on a page without a status bar one row), still four times a second, and the
+ * whole once in CVBL_OWED_ANYWHERE_NS. No place hears later by that, a tab bar at the other end of the screen neither: a place that is measured is in the
+ * own damage of every update, so QuartzCore draws and measures it whatever rows we ask for (MEASURED iOS 26.5, a page that changes behind its tab bar
+ * alone and rests, 83 times with such a picture next: the new value was in it 80 times, and 3 times, where it began within 6 ms of the change, in the one
+ * after it, of few rows too. Also after an update that had taken the change and was not drawn). News is an answer that the app does not have: the next
+ * picture is whole. An input and a picture that somebody looks at begin anew. */
+enum { CVBL_SAME = 8 };
+static struct { int same; uint64_t whole; } cvbl_pace;   /* the lane's: pictures without news, and when the last whole one was drawn */
+static void cvbl_pace_new(void) { cvbl_pace.same = 0; }
+static void cvbl_looked(uint64_t now, int owed, int strip) {   /* a picture was drawn; OWED: only for the answers; STRIP: only a few rows of it */
+    int news = cvbl_news; cvbl_news = 0;   /* the render that asked is over */
+    if (!strip) cvbl_pace.whole = now;
+    if (!owed || news) cvbl_pace.same = 0; else if (cvbl_pace.same < CVBL_SAME) cvbl_pace.same++;
+}
 static struct { int n; int32_t at[CVBL_PLACES][4]; } cvbl_seen;   /* the places of the last prepared update, x y w h in pixels of the display; n < 0: not known */
 /* The places UPDATE measures. READ (update_backdrop_luma +0x265ba8 to +0x265c24, Update::invalidate_backdrops +0xe998c to +0xe99b0): the list at +0x230 of
  * the update, next and layer node in each entry; the node's layer +0x20, whose subclass data +0x88 holds the backdrop, flags +0xc: 0x403 of 0x4ff is one
@@ -356,6 +376,20 @@ static int cvbl_turn(uint64_t now, const int32_t box[4], int anywhere, int undra
     cvbl_sq.left = cvbl_sq.asked = cvbl_sq.moved = 0; cvbl_sq.turn = now;
     cvbl_sq.out = !undrawn && cvbl_sq.in && !cvbl_kept && (!cvbl_sq.changed || now - cvbl_sq.in < CVBL_OWED_NS);
     return !undrawn && !cvbl_sq.out && cvbl_sq.changed;
+}
+/* Is this picture, that only the app's answers want, drawn in a few rows alone. OUT: those of the squares, or the first one where there are none */
+static int cvbl_strip(uint64_t now, int32_t out[4]) {
+    if (!cvbl_sq.on || cvbl_sq.out || cvbl_sq.whole || cvbl_kept || cvbl_pace.same < CVBL_SAME || now - cvbl_pace.whole >= CVBL_OWED_ANYWHERE_NS) return 0;
+    static const int32_t first[4] = {0, 0, 1, 1};   /* a clip is whole rows (genuine_ca_output.m, cvdmg_union) */
+    memcpy(out, cvbl_sq.n ? cvbl_sq.at[0] : first, 4 * sizeof out[0]);
+    for (int i = 1; i < cvbl_sq.n; i++) {
+        const int32_t *p = cvbl_sq.at[i];
+        int32_t x1 = out[0] + out[2] > p[0] + p[2] ? out[0] + out[2] : p[0] + p[2], y1 = out[1] + out[3] > p[1] + p[3] ? out[1] + out[3] : p[1] + p[3];
+        if (p[0] < out[0]) out[0] = p[0];
+        if (p[1] < out[1]) out[1] = p[1];
+        out[2] = x1 - out[0]; out[3] = y1 - out[1];
+    }
+    return out[2] > 0 && out[3] > 0;
 }
 /* It was made; PRE is what its own update changed besides. A page that rests now is owed the picture with the squares in it */
 static void cvbl_turned(const int32_t pre[4], int anywhere, int undrawn) {

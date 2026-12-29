@@ -9,7 +9,7 @@ import socket
 import tempfile
 from argparse import Namespace
 
-from support import Case, load, unittest
+from support import ROOT, Case, load, unittest
 
 advice, listen = load('swb/advice.py'), load('swb/listen.py')
 MACH_O = b'\xcf\xfa\xed\xfe' + bytes(28)
@@ -114,7 +114,7 @@ class AFileThatIsNotThere(Told):
         self.file('repo/shared/build.gradle.kts', 'kotlin {\n    // the XCFramework Shared\n}\n')
         self.assertIn('README.md:1', self.told(said))                  # Gradle builds the app for Android alone
         self.file('repo/gradle/libs.versions.toml', 'kmp = { id = "org.jetbrains.kotlin.multiplatform" }\n')
-        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), and flb cannot build Kotlin on Linux yet\. For now, build')
+        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), in a step that runs on a Mac alone\. .* embedAndSignAppleFrameworkForXcode: ')
         self.assertNotIn('Kotlin', self.told(said.replace('Shared', 'Player')))      # no file for Gradle speaks of that one
 
     def test_a_settings_file(self):
@@ -141,15 +141,31 @@ class ALibrary(Told):
         self.file(place / 'Info.plist', library('macos-arm64_x86_64'))
         self.assertRegex(self.told(said), r'^The library Core.xcframework has no part for iOS \(it has macos-arm64_x86_64\), and Xcode stops here too')
 
+    def test_a_pod_whose_library_was_left_out(self):
+        self.file('repo/App/Pods/Core/Core.xcframework/Info.plist', library('ios-arm64'))
+        self.file('repo/App/Pods/Fine/Fine.xcframework/Info.plist', library('ios-arm64', 'ios-arm64_x86-simulator'))
+        said = 'ld64.lld: error: framework not found for -framework Core'
+        self.assertIn('The library Core.xcframework has no part for a simulator', self.told(said, "Unable to find matching slice in 'ios-arm64' for the current build architectures\n" + said))
+        self.assertNotIn('has no part', self.told(said))
+        self.file('repo/App/Pods/Other/Other.xcframework/Info.plist', library('ios-arm64'))
+        undefined = 'ld64.lld: error: undefined symbol: _start'     # two could be meant, and nothing says which
+        self.assertEqual(self.told(undefined, 'Unable to find matching slice in\n' + undefined), '')
+
+    def test_a_pod_that_leaves_arm64_out(self):
+        said = 'ld64.lld: error: framework not found for -framework Core'
+        for pods in 'App/Pods', 'App/ios/Pods':
+            one = self.file('repo/%s/Target Support Files/Core/Core.debug.xcconfig' % pods, 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386\n')
+            self.assertIn('is not in the project', self.told(said))
+            one.write_text('EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+            self.assertRegex(self.told(said), r"^The library Core has no part for a simulator on arm64 \(its podspec leaves that out\)\. So the app cannot be built for one, also not on a Mac")
+            one.unlink()
+
     def test_an_app_that_leaves_arm64_out(self):
         log = "warning: None of the architectures in ARCHS (arm64) are valid. Consider setting ARCHS to $(ARCHS_STANDARD) or updating it to include at least one value from VALID_ARCHS (arm64, x86_64) which is not in EXCLUDED_ARCHS (i386, arm64)."
-        self.file('repo/.build/checkouts/Cards/App.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.file('repo/App/Pods/Target Support Files/App.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 arm64\n')
         self.assertEqual(self.told('error: Run it failed', log), '')
-        self.file('repo/Config/Base.xcconfig', '// for all\nEXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 arm64\n')
-        self.assertRegex(self.told('error: Run it failed', log), r'^The project leaves arm64 out for the simulator \(EXCLUDED_ARCHS in Config/Base\.xcconfig:2\), ')
-        (self.top / 'Config/Base.xcconfig').unlink()
-        self.file('repo/App/App.xcodeproj/project.pbxproj', '"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = arm64;\n')
-        self.assertIn('App/App.xcodeproj/project.pbxproj:1', self.told('error: Run it failed', log))
+        self.file('repo/plugins/core/ios/core.podspec', "Pod::Spec.new do |s|\n  s.user_target_xcconfig = { 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386 arm64' }\nend\n")
+        self.assertRegex(self.told('error: Run it failed', log), r'^The project leaves arm64 out for the simulator \(EXCLUDED_ARCHS in plugins/core/ios/core\.podspec:2\), ')
         self.assertEqual(self.told('error: Run it failed'), '')
 
     def test_that_no_step_makes(self):
@@ -169,7 +185,7 @@ class AProgram(Told):
     def test_that_is_missing(self):
         for said, want in (('  /c/Script-9A.sh: line 2: swiftgen: command not found', 'A script of the build calls swiftgen, which is not on the PATH of this machine. Install it, then build again'),
                            ('  tools/gen.sh: 3: jq: not found', 'A script of the build (gen.sh) calls jq,'), ('make.sh: line 28: brew: command not found', 'A script of the build (make.sh) installs programs with brew, as on a Mac'),
-                           ('the page was not found', ''), ('error: package x: not found on the server', ''),
+                           ('  sh: 3: cargo: not found', ''), ('the page was not found', ''), ('error: package x: not found on the server', ''),
                            ('error: Core.framework: not found', ''), ('fatal: repository: not found', ''), ('/bin/sh: 1: jq: not found', 'A script of the build calls jq,'), ('swiftgen: command not found', 'A script of the build calls swiftgen,')):
             told = self.told('error: Run it failed:\n' + said)
             self.assertTrue(told.startswith(want) if want else told == '', (said, told))
@@ -194,7 +210,7 @@ class CodeThatDoesNotFit(Told):
         failure = listen.Fail('the build failed')
         failure.said, failure.log = "/p/App/a.swift:2:8: error: compiling for iOS 26.5, but module 'Deck' has a minimum deployment target of iOS 27.0: /c/Deck.swiftmodule", self.file('log')
         for ios, wanted in (('26.5', r'^Deck is made for iOS 27\.0 or later, so an app that uses it cannot be built with --ios 26\.5$'), ('27.0', 'Raise IPHONEOS_DEPLOYMENT_TARGET'), (None, 'Raise IPHONEOS_DEPLOYMENT_TARGET')):
-            self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top), failure), wanted)
+            self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top, work=self.dir), failure), wanted)
 
     def test_a_type_in_a_preview(self):
         code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'
@@ -220,14 +236,28 @@ class CodeThatDoesNotFit(Told):
             self.assertEqual(self.told(short % ("'%s'" % who, one, two)), '', 'these fit, or nobody here knows, or it is two versions of one package')
 
     def test_errors_in_one_package_only(self):
-        one, two, own = ('%s:1:2: error: no such type' % path for path in ('/c/checkouts/Cards/a.swift', '/c/checkouts/Deck/b.m', '/p/App/c.swift'))
+        one, two, own = ('%s:1:2: error: no such type' % path for path in ('/c/checkouts/Cards/a.swift', '/p/App/Pods/Deck/b.m', '/p/App/c.swift'))
         self.assertIn('The errors stand in the code of Cards, which the project only uses. If Xcode builds the project, this is a fault of these tools', self.told('\n'.join([one, one])))
+        self.assertIn('in the code of @x/y,', self.told('/p/node_modules/@x/y/a.mm:1:2: error: no'))
         for said in ('\n'.join([one, two]), '\n'.join([one, own]), own, 'error: something else'):
             self.assertEqual(self.told(said), '', said)
 
 
 class WhatABuildSaid(Case):
     """swb/listen.py, which keeps it"""
+    def test_what_the_linker_says(self):
+        """The engine has an event for it that only says that it failed; the reasons stand in what the step printed"""
+        start = {'kind': 'taskStarted', 'id': 1, 'executionDescription': 'Link App'}
+        event = {'kind': 'error', 'locationContext': {'taskID': 1}, 'message': 'Linker command failed with exit code 1 (use -v to see invocation)'}
+        said = 'ld64.lld: warning: old\n' + ''.join('ld64.lld: error: undefined symbol: _f%d\n>>> referenced by a.o\n' % n for n in range(7)) + 'clang: error: linker command failed with exit code 1\n' + 'x\n' * 20
+        out, end = {'kind': 'taskOutput', 'taskID': 1, 'data': said}, {'kind': 'taskComplete', 'id': 1, 'result': 'failed'}
+        one = listen.Listener()
+        (bad, text), = (said for said in map(one.hear, map(json.dumps, (start, event, out, end))) if said)
+        self.assertTrue(bad)
+        self.assertEqual(text.splitlines()[:3] + text.splitlines()[-2:],
+                         ['error: Link App failed:', '  ld64.lld: error: undefined symbol: _f0', '  >>> referenced by a.o', '  >>> referenced by a.o', '  ... and 2 more'])
+        self.assertEqual(len(text.splitlines()), 12)
+
     def test_a_failure_knows_its_errors(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(listen.Fail) as told:
             listen.run(['sh', '-c', 'echo "a.m: warning: old"; echo "a.m: error: no"; exit 1'], self.dir / 'log')
@@ -241,9 +271,10 @@ class WhatABuildSaid(Case):
     def test_a_machine_without_memory(self):
         """Linux counts the programs that it ended for it, and one of them can be a compiler that says nothing"""
         for counted, wanted in (([3, 4], True), ([3, 3], False)):
-            with contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(listen, 'ended_for_memory', side_effect=counted), self.assertRaises(listen.Fail) as told:
-                listen.run(['sh', '-c', 'exit 1'], self.dir / 'log')
-            self.assertEqual((told.exception.memory, told.exception.more('Do this').memory), (wanted, wanted))
+            with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()), unittest.mock.patch.object(listen, 'ended_for_memory', side_effect=counted), self.assertRaises(listen.Fail) as told:
+                listen.run(['sh', '-c', 'echo "a.m: error: no"; exit 1'], folder + '/log')
+            self.assertEqual((told.exception.memory, told.exception.said, str(told.exception.log)), (wanted, 'a.m: error: no', folder + '/log'))
+            self.assertEqual((told.exception.more('Do this').memory, str(told.exception.more('Do this')).endswith('\nDo this')), (wanted, True))
         self.assertIsInstance(listen.ended_for_memory(), int)
 
     def test_whose_programs_are_counted(self):
@@ -259,6 +290,11 @@ class WhatABuildSaid(Case):
                     out.write(text)
                 self.assertEqual(counted(), wanted, path)
 
+    def test_a_tool_that_the_engine_asks_for_its_version(self):
+        """It reads the version of Core ML's compiler out of the file, and without one it says something about that"""
+        said = b'\n'.join(one for one in (ROOT / 'swb/bin/not-yet').read_bytes().splitlines() if b'@(#)' in one)
+        self.assertRegex(said, rb'@\(#\)PROGRAM:\S+  PROJECT:\S+-\d+$')
+
 
 class OutsideOfABuild(Told):
     def test_what_project_yml_includes(self):
@@ -268,6 +304,12 @@ class OutsideOfABuild(Told):
             self.file('repo/App/project.yml', text)
             said.append(advice.included(self.top / 'App').partition(' is not')[0])
         self.assertEqual(said, ['. Before that: App/Made/made.yml'] * 3 + [''] * 2)
+
+    def test_code_that_metro_cannot_read(self):
+        answer = {'error': 'cold-bundle', 'message': 'Metro answered 500 for the bundle: TransformError: node_modules/@x/screens/src/a.ts: /p/node_modules/@x/screens/src/a.ts: Unknown prop type'}
+        self.assertRegex(advice.for_metro(answer, True), r'the package @x/screens\. .*`npx expo install --fix`')
+        self.assertRegex(advice.for_metro(answer, False), r'the package @x/screens\. .*Take one that was made for it$')
+        self.assertEqual([advice.for_metro(one, True) for one in ({'error': 'no-phone', 'message': answer['message']}, {'error': 'cold-bundle', 'message': 'TransformError: App.tsx: no'}, {'error': 'cold-bundle'})], [''] * 3)
 
     def test_memory(self):
         failure = listen.Fail('the build failed')

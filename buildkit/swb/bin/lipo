@@ -1,0 +1,44 @@
+#!/usr/bin/env -S python3 -I -B
+"""lipo: LLVM's, and `lipo -remove ARCH... -output OUT IN`, which LLVM's does not know. CocoaPods takes the processors out of a ready-made framework with it that the
+app is not built for. Everything else reaches llvm-lipo as it was given."""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+LIPO = str(Path(__file__).resolve().parents[2] / 'llvm23/bin/llvm-lipo')
+
+
+def remove(words):
+    out, source, gone, rest = None, None, [], iter(words)
+    for word in rest:
+        if word == '-remove':
+            gone.append(next(rest, ''))
+        elif word == '-output':
+            out = next(rest, None)
+        else:
+            source = word
+    if not out or not source:
+        sys.exit('lipo: error: -remove needs a file and -output')
+    there = subprocess.run([LIPO, source, '-archs'], capture_output=True, text=True, check=True).stdout.split()
+    kept = [one for one in there if one not in gone]
+    if not kept or set(gone) - set(there):
+        sys.exit('lipo: error: %s has %s; without %s nothing is left or something is not there' % (source, ' '.join(there), ' '.join(gone)))
+    # OUT can be the file itself, so it is written last and as a whole. llvm-lipo takes one processor at a time.
+    with tempfile.TemporaryDirectory(prefix='.lipo-', dir=os.path.dirname(os.path.abspath(out))) as work:
+        parts = ['%s/%s' % (work, one) for one in kept]
+        for one, part in zip(kept, parts):
+            subprocess.run([LIPO, source, '-thin', one, '-output', part], check=True)
+        if len(parts) > 1:
+            subprocess.run([LIPO, '-create', *parts, '-output', work + '/all'], check=True)
+        os.replace(work + '/all' if len(parts) > 1 else parts[0], out)
+
+
+if __name__ == '__main__':
+    if '-remove' not in sys.argv:
+        os.execv(LIPO, [LIPO, *sys.argv[1:]])
+    try:
+        remove(sys.argv[1:])
+    except subprocess.CalledProcessError as failure:
+        sys.exit(failure.returncode or 1)

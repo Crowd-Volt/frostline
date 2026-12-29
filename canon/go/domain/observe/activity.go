@@ -93,6 +93,9 @@ func (w *ActivityWatch) Changes() int { return w.changes }
 // Loops is how many advances were taken for a blink or a loop.
 func (w *ActivityWatch) Loops() int { return w.loops }
 
+// Count is the record's count at the last read.
+func (w *ActivityWatch) Count() uint64 { return w.last }
+
 // Feed takes the record read at now (seconds on a monotonic clock); nil is no record.
 func (w *ActivityWatch) Feed(now float64, record *ActivityRead) {
 	if record == nil {

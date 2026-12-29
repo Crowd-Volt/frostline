@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,16 +43,61 @@ func said(listen string, overSSH bool, user string) string {
 		"  ssh -N -L " + port + ":" + listen + " " + user + "@BOX\n" + keepLink
 }
 
+// opens is who can open a link that listens there, for whoever hands it to somebody: an agent does not know where its person sits.
+func opens(listen, user string) (reach, words string) {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		return ReachTailnet, "a browser on any device of your tailnet, a phone too"
+	}
+	if user == "" {
+		user = "you"
+	}
+	return ReachHere, "a browser on this machine only; on another computer, run this first and leave it open (BOX: what you ssh to): " +
+		"ssh -N -L " + port + ":" + listen + " " + user + "@BOX"
+}
+
+// How far a link reaches.
+const (
+	ReachHere    = "this-machine"
+	ReachTailnet = "tailnet"
+)
+
+// TailnetAddress is this machine's own address in a tailnet, "" when it has none. A tailnet comes in through a tunnel, which is a
+// point-to-point interface: a provider's carrier-grade NAT uses the same range on an ordinary one, and nothing is encrypted there.
+func TailnetAddress() string {
+	cards, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for i := range cards {
+		if cards[i].Flags&(net.FlagUp|net.FlagPointToPoint) != net.FlagUp|net.FlagPointToPoint {
+			continue
+		}
+		addresses, addrErr := cards[i].Addrs()
+		if addrErr != nil {
+			continue
+		}
+		for _, a := range addresses {
+			if n, ok := a.(*net.IPNet); ok && tailnet.Contains(n.IP) {
+				return n.IP.String()
+			}
+		}
+	}
+	return ""
+}
+
 // Unit is the systemd user unit the server runs as.
 const Unit = "frostline-view.service"
 
 // Options are the verb's words.
 type Options struct {
 	Listen   string // HOST:PORT; empty: loopback, on this account's port
+	Device   string // the link opens on this device; empty: on the list
 	NoScene  bool   // pictures only: no drawn renderer, no CanvasKit
 	Drawn    bool   // the page draws every device from its layers, and shows pictures where it cannot (live.py --drawn)
 	NewToken bool   // a new token: every open page and link ends
 	Stop     bool   // stop the server
+	Keep     bool   // the page as it runs, whatever it was started with; one is started only when none runs
 }
 
 // ParseArgs reads the words after `view`; problem is set for anything else.
@@ -68,17 +114,22 @@ func ParseArgs(words []string) (Options, string) {
 			o.NewToken = true
 		case word == "--stop":
 			o.Stop = true
+		case word == "--keep":
+			o.Keep = true
 		case word == "--listen" && i+1 < len(words):
 			i++
 			o.Listen = words[i]
 		case strings.HasPrefix(word, "--listen="):
 			o.Listen = strings.TrimPrefix(word, "--listen=")
 		default:
-			return o, fmt.Sprintf("view takes --drawn, --listen HOST:PORT, --no-scene, --new-token and --stop, not %q", word)
+			return o, fmt.Sprintf("view takes --drawn, --keep, --listen HOST:PORT, --no-scene, --new-token and --stop, not %q", word)
 		}
 	}
-	if o.Stop && (o.Listen != "" || o.NoScene || o.Drawn || o.NewToken) {
+	if o.Stop && (o.Listen != "" || o.NoScene || o.Drawn || o.NewToken || o.Keep) {
 		return o, "--stop takes no other option"
+	}
+	if o.Keep && (o.Listen != "" || o.NoScene || o.Drawn || o.NewToken) {
+		return o, "--keep leaves the page as it runs: it takes no option that would change it"
 	}
 	if o.Drawn && o.NoScene {
 		return o, "--drawn draws the devices and --no-scene shows pictures only: give one of them"
@@ -120,17 +171,22 @@ type Units interface {
 // Env is where the verb runs.
 type Env struct {
 	Units Units
-	Kit   string // the kit folder: stack/review/live/live.py and stack/canvaskit
-	CLI   string // the frostline the server runs for each device call
-	State string // the account's state folder (local.StateDir): view/ holds the ready file and the remembered port
-	Home  string // the account's home: ~/.config/frostline-canvas/token
+	// Tailnet is this machine's address in a tailnet ("": none), which a link that opens on this machine alone could have instead
+	Tailnet func() string
+	Kit     string // the kit folder: stack/review/live/live.py and stack/canvaskit
+	CLI     string // the frostline the server runs for each device call
+	State   string // the account's state folder (local.StateDir): view/ holds the ready file and the remembered port
+	Home    string // the account's home: ~/.config/frostline-canvas/token
 }
 
 // Link is what a running server answers on.
 type Link struct {
 	URL    string `json:"url"` // holds the token, in the fragment
 	Listen string `json:"listen"`
-	Said   string `json:"-"` // what a person reads under the link: how to open it from where they are
+	Said   string `json:"-"`               // what a person reads under the link: how to open it from where they are
+	Reach  string `json:"reach"`           // ReachHere or ReachTailnet
+	Opens  string `json:"opens"`           // the same in words
+	Wider  string `json:"wider,omitempty"` // the command that makes it open in the tailnet, when it does not and this machine is in one
 	Scene  bool   `json:"scene"`
 	Drawn  bool   `json:"drawn,omitempty"`
 }
@@ -139,6 +195,9 @@ type Link struct {
 type Answer struct {
 	Cmd    string `json:"cmd"`
 	Listen string `json:"listen"`
+	Opens  string `json:"opens"`
+	Reach  string `json:"reach"`
+	Wider  string `json:"wider,omitempty"`
 	URL    string `json:"url"`
 	OK     bool   `json:"ok"`
 	Scene  bool   `json:"scene"`
@@ -147,7 +206,7 @@ type Answer struct {
 
 // Answer is the link as the verb's answer.
 func (l *Link) Answer() Answer {
-	return Answer{Cmd: "view", Listen: l.Listen, URL: l.URL, OK: true, Scene: l.Scene, Drawn: l.Drawn}
+	return Answer{Cmd: "view", Listen: l.Listen, Opens: l.Opens, Reach: l.Reach, Wider: l.Wider, URL: l.URL, OK: true, Scene: l.Scene, Drawn: l.Drawn}
 }
 
 // Refusal is a reason the verb did nothing, with what to do instead.
@@ -191,6 +250,13 @@ func Stop(ctx context.Context, e *Env) error {
 // Run answers the link of this account's server, starting one first when none runs or the one running was started with
 // other options.
 func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
+	if o.Keep { // the page that runs needs nothing of the kit as it is now
+		if r, running, err := e.running(ctx); err != nil {
+			return Link{}, err
+		} else if running {
+			return e.link(&r, o.Device)
+		}
+	}
 	if _, err := os.Stat(e.live()); err != nil {
 		return Link{}, &Refusal{Message: "this kit has no browser view (" + e.live() + ")", Next: nextstep.Update("")}
 	}
@@ -214,7 +280,11 @@ func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
 		return Link{}, err
 	}
 	if running && fits(o, scene, &r) {
-		return e.link(&r)
+		return e.link(&r, o.Device)
+	}
+	if running && o.Listen == "" && !strings.HasPrefix(r.Listen, "127.0.0.1:") { // restarted for another option: still where its links lead
+		moved := *o
+		moved.Listen, o = r.Listen, &moved
 	}
 	// started with other options, or a unit whose process wrote no ready file of its own: either way not the server asked for
 	if pid, pidErr := e.Units.MainPID(ctx); pidErr != nil {
@@ -248,7 +318,7 @@ func Run(ctx context.Context, o *Options, e *Env) (Link, error) {
 			_ = os.WriteFile(e.portFile(), []byte(port+"\n"), 0o600) // the next start asks for it again
 		}
 	}
-	return e.link(&r)
+	return e.link(&r, o.Device)
 }
 
 // running is the ready file of the unit's main process: a ready file another process wrote, or one left by a server that
@@ -273,9 +343,8 @@ func fits(o *Options, scene bool, r *ready) bool {
 	if r.Scene != scene || r.Drawn != o.Drawn {
 		return false
 	}
-	if o.Listen == "" {
-		host, _, err := net.SplitHostPort(r.Listen)
-		return err == nil && host == "127.0.0.1"
+	if o.Listen == "" { // wherever it was asked to listen: a link that somebody was given goes on leading there
+		return r.Listen != ""
 	}
 	if _, port, _ := net.SplitHostPort(o.Listen); port == "0" {
 		host, _, _ := net.SplitHostPort(o.Listen)
@@ -321,7 +390,7 @@ func (e *Env) argv(listen string, scene, drawn bool) []string {
 	return argv
 }
 
-func (e *Env) link(r *ready) (Link, error) {
+func (e *Env) link(r *ready, device string) (Link, error) {
 	// the link holds the token: it is shown only for a port the unit's own process holds, as this account. Another
 	// account's process listening there (a member's server that took the port while this one was down) never gets it
 	if err := heldBy(procRoot, r.Listen, r.PID, os.Getuid()); err != nil {
@@ -336,8 +405,19 @@ func (e *Env) link(r *ready) (Link, error) {
 	if len(token) < 24 || strings.ContainsAny(token, " \t\r\n#/?&") {
 		return Link{}, errors.New("the view's token file holds no token: frostline view --new-token makes one")
 	}
-	return Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene, Drawn: r.Drawn,
-		Said: said(r.Listen, os.Getenv("SSH_CONNECTION") != "", os.Getenv("USER"))}, nil
+	link := Link{URL: "http://" + r.Listen + "/#t=" + token, Listen: r.Listen, Scene: r.Scene, Drawn: r.Drawn,
+		Said: said(r.Listen, os.Getenv("SSH_CONNECTION") != "", os.Getenv("USER"))}
+	if device != "" {
+		link.URL += "&d=" + url.QueryEscape(device)
+	}
+	link.Reach, link.Opens = opens(r.Listen, os.Getenv("USER"))
+	if link.Reach == ReachHere && e.Tailnet != nil {
+		if address := e.Tailnet(); address != "" {
+			link.Wider = "frostline view --listen " + net.JoinHostPort(address, "0")
+			link.Said += "\nTo open it on your phone or another device of your tailnet: " + link.Wider
+		}
+	}
+	return link, nil
 }
 
 // readPrivate reads a regular file of this account that nobody else can read, at most limit bytes, through no link.

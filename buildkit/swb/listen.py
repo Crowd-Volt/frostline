@@ -2,12 +2,17 @@
 import json
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
 from pathlib import Path
 
 ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS CI runner; `frostline up APP` starts that build here.'
+
+
+# A command can send the words of a build elsewhere, and the name of each step too (swb/commands/xcodebuild.py).
+told, steps = None, False
 
 
 class Fail(Exception):
@@ -24,6 +29,21 @@ def say(text):
     print('flb: ' + text, file=sys.stderr, flush=True)
 
 
+def piped(main):
+    """MAIN's status, or 141 without a word when nobody reads the output any more (`| head`), as with a program that the closed pipe ends"""
+    try:
+        status = main()
+        sys.stdout.flush()
+        return status
+    except BrokenPipeError:
+        out = select.poll()
+        out.register(sys.stdout, 0)
+        if not out.poll(0):                                     # another pipe or socket: a fault
+            raise
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())          # Python writes the rest at its end, and would say so again
+        return 141
+
+
 def read_json(path):
     try:
         return json.loads(Path(path).read_text())
@@ -38,11 +58,16 @@ ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not re
 LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the event has no reason; it stands in what the step printed
 LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
-JAVA_PLACE = re.compile(r'\s+at [\w.$/<>@-]+\(.*\)$')  # a hundred of these stand below what a Java program says
-WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
+TRACE = re.compile(r'''\s+at [\w.$/<>@-]+\(.*\)$|/\S+:\d+:in [`'].*'$''')  # a hundred of these stand below what a program in Java or Ruby says
+# What Gradle says about a failure: the file, when it is one of the build's own, and what is wrong. Other paragraphs follow.
+WENT_WRONG = re.compile(r'(?:^\* Where:\n(.+)\n\n)?^\* What went wrong:\n(.+(?:\n+(?!\* ).+)*)', re.M)
+# a file of a pod, an npm package or a Swift package; the JavaScript of an app and its packages in one file, of which Hermes says a hundred things; a phase that React Native's or Expo's template has
+OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.(swiftmodule|jsbundle)[/:]|warning: Compile .*: argument unused during compilation: "
+                    r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
-OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
+STORE = re.compile(r'build: (?!warning)(.* store of compiled files.*)')       # what came from it (store.py)
+OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated|warning: --multiroot-data-file is an \*unsupported\* option|ld64\.lld: warning: \S*/libclang_rt\.iossim\.a\()")  # about how we call SwiftPM, not about the project
 
 
 def only_stopped(said):
@@ -56,7 +81,7 @@ def why(said):
     if links:
         return [*(line[:600] for one in links[:5] for line in one.splitlines()), *['... and %d more' % (len(links) - 5)] * (len(links) > 5)]
     gradle = WENT_WRONG.findall(said)
-    lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not JAVA_PLACE.match(line)]
+    lines = [line for line in '\n'.join(gradle[-1] if gradle else [said]).splitlines() if line.strip() and not TRACE.match(line)]
     above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Node writes it with a capital
     return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
 
@@ -79,9 +104,12 @@ class Listener:
 
     def hear(self, line):
         """(whether it is an error, text), or None"""
+        self.begun = None
         if not line.startswith('{'):
             if NOT_YET.search(line):
                 return self.not_yet(line, None)
+            if STORE.match(line):
+                return False, 'flb: ' + STORE.match(line)[1]
             found = MARK.search(line)
             return (found[1] == 'error', line.rstrip()) if found and not OURS.match(line) else None
         try:
@@ -90,7 +118,8 @@ class Listener:
             return None
         kind, task = event.get('kind'), event.get('taskID', event.get('id'))
         if kind == 'taskStarted':
-            self.names[task], self.above[task] = event.get('executionDescription') or event.get('ruleInfo') or 'a step', event.get('parentID')
+            self.begun = event.get('executionDescription')
+            self.names[task], self.above[task] = self.begun or event.get('ruleInfo') or 'a step', event.get('parentID')
             if str(event.get('ruleInfo')).endswith('/ld.lld -version_details'):  # asked of every linker, and lld refuses
                 self.telling(task)
         elif kind == 'taskOutput':
@@ -99,7 +128,7 @@ class Listener:
             place = event.get('location') or {}
             where = ':'.join(str(place[key]) for key in ('path', 'line', 'column') if place.get(key))
             step, message = (event.get('locationContext') or {}).get('taskID'), event.get('message', '')
-            if ECHO.match(message) or LINKER.match(message):
+            if ECHO.match(message) or LINKER.match(message) or message.rstrip().endswith('error:'):       # the last: "Script compilation error:", and what it is stands below
                 return None
             if NOT_YET.search(message):
                 return self.not_yet(message, step)
@@ -146,25 +175,29 @@ def ended_for_memory(proc='/proc', groups='/sys/fs/cgroup'):
     return 0
 
 
-def run(command, log, env=None):
-    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; those about what a .dSYM leaves out are only counted. Raises when it fails."""
-    listener, shown, errors, left_out, last, ended = Listener(), {}, 0, 0, [], ended_for_memory()
-    child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
-                             errors='replace', start_new_session=True)
+def run(command, log, env=None, cwd=None):
+    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; warnings about other people's code and about a .dSYM are only counted. Raises when it fails."""
+    listener, shown, errors, last, ended = Listener(), {}, 0, [], ended_for_memory()
+    counted = {'about code of pods and packages': [OTHERS, 0], 'about what a .dSYM leaves out': [NOT_IN_DSYM, 0]}
+    child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd,
+                             text=True, errors='replace', start_new_session=True)
     try:
-        with open(log, 'w') as kept, child.stdout:
+        with open(log, 'w', buffering=1) as kept, child.stdout:   # each line at once: what a build did counts also when flb is killed
             for line in child.stdout:
                 kept.write(line)
-                last = last if line.startswith('{') or line.strip().isdigit() else [*last[-15:], line.rstrip()]  # not the engine's own records
+                last = last if line.startswith('{') or line.strip().isdigit() or TRACE.match(line.rstrip()) else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)
+                if steps and '"taskStarted"' in line and (step := listener.begun):
+                    print(step, file=told, flush=True)
                 if said and said[1] not in shown:
                     shown[said[1]] = said[0]
-                    if not said[0] and NOT_IN_DSYM.match(said[1]):
-                        left_out += 1
+                    kind = next((one for one in counted.values() if not said[0] and one[0].match(said[1])), None)
+                    if kind:
+                        kind[1] += 1
                         continue
                     errors += said[0]
                     if errors <= 30:
-                        print(said[1], file=sys.stderr, flush=True)
+                        print(said[1], file=told or sys.stderr, flush=True)
         code = child.wait()
     except BaseException:
         try:
@@ -172,8 +205,9 @@ def run(command, log, env=None):
         except ProcessLookupError:
             pass
         raise
-    if left_out:
-        say('%s about what a .dSYM leaves out: %s' % ('1 warning is' if left_out == 1 else '%d warnings are' % left_out, log))
+    for what, (_, number) in counted.items():
+        if number:
+            say('%s %s: %s' % ('1 warning is' if number == 1 else '%d warnings are' % number, what, log))
     if code:
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)

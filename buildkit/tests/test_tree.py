@@ -9,7 +9,7 @@ from support import ROOT, unittest
 
 COMPILED = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca', b'\x7fELF', b'!<arch>\n', b'NIBArchive', b'BOMStore', b'bplist00', b'xar!', b'pbzx', b'CPCH')
 OF_AN_SDK = ('.swiftinterface', '.apinotes', '.tbd', '.swiftmodule', '.modulemap', '.dylib', '.a', '.o', '.car', '.nib', '.pcm', '.xip', '.mobileprovision', '.p12', '.cer')
-TEXT = ('', '.md', '.py', '.sh', '.c', '.h', '.m', '.rs', '.swift', '.env', '.toml', '.lock', '.txt', '.json', '.plist', '.pbxproj', '.xcconfig', '.patch', '.resolved', '.yml', '.storyboard', '.xib',
+TEXT = ('', '.md', '.py', '.sh', '.c', '.h', '.m', '.rs', '.swift', '.env', '.toml', '.lock', '.txt', '.json', '.plist', '.pbxproj', '.xcproj', '.xcconfig', '.patch', '.resolved', '.yml', '.storyboard', '.xib',
         '.strings', '.xcstrings', '.entitlements', '.xcscheme', '.gitignore')
 
 
@@ -56,7 +56,8 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.names(one for one in self.files if one.is_symlink()), [])
 
     def test_every_large_file_is_known(self):
-        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift'}
+        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift',
+                 'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each
         self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large), [])
 
     def test_what_comes_from_others_is_in_the_notice(self):
@@ -74,8 +75,12 @@ class Tree(unittest.TestCase):
     def test_the_notes_of_the_readme_lead_somewhere(self):
         for one in self.files:
             if one.suffix == '.md':
-                for target in re.findall(r'\]\(([^)#:]+)(?:#[^)]*)?\)', one.read_text()):
-                    self.assertTrue((one.parent / target).exists(), '%s: %s' % (one.relative_to(ROOT), target))
+                for target, heading in re.findall(r'\]\(([^)#:]*)(?:#([^)]*))?\)', one.read_text()):
+                    page = one.parent / target if target else one
+                    self.assertTrue(page.exists(), '%s: %s' % (one.relative_to(ROOT), target))
+                    if heading:         # GitHub makes a heading's name so: small letters, no marks, a line for a blank
+                        there = [re.sub(r'[^\w -]', '', line.lstrip('#').strip().lower()).replace(' ', '-') for line in page.read_text().splitlines() if re.match(r'#+ ', line)]
+                        self.assertIn(heading, there, '%s: %s' % (one.relative_to(ROOT), page.name))
 
     def test_no_path_of_one_persons_machine(self):
         wrong = [one for one, data in self.texts.items() if re.search(rb'/(?:home|Users)/(?!you\b|me\b|\$|<|%|\.\.\.)[a-z][a-z0-9_-]+/', data) and one.name != 'test_tree.py']

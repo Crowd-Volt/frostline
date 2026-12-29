@@ -711,8 +711,8 @@
     "digest": "e09d97af495198508df2a595695ddfcd601df76242029121a78bea64a634138f"
    },
    "version": {
-    "count": 6,
-    "digest": "2c5b0636b33b8509e0b74b29679d7ab1390c6a4eb835308d6df0dd2a369c6a09"
+    "count": 7,
+    "digest": "def7cb7711ce373fab5ad16a73b37cb26ef5fe1668ebda87871392532f4d8892"
    }
   },
   "runtime/arm-genuine-ca/sw_cut_shadow.h": {

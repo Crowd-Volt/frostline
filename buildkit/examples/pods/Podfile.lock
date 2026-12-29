@@ -1,0 +1,16 @@
+PODS:
+  - Stones (1.0.0)
+
+DEPENDENCIES:
+  - Stones (from `Stones`)
+
+EXTERNAL SOURCES:
+  Stones:
+    :path: Stones
+
+SPEC CHECKSUMS:
+  Stones: afd1747e479df31a34b38ff8704e52a305910b3c
+
+PODFILE CHECKSUM: ef43e3488093a07aa779f5f59b977241a2f1af0f
+
+COCOAPODS: 1.16.2

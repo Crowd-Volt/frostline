@@ -2,10 +2,12 @@
 # Install everything that builds iOS simulator apps on arm64 Linux into ONE folder, the kit. Run it again at any time: a part that is
 # current is left alone (the key it was built from lies beside it, lib/built.sh).
 #
-# usage: setup.sh (--from-xip Xcode.xip | --sdk PATH/iPhoneSimulator.sdk) [--prefix DIR] [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
-#   --from-xip  the Xcode download that you fetched from Apple yourself. Only the simulator SDK is taken out of it, into DIR-sdk beside the kit.
-#               The file is read on this machine and sent nowhere. The sums inside it are checked, Apple's own signature on it is not.
+# usage: setup.sh (--from-xip Xcode.xip | --sdk PATH/iPhoneSimulator.sdk) [--tests PATH] [--prefix DIR] [--jobs N] [--accept-sdk-notice] [--no-apt] [--no-checks]
+#   --from-xip  the Xcode download that you fetched from Apple yourself. Only the simulator SDK and the XCTest files are taken out of it, into DIR-sdk
+#               beside the kit. The file is read on this machine and sent nowhere. The sums inside it are checked, Apple's own signature on it is not.
 #   --sdk       an iPhoneSimulator.sdk folder that you copied from your own Mac. The kit links to it and copies nothing.
+#   --tests     what `flb test` needs beside the SDK: the folder iPhoneSimulator.platform of the same Xcode, or its folders Developer/Library and
+#               Developer/usr in a folder of their own. The kit links to it. From a .xip, or an SDK that lies in its platform's folder, it comes by itself.
 #   --prefix    the kit's folder (default ~/buildkit-tc)
 #   --jobs      compile jobs at once, 1 to 16 (default 4)
 #   --accept-sdk-notice  you have read the note about Apple's agreement below and decided; without it setup asks once
@@ -20,13 +22,14 @@ set -euo pipefail
 trap 'echo "setup.sh: failed at line $LINENO: $BASH_COMMAND" >&2; [ -z "${INSTALLING:-}" ] || rm -f "$PREFIX/READY"' ERR
 
 HERE=$(cd "$(dirname "$0")" && pwd); BUILDKIT=$(cd "$HERE/.." && pwd)
-PREFIX=$HOME/buildkit-tc SDK_IN= XIP= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0
+PREFIX=$HOME/buildkit-tc SDK_IN= XIP= TESTS_IN= JOBS=4 NO_APT=0 CHECKS=1 KEYS=0 ACCEPTED=0
 usage() { sed -n '2,/^set /p' "$0" | sed -n 's/^# \{0,1\}//p'; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) PREFIX=$2; shift 2;;
     --sdk) SDK_IN=$2; shift 2;;
     --from-xip) XIP=$2; shift 2;;
+    --tests) TESTS_IN=$2; shift 2;;
     --jobs) JOBS=$2; shift 2;;
     --accept-sdk-notice) ACCEPTED=1; shift;;
     --no-apt) NO_APT=1; shift;;
@@ -44,16 +47,22 @@ case "$PREFIX" in *[[:space:]]*) echo "setup.sh: the kit's path must hold no bla
 . "$HERE/lib/built.sh"
 . "$HERE/versions.env"
 . "$HERE/lib/layout.sh"
+. "$HERE/lib/on-phone.sh"
 . "$BUILDKIT/assets/UPSTREAM"; ACCORD_URL=$UPSTREAM_URL ACCORD_COMMIT=$UPSTREAM_COMMIT
 
 # ---------------------------------------------------------------- what each compiled part is built from
 sum() { cat "$@" | sha256sum | cut -c1-16; }
 tree_sum() { (cd "$1" && find . -type f ! -path './out/*' ! -path './.build/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16; }
 SWIFT_KEY=swift-$SWIFT_SHA
+# lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
+LLVM_NEW="lld llvm-libtool-darwin llvm-lipo llvm-nm" LLVM_OLD="llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-readtapi"
+LLVM_KEY=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $LLVM_NEW $LLVM_OLD | tr ' ' -)
 ENGINE_KEY=engine-$SWB_COMMIT-$SWB_DRIVER_COMMIT-$(sum "$BUILDKIT"/swb/patches/swift-build/*.patch "$BUILDKIT"/swb/patches/swift-driver/*.patch "$HERE/swift-build.resolved")-$SWIFT_SHA
 ACCORD_KEY=accord-$ACCORD_COMMIT-$RUST_VER-$(sum "$BUILDKIT"/assets/patches/*.patch "$BUILDKIT/assets/build.sh")
 MACROS_KEY=macros-$(tree_sum "$BUILDKIT/macros")-$SWIFT_SHA
-if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY"; exit 0; fi
+PODS_KEY=cocoapods-$(sum "$HERE/gems.txt")
+METAL_KEY=metal-$(tree_sum "$BUILDKIT/metal")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/msl")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/indium-patches")
+if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY" "$PODS_KEY" "$METAL_KEY"; exit 0; fi
 
 # ---------------------------------------------------------------- Apple's SDK
 sdk_version() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/SDKSettings.json"))["Version"])' "$1" 2>/dev/null; }
@@ -89,6 +98,14 @@ if [ -n "$XIP" ]; then
   python3 -I "$HERE/lib/xip_sdk.py" "$XIP" "$PREFIX-sdk"
   SDK_IN=$(realpath "$PREFIX-sdk/iPhoneSimulator.sdk")
 fi
+test_files() { python3 -I -B "$BUILDKIT/swb/testfiles.py" "$1"; }       # the folder that holds them, or what is missing
+if [ -n "$TESTS_IN" ]; then
+  TESTS_IN=$(test_files "$TESTS_IN") || exit 2
+else
+  for near in "$(dirname "$SDK_IN")/tests" "$(dirname "$SDK_IN")/.."; do
+    [ ! -d "$near/Library/Frameworks/XCTest.framework" ] || { TESTS_IN=$(test_files "$near") || echo "setup.sh: warning: the kit will not run tests" >&2; break; }
+  done
+fi
 SDK_VERSION=$(sdk_version "$SDK_IN")
 [[ "$SDK_VERSION" =~ ^[0-9]+([.][0-9]+)+$ ]] || { echo "setup.sh: $SDK_IN/SDKSettings.json names no version" >&2; exit 2; }
 PAIRED=
@@ -115,9 +132,9 @@ say() { awk -v a="$T0" -v b="$EPOCHREALTIME" -v m="$*" 'BEGIN{printf "[setup %6.
 NICE=(nice -n 19)
 export BKIT_JOBS=$JOBS
 
-PACKAGES="binutils ca-certificates curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
-libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 make pkg-config python3 tzdata unzip
-xz-utils zlib1g-dev"
+PACKAGES="binutils ca-certificates clang-19 curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
+libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 llvm-19 llvm-19-dev make patch pkg-config python3 rsync ruby tzdata
+unzip xz-utils zlib1g-dev"
 package_lists() {  # package_lists SUDO: `apt-get update`, which does not wait for another one (a fresh machine updates itself), unlike the install after it
   local try out
   for try in {1..180}; do
@@ -145,22 +162,21 @@ fetch() {  # fetch URL SHA256 [NAME]: a checked download, its path on standard o
   local file=$DL/${3:-$(basename "${1//%2F/-}")}
   if ! { [ -f "$file" ] && echo "$2  $file" | sha256sum -c --status; }; then
     curl -fsSL --compressed --retry 3 -o "$file.part" "$1"         # a server can send a file packed without being asked to
-    echo "$2  $file.part" | sha256sum -c --status || { echo "setup.sh: $1 has another sha256 than the one pinned in versions.env" >&2; rm -f "$file.part"; exit 1; }
+    echo "$2  $file.part" | sha256sum -c --status || { echo "setup.sh: $1 has another sha256 than the one pinned in $HERE" >&2; rm -f "$file.part"; exit 1; }
     mv "$file.part" "$file"
   fi
   printf '%s\n' "$file"
 }
 
 # ---------------------------------------------------------------- Swift, LLVM's linker and tools, the signer
-downloads() {
+downloads() {  # what the parts that are not there yet are made of; every SDK needs the last one
+  local pids=() p one wanted=()
+  built_from "$PREFIX/swift" "$SWIFT_KEY" || wanted+=("$SWIFT_URL $SWIFT_SHA")
+  { built_from "$PREFIX/llvm23" "$LLVM_KEY" && built_from "$PREFIX/llvm18" "$LLVM_KEY"; } || wanted+=("$LLVM_URL $LLVM_SHA" "$LLVM18_URL $LLVM18_SHA" "$LIBLLVM18_URL $LIBLLVM18_SHA")
+  built_from "$PREFIX/rcodesign" "$RCODESIGN_SHA" || wanted+=("$RCODESIGN_URL $RCODESIGN_SHA")
+  wanted+=("$COMPILER_RT_URL $COMPILER_RT_SHA")
   say "downloads (about 3 GB the first time)"
-  local pids=() p
-  fetch "$SWIFT_URL" "$SWIFT_SHA" >/dev/null & pids+=($!)
-  fetch "$LLVM_URL" "$LLVM_SHA" >/dev/null & pids+=($!)
-  fetch "$LLVM18_URL" "$LLVM18_SHA" >/dev/null & pids+=($!)
-  fetch "$LIBLLVM18_URL" "$LIBLLVM18_SHA" >/dev/null & pids+=($!)
-  fetch "$RCODESIGN_URL" "$RCODESIGN_SHA" >/dev/null & pids+=($!)
-  fetch "$COMPILER_RT_URL" "$COMPILER_RT_SHA" >/dev/null & pids+=($!)
+  for one in "${wanted[@]}"; do fetch "${one% *}" "${one#* }" >/dev/null & pids+=($!); done
   for p in "${pids[@]}"; do wait "$p"; done
 }
 
@@ -186,29 +202,35 @@ PY
   ln -sfn ../../../swb/bin/sed "$PREFIX/swift.new/usr/bin/sed"
   mv "$PREFIX/swift.new" "$PREFIX/swift"; record_built "$PREFIX/swift" "$SWIFT_KEY"
 }
+swift_header() {
+  # In a Debug build this header of Swift's keeps every inline function that a module has for C++, for the debugger. The open clang then goes round in
+  # circles over an optional of an optional ("recursive template instantiation exceeded maximum depth"). So they are kept only where they are used, as in Release.
+  local header=$PREFIX/swift/usr/lib/swift/swiftToCxx/_SwiftCxxInteroperability.h
+  [ "$(grep -cxF '#if 0 && defined(DEBUG) && __has_attribute(used)' "$header")" = 0 ] || return 0
+  [ "$(grep -cxF '#if defined(DEBUG) && __has_attribute(used)' "$header")" = 1 ] || { echo "setup.sh: $header is another one than the one of Swift $SWIFT_VER" >&2; exit 1; }
+  sed -i '/^#if defined(DEBUG) && __has_attribute(used)$/s/#if /#if 0 \&\& /' "$header"
+}
 
 llvm_tools() {
-  # lipo and nm read the LLVM code that Rust puts into its libraries, and only that of an LLVM as old as their own. So they come with the linker.
-  local new="lld llvm-libtool-darwin llvm-lipo llvm-nm" old="llvm-install-name-tool llvm-otool llvm-objdump dsymutil llvm-strip llvm-objcopy llvm-readtapi"
-  local b x=$PREFIX/llvm18.new key; key=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $new $old | tr ' ' -)
-  if ! built_from "$PREFIX/llvm23" "$key"; then
+  local b x=$PREFIX/llvm18.new
+  if ! built_from "$PREFIX/llvm23" "$LLVM_KEY"; then
     forget_built "$PREFIX/llvm23"; say "LLVM $LLVM_VER: linker, libtool, lipo and nm"
     rm -rf "$PREFIX/llvm23"; mkdir -p "$PREFIX/llvm23/bin"
-    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 $(printf "LLVM-$LLVM_VER-Linux-ARM64/bin/%s " $new)
+    tar -xJf "$DL/$(basename "$LLVM_URL")" --occurrence=1 -C "$PREFIX/llvm23/bin" --strip-components=2 $(printf "LLVM-$LLVM_VER-Linux-ARM64/bin/%s " $LLVM_NEW)
     chmod 755 "$PREFIX/llvm23/bin/"*; ln -sfn lld "$PREFIX/llvm23/bin/ld64.lld"
     "$PREFIX/llvm23/bin/ld64.lld" --version | grep -q "LLD $LLVM_VER"
-    record_built "$PREFIX/llvm23" "$key"
+    record_built "$PREFIX/llvm23" "$LLVM_KEY"
   fi
-  built_from "$PREFIX/llvm18" "$key" && return
+  built_from "$PREFIX/llvm18" "$LLVM_KEY" && return
   forget_built "$PREFIX/llvm18"; say "LLVM 18: otool, strip, dsymutil and others for Mach-O"
   rm -rf "$x" "$PREFIX/llvm18"; mkdir -p "$x" "$PREFIX/llvm18/bin" "$PREFIX/llvm18/lib"
   dpkg-deb -x "$DL/$(basename "$LLVM18_URL")" "$x"; dpkg-deb -x "$DL/$(basename "$LIBLLVM18_URL")" "$x"
-  for b in $old; do
+  for b in $LLVM_OLD; do
     cp -a "$x/usr/lib/llvm-18/bin/$b" "$PREFIX/llvm18/bin/"
   done
   cp -a "$x/usr/lib/llvm-18/lib/"libLLVM.so* "$PREFIX/llvm18/lib/"; cp "$x/usr/share/doc/llvm-18/copyright" "$PREFIX/llvm18/COPYRIGHT"
   "$PREFIX/llvm18/bin/llvm-strip" --version >/dev/null
-  rm -rf "$x"; record_built "$PREFIX/llvm18" "$key"
+  rm -rf "$x"; record_built "$PREFIX/llvm18" "$LLVM_KEY"
 }
 
 rcodesign() {
@@ -216,6 +238,17 @@ rcodesign() {
   forget_built "$PREFIX/rcodesign"; rm -rf "$PREFIX/rcodesign"; mkdir -p "$PREFIX/rcodesign"
   tar -xzf "$DL/$(basename "${RCODESIGN_URL//%2F/-}")" -C "$PREFIX/rcodesign" --strip-components=1
   record_built "$PREFIX/rcodesign" "$RCODESIGN_SHA"
+}
+
+cocoapods() {  # with Ubuntu's Ruby; the gems lie in the kit, so nothing of the user's own Ruby changes
+  built_from "$PREFIX/cocoapods" "$PODS_KEY" && return
+  forget_built "$PREFIX/cocoapods"; say "CocoaPods"
+  local name sum files=()
+  while read -r name sum; do case "$name" in \#*) ;; *) files+=("$(fetch "https://rubygems.org/downloads/$name.gem" "$sum")");; esac; done < "$HERE/gems.txt"
+  rm -rf "$PREFIX/cocoapods"
+  /usr/bin/gem install --local --ignore-dependencies --no-document --norc --install-dir "$PREFIX/cocoapods" --bindir "$PREFIX/cocoapods/bin" "${files[@]}" >"$LOG/cocoapods.log" 2>&1 \
+    || { tail -20 "$LOG/cocoapods.log" >&2; exit 1; }
+  record_built "$PREFIX/cocoapods" "$PODS_KEY"
 }
 
 # ---------------------------------------------------------------- compilers that this kit builds from source
@@ -279,11 +312,19 @@ engine() {
   "$PREFIX/bin/swbuild" --help >/dev/null 2>&1 || { echo "setup.sh: the engine does not start" >&2; exit 1; }
 }
 
+metal_compiler() {  # with Ubuntu's clang 19, whose plugins the phone's compiler is
+  built_from "$PREFIX/metal" "$METAL_KEY" && return
+  forget_built "$PREFIX/metal"; say "the compiler for Metal shaders"
+  JOBS=$JOBS BUILD_DIR=$PREFIX/src/metal "${NICE[@]}" "$BUILDKIT/metal/build.sh" "$PREFIX/metal" >"$LOG/metal.log" 2>&1 || { tail -30 "$LOG/metal.log" >&2; exit 1; }
+  rm -rf "$PREFIX/src/metal"; record_built "$PREFIX/metal" "$METAL_KEY"
+}
+
 # ---------------------------------------------------------------- made from the user's SDK, in the kit only
 register_sdk() {
   local d=$PREFIX/sdk/iphonesimulator$SDK_VERSION target=arm64-apple-ios$SDK_VERSION-simulator key rt=$DL/$(basename "$COMPILER_RT_URL") build
   build=$(python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1] + "/System/Library/CoreServices/SystemVersion.plist", "rb"))["ProductBuildVersion"])' "$SDK_IN")
   mkdir -p "$d"; ln -sfn "$SDK_IN" "$d/SDK"; ln -sfn "$(basename "$d")" "$PREFIX/sdk/default"
+  [ -z "$TESTS_IN" ] || ln -sfn "$TESTS_IN" "$d/tests"
   say "SDK $SDK_VERSION ($build): the helper functions clang calls, from LLVM's compiler-rt"
   local profile=$d/libclang_rt.profile_iossim.a resources
   key=rt-$COMPILER_RT_SHA-$build-$SWIFT_SHA-$(sum "$HERE/builtins-runtime.py")
@@ -304,15 +345,33 @@ register_sdk() {
     "${NICE[@]}" python3 -I "$HERE/lib/prebuild-modules.py" "$PREFIX" "$d/SDK" --jobs "$JOBS" >"$LOG/modules.log" 2>&1 || { tail -30 "$LOG/modules.log" >&2; exit 1; }
     record_built "$out" "$key"
   fi
+  out=$PREFIX/darwin-resource/iphonesimulator/CxxStdlib.swiftmodule
+  key=cxx-$SWIFT_COMMIT-$build-$SWIFT_SHA-$(printf %s "$CXX_FLAGS" | cat - "$HERE/lib/cxx-modules.py" | sha256sum | cut -c1-16)
+  if ! built_from "$out" "$key"; then
+    forget_built "$out"; rm -rf "$out"; say "Swift's modules for C++"
+    local src=$PREFIX/src/swift
+    rm -rf "$src"; git -c advice.detachedHead=false clone -q --depth 1 --filter=blob:none --no-checkout --branch "swift-$SWIFT_VER-RELEASE" https://github.com/swiftlang/swift "$src"
+    [ "$(git -C "$src" rev-parse HEAD)" = "$SWIFT_COMMIT" ] || { echo "setup.sh: Swift's $SWIFT_VER is another commit than the pinned one" >&2; exit 1; }
+    git -C "$src" sparse-checkout set --no-cone /stdlib/public/Cxx/ /utils/availability-macros.def; git -C "$src" checkout -q
+    "${NICE[@]}" python3 -I "$HERE/lib/cxx-modules.py" "$PREFIX" "$d/SDK" "$src" "$CXX_FLAGS" >"$LOG/cxx.log" 2>&1 || { tail -30 "$LOG/cxx.log" >&2; exit 1; }
+    rm -rf "$src"; record_built "$out" "$key"
+  fi
+  out=$PREFIX/on-phone
+  key=on-phone-$(sum "$BUILDKIT"/swb/coreml/flcoreml.m "$BUILDKIT"/swb/scenekit/flscnbuild.m "$HERE/lib/on-phone.sh")-$build-$SWIFT_SHA
+  if ! built_from "$out" "$key"; then
+    forget_built "$out"; say "the programs that compile Core ML models and scenes on a phone"
+    on_phone "$PREFIX" >"$LOG/on-phone.log" 2>&1 || { tail -30 "$LOG/on-phone.log" >&2; exit 1; }
+    record_built "$out" "$key"
+  fi
 }
 
-checks() {  # the app that `flb new` writes, and an Xcode project of ours
+checks() {  # the app that `flb new` writes, and two projects of ours
   [ "$CHECKS" = 1 ] || return 0
   # From here on the kit is only read. The builds below wait for the installer's lock, so it is shared with them now.
   unset BKIT_INSTALL_LOCKED; /usr/bin/python3 -I -B "$HERE/lib/kit_install_lock.py" shared 8
   local work app; work=$(mktemp -d)
-  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"
-  for app in Hello Counter; do
+  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"; cp -a "$BUILDKIT/examples/pods" "$work/Shelf"
+  for app in Hello Counter Shelf; do
     say "sample app: $app"
     FLB_CACHE=$work/cache "${NICE[@]}" "$PREFIX/bin/flb" build "$work/$app" --jobs "$JOBS" >"$LOG/sample-$app.log" 2>&1 || { tail -40 "$LOG/sample-$app.log" >&2; rm -rf "$work"; exit 1; }
   done
@@ -322,17 +381,20 @@ checks() {  # the app that `flb new` writes, and an Xcode project of ours
 packages
 downloads
 swift_toolchain
+swift_header
 llvm_tools
 rcodesign
+cocoapods
 layout "$PREFIX" "$BUILDKIT"
 asset_compiler
 rm -rf "$PREFIX/.rust" "$PREFIX/.cargo-home"
 macro_plugins
+metal_compiler
 engine
 register_sdk
-printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s macros-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
+printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s macros-%s metal-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
   "$(printf %s "$ENGINE_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$ACCORD_KEY" | sha256sum | cut -c1-12)" \
-  "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
+  "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$METAL_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
   "$SDK_VERSION" > "$PREFIX/VERSION"
 checks
 cp "$PREFIX/VERSION" "$PREFIX/READY"

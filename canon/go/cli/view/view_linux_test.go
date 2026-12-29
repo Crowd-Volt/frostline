@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -186,7 +187,7 @@ func devices(t *testing.T, listen, token string) (int, string) {
 	return reply.StatusCode, string(body)
 }
 
-func tokenOf(t *testing.T, link Link) string {
+func tokenOf(t *testing.T, link *Link) string {
 	t.Helper()
 	_, token, found := strings.Cut(link.URL, "/#t=")
 	if !found || len(token) < 24 {
@@ -217,7 +218,7 @@ func TestTwoAccountsOnOneBoxGetTwoWorkingLinks(t *testing.T) {
 			t.Fatalf("listen %s: want loopback on a port of its own", link.Listen)
 		}
 	}
-	ta, tb := tokenOf(t, first), tokenOf(t, second)
+	ta, tb := tokenOf(t, &first), tokenOf(t, &second)
 	if ta == tb {
 		t.Fatal("both accounts have one token")
 	}
@@ -325,7 +326,7 @@ func TestNoLogOrJournalLineHoldsTheToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token := tokenOf(t, link)
+	token := tokenOf(t, &link)
 	if code, _ := devices(t, link.Listen, token); code != 200 {
 		t.Fatalf("the link: %d", code)
 	}
@@ -356,10 +357,10 @@ func TestANewTokenEndsTheOldLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tokenOf(t, renewed) == tokenOf(t, old) {
+	if tokenOf(t, &renewed) == tokenOf(t, &old) {
 		t.Fatal("--new-token kept the token")
 	}
-	if code, _ := devices(t, renewed.Listen, tokenOf(t, old)); code != 401 {
+	if code, _ := devices(t, renewed.Listen, tokenOf(t, &old)); code != 401 {
 		t.Fatalf("the old token after --new-token: %d", code)
 	}
 }
@@ -401,6 +402,54 @@ func TestDrawnIsTheServersOwnOption(t *testing.T) {
 	}
 }
 
+// An agent that hands the link over at its end changes nothing of a page that somebody has open, and a page that was asked to
+// listen elsewhere stays there: the link on somebody's phone goes on leading to it.
+func TestThePageThatRunsIsKept(t *testing.T) {
+	ctx := context.Background()
+	e, units := account(t, "d1")
+	first, err := Run(ctx, &Options{NoScene: true, Listen: "127.0.0.2:0"}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []Options{{Keep: true}, {NoScene: true}} {
+		got, runErr := Run(ctx, &o, e)
+		if runErr != nil || got != first || units.starts != 1 {
+			t.Fatalf("%+v: %+v %v after %d starts, want %+v from the one start", o, got, runErr, units.starts, first)
+		}
+	}
+	if err = Stop(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	e.Kit = t.TempDir() // started anew it would need its kit: without one it says so, and gives no link
+	if _, err = Run(ctx, &Options{Keep: true}, e); err == nil || units.starts != 1 {
+		t.Fatalf("no page and no kit: %v after %d starts", err, units.starts)
+	}
+}
+
+func TestTheLinkOpensOnItsDeviceAndNamesAWiderOne(t *testing.T) {
+	ctx := context.Background()
+	e, _ := account(t, "d1")
+	plain, err := Run(ctx, &Options{NoScene: true}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.URL, "&d=") || plain.Reach != ReachHere || plain.Wider != "" {
+		t.Fatalf("no device named, no tailnet: %+v", plain)
+	}
+	e.Tailnet = func() string { return "100.64.0.9" }
+	named, err := Run(ctx, &Options{NoScene: true, Device: "d1"}, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.URL != plain.URL+"&d=d1" || named.Wider != "frostline view --listen 100.64.0.9:0" || !strings.HasSuffix(named.Said, named.Wider) {
+		t.Fatalf("a device and a tailnet: %+v", named)
+	}
+	data, err := json.Marshal(named.Answer())
+	if err != nil || !strings.Contains(string(data), `"wider":"frostline view --listen 100.64.0.9:0"`) || !strings.Contains(string(data), `"reach":"this-machine"`) {
+		t.Fatalf("%v %s", err, data)
+	}
+}
+
 // TestTheWordsAreRead: the options, and what is refused.
 func TestTheWordsAreRead(t *testing.T) {
 	for _, c := range []struct {
@@ -415,6 +464,10 @@ func TestTheWordsAreRead(t *testing.T) {
 		{[]string{"--drawn"}, "", Options{Drawn: true}},
 		{[]string{"--drawn", "--no-scene"}, "give one of them", Options{}},
 		{[]string{"--stop", "--drawn"}, "--stop takes no other option", Options{}},
+		{[]string{"--keep"}, "", Options{Keep: true}},
+		{[]string{"--keep", "--drawn"}, "--keep leaves the page as it runs", Options{}},
+		{[]string{"--listen", "127.0.0.2:0", "--keep"}, "--keep leaves the page as it runs", Options{}},
+		{[]string{"--stop", "--keep"}, "--stop takes no other option", Options{}},
 		{[]string{"--stop", "--no-scene"}, "--stop takes no other option", Options{}},
 		{[]string{"--listen", "box:7447"}, "--listen takes an address", Options{}},
 		{[]string{"--listen", "127.0.0.2:0"}, "", Options{Listen: "127.0.0.2:0"}},

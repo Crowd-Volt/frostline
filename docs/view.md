@@ -36,9 +36,18 @@ may anything you pasted it into. Treat both like a key: `frostline view --new-to
     answer is wrong, the page sends nothing and says **This server is not yours**. Run `frostline view` again for a link
     to your own server.
 - `frostline view --new-token` makes a new token: every open page and every link you gave out stops working.
-- `frostline view --json` prints `{url, listen, scene}` for a script, and `drawn` when `--drawn` is on.
+- `frostline view --json` prints `{url, listen, scene, reach, opens}` for a script, and `drawn` when `--drawn` is on. `reach` is
+  `this-machine` or `tailnet`, and `opens` says in words who can open the link. When only this machine can and it is in a
+  tailnet, `wider` is the command that makes a link for your other devices.
+- `frostline --device NAME view` prints a link that opens on that device.
+- `frostline view --keep` prints the link of the page as it runs now and changes nothing of it. A page is started only when
+  none runs. An agent that built or started something ends with this link.
 - `frostline view --drawn` draws the devices in the browser (see "Draw the devices in the browser").
 - `frostline view --no-scene` shows pictures only, whatever a link asks for.
+
+**On your phone,** with Tailscale on both: `frostline view --listen ADDRESS:0`, with this machine's tailnet address
+(`frostline view` prints the whole command when it finds one). The page stays there until `--stop` or another `--listen`, so
+the link on your phone goes on working.
 
 **From another machine,** forward the port over ssh, then open the same link on your own machine:
 
@@ -61,11 +70,17 @@ does not.
 - With `--drawn`, the corner of a screen says how much of it is drawn and how much is still filled in from the device's
   picture.
 
+**On a phone or a small tablet** the open device has the screen to itself. The arrow under it leads back to the list, and the
+button on the other side opens everything else: the session, rotate, the links and stop. What an agent asks you stands between
+the two. Turn your phone on its side and the buttons move beside the device. The page follows your phone's light or dark
+setting. Text goes in with the device's own keyboard, on its screen.
+
 ## Take over and give back
 
 1. Click the screen of a device the agent is using. The page says **You're driving**. From then on the agent's calls on that
    device are held ("Held: a person has the controls") until you give it back.
-2. Click to tap, drag to swipe, and type to enter text. Keys such as Return and arrows go through as well.
+2. Click to tap, hold for a long press, drag to swipe, and type to enter text. The device gets a press once you let go. Keys
+   such as Return and arrows go through as well.
 3. To hand it back, write a **note for the agent** if you want (one line, at most 500 characters), then press
    **Give back** or ⌘↩. The agent's pending `ask` is answered with your note, as facts it can read, not as orders.
 

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Island, type IslandMessage, Spinner } from '../components/Island'
 import { Penguin } from '../components/Penguin'
 import { Phone } from '../components/Phone'
+import { Sheet } from '../components/Sheet'
 import { deviceTag, driverLine, Session } from '../components/Session'
 import { notify } from '../components/Toast'
 import { ArrowLeft, Copy, Link as LinkIcon, More, Plus, Rotate, Stop } from '../components/ui/icons'
@@ -14,9 +15,10 @@ import type { DeviceRow } from '../lib/contract'
 import { agentClient, appName, isAgent, testWords } from '../lib/contract'
 import type { Host, Starting } from '../lib/host'
 import * as Popover from '@radix-ui/react-popover'
-import { useHashDevice, useHost, useNow, useViewport, useWatch } from '../lib/hooks'
+import { useHashDevice, useHost, useNow, useViewport, useWatch, type Viewport } from '../lib/hooks'
+import { copyText } from '../lib/copy'
 import { activity, ago, type Activity } from '../lib/activity'
-import { CAPTION, focusSize, GAP_X, GAP_Y, grid } from '../lib/layout'
+import { ASPECT, BAR, CAPTION, focusSize, GAP_X, GAP_Y, grid, HAND_GAP_X, HAND_MIN_W, handSize, inHand, MIN_W } from '../lib/layout'
 import { sayEntry } from '../lib/words'
 
 const TOP = 56
@@ -58,6 +60,7 @@ function statusOf(d: DeviceRow, host: Host, act: Activity, now: number): { text:
 export function DevicesPage({ host }: { host: Host }) {
   useHost(host)
   const vp = useViewport()
+  const hand = inHand(vp.w, vp.h)
   const [focus, setFocus] = useHashDevice()
   const devices = useMemo(() => order(host.devices), [host.devices])
   const focused = focus ? devices.find((d) => d.name === focus) : undefined
@@ -141,7 +144,9 @@ export function DevicesPage({ host }: { host: Host }) {
     return () => clearTimeout(t)
   }, [ready, focus])
 
-  const island = islandFor(host, devices, focus, setFocus, giveBack, ready)
+  // in the hand the page speaks only when it has news: how many devices there are, the list shows
+  const said = islandFor(host, devices, focus, setFocus, giveBack, ready, hand)
+  const island = hand && said?.tone === 'quiet' && !said.action ? null : said
 
   let body: ReactNode
   if (host.status === 'token') body = <NeedsLink />
@@ -155,26 +160,29 @@ export function DevicesPage({ host }: { host: Host }) {
     body = (
       <LayoutGroup>
         <Overview host={host} devices={devices} starting={host.starting} vp={vp} focus={focused ? focused.name : null} onOpen={setFocus} />
-        <AnimatePresence>{focused ? <Focus key={focused.name} host={host} d={focused} vp={vp} grantOnly={grantOnly} onClose={() => setFocus(null)} onGiveBack={giveBack} /> : null}</AnimatePresence>
+        <AnimatePresence>{focused ? <Focus key={focused.name} host={host} d={focused} vp={vp} grantOnly={grantOnly} onClose={() => setFocus(null)} onGiveBack={giveBack} news={island} /> : null}</AnimatePresence>
       </LayoutGroup>
     )
 
   return (
     <div className="relative h-full">
-      <TopBar
-        left={
-          focused && !grantOnly ? (
-            <button className="press -ml-1.5 inline-flex h-8 items-center gap-2 rounded-[9px] px-1.5 text-ui text-fg-2 outline-none hover:text-fg" onClick={() => setFocus(null)}>
-              <ArrowLeft />
-              All devices
-            </button>
-          ) : (
-            <span className="text-ui font-semibold tracking-[-0.01em] text-fg">Frostline</span>
-          )
-        }
-        right={!focused && host.status === 'ok' && !grantOnly && (devices.length || host.starting.length) ? <NewDevice host={host} /> : null}
-      />
-      <Island msg={island} />
+      {hand && focused ? null : (
+        <TopBar
+          vp={vp}
+          left={
+            focused && !grantOnly ? (
+              <button className="press -ml-1.5 inline-flex h-8 items-center gap-2 rounded-[9px] px-1.5 text-ui text-fg-2 outline-none hover:text-fg" onClick={() => setFocus(null)}>
+                <ArrowLeft />
+                All devices
+              </button>
+            ) : (
+              <span className="text-ui font-semibold tracking-[-0.01em] text-fg">Frostline</span>
+            )
+          }
+          right={!focused && host.status === 'ok' && !grantOnly && (devices.length || host.starting.length) ? <NewDevice host={host} /> : null}
+        />
+      )}
+      {hand && focused ? null : <Island msg={island} inHand={hand} className={hand ? 'pointer-events-none fixed inset-x-4 bottom-[calc(var(--safe-b)+16px)] z-40 flex justify-center' : undefined} />}
       {body}
     </div>
   )
@@ -190,6 +198,7 @@ function islandFor(
   open: (d: string) => void,
   giveBack: (n: string) => void,
   ready: { name: string; app: string } | null,
+  hand: boolean,
 ): IslandMessage | null {
   // control is news only on an agent's device: there it is the agent's work you are holding up, and you give it back
   const held = host.held().map((n) => host.device(n)).filter((d): d is DeviceRow => !!d && isAgent(d))
@@ -211,7 +220,8 @@ function islandFor(
     return {
       key: 'needs:' + d.name,
       tone: 'needs',
-      text: <>{who} needs you · <span className="text-fg-2">{d.needs!.why}</span></>,
+      // in the hand there is room for one thing, and that is what it asks
+      text: hand ? d.needs!.why : <>{who} needs you · <span className="text-fg-2">{d.needs!.why}</span></>,
       action: focus === d.name ? undefined : { label: 'Show', onClick: () => open(d.name) },
     }
   }
@@ -233,10 +243,14 @@ function islandFor(
   return { key: 'quiet:' + parts.join(), tone: 'quiet', text: parts.join(' · ') }
 }
 
-function TopBar({ left, right }: { left: ReactNode; right?: ReactNode }) {
+function TopBar({ vp, left, right }: { vp: Viewport; left: ReactNode; right?: ReactNode }) {
+  const hand = inHand(vp.w, vp.h)
   // the bar has the page's own black behind it, fading out below, so phones scrolled under it never show through words
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex h-14 items-center justify-between bg-linear-to-b from-bg from-60% to-bg/0 px-6">
+    <header
+      className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between bg-linear-to-b from-bg from-60% to-bg/0"
+      style={{ height: TOP + vp.safe.t, paddingTop: vp.safe.t, paddingLeft: (hand ? 16 : 24) + vp.safe.l, paddingRight: (hand ? 4 : 24) + vp.safe.r }}
+    >
       <div className="pointer-events-auto flex items-center">{left}</div>
       <div className="pointer-events-auto flex items-center gap-2">{right}</div>
     </header>
@@ -245,16 +259,22 @@ function TopBar({ left, right }: { left: ReactNode; right?: ReactNode }) {
 
 // ---- overview -------------------------------------------------------------------------------------------------------
 
-function Overview({ host, devices, starting, vp, focus, onOpen }: { host: Host; devices: DeviceRow[]; starting: Starting[]; vp: { w: number; h: number }; focus: string | null; onOpen: (n: string) => void }) {
-  const padX = vp.w < 1100 ? 32 : 48
-  const W = vp.w - padX * 2
-  const H = vp.h - TOP - 28
+function Overview({ host, devices, starting, vp, focus, onOpen }: { host: Host; devices: DeviceRow[]; starting: Starting[]; vp: Viewport; focus: string | null; onOpen: (n: string) => void }) {
+  const hand = inHand(vp.w, vp.h)
+  const iphone = Math.min(vp.w, vp.h) < 500
+  const padX = iphone ? 16 : vp.w < 1100 ? 32 : 48
+  const gapX = iphone ? HAND_GAP_X : GAP_X
+  const top0 = TOP + vp.safe.t
+  const W = vp.w - padX * 2 - vp.safe.l - vp.safe.r
+  const H = vp.h - top0 - vp.safe.b - 28
   const pending = starting.filter((s) => !devices.some((d) => d.name === s.name))
-  const g = grid(devices.length + pending.length, W, H)
+  // an iPhone on its side shows its row of phones whole, as near as it can
+  const maxW = iphone && vp.w > vp.h ? Math.max(HAND_MIN_W, Math.floor((H - CAPTION) / ASPECT)) : undefined
+  const g = grid(devices.length + pending.length, W, H, ASPECT, iphone ? HAND_MIN_W : MIN_W, gapX, maxW)
   const reduce = useReducedMotion()
   const rowH = Math.round(g.w * (874 / 402)) + CAPTION
   const blockH = g.rows * rowH + (g.rows - 1) * GAP_Y
-  const top = g.scrolls ? 20 : Math.max(20, Math.round((H - blockH) / 2) - 6)
+  const top = g.scrolls || hand ? 20 : Math.max(20, Math.round((H - blockH) / 2) - 6)
   // two devices of one app are told apart by the device's own name
   const twins = useMemo(() => {
     const n = new Map<string, number>()
@@ -266,7 +286,7 @@ function Overview({ host, devices, starting, vp, focus, onOpen }: { host: Host; 
     <motion.div
       layoutScroll
       className="absolute inset-0 overflow-y-auto"
-      style={{ paddingTop: TOP }}
+      style={{ paddingTop: top0 }}
       animate={{ opacity: focus ? 0 : 1 }}
       transition={{ duration: focus ? 0.12 : reduce ? 0.15 : 0.24, ease: [0.23, 1, 0.32, 1], delay: focus ? 0 : 0.06 }}
       aria-hidden={focus ? true : undefined}
@@ -274,7 +294,7 @@ function Overview({ host, devices, starting, vp, focus, onOpen }: { host: Host; 
     >
       <div
         className="mx-auto grid justify-center"
-        style={{ paddingTop: top, paddingBottom: 48, gridTemplateColumns: `repeat(${g.cols}, ${g.w}px)`, columnGap: GAP_X, rowGap: GAP_Y, width: W + padX * 2, paddingInline: padX }}
+        style={{ paddingTop: top, paddingBottom: (hand ? 88 : 48) + vp.safe.b, gridTemplateColumns: `repeat(${g.cols}, ${g.w}px)`, columnGap: gapX, rowGap: GAP_Y, width: W + padX * 2, paddingInline: padX }}
       >
         <AnimatePresence initial={false}>
           {devices.map((d) => (
@@ -353,7 +373,7 @@ function StartingTile({ s, w }: { s: Starting; w: number }) {
   const secs = Math.max(0, Math.round((Date.now() - s.since) / 1000))
   return (
     <motion.div className="flex flex-col" style={{ width: w }} initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.25, ease: [0.23, 1, 0.32, 1] }}>
-      <div className="grid place-items-center border border-line bg-raised" style={{ width: w, height: h, borderRadius: w * (55 / 402) }}>
+      <div className="grid place-items-center border border-line bg-raised pointer-coarse:border-transparent" style={{ width: w, height: h, borderRadius: w * (55 / 402) }}>
         <Spinner size={18} />
       </div>
       <div className="mt-3 min-h-[36px] px-0.5">
@@ -366,7 +386,7 @@ function StartingTile({ s, w }: { s: Starting; w: number }) {
 
 // ---- one device ------------------------------------------------------------------------------------------------------
 
-function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d: DeviceRow; vp: { w: number; h: number }; grantOnly: boolean; onClose: () => void; onGiveBack: (n: string) => void }) {
+function Focus({ host, d, vp, grantOnly, onClose, onGiveBack, news }: { host: Host; d: DeviceRow; vp: Viewport; grantOnly: boolean; onClose: () => void; onGiveBack: (n: string) => void; news: IslandMessage | null }) {
   useWatch(host, d.name, ['frames', 'calls'])
   const reduce = useReducedMotion()
   const calls = host.calls(d.name)
@@ -374,7 +394,10 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
   const railW = vp.w >= 1180 ? 360 : 320
   const gap = 56
   const avail = vp.h - TOP - 76
-  const size = focusSize(vp.w - (railW + gap) - 96, avail)
+  const hand = inHand(vp.w, vp.h)
+  const inside = handSize(vp.w - vp.safe.l - vp.safe.r, vp.h - vp.safe.t - vp.safe.b)
+  const size = hand ? inside : focusSize(vp.w - (railW + gap) - 96, avail)
+  const [sheet, setSheet] = useState(false)
   // "Undo" goes after UNDO_MS without waiting for another render (the card's Give back stays)
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -453,7 +476,7 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
     drafts.delete(d.name)       // control that lapsed takes its draft along: no later give-back sends words you cannot see
   }, [holds, d.name])
   const footer = holds && agent ? (
-    <div className="rounded-[10px] border border-blue/30 bg-blue/[0.07] px-3 py-2.5">
+    <div className={hand ? 'rounded-[14px] bg-control px-3.5 py-3' : 'rounded-[10px] border border-blue/30 bg-blue/[0.07] px-3 py-2.5'}>
       <div className="flex min-h-[38px] items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-ui font-medium text-fg">{controlWord(d)}</div>
@@ -494,71 +517,127 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
           maxLength={500}
           placeholder="Note for the agent"
           aria-label="A note for the agent"
-          className="min-w-0 flex-1 rounded-[7px] border border-line bg-black/30 px-2 py-[5px] text-ui text-fg outline-none placeholder:text-fg-3 focus:border-blue/50"
+          className="min-w-0 flex-1 rounded-[7px] border border-line bg-black/30 px-2 py-[5px] text-ui text-fg outline-none placeholder:text-fg-3 focus:border-blue/50 pointer-coarse:h-11 pointer-coarse:rounded-[12px] pointer-coarse:border-transparent pointer-coarse:bg-well pointer-coarse:px-3 pointer-coarse:text-[16px]"
         />
         <Button variant="primary" size="sm" type="submit">
-          Give back <kbd className="font-sans text-meta opacity-70">⌘↩</kbd>
+          Give back {hand ? null : <kbd className="font-sans text-meta opacity-70">⌘↩</kbd>}
         </Button>
       </form>
     </div>
   ) : d.needs ? (
-    <div className="rounded-[10px] border border-orange/30 bg-orange/[0.07] px-3 py-2.5">
+    <div className={hand ? 'rounded-[14px] bg-needs px-3.5 py-3' : 'rounded-[10px] border border-orange/30 bg-orange/[0.07] px-3 py-2.5'}>
       <div className="text-ui font-medium text-orange">Needs you</div>
       <div className="mt-0.5 text-ui text-fg">{d.needs.why}</div>
-      <div className="mt-1.5 text-ui text-fg-2">Click the phone to take control.</div>
+      <div className="mt-1.5 text-ui text-fg-2">{hand ? 'Touch' : 'Click'} the phone to take control.</div>
     </div>
   ) : (
     <p className="px-2 text-ui text-fg-3">
       {replay
         ? 'A recording: it plays back, and can’t be driven.'
         : agent
-          ? 'The agent is using this phone. Click it to take over.'
+          ? `The agent is using this phone. ${hand ? 'Touch' : 'Click'} it to take over.`
           : 'Click to tap, drag to swipe, type to enter text.'}
     </p>
   )
+  const rotate = () => control({ kind: 'rotate', to: 'landscape-left' })
+  const phone = (
+    <Phone
+      width={size.w}
+      layoutId={'phone:' + d.name}
+      host={host}
+      device={d.name}
+      drive
+      ring={holds && agent ? 'blue' : d.needs ? 'orange' : null}
+      instead={testWords(d, host.isLive(d.name), holds, false)}
+      onFirstTouch={takeControl}
+      wheelTakes={!agent && !replay}
+      inputLabel={replay ? 'Recorded device screen: it plays back and can’t be driven' : agent && !holds ? 'The agent’s device screen: click to take over' : undefined}
+      onInputRefused={() => say1('That touch didn’t reach the device.')}
+      style={{ boxShadow: undefined }}
+      className={hand ? undefined : 'shadow-[0_30px_80px_rgba(0,0,0,0.55)]'}
+    >
+      {act.background ? (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/55">
+          <span className="rounded-full bg-[#141414]/90 px-3 py-1.5 text-ui text-[#a3a3a3]">The app is in the background</span>
+        </div>
+      ) : null}
+      {/* a note about a touch shows where the finger was, over the screen: it takes no room and is never cut off */}
+      <AnimatePresence>
+        {notice ? (
+          <motion.div
+            key="notice"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: [0.23, 1, 0.32, 1] } }}
+            exit={{ opacity: 0, transition: { duration: 0.12 } }}
+            className="pointer-events-none absolute inset-x-0 bottom-[6%] flex justify-center px-[8%]"
+          >
+            <span role="status" className="rounded-[14px] bg-[#141414]/92 px-3 py-1.5 text-center text-ui text-[#ededed] shadow-[0_8px_24px_rgba(0,0,0,0.4)]">
+              {notice}
+            </span>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </Phone>
+  )
+
+  if (hand) {
+    // almost nothing but the phone: the way back on one side, everything else behind one button on the other, and between them
+    // a word only when there is news
+    const word: IslandMessage | null =
+      holds && agent
+        ? { key: 'control', tone: 'control', text: controlWord(d), action: { label: 'Give back', onClick: () => onGiveBack(d.name) } }
+        : d.needs
+          ? { key: 'needs', tone: 'needs', text: d.needs.why, onClick: () => setSheet(true) }
+          : news
+    const foot = agent || d.needs || replay ? footer : undefined // how to use your own phone, a hand knows
+    const button = 'press grid size-12 shrink-0 place-items-center rounded-full text-fg-2 outline-none'
+    const rise = { initial: { opacity: 0 }, animate: { opacity: 1, transition: { delay: reduce ? 0 : 0.18, duration: 0.2 } }, exit: { opacity: 0, transition: { duration: 0.08 } } }
+    const back = grantOnly ? (
+      <span className="size-12 shrink-0" />
+    ) : (
+      <button aria-label="All devices" className={button} onClick={onClose}>
+        <ArrowLeft size={22} />
+      </button>
+    )
+    const more = (
+      <button aria-label="More" aria-haspopup="dialog" aria-expanded={sheet} className={button} onClick={() => setSheet(true)}>
+        <More size={22} />
+      </button>
+    )
+    return (
+      <div
+        className="absolute inset-0 touch-none overflow-hidden"
+        style={{ paddingTop: vp.safe.t, paddingRight: vp.safe.r, paddingBottom: vp.safe.b, paddingLeft: vp.safe.l }}
+      >
+        <div className={cx('flex h-full items-center', inside.sideways ? 'justify-between' : 'flex-col justify-end')}>
+          {inside.sideways ? <motion.div className="flex h-full flex-1 items-start" {...rise}>{back}</motion.div> : null}
+          <div className={inside.sideways ? 'shrink-0' : 'grid min-h-0 flex-1 place-items-center'}>{phone}</div>
+          {inside.sideways ? (
+            <motion.div className="flex h-full min-w-0 flex-1 flex-col items-end justify-between pr-1 pb-2" {...rise}>
+              {more}
+              <Island inHand msg={word} className="flex max-w-full min-w-0 pl-3" />
+            </motion.div>
+          ) : (
+            <motion.div className="flex w-full max-w-[520px] shrink-0 items-center justify-between px-1" style={{ height: BAR }} {...rise}>
+              {back}
+              <Island inHand msg={word} className="flex min-w-0 justify-center" />
+              {more}
+            </motion.div>
+          )}
+        </div>
+        <Sheet open={sheet} onClose={() => setSheet(false)} sideways={inside.sideways} tall={calls.length > 0 || !!foot} vp={vp} label={appName(d)}>
+          <Session device={d} calls={calls} footer={foot} actions={<DeviceActions host={host} d={d} grantOnly={grantOnly} replay={replay} onRotate={rotate} onStopped={onClose} onDone={() => setSheet(false)} />} />
+        </Sheet>
+      </div>
+    )
+  }
 
   return (
     <div className="pointer-events-none absolute inset-0" style={{ paddingTop: TOP }}>
       <div className="flex h-full items-start justify-center" style={{ paddingTop: 8 }}>
         <div className="pointer-events-auto flex items-start" style={{ gap }}>
           <div className="flex flex-col items-center">
-            <Phone
-              width={size.w}
-              layoutId={'phone:' + d.name}
-              host={host}
-              device={d.name}
-              drive
-              ring={holds && agent ? 'blue' : d.needs ? 'orange' : null}
-              instead={testWords(d, host.isLive(d.name), holds, false)}
-              onFirstTouch={takeControl}
-              wheelTakes={!agent && !replay}
-              inputLabel={replay ? 'Recorded device screen: it plays back and can’t be driven' : agent && !holds ? 'The agent’s device screen: click to take over' : undefined}
-              onInputRefused={() => say1('That touch didn’t reach the device.')}
-              style={{ boxShadow: undefined }}
-              className="shadow-[0_30px_80px_rgba(0,0,0,0.55)]"
-            >
-              {act.background ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center bg-black/55">
-                  <span className="rounded-full bg-[#141414]/90 px-3 py-1.5 text-ui text-fg-2">The app is in the background</span>
-                </div>
-              ) : null}
-              {/* a note about a touch shows where the finger was, over the screen: it takes no room and is never cut off */}
-              <AnimatePresence>
-                {notice ? (
-                  <motion.div
-                    key="notice"
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0, transition: { duration: 0.18, ease: [0.23, 1, 0.32, 1] } }}
-                    exit={{ opacity: 0, transition: { duration: 0.12 } }}
-                    className="pointer-events-none absolute inset-x-0 bottom-[6%] flex justify-center px-[8%]"
-                  >
-                    <span role="status" className="rounded-[14px] bg-[#141414]/92 px-3 py-1.5 text-center text-ui text-fg shadow-[0_8px_24px_rgba(0,0,0,0.4)]">
-                      {notice}
-                    </span>
-                  </motion.div>
-                ) : null}
-              </AnimatePresence>
-            </Phone>
+            {phone}
             <motion.div
               className="mt-4 flex h-8 items-center gap-1"
               initial={{ opacity: 0 }}
@@ -566,7 +645,7 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
               exit={{ opacity: 0, transition: { duration: 0.08 } }}
             >
               {!replay ? (
-                <Button variant="ghost" size="sm" onClick={() => control({ kind: 'rotate', to: 'landscape-left' })}>
+                <Button variant="ghost" size="sm" onClick={rotate}>
                   <Rotate /> Rotate
                 </Button>
               ) : null}
@@ -588,29 +667,75 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack }: { host: Host; d:
   )
 }
 
-function DeviceMenu({ host, d, grantOnly, replay, onStopped }: { host: Host; d: DeviceRow; grantOnly: boolean; replay: boolean; onStopped: () => void }) {
+/** what can be done with an open device, beside using it */
+function useActions(host: Host, d: DeviceRow, onStopped: () => void) {
   // stopping ends the app and its device, and on an agent's device the agent's work: the first choice asks, the second does
   const [arm, setArm] = useState(false)
   const copyLink = async () => {
     const url = `${location.origin}${location.pathname}#d=${encodeURIComponent(d.name)}`
-    await navigator.clipboard.writeText(url).catch(() => {})
-    notify('Link copied. It opens this device for anyone signed in to this host.')
+    handOver(url, await copyText(url), 'Link copied. It opens this device for anyone signed in to this host.')
   }
   const share = async () => {
     const link = await host.share(d.name)
     if (!link) return notify('Sharing isn’t available here.')
-    await navigator.clipboard.writeText(link).catch(() => {})
-    notify('Link copied. It reaches this device only, for an hour.')
+    handOver(link, await copyText(link), 'Link copied. It reaches this device only, for an hour.')
   }
   const stop = async () => {
     if (await host.stop(d.name)) onStopped()
     else notify('This device can’t be stopped from here.')
   }
+  return { arm, setArm, copyLink, share, stop }
+}
+
+/** a link that was copied, or, where the browser lets no page copy by itself, the link to take by hand */
+function handOver(link: string, copied: boolean, words: string) {
+  if (copied) notify(words)
+  else window.prompt('Copy this link', link)
+}
+
+/** the same in the hand, in the sheet under the device's name */
+function DeviceActions({ host, d, grantOnly, replay, onRotate, onStopped, onDone }: { host: Host; d: DeviceRow; grantOnly: boolean; replay: boolean; onRotate: () => void; onStopped: () => void; onDone: () => void }) {
+  const { arm, setArm, copyLink, share, stop } = useActions(host, d, onStopped)
+  const own = !grantOnly && !replay
+  const then = (f: () => void) => () => {
+    f()
+    onDone()
+  }
+  const quiet = 'border-transparent pointer-coarse:px-3'
+  return (
+    <div className="shrink-0 px-2 pb-3">
+      <div className="flex flex-wrap gap-2">
+      {replay ? null : (
+        <Button size="sm" className={quiet} onClick={then(onRotate)}>
+          <Rotate /> Rotate
+        </Button>
+      )}
+      <Button size="sm" className={quiet} onClick={then(copyLink)}>
+        <LinkIcon /> Copy link
+      </Button>
+      {own ? (
+        <Button size="sm" className={quiet} aria-label="Share for an hour" onClick={then(share)}>
+          <Copy /> Share
+        </Button>
+      ) : null}
+      </div>
+      {/* on a line of its own: no thumb that meant another button ends the app */}
+      {own ? (
+        <Button size="sm" className={cx(quiet, 'mt-4 text-red')} onClick={() => (arm ? then(stop)() : setArm(true))} onBlur={() => setArm(false)}>
+          <Stop /> {arm ? (isAgent(d) ? 'Stop it? The agent loses it' : 'Stop it? Tap again') : 'Stop'}
+        </Button>
+      ) : null}
+    </div>
+  )
+}
+
+function DeviceMenu({ host, d, grantOnly, replay, onStopped }: { host: Host; d: DeviceRow; grantOnly: boolean; replay: boolean; onStopped: () => void }) {
+  const { arm, setArm, copyLink, share, stop } = useActions(host, d, onStopped)
   return (
     <Menu onOpenChange={(o) => !o && setArm(false)}>
       <Tip text="More">
         <MenuTrigger asChild>
-          <button aria-label="More" className="press grid size-8 place-items-center rounded-[9px] text-fg-2 outline-none hover:bg-white/[0.07] hover:text-fg">
+          <button aria-label="More" className="press grid size-8 place-items-center rounded-[9px] text-fg-2 outline-none hover:bg-tint hover:text-fg">
             <More />
           </button>
         </MenuTrigger>
@@ -723,15 +848,15 @@ function NewDevice({ host, hero = false }: { host: Host; hero?: boolean }) {
         )}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align={hero ? 'center' : 'end'} sideOffset={6} className="menu z-50 w-[300px] overflow-hidden rounded-[12px] border border-line bg-[#161616] shadow-[0_16px_40px_rgba(0,0,0,0.55)]">
+        <Popover.Content align={hero ? 'center' : 'end'} sideOffset={6} className="menu z-50 w-[300px] overflow-hidden rounded-[12px] border border-line bg-pop shadow-[0_16px_40px_rgba(0,0,0,0.55)]">
           <input
-            autoFocus
+            autoFocus={!matchMedia('(pointer: coarse)').matches} // under a finger the list comes first, not the keyboard
             value={q}
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={onKey}
             placeholder="Start an app…"
             aria-label="Find an app to start"
-            className="h-10 w-full border-b border-line bg-transparent px-3 text-ui text-fg outline-none placeholder:text-fg-3"
+            className="h-10 w-full border-b border-line bg-transparent px-3 text-ui text-fg outline-none placeholder:text-fg-3 pointer-coarse:h-12 pointer-coarse:border-b-0 pointer-coarse:text-[16px]"
           />
           <div role="listbox" aria-label="Installed apps" className="max-h-[320px] overflow-y-auto p-1">
             {shown.length ? (
@@ -744,7 +869,7 @@ function NewDevice({ host, hero = false }: { host: Host; hero?: boolean }) {
                     ref={i === at ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
                     onPointerMove={() => setAt(i)}
                     onClick={() => start(a)}
-                    className={cx('flex h-8 w-full items-center justify-between gap-3 rounded-[8px] px-2 text-left text-ui outline-none', i === at ? 'bg-white/[0.07] text-fg' : 'text-fg-2')}
+                    className={cx('flex h-8 w-full items-center justify-between gap-3 rounded-[8px] pointer-coarse:h-11 px-2 text-left text-ui outline-none', i === at ? 'bg-tint text-fg' : 'text-fg-2')}
                   >
                     <span className="truncate">{a.name}</span>
                     {a.up.toLowerCase() !== a.name.toLowerCase() || twins.has(a.name) ? <span className="truncate text-meta text-fg-3">{a.up}</span> : null}
@@ -807,7 +932,7 @@ function FirstRun() {
             variant="primary"
             size="sm"
             onClick={async () => {
-              await navigator.clipboard.writeText(line).catch(() => {})
+              if (!(await copyText(line))) return window.prompt('Copy this line', line)
               setCopied(true)
               setTimeout(() => setCopied(false), 1600)
             }}

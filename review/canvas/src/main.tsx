@@ -10,10 +10,15 @@ import { ChangePage } from './pages/Change'
 import { DevicesPage } from './pages/Devices'
 
 // One build, two places: /r/<id>/ is a Change (served by the review server); anything else is Devices (the live host).
+const change = location.pathname.match(/^(\/r\/[0-9a-f]{16}\/)/)
 function App() {
-  const m = location.pathname.match(/^(\/r\/[0-9a-f]{16}\/)/)
-  if (m) return <ChangePage basePath={m[1]} />
+  if (change) return <ChangePage basePath={change[1]} />
   return <DevicesPage host={host} />
+}
+if (!change) {
+  // the devices page is also used in the hand: it takes the whole screen and keeps clear of the notch itself (styles.css, --safe-*)
+  document.documentElement.classList.add('devices')
+  document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover')
 }
 const host = Host.fromPage()
 // in `vite dev` only: the host on window, to poke at it from the console

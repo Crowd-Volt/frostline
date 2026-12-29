@@ -136,6 +136,7 @@ FRONT_ONLY = {
     '_rn-adapter': lambda args: _rn(['_rn-adapter', *args]),   # the hidden step of the rn front
     'review': lambda args: _options('review', args, {'--flow', '--meant', '--times', '--name', '--out', '--check', '--wait'},
                                     {'--dark', '--large-text', '--no-motion', '--json'}),   # go/cli/reviewflow
+    'view': lambda args: _options('view', args, {'--listen'}, {'--drawn', '--no-scene', '--new-token', '--keep', '--stop', '--json', '--help'}),   # go/cli/view
     'appium': lambda args: _options('appium', args, {'--wda', '--app', '--port', '--minutes'}, set()),   # go/cli/appium
 }
 

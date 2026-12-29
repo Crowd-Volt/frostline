@@ -24,7 +24,7 @@ KIT = Path(__file__).resolve().parents[1]
 MAC_TOOLS = {'/usr/libexec/PlistBuddy': 'PlistBuddy', '/usr/bin/xcrun': 'xcrun', '/usr/bin/codesign': 'codesign', '/usr/bin/lipo': 'lipo', '/usr/bin/ditto': 'ditto', '/usr/bin/defaults': 'defaults'}
 SWIFT = str(KIT / 'swift/usr/bin/swift')
 LOCK = 'project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
-UMBRELLA = '''// swift-tools-version:5.9
+UMBRELLA = '''// swift-tools-version:%s
 // Written by flb: the packages of the project, so that SwiftPM resolves them.
 import PackageDescription
 let package = Package(
@@ -75,9 +75,19 @@ def requirement(one):
     return words[kind][0] % version(words[kind][1])
 
 
+def traits(one):
+    """The traits with which a project asks for a package, as SwiftPM writes them. Without any it is as the package itself says."""
+    return ', traits: [%s]' % ', '.join(map(quoted, one['traits'])) if one.get('traits') else ''
+
+
+def umbrella(lines, products=()):
+    """The Package.swift that asks for the packages in LINES and uses PRODUCTS. The older form does not know traits."""
+    return UMBRELLA % ('6.1' if any(', traits: [' in line for line in lines) else '5.9', ',\n        '.join(lines), ',\n        '.join(products))
+
+
 def asked_for(projects):
     """({identity: (line of the manifest, folder or None)}, {(product, identity or None)}) of all PROJECTS, a list of project.Converter"""
-    found, uses, names = {}, set(), {}
+    found, uses, names, chosen = {}, set(), {}, {}
     for project in projects:
         o, folders = project.o, list(project.folders.packages)
         # A folder that only a target's product names is not in the project's own list.
@@ -85,18 +95,19 @@ def asked_for(projects):
             one = o.get(name, {})
             if one.get('isa') == 'XCRemoteSwiftPackageReference':
                 names[name] = identity(one['repositoryURL'])
-                line = '.package(url: %s, %s)' % (quoted(one['repositoryURL']), requirement(one.get('requirement') or {}))
+                line = '.package(url: %s, %s%s)' % (quoted(one['repositoryURL']), requirement(one.get('requirement') or {}), traits(one))
                 if found.setdefault(names[name], (line, None))[0] != line:
                     say('two projects ask for %s in different ways; this one counts: %s' % (names[name], found[names[name]][0]))
             elif one.get('isa') == 'XCLocalSwiftPackageReference':
                 folders.append(os.path.normpath(os.path.join(project.p.folder, one['relativePath'])))
                 names[name] = os.path.basename(folders[-1]).lower()
+                chosen[os.path.realpath(folders[-1])] = traits(one)
         # Older projects list the folder of a package among their files.
         folders += [path for name, one in o.items() if one.get('isa') == 'PBXFileReference' for path in [project.p.path_of(name)] if os.path.isfile(os.path.join(path, 'Package.swift'))]
         for folder in map(os.path.realpath, folders):
             if not os.path.isfile(os.path.join(folder, 'Package.swift')):
                 raise Failed('the package %s is not there' % folder)
-            found[os.path.basename(folder).lower()] = ('.package(path: %s)' % quoted(folder), folder)        # a copy of one's own goes before the published one
+            found[os.path.basename(folder).lower()] = ('.package(path: %s%s)' % (quoted(folder), chosen.get(folder, '')), folder)        # a copy of one's own goes before the published one
         for target in (o[name] for name in project.targets if name not in project.left_out):
             products = list(target.get('packageProductDependencies') or []) + [o.get(name, {}).get('productRef') for name in target.get('dependencies') or []]
             products += [o.get(build, {}).get('productRef') for phase in target.get('buildPhases') or [] for build in o.get(phase, {}).get('files') or []]
@@ -158,8 +169,8 @@ def numbers(version):
 
 
 class SwiftPM:
-    def __init__(self, folder, devroot):
-        self.folder, self.checkouts = folder, folder / '.build/checkouts'
+    def __init__(self, folder, devroot, locked=False):
+        self.folder, self.checkouts, self.locked = folder, folder / '.build/checkouts', locked
         self.env = dict(os.environ, SWIFT_EXEC_MANIFEST=str(KIT / 'swb/manifest-swiftc'), XCODE_EXTRA_PLATFORM_FOLDERS=os.path.join(devroot, 'Platforms'),
                         SWIFT_DETERMINISTIC_HASHING='1',          # the order of lists is the same in every run
                         SPM_CUDA='0')                             # mlx-swift's plugin sees Linux and wants NVIDIA's compiler; this is its author's switch
@@ -171,7 +182,7 @@ class SwiftPM:
     def resolve(self):
         said, tried = '', set()
         while True:
-            done = subprocess.run(self.command(['package', 'resolve']), env=self.env, capture_output=True, text=True, errors='replace')
+            done = subprocess.run(self.command(['package', 'resolve'], *['--force-resolved-versions'] * self.locked), env=self.env, capture_output=True, text=True, errors='replace')
             if done.returncode == 0:
                 return
             now = done.stdout + done.stderr
@@ -243,18 +254,21 @@ def write(path, text):
         path.write_text(text)
 
 
-def resolve(projects, work, sdk, devroot, triple='arm64-apple-ios-simulator'):
-    """(objects of swift-build for the packages of PROJECTS, {product: identifier of its target})"""
+def resolve(projects, work, sdk, devroot, lock, triple='arm64-apple-ios-simulator', locked=False):
+    """(objects of swift-build for the packages of PROJECTS, {product: identifier of its target}). LOCK is the content of their Package.resolved, or None. LOCKED: only the
+    versions in LOCK may be taken."""
     found, uses = asked_for(projects)
     if not found and not uses:
         return [], {}
+    if locked and lock is None and not all(path for _, path in found.values()):
+        raise Failed('only the versions of Package.resolved may be taken, and the project has no such file. Xcode writes it into %s' % LOCK)
     folder = Path(work).resolve() / 'umbrella'
     (folder / 'Sources/Umbrella').mkdir(parents=True, exist_ok=True)
     write(folder / 'Sources/Umbrella/umbrella.swift', '// written by flb\n')
-    swiftpm, lines, lock = SwiftPM(folder, devroot), sorted(line for line, _ in found.values()), lock_file(projects[0])
+    swiftpm, lines = SwiftPM(folder, devroot, locked and lock is not None), sorted(line for line, _ in found.values())
     own = {name: path for name, (_, path) in found.items() if path}
     asked = hashlib.sha256(json.dumps([lines, sorted(uses, key=str), sdk, triple, (KIT / 'VERSION').read_text() if (KIT / 'VERSION').is_file() else '',
-                                       hashlib.sha256(lock or b'').hexdigest(), Path(__file__).read_text(), str(folder)]).encode()).hexdigest()
+                                       hashlib.sha256(lock or b'').hexdigest(), Path(__file__).read_text(), str(folder), *['locked'] * locked]).encode()).hexdigest()
     kept = folder / 'kept.json'
     if kept.is_file():
         before = json.loads(kept.read_text())
@@ -264,7 +278,7 @@ def resolve(projects, work, sdk, devroot, triple='arm64-apple-ios-simulator'):
     if lock is not None:
         (folder / 'Package.resolved').write_bytes(lock)
     began = time.monotonic()
-    write(folder / 'Package.swift', UMBRELLA % (',\n        '.join(lines), ''))
+    write(folder / 'Package.swift', umbrella(lines))
     swiftpm.resolve()
     # Which package has a product: the project names the package, except for its own folders.
     state = json.loads((folder / '.build/workspace-state.json').read_text())['object']['dependencies']
@@ -280,7 +294,7 @@ def resolve(projects, work, sdk, devroot, triple='arm64-apple-ios-simulator'):
             wanted.add((product, package))
             if package not in found and manifests.get(package) and places[package] in {one['state'].get('path') for one in state}:
                 lines.append('.package(path: %s)' % quoted(places[package]))
-    write(folder / 'Package.swift', UMBRELLA % (',\n        '.join(lines), ',\n        '.join('.product(name: %s, package: %s)' % (quoted(name), quoted(package)) for name, package in sorted(wanted))))
+    write(folder / 'Package.swift', umbrella(lines, ['.product(name: %s, package: %s)' % (quoted(name), quoted(package)) for name, package in sorted(wanted)]))
     swiftpm.resolve()
     objects, products = shaped(swiftpm.write_project(sdk, triple), folder, set(own.values()))
     say('%d packages in %.1f s' % (len(places), time.monotonic() - began))

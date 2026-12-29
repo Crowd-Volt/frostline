@@ -36,7 +36,7 @@ def node(i, label):
 
 class Device:
     """a fake screen: labels and the screen (r7: its activity count, one more prepared update per new look) that change at
-    a set (host) time. Expectations never read pixels, except the failure screenshot."""
+    a set (host) time. Expectations never read pixels, except --expect-change's and the failure screenshot."""
 
     def __init__(self, scale=1):
         self.t, self.scale = 1000.0, scale
@@ -70,6 +70,9 @@ class Device:
             mock.patch.object(fl, "session_time_scale", return_value=self.scale),
             mock.patch.object(fl.time, "time", lambda: self.t),
             mock.patch.object(fl.time, "sleep", self.tick),
+            mock.patch.object(
+                fl, "settle_frame", side_effect=lambda s: self.pixels * (402 * 874 * 4)
+            ),
             mock.patch.object(
                 fl,
                 "get_tree",
@@ -256,16 +259,22 @@ class Expectations(unittest.TestCase):
         self.assertEqual(x.exception.extra["unmet"], ["the screen changes"])
 
     def test_change_on_a_screen_that_was_already_moving_is_flagged(self):
-        """the record's last damage is 10 ms old: moving. 200 ms old: still, no note. No sleep either way."""
-        for age, flagged in ((0.01, True), (0.2, False), (None, False)):
+        """the record's last damage is 10 ms old: moving. 200 ms old: no note. A screen that was still for a second is not watched
+        before the action; one that moved since then is, for what moves in it (a caret's blink has pauses of half a second)."""
+        for age, flagged, watched in (
+            (0.01, True, True),
+            (0.2, False, True),
+            (None, False, True),
+            (1.5, False, False),
+        ):
             d = self.device()
             with (
                 mock.patch.object(fl, "_last_present_age", return_value=age),
-                mock.patch.object(
-                    fl.time, "sleep", side_effect=AssertionError("arm waits")
-                ),
+                mock.patch.object(fl.time, "monotonic", lambda d=d: d.t),
+                mock.patch.object(fl.time, "sleep", side_effect=d.tick) as sleep,
             ):
                 e = fl.Expect({"run": d.run}, change=True, timeout=2, step="tap").arm()
+                self.assertEqual(sleep.called, watched, age)
             d.pixels = b"B"
             self.assertEqual(
                 "already changing" in e.check().get("note", ""), flagged, age

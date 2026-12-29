@@ -6,7 +6,10 @@
   xcrun --sdk macosx TOOL ...      a tool for the machine that builds: this one's own
 
 The simulator SDK is the only one here: the one in $SDKROOT, which the engine gives to every script, else the kit's. A question about another one is an error
-and is not answered with this one. A tool that reads no SDK runs for `--sdk iphoneos` too, since it is the same."""
+and is not answered with this one. A tool that reads no SDK runs for `--sdk iphoneos` too, since it is the same.
+
+While pods are installed (toolchain/pod sets FL_IPHONE_SDK) a question about `iphoneos` is answered with the simulator's SDK. A pod's script asks for that name when
+nothing tells it the platform, as glog's does to run `configure`, and what it makes goes into the build for the simulator."""
 import json
 import os
 import plistlib
@@ -72,6 +75,8 @@ def main(words):
             return
         elif word not in ('--run', '-r', '--verbose', '-v', '--log', '-l', '--no-cache', '-n', '--kill-cache', '-k'):
             fail('the option %s is not known on Linux' % word, 64)
+    if name.startswith('iphoneos') and os.environ.get('FL_IPHONE_SDK') == 'simulator':
+        name = 'iphonesimulator'
     mac = name.startswith('macosx')
     the_same = name.startswith('iphoneos') and not question and words[:1] and words[0] in WITHOUT_SDK
     if not mac and not the_same and not name.startswith('iphonesimulator') and Path(name).resolve() != sdk().resolve() or mac and question:

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme LastUpgradeVersion="2700" version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C00000000000000000000005" BuildableName="Checklist.app" BlueprintName="Checklist" ReferencedContainer="container:Checklist.xcodeproj"/></BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" shouldUseLaunchSchemeArgsEnv="YES">
+    <Testables>
+      <TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C00000000000000000000007" BuildableName="ChecklistTests.xctest" BlueprintName="ChecklistTests" ReferencedContainer="container:Checklist.xcodeproj"/></TestableReference>
+      <TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C00000000000000000000008" BuildableName="RulesTests.xctest" BlueprintName="RulesTests" ReferencedContainer="container:Checklist.xcodeproj"/></TestableReference>
+      <TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C00000000000000000000009" BuildableName="ChecklistUITests.xctest" BlueprintName="ChecklistUITests" ReferencedContainer="container:Checklist.xcodeproj"/></TestableReference>
+    </Testables>
+  </TestAction>
+  <LaunchAction buildConfiguration="Debug">
+    <BuildableProductRunnable><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C00000000000000000000005" BuildableName="Checklist.app" BlueprintName="Checklist" ReferencedContainer="container:Checklist.xcodeproj"/></BuildableProductRunnable>
+  </LaunchAction>
+</Scheme>

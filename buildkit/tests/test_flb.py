@@ -1,13 +1,18 @@
 """The command flb: which project a folder is, what it says of a build, and how it treats the phone. Compilers and phone are stand-ins."""
 import contextlib
+import importlib
 import io
 import json
 import os
 import plistlib
 import re
+import shutil
+import signal
+import subprocess
 import sys
 import tempfile
 from argparse import Namespace
+from pathlib import Path
 
 from support import ROOT, Case, load, unittest
 
@@ -30,17 +35,37 @@ class WhichProject(Case):
         self.assertEqual(flb.kind_of(self.dir / 'b/Package.swift'), ('package', self.dir / 'b'))
         self.assertEqual(flb.kind_of(self.dir / 'c'), ('swift', self.dir / 'c'))
 
+    def test_workspaces_and_pods(self):
+        self.file('a/App.xcodeproj/project.pbxproj')
+        self.file('a/App.xcworkspace/contents.xcworkspacedata')
+        self.assertEqual(flb.kind_of(self.dir / 'a'), ('workspace', self.dir / 'a/App.xcworkspace'))
+        self.assertEqual(flb.kind_of(self.dir / 'a/App.xcworkspace'), ('workspace', self.dir / 'a/App.xcworkspace'))
+        self.assertEqual(flb.kind_of(self.dir / 'a/App.xcodeproj'), ('xcodeproj', self.dir / 'a/App.xcodeproj'))
+        self.file('a/Podfile')                                  # the project alone would not find its pods
+        for path in ('a', 'a/App.xcworkspace', 'a/App.xcodeproj'):
+            self.assertEqual(flb.kind_of(self.dir / path), ('pods', self.dir / 'a'))
+
+    def test_react_native_and_expo(self):
+        for name, asked in (('bare', '{"dependencies": {"react-native": "1"}}'), ('expo', '{"dependencies": {"expo": "1", "react-native": "1"}}')):
+            self.file(name + '/package.json', asked)
+            self.file(name + '/ios/Podfile')
+            self.file(name + '/ios/App.xcworkspace/a')
+            for path in (name, name + '/ios', name + '/ios/App.xcworkspace'):
+                with self.subTest(path):
+                    self.assertEqual(flb.kind_of(self.dir / path), ('javascript', self.dir / name))
+        for text in ('{"dependencies": {"left-pad": "1"}}', '{"dependencies": []}', '[]', '{'):      # any project can have one, for its tools
+            self.file('other/package.json', text)
+            self.file('other/App.xcodeproj/project.pbxproj')
+            self.assertEqual(flb.kind_of(self.dir / 'other'), ('xcodeproj', self.dir / 'other/App.xcodeproj'))
+
     def test_what_is_not_built_is_said(self):
-        for files, why in ((['One.xcodeproj/a', 'Two.xcodeproj/a'], 'several projects.*One.xcodeproj, Two.xcodeproj'), (['App.xcodeproj/a', 'Podfile'], 'CocoaPods'),
-                           (['package.json', 'ios/x.swift'], 'React Native'), (['pubspec.yaml'], 'Flutter.* on a Mac .*frostline up'), (['a.txt'], 'no Xcode project')):
+        for files, why in ((['One.xcodeproj/a', 'Two.xcodeproj/a'], 'several projects.*One.xcodeproj, Two.xcodeproj'), (['a.txt'], 'no Xcode project')):
             with self.subTest(why):
                 folder = self.dir / str(len(why))
                 for one in files:
                     self.file(folder / one)
                 with self.assertRaisesRegex(flb.Fail, why):
                     flb.kind_of(folder)
-        with self.assertRaisesRegex(flb.Fail, 'workspaces'):
-            flb.kind_of(self.dir / 'App.xcworkspace')
 
     def test_a_folder_above_the_project(self):
         self.file('repo/Tools/a.swift')
@@ -90,6 +115,68 @@ class New(Command):
         self.assertFalse(outside.exists())
 
 
+class FilesOfCommands(Command):
+    """A command can be a file in swb/commands: flb finds it there, and `import flb` gives it the flb that runs"""
+    def test_a_file_makes_a_command(self):
+        kit = self.kit()
+        (kit / 'bin/bkit').touch()
+        shutil.copy(ROOT / 'flb', kit / 'bin/flb')
+        self.file('kit/swb/commands/shout.py', '''import flb
+from listen import Fail
+
+class Loud(flb.Project):
+    def said(self):
+        return self.kind.upper()
+
+def shout(options):
+    if options.device == 'nobody':
+        raise Fail('nobody hears it')
+    print(Loud(options.path, options).said(), options.jobs, flb.KIT, flb.__name__)
+    return 5
+
+def add(commands):
+    flb.project_words(commands.add_parser('shout', help='say it loudly'), phone=True).set_defaults(call=shout)
+''')
+        self.file('App/a.swift')
+        def call(*words, code): return self.run_tool(sys.executable, kit / 'bin/flb', *words, code=code, cwd=self.dir, env={'FLB_CACHE': str(self.dir / 'cache'), 'BKIT_PREFIX': str(kit)})
+        self.assertEqual(call('shout', 'App', '--jobs', 3, code=5).stdout, 'SWIFT 3 %s __main__\n' % kit)
+        self.assertEqual(call('shout', 'App', '--device', 'nobody', code=1).stderr, 'flb: nobody hears it\n')
+        self.assertRegex(call('--help', code=0).stdout, r'new +make a folder[^\n]*\n +shout +say it loudly')
+        # the others are not read for it: with all of them each call of flb took twice as long to start
+        self.file('kit/swb/commands/other.py', 'raise SystemExit("other was read")')
+        self.assertEqual(call('shout', 'App', '--jobs', 3, code=5).stdout, 'SWIFT 3 %s __main__\n' % kit)
+        self.assertIn('no kit', call('--version', code=0).stdout)
+        for words in (('--help',), ('shuot',), ()):
+            self.assertIn('other was read', call(*words, code=1).stderr, 'all of them have to be named')
+
+    def test_who_reads_the_output_goes_away(self):
+        """`flb test | head`: no lines of Python's behind what was asked for. Another broken pipe is a fault and stays one"""
+        kit = self.kit()
+        (kit / 'bin/bkit').touch()
+        shutil.copy(ROOT / 'flb', kit / 'bin/flb')
+        for name, words in (('many', 'for n in range(100000): print("line", n)'), ('few', 'print("one"); time.sleep(0.3); print("two")'), ('other', 'raise BrokenPipeError("the phone")')):
+            self.file('kit/swb/commands/%s.py' % name, 'import time\ndef go(options):\n    %s\n    return 0\ndef add(commands): commands.add_parser("%s").set_defaults(call=go)\n' % (words, name))
+        for name, status, says in (('many', 141, ''), ('few', 141, ''), ('other', 1, 'BrokenPipeError: the phone')):
+            with self.subTest(name):
+                one = subprocess.Popen([sys.executable, kit / 'bin/flb', name], env={**os.environ, 'BKIT_PREFIX': str(kit)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                one.stdout.close() if name == 'few' else one.stdout.readline() and one.stdout.close()
+                said = one.stderr.read()
+                one.stderr.close()
+                self.assertEqual(one.wait(30), status, said)
+                self.assertRegex(said, says + r'\n?\Z' if says else r'\A\Z')
+
+    def test_a_command_has_the_name_of_its_file(self):
+        """flb reads only the file that has the name of the command"""
+        for file in sorted((ROOT / 'swb/commands').glob('*.py')):
+            made = unittest.mock.Mock()
+            importlib.import_module('commands.' + file.stem).add(made)
+            self.assertEqual([call.args for call in made.add_parser.call_args_list], [(file.stem,)])
+
+    def test_the_tests_and_the_commands_have_one_flb(self):
+        self.assertIs(load('flb'), flb)
+        self.assertIs(sys.modules['flb'], flb)
+
+
 class Building(Command):
     def test_a_package_says_which_sdk_it_was_built_with(self):
         with unittest.mock.patch.object(flb, 'sdk_version', lambda: '27.3'):
@@ -106,12 +193,6 @@ class Building(Command):
         self.stand_in(self.dir / 'kit/swift/usr/bin/swift', 'print(json.dumps({"products": [{"name": "a", "type": {"executable": None}}, {"name": "b", "type": {"executable": None}}], "targets": []}))')
         self.file('App/Package.swift')
         self.assertIn('should make one program, it makes 2; name one with --target', self.flb('build', 'App', code=1).stderr)
-
-    def test_what_to_do_next_stands_below_a_build_that_stopped(self):
-        self.file('App/App.xcodeproj/project.pbxproj')
-        for said, below in (('  tools/gen.sh: line 3: jq: command not found', r'A script of the build \(gen\.sh\) calls jq, which is not on the PATH of this machine\. Install it, then build again\n'), ('something else', '')):
-            self.stand_in(self.dir / 'kit/bin/bkit', 'print(%r); sys.exit(1)' % said)
-            self.assertRegex(self.flb('build', 'App', '--target', 'App', code=1).stderr, r'flb: the build failed\. All it said: \S+/build\.log\n%s$' % below)
 
     def project(self, files, **options):
         for name, text in files.items():
@@ -130,12 +211,6 @@ class Building(Command):
         self.assertEqual((info['CFBundleIdentifier'], info['MinimumOSVersion'], info['CFBundleExecutable'], info['DTSDKName']), ('my.app', '18.0', 'App', 'iphonesimulator27.3'))
         self.assertIn('UIApplicationSceneManifest', info)
 
-    def test_how_many_compilers_run(self):
-        """The engine has a name of its own for the number, and takes all processors where nobody says one"""
-        for jobs, wanted in ((0, None), (2, '2')):
-            env = flb.Project(self.file('App/a.swift').parent, Namespace(config=None, ios=None, target=None, jobs=jobs)).environment()
-            self.assertEqual((env.get('SchedulerLaneWidth'), env['BKIT_JOBS']), (wanted, wanted or str(min(8, len(os.sched_getaffinity(0))))))
-
     def test_an_older_ios_than_the_list_says(self):
         kit, flb.KIT = flb.KIT, self.kit()
         self.addCleanup(setattr, flb, 'KIT', kit)
@@ -148,7 +223,8 @@ class Building(Command):
         self.addCleanup(setattr, flb, 'KIT', kit)
         self.stand_in(flb.KIT / 'swift/usr/bin/swift', 'print(%r)' % json.dumps({'platforms': [{'platformName': 'ios', 'version': '27.0'}], 'products': [], 'targets': []}))
         one = self.project({'Package.swift': ''}, ios='26.5', target=None)
-        one.kind, one.jobs = 'package', 1
+        one.kind, one.base = 'package', dict(os.environ)
+        one.jobs = 1
         with self.assertRaisesRegex(flb.Fail, r'Write \.iOS\("26\.5"\) there'):
             one.package()
 
@@ -163,7 +239,8 @@ class Building(Command):
         self.file('App/A.swift'), self.file('App/Shared/b.txt', 'b'), self.file('beside.txt', 'x')
         (self.dir / 'App/Resources').mkdir()
         (self.dir / 'App/Resources/b.txt').symlink_to('../Shared/b.txt')
-        one = flb.Project(self.dir / 'App', Namespace(config='Debug', target=None, jobs=1))
+        one = flb.Project(self.dir / 'App', Namespace(config='Debug', target=None, jobs=1, ios=None))
+        self.assertEqual(one.environment()['FL_STORE'], str(flb.cache() / 'compiled'))
         one.work = self.dir / 'work'
         one.work.mkdir()
         app = one.bundle(self.file('program', 'x'), 'App', {})
@@ -202,7 +279,9 @@ class WhatABuildSays(unittest.TestCase):
 
     def test_plain_lines(self):
         self.assertEqual(self.heard('Compiling a.swift\n', '/a.swift:3:1: error: cannot find x in scope\n', '/a.swift:4:1: warning: unused\n', 'error: build failed\n',
-                                    "warning: '--build-system native' has been deprecated and will be removed\n"),
+                                    "warning: '--build-system native' has been deprecated and will be removed\n",
+                                    'warning: --multiroot-data-file is an *unsupported* option which can be removed at any time; do not rely on it\n',
+                                    'ld64.lld: warning: /kit/sdk/iphonesimulator27.3/libclang_rt.iossim.a(os_version_check.o) has version 27.3.0, which is newer than target minimum of 18.0.0\n'),
                          [(True, '/a.swift:3:1: error: cannot find x in scope'), (False, '/a.swift:4:1: warning: unused')])
 
     def test_events(self):
@@ -261,41 +340,21 @@ class WhatABuildSays(unittest.TestCase):
         self.assertEqual(self.failed('\x1b[36m\x1b[1m[Codegen]\x1b[0m Done.\x1b[0m\ncp: no\n'), ['error: Run it failed:\n  [Codegen] Done.\n  cp: no'])
         java = 'Exception in thread "main" java.net.UnknownHostException: services.example.org\n' + ''.join('\tat java.base/sun.nio.ch.Socket.<init>(Socket.java:%d)\n' % n for n in range(40))
         self.assertEqual(self.failed(java), ['error: Run it failed:\n  Exception in thread "main" java.net.UnknownHostException: services.example.org'])
+        self.assertEqual(self.failed('[!] No such pod\n' + ''.join("/kit/a.rb:%d:in `block (2 levels) in b'\n" % n for n in range(40))), ['error: Run it failed:\n  [!] No such pod'])
         gradle = '* What went wrong:\nCould not build it.\n> No route\n\n* Try:\n> Run with --scan\n\nBUILD FAILED in 5s\n'
         self.assertEqual(self.failed(gradle), ['error: Run it failed:\n  Could not build it.\n  > No route'])
+        script = "* Where:\nBuild file '/p/build.gradle.kts' line: 8\n\n* What went wrong:\nScript compilation error:\n\n  Line 8: baseNam = 1\n          ^ Unresolved reference 'baseNam'.\n\n1 error\n\n* Try:\n> Run\n"
+        wanted = ["error: Run it failed:\n  Build file '/p/build.gradle.kts' line: 8\n  Script compilation error:\n    Line 8: baseNam = 1\n            ^ Unresolved reference 'baseNam'.\n  1 error"]
+        self.assertEqual(self.failed(script), wanted)
+        guess = {'kind': 'error', 'message': 'Script compilation error:', 'locationContext': {'taskID': 9}}         # the engine's, of the one line with that word
+        self.assertEqual(self.heard({'kind': 'taskStarted', 'id': 9, 'executionDescription': 'Run it'}, guess, {'kind': 'taskOutput', 'taskID': 9, 'data': script}, {'kind': 'taskComplete', 'id': 9, 'result': 'failed'}), [(True, wanted[0])])
         self.assertEqual(self.failed('no ' + 'x' * 5000), ['error: Run it failed:\n  no %s ...' % ('x' * 597)])
-        node = self.failed("Error: Cannot find module 'yargs'\n" + 'more\n' * 20)[0].splitlines()
-        self.assertEqual(node[1:4], ["  Error: Cannot find module 'yargs'", '  ...', '  more'])
+        dart = self.failed("lib/a.dart:1:8: Error: Error when reading 'lib/b.dart': No such file\n" + 'more\n' * 20)[0].splitlines()
+        self.assertEqual(dart[1:4], ["  lib/a.dart:1:8: Error: Error when reading 'lib/b.dart': No such file", '  ...', '  more'])
         early = self.failed('x.y: error: no input\n' + 'more\n' * 20)[0].splitlines()
         self.assertEqual((early[1:4], len(early)), (['  x.y: error: no input', '  ...', '  more'], 18))
         many = self.failed('no\n', 'Compiling ' + ', '.join('File%d.swift' % n for n in range(300)))[0].splitlines()[0]
         self.assertTrue(many.endswith('.swift and others failed:') and len(many) < 200, many)
-
-    def test_what_the_linker_says(self):
-        """The engine has an event for it that only says that it failed; the reasons stand in what the step printed"""
-        event = {'kind': 'error', 'locationContext': {'taskID': 1}, 'message': 'Linker command failed with exit code 1 (use -v to see invocation)'}
-        said = 'ld64.lld: warning: old\n' + ''.join('ld64.lld: error: undefined symbol: _f%d\n>>> referenced by a.o\n' % n for n in range(7)) + 'clang: error: linker command failed with exit code 1\n' + 'x\n' * 20
-        (bad, text), = self.heard({'kind': 'taskStarted', 'id': 1, 'executionDescription': 'Link App'}, event, {'kind': 'taskOutput', 'taskID': 1, 'data': said}, {'kind': 'taskComplete', 'id': 1, 'result': 'failed'})
-        self.assertTrue(bad)
-        self.assertEqual(text.splitlines()[:3] + text.splitlines()[-2:],
-                         ['error: Link App failed:', '  ld64.lld: error: undefined symbol: _f0', '  >>> referenced by a.o', '  >>> referenced by a.o', '  ... and 2 more'])
-        self.assertEqual(len(text.splitlines()), 12)
-
-    def test_a_tool_that_the_engine_asks_for_its_version(self):
-        """It reads the version of Core ML's compiler out of the file, and without one it says something about that"""
-        said = b'\n'.join(one for one in (ROOT / 'swb/bin/not-yet').read_bytes().splitlines() if b'@(#)' in one)
-        self.assertRegex(said, rb'@\(#\)PROGRAM:\S+  PROJECT:\S+-\d+$')
-
-    def test_warnings_about_a_dsym_are_counted(self):
-        """There can be hundreds, one for each name that the linker took out. They stand in the log."""
-        lines = ["warning: Generate My App.app.dSYM for My App: (arm64)  could not find symbol '_f' in object file '/c/dd/My App.LinkFileList.merged.a(f.o)'",
-                 'warning: Generate My App.app.dSYM for My App: (arm64)  skipping debug map object with duplicate name and timestamp: 1970-01-01 00:00:00.0 /c/dd/a(f.o)',
-                 'warning: Generate My App.app.dSYM for My App: something else']
-        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as said:
-            flb.run([sys.executable, '-c', 'print(%r)' % '\n'.join(lines)], folder + '/log')
-            self.assertEqual(said.getvalue().splitlines(), [lines[2], 'flb: 2 warnings are about what a .dSYM leaves out: %s/log' % folder])
-            with open(folder + '/log') as log:
-                self.assertEqual(log.read().splitlines(), lines)
 
     def test_a_step_that_failed_without_a_word(self):
         records = ({'kind': 'taskStarted', 'id': 8, 'ruleInfo': 'ExecuteExternalTool /kit/ld.lld -version_details', 'executionDescription': 'Discovering version info'}, {'kind': 'taskComplete', 'id': 8, 'result': 'failed'},
@@ -338,9 +397,21 @@ print(json.dumps(answer))
         self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'started')
         self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'updated')
         self.assertEqual(self.did(), ['status', 'up', 'status', 'relaunch'])
-        added = ['--device', 'flb', 'app', 'add', '/a.app', '--name', 'a-1', '--no-warm', '--json']
-        self.assertEqual(self.said(self.phone)[1:3], [added, ['--device', 'flb', 'up', 'a-1', '--dev', '--minutes', '60', '--json']])
-        self.assertEqual(self.said(self.phone)[4:], [added, ['--device', 'flb', 'relaunch', '--app', 'a-1', '--until', 'ready', '--json']])
+        self.assertEqual(self.said(self.phone)[1], ['--device', 'flb', 'app', 'add', '/a.app', '--name', 'a-1', '--no-warm', '--json'])
+        self.assertEqual(self.said(self.phone)[2], ['--device', 'flb', 'up', 'a-1', '--dev', '--minutes', '60', '--json'])
+        self.assertEqual(self.said(self.phone)[4:], [self.said(self.phone)[1], ['--device', 'flb', 'relaunch', '--app', 'a-1', '--until', 'ready', '--json']])
+
+    def test_the_phone_of_an_app_that_ended_at_its_start(self):
+        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'launch-failed'}))
+        with self.assertRaisesRegex(flb.Fail, 'it did not start'):
+            flb.show('/a.app', 'a-1', 'flb')
+        self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'updated')      # the person has mended the app
+
+    def test_a_phone_that_somebody_else_started_in_the_same_moment(self):
+        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'device-busy'}))
+        for said in ('it did not start', 'flb did not start it'):
+            with self.assertRaisesRegex(flb.Fail, said):
+                flb.show('/a.app', 'a-1', 'flb')
 
     def test_a_phone_of_somebody_else_is_left_alone(self):
         self.file('state.json', json.dumps({'state': 'ready', 'session': 'theirs'}))
@@ -359,16 +430,36 @@ print(json.dumps(answer))
     def test_two_projects_whose_apps_have_one_file_name(self):
         for one in ('one/App', 'two/.App'):                                 # an entry may not begin with a dot
             self.file(one + '.xcodeproj/x')
-        with unittest.mock.patch.object(flb.Project, 'build', lambda project: '/%s/App.app' % project.root.parent.name), unittest.mock.patch.object(flb, 'BKIT', ROOT / 'flb'), \
+        with unittest.mock.patch.object(flb.Project, 'build', lambda project: Path('/%s/Runner.app' % project.root.parent.name)), unittest.mock.patch.object(flb, 'BKIT', Path(__file__)), \
              unittest.mock.patch.object(flb, 'readable'), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             for folder, target in (('one', None), ('two', None), ('one', 'Other App')):
                 self.file('state.json', '{"state": "stopped"}')
-                flb.command_run(Namespace(path=str(self.dir / folder), config=None, ios=None, target=target, jobs=0, device='flb'))
+                flb.command_run(Namespace(path=str(self.dir / folder), config='Debug', target=target, jobs=None, ios=None, device='flb', metro=8081))
         added = [words[4:7] for words in self.said(self.phone) if words[2] == 'app']
-        self.assertEqual([words[0] for words in added], ['/one/App.app', '/two/App.app', '/one/App.app'])
+        self.assertEqual([words[0] for words in added], ['/one/Runner.app', '/two/Runner.app', '/one/Runner.app'])
         self.assertEqual([words[2] for words in added if not re.fullmatch(r'[A-Za-z0-9][\w.-]*', words[2], re.ASCII)], [])
         self.assertEqual(len({words[2] for words in added}), 3)
         self.assertEqual([words[3] for words in self.said(self.phone) if words[2] == 'up'], [words[2] for words in added])
+
+    def test_an_app_with_its_javascript_inside_asks_for_no_metro(self):
+        self.file('App/package.json', '{"dependencies": {"react-native": "1"}}')
+        self.file('App/ios/App.xcodeproj/x')
+        with unittest.mock.patch.object(flb, 'build', lambda options: (flb.Project(options.path, options), Path('/App.app'), 1.0)), \
+             unittest.mock.patch.object(flb, 'metro') as metro, unittest.mock.patch.object(flb, 'show_with_metro', return_value='started') as with_metro, \
+             contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            for config, asked in (('Release', 0), ('Debug', 1)):
+                self.file('state.json', '{"state": "stopped"}')
+                flb.command_run(Namespace(path=str(self.dir / 'App'), config=config, target=None, jobs=None, ios=None, hot=False, device='flb', metro=8081))
+                self.assertEqual((metro.call_count, with_metro.call_count), (asked, asked))
+        self.assertEqual([words[4] for words in self.said(self.phone) if words[2] == 'app'], ['/App.app'])
+
+    def test_a_run_ends_with_the_ways_to_look_at_the_app(self):
+        self.file('App/x.swift')
+        with unittest.mock.patch.object(flb, 'build', lambda options: (flb.Project(options.path, options), Path('/App.app'), 1.0)), unittest.mock.patch.object(flb, 'show', return_value='started'), \
+             contextlib.redirect_stderr(io.StringIO()) as said, contextlib.redirect_stdout(io.StringIO()) as out:
+            flb.command_run(Namespace(path=str(self.dir / 'App'), config='Debug', target=None, jobs=None, ios=None, device='demo', metro=8081))
+        self.assertIn('see and use it in a browser: frostline --device demo view\n', said.getvalue())
+        self.assertEqual(out.getvalue(), '/App.app\n')
 
     def test_an_app_that_frostline_does_not_take(self):
         self.stand_in(self.phone, "print(json.dumps({'ok': sys.argv[3] != 'app', 'message': 'no room', 'next': 'make some'}))")
@@ -379,20 +470,8 @@ print(json.dumps(answer))
         why = "*** Terminating app due to uncaught exception 'Key', reason: 'the key is not set'"
         self.stand_in(self.phone, 'print(json.dumps({"ok": True, "state": "stopped"} if {"status", "app"} & set(sys.argv) else {"ok": True, "lines": [%r]} if "logs" in sys.argv else {"ok": False, "message": "app exited"}))' % why)
         with self.assertRaises(flb.Fail) as told:
-            flb.show('/a.app', 'a-1', 'flb')
+            flb.show('/a.app', 'a', 'flb')
         self.assertEqual(str(told.exception), 'the phone did not start: app exited\nThe app said: ' + why)
-
-    def test_the_phone_of_an_app_that_ended_at_its_start(self):
-        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'launch-failed'}))
-        with self.assertRaisesRegex(flb.Fail, 'it did not start'):
-            flb.show('/a.app', 'a-1', 'flb')
-        self.assertEqual(flb.show('/a.app', 'a-1', 'flb'), 'updated')      # the person has mended the app
-
-    def test_a_phone_that_somebody_else_started_in_the_same_moment(self):
-        self.file('state.json', json.dumps({'state': 'stopped', 'fails': 'device-busy'}))
-        for said in ('it did not start', 'flb did not start it'):
-            with self.assertRaisesRegex(flb.Fail, said):
-                flb.show('/a.app', 'a-1', 'flb')
 
     def test_no_frostline(self):
         with unittest.mock.patch.dict('os.environ', {'FROSTLINE': str(self.dir / 'nobody')}), self.assertRaisesRegex(flb.Fail, 'not installed'):
@@ -421,6 +500,33 @@ class Where(Case):
         with contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertFalse(flb.readable(self.dir / 'a.app'))
         self.assertIn('is closed to other accounts', said.getvalue())
+
+
+
+class OtherPeoplesWarnings(Case):
+    def test_they_are_counted(self):
+        lines = ['/p/App/ios/Pods/One/a.m:1:2: warning: one', '/p/App/node_modules/x/b.mm:3:4: warning: two', '/c/dd/Build/Products/Debug-iphonesimulator/XCFrameworkIntermediates/R/c.h:5:6: warning: three',
+                 "warning: Run script build phase '[CP-User] [Hermes] Replace Hermes' will be run",
+                 "warning: Run custom shell script '[Expo] Configure project': The @ExpoModule class 'CoreModule' is internal",
+                 '/c/dd/Build/Products/Release-iphonesimulator/main.jsbundle:9:1: warning: the variable "Blob" was not declared', '/c/dd/Build/Products/Debug-iphonesimulator/Expo/Expo.swiftmodule/arm64-apple-ios-simulator.swiftmodule:1:1: warning: a type moved', '/p/App/ios/App/d.m:7:8: warning: ours', '/p/App/ios/Pods/One/a.m:1:2: error: four',
+                 "warning: Generate My App.app.dSYM for My App: (arm64)  could not find symbol '_f' in object file '/c/dd/My App.LinkFileList.merged.a(f.o)'",
+                 'warning: Generate My App.app.dSYM for My App: (arm64)  skipping debug map object with duplicate name and timestamp: 1970-01-01 00:00:00.0 /c/dd/a(f.o)', 'warning: Generate My App.app.dSYM for My App: something else']
+        command = self.stand_in(self.dir / 'tool', 'print(%r)' % '\n'.join(lines))
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            flb.run([command], self.dir / 'log')
+        self.assertEqual(said.getvalue().splitlines(), [lines[7], lines[8], lines[11], 'flb: 7 warnings are about code of pods and packages: %s' % (self.dir / 'log'),
+                                                         'flb: 2 warnings are about what a .dSYM leaves out: %s' % (self.dir / 'log')])
+        self.assertEqual((self.dir / 'log').read_text().splitlines(), lines)
+
+
+class WithoutAnError(Case):
+    def test_the_last_words_and_no_trace(self):
+        """as `pod install` ends when a Podfile stops with a message of its own"""
+        text, said = '[!] An error in a hook.\n\nThe engine must exist\n\n' + ''.join("/kit/a.rb:%d:in `block (2 levels) in b'\n" % n for n in range(40)), io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(flb.Fail):
+            flb.run([self.stand_in(self.dir / 'tool', 'print(%r); sys.exit(1)' % text)], self.dir / 'log')
+        self.assertEqual(said.getvalue().split(), text.partition('/kit')[0].split())
 
 
 if __name__ == '__main__':

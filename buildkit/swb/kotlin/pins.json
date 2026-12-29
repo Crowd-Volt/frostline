@@ -1,0 +1,67 @@
+{
+ "about": [
+  "What native.py fetches, each file with its sha256.",
+  "arm64: the unofficial Kotlin/Native for arm64 Linux of voize, with its LLVM and libffi. The files of a release on GitHub can be replaced; the sums here say which ones were read.",
+  "kotlin: the distribution for Linux on x86_64 of each version that was published since 2.1.0, from Maven Central. pin_version.py adds one.",
+  "mac: the distribution for the Mac of the versions that link here. Only the iOS part of the runtime is taken out of it.",
+  "arm64.fitted: a version of JetBrains' own compiler that links over the native libraries of the arm64 build. For 2.5.0 the LLVM is the same (21), and so are the 402 functions of the",
+  "clang library and those of the LLVM library but one, which 2.5.0 no longer has. The four behind it have a number less there: renamed says which old name each of them had. The flag",
+  "is the compiler's own; with it the compiler runs one step itself that the LLVM library of 2.5.0 would run."
+ ],
+ "arm64": {
+  "version": "2.4.21",
+  "url": "https://github.com/voize-gmbh/kotlin/releases/download/v2.4.21-linux-arm64/",
+  "deps": [
+   "llvm-21-aarch64-linux-essentials-1",
+   "libffi-3.4.6-1-linux-aarch64"
+  ],
+  "fitted": {
+   "2.5.0": {
+    "prefix": "Java_llvm_llvm_kniBridge",
+    "renamed": {
+     "1172": "1173",
+     "1173": "1174",
+     "1174": "1175",
+     "1175": "1176"
+    },
+    "flags": [
+     "-Xbinary=runLLVMPassesInCompiler=true"
+    ]
+   }
+  },
+  "sha256": {
+   "kotlin-native-prebuilt-linux-aarch64-2.4.21.tar.gz": "e7dfc692c1e0b1d0ad9ada67031a67b0544974ba77220445c21efc7949281ea3",
+   "llvm-21-aarch64-linux-essentials-1.tar.gz": "35e9a2566bf7cb44de427669d010117e98148ca5ea1a4ffef291218581d376a9",
+   "libffi-3.4.6-1-linux-aarch64.tar.gz": "ad212a7541b98ed2a4ebb3b510f4cdebf2919b8b0cc9dd5a321558a5f4282b13"
+  }
+ },
+ "mac": {
+  "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-native-prebuilt/{0}/kotlin-native-prebuilt-{0}-macos-aarch64.tar.gz",
+  "sha256": {
+   "2.4.21": "bf4edb526d91e17d0862102f69250525d788e79011f86c2c64362749adf260ae",
+   "2.5.0": "70c5e9fd067b3f687ab9f176842b353972cbd675945cf2ed4a1f298c21112d19"
+  }
+ },
+ "kotlin": {
+  "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-native-prebuilt/{0}/kotlin-native-prebuilt-{0}-linux-x86_64.tar.gz",
+  "sha256": {
+   "2.1.0": "c322a7e30b7764bf470233174ef7432e98aa6609eb527bc6c0a9b64a81b43484",
+   "2.1.10": "c2c5f0d7cecfe7f674bfb80f37866241bfe3258defe75d66ad99b5493af50a36",
+   "2.1.20": "29810ab881564340b60134bdd1cd8a330a64aa1c85f4ebc51346e0f1b9c18277",
+   "2.1.21": "297c423099a1187946cffa3a85306a019f43ec7f5cbaa74facd6d51b160765e1",
+   "2.2.0": "070b7636410f3191c77c97ffd3a0749d0cddec7af5878778b034c7d988b0a8db",
+   "2.2.10": "ed772af1648ead06dace5ab0f165452a8e3955381c26c393d4bea76a71108a81",
+   "2.2.20": "5e2c25c7783f2a7f89aafeb3ccfb0fb5a671e0e32d283c3ab335dc5e29f19e32",
+   "2.2.21": "c7e5be45bd676d77088c06664b1a8a0cd5ac2b7290e84b7cca21e556f0adae1e",
+   "2.3.0": "1f87fab1c49fa717fbccb7934691f6be190dcdae62e3261f94e9c943bde777b5",
+   "2.3.10": "3ad62930227e407f1470d475b2e4b7fcd570a3d322946ac44174e73b6a70f1fa",
+   "2.3.20": "a67e990826700ffccd0af0f88ab5f7099e3e608fade997cbacc8352da39934bc",
+   "2.3.21": "5c1b6b95d181ce8982e13c0b74b56d80032f008da8b7e8742ab7676e480d60e3",
+   "2.4.0": "1fdad03264fc398d24df961bf6563e35b82706bb67cf3ba926eb7b768ce7d536",
+   "2.4.10": "c9e356e8518144f275f1514cfe38b07db949f93e47e054832b8974fff1fd33e0",
+   "2.4.20": "32d33c15c4da668a8d47a0ce2aea95be2c2cf8f5d1d65f6f4ed3697e4686dc7f",
+   "2.4.21": "4935d8c8da90a2d2a8ff51da7d2c264c0d6026e1d35a8f169e218d9209965678",
+   "2.5.0": "1f45603592211f0bd5c23d31f9846625de4bc16a68c7c50011e2e1a82782c253"
+  }
+ }
+}
