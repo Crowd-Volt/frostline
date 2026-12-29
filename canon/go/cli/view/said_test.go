@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+// Whoever hands a link over says who can open it: this machine alone, or the tailnet.
+func TestTheAnswerSaysWhoCanOpenTheLink(t *testing.T) {
+	for _, tc := range []struct{ listen, user, reach, want string }{
+		{"127.0.0.1:41733", "dev", ReachHere, "on this machine only; "},
+		{"127.0.0.1:41733", "dev", ReachHere, "ssh -N -L 41733:127.0.0.1:41733 dev@BOX"},
+		{"127.0.0.1:41733", "", ReachHere, " you@BOX"},
+		{"100.64.0.1:41733", "dev", ReachTailnet, "any device of your tailnet"},
+	} {
+		reach, words := opens(tc.listen, tc.user)
+		if reach != tc.reach || !strings.Contains(words, tc.want) || (reach == ReachTailnet) == strings.Contains(words, "ssh") {
+			t.Errorf("%s: %s, %q", tc.listen, reach, words)
+		}
+	}
+}
+
 // A browser on a person's own machine cannot open the box's loopback address: the line that carries the port there comes with
 // the link.
 func TestTheLinkSaysHowToOpenIt(t *testing.T) {

@@ -65,6 +65,16 @@ d.expect({visible: code.value.label, gone: "Phone number", timeout: 15});
 
 Teammate and laptop setup: `frostline help team`.
 
+## Hand it over
+
+Built or started something the person will want to see? Leave its device up (one started with `--device NAME` outlives your session) and end with its link. In your shell on the box:
+
+```sh
+frostline --device NAME view --keep --json
+```
+
+It starts the page only when none runs, and changes nothing of one that does. Your last words: `url` whole, and who can open it, as `opens` says. If there is a `wider`, that command makes a link for their phone; the choice is theirs. The link drives every device of the account: give it to your person alone, never into a file, a commit or a pull request. Refused, or no shell on the box: tell them to run `frostline view` there.
+
 ## State, network, React Native
 
 Stop the app before `frostline state save NAME --app APP` or `state restore NAME` (`d.state.save`, `d.state.restore`); restore before launch to skip login. `d.fork()` (`frostline --device A fork B`) starts B with A's app data of now. Photos, contacts and files go in with `frostline state push` (`frostline help media`).

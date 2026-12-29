@@ -1264,15 +1264,17 @@ Starts this account's browser view, if it is not running, and prints its link. T
 every device of this account, drawn live, with the calls an agent makes on it. Take over a device
 to drive it with the mouse and keyboard, and give it back with a note for the agent. The server is
 the kit's live.py, run as your systemd user unit frostline-view. It listens on loopback, on a port
-of this account's own, and keeps it until --stop.
+of this account's own, and keeps it until --stop. With --device NAME the link opens on that
+device.
 
 Usage
   frostline view [--drawn] [--listen ADDR:PORT] [--no-scene] [--new-token] [--json]
+  frostline view --keep [--json]
   frostline view --stop
 
 Examples
   frostline view
-  frostline view --json
+  frostline --device demo view --keep --json
   frostline view --stop
 
 Flags
@@ -1281,12 +1283,19 @@ Flags
                       pictures show wherever the drawing does not know, and when the browser
                       cannot draw. A preview: off unless asked for, and a frostline view without
                       it goes back to pictures
+  --keep              the link of the page as it runs now, whatever it was started with; a page is
+                      started only when none runs. For whoever hands the link to somebody, such as
+                      an agent when its work is done
   --listen ADDR:PORT  listen here instead: loopback or the tailnet (100.64.0.0/10) only, since the
-                      page is plain HTTP (a LAN address is refused); PORT 0 takes any free one
+                      page is plain HTTP (a LAN address is refused); PORT 0 takes any free one.
+                      The page stays there until --stop or another --listen
   --no-scene          pictures only: the server cannot be asked for a drawn view either
   --new-token         make a new token; every open page and every link given out ends
   --stop              stop the server
-  --json              print {url, listen, scene}, and drawn: true with --drawn
+  --json              print {url, listen, scene, reach, opens}, and drawn: true with --drawn.
+                      reach is this-machine or tailnet, and opens says in words who can open the
+                      link; wider is the command that makes it open in your tailnet, when this
+                      machine is in one
 
 The link
   The link holds your token, after #, so the browser never sends it in a request line. Anyone with

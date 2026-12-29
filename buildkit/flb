@@ -593,6 +593,7 @@ def command_run(options):
     how = show_with_metro(app, name, options.device, options.metro, project.root) if served else show(app, name, options.device)
     say('built in %.1f s, %s on the phone %s in %.1f s' % (seconds, how, options.device, time.monotonic() - began))
     say('look: frostline --device %s look --out screen.png    end it: frostline --device %s down' % (options.device, options.device))
+    say('see and use it in a browser: frostline --device %s view' % options.device)
     print(app)
 
 
