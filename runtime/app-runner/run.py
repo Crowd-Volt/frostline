@@ -1870,6 +1870,32 @@ def standby_lsd_kept(args, record, app, source_root):
     return lsd_store_files(cache[0]) if cache and (cache[0] / 'complete.json').is_file() else []
 
 
+LSD_UNWRITTEN, LSD_DISTRUSTED = 'com.apple.LaunchServices.dirty', 'com.apple.LaunchServices.error'
+
+
+def lsd_store_again(args, record, app, source_root, prefix, helper):
+    """before a later generation, when nothing of the one before runs: 'app' or 'system' when lsd starts from the kept store that has APP
+    registered, or from the system's (the generation's HELPER registers APP then); None when it starts from its own folder. And whether a change
+    was lost: lsd lays a mark at its first change and writes its store 1 s after the last one, to a new file that it renames, then takes the mark
+    away. When it ends in between, the next lsd throws the whole store away and builds it anew, for 12 to 20 s in which the app waits for its
+    registration (MEASURED: `up` came back 0.5 s after the registration, a relaunch at once took 14 s). The kept store holds all that a new
+    `up` starts with, so it takes that one's place and the mark goes, in this order: cut short, lsd builds anew. A store that lsd
+    distrusts (it ended while it opened it) is left to lsd."""
+    groot, lsdb = guest_root(prefix), Path(prefix) / 'shared-resources/var/db/lsd'
+    lost = guest_lstat(groot, lsdb / LSD_UNWRITTEN) is not None
+    if guest_lstat(groot, lsdb / LSD_DISTRUSTED) is not None or not (lost or helper):
+        return None, lost
+    kept, used = standby_lsd_kept(args, record, app, source_root), 'app'
+    if not kept and lost and helper and args.lsd_system_store and (key := (record.get('lsd_system_store') or {}).get('key')):
+        cdir, used = Path(args.lsd_system_store) / key, 'system'
+        kept = lsd_store_files(cdir) if (cdir / 'complete.json').is_file() else []
+    if not kept:
+        return None, lost
+    lsd_store_stage(groot, lsdb, kept, user=not args.guest_root)
+    guest_unlink(groot, lsdb / LSD_UNWRITTEN)
+    return used, lost
+
+
 def standby_lsd_keep(args, record, app, source_root, prefix):
     """a claim registers APP because no store was kept for it: keep this one, as a plain up of APP does (lsd_app_store_keep). Until then only a
     start without a warm phone kept one, and every claim of a new build registered it again (MEASURED: 0.75 s each time)."""
@@ -1879,6 +1905,9 @@ def standby_lsd_keep(args, record, app, source_root, prefix):
     threading.Thread(target=lsd_app_store_keep, daemon=True,
                      args=(Path(prefix), Path(prefix) / 'shared-resources/var/db/lsd', *cache, str(Path(app).resolve()))).start()
     return True
+
+
+LSD_STAGED = {}   # lsd's folder -> its store files as the runner last put them there: nothing that lsd has written (lsd_app_store_keep)
 
 
 def lsd_store_stage(anchor, lsdb, kept, stage='', user=False):
@@ -1907,6 +1936,8 @@ def lsd_store_stage(anchor, lsdb, kept, stage='', user=False):
                     os.unlink(tmp, dir_fd=d)
                 raise
         pairs.append((staged, Path(lsdb) / live))
+    if not stage:
+        LSD_STAGED[str(lsdb)] = lsd_guest_store(anchor, lsdb)
     return pairs
 
 
@@ -2521,14 +2552,17 @@ def lsd_system_store_keep(prefix, lsdb, record, t0, bound_s, stop, user=False):
 def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900, user=False):
     """keep lsd's store once this launch's own registration finished (failed=0) and lsd has written it (changed since the
     launch began, then unchanged for 1.5 s). The first generation's ready file is frames/ (frames.g1/ after a relaunch).
-    D355: lsd of a device at 501 (USER) writes its user names, and only those are in the folder (lsd_store_stage)."""
+    D355: lsd of a device at 501 (USER) writes its user names, and only those are in the folder (lsd_store_stage).
+    When a relaunch put a kept store back (lsd_store_again), that generation's own registration counts, and what lsd wrote after it."""
     groot, main = guest_root(prefix), 'com.apple.LaunchServices-' if user else 'System-'
     start, last, stable, ready = lsd_guest_store(groot, lsdb), None, 0, None
-    t_end = time.monotonic() + deadline_s
+    t_end, staged, folders = time.monotonic() + deadline_s, LSD_STAGED.get(str(lsdb)), ('frames', 'frames.g1')
     while time.monotonic() < t_end:
         time.sleep(0.5)
+        if LSD_STAGED.get(str(lsdb)) is not staged:
+            staged, ready, folders = LSD_STAGED[str(lsdb)], None, ('frames',)
         if ready is None:
-            for frames in ('frames', 'frames.g1'):
+            for frames in folders:
                 with contextlib.suppress(OSError):
                     ready = guest_read(groot, Path(prefix) / frames / 'lsregister.ready', 4096).strip()
                     break
@@ -2537,7 +2571,9 @@ def lsd_app_store_keep(prefix, lsdb, adir, akey, app, deadline_s=900, user=False
             if ready != b'failed=0':
                 return
         cur = lsd_guest_store(groot, lsdb)
-        if not cur or cur == start or not any(n.startswith(main) for n, _, _ in cur):
+        if (not cur or cur in (start, staged) or not any(n.startswith(main) for n, _, _ in cur)
+                or guest_lstat(groot, Path(lsdb) / LSD_UNWRITTEN) is not None):   # a change is to come
+            last, stable = None, 0
             continue
         stable = stable + 1 if cur == last else 0
         last = cur
@@ -9446,12 +9482,18 @@ def _generations(S):
           guest_write(groot, frames_dir / 'appearance', guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'appearance', 1 << 16))
       net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
-      if device is None and not survivors and 'LINUX_DISPLAY_WAIT_READY' in env and (kept := standby_lsd_kept(args, record, app, SRC)):
-          with contextlib.suppress(OSError):   # its registration was kept since the launch: on from that store, no helper, no wait (C58)
-              lsd_store_stage(groot, Path(prefix) / 'shared-resources/var/db/lsd', kept, user=not args.guest_root)
+      if device is None and not survivors:
+          helper, used, lost = 'LINUX_DISPLAY_WAIT_READY' in env, None, False
+          with contextlib.suppress(OSError):
+              used, lost = lsd_store_again(args, record, app, SRC, prefix, helper)
+          if used == 'app' and helper:   # its registration was kept since the launch: on from that store, no helper, no wait (C58)
               env['LINUX_DISPLAY_DAEMONS'] = ':'.join(e for e in env['LINUX_DISPLAY_DAEMONS'].split(':') if '|lsregister|' not in e)
               del env['LINUX_DISPLAY_WAIT_READY']
               record.setdefault('lsd_app_store', {})['used_from_generation'] = generation + 1
+          if lost:
+              record['launch']['generations'][-1]['lsd_unwritten'] = used or 'none kept'
+              with contextlib.suppress(OSError), guest_log(run, run / 'stderr.log') as f:
+                  f.write(('frostline-lsd-store unwritten generation=%d next=%s\n' % (generation, used or 'built-anew')).encode())
       if device is not None:   # lab 2 C55: which app the next generation runs, and what this one registered
           try:   # L4-0140: only a finished registration counts (failed=0), under the key the generation started with
               if guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'lsregister.ready', 4096).strip() == b'failed=0':

@@ -11,6 +11,7 @@ import importlib.util
 import os
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -123,6 +124,61 @@ class UserStore(unittest.TestCase):
     def test_an_app_store_is_kept_from_the_names_that_the_devices_lsd_writes(self) -> None:
         self.assertEqual(self.keep_app([*USER], user=False), [])   # at uid 0 lsd has not written its store yet
         self.assertEqual(self.keep_app([*USER], user=True), sorted(USER))
+
+    def kept_after(self, *steps: Callable[[], object]) -> list[bytes | None]:
+        """what is kept of the app's main store file after each of STEPS, each followed by six looks of the keeper"""
+        frames, adir, seen, looks = self.prefix / "frames", self.kept_dir.parent / "cache/app", [], iter(range(6 * len(steps)))
+        frames.mkdir()
+
+        def sleep(_seconds: float) -> None:
+            n = next(looks, None)
+            if n is None:
+                raise TimeoutError
+            if n % 6 == 0:
+                if n:
+                    seen.append(self.read(adir))
+                steps[n // 6]()
+
+        with mock.patch.object(runner.time, "sleep", sleep), self.assertRaises(TimeoutError):
+            runner.lsd_app_store_keep(self.prefix, self.lsdb, adir, "a", "/x/A.app", user=True)
+            sleep(0)  # it has kept one and ended: the steps that are left change nothing
+            raise TimeoutError
+        return [*seen, self.read(adir)]
+
+    def read(self, adir: Path) -> bytes | None:
+        return (adir / USER[0]).read_bytes() if (adir / USER[0]).exists() else None
+
+    def lsd_writes(self, what: bytes) -> None:
+        (self.lsdb / USER[0]).write_bytes(what)
+
+    def ready(self) -> None:
+        (self.prefix / "frames/lsregister.ready").write_bytes(b"failed=0")
+
+    def relaunched(self) -> None:
+        """what the runner does before the next generation when lsd had not written its last change"""
+        (self.prefix / "frames").rename(self.prefix / "frames.g1")
+        (self.prefix / "frames").mkdir()
+        self.stage(SYSTEM, user=True)
+
+    def test_a_store_that_the_runner_put_back_is_not_kept_as_the_apps(self) -> None:
+        # the next launch would start from it with no registration at all, and iOS would not know the app
+        self.stage(SYSTEM, user=True)
+        kept = self.kept_after(
+            self.ready,
+            self.relaunched,
+            lambda: self.lsd_writes(b"another change of a starting service"),
+            lambda: (self.ready(), self.lsd_writes(b"with the app")),
+        )
+        self.assertEqual(kept, [None, None, None, b"with the app"])
+
+    def test_nothing_is_kept_while_a_change_is_to_come(self) -> None:
+        mark = self.lsdb / runner.LSD_UNWRITTEN
+        self.stage(SYSTEM, user=True)
+        kept = self.kept_after(
+            lambda: (self.ready(), mark.touch(), self.lsd_writes(b"without the last change")),
+            lambda: (self.lsd_writes(b"whole"), mark.unlink()),
+        )
+        self.assertEqual(kept, [None, b"whole"])
 
     def test_system_names_of_the_user_names(self) -> None:
         self.assertEqual([runner.lsd_system_name(n) for n in USER], list(SYSTEM))
