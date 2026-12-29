@@ -402,7 +402,6 @@ func TestDrawnIsTheServersOwnOption(t *testing.T) {
 	}
 }
 
-// TestTheWordsAreRead: the options, and what is refused.
 // An agent that hands the link over at its end changes nothing of a page that somebody has open, and a page that was asked to
 // listen elsewhere stays there: the link on somebody's phone goes on leading to it.
 func TestThePageThatRunsIsKept(t *testing.T) {
@@ -451,6 +450,7 @@ func TestTheLinkOpensOnItsDeviceAndNamesAWiderOne(t *testing.T) {
 	}
 }
 
+// TestTheWordsAreRead: the options, and what is refused.
 func TestTheWordsAreRead(t *testing.T) {
 	for _, c := range []struct {
 		words   []string
