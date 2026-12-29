@@ -312,6 +312,26 @@ Until you ask, nothing is recorded; then the record stays in the app's memory, n
 background sessions and sockets of the app's own (Dart's HTTP in a Flutter app, gRPC) are neither seen nor faked, and `net calls`
 names those the app has.
 
+**Record a server's answers, and play them back later.** A test that asks a live server sees other data each day. Record the
+answers once and give the app those:
+
+```sh
+frostline net calls                              # from now on the app's calls are kept
+frostline relaunch                               # so that the calls of its start are among them; then walk the screens you need
+frostline net record cart.json                   # the answers so far, into a file; --url /api/ takes only those addresses
+frostline net replay cart.json --strict          # the app gets them again, now and after each relaunch
+frostline net clear                              # the app asks its real server again
+```
+
+- `net record` takes the calls that only read (`GET`, `HEAD`, `OPTIONS`) and that went well. `--include-mutations` and `--include-errors` add
+  the others. Of several answers from one address it keeps the last.
+- With `--strict` a call that is not in the file fails as if offline. Without it, that call goes to the real server.
+- `--match path` leaves out what stands behind the `?` when the app's calls are compared with the file.
+
+**Do not record while you are signed in with a real account.** Headers that hold a password, a token or a cookie are left out of the
+file. Its addresses, with all that stands behind the `?`, and the answers themselves are in it as they came: names, orders, and a token
+that a server sends in its answer. Use a test account, and read the file before you commit it.
+
 **Check the network from inside the device.** It reaches public hosts that the app has already contacted.
 
 ```sh
