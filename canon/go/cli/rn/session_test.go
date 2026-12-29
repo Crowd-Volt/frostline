@@ -276,11 +276,12 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	dir := t.TempDir() // before the next line: cleanups run last first, and a session that still ends writes in here
 	t.Cleanup(func() { endWhatItStarted(t, state) })
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", state)
 	t.Setenv("GORACE", "atexit_sleep_ms=0") // under the race detector every call of the fake front would end a second later
-	dir, builds := t.TempDir(), &atomic.Pointer[func(*http.Request)]{}
+	builds := &atomic.Pointer[func(*http.Request)]{}
 	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
 			if project, rerr := os.ReadFile(filepath.Join(dir, "metro-root")); rerr == nil { //nolint:gosec // the test's own file
