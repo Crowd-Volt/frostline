@@ -15,7 +15,7 @@ func (app *frontend) printResult(jsonMode bool, result any, human string) int {
 	var err error
 	if jsonMode {
 		enc := json.NewEncoder(app.stdout)
-		enc.SetEscapeHTML(false) // a link is copied out of the answer as it stands: \u0026 for its & leads nowhere
+		enc.SetEscapeHTML(false) // a link's & stays &
 		err = enc.Encode(result)
 	} else {
 		_, err = fmt.Fprintln(app.stdout, human)

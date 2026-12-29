@@ -51,6 +51,13 @@ class AlphaDocCheck(unittest.TestCase):
         for words in (['start'], ['_rn-push', 'MyApp'], ['push', 'MyApp', '--stage-only'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
             self.assertIsNotNone(DC._rn(words), words)
 
+    def test_view_is_known_with_the_options_of_the_go_verb(self) -> None:
+        checker = DC.CLI()
+        for words in ([], ['--keep', '--json'], ['--drawn', '--listen', '127.0.0.1:0'], ['--stop'], ['--help']):
+            self.assertIsNone(checker.check(['view', *words]), words)
+        for words in (['--kept'], ['--listen']):
+            self.assertIsNotNone(checker.check(['view', *words]), words)
+
     def test_connect_words_and_the_removed_serve_invite(self) -> None:
         good = [['you@BOX'], ['you@BOX', '-p', '2222', '-J', 'jump', '-i', '~/.ssh/id'], []]
         self.assertEqual([DC._connect(words) for words in good], [None] * len(good))

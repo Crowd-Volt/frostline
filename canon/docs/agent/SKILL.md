@@ -67,13 +67,7 @@ Teammate and laptop setup: `frostline help team`.
 
 ## Hand it over
 
-Built or started something the person will want to see? Leave its device up (one started with `--device NAME` outlives your session) and end with its link. In your shell on the box:
-
-```sh
-frostline --device NAME view --keep --json
-```
-
-It starts the page only when none runs, and changes nothing of one that does. Your last words: `url` whole, and who can open it, as `opens` says. If there is a `wider`, that command makes a link for their phone; the choice is theirs. The link drives every device of the account: give it to your person alone, never into a file, a commit or a pull request. Refused, or no shell on the box: tell them to run `frostline view` there.
+Built something the person will want to see? Leave its device up and end with its link: `frostline --device NAME view --keep --json`. Say `url` whole, who `opens` it, and `wider`, the command for a link on their phone. It drives every device of the account: never in a file, commit or pull request. Refused, or no shell on the box: they run `frostline view`.
 
 ## State, network, React Native
 
