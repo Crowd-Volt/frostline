@@ -264,6 +264,50 @@ class SetupTakesTurns(unittest.TestCase):
             )
         self.assertEqual((out["ok"], out["apps"][0]["error"]), (False, "busy"))
 
+    def test_the_first_launch_of_another_iOS_ends_after_its_icons_are_kept(
+        self,
+    ) -> None:
+        """The first Settings of a person showed grey squares: only the shared-cache build waited for the icons, and
+        an iOS beside the default one has no such build"""
+        F.RUNS.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=F.RUNS) as run:
+            result = Path(run, "result.json")
+            result.write_text(json.dumps({"icons": {"done": False}}))
+            seen: list[object] = []
+
+            def drawn(seconds: float) -> None:
+                if seconds < 1:  # Python's own, while it waits for a program to end
+                    return
+                self.events.append("looked")
+                if self.events.count("looked") == 3:
+                    result.write_text(json.dumps({"icons": {"done": True}}))
+
+            def down(*_a: object) -> list[str]:
+                seen.append(json.loads(result.read_text())["icons"]["done"])
+                return ["true"]
+
+            asked = {"cache": "off"}
+            with (
+                mock.patch.object(
+                    F, "read_session", side_effect=[None, {"app_run": run}] * 3
+                ),
+                mock.patch.object(F, "down_own", down),
+                mock.patch.object(F.time, "sleep", drawn),
+            ):
+                self.prewarm(FakeLease(answer={}), runtime="ios-x", **asked)
+                self.assertEqual((seen, self.events.count("looked")), ([True], 3))
+                # the default iOS: its cache build waits for them, not this launch
+                result.write_text(json.dumps({"icons": {"done": False}}))
+                self.prewarm(FakeLease(answer={}), **asked)
+                self.assertEqual(
+                    (seen, self.events.count("looked")), ([True, False], 3)
+                )
+                # a launch without icons of its own waits for nothing
+                result.write_text(json.dumps({"icons": None}))
+                with mock.patch.object(F, "down_own", lambda *_a: ["true"]):
+                    self.prewarm(FakeLease(answer={}), runtime="ios-x", **asked)
+                self.assertEqual(self.events.count("looked"), 3)
+
     def test_the_launch_holds_the_box_turn_and_gives_it_back_before_the_build(
         self,
     ) -> None:

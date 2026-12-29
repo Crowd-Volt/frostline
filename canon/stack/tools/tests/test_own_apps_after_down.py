@@ -238,7 +238,7 @@ class TheWorker(_Machine):
         for name, value in {
             "_bg_launch": self.launch,
             "_bg_cpus": lambda: "6-7",
-            "SS": SimpleNamespace(read=self.sessions.get),
+            "SS": SimpleNamespace(read=self.sessions.get, runtime_of=F.SS.runtime_of),
             "_pool_memory": lambda _gb: (True, {}),
             "down_own": lambda _me, sid, _why: ["down", sid],
         }.items():
@@ -379,6 +379,33 @@ class TheWorker(_Machine):
                 self.now += 0.5
                 row = F._own_apps_make(["me"], {}) or {}
                 self.assertEqual((row["said"], self.launched), ("a phone started", []))
+
+    def test_a_phone_that_is_still_starting_calls_it_off(self) -> None:
+        """an `up` on another device that began while the `down` still ran: its t_up is before the end that the note names"""
+        for more, said in (
+            ({"supervisor_pid": 7}, "a phone started"),
+            ({}, "a phone started"),  # no supervisor yet
+            ({"state": "launching", "supervisor_pid": 7}, "a phone started"),
+            ({"state": "ready", "supervisor_pid": 7}, "its start kept none"),
+            ({"supervisor_pid": 8}, "its start kept none"),  # it died in its start
+            ({"t_up": 300.0}, "its start kept none"),  # it never got one
+            ({"standby": {"pool": {}}}, "its start kept none"),
+        ):
+            with (
+                self.subTest(more=more),
+                mock.patch.object(
+                    F, "supervisor_alive", lambda x: x.get("supervisor_pid") == 7
+                ),
+            ):
+                self.now = 1000.0
+                F._own_apps_write(dict(self.note(), due=True, tries={}))
+                self.sessions["d2"] = {
+                    "device": "d2",
+                    "state": "booting",
+                    "t_up": 998.9,
+                } | more
+                row = F._own_apps_make(["me"], {}) or {}
+                self.assertEqual(row["said"], said)
 
     def test_when_the_down_was_is_read_with_care(self) -> None:
         """a clock that went back since then does not hide a phone that starts now, and an older kit's note does not say it"""

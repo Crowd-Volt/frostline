@@ -54,6 +54,31 @@ class LeafAliasTests(unittest.TestCase):
         self.assertEqual(leaf_aliases.link(self.prefix, '')['state'], 'skipped')
         self.assertEqual(sorted(p.name for p in (self.prefix / 'usr/lib').iterdir()), ['libobjc-trampolines.dylib'])
 
+    def test_own_libraries_are_linked_where_dylds_root_is_not_the_view(self):
+        """A runtime with its own library cache (iOS 27.2) keeps DYLD_ROOT_PATH on its own root: /usr/lib/<name> is then looked for in the prefix."""
+        lib, own = self.view / 'usr/lib', ('libFrostlineIndiumMetal.dylib', 'libFrostlineTLS19.dylib')
+        for name in own:
+            (lib / name).write_bytes(b'ours')
+        (lib / 'libFrostline.txt').write_bytes(b'')
+        (self.prefix / 'usr/lib' / own[1]).write_bytes(b'prefix copy')
+        out = leaf_aliases.link_own(self.prefix, self.view, leaf_aliases.SYSTEM_ROOT + '/runtime')
+        self.assertEqual((out['state'], out['linked']), ('linked', [own[0]]))
+        self.assertEqual(os.readlink(self.prefix / 'usr/lib' / own[0]), leaf_aliases.SYSTEM_ROOT + str(lib / own[0]))
+        self.assertEqual((self.prefix / 'usr/lib' / own[1]).read_bytes(), b'prefix copy')
+        self.assertEqual(sorted(p.name for p in (self.prefix / 'usr/lib').iterdir()), sorted((*own, 'libobjc-trampolines.dylib')))   # no library of the runtime's
+
+    def test_own_libraries_are_not_linked_where_the_view_is_dylds_root(self):
+        (self.view / 'usr/lib/libFrostlineTLS19.dylib').write_bytes(b'ours')
+        self.assertEqual(leaf_aliases.link_own(self.prefix, self.view, self.root)['state'], 'skipped')
+        self.assertEqual([p.name for p in (self.prefix / 'usr/lib').iterdir()], ['libobjc-trampolines.dylib'])
+
+    def test_the_runner_links_them_before_it_names_one(self):
+        run = (Path(__file__).parent.parent / 'app-runner/run.py').read_text()
+        call = run.index("leaf_aliases.link_own(prefix, record['resource_view']['view_root'], env.get('DYLD_ROOT_PATH', ''))")
+        self.assertLess(run.index("env['DYLD_ROOT_PATH'] = '/Volumes/SystemRoot' + record['resource_view']['dyld_root']"), call)
+        for name in ('LINUX_CHILD_MAP_GUARD', 'LINUX_CHILD_TLS_GUARD', 'LINUX_DISPLAY_SECURITYD_INSERT', 'FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES'):
+            self.assertLess(call, run.index("env['%s'] = " % name), name)
+
 
 if __name__ == '__main__':
     unittest.main()

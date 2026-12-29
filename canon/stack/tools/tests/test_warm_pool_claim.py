@@ -54,8 +54,9 @@ class Gate(unittest.TestCase):
                 NS['_warm_pool_args'](args(standby=True, **kw))
         with self.assertRaises(Fail):   # lab 3 v197: --no-warm is for a launch
             NS['_warm_pool_args'](args(standby=True, no_warm=True))
-        with self.assertRaisesRegex(Fail, 'drop --runtime'):   # a standby boots the default runtime only
-            NS['_warm_pool_args'](args(standby=True, runtime='ios-99.0-99Z99-arm64'))
+        a = args(standby=True, runtime='ios-99.0-99Z99-arm64')   # a standby has the iOS it is asked for, and says so to no claim as an option
+        NS['_warm_pool_args'](a)
+        self.assertEqual((a.runtime, a.variant, a._standby_given), ('ios-99.0-99Z99-arm64', 'standby', []))
 
 
 class Refusal(unittest.TestCase):

@@ -736,5 +736,15 @@ class RelaunchFromTheKeptStoreTests(unittest.TestCase):
         self.assertNotIn("used_from_generation", self.record["lsd_app_store"])
 
 
+class KeptFromBefore(unittest.TestCase):
+    def test_a_database_without_ios_27s_own_apps_is_not_used_again(self) -> None:
+        """iOS 27's from before name none of iOS's own apps (resource_view.py ls_bundle_file); iOS 26's were right and keep their name."""
+        new = [runner.lsd_scan_epoch({"runtime_version": v}) for v in ("26.5", "27.2", "28.0")]
+        self.assertEqual(
+            [e == runner.LSD_SCAN_EPOCH for e in (*new, runner.lsd_scan_epoch({}))],
+            [True, False, False, True],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ rest: a record whose runner never got to remove it, and the bounds that keep the
 Run: python3 -m unittest canon/stack/tools/tests/test_gc_auto.py"""
 
 import fcntl
+import inspect
 import itertools
 import json
 import os
@@ -19,6 +20,7 @@ import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import IO
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -1297,6 +1299,45 @@ class Pass(Box):
                 self.assertEqual((out["ran"], out.get("skipped")), (not said, said))
                 self.assertAlmostEqual(ended, min(held_s, 5.0), delta=0.06)
                 self.assertEqual(worked_to, [] if said else [5.0])
+
+    def test_the_budget_is_counted_by_a_clock_that_nobody_sets(self) -> None:
+        """the machine's clock went back an hour while a call waited: it waited as long as the other pass took, not its five seconds"""
+        self.assertIs(
+            inspect.signature(GC.auto).parameters["clock"].default, time.monotonic
+        )
+
+    def test_what_is_pinned_while_a_call_waits_stays(self) -> None:
+        """the caller read the pins before the wait"""
+        pins = self.root / "gc-pins.json"
+        for text, names in (('{"pins": ["kept"]}', {"mine", "kept"}), ("{", None)):
+            (self.root / GC.AUTO_STAMP).unlink(missing_ok=True)
+            pins.unlink(missing_ok=True)
+            with (
+                self.subTest(text=text),
+                open(self.root / "gc-auto.lock", "w") as other,
+                mock.patch.object(GC, "trim_spills", return_value=[]) as trims,
+            ):
+                fcntl.flock(other, fcntl.LOCK_EX)
+
+                def sleep(_s: float, text: str = text, other: IO[str] = other) -> None:
+                    pins.write_text(text)
+                    fcntl.flock(other, fcntl.LOCK_UN)
+
+                with mock.patch.object(GC.time, "sleep", sleep):
+                    out = GC.auto(
+                        self.root,
+                        self.runs,
+                        self.lr,
+                        [],
+                        [],
+                        {"mine"},
+                        env={},
+                        now=self.now,
+                        join=True,
+                    )
+                self.assertEqual((out["ran"], "error" in out), (bool(names), not names))
+                if names:
+                    self.assertLessEqual(names, trims.call_args.args[1])
 
     def test_a_failure_inside_the_pass_is_reported_not_raised(self) -> None:
         with mock.patch.object(GC, "trim_spills", side_effect=RuntimeError("boom")):

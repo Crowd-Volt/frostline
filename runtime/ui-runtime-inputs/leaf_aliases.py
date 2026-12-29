@@ -26,6 +26,28 @@ SWITCH = 'FROSTLINE_DYLD_LEAF_ALIASES'
 DIRECTORY = 'usr/lib'
 # The runtime's own alias (pinned 23F77 manifest entry {"p": "usr/lib/libobjc.dylib", "t": "l", "l": "libobjc.A.dylib"}).
 PINNED = {'libobjc.dylib': 'libobjc.A.dylib'}
+# Frostline's own libraries among the runtime additions (the Metal layer and the guards)
+OWN = 'libFrostline'
+
+
+def link_own(prefix, view_root, dyld_root):
+    """Frostline's own libraries (OWN) under the prefix's /usr/lib, where the phone's libraries do not come from the view.
+
+    The runner and the launcher name each library they insert /usr/lib/<name>, and dyld_sim looks for it under DYLD_ROOT_PATH. That is
+    the view, which holds them, except with a runtime that brings its own library cache: there DYLD_ROOT_PATH stays the runtime's own
+    root, which has none of them. dyld_sim then tries the name as it stands, in the launch prefix, finds nothing and says nothing: the
+    app runs without the Metal layer (MTLCreateSystemDefaultDevice is nil) and without the guards.
+    dyld_root: DYLD_ROOT_PATH of the launch. A name the prefix has is never replaced."""
+    if dyld_root == SYSTEM_ROOT + str(view_root):
+        return {'state': 'skipped', 'reason': 'DYLD_ROOT_PATH is the view'}
+    view, destination = Path(view_root) / DIRECTORY, Path(prefix) / DIRECTORY
+    linked = []
+    for entry in sorted(os.scandir(view), key=lambda e: e.name):
+        if not (entry.name.startswith(OWN) and entry.name.endswith('.dylib') and entry.is_file()) or os.path.lexists(destination / entry.name):
+            continue
+        os.symlink(SYSTEM_ROOT + str(view / entry.name), destination / entry.name)
+        linked.append(entry.name)
+    return {'state': 'linked', 'view': str(view), 'linked': linked}
 
 
 def link(prefix, dyld_root, cached=False, enabled=True):

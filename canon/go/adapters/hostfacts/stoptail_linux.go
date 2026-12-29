@@ -308,7 +308,8 @@ func strerror(err error) string {
 }
 
 // refillApp is the staged app a down after which the device gets a standby boots (a
-// named device's app session that reached its UI and was stopped cleanly), "" for any other.
+// named device's app session that reached its UI and was stopped cleanly), "" for any other. The standby runs that session's iOS
+// (sessionRuntime).
 func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if device == "" || device == bgDevice || device == lsDevice || !ok {
 		return ""
@@ -323,12 +324,6 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if truthy(rec["xct"]) || truthy(rec["exec_host"]) || truthy(rec["time_scale"]) {
 		return ""
 	}
-	variant, _ := rec["variant"].(string)
-	for tok := range strings.FieldsFuncSeq(variant, func(r rune) bool { return r == '+' || r == ',' }) {
-		if strings.HasPrefix(tok, "runtime.") { // up --runtime: a standby boots the default iOS, which this app was not started on
-			return ""
-		}
-	}
 	app, _ := rec["app"].(map[string]any)
 	dir, _ := app["dir"].(string)
 	name, _ := app["app_name"].(string)
@@ -340,6 +335,18 @@ func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 		return ""
 	}
 	return staged
+}
+
+// sessionRuntime is the setup key of the iOS that the session ran (its variant token runtime.KEY, from `up --runtime`), "" for the
+// kit's default one (frostline_warm_pool._runtime_of).
+func sessionRuntime(rec map[string]any) string {
+	variant, _ := rec["variant"].(string)
+	for tok := range strings.SplitSeq(variant, "+") {
+		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
+			return key
+		}
+	}
+	return ""
 }
 
 // stagedApp is frostline_warm_pool._pool_staged_app: PATH is an app this host staged (under STATE/frostline-apps, no link and no
@@ -408,6 +415,10 @@ func (s *Stopper) requestRefill(ctx context.Context, as ports.RunAs, rec map[str
 			observe.WritePyString(&req, id)
 		} else {
 			req.WriteString("null")
+		}
+		if key := sessionRuntime(rec); key != "" { // the standby boots the iOS that this app was started on
+			req.WriteString(`, "runtime": `)
+			observe.WritePyString(&req, key)
 		}
 		req.WriteString(`, "boot_id": `)
 		observe.WritePyOptional(&req, s.bootID())

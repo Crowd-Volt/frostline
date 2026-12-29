@@ -219,6 +219,15 @@ def _font_pins(record):
     return _pinned_runtime(record), FONT_SHA, FONT_SIZE
 
 
+def _files_in_view(build):
+    """The files that a view of this runtime holds itself, by their place: {relative: {sha256, size}} (the descriptor's pins.files_in_view).
+
+    iOS 27's font parser takes a font of moving strokes (PingFang, all of Chinese and Japanese) only when the file's real path, links followed,
+    lies under the simulator's root. As a link of the view it leads into the runtime, so the font was turned down and every such character was an
+    empty box (MEASURED iOS 27.2: FontParser's IsSystemPath answers 0 for it). iOS 26.5 does not ask, and has no such file here."""
+    return {f['relative']: f for f in (_PINS.ADDITIONS.get(build) or {}).get('files_in_view', ())}
+
+
 def verify(directory, digest):
     directory = Path(directory).resolve(strict=True)
     receipt = directory / 'receipt.json'
@@ -238,7 +247,7 @@ def verify(directory, digest):
     assert not f.is_symlink() and f.is_file()
     assert f.stat().st_size == font_size and sha(f) == font_sha
     return {'directory': str(directory), 'receipt_sha256': digest,
-            'source': str(f), 'entry': e}
+            'source': str(f), 'entry': e, 'build': r['runtime_build']}
 
 
 def _metadata_identity(metadata):
@@ -249,6 +258,12 @@ def _metadata_identity(metadata):
 
 def _identity(path):
     return _metadata_identity(Path(path).lstat())
+
+
+def _file_identity(path):
+    m = os.lstat(path)
+    assert stat.S_ISREG(m.st_mode), 'not a file: ' + str(path)
+    return {'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size, 'mtime_ns': m.st_mtime_ns}
 
 
 def verify_extra_fonts(directory, digest):
@@ -548,6 +563,8 @@ NOFOLLOW_DIRS = ('System/Library/FeatureFlags',)
 # + VSA.plist: the TV provider service (videosubscriptionsd) looks its subscriptions up at its start in the way that VSA/FederatedV2
 # names, and throws when the feature reads as off (MEASURED iOS 26.5: "Security task is required when FederatedV2 feature is disabled",
 # at every start). Only VideoSubscriberAccount asks for that domain.
+# This holds where the folder is opened for an added file, on the default runtime. iOS 27.2 brings its own lists and has no added file, so its folder
+# is one link and all of them are read, as Apple laid them out.
 NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'System/Library/FeatureFlags/Domain/UIKit.plist',
                   'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist',
                   'System/Library/FeatureFlags/Domain/VSA.plist'}
@@ -690,15 +707,16 @@ def _copy_layer_file(rel, size):
     return size <= VIEW_COPY_MAX or (rel.endswith(VIEW_COPY_ALWAYS) and size <= 64 << 20)
 
 
-def _layer_plan(base, layer, branches=(), ls_bundles=False):
+def _layer_plan(base, layer, branches=(), ls_bundles=False, modes=None):
+    """MODES: {name below BASE: mode}, '' for BASE itself, of a caller that has just read them (base_layer_cache.cached_plan)"""
     entries = {k: v for k, v in layer['entries'].items()
                if not any(k == x or k.startswith(x + '/') for x in LAYER_EXCLUDED)}
     children = {}
     for rel in entries:
         parent, _, name = rel.rpartition('/')
         children.setdefault(parent, set()).add(name)
-    base_modes = {'': base.lstat().st_mode}
-    cut, stack = len(os.path.join(base, '')), [str(base)]   # names cut from one string: a runtime that is its own layer has 820,000 entries
+    base_modes = modes or {'': base.lstat().st_mode}
+    cut, stack = len(os.path.join(base, '')), [] if modes else [str(base)]   # names cut from one string: a runtime that is its own layer has 820,000 entries
     while stack:
         try:
             it = os.scandir(stack.pop())
@@ -939,6 +957,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     additions = [(Path(RELATIVE).parts, 'font')]
     additions += [(Path(relative).parts, 'extra_font') for relative in extra_sources]
     additions += [(Path(relative).parts, 'icu') for relative in icu_sources]
+    own_files, own_copies = _files_in_view(r['build']), []
+    additions += [(Path(relative).parts, 'own_file') for relative in own_files]
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
     if images:
@@ -1194,6 +1214,16 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         bundle_links.append(dict(entry, device=lm.st_dev, inode=lm.st_ino))
         return True
 
+    def program_copy(rel, p, q):
+        """The program P of a runtime that has all its files itself, as a checked file of the view, recorded as the layer's."""
+        source = plan['root'] / rel
+        shutil.copyfile(p, q)
+        os.chmod(q, 0o555)
+        size, uuid = _macho_identity(q)
+        bundle_links.append({'relative': rel, 'source': str(source), 'layer': True, 'copied': True, 'sha256': _file_sha(q),
+                             'source_inode': source.lstat().st_ino, 'uuid': uuid, 'size': size})
+        return True
+
     def ls_bundle_file(destination, p):
         here = str(destination)[root_cut:] if destination != root else ''
         # also every framework the view materialises for any reason (merge, runtime additions inside it) under a scan root
@@ -1216,6 +1246,12 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 os.chmod(q, 0o444)
                 ls_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'size': m.st_size, 'sha256': _file_sha(q)})
                 return True
+            # A complete runtime is the composition and its own layer (iOS 27.2), so layer_node, which copies a bundle's program for the default
+            # runtime, never sees it. As a link the program was none of the bundle's: LaunchServices' scanner of iOS 27 opens it with O_NOFOLLOW
+            # and wants its real path inside the bundle (MEASURED 24B8117: "has missing or invalid CFBundleExecutable" for 540 bundles, a
+            # database without one of iOS's apps and extensions: no photo picker, no Health sheet, no small pictures of files).
+            if _process_executable(p) and _macho_identity(p) and os.path.samefile(base, plan['root']):
+                return program_copy(str(q)[root_cut:], p, q)
             bundle_degraded.append({'relative': str(q)[root_cut:], 'errno': error.errno})
             return False
         bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
@@ -1250,13 +1286,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         rel = str(destination / p.name)[root_cut:]
         if rel not in DAEMON_PROGRAMS or plan is None or plan['entries'].get(rel, ('',))[0] != 'f' or p.is_symlink() or not _process_executable(p):
             return False
-        q, source = destination / p.name, plan['root'] / rel
-        shutil.copyfile(p, q)
-        os.chmod(q, 0o555)
-        size, uuid = _macho_identity(q)
-        bundle_links.append({'relative': rel, 'source': str(source), 'layer': True, 'copied': True, 'sha256': _file_sha(q),
-                             'source_inode': source.lstat().st_ino, 'uuid': uuid, 'size': size})
-        return True
+        return program_copy(rel, p, destination / p.name)
 
     resource_sibling_dirs = set()   # canon4.13 P192: view directories whose layer-only entries are host escapes
 
@@ -1308,6 +1338,20 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True, 'sibling_resources': True,
                              'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
         return True
+
+    def own_file(q, source, pin):
+        """a file of the runtime at its own place in the view: a second name of it where the file system allows one, else a copy"""
+        relative = str(q)[root_cut:]
+        assert stat.S_ISREG(source.lstat().st_mode) and source.lstat().st_size == pin['size'], 'the runtime has another ' + relative
+        try:
+            os.link(source, q, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES, errno.EMLINK):
+                raise
+            shutil.copyfile(source, q)
+            q.chmod(0o444)
+        assert _file_sha(q) == pin['sha256'], 'the runtime has another ' + relative
+        return {'relative': relative, 'source': str(source), 'sha256': pin['sha256'], 'identity': _file_identity(q)}
 
     def branch(source, destination, depth, additions):
         nonlocal tui_copy
@@ -1404,6 +1448,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 addition_copies.append({'relative': item['relative'], 'source': item['source'],
                                         'destination': str(q), 'sha256': item['sha256'], 'size': item['size'],
                                         'mode': item.get('mode', 0o444)})
+            elif kind == 'own_file':
+                own_copies.append(own_file(q, original, own_files[str(q.relative_to(root))]))
             elif kind == 'alias':
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
@@ -1470,6 +1516,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(ls_info_plist_copies=ls_copies)   # lab 2 L2-LS-0019
     if inroot_links:
         r.update(inroot_links=inroot_links)   # lab 2 C181
+    if own_copies:
+        r.update(files_in_view=own_copies)
     if nofollow_copies:
         r.update(nofollow_files=nofollow_copies)   # lab 2 C46
     if dangling_links:
@@ -1594,6 +1642,12 @@ def after(r):
         else:
             assert (m.st_dev, m.st_ino) == (copy['device'], copy['inode']), 'nofollow flag file link changed'
         expected.add(copy['relative'])
+    # by what it is on the disk, not by its bytes again: it has 60 MB, and this runs before every start
+    assert {f['relative'] for f in r.get('files_in_view', ())} == set(_files_in_view(r.get('build'))), 'the files that a view of this runtime holds itself changed'
+    for own in r.get('files_in_view', ()):
+        assert _file_identity(root / own['relative']) == own['identity'], 'a file of the runtime in the view changed'
+        assert (root / own['relative']).resolve(strict=True) == Path(r['view_root_resolved']) / own['relative'], 'a file of the runtime leads out of the view'
+        expected.add(own['relative'])
     if 'base_layer' in r:
         expected |= {x['relative'] for x in r['base_layer_links']} | {x['relative'] for x in r['base_layer_symlinks']}
         layer_root = Path(r['base_layer']['root'])

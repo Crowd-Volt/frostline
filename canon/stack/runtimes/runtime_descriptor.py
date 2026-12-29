@@ -595,6 +595,12 @@ def _validate_v2(d: dict, rt: dict) -> list[str]:
                                  and _is_hex64(font.get('sha256', '')) and type(font.get('size')) is int and font['size'] > 0):
         p.append('pins.font: expected {relative: %s, sha256, size} beside pins.additions, or no field' % FONT_RELATIVE)
 
+    held = pins.get('files_in_view', [])
+    if not (isinstance(held, list) and (add is not None or not held) and all(
+            isinstance(f, dict) and set(f) == {'relative', 'sha256', 'size'} and isinstance(f['relative'], str) and f['relative'].startswith('System/Library/')
+            and '..' not in f['relative'].split('/') and _is_hex64(f['sha256']) and type(f['size']) is int and f['size'] > 0 for f in held)):
+        p.append('pins.files_in_view: expected a list of {relative: System/Library/..., sha256, size} beside pins.additions, or no field')
+
     caps = d.get('capabilities')
     if not isinstance(caps, dict):
         p.append('capabilities: expected an object')
@@ -794,6 +800,8 @@ def additions_pins() -> dict[str, dict]:
             }
             if d['pins'].get('font'):
                 out[d['runtime']['build']]['font'] = d['pins']['font']   # a runtime that brings its own (README, "pins.font")
+            if d['pins'].get('files_in_view'):
+                out[d['runtime']['build']]['files_in_view'] = d['pins']['files_in_view']
     return out
 
 

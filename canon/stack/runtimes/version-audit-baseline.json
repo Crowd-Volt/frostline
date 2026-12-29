@@ -103,6 +103,10 @@
    "offset": {
     "count": 7,
     "digest": "7046b6fccf7cc4e9332dfdab862448833cdd41ec51a6e7e9d97be110e3c47b04"
+   },
+   "version": {
+    "count": 1,
+    "digest": "0a83ca8e53bc722a273f514744815d392cb1a628a692edaa1a4bfbf106d3b341"
    }
   },
   "canon/stack/tools/frostline_demand.py": {
@@ -271,8 +275,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 37,
-    "digest": "975aee70edcc3137503f3b138e8f0d14eec9bca588b8bedb5ceb6ebd24dd4f95"
+    "count": 39,
+    "digest": "4aa8a5116f42c898dfb0a96b1d218f15d19b905d9eb665c18151a7917778166b"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -1627,8 +1631,8 @@
     "digest": "abfad6c0d0b7848ac29bf3d94ea2cb44142893718fd2abe6e7d375c8515970fd"
    },
    "version": {
-    "count": 3,
-    "digest": "dc4316d4fdcf47abed5843b4f7140896687ee0c3075ce8307940f6849fd0542c"
+    "count": 4,
+    "digest": "db6d0010b7e85cf0396d5c0c54e05fde8d6284a2b6df00390fc8dfc7a91157e7"
    }
   },
   "runtime/ui-runtime-inputs/runtime_pins.py": {
@@ -1669,8 +1673,8 @@
   },
   "runtime/ui-runtime-inputs/test_resource_view.py": {
    "version": {
-    "count": 1,
-    "digest": "2021a21fcb920c131dfbef63696dea6bb717b7e499c4522fc5b7cf2239f15103"
+    "count": 2,
+    "digest": "383543f948a848ca3ba324efffb87161d161a78e9ebc813c5961392ee449215a"
    }
   },
   "runtime/ui-runtime-inputs/test_textinputui.py": {

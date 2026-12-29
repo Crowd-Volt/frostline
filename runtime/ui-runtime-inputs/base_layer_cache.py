@@ -63,6 +63,8 @@ import json
 import marshal
 import os
 from pathlib import Path
+import queue
+import stat
 import subprocess
 import sys
 import threading
@@ -110,6 +112,8 @@ class _Pacer:
     what is left over the time that is left, so a walk the disk holds back speeds up by itself, and one that is behind or past the
     target is not slowed at all. Every launch's own reads get the disk the walk leaves."""
     BURST_S = 0.5
+    BATCH = 256   # entries a worker walks before it accounts for them: a folder holds about ten, and a sleep for each of them was most of the
+    #               walk's processor time (MEASURED iOS 27.2, 819,849 entries over 420 s: 12.7 s, in batches 6.3 s)
 
     def __init__(self, entries, seconds, clock=time.monotonic, sleep=time.sleep):
         import multiprocessing
@@ -118,6 +122,15 @@ class _Pacer:
         self.deadline = clock() + seconds
         self.done, self.next = context.Value('q', 0, lock=False), context.Value('d', 0.0, lock=False)
         self.lock = context.Lock()
+        self.held = 0   # this worker's own entries, not yet accounted for (each worker is a fork)
+
+    def walked(self, count):
+        """`count` more entries walked by this worker; a batch of them is taken from the bucket at once"""
+        self.held += count
+        if self.held < self.BATCH:
+            return 0.0
+        held, self.held = self.held, 0
+        return self.take(held)
 
     def take(self, count):
         """account for `count` entries just walked; sleeps while the walk is ahead of its schedule. Returns the seconds slept."""
@@ -136,12 +149,16 @@ class _Pacer:
         return wait
 
 
+WALK_ALONE_S, WALK_HANDS = 2.0, 32   # how long one reader goes on alone, and how many share what is left then: names that are in memory are read by then
 _PACER = None   # set before the walk's pool forks; its workers inherit it
 
 
 def _subtree(task):
-    root, rel, collect = task
-    lines, stack = [], [rel]
+    """One task of the walk: the folders of a subtree REL that this worker reads. A whole subtree (FOLDERS None) comes back as its digest. One
+    that is not over after WALK_ALONE_S comes back as its lines and the folders that are left, which the parent gives to all workers: iOS
+    27.2 has most of its entries in one subtree, and one reader took minutes for it on a cloud machine's network disk while the others stood."""
+    root, rel, collect, folders = task
+    lines, stack, began = [], [rel] if folders is None else list(folders), time.monotonic()
     while stack:
         d = stack.pop()
         walked = len(lines)
@@ -153,12 +170,48 @@ def _subtree(task):
                 if kind == 'd':
                     stack.append(p)
         if _PACER is not None:
-            _PACER.take(len(lines) - walked)
+            _PACER.walked(len(lines) - walked)
+        elif time.monotonic() - began > WALK_ALONE_S:
+            break
+    if stack or folders is not None:
+        return rel, None, len(lines), lines, stack
+    return rel, _digest_of(lines), len(lines), (lines if collect else None), stack
+
+
+def _digest_of(lines):
+    """the digest of one subtree's lines, which come in any order"""
     lines.sort()
     h = hashlib.sha256()
     for line in lines:
         h.update(line.encode('utf-8', 'surrogateescape'))
-    return rel, h.hexdigest(), len(lines), (lines if collect else None)
+    return h.hexdigest()
+
+
+def _shared_walk(pool, root, tasks, collect, processes):
+    """[(subtree, digest, entries, its lines or None)] of all TASKS: a subtree that one worker cannot read in time goes on in pieces"""
+    parts, begun, waiting, answers = [], {}, 0, queue.SimpleQueue()
+
+    def take(part):
+        rel, digest, count, lines, left = part
+        if digest is not None:
+            parts.append((rel, digest, count, lines))
+            return 0
+        begun.setdefault(rel, []).extend(lines)
+        size = max(1, len(left) // processes)
+        pieces = [left[i:i + size] for i in range(0, len(left), size)]
+        for piece in pieces:
+            pool.apply_async(_subtree, ((root, rel, collect, piece),), callback=answers.put, error_callback=answers.put)
+        return len(pieces)
+
+    for part in pool.imap_unordered(_subtree, tasks, chunksize=4):
+        waiting += take(part)
+    while waiting:
+        part = answers.get()
+        if isinstance(part, BaseException):
+            raise part
+        waiting += take(part) - 1
+    parts += [(rel, _digest_of(lines), len(lines), lines if collect else None) for rel, lines in begun.items()]
+    return sorted(parts, key=lambda part: part[0])
 
 
 def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
@@ -186,7 +239,7 @@ def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
                         nxt.append(p)
         frontier = nxt
     with multiprocessing.get_context('fork').Pool(processes) as pool:
-        parts = sorted(pool.imap_unordered(_subtree, [(root, d, collect) for d in frontier], chunksize=4), key=lambda part: part[0])
+        parts = _shared_walk(pool, root, [(root, d, collect, None) for d in frontier], collect, processes)
     h = hashlib.sha256()
     top.sort()
     for line in top:
@@ -592,6 +645,82 @@ def after(module, module_path, record, cache_dir):
 
 
 
+
+
+def walk_modes(base):
+    """(digest, {name below BASE: mode}, the folders that could be read) of BASE and everything below it. No link is followed, and a folder
+    that cannot be read counts as empty, as os.walk has it. The digest covers name, mode, size, time and inode of every entry.
+
+    One reader has 820,000 names that are in memory in two seconds. From a cloud machine's network disk each read takes some milliseconds
+    and the same walk took five minutes, longer than a start may (MEASURED 2026-12-27, iOS 27.2, 500 reads a second: `up` ended with "home
+    not ready within 300 s"). So after WALK_ALONE_S the folders that are left go to WALK_HANDS threads: the calls release the GIL."""
+    top = str(base)
+    cut = len(os.path.join(top, ''))
+    digests, modes, opened, todo = {}, {'': os.lstat(top).st_mode}, set(), [top]
+
+    def read(folder):
+        lines, found, below = [], {}, []
+        try:
+            it = os.scandir(folder)
+        except OSError:
+            return folder[cut:], None, found, below
+        with it:
+            for e in it:
+                s = e.stat(follow_symlinks=False)
+                name = e.path[cut:]
+                found[name] = s.st_mode
+                lines.append('%s\0%o\0%d\0%d\0%d\n' % (name, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino))
+                if stat.S_ISDIR(s.st_mode):
+                    below.append(e.path)
+        lines.sort()
+        return folder[cut:], hashlib.sha256(''.join(lines).encode('utf-8', 'surrogateescape')).digest(), found, below
+
+    def keep(folder, digest, found):
+        modes.update(found)
+        if digest is not None:
+            digests[folder] = digest
+            opened.add(folder)
+
+    began = time.monotonic()
+    while todo and time.monotonic() - began < WALK_ALONE_S:
+        folder, digest, found, below = read(todo.pop())
+        keep(folder, digest, found)
+        todo += below
+    if todo:
+        waiting, lock, left, failed = queue.SimpleQueue(), threading.Lock(), [len(todo)], []
+
+        def hand():
+            while (path := waiting.get()) is not None:
+                try:
+                    folder, digest, found, below = read(path)
+                except BaseException as e:   # an entry that went away meanwhile: the walk fails as it does with one reader
+                    failed.append(e)
+                    folder, digest, found, below = path, None, {}, []
+                with lock:
+                    keep(folder, digest, found)
+                    left[0] += len(below) - 1
+                    over = left[0] == 0
+                for path in below:
+                    waiting.put(path)
+                if over:
+                    for _ in range(WALK_HANDS):
+                        waiting.put(None)
+
+        for path in todo:
+            waiting.put(path)
+        hands = [threading.Thread(target=hand, daemon=True) for _ in range(WALK_HANDS)]
+        for t in hands:
+            t.start()
+        for t in hands:
+            t.join()
+        if failed:
+            raise failed[0]
+    h = hashlib.sha256()
+    for folder in sorted(digests):
+        h.update(folder.encode('utf-8', 'surrogateescape') + b'\0' + digests[folder])
+    return h.hexdigest(), modes, opened
+
+
 def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switched_off=()):
     """Wraps resource_view._layer_plan(base, layer): same result, stored per (layer, view source, composed runtime, thrown kill switches)."""
     def plan(base, layer, branches=(), ls_bundles=False):   # lab 2 L2-LS-0019: ls_bundles keys its own plan
@@ -599,14 +728,9 @@ def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switch
         h = hashlib.sha256()
         h.update(('%s\n%s\n%s\n' % (verify_key, _sha(view_module_path), Path(base))).encode())
         h.update(''.join('off %s\n' % name for name in switched_off).encode())   # none as a rule: the name is then what it was
-        base_dirs, cut = {''}, len(os.path.join(base, ''))
-        for parent, dirs, files in os.walk(base, followlinks=False):
-            base_dirs.add(parent[cut:])
-            dirs.sort()
-            for name in sorted(dirs + files):
-                p = os.path.join(parent, name)
-                s = os.lstat(p)
-                h.update(('%s\0%o\0%d\0%d\0%d\n' % (p[cut:], s.st_mode, s.st_size, s.st_mtime_ns, s.st_ino)).encode())
+        digest, modes, base_dirs = walk_modes(base)
+        base_dirs = base_dirs | {''}
+        h.update(digest.encode())
         path = Path(cache_dir) / (h.hexdigest() + ('.lsb.plan' if ls_bundles else '.plan'))
         branch_key = hashlib.sha256(repr(sorted(branches)).encode()).hexdigest()[:16]
         compact_path = path.with_suffix('.compact-v2-' + branch_key + '.plan')
@@ -621,7 +745,7 @@ def cached_plan(real_plan, view_module_path, cache_dir, verify_key, info, switch
             p['root'] = Path(p['root'])
             info.update(plan_cache='hit', plan_s=round(time.monotonic() - t0, 2))
             return p
-        p = real_plan(base, layer, branches, ls_bundles) if ls_bundles else real_plan(base, layer, branches)
+        p = real_plan(base, layer, branches, ls_bundles, modes=modes)   # the names as they were read for the key
         p = compact_plan(p, base_dirs | set(branches))
         _store(compact_path, dict(p, root=str(p['root'])))
         info.update(plan_cache='miss', plan_s=round(time.monotonic() - t0, 2))

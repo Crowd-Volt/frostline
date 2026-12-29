@@ -292,8 +292,10 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 		device string
 		policy string
 		env    string
-		epoch  int
-		ok     bool
+		// what the request says of the iOS: nothing for the default one
+		runtime string
+		epoch   int
+		ok      bool
 	}{
 		"asked":                       {edit: func(map[string]any) {}, ok: true, epoch: 3, policy: "2\n", want: "requested"},
 		"asked lower by the caller":   {edit: func(map[string]any) {}, ok: true, epoch: 3, policy: "2\n", env: "1 5", want: "requested"},
@@ -302,7 +304,8 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 		"the caller is off":           {edit: func(map[string]any) {}, ok: true, epoch: 3, policy: "2\n", env: "0", want: "pool off (FROSTLINE_WARM_POOL)"},
 		"a stop that was not clean":   {edit: func(map[string]any) {}, epoch: 3, policy: "2\n"},
 		"an unclaimed standby":        {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1} }, ok: true, epoch: 3, policy: "2\n"},
-		"a phone of another iOS":      {edit: func(r map[string]any) { r["variant"] = "lean+runtime.ios-99.0-99Z99-arm64" }, ok: true, epoch: 3, policy: "2\n"},
+		"a phone of another iOS": {edit: func(r map[string]any) { r["variant"] = "lean+runtime.ios-99.0-99Z99-arm64+x" }, ok: true, epoch: 3,
+			policy: "2\n", want: "requested", runtime: `"runtime": "ios-99.0-99Z99-arm64", `},
 		"a phone of the default iOS with another variant": {edit: func(r map[string]any) { r["variant"] = "lean+runtimes" }, ok: true, epoch: 3,
 			policy: "2\n", want: "requested"},
 		"an app not staged here": {edit: func(r map[string]any) {
@@ -359,7 +362,7 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 				t.Errorf("answered %v", got)
 			}
 			want := `{"token": "` + token + `", "app": ` + strconv.Quote(b.app+"/expanded/Demo.app") + `, "kit": "` + s.warmKitID() +
-				`", "t": 1765100000.2499998, "after_session": "s1", "boot_id": "b-1", "pool": ` + wantPool + `}`
+				`", "t": 1765100000.2499998, "after_session": "s1", ` + c.runtime + `"boot_id": "b-1", "pool": ` + wantPool + `}`
 			if string(req) != want {
 				t.Errorf("request:\n got  %s\n want %s", req, want)
 			}

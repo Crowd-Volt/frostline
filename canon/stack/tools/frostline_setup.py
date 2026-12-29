@@ -2080,7 +2080,9 @@ def first_starts_beside(a: argparse.Namespace, ui: 'UI', only: str | None = None
             t = time.monotonic()
             # on the device that the kit keeps for its own quiet starts (frostline_core.LS_DEVICE): a start without a device wants the whole
             # machine, and phones may be up here (MEASURED 12-23: with one up this start was refused after 30 s)
-            env = dict(os.environ, FROSTLINE_OUTPUT='json', FROSTLINE_DEVICE='bgls')
+            # and the walk over this iOS's files that is due after six hours comes before this start, not behind it: the start is over long
+            # before such a walk is, so nobody renewed the record, and every phone on this iOS walked again for its first seven minutes
+            env = dict(os.environ, FROSTLINE_OUTPUT='json', FROSTLINE_DEVICE='bgls', FROSTLINE_CUSTODY_STALE='sync')
             p = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
             try:
                 r: dict[str, Any] = json.loads(p.stdout.strip().splitlines()[-1])
