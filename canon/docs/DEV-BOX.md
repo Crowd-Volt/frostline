@@ -75,7 +75,8 @@ admin raises the container's memory limit, raise `MemoryMax` and `MemoryHigh` by
 
 The container's own limits come first. The walls a container hits are in public issue #3. The host sets
 `fs.inotify.max_user_instances` and `fs.leases-enable`. ZFS is a local file system for the view cache (`LOCAL_FS` in
-`runtime/ui-runtime-inputs/verdicts.py`).
+`runtime/ui-runtime-inputs/verdicts.py`), and a dataset is known by its own id there, so what was built and checked is still valid after a
+restart of the container or the host.
 
 Each account sees the shared store through an idmapped mount. In an unprivileged container the disk is idmapped by the host already,
 and the kernel does not do that twice. So there the store is kept for **one account**, on the disk:
