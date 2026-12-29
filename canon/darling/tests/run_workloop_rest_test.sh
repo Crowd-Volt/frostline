@@ -25,6 +25,7 @@ if has:
 out.append(cut('static void wl_release_if_unused(struct wl_record *w) {', '    if(w->present || w->pending') + '}\n')
 out.append(cut('#define LINUX_F_SETPIPE_SZ', '/* Call with wl_lock held. Reserve the registration generation'))
 out.append(cut('static void *wl_pump(void *unused) {', '#endif\nstatic long measured_kevent_id'))
+out.append(cut('static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {', '/* One dispatcher per used async workloop'))
 text = '\n'.join(out)
 text = re.sub(r'#define WL_PUMP_REST_S 10\b', '#define WL_PUMP_REST_S 1', text)
 print(re.sub(r'#define WL_PUMP_REST_MAX_S 160\b', '#define WL_PUMP_REST_MAX_S 4', text))
@@ -61,7 +62,7 @@ typedef pthread_mutex_t os_unfair_lock;
 #define os_unfair_lock_lock pthread_mutex_lock
 #define os_unfair_lock_unlock pthread_mutex_unlock
 struct kevent64_s { uint64_t ident; int16_t filter; uint16_t flags; int64_t data; };
-struct kevent_qos_s { uint64_t ident; int64_t data; };
+struct kevent_qos_s { uint64_t ident; int64_t data; unsigned flags; };
 struct wl_native_note { int unused; };
 struct wq_kevent_data { int unused; };
 struct wl_record { /* the tree's fields that the cut code uses, and the stand-in's own at the end */
@@ -142,6 +143,9 @@ static int wl_power_from(uint64_t n, uint64_t first) { return n >= first && !(n 
 static void wl_report_manager(const char *why) { (void)why; }
 static void *wl_request_pump(void *w) { return w; }
 static void wl_native_kick(struct wl_record *w);
+static struct wl_record *wl_find(uint64_t id) { for (int i = 0; i < LOOPS; i++) if (table[i].used && table[i].id == id) return &table[i]; return NULL; }
+/* a removal that the backend answers with ENOENT: the note is gone all the same (wl_native_delete_after_enoent) */
+static int wl_native_change_inner(uint64_t id, struct kevent_qos_s *e) { (void)e; struct wl_record *w = wl_find(id); close(w->note); w->live = 0; return ENOENT; }
 #include "cut.inc"
 
 static void row(const char *what, int ok) { printf("ROW %s %s\n", ok ? "PASS" : "FAIL", what); fflush(stdout); bad |= !ok; }
@@ -167,6 +171,7 @@ static int all_pumps(void) { return threads() >= base + LOOPS; }
 static long want;
 static int all_told(void) { for (int i = 0; i < LOOPS; i++) if (__atomic_load_n(&table[i].got, __ATOMIC_SEQ_CST) != want) return 0; return 1; }
 static int first_gone(void) { return !__atomic_load_n(&table[0].used, __ATOMIC_ACQUIRE); }
+static int second_gone(void) { return !__atomic_load_n(&table[4].used, __ATOMIC_ACQUIRE); }
 static volatile int stop;
 static long sent[LOOPS];
 static void *teller(void *seed)
@@ -219,6 +224,18 @@ int main(int argc, char **argv)
     int held = entries("/proc/self/fd") - fds, per = 4; /* the set, the note, two ends of the pipe */
     row("with all its descriptors", held <= (LOOPS - 1) * per + RESTS && guarded == (LOOPS - 1) * 2 + RESTS);
     opens(0);
+    /* the same when the backend no longer had the note: the caller is told so, and the record is given back */
+    within(5000, all_rest);
+    pthread_mutex_lock(&wl_lock);
+#if RESTS
+    if (table[4].native_started != WL_PUMP_AWAY) /* as measured_kevent_id kicks */
+#endif
+        wl_native_kick(&table[4]);
+    int answer = wl_native_change(table[4].id, &(struct kevent_qos_s){ .flags = EV_DELETE });
+    pthread_mutex_unlock(&wl_lock);
+    row("one that rests and loses it by a removal that finds nothing is given back too", answer == ENOENT && within(3000, second_gone));
+    usleep(100000);
+    opens(4);
     /* events that come just when the pumps go, for a while */
     for (int i = 0; i < LOOPS; i++) __atomic_store_n(&table[i].got, 0, __ATOMIC_SEQ_CST);
     pthread_t t[8]; for (uintptr_t i = 0; i < 8; i++) pthread_create(&t[i], NULL, teller, (void *)i);

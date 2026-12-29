@@ -12,6 +12,7 @@ phone at rest: 172 of its 345 threads, each with a stack, a kernel stack, a Mach
 How it stays right: no event is lost, because a descriptor that is added to an epoll set, or armed again, reports what is ready already; one event starts
 one thread, because the descriptor is armed for one report and only a thread that goes arms it again. A thread that came back for nothing waits longer
 the next time, up to 160 seconds. A caller that waits for the workloop's gate keeps the thread. Without a descriptor for the set every thread stays.
+A removal that finds nothing gives an idle workloop back as well: a thread that waited looked for that once a second, and now there may be none.
 
 Switch: FROSTLINE_WL_PUMP_REST=0 keeps every thread.
 
@@ -20,11 +21,11 @@ lost, none twice.
 
 Origin: written for this tree.
 ---
- .../libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c | 104 ++++++++++++++++++++++++++++++++++--
- 1 file changed, 99 insertions(+), 5 deletions(-)
+ .../libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c | 107 +++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 101 insertions(+), 6 deletions(-)
 
 diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
-index a3ca701..789bf3b 100644
+index 9daf4ce..76a625b 100644
 --- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 +++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
 @@ -23,6 +23,7 @@
@@ -44,7 +45,7 @@ index a3ca701..789bf3b 100644
      int slot;                        /* D240: this record's index; kept across releases */
      int hnext;                       /* D240: next record in its hash chain, index + 1 (0: end); under wl_lock */
  };
-@@ -709,12 +712,34 @@ static int wl_native_idle_locked(struct wl_record *w) {
+@@ -704,12 +707,34 @@ static int wl_native_idle_locked(struct wl_record *w) {
      return 1;
  }
  static void wl_native_kick(struct wl_record *w);
@@ -81,7 +82,7 @@ index a3ca701..789bf3b 100644
          }
          return;
      }
-@@ -1043,6 +1068,54 @@ static void wl_gate_handoff(struct wl_record *w) {
+@@ -1038,6 +1063,54 @@ static void wl_gate_handoff(struct wl_record *w) {
          __linux_syscall(__NR_nanosleep,(long)&pause,0,0,0,0,0);
      }
  }
@@ -136,7 +137,7 @@ index a3ca701..789bf3b 100644
  static void *wl_native_pump(void *context) {
      struct wl_record *w=context;
      struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
-@@ -1052,7 +1125,17 @@ static void *wl_native_pump(void *context) {
+@@ -1047,7 +1120,17 @@ static void *wl_native_pump(void *context) {
      struct timespec long_tick={1,0}; /* lab 2 C25: with a kick pipe */
      unsigned idle_checks=0;
      int timed_out=0; /* lab 2 C25: the last backend wait ran its whole (long) tick */
@@ -154,7 +155,7 @@ index a3ca701..789bf3b 100644
          /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
           * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
           * native removal acknowledged after ENOENT). A pump with no live native note re-checks its record about once
-@@ -1077,6 +1160,8 @@ static void *wl_native_pump(void *context) {
+@@ -1072,6 +1155,8 @@ static void *wl_native_pump(void *context) {
                  int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note **notes=w->native_dir;
                  int kick_r=w->native_kick_r,kick_w=w->native_kick_w; /* lab 2 C25 */
                  w->native_kick_r=0;w->native_kick_w=0;w->native_kick_pid=0;
@@ -163,7 +164,7 @@ index a3ca701..789bf3b 100644
                  w->native_retire=0;w->native_created=0;w->native_started=0;w->native_kq=0;
                  w->native_data=NULL;w->native_dir=NULL;w->native_cap=0;
                  w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
-@@ -1118,16 +1203,22 @@ static void *wl_native_pump(void *context) {
+@@ -1113,16 +1198,22 @@ static void *wl_native_pump(void *context) {
           * the gate is held here. Without a live note the one-second wait and its idle re-check stay.
           * Gate then wl_lock is the order of the gated change path and of the retire above; the one gate taken under wl_lock
           * (measured_kevent_id) is of a backend that call just made, which has no pump yet. */
@@ -187,7 +188,7 @@ index a3ca701..789bf3b 100644
          /* Native-note updates also take this gate. Capture the actual event
           * binding and its registration generation before a concurrent rearm
           * can replace it. wl_lock is not needed for it: changes to the notes hold this gate. */
-@@ -1144,6 +1235,7 @@ static void *wl_native_pump(void *context) {
+@@ -1139,6 +1230,7 @@ static void *wl_native_pump(void *context) {
              continue;
          }
          if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
@@ -195,7 +196,7 @@ index a3ca701..789bf3b 100644
          wl_deliver(w,events,generations,(int)n,0);
      }
  }
-@@ -1177,6 +1269,7 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
+@@ -1172,6 +1264,7 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
   * it. The child has none of the kqueues the notes are about. */
  __attribute__((visibility("hidden"))) void darling_workloop_atfork_child(void) {
      wl_lock=OS_UNFAIR_LOCK_INIT;
@@ -203,7 +204,17 @@ index a3ca701..789bf3b 100644
      __atomic_store_n(&wl_fd_notes_seen,0,__ATOMIC_RELEASE);
  }
  /* D469: the numbers that a workloop has a note for, or had one until its next close(). Nearly every close() is of one that has none: it
-@@ -1796,7 +1889,8 @@ retry_locked:
+@@ -1603,7 +1696,8 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+  * mark it so its pump retires it. Canon has no refusal-diagnostic wrapper, so this is the whole wrapper. */
+ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     int err=wl_native_change_inner(id,e);
+-    if(!err && (e->flags&EV_DELETE)) {
++    /* D471: a removal that finds nothing leaves no note either, and without a pump nobody looks once a second whether the record is idle */
++    if((!err || err==ENOENT) && (e->flags&EV_DELETE)) {
+         struct wl_record *rw=wl_find(id);
+         if(rw)wl_release_if_unused(rw);
+     }
+@@ -1791,7 +1885,8 @@ retry_locked:
           * remains allocated while wl_lock is dropped. Never make an
           * unrelated workloop wait behind this per-record gate. */
          __atomic_add_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);   /* L4-0079: the pump hands the gate over */
@@ -213,7 +224,7 @@ index a3ca701..789bf3b 100644
          os_unfair_lock_unlock(&wl_lock);
          os_unfair_lock_lock(&w->native_gate);
          __atomic_sub_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);
-@@ -1854,7 +1948,7 @@ retry_locked:
+@@ -1849,7 +1944,7 @@ retry_locked:
              count+=(int)n;
          }
          if(!w->native_started) {
