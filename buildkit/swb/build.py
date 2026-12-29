@@ -289,8 +289,11 @@ class Build:
             '__DIAGNOSE_INVALID_DEPLOYMENT_TARGET_AS_ERROR': 'NO',      # packages for older iOS than the SDK supports are built, with a warning
             # The SDK's C++ library says by #warning that it no longer supports iOS before 15. That stays a warning where a target makes errors of them.
             **{'FL_BEFORE_15_%d' % major: '-Wno-error=#warnings' for major in range(2, 15)},
-            # For test bundles alone, which look for XCTest: XCTest finds the tests of Swift Testing through this library, and names a private framework that the linker reads.
-            'FL_TESTS_YES': '-lXCTestSwiftSupport -Xlinker -F$(PLATFORM_DIR)/Developer/Library/PrivateFrameworks'}
+            # XCTest finds the tests of Swift Testing through this library. For test bundles alone: a package with tests looks for XCTest in its library too
+            # (ExpoModulesJSI), and an app that links this one does not start.
+            'FL_TESTS_IN_xctest': '-lXCTestSwiftSupport',
+            # XCTest names a private framework that the linker reads.
+            'FL_TESTS_YES': '-Xlinker -F$(PLATFORM_DIR)/Developer/Library/PrivateFrameworks'}
         before_15 = '$(FL_BEFORE_15_$(IPHONEOS_DEPLOYMENT_TARGET:base:base))'       # twice: 13.4.1 has two dots
         other_case = '-idirafter "%s"' % (self.work / 'case-names')                 # case_names.py
         # The store of compiled files is for C++, and for C that imports no modules. Tests look for files beside __FILE__, which the store writes in another way.
@@ -305,7 +308,7 @@ class Build:
             'OTHER_SWIFT_FLAGS': '$(inherited) -resource-dir %s -Isystem %s -Xcc -idirafter -Xcc %s -Xcc -idirafter -Xcc "%s" -Xcc -fno-define-target-os-macros -runtime-compatibility-version none '
                                  '-Xfrontend -enable-cross-import-overlays %s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins),
             # -L: libswiftCxx.a and libswiftCxxStdlib.a, which Swift that reads C++ asks for. -lc++: Apple's toolchain adds it to every program by itself
-            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++ $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'
+            'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++ $(FL_TESTS_IN_$(WRAPPER_EXTENSION)) $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'
                              % (self.sdk / 'System/Library/SubFrameworks', darwin / 'iphonesimulator', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),
             'OTHER_LDRFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER))',
             # clang takes a prefix header that is compiled as a module of the same name for a module of C++20. Included as text it is the same code.
