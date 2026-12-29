@@ -27,7 +27,10 @@ case "$1 ${2:-}" in
   "up "*) if [[ -n ${FAKE_UP_FULL:-} || ( -n ${FAKE_SECOND_UP_FULL:-} && $(grep -cE "up $2( |\$)" "$FAKE_LOG") == 2 ) ]]; then echo '{"cmd":"up","error":"full","message":"the box is full: 0.0 GiB is free","ok":false}'; exit 1; fi ;;
   "test xctest"|"test flow")
     out=; prev=; for a in "$@"; do case $prev in --junit) out=$a ;; --output) out=$a/junit.xml ;; esac; prev=$a; done
-    if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"; fi
+    if [[ -n ${FAKE_JUNIT:-} && -n $out && $* != *recorded-flow* ]]; then
+      [[ $2 != xctest ]] || [[ -d $(dirname "$out") ]] || exit 125   # as the real one: it makes no folder for its --junit file
+      mkdir -p "$(dirname "$out")"; printf '%s' "$FAKE_JUNIT" > "$out"
+    fi
     exit "${FAKE_RC:-0}" ;;
   "--device "*)   # _forward-agent: the kit's end of a device forward, one connection from the app that asks for /ping
     [[ $* == *" _forward-agent "* ]] || exit 0
@@ -410,9 +413,33 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertEqual(self.outputs()['recording'], '')
         self.assertIn('| XCTest | passed | 2 / 2 |', (self.root / 'results/summary.md').read_text())
 
+    def test_each_xctest_target_named_is_a_run_and_a_row_of_its_own(self):
+        result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS='  UnitTests\n\nUI Tests \n', FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = self.root / 'results/xctest'
+        self.assertEqual((self.root / 'log').read_text().splitlines()[:2],
+                         [f'test xctest {self.root} --target {name} --junit {out}/{name}/junit.xml' for name in ('UnitTests', 'UI Tests')])
+        summary = (self.root / 'results/summary.md').read_text()
+        for name in ('UnitTests', 'UI Tests'):
+            self.assertIn(f'| XCTest {name} | passed | 2 / 2 |', summary)
+            self.assertTrue((out / name / 'junit.xml').is_file())
+
+    def test_a_named_xctest_target_that_ends_without_results_fails(self):
+        result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS='UITests', FAKE_RC='1', FL_RECORD_SECONDS='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.outputs()['result'], 'failed')
+        self.assertIn('| XCTest UITests | failed | 0 / 1 |', (self.root / 'results/summary.md').read_text())
+
+    def test_blank_xctest_targets_are_none(self):
+        result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS=' \n\n', FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'log').read_text().count('test xctest'), 1)
+        self.assertNotIn('--target', (self.root / 'log').read_text())
+
     def test_run_refuses_bad_inputs(self):
         for case in (dict(), dict(FL_FLOWS='x.yaml'), dict(FL_XCT_PRODUCTS='p', FL_DEVICES='9'),
-                     dict(FL_XCT_PRODUCTS='p', FL_RECORD_SECONDS='ten'), dict(FL_XCT_PRODUCTS='p', FL_OUT='rel')):
+                     dict(FL_XCT_PRODUCTS='p', FL_RECORD_SECONDS='ten'), dict(FL_XCT_PRODUCTS='p', FL_OUT='rel'),
+                     dict(FL_XCT_PRODUCTS='p', FL_XCT_TARGETS='../x'), dict(FL_FLOWS='x', FL_APP='y', FL_XCT_TARGETS='UITests')):
             with self.subTest(case=case):
                 self.assertNotEqual(self.run_tests(**case).returncode, 0)
 

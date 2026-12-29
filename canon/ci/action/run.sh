@@ -29,6 +29,9 @@ except ValueError:
 [[ -z ${FL_FLOWS:-} || -n ${FL_APP:-} ]] || fail "flows need app: the simulator build (.app) they drive."
 [[ ${FL_DEVICES:-1} =~ ^[1-8]$ ]] || fail "devices must be 1 to 8."
 [[ ${FL_RECORD_SECONDS:-0} =~ ^[0-9]+$ ]] || fail "record-seconds must be a whole number."
+FL_XCT_TARGETS=${FL_XCT_TARGETS:-}
+[[ $FL_XCT_TARGETS != */* && $FL_XCT_TARGETS != *..* ]] || fail "xctest-targets must be names of test targets, one a line."
+[[ -z ${FL_XCT_TARGETS//[[:space:]]/} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-targets needs xctest-products."
 mkdir -p "$FL_OUT"
 rows=() failed=0 notes=()
 
@@ -55,9 +58,17 @@ row() {   # name, rc, junit (may be absent), seconds
 }
 
 if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
-  t=$SECONDS
-  frostline test xctest "$FL_XCT_PRODUCTS" --junit "$FL_OUT/xctest/junit.xml"
-  row XCTest $? "$FL_OUT/xctest/junit.xml" $((SECONDS - t))
+  # one run for each target named, one a line; none named: the products' only one
+  mapfile -t targets < <(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' <<< "$FL_XCT_TARGETS")
+  ((${#targets[@]})) || targets=('')
+  for target in "${targets[@]}"; do
+    dir=$FL_OUT/xctest${target:+/$target}
+    mkdir -p -- "$dir"
+    t=$SECONDS
+    frostline test xctest "$FL_XCT_PRODUCTS" ${target:+--target "$target"} --junit "$dir/junit.xml"
+    rc=$?   # before md_text's own answer takes its place
+    row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
+  done
 fi
 
 app_name=
