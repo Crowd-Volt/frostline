@@ -144,5 +144,66 @@ class Held(unittest.TestCase):
         self.assertLess(where, DISPLAY.index('registry_try_forward(&raw.h,request.name'))
 
 
+GIVEN_UP = ("Frostline: the app asked iOS for the service com.apple.cald, which %s. What needs it ends with the framework's own error; "
+            "a later question may start it again.")
+
+
+class NotStarted(unittest.TestCase):
+    """A job that somebody waits for, when the machine has no thread or no process left for it (launcher.c daemon_demand, daemon_start)."""
+
+    def test_the_askers_hear_it_and_the_next_question_tries_again(self):
+        got = run_c(r'''
+#include <pthread.h>
+#include <stdio.h>
+#include <string.h>
+#define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L
+#define DAEMON_CRASH_COOLDOWN_S 10
+static struct daemon_spec { char tag[16]; int state, relaunch, relaunches, service, by_app, given_up; const char *label; } daemon_specs[2]={{"other",0,1,0,0,0,0,0},{"cald",1,1,0,'d',1,0,"com.apple.cald"}};
+static long daemon_pids[2]={70,DAEMON_DEMAND_PLACEHOLDER+1}, answer; static int daemon_count=2, ends_at_once, no_thread;
+static int linux_display_job_fail(long owner,int cooldown) { printf("failed %ld for %d\n",owner>=DAEMON_DEMAND_PLACEHOLDER?owner-DAEMON_DEMAND_PLACEHOLDER:owner,cooldown); return 2; }
+static long daemon_spawn(int idx) { daemon_pids[idx]=answer; if(ends_at_once)daemon_specs[idx].state=1; return answer; }
+static int at_once(pthread_t *th,void *a,void *(*run)(void *),void *arg) { (void)a; memset(th,0,sizeof(*th)); if(no_thread)return 11; run(arg); return 0; }
+#define pthread_create at_once
+#define pthread_detach(th) (void)(th)
+#undef stderr
+#define stderr stdout
+''' + ''.join(function(LAUNCHER, x) for x in ('static void service_given_up(', 'static void daemon_not_started(', 'static long daemon_start(', 'static void *daemon_relaunch_main(', 'static void daemon_demand(long old_owner) {')) + r'''
+static void ask(const char *what,long owner,long says) { answer=says; printf("%s\n",what); daemon_demand(owner); printf("state %d pid %ld\n",daemon_specs[1].state,daemon_pids[1]>=DAEMON_DEMAND_PLACEHOLDER?-1:daemon_pids[1]); }
+int main(void) {
+ long first=daemon_pids[1];
+ ask("no process",first,-11); no_thread=1; ask("no thread",first,80); no_thread=0; ask("again",first,80); ask("while it runs",80,81);
+ daemon_specs[1].state=1; ask("no process, and it ran before",80,-11);
+ ends_at_once=1; ask("one that ends before we look",80,82); ends_at_once=0; ask("and is asked again",82,83);
+ daemon_specs[1].state=1; ask("not confined",83,-96); return 0; }
+''')
+        self.assertEqual([x for x in got if not x.startswith('linux-display job-relaunch')], [
+            'no process', 'failed 1 for 10', 'linux-display job-not-started tag=cald idx=1 error=-11 names_failed=2 cooldown_s=10', GIVEN_UP % 'could not be started', 'state 1 pid -1',
+            'no thread', 'failed 1 for 10', 'linux-display job-not-started tag=cald idx=1 error=-1 names_failed=2 cooldown_s=10', 'state 1 pid -1',
+            'again', 'state 0 pid 80', 'while it runs', 'state 0 pid 80',
+            'no process, and it ran before', 'failed 80 for 10', 'linux-display job-not-started tag=cald idx=1 error=-11 names_failed=2 cooldown_s=10', 'state 1 pid 80',
+            'one that ends before we look', 'state 1 pid 82', 'and is asked again', 'state 0 pid 83',
+            'not confined', 'state 0 pid -96'])   # daemon_spawn has refused its names for good
+
+    def test_what_does_not_stay_up_is_said_once_and_only_when_the_app_asked_for_it(self):
+        got = run_c(r'''
+#include <stdio.h>
+#undef stderr
+#define stderr stdout
+struct daemon_spec { int service, by_app, given_up; const char *label; };
+''' + function(LAUNCHER, 'static void service_given_up(') + r'''
+int main(void) {
+ struct daemon_spec app={'d',1,0,"com.apple.cald"}, partner={'d',0,0,"com.apple.partner"}, own={0,1,0,"com.apple.own"};
+ for(int i=0;i<2;i++){ service_given_up(&partner,"x"); service_given_up(&own,"x"); service_given_up(&app,"ended with an error again and again"); }
+ return 0; }
+''')
+        self.assertEqual(got, [GIVEN_UP % 'ended with an error again and again'])
+        reaper = function(LAUNCHER, 'static void *daemon_reaper(void *arg) {')
+        loop = reaper[reaper.index('if(loop) {'):reaper.index('} else if(!demand) {')]
+        self.assertIn('service_given_up(sp,crashed?"ended with an error again and again":"ended again and again without an answer");', loop)
+
+    def test_one_that_crashed_is_started_the_same_way(self):
+        self.assertIn('sp->relaunches++; long np=daemon_start((int)idx);', function(LAUNCHER, 'static void *daemon_reaper(void *arg) {'))
+
+
 if __name__ == '__main__':
     unittest.main()

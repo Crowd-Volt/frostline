@@ -38,6 +38,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
+	"frostline/service/services"
 	lv "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
 	"frostline/service/webgl"
@@ -339,6 +340,7 @@ func (t recordTakes) Take(ctx context.Context, c *service.Request, fresh bool) (
 }
 
 func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, uid uint32, asked *webgl.Watch) service.Native {
+	missed := &services.Watch{Logs: verbs.Logs}
 	history, diffs, trees := &lookHistory{}, &observe.LabelMemory{}, &treeHistory{}
 	routes := observeverbs.LookRoutes{
 		Out: func(x context.Context, c *service.Request, p string, n bool) service.Reply {
@@ -348,7 +350,7 @@ func lookNative(verbs *observeverbs.Verbs, bridge *legacyBridge, state string, u
 			return uiTreeRead(x, c, state, uid, bridge.owners, trees, d)
 		},
 		Labels: func(x context.Context, c *service.Request) service.Reply {
-			return lookLabels(x, c, state, uid, bridge.owners, history, diffs, asked)
+			return lookLabels(x, c, state, uid, bridge.owners, history, diffs, asked, missed)
 		},
 	}
 	return verbs.ScreenRead("look", func(ctx context.Context, call *service.Request) service.Reply {

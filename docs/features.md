@@ -551,6 +551,22 @@ frostline report --out /tmp    # one file to attach to a bug report
 When an app ends right at its start, the run also keeps the screen as the app left it, `last-picture.png`. `up` and `autopsy` name it.
 It stays in the run's folder and goes when the run goes; `report` does not take it.
 
+**When iOS itself lacks something.** Most of iOS's own services start when your app asks for them, a few seconds of work the first time, and
+end by themselves when nobody asks any more. Some never start here: what reports to Apple, what needs a radio, a car, a watch or an Apple
+Account, and what belongs to a home screen. Then `frostline logs --native` says so once, and so does `frostline look`:
+
+```text
+Frostline: the app asked iOS for com.apple.metrickit.xpc (MetricKit), which does not run on this phone: a simulator has no reports
+of its use, on a Mac neither. What needs it ends with the framework's own error.
+```
+
+`frostline logs --native` also says so, once, when a service that your app's question started ends again and again or cannot be started.
+Plain `frostline logs` is the JavaScript console and has none of these lines.
+
+A service that only your app's question started finds no server on the internet for itself. Purchases, sign-in, translation and calendars your
+app subscribes to do reach theirs, and iOS's iCloud service can still reach Apple's through iOS's download service. Web addresses that your app lists as its own (associated domains) are not
+checked with Apple.
+
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 
 ```sh

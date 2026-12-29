@@ -1,4 +1,5 @@
-"""The account name of a hosted job (runtime/app-runner/job_identity.c, FROSTLINE_JOB_UID=<uid>:<name>): the icon service keeps its drawn
+"""What a hosted job is told of itself (runtime/app-runner/job_identity.c). The path of the shared cache: without it cloudd ends at its start and no
+app gets an answer from iCloud. And the account name of a job (FROSTLINE_JOB_UID=<uid>:<name>): the icon service keeps its drawn
 icons only when their owner has the name _iconservices and the system's version file can be read. The two answers are compiled here from the
 library's own source and asked as Foundation asks; then who gets a name (run.py) and that the launcher has room for it (launcher.c).
 On a phone only: that the service asks through these two functions and keeps its folder."""
@@ -55,7 +56,17 @@ static int files(const char *path, int flags, ...) {
     return -1;
 }
 #define VERSION "/System/Library/CoreServices/SystemVersion.plist"
+static const char *own_path;
+static const char *cache(void) { return own_path; }
 int main(void) {
+    fl_real_cache_path = cache;
+    unsetenv("DYLD_SHARED_CACHE_DIR"); EXPECT(!fl_cache_path());
+    setenv("DYLD_SHARED_CACHE_DIR", "", 1); EXPECT(!fl_cache_path());
+    setenv("DYLD_SHARED_CACHE_DIR", "/a/dir", 1);
+    EXPECT(fl_cache_path() && !strcmp(fl_cache_path(), "/a/dir/dyld_sim_shared_cache_arm64"));
+    own_path = "/its own"; EXPECT(fl_cache_path() == own_path);                   /* an iOS whose dyld knows it keeps its answer */
+    char *deep = malloc(PATH_MAX); memset(deep, 'a', PATH_MAX - 8); deep[PATH_MAX - 8] = 0;
+    setenv("DYLD_SHARED_CACHE_DIR", deep, 1); own_path = NULL; EXPECT(!fl_cache_path()); free(deep);
     struct passwd p, *r = &p;
     char buf[64];
     fl_name = "_iconservices"; fl_real_getpwuid_r = accounts; fl_real_open = files;
@@ -106,7 +117,7 @@ class JobAccountName(unittest.TestCase):
         cc = shutil.which("clang") or shutil.which("cc")
         if cc is None:
             self.skipTest("no C compiler")
-        start = SOURCE.index("static const char *fl_name;")
+        start = SOURCE.index("static const char *(*fl_real_cache_path)(void);")
         answers = SOURCE[start : SOURCE.index("static void fl_patch(")]
         with tempfile.TemporaryDirectory() as tmp:
             src, exe = Path(tmp) / "t.c", Path(tmp) / "t"
@@ -133,11 +144,14 @@ class JobAccountName(unittest.TestCase):
         self.assertEqual(
             re.findall(r'"(\w+)"', names[1]),
             ["getuid", "geteuid", "getgid", "getegid", "statfs", "fstatfs"]
-            + ["getfsstat", "getpwuid_r", "open"],
+            + ["getfsstat", "dyld_shared_cache_file_path", "getpwuid_r", "open"],
         )
-        self.assertIn("for (int k = fl_name ? 7 : 0; k < nk; k++)", SOURCE)
         self.assertIn(
-            'int nk = fl_name ? FL_N : va && !strcmp(va, "0") ? 4 : 7;', SOURCE
+            "enum { FL_CACHE_PATH = 7, FL_NAMED = 8, FL_N = 10 };", SOURCE
+        )
+        self.assertIn(
+            "if ((k >= FL_NAMED) != (fl_name != NULL) || (k >= 4 && k < FL_CACHE_PATH && !apfs)) continue;",
+            SOURCE,
         )
 
     def test_the_name_is_only_given_while_the_runtimes_own_apps_ran(self) -> None:
@@ -156,8 +170,26 @@ class JobAccountName(unittest.TestCase):
             RUNNER,
         )
         self.assertIn(
-            "ju = os.environ.get('FROSTLINE_JOB_USERNAME', 'fileproviderd,geod,iconservicesagent')",
-            RUNNER,
+            "JOB_USERNAME = 'fileproviderd,geod,iconservicesagent,cloudd'", RUNNER
+        )
+        self.assertEqual(
+            RUNNER.count("os.environ.get('FROSTLINE_JOB_USERNAME', JOB_USERNAME)"), 2
+        )
+
+    def test_a_service_that_starts_on_demand_gets_the_library_too(self) -> None:
+        """cloudd is no job of the launch; without the library it ends at each of its starts"""
+        start = RUNNER.index("def service_users(")
+        room: dict[str, object] = {}
+        exec(RUNNER[start : RUNNER.index("\ndef ", start)], room)
+        users = room["service_users"]
+        assert callable(users)
+        self.assertEqual(users(Path("/t"), "geod,cloudd"), ["cloudd=501"])
+        self.assertEqual(users(Path("/t"), "all"), ["cloudd=501"])
+        for table, names in ((None, "geod,cloudd"), (Path("/t"), "0"), (Path("/t"), "geod")):
+            self.assertEqual(users(table, names), [])
+        self.assertLess(
+            RUNNER.index("job_users += service_users(args.service_table,"),
+            RUNNER.index("env['LINUX_DISPLAY_JOB_USERS'] = ','.join(job_users)"),
         )
 
     def test_the_launcher_has_room_for_the_name(self) -> None:

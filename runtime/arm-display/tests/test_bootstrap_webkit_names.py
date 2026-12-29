@@ -159,7 +159,7 @@ static const char *ask(const char *label, unsigned long long routine, const char
  const char *o;
  struct bootstrap_lookup request; memset(&request, 0, sizeof(request)); request.type = 7; snprintf(request.name, sizeof(request.name), "org.frostline.webkit.%s", what);
  if (what[0] == '/') snprintf(request.name, sizeof(request.name), "%s", what + 1);
- struct { uint32_t val[8]; } sender = { .val = { [5] = pid } }; struct { int h; } raw = {0}; int decoded = 1, checkin = 0, error = 0, before = forwarded; uint32_t service = 0;
+ struct { uint32_t val[8]; } sender = { .val = { [5] = pid } }; struct { int h; } raw = {0}; int decoded = 1, checkin = 0, told = 0, error = 0, before = forwarded; uint32_t service = 0;
  for (int once = 0; once < 1; once++) {
 @RESERVE@
   service = bootstrap_lookup_port(&request);
@@ -220,7 +220,7 @@ class WebKitNames(unittest.TestCase):
         display = (HERE.parent / 'display.c').read_text()
         program = REGISTRY.replace('@RESERVE@', cut(display, 'if(decoded&&(routine==804||routine==805||routine==206)&&bootstrap_webkit_dynamic(', '/* lab 2 C95: a lookup of a running extension'))
         program = program.replace('@CHECKIN@', cut(display, 'if(re&&re->owner==0&&bootstrap_webkit_dynamic(re->name)', 'v10 behaviour for undecoded routines'))
-        program = program.replace('@FORWARD@', cut(display, 'if(error==124&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)', 'int known=error==0;'))
+        program = program.replace('@FORWARD@', cut(display, 'if(error==124&&!told&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)', '/* Nobody has the name:'))
         program = program.replace('@LOST@', cut(display, 'if(rc&&checkin)', 'if(rc)bootstrap_reply_lost('))
         self.assertEqual(self.run_c(PORTS + program), [
             'app send helper receive again send live=+1',

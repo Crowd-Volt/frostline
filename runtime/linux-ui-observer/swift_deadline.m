@@ -19,7 +19,9 @@
 // MEASURED on 27.2, a Task.sleep of 1 s took 0.01 to 0.2 s, and Settings, which sleeps in a loop, used 0.6 to 0.9 of a core.
 //
 // Linked into the observer, and into the two libraries that stand in for it where an app's code runs without one: under a UI test and in
-// an extension (APP_CODE_PIECES in app-runner/run.py). An extension loads both: the first copy works (first_copy.h).
+// an extension (APP_CODE_PIECES in app-runner/run.py). An extension loads both: the first copy works (first_copy.h). A service of iOS has it in
+// the one library of ours that it loads, which calls it (linux-uikit-mark/service_pauses.h, FL_SWIFT_DEADLINE_CALLED); that copy has no mark, or an
+// extension's own would wait for one that nobody calls.
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
@@ -39,7 +41,13 @@
 
 static uint32_t fl_numer, fl_denom;
 static atomic_int fl_done;
+#ifdef FL_SWIFT_DEADLINE_CALLED
+static int fl_first_copy(void) { return !dlsym(RTLD_DEFAULT, "frostline_swift_deadline_mark"); }   // a service inside a framework has the extension's
+#define FL_AT_LOAD
+#else
 FL_FIRST_COPY(frostline_swift_deadline_mark)
+#define FL_AT_LOAD __attribute__((constructor))
+#endif
 static void (*fl_real_set_timer)(dispatch_source_t, dispatch_time_t, uint64_t, uint64_t);
 static void (*fl_real_after_f)(dispatch_time_t, dispatch_queue_t, void *, dispatch_function_t);
 
@@ -158,7 +166,7 @@ static void fl_image_added(const struct mach_header *mh, intptr_t slide) {
     fl_try(mh, slide, name);
 }
 
-__attribute__((constructor)) static void frostline_swift_deadline_install(void) {
+FL_AT_LOAD static void frostline_swift_deadline_install(void) {
     mach_timebase_info_data_t tb;
     if (!fl_first_copy())
         return;

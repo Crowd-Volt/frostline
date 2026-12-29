@@ -563,11 +563,16 @@ NOFOLLOW_DIRS = ('System/Library/FeatureFlags',)
 # + VSA.plist: the TV provider service (videosubscriptionsd) looks its subscriptions up at its start in the way that VSA/FederatedV2
 # names, and throws when the feature reads as off (MEASURED iOS 26.5: "Security task is required when FederatedV2 feature is disabled",
 # at every start). Only VideoSubscriberAccount asks for that domain.
+# + FamilyControls.plist: its agent ends at once with "The Family Controls feature is not enabled" (MEASURED iOS 26.5); on a Mac it runs once an app is
+# there. Only FamilyControls and the frameworks beside it ask for that domain.
+# + MobileTimerFlags.plist: with core_data off the alarm service never opens the name of AlarmKit, and an app that asks for its alarms stands still
+# (MEASURED iOS 26.5). Only that service asks for the domain.
 # This holds where the folder is opened for an added file, on the default runtime. iOS 27.2 brings its own lists and has no added file, so its folder
 # is one link and all of them are read, as Apple laid them out.
 NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'System/Library/FeatureFlags/Domain/UIKit.plist',
                   'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist',
-                  'System/Library/FeatureFlags/Domain/VSA.plist'}
+                  'System/Library/FeatureFlags/Domain/VSA.plist', 'System/Library/FeatureFlags/Domain/FamilyControls.plist',
+                  'System/Library/FeatureFlags/Domain/MobileTimerFlags.plist'}
 
 
 def _nofollow_dir(rel):

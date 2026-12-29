@@ -103,6 +103,7 @@ class SeedHome(unittest.TestCase):
             "Documents",
             "tmp",
             "Media",
+            "Library/Shortcuts",
         ):
             self.assertTrue((self.home / rel).is_dir(), rel)
         # Photos' literal /var/mobile/Media is the saved home's Media

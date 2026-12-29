@@ -20,7 +20,12 @@ CORE_FOUNDATION = """
 #include <string.h>
 typedef const char *CFStringRef; typedef const char **CFDictionaryRef;
 #define CFSTR(s) (s)
-static const void *CFDictionaryGetValue(CFDictionaryRef d, CFStringRef k) { for (; *d; d++) if (!strcmp(*d, k)) return *d; return 0; }
+typedef const void *CFTypeRef;
+/* a list of keys; the value stands behind the sign "=" */
+static const void *CFDictionaryGetValue(CFDictionaryRef d, CFStringRef k) { size_t n = strlen(k); for (; *d; d++) if (!strncmp(*d, k, n) && (!(*d)[n] || (*d)[n] == '=')) return *d + n + ((*d)[n] == '='); return 0; }
+static inline int CFGetTypeID(CFTypeRef v) { return *(const char *)v == '#' ? 2 : 1; }
+static inline int CFStringGetTypeID(void) { return 1; }
+static inline int CFStringHasSuffix(CFStringRef s, CFStringRef end) { size_t n = strlen(s), m = strlen(end); return n >= m && !strcmp(s + n - m, end); }
 """
 MACH = """
 #include <stdint.h>
@@ -56,6 +61,8 @@ int main(void) {
     app("no calendar", (const char *[]){"CFBundleIdentifier", "NSRemindersUsageDescription", 0});
     app("calendar", (const char *[]){"CFBundleIdentifier", "NSCalendarsUsageDescription", 0});
     app("full access", (const char *[]){"NSCalendarsFullAccessUsageDescription", 0});
+    app("the app that runs the tests", (const char *[]){"CFBundleIdentifier=dev.example.Tests.xctrunner", "NSCalendarsUsageDescription", 0});
+    app("a name that is none", (const char *[]){"CFBundleIdentifier=#.xctrunner", "NSCalendarsFullAccessUsageDescription", 0});
     app("write only", (const char *[]){"NSCalendarsWriteOnlyAccessUsageDescription", 0});
     absent = 1; app("a phone without the service", (const char *[]){"NSCalendarsUsageDescription", 0});
     absent = 0; full = 1; app("a full queue", (const char *[]){"NSCalendarsUsageDescription", 0});
@@ -83,7 +90,7 @@ class EarlyCalendar(unittest.TestCase):
         started = ASKS + SENDS + SAYS % "0"
         self.assertEqual(
             said,
-            "nothing readable\nno calendar\ncalendar\n" + started + "full access\n" + started + "write only\n" + started
+            "nothing readable\nno calendar\ncalendar\n" + started + "full access\n" + started + "the app that runs the tests\na name that is none\n" + started + "write only\n" + started
             + "a phone without the service\n" + ASKS + SAYS % "0x44e" + "a full queue\n" + ASKS + SENDS + SAYS % "0x10000004" + "given back 1\nfew processors\n",
         )
 

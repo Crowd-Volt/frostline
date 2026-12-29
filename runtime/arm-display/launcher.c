@@ -196,13 +196,15 @@ static int reserve_names(const char *list,long owner) {
 #define DAEMON_OPT_ARGS_MAX 256   /* lab 2 C153: launch-option bounds per open request */
 #define DAEMON_OPT_ENV_MAX 128
 #define DAEMON_OPT_BYTES 65536
-#define MAX_DAEMONS 256   /* was 160: the runtime's own background services on demand (launch.py) came to about 100 jobs of `up` */   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
+#define MAX_DAEMONS 640   /* about 100 jobs of `up`, the extensions, and whatever services of iOS the app asks for (iOS 26.5 has some 400 that may start); an entry
+                           * takes no memory before it is used */   /* lab 2 t149: was 96; a test run with route parity (testparity) asks for the ~92 demand jobs of `up` plus the
                                  * test jobs and stopped at the bound with a bare exit 13 (MEASURED FSNotes, home-t148B). */   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
 static unsigned long long daemon_instance_seq;   /* review of #1137: the last instance number handed out */
 static int daemon_count;
 static const char *daemon_status_paths[MAX_DAEMONS];
 static int daemons_stopping;   /* lab 2 L2-LS-0018 */
+static int device_host, device_child;   /* lab 2 C55 (canon4.16 port): set by main(), read by the helpers below */
 #define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L   /* lab 2 C16: owner of a never-started demand job's names */
 static void daemons_stop(void) {
  daemons_stopping=1;
@@ -237,6 +239,12 @@ struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; co
                      unsigned long long instance; int live;
                      int idle_exit_s;      /* job_idle.h: a Metal daemon stopped after this long idle (0: never) */
                      int top_app;
+                     /* a service of iOS that joined because an app asked for one of its names (linux_display_service_take_in): its label, the environment of
+                      * its launch list (K=V|...), the names that start nothing; 'x': an XPC service of a framework; whether it may end when idle;
+                      * whether it starts for an app alone (service_table.py FOR_AN_APP_ALONE); whether the app declares that it uses it; whether it may ask the internet (ONLINE); whether it may
+                      * ask nsurlsessiond (also ASKS_FOR_ITS_DOWNLOADS); whether it does without those that start for an app alone (DOES_WITHOUT); whether the app itself
+                      * asked for it, and whether it was said that it does not stay up (service_given_up) */
+                     const char *label,*jobenv,*quiet; int service, may_end, for_app, declared, online, downloads, without, by_app, given_up;
                      int unserved;   /* ends in a row that left the message it was started for (daemon_left_it) */
                      int keyboard; };   /* a keyboard extension job (com.apple.keyboard-service): its touches never take key focus */   /* p-crashes: a top-level application job (daemon_tag_is_top_app at its spawn), for apps_first_kill */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
@@ -307,6 +315,24 @@ static int daemon_idle_end_s(const char *seconds,const char *tags,const char *ta
  int s=seconds?atoi(seconds):0; if(s<=0||s>86400||!tag_listed(tags,tag))return 0;
  return s<<(starts<=1?0:starts>7?6:starts-1);
 }
+#include <sys/socket.h>
+#include <sys/un.h>
+#define SERVICE_DECLARED_IDLE_S 300   /* linux_display_service_declared */
+/* Where a service of the table that has no business on the internet asks for a server's name (service_table.py ONLINE): iOS's own client takes the
+ * path of the name service from DNSSD_UDS_PATH, where linux-uikit-mark/names_of_nobody.h lets it. Whoever comes is let in and shown out, so the answer is
+ * "no name service" at once; at a path where nobody listens the client tries again for three seconds each time. */
+#define NAMES_OF_NOBODY "/private/tmp/com.apple.dnssd.none"
+static void *names_of_nobody_main(void *arg) { int fd=(int)(long)arg; for(;;){ int c=accept(fd,NULL,NULL); if(c>=0)close(c); else if(errno!=EINTR)usleep(200000); } return NULL; }
+static const char *names_of_nobody(void) {
+ static pthread_mutex_t once=PTHREAD_MUTEX_INITIALIZER; static int made;
+ pthread_mutex_lock(&once);
+ if(!made){ made=1; struct sockaddr_un a; memset(&a,0,sizeof(a)); a.sun_family=AF_UNIX; snprintf(a.sun_path,sizeof(a.sun_path),"%s",NAMES_OF_NOBODY); unlink(a.sun_path);
+  int fd=socket(AF_UNIX,SOCK_STREAM,0),ok=fd>=0&&!fcntl(fd,F_SETFD,FD_CLOEXEC)&&!bind(fd,(struct sockaddr *)&a,sizeof(a))&&!listen(fd,64); pthread_t th;
+  if(ok&&!pthread_create(&th,NULL,names_of_nobody_main,(void *)(long)fd))pthread_detach(th); else ok=0;
+  fprintf(stderr,"linux-display names-of-nobody path=%s ok=%d errno=%d\n",a.sun_path,ok,ok?0:errno); }
+ pthread_mutex_unlock(&once);
+ return NAMES_OF_NOBODY;
+}
 static long daemon_spawn(int idx) {
     struct daemon_spec *sp=&daemon_specs[idx];
     const char *tag=sp->tag, *plist=sp->plist, *d_out=sp->d_out, *d_err=sp->d_err;
@@ -339,7 +365,18 @@ static long daemon_spawn(int idx) {
         for(const char *q=jl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(lab)){ memcpy(lab,eq+1,n-tl-1); lab[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
+        if(sp->service)snprintf(lab,sizeof(lab),"%s",sp->label);
         if(lab[0]&&denv_set(&e,"XPC_SERVICE_NAME",lab)){goto env_fail;} }
+      /* launchd_sim gives every service the folder that the programs of a phone share under this name too, and 14 of iOS 26.5 read it (MEASURED:
+       * mediaremoted made a string of it and ended, for it was not there). Only for these jobs: nobody else sees a difference. */
+      if(sp->service){ const char *shared=denv_get(&e,"SIMULATOR_SHARED_RESOURCES_DIRECTORY");
+        if(shared&&!denv_get(&e,"IPHONE_SHARED_RESOURCES_DIRECTORY")&&denv_set(&e,"IPHONE_SHARED_RESOURCES_DIRECTORY",shared)){goto env_fail;}
+        if(!sp->online&&denv_set(&e,"DNSSD_UDS_PATH",names_of_nobody())){goto env_fail;}
+        if(denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")){goto env_fail;} }   /* linux-uikit-mark/service_pauses.h */
+      /* the environment of its own launch list, without what would load or steer anything of ours */
+      for(const char *q=sp->service?sp->jobenv:NULL;q&&*q;){ const char *qe=strchr(q,'|'); size_t n=qe?(size_t)(qe-q):strlen(q); char kv[1024];
+        if(n&&n<sizeof(kv)){ memcpy(kv,q,n); kv[n]=0; char *eq=strchr(kv,'='); if(eq&&eq!=kv){ *eq=0; if(!daemon_opt_env_refused(kv,strlen(kv))&&denv_set(&e,kv,eq+1)){goto env_fail;} } }
+        q=qe?qe+1:NULL; }
       /* lab 2 C153: the open request's environment (XCUIApplication.launchEnvironment) for a top-level application job, applied
        * before the runtime's own per-job settings below (those win); refused keys are counted, values are never logged */
       int opt_env_n=0,opt_env_refused=0;
@@ -372,6 +409,7 @@ static long daemon_spawn(int idx) {
         if(!xsname[0]&&sp->ext&&sp->xpcname[0])snprintf(xsname,sizeof(xsname),"%s",sp->xpcname);   /* lab 2 C95 */
         if(xsname[0]&&sp->ext){ xsrole="/bin/FrostlineXPCServiceRole.dylib"; denv_set(&e,"XPC_SERVICE_NAME",xsname);
           if(denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){goto env_fail;} }
+        else if(sp->service=='x'){ xsrole="/bin/FrostlineXPCServiceRole.dylib"; if(denv_set(&e,"FROSTLINE_XPC_SERVICE",sp->label)){goto env_fail;} }
         else if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
           if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){goto env_fail;} }
         /* lab 2 C113: the role library's file-system compat (xpc_service_role.m); LINUX_DISPLAY_XPC_FS_COMPAT=0 = off */
@@ -402,7 +440,8 @@ static long daemon_spawn(int idx) {
       const char *usb=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_STATUS_BAR"):NULL;
       if(usb&&!*usb)usb=NULL;
       if(usb&&strcmp(usb,"/bin/FrostlineStatusBar.dylib")){goto env_fail;}
-      if(usb&&denv_set(&e,"LINUX_UI_OBSERVER_STATUS_BAR","1")){goto env_fail;}
+      /* and with it what the observer does for an app that declares the calendar or Health (early_calendar.h, early_services.h) */
+      if(usb&&(denv_set(&e,"LINUX_UI_OBSERVER_STATUS_BAR","1")||denv_set(&e,"LINUX_UI_OBSERVER_EARLY_SERVICES","1"))){goto env_fail;}
       /* lab 2 t151: app group containers (app_groups.m, $HOME/Library/Group Containers/<id>) in the same job, which runs no observer
        * (FrostlineAppGroups.dylib, run.py LINUX_DISPLAY_UITARGET_APP_GROUPS): without it Wikipedia and NetNewsWire died at launch
        * under XCUITest (nil group container URL) */
@@ -497,7 +536,8 @@ static long daemon_spawn(int idx) {
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }
       denv_unset(&e,"FROSTLINE_JOB_IDLE_END");
-      { int ends=ukm&&!sp->ext?daemon_idle_end_s(denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END"),denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END_TAGS"),tag,sp->relaunches):0; char es[16];
+      { int ends=ukm&&!sp->ext?daemon_idle_end_s(denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END"),sp->service?(sp->may_end?tag:NULL):denv_get(&e,"LINUX_DISPLAY_JOB_IDLE_END_TAGS"),tag,sp->relaunches):0; char es[16];
+        if(ends&&sp->declared&&ends<SERVICE_DECLARED_IDLE_S)ends=SERVICE_DECLARED_IDLE_S;
         snprintf(es,sizeof(es),"%d",ends); if(ends&&denv_set(&e,"FROSTLINE_JOB_IDLE_END",es)){goto env_fail;} }
       /* os_log of every job: no stream unless the job is a diagnostic DAEMON_LOGS one (spawn_env.h denv_set_os_log_mode). */
       if(denv_set_os_log_mode(&e,tag)){goto env_fail;}
@@ -623,12 +663,33 @@ static int daemon_left_it(int waiting,int *unserved) {
 }
 #define DAEMON_CRASH_COOLDOWN_S 10     /* lab 2 C74: after a crash loop its names answer 124 this long, then demand-start again */
 #define DAEMON_CRASH_LOOPS_MAX 3       /* lab 2 C74: after this many crash loops its names answer 124 for the rest of the launch */
+/* A service of iOS that the app asked for and that keeps ending, or cannot be started: said once in the app's own log, for whoever reads `frostline logs --native`
+ * (as linux_display_service_missing says what never starts). One that only another service asked for is in the runtime's own lines alone. */
+static void service_given_up(struct daemon_spec *sp,const char *what) {
+ if(!sp->service||!__atomic_load_n(&sp->by_app,__ATOMIC_ACQUIRE)||__atomic_exchange_n(&sp->given_up,1,__ATOMIC_ACQ_REL))return;
+ fprintf(stderr,"Frostline: the app asked iOS for the service %s, which %s. What needs it ends with the framework's own error; a later question may start it again.\n",sp->label,what);
+}
+/* A job that somebody waits for could not be started: the machine has no thread or process left. The message lies in our port, nobody would ever take
+ * it, and the asker would wait for good. So the job's names are refused for a while, as after a crash loop, and the first question after that tries again.
+ * BEFORE: whom the names belong to, by which the next question finds the job. */
+static void daemon_not_started(int idx,long before,long error) {
+ struct daemon_spec *sp=&daemon_specs[idx]; int k=before>0?linux_display_job_fail(before,DAEMON_CRASH_COOLDOWN_S):0;
+ __atomic_store_n(&daemon_pids[idx],before,__ATOMIC_RELEASE);
+ __atomic_store_n(&sp->state,1,__ATOMIC_RELEASE);
+ fprintf(stderr,"linux-display job-not-started tag=%s idx=%d error=%ld names_failed=%d cooldown_s=%d\n",sp->tag,idx,error,k,DAEMON_CRASH_COOLDOWN_S);
+ service_given_up(sp,"could not be started");
+}
+static long daemon_start(int idx) {
+ long before=daemon_pids[idx],pid=daemon_spawn(idx);
+ if(pid<=0&&pid!=-96)daemon_not_started(idx,before,pid);   /* -96: daemon_spawn has failed the names itself */
+ return pid;
+}
 static void *daemon_relaunch_main(void *arg) {
  long idx=(long)arg; struct daemon_spec *sp=&daemon_specs[idx];
  int first=daemon_pids[idx]>=DAEMON_DEMAND_PLACEHOLDER;   /* lab 2 C16: first on-demand start */
- long pid=daemon_spawn((int)idx);
+ long pid=daemon_start((int)idx);
  fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=%s\n",sp->tag,idx,pid,sp->relaunches,first?"first-demand":"demand");
- sp->state=0;
+ int starting=2; __atomic_compare_exchange_n(&sp->state,&starting,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);   /* one that has ended already is idle again (daemon_reaper), and stays so */
  return NULL;
 }
 static void daemon_demand(long old_owner) {
@@ -638,7 +699,7 @@ static void daemon_demand(long old_owner) {
   /* lab 2 C44: atomic 1 -> 2, so a prewarm start and a real first lookup cannot both launch the job */
   int idle=1; if(!__atomic_compare_exchange_n(&daemon_specs[i].state,&idle,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
   daemon_specs[i].relaunches++;
-  pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_specs[i].state=1;
+  pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_not_started(i,old_owner,-1);
  }
 }
 /* device media add: host_scene.m's media follower starts the import helper (run.py: the demand-armed job "mediaimport" with no
@@ -831,8 +892,6 @@ unsigned long long linux_display_job_instance(long pid) {
  }
  return 0;
 }
-/* iOS's services behind the frameworks an app calls (launch.py APP_SERVICE_JOBS): LINUX_DISPLAY_APP_JOBS lists their tags,
- * LINUX_DISPLAY_APP_JOB_QUIET_NAMES those of their names that every app's start looks up by itself. */
 static int tag_listed(const char *list,const char *s) {
  size_t sl=strlen(s);
  for(const char *q=list;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);
@@ -840,28 +899,48 @@ static int tag_listed(const char *list,const char *s) {
   q=e?e+1:NULL; }
  return 0;
 }
-/* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no, -1 no, because this
- * phone's app gets none of these services: for it the name does not exist, and each refusal is answered at once. A service of an app
- * starts when an app asks: the app, its extensions, a view service that draws for it, or a service that an app started before. The phone's
- * own background jobs ask for some of them too (MEASURED on iOS 26.5: securityd for accountsd in every start), and so does the app's
- * keyboard for the password service; those lookups get the answer they had without the job, so an app that uses none of these services
- * runs none. IS tells whether a process is another or one of its descendants (display.c pid_owner_match).
- * LINUX_DISPLAY_APP_JOBS_NOT_FOR lists the apps (bundle ids) that get none of them: iOS's own Settings, which asks five at every start for
- * rows of its first list. Its own phone has no such jobs (launch.py is_settings); a warm phone has them for whatever app claims it, and
- * Settings on it started four services while its first picture was drawn: 0.2 s of each start. It asks for the Apple Account over and over
- * until it gives up, so an answer that waits (display.c ld_refusal_held) would hold its first picture for 3 s (both MEASURED on iOS 26.5). */
-int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*is)(long,long)) {
- const char *jobs=getenv("LINUX_DISPLAY_APP_JOBS"); int job=-1;
- if(!jobs||!*jobs)return 1;
- for(int i=0;i<daemon_count&&job<0;i++)if(daemon_pids[i]==owner)job=i;
- if(job<0||!tag_listed(jobs,daemon_specs[job].tag))return 1;
+/* Whether this phone's app gets iOS's services on demand. LINUX_DISPLAY_SERVICE_NOT_FOR lists the apps (bundle ids) that get none: iOS's own
+ * Settings, which asks five at every start for rows of its first list. Its own phone has no table (launch.py is_settings); a warm phone has it for
+ * whatever app claims it, and Settings on it started four services while its first picture was drawn: 0.2 s of each start (MEASURED, iOS 26.5). */
+static int services_for_app(void) {
  const char *app=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");
- if(app&&*app&&tag_listed(getenv("LINUX_DISPLAY_APP_JOBS_NOT_FOR"),app))return -1;
- if(tag_listed(getenv("LINUX_DISPLAY_APP_JOB_QUIET_NAMES"),name)||sender==(long)getpid())return 0;
- for(int i=0;i<daemon_count;i++){ const struct daemon_spec *sp=&daemon_specs[i]; long p=daemon_pids[i];
-  if(p<=0||p>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE)||!is(sender,p))continue;
-  return sp->ext||!strncmp(sp->tag,"vs_",3)||daemon_tag_is_top_app(sp->tag)||tag_listed(jobs,sp->tag); }
- return 1;
+ return !app||!*app||!tag_listed(getenv("LINUX_DISPLAY_SERVICE_NOT_FOR"),app);
+}
+/* The job that SENDER or one of its parents is; -1: none of ours (the app and its programs), -2: DisplayHost itself, or a process that is gone. */
+static int job_of(long sender,int (*chain)(long,long *,int)) {
+ long up[8]; int n=sender==(long)getpid()?0:chain(sender,up,8);
+ for(int i=0;n&&i<daemon_count;i++){ long p=daemon_pids[i];
+  if(p<=0||p>=DAEMON_DEMAND_PLACEHOLDER||!__atomic_load_n(&daemon_specs[i].live,__ATOMIC_ACQUIRE))continue;
+  for(int k=0;k<n;k++)if(up[k]==p)return i; }
+ return n?-1:-2;
+}
+/* Whether SENDER asks for the app: 1 for the app itself, its extensions and a view service that draws for it, 2 for a service of iOS that one of
+ * these started before, 3 for one of those that does without the services that start for an app alone (service_table.py DOES_WITHOUT); 0 for DisplayHost and the phone's own background jobs. Those ask for services too, whatever app runs (MEASURED on iOS 26.5: securityd
+ * asks for ten in every start), and get the answer they had without the service, so an app that uses none of them runs none. CHAIN writes a
+ * process and its parents (display.c pid_chain). */
+static int asked_for_app(long sender,int (*chain)(long,long *,int)) {
+ int job=job_of(sender,chain); const struct daemon_spec *sp=job<0?NULL:&daemon_specs[job];
+ return !sp?job==-1:sp->service?sp->without?3:2:sp->ext||!strncmp(sp->tag,"vs_",3)||daemon_tag_is_top_app(sp->tag);
+}
+/* nsurlsessiond fetches under its own name for whoever asks it. A service that finds no server's name itself (service_table.py ONLINE) would have it asked
+ * there: MEASURED on iOS 26.5, the service behind an app's iCloud folder has a file of Apple's servers fetched that way. For it the name does not exist,
+ * unless it answers nobody before it has heard which of its own downloads still run (ASKS_FOR_ITS_DOWNLOADS). */
+int linux_display_service_kept_in(const char *name,long sender,int (*chain)(long,long *,int)) {
+ if(strncmp(name,"com.apple.nsurlsessiond",23))return 0;
+ int job=job_of(sender,chain); return job>=0&&daemon_specs[job].service&&!daemon_specs[job].downloads;
+}
+/* Whether a lookup of NAME, whose job (owner: its pid or placeholder) is not running, starts that job: 1 yes, 0 no, -1 no, because this phone's
+ * app gets none of these services: for it the name does not exist, and each refusal is answered at once (Settings asks for the Apple Account over
+ * and over until it gives up, so an answer that waits, display.c ld_refusal_held, would hold its first picture for 3 s, MEASURED on iOS 26.5).
+ * The phone's own jobs start for whoever asks, a service of iOS that joined for an app starts for an app alone, and not by a name that starts nothing. */
+int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*chain)(long,long *,int)) {
+ int job=-1;
+ for(int i=0;i<daemon_count&&job<0;i++)if(daemon_pids[i]==owner)job=i;
+ if(job<0||!daemon_specs[job].service)return 1;
+ if(!services_for_app())return -1;
+ int who=tag_listed(daemon_specs[job].quiet,name)?0:asked_for_app(sender,chain);
+ if(who==1)__atomic_store_n(&daemon_specs[job].by_app,1,__ATOMIC_RELEASE);
+ return who&&(who!=3||!daemon_specs[job].for_app);
 }
 /* review of #1137: open a hosted VIEW SERVICE on behalf of a restricted caller (the XCTest target's view-service-only open). The
  * job is resolved once, from the bundle id, to its registered record and accepted by that record's kind, not by a label prefix
@@ -1060,6 +1139,153 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
  fprintf(stderr,"linux-display extension-spawn tag=%s idx=%d pid=%ld service=%s\n",tag,idx,pid,sp->xpcname);
  return pid;
 }
+/* Services of iOS, by name.
+ * An app may ask for any of the runtime's own services. DisplayHost knows them from a table on the disk (service_table.h) that it opens when a
+ * name is asked for that nobody here serves. The job that has the name joins the phone's jobs then, as launchd would have it from the start: its
+ * names are reserved, the first message to one starts the program, a crash has the bound of every other job and a service with nothing to do ends.
+ * What must not start is in the table too, with the reason, and the app's question is told in one line of the log (linux_display_service_missing).
+ * LINUX_DISPLAY_SERVICE_TABLE=<file, as the guest sees it>, LINUX_DISPLAY_SERVICE_ROOT=<the runtime's root folder on the host>,
+ * LINUX_DISPLAY_SERVICE_TRY=<label,...|all>: those start although the table says no (a trial). Only the process that serves the app has them. */
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include "service_table.h"
+extern int linux_display_name_served(const char *);   /* display.c */
+static struct service_table services;
+static int service_table_load(void) {
+ const char *path=getenv("LINUX_DISPLAY_SERVICE_TABLE"); struct stat st; int open_ok=0,fd=!device_host&&path&&*path?open(path,O_RDONLY|O_CLOEXEC):-1;
+ if(fd<0){ if(!device_host&&path&&*path)fprintf(stderr,"linux-display service-table refused=open errno=%d path=%s\n",errno,path); return 0; }
+ void *text=!fstat(fd,&st)&&st.st_size>0&&st.st_size<16*1024*1024?mmap(NULL,(size_t)st.st_size,PROT_READ,MAP_PRIVATE,fd,0):MAP_FAILED;
+ close(fd);
+ if(text!=MAP_FAILED&&!service_table_open(&services,text,(size_t)st.st_size))open_ok=1;
+ fprintf(stderr,"linux-display service-table open=%d bytes=%lld\n",open_ok,(long long)st.st_size);
+ return open_ok;
+}
+static int services_open(void) {
+ /* the registry thread comes here, and the threads that ask the device host for a name (display.c registry_forward_main).
+  * 0: not looked at yet, 1: open, -1: this phone has no table */
+ static int state; static pthread_mutex_t once=PTHREAD_MUTEX_INITIALIZER;
+ int known=__atomic_load_n(&state,__ATOMIC_ACQUIRE); if(known)return known>0;
+ pthread_mutex_lock(&once);
+ if(!state)__atomic_store_n(&state,service_table_load()?1:-1,__ATOMIC_RELEASE);
+ known=state; pthread_mutex_unlock(&once);
+ return known>0;
+}
+/* this launch hosts the job already, here or in the device host: by its label, or by its tag (trustd, securityd and others came without a label) */
+static int service_hosted(const char *label,const char *tag) {
+ size_t ll=strlen(label),tl=strlen(tag);
+ for(const char *q=getenv("LINUX_DISPLAY_JOB_LABELS");q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q); const char *eq=memchr(q,'=',n);
+  if(eq&&n-(size_t)(eq-q)-1==ll&&!strncmp(eq+1,label,ll))return 1;
+  q=e?e+1:NULL; }
+ for(const char *q=getenv("LINUX_DISPLAY_DAEMONS");q&&*q;){ const char *e=strchr(q,':'),*end=e?e:q+strlen(q),*a=memchr(q,'|',(size_t)(end-q)),*b=a?memchr(a+1,'|',(size_t)(end-a-1)):NULL;
+  if(b&&(size_t)(end-b-1)>=tl&&!strncmp(b+1,tag,tl)&&(b+1+tl==end||b[1+tl]=='|'))return 1;
+  q=e?e+1:NULL; }
+ return 0;
+}
+/* 1: this job of the table starts for WHO (asked_for_app); 0: it does not, and why is in its line (a: not for a service that does without it; o: the
+ * launch decides about it; m: no program) */
+static int service_starts(const struct service_job *job,const char *label,int who) {
+ const char *tries=getenv("LINUX_DISPLAY_SERVICE_TRY"); char state=job->field[SVC_KIND][1];
+ return state=='s'||(state=='a'&&who!=3)||(state!='m'&&(tag_listed(tries,label)||(state!='o'&&tag_listed(tries,"all"))));
+}
+/* The app asked for NAME and nobody answers to it, here or in the device host: said once, at its first question, for look and for logs. What a
+ * service of iOS asks that the app started is said in the runtime's own lines alone: nobody who wrote the app can do anything with it.
+ * Nothing for a name that starts nothing (every app asks for some of them) and for what the phone's own programs ask. */
+void linux_display_service_missing(const char *name,long sender,int (*chain)(long,long *,int)) {
+ static unsigned long long said[256]; static int said_n; static pthread_mutex_t telling=PTHREAD_MUTEX_INITIALIZER; unsigned long long h=1469598103934665603ULL;
+ struct service_job job; int quiet=0; char label[256]="-",reached[160]="-",why[256]="-";
+ if(!services_for_app()||!services_open())return;
+ const char *line=service_table_find(&services,name,&quiet);
+ if(quiet)return;   /* before the asker's parents are read: every program asks for one of these with each line it logs */
+ for(const char *p=name;*p;p++)h=(h^(unsigned char)*p)*1099511628211ULL;
+ int who=asked_for_app(sender,chain); if(!who)return;
+ h^=(unsigned)who; pthread_mutex_lock(&telling);
+ int told=0; for(int i=0;i<said_n&&!told;i++)told=said[i]==h;
+ /* A program that makes its names up (a new number behind each) would fill the log, which `look` reads: after 256 nothing more is told. What services
+  * ask takes at most half of them, so that the app's own names are heard. */
+ if(!told&&!(told=said_n>=(who==1?256:128)))said[said_n++]=h;
+ int full=!told&&said_n==256; pthread_mutex_unlock(&telling);
+ if(told)return;
+ if(full)fprintf(stderr,"linux-display service-missing-full names=256 (what is asked for in vain from here on is not told)\n");
+ /* a name with an app's own behind it (com.apple.metal.simulator.<app>): what the table says of the part before, if that is nothing to tell */
+ if(!line&&strlen(name)<sizeof(label)){ snprintf(label,sizeof(label),"%s",name);
+  for(char *dot=strrchr(label,'.');dot&&!quiet;dot=strrchr(label,'.')){ *dot=0; service_table_find(&services,label,&quiet); }
+  if(quiet)return;
+  snprintf(label,sizeof(label),"-"); }
+ if(line&&(service_job_read(&services,line,&job)||service_field(&job,SVC_LABEL,label,sizeof(label))))return;
+ if(line&&job.field[SVC_KIND][1]!='m'&&(strchr("eo",job.field[SVC_KIND][1])||service_starts(&job,label,who)))return;
+ if(line&&job.bytes[SVC_REACHED])service_field(&job,SVC_REACHED,reached,sizeof(reached));
+ if(line&&job.bytes[SVC_WHY])service_field(&job,SVC_WHY,why,sizeof(why));
+ fprintf(stderr,"linux-display service-%s name=%s sender=%ld asker=%s label=%s reached=\"%s\" why=\"%s\"\n",line?"refused":"unknown",name,sender,who==1?"app":"service",label,reached,why);
+ if(who!=1||strncmp(name,"com.apple.",10))return;   /* a name of the app's own: whoever wrote it knows it */
+ /* the same for whoever reads the app's log: `frostline logs --native` shows a line that does not begin like the runtime's own */
+ if(line)fprintf(stderr,"Frostline: the app asked iOS for %s%s%s%s, which does not run on this phone: %s. What needs it ends with the framework's own error.\n",
+                 name,job.bytes[SVC_REACHED]?" (":"",job.bytes[SVC_REACHED]?reached:"",job.bytes[SVC_REACHED]?")":"",why);
+ else fprintf(stderr,"Frostline: the app asked iOS for %s, and this iOS has no service of that name. What needs it ends with the framework's own error.\n",name);
+}
+/* a service that should have joined and could not. Its name stays one that nobody has, so whoever asks without a pause comes here each time: 64 are told */
+static int service_failed(const char *name,const char *label,const char *reason,int number) {
+ static int told; if(told<64){ told++; fprintf(stderr,"linux-display service-failed name=%s label=%s reason=%s number=%d\n",name,label,reason,number); }
+ return 0;
+}
+/* NAME was looked up and nobody has it. 1: the service of iOS that has it is one of the phone's jobs from now on, and waits for its first message. */
+int linux_display_service_take_in(const char *name,long sender,int (*chain)(long,long *,int)) {
+ struct service_job job; int quiet=0,who; char label[256],tag[128],program[1024],names[JOB_NAMES_BYTES],arguments[2048],envs[2048],guest[4200];
+ const char *root=getenv("LINUX_DISPLAY_SERVICE_ROOT");
+ if(!root||!*root||!daemon_image||!daemon_prefix||daemons_stopping||!services_for_app()||!services_open())return 0;
+ const char *line=service_table_find(&services,name,&quiet);
+ if(!line||service_job_read(&services,line,&job)||service_field(&job,SVC_LABEL,label,sizeof(label))||service_field(&job,SVC_TAG,tag,sizeof(tag)-4)||service_hosted(label,tag))return 0;
+ for(int i=0;i<daemon_count;i++)if(daemon_specs[i].service&&!strcmp(daemon_specs[i].label,label))return 0;   /* it is here, and this name of its list belongs to somebody else */
+ if(quiet||!(who=asked_for_app(sender,chain))||!service_starts(&job,label,who))return 0;
+ if(service_field(&job,SVC_PROGRAM,program,sizeof(program))||service_field(&job,SVC_NAMES,names,sizeof(names))||service_field(&job,SVC_ARGUMENTS,arguments,sizeof(arguments))||
+    service_field(&job,SVC_ENV,envs,sizeof(envs))||snprintf(guest,sizeof(guest),"/Volumes/SystemRoot%s%s",root,program)>=(int)sizeof(guest)||access(guest,X_OK)){
+  return service_failed(name,label,"program",errno); }
+ pthread_mutex_lock(&ext_spawn_lock);   /* an extension may join the table at the same moment */
+ int idx=daemon_count; struct daemon_spec *sp=&daemon_specs[idx];
+ if(idx>=MAX_DAEMONS){ pthread_mutex_unlock(&ext_spawn_lock); return service_failed(name,label,"full",MAX_DAEMONS); }
+ for(int more=2,again=1;again&&more<100;more++){ again=0; for(int i=0;i<idx&&!again;i++)again=!strcmp(daemon_specs[i].tag,tag);
+  if(again){ service_field(&job,SVC_TAG,tag,sizeof(tag)-4); size_t n=strlen(tag); snprintf(tag+n,sizeof(tag)-n,"_%d",more); } }
+ memset(sp,0,sizeof(*sp)); snprintf(sp->tag,sizeof(sp->tag),"%s",tag);
+ char mine[JOB_NAMES_BYTES+1]="=",still[JOB_NAMES_BYTES]="",*save=NULL; size_t used=1,su=0; int kept=0; long placeholder=DAEMON_DEMAND_PLACEHOLDER+idx;
+ for(char *nm=strtok_r(names,",",&save);nm;nm=strtok_r(NULL,",",&save)) {   /* a name that somebody serves stays his */
+  int q=0; if(linux_display_name_served(nm)||linux_display_reserve_service(nm))continue;
+  linux_display_reserve_owner(nm,placeholder);
+  used+=(size_t)snprintf(mine+used,sizeof(mine)-used,"%s%s",kept++?",":"",nm);
+  if(service_table_find(&services,nm,&q)&&q)su+=(size_t)snprintf(still+su,sizeof(still)-su,"%s%s",su?",":"",nm); }
+ char *args=strdup(arguments); int dn=2;
+ if(!kept||!args||daemon_text(&sp->label,"%s",label)||daemon_text(&sp->jobenv,"%s",envs)||daemon_text(&sp->quiet,"%s",still)||daemon_text(&sp->prog,"/%s%s",root,program)||
+    daemon_text(&sp->ppath,"%s%s",root,program)||daemon_text(&sp->plist,"%s",mine)||daemon_text(&sp->d_out,"%s/frames/%s.stdout",daemon_prefix,tag)||
+    daemon_text(&sp->d_err,"%s/frames/%s.stderr",daemon_prefix,tag)||daemon_text(&daemon_status_paths[idx],"%s/frames/%s-status.txt",daemon_prefix,tag)){
+  pthread_mutex_unlock(&ext_spawn_lock); free(args); return service_failed(name,label,"names-or-memory",kept); }
+ sp->dargv[0]=(char *)daemon_image; sp->dargv[1]=(char *)sp->ppath;
+ for(char *a=*args?args:NULL;a&&dn<11;){ char *next=strchr(a,'|'); if(next)*next++=0; sp->dargv[dn++]=a; a=next; }
+ sp->service=job.field[SVC_KIND][0]; sp->may_end=job.field[SVC_KIND][2]=='i'; sp->for_app=job.field[SVC_KIND][1]=='a'; sp->online=job.field[SVC_KIND][3]=='w'; sp->downloads=sp->online||job.field[SVC_KIND][3]=='s'; sp->without=job.field[SVC_KIND][4]=='o'; sp->by_app=who==1; sp->relaunch=1; sp->on_demand=1; sp->state=1;
+ daemon_pids[idx]=placeholder; __atomic_store_n(&daemon_count,idx+1,__ATOMIC_RELEASE);
+ linux_display_job_reclaim(placeholder,0,1);   /* its names are marked: the first message starts it */
+ pthread_mutex_unlock(&ext_spawn_lock);
+ fprintf(stderr,"linux-display service-joined name=%s sender=%ld label=%s tag=%s names=%d idx=%d\n",name,sender,label,tag,kept,idx);
+ return 1;
+}
+/* The app said by its Info.plist that it uses the service of iOS that has a name, and its first picture is up (linux-ui-observer/early_services.h): it
+ * looks "dev.frostline.declared.<name>" up. The service starts now, so that the app's first question finds it running as on an iPhone, and stays
+ * for five minutes without a question instead of half a minute: a person reads the app's first pages before the app comes to it. 1: NAME was
+ * such a word, and nobody has it for whoever asks. */
+int linux_display_service_declared(const char *name,long sender,int (*chain)(long,long *,int)) {
+ static const char word[]="dev.frostline.declared."; int idx=-1;
+ if(strncmp(name,word,sizeof(word)-1))return 0;
+ name+=sizeof(word)-1;
+ if(!services_for_app()||asked_for_app(sender,chain)!=1)return 1;
+ linux_display_service_take_in(name,sender,chain);
+ for(int i=0;i<daemon_count&&idx<0;i++){ const struct daemon_spec *sp=&daemon_specs[i]; if(sp->service&&sp->plist&&sp->plist[0]=='='&&tag_listed(sp->plist+1,name))idx=i; }
+ if(idx>=0){ daemon_specs[idx].declared=1; daemon_prewarm_start(idx,0); }
+ fprintf(stderr,"linux-display service-declared name=%s sender=%ld label=%s\n",name,sender,idx<0?"-":daemon_specs[idx].label);
+ return 1;
+}
+/* whether pid is a running service that an app's question brought (display.c: one that asks a refused name without a pause waits for its answers) */
+int linux_display_job_is_service(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++)if(daemon_pids[i]==pid)return daemon_specs[i].service!=0;
+ return 0;
+}
 /* lab 2 C95: the running extension job whose service name is a dotted prefix of name (its sub-services: <service>.viewservice,
  * <service>.apple-extension-service ...), or 0. launchd registers a job's Mach services before it runs, so a client's lookup that
  * comes before the job's check-in queues on the name instead of failing. */
@@ -1190,11 +1416,12 @@ static void *daemon_reaper(void *arg) {
    sp->state=1;
    int k=linux_display_job_fail((long)pid,cool);
    fprintf(stderr,"linux-display job-crash-loop tag=%s idx=%ld loops=%d names_failed=%d cooldown_s=%d status=%x\n",sp->tag,idx,sp->loops,k,cool,status);
+   service_given_up(sp,crashed?"ended with an error again and again":"ended again and again without an answer");
   } else if(!demand) {
    unsigned throttled=daemon_relaunch_throttle(sp);
    if(!daemons_stopping&&daemon_tag_is_top_app(sp->tag)){ sp->state=1;   /* lab 2 C154: an application is started by its next open request, never behind the test's back */
     fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
-   else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
+   else if(!daemons_stopping){ sp->relaunches++; long np=daemon_start((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x throttled_ms=%u\n",sp->tag,idx,np,sp->relaunches,status,throttled); }
   } else { if(left)daemon_relaunch_throttle(sp);
    sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d status=%x left=%d (next message launches it)\n",sp->tag,idx,sp->relaunches,status,left);
@@ -1269,7 +1496,6 @@ static void ld_stamp_init(void) {
 
 /* lab 4 L4-0056: the child-preparation steps of main(), unchanged, as functions so the early-children flow below can
  * run them before linux_display_start(). Each returns main()'s exit code for its failure, or 0. */
-static int device_host, device_child;   /* lab 2 C55 (canon4.16 port): set by main(), read by the helpers below */
 
 static int child_service_environment(void) {
 #ifdef ARM_UIS_INITIALIZATION

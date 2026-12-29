@@ -19,6 +19,7 @@ import (
 	"frostline/render"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/services"
 	observeverbs "frostline/service/verbs/observe"
 	"frostline/service/webgl"
 )
@@ -40,19 +41,21 @@ type lookLabelReply struct {
 	Blank       *observe.PyFloat     `json:"blank_pct,omitempty"`
 	*observe.LabelSummary
 	observeverbs.UnreadTree
-	HistoryKey    string   `json:"_look_session,omitempty"`
-	SHA256        string   `json:"sha256,omitempty"`
-	ContentHash   string   `json:"content_sha256,omitempty"`
-	Colour        string   `json:"dominant_colour,omitempty"`
-	State         string   `json:"state"`
-	Command       string   `json:"cmd"`
-	Verdict       string   `json:"verdict"`
-	LabelsNote    string   `json:"labels_note,omitempty"`
-	WebGLNote     string   `json:"webgl_note,omitempty"`
-	Image         []byte   `json:"image_b64,omitempty"`
-	InlinePNG     []byte   `json:"png_b64,omitempty"`
-	URLSchemes    []string `json:"url_schemes"`
-	FixtureRoutes []string `json:"fixture_routes"`
+	HistoryKey  string `json:"_look_session,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	ContentHash string `json:"content_sha256,omitempty"`
+	Colour      string `json:"dominant_colour,omitempty"`
+	State       string `json:"state"`
+	Command     string `json:"cmd"`
+	Verdict     string `json:"verdict"`
+	LabelsNote  string `json:"labels_note,omitempty"`
+	WebGLNote   string `json:"webgl_note,omitempty"`
+	// Missing are the services of iOS that the app asked for and did not get, each in the first look that learns of it.
+	Missing       []observe.MissingService `json:"services_missing,omitempty"`
+	Image         []byte                   `json:"image_b64,omitempty"`
+	InlinePNG     []byte                   `json:"png_b64,omitempty"`
+	URLSchemes    []string                 `json:"url_schemes"`
+	FixtureRoutes []string                 `json:"fixture_routes"`
 	frame         lookFrame
 	Generation    uint64 `json:"gen,omitempty"`
 
@@ -71,7 +74,7 @@ type lookLabelReply struct {
 
 // lookLabels serves look from the device's resident control socket.
 func lookLabels(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
-	history *lookHistory, diffs *observe.LabelMemory, asked *webgl.Watch) (answered service.Reply) {
+	history *lookHistory, diffs *observe.LabelMemory, asked *webgl.Watch, missed *services.Watch) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments")
@@ -185,6 +188,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		}
 	}
 	out.WebGLNote = asked.Note(ctx, string(c.Device))
+	out.Missing = missed.Learned(ctx, string(c.Device))
 	out.Milliseconds = float64(time.Since(started).Microseconds()) / 1_000
 	body, marshalErr := json.Marshal(out)
 	if marshalErr != nil {

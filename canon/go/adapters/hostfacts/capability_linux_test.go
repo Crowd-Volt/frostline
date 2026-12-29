@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -101,19 +102,17 @@ func runtimeServices(t *testing.T) (services map[string]bool, launcher string, t
 	}
 	launcher = string(data)
 	quoted := regexp.MustCompile(`'(com\.apple\.[A-Za-z0-9.]+)'`)
-	for _, tuple := range []string{"SYSTEM_DEMAND_JOBS", "APP_SERVICE_JOBS"} {
-		_, jobs, found := strings.Cut(launcher, "\n"+tuple+" = (")
-		if !found {
-			t.Fatalf("launch.py has no %s tuple", tuple)
+	_, jobs, found := strings.Cut(launcher, "\nSYSTEM_DEMAND_JOBS = (")
+	if !found {
+		t.Fatal("launch.py has no SYSTEM_DEMAND_JOBS tuple")
+	}
+	for line := range strings.Lines(jobs) { // the tuple's lines, comments left out, to the line that closes it
+		code, _, _ := strings.Cut(line, "#")
+		for _, m := range quoted.FindAllStringSubmatch(code, -1) {
+			services[m[1]] = true
 		}
-		for line := range strings.Lines(jobs) { // the tuple's lines, comments left out, to the line that closes it
-			code, _, _ := strings.Cut(line, "#")
-			for _, m := range quoted.FindAllStringSubmatch(code, -1) {
-				services[m[1]] = true
-			}
-			if strings.HasSuffix(strings.TrimSpace(code), ")") {
-				break
-			}
+		if strings.HasSuffix(strings.TrimSpace(code), ")") {
+			break
 		}
 	}
 	tokens = map[string]bool{}
@@ -127,6 +126,28 @@ func runtimeServices(t *testing.T) (services map[string]bool, launcher string, t
 		}
 	}
 	return services, launcher, tokens
+}
+
+// heldBack are the services of iOS that an app's question does not start (runtime/ui-runtime-inputs/service_table.py). Every other one that the
+// runtime has starts when the app asks for it, unless the launch has noappsvc.
+func heldBack(t *testing.T) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "runtime", "ui-runtime-inputs", "service_table.py")) //nolint:gosec // test: the repository's file
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := map[string]bool{}
+	for _, list := range []string{"NEVER", "PLAYED", "EVERY_START"} {
+		_, body, found := strings.Cut(string(data), "\n"+list+" = {\n")
+		body, _, closed := strings.Cut(body, "\n}\n")
+		if !found || !closed {
+			t.Fatalf("service_table.py has no %s", list)
+		}
+		for _, m := range regexp.MustCompile(`(?m)^    '([^']+)': `).FindAllStringSubmatch(body, -1) {
+			held["com.apple."+m[1]] = true
+		}
+	}
+	return held
 }
 
 // commandPaths are the operations of the command catalog (canon/stack/tools/verbs.json), by path ("device push").
@@ -150,24 +171,32 @@ func commandPaths(t *testing.T) map[string]bool {
 }
 
 // The catalog says what the kit holds: a service it names as provided is one the runtime record or the launcher's demand jobs
-// list, a service it names as missing appears in neither (nor anywhere in the launcher), and an off switch is a token the
+// list, or one that starts when the app asks for it (and then noappsvc switches it off); a service it names as missing appears in neither
+// (nor anywhere in the launcher) and is held back from the app's question, and an off switch is a token the
 // launcher accepts, and a command an unsupported entry waits for (NoVerb) is not yet in the command catalog. A runtime or a
 // command that changes one of them fails here until the catalog says so.
 func TestCapabilityCatalogMatchesTheKit(t *testing.T) {
 	services, launcher, tokens := runtimeServices(t)
-	verbs := commandPaths(t)
+	verbs, held := commandPaths(t), heldBack(t)
 	for _, c := range capability.Catalog() {
 		if c.NoVerb != "" && verbs[c.NoVerb] {
 			t.Errorf("%s is unsupported for want of %q, which the command catalog now has: update the entry", c.Name, c.NoVerb)
 		}
 		for _, s := range c.Services {
-			if !services[s] {
-				t.Errorf("%s names %s as provided, but the default runtime and the demand jobs lack it", c.Name, s)
+			switch {
+			case services[s]:
+			case held[s]:
+				t.Errorf("%s names %s as provided, but service_table.py holds it back", c.Name, s)
+			case !slices.Contains(c.Off, "noappsvc"):
+				t.Errorf("%s names %s as provided, which starts with the app's question alone: noappsvc switches it off", c.Name, s)
 			}
 		}
 		for _, s := range c.Missing {
 			if services[s] || strings.Contains(launcher, "'"+s+"'") || strings.Contains(launcher, `"`+s+`"`) {
 				t.Errorf("%s names %s as missing, but this kit hosts it: update the catalog", c.Name, s)
+			}
+			if !held[s] {
+				t.Errorf("%s names %s as missing, but it starts when an app asks for it: update the catalog", c.Name, s)
 			}
 			if c.Status != capability.Unsupported {
 				t.Errorf("%s lacks %s but is %s", c.Name, s, c.Status)

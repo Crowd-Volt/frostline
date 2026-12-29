@@ -60,6 +60,19 @@ static int pid_owner_match(long pid,long owner) {
 	return 0;
 }
 
+/* PID and its parents, nearest first, into OUT: how many, at most MAX. 0: the process is gone. */
+static int pid_chain(long pid,long *out,int max) {
+	int n=0; char path[160], buf[512];
+	while(n<max&&pid>1) {
+		snprintf(path,sizeof(path),"/Volumes/SystemRoot/proc/%ld/stat",pid);
+		FILE *f=fopen(path,"r"); char *p=NULL; long up=0;
+		if(f){ p=fgets(buf,sizeof(buf),f)?strrchr(buf,')'):NULL; fclose(f); }
+		if(!p||sscanf(p+2,"%*c %ld",&up)!=1)break;
+		out[n++]=pid; pid=up;
+	}
+	return n;
+}
+
 /* lab 2 C104: launchd socket activation. A hosted job whose plist declares Sockets calls launch_activate_socket(name), which
  * libxpc sends as a routine-805 check-in with flags 0x20; launchd answers {error 0, "port": array of the socket's fds}
  * (23F77 libxpc launch_activate_socket reads "port" as an XPC array and dups each fd). run.py passes the declared sockets as
@@ -96,11 +109,16 @@ static int launchd_socket_declared(const char *name) {
    size_t k=eq?(size_t)(eq-q):n; if(k==nl&&!strncmp(q,name,nl))return 1; q=e?e+1:NULL; }
  return 0;
 }
+/* Whether PID or one of its parents is a job that has a name here. Its parents are read once for all the names: read anew for each, as it was, one
+ * question of an app with a hundred services of iOS beside it held the registry for 40 ms, and the log got a line for each name (MEASURED). */
+static int pid_owns_a_name(long pid) {
+ long up[9]={pid}; int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),n=pid>1?1+pid_chain(pid,up+1,8):0;
+ for(int i=0;i<rn;i++)for(int k=0;k<n;k++)if(bootstrap_reserved[i].owner>0&&bootstrap_reserved[i].owner==up[k])return 1;
+ return 0;
+}
 static int launchd_socket_sender_hosted(long pid) {
  if(bootstrap_webkit_is_helper(pid))return 1;
- int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
- for(int i=0;i<rn;i++)if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
- return 0;
+ return pid_owns_a_name(pid);
 }
 static int launchd_socket_fd(const char *name,int *err) {
  for(int i=0;i<launchd_sockets_n;i++)if(!strcmp(launchd_sockets[i].name,name))return launchd_sockets[i].fd;
@@ -513,7 +531,12 @@ static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
 _Static_assert(offsetof(mach_port_destroyed_notification_t,trailer)==40,"port-destroyed notification: header, body, one descriptor");
 void (*linux_display_job_demand_hook)(long old_owner);
-extern int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*is)(long,long));   /* launcher.c */
+extern int linux_display_job_start_wanted(const char *name,long owner,long sender,int (*chain)(long,long *,int));   /* launcher.c */
+extern int linux_display_service_kept_in(const char *name,long sender,int (*chain)(long,long *,int));
+extern int linux_display_service_take_in(const char *name,long sender,int (*chain)(long,long *,int));
+extern int linux_display_service_declared(const char *name,long sender,int (*chain)(long,long *,int));
+extern void linux_display_service_missing(const char *name,long sender,int (*chain)(long,long *,int));
+extern int linux_display_job_is_service(long pid);
 /* launchd starts an on-demand job from the first message on one of its rights, not only from a lookup: a client that kept
  * its connection (its send right) sends again and never looks the name up. Each returned right of a job whose names are
  * demand-armed (owner -pid) joins job_demand_set; the first message on it (left queued, MACH_RCV_LARGE) takes the right out
@@ -729,6 +752,10 @@ static int display_reserve_name(const char *name) {
  if(rc)fprintf(stderr,"linux-display reserve-refused name=%s reason=%s rc=%d reserved=%d max=%d\n",name?name:"(null)",bootstrap_reserve_reason(rc),rc,
   atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),BOOTSTRAP_RESERVED_MAX);
  return rc;
+}
+/* whether somebody answers to NAME already: a job's reserved name, one of this provider's own services, or a name that each app has for itself */
+int linux_display_name_served(const char *name) {
+ return bootstrap_reserved_find(name)||bootstrap_registry_lookup(name)||perpid_service_declared(name);
 }
 /* Called by the launcher (same image) before a job is spawned. */
 int linux_display_reserve_service(const char *name) {
@@ -1085,9 +1112,7 @@ static int uis_sender_is_hosted_job(long pid) {
  if(pid<=1)return 0;
  if(device_host_pid>0&&pid==device_host_pid)return 1;   /* lab 2 C55: a lookup the device host forwards for one of its jobs */
  if(bootstrap_webkit_is_helper(pid))return 1;
- int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
- for(int i=0;i<rn;i++) if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
- return 0;
+ return pid_owns_a_name(pid);
 }
 /* lab 2 C18: whether a process has UIKitCore mapped (its /proc maps through the host escape). Such a daemon's UIKit asks the
  * systemappservices endpoint for the app-scene services (UIS application support); the open-application endpoint cannot serve
@@ -1653,6 +1678,8 @@ static void *registry_forward_main(void *arg) {
   kr=mach_msg(q,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,f->size,(mach_msg_size_t)sizeof(f->msg),rp,10000,MACH_PORT_NULL);
   if(!kr) {
    served=(q->msgh_bits&MACH_MSGH_BITS_COMPLEX)!=0;
+   /* told now, while the asker waits for the answer and can be looked at: from here on the answer goes straight to it, and most names are asked once */
+   if(!served&&!f->down)linux_display_service_missing(f->name,f->sender,pid_chain);
    q->msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,0)|(q->msgh_bits&MACH_MSGH_BITS_COMPLEX);
    q->msgh_remote_port=f->reply; q->msgh_local_port=MACH_PORT_NULL; q->msgh_voucher_port=MACH_PORT_NULL;
    kern_return_t sk=mach_msg(q,MACH_SEND_MSG|MACH_SEND_TIMEOUT,q->msgh_size,0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
@@ -1765,15 +1792,26 @@ static void *ld_held_main(void *unused) {
  return NULL;
 }
 /* 1 when the refusal of reserved name e is sent later to REPLY, which is the queue's from then on. The bootstrap thread alone calls it. */
-static int ld_refusal_held(struct bootstrap_reserved_entry *e,mach_port_t reply,unsigned sender) {
- long i=e-bootstrap_reserved; if(i<0||i>=BOOTSTRAP_RESERVED_MAX||!reply)return 0;
- unsigned long long now=ld_now_ms(); unsigned wait=refusal_wait_ms(&ld_refusals[i],now);
+static int ld_answer_held(struct refusals *r,const char *name,mach_port_t reply,unsigned sender) {
+ unsigned long long now=ld_now_ms(); unsigned wait=refusal_wait_ms(r,now);
  static int started; static unsigned long long held; pthread_t th;
  if(!wait||(!started&&pthread_create(&th,NULL,ld_held_main,NULL)))return 0;
  if(!started){ started=1; pthread_detach(th); }
  pthread_mutex_lock(&ld_held_lock); int kept=held_refusal_add(&ld_held,reply,now+wait); pthread_cond_signal(&ld_held_more); pthread_mutex_unlock(&ld_held_lock);
- if(kept&&ld_reply_due(++held))fprintf(stderr,"linux-display held-refusal name=%s sender=%u wait_ms=%u n=%llu\n",e->name,sender,wait,held);
+ if(kept&&ld_reply_due(++held))fprintf(stderr,"linux-display held-refusal name=%s sender=%u wait_ms=%u n=%llu\n",name,sender,wait,held);
  return kept;
+}
+static int ld_refusal_held(struct bootstrap_reserved_entry *e,mach_port_t reply,unsigned sender) {
+ long i=e-bootstrap_reserved; if(i<0||i>=BOOTSTRAP_RESERVED_MAX||!reply)return 0;
+ return ld_answer_held(&ld_refusals[i],e->name,reply,sender);
+}
+/* The same for a name that nobody has, when a service asks for it that an app's question brought: its partner is one of those that never start
+ * here, and some of iOS's services ask again at once. Only for those services: an app and the phone's own jobs get their answer as before. */
+static int ld_unknown_held(const char *name,mach_port_t reply,unsigned sender) {
+ static struct { char name[128]; struct refusals r; } asked[64]; int at=0;
+ for(int i=0;i<64;i++){ if(!strcmp(asked[i].name,name)){ at=i; break; } if(asked[i].r.since_ms<asked[at].r.since_ms)at=i; }
+ if(strcmp(asked[at].name,name)){ memset(&asked[at],0,sizeof(asked[at])); snprintf(asked[at].name,sizeof(asked[at].name),"%s",name); }
+ return ld_answer_held(&asked[at].r,name,reply,sender);
 }
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
@@ -1857,10 +1895,7 @@ static void *registry_main(void *unused) {
    if(raw.h.msgh_size>=24&&raw.h.msgh_size<=sizeof(raw)-52) {
     mach_msg_audit_trailer_t dtr; memset(&dtr,0,sizeof(dtr));
     memcpy(&dtr,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(dtr));
-    long dpid=(long)dtr.msgh_audit.val[5]; int is_daemon=bootstrap_webkit_is_helper(dpid);
-    int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
-    for(int i=0;i<rn&&!is_daemon;i++)
-     if(bootstrap_reserved[i].owner>0&&pid_owner_match(dpid,bootstrap_reserved[i].owner))is_daemon=1;
+    long dpid=(long)dtr.msgh_audit.val[5]; int is_daemon=bootstrap_webkit_is_helper(dpid)||pid_owns_a_name(dpid);
 #ifdef ARM_BOOTSTRAP_UNKNOWN_ROUTINE_REPLY
     /* lab 3 0181: launchd answers an unknown routine from ANY client with an error reply; it does not end the
      * session. A well-formed xpc pipe request (MOVE_SEND_ONCE reply right, 0x4000xxxx id) from the app or another
@@ -2009,7 +2044,7 @@ static void *registry_main(void *unused) {
   }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
-  int checkin=0, absent=0, error;
+  int checkin=0, absent=0, told=0, error;
   if(routine==805||routine==206) {   /* lab 4 L4-0009: 206 = legacy check-in, same reply */
    /* launchd check-in: the owner's first check-in takes the reserved receive
     * right (MOVE_RECEIVE) and the provider keeps its send right for lookups. */
@@ -2044,6 +2079,14 @@ static void *registry_main(void *unused) {
     * instance" and traps on anything else (MEASURED, 23F77 libxpc). The 45 below made every caller trap: assistantd
     * (AFProcessIsRunningAsInstance) died on each start. Frostline hosts no multi-instance jobs, so the answer is always 113. */
    if(routine==720) error=113;
+   /* A name that nobody here has may be a service of iOS that no app has asked for yet: its job joins now and waits for its first message like
+    * every job on demand (launcher.c linux_display_service_take_in). */
+   if(error==124&&decoded&&(routine==207||routine==804)&&!bootstrap_service_find(request.name)&&
+      !(told=linux_display_service_declared(request.name,(long)sender.val[5],pid_chain))&&
+      linux_display_service_take_in(request.name,(long)sender.val[5]==device_host_pid?(long)getpid():(long)sender.val[5],pid_chain)) {
+    error=bootstrap_lookup_error((uint32_t)routine,&request); service=(mach_port_t)bootstrap_lookup_port(&request); }
+   if(!error&&decoded&&(routine==207||routine==804)&&linux_display_service_kept_in(request.name,(long)sender.val[5],pid_chain)) { error=124;
+    static unsigned long long kept; if(ld_reply_due(++kept))fprintf(stderr,"linux-display service-kept-in name=%s sender=%u answered=124 n=%llu\n",request.name,sender.val[5],kept); }
    /* lab 2 C73: early children with demand jobs. While the L4-0056 gate is closed, every hosted job's own bootstrap requests
     * are held until this provider has initialized, so a job cannot check in yet. A lookup by this provider itself of a hosted
     * job's name (owner != 0: running, launching or demand-armed) is answered 124, as if the job were not hosted, and starts
@@ -2068,7 +2111,7 @@ static void *registry_main(void *unused) {
     struct bootstrap_reserved_entry *de=bootstrap_service_find(request.name);
     if(de&&de->owner<0){ long old=-de->owner,asker=(long)sender.val[5];
      /* a job of the device host asks through the device host: the phone's own, as DisplayHost itself */
-     int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match);
+     int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_chain);
      if(wanted<=0){ error=124; absent=wanted<0;
       static unsigned long long quiet; if(ld_reply_due(++quiet))   /* a job may ask without pause */
        fprintf(stderr,"linux-display job-demand-quiet name=%s sender=%ld answered=124 n=%llu\n",de->name,asker,quiet); }
@@ -2134,10 +2177,15 @@ static void *registry_main(void *unused) {
   }
 #endif
   /* lab 2 C55: a name nobody serves here is looked up in the other registry of the device (generation <-> device host) */
-  if(error==124&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)||device_host_mode)&&
+  if(error==124&&!told&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)||device_host_mode)&&
      !bootstrap_service_find(request.name)&&   /* lab 2 C74: a failed hosted job's name is not served elsewhere */
      !bootstrap_webkit_dynamic(request.name)&&   /* issue #3287: a helper and its UI process share this registry; a refused name must not take a slot in the other one */
      registry_try_forward(&raw.h,request.name,(uint32_t)routine,(long)sender.val[5])){mach_msg_destroy(&raw.h);continue;}
+  /* Nobody has the name: the log says what the app asked for, and why it does not get it (launcher.c linux_display_service_missing). */
+  if(error==124&&!told&&decoded&&(routine==207||routine==804)&&!bootstrap_service_find(request.name)) {
+   linux_display_service_missing(request.name,(long)sender.val[5]==device_host_pid?(long)getpid():(long)sender.val[5],pid_chain);
+   if(linux_display_job_is_service((long)sender.val[5])&&raw.h.msgh_remote_port&&ld_unknown_held(request.name,raw.h.msgh_remote_port,sender.val[5])){
+    raw.h.msgh_remote_port=MACH_PORT_NULL; mach_msg_destroy(&raw.h); continue; } }
   int known=error==0;
   if(!known)service=MACH_PORT_NULL;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);

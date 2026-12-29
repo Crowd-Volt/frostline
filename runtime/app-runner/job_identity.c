@@ -18,6 +18,10 @@
 // shows no "On My iPhone" (MEASURED lab 2 t51 p2/p3). In the same jobs this library also rebinds statfs/fstatfs/getfsstat so a
 // local, writable mount answers "apfs" as the type (nothing else of the result changes). FROSTLINE_JOB_VOLUME_APFS=0 = off.
 //
+// dyld_shared_cache_file_path() has no answer here: dyld_sim turns the cache file's ID back into a path, and Darling's dyld, which it asks, cannot.
+// cloudd, iOS's service behind CloudKit, writes that path down as it makes its database, and ended at the missing string at each of its starts, so
+// no app got an answer from iCloud, not even that nobody is signed in (MEASURED iOS 26.5). In these jobs it is the file in DYLD_SHARED_CACHE_DIR.
+//
 // The icon service (iconservicesagent, plist UserName _iconservices) keeps every icon it drew in a folder, and at its start deletes that
 // folder unless the folder's owner is an account named "_iconservices" and the build in the folder's note is the one in
 // /System/Library/CoreServices/SystemVersion.plist. The phone has neither, so each start of a phone drew every icon again and Settings
@@ -35,6 +39,7 @@
 #include <mach-o/getsect.h>
 #include <mach-o/loader.h>
 #include <pwd.h>
+#include <stdbool.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -47,7 +52,7 @@
 
 static uid_t fl_uid;
 static gid_t fl_gid;
-#define FL_N 9
+enum { FL_CACHE_PATH = 7, FL_NAMED = 8, FL_N = 10 };   // the first that only these jobs get, and only a job with an account's name
 #ifndef FL_OWN_APPS
 #define FL_OWN_APPS "/.frostline-own-apps"
 #endif
@@ -75,6 +80,14 @@ static int fl_getfsstat(struct statfs *b, int size, int flags) {
     int r = fl_real_getfsstat(b, size, flags);
     for (int i = 0; b && i < r && (size_t)(i + 1) * sizeof *b <= (size_t)size; i++) fl_vol(&b[i]);
     return r;
+}
+
+static const char *(*fl_real_cache_path)(void);
+static const char *fl_cache_path(void) {
+    static char path[PATH_MAX];
+    const char *own = fl_real_cache_path(), *dir = getenv("DYLD_SHARED_CACHE_DIR");
+    if (own || !dir || !*dir || snprintf(path, sizeof path, "%s/dyld_sim_shared_cache_arm64", dir) >= (int)sizeof path) return own;
+    return path;
 }
 
 static const char *fl_name;   // the job's account name, when its spec has one
@@ -151,20 +164,25 @@ __attribute__((constructor)) static void fl_job_identity_init(void) {
     if (uid <= 0 || uid > 65535 || gid <= 0 || gid > 65535) return;
     fl_uid = (uid_t)uid;
     fl_gid = (gid_t)gid;
-    const char *names[FL_N] = {"getuid", "geteuid", "getgid", "getegid", "statfs", "fstatfs", "getfsstat", "getpwuid_r", "open"};
+    const char *names[FL_N] = {"getuid", "geteuid", "getgid", "getegid", "statfs", "fstatfs", "getfsstat", "dyld_shared_cache_file_path", "getpwuid_r", "open"};
     void *repl[FL_N] = {(void *)fl_getuid, (void *)fl_geteuid, (void *)fl_getgid, (void *)fl_getegid,
-                        (void *)fl_statfs, (void *)fl_fstatfs, (void *)fl_getfsstat, (void *)fl_getpwuid_r, (void *)fl_open};
+                        (void *)fl_statfs, (void *)fl_fstatfs, (void *)fl_getfsstat, (void *)fl_cache_path, (void *)fl_getpwuid_r, (void *)fl_open};
     const char *va = getenv("FROSTLINE_JOB_VOLUME_APFS"), *name = strchr(u, ':');
     if (name && !fl_own_apps()) return;   // a person's app ran here: this job gets no answer at all
     fl_name = name && name[1] ? name + 1 : NULL;
-    int nk = fl_name ? FL_N : va && !strcmp(va, "0") ? 4 : 7;   // lab 2 C111: FROSTLINE_JOB_VOLUME_APFS=0 = the volume type unchanged
-    for (int k = fl_name ? 7 : 0; k < nk; k++) { fl_targets[k] = dlsym(RTLD_DEFAULT, names[k]); fl_repl[k] = repl[k]; }
+    bool apfs = !fl_name && !(va && !strcmp(va, "0"));   // lab 2 C111: FROSTLINE_JOB_VOLUME_APFS=0 = the volume type unchanged
+    for (int k = 0; k < FL_N; k++) {
+        if ((k >= FL_NAMED) != (fl_name != NULL) || (k >= 4 && k < FL_CACHE_PATH && !apfs)) continue;
+        fl_targets[k] = dlsym(RTLD_DEFAULT, names[k]);
+        fl_repl[k] = repl[k];
+    }
     fl_real_statfs = (int (*)(const char *, struct statfs *))fl_targets[4];
     fl_real_fstatfs = (int (*)(int, struct statfs *))fl_targets[5];
     fl_real_getfsstat = (int (*)(struct statfs *, int, int))fl_targets[6];
-    fl_real_getpwuid_r = (int (*)(uid_t, struct passwd *, char *, size_t, struct passwd **))fl_targets[7];
-    fl_real_open = (int (*)(const char *, int, ...))fl_targets[8];
+    fl_real_getpwuid_r = (int (*)(uid_t, struct passwd *, char *, size_t, struct passwd **))fl_targets[FL_NAMED];
+    fl_real_open = (int (*)(const char *, int, ...))fl_targets[FL_NAMED + 1];
+    fl_real_cache_path = (const char *(*)(void))fl_targets[FL_CACHE_PATH];
     _dyld_register_func_for_add_image(fl_add_image);   // runs for every image already loaded, then for each new one
     fprintf(stderr, "frostline-job-identity uid=%ld gid=%ld rebound=%lu images=%lu protect_failed=%lu volume_apfs=%d name=%s\n", uid, gid,
-            fl_rebound, fl_images, fl_protect_failed, nk == 7, fl_name ? fl_name : "-");
+            fl_rebound, fl_images, fl_protect_failed, apfs, fl_name ? fl_name : "-");
 }

@@ -192,6 +192,10 @@ class SystemProcesses(unittest.TestCase):
             shutil.copytree(MARK.parent, d / 'linux-uikit-mark')
             # cfprefsd's own part needs blocks and has its own check below
             (d / 'linux-uikit-mark/cfprefs_flush.h').write_text('static void frostline_cfprefs_flush_init(void) {}\n')
+            # and the parts for services alone Apple's headers: test_system_power.py, test_names_of_nobody.py, test_swift_deadline.py
+            (d / 'linux-uikit-mark/system_power.h').write_text('static void frostline_power_init(void) {}\n')
+            (d / 'linux-uikit-mark/names_of_nobody.h').write_text('static void frostline_names_init(void) {}\n')
+            (d / 'linux-uikit-mark/service_pauses.h').write_text('static void frostline_service_pauses_init(void) {}\n')
             for path, text in {'notify.h': NOTIFY, 'mach-o/dyld.h': DYLD, 'mach-o/getsect.h': GETSECT, 'mach-o/loader.h': '', 'dispatch/dispatch.h': DISPATCH,
                                'linux-ui-observer/fl_image_name.h': IMAGE_NAME, 'run.c': AS_A_PROCESS}.items():
                 (d / path).parent.mkdir(exist_ok=True)
