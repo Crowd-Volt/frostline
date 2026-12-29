@@ -169,7 +169,7 @@ func (f *ForkSource) unitDir(session *ControlSession) (string, error) {
 	}
 	dir := f.appSlice(session.Unit + ".service")
 	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
-		return "", &ports.ErrForkSource{Why: "the device's launch unit is not running"}
+		return "", &ports.ErrForkSource{Why: "the device's launch unit is not running", Gone: errors.Is(statErr, os.ErrNotExist)}
 	}
 	return dir, nil
 }

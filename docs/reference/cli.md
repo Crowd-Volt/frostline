@@ -263,6 +263,15 @@ Flags
                                 says which, and how long it took
   --paused                      with --state: leave the device paused at the state, a copy a later
                                 up --state RUN:STATE resumes (in place of a replay)
+  --sleep-idle S                let the device sleep once S seconds (1 to 3600) pass without a
+                                call, and wake it with the next one: it then uses no CPU while an
+                                agent thinks, and its app stands still meanwhile. A script, a
+                                recording, a page that shows it, a person who holds it, an open
+                                port forward or an app that loads its code from a development
+                                server keeps it awake, and so do the first 45 seconds after its
+                                start. 0: never (the default). Given to a device that is up, it
+                                sets it there. FROSTLINE_SLEEP_IDLE sets it for each up that does
+                                not say
 
 See also
   frostline down

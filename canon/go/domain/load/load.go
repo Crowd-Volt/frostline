@@ -108,12 +108,15 @@ const (
 	Paused Activity = "paused"
 )
 
-// Unit is one live launch unit to sample: its device, unit name, role and whether `device pause` stopped it.
+// Unit is one live launch unit to sample: its device, unit name, role, whether `device pause` stopped it, whether it was asked to sleep
+// between its calls (up --sleep-idle), and whether it did: Slept is a sleep now or within its last measured minute.
 type Unit struct {
 	Device string `json:"device"`
 	Name   string `json:"unit"`
 	Role   Role   `json:"role"`
 	Paused bool   `json:"-"`
+	Sleeps bool   `json:"sleeps_between_calls,omitempty"`
+	Slept  bool   `json:"slept_lately,omitempty"`
 }
 
 // Minute is a device's last measured minute (the cost tracker's sample): the cores it asked (used plus waited), the cores it
@@ -235,8 +238,8 @@ type Readout struct {
 	PressureUnread bool     `json:"psi_unreadable,omitempty"`
 }
 
-// Assess judges a sample. The demand is each active device's predicted cost (the per-app model, else ActivePrior); what
-// they use now is MeasuredCores. A device's activity is its last measured minute when the tracker has one (a 1 s window reads
+// Assess judges a sample. The demand is each active device's predicted cost (the per-app model, else ActivePrior; of one that sleeps
+// between its calls, what its own last minute says: demand); what they use now is MeasuredCores. A device's activity is its last measured minute when the tracker has one (a 1 s window reads
 // a looping device as idle between its flow runs), else the window.
 func Assess(s *Sample) Readout {
 	r := Readout{Host: s.Host, ReadoutOnly: true, PressureUnread: s.Host.PSIUnreadable}
@@ -321,11 +324,31 @@ func AssumeActive(s *Sample) bool {
 func (u *UnitSample) CountsCPU() bool { return activity(u) == Active }
 
 // demand is what one active device asks: its prediction, else the prior.
+//
+// A device that sleeps between its calls (up --sleep-idle) asks what it used in its last measured minute and a part of what it waited,
+// with the host's share in proportion, and never more than the above. Whether it is asleep at the moment of the question says nothing:
+// it can wake at any call, and its agent's next minute is most like the last one. So one that nobody called for a minute counts in
+// memory alone, as an idle device does, one that an agent works with counts for the part of the time that it is awake, and when many
+// agents wake theirs more often the next start waits as it does for devices that never sleep.
+//
+// The waiting is not charged in full. A device that never sleeps has always more to do, so each second it waited is one it would have
+// used. The work of a sleeping one is its calls: a call that waits takes longer and is done all the same, its CPU is in what was used,
+// and only the calls that this pushed out of the minute are missing. So the time it waited is charged at what the device used over the
+// whole minute: used * (1 + waited), which is twice the use at most. When so many wait that this is too little, the box's CPU pressure
+// is over KneePSISome, which holds the next start whatever this says.
+//
+// A device that was asked to sleep and did not (an idle time longer than its agent's pauses, a script that keeps it awake) is an awake
+// one, and is judged as any other; so is one before its first measured minute.
 func demand(u *UnitSample) float64 {
+	full, unit := ActivePrior, UnitPrior
 	if u.Predicted != nil {
-		return u.Predicted.DemandCores
+		full, unit = u.Predicted.DemandCores, u.Predicted.UnitCores
 	}
-	return ActivePrior
+	if !u.Sleeps || !u.Slept || u.Minute == nil || unit <= 0 {
+		return full
+	}
+	waited := min(1, max(0, u.Minute.Asked-u.Minute.Used))
+	return min(full, u.Minute.Used*(1+waited)*full/unit)
 }
 
 func reserve(role Role) int64 {

@@ -250,3 +250,31 @@ func ownNote(st os.FileInfo) bool {
 	sys, ok := st.Sys().(*syscall.Stat_t)
 	return ok && st.Mode() == 0o600 && int(sys.Uid) == os.Geteuid() && sys.Nlink == 1
 }
+
+// TakeRuns says a recording of device that uid started has a recorder that may still write it. state is the account's state folder.
+func TakeRuns(state string, uid uint32, device string) bool {
+	root := filepath.Join(state, "core-io")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	own := "take-" + strconv.FormatUint(uint64(uid), 10) + "-"
+	for _, entry := range entries {
+		take := filepath.Join(root, entry.Name())
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), own) {
+			continue
+		}
+		var identity struct {
+			Device string `json:"device"`
+		}
+		raw, ok := readNote(take, "identity.json")
+		if !ok || json.Unmarshal(raw, &identity) != nil || identity.Device != device {
+			continue
+		}
+		if _, statErr := os.Lstat(filepath.Join(take, TakeExported)); statErr == nil || recorderGone(take) || TakeNeverBegan(take) {
+			continue
+		}
+		return true
+	}
+	return false
+}

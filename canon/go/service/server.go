@@ -293,9 +293,14 @@ func NewServer(config *Config) (*Server, error) {
 			return sessions.Current(context.Background(), device)
 		})
 	}
-	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+	srv := &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}), rowWriters: make(chan struct{}, MaxPendingRows),
-		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}, nil
+		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, upsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, shareQ: map[shareLane][]*shareWaiter{}, shareCh: map[uint32]chan struct{}{}, state: Starting}
+	if sleep := srv.sleeper(); sleep != nil {
+		sleep.Clock, sleep.Log = cfg.Clock, cfg.Log
+		sleep.Held = func(device string) bool { _, held := srv.people.Held(device); return held }
+	}
+	return srv, nil
 }
 
 // DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
@@ -376,6 +381,7 @@ func (s *Server) Stop() {
 		s.cfg.Notify("STOPPING=1")
 	}
 	close(s.stopped)
+	s.sleeper().Close()
 	s.cfg.Tasks.close() // no task starts from here on: one that started is drained below with the calls
 	// The accept loop ends first: every connection it took is enrolled in wg before Wait starts.
 	s.mu.Lock()
@@ -894,6 +900,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 	step(CeAuthorized)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
+	leaveDevice, asleep := s.enterDevice(ctx, &verb, w, args) // awake from here until the call's settle watch is over
+	defer leaveDevice()
+	if asleep != nil {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, asleep)
+		return
+	}
 	deadline := awaitedDeadline(started, w.DeadlineMS, &verb, args, func() model.TimeScale { return s.timeScale(string(w.Device)) })
 	if !deadline.IsZero() {
 		var stop context.CancelFunc

@@ -20,10 +20,12 @@ type DevicePauser interface {
 }
 
 // ErrPause is why a device cannot be paused or resumed now, in words for the caller. Acted says the freeze or thaw was sent
-// before it failed: the device may be paused, or half-way.
+// before it failed: the device may be paused, or half-way. Gone says that the device's launch unit does not exist any more: nothing of it
+// can stand still.
 type ErrPause struct {
 	Why   string
 	Acted bool
+	Gone  bool
 }
 
 func (e *ErrPause) Error() string { return e.Why }

@@ -35,6 +35,8 @@ type Up struct {
 	Slots ports.SlotGate
 	// Boost is the share launch boost (nil: none): told of every launch that started.
 	Boost ports.LaunchBoost
+	// Sleep tells the core's sleeper that a device sleeps once it had no call for idle, 0 for never (nil: none sleeps).
+	Sleep func(device string, idle time.Duration)
 	// Line shows the ups that wait, in `device list`; nil shows none.
 	Line *Line
 	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
@@ -310,6 +312,9 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	args, ok := typedArgs[schema.UpArgs](c.Args)
 	if !ok {
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
+	}
+	if f := askedSleep(args, c.Env); f != nil {
+		return h.refuseUnstarted(c, "up", started, f), nil
 	}
 	if args.Private != nil && args.State != nil {
 		return h.refuseUnstarted(c, "up", started, stateUsage("--private starts a device from its own data: --state starts from a flow's copies, which are open", nextstep.Step{})), nil
@@ -772,8 +777,12 @@ func (h *Up) answerUp(ctx context.Context, c *service.Request, started time.Time
 			res["fakes"] = said
 		}
 	}
+	h.keepSleep(ctx, c, res)
 	return h.answerLaunch(c, "up", started, res, func(m status.Marks, o map[string]any) []string {
 		lines := upLines(m, o, c.Origin, waited)
+		if line := sleepLine(o); line != "" {
+			lines = append(lines, line)
+		}
 		if o["private"] == true {
 			lines = append(lines, privateLines(device)...)
 		}

@@ -907,6 +907,7 @@ WARM_DEFAULT_ONLY = (
 )
 WARM_CLAIM_OK = (
     "app_arg",  # the claim carries them to the app (_claim_arguments_refused: but no secret one)
+    "sleep_idle",  # the core writes it on the claimed session's record once the up has answered
     "requires",  # the core checks it before the launch; nothing of the device depends on it
     "private",  # the core gives the device its word before the launch, and the claim marks its run
     "target",
@@ -933,6 +934,7 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_DEVICE",
     "FROSTLINE_DEVICE_KEY",  # the file of a private device's key: who may call, not what starts
     "FROSTLINE_NO_PROGRESS",
+    "FROSTLINE_SLEEP_IDLE",  # when the core lets a device sleep between calls: nothing of the launch
     "FROSTLINE_WARM_POOL",
     "FROSTLINE_OUTPUT",
     "FROSTLINE_LOCK_FD",

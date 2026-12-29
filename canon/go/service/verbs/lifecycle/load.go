@@ -45,6 +45,9 @@ func (r *Reads) loadUnits(ctx context.Context, all []*stored) []load.Unit {
 		}
 		u := load.Unit{Device: s.device(), Name: unit, Role: load.RoleOf(s.device(), str(s.doc, "id"))}
 		u.Paused = u.Role == load.RoleDevice && r.Paused != nil && r.Paused(ctx, u.Device)
+		// one that is starting is priced as any other: it does not sleep before it is ready
+		u.Sleeps = u.Role == load.RoleDevice && num(s.doc, sleepIdleField) > 0 && !starting(str(s.doc, "state"))
+		u.Slept = u.Sleeps && !u.Paused && r.Slept != nil && r.Slept(ctx, u.Device)
 		out = append(out, u)
 	}
 	return out

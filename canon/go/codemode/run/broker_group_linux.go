@@ -22,6 +22,7 @@ import (
 	"frostline/codemode/runpolicy"
 	"frostline/codemode/runverbs"
 	"frostline/internal/sampler"
+	"frostline/internal/statelayout"
 )
 
 // groupEnvelope is d.all(DEVICES).PATH(OPTIONS): one call, plus one per member.
@@ -96,8 +97,7 @@ func (b *Broker) lockMember(ctx context.Context, name string) map[string]any {
 	if b.closed {
 		return map[string]any{"ok": false, "error": "run-stopped", "message": "the run is over"}
 	}
-	key := DeviceKey(name)
-	lockPath, info := filepath.Join(b.opts.State, "run-dev-"+key+".lock"), filepath.Join(b.opts.State, "run-dev-"+key+".json")
+	lockPath, info := statelayout.ScriptLock(b.opts.State, name)
 	fd := tryLock(lockPath)
 	if fd < 0 {
 		holder := readHolder(info)

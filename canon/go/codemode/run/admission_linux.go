@@ -4,14 +4,11 @@ package run
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/internal/sampler"
+	"frostline/internal/statelayout"
 )
 
 // PolicyFile is root's Code Mode switch: no file is on; `off` turns it off (`--no-code-mode` at install writes it).
@@ -86,17 +84,8 @@ func StateDir() (string, error) {
 	return dir, os.Chmod(dir, 0o700) // #nosec G302 -- a folder: its owner's search bit
 }
 
-var unsafeKey = regexp.MustCompile(`[^A-Za-z0-9._-]`)
-
-// DeviceKey is a device's file-name key: a readable prefix and a hash, so two names never share a lock (frostline_run.device_key).
-func DeviceKey(device string) string {
-	if device == "" {
-		device = "default"
-	}
-	sum := sha256.Sum256([]byte(device))
-	prefix := unsafeKey.ReplaceAllString(device, "_")
-	return prefix[:min(len(prefix), 40)] + "-" + hex.EncodeToString(sum[:])[:8]
-}
+// DeviceKey is a device's file-name key (statelayout.DeviceKey).
+func DeviceKey(device string) string { return statelayout.DeviceKey(device) }
 
 // Holder is who holds a device's run lock: its record, readable by the busy answers of other runs.
 type Holder struct {
@@ -143,7 +132,7 @@ type Busy struct {
 // lock lends it to this one (fl.each): then only a slot is taken, and the lend record must name the holder's process.
 func Acquire(ctx context.Context, admission *Admission) (*Locks, *Busy) {
 	key := DeviceKey(admission.Device)
-	lockPath, info := filepath.Join(admission.State, "run-dev-"+key+".lock"), filepath.Join(admission.State, "run-dev-"+key+".json")
+	lockPath, info := statelayout.ScriptLock(admission.State, admission.Device)
 	lend := filepath.Join(admission.State, "run-dev-"+key+".lend")
 	count := 0
 	var locks *Locks

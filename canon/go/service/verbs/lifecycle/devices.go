@@ -16,6 +16,7 @@ import (
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -85,9 +86,21 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 		if live {
 			h.starterField(c, s, row)
 		}
-		if live && h.Paused != nil && h.Paused(ctx, s.device()) {
+		var sleep ports.SleepState
+		if live {
+			var err error
+			if sleep, _, err = h.sleeping(ctx, s.device()); err != nil {
+				row[sleepUnreadField] = sleepUnread(err)
+			} else if sleep.Idle > 0 {
+				row[sleepIdleField] = sleep.Idle.Seconds()
+			}
+		}
+		switch {
+		case live && h.Paused != nil && h.Paused(ctx, s.device()):
 			row["paused"] = pausedMark(s.device())
-		} else if live && h.Locked != nil && h.Locked(ctx, s.device()) { // a paused device's frames are not read
+		case sleep.Asleep:
+			row["asleep"] = asleepMark(sleep)
+		case live && h.Locked != nil && h.Locked(ctx, s.device()): // the frames of a device that stands still are not read
 			row["locked"] = true
 		}
 		if live && row["state"] == "ready" && row["paused"] == nil && h.DisplayHeld != nil && h.DisplayHeld(ctx, s.device()) {
@@ -544,6 +557,12 @@ func deviceLines(res map[string]any) []string {
 		}
 		if p, ok := d["paused"].(map[string]any); ok && p["next"] != nil {
 			state += " (paused)"
+		}
+		if d["asleep"] != nil {
+			state += " (asleep)"
+		}
+		if d[sleepUnreadField] != nil {
+			state += " (stays awake: its sleep setting cannot be read)"
 		}
 		if d["locked"] == true {
 			state += " (locked)"

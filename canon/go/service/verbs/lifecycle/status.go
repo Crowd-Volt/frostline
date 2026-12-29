@@ -412,18 +412,39 @@ func (h *Status) withHeldDisplay(ctx context.Context, body []byte, device string
 // withPaused adds the `paused` mark of a device that `device pause` stopped: its processes are stopped, so the answer's liveness is
 // of processes that do not run until `device resume`.
 func (h *Status) withPaused(ctx context.Context, body []byte, device string) []byte {
-	if h.Paused == nil || device == bgDevice || device == lsDevice || !h.Paused(ctx, device) {
+	if device == bgDevice || device == lsDevice {
 		return body
 	}
+	state, sleeps, err := h.sleeping(ctx, device)
+	if err != nil {
+		body = withMarks(body, map[string]any{sleepUnreadField: sleepUnread(err)})
+	}
+	if sleeps {
+		marks := map[string]any{sleepIdleField: state.Idle.Seconds()}
+		if state.Asleep {
+			marks["asleep"] = asleepMark(state)
+		}
+		body = withMarks(body, marks)
+	}
+	if h.Paused == nil || !h.Paused(ctx, device) {
+		return body
+	}
+	return withMarks(body, map[string]any{"paused": pausedMark(device)})
+}
+
+// withMarks is body with marks added; body as it is when that cannot be done.
+func withMarks(body []byte, marks map[string]any) []byte {
 	var answer map[string]json.RawMessage
 	if json.Unmarshal(body, &answer) != nil || answer == nil {
 		return body
 	}
-	mark, err := json.Marshal(pausedMark(device))
-	if err != nil {
-		return body
+	for name, value := range marks {
+		mark, err := json.Marshal(value)
+		if err != nil {
+			return body
+		}
+		answer[name] = mark
 	}
-	answer["paused"] = mark
 	out, err := json.Marshal(answer)
 	if err != nil {
 		return body

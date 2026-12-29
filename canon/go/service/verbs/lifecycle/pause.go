@@ -21,6 +21,8 @@ type Pause struct {
 	Pauser ports.DevicePauser
 	// Forget drops the pause gate's cached answer for a device (service.PauseGate.Forget); nil when the server has no gate.
 	Forget func(device string)
+	// Keep runs pause so that a device that sleeps between calls is a paused one from then on (service.Sleeper.Keep); nil: none sleeps.
+	Keep func(ctx context.Context, device string, pause func(ctx context.Context) (already bool, err error)) (already bool, err error)
 	Reads
 }
 
@@ -66,10 +68,14 @@ func (h *Pause) handle(ctx context.Context, c *service.Request, pause bool) (ser
 	resume := nextstep.Frostline("device", "resume")
 	var already bool
 	var err error
-	if pause {
-		already, err = h.Pauser.Pause(ctx, model.DeviceID(device))
-	} else {
+	freeze := func(ctx context.Context) (bool, error) { return h.Pauser.Pause(ctx, model.DeviceID(device)) }
+	switch {
+	case !pause:
 		already, err = h.Pauser.Resume(ctx, model.DeviceID(device))
+	case h.Keep != nil:
+		already, err = h.Keep(ctx, device, freeze)
+	default:
+		already, err = freeze(ctx)
 	}
 	if h.Forget != nil {
 		h.Forget(device) // whatever systemd answered, the gate asks again

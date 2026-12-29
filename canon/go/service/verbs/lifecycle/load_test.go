@@ -123,3 +123,31 @@ func TestDoctorSaysWhenTheLoadCannotBeRead(t *testing.T) {
 		t.Fatalf("%v / %v", row, obj["load"])
 	}
 }
+
+// The box's load knows which devices sleep between their calls from their session records: one that is starting does not yet, and one
+// without the setting never does.
+func TestTheLoadKnowsWhichDevicesSleepBetweenCalls(t *testing.T) {
+	docs := map[string]string{}
+	for dev, more := range map[string]string{
+		"asks":     `"state":"ready","sleep_idle_s":3`,
+		"starting": `"state":"relaunching","sleep_idle_s":3`,
+		"off":      `"state":"ready","sleep_idle_s":0`,
+		"plain":    `"state":"ready"`,
+	} {
+		docs[dev] = `{"id":"s-` + dev + `","device":"` + dev + `","unit":"` + loadUnitD1 + `","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5,` + more + `}`
+	}
+	reads := psReads(t, docs)
+	all, err := reads.load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := reads.loadUnits(t.Context(), all)
+	if len(units) != 4 {
+		t.Fatalf("%+v", units)
+	}
+	for _, u := range units {
+		if u.Sleeps != (u.Device == "asks") {
+			t.Errorf("%s sleeps: %v", u.Device, u.Sleeps)
+		}
+	}
+}

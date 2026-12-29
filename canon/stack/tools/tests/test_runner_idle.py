@@ -1,5 +1,7 @@
 """tooling r32: runner python idle wakeups and event-driven waits (pidfd/inotify, monitor idle cadence, flmslc serve)."""
+import fcntl
 import importlib.util
+import io
 import json
 import os
 import socket
@@ -7,10 +9,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -180,8 +184,51 @@ class BlockingWaits(unittest.TestCase):
             finally:
                 w.close()
 
+    def test_flmslc_holds_its_lock_from_before_the_claim_to_the_result(self) -> None:
+        """a request is one service's alone once it is claimed, whichever phone asked: the lock says that its phone has to run on"""
+        spec = importlib.util.spec_from_file_location('flmslc_lock_test', REPO / 'runtime/indium-metal/msl/flmslc.py')
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td, open(Path(td) / 'serve.log', 'a') as log, open(Path(td) / 'serve.log', 'a') as other:
+            fcntl.flock(other, fcntl.LOCK_SH)   # another phone's service is at work too: none waits for it
+
+            def locked() -> bool:
+                return 'FLOCK' in Path(f'/proc/self/fdinfo/{log.fileno()}').read_text()
+            seen, claim = [], mod._claim
+            with mock.patch.object(mod, '_claim', side_effect=lambda *a: (seen.append(('claim', locked())), claim(*a))[1]), \
+                    mock.patch.object(mod, '_serve_data', side_effect=lambda *a: seen.append(('compile', locked()))):
+                req = Path(td) / 'req'
+                req.mkdir(mode=0o700)
+                name = mod.request_key('kernel void f() {}', {}) + '.json'
+                (req / name).write_text(json.dumps({'source': 'kernel void f() {}'}))
+                fd = os.open(req, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    self.assertTrue(mod.serve_one(-1, fd, log, name, td))
+                    self.assertFalse(locked(), 'a service without work holds nothing')
+                    self.assertTrue(mod.serve_one(-1, fd, io.StringIO(), name, td), 'a log that cannot be locked stops nothing')
+                finally:
+                    os.close(fd)
+            self.assertEqual(seen[:2], [('claim', True), ('compile', True)])
+
+    def test_flmslc_never_waits_for_its_lock(self) -> None:
+        """whoever holds the log's lock alone holds no phone's shaders up"""
+        spec = importlib.util.spec_from_file_location('flmslc_wait_test', REPO / 'runtime/indium-metal/msl/flmslc.py')
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as td, open(Path(td) / 'serve.log', 'a') as log, open(Path(td) / 'serve.log', 'a') as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            with mock.patch.object(mod, '_serve_one', return_value=True):
+                work = threading.Thread(target=mod.serve_one, args=(-1, -1, log, 'x.json', td), daemon=True)
+                work.start()
+                work.join(5)
+                waits = work.is_alive()
+                fcntl.flock(other, fcntl.LOCK_UN)
+                work.join(5)
+            self.assertFalse(waits)
+
     def test_flmslc_unlink_error_counts_no_progress_and_waits(self):
-        from unittest import mock
         spec = importlib.util.spec_from_file_location('flmslc_unlink_test', REPO / 'runtime/indium-metal/msl/flmslc.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)

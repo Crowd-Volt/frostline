@@ -318,6 +318,7 @@
     "--queue",
     "--state",
     "--paused",
+    "--sleep-idle",
     "--deadline"
    ],
    "rule": {
@@ -1587,6 +1588,7 @@
     "--secret-arg": "W+",
     "--secret-env": "T+",
     "--secrets": "PI",
+    "--sleep-idle": "N:3600",
     "--slots": "N:64",
     "--state": "W",
     "--status-bar-941": "F",

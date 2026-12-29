@@ -19,6 +19,7 @@ from .schema import (
 
 QUEUE_HELP = "wait in line up to S seconds (default 600, at most 1800) and start then, instead of being refused busy or full at once: while a phone without a name has the whole machine (or this one has none and others run), while the box is at its CPU knee or start pace (an up without --queue waits 600 s there too), and on a team box whose device slots are full; members take turns, the reply says your place, and leaving (`frostline down`, or the up that waits ending) gives the place up. Put it after APP"  # up --queue (ARBITER.md "The queue")
 STATE_HELP = "start at one state of an earlier flow run, RUN:STATE (STATE: a state the flow declares, or a step number): a paused copy of it is resumed, else the run's flow replays to it; the answer's reached says which, and how long it took"  # up --state: Go serves it (service/verbs/lifecycle/upstate.go); this is its grammar
+SLEEP_IDLE_HELP = "let the device sleep once S seconds (1 to 3600) pass without a call, and wake it with the next one: it then uses no CPU while an agent thinks, and its app stands still meanwhile. A script, a recording, a page that shows it, a person who holds it, an open port forward or an app that loads its code from a development server keeps it awake, and so do the first 45 seconds after its start. 0: never (the default). Given to a device that is up, it sets it there. FROSTLINE_SLEEP_IDLE sets it for each up that does not say"  # up --sleep-idle: Go serves it (service/sleep.go); this is its grammar
 PAUSED_HELP = "with --state: leave the device paused at the state, a copy a later up --state RUN:STATE resumes (in place of a replay)"
 
 
@@ -383,6 +384,9 @@ class UpArgs:
     )
     state: str | None = flag(None, "--state", metavar="RUN:STATE", help=STATE_HELP)
     paused: bool = flag(False, "--paused", action="store_true", help=PAUSED_HELP)
+    sleep_idle: int | None = flag(
+        None, "--sleep-idle", metavar="S", convert=int, help=SLEEP_IDLE_HELP
+    )
     dev_overlay: str | None = None
     _member_app_snapshot: str | None = None
     _core_registry_app: str | None = None

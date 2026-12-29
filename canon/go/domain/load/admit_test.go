@@ -273,3 +273,91 @@ func TestAFirstUpOnASmallBoxPausesTheBuildInsteadOfBeingRefused(t *testing.T) {
 		t.Fatalf("no background work: want memory naming no build, got %+v", d)
 	}
 }
+
+// A device that sleeps between its calls is charged what it used in its last minute and its waiting at that use, asleep or awake, and
+// never more than one that never sleeps. One that did not sleep though it was asked to, and one without a measured minute, are charged as
+// any other.
+func TestASleeperIsChargedItsLastMinute(t *testing.T) {
+	app := &Prediction{Source: FromApp, UnitCores: 0.6, DemandCores: 0.9}
+	const never, asked, slept = 0, 1, 2
+	for name, tc := range map[string]struct {
+		minute    *Minute
+		predicted *Prediction
+		sleeps    int
+		paused    bool
+		cores     float64
+		want      float64
+	}{
+		"never sleeps":                             {minute: &Minute{Asked: 0.3, Used: 0.2, Active: true}, predicted: app, want: 0.9},
+		"asked to, and stayed awake":               {minute: &Minute{Asked: 0.3, Used: 0.2, Active: true}, predicted: app, sleeps: asked, want: 0.9},
+		"sleeps, waits for nothing":                {minute: &Minute{Asked: 0.2, Used: 0.2, Active: true}, predicted: app, sleeps: slept, want: 0.3},
+		"sleeps, waits half of the time":           {minute: &Minute{Asked: 0.7, Used: 0.2, Active: true}, predicted: app, sleeps: slept, want: 0.45},
+		"sleeps, waits all the time":               {minute: &Minute{Asked: 1.2, Used: 0.2, Active: true}, predicted: app, sleeps: slept, want: 0.6},
+		"sleeps, uses more than its app does":      {minute: &Minute{Asked: 2, Used: 1, Active: true}, predicted: app, sleeps: slept, want: 0.9},
+		"sleeps, nobody called for a minute":       {minute: &Minute{}, predicted: app, sleeps: slept},
+		"sleeps, an app nobody knows":              {minute: &Minute{Asked: 0.29, Used: 0.29, Active: true}, sleeps: slept, want: 0.4},
+		"sleeps, just up and awake":                {predicted: app, sleeps: slept, cores: 0.5, want: 0.9},
+		"sleeps, just up and asleep":               {predicted: app, sleeps: slept},
+		"sleeps between calls, paused by a person": {minute: &Minute{Asked: 0.3, Used: 0.2, Active: true}, predicted: app, sleeps: slept, paused: true},
+	} {
+		s := box(0, 0)
+		s.Units = []UnitSample{{Unit: Unit{Device: "d", Name: "u", Role: RoleDevice, Sleeps: tc.sleeps >= asked, Slept: tc.sleeps == slept, Paused: tc.paused},
+			Minute: tc.minute, Predicted: tc.predicted, Cores: tc.cores}}
+		if r := Assess(&s); r.DemandCores != tc.want {
+			t.Errorf("%s: %v cores, want %v", name, r.DemandCores, tc.want)
+		}
+	}
+}
+
+// The aim: 8 CPUs, 64 GB, 40 devices that sleep between their calls, 20 of them with an agent. The minutes are made up: each of the 20
+// uses a quarter of a CPU, and every wait is tried. The fortieth is let in by the CPU up to a wait of 0.49 of the minute, and held back
+// above. The app has no figures of its own, as on a box where every device sleeps between its calls.
+func TestFortySleepersWithTwentyAgents(t *testing.T) {
+	const used, letsIn = 0.25, 49
+	forty := func(asked, slept bool, worked, rest Minute) Sample {
+		s := Sample{Host: Host{VCPUs: 8, MemTotal: 64 << 30, MemAvailable: MemReserve(64<<30) + 2*gib, CPUSome: 50, Busy: 0.8, WindowS: 1}}
+		for i := range 39 {
+			m := rest
+			if i < 20 {
+				m = worked
+			}
+			s.Units = append(s.Units, UnitSample{Unit: Unit{Device: "d", Name: "u", Role: RoleDevice, Sleeps: asked, Slept: slept}, Minute: &m})
+		}
+		return s
+	}
+	waits := func(percent int) Minute {
+		return Minute{Asked: used + float64(percent)/100, Used: used, Active: true}
+	}
+	one := &Want{Predicted: Prediction{DemandCores: ActivePrior, AnonBytes: gib}}
+	for percent := range 101 {
+		s := forty(true, true, waits(percent), Minute{})
+		d := Admit(&s, one)
+		if d.Admit != (percent <= letsIn) || !d.Admit && d.Reason != ReasonCPU || d.Readout.ActiveN != 20 || d.Readout.IdleN != 19 {
+			t.Errorf("each of the 20 waited %d %% of the minute: let in %v, %s %s, %.2f cores", percent, d.Admit, d.Reason, d.Why, d.Readout.DemandCores)
+		}
+		for name, asked := range map[string]bool{"never sleep": false, "were asked to and stayed awake": true} {
+			s := forty(asked, false, waits(percent), Minute{Asked: 0.2, Used: 0.19, Active: true})
+			if d := Admit(&s, one); d.Reason != ReasonCPU {
+				t.Errorf("40 that %s, waiting %d %%: %+v", name, percent, d)
+			}
+		}
+	}
+	calm := forty(true, true, Minute{Asked: 0.3, Used: 0.3, Active: true}, Minute{})
+	if d := Admit(&calm, one); !d.Admit {
+		t.Errorf("20 agents that lose nothing to each other: %s %s", d.Reason, d.Why)
+	}
+	busy := forty(true, true, Minute{Asked: 0.6, Used: 0.5, Active: true}, Minute{Asked: 0.12, Used: 0.11, Active: true})
+	if d := Admit(&busy, one); d.Reason != ReasonCPU {
+		t.Errorf("40 whose agents hardly let them sleep: %s, %.2f cores", d.Reason, d.Readout.DemandCores)
+	}
+	pressed := forty(true, true, waits(40), Minute{})
+	pressed.Host.CPUSome, pressed.Host.DevicesCPUSome, pressed.Host.Busy = KneePSISome+1, KneePSISome+1, 0.9
+	if d := Admit(&pressed, one); d.Reason != ReasonPressure {
+		t.Errorf("the box's CPU pressure is over its knee: %s, %.2f cores", d.Reason, d.Readout.DemandCores)
+	}
+	full := forty(true, true, waits(0), Minute{}) // memory is counted for a sleeping device as for any
+	full.Host.MemAvailable = MemReserve(64<<30) + gib/2
+	if d := Admit(&full, one); d.Reason != ReasonMemory {
+		t.Errorf("no memory left for one more: %+v", d)
+	}
+}

@@ -45,19 +45,24 @@ type Figures struct {
 }
 
 // Observation is one device's minute: the cores it asked (used plus waited: a device under contention uses less than it
-// asks, so use alone would learn the box's load as the app's cost), whether it was active, and its anon memory.
+// asks, so use alone would learn the box's load as the app's cost), whether it was active, and its anon memory. Sleeps: the device sleeps
+// between its calls, so its minute is that of a device awake for a part of it.
 type Observation struct {
 	Cores     float64
 	AnonBytes int64
 	Active    bool
+	Sleeps    bool
 }
 
-// Observe adds one minute to the figures.
+// Observe adds one minute to the figures. The minute of a device that sleeps between its calls teaches the app's memory alone: its CPU
+// would make the app look cheap for the devices that never sleep.
 func (f Figures) Observe(o Observation) Figures {
-	if o.Active {
+	switch {
+	case o.Sleeps:
+	case o.Active:
 		f.ActiveN++
 		f.ActiveCores = ewma(f.ActiveCores, o.Cores, f.ActiveN)
-	} else {
+	default:
 		f.IdleN++
 		f.IdleCores = ewma(f.IdleCores, o.Cores, f.IdleN)
 	}
