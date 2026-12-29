@@ -231,6 +231,7 @@ class FirstStart(Beside):
 
         def run(argv, **k):
             ran.append((argv[3:], k['env']['FROSTLINE_OUTPUT'], k['env']['FROSTLINE_DEVICE']))
+            self.assertEqual(k['env']['FROSTLINE_CUSTODY_STALE'], 'sync')   # a walk that is due comes before this start: behind it nobody would end it
             return subprocess.CompletedProcess(argv, 0, answer if isinstance(answer, str) else json.dumps(answer or {'ok': True, 'apps': [{'ok': True, 'first_frame_s': 70.0}]}), 'last words')
         a = argparse.Namespace(cache_dir=str(self.cache), force=force, no_prewarm=no_prewarm)
         env = {'FROSTLINE_HOME': str(self.home) if home is None else home, 'FROSTLINE_STATE': str(self.state), 'FROSTLINE_OUTPUT': 'human'}

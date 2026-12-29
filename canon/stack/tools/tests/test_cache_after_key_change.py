@@ -275,7 +275,9 @@ class SetupTakesTurns(unittest.TestCase):
             result.write_text(json.dumps({"icons": {"done": False}}))
             seen: list[object] = []
 
-            def drawn(_s: float) -> None:
+            def drawn(seconds: float) -> None:
+                if seconds < 1:  # Python's own, while it waits for a program to end
+                    return
                 self.events.append("looked")
                 if self.events.count("looked") == 3:
                     result.write_text(json.dumps({"icons": {"done": True}}))
