@@ -112,9 +112,13 @@ func (t *typed) checkInsert(ctx context.Context, body *fields, took *focus) erro
 		return arrived()
 	}
 	switch {
-	case holds(first) && (!now.ok || now.value == "" || strings.ContainsAny(text, "\r\n\t")):
+	case holds(first) && (!now.ok || strings.ContainsAny(text, "\r\n\t")):
 		// a line break sent it, a code field went on to the next box, a search took it: the field had it whole
 		body.set("check", "ok: the field took the whole text, and the app has moved on since")
+		return nil
+	case holds(first) && now.value == "":
+		// the app took it, or it throws out what it does not want (a digits field of a React Native app)
+		body.set("check", "unverified: the field took the whole text, and the app has emptied it since")
 		return nil
 	case !now.ok:
 		body.set("check", "unverified: the field no longer has focus; it did not show the whole text while it had")

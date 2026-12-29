@@ -88,6 +88,15 @@ func TestAnAppThatRewritesAnInsertTooIsSaid(t *testing.T) {
 	holds(t, f, "one – two", 9)
 }
 
+// A field that joins words with a mark of its own has all of them: nothing is called missing.
+func TestAFieldThatJoinsWordsLacksNone(t *testing.T) {
+	f := field("")
+	f.mangle = keyboard("my-first-page")
+	f.later = func(f *testField) { f.text = []rune("my-first-page") }
+	got := typeBox(t, f).run("one", "type", "my first page")
+	has(t, got, `"ok":true,"check":"ok: the app changed the text (13 characters arrived)"`)
+}
+
 // The observer's insert was answered "typed" whatever the field took of it.
 func TestAnInsertTheFieldDidNotTakeWholeIsNotCalledTyped(t *testing.T) {
 	cut := func(n int) func([]rune) []rune {
@@ -118,6 +127,8 @@ func TestAnInsertTheFieldDidNotTakeWholeIsNotCalledTyped(t *testing.T) {
 		{name: "formatted by the app", text: "+1 2125550142", want: `"check":"ok: the app changed the text"`,
 			later: func(f *testField) { f.text = []rune("+1 (212) 555-0142"); f.start, f.end = 17, 17 }},
 		{name: "sent by its line break", text: "Hello, you\n", want: `"check":"ok: the field took the whole text, and the app has moved on since"`,
+			later: func(f *testField) { f.text, f.start, f.end = nil, 0, 0 }},
+		{name: "thrown out by the app a moment later", text: "é1", want: `"check":"unverified: the field took the whole text, and the app has emptied it since"`,
 			later: func(f *testField) { f.text, f.start, f.end = nil, 0, 0 }},
 		{name: "a code whose last box was filled", text: "é1", want: `"check":"ok: the field took the whole text, and the app has moved on since"`,
 			later: func(f *testField) { f.unfocused = true }},

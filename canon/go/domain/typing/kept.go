@@ -30,6 +30,9 @@ func Became(earlier, value, text string) (Kept, []string) {
 		return Restyled, nil
 	}
 	plain, typed := unstyled(got), unstyled(text)
+	if letters := alnum(typed); letters != "" && letters == alnum(plain) && runes(plain) >= runes(typed) {
+		return Rewritten, nil // every letter stands: a field that writes "my page" as "my-page" has lost no word
+	}
 	there, sent := strings.Fields(plain), strings.Fields(typed)
 	if len(sent) > maxCompared || len(there) > maxCompared {
 		if runes(plain) < runes(typed) {
