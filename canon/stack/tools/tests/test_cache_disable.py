@@ -70,7 +70,7 @@ class CacheIdentity(unittest.TestCase):
                 ctx: dict[str, Any] = dict(
                     Path=Path, SRC=ROOT / 'runtime', view_cache=view_cache, dyld_cache=dyld_cache, sha=sha,
                     args=NS(runtime_receipt=hashlib.sha256(receipt).hexdigest(),
-                            runtime_base_layer_receipt=base, dyld_cache_tools=root),
+                            runtime_base_layer_receipt=base, dyld_cache_tools=root, verdict_cache=root / 'verdicts'),
                     runtime=dict(json.loads(receipt), runtime_root=str(root / 'runtime')),
                     base_layer_cache_info={'key': 'layer-verification'}, key_args={},
                     prefix=root / 'dn-12345678/p', env={'FROSTLINE_OVERLAY_VERSION': overlay},
@@ -86,6 +86,13 @@ class CacheIdentity(unittest.TestCase):
             for change in ('hook', 'DisplayHost', 'Indium', 'CLI', 'runner', 'kit metadata'):
                 with self.subTest(overlay_change=change):
                     self.assertEqual(keys(provider=change, overlay=change), expected)
+            for names, same in (((51, 52), False), (('ext4:a', 'ext4:b'), True)):   # a disk that has only a number: a view per number
+                with self.subTest(file_system=names):
+                    each = []
+                    for name in names:
+                        with patch.object(view_cache, '_device_token', lambda dev, name=name: name):
+                            each.append(keys()[0])
+                    self.assertEqual(each[0] == each[1], same)
             for change in ({'manifest': 'new image'}, {'base': 'new base'}, {'mldr': 'new loader'},
                            {'additions': 'new Mach-O or alias in the view'}):
                 with self.subTest(runtime_change=change):
