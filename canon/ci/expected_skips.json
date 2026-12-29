@@ -27,6 +27,11 @@
    "max": 1
   },
   {
+   "reason": "no iOS 26.5 runtime here",
+   "why": "compares our lists with the files of Apple's runtime, which no runner has; they run on a machine where Frostline is set up",
+   "max": 2
+  },
+  {
    "reason": "requires a live LocalSend fixture",
    "why": "needs a running service and its cgroup, which only a lab has",
    "max": 1
