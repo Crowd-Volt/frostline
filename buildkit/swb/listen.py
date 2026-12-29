@@ -181,7 +181,7 @@ def run(command, log, env=None, cwd=None):
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              text=True, errors='replace', start_new_session=True)
     try:
-        with open(log, 'w') as kept, child.stdout:
+        with open(log, 'w', buffering=1) as kept, child.stdout:   # each line at once: what a build did counts also when flb is killed
             for line in child.stdout:
                 kept.write(line)
                 last = last if line.startswith('{') or line.strip().isdigit() or TRACE.match(line.rstrip()) else [*last[-15:], line.rstrip()]  # not the engine's own records

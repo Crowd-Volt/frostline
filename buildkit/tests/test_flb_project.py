@@ -75,8 +75,9 @@ class BeforeTheBuild(Case):
             find.return_value.runs.return_value = 'App'
             for words, scheme, asked in (((), True, ['App']), ((), False, ['Named']), (('--only', 'packages'), True, [])):
                 look.reset_mock()
-                project.words = words
+                project.words, project.looked = words, False
                 project.look(self.dir, 'Named', scheme)
+                project.look(self.dir, 'Named', scheme)                 # `flb dev` builds one project many times
                 self.assertEqual([one.args[2] for one in look.call_args_list], asked)
 
     def test_a_project_that_names_no_ios(self):

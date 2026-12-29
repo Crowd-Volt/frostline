@@ -4,6 +4,7 @@
   flb new NAME        make a folder NAME with a small SwiftUI app
   flb build PATH      build the app; the last line is the path of the .app
   flb run PATH        build it and show it on a phone; run it again after each edit
+  flb dev PATH        the same, and then each edit that is saved goes to the phone by itself, until Ctrl-C
   flb test PATH       build the tests of a project or a package and run them on a phone of their own; --only NAME takes some
   flb xcodebuild ...  do what a line of xcodebuild says that a project has already
   flb fetch PATH      only fetch the packages and pods; flb store: the compiled C++ that is kept; flb clean PATH: delete what was built for PATH
@@ -118,6 +119,8 @@ def submodules(folder):
 
 class Project:
     base = os.environ                   # what a build gets
+    looked = False
+    own_work, own_log, own_settings, swift_words = 'xcode', 'build.log', (), ()     # `flb dev` builds in a folder of its own, with more settings, and a folder of Swift files with more words for the compiler
 
     def __init__(self, path, options):
         self.options, self.path, given = options, Path(path).resolve(), vars(options).get
@@ -130,7 +133,7 @@ class Project:
         self.jobs = options.jobs or min(8, len(os.sched_getaffinity(0)))
         self.work = cache() / ('%s-%s' % (re.sub(r'[^A-Za-z0-9_.-]', '-', self.root.stem), hashlib.sha256(str(self.root).encode()).hexdigest()[:8]))
         self.words, self.settings = given('words') or (), given('settings') or ()     # for swb/build.py, from a line of xcodebuild (swb/commands/xcodebuild.py)
-        self.derived = Path(given('data') or self.work / 'xcode/dd').resolve()
+        self.derived = Path(given('data') or self.work / self.own_work / 'dd').resolve()
 
     def lock(self):
         self.work.mkdir(parents=True, exist_ok=True, mode=0o755)
@@ -147,19 +150,19 @@ class Project:
         try:
             return {'xcodeproj': self.xcode, 'workspace': self.xcode, 'pods': self.pods, 'javascript': self.javascript, 'package': self.package, 'swift': self.folder}[self.kind]()
         except Fail as failure:
-            text = ours('advice').of(self, failure) if failure.log == self.work / 'build.log' else None
+            text = ours('advice').of(self, failure) if failure.log and failure.log.name == self.own_log else None
             self.held.close()                   # the failure keeps this project, and a line of xcodebuild can build it once more
             raise failure.more(text) if text else failure
 
     # -------------------------------------------------- an Xcode project or workspace
     def xcode(self, path=None):
-        path, work = path or self.root, self.work / 'xcode'
+        path, work = path or self.root, self.work / self.own_work
         self.place = path.parent
         name, scheme = self.chosen(path)
         self.look(path, name, scheme)
         more = ours('pods.npm').settings() if self.kind == 'javascript' else []
-        self.command = [BKIT, 'swb', *['--scheme'] * scheme, *(['--data', self.derived] if vars(self.options).get('data') else []), *self.words, path, name, work, self.config, *more, *self.settings]
-        run(self.command, self.work / 'build.log', env=self.environment())
+        self.command = [BKIT, 'swb', *['--scheme'] * scheme, *(['--data', self.derived] if vars(self.options).get('data') else []), *self.words, path, name, work, self.config, *self.own_settings, *more, *self.settings]
+        run(self.command, self.work / self.own_log, env=self.environment())
         return self.product(work, name)
 
     def product(self, work, name):
@@ -174,7 +177,8 @@ class Project:
 
     def look(self, path, name, scheme):
         """Say before the build what can be seen before it: NAME, a target of PATH or a SCHEME, has no such configuration, or is made for a newer iOS than the phone's"""
-        if '--only' not in self.words:
+        if '--only' not in self.words and not self.looked:
+            self.looked = True                  # `flb dev` builds one project many times
             ours('ahead').look(self, path, ours('schemes').find(path, name).runs() if scheme else name, frostline)
 
     def chosen(self, path):
@@ -333,9 +337,9 @@ class Project:
         linked = [info, *self.entitlements(info)]
         if read_json(self.work / 'linked.json') != linked:
             made.unlink(missing_ok=True)
-        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, '-Onone' if self.config == 'Debug' else '-O', '-incremental',
+        run([BKIT, 'swiftc', '-parse-as-library', '-module-name', name, '-Onone' if self.config == 'Debug' else '-O', *self.swift_words, '-incremental',
              '-output-file-map', self.work / 'outputs.json', '-j%s' % self.jobs, *sources, *linked[1:],
-             *versions(info), '-o', made], self.work / 'build.log', env=self.environment(info))
+             *versions(info), '-o', made], self.work / self.own_log, env=self.environment(info))
         for path, value in (('sources.json', now), ('linked.json', linked)):
             (self.work / path).write_text(json.dumps(value))
         return self.sign(self.bundle(made, name, info))
@@ -517,15 +521,15 @@ def metro(port):
                    '  React Native:  npx react-native start --host 127.0.0.1 --port %d' % (port, port, port))
 
 
-def show_with_metro(app, name, device, port, root=Path()):
-    """Start APP on DEVICE under NAME with the JavaScript from Metro. A native build that the phone has already is left as it runs: Metro brings the changes of the JavaScript.
+def show_with_metro(app, name, device, port, root=Path(), anew=False):
+    """Start APP on DEVICE under NAME with the JavaScript from Metro. A native build that the phone has already is left as it runs, unless ANEW: Metro brings the changes of the JavaScript.
     ROOT: the folder with its package.json."""
     record = cache() / 'phones' / (re.sub(r'\W', '-', device) + '.json')
     mine, now, build = read_json(record) or {}, frostline(device, 'status'), content(app)
     up = now.get('state') in ('ready', 'relaunching') and now.get('session')
     if up and now['session'] != mine.get('session'):
         raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
-    if up and mine.get('build') == build and mine.get('port') == port:
+    if up and not anew and mine.get('build') == build and mine.get('port') == port:
         return 'running already'
     if up:
         frostline(device, 'rn', 'down')
@@ -561,9 +565,9 @@ def checked(project):
     return project
 
 
-def build(options, kind=None):
+def build(options, kind=None, project=None):
     began = time.monotonic()
-    project = checked((kind or Project)(options.path, options))
+    project = checked(project or (kind or Project)(options.path, options))
     app = project.build()
     if app:
         readable(app)

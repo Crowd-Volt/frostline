@@ -258,7 +258,7 @@ print("[!] CocoaPods did not set the base configuration of your project because 
                                          ('Beta', {'USE_HERMES': 'false'}, False)):
                 with self.subTest(config, **given), unittest.mock.patch.dict(os.environ, {'PATH': '/nowhere', **given}, clear=True):
                     self.assertEqual('sudo apt install qemu-user-static' in (npm.ready(config) or ''), lacks)
-                    self.assertIn('HERMES_CLI_PATH=' + given.get('HERMES_CLI_PATH', str(ROOT / 'swb/pods/hermesc')), npm.settings())
+                    self.assertIn('HERMES_CLI_PATH=' + given.get('HERMES_CLI_PATH', str(Path(npm.__file__).with_name('hermesc'))), npm.settings())
 
     def test_the_compiler_for_the_javascript(self):
         """It is the one of the app's own npm packages, and of the version of the pod"""

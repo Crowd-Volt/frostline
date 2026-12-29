@@ -35,6 +35,7 @@ def say(text):
     print(text, file=sys.stderr, flush=True)
 
 
+once = functools.lru_cache(maxsize=None)(say)                         # `flb dev` asks before every build
 project = functools.lru_cache(maxsize=None)(pbx.Project)             # one of ten megabytes takes seconds to read
 
 
@@ -163,10 +164,10 @@ def for_app(path, app):
     """(what to build for the target APP of PATH when nobody named a scheme, whether that is a scheme). It says so when there are scripts."""
     found = [one.name for one in of_app(path, app)]
     if len(found) == 1:
-        say('flb: the scheme %s starts this app and has scripts of its own for a build, so it is built by the scheme. --target %s builds without them' % (found[0], app))
+        once('flb: the scheme %s starts this app and has scripts of its own for a build, so it is built by the scheme. --target %s builds without them' % (found[0], app))
         return found[0], True
     if found:
-        say('flb: warning: these schemes start this app and have scripts of their own for a build, which do not run now: %s. --scheme NAME builds by one of them' % ', '.join(found))
+        once('flb: warning: these schemes start this app and have scripts of their own for a build, which do not run now: %s. --scheme NAME builds by one of them' % ', '.join(found))
     return app, False
 
 
