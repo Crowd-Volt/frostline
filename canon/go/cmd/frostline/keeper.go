@@ -14,7 +14,9 @@ var helpRequested = frontdocs.HelpRequested
 func (app *frontend) printResult(jsonMode bool, result any, human string) int {
 	var err error
 	if jsonMode {
-		err = json.NewEncoder(app.stdout).Encode(result)
+		enc := json.NewEncoder(app.stdout)
+		enc.SetEscapeHTML(false) // a link's & stays &
+		err = enc.Encode(result)
 	} else {
 		_, err = fmt.Fprintln(app.stdout, human)
 	}

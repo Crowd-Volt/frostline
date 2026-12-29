@@ -453,6 +453,14 @@ print(json.dumps(answer))
                 self.assertEqual((metro.call_count, with_metro.call_count), (asked, asked))
         self.assertEqual([words[4] for words in self.said(self.phone) if words[2] == 'app'], ['/App.app'])
 
+    def test_a_run_ends_with_the_ways_to_look_at_the_app(self):
+        self.file('App/x.swift')
+        with unittest.mock.patch.object(flb, 'build', lambda options: (flb.Project(options.path, options), Path('/App.app'), 1.0)), unittest.mock.patch.object(flb, 'show', return_value='started'), \
+             contextlib.redirect_stderr(io.StringIO()) as said, contextlib.redirect_stdout(io.StringIO()) as out:
+            flb.command_run(Namespace(path=str(self.dir / 'App'), config='Debug', target=None, jobs=None, ios=None, device='demo', metro=8081))
+        self.assertIn('see and use it in a browser: frostline --device demo view\n', said.getvalue())
+        self.assertEqual(out.getvalue(), '/App.app\n')
+
     def test_an_app_that_frostline_does_not_take(self):
         self.stand_in(self.phone, "print(json.dumps({'ok': sys.argv[3] != 'app', 'message': 'no room', 'next': 'make some'}))")
         with self.assertRaisesRegex(flb.Fail, 'frostline app add` failed: no room\nmake some'):
