@@ -156,7 +156,7 @@ class LoaderOptIn(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ''))
         said = [line for line in r.stdout.splitlines() if 'iOS 27.2' in line]
         self.assertEqual(len(said), 1, r.stdout)
-        self.assertIn('frostline setup --key %s, then remove %s' % (runtime, old), said[0])
+        self.assertIn('frostline setup --runtime %s, then remove %s' % (runtime, old), said[0])
 
     def test_checkout_catalog_is_unchanged(self):
         self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})

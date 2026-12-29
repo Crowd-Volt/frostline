@@ -279,6 +279,7 @@ REACHES = {
         "log": "none",
         "prewarm_app": "none",
         "prewarm_variant": "none",
+        "runtime": "none",
         "runtime_layer": "none",
         "runtime_tools_dmg": "none",
         "tools_dir": "none",

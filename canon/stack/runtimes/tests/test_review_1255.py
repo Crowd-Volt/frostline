@@ -379,7 +379,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                     self.assertNotIn(word, out)
                 out = self.said('opt-in', already=already)[1]
                 self.assertIn('is set up. Nothing to do.' if already else 'iOS 27.2 is ready', out)
-                self.assertRegex(out, r'  Next: +frostline up settings --runtime 27\.2\n')
+                self.assertRegex(out, r'  iOS 27\.2 is early, some things do not work on it yet\. iOS 26\.5 stays the default\.\n  Next: +frostline up settings --runtime 27\.2\n')
                 self.assertNotIn('cannot start', out)
         self.assertEqual(json.loads(self.said('partial', '--json')[1])['note'], self.S.DATA_ONLY)
         self.assertNotIn('note', json.loads(self.said('opt-in', '--json')[1]))
@@ -397,7 +397,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
 
     def test_list_says_which_runtime_does_not_start(self):
         key = 'ios-27.2-24B8117-arm64'
-        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --key 27.2'), ('opt-in', ' · opt-in: --key 27.2')):
+        for status, told in (('partial', ' · laid down as data, this kit cannot start it yet: --runtime 27.2'), ('opt-in', ' · early, some things do not work on it yet: --runtime 27.2')):
             with self.subTest(status=status), patch.dict(self.S.STATUS, {key: status}), patch.dict('os.environ', {'FROSTLINE_OUTPUT': 'human'}):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(self.S.main(['--list']), 0)

@@ -49,6 +49,7 @@ from frostline_setup import (  # shared machinery of every route
     HERE,
     LAB2_VERIFY,
     MACHO_KINDS,
+    OWN_CACHE,
     SETUP_DATA,
     UA,
     VERSION,
@@ -1034,21 +1035,25 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
             # layer receipt). A failure is recorded and setup still succeeds: launches then run without a cache.
             with ui.stage("Runtime tools") as stg:
                 try:
-                    if (
-                        st_.get("tools_apfs") and not dmg.exists()
-                    ):  # canon4.26: written by the stream-APFS install
-                        extracted, tools_meta = (
-                            Path(st_["tools_apfs"]),
-                            {"pipeline": "stream-apfs"},
-                        )
+                    if row.get("own_cache"):
+                        prov["runtime_tools"] = {"skipped": OWN_CACHE}
+                        stg.ok(OWN_CACHE)
                     else:
-                        extracted, tools_meta = extract_runtime_tools(
-                            row, tl["7zip"], dmg, work.dir
+                        if (
+                            st_.get("tools_apfs") and not dmg.exists()
+                        ):  # canon4.26: written by the stream-APFS install
+                            extracted, tools_meta = (
+                                Path(st_["tools_apfs"]),
+                                {"pipeline": "stream-apfs"},
+                            )
+                        else:
+                            extracted, tools_meta = extract_runtime_tools(
+                                row, tl["7zip"], dmg, work.dir
+                            )
+                        prov["runtime_tools"] = runtime_tools(
+                            row, extracted, tools_meta, final, digest
                         )
-                    prov["runtime_tools"] = runtime_tools(
-                        row, extracted, tools_meta, final, digest
-                    )
-                    stg.ok("shared-cache builder and order files checked")
+                        stg.ok("shared-cache builder and order files checked")
                 except (SetupError, OSError, KeyError) as error:
                     prov["runtime_tools"] = {"error": str(error)}
                     stg.warn(

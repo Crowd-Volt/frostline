@@ -290,7 +290,7 @@ class ARuntimeThatBringsItsOwnCache(unittest.TestCase):
             self.assertIn('--%s-receipt' % flag, flags)
 
     def test_a_listed_tree_this_machine_lacks_is_refused(self):
-        with self.assertRaisesRegex(AssertionError, r'lacks its icu files on this box: run `frostline setup --key %s`' % F.FAKE_SETUP_KEY):
+        with self.assertRaisesRegex(AssertionError, r'lacks its icu files on this box: run `frostline setup --runtime %s`' % F.FAKE_SETUP_KEY):
             self.plan(self.TREES, listed=self.TREES + ('icu',))
 
     def test_a_kit_without_additions_for_it_is_refused(self):
