@@ -29,8 +29,8 @@ from frostline_appstage import content_signature, launch_tree
 
 from . import up_plan as plan
 from .host import Host
+from .launch_specs import UP
 from .schema import Result
-from .specs import UP
 
 ADD_WARM_UP = "add-warm-"  # #3334: the session name of `add`'s warm-up (lifecycle._warm_launch), which a plain `up` never waits for
 
@@ -1304,6 +1304,20 @@ def publish_session(
             os.close(cpu_fd)
 
 
+def standby_store(a: argparse.Namespace, host: Host, s: dict[str, Any]) -> str | None:
+    """What the app of a warm phone saved on this device: the phone starts with it, since the next `up` is most often of that app. The phone does
+    not hold it (no session names it): a claim that finds it changed, or is of another app, puts its own in its place."""
+    if (
+        not getattr(a, "standby", False)
+        or os.environ.get("FROSTLINE_APP_DATA") == "off"
+    ):
+        return None
+    store = host.app_data_store((s.get("app") or {}).get("bundle_id"))
+    if store is None or not any((store / x).is_dir() for x in ("home", "home.old")):
+        return None  # it saved nothing yet
+    return str(store)
+
+
 def start_supervisor(
     a: argparse.Namespace,
     host: Host,
@@ -1341,6 +1355,9 @@ def start_supervisor(
             env["FROSTLINE_GEO_CACHE_DIR"] = str(appdata.geo_cache(store))
     if store:  # canon4.25 goal 1: run.sh saves to it, launch.py hands it to the runner
         env["FROSTLINE_APP_DATA_STORE"] = store
+    env.pop("FROSTLINE_STANDBY_STORE", None)
+    if "FROSTLINE_DEVICE_DATA" in env and (own := standby_store(a, host, s)):
+        env["FROSTLINE_STANDBY_STORE"] = own
     said = {"webgl", "nowebgl"} & set((getattr(a, "variant", None) or "").split("+"))
     if (  # webgl lane: the app's saved setting applies unless the caller's own variant names one (the core saves that)
         (not said or "variant" in intent.replayed)

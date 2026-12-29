@@ -50,6 +50,7 @@ type Runner struct {
 	Account    string            // the account the core runs as
 	UserHome   string            // its home
 	RuntimeDir string            // /run/user/<uid>, the account's systemd --user manager
+	ahead      aheadSteps        // the steps that stand ready (Prepare)
 }
 
 // ReturnEnv names the descriptor of a process's return socket (frostline_guard.RETURN_ENV); CtrlEnv a supervisor's
@@ -124,7 +125,7 @@ type Result struct {
 func stripped(name string) bool {
 	return name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
 		name == "FROSTLINE_CORE_NONDUMPABLE" || name == CoreStepEnv ||
-		name == "FROSTLINE_STEP_WORKER" || name == "FROSTLINE_STEP_IO" || // the step's own (frostline_guard.py)
+		name == "FROSTLINE_STEP_WORKER" || name == "FROSTLINE_STEP_IO" || name == AheadEnv || // the step's own (frostline_guard.py)
 		name == ReturnEnv || name == CtrlEnv ||
 		name == "FROSTLINE_DEVICE"
 }
@@ -167,7 +168,8 @@ func (r *Runner) Environ(req *Request) []string {
 	return out
 }
 
-// Run starts the wrapper in its own process group and waits. Nothing starts when ctx has already ended. When ctx ends,
+// Run starts the wrapper in its own process group and waits; a step that stands ready for the same words (Prepare) is taken in
+// place of a new process. Nothing starts when ctx has already ended. When ctx ends,
 // the group gets SIGINT, then SIGKILL after KillGrace. The group leader is observed exiting without being reaped
 // (waitid WNOWAIT), the whole group is then killed while the leader still holds its id (so the id cannot have been
 // reused), and only then is the leader reaped: no process of the call outlives it in its group.
@@ -175,12 +177,6 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, fmt.Errorf("not started: %w", err)
 	}
-	cmd := exec.Command(r.Wrapper, req.Argv...) //nolint:gosec,noctx // the kit's own wrapper; cancellation is the group signal below
-	cmd.Env = r.Environ(req)
-	cmd.Dir = "/"
-	cmd.Stdout, cmd.Stderr = req.Stdout, req.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = KillGrace
 	if req.Commit != nil {
 		if err := req.Commit(); err != nil {
 			return Result{}, fmt.Errorf("%w: %w", ErrNotCommitted, err)
@@ -189,49 +185,88 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	if err := ctx.Err(); err != nil { // as close to the spawn as it can be
 		return Result{}, fmt.Errorf("not started: %w", err)
 	}
-	var stdin io.WriteCloser
 	if req.Stdin != nil {
-		// Our own pipe and copier: the process's exit must not wait for the caller to close its stdin.
-		var err error
-		if stdin, err = cmd.StdinPipe(); err != nil {
-			return Result{}, fmt.Errorf("stdin: %w", err)
+		if p := r.takeAhead(req.Argv, r.aheadEnviron(req)); p != nil { //nolint:contextcheck // one that is sent away ends in its own time, whatever becomes of this call
+			p.out.give(req.Stdout)
+			p.errs.give(req.Stderr)
+			p.feed(req.Stdin)
+			return r.untilExit(ctx, p)
 		}
 	}
-	returns, err := r.returnSocket(cmd)
+	p, err := r.start(req, r.Environ(req), req.Stdout, req.Stderr, req.Stdin != nil)
 	if err != nil {
 		return Result{}, err
 	}
+	if req.Stdin != nil {
+		p.feed(req.Stdin)
+	}
+	return r.untilExit(ctx, p)
+}
+
+// process is one started process of the wrapper.
+type process struct {
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser // nil: it has none
+	returns *returnSocket
+	exited  chan error // waitExited's answer
+	out     *later     // of a step that stands ready (Prepare), else nil
+	errs    *later
+}
+
+// feed copies the call's standard input: our own pipe and copier, as the process's exit must not wait for the caller to close it.
+func (p *process) feed(from io.Reader) {
+	go func() {
+		_, _ = io.Copy(p.stdin, from)
+		_ = p.stdin.Close()
+	}()
+}
+
+func (r *Runner) start(req *Request, environ []string, stdout, stderr io.Writer, stdin bool) (*process, error) {
+	cmd := exec.Command(r.Wrapper, req.Argv...) //nolint:gosec,noctx // the kit's own wrapper; cancellation is the group signal of untilExit
+	cmd.Env = environ
+	cmd.Dir = "/"
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = KillGrace
+	p := &process{cmd: cmd, exited: make(chan error, 1)}
+	var err error
+	if stdin {
+		if p.stdin, err = cmd.StdinPipe(); err != nil {
+			return nil, fmt.Errorf("stdin: %w", err)
+		}
+	}
+	if p.returns, err = r.returnSocket(cmd); err != nil {
+		return nil, err
+	}
 	if err = cmd.Start(); err != nil {
-		returns.close()
-		return Result{}, fmt.Errorf("start %s: %w", r.Wrapper, err)
+		p.returns.close()
+		return nil, fmt.Errorf("start %s: %w", r.Wrapper, err)
 	}
-	returns.started()
-	r.receive(returns)
-	pgid := cmd.Process.Pid
-	if stdin != nil {
-		go func() {
-			_, _ = io.Copy(stdin, req.Stdin)
-			_ = stdin.Close()
-		}()
-	}
-	exited := make(chan error, 1)
-	go func() { exited <- waitExited(pgid) }()
+	p.returns.started()
+	r.receive(p.returns)
+	go func() { p.exited <- waitExited(cmd.Process.Pid) }()
+	return p, nil
+}
+
+// untilExit is the rest of Run: until p has ended, or ctx has.
+func (r *Runner) untilExit(ctx context.Context, p *process) (Result, error) {
+	cmd, returns, pgid := p.cmd, p.returns, p.cmd.Process.Pid
 	var observed error
 	select {
-	case observed = <-exited:
+	case observed = <-p.exited:
 	case <-ctx.Done():
 		_ = syscall.Kill(-pgid, syscall.SIGINT)
 		select {
-		case observed = <-exited:
+		case observed = <-p.exited:
 		case <-time.After(KillGrace):
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 			select {
-			case observed = <-exited:
+			case observed = <-p.exited:
 			case <-time.After(KillGrace):
 				// The leader survives SIGKILL for now (uninterruptible sleep). The call answers, and the process stays
 				// owned: when it does exit, its group is killed and it is reaped, never left as a zombie.
 				go func() {
-					if <-exited == nil {
+					if <-p.exited == nil {
 						_ = syscall.Kill(-pgid, syscall.SIGKILL)
 					}
 					_ = cmd.Wait()
@@ -246,7 +281,7 @@ func (r *Runner) Run(ctx context.Context, req *Request) (Result, error) {
 	if observed == nil {
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	}
-	err = cmd.Wait()
+	err := cmd.Wait()
 	r.collect(returns)
 	res := Result{Code: exitCode(cmd.ProcessState, err), Started: true}
 	var ee *exec.ExitError

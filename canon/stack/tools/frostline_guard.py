@@ -8,14 +8,16 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import pwd
 import re
 import signal
 import stat
+import sys
 import time
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import frostline_errors as ERR
 
@@ -208,6 +210,7 @@ def arm(cmd, limit, given=False, waits=()):
 # the denylist below misses (an app's own FROSTLINE_CHILD_ENV_* value) also reaches a worker. Both stay within the account.
 CORE_NONDUMPABLE = 'FROSTLINE_CORE_NONDUMPABLE'
 WORKER_ENV = 'FROSTLINE_STEP_WORKER'
+STEP_AHEAD_ENV = 'FROSTLINE_STEP_AHEAD'   # the core started this step before it has the request (stand_ahead)
 STEP_IO_ENV = 'FROSTLINE_STEP_IO'   # the step's own open files (dev:ino): a worker must hold none of them
 WORKERS = {'record': {'FROSTLINE_CORE_IO_DIR'}, 'cache-build': set(), 'order-check': set()}   # each: the private names it keeps
 SECRET_ENV = {'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_LAUNCH_SECRETS', 'FROSTLINE_JOB_TOKEN', 'FROSTLINE_CORE_IO_DIR',
@@ -406,8 +409,51 @@ def _adopt_return() -> None:
 def cli_main() -> None:
     """the CLI's entry (frostline.py): enter_process() before frostline_core loads"""
     enter_process()
-    from frostline_core import main
-    main()
+    step = os.environ.get(CORE_NONDUMPABLE) == '1'
+    ahead = os.environ.pop(STEP_AHEAD_ENV, None) == '1' and step
+    import frostline_core
+    if ahead:
+        stand_ahead(frostline_core)
+    if not (step and frostline_core.ARGV[:1] == ['_runtime']):
+        return frostline_core.main()
+    try:
+        frostline_core.main()
+        code = 0
+    except SystemExit as end:
+        if end.code is not None and not isinstance(end.code, int):
+            raise
+        code = end.code or 0
+    leave(code)
+
+
+def leave(code: int) -> NoReturn:
+    """end this process as Python does (its threads, its exit handlers, its output), without taking its 60 modules down one by one: the
+    core reads a step's answer at its end, and that was 15 ms of every start of an app"""
+    import atexit
+    import threading
+    threads: Any = threading
+    threads._shutdown()
+    atexit._run_exitfuncs()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except OSError:
+        code = code or 120   # as Python answers an output that nobody reads
+    os._exit(code & 0xff)
+
+
+def stand_ahead(core: Any) -> None:  # noqa: ANN401
+    """a launch step that the core started before it has the request (adapters/pyruntime ahead.go): load what a launch uses, which reads
+    the kit's own files and nothing else, and wait for the request. What the step then does, and each clock it reads, starts after it.
+    A standard input that ends without a request ends the step: the core needs it no longer, or has ended."""
+    from frostline_commands import lifecycle  # noqa: F401
+    core._parse_dispatch(['up'])
+    request = sys.stdin.read()
+    if not request:
+        raise SystemExit(0)
+    sys.stdin = io.StringIO(request)
+    time.tzset()
+    core.T_START = time.time()
 
 
 def enter_process() -> None:

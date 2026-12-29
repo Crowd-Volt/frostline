@@ -22,7 +22,7 @@ type EnvKeep struct {
 // choose what the service user runs, reads or writes (what our texts name and is not passed stands in tests/test_env_keep.py).
 // never names the variables no allowlist may let cross.
 func never() []string {
-	return []string{"FROSTLINE_GATED", "FROSTLINE_CORE_IO_DIR", "FROSTLINE_STEP_WORKER", "FROSTLINE_STEP_IO",
+	return []string{"FROSTLINE_GATED", "FROSTLINE_CORE_IO_DIR", "FROSTLINE_STEP_WORKER", "FROSTLINE_STEP_IO", "FROSTLINE_STEP_AHEAD",
 		"FROSTLINE_HOME", "FROSTLINE_STATE", "FROSTLINE_CACHE", "FROSTLINE_FFMPEG", "FROSTLINE_OCR_HOME", "FROSTLINE_JOURNAL",
 		"FROSTLINE_JOURNAL_VIA", "FROSTLINE_SERVICE_USER", "FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS",
 		"FROSTLINE_APP_CPUS", "FROSTLINE_SYSTEM_LINK_ROOT", "PATH", "HOME", "USER", "LOGNAME", "LD_PRELOAD", "LD_LIBRARY_PATH",

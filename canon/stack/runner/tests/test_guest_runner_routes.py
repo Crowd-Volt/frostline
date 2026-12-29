@@ -156,6 +156,26 @@ class StandbyJobsWait(GuestTree):
             f.write(line.encode() + b"\n")
         self.assertEqual(self.wait(), (True, [{"job": "lsd", "pid": None}]))
 
+    def test_the_jobs_names_being_back_is_enough(self) -> None:
+        # The app is not held up for the start of the job's new process: its messages wait at the names that the device host holds.
+        display = Path(runner.__file__).parents[1] / "arm-display/display.c"
+        said = re.search(
+            r'"(linux-display job-reclaim owner=%ld [^"]*)\\n"', display.read_text()
+        )
+        assert said
+        line = re.sub(r"%l?[dx]", "9", said[1].replace("%ld", "7", 1))
+        with open(self.log, "ab") as f:
+            f.write(line.encode() + b"\n")
+        self.assertEqual(self.wait(), (True, [{"job": "lsd", "pid": None}]))
+
+    def test_another_jobs_names_are_not_enough(self) -> None:
+        with open(self.log, "ab") as f:
+            f.write(b"linux-display job-reclaim owner=77 returned=1 fresh=1\n")
+            f.write(b"linux-display job-reclaim owner=%s returned=1\n" % (b"9" * 5000))
+        done, out = self.wait()
+        self.assertTrue(done)
+        self.assertIsInstance(out, RuntimeError)
+
     def test_another_jobs_rest_is_not_enough(self) -> None:
         with open(self.log, "ab") as f:
             f.write(

@@ -431,21 +431,42 @@ func (e *Env) openExpo(ctx context.Context, o *Options, dir string) (*expoGo, er
 		}
 		return nil, err
 	}
-	if !served { // else a node of the caller's own runs it
-		if err := p.nodeFits(ctx); err != nil {
-			return nil, err
-		}
-	}
-	if checked {
-		warning, err := e.fits(ctx, p)
-		if err != nil {
-			return nil, err
-		}
-		o.warning = warning
+	if err := e.opens(ctx, o, p, checked, served); err != nil {
+		return nil, err
 	}
 	got, err := e.ensureExpoGo(ctx, p, dir)
 	if err == nil {
 		e.say("rn up: starting the phone and opening %s in Expo Go", p.dir)
 	}
 	return got, err
+}
+
+// opens refuses a project that this machine's Node or Expo Go cannot run. Both are looked at beside one another, and a Node that is too old
+// is told first: what else is wrong may come from it.
+func (e *Env) opens(ctx context.Context, o *Options, p *expoProject, checked, served bool) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	node := make(chan error, 1)
+	go func() {
+		var err error
+		if !served { // else a node of the caller's own runs it
+			err = p.nodeFits(ctx)
+		}
+		if err != nil {
+			stop()
+		}
+		node <- err
+	}()
+	var warning string
+	var err error
+	if checked {
+		warning, err = e.fits(ctx, p)
+	}
+	if nerr := <-node; nerr != nil {
+		return nerr
+	}
+	if checked && err == nil {
+		o.warning = warning
+	}
+	return err
 }

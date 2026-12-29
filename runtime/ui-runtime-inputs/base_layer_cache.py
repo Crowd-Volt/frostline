@@ -659,13 +659,13 @@ def _custody_identities(directory, token=None):
     token = token or _device_token
     d = Path(directory).resolve(strict=True)
     out = [_identity(d, token)] + [_identity(d / n, token) for n in ('receipt.json', 'inventory.jsonl.xz')]
-    frontier = [d / 'RuntimeRoot']
+    frontier = [str(d / 'RuntimeRoot')]   # texts, not Paths: two thousand folders, read at each boot of a phone
     for _ in range(CUSTODY_DEPTH + 1):
         nxt = []
         for p in frontier:
             out.append(_identity(p, token))
             with os.scandir(p) as it:
-                nxt += sorted(Path(e.path) for e in it if e.is_dir(follow_symlinks=False))
+                nxt += sorted(e.path for e in it if e.is_dir(follow_symlinks=False))
         frontier = nxt
     return out
 

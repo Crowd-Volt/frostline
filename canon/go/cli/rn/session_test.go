@@ -15,11 +15,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"frostline/cli/lforward"
+	"frostline/internal/sampler"
 )
 
 // The test binary doubles as the Frostline front: the CLI a session calls is this binary with RN_FAKE_FRONT set, answering
@@ -62,6 +64,7 @@ func fakeFront(args []string) int {
 		return fakeAgent(dir, args[1:])
 	case "up":
 		_ = appendFile(filepath.Join(dir, "up.log"), strings.Join(args, " ")+"\n")
+		_ = os.Remove(filepath.Join(dir, "spare"))                        // taken, or ended by this up
 		if _, err := os.Stat(filepath.Join(dir, "up-5353")); err == nil { // the box's words, MEASURED 2026-12-18
 			return say(`{"ok":false,"error":"launch-failed","message":"run.sh exited before the launch prefix: run-sh.log: ` +
 				`UDP/5353 still held by this user: | UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:((\"node\",pid=142413,fd=59))",` +
@@ -154,8 +157,12 @@ func fakeFront(args []string) int {
 			appAskWait, _ = time.ParseDuration(os.Getenv("RN_FAKE_ASK_WAIT"))
 			startsNowWait = appAskWait
 		}
+		if holds, err := time.ParseDuration(os.Getenv("RN_FAKE_STATUS_HOLDS")); err == nil {
+			statusHolds = holds
+		}
 		env := &Env{JSON: true, IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
-			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
+			Context: os.Getenv("RN_FAKE_CONTEXT"),
+			CLI:     CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
 		code, err := Run(context.Background(), env, args[1:])
 		if err != nil {
 			_, _ = os.Stderr.WriteString(err.Error() + "\n")
@@ -255,6 +262,7 @@ func nextAnswer(file string) (string, bool) {
 type fakeBox struct {
 	env      *Env
 	metro    *httptest.Server
+	builds   *atomic.Pointer[func(*http.Request)] // called before Metro answers with a build
 	backend  net.Listener
 	dir      string
 	metroTCP int
@@ -272,7 +280,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("HOME", state)
 	t.Setenv("GORACE", "atexit_sleep_ms=0") // under the race detector every call of the fake front would end a second later
-	dir := t.TempDir()
+	dir, builds := t.TempDir(), &atomic.Pointer[func(*http.Request)]{}
 	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/status" {
 			if project, rerr := os.ReadFile(filepath.Join(dir, "metro-root")); rerr == nil { //nolint:gosec // the test's own file
@@ -284,6 +292,9 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 		if r.URL.Path == "/symbolicate" {
 			fakeSymbolicate(w, r, dir)
 			return
+		}
+		if first := builds.Load(); first != nil {
+			(*first)(r)
 		}
 		_, _ = io.WriteString(w, "{}")
 	}))
@@ -307,7 +318,7 @@ func newFakeBox(t *testing.T, probe bool) *fakeBox {
 	if probe {
 		environ = append(environ, "RN_FAKE_PROBE=1")
 	}
-	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort,
+	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort, builds: builds,
 		// the shell of an agent, whose waits end early; patient_test.go has the other one
 		env: &Env{JSON: true, AgentShell: true, Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
 			CLI: CLI{Argv: []string{os.Args[0], "--device", "d1"}, Env: environ}}}
@@ -446,10 +457,65 @@ func mustState(t *testing.T, box *fakeBox) string {
 	return dir
 }
 
-// After a `down` Frostline boots a spare for the device's next `up`. It is no device in use, and rn up ends it before it arms a
-// forward, because its own up would throw the spare away and the forwards with it. rn down asks for none.
-func TestRnUpEndsADevicesSpare(t *testing.T) {
+// behindContext makes the phone's machine one that a context names, which may have an older Frostline.
+func (b *fakeBox) behindContext() {
+	b.env.Context = "lab"
+	b.env.CLI.Env = append(b.env.CLI.Env, "RN_FAKE_CONTEXT=lab")
+}
+
+// After a `down` Frostline boots a spare for the device's next `up`. rn up leaves it to its own up, which takes it for the app or ends it
+// (the forwards armed before wait past it), and rn down asks for the next one, as every down does.
+func TestRnUpLeavesADevicesSpareToItsUp(t *testing.T) {
+	for name, status := range map[string]string{
+		"it waits":        `{"ok":true,"supervisor_alive":true,"standby":true,"session":"spare-1"}`,
+		"it still starts": `{"ok":true,"supervisor_alive":true,"standby":true,"state":"booting","session":"spare-1"}`,
+		"it is asked for": `{"ok":true,"supervisor_alive":false,"state":"ended","session":"s-old"}`,
+	} {
+		box := newFakeBox(t, false)
+		writeFile(t, filepath.Join(box.dir, "status"), status)
+		result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
+		if code != 0 || !ok(result) {
+			t.Fatalf("%s: answer %v (%d)", name, result, code)
+		}
+		_ = os.Remove(filepath.Join(box.dir, "status"))
+		box.run(t, "down")
+		if log := readAll(filepath.Join(box.dir, "down.log")); log != "down --json\n" {
+			t.Errorf("%s: down: %q", name, log)
+		}
+	}
+}
+
+// The forwards are armed while Metro builds for the first time: here it does not answer before they are.
+func TestTheForwardsAreArmedWhileMetroBuilds(t *testing.T) {
 	box := newFakeBox(t, false)
+	builds := atomic.Int32{}
+	waits := func(r *http.Request) {
+		if builds.Add(1) != 1 {
+			return
+		}
+		armed := func(context.Context) (bool, error) {
+			_, err := os.Stat(filepath.Join(box.dir, "agent-"+strconv.Itoa(box.backTCP)+".pid"))
+			return err == nil, nil
+		}
+		ctx, stop := context.WithTimeout(r.Context(), 10*time.Second)
+		defer stop()
+		if sampler.Until(ctx, sampler.Retry, 20*time.Millisecond, armed) != nil {
+			t.Error("Metro built for ten seconds and no forward was armed")
+		}
+	}
+	box.builds.Store(&waits)
+	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP), "--forward", strconv.Itoa(box.backTCP), "--prewarm-limit", "20")
+	if rows, _ := result["forwards"].([]any); code != 0 || !ok(result) || len(rows) != 2 || builds.Load() == 0 {
+		t.Fatalf("answer %v (%d) after %d requests to Metro", result, code, builds.Load())
+	}
+	box.run(t, "down")
+}
+
+// A machine behind a context may have a Frostline whose up throws a spare away and the forwards with it. There rn up ends the spare before it
+// arms a forward, and rn down asks for none.
+func TestRnUpEndsTheSpareOfAnotherMachine(t *testing.T) {
+	box := newFakeBox(t, false)
+	box.behindContext()
 	writeFile(t, filepath.Join(box.dir, "spare"), "")
 	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))
 	if code != 0 || !ok(result) {
@@ -491,6 +557,7 @@ func TestRnUpEndsNothingItDidNotSee(t *testing.T) {
 		{"a spare that does not end", "does not end", []string{spare}, []string{"s-new", "s-new", "s-new", "s-new"}},
 	} {
 		box := newFakeBox(t, false)
+		box.behindContext()
 		writeFile(t, filepath.Join(box.dir, "status"), strings.Join(c.status, "\n"))
 		box.env.CLI.Env = append(box.env.CLI.Env, "RN_FAKE_ASK_WAIT=2s")
 		result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP))

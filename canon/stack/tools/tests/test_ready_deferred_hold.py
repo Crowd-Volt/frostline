@@ -244,6 +244,46 @@ class PresentedDeferredContent(unittest.TestCase):
         self.assertEqual(self.watch.ready_wait_ms, 2250)
         self.assertIsNone(self.watch.reason)
 
+    def display_says(self, changed_at: float) -> None:
+        """the display's own record: nothing has changed on the screen since CHANGED_AT"""
+        self.enterContext(
+            mock.patch.object(
+                core, "_last_present_age", side_effect=lambda _: self.now - changed_at
+            )
+        )
+
+    def test_a_screen_that_stood_before_the_marker_is_not_waited_for_again(
+        self,
+    ) -> None:
+        self.poll(100.0, self.splash)
+        self.display_says(101.3)
+        self.poll(101.4, self.home, self.mount)
+        self.poll(101.5, self.home, self.candidate)
+        self.assertEqual(self.watch.interval(), 0)  # the first look is now
+        now = 101.5
+        while self.watch.ready() is None and now < 103:
+            now += self.watch.interval() + 0.001
+            self.poll(now, self.home)
+        # 0.75 s after the last change, not after the first look, and not a look later
+        self.assertGreaterEqual(now, 102.05)
+        self.assertLess(now, 102.06)
+
+    def test_the_wait_counts_from_the_display_s_last_change(self) -> None:
+        self.poll(100.0, self.splash)
+        self.display_says(101.9)
+        self.poll(102.0, self.home, self.mount + self.candidate)
+        self.poll(102.6, self.home)
+        self.assertIsNone(self.watch.ready())
+        self.poll(102.66, self.home)
+        self.assertEqual(self.watch.ready(), 102.66)
+
+    def test_a_screen_that_does_not_change_is_drawn_once(self) -> None:
+        self.display_says(99.0)
+        with mock.patch.object(core, "frame_bytes", return_value=self.splash) as drawn:
+            for now in (100.0, 100.3, 100.6, 100.9):
+                self.poll(now, self.splash, self.mount if now == 100.0 else "")
+        drawn.assert_called_once()
+
     def test_missing_present_restarts_the_stability_window(self) -> None:
         self.poll(100.0, self.splash)
         self.poll(101.0, self.home, self.mount + self.candidate)

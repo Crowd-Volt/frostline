@@ -25,7 +25,7 @@ else
   DNS_ARCHIVE="$R/arm-dnssd/verdict10-fresh2/product/upstream.tar.gz"
 fi
 mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/phases.jsonl"
-NS="dn-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+read -r NS < /proc/sys/kernel/random/uuid; NS="dn-${NS:0:8}"   # 32 random bits from the kernel, without a Python (25 ms of each boot)
 PREFIX="$R/$NS/p"
 mkdir -m 700 "$R/$NS"; mkdir -m 700 "$PREFIX"
 # Before anything is mounted on it: the supervisor records the prefix from this line, and that record is how `down` finds
@@ -97,11 +97,11 @@ cleanup_launch_storage(){
 }
 trap cleanup_launch_storage EXIT
 PREFIX_BYTES=$(awk '/MemAvailable:/ {printf "%.0f", $2 * 1024 / 8}' /proc/meminfo)
-if [ "${FROSTLINE_PREFIX_TMPFS:-auto}" != off ] && [ "${PREFIX_BYTES:-0}" -ge 268435456 ]; then
-  if do_tmpfs; then
-    PREFIX_TMPFS=1
+mount_prefix(){
+  if [ "${FROSTLINE_PREFIX_TMPFS:-auto}" != off ] && [ "${PREFIX_BYTES:-0}" -ge 268435456 ]; then
+    if do_tmpfs; then PREFIX_TMPFS=1; fi
   fi
-fi
+}
 BUILD_OUT="$R/arm-dnssd/task7-$NS"
 phase(){ printf '{"phase":"%s","t":%s}\n' "$1" "$(date +%s.%N)" >> "$RUN/phases.jsonl"; }
 
@@ -124,7 +124,7 @@ if held5353; then echo "UDP/5353 still held by this user:"; ss -lunp 2>/dev/null
 fi
 
 # canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launch
-# waits for it below.
+# waits for it below. Beside it the prefix gets its file system: a template takes nothing of the prefix but its name (60 ms of each boot).
 # canon4.11 H13 (fresh-VM K2): helper steps (DNS-SD build and daemon) run on the host app set, never a literal list
 export FROSTLINE_APP_CPUS="${FROSTLINE_APP_CPUS:-$(python3 -B "$STACK/tools/frostline_config.py" --app-cpus "${CANON3_VARIANT:-}")}"
 phase dns-build-start
@@ -141,12 +141,14 @@ if [ "${FROSTLINE_DNSSD_REUSE:-on}" != off ]; then
         --state "$DNS_STATE" "${KITDNS[@]}" \
         > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
 else
+mount_prefix   # this build looks into the prefix
 ( python3 -B "$DNS_BUILD_PY" \
       --out "$BUILD_OUT/product" --prefix "$PREFIX" \
       --archive "$DNS_ARCHIVE" \
       > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
 fi
 DPID=$!
+[ "${FROSTLINE_DNSSD_REUSE:-on}" = off ] || mount_prefix
 
 # The supervisor names the launch unit before it starts this shell; a bare run.sh (the harness) names it here, so
 # that the launcher uses the same name the stop below ends, before the monitor starts, which follows that unit alone,
@@ -187,8 +189,8 @@ case "${FROSTLINE_ADMIT_QUEUE:-}" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]|[0-9][0-9]
 [ "$QUEUE_S" -le 1800 ] || QUEUE_S=0
 python3 -B "$STACK/tools/monitor.py" "$PREFIX" "$RUN" "$(awk -v b="$BOUND" -v q="$QUEUE_S" 'BEGIN { print b + q }')" > "$RUN/monitor.stdout" 2> "$RUN/monitor.stderr" &
 MPID=$!
-# canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
-for i in $(seq 1 40); do grep -q monitor-start "$RUN/timeline.jsonl" 2>/dev/null && break; sleep 0.05; done
+# The launch begins beside the monitor, which looks at processes younger than its YOUNG_S and reads what the device says from its first byte:
+# the first process of a device comes a second later. (canon4.6 H08 waited for the monitor's first row, 55 ms of each boot.)
 phase launch-start
 EXTRA=""
 [ "$CACHE" = "on" ] && EXTRA="--cache"

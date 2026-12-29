@@ -58,6 +58,7 @@ CONSTS = {
     "WARM_DEFAULT_ONLY",
     "WARM_PLAIN_ONLY",
     "WARM_POOL_CLAIM_MINUTES",
+    "CLAIM_LOOK_S",
     "STANDBY_BOOTING",
 }
 
@@ -133,6 +134,7 @@ class Box:
         self.writes = []
         self.decisions = {}
         self.decided = []
+        self.metal_rule: Record | None = None
         self.controller_done, self.stopped = None, []
 
     def ns(self, **over: object) -> Record:
@@ -162,7 +164,14 @@ class Box:
                 },
             )
 
-        def decisions(L: object, d: Path, app_path: Path, recipe: Record) -> Record:
+        def decisions(
+            L: object,
+            d: Path,
+            app_path: Path,
+            recipe: Record,
+            metal: Record | None = None,
+        ) -> Record:
+            box.metal_rule = metal
             box.decided.append("app" if "staged" in str(d) else "prof")
             return dict(
                 box.decisions.get("app" if "staged" in str(d) else "prof", PROF)
@@ -263,6 +272,38 @@ class Claim(unittest.TestCase):
         self.assertEqual(box.writes, [])  # never flipped to launching
         self.assertNotIn("claimed_at", box.session["standby"])
 
+    def test_a_claim_asks_the_metal_rule_once(self) -> None:
+        """Each answer starts two programs and looks at the shader compiler; the refusal has asked already."""
+        box, rule = Box(self), {"need": True, "on": True}
+        self.claim_ready(box, metal_refused=lambda d, variant, target: rule)
+        self.assertEqual(box.decided[-1], "app")
+        self.assertEqual(box.metal_rule, rule)
+
+    def test_the_decisions_go_by_a_metal_answer_that_is_there(self) -> None:
+        import frostline_warm_pool as pool
+
+        asked: list[str] = []
+
+        def rule(app_dir: str, recipe: Record) -> Record:
+            asked.append(app_dir)
+            return {"need": False}
+
+        launcher: Any = SimpleNamespace(
+            app_services_need=lambda d: False,
+            app_links_webkit=lambda d, *names: False,
+            app_tcc_prompt_need=lambda *a: False,
+            screen_scale_auto=lambda app: (3, ""),
+            sdl2_canvas_env=lambda app: None,
+            flutter_metal_auto=rule,
+        )
+        core: Any = None
+        got = pool._standby_decisions(
+            core, launcher, "/d", "/d/X.app", {}, {"need": True}
+        )
+        self.assertEqual((got["metal"], asked), (True, []))
+        got = pool._standby_decisions(core, launcher, "/d", "/d/X.app", {})
+        self.assertEqual((got["metal"], asked), (False, ["/d"]))
+
     def test_a_claim_says_whose_localhost_the_app_has_before_it_is_asked_for(
         self,
     ) -> None:
@@ -321,9 +362,11 @@ class Claim(unittest.TestCase):
         """fake show/hide: what the standby's tree is shown now, and the order of record writes and shows"""
         shown: set[tuple[str, str]] = set()
 
-        def show(s: Record, entries: list[tuple[str, str]]) -> None:
+        def show(s: Record, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
             events.append("show")
+            new = [x for x in entries if x not in shown]
             shown.update(entries)
+            return new
 
         def hide(s: Record, entries: list[tuple[str, str]]) -> None:
             events.append("hide")
@@ -370,6 +413,50 @@ class Claim(unittest.TestCase):
         self.assertEqual(events[:3], ["write", "show", "request"])
         self.assertEqual(len(shown), 3)
 
+    def test_a_claim_by_another_app_takes_the_first_apps_data_off_the_tree(
+        self,
+    ) -> None:
+        """before the request: no program of the claimed app has run then. A claim that fails later finds the phone without it, and puts it back"""
+        first = [("appdata", "dev/com.first"), ("appdata", "dev/.com.first.lock")]
+        for own, left in (([], 5), (first, 3)):
+            box, events = Box(self), []
+            fakes = self.tree(events)
+            shown = fakes.pop("shown")
+            shown.update(first)
+            asked: list[list[tuple[str, str]]] = []
+
+            def of_its_app(
+                s: Record,
+                entries: list[tuple[str, str]],
+                own: list[tuple[str, str]] = own,
+                asked: list[list[tuple[str, str]]] = asked,
+            ) -> list[tuple[str, str]]:
+                self.assertEqual(s["state"], "standby")  # the record before the claim
+                asked.append(entries)
+                return own
+
+            ns = box.ns(**fakes, shown_for_its_app=of_its_app)
+            real_write = ns["control_write"]
+
+            def write_then_ready(
+                fd: int,
+                name: str,
+                body: Record,
+                real: Callable[..., None] = real_write,
+                box: Box = box,
+                events: list[str] = events,
+            ) -> None:
+                events.append("request")
+                real(fd, name, body)
+                box.session.update(state="ready", ready_at=time.time(), ui=True)
+
+            ns["control_write"] = write_then_ready
+            self.assertTrue(ns["_up_warm"](warm_args())["ok"])
+            self.assertEqual(
+                events, ["hide", "show", "request"] if own else ["show", "request"]
+            )
+            self.assertEqual((len(shown), len(asked[0])), (left, 3))
+
     def test_a_standby_no_longer_free_is_shown_nothing(self) -> None:
         box, events = Box(self), []
         fakes = self.tree(events)
@@ -397,6 +484,11 @@ class Claim(unittest.TestCase):
             ns["_up_warm"](warm_args())
         self.assertEqual(shown, set())
         self.assertEqual(events, ["show", "hide"])
+        # and takes nothing that the phone started with
+        shown.add(("apps", "staged"))
+        with self.assertRaises(OSError):
+            ns["_up_warm"](warm_args())
+        self.assertEqual(shown, {("apps", "staged")})
         self.assertEqual(box.session["state"], "standby")
 
     def test_claim_writes_one_request_and_flips_once(self) -> None:

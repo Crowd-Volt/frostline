@@ -460,14 +460,17 @@ static BOOL ax_runtime_lazy_tree(NSString *argument) {
  * launch 1.24-2.72, lazy 6.33-10.33), `up` 3-4 s shorter. A tree read that comes first runs the lazy start itself, as before; it
  * waits on dyld for an open in progress. Not in the hosted tree build (no ui-ready there): those stay lazy.
  * An app whose own screen is to be read before ui-ready (ui_observer.m fl_own_screen) asks earlier, with FrostlineAXWanted: the
- * same start, once, whichever comes first. */
+ * same start, once, whichever comes first.
+ * The loads begin when the app's first window is shown: between that and the first frame the app mostly waits for others, and ready then
+ * waits only for what is left of them and for the main thread's part, which stays after the first frame. FROSTLINE_AX_EARLY=0: the loads
+ * begin after the first frame too; =launch: when the app has launched. */
 static void ax_runtime_after_first_frame(void) {
     if (!ax_runtime || ![ax_runtime[@"mode"] isEqual:@"lazy"] || ![ax_runtime[@"lazy_bundles"] boolValue]) return;
-    static int stage;   /* main queue only: 0 not asked, 1 loading, 2 started */
-    void (^begin)(NSNotification *) = ^(NSNotification *note) {
-        if (stage < 2 && [note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
-        if (stage) return;
-        stage = 1;
+    static int stage, loads;   /* main queue only. stage: 0 not asked, 1 asked, 2 started; loads: 0 not begun, 1 on their way, 2 there */
+    static void (^load)(void), (^start)(void);
+    load = ^{
+        if (loads) return;
+        loads = 1;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             static const char *const roots[] = {"/System/Library/AccessibilityBundles/AccessibilitySettingsLoader.bundle/AccessibilitySettingsLoader",
                                                 "/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit"};
@@ -479,12 +482,29 @@ static void ax_runtime_after_first_frame(void) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 ax_runtime[@"prewarm_opened"] = @(opened);
                 ax_runtime[@"prewarm_ms"] = @(round(ms * 10.0) / 10.0);
-                ax_runtime_lazy_tree(@"after-first-frame");   /* no-op when a tree read started it first */
-                stage = 2;
-                [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXStarted" object:nil];
+                loads = 2;
+                start();
             });
         });
     };
+    start = ^{
+        if (stage != 1 || loads != 2) return;   /* both are needed; the later one comes here */
+        ax_runtime_lazy_tree(@"after-first-frame");   /* no-op when a tree read started it first */
+        stage = 2;
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"FrostlineAXStarted" object:nil];
+    };
+    void (^begin)(NSNotification *) = ^(NSNotification *note) {
+        if (stage < 2 && [note.object isKindOfClass:[NSMutableDictionary class]]) ((NSMutableDictionary *)note.object)[@"wait"] = @YES;   /* ui-ready waits */
+        if (stage) return;
+        stage = 1;
+        load();
+        dispatch_async(dispatch_get_main_queue(), ^{ start(); });   /* never inside this note: whoever posts it listens for the end only after it */
+    };
+    const char *early = getenv("FROSTLINE_AX_EARLY");
+    if (!early || early[0] != '0') {
+        [[NSNotificationCenter defaultCenter] addObserverForName:early && !strcmp(early, "launch") ? UIApplicationDidFinishLaunchingNotification : UIWindowDidBecomeVisibleNotification
+                                                          object:nil queue:nil usingBlock:^(NSNotification *note) { (void)note; load(); }];
+    }
     [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineUIReady" object:nil queue:nil usingBlock:begin];
     [[NSNotificationCenter defaultCenter] addObserverForName:@"FrostlineAXWanted" object:nil queue:nil usingBlock:begin];
 }

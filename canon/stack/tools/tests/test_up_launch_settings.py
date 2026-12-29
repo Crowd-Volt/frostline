@@ -7,6 +7,8 @@ words the runtime gets; here the same words go through the runtime's parser, the
 Run: cd canon/stack/tools && python3 -m unittest tests.test_up_launch_settings"""
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import plistlib
@@ -88,6 +90,33 @@ class LaunchSettings(unittest.TestCase):
             with self.subTest(setting=case["setting"], level=case["level"]):
                 got = self.launch(case["words"], case["recipe"])
                 self.assertEqual(got, {k: case[k] for k in got})
+
+    def test_a_launch_builds_the_grammar_of_its_own_verb_alone(self) -> None:
+        """Every start reads its words here: the grammar of all the other verbs took a quarter of the step's time."""
+        host = F.CommandHost(vars(F), entry_file=F.CLI_FILE)
+        built: list[str | None] = []
+        parser = F.parser
+
+        def noted(*, command: str | None = None) -> argparse.ArgumentParser:
+            built.append(command)
+            return parser(command=command)
+
+        with mock.patch.object(F, "parser", noted):
+            for verb, words in (
+                ("up", ["--minutes", "5", "--", "Demo"]),
+                ("relaunch", []),
+            ):
+                step = argparse.Namespace(argv=json.dumps(words), app_path=None)
+                lifecycle._launch_args(host, verb, step)
+        self.assertEqual(built, ["up", "relaunch"])
+
+    def test_refused_words_are_answered_from_the_whole_grammar(self) -> None:
+        host = F.CommandHost(vars(F), entry_file=F.CLI_FILE)
+        step = argparse.Namespace(argv=json.dumps(["--minutes", "x"]), app_path=None)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.assertRaises(SystemExit):
+            lifecycle._launch_args(host, "up", step)
+        self.assertIn("usage: frostline up ", json.loads(said.getvalue())["usage"])
 
     def test_an_ipad_asks_the_build_that_starts_and_not_the_one_with_its_name(
         self,

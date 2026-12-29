@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Never, TextIO, cast
+from typing import TYPE_CHECKING, Any, Never, TextIO, cast
 
 import frostline_errors as ERR
 import frostline_runs as FRU
@@ -25,13 +25,11 @@ from frostline_appstage import content_signature
 
 from . import app_only, up_effects
 from .host import Host
+from .launch_specs import RelaunchArgs
 from .schema import Result
-from .specs import DOWN as DOWN
-from .specs import RELAUNCH as RELAUNCH
-from .specs import TEST as TEST
-from .specs import DownArgs as DownArgs
-from .specs import RelaunchArgs as RelaunchArgs
-from .specs import TestArgs as TestArgs
+
+if TYPE_CHECKING:
+    from .specs import TestArgs
 
 
 def _ls_prep(host: Host, path: str) -> Result:
@@ -84,7 +82,8 @@ def _launch_args(
     """the `up` or `relaunch` the Go verb asked for, parsed by the same grammar and bound to its app as the core bound it: an app
     folder the member uploaded is the registry app the verb installed (`--app-path`), else the name or registry path is the
     registry's to resolve"""
-    ua = host.parser().parse_args([verb, *json.loads(a.argv)])
+    # this verb's own words only, as the command line's are read: the whole grammar is built when they are refused
+    ua = host._parse_dispatch([verb, *json.loads(a.argv)])
     ua._typed_argv = _as_typed(json.loads(a.argv))
     host.TYPED_UP[:] = [verb, *ua._typed_argv]
     ua._member_app_snapshot = None
@@ -1335,7 +1334,7 @@ def _headless_step(
 
 def _cmd_test(
     host: Host,
-    a: TestArgs | argparse.Namespace,
+    a: "TestArgs | argparse.Namespace",
     out: Path | None,
     ft: ModuleType,
     FX: ModuleType | None,

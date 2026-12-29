@@ -28,7 +28,15 @@ import (
 // fakeNode is the `node` of the fake Expo project: Expo's linking tool answers from fixed text, `expo start` is a small Metro.
 func fakeNode(dir string, args []string) int {
 	switch filepath.Base(args[0]) {
+	case "--version":
+		_ = appendFile(filepath.Join(dir, "asked.log"), args[0]+"\n")
+		_, _ = os.Stdout.WriteString("v24.1.0\n")
+		return 0
 	case "autolinking":
+		_ = appendFile(filepath.Join(dir, "asked.log"), args[1]+"\n")
+		if together := os.Getenv("RN_FAKE_LINKING_TOGETHER"); together != "" && !askedWithin(dir, 10*time.Second, strings.Fields(together)...) {
+			return 1
+		}
 		_, _ = os.Stdout.WriteString(map[string]string{
 			"resolve": `{"modules":[{"packageName":"expo-symbols","pods":[{"podName":"ExpoSymbols"}]},` +
 				`{"packageName":"expo-splash-screen","pods":[{"podName":"ExpoSplashScreen"}]},{"packageName":"expo-dev-client","pods":[{"podName":"expo-dev-client"}]}]}`,
@@ -44,12 +52,28 @@ func fakeNode(dir string, args []string) int {
 			return 1
 		}
 		_, _ = os.Stdout.WriteString(os.Getenv("RN_FAKE_METRO_SAYS"))
+		if os.Getenv("RN_FAKE_METRO_AFTER_QUESTIONS") != "" && !askedWithin(dir, 10*time.Second, "status", "net") {
+			_, _ = os.Stderr.WriteString("ConfigError: nobody asked the device while Metro started\n")
+			return 1
+		}
 		root, _ := os.Getwd()
 		server := &http.Server{Addr: "127.0.0.1:" + args[len(args)-1], ReadHeaderTimeout: time.Second, Handler: fakeProjectMetro(root)}
 		_ = server.ListenAndServe()
 		return 1
 	}
 	return 2
+}
+
+// askedWithin is whether the box heard each of these verbs before the time was up.
+func askedWithin(dir string, limit time.Duration, verbs ...string) bool {
+	for until := time.Now().Add(limit); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+		data, _ := os.ReadFile(filepath.Join(dir, "asked.log")) //nolint:gosec // the test's own file
+		asked := strings.Fields(string(data))
+		if !slices.ContainsFunc(verbs, func(verb string) bool { return !slices.Contains(asked, verb) }) {
+			return true
+		}
+	}
+	return false
 }
 
 func fakeProjectMetro(root string) http.Handler {
@@ -95,6 +119,7 @@ func newFakeExpo(t *testing.T) *fakeExpo {
 	x.env.CLI.Env = append(x.env.CLI.Env, "PATH="+os.Getenv("PATH"), "CI=true", "RN_FAKE_PROBE=1", "RN_FAKE_METRO=any", "RN_FAKE_ASKS="+goodBundle)
 	x.archive = tarGz(t, map[string]string{"Info.plist": "<plist/>", "Expo Go": "binary"})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = appendFile(filepath.Join(x.dir, "asked.log"), r.URL.Path+"\n")
 		switch r.URL.Path {
 		case "/versions":
 			_, _ = fmt.Fprintf(w, `{"data":{"sdkVersions":{"58.0.0":{"iosClientVersion":"58.0.9","iosClientUrl":"https://%s/go.tar.gz"}}}}`, r.Host)
@@ -239,6 +264,52 @@ func TestTheNextRnUpOfAProjectNamesNoApp(t *testing.T) {
 			t.Errorf("rn up %q: next %q, want %q (%d)", app, text(result, "next"), want, code)
 		}
 		x.run(t, "down")
+	}
+}
+
+// The device's status and its address are asked while Metro starts: this Metro starts only after both questions.
+func TestRnUpAsksTheDeviceWhileMetroStarts(t *testing.T) {
+	x := newFakeExpo(t)
+	x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_METRO_AFTER_QUESTIONS=1")
+	if result, code := x.up(t); code != 0 || !ok(result) {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	x.run(t, "down")
+	if asked := strings.Fields(x.file("asked.log")); slices.Index(asked, "status") > slices.Index(asked, "up") {
+		t.Errorf("asked %v", asked)
+	}
+}
+
+// A device that was in use when it was asked early may be free when Metro answers, and one that was free may be in use by then.
+func TestRnUpRefusesNothingByTheEarlyLook(t *testing.T) {
+	inUse := `{"ok":true,"supervisor_alive":true,"state":"ready","session":"other-1"}`
+	free := `{"ok":true,"supervisor_alive":false}`
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.dir, "status"), inUse+"\n"+free)
+	if result, code := x.up(t); code != 0 || !ok(result) {
+		t.Errorf("in use early, free later: %v (%d)", result, code)
+	}
+	x.run(t, "down")
+	writeFile(t, filepath.Join(x.dir, "status"), inUse)
+	if result, code := x.up(t); code != 1 || !strings.Contains(text(result, "message"), errDeviceUp.msg) {
+		t.Errorf("in use both times: %v (%d)", result, code)
+	}
+	writeFile(t, filepath.Join(x.dir, "status"), free+"\n"+inUse)
+	x.env.CLI.Env = append(x.env.CLI.Env, "RN_FAKE_STATUS_HOLDS=0s")
+	if result, code := x.up(t); code != 1 || !strings.Contains(text(result, "message"), errDeviceUp.msg) {
+		t.Errorf("free by an answer too old to go by, in use now: %v (%d)", result, code)
+	}
+}
+
+// What says whether Expo Go has the project's native code is asked at once: here no question of Expo's linking tool is answered before the
+// other one and Expo's list are asked for, and a check that cannot run would let the package through.
+func TestRnUpChecksTheNativePackagesAtOnce(t *testing.T) {
+	x := newFakeExpo(t)
+	writeFile(t, filepath.Join(x.env.Cwd, "node_modules", "expo", "package.json"), `{"version":"58.1.5","engines":{"node":">=22"}}`)
+	t.Setenv("RN_FAKE_LINKING_TOGETHER", "--version resolve react-native-config /sdk-58/ios/Podfile.lock")
+	t.Setenv("RN_FAKE_NATIVE", `,"react-native-mmkv":{"platforms":{"ios":{"podspecPath":"/p/NitroMmkv.podspec"}}}`)
+	if result, code := x.up(t); code != 1 || !strings.Contains(text(result, "message"), "native code of react-native-mmkv, and") {
+		t.Fatalf("answer %v (%d)", result, code)
 	}
 }
 

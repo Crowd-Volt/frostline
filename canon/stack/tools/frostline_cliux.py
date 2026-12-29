@@ -64,7 +64,7 @@ def budget_args(p: argparse.ArgumentParser) -> None:
 def _catalog() -> tuple[dict[str, str], dict[tuple[str, str], str], list[tuple[str, dict]]]:
     """(verb hints, flag hints, front arguments) from the operations' `guesses`, `flag_guesses` and `front` arguments in
     verbs.json (the one catalog; the Go front and the script prelude derive their tables from the same lists)."""
-    catalog = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))
+    catalog = NAMES.catalog()
     operations = catalog['operations']
     verbs = {word: guess['cli'] for operation in operations.values() for guess in operation.get('guesses', ())
              if 'cli' in guess for word in guess['words']}
@@ -77,7 +77,7 @@ def _catalog() -> tuple[dict[str, str], dict[tuple[str, str], str], list[tuple[s
 def catalog_parser(group, path: str, help: str) -> argparse.ArgumentParser:
     """A path verb the Go core serves, parsed from its verbs.json entry (the catalog is its grammar): positionals, value flags
     (append: repeatable, device conditions --port) and switches (device release --note-stdin)."""
-    operation = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['operations'][path]
+    operation = NAMES.catalog()['operations'][path]
     sub = group.add_parser(path.split()[-1], help=help, epilog=operation['cli']['epilog'], formatter_class=argparse.RawDescriptionHelpFormatter)
     for arg in (a for a in operation['args'] if a['action'] in ('store', 'append', 'storetrue') and a['name'] != 'deadline'):
         if arg['action'] == 'storetrue':

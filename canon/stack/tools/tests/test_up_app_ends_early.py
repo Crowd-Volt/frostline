@@ -228,6 +228,12 @@ class UpLooksForTheApp(unittest.TestCase):
         update = mock.Mock()
         with (
             mock.patch.object(core, "ReadyWatch", return_value=self.watch),
+            # the rest of this clock, not the machine's: nothing writes to the log here
+            mock.patch.object(
+                core._LaunchNews,
+                "rest",
+                lambda _news, longest: core.time.sleep(longest),
+            ),
             mock.patch.object(core, "own_app_run", return_value=app_run),
             mock.patch.object(core, "app_exit_scrubber", return_value=lambda raw: raw),
             mock.patch.object(core, "boot_breakdown", return_value={"milestones": {}}),

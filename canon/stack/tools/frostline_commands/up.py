@@ -1,9 +1,9 @@
 """Declaration and handler for frostline up."""
 
 from .host import Host
+from .launch_specs import UP as COMMAND
+from .launch_specs import UpArgs as UpArgs
 from .schema import Result
-from .specs import UP as COMMAND
-from .specs import UpArgs as UpArgs
 
 __all__ = ["COMMAND", "UpArgs", "run"]
 

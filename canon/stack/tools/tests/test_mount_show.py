@@ -63,6 +63,25 @@ class Show(unittest.TestCase):
             got["swapped"], [0, "B"]
         )  # a show after the folder was replaced shows the new one
         self.assertEqual(got["umount"], [0, False])
+        # what is there already, asked without the service: never of a folder that was replaced, taken off or is another's
+        self.assertEqual(
+            got["already"],
+            {
+                "nothing": False,
+                "shown": True,
+                "swapped": False,
+                "shown again": True,
+                "taken off": False,
+                "store": True,
+                "lock": True,
+                "replaced store": False,
+                "its lock": True,
+                "never shown": False,
+                "missing": False,
+                "another store there": False,
+                "whole root bound": False,
+            },
+        )
         self.assertEqual(got["refused"], {k: 2 for k in got["refused"]})
         self.assertEqual(len(got["refused"]), 8)
         # what a runner can put in its own tree (a plain or foreign folder at a store's name, a link or FIFO at a lock's name, an
@@ -147,9 +166,14 @@ def probe(tmp: str) -> None:
         except SystemExit as stop:
             return int(stop.code or 0)
 
+    def there(kind: str, name: str, device: str = "dn-abcdef01") -> bool:
+        return fm.already_shown(kind, name, device, state)
+
     got: dict = {}
+    already = got["already"] = {"nothing": there("apps", "app1")}
     shown = state / "dn-abcdef01/v/apps/app1"
     rc = verb("show", "apps", "app1", "dn-abcdef01")
+    already["shown"] = there("apps", "app1")
     try:
         (shown / "new").write_text("x")
         w = "ok"
@@ -166,16 +190,21 @@ def probe(tmp: str) -> None:
     (state / "frostline-apps/.app1.next/bin").write_text("B")
     os.rename(state / "frostline-apps/app1", state / "frostline-apps/.app1.old")
     os.rename(state / "frostline-apps/.app1.next", state / "frostline-apps/app1")
+    already["swapped"] = there("apps", "app1")
     got["swapped"] = [
         verb("show", "apps", "app1", "dn-abcdef01"),
         (shown / "bin").read_text(),
     ]
+    already["shown again"] = there("apps", "app1")
     got["umount"] = [verb("umount", str(shown)), os.path.ismount(shown)]
+    already["taken off"] = there("apps", "app1")
     view = state / "dn-abcdef01/v/appdata/dev2"
     shown = [
         verb("show", "appdata", "dev2/com.a", "dn-abcdef01"),
         verb("show", "appdata", "dev2/.com.a.lock", "dn-abcdef01"),
     ]
+    already["store"] = there("appdata", "dev2/com.a")
+    already["lock"] = there("appdata", "dev2/.com.a.lock")
     fd = os.open(view / ".com.a.lock", os.O_RDWR)
     os.close(fd)
     (view / "com.a/geo-cache/tile").write_text("t")
@@ -193,6 +222,10 @@ def probe(tmp: str) -> None:
     os.rename(state / "appdata/dev2/com.a", state / "appdata/dev2/.com.a.clear")
     (state / "appdata/dev2/com.a").mkdir()
     (state / "appdata/dev2/com.a/meta").write_text("new")
+    already["replaced store"] = there("appdata", "dev2/com.a")
+    already["its lock"] = there("appdata", "dev2/.com.a.lock")
+    already["never shown"] = there("appdata", "dev2/com.b")
+    already["missing"] = there("appdata", "dev2/com.none")
     replaced = [
         verb("show", "appdata", "dev2/com.a", "dn-abcdef01"),
         (view / "com.a/meta").read_text(),
@@ -241,6 +274,8 @@ def probe(tmp: str) -> None:
         "dot": verb("show", "apps", ".hidden", "dn-abcdef01"),
     }
     got["guards"], got["guard_lock_kept"] = guards(state, verb)
+    already["another store there"] = there("appdata", "dev2/com.a", "dn-0000000d")
+    already["whole root bound"] = there("appdata", "dev2/com.a", "dn-00000014")
     print(json.dumps(got))
 
 

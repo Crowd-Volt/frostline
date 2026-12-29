@@ -17,6 +17,7 @@ import unittest
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -73,6 +74,10 @@ class ClaimBeforePrestart(unittest.TestCase):
         self.binds: list[list[str]] = []
         self.verified: list[dict] = []
         self.settles = 0
+        self.claimed = {"bundle_id": "claim", "executable": "Claim"}
+        self.lsd_kept: list[Path] = []
+        self.lsd_keep = Mock(return_value=True)
+        self.registered: set[str] | None = None  # the apps that need no registration
 
     def claim(self) -> None:
         tmp = self.control / ".frostline-claim.req.tmp"
@@ -92,6 +97,7 @@ class ClaimBeforePrestart(unittest.TestCase):
         return dict(
             args=SimpleNamespace(
                 standby_claim=True,
+            runtime_base_layer=None,
                 relaunch_requests=True,
                 relaunch_keep_server=True,
                 device_host=True,
@@ -150,9 +156,13 @@ class ClaimBeforePrestart(unittest.TestCase):
                 on_settled()
             return 0, 0
 
+        def requests(*asked: object) -> list[str]:
+            self.registered = set(cast("set[str]", asked[-1]))
+            return list(APP_LINES)
+
         def verify(body: dict, record: dict) -> tuple[str, dict]:
             self.verified.append(body)
-            return "/claimed.app", {"bundle_id": "claim", "executable": "Claim"}
+            return "/claimed.app", dict(self.claimed)
 
         with patch.multiple(
             runner,
@@ -170,9 +180,10 @@ class ClaimBeforePrestart(unittest.TestCase):
                 return_value=SimpleNamespace(why_refused=lambda *_: None)
             ),
             relaunch_app_verify=verify,
-            device_requests=Mock(return_value=list(APP_LINES)),
-            device_reg_key=Mock(),
-            standby_lsd_kept=Mock(return_value=[]),
+            device_requests=requests,
+            device_reg_key=Mock(return_value="claimed"),
+            standby_lsd_kept=Mock(return_value=self.lsd_kept),
+            standby_lsd_keep=self.lsd_keep,
             device_host_stop=Mock(),
             record_unit_cgroup=Mock(),
         ):

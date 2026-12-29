@@ -15,7 +15,8 @@ that same shape, so a view built for one such prefix has byte-identical link tex
   mount      (every launch) bind mount, read-only, at <prefix>/runtime-resources, then checked in mountinfo (source
              root, read-only flag, target). The guest sees a real directory at the old path, both through the Darling
              host escape and through its bare /runtime-resources path; relative links resolve as in a per-launch view.
-  record     the stored record with the build prefix replaced by the launch prefix (same length), marked reused.
+  record     the stored record with the build prefix replaced by the launch prefix (same length), marked reused. Its lists of tens of
+             thousands of rows are read only when the launch ends (record-short.json, made at the first start on the view).
   background the full lstat tree identity of the stored view is compared with the identity recorded at build time;
              a difference calls the launch's revoke callback and removes the view. A view that this account may not remove (root's,
              in the shared store) is left aside instead: a note beside the views, and the next launch takes another one (passing).
@@ -27,6 +28,7 @@ cannot be made (no privilege), the launch falls back to the per-launch install u
 
 Installed launches send mount requests to the host supervisor on an inherited channel. The lab runner uses sudo mount.
 """
+import contextlib
 import hashlib
 import stat
 import json
@@ -389,10 +391,76 @@ def unmount(target, channel=None):
     subprocess.run(UMOUNT + [str(target)], timeout=30, stdin=channel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+SHORT = 'record-short.json'   # beside record.json, made once for a view: its record without the long lists, and the name of the file that has them
+_HEAD = re.compile(r'\{"build_prefix": "([^"\\]+)", "record": \{')
+_TAIL = re.compile(r', "identity": "([^"\\]+)", "entries": (\d+), "built": ([0-9.]+)\}\Z')
+
+
+def _ends(home):
+    """(build prefix, built, identity, entries) from the first and the last bytes of record.json, or None when it is not written as install() and
+    frostline_store.refresh_view_identity write it. The first two name the build: the identity is a new one when root takes the view over, the
+    lists in the record stay the same."""
+    with open(home / 'record.json', 'rb') as f:
+        head = _HEAD.match(f.read(4096).decode('latin-1'))
+        f.seek(max(0, f.seek(0, os.SEEK_END) - 4096))
+        tail = _TAIL.search(f.read().decode('latin-1'))
+    return (head[1], tail[3], tail[1], int(tail[2])) if head and tail else None
+
+
+def _short(home, long):
+    """the stored view as install() needs it, without its lists of thousands of rows, or None. MEASURED: they are 46.5 of the 49.4 MB of
+    record.json; each boot of a phone read them, wrote them, read them again and wrote a file of its own for resource_view.after(): 0.56 s."""
+    try:
+        ends = _ends(home)
+        doc = json.loads((home / SHORT).read_text())
+        if ends is None or doc['of'] != list(ends[:2]) or doc['long'] != [sorted(long[0]), long[1]]:
+            return None
+        path = home / doc['lists']['name']
+        if path.parent != home or os.lstat(path).st_size != doc['lists']['bytes']:
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return {'build_prefix': ends[0], 'identity': ends[2], 'entries': ends[3], 'record': doc['record'], 'lists': dict(doc['lists'], path=str(path))}
+
+
+def _make_short(home, stored, long):
+    """SHORT and the file of its lists for the next start. A view of the shared store is read-only here: one without them stays as it is."""
+    keys, least = long
+    try:
+        ends = _ends(home)
+        if ends is None or ends[0] != stored['build_prefix'] or ends[1] != json.dumps(stored['built']):
+            return
+        big = {k: v for k, v in stored['record'].items() if k in keys and isinstance(v, list) and len(v) >= least}
+        name = 'record-lists-%s.json' % secrets.token_hex(4)
+        fd = os.open(home / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                data = json.dumps(big, separators=(',', ':')).encode()
+                out.write(data)
+            doc = {'of': list(ends[:2]), 'long': [sorted(keys), least], 'record': {k: v for k, v in stored['record'].items() if k not in big},
+                   'lists': {'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data), 'keys': {k: len(v) for k, v in big.items()}}}
+            fd = os.open(home / (name + '.new'), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            with os.fdopen(fd, 'w') as out:
+                out.write(json.dumps(doc))
+            if (home / SHORT).exists() and _short(home, long) is None:   # for another choice of lists
+                os.replace(home / (name + '.new'), home / SHORT)
+            else:
+                os.link(home / (name + '.new'), home / SHORT)   # the first of two starts at once names its lists, the other takes its own away
+                os.unlink(home / (name + '.new'))
+        except OSError:
+            for left in (name, name + '.new'):
+                with contextlib.suppress(OSError):
+                    os.unlink(home / left)
+    except OSError:
+        return
+
+
 def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False, channel=None,
-            aside=()):
+            aside=(), long=None):
     """(record, info): the generation's view mounted at prefix/runtime-resources. Read-only callers require an existing generation.
-    aside: the views this one stands in for (passing)."""
+    aside: the views this one stands in for (passing). long: (keys, N), the caller reads the record's lists under those keys only once the launch
+    ends: a stored one of N rows or more stays in its file (record['spilled_lists']: path, sha256, bytes, keys, and what to put for the build's
+    own prefix)."""
     t0 = time.monotonic()
     if len(aside) > MOST_OTHERS:   # the caller builds this launch's own view, which no check looks at again
         if not read_only:
@@ -480,7 +548,11 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
             shutil.rmtree(build_ns / 'p' if spare else build_ns, ignore_errors=True)
         info['build_s'] = round(time.monotonic() - t0, 3)
     stamp = _record_stamp(home)
-    stored = json.loads((home / 'record.json').read_text())
+    stored = _short(home, long) if long else None
+    if stored is None:
+        stored = json.loads((home / 'record.json').read_text())
+        if long and not read_only:
+            _make_short(home, stored, long)
     if not read_only:
         try:   # canon4.34: the view GC (stack/tools/frostline_views.py) keeps views used recently and by the last kits
             (home / '.used').touch()
@@ -495,6 +567,10 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
     text = json.dumps(stored['record']).replace(build_prefix + '/', str(prefix) + '/')
     record = dict(json.loads(text), view_generation={'key': view_key, 'home': str(home), 'mount': info['mount'],
                                                    'identity': stored['identity'], 'entries': stored['entries']})
+    if 'lists' in stored:
+        lists = stored['lists']
+        record['spilled_lists'] = {'path': lists['path'], 'sha256': lists['sha256'], 'bytes': lists['bytes'], 'keys': lists['keys'],
+                                   'prefix': [build_prefix + '/', str(prefix) + '/']}
     tui = getattr(resource_view, 'textinputui', None)
     if tui is not None and 'textinputui_bundle' in record:   # its copies' ctime as mounted: a publish moved it after the build
         record['textinputui_bundle'] = tui.launched(record['textinputui_bundle'])

@@ -430,33 +430,92 @@ func forwardRow(port int, role, address string) map[string]any {
 	return map[string]any{"role": role, "port": port, "local": fmt.Sprintf("127.0.0.1:%d", port), "device": fmt.Sprintf("%s:%d", address, port)}
 }
 
-func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool, public string) error {
-	where := ""
-	if backend {
-		where = fmt.Sprintf("port %d: ", port)
+// arming is the start of a session's forwards, beside what else comes before its `up`: each start is a process of its own that asks the
+// box for its lease, and Metro's first build needs none of it.
+type arming struct {
+	stop context.CancelFunc
+	done chan struct{}
+	err  error
+}
+
+// arm starts the forwards, one at a time: each is armed (or refused) before the next. s.forward is the arming's until it is over.
+func (s *session) arm(ctx context.Context, o *Options, log io.Writer) *arming {
+	ctx, stop := context.WithCancel(ctx)
+	a := &arming{stop: stop, done: make(chan struct{})}
+	go func() {
+		defer close(a.done)
+		for i, port := range append([]int{o.Port}, o.Forward...) {
+			role := "backend"
+			var handler func(net.Conn)
+			if i == 0 {
+				role, handler = "metro", s.front.Handle
+			}
+			fwd, err := StartForward(ctx, s.env.CLI, port, log, i != 0, handler)
+			if err != nil {
+				a.err = err
+				return
+			}
+			s.forward = append(s.forward, sessionForward{fwd: fwd, port: port, role: role})
+			if s.forward[i].addr, a.err = awaitArmed(ctx, fwd, port, i != 0); a.err != nil {
+				return
+			}
+		}
+	}()
+	return a
+}
+
+// armed waits for the forwards; all of them have to reach this machine at PUBLIC, the address the app is given.
+func (s *session) armed(a *arming, public string) error {
+	<-a.done
+	if a.err != nil {
+		return a.err
 	}
+	for _, f := range s.forward {
+		if f.addr != public {
+			return errors.New(forwardOf(f.port, f.role != "metro") + "the device forward address changed during prewarm; retry the launch")
+		}
+	}
+	return nil
+}
+
+// disarm ends the forwards, those too that still start.
+func (s *session) disarm(a *arming) {
+	a.stop()
+	<-a.done
+	for _, f := range s.forward {
+		f.fwd.Close()
+	}
+}
+
+// forwardOf begins what is said of a forward that is not Metro's.
+func forwardOf(port int, backend bool) string {
+	if !backend {
+		return ""
+	}
+	return fmt.Sprintf("port %d: ", port)
+}
+
+func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool) (string, error) {
+	where := forwardOf(port, backend)
 	var hello map[string]any
 	select {
 	case hello = <-fwd.Hello():
 	case <-time.After(helloWait):
-		return fmt.Errorf("%sthe device forward did not start within 25 seconds", where)
+		return "", fmt.Errorf("%sthe device forward did not start within 25 seconds", where)
 	case <-ctx.Done():
-		return fmt.Errorf("%sinterrupted", where)
+		return "", fmt.Errorf("%sinterrupted", where)
 	}
 	if !ok(hello) {
 		message := text(hello, "message")
 		if message == "" {
 			message = "the device forward refused the launch"
 		}
-		return &nextError{msg: where + message, said: nextIn(hello), next: anew().Hint("read forward_log in this answer and mend what it says first")}
+		return "", &nextError{msg: where + message, said: nextIn(hello), next: anew().Hint("read forward_log in this answer and mend what it says first")}
 	}
 	if armed, _ := hello["armed"].(bool); !armed {
-		return &nextError{msg: where + errDeviceUp.msg, next: errDeviceUp.next}
+		return "", &nextError{msg: where + errDeviceUp.msg, next: errDeviceUp.next}
 	}
-	if addr, err := netip.ParseAddr(text(hello, "address")); err != nil || addr.String() != public {
-		return errors.New(where + "the device forward address changed during prewarm; retry the launch")
-	}
-	return nil
+	return text(hello, "address"), nil
 }
 
 // launch starts the session and holds its forwards until the device goes down; answer prints the one JSON line that says how
@@ -496,6 +555,13 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		return s.fail(err)
 	}
 	defer func() { _ = lock.Close() }()
+	early, enough := context.WithCancel(ctx) // both only read, and Metro takes a second or more to start
+	defer enough()
+	route := s.ask(early, "net", "status")
+	var status *question
+	if e.takesSpare() {
+		status = s.ask(early, "status")
+	}
 	if o.Project != "" { // after the lock, which then stays until this Metro has ended: the next session starts its own
 		stop, merr := s.projectMetro(ctx, o)
 		if merr != nil {
@@ -521,16 +587,23 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			dir, len(socketPath), maxSocketPath))
 	}
 	_ = os.Remove(socketPath)
-	if err = s.freeDevice(ctx, o); err != nil {
+	if err = s.freeDevice(ctx, o, status); err != nil {
 		return s.fail(err)
 	}
-	route, err := e.CLI.JSON(ctx, []string{"net", "status"}, 30*time.Second)
+	forwardLog, err := os.OpenFile(filepath.Join(run, "forward.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private run folder
 	if err != nil {
 		return s.fail(err)
 	}
-	address, perr := netip.ParseAddr(text(route, "address"))
-	if !ok(route) || perr != nil {
-		message := text(route, "message")
+	defer func() { _ = forwardLog.Close() }()
+	forwards := s.arm(ctx, o, forwardLog)
+	defer s.disarm(forwards)
+	where, err := route.wait() // the device's address goes by its name: it is the same however early it was asked for
+	if err != nil {
+		return s.fail(err)
+	}
+	address, perr := netip.ParseAddr(text(where, "address"))
+	if !ok(where) || perr != nil {
+		message := text(where, "message")
 		if message == "" {
 			message = "could not resolve the device forward address"
 		}
@@ -552,12 +625,10 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 			"next": anew().Hint("check the packager's output first: Metro must be able to serve the bundle"), "front_log": filepath.Join(run, "front.log")}, false)
 		return 1
 	}
-	forwardLog, err := os.OpenFile(filepath.Join(run, "forward.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private run folder
-	if err != nil {
+	if err = s.armed(forwards, public); err != nil {
 		return s.fail(err)
 	}
-	defer func() { _ = forwardLog.Close() }()
-	return s.hold(ctx, o, &holdArgs{socketPath: socketPath, public: public, run: run, log: forwardLog, prewarm: prewarm}, answer)
+	return s.hold(ctx, o, &holdArgs{socketPath: socketPath, public: public, run: run, prewarm: prewarm}, answer)
 }
 
 // inUse says whether a status is of a device somebody runs. A spare that Frostline keeps booted for the device's next `up` is not;
@@ -577,6 +648,31 @@ var errDeviceUp = &nextError{msg: "the selected device is already up",
 // test can lower it.
 var startsNowWait = 15 * time.Second
 
+// question is one that only reads, put to the device while something else is waited for.
+type question struct {
+	asked  time.Time
+	done   chan struct{}
+	answer map[string]any
+	err    error
+}
+
+func (s *session) ask(ctx context.Context, words ...string) *question {
+	q := &question{asked: time.Now(), done: make(chan struct{})}
+	go func() {
+		defer close(q.done)
+		q.answer, q.err = s.env.CLI.JSON(ctx, words, 30*time.Second)
+	}()
+	return q
+}
+
+func (q *question) wait() (map[string]any, error) {
+	<-q.done // CLI.JSON ends with its context and after its limit
+	return q.answer, q.err
+}
+
+// statusHolds is how old the device's status may be when the launch goes by it: Metro can take a minute to start. A variable so a test can lower it.
+var statusHolds = 5 * time.Second
+
 // deviceStatus is the device's status once it is no launch without a supervisor, or the last one after startsNowWait.
 func (s *session) deviceStatus(ctx context.Context) (state map[string]any, err error) {
 	bounded, cancel := context.WithTimeout(ctx, startsNowWait)
@@ -589,11 +685,22 @@ func (s *session) deviceStatus(ctx context.Context) (state map[string]any, err e
 	return state, errors.Join(err, ctx.Err())
 }
 
-// freeDevice refuses a device that is up, or that phones keep out of the machine, and ends the spare that Frostline boots after a `down`, or its wish for one. This
-// session's up starts the app with Metro's address, which no spare can take: it would throw the spare away, and with it the
-// forwards armed before. The stop names the session this look saw: the spare, or the ended session whose `down` wished for one.
+// takesSpare says whether this session's `up` can have the spare that Frostline boots after a `down`: it carries the app's arguments
+// (Metro's address), and the forwards armed before it wait past a spare that it cannot use. A machine behind a context may have a
+// Frostline from before that: there a spare ends first, or the `up` would throw it away and the forwards with it.
+func (e *Env) takesSpare() bool { return e.Context == "" }
+
+// freeDevice refuses a device that is up, or that phones keep out of the machine. Where the spare is no use (takesSpare) it ends it, or its
+// wish for one. The stop names the session this look saw: the spare, or the ended session whose `down` wished for one.
 // So it leaves alone a launch that somebody types after the look, and a spare that somebody claims; the next look finds it.
-func (s *session) freeDevice(ctx context.Context, o *Options) error {
+// early is the status asked for before Metro was there, or nil: a free device is free by it while it is young. Nothing is refused or ended by it.
+func (s *session) freeDevice(ctx context.Context, o *Options, early *question) error {
+	if early != nil {
+		state, err := early.wait()
+		if err == nil && !startsNow(state) && s.env.refusal(o, state) == nil && time.Since(early.asked) < statusHolds {
+			return nil
+		}
+	}
 	for look := range 4 {
 		state, err := s.deviceStatus(ctx)
 		if err != nil {
@@ -601,6 +708,9 @@ func (s *session) freeDevice(ctx context.Context, o *Options) error {
 		}
 		if held := s.env.refusal(o, state); held != nil {
 			return held
+		}
+		if s.env.takesSpare() {
+			return nil
 		}
 		spare, _ := state["standby"].(bool)
 		id := text(state, "session")
@@ -618,7 +728,6 @@ func (s *session) freeDevice(ctx context.Context, o *Options) error {
 }
 
 type holdArgs struct {
-	log        io.Writer
 	prewarm    map[string]any
 	socketPath string
 	public     string
@@ -627,28 +736,7 @@ type holdArgs struct {
 
 func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func(map[string]any, bool)) int {
 	e := s.env
-	defer func() {
-		for _, f := range s.forward {
-			f.fwd.Close()
-		}
-		_ = os.Remove(h.socketPath)
-	}()
-	ports := append([]int{o.Port}, o.Forward...)
-	for i, port := range ports {
-		role := "backend"
-		var handler func(net.Conn)
-		if i == 0 {
-			role, handler = "metro", s.front.Handle
-		}
-		fwd, err := StartForward(ctx, e.CLI, port, h.log, i != 0, handler) // one at a time: each is armed (or refused) before the next
-		if err != nil {
-			return s.fail(err)
-		}
-		s.forward = append(s.forward, sessionForward{fwd: fwd, port: port, role: role, addr: h.public})
-		if err = awaitArmed(ctx, fwd, port, i != 0, h.public); err != nil {
-			return s.fail(err)
-		}
-	}
+	defer func() { _ = os.Remove(h.socketPath) }()
 	listener, err := new(net.ListenConfig).Listen(ctx, "unix", h.socketPath)
 	if err != nil {
 		return s.fail(err)

@@ -6,10 +6,15 @@
  *
  * So the app sends the service one empty message as soon as its libraries are loaded. That starts it as a question would (launcher.c daemon_demand),
  * on another processor, and it is ready before the app's first question. The service never reads the message, it ends by itself when nobody asks
- * (job_idle_end.h), and an app that declares nothing starts nothing. */
+ * (job_idle_end.h), and an app that declares nothing starts nothing.
+ *
+ * On a machine with few processors there is no other one: run.py says so (LINUX_UI_OBSERVER_EARLY_CALENDAR=0), and the service starts with the
+ * first question as before. An app that declares the calendar and does not ask at its start came up 0.23 s later for it on 2 processors (MEASURED). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *);
 
@@ -20,7 +25,8 @@ static int fl_calendar_declared(CFDictionaryRef info) {
 
 /* A phone without the service (Settings' own, noappsvc) has no such name and nothing is sent. The message waits for nothing. */
 static void fl_early_calendar(CFDictionaryRef info) {
-    if (!fl_calendar_declared(info)) return;
+    const char *early = getenv("LINUX_UI_OBSERVER_EARLY_CALENDAR");
+    if (!fl_calendar_declared(info) || (early && !strcmp(early, "0"))) return;
     mach_port_t service = MACH_PORT_NULL;
     kern_return_t kr = bootstrap_look_up(bootstrap_port, "com.apple.calaccessd", &service);
     if (!kr) {

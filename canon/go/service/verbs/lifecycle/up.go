@@ -39,6 +39,8 @@ type Up struct {
 	Line *Line
 	// ups are the launches in flight, which a down cancels and waits for (Family shares them with down).
 	ups *launches
+	// ahead has the next launch step stand ready (nil: each step starts its own process).
+	ahead *ahead
 	// Saved is the account's snapshots (nil on a box that keeps none): an agent's up --from may not name another session's.
 	Saved ports.SavedData
 	// Stopper is down's: an `up --queue` whose caller went away while its launch waited in line asks that launch to stop (nil: none).
@@ -353,6 +355,11 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	}
 	pending := h.ups.begin(string(c.Device), began)
 	defer func() { h.ups.finish(pending, false) }()
+	steps := 1
+	if c.InputFile != nil { // the folder is checked by one step while it is taken in, and started by the next
+		steps = 2
+	}
+	defer h.ahead.launch(tgt, steps)()
 	prog := h.progress(c, args, h.typed(c, started))
 	prepared := prog.busy(ctx, h.now)
 	defer prepared()
@@ -518,6 +525,7 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 	if prog != nil {
 		prog.uncached = begun.Uncached
 	}
+	h.ahead.next(tgt)
 	running, transient := h.follow(ctx, key, &begun, prog)
 	if ctx.Err() != nil && queued {
 		h.leaveLine(context.WithoutCancel(ctx), tgt, key, begun.Session)
@@ -974,15 +982,55 @@ var errUploadName = errors.New("the directory source must be an absolute .app pa
 
 // installUpload is frostline_commands.lifecycle.install_upload: the install a caller's launch makes of an app folder it
 // uploaded (`up` or `relaunch --app DIR`). It is filed under the caller's own name in the registry, replacing only an earlier
-// upload of the same name, never an app someone added. The device check goes first (the step's own, as the caller), then the
-// folder is staged, checked and filed, and the LaunchServices prep of the app is queued. It answers the filed build,
+// upload of the same name, never an app someone added. The folder is staged and checked while the runtime checks the device (the step's
+// own, as the caller); only then it is filed, and the LaunchServices prep of the app is queued. It answers the filed build,
 // which the launch is given beside the path: another may be filed under the same name (every Flutter app is a Runner.app) before
 // the launch has copied this one. start is what a refusal for a later iOS advises.
 func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.RunAs, runtime ports.Booter, spec *ports.BootSpec,
 	app, named string, start ports.Starting) (filed *ports.AppAdded, failed *service.Failure) {
-	if err := runtime.Admit(ctx, tgt, spec); err != nil {
-		return nil, failureOf(err)
+	check := admission(ctx, runtime, tgt, spec)
+	defer check.leave()
+	filed, failed = h.takeUpload(ctx, c, spec, app, named, start, check)
+	if failed != nil { // a launch that may not start is refused for that, whatever else is wrong with it
+		if err := check.allowed(); err != nil {
+			return nil, failureOf(err)
+		}
 	}
+	return filed, failed
+}
+
+// check is the runtime's check of a launch (ports.Booter.Admit), which runs while the caller's build is taken in: 0.15 s, and most launches
+// give the build that is installed already.
+type check struct {
+	done   chan struct{}
+	err    error
+	taking context.Context // ends when the launch is refused: no more of the build is copied then
+	leave  context.CancelFunc
+}
+
+func admission(ctx context.Context, runtime ports.Booter, tgt ports.RunAs, spec *ports.BootSpec) *check {
+	checking, leave := context.WithCancel(ctx)
+	taking, refused := context.WithCancel(checking)
+	k, asked := &check{done: make(chan struct{}), taking: taking, leave: leave}, *spec // what the caller adds to its spec later is the launch's alone
+	go func() {
+		defer close(k.done)
+		if k.err = runtime.Admit(checking, tgt, &asked); k.err != nil {
+			refused()
+		}
+	}()
+	return k
+}
+
+// allowed waits for the check. Whatever a launch changes before it starts comes after this.
+func (k *check) allowed() error {
+	<-k.done
+	return k.err
+}
+
+// takeUpload is installUpload while check runs. The build that is installed already needs no answer of the check: nothing is changed for it,
+// and the launch itself makes the same check as it begins.
+func (h *Add) takeUpload(ctx context.Context, c *service.Request, spec *ports.BootSpec, app, named string, start ports.Starting,
+	check *check) (filed *ports.AppAdded, failed *service.Failure) {
 	stage := func(why string) *service.Failure {
 		return cliFail("stage", why, map[string]any{"next": throughCommand()})
 	}
@@ -1007,12 +1055,12 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 		}
 		return cliFail(refused.Class, refused.What, said)
 	}
-	held, err := h.reserve(ctx, c)
+	held, err := h.reserve(check.taking, c, check.allowed) //nolint:contextcheck // check.taking is the call's own, and ends with a refusal too
 	if err != nil {
 		return nil, noRoom(err)
 	}
 	defer held.release()
-	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },
+	staged, err := h.Store.Stage(check.taking, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }, //nolint:contextcheck // as above
 		Grow: held.grow, Admit: held.admit, Root: filepath.Base(selected), Shown: filepath.Base(selected), Tree: c.InputKind == wire.FDInDir})
 	if errors.Is(err, ports.ErrNoRoom) {
 		return nil, noRoom(err)
@@ -1032,6 +1080,9 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 			return nil, uploadFailure(refusal)
 		}
 		return same, nil
+	}
+	if refused := check.allowed(); refused != nil {
+		return nil, failureOf(refused)
 	}
 	added, err := h.Store.Install(staged, &ports.AppPlan{Sig: staged.Sig(), Via: "upload", Runtime: deref(spec.Runtime), Source: selected, Start: start})
 	if errors.Is(err, ports.ErrAddedApp) {

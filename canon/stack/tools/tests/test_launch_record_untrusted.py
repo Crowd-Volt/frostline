@@ -127,6 +127,15 @@ class ForgedLaunchRecord(unittest.TestCase):
                 F._forward_session(),
                 {"id": "s1", "unit": UNIT, "prefix": None, "variant": None},
             )
+        # a warm phone that no `up` has taken is nobody's yet: a forward that is armed for the next app outlives it
+        free = dict(self.s, state="standby", standby={"profile_app": "a"})
+        taken = dict(self.s, standby={"profile_app": "a", "claimed_at": 1.0})
+        for record, unit in ((free, None), (taken, UNIT)):
+            with (
+                mock.patch.object(F, "read_session", return_value=record),
+                mock.patch.object(F, "supervisor_alive", return_value=True),
+            ):
+                self.assertEqual((F._forward_session() or {}).get("unit"), unit)
         with (
             mock.patch.object(F.SS, "read", return_value=self.s),
             mock.patch.object(F, "supervisor_alive", return_value=True),

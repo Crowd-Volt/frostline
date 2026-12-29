@@ -20,7 +20,7 @@ def load():
     src = RUNNER.read_text()
     tree = ast.parse(src)
     want = {'SpilledList', 'VIEW_SPILL_KEYS', 'VIEW_SPILL_MIN', 'VIEW_SPILL_FILE', 'VIEW_SPILL_KEPT', 'spill_view_lists', 'restore_view_lists',
-            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal'} | GUEST_HELPERS
+            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal', 'spill_off'} | GUEST_HELPERS
     nodes = []
     for n in tree.body:
         if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in want:
@@ -57,6 +57,50 @@ class ViewSpillBase(unittest.TestCase):
                     item['relative']
             return dict(record, resource_view_unchanged=True)
         return after
+
+
+class StoredLists(ViewSpillBase):
+    """a stored view keeps its long lists in a file beside its record (view_cache._short): a start puts only their counts into its own"""
+    def setUp(self):
+        super().setUp()
+        self.home, self.run_dir = self.dir / 'home', self.dir / 'run'
+        self.home.mkdir()
+        self.run_dir.mkdir()
+        self.file = self.home / 'record-lists-0.json'
+        self.lists = {'base_layer_links': [{'relative': 'a%d' % i, 'target': '/build/p/t%d' % i} for i in range(2500)]}
+        self.file.write_text(json.dumps(self.lists))
+        data = self.file.read_bytes()
+        self.view = {'view_root': '/launch/p/runtime-resources', 'spilled_lists': {'path': str(self.file), 'sha256': hashlib.sha256(data).hexdigest(),
+                     'bytes': len(data), 'keys': {'base_layer_links': 2500}, 'prefix': ['/build/p/', '/launch/p/']}}
+
+    def test_a_start_writes_nothing_and_its_end_reads_them_for_its_own_folder(self):
+        view = self.ns['spill_view_lists'](self.view, self.run_dir)
+        self.assertEqual((view['base_layer_links'].count, list(self.run_dir.iterdir())), (2500, []))
+        seen = []
+
+        def after(record):
+            seen.extend(record['base_layer_links'])
+            return dict(record, resource_view_unchanged=True)
+        out = self.ns['view_record_after'](view, after, self.run_dir)
+        self.assertEqual((len(seen), seen[7]), (2500, {'relative': 'a7', 'target': '/launch/p/t7'}))
+        record = {'resource_view': out}
+        self.ns['finish_view_spill'](record, self.run_dir)
+        self.assertIsInstance(out['base_layer_links'], self.ns['SpilledList'])
+        self.assertNotIn('removed', out['spilled_lists'])   # the next launch's too
+        self.assertEqual(json.loads(self.file.read_text()), self.lists)
+
+    def test_a_check_that_fails_says_where_the_lists_are(self):
+        def after(record):
+            raise AssertionError('base layer link changed')
+        with self.assertRaisesRegex(RuntimeError, 'base layer link changed.*record-lists-0.json'):
+            self.ns['view_record_after'](self.ns['spill_view_lists'](self.view, self.run_dir), after, self.run_dir)
+        self.assertEqual(list(self.run_dir.iterdir()), [])
+
+    def test_changed_lists_are_refused(self):
+        view = self.ns['spill_view_lists'](self.view, self.run_dir)
+        self.file.write_text(self.file.read_text().replace('t7"', 't8"', 1))
+        with self.assertRaisesRegex(RuntimeError, 'changed on disk'):
+            self.ns['restore_view_lists'](view)
 
 
 class ViewSpill(ViewSpillBase):

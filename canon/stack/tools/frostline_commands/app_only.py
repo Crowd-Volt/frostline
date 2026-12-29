@@ -19,7 +19,7 @@ from typing import Any
 import frostline_runs as FRU
 
 from .host import Host
-from .specs import RelaunchArgs
+from .launch_specs import RelaunchArgs
 
 EXTENSIONS = ("PlugIns", "Extensions")
 INPUTS = 65536  # what the resident's request log holds in one generation (resident-worker/ctrlridlog.go, ridMaxIDs)

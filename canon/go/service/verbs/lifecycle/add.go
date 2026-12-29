@@ -128,7 +128,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 			return h.kept(ctx, c, started, kept, isSet(args.OwnLocalhost))
 		}
 	}
-	hold, err := h.reserve(ctx, c)
+	hold, err := h.reserve(ctx, c, nil)
 	if err != nil {
 		return h.refuse(c, started, stageRoomRefusal(err))
 	}
@@ -192,7 +192,8 @@ type hold struct {
 	h        *Add
 	c        *service.Request
 	ctx      context.Context
-	cleared  string // the old records that went to make this room
+	may      func() error // whether anything may go to make this room (reserve)
+	cleared  string       // the old records that went to make this room
 	account  string
 	handle   uint64
 	file     int64
@@ -206,12 +207,13 @@ type hold struct {
 // is written out into, the app's own, and the file a conversion writes beside the one it replaces.
 const stageEntries = 8
 
-func (h *Add) reserve(ctx context.Context, c *service.Request) (*hold, error) {
+// reserve asks the budget for the room that c's build takes. may is asked before anything of the caller's goes to make that room (nil: nobody).
+func (h *Add) reserve(ctx context.Context, c *service.Request, may func() error) (*hold, error) {
 	st, err := c.InputFile.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat the input: %w", err)
 	}
-	k := &hold{h: h, c: c, ctx: ctx, account: c.Principal.Account, file: st.Size(), entries: -1}
+	k := &hold{h: h, c: c, ctx: ctx, may: may, account: c.Principal.Account, file: st.Size(), entries: -1}
 	if c.InputKind == wire.FDInDir {
 		// A folder's entries are counted before one is written (admit). Until then it holds what staging itself takes: at the worst
 		// its size allows (50,016 files from 800 KB up) an account could not start four devices at once from a small app's folder.
@@ -235,6 +237,9 @@ func (k *hold) take(ask func() error) error {
 		err := ask()
 		var full *ports.RoomError
 		if k.h.State == nil || !errors.As(err, &full) || full.Want == 0 {
+			return err
+		}
+		if k.may != nil && k.may() != nil {
 			return err
 		}
 		out, asked := k.h.State.WayOut(k.ctx, k.h.asker(k.c), full.Free, full.Want)

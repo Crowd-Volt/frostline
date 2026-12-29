@@ -547,7 +547,10 @@ def main():
                            ERR.Step('net', 'status'), error='permission'))
     if argv[:1] == ['_forward-agent']:   # the box end of a laptop's forward: this account's own agent, which asks the namespace service for its lease
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
-        os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
+        # imported with the caller's own bytecode cache, as bin/frostline does: as a script all of it was compiled at each start (MEASURED: 0.47 s of a start behind a dev server)
+        load = ('import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline_pyc; '
+                'frostline_pyc.use(sys.argv[0]); import frostline; frostline.main()')
+        os.execv('/usr/bin/python3', ['/usr/bin/python3', '-B', '-P', '-c', load, str(Path(__file__).resolve().with_name('frostline.py')), *device, '_forward-agent', *argv[1:]])
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(_out_fail('run', json_out, 'frostline run runs in the frostline front, not this client', ERR.Step('run', '--help'),
                            code=2, error='usage'))

@@ -655,6 +655,59 @@ def configure_xct_launch(xct, argv, env, app_copy, executable, software_display,
     return argv
 
 
+DNS_SD_BEFORE_S = 600   # the longest preparation that the name service is there for beside the launch's own bound (dns_sd_end stops it with the launch)
+DNS_SD_MOST_S = 86420   # serve.py's own limit
+
+
+def dns_sd_start(args, run, record, dns_out, dns_out_identity):
+    """a launch's DNS-SD: a Linux process that needs the device's prefix and nothing else of the launch, so it starts as soon as that is there
+    and boots beside the rest of the preparation (dns_sd_ready). DNS_OUT, DNS_OUT_IDENTITY: its output folder (dns_output_check)"""
+    # it counts from here, the device's own bound from the end of the preparation, which takes a minute and more on a machine's first launch
+    daemon_seconds = min(DNS_SD_MOST_S, args.seconds + DNS_SD_BEFORE_S + 20)
+    # serve.py's preallocated mode takes the output folder as it is and wants the guard beside it (same export, same bytes)
+    daemon_argv = [os.sys.executable, '-B', '-I', str(args.dns_sd_serve), '--build-record', str(args.dns_sd_build),
+                   '--build-sha256', args.dns_sd_sha256,
+                   '--source-guard', str(Path(args.dns_sd_serve).resolve().parent.parent / 'arm-cpu-query/source_guard.py'),
+                   '--out', str(dns_out), '--preallocated-out-identity', json.dumps(dns_out_identity, sort_keys=True),
+                   '--seconds', str(daemon_seconds)]
+    record['dns_sd'].update(argv=daemon_argv, out=str(dns_out), seconds=daemon_seconds)
+    with (run / 'dns-sd.stdout').open('xb') as out, (run / 'dns-sd.stderr').open('xb') as err:
+        dns_process = subprocess.Popen(daemon_argv, stdout=out, stderr=err, start_new_session=True, stdin=subprocess.DEVNULL)
+        TimePage.launch_helper(dns_process.pid)   # it becomes the non-dumpable resident dnssd-hold
+    return dns_process
+
+
+def dns_sd_ready(dns_process, record):
+    """before the device starts: its DNS-SD listens, or the launch fails with the daemon's own word"""
+    dns_out = Path(record['dns_sd']['out'])
+    deadline = time.monotonic() + 12
+    while not (dns_out / 'ready.json').exists():
+        if dns_process.poll() is not None or time.monotonic() >= deadline:
+            # canon4.24 (wave 4, lab 4 w4-f): say why. serve.py's record names its refusal (e.g. another process on
+            # UDP 5353, with its address, uid and process); give it a moment to write it, then quote it.
+            why = None
+            for _ in range(40):
+                try:
+                    res = json.loads((dns_out / 'result.json').read_text())
+                    why = '; '.join(str(e) for e in res.get('errors') or [])[:600] or None
+                    break
+                except (OSError, ValueError):
+                    if dns_process.poll() is not None and _ > 10:
+                        break
+                    time.sleep(0.05)
+            raise RuntimeError('actual private DNS-SD socket startup failed: %s' % (
+                why or ('the daemon did not report why; see %s' % (dns_out / 'stderr.log'))))
+        time.sleep(0.01)
+    while True:   # canon4.23: an older serve.py wrote ready.json in place; a read can see it empty for a moment
+        try:
+            record['dns_sd']['ready'] = json.loads((dns_out / 'ready.json').read_text())
+            break
+        except ValueError:
+            if dns_process.poll() is not None or time.monotonic() >= deadline + 2:
+                raise
+            time.sleep(0.05)
+
+
 def dns_sd_end(serve, record):
     """a launch's DNS-SD after its generations, every launch (serve.py runs for the bound + 20 s: a run whose app ended early waited
     it out, and run.sh's stop at the bound came first): stopped, waited for, its result.json recorded"""
@@ -698,22 +751,41 @@ def compile_glass_observers(args, config, command, clang, sdk, run, prefix, reco
     return observer_objects
 
 
+def _tree_paths(root):
+    """the path of every entry below ROOT, relative to it, as rglob('*') names them: a link is an entry and is never followed"""
+    out, todo = set(), ['']
+    while todo:
+        folder = todo.pop()
+        with contextlib.suppress(PermissionError), os.scandir(os.path.join(root, folder)) as it:
+            for entry in it:
+                out.add(folder + entry.name)
+                if entry.is_dir(follow_symlinks=False):
+                    todo.append(folder + entry.name + '/')
+    return out
+
+
 def verify_app(app, receipt, anchor=None):
     """APP against its receipt. ANCHOR: APP is a copy below that guest write root, and each file is hashed through guest_sha."""
-    entries = receipt['entries']
-    actual = {str(p.relative_to(app)) for p in app.rglob('*')}
-    assert actual == {e['path'] for e in entries}, 'app inventory differs'
+    entries, root = receipt['entries'], str(app)
+    assert _tree_paths(root) == {e['path'] for e in entries}, 'app inventory differs'
+    top, folders = os.path.realpath(root), {''}   # FOLDERS: seen here to be real folders of the app
     for e in entries:
-        p = app / e['path']
-        assert stat.S_IMODE(p.lstat().st_mode) == e['mode'], 'app mode differs'
-        assert p.resolve().is_relative_to(app.resolve()), 'app symlink escapes'
-        if e['kind'] == 'file':
-            assert not p.is_symlink() and p.is_file()
-            assert p.stat().st_size == e['bytes'] and (guest_sha(anchor, p, e['bytes'])[0] if anchor else sha(p)) == e['sha256']
-        elif e['kind'] == 'directory':
-            assert not p.is_symlink() and p.is_dir()
-        elif e['kind'] == 'symlink':
-            assert p.is_symlink() and os.readlink(p) == e['target']
+        path, kind = e['path'], e['kind']
+        name = os.path.join(root, path)
+        st = os.lstat(name)
+        link = stat.S_ISLNK(st.st_mode)
+        assert stat.S_IMODE(st.st_mode) == e['mode'], 'app mode differs'
+        # an entry that is no link, in a real folder of the app, is in the app; any other is looked up whole
+        if link or path.rpartition('/')[0] not in folders:
+            assert Path(name).resolve().is_relative_to(top), 'app symlink escapes'
+        if kind == 'file':
+            assert stat.S_ISREG(st.st_mode) and st.st_size == e['bytes']
+            assert (guest_sha(anchor, Path(name), e['bytes'])[0] if anchor else sha(Path(name))) == e['sha256']
+        elif kind == 'directory':
+            assert stat.S_ISDIR(st.st_mode)
+            folders.add(path)
+        elif kind == 'symlink':
+            assert link and os.readlink(name) == e['target']
         else:
             raise ValueError('unknown app entry kind')
     return {'entries': len(entries), 'files_rehashed': sum(e['kind'] == 'file' for e in entries)}
@@ -1454,7 +1526,7 @@ def standby_wait(control, device, bound_s, server_dead, watch_mod, teardown=None
 STANDBY_EXPIRE = 'standby.expire'   # the supervisor's idle expiry of an unclaimed standby (host-owned CONTROL, like the claim)
 STANDBY_UNBOUND = '/frostline-standby-unbound'
 STANDBY_IDENTITY_KEYS = ('LINUX_DISPLAY_APP_BUNDLE_ID', 'LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME', 'LINUX_UI_OBSERVER_BUNDLE')
-STANDBY_BIND_ENV = frozenset(STANDBY_IDENTITY_KEYS) | {'LINUX_DISPLAY_DAEMONS', 'LINUX_DISPLAY_WAIT_READY'}
+STANDBY_BIND_ENV = frozenset(STANDBY_IDENTITY_KEYS) | {'LINUX_DISPLAY_DAEMONS', 'LINUX_DISPLAY_WAIT_READY', 'LINUX_DISPLAY_JOB_PREWARM'}
 
 
 def standby_generation_supported(source_root):
@@ -1470,12 +1542,41 @@ def standby_generation_lines(env):
     return ['standby\t1', 'argv\t2\t' + STANDBY_UNBOUND] + ['unset\t' + k for k in STANDBY_IDENTITY_KEYS if k in env]
 
 
+LAUNCH_ARGUMENTS_AT = 5   # in DisplayHost's argv: itself, mldr, the app's program, the socket and the prefix come first
+LAUNCH_ARGUMENTS_MAX = 56   # argv 5 to 60: what a generation's request and a bind carry (launcher.c)
+
+
+def language_arguments(language, locale):
+    """the last arguments of every app this launch starts: its language"""
+    return ['-AppleLanguages', '(' + language + ')', '-AppleLocale', locale] if language is not None else []
+
+
+def standby_claim_arguments(body):
+    """the launch arguments that a claim's `up` gives its app"""
+    given = body.get('app_arguments') or []
+    if not isinstance(given, list) or not all(isinstance(x, str) and not set(x) & set('\0\t\r\n') for x in given):
+        raise RuntimeError('the claim names launch arguments that no line can carry')
+    return given
+
+
+def claimed_argument_lines(args, record):
+    """the request lines that give every generation of a claimed phone its app's arguments: a phone starts with none, and the device host
+    has only what the phone started with. In the order of a launch of its own: the caller's, then the language."""
+    given = record.get('app_arguments_extra') if args.standby_claim else None
+    if not given:
+        return []
+    words = [*given, *language_arguments(args.language, args.locale)]
+    if len(words) > LAUNCH_ARGUMENTS_MAX:
+        raise RuntimeError('the claim names %d launch arguments, %d fit' % (len(given), LAUNCH_ARGUMENTS_MAX - len(words) + len(given)))
+    return ['argv\t%d\t%s' % (LAUNCH_ARGUMENTS_AT + i, x) for i, x in enumerate(words)]
+
+
 def standby_bind_lines(lines):
-    """(lines, None) when a pre-started generation can take all of LINES at bind (argv 2, the identity keys, the registration
-    job and its wait), else (None, why): a fresh generation is needed"""
+    """(lines, None) when a pre-started generation can take all of LINES at bind (argv 2 and the app's arguments, the identity keys, the
+    registration job and its wait), else (None, why): a fresh generation is needed"""
     for line in lines:
         kind, _, rest = line.partition('\t')
-        if kind == 'argv' and rest.split('\t', 1)[0] == '2':
+        if kind == 'argv' and (at := rest.split('\t', 1)[0]).isdigit() and (int(at) == 2 or int(at) >= LAUNCH_ARGUMENTS_AT):
             continue
         if kind in ('env', 'unset') and rest.split('=', 1)[0] in STANDBY_BIND_ENV:
             continue
@@ -1652,16 +1753,33 @@ def standby_prepare_home(anchor, home, profile_id, bundle_id):
     return refused
 
 
-def standby_lsd_kept(args, record, app, source_root):
-    """lab 3 v196: the kept LaunchServices store that has APP registered, when a plain up of APP would start lsd from it and skip
-    the registration (the lab 2 C58 rule, same key), else []."""
+def standby_lsd_cache(args, record, app, source_root):
+    """(folder, key) of the LaunchServices store with APP registered that a plain up of APP starts lsd from, or keeps (the lab 2 C58 rule,
+    same key); None when it would do neither"""
     system = record.get('lsd_system_store') or {}
     daemon_logs = set((args.daemon_logs or '').split(','))
     if (not args.lsd_system_store or system.get('source') != 'cache' or not system.get('key') or not args.lsd_register_app
             or len((record.get('lsd_register_app') or {}).get('bundles') or ()) != 1 or {'lsprobe', 'lsregister', 'lsstall'} & daemon_logs):
-        return []
-    adir = Path(args.lsd_system_store) / ('app-' + lsd_app_store_key(system['key'], app, source_root, user=not args.guest_root))
-    return lsd_store_files(adir) if (adir / 'complete.json').is_file() else []
+        return None
+    key = lsd_app_store_key(system['key'], app, source_root, user=not args.guest_root)
+    return Path(args.lsd_system_store) / ('app-' + key), key
+
+
+def standby_lsd_kept(args, record, app, source_root):
+    """lab 3 v196: the files of the kept LaunchServices store that has APP registered, or []"""
+    cache = standby_lsd_cache(args, record, app, source_root)
+    return lsd_store_files(cache[0]) if cache and (cache[0] / 'complete.json').is_file() else []
+
+
+def standby_lsd_keep(args, record, app, source_root, prefix):
+    """a claim registers APP because no store was kept for it: keep this one, as a plain up of APP does (lsd_app_store_keep). Until then only a
+    start without a warm phone kept one, and every claim of a new build registered it again (MEASURED: 0.75 s each time)."""
+    cache = standby_lsd_cache(args, record, app, source_root)
+    if cache is None or (cache[0] / 'complete.json').is_file():
+        return False
+    threading.Thread(target=lsd_app_store_keep, daemon=True,
+                     args=(Path(prefix), Path(prefix) / 'shared-resources/var/db/lsd', *cache, str(Path(app).resolve()))).start()
+    return True
 
 
 def lsd_store_stage(anchor, lsdb, kept, stage='', user=False):
@@ -1700,6 +1818,71 @@ def stage_claim_home(anchor, users):
     guest_copytree(anchor, users, anchor, staged)
     st = guest_lstat(anchor, staged)
     return staged, (st.st_dev, st.st_ino)
+
+
+STORE_TAKEN = ('home', 'home.old', 'geo-cache')   # what a start takes of an app's saved data (app_data_restore, geo_caches)
+STORE_TICK_NS = 50_000_000   # two changes nearer to one another than this can bear the same time
+
+
+def store_state(store):
+    """what a start would take from the saved data in STORE, told by the marks that the system keeps of each entry: its name, kind, inode, size and
+    the two times that every write moves. The same state is the same data. None where that cannot be told: something cannot be read, or changed
+    so lately that another change could bear the same time."""
+    out, newest, todo = hashlib.sha256(), 0, [name for name in STORE_TAKEN if os.path.lexists(os.path.join(store, name))]
+    try:
+        while todo:
+            name = todo.pop()
+            st = os.lstat(os.path.join(store, name))
+            newest = max(newest, st.st_mtime_ns, st.st_ctime_ns)
+            out.update(repr((name, st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)).encode())
+            if stat.S_ISDIR(st.st_mode):
+                todo += [name + '/' + x for x in sorted(os.listdir(os.path.join(store, name)))]
+    except OSError:
+        return None
+    return out.hexdigest() if newest < time.time_ns() - STORE_TICK_NS else None
+
+
+def files_state(files):
+    """FILES told as store_state tells them"""
+    return [(f.name, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) for f, st in ((f, f.lstat()) for f in files)]
+
+
+def standby_home_start(args, record, bundle_id, prefix, users, empty, seeded):
+    """A warm phone is most often asked for the app it was started for. So it starts with what that app saved (--standby-store), as a start of the
+    app itself does: the home and its caches are there before a process of the phone runs, and none has to be stopped for them later.
+    EMPTY is the copy of the home without them, for a claim that this home does not fit (standby_home_fits). Returns what the claim needs to
+    know, or None: then USERS is the empty home."""
+    store = getattr(args, 'standby_store', None)
+    if store is None:
+        return None
+    anchor, out = guest_root(prefix), {'store': str(store), 'bundle_id': bundle_id, 'state': store_state(store)}
+    try:
+        if out['state'] is None:
+            raise RuntimeError('the saved data changes, or cannot be read')
+        standby_prepare_home(anchor, users, bundle_id, bundle_id)
+        out['app_data'] = app_data_restore(users, Path(store), seeded, prefix, staged=True,
+                                           held=[HELD_CACHES['GeoServices'][1]] if args.map_store else [])
+        if out['app_data']['restore'] != 'restored':
+            raise RuntimeError('restore: %s' % out['app_data'].get('why', out['app_data']['restore']))
+        if (cache := geo_cache_dir(args, store)) is not None:
+            out['geo_cache'] = geo_caches(users, cache, left=(waits := []), base=args.map_store)
+            if waits:   # written in the last seconds, so not copied yet
+                raise RuntimeError('a cache is still being written')
+        if store_state(store) != out['state']:
+            raise RuntimeError('the saved data changed meanwhile')
+        record['standby_home'] = {'home': 'saved', 'bundle_id': bundle_id, **{k: out['app_data'][k] for k in ('files', 'bytes', 'seconds')}}
+        return out
+    except Exception as error:   # noqa: BLE001 - a warm phone with the empty home, as one of an app that saved nothing
+        record['standby_home'] = {'home': 'empty', 'why': repr(error)[:300]}
+        guest_rmtree(anchor, users)
+        guest_copytree(anchor, empty, anchor, users)
+        return None
+
+
+def standby_home_fits(home, body, bundle_id):
+    """whether the HOME that the warm phone started with (standby_home_start) is the one that a start of the claimed app would make now"""
+    return bool(home and body.get('app_data_store') == home['store'] and bundle_id == home['bundle_id'] and not body.get('clear_state')
+                and store_state(home['store']) == home['state'])
 
 
 def standby_exchange_home(users, staged, device, identity, restartable, anchor, control=None, marks=None, lsd_store=None,
@@ -1797,9 +1980,10 @@ def standby_exchange_home(users, staged, device, identity, restartable, anchor, 
 
 
 def standby_wait_home_jobs(device, identity, jobs, log, offset, timeout=8):
-    """The device host's new instances were spawned after the exchange. LOG (RUN/stderr.log) is read on from OFFSET by guest_lines.
-    A job that was up for a while is not started again at once (launcher.c daemon_end_of): it waits for its next message. Its old
-    process has ended (standby_exchange_home saw it), so whenever it starts it finds the new home."""
+    """Until the device host has each stopped job's names back (display.c linux_display_job_reclaim). LOG (RUN/stderr.log) is read on
+    from OFFSET by guest_lines. From then on a message to the job waits for its new process and is not lost on the old one's dead
+    right, so the app need not wait for that process: it is started right after, or, when the job was up for a while (launcher.c
+    daemon_end_of), by its next message. The old process has ended (standby_exchange_home saw it), so the new one finds the new home."""
     if not jobs:
         return []
     deadline = time.monotonic() + timeout
@@ -1812,6 +1996,10 @@ def standby_wait_home_jobs(device, identity, jobs, log, offset, timeout=8):
             for line in (line for _, part in guest_lines(log.parent, log, state) for line in part):
                 if time.monotonic() >= deadline:   # a log of 64 MiB of matching lines ends at the deadline too
                     break
+                back = re.search(r'^linux-display job-reclaim owner=(\d{1,10}) ', line)
+                if back and (tag := jobs.get(int(back[1]))) in remaining:
+                    replacements.append({'job': tag, 'pid': None})
+                    remaining.remove(tag)
                 match = re.search(r'^linux-display job-relaunch tag=(\S+) .* pid=(\d+) ', line)
                 idle = re.search(r'^linux-display job-idle tag=(\S+) .*\(next message launches it\)', line)
                 if idle and (tag := idle[1].removesuffix('_system')) in remaining:
@@ -1824,7 +2012,7 @@ def standby_wait_home_jobs(device, identity, jobs, log, offset, timeout=8):
                     replacements.append({'job': tag, 'pid': pid})
                     remaining.remove(tag)
         if remaining:
-            time.sleep(0.05)
+            time.sleep(0.005)
     if remaining:
         raise RuntimeError('standby jobs did not relaunch: ' + ', '.join(remaining))
     return replacements
@@ -2328,6 +2516,25 @@ def device_requests(prefix, env, gen, app, registered):
         return lines
     lines.append('env\tLINUX_DISPLAY_DAEMONS=' + ':'.join(jobs))
     return lines
+
+
+# Services that an app of iOS waits for in every one of its starts, one after the other, before its first screen is there. They start with the
+# app and boot beside it: Settings asked LaunchServices 0.7 s after it began, Spotlight 1.2 s and the icon service 1.3 s after, and stood
+# still for 0.15, 0.33 and 0.18 s while they booted (MEASURED on 8 processors). A service of this list that the app would not ask for would
+# only take its processors.
+APP_EARLY_JOBS = {'com.apple.Preferences': ('com.apple.lsd', 'com.apple.searchd', 'com.apple.iconservices.iconservicesagent')}
+
+
+def early_job_lines(lines, env, jobs):
+    """the request line that starts them with the generation's app (launcher.c daemon_prewarm_app_launch): LINES names the app when it is
+    not the launch's own. JOBS: the record's launchd jobs. A job that runs already, or that this launch does not host, is not started."""
+    named = [x.partition('=')[2] for x in lines if x.startswith('env\tLINUX_DISPLAY_APP_BUNDLE_ID=')]
+    bid = named[-1] if named else env.get('LINUX_DISPLAY_APP_BUNDLE_ID')
+    tags = [jobs[j]['tag'] for j in APP_EARLY_JOBS.get(bid, ()) if (jobs.get(j) or {}).get('tag')]
+    if not tags:
+        return []
+    others = [x for x in env.get('LINUX_DISPLAY_JOB_PREWARM', '').split(',') if x and x.split('@')[0] not in tags]
+    return ['env\tLINUX_DISPLAY_JOB_PREWARM=' + ','.join(others + [t + '@+0' for t in tags])]
 
 
 # SEC-H2: the runner is unconfined, as the account, and the guest may unlink, rename and symlink anything below its
@@ -2939,6 +3146,15 @@ def cpu_list_arg(text):
     return text
 
 
+def cpu_list_count(text):
+    """how many processors a taskset list names"""
+    ends = [part.partition('-') for part in text.split(',')]
+    return len(set().union(*(range(int(a), int(b or a) + 1) for a, _, b in ends)))
+
+
+EARLY_SERVICE_CPUS = 4   # with fewer, a service that starts beside an app (runtime/linux-ui-observer/early_calendar.h) takes the app's own time
+
+
 # canon4.25 goal 6: the launch bounds the runner admits (s): the 10/23/60-minute sessions and the exec-host device's 24 h cap
 RUN_BOUNDS = (600, 1380, 3600, 86400)   # the bounds the CLI gave up to canon4.37.4 (--minutes 10, 23, 60; 86400 = exec host)
 
@@ -3345,6 +3561,14 @@ def icons_start(args, record, receipt, prefix, home):
             record['icons'] = {**icon_set_place(prefix, home, args.icon_sets, icons), 'since': time.monotonic()}
     except Exception as error:   # noqa: BLE001 - a cache only
         record['icons_error'] = repr(error)[:300]
+
+
+def icons_claim(args, record, receipt, phone):
+    """whether the claimed app of RECEIPT and the app of PHONE (its receipt), which this warm phone started for, are one as to the drawn icons:
+    both the runtime's own, or neither. Their folder goes in and out with the home only: the folder's manager runs since the phone's start and
+    answers nothing for one that comes later, and the icon service ends at such an answer (MEASURED)."""
+    placed = bool(record.get('icons'))
+    return placed == (placed if receipt == phone else icon_set(args, record, receipt) is not None)
 
 
 def icons_other_app(record, prefix, receipt=None, base_layer=None):
@@ -4738,7 +4962,7 @@ def guest_server_enter(server, anchor, h):
         if server.proc.poll() is not None or time.monotonic() > deadline:
             server.stop()
             raise h.Refused('darlingserver did not create its socket (exit %s)' % server.proc.returncode)
-        time.sleep(0.05)
+        time.sleep(0.002)
     return server
 
 
@@ -6674,6 +6898,10 @@ def end_on_term(control, write_pid=True):
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})   # the Go worker execs back with it blocked (runner.go)
 
 
+def spill_off(full_record):
+    return full_record or fl_switch('FROSTLINE_VIEW_SPILL') == '0'
+
+
 def spill_view_lists(view, run_dir, full_record=False):
     """lab 2 t174: the resource view record carries one dict per file the view links (67,755 for the base layer alone: 40 MB of
     JSON, about 85 MiB of Python objects in this runner for the whole life of every device; MEASURED lab 2 t174 with tracemalloc). The
@@ -6681,8 +6909,12 @@ def spill_view_lists(view, run_dir, full_record=False):
     to the run directory (0600, digest kept in the record) and keep a count in their place; restore_view_lists() brings them back
     for after(). Returns the view unchanged when nothing is large, when the launch asked for --full-record (its result.json carries
     every list, so nothing may stand in for one: the record is byte for byte what it was before the spill), or when
-    FROSTLINE_VIEW_SPILL=0."""
-    if full_record or fl_switch('FROSTLINE_VIEW_SPILL') == '0' or not isinstance(view, dict):
+    FROSTLINE_VIEW_SPILL=0. A stored view keeps them in a file of its own from its second start on (view_cache._short): only the counts are
+    put in then, and nothing is written here."""
+    if isinstance(view, dict) and 'spilled_lists' in view:
+        view.update({k: SpilledList(n) for k, n in view['spilled_lists']['keys'].items()})
+        return view
+    if spill_off(full_record) or not isinstance(view, dict):
         return view
     big = {k: view[k] for k in VIEW_SPILL_KEYS if isinstance(view.get(k), list) and len(view[k]) >= VIEW_SPILL_MIN}
     if not big:
@@ -6705,10 +6937,11 @@ def restore_view_lists(view):
         return view
     if spilled.get('removed'):
         raise RuntimeError('resource view record lists were removed when the launch ended (%s)' % spilled['path'])
-    data = guest_read(Path(spilled['path']).parent, spilled['path'], spilled['bytes'])
+    stored = spilled.get('prefix')   # the lists of a stored view, in its own folder: no guest writes there, and they stay for the next launch
+    data = Path(spilled['path']).read_bytes() if stored else guest_read(Path(spilled['path']).parent, spilled['path'], spilled['bytes'])
     if hashlib.sha256(data).hexdigest() != spilled['sha256']:
         raise RuntimeError('resource view record lists changed on disk (%s)' % spilled['path'])
-    lists = json.loads(data)
+    lists = json.loads(data.replace(*(p.encode() for p in stored)) if stored else data)
     for k, count in spilled['keys'].items():
         assert isinstance(view.get(k), SpilledList) and len(lists[k]) == count == view[k].count, 'spilled list %s does not match' % k
         view[k] = lists[k]
@@ -6732,7 +6965,9 @@ def drop_view_spill(run_dir):
     return size
 
 
-def _spill_removal(freed):
+def _spill_removal(freed, spilled):
+    if spilled.get('prefix'):   # the stored view's
+        return {}
     return {'removed': True, 'removed_bytes': freed} if freed is not None else {'removed': False, 'removal_failed': True}
 
 
@@ -6747,10 +6982,11 @@ def view_record_after(view, after, run_dir, full_record=False):
     try:
         view = after(restore_view_lists(view))
     except Exception as error:
-        if spilled and not spilled.get('removed') and (Path(run_dir) / VIEW_SPILL_FILE).is_file():
+        stored = bool(spilled and spilled.get('prefix'))
+        if spilled and not spilled.get('removed') and (stored or (Path(run_dir) / VIEW_SPILL_FILE).is_file()):
             view['spilled_lists'] = dict(spilled, kept_for_diagnosis=True)   # restore() brought the lists back into this same dict
             try:
-                guest_write(run_dir, Path(run_dir) / VIEW_SPILL_KEPT, b'', 0o600)
+                stored or guest_write(run_dir, Path(run_dir) / VIEW_SPILL_KEPT, b'', 0o600)
             except OSError:
                 pass   # the record says it too; a missing marker only lets retention remove the spill sooner
             raise RuntimeError('%r (the view lists it checked are kept in %s)' % (error, spilled['path'])) from error
@@ -6761,7 +6997,7 @@ def view_record_after(view, after, run_dir, full_record=False):
     if isinstance(view, dict):
         for k, n in spilled['keys'].items():
             view[k] = SpilledList(n)
-        view['spilled_lists'] = dict(spilled, **_spill_removal(freed))
+        view['spilled_lists'] = dict(spilled, **_spill_removal(freed, spilled))
     return view
 
 
@@ -6775,7 +7011,7 @@ def finish_view_spill(record, run_dir):
         return 0
     freed = drop_view_spill(run_dir) if run_dir is not None else 0
     if isinstance(spilled, dict) and not spilled.get('removed'):
-        spilled.update(_spill_removal(freed))
+        spilled.update(_spill_removal(freed, spilled))
     return freed
 
 
@@ -7234,6 +7470,8 @@ def launch_parser(config):
     ap.add_argument('--app-data-store', type=Path, help='canon4.25 goal 1: the app\'s saved data on this device (<store>/home): '
                     'copied into the application home after the launch seeds it; frostline\'s run.sh saves the home back there when '
                     'the launch ends (PREFIX/.frostline-appdata.json says whether it may)')
+    ap.add_argument('--standby-store', type=Path, help='with --standby-claim: the saved data of the app that the warm phone is most likely claimed '
+                    'for (as --app-data-store, but nothing is ever saved there before a claim names it): the phone starts with it (standby_home_start)')
     ap.add_argument('--geo-cache-dir', type=Path, help='lab 2 t147: the app\'s own GEO cache directory (geod\'s GeoServices '
                     'cache and trustd\'s valid database, kept in the app\'s saved-data store): seeds a home without one, refreshed '
                     'from a newer one')
@@ -8519,27 +8757,53 @@ def _generations(S):
             standby_check_cancelled(control)
             live_receipts[dev_app] = rc_claim
             dev_exe, bid = rc_claim['executable'], rc_claim['bundle_id']
+            if arguments := standby_claim_arguments(body):
+                record['app_arguments_extra'] = arguments
             store = body.get('app_data_store')
             if store and not standby_store_ok(store, bid, workspace.output_root()):
                 raise RuntimeError('the claim names an app-data store that is not this device\'s store of %s' % bid)
-            restored = None
-            if store:
+            restored, home = None, S.pop('standby_home', None)
+            icons_fit = icons_claim(args, record, rc_claim, receipt)
+            at_home = icons_fit and standby_home_fits(home, body, bid)
+            if at_home:   # it has run with this home since its start: nothing to copy, nobody to stop
+                restored = home['app_data']
+                sb['home'] = 'since the start'
+                claim_mark('home_kept')
+            elif store:
                 sb.setdefault('home_refused', []).extend(standby_prepare_home(guest_root(prefix), standby_seed, receipt['bundle_id'], bid))
                 seeded_files = {rel for rel, data in users_seed if data is not None}
                 restored = app_data_restore(standby_seed, Path(store), seeded_files, prefix, staged=True,
                                             held=[HELD_CACHES['GeoServices'][1]] if args.map_store else [])
                 claim_mark('restore_staged')
-            exchange = restored is not None and restored['restore'] == 'restored'
-            icons_start(args, record, rc_claim, prefix, standby_seed if exchange else users)
+            # a home with another app's data or icons, or with what this app has saved over since, always goes
+            exchange = not at_home and (not icons_fit or home is not None or restored is not None and restored['restore'] == 'restored')
+            if rc_claim != receipt:
+                icons_other_app(record, prefix, rc_claim, args.runtime_base_layer)
+            if exchange:
+                record.pop('icons', None)
+                icons_start(args, record, rc_claim, prefix, standby_seed)
+            elif record.get('icons'):
+                record['icons']['since'] = time.monotonic()
             questions_start(args, record, prefix, standby_seed if exchange else users, dev_app)
             if store:   # the claimed app's own caches take the place of the standby's empty throwaway
                 geo_dir = S['geo_dir'] = claim_geo_cache(args, store, geo_dir, control)
-                if geo_dir is not None:
+                if at_home:
+                    sb['geo_cache'] = home.get('geo_cache')
+                elif geo_dir is not None:
                     sb['geo_cache'] = geo_caches(standby_seed if exchange else users, geo_dir, base=args.map_store)   # into the home the app runs in
                     claim_mark('geo_cache_seeded')
+            lsd_plain = lsd_in = False
             # lab 3 v196: the claimed app's kept LaunchServices store goes in with the frozen tree, so the generation needs no
             # registration helper and no 1 s wait for it (MEASURED v195: lsregister.ready waited_ms=1000 after every bind)
-            lsd_kept = standby_lsd_kept(args, record, dev_app, SRC)
+            # The warm phone may have started with the kept store of its own app: then that is in, or another's goes for the plain system store.
+            lsd_kept, lsd_was = standby_lsd_kept(args, record, dev_app, SRC), record.get('standby_lsd')
+            if lsd_was and lsd_kept and files_state(lsd_kept) == lsd_was['state']:
+                lsd_kept = []
+                dev_registered.add(device_reg_key(env, dev_app))
+                sb['lsd_app_store'] = {'installed': 'since the start'}
+            elif lsd_was and not lsd_kept:
+                lsd_kept = lsd_store_files(lsd_was['system'])
+                lsd_plain = True
             lsd_pairs = lsd_store_stage(guest_root(prefix), Path(prefix) / 'shared-resources/var/db/lsd', lsd_kept, '.claim-',
                                         user=not args.guest_root) if lsd_kept else None
             if lsd_pairs:
@@ -8559,7 +8823,7 @@ def _generations(S):
                 sb['home_exchange'] = {'stopped': jobs, 'seconds': swap_s, 'home': exchange}
                 if lsd_pairs:
                     sb['lsd_app_store'] = {'installed': lsd_in, 'files': [live.name for _tmp, live in lsd_pairs]}
-                    if lsd_in:
+                    if lsd_in and not lsd_plain:
                         dev_registered.add(device_reg_key(env, dev_app))
                 sb['home_exchange']['restarted'] = standby_wait_home_jobs(device, identity, jobs, log, offset)
                 claim_mark('jobs_relaunched')
@@ -8583,6 +8847,8 @@ def _generations(S):
                 standby_lines.append('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=%d' % orient['orientation']
                                      if orient['orientation'] != 1 else 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION')
             record['launch_orientation_claim'] = orient
+            if not lsd_kept or lsd_plain and lsd_in:   # not on top of another app's
+                sb['lsd_kept_now'] = standby_lsd_keep(args, record, dev_app, SRC, prefix)
             sb.update(app=dev_app, bundle_id=bid, receipt_sha256=body.get('receipt_sha256'), clear_state=bool(body.get('clear_state')),
                       app_data=(record.get('app_data') or {}).get('restore') if store else 'none (ephemeral)',
                       prepare_s=round(time.monotonic() - t_claim, 3))
@@ -8684,7 +8950,7 @@ def _generations(S):
                     lsd_keep = None
                 if device is not None:   # lab 2 C55: the device host starts the generation; proc waits for its exit
                     gen_reg_key = device_reg_key(env, dev_app)
-                    gen_lines = device_requests(prefix, env, generation, dev_app, dev_registered)
+                    gen_lines = device_requests(prefix, env, generation, dev_app, dev_registered) + claimed_argument_lines(args, record)
                     if lsd_keep and generation == 1 and 'unset\tLINUX_DISPLAY_WAIT_READY' not in gen_lines:
                         gen_lines.append('env\tLINUX_DISPLAY_DAEMONS=' + lsd_keep[2])
                     if args.standby_claim:
@@ -8693,6 +8959,7 @@ def _generations(S):
                         if generation == 1:
                             standby_check_cancelled(control)
                             gen_lines += standby_lines
+                    gen_lines += early_job_lines(gen_lines, env, record.get('launchd_jobs', {}))
                     proc = None
                     if generation == 1 and standby_pre is not None:   # lab 3 v194 (Wave 2C r2): bind the pre-started generation
                         sg = record['launch']['standby']['generation']
@@ -9490,10 +9757,13 @@ def main(config=DEFAULT_CONFIG):
 
     # canon4.10 P99: key = sha256(name, argv with the run dir, provider tree, Skia include tree and compiler lane (<NATIVE_BUILD>,
     # never opened on replay) normalised, sha256 of each provider/run file it names or reads per -MD); outputs kept byte for byte.
+    named = prebuilt_roots(run, SRC)   # once a launch: 96 steps ask 4,500 times
+    index = cache(lambda store: json.loads((store / 'index.json').read_text()))
+
     def prebuilt_norm(argv):
         out = []
         for a in argv:
-            a = prebuilt_norm_arg(a, prebuilt_roots(run, SRC)).replace(native, h.NATIVE_BUILD)   # keys name the lane, not its folder
+            a = prebuilt_norm_arg(a, named).replace(native, h.NATIVE_BUILD)   # keys name the lane, not its folder
             if args.rnskia_include is not None:
                 a = a.replace(str(args.rnskia_include), '<RNSKIA>').replace(str(Path(args.rnskia_include).parent.parent), '<RNSKIAROOT>')
             out.append(a)
@@ -9503,7 +9773,7 @@ def main(config=DEFAULT_CONFIG):
         names = set()
         outs = {argv[i + 1] for i, x in enumerate(argv[:-1]) if x == '-o'}   # the step's own outputs are not inputs
         for a in [x for x in list(argv) + list(deps) if x not in outs]:
-            for root in [r for r, _ in prebuilt_roots(run, SRC)]:
+            for root in [r for r, _ in named]:
                 if a.startswith(root + '/') and os.path.isfile(a):
                     names.add(a)
         return sorted(names)
@@ -9546,11 +9816,10 @@ def main(config=DEFAULT_CONFIG):
 
     def prebuilt_replay(name, argv):
         store = args.prebuilt_store
-        index = json.loads((store / 'index.json').read_text())
-        cands = index.get(name + ' ' + hashlib.sha256(json.dumps(prebuilt_norm(argv)).encode()).hexdigest(), [])
+        cands = index(store).get(name + ' ' + hashlib.sha256(json.dumps(prebuilt_norm(argv)).encode()).hexdigest(), [])
         for key in cands:
             meta = json.loads((store / key / 'meta.json').read_text())
-            files = [prebuilt_unnorm_arg(a, prebuilt_roots(run, SRC)) for a in meta['files']]
+            files = [prebuilt_unnorm_arg(a, named) for a in meta['files']]
             if all(os.path.isfile(f) for f in files) and prebuilt_key(name, argv, files) == key:
                 for i, out in enumerate(prebuilt_outputs(argv)):
                     src = store / key / ('out%d' % i)
@@ -9561,7 +9830,7 @@ def main(config=DEFAULT_CONFIG):
                 (run / (name + '.stdout')).write_bytes(b'')
                 (run / (name + '.stderr')).write_text(meta.get('stderr', ''))
                 return key
-        labels = sorted({l for v in index.values() for k in v for l in json.loads((store / k / 'meta.json').read_text()).get('labels', [])
+        labels = sorted({l for v in index(store).values() for k in v for l in json.loads((store / k / 'meta.json').read_text()).get('labels', [])
                          if json.loads((store / k / 'meta.json').read_text()).get('name') == name}) if cands is not None else []
         raise RuntimeError('%s: no prebuilt entry for this launch configuration. This kit recorded %s for the variants: %s. '
                            'Launch with one of those (frostline up --variant ...), or rebuild the kit on a box with the toolchain and '
@@ -9792,7 +10061,7 @@ def main(config=DEFAULT_CONFIG):
         if device_profile and (refusal := profiles.runtime_refusal(device_profile, runtime['runtime_root'])):
             raise RuntimeError(refusal)
         preparation_stage('runtime-selected')
-        dns_namespace = None
+        dns_namespace = dns_process = None
         if args.dns_sd_build is not None:
             # Same admission as the Foundation acceptance worker: a fresh,
             # empty, owned short namespace whose daemon was built for it and
@@ -9819,6 +10088,8 @@ def main(config=DEFAULT_CONFIG):
             assert Path(prefix) == dns_namespace / 'p', 'app and DNS-SD prefixes differ'
         # the native recorder's takes (DisplayHost writes them from inside the guest's domain): beside p, in the write root
         (Path(dns_namespace or run) / 'native').mkdir(mode=0o770)
+        if dns_namespace is not None:
+            dns_process = dns_sd_start(args, run, record, *dns_output_check(workspace.output_root(), run.name))   # launch.py made the folder
         preparation_stage('prefix-created')
         if args.runtime_additions is not None:
             additions = load('runtime_additions', SRC / 'ui-runtime-inputs/additions.py')
@@ -10075,7 +10346,8 @@ def main(config=DEFAULT_CONFIG):
                         resource_view, install_args, prefix, args.verdict_cache.parent, view_key, key_doc,
                         _VERDICTS.tree_identity, revoke=revoke,
                         reuse=fl_switch('FROSTLINE_VIEW_REUSE', '1') != '0', read_only=overlay_doc is not None, channel=view_channel,
-                        aside=views_aside)   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
+                        aside=views_aside,
+                        long=None if spill_off(args.full_record) else (VIEW_SPILL_KEYS, VIEW_SPILL_MIN))   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
                 except (OSError, subprocess.SubprocessError, AssertionError) as error:
                     record['view_cache'] = {'key': view_key, 'state': 'fallback', 'error': repr(error)}
                     target = Path(prefix) / 'runtime-resources'
@@ -11014,6 +11286,11 @@ def main(config=DEFAULT_CONFIG):
                         threading.Thread(target=lsd_app_store_keep, args=(Path(prefix), lsdb, adir, akey, str(Path(app).resolve())),
                                          kwargs={'user': not args.guest_root}, daemon=True).start()
                         record['lsd_app_store'] = {'source': 'save', 'key': akey, 'cache': str(adir)}
+                elif args.lsd_register_app and args.standby_store:   # the app that this warm phone waits for: read only, it saves none
+                    adir = Path(args.lsd_system_store) / ('app-' + lsd_app_store_key(key, app, SRC, user=not args.guest_root))
+                    if acached := lsd_store_files(adir) if (adir / 'complete.json').is_file() else []:
+                        record['standby_lsd'] = {'app': str(Path(app).resolve()), 'state': files_state(acached), 'system': str(cdir)}
+                        lsd_store_stage(guest_root(prefix), lsdb, acached, user=not args.guest_root)
         if args.launchd_job and not os.path.lexists(Path(prefix) / 'Volumes'):
             # lab 2 L2-LS-0011: the Darling host escape /Volumes/SystemRoot is virtual, but /Volumes itself is looked up on disk.
             # Apple's realpath() walks every component with getattrlist(FSOPT_NOFOLLOW), so it failed with ENOENT on "/Volumes" for
@@ -11546,7 +11823,7 @@ def main(config=DEFAULT_CONFIG):
         if launch_secrets['env'] and guard_guest_launch:   # canon4.26: never in DisplayHost's environment (its daemons dump theirs to frames/*-spawn-env.txt)
             env['FROSTLINE_SECRET_ENV_FILE'] = write_child_env(prefix, launch_secrets)   # launcher.c: read, then unlinked
         if args.language is not None:
-            app_arguments += ['-AppleLanguages', '(' + args.language + ')', '-AppleLocale', args.locale]
+            app_arguments += language_arguments(args.language, args.locale)
             record['launch_locale'] = {'language': args.language, 'locale': args.locale,
                 'mechanism': 'Genuine Foundation command-line argument domain; no preference API replacement or daemon reply.',
                 'reference': 'https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPInternational/TestingYourInternationalApp/TestingYourInternationalApp.html'}
@@ -12191,6 +12468,12 @@ def main(config=DEFAULT_CONFIG):
                 if args.extension_registry:
                     env['LINUX_UI_OBSERVER_EXTENSION_REGISTRY'] = '1'
                 env['LINUX_UI_OBSERVER_STATUS_BAR'] = '1'
+                # this observer waits for the app's registration itself (app_gate.h): the app starts beside it. In a hosted test the test's own
+                # library comes before it
+                if observer_overlay is None and not getattr(args, 'xct', None):
+                    env['LINUX_DISPLAY_APP_GATE'] = '1'
+                if cpu_list_count(args.cpu_list) < EARLY_SERVICE_CPUS:
+                    env['LINUX_UI_OBSERVER_EARLY_CALENDAR'] = '0'
                 if args.frame_clock_probe:
                     env['LINUX_UI_OBSERVER_FRAME_CLOCK'] = '1'
                 if args.webkit_bridge:   # lab 4 L4-0003
@@ -12595,46 +12878,8 @@ def main(config=DEFAULT_CONFIG):
         save()
         control_launch_write(control, argv, env, args.device_host)   # lab 3 v163: what `frostline exec` reads
         preparation_stage('compiled-linked')   # lab 4 L4-0047: splits the old launch-ready interval
-        dns_process = None
-        if dns_namespace is not None:
-            dns_out, dns_out_identity = dns_output_check(workspace.output_root(), run.name)   # launch.py made it
-            daemon_seconds = min(3620, args.seconds + 20) if args.seconds <= 3600 else args.seconds + 20   # canon4.25 exec-host
-            # serve.py's preallocated mode takes the output folder as it is and wants the guard beside it (same export, same bytes)
-            daemon_argv = [os.sys.executable, '-B', '-I', str(args.dns_sd_serve), '--build-record', str(args.dns_sd_build),
-                           '--build-sha256', args.dns_sd_sha256,
-                           '--source-guard', str(Path(args.dns_sd_serve).resolve().parent.parent / 'arm-cpu-query/source_guard.py'),
-                           '--out', str(dns_out), '--preallocated-out-identity', json.dumps(dns_out_identity, sort_keys=True),
-                           '--seconds', str(daemon_seconds)]
-            record['dns_sd'].update(argv=daemon_argv, out=str(dns_out), seconds=daemon_seconds)
-            with (run / 'dns-sd.stdout').open('xb') as out, (run / 'dns-sd.stderr').open('xb') as err:
-                dns_process = subprocess.Popen(daemon_argv, stdout=out, stderr=err, start_new_session=True, stdin=subprocess.DEVNULL)
-                TimePage.launch_helper(dns_process.pid)   # it becomes the non-dumpable resident dnssd-hold
-            deadline = time.monotonic() + 12
-            while not (dns_out / 'ready.json').exists():
-                if dns_process.poll() is not None or time.monotonic() >= deadline:
-                    # canon4.24 (wave 4, lab 4 w4-f): say why. serve.py's record names its refusal (e.g. another process on
-                    # UDP 5353, with its address, uid and process); give it a moment to write it, then quote it.
-                    why = None
-                    for _ in range(40):
-                        try:
-                            res = json.loads((dns_out / 'result.json').read_text())
-                            why = '; '.join(str(e) for e in res.get('errors') or [])[:600] or None
-                            break
-                        except (OSError, ValueError):
-                            if dns_process.poll() is not None and _ > 10:
-                                break
-                            time.sleep(0.05)
-                    raise RuntimeError('actual private DNS-SD socket startup failed: %s' % (
-                        why or ('the daemon did not report why; see %s' % (dns_out / 'stderr.log'))))
-                time.sleep(0.05)
-            while True:   # canon4.23: an older serve.py wrote ready.json in place; a read can see it empty for a moment
-                try:
-                    record['dns_sd']['ready'] = json.loads((dns_out / 'ready.json').read_text())
-                    break
-                except ValueError:
-                    if dns_process.poll() is not None or time.monotonic() >= deadline + 2:
-                        raise
-                    time.sleep(0.05)
+        if dns_process is not None:
+            dns_sd_ready(dns_process, record)
             save()
             preparation_stage('dns-sd-ready')
         # canon4.6 --relaunch-requests: generation N+1 re-runs the same DisplayHost argv after generation N's chain has
@@ -12653,14 +12898,11 @@ def main(config=DEFAULT_CONFIG):
         users = Path(prefix) / 'Users/runner'
         # lab 2 C116: a link (the var link) is kept as a link (str = its target), and nothing below a linked directory is taken
         users_seed = [(str(rel), data) for rel, data in guest_tree(guest_root(prefix), users)]
-        standby_seed = standby_seed_id = None
+        standby_seed = standby_seed_id = standby_home = None
         geo_dir = geo_cache_dir(args)
         restore_saved(args, record, view_channel, prefix, users, {rel for rel, data in users_seed if data is not None}, geo_dir)
         view_channel = None
         save()
-        if not args.standby_claim:
-            icons_start(args, record, receipt, prefix, users)
-            questions_start(args, record, prefix, users, app)
         if fl_switch('FROSTLINE_GROUP_CONTAINERS_MCM') != '0':   # lab 2 C106 ("On My iPhone"); canon4.28: or FROSTLINE_CHILD_ENV_
             try:
                 record['group_containers_mcm'] = publish_group_containers(users)
@@ -12669,6 +12911,11 @@ def main(config=DEFAULT_CONFIG):
             save()
         if args.standby_claim:
             standby_seed, standby_seed_id = stage_claim_home(guest_root(prefix), users)
+            standby_home = standby_home_start(args, record, receipt['bundle_id'], prefix, users, standby_seed,
+                                              {rel for rel, data in users_seed if data is not None})
+        icons_start(args, record, receipt, prefix, users)   # after a warm phone's seed of its home is kept: the drawn icons are no part of it
+        if not args.standby_claim:   # a warm phone gets them for the app that claims it
+            questions_start(args, record, prefix, users, app)
         record['runner_heap_trim'] = release_free_heap()   # lab 2 t174: preparation is over; give the freed heap back
         if args.relaunch_requests:
             # canon4.8 P77: the seeded application home, for state_from hybrids (lab bisects) and the record

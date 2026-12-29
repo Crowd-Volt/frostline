@@ -252,6 +252,7 @@ GO = TOOLS.parents[1] / "go/domain/nextstep"
 HELP_TEXTS = {
     "specs.py",
     "interactive_specs.py",
+    "launch_specs.py",
 }  # `command   (what it does)` is the form of an example
 NEXT_NAME = re.compile(r"^(?:next|nxt)(?:_|$)|_next$|_NEXT$|^NEXT_")
 A_FORM = re.compile(

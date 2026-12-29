@@ -64,6 +64,36 @@ class WrapperCache(unittest.TestCase):
         self.state = self.t / "state"
         self.state.mkdir(mode=0o700)
 
+    def test_the_agent_of_a_forward_is_imported_from_the_cache_too(self) -> None:
+        """each `rn up` starts one per port and waits for it: 0.47 s as a script (MEASURED)"""
+        client = (
+            "import json, os, sys; sys.path.insert(0, sys.argv.pop(1)); import frostline_client_main as M\n"
+            "os.execv = lambda path, argv: (print(json.dumps(argv)), sys.exit(0))\nM.main()"
+        )
+        words = ("_forward-agent", "--id", "a", "--port", "8090")
+        env = {
+            **os.environ,
+            "HOME": str(self.t),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "XDG_CACHE_HOME": str(self.t / "xdg"),
+        }
+        env.pop("FROSTLINE_NO_PYCACHE", None)
+        asked = subprocess.run(
+            ["python3", "-c", client, str(TOOLS), "--device", "d1", *words],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        argv = json.loads(asked.stdout.splitlines()[-1])
+        stub = str(self.kit / "stack/tools/frostline.py")
+        argv[argv.index(str(TOOLS / "frostline.py"))] = stub
+        said = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60)
+        got = json.loads(said.stdout)
+        self.assertEqual(got["argv"], [stub, "--device", "d1", *words])
+        self.assertTrue(got["prefix"].startswith(f"{self.t}/pyc-"), got)
+        self.assertEqual((got["name"], got["cmdline_names_cli"]), ("frostline", True))
+
     def run_cli(self, *args: str, **env: str) -> dict:
         e = {
             k: v
