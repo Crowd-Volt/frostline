@@ -99,8 +99,8 @@ class Building(support.Case):
         self.assertEqual((properties()['NO_XCTEST'], (developer / 'Library/Frameworks/XCTest.framework').is_dir(), (developer / 'usr/lib').is_dir()), ('NO', True, True))
         self.assertIn('$(PLATFORM_DIR)/Developer/Library/Frameworks', properties()['TEST_FRAMEWORK_SEARCH_PATHS'])
         _, given = self.settings()
-        self.assertTrue(given['OTHER_LDFLAGS[sdk=iphonesimulator*]'].endswith('$(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'), 'only what looks for XCTest links it')
-        self.assertIn('-lXCTestSwiftSupport', given['FL_TESTS_YES'])
+        self.assertTrue(given['OTHER_LDFLAGS[sdk=iphonesimulator*]'].endswith('$(FL_TESTS_IN_$(WRAPPER_EXTENSION)) $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'))
+        self.assertEqual(sorted(k for k, v in given.items() if '-lXCTestSwiftSupport' in v), ['FL_TESTS_IN_xctest'], 'a test bundle alone links it, no library of a package with tests')
         (self.tools / 'sdk/iphonesimulator27.3/tests').rename(self.dir / 'gone')
         self.assertEqual((properties().get('NO_XCTEST'), (developer / 'Library').is_symlink()), ('YES', False))
 
