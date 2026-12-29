@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:33:13 +0000
+Subject: [PATCH] perf(libkqueue): close asks no kqueue about a file that none
+ watches (D447)
+
+What: close() and dup2() ask the kqueues of a process about a descriptor only when a kqueue may watch it. libkqueue keeps one bit for each
+descriptor below 65,536, set before a watch for reading, for writing, of a file or of a socket is made, and taken away by the close()
+that goes looking for it. A watch still ends with its descriptor, in every kqueue; a higher number is looked for each time, as before.
+
+Why: each close() copied the list of all kqueues, took the lock of each and sent it three deletes, for every file that is opened, read and
+closed again, which is what an app's start mostly does.
+
+How it stays right: the bit is set with the lock of the watch's kqueue held, and the close() that takes it goes through every kqueue
+afterwards and waits for each lock. So a watch whose bit was taken is found by that close(), and one that is made behind it sets the
+bit again. A bit without a watch costs one look.
+
+It holds 8 KB a process, of which only the pages with numbers in use are ever touched: one, below 32,768.
+
+Evidence: canon/darling/tests/kqueue_close_unwatched.c, and the pull request.
+
+Origin: written for this tree.
+---
+ src/external/libkqueue/src/common/kevent.c  |  4 ++++
+ src/external/libkqueue/src/common/kqueue.c  | 35 +++++++++++++++++++++++++++++++++++
+ src/external/libkqueue/src/common/private.h |  1 +
+ 3 files changed, 40 insertions(+)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index aa7724b..420f9bb 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -414,6 +414,10 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+                 kn->kn_flags |= KNFL_REQVANISH;
+             kn->kev.flags &= ~EV_VANISHED;
+ 
++            /* D447: the filters whose ident is a descriptor, the ones that kqueue_closed_fd() asks for */
++            if (src->filter == EVFILT_READ || src->filter == EVFILT_WRITE || src->filter == EVFILT_VNODE || src->filter == EVFILT_SOCK)
++                kqueue_fd_watched(src->ident);
++
+             if (filt->kn_create(filt, kn) < 0) {
+                 /* XNU: ESRCH for a process that is gone (libdispatch reports its exit then), EBADF for a descriptor */
+                 int why = src->filter == EVFILT_PROC && errno == ESRCH ? ESRCH : EBADF;
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index e7870e8..73859b0 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -319,6 +319,35 @@ kqueue_fd_connected(int fd)
+ }
+ #endif
+ 
++/*
++ * D447: the descriptors that some kqueue may watch, one bit each. A program closes thousands of files that nobody ever watched, and each
++ * close() asked every kqueue of the process three times for the number. The bit is set before a watch of the number is made, with its
++ * kqueue locked, and taken away when a close() begins to look for watches: that one goes through every kqueue and waits for its lock, so
++ * it finds each watch whose bit it has taken, and one that is made behind it sets the bit again. A bit without a watch costs one look.
++ */
++enum { WATCHED_FDS = 1 << 16 /* 8 KB; a number behind them is always looked for */, WATCHED_BITS = 8 * sizeof(unsigned long) };
++static unsigned long watched_fds[WATCHED_FDS / WATCHED_BITS];
++
++void
++kqueue_fd_watched(uint64_t fd)
++{
++	if (fd < WATCHED_FDS)
++		__atomic_fetch_or(&watched_fds[fd / WATCHED_BITS], 1ul << fd % WATCHED_BITS, __ATOMIC_SEQ_CST);
++}
++
++static bool
++kqueue_fd_may_be_watched(int fd)
++{
++	unsigned long bit = 1ul << (unsigned int) fd % WATCHED_BITS;
++
++	if ((unsigned int) fd >= WATCHED_FDS)
++		return true;
++	if (!(__atomic_load_n(&watched_fds[fd / WATCHED_BITS], __ATOMIC_SEQ_CST) & bit))
++		return false;
++	__atomic_fetch_and(&watched_fds[fd / WATCHED_BITS], ~bit, __ATOMIC_SEQ_CST);
++	return true;
++}
++
+ // this function is too expensive for how often it can be called (which is every time an FD is closed).
+ // if possible, this should be optimized or, better yet, we should just completely refactor libkqueue so that
+ // some of the things this function needs to do are no longer necessary (like walking through every single kqueue).
+@@ -327,6 +356,12 @@ kqueue_closed_fd(int fd)
+ {
+ 	if (kqmap == NULL)
+ 		return;
++	if (!kqueue_fd_may_be_watched(fd)) {   /* D447 */
++#ifdef DARLING
++		__darling_kqueue_unregister_listen(fd);
++#endif
++		return;
++	}
+ 
+ 	struct kevent64_s ev[4];
+ 
+diff --git a/src/external/libkqueue/src/common/private.h b/src/external/libkqueue/src/common/private.h
+index 63fa19b..7f1ca08 100644
+--- a/src/external/libkqueue/src/common/private.h
++++ b/src/external/libkqueue/src/common/private.h
+@@ -244,6 +244,7 @@ int kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src);
+ void kevent_fdclose_keep(struct kqueue *kq, int16_t filter, uint64_t ident);   /* D372 */
+ void kevent_ghosts_forget(const struct kqueue *kq);   /* D375 */
+ void kevent_ghosts_atfork(void);   /* D375 */
++void kqueue_fd_watched(uint64_t fd);   /* D447: with the kqueue locked, before a watch of the descriptor is made */
+ #ifdef DARLING
+ void darling_read_knotes_atfork(void);   /* D390, linux/read.c */
+ void darling_inotify_pool_atfork(void);   /* D390, linux/vnode.c */

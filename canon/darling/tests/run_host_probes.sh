@@ -65,9 +65,17 @@ probes=(
     run_sim_names_test.sh
     run_image_of_address_test.sh
     run_vchroot_changes_test.sh
+    run_alike_copies_test.py
+    run_rpc_look_test.sh
     run_tpidrro_sha256_test.sh
     run_mldr_heap_test.sh
     run_vm_guard_mprotect_test.sh
+    run_thread_end_test.sh
+    run_workloop_close_test.sh
+    run_workloop_rest_test.sh
+    run_workloop_helpers_test.sh
+    run_dserver_receive_once_test.sh
+    run_dserver_shared_regions_test.sh
     run_dserver_fatal_altstack_test.sh
     run_fork_wait_dead_parent_test.sh
     run_dserver_kernel_sync_test.sh

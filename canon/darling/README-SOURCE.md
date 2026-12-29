@@ -26,7 +26,7 @@ The kit's core is built by `build/core_public.py`, run from the Frostline source
    `libsystem_pthread.dylib`. `libsystem_kernel.dylib` is then relinked against that
    `libsystem_platform.dylib` and the iOS simulator runtime's `libSystem.B.dylib` (the user's own runtime: no Apple file is
    in this archive or in the kit). The toolchain and the host packages are pinned in the same `inputs.lock.json`.
-4. The record. `core_public.py record` runs the guest probes and the darlingserver safety test on the seven files and
+4. The record. `core_public.py record` runs the guest probes and darlingserver's two tests on the seven files and
    writes the kit's `core/core.json`, which names the series digest (`build/core_record.py` writes the records;
    `build/tpidrro_rows.py` checks the table that ties `libsystem_kernel.dylib` to the `libsystem_pthread.dylib` built here).
 

@@ -1,0 +1,312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(server): one thread receives the calls and runs them
+ (D460)
+
+What: darlingserver's thread that receives the calls runs them as well. It used to hand each one to a worker thread, the only one that runs
+microthreads (DSERVER_SINGLE_THREADED), and that one is gone. The loop receives what is there, runs the microthreads that can run (64 at most,
+then it looks for messages, timers and deaths again) and waits. It asks its socket once and not twice for a message that comes alone.
+DARLINGSERVER_WORKER=1 brings the worker thread back.
+
+Why: a call of an app was three wake-ups of a sleeping thread, each of them the start of a processor: the receiver, the worker, the app. Now it is
+two. MEASURED with a server alone, plain clients: a message there and back 47 to 55 us where it was 79 to 113. In a process of iOS, together with D459
+(guest probe, middle of 40 rounds, two runs a core): a message to another thread and its answer 14 us where it was 58, a port made and destroyed 17
+where it was 115, a condition variable there and back 31 where it was 126, a thread made and joined 279 where it was 466.
+
+How it stays right: there was one thread that runs microthreads and there is one; what ran beside it (receiving, timers, deaths) now runs between
+two microthreads and never in the middle of one, so less happens at the same time, not more. A microthread does not change its thread. Two places
+waited for the worker natively and would wait for ever: kernelSync, whose caller now runs the job itself, and a duct-taped lock that code outside
+of a microthread finds held by a microthread that sleeps (locks.c): it runs what can run until the lock is free, where it used to spin.
+
+Evidence: canon/darling/tests/run_dserver_one_thread_test.sh (a real server and plain Linux clients): one sleep of the server a call where it was
+two; 4,000 Mach messages there and back in their order; receives with a timeout end on time while six processes ask without a pause; a waiting
+receive waits; forty processes are killed in the middle of their calls. run_dserver_receive_once_test.sh: one receive for a message that
+comes alone, and 160,000 messages of eight senders in bursts, each in its order. run_dserver_kernel_sync_test.sh has the new case.
+
+Origin: written for this tree.
+---
+ src/external/darlingserver/duct-tape/src/locks.c                     |  4 ++
+ src/external/darlingserver/internal-include/darlingserver/server.hpp | 22 ++++++++++-
+ src/external/darlingserver/src/call.cpp                              |  6 +--
+ src/external/darlingserver/src/message.cpp                           |  8 ++++
+ src/external/darlingserver/src/server.cpp                            | 91 ++++++++++++++++++++++++++++++++++++++++++--
+ src/external/darlingserver/src/thread.cpp                            |  8 ++++
+ 6 files changed, 131 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/locks.c b/src/external/darlingserver/duct-tape/src/locks.c
+index 5830c95..ea5407f 100644
+--- a/src/external/darlingserver/duct-tape/src/locks.c
++++ b/src/external/darlingserver/duct-tape/src/locks.c
+@@ -11,6 +11,7 @@ extern void dserver_lab3_0230_spurious(int kind);   /* lab 3 0230: server.cpp (c
+ #include <stdlib.h>
+ 
+ extern int dprintf(int fd, const char* format, ...);   /* Darling D170 */
++extern bool dserver_run_while_waiting(void);   /* server.cpp: false when another thread runs the microthreads */
+ 
+ //
+ // mutex
+@@ -71,6 +72,9 @@ void dtape_mutex_lock(dtape_mutex_t* mutex) {
+ 				return;
+ 			}
+ 			libsimple_lock_unlock(&mutex->dtape_queue_lock);
++			if (dserver_run_while_waiting()) {
++				continue;
++			}
+ #if __x86_64__ || __i386__
+ 			__builtin_ia32_pause();
+ #elif __aarch64__
+diff --git a/src/external/darlingserver/internal-include/darlingserver/server.hpp b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+index 97ef73f..61fa21b 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/server.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/server.hpp
+@@ -20,6 +20,9 @@
+ #ifndef _DARLINGSERVER_SERVER_HPP_
+ #define _DARLINGSERVER_SERVER_HPP_
+ 
++#include <deque>
++#include <memory>
++#include <mutex>
+ #include <string>
+ #include <sys/epoll.h>
+ #include <thread>
+@@ -43,7 +46,13 @@ namespace DarlingServer {
+ 		int _epollFD;
+ 		MessageQueue _inbox;
+ 		MessageQueue _outbox;
+-		WorkQueue<std::shared_ptr<Thread>> _workQueue;
++		/* One thread receives the calls and runs them. There has always been one thread at a time that runs microthreads (see
++		 * DSERVER_SINGLE_THREADED); it was another one than the one that receives, and each call was handed over: a wake-up, a sleep and
++		 * the start of a processor more for each. DARLINGSERVER_WORKER=1: as before. */
++		std::unique_ptr<WorkQueue<std::shared_ptr<Thread>>> _workQueue;
++		std::mutex _readyLock;
++		std::deque<std::shared_ptr<Thread>> _ready;   // microthreads that can run, oldest first
++		std::thread::id _runner;
+ 		bool _canRead = false;
+ 		bool _canWrite = true;
+ 		int _wakeupFD;
+@@ -57,6 +66,11 @@ namespace DarlingServer {
+ 
+ 		void _worker(std::shared_ptr<Thread> thread);
+ 
++		int _lookScore = 0;
++		unsigned int _lookCalls = 0;
++		bool _lookWorth();
++		int _look(struct epoll_event* events, int room);
++
+ 		friend struct ::DTapeHooks;
+ 
+ 	public:
+@@ -78,6 +92,12 @@ namespace DarlingServer {
+ 
+ 		void scheduleThread(std::shared_ptr<Thread> thread);
+ 
++		/**
++		 * Runs up to `most` microthreads that can run and says whether there was one. For the thread that receives, outside of any
++		 * microthread; anywhere else it does nothing and says no.
++		 */
++		bool runReady(size_t most);
++
+ 		/**
+ 		 * Darling D366: resumes the kernel microthread that waits as `thread` (its kqchan request impersonates it), if one
+ 		 * does. The thread is dying: dtape_thread_dying() took its wait off the wait queue without waking it, so that
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 1e146d3..b055e85 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -244,9 +244,9 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		thread->setAddress(requestMessage.address());
+ 	}
+ 
+-	auto pidString = (process) ? (std::to_string(process->id()) + " (" + std::to_string(process->nsid()) + ")") : (std::to_string(header->pid) + " (-1)");
+-	auto tidString = (thread) ? (std::to_string(thread->id()) + " (" + std::to_string(thread->nsid()) + ")") : (std::to_string(header->tid) + " (-1)");
+-	callLog.debug() << "Received call #" << header->number << " (" << dserver_callnum_to_string(header->number) << ") from PID " << pidString << ", TID " << tidString << callLog.endLog;
++	callLog.debug() << "Received call #" << header->number << " (" << dserver_callnum_to_string(header->number) << ") from PID "
++		<< (process ? process->id() : header->pid) << " (" << (process ? process->nsid() : -1) << "), TID "
++		<< (thread ? thread->id() : header->tid) << " (" << (thread ? thread->nsid() : -1) << ")" << callLog.endLog;
+ 
+ 	if (header->number == dserver_callnum_s2c) {
+ 		// this is an S2C reply
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 400039a..35235d4 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -872,6 +872,14 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 			// the slot was moved from; give it fresh storage for the next round
+ 			messages[i] = Message();
+ 		}
++
++		if (ret > 0 && (size_t)ret < messages.size()) {
++			/* fewer than asked for: recvmmsg found the queue empty after the last one, which is what one more question would
++			 * say. Whatever comes from here on raises an edge of its own (EPOLLET). An error that ended the round is kept by
++			 * the kernel (sk_err) for the next receive, as it was for that question. */
++			canReadMore = false;
++			break;
++		}
+ 	}
+ 
+ 	if (_messages.size() > 0) {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 9244a42..1b8cc0c 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -823,10 +823,15 @@ extern "C" void dserver_lab3_0230_spurious(int kind) {
+ DarlingServer::Server::Server(std::string prefix):
+ 	_prefix(prefix),
+ 	_socketPath(_prefix + "/.darlingserver.sock"),
+-	_workQueue(std::bind(&Server::_worker, this, std::placeholders::_1))
++	_runner(std::this_thread::get_id())
+ {
+ 	sharedInstancePointer = this;
+ 
++	const char* worker = getenv("DARLINGSERVER_WORKER");
++	if (worker && worker[0] == '1') {
++		_workQueue = std::make_unique<WorkQueue<std::shared_ptr<Thread>>>(std::bind(&Server::_worker, this, std::placeholders::_1));
++	}
++
+ 	// D331: the log file is opened here, before the socket is bound, so no guest exists yet to plant a link on its path
+ 	Log::openFile(_prefix);
+ 
+@@ -940,11 +945,13 @@ void DarlingServer::Server::start() {
+ 	// perform dtape initialization that requires a microthread context
+ 	Thread::kernelSync(dtape_init_in_thread);
+ 
++	bool received = false;   // a message has come since the last wait
+ 	while (true) {
+ 		if (_canRead) {
+ 			_canRead = _inbox.receiveMany(_listenerSocket);
+ 
+ 			while (auto msg = _inbox.pop()) {
++				received = true;
+ 				// TODO: this could be done concurrently
+ 				// Darling D183 (lab 3 v81, review 4.35 F1): a message that makes callFromMessage throw (an unknown call
+ 				// number, a malformed push_reply, a PID mismatch, an allocation failure) is the sending client's problem.
+@@ -970,11 +977,14 @@ void DarlingServer::Server::start() {
+ 					continue;
+ 				}
+ 				if (call) {
+-					_workQueue.push(call->thread());
++					scheduleThread(call->thread());
+ 				}
+ 			}
+ 		}
+ 
++		/* not all at once: microthreads that keep waking each other up must not keep the messages, timers and deaths out */
++		runReady(64);
++
+ 		/* lab 2 C33: the wakeup eventfd is reset and re-armed only when its armed state has to change (it fired, so the
+ 		 * one-shot is spent, or _canWrite changed). Before, every loop pass read it and re-armed it: 2.6 of darlingserver's
+ 		 * 15.3 syscalls per RPC (MEASURED lab 2 tp-sn-j). An armed eventfd that has not fired holds 0, so skipping the read
+@@ -1100,7 +1110,21 @@ void DarlingServer::Server::start() {
+ 		}
+ 
+ 		struct epoll_event events[16];
+-		int ret = epoll_wait(_epollFD, events, 16, sendRetryMs >= 0 ? sendRetryMs : 1000);
++		int waitMs = sendRetryMs >= 0 ? sendRetryMs : 1000;
++		if (!_workQueue) {
++			std::unique_lock lock(_readyLock);
++			if (!_ready.empty()) {
++				waitMs = 0;
++			}
++		}
++		int ret = 0;
++		if (waitMs > 0 && received && _lookWorth()) {
++			ret = _look(events, 16);
++		}
++		if (ret == 0) {
++			ret = epoll_wait(_epollFD, events, 16, waitMs);
++		}
++		received = false;
+ 
+ 		if (sendRetryMs >= 0) {
+ 			_canWrite = true;
+@@ -1284,10 +1308,69 @@ void DarlingServer::Server::_worker(std::shared_ptr<Thread> thread) {
+ 	}
+ };
+ 
++/* A process that has its answer often asks the next thing at once, in less time than this thread needs to go to sleep and to wake up again.
++ * So after a message the server looks for the next one for lookNs before it sleeps, and nobody has to wake it. It stops doing so where that
++ * wins nothing (calls that come alone, as at rest; no free processor) and tries again at each 16th. */
++static constexpr uint64_t lookNs = 20000;
++
++bool DarlingServer::Server::_lookWorth() {
++	static const bool on = [] { const char* e = getenv("DARLINGSERVER_LOOK"); return !(e && e[0] == '0'); }();
++	return on && (_lookScore > -4 || (++_lookCalls & 15) == 0);
++};
++
++int DarlingServer::Server::_look(struct epoll_event* events, int room) {
++	struct timespec begin, now;
++	int ret;
++	clock_gettime(CLOCK_MONOTONIC, &begin);
++	do {
++		ret = epoll_wait(_epollFD, events, room, 0);
++		clock_gettime(CLOCK_MONOTONIC, &now);
++	} while (ret == 0 && (now.tv_sec - begin.tv_sec) * 1000000000ull + now.tv_nsec - begin.tv_nsec < lookNs);
++	_lookScore = ret != 0 ? std::min(_lookScore + 1, 0) : std::max(_lookScore - 1, -8);
++	return ret;
++};
++
+ void DarlingServer::Server::scheduleThread(std::shared_ptr<Thread> thread) {
+-	_workQueue.push(thread);
++	if (_workQueue) {
++		_workQueue->push(std::move(thread));
++		return;
++	}
++	{
++		std::unique_lock lock(_readyLock);
++		_ready.push_back(std::move(thread));
++	}
++	if (std::this_thread::get_id() != _runner) {
++		eventfd_write(_wakeupFD, 1);   // nobody does this today: the server has no other thread that schedules
++	}
+ };
+ 
++bool DarlingServer::Server::runReady(size_t most) {
++	if (_workQueue || std::this_thread::get_id() != _runner || Thread::currentThread()) {
++		return false;
++	}
++	size_t ran = 0;
++	while (ran < most) {
++		std::shared_ptr<Thread> thread;
++		{
++			std::unique_lock lock(_readyLock);
++			if (_ready.empty()) {
++				break;
++			}
++			thread = std::move(_ready.front());
++			_ready.pop_front();
++		}
++		_worker(std::move(thread));
++		++ran;
++	}
++	return ran > 0;
++};
++
++/* A duct-taped lock that code outside of a microthread finds taken (locks.c) is held by a microthread that sleeps: it can only give it up
++ * when it runs, and this thread is the one that runs it. */
++extern "C" bool dserver_run_while_waiting(void) {
++	return DarlingServer::Server::sharedInstance().runReady(1);
++}
++
+ void DarlingServer::Server::addMonitor(std::shared_ptr<Monitor> monitor) {
+ 	bool valid = true;
+ 
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index d74ec71..8e6f700 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1464,6 +1464,14 @@ void DarlingServer::Thread::kernelSync(std::function<void()> fn) {
+ 		}
+ 	});
+ 
++	// the thread that runs the microthreads runs them here until `fn` is through; any other one waits for it
++	auto through = [&]() {
++		std::unique_lock lock(mutex);
++		return done;
++	};
++	while (!through() && Server::sharedInstance().runReady(1)) {
++	}
++
+ 	{
+ 		std::unique_lock lock(mutex);
+ 		condvar.wait(lock, [&]() {

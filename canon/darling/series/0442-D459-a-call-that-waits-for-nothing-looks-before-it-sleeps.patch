@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(rpc): a call that waits for nothing looks for its answer
+ before it sleeps (D459)
+
+What: a client's call that waits for nothing (one without ALLOW_INTERRUPTIONS) looks for its answer for up to 40 us before it sleeps, when the
+process has had another answer in the last 300 us.
+
+Why: such an answer is there after 10 to 30 us. To sleep, to be woken and to start the processor again takes about as long as that, on both sides:
+the server must wake the client too.
+
+How it stays right: it is the same recvmsg on the same socket, once with MSG_DONTWAIT; what is received and in which order stays the same, a call that the
+server makes back in between is run as before. A call that comes alone, as at rest, sleeps at once. Where the answers do not come in time (no processor is
+free for the server), four in a row end the looking and each 16th call tries again, for 120 us: long enough for a server that had to be woken. With 40 us
+there both sides could keep each other asleep for good.
+
+Evidence: canon/darling/tests/run_rpc_look_test.sh cuts the tree's own function out of the header and counts its system calls: alone, one after another, with
+a call back in between, each with a descriptor in the answer; and it asks with a clock of its own when the function looks and when it sleeps: late answers, quick ones again, both sides asleep.
+
+Origin: written for this tree.
+---
+ src/external/darlingserver/scripts/generate-rpc-wrappers.py                 | 12 ++++++-
+ .../emulation/include/linux_premigration/resources/dserver-rpc-defs.h       | 70 +++++++++++++++++++++++++++++++++++--
+ .../emulation/src/linux_premigration/resources/dserver-rpc-defs.c           |  2 ++
+ 3 files changed, 81 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index ce73801..f187ac8 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -1044,6 +1044,15 @@ DSERVER_RPC_HOOKS_ATTRIBUTE long int dserver_rpc_hooks_send_message(int socket,
+ DSERVER_RPC_HOOKS_ATTRIBUTE long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message);
+ #endif
+ 
++/* the answer of a call without ALLOW_INTERRUPTIONS, which waits for nothing: a client may look for it before it sleeps. Of the others
++ * the client can say it by what is asked (the call's header) */
++#ifndef dserver_rpc_hooks_receive_message_soon
++#define dserver_rpc_hooks_receive_message_soon dserver_rpc_hooks_receive_message
++#endif
++#ifndef dserver_rpc_hooks_receive_message_of
++#define dserver_rpc_hooks_receive_message_of(socket, out_message, call) dserver_rpc_hooks_receive_message(socket, out_message)
++#endif
++
+ #ifndef dserver_rpc_hooks_get_bad_message_status
+ DSERVER_RPC_HOOKS_ATTRIBUTE int dserver_rpc_hooks_get_bad_message_status(void);
+ #endif
+@@ -1633,7 +1642,8 @@ for call in calls:
+ 	# D293: a pushed unknown reply's recvmsg shrinks msg_controllen to what that message carried; restore the capacity before
+ 	# receiving again, or the next reply's passed descriptors are cut off
+ 	library_source.write("\treplymsg.msg_controllen = sizeof(controlbuf);\n")
+-	library_source.write("\tlong_status = dserver_rpc_hooks_receive_message(server_socket, &replymsg);\n\n")
++	# a call that waits for nothing may look for its answer before it sleeps
++	library_source.write("\tlong_status = dserver_rpc_hooks_receive_message_" + ("soon(server_socket, &replymsg" if (flags & ALLOW_INTERRUPTIONS) == 0 else "of(server_socket, &replymsg, &call.header") + ");\n\n")
+ 
+ 	library_source.write("\tif (long_status == dserver_rpc_hooks_get_interrupt_status()) {\n")
+ 	library_source.write("\t\tgoto retry_receive;\n")
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index 7550c62..ff1ca47 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -320,7 +320,56 @@ static inline void lab3_set_marker(dserver_rpc_hooks_msghdr_t* msg, unsigned int
+ 	__atomic_store_n((unsigned int*)msg->msg_iov->iov_base, value, __ATOMIC_RELEASE);
+ };
+ 
+-static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
++/*
++ * The answer of a call that waits for nothing is there after 10 to 40 us, about as long as Linux needs to put this thread to sleep, to
++ * wake it up and to start the processor again that slept meanwhile. So such a call (one without ALLOW_INTERRUPTIONS) looks for its answer
++ * a few times before it sleeps, and the server then has nobody to wake up. It looks only
++ *   - when the process has had an answer in the last RPC_LOOK_BURST us: a call that comes alone, as at rest, sleeps at once;
++ *   - for RPC_LOOK us at most, then it sleeps as before;
++ *   - while that is worth it: where the answers do not come in that time (no processor is free for the server), it stops looking after a
++ *     few calls and tries again at each 16th, for RPC_LOOK_AGAIN us: when both sides sleep, the first answer is late only because the
++ *     server had to be woken, and after one that is found both are awake.
++ * What is received, and in which order, stays the same: it is the same recvmsg on the same socket, once with MSG_DONTWAIT.
++ */
++#define RPC_LOOK 40
++#define RPC_LOOK_AGAIN 120
++#define RPC_LOOK_OFF (-4)
++#define RPC_LOOK_BURST 300
++struct rpc_look { uint64_t last; int score; unsigned int calls; }; /* a hint for all threads of the process, written without a lock */
++extern struct rpc_look __rpc_look;   /* dserver-rpc-defs.c */
++
++#ifdef __aarch64__
++static inline uint64_t rpc_look_ticks(void) { uint64_t t; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t)); return t; }
++static inline uint64_t rpc_look_ticks_of(unsigned int us) { uint64_t f; __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f)); return f * us / 1000000; }
++
++static inline bool rpc_look_worth(void) {
++	return rpc_look_ticks() - __atomic_load_n(&__rpc_look.last, __ATOMIC_RELAXED) < rpc_look_ticks_of(RPC_LOOK_BURST) &&
++	    (__atomic_load_n(&__rpc_look.score, __ATOMIC_RELAXED) > RPC_LOOK_OFF || (__atomic_add_fetch(&__rpc_look.calls, 1, __ATOMIC_RELAXED) & 15) == 0);
++}
++
++/* -EAGAIN: no answer yet */
++static long int rpc_look(int socket, dserver_rpc_hooks_msghdr_t* message) {
++	const int score = __atomic_load_n(&__rpc_look.score, __ATOMIC_RELAXED);
++	const uint64_t begin = rpc_look_ticks(), whole = rpc_look_ticks_of(score > RPC_LOOK_OFF ? RPC_LOOK : RPC_LOOK_AGAIN), pause = rpc_look_ticks_of(1);
++	uint64_t now = begin;
++	long int ret;
++	do {
++		for (uint64_t next = now + pause; rpc_look_ticks() < next;)
++			__asm__ volatile("isb");
++		ret = LINUX_SYSCALL(__NR_recvmsg, socket, message, 0x40 /* LINUX_MSG_DONTWAIT */);
++		now = rpc_look_ticks();
++	} while (ret == -LINUX_EAGAIN && now - begin < whole);
++	if (ret == -LINUX_EAGAIN ? score > RPC_LOOK_OFF : score < 0)
++		__atomic_store_n(&__rpc_look.score, ret == -LINUX_EAGAIN ? score - 1 : score + 1, __ATOMIC_RELAXED);
++	return ret;
++}
++#else
++static inline uint64_t rpc_look_ticks(void) { return 0; }
++static inline bool rpc_look_worth(void) { return false; }
++static long int rpc_look(int socket, dserver_rpc_hooks_msghdr_t* message) { return -LINUX_EAGAIN; }
++#endif
++
++static long int rpc_receive(int socket, dserver_rpc_hooks_msghdr_t* out_message, bool soon) {
+ 	long int ret = 0;
+ 	// recvmsg writes back the control length it used; an S2C call without a descriptor leaves it 0,
+ 	// and a later S2C call's descriptor would then be discarded. Each receive gets the full buffer.
+@@ -352,7 +401,11 @@ retry:
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+ #else
+-	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
++	ret = soon && rpc_look_worth() ? rpc_look(socket, out_message) : -LINUX_EAGAIN;
++	if (ret == -LINUX_EAGAIN)
++		ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
++	if (soon)
++		__atomic_store_n(&__rpc_look.last, rpc_look_ticks(), __ATOMIC_RELAXED);
+ #endif
+ 	if (ret < 0) {
+ 		if (slot)
+@@ -389,6 +442,19 @@ retry:
+ 	return ret;
+ };
+ 
++/* a Mach message that is only sent, and one that is only taken when it is there already, wait for nothing either (a macro: the generated
++ * calls, which use it, have the types; this header comes before them) */
++#define rpc_waits_for_nothing(call) ({ \
++		const dserver_call_mach_msg_overwrite_t* _m = &((const dserver_rpc_call_mach_msg_overwrite_t*)(call))->body; \
++		(call)->number == dserver_callnum_mach_msg_overwrite && \
++		    ((_m->option & 2 /* MACH_RCV_MSG */) == 0 ? (_m->option & 0x10 /* MACH_SEND_TIMEOUT */) == 0 || _m->timeout == 0 : \
++		        (_m->option & 0x100 /* MACH_RCV_TIMEOUT */) != 0 && _m->timeout == 0); \
++	})
++
++#define dserver_rpc_hooks_receive_message(socket, message) rpc_receive(socket, message, false)
++#define dserver_rpc_hooks_receive_message_of(socket, message, call) rpc_receive(socket, message, rpc_waits_for_nothing(call))
++#define dserver_rpc_hooks_receive_message_soon(socket, message) rpc_receive(socket, message, true)
++
+ #define dserver_rpc_hooks_get_bad_message_status() (-LINUX_EBADMSG)
+ 
+ #define dserver_rpc_hooks_get_communication_error_status() (-LINUX_ECOMM)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+index 983baa3..1e22545 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+@@ -12,6 +12,8 @@
+ /* lab 3 0228: per-RPC-socket receive slots for the S2C rescue (dserver-rpc-defs.h) */
+ struct lab3_rx_slot __lab3_rx_table[LAB3_RX_SLOTS];
+ 
++struct rpc_look __rpc_look; /* dserver-rpc-defs.h */
++
+ /* Frostline D316: clear this socket's slot without claiming a new one (slots keep their key once claimed) */
+ void __lab3_rx_forget(int socket) {
+ 	int key = socket + 1;

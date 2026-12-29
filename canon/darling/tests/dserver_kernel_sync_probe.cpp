@@ -16,6 +16,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -25,6 +26,8 @@ std::atomic<const void*> destroyedCondvar{nullptr};
 std::atomic<bool> notifiedDestroyed{false};
 std::thread::id caller;
 std::thread worker;
+bool oneThread = false;                         // the caller is the thread that runs the jobs (Server::runReady)
+std::function<void()> ready;
 }
 
 // the types kernelSync names as std::, compiled from the tree's body with `#define std Types`
@@ -77,10 +80,25 @@ public:
 }
 
 namespace DarlingServer {
+// the server's: runs what is ready when the calling thread is the one that does so, and says whether there was anything
+struct Server {
+    static Server& sharedInstance() { static Server server; return server; }
+    bool runReady(size_t)
+    {
+        if (!Model::ready) return false;
+        auto fn = ::std::exchange(Model::ready, nullptr);
+        try { fn(); } catch (...) {}
+        return true;
+    }
+};
 struct Thread {
     // a runner that drops a throw (upstream #192), so a throw kernelSync loses shows as a caller still waiting at the alarm
     static void kernelAsync(::std::function<void()> fn)
     {
+        if (Model::oneThread) {
+            Model::ready = ::std::move(fn);
+            return;
+        }
         Model::worker = ::std::thread([fn = ::std::move(fn)] {
             try { fn(); } catch (...) {}
         });
@@ -129,6 +147,12 @@ static int notify_before_return()
     return Model::notifiedDestroyed ? 1 : 0;
 }
 
+static int one_thread()   // nobody else runs the job: a caller that only waits waits for ever
+{
+    Model::oneThread = true;
+    return returns_value() || throw_reaches_caller();
+}
+
 static int run(const char* name, int (*fn)())
 {
     std::fflush(stdout);
@@ -154,5 +178,6 @@ int main()
     fail |= run("kernel-sync-returns-the-callbacks-work", returns_value);
     fail |= run("kernel-sync-throw-reaches-the-caller", throw_reaches_caller);
     fail |= run("kernel-sync-notifies-before-the-caller-can-return", notify_before_return);
+    fail |= run("kernel-sync-runs-the-job-when-its-caller-is-the-runner", one_thread);
     return fail;
 }

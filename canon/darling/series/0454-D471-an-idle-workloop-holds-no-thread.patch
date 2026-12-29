@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(emulation): an idle workloop holds no thread (D471)
+
+What: a workloop that is idle holds no thread. A thread that has waited ten seconds for nothing leaves its kqueue in one epoll set of the process and
+ends; one thread of the process waits for the whole set, and a report brings a thread back, which does what it always did.
+
+Why: each Darwin workloop with a note in the backend kept a thread of its own, asleep for as long as the note lived. On XNU it holds none. MEASURED on a
+phone at rest: 172 of its 345 threads, each with a stack, a kernel stack, a Mach port and a thread in the server.
+
+How it stays right: no event is lost, because a descriptor that is added to an epoll set, or armed again, reports what is ready already; one event starts
+one thread, because the descriptor is armed for one report and only a thread that goes arms it again. A thread that came back for nothing waits longer
+the next time, up to 160 seconds. A caller that waits for the workloop's gate keeps the thread. Without a descriptor for the set every thread stays.
+
+Switch: FROSTLINE_WL_PUMP_REST=0 keeps every thread.
+
+Evidence: canon/darling/tests/run_workloop_rest_test.sh with the tree's own functions: a hundred events about the moment in which a thread goes, none
+lost, none twice.
+
+Origin: written for this tree.
+---
+ .../libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c | 104 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 99 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index a3ca701..789bf3b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -23,6 +23,7 @@
+ #include <darlingserver/rpc.h>
+ #include <darling/emulation/common/guarded/table.h> /* lab 2 C25 */
+ #include <darling/emulation/conversion/fcntl/open.h> /* lab 2 C25: LINUX_O_NONBLOCK, LINUX_O_CLOEXEC */
++#include <darling/emulation/linux_premigration/ext/sys/epoll.h> /* D471 */
+ /* A worker or dispatcher thread that cannot be created right now (EAGAIN: the
+  * task limit of the app's unit, or address space) is not a reason to abort:
+  * XNU leaves the thread request pending until a thread can run it. The caller
+@@ -308,6 +309,8 @@ struct wl_record {
+     int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
+     int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
+     int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
++    int native_watched;              /* D471: its kqueue is in wl_watch_fd; under wl_lock */
++    int native_rest_s;               /* D471: how long its pump waits for nothing before it goes; the pump's own */
+     int slot;                        /* D240: this record's index; kept across releases */
+     int hnext;                       /* D240: next record in its hash chain, index + 1 (0: end); under wl_lock */
+ };
+@@ -709,12 +712,34 @@ static int wl_native_idle_locked(struct wl_record *w) {
+     return 1;
+ }
+ static void wl_native_kick(struct wl_record *w);
++/* D471: an idle Darwin workloop holds no thread, and here each one with a native note kept its pump, asleep in the backend's wait
++ * for as long as the note lived: MEASURED on a phone at rest, 172 of its 345 threads, each with a stack, a kernel stack, a Mach
++ * thread port and a thread in the server, about 60 KB. A pump that has waited WL_PUMP_REST_S for nothing goes, and leaves the
++ * backend's epoll descriptor in one epoll set of the process (wl_watch_fd), where one thread waits for all of them (wl_watch).
++ * When the backend has something, or may have, the manager starts a pump as it does for a new backend, and that pump does what it
++ * always did. native_started is WL_PUMP_AWAY meanwhile; it changes under wl_lock only, and so does what is in the set.
++ *   No event is lost: adding a descriptor to an epoll set, and arming it again, reports what is ready already.
++ *   One event starts one pump: the descriptor is armed for one report (EPOLLONESHOT), and only a pump that goes arms it again.
++ *   Without a set (no descriptor to be had) a pump waits as before.
++ * FROSTLINE_WL_PUMP_REST=0 keeps every pump. */
++#define WL_PUMP_AWAY 3
++#define WL_PUMP_REST_S 10
++#define WL_PUMP_REST_MAX_S 160
++static int wl_watch_fd=-1,wl_watch_off=-1;
++static uint64_t wl_pumps_away,wl_pumps_back;
++/* Call under wl_lock: a pump for a record that has none, 0 when it has one. */
++static int wl_pump_back(struct wl_record *w) {
++    if(w->native_started!=WL_PUMP_AWAY)return 0;
++    w->native_started=2;wl_pumps_back++;
++    sem_up(&wl_ready);
++    return 1;
++}
+ static void wl_release_if_unused(struct wl_record *w) {
+     if(w->native_created) {
+         /* The pump owns the native backend; it retires the record when it next wakes, after re-checking. */
+-        if(w->native_started==1 && wl_native_idle_locked(w) && !w->native_retire) {
++        if((w->native_started==1 || w->native_started==WL_PUMP_AWAY) && wl_native_idle_locked(w) && !w->native_retire) {
+             __atomic_store_n(&w->native_retire,1,__ATOMIC_RELEASE);wl_native_retire_marks++;
+-            wl_native_kick(w); /* D299: its wait may have no timeout */
++            if(!wl_pump_back(w))wl_native_kick(w); /* D299: its wait may have no timeout */
+         }
+         return;
+     }
+@@ -1043,6 +1068,54 @@ static void wl_gate_handoff(struct wl_record *w) {
+         __linux_syscall(__NR_nanosleep,(long)&pause,0,0,0,0,0);
+     }
+ }
++/* D471: the pump of W has waited for nothing. 0: it stays; 1: W has no pump now and the caller ends; 2: the same, and the caller is
++ * the one that waits for the whole set from here on. A caller of kevent_id that has counted itself on the gate has kicked the
++ * backend for this pump, so it stays. */
++static int wl_pump_away(struct wl_record *w) {
++    int away=0;
++    os_unfair_lock_lock(&wl_lock);
++    if(wl_watch_off<0) {const char *v=getenv("FROSTLINE_WL_PUMP_REST");wl_watch_off=v && v[0]=='0';}
++    if(!wl_watch_off && w->native_created && w->native_started==1 && !w->native_retire &&
++        !__atomic_load_n(&w->gate_waiters,__ATOMIC_ACQUIRE) && wl_native_live_locked(w)) {
++        int first=wl_watch_fd<0;
++        if(first) {
++            long fd=__linux_syscall(__NR_epoll_create1,LINUX_O_CLOEXEC,0,0,0,0,0);
++            if(fd>=0) {guard_table_add((int)fd,guard_flag_prevent_close|guard_flag_close_on_fork,NULL);wl_watch_fd=(int)fd;}
++        }
++        struct epoll_event e={.events=EPOLLIN|EPOLLONESHOT,.data={.u64=(uint64_t)(uint32_t)w->slot<<32|(uint32_t)w->native_kq}};
++        if(wl_watch_fd>=0 && !__linux_syscall(__NR_epoll_ctl,wl_watch_fd,w->native_watched?EPOLL_CTL_MOD:EPOLL_CTL_ADD,w->native_kq,(long)&e,0,0)) {
++            w->native_watched=1;w->native_started=WL_PUMP_AWAY;wl_pumps_away++;
++            away=first?2:1;
++        } else {
++            wl_watch_off=1;
++            if(first && wl_watch_fd>=0) {   /* nobody waits for the set: it must not look as if somebody did */
++                guard_table_remove(wl_watch_fd);__linux_syscall(__NR_close,wl_watch_fd,0,0,0,0,0);wl_watch_fd=-1;
++            }
++        }
++    }
++    os_unfair_lock_unlock(&wl_lock);
++    return away;
++}
++static long wl_ms(void) {
++    struct timespec t={0,0};
++    __linux_syscall(__NR_clock_gettime,1 /* CLOCK_MONOTONIC */,(long)&t,0,0,0,0);
++    return t.tv_sec*1000L+t.tv_nsec/1000000L;
++}
++static void *wl_watch(void) {
++    for(;;) {
++        struct epoll_event ready[16];
++        long n=__linux_syscall(__NR_epoll_pwait,wl_watch_fd,(long)ready,16,-1,0,8);
++        if(n==-4)continue;   /* EINTR */
++        if(n<0) {__simple_printf("workloop watch failed: %ld\n",n);__simple_abort();}
++        os_unfair_lock_lock(&wl_lock);
++        for(long i=0;i<n;i++) {
++            struct wl_record *w=WLR((int)(ready[i].data.u64>>32));
++            /* a report can be older than the record's next life: a pump too many looks, finds nothing and goes */
++            if(w->native_created && w->native_kq==(int)(uint32_t)ready[i].data.u64)wl_pump_back(w);
++        }
++        os_unfair_lock_unlock(&wl_lock);
++    }
++}
+ static void *wl_native_pump(void *context) {
+     struct wl_record *w=context;
+     struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
+@@ -1052,7 +1125,17 @@ static void *wl_native_pump(void *context) {
+     struct timespec long_tick={1,0}; /* lab 2 C25: with a kick pipe */
+     unsigned idle_checks=0;
+     int timed_out=0; /* lab 2 C25: the last backend wait ran its whole (long) tick */
++    int idle_live=0,delivered=0; /* D471: the last wait was one with a live note and ran out; this pump has delivered something */
++    if(!w->native_rest_s)w->native_rest_s=WL_PUMP_REST_S;
+     for(;;) {
++        if(idle_live) {
++            /* one that came back for nothing waits longer the next time: it may be a readiness that is never taken */
++            int rest=delivered?WL_PUMP_REST_S:w->native_rest_s*2;
++            w->native_rest_s=rest>WL_PUMP_REST_MAX_S?WL_PUMP_REST_MAX_S:rest;
++            int away=wl_pump_away(w);   /* W is another pump's from here on when it is not 0 */
++            if(away==2)return wl_watch();
++            if(away)return NULL;
++        }
+         /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
+          * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
+          * native removal acknowledged after ENOENT). A pump with no live native note re-checks its record about once
+@@ -1077,6 +1160,8 @@ static void *wl_native_pump(void *context) {
+                 int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note **notes=w->native_dir;
+                 int kick_r=w->native_kick_r,kick_w=w->native_kick_w; /* lab 2 C25 */
+                 w->native_kick_r=0;w->native_kick_w=0;w->native_kick_pid=0;
++                if(w->native_watched)__linux_syscall(__NR_epoll_ctl,wl_watch_fd,EPOLL_CTL_DEL,kq,0,0,0);
++                w->native_watched=0;w->native_rest_s=0;
+                 w->native_retire=0;w->native_created=0;w->native_started=0;w->native_kq=0;
+                 w->native_data=NULL;w->native_dir=NULL;w->native_cap=0;
+                 w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
+@@ -1118,16 +1203,22 @@ static void *wl_native_pump(void *context) {
+          * the gate is held here. Without a live note the one-second wait and its idle re-check stay.
+          * Gate then wl_lock is the order of the gated change path and of the retire above; the one gate taken under wl_lock
+          * (measured_kevent_id) is of a backend that call just made, which has no pump yet. */
++        struct timespec rest={w->native_rest_s,0};
++        int live=0;
+         if(has_kick) {
+             os_unfair_lock_lock(&wl_lock);
+-            if(wl_native_live_locked(w))wait=NULL;
++            live=wl_native_live_locked(w);
++            if(live)wait=__atomic_load_n(&wl_watch_off,__ATOMIC_RELAXED)>0?NULL:&rest;   /* D471: it goes when that runs out */
+             os_unfair_lock_unlock(&wl_lock);
+         }
++        long began=wl_ms();
+         long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,wait);
+         size_t left=darling_kqueue_data_end();
+         long got=n;
+         if(n>0 && n<=DARLING_WQ_KEVENT_MAX)n=wl_native_kick_filter(w,raw,n); /* lab 2 C25 */
+         timed_out=has_kick && got==0;
++        /* kevent64 can come back with nothing before its time: that is not rest, and a pump that went then would be back at once */
++        idle_live=live && got==0 && wl_ms()-began>=rest.tv_sec*1000L-20;
+         /* Native-note updates also take this gate. Capture the actual event
+          * binding and its registration generation before a concurrent rearm
+          * can replace it. wl_lock is not needed for it: changes to the notes hold this gate. */
+@@ -1144,6 +1235,7 @@ static void *wl_native_pump(void *context) {
+             continue;
+         }
+         if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
++        delivered=1;
+         wl_deliver(w,events,generations,(int)n,0);
+     }
+ }
+@@ -1177,6 +1269,7 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
+  * it. The child has none of the kqueues the notes are about. */
+ __attribute__((visibility("hidden"))) void darling_workloop_atfork_child(void) {
+     wl_lock=OS_UNFAIR_LOCK_INIT;
++    wl_watch_fd=-1;   /* D471: the guard table has closed it */
+     __atomic_store_n(&wl_fd_notes_seen,0,__ATOMIC_RELEASE);
+ }
+ /* D469: the numbers that a workloop has a note for, or had one until its next close(). Nearly every close() is of one that has none: it
+@@ -1796,7 +1889,8 @@ retry_locked:
+          * remains allocated while wl_lock is dropped. Never make an
+          * unrelated workloop wait behind this per-record gate. */
+         __atomic_add_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);   /* L4-0079: the pump hands the gate over */
+-        wl_native_kick(w);   /* lab 2 C25: counted first, then the kick (under wl_lock), so the pump cannot miss it */
++        if(w->native_started!=WL_PUMP_AWAY)   /* D471: nobody holds the gate then, and a kick would bring a pump for nothing */
++            wl_native_kick(w);   /* lab 2 C25: counted first, then the kick (under wl_lock), so the pump cannot miss it */
+         os_unfair_lock_unlock(&wl_lock);
+         os_unfair_lock_lock(&w->native_gate);
+         __atomic_sub_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);
+@@ -1854,7 +1948,7 @@ retry_locked:
+             count+=(int)n;
+         }
+         if(!w->native_started) {
+-            /* 0 = unrequested, 2 = pending, 1 = claimed by the manager.
++            /* 0 = unrequested, 2 = pending, 1 = claimed by the manager, WL_PUMP_AWAY = idle, the set watches it.
+              * Thread pressure is scheduling, not a kevent registration error.
+              * The existing manager retries EAGAIN outside every event lock. */
+             w->native_started=2;
