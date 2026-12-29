@@ -194,6 +194,12 @@ class SomebodyElsesMetro(Stage):
             self.assertIn("this project's Metro on port %d has ended" % packager.port, self.save(loop, 'ios/a.swift'))
         self.assertEqual((loop.port, loop.refresh.port, self.metros), (8083, 8083, []), 'the person has started it again elsewhere')
 
+    def test_a_named_metro_that_does_not_run_is_told_before_the_build(self):
+        port = metro.free_port()
+        with self.assertRaisesRegex(flb.Fail, 'Metro does not answer on 127.0.0.1:%d' % port):
+            self.loop(port)
+        self.assertEqual(self.builds, [])
+
     def test_a_port_that_is_another_projects(self):
         packager = Packager(self.root / 'other')
         self.addCleanup(packager.s.close)

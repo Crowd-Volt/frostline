@@ -350,6 +350,11 @@ class JavaScript(Loop):
         return {one for one in packages if '/node_modules/' not in one}, self.places
 
     # ---------------------------------------------------- Metro
+    def first(self, began):
+        if self.port:                                           # the person's own: whether it answers is asked before a build of minutes, as `flb run` does
+            flb.metro(self.port)
+        super().first(began)
+
     def ready(self, app):
         """Before an app starts: the project's Metro runs, flb's own when nobody has started one, and somebody listens to it."""
         folders = self.folders()
