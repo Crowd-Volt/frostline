@@ -89,6 +89,18 @@ if OUT.name == 'run' and os.environ.get('FROSTLINE_DEVICE') != 'bgcache':
 if RESUME is not None:   # r4: a SIGTERM held across the exec back is delivered now, to the handler above
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
 
+
+def supervisor_gone() -> bool:
+    """the process that started this run was killed (FROSTLINE_SUPERVISOR: its pid and pidfs inode; an exec keeps both). It ends its
+    run itself and waits for that, so it is gone only when nothing did. A run nobody supervises, and a kernel that cannot tell two
+    processes of one number apart (inode 0), are never judged."""
+    pid, _, ino = os.environ.get('FROSTLINE_SUPERVISOR', '').partition(' ')
+    if not (pid.isdigit() and ino.isdigit() and int(ino)):
+        return False
+    import frostline_sessions as SESSIONS
+    return not SESSIONS.runs(int(pid), int(ino))
+
+
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
 # canon4.2 H04: copy of lab 2's waitfix3 monitor.py (shared, unchanged) for the canon4.2 screen:
@@ -670,6 +682,9 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
                     emit(event='first-ui-frame', sha256=digest, since_eval=round(time.time() - eval_at, 3))
     if ui_first and (OUT / 'release').exists():
         reason = 'explicit-keepalive-release'
+        break
+    if supervisor_gone():
+        reason = 'supervisor-gone'
         break
     if stderr is None:
         # lab 4 L4-0101: this launch's own native run first: RUN/launch.stdout (launch.py's output, RUN = OUT) names the

@@ -20,6 +20,17 @@ class SupervisorRecordsItself(unittest.TestCase):
             body.index("update(runsh_pid=proc.pid)"),
         )
 
+    def test_the_run_is_told_who_supervises_it(self) -> None:
+        """the run's monitor ends the run when this process is killed (monitor.supervisor_gone): told before the run starts"""
+        source = (TOOLS / "frostline_core.py").read_text()
+        body = source[
+            source.index("def cmd_supervise(") : source.index("def supervise_tail(")
+        ]
+        self.assertLess(
+            body.index("env['FROSTLINE_SUPERVISOR'] = '%d %d' % (os.getpid(), "),
+            body.index("FUN.in_helper_scope(unit, 'run', run_argv)"),
+        )
+
     def test_the_supervisor_tells_run_sh_the_processors(self) -> None:
         """what run.sh would start a Python for: the same words from the same function"""
         source = (TOOLS / "frostline_core.py").read_text()

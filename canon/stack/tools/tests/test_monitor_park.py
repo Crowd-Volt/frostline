@@ -326,6 +326,47 @@ class ParkedMonitor(unittest.TestCase):
                 finally:
                     L.close()
 
+    def test_a_killed_supervisor_ends_the_run(self) -> None:
+        """Nothing else would: its processes stayed until the next `up` or `down` of that name. The monitor's end is the run's
+        (run.sh saves the app's data, stops the launch unit and takes the mounts away), and it says why."""
+        import frostline_sessions as SS
+        for go in (worker_binary(), None):
+            with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td, \
+                    subprocess.Popen(['sleep', '60']) as supervisor:
+                L = Launch(Path(td), 60, go, {'FROSTLINE_SUPERVISOR': f'{supervisor.pid} {SS.pidfs_inode(supervisor.pid)}'})
+                try:
+                    self.assertTrue(L.first_ui())
+                    if go:
+                        self.assertTrue(wait_for(lambda pid=L.p.pid: comm(pid) == 'frostline-resid'))
+                    time.sleep(1.5)
+                    self.assertIsNone(L.p.poll(), 'a supervisor that lives ends nothing')
+                    supervisor.kill()   # not taken in yet: a process that has ended and whose parent has not asked is gone too
+                    self.assertEqual(L.p.wait(timeout=20), 0)
+                    self.assertEqual([r['reason'] for r in L.rows() if r['event'] == 'monitor-end'], ['supervisor-gone'], go)
+                finally:
+                    supervisor.kill()
+                    L.close()
+
+    def test_a_supervisor_is_judged_by_what_names_it(self) -> None:
+        """Another process that got its number is not it; a run nobody supervises and a kernel without pidfs inodes are not judged."""
+        import frostline_sessions as SS
+        me, mine = os.getpid(), SS.pidfs_inode(os.getpid())
+        if not mine:
+            self.skipTest('no pidfs inodes on this kernel')
+        for named, ends in ((f'{me} {mine + 1}', True), (f'{me} 0', False), ('', False), ('x', False)):
+            for go in (worker_binary(), None):
+                with self.subTest(named=named, go=bool(go)), tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+                    L = Launch(Path(td), 60, go, {'FROSTLINE_SUPERVISOR': named})
+                    try:
+                        if ends:
+                            self.assertEqual(L.p.wait(timeout=20), 0)
+                        else:
+                            self.assertTrue(L.first_ui())
+                            time.sleep(1.5)
+                            self.assertIsNone(L.p.poll())
+                    finally:
+                        L.close()
+
     def test_refused_record_and_panics_stay_in_python(self):
         for how in ('init', 'loop'):
             with tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:

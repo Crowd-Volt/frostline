@@ -5923,6 +5923,8 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     env['FROSTLINE_LAUNCH_UNIT'] = unit = FUN.new_name()
     update(unit=unit, supervisor_pid=os.getpid(), supervisor_ino=SS.pidfs_inode(os.getpid()), supervisor_t=time.time(),
            supervisor_cli=str(Path(CLI_FILE).resolve()), stop_dir=str(STATE))   # the supervisor records itself: an `up` client killed before its own write left a ready session no judge counted
+    # the run's monitor watches this process: when it is killed, the run ends as it does at its bound, and not only at the next `up` or `down`
+    env['FROSTLINE_SUPERVISOR'] = '%d %d' % (os.getpid(), SS.pidfs_inode(os.getpid()) or 0)
     proc = subprocess.Popen(FUN.in_helper_scope(unit, 'run', run_argv),
                             stdout=runlog, stderr=runlog, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
     update(runsh_pid=proc.pid)
