@@ -55,9 +55,13 @@ type testField struct { //nolint:govet // read order
 	later func(f *testField)
 	// noAnswer: that query (0 is the first) gets no answer in time, as from a busy app.
 	noAnswer func(query int) bool
-	hosted   bool
-	devices  int
-	stdin    string
+	// other, when set, is what a query reads: the focus has gone on to another field since the tree.
+	other  string
+	hosted bool
+	// page: the field is a web page's, and the observer's answer to an insert gives no text.
+	page    bool
+	devices int
+	stdin   string
 	// doubleStart: a plan of several characters that lands on an empty field has its first doubleStart typed twice, as UIKit
 	// did with keys that landed while Wikipedia took the first character of its search (lab 3, 12-08).
 	doubleStart int
@@ -350,6 +354,9 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 		}
 		reply["responder"] = f.class
 		reply["after"] = f.said()
+		if f.other != "" {
+			reply["after"] = f.other
+		}
 	case "caret":
 		if argument == "end" {
 			f.start, f.end = len(f.text), len(f.text)
@@ -371,6 +378,10 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 			f.put(put)
 		}
 		reply["after"] = f.said()
+		if f.page {
+			delete(reply, "before")
+			delete(reply, "after")
+		}
 		if f.later != nil {
 			f.later(f)
 		}

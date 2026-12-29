@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"frostline/domain/observe"
 )
 
 // keyboard is the field's software keyboard: what stands after the keys of the text, and after every later try with keys.
@@ -209,6 +211,58 @@ func TestALongTextIsReadWhole(t *testing.T) {
 	}
 }
 
+// A password longer than the tree's bullets is compared, not counted: the right number of them logs nobody in.
+func TestALongPasswordWithAWrongLetterIsTypedAgain(t *testing.T) {
+	f := field("")
+	f.secure = true
+	f.mangle = func(plan int, text []rune) []rune {
+		if plan == 0 {
+			text = slices.Clone(text)
+			text[5] = '#'
+		}
+		return text
+	}
+	password := "correct horse battery staple and some more"
+	got := typeBox(t, f).run("one", "type", password)
+	has(t, got, `"ok":true,"check":"ok after 1 retype"`)
+	holds(t, f, password, len(password))
+}
+
+// The words are named while they are few.
+func TestManyMissingWordsAreCounted(t *testing.T) {
+	f := field("")
+	f.takes = func([]rune) []rune { return []rune("We know") }
+	got := typeBox(t, f).run("one", "type", "we know what they will do about it", "--via", "text")
+	has(t, got, `"check":"mismatch: the field lacks 6 of the typed words, \"what\" first"`)
+}
+
+// The text goes out of the field before it is put in whole. Where the field then takes no insert, the call says so.
+func TestAnInsertThatIsRefusedAfterTheKeysFails(t *testing.T) {
+	f := field("")
+	f.mangle = keyboard("On my way!")
+	f.inserts = []string{"responder-not-key-input"}
+	got := typeBox(t, f).run("one", "type", "omw")
+	has(t, got, `"ok":false,"check":"mismatch: the keyboard changed the text, and the field did not take it whole: responder-not-key-input"`)
+}
+
+// A page's text is not in the observer's answer: it is looked for in the page's fields, and nowhere else.
+func TestAnInsertIntoAPageIsLookedForInThePage(t *testing.T) {
+	for _, c := range []struct { //nolint:govet // read order
+		name  string
+		takes func([]rune) []rune
+		want  string
+	}{
+		{"whole", nil, `"check":"ok","compare":"content"`},
+		{"none of it", func([]rune) []rune { return nil }, `"check":"unverified: no field in the tree shows the text (a web view or a field outside the tree)"`},
+	} {
+		f := field("")
+		f.hosted, f.page, f.takes = true, true, c.takes
+		f.extra = []observe.Node{{ID: 40, Class: "UITextField", Field: true, Value: "é1"}} // the app's own, beside the page
+		got := typeBox(t, f).run("one", "type", "é1", "--via", "text")
+		has(t, got, c.want)
+	}
+}
+
 // A secret beside another device goes one key at a time, each seen in the field.
 func TestALongSecretIsFollowedToItsEnd(t *testing.T) {
 	f := field("")
@@ -227,6 +281,21 @@ func TestALongTextOfAPageIsNotDeleted(t *testing.T) {
 	got := typeBox(t, f).run("one", "type", long)
 	has(t, got, `"ok":true,"check":"unverified: the field reads as typed, as far as its text can be read here"`)
 	holds(t, f, long, 0)
+
+	// what can be read of it lacks a key: that is a loss, however long the rest is
+	f = field("")
+	f.hosted = true
+	lost := false
+	f.mangle = func(_ int, text []rune) []rune {
+		if lost || len(text) < 100 {
+			return text
+		}
+		lost = true
+		return slices.Delete(slices.Clone(text), 50, 51)
+	}
+	got = typeBox(t, f).run("one", "type", long)
+	has(t, got, `"ok":true,"check":"unverified: the field reads as typed, as far as its text can be read here"`)
+	holds(t, f, long, len(long)-1)
 }
 
 // The app may be too busy to say the whole text, once before the keys or each time after them. Then only the start of it is known:
@@ -238,7 +307,10 @@ func TestALongTextThatCouldNotBeReadWholeIsNotDeleted(t *testing.T) {
 		noAnswer         func(int) bool
 		mangle           func(int, []rune) []rune
 		check            string
+		other            string
 	}{
+		{name: "the answer is another field's", text: long, other: "Kathmandu",
+			check: "unverified: the field reads as typed, as far as its text can be read here"},
 		{name: "no word before the keys, one key lost", held: long, text: "and home", noAnswer: func(n int) bool { return n == 1 },
 			mangle: func(_ int, text []rune) []rune { return text[:len(text)-1] },
 			check:  "unverified: the text that the field held before typing could not be read whole; nothing erased"},
@@ -249,7 +321,7 @@ func TestALongTextThatCouldNotBeReadWholeIsNotDeleted(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := field(c.held)
-			f.noAnswer, f.mangle = c.noAnswer, c.mangle
+			f.noAnswer, f.mangle, f.other = c.noAnswer, c.mangle, c.other
 			got := typeBox(t, f).run("one", "type", c.text, "--no-verify")
 			has(t, got, `"ok":true,"check":"`+c.check+`"`)
 			if f.backspaces != 0 || !strings.HasPrefix(string(f.text), c.held) {

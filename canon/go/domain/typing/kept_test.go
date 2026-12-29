@@ -75,3 +75,19 @@ func TestAWordTakenOutIsAlwaysMissed(t *testing.T) {
 		}
 	}
 }
+
+// The tree cuts a value at 240 characters, and one earlier where the cut would tear a picture.
+func TestAValueOfTheTreesLengthMayBeCut(t *testing.T) {
+	for _, c := range []struct {
+		text       string
+		whole, cut bool
+	}{
+		{strings.Repeat("a", 238), false, false}, {strings.Repeat("a", 239), false, true}, {strings.Repeat("a", 240), false, true},
+		{strings.Repeat("a", 240), true, false}, {strings.Repeat("a", 237) + "\U0001F680", false, true},
+		{strings.Repeat("•", 31), false, false}, {strings.Repeat("•", 32), false, true}, {strings.Repeat("•", 32), true, false},
+	} {
+		if got := (typing.Value{Text: c.text, Whole: c.whole}).Cut(); got != c.cut {
+			t.Errorf("%d characters, read whole %v: cut %v", len([]rune(c.text)), c.whole, got)
+		}
+	}
+}
