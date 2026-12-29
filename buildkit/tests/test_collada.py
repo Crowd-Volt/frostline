@@ -225,7 +225,7 @@ class Errors(unittest.TestCase):
             collada.read(doc(scene('<node id="a"><instance_geometry url="#nope"/></node>')))
 
     def test_not_collada(self):
-        d = tempfile.mkdtemp(); p = os.path.join(d, 'x.dae')
+        d = tempfile.mkdtemp(dir=FOLDER); p = os.path.join(d, 'x.dae')
         with open(p, 'w') as fh:
             fh.write('<?xml version="1.0"?><svg/>')
         with self.assertRaisesRegex(collada.ColladaError, 'not <COLLADA>'):
