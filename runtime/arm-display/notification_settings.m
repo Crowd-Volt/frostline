@@ -477,9 +477,11 @@ static NSString *ns_icon_path(NSString *bid) {
     double delay = MAX(0, fire.timeIntervalSinceNow);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), _q, ^{
         NSMutableArray *list = self->_pending[bid];
-        if (![list containsObject:req]) return;   /* removed or replaced meanwhile */
+        /* Removed or replaced meanwhile. By identity: an equal request added later has a timer of its own (an app adds its daily
+         * reminder at every start), and by value the older timers would deliver it too, a repeating one once per add. */
+        if ([list indexOfObjectIdenticalTo:req] == NSNotFound) return;
         BOOL repeats = trigger && [trigger respondsToSelector:@selector(repeats)] && ((BOOL (*)(id, SEL))objc_msgSend)(trigger, @selector(repeats));
-        if (!repeats) [list removeObject:req];
+        if (!repeats) [list removeObjectIdenticalTo:req];
         (void)[self deliver:req bundle:bid foreground:NULL];
         if (repeats) [self schedule:req bundle:bid];
     });
@@ -495,6 +497,9 @@ static NSString *ns_icon_path(NSString *bid) {
     id note = ((id (*)(id, SEL, id, id))objc_msgSend)((id)objc_getClass("UNNotification"), sel_registerName("notificationWithRequest:date:"), req, [NSDate date]);
     if (!note) { NSET_LOG("deliver-failed bundle=%s (UNNotification)\n", bid.UTF8String); return @"failed"; }
     NSMutableArray *d = _delivered[bid] ?: (_delivered[bid] = [NSMutableArray array]);
+    /* a notification takes the place of the delivered one with its identifier, as iOS documents it */
+    id ident = ns_send0(req, "identifier");
+    for (id n in [d copy]) if ([ns_send0(ns_send0(n, "request"), "identifier") isEqual:ident]) [d removeObjectIdenticalTo:n];
     [d addObject:note];
     id desc = ns_send1((id)objc_getClass("UNCNotificationSourceDescription"), "applicationSourceDescriptionWithBundleIdentifier:", bid);
     NSDictionary *banner = @{ @"app": ns_send0(desc, "displayName") ?: bid, @"bundle": bid,
