@@ -56,5 +56,14 @@ class LayerRendererDefault(unittest.TestCase):
         self.assertIn('std::string list = v ? v : "VectorKit,CoreRE,SceneKit,SpriteKit,Jet,QuartzCore";', src)
 
 
+class DeviceProtocols(unittest.TestCase):
+    def test_the_device_is_an_mtldevicespi_on_ios_27_alone(self):
+        src = (HERE.parents[3] / 'runtime/indium-metal/FLIndiumMetal.mm').read_text()
+        load = src.split('@implementation FLIDevice\n', 1)[1].split('+ (void)load {', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 0, 0}]) return;', load)   # RealityKit of 27 casts to it, 26 never asks
+        self.assertLess(load.index('return;'), load.index('class_addProtocol(self, own)'))
+        self.assertIn('objc_getProtocol("MTLDeviceSPI")', load)
+
+
 if __name__ == '__main__':
     unittest.main()

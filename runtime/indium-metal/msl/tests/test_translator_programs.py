@@ -8,10 +8,12 @@
 - written-textures: which textures a kernel writes, asked of the pipeline (0104);
 - texture-levels: a kernel writes, reads and measures a level that it chooses (0110);
 - buffer-textures: a texture over the memory of a buffer, every byte of the buffer compared (0111);
+- caller-memory: a buffer over the caller's own memory, written after the buffer was made (0123);
 - kernel-variants: a large kernel keeps only the variant its constants choose, and the values stay (0112, 0114);
 - buffer-arrays: a parameter that is an array of buffers (0113);
 - endless-loop: a loop that no path leaves (0115);
 - absent-texture-array: an array of textures that the constants leave out (0116);
+- absent-imageblock: tile memory that the constants leave out, in a fragment function, every pixel compared (0124);
 - threadgroup-places: vectors in threadgroup memory of scalars, and a choice of places in it (0117);
 - wait-until-executed: a wait for the GPU that a completed handler can make (0105); no shader of its own;
 - slow-function: a function that takes long to translate is named in the log (0106); no shader of its own.
@@ -58,8 +60,8 @@ class TranslatorPrograms(unittest.TestCase):
         return program
 
     def test_the_programs_of_the_translator(self) -> None:
-        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'texture-levels', 'buffer-textures', 'kernel-variants', 'buffer-arrays', 'endless-loop',
-                 'absent-texture-array', 'threadgroup-places', 'wait-until-executed', 'slow-function']
+        names = ['linked-functions', 'vft-values', 'pointer-phi-loop', 'census-gaps', 'written-textures', 'texture-levels', 'buffer-textures', 'caller-memory', 'kernel-variants', 'buffer-arrays',
+                 'endless-loop', 'absent-texture-array', 'absent-imageblock', 'threadgroup-places', 'wait-until-executed', 'slow-function']
         done = subprocess.run(['sh', self.tree / 'test/run-air-tests.sh', *names], env=dict(os.environ, INDIUM_BUILD=str(self.tools)),
                               capture_output=True, text=True, timeout=300)
         text = done.stdout + done.stderr

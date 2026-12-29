@@ -513,8 +513,10 @@ canon/docs/LAUNCHER.md
 canon/docs/agent/ADDING-A-VERB.md
 runtime/indium-metal/build.sh
 runtime/indium-metal/FLIndiumMetal.mm
+runtime/indium-metal/fl_alpha_format.h
 runtime/indium-metal/fl_cached_image.h
 runtime/indium-metal/fl_constant_list.h
+runtime/indium-metal/fl_core_image.h
 runtime/indium-metal/fl_elfcalls.c
 runtime/indium-metal/fl_dag.h
 runtime/indium-metal/fl_metal_entry.h
