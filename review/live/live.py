@@ -65,7 +65,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  no later one ("landed": false when it did not see it land: the live session then ends).
                                  502 when the core's release failed (its hold then lapses on its own; the live session ends)
   POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|touch|type|key|home|rotate, ...}; 202 at once, 429 when the device's
-                                 input queue is full or INPUT_QUEUE lines are still unanswered. touch has "way": [[ms, x, y], ...],
+                                 input queue is full or INPUT_QUEUE lines are still unanswered. tap may have "ms", how long a
+                                 finger was down for a long press (never under TAP_HOLD_MS). touch has "way": [[ms, x, y], ...],
                                  one finger from down to up; the streams hear it as a swipe. Typed text (one line of keys a
                                  US keyboard has) goes down the live session with the lease's hold id: the core sends it only
                                  while that hold is live (on a core whose live session takes touches only: `type --secret` on
@@ -143,7 +144,7 @@ import appfiles  # noqa: E402  (beside this file, here and on a lab)
 
 DIST = HERE.parent / 'canvas' / 'dist'   # the browser app (review/canvas): the kit ships it as stack/review/canvas/dist
 LEASE_S = 45          # a lease lapses this long after the browser's last call
-TAP_HOLD_MS = 16      # the browser's press already happened: the device's touch is one display frame long
+TAP_HOLD_MS = 40      # the press of `frostline tap`. One frame (16 ms) is too short: a switch lost about one tap in ten of them (MEASURED)
 IDLE_S = 15           # a device's live session ends this long after its last watcher and lease
 RETRY_S = (1, 1, 1, 2, 4, 8, 15, 30)   # the wait before the next live session, by how many in a row showed nothing: a device
                       # that relaunches is back within the first ones; one that stays away costs the core a call each half minute
@@ -1897,7 +1898,9 @@ class Hub:
                 raise ValueError('%s must be a number of points' % k)
             return round(float(v), 1)
         if kind == 'tap':
-            return 'touch', {'kind': 'tap', 'x': num('x'), 'y': num('y'), 'hold_ms': TAP_HOLD_MS}
+            ms = body.get('ms')          # a long press: as long as the finger was down
+            hold = min(ms, TOUCH_MS) if type(ms) is int and ms > TAP_HOLD_MS else TAP_HOLD_MS
+            return 'touch', {'kind': 'tap', 'x': num('x'), 'y': num('y'), 'hold_ms': hold}
         if kind == 'swipe':
             ms = body.get('ms') if isinstance(body.get('ms'), int) and 50 <= body['ms'] <= 3000 else 300
             return 'touch', {'kind': 'swipe', 'x1': num('x1'), 'y1': num('y1'), 'x2': num('x2'), 'y2': num('y2'), 'ms': ms}

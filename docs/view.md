@@ -65,7 +65,8 @@ does not.
 
 1. Click the screen of a device the agent is using. The page says **You're driving**. From then on the agent's calls on that
    device are held ("Held: a person has the controls") until you give it back.
-2. Click to tap, drag to swipe, and type to enter text. Keys such as Return and arrows go through as well.
+2. Click to tap, hold for a long press, drag to swipe, and type to enter text. The device gets a press once you let go. Keys
+   such as Return and arrows go through as well.
 3. To hand it back, write a **note for the agent** if you want (one line, at most 500 characters), then press
    **Give back** or ⌘↩. The agent's pending `ask` is answered with your note, as facts it can read, not as orders.
 

@@ -84,7 +84,8 @@ export type StreamRecord =
 export type Kind = 'frames' | 'calls' | 'scene'
 
 export type InputBody =
-  | { kind: 'tap'; x: number; y: number }
+  /** ms: how long the finger was down, for a long press */
+  | { kind: 'tap'; x: number; y: number; ms?: number }
   | { kind: 'swipe'; x1: number; y1: number; x2: number; y2: number; ms: number }
   /** one finger's own way, [ms, x, y] each, from down to up: for a device the page draws, whose list has gone that way already */
   | { kind: 'touch'; way: [number, number, number][] }
