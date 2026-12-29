@@ -43,7 +43,8 @@ names the service, the framework and the reason. A service that only an app's qu
 answer to the app comes from there (purchases, sign-in, translation, a subscribed calendar). The weather, the music catalogue
 and the check of an app's associated domains reach no server and answer with an error or with nothing. iOS's iCloud service (`cloudd`) does not start:
 it would ask Apple's servers although nobody is signed in. CloudKit answers with an error at once. Wallet's (`passd`) does not either, because an app that asks for its
-passes would stand still for more than a second while it starts: the answer comes at once, no passes, and none can be added. An app that asks for a service of its
+passes would stand still for more than a second while it starts: the answer comes at once, no passes, and none can be added. The service behind `BADownloadManager`
+(`backgroundassets.user`) gives no answer here, so it does not start and the app gets an error. An app that asks for a service of its
 own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), and the service 10 to 90 MB while it runs. Tests that run inside the app (`frostline test xctest` without an app under test) do not have them yet.
 
 ## Apps

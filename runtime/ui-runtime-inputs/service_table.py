@@ -69,6 +69,9 @@ NEVER = {
     # MEASURED on iOS 26.5: an app that asks for its passes on its main thread stood still for 1.2 to 1.5 s while this one started, each of 14 times.
     # Without it the answer is there after 12 to 36 ms and is the same but for one word: no passes, and none can be added
     'passd': 'there is no Wallet on this phone, and an app that asks for its passes would stand still while it starts',
+    # MEASURED on iOS 26.5: it starts, looks at the app and gives no answer in 90 s, six times of six, so an app that asks BADownloadManager for its
+    # downloads on its main thread stands still. Without it the app has an error after 0.1 to 0.5 s
+    'backgroundassets.user': "it fetches an app's own downloads for it, and gives the app no answer on this phone",
     'amsengagementd': "it fetches Apple's own offers for the App Store",
     'parsecd': "it fetches web suggestions from Apple's servers, and takes more than two processors while they do not answer",
     # the parts of a phone that SpringBoard lives with

@@ -129,7 +129,7 @@ class TheFile(unittest.TestCase):
         self.assertEqual({'ap.adprivacyd', 'ap.promotedcontentd', 'ap.PromotedContentJetService', 'webkit.adattributiond', 'rtcreportingd', 'geoanalyticsd', 'parsec-fbf', 'parsecd',
                           'securityuploadd', 'feedbackd', 'diagnosticextensionsd', 'iCloudDriveCore.telemetry-disk-checker', 'proactive.AppleIntelligenceReportingProcessingService',
                           'metricmeasurement.MetricMeasurementHelper', 'triald', 'trial.TrialArchivingService', 'SiriTTSService.TrialProxy', 'mlhostd', 'mlruntimed', 'amsengagementd',
-                          'apsd', 'cloudd', 'passd', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
+                          'apsd', 'cloudd', 'passd', 'backgroundassets.user', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
                           'MobileAsset.DownloadService.Builtin', 'assetsubscriptiond', 'cloudphotod', 'assetsd.nebulad', 'photoanalysisd', 'suggestd', 'intelligenceplatformd',
                           'knowledgeconstructiond', 'siriknowledged', 'siriinferenced', 'peopled', 'biomesyncd', 'modelmanagerd', 'logd'} - set(T.NEVER), set())
         self.assertLessEqual({'appleaccountd', 'dasd', 'biomed', 'syncdefaultsd', 'mediaremoted'}, set(T.FOR_AN_APP_ALONE))
@@ -172,6 +172,10 @@ class ARealRuntime(unittest.TestCase):
         wallet = next(r for r in rows if r['label'] == 'com.apple.passd')
         self.assertEqual((wallet['state'], wallet['reached']), ('never', 'PassKit (Apple Pay, Wallet)'))
         self.assertLessEqual({'com.apple.passd.library', 'com.apple.passd.payment'}, set(wallet['names']))
+        # and the one that fetches an app's own downloads: it starts and answers nobody, and the app waits for good
+        downloads = next(r for r in rows if r['label'] == 'com.apple.backgroundassets.user')
+        self.assertEqual((downloads['state'], downloads['reached']), ('never', 'BackgroundAssets'))
+        self.assertIn('com.apple.backgroundassets.user', downloads['names'])
         self.assertGreater(len(rows), 400)
         self.assertLess(len(T.table(rows)), 400000)
         shown = subprocess.run([sys.executable, '-B', '-I', str(HERE / 'service_table.py'), str(roots[0]), '--json'], capture_output=True, text=True, check=True)
