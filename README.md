@@ -148,9 +148,9 @@ claude mcp add frostline -- ssh you@BOX frostline mcp
 
 **Do I still need a Mac?** The Mac builds your React Native development app once. After that you or your agent edit JavaScript
 and rerun on arm64 Linux, with no Mac in that loop: a saved edit showed on screen in 0.3 s. A native change (a new native
-package, a config plugin, an SDK upgrade or a new icon) needs a new Mac build, on your own Mac or a hosted macOS runner
-([React Native](docs/react-native.md)). A change to a Swift app needs a new build too: on a Mac, or on Linux if our
-[build tools](buildkit/README.md) can build your project.
+package, a config plugin, an SDK upgrade or a new icon) needs a new build, on your own Mac or a hosted macOS runner
+([React Native](docs/react-native.md)). So does a change to a Swift app. If our [build tools](buildkit/README.md) can build
+your project, all of these builds run on Linux too.
 
 **Is the box only yours?** Then you are done. To share it, each person gets their own devices, apps, data and login:
 [one person or a team](docs/team.md). **In CI**, the GitHub Action makes a box for each run: [CI](docs/ci.md).
@@ -234,7 +234,7 @@ Read it top to bottom: each layer runs on the one below it.
 | **Camera** | Shows a still picture, a QR code or a test pattern (`frostline device camera set`), not video or a webcam |
 | **Motion sensors, Bluetooth LE** | Work, with values and peripherals you set. Bluetooth LE is the central role only: an app cannot advertise as a peripheral |
 | **Appium, WebdriverIO** | Work through `frostline appium`, one app per run. Installing or removing apps, shake and permissions fail through it, and it is refused on a team box |
-| **Building** | Plain Swift and Xcode projects build on Linux with our [build tools](buildkit/README.md): alpha, and you bring Apple's SDK. React Native, Expo, Flutter, CocoaPods and storyboards need Xcode for now |
+| **Building** | Xcode projects build on Linux with our [build tools](buildkit/README.md), also those of React Native, Expo and CocoaPods: alpha, and you bring Apple's SDK. Flutter, storyboards and builds for a real iPhone need Xcode for now |
 | **Shipping** | Not here: you need Xcode to send your app to the App Store |
 | **App Store downloads** | Do not run: they are encrypted |
 | **Isolation** | Frostline is not a sandbox: run apps you trust, on a machine that holds no secrets ([SECURITY.md](SECURITY.md)) |
