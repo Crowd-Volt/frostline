@@ -43,6 +43,7 @@ def load(name: str, path: Path) -> ModuleType:
 
 
 KV = load("kit_variant_t", STACK / "kit/kit_variant.py")
+KP = load("kit_pyc_t", STACK / "kit/kit_pyc.py")
 KVER = load("kit_verify_t", TOOLS / "kit_verify.py")
 CPU = 0x0100000C
 BUILD, VERSION = "99Z1", "99.1"
@@ -440,6 +441,7 @@ class TheVariant(unittest.TestCase):
             "kit_native_prebuilt.py",
         ):
             (self.stage / "stack/tools" / n).write_text("# download route\n")
+        self.assertEqual(len(KP.write(self.stage)), 4)  # as the builder does
         # the runtime: three files; the inventory the sealed layer would hold
         self.hashes = [hashlib.sha256(b"apple %d" % i).hexdigest() for i in range(3)]
         rows = [{"p": "a", "t": "d", "m": 0o40555}] + [
@@ -728,8 +730,38 @@ class TheVariant(unittest.TestCase):
                 held = {h.lower() for h in KV.HEX64.findall(p.read_bytes())} & recorded
                 self.assertEqual(held, allow.get("stack/runtimes/" + p.name, set()))
 
+    def test_a_module_that_goes_takes_its_compiled_file_along(self) -> None:
+        rel = KP.compiled("stack/tools/frostline_fetch.py")
+        self.assertFalse((self.stage / rel).exists())
+        (self.stage / rel).parent.mkdir(exist_ok=True)
+        (self.stage / rel).write_bytes(b"x")
+        self.assertEqual(
+            self.problems(), [f"{rel}: compiled from a part of the download route"]
+        )
+
+    def test_a_compiled_module_may_hold_the_pins_its_source_holds(self) -> None:
+        source, allow = self.stage / "stack/tools/pins.py", self.top / "allow.json"
+        source.write_text(f'PIN = "{self.hashes[0]}"\n')
+        KP.write(self.stage)
+        allow.write_text(
+            json.dumps({"files": {"stack/tools/pins.py": [self.hashes[0]]}})
+        )
+        with (
+            mock.patch.object(KV, "ALLOW", allow),
+            mock.patch.object(KV, "PIN_TABLES", ()),
+        ):
+            self.assertEqual(KV.check(self.stage, [self.manifest]), [])
+            pyc = self.stage / KP.compiled("stack/tools/pins.py")
+            pyc.write_bytes(pyc.read_bytes() + self.hashes[1].encode())
+            self.assertEqual(
+                KV.check(self.stage, [self.manifest]),
+                [
+                    f"{pyc.relative_to(self.stage)}: 1 Apple file hashes beyond its allowance (import_only_allow.json)"
+                ],
+            )
+
     def test_the_variant_writes_no_bytecode_into_the_kit(self) -> None:
-        self.assertEqual(list(self.stage.rglob("__pycache__")), [])
+        self.assertEqual(list(self.stage.rglob("*.pyc")), [])
 
     def test_no_download_route_is_left(self) -> None:
         for rel in KV.DROP_FILES + KV.DROP_TREES:

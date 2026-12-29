@@ -30,7 +30,9 @@ var mslRequest = regexp.MustCompile(`^([0-9a-f]{64})\.json$`)
 type mslHold struct {
 	req, marks string // CACHE/req (a guest writes it), CACHE/tmp (no guest does)
 	watch      int
-	closed     bool // req cannot be opened, and that is said
+	closed     bool                        // req cannot be opened, and that is said
+	quiet      time.Time                   // no request was seen since
+	rest       func(watch int, sum uint64) // waits at rest for more; returns when it cannot
 }
 
 func mslHoldMain(args []string) int {
@@ -41,13 +43,20 @@ func mslHoldMain(args []string) int {
 	}
 	why := "--woken"
 	key, err := "", os.ErrInvalid
-	if fd, ok := handoffFD(args); ok {
+	cache := argStr(args, "--cache") // from its rest: what the record said
+	if fd, ok := handoffFD(args); ok && cache == "" {
 		var rec map[string]any
 		rec, _, err = readHandoff(fd, argStr(args, "--handoff-sha256"), "msl-hold")
 		_ = syscall.Close(fd)
 		if err == nil {
-			key, err = holdForShader(rStr(rec, "cache"))
+			cache = rStr(rec, "cache")
 		}
+	}
+	if cache != "" {
+		key, err = holdForShader(cache, func(watch int, sum uint64) {
+			restAgain(restText(nil, restItem{'x', watch})+restWatch(filepath.Join(cache, "req"), sum, mslLook),
+				append([]string{"msl-hold", "--cache", cache, "--"}, resume...), nil, watch)
+		})
 	}
 	if err != nil { // the service then stays in Python and does not come here again
 		logf("fallback: msl-hold: %v", err)
@@ -59,17 +68,26 @@ func mslHoldMain(args []string) int {
 }
 
 // holdForShader waits until a request is this service's to wake for, and names it.
-func holdForShader(cache string) (string, error) {
+func holdForShader(cache string, rest func(watch int, sum uint64)) (string, error) {
 	if !filepath.IsAbs(cache) {
 		return "", errors.New("no cache folder")
 	}
-	h := mslHold{req: filepath.Join(cache, "req"), marks: filepath.Join(cache, "tmp"), watch: -1}
+	h := mslHold{req: filepath.Join(cache, "req"), marks: filepath.Join(cache, "tmp"), watch: -1, quiet: time.Now(), rest: rest}
 	defer h.unwatch()
+	if rested {
+		time.Sleep(mslAwake) // what ended the rest may be a request that somebody awake takes
+	}
 	for {
 		h.arm() // before the look: a request that comes after the look is an event
+		sum := statSum(h.req)
 		key, next := h.look()
 		if key != "" {
 			return key, nil
+		}
+		if next != mslLook {
+			h.quiet = time.Now()
+		} else if h.watch >= 0 && h.rest != nil && restDue(h.quiet) {
+			h.rest(h.watch, sum)
 		}
 		if h.watch < 0 {
 			time.Sleep(min(next, mslPoll))

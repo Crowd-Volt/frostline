@@ -13,6 +13,7 @@
 #import <string.h>
 #import <sys/mman.h>
 #import <unistd.h>
+#import "fl_image_name.h"
 #import "indirect_names.h"
 
 /*
@@ -201,10 +202,26 @@ static void rebind_section(intptr_t slide, const struct section_64 *sect, const 
     }
 }
 
+/* Whether an image can hold a pointer to one of the three. A library of iOS takes them from OpenGLES, so it links it: 27 of the 3,846 images
+ * of the runtime do, and the ten that name one of the three are among them (READ in the files). An image from anywhere else is always looked
+ * through: it may find the function without a link. Nearly every app loads OpenGLES (UIKitCore links it), and looking through all of iOS
+ * costs each start more than 200,000 names, for which the kernel maps the symbol tables of the whole shared cache into the app. */
+static int may_hold_gl(const struct mach_header_64 *mh) {
+    const char *name = fl_image_install_name((const struct mach_header *)mh);
+    if (!name || (strncmp(name, "/System/Library/", 16) && strncmp(name, "/usr/lib/", 9))) return 1;
+    const uint8_t *p = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
+        const struct dylib_command *d = (const struct dylib_command *)p;
+        if (d->cmd != LC_LOAD_DYLIB && d->cmd != LC_LOAD_WEAK_DYLIB && d->cmd != LC_REEXPORT_DYLIB && d->cmd != LC_LOAD_UPWARD_DYLIB) continue;
+        if (strstr((const char *)p + d->dylib.name.offset, "/OpenGLES.framework/")) return 1;
+    }
+    return 0;
+}
+
 static void image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     struct fl_names names;
-    if (!fl_names_of(mh, slide, &names)) return;
+    if (!may_hold_gl(mh) || !fl_names_of(mh, slide, &names)) return;
     const uint8_t *p = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
         const struct segment_command_64 *seg = (const struct segment_command_64 *)p;

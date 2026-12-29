@@ -98,7 +98,12 @@ type supervisor struct {
 
 	sessRev   int64 // the revision of the session record last parsed
 	repinOn   bool
-	appCgroup string // the app unit's cgroup directory, once found
+	recordAt  float64 // when the record was last read
+	repinAsk  float64 // when the record is read again though nothing says that the device was moved
+	repinCalm float64 // since when the device was not moved and none of its processes was off its list
+	repinAt   float64 // moved_at of the record last parsed
+	ownCPUs   cpuMask // the CPUs of this process at the last look: a move takes it along
+	appCgroup string  // the app unit's cgroup directory, once found
 
 	execHost  bool
 	execIdleS float64
@@ -155,6 +160,7 @@ func superviseMain(args []string) int {
 	if s == nil {
 		return stayPython(resume, sid, rec["session"], rInts(rec, "keep_fds"), why)
 	}
+	settled()
 	return s.loop()
 }
 
@@ -233,7 +239,7 @@ func newSupervisor(rec map[string]any, resume []string) *supervisor {
 	s.tlBackToLineStart()
 	s.tlScan(true)
 	s.bootNext = wall()
-	s.repinNext = wall()
+	s.repinNext, s.repinCalm = wall(), wall()
 	s.startCtrl(rMap(rec, "ctrl"))
 	return s
 }
@@ -1007,19 +1013,40 @@ func (s *supervisor) tlScan(mark bool) {
 	}
 }
 
-// recordCheck reads the session's record for what a change of it asks of the supervisor.
+// recordCheck reads the session's record for what a change of it asks of the supervisor: rarely on a device that rests (repinEvery).
 func (s *supervisor) recordCheck() {
-	if wall() < s.repinNext {
+	s.recordSoon()
+	now := wall()
+	if now < s.repinNext {
 		return
 	}
-	s.repinNext = wall() + 2 // _repin_follow's cadence (#1184 review 4), also while the frame logs are idle
+	s.repinNext = now + min(repinLookMostS, repinEvery(now-s.repinCalm))
+	defer s.recordSoon()
+	if own, ok := affinity(os.Getpid()); ok && own != s.ownCPUs {
+		s.ownCPUs, s.repinCalm, s.repinAsk = own, now, now
+	}
+	if now < s.repinAsk {
+		return
+	}
+	s.recordAt = now
 	doc, rev, found, err := readStoredSession(s.coreSocket, s.session, s.sid)
+	if err == nil {
+		s.repinAsk = now + repinEvery(now-s.repinCalm)
+	}
 	if err != nil || !found {
 		return
 	}
 	s.relaunchCheck(doc)
 	if s.device {
-		s.repinCheck(doc, rev)
+		s.repinCheck(doc, rev, now)
+	}
+}
+
+// recordSoon has the record read 2 s after the last time, as ever, while an app has just ended or come up or a relaunch runs: a relaunch
+// whose command is gone is settled from there, and look and tap are refused until then.
+func (s *supervisor) recordSoon() {
+	if s.appTurned {
+		s.repinNext, s.repinAsk = min(s.repinNext, s.recordAt+2), min(s.repinAsk, s.recordAt+2)
 	}
 }
 
@@ -1055,7 +1082,7 @@ func taskRuns(pid int, ino uint64) bool {
 	return ok && is == ino && len(pollIn([]int{pfd}, 0)) == 0
 }
 
-func (s *supervisor) repinCheck(doc map[string]any, rev int64) {
+func (s *supervisor) repinCheck(doc map[string]any, rev int64, now float64) {
 	if rev == s.sessRev && !s.repinOn {
 		return
 	}
@@ -1073,14 +1100,19 @@ func (s *supervisor) repinCheck(doc map[string]any, rev int64) {
 	}
 	hasCpus := len(cur.Cpus) > 0 && string(cur.Cpus) != "null" && string(cur.Cpus) != "[]"
 	moved := cur.CPUBudget.MovedAt
-	s.repinOn = cur.ID == s.sid && hasCpus && moved > 0 && wall()-moved <= 600
-	if !s.repinOn {
-		return
+	if moved != s.repinAt {
+		s.repinAt, s.repinCalm = moved, now
 	}
-	var cpus []int
-	if json.Unmarshal(cur.Cpus, &cpus) != nil || (s.cur == nil && s.repinNeeded(cpus)) {
-		s.request("repin", nil)
+	s.repinOn = cur.ID == s.sid && hasCpus && moved > 0 && now-moved <= 600
+	if s.repinOn {
+		var cpus []int
+		if json.Unmarshal(cur.Cpus, &cpus) != nil || (s.cur == nil && s.repinNeeded(cpus)) {
+			s.repinCalm = now
+			s.request("repin", nil)
+		}
 	}
+	s.repinAsk = now + repinEvery(now-s.repinCalm)
+	s.repinNext = min(s.repinNext, s.repinAsk)
 }
 
 func execBusy(dir string) bool {

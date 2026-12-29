@@ -1,8 +1,8 @@
 """A device's processes run as the simulator's user (501), and lsd at that user reads its per-user store names, not the System
 ones it seeds and the account's cache keeps: System-<n> is <n> and SystemDataOnly-System-<n> is SystemDataOnly-<n>. A device at
-501 gets each kept System file under its user name too, so lsd starts from the kept store (with the app registered) and does not
-build its own. A user name the kept store already holds is not replaced. lsd's user names are store files, so an app's store
-kept at 501 carries them, under a key of its own. A seed at 501 writes only the user names: the keeper saves them under the
+501 gets each kept System file under its user name, so lsd starts from the kept store (with the app registered) and does not
+build its own, and none under a System name, which its lsd never opens. A user name the kept store already holds is not replaced.
+lsd's user names are store files, so an app's store kept at 501 carries them, under a key of its own. A seed at 501 writes only the user names: the keeper saves them under the
 System names (D355 F5), and a seed at uid 0 keeps only its System names; a device at uid 0 stages what it did before.
 Host-only; the runner module is loaded from source."""
 
@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[4]
 RUN_PY = ROOT / "runtime/app-runner/run.py"
@@ -61,14 +62,15 @@ class UserStore(unittest.TestCase):
         for name in (*USER, "com.apple.LaunchServicesAppProtectionStore.plist", "extra.csstore"):
             self.assertIsNone(runner.lsd_user_name(name), name)
 
-    def test_a_device_at_the_user_gets_the_user_names_too(self) -> None:
+    def test_a_device_at_the_user_gets_the_user_names_alone(self) -> None:
+        # the folder lies in the device's memory: the System pair cost each device 8.3 MiB that nobody opened
         pairs = self.stage(SYSTEM, user=True)
-        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted((*SYSTEM, *USER)))
+        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted(USER))
         for system, user in zip(SYSTEM, USER):
             self.assertEqual((self.lsdb / user).read_bytes(), b"kept " + system.encode())
             self.assertFalse((self.lsdb / user).is_symlink())
             self.assertEqual(os.stat(self.lsdb / user).st_mode & 0o777, 0o660)
-        self.assertEqual(len(pairs), 4)
+        self.assertEqual(len(pairs), 2)
 
     def test_a_device_at_uid_0_gets_only_the_kept_names(self) -> None:
         self.stage(SYSTEM, user=False)
@@ -76,13 +78,13 @@ class UserStore(unittest.TestCase):
 
     def test_kept_user_names_are_not_replaced(self) -> None:
         self.stage((*SYSTEM, *USER), user=True)
-        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted((*SYSTEM, *USER)))
+        self.assertEqual(sorted(os.listdir(self.lsdb)), sorted(USER))
         for name in USER:
             self.assertEqual((self.lsdb / name).read_bytes(), b"kept " + name.encode())
 
     def test_a_standby_claim_stages_the_user_names_under_its_claim_prefix(self) -> None:
         pairs = runner.lsd_store_stage(runner.guest_root(self.prefix), self.lsdb, self.kept(SYSTEM), ".claim-", user=True)
-        self.assertEqual(sorted(b.name for _, b in pairs), sorted((*SYSTEM, *USER)))
+        self.assertEqual(sorted(b.name for _, b in pairs), sorted(USER))
         self.assertTrue(all(a.name == ".claim-" + b.name for a, b in pairs))
 
     def test_lsd_user_names_are_store_files(self) -> None:
@@ -103,6 +105,24 @@ class UserStore(unittest.TestCase):
         root = runner.lsd_app_store_key("k1", app, self.kept_dir)
         self.assertEqual(runner.lsd_app_store_key("k1", app, self.kept_dir, user=False), root)
         self.assertNotEqual(runner.lsd_app_store_key("k1", app, self.kept_dir, user=True), root)
+
+    def keep_app(self, names: list[str], user: bool) -> list[str]:
+        """what the keeper of an app's store saves when lsd writes NAMES at its first look"""
+        (self.prefix / "frames").mkdir(exist_ok=True)
+        (self.prefix / "frames/lsregister.ready").write_bytes(b"failed=0")
+        adir = self.kept_dir.parent / f"cache/app-{user}"
+
+        def write(_seconds: float) -> None:
+            while names:
+                (self.lsdb / names.pop()).write_bytes(b"registered " + str(user).encode())
+
+        with mock.patch.object(runner.time, "sleep", write):
+            runner.lsd_app_store_keep(self.prefix, self.lsdb, adir, "a", "/x/A.app", 0.5, user=user)
+        return sorted(f.name for f in runner.lsd_store_files(adir))
+
+    def test_an_app_store_is_kept_from_the_names_that_the_devices_lsd_writes(self) -> None:
+        self.assertEqual(self.keep_app([*USER], user=False), [])   # at uid 0 lsd has not written its store yet
+        self.assertEqual(self.keep_app([*USER], user=True), sorted(USER))
 
     def test_system_names_of_the_user_names(self) -> None:
         self.assertEqual([runner.lsd_system_name(n) for n in USER], list(SYSTEM))
@@ -145,6 +165,7 @@ class UserStore(unittest.TestCase):
         main = function_source("main")
         self.assertEqual(main.count("lsd_store_stage(guest_root(prefix), lsdb, "), 2)
         self.assertEqual(main.count("user=not args.guest_root)"), 3)   # the system and app stages, the app key
+        self.assertIn("kwargs={'user': not args.guest_root}, daemon=True).start()", main)   # the app store's keeper
         self.assertIn("'.claim-',\n", function_source("_generations"))
         for fn in ("_generations", "standby_lsd_kept"):
             self.assertIn("user=not args.guest_root)", function_source(fn), fn)

@@ -27,12 +27,12 @@
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
 #include <dirent.h>
-#include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "fl_image_name.h"
 
 static NSArray<NSDictionary *> *frostline_ext_registry;
 static int frostline_ext_logs;
@@ -269,8 +269,8 @@ static void frostline_ext_try_hook(void) {
 static void frostline_ext_image(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     if (atomic_load(&frostline_ext_hooked)) return;
-    Dl_info info;
-    if (!dladdr(mh, &info) || !info.dli_fname || !strstr(info.dli_fname, "/ExtensionFoundation.framework/ExtensionFoundation")) return;
+    const char *name = fl_image_install_name(mh);
+    if (!name || strcmp(name, "/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation")) return;
     dispatch_async(dispatch_get_main_queue(), ^{ frostline_ext_try_hook(); });
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"syscall"
 	"unsafe"
@@ -17,17 +18,27 @@ func logf(format string, args ...any) {
 }
 
 func usage() int {
-	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | ns-hold | clock-hold PAGE_FD CONTROL_FD LOCK_FD NOTE_DIR")
+	fmt.Fprintln(os.Stderr, "usage: frostline-resident launch-worker --sha256 PIN | supervise SID --handoff-fd N --handoff-sha256 HEX | dnssd-hold|msl-hold --handoff-fd N --handoff-sha256 HEX -- ARGV... | runner|monitor --handoff-fd N --handoff-sha256 HEX -- ARGV... | launch-wait SOCKET | host-wait CHILD LISTENER TREE FOLDER NAME SCRIPT | tree-wait WORKER CHANNEL SCRIPT | ns-hold | clock-hold PAGE_FD CONTROL_FD LOCK_FD NOTE_DIR")
 	return 2
 }
 
-// The resident personalities are waits: each runs on one P and with the runtime's default GC target. A 4 MiB soft memory
+// The resident personalities are waits: each runs on one P and has no memory limit. A 4 MiB soft memory
 // limit (below what the runtime itself holds) and GOGC 20 kept the collector running on all 8 CPUs: MEASURED lab 6,
 // 2026-11-26, one idle device on 8 CPUs, monitor + supervisor + stall watcher 0.028 CPU-s/s at about 920 context switches/s
 // (0.047 in the first 40 s), against 0.0041 at about 110 with these settings, for 2.3 MiB more private memory per device
 // across the five resident processes.
+//
+// The collector's target alone does not do that: it says how much garbage may gather before the next collection, 4 MiB at 100 and
+// 1 MiB at 25. A wait that reads a folder now and then takes hours to gather either, and holds it all that time: MEASURED 2026-12-27,
+// twelve devices at rest, the monitor 6.3 and the supervisor 5.5 MiB private, the waits that allocate nothing 1.3 to 1.5.
 func lean() {
 	runtime.GOMAXPROCS(1)
+	debug.SetGCPercent(25)
+}
+
+// settled: the record that a personality took over is read; what reading it took goes back to the system, once.
+func settled() {
+	debug.FreeOSMemory()
 }
 
 // nameProcess: an exec through /proc/self/fd/N names the process "N". PR_SET_NAME names only the calling thread, and
@@ -59,9 +70,19 @@ func init() {
 			signal.Notify(earlySig, syscall.SIGTERM)
 		case "dnssd-hold":
 			signal.Notify(earlySig, syscall.SIGINT, syscall.SIGTERM)
+			if woken != 0 {
+				earlySig <- woken // the one that ended its rest
+			}
 		case "runner":
 			signal.Notify(earlySig, syscall.SIGINT)
 			signal.Notify(termSig, syscall.SIGTERM)
+		case "launch-wait":
+			signal.Notify(stopSig, launchStops...)
+			if woken != 0 {
+				stopSig <- woken // the one that ended its rest
+			}
+		case "host-wait", "tree-wait":
+			interrupted = defaultStops()
 		}
 	}
 }
@@ -94,6 +115,12 @@ func main() {
 			Files: map[string]*flFile{}, clock: wall}
 		f.sync(true)
 		os.Exit(0)
+	case "launch-wait":
+		os.Exit(launchWaitMain(os.Args[2:]))
+	case "host-wait":
+		os.Exit(hostWaitMain(os.Args[2:]))
+	case "tree-wait":
+		os.Exit(treeWaitMain(os.Args[2:]))
 	case "ns-hold":
 		os.Exit(nsHoldMain(os.Args[2:]))
 	case "clock-hold":

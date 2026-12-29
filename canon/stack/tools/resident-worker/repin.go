@@ -14,6 +14,18 @@ import (
 	"unsafe"
 )
 
+const (
+	repinCalmMostS = 30.0 // between two reads of the record of a device that rests
+	repinLookMostS = 5.0  // between two looks at this process's own CPU list
+)
+
+// repinEvery is the follow's period, seconds: _repin_follow's 2 s (#1184 review 4, also while the frame logs are idle) while a
+// device is being moved, then an eighth of the time since. A read of the record is a call of the core, which looks at the threads
+// of who asks, answers and writes a line of its log: every 2 s for each device they were a sixth of what a resting device cost the
+// machine. A move that comes later is seen without the core: it takes this process along with the device's others, so its own list
+// is another one, and the next look (at most repinLookMostS later) begins the 2 s again.
+func repinEvery(calm float64) float64 { return min(repinCalmMostS, max(2, calm/8)) }
+
 type cpuMask [16]uint64
 
 func maskOf(cpus []int) (m cpuMask, ok bool) {

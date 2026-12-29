@@ -1029,7 +1029,8 @@ static BOOL readRequest(Follow *f, unsigned long long *seq, NSString **command, 
 	return *command != nil;
 }
 
-// Every 250 ms: a new radio or notification request is applied and answered; the status line follows what apps do.
+// At a change in /frames, and by the timer (pace): a new radio or notification request is applied and answered; the status line follows
+// what apps do.
 static void tick(void)
 {
 	unsigned long long seq = 0;
@@ -1050,6 +1051,21 @@ static void tick(void)
 		answered = applyNotify(command);
 	}
 	writeStatus(answeredSeq, answered);
+}
+
+// The timer: every 250 ms while an app has a manager, whose counts change by what it does. Otherwise only requests change anything, and
+// those wake the job through the folder; a look every 2 s is for one that the folder did not tell of. The job runs in every device whose
+// app asked for its location once (locationd looks for beacons), and four looks a second were a tenth of what such a device does at rest.
+static dispatch_source_t timer, folder;   // kept: a released source stops
+static void pace(void)
+{
+	static int pacing = -1;
+	int often = !folder || countClients(^BOOL(Client *c) { return c.ready && !c.apple; }) > 0;
+	if (often == pacing)
+		return;
+	pacing = often;
+	uint64_t every = often ? 250 * NSEC_PER_MSEC : 2 * NSEC_PER_SEC;
+	dispatch_source_set_timer(timer, often ? DISPATCH_TIME_NOW : dispatch_time(DISPATCH_TIME_NOW, (int64_t)every), every, every / 5);
 }
 
 // MARK: the service
@@ -1078,6 +1094,7 @@ static void newClient(xpc_connection_t conn)
 				} @catch (id x) {
 					LOG("%s (pid %d): bad message: %s", c.name.UTF8String, c.pid, [x description].UTF8String);
 				}
+				pace();
 			}
 			return;
 		}
@@ -1110,15 +1127,22 @@ int main(void)
 		clients = [NSMutableArray array];
 		peripherals = @[];
 		dispatch_sync(q, ^{ tick(); });
-		static dispatch_source_t timer;   // kept: a released timer stops
+		int frames = open("/frames", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+		folder = frames < 0 ? nil : dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, (uintptr_t)frames, DISPATCH_VNODE_WRITE, q);
 		timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
-		dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC, 50 * NSEC_PER_MSEC);
-		dispatch_source_set_event_handler(timer, ^{
+		dispatch_block_t look = ^{
 			@autoreleasepool {
 				tick();
+				pace();
 			}
-		});
+		};
+		dispatch_source_set_event_handler(timer, look);
+		pace();
 		dispatch_resume(timer);
+		if (folder) {
+			dispatch_source_set_event_handler(folder, look);
+			dispatch_resume(folder);
+		}
 		xpc_connection_t l = flbt_create_mach_service(SERVICE, q, FLBT_LISTENER);
 		xpc_connection_set_event_handler(l, ^(xpc_object_t e) {
 			if (xpc_get_type(e) == XPC_TYPE_CONNECTION)

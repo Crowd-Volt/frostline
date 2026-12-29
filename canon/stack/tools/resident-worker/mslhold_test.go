@@ -102,7 +102,7 @@ func TestARequestThatComesAtAnyMomentWakesAtOnce(t *testing.T) {
 		h, key := mslCache(t), fmt.Sprintf("%064x", i)
 		woken := make(chan string, 1)
 		go func() {
-			k, _ := holdForShader(filepath.Dir(h.req))
+			k, _ := holdForShader(filepath.Dir(h.req), nil)
 			woken <- k
 		}()
 		wait := time.Duration(i) * 3 * time.Microsecond

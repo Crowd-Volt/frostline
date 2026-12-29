@@ -337,6 +337,44 @@ func readControlFile(run *os.File, name string, uid uint32, limit int) ([]byte, 
 	return data, nil
 }
 
+// runnerPark is the runner's note in the control folder of how it waits (run.py runner_park_note): `parked` while its Python part is
+// put away and the small worker waits in its place. wakeRunner is the request that brings it back (resident-worker/runner.go).
+const (
+	runnerPark      = "runner-park.json"
+	runnerParkLimit = 16 << 10
+	wakeRunner      = "frostline-wake-relaunch.req"
+)
+
+// WakeRunner tells a runner that is parked that a request is about to follow, so that it is back by the time the request comes. It
+// says whether it did: a runner that waits in Python already, or a launch without a control folder, is left alone.
+func WakeRunner(ctx context.Context, ref ports.ControlRef) (bool, error) {
+	run, err := openControlRun(ref)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = run.Close() }()
+	body, err := readControlFile(run, runnerPark, ref.UID, runnerParkLimit)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var note struct {
+		Parked bool `json:"parked"`
+	}
+	if json.Unmarshal(body, &note) != nil || !note.Parked {
+		return false, nil
+	}
+	if err := PublishControl(ctx, ref, wakeRunner, []byte("{}")); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // controlLockWait is how long PublishControl waits for the control folder's lock (run.sh holds it for one write).
 const controlLockWait = 2 * time.Second
 

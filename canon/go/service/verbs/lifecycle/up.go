@@ -80,6 +80,9 @@ type Relaunch struct {
 	DecodeUp, DecodeDown service.ArgsDecoder
 	// Owners reads who owns a device (nil: nobody to ask).
 	Owners func(ctx context.Context) SessionOwners
+	// Wake brings back the device's runner when it is parked, so that it does so while the runtime's step starts (nil: the step's
+	// request wakes it).
+	Wake func(ctx context.Context, device string)
 	Reads
 	restarts namedLocks // one restart of a device at a time, from its check to its new launch
 }
@@ -925,6 +928,9 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 	plan, held := h.restartFor(ctx, c, args, cmp.Or(tgt.Device, soloKey))
 	if plan != nil {
 		return h.restart(ctx, c, started, tgt.Device, plan, mark)
+	}
+	if h.Wake != nil {
+		h.Wake(ctx, tgt.Device)
 	}
 	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {

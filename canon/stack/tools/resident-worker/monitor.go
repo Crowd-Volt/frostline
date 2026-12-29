@@ -38,6 +38,45 @@ const (
 	monPresentMagic                                            = 0x52504c46
 )
 
+// monCalmMostS bounds what monCalm makes of an idle period.
+const monCalmMostS = 30.0
+
+// monCalm: a period of a device that rests, seconds: base at first, then an eighth of the time since the last new frame or
+// process, at most monCalmMostS. A device nobody uses lives for hours, and the looks that find nothing were most of what its
+// monitor did: a digest of the whole frame every 2 s though neither the present record nor the file's stat had moved, a walk
+// of all of /proc and a cpu row for every process every 5 s. A change that is not alone (changed) makes every period base again.
+// Only looks that nothing else asks for go through here: a present record or a stat that moved is read in the same pass as before.
+func monCalm(base, calm float64) float64 { return min(monCalmMostS, max(base, calm/8)) }
+
+// monLoneS: a change that no other one is near, seconds. It is written down like any other, but the device rests on. The clock of
+// the status bar turns once a minute: each time a rest was over, for five seconds the monitor looked every 80 ms, and no period got
+// longer than a minute's eighth. A device somebody uses again shows a second change at once.
+const (
+	monLoneS     = 10.0
+	monRestWaitS = 5.0 // the longest wait of the loop
+)
+
+// changed takes note of a new frame or process.
+func (m *monitorPark) changed(now float64) {
+	if now-m.st.LastChange < monLoneS {
+		m.busyAt = now
+	}
+	m.st.LastChange = now
+}
+
+// calm is for how long the device has rested, seconds.
+func (m *monitorPark) calm(now float64) float64 { return now - m.busyAt }
+
+// waitS is how long the loop waits when nothing wakes it: the display host's log and the run folder do, so on a device that rests
+// the pass itself is only for a frame that neither says.
+func (m *monitorPark) waitS(now float64) float64 {
+	calm := m.calm(now)
+	if calm <= monActiveS {
+		return monFastWaitS
+	}
+	return min(monRestWaitS, max(monIdleSleepS, calm/16))
+}
+
 type monProc struct {
 	Pid     int     `json:"pid"`
 	Comm    string  `json:"comm"`
@@ -103,6 +142,7 @@ type monitorPark struct {
 	loopMinS    float64
 	clk         float64
 	btime       float64
+	busyAt      float64 // the last change that was not alone (monLoneS)
 	known       map[string]string
 	knownBody   map[string]string
 	markers     []monMarker
@@ -149,6 +189,7 @@ func monitorMain(args []string) int {
 	if err == nil {
 		var m *monitorPark
 		if m, err = safeNewMonitor(rec, raw, resume); err == nil {
+			settled()
 			return m.loop()
 		}
 	}
@@ -777,13 +818,11 @@ func (m *monitorPark) loop() (code int) {
 		}
 	}
 	st := &m.st
+	m.busyAt = st.LastChange
 	// monitor.py parked where it would wait: wait first, as it would have. A stderr write or the release file between its
 	// last pass and this watch's arming is not an inotify event here, so it ends the wait at once instead.
 	if wall()-st.T0 < st.Bound {
-		waitS := monFastWaitS
-		if monoNow()-st.LastChange > monActiveS {
-			waitS = monIdleSleepS
-		}
+		waitS := m.waitS(monoNow())
 		var s syscall.Stat_t
 		if !lexists2(st.Out+"/release") && (syscall.Fstat(m.stderrFd, &s) != nil || s.Size <= st.StderrOffset) {
 			if m.watch.wait(m.sigR, waitS, math.Min(waitS, monUnarmedS)) {
@@ -800,24 +839,24 @@ func (m *monitorPark) loop() (code int) {
 		}
 		m.watch.drain()
 		now := monoNow()
-		idle := now-st.LastChange > monActiveS
+		idle := m.calm(now) > monActiveS
 		scanEvery := monScanS
 		if idle {
-			scanEvery = monIdleScanS
+			scanEvery = monCalm(monIdleScanS, m.calm(now))
 		}
 		if now-st.LastScan >= scanEvery {
 			st.LastScan = now
 			for _, p := range m.scan() {
 				st.Seen = append(st.Seen, *p)
 				m.seenIdx[p.Pid] = true
-				st.LastChange = now
+				m.changed(now)
 				m.emit(kv{"event", "proc"}, kv{"pid", p.Pid}, kv{"comm", p.Comm}, kv{"started_epoch", pyRound(p.Start, 3)},
 					kv{"since_monitor_s", pyRound(p.Start-st.T0, 3)}, kv{"cmdline", p.Cmdline})
 			}
 		}
 		cpuEvery := 1.0
 		if wall()-*st.UIFirst > monCPUFastS {
-			cpuEvery = monCPUIdleS
+			cpuEvery = monCalm(monCPUIdleS, m.calm(now))
 		}
 		if now-st.LastCPU >= cpuEvery {
 			st.LastCPU = now
@@ -842,11 +881,7 @@ func (m *monitorPark) loop() (code int) {
 		if chunk := m.readStderr(); len(chunk) > 0 {
 			m.takeStderr(chunk)
 		}
-		waitS := monFastWaitS
-		if now-st.LastChange > monActiveS {
-			waitS = monIdleSleepS
-		}
-		deadline := monoNow() + waitS
+		deadline := monoNow() + m.waitS(now)
 		if m.loopMinS > 0 { // #1178's wake floor, when monitor.py has it
 			if rest := m.loopMinS - (monoNow() - now); rest > 0 {
 				pollIn(nil, int(math.Ceil(rest*1000)))
@@ -872,7 +907,7 @@ func (m *monitorPark) framePass(now float64, releasing bool) {
 	curSig := rgbaSig(dfd)
 	fallback := monFullFrameS
 	if key != nil {
-		fallback = monPresentFallbackS
+		fallback = monCalm(monPresentFallbackS, m.calm(now))
 	}
 	if key == nil || !sameKey(key, st.FrameKey) || !sameSig(curSig, st.RgbaSig) || releasing ||
 		now-st.LastFullFrame >= fallback {
@@ -895,7 +930,7 @@ func (m *monitorPark) frame(digest, body string, now float64) {
 	}
 	d := digest
 	st.FrameLast = &d
-	st.LastChange = now
+	m.changed(now)
 	known := m.knownName(digest, body)
 	if _, ok := st.UniqueFrames[digest]; !ok && len(st.UniqueFrames) < 200 {
 		idx := len(st.UniqueFrames)

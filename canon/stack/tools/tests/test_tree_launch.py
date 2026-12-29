@@ -25,7 +25,13 @@ from unittest import mock
 import frostline_exec
 import frostline_mount
 import frostline_nsguard as guard
+import frostline_resident
 import frostline_tree as tree
+
+# Its import makes a state folder, which the steps that are killed would leave behind.
+if __name__ != "__main__" or sys.argv[1:2] == ["fixture"]:
+    from test_resident_worker import COMM, comm, worker_binary
+    from test_resident_worker import wait_for as wait_until
 
 VIEW_CACHE = tree.TOOLS.parents[2] / "runtime/ui-runtime-inputs/view_cache.py"
 HELPER = Path(tree.__file__).resolve()
@@ -700,6 +706,14 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
     def test_supervisor_reports_worker_signal_death(self) -> None:
         self.namespace_fixture("signal")
 
+    @unittest.skipIf(shutil.which("go") is None, "no Go here")
+    def test_the_same_while_the_kits_helper_waits(self) -> None:
+        for mode in ("run", "kill", "signal", "fallback", "scope"):
+            if mode == "scope" and guard.landlock_abi(guard.libc()) < 6:
+                continue
+            with self.subTest(mode=mode):
+                self.namespace_fixture(mode, helper=str(worker_binary()))
+
     def test_host_views_and_headless_work_inside_device_domains(self) -> None:
         try:
             abi = guard.landlock_abi(guard.libc())
@@ -712,7 +726,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
     def test_sibling_cannot_unmount_or_overmount_shared_stable_view(self) -> None:
         self.namespace_fixture("stable-swap")
 
-    def namespace_fixture(self, mode: str) -> None:
+    def namespace_fixture(self, mode: str, helper: str = "") -> None:
         command = [
             "unshare",
             "--user",
@@ -734,7 +748,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run(
                 [*command, sys.executable, "-B", str(SCRIPT), "fixture", mode, tmp],
-                env=dict(os.environ, PYTHONPATH=str(tree.TOOLS)),
+                env=dict(os.environ, PYTHONPATH=str(tree.TOOLS), FIXTURE_HELPER=helper),
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -1407,8 +1421,13 @@ def run_fixture(state: Path, mode: str) -> None:
     for module in (
         "frostline_tree.py",
         "frostline_nsguard.py",
+        "frostline_resident.py",
     ):
         shutil.copyfile(tree.TOOLS / module, tools / module)
+    helper = os.environ["FIXTURE_HELPER"]
+    if helper:
+        for name in (helper, helper + ".sha256"):
+            shutil.copy2(name, tools)
     (tools / "frostline_core.py").write_text("""
 import os
 import subprocess
@@ -1449,12 +1468,17 @@ def main(*, headless_tree):
             stdout, stderr = host.communicate(timeout=8)
             raise AssertionError((stdout, stderr)) from error
         assert tree_inode != namespace()
+        if helper:
+            assert wait_until(lambda: comm(tree_pid) == COMM)
         if mode == "kill":
             host.kill()
             host.wait()
             assert wait_file(state / "closed") == "closed"
             return
         try:
+            if helper:
+                host_pid = int((state / "host-pid").read_text())
+                assert wait_until(lambda: comm(host_pid) == COMM)
             with (
                 tempfile.TemporaryFile() as output,
                 tree.handoff({"id": "fixture-session", "prefix": "/fixture"}) as handed,
@@ -1486,6 +1510,7 @@ def main(*, headless_tree):
             stdout, stderr = host.communicate(timeout=8)
             expected = -signal.SIGKILL if mode == "signal" else 0
             assert host.returncode == expected, (host.returncode, stdout, stderr)
+            assert not list((state / "control-socket").iterdir())
 
 
 def fixture_host(state: Path) -> int:
@@ -1513,6 +1538,10 @@ def fixture_host(state: Path) -> int:
         mock.patch.dict(os.environ, env),
         mock.patch.object(tree, "only_the_tree_operation"),
         mock.patch.object(tree, "refusal", return_value=None),
+        mock.patch.object(
+            frostline_resident, "binary", return_value=state / "kit/frostline-resident"
+        ),
+        mock.patch.object(tree, "__file__", str(SCRIPT)),  # its `admit` is below
     ):
         return tree.host(state, state, views, argv)
 
@@ -1622,6 +1651,9 @@ if __name__ == "__main__":
     mode, *args = sys.argv[1:]
     if mode == "fixture":
         run_fixture(Path(args[1]), args[0])
+    elif mode == "admit":
+        with mock.patch.object(tree, "refusal", return_value=None):
+            sys.exit(tree.main([mode]))
     else:
         tree.exit_with_status(
             {"host": fixture_host, "child": fixture_child, "worker": fixture_worker}[

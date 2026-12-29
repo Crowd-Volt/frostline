@@ -547,9 +547,10 @@ def make_prefix(exec_dir, build, fixture_path, omit=()):
         if files[rel] != build["artifacts"][artifact]["sha256"]:
             raise Refused("prefix copy of %s does not match build %s" % (rel, build["label"]))
     os.makedirs(os.path.join(prefix, "bin"))
-    shutil.copyfile(fixture_path, os.path.join(prefix, "bin", "hello"))
-    os.chmod(os.path.join(prefix, "bin", "hello"), 0o755)
-    files["bin/hello"] = sha256_file(os.path.join(prefix, "bin", "hello"))
+    if fixture_path is not None:   # None: a caller that starts its program where it lies
+        shutil.copyfile(fixture_path, os.path.join(prefix, "bin", "hello"))
+        os.chmod(os.path.join(prefix, "bin", "hello"), 0o755)
+        files["bin/hello"] = sha256_file(os.path.join(prefix, "bin", "hello"))
     return prefix, files
 
 

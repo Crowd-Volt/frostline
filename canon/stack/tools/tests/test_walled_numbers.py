@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -31,12 +32,14 @@ import frostline_core as F  # noqa: E402
 import frostline_exec as FE  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 import frostline_nsguard as NG  # noqa: E402
+import frostline_resident as FR  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
 import frostline_test as XT  # noqa: E402
 import frostline_tree as FT  # noqa: E402
 import frostline_unit as FUN  # noqa: E402
 from _own_namespace import enter_own_namespace  # noqa: E402
 from frostline_commands import app_only, host_reads, status  # noqa: E402
+from test_resident_worker import worker_binary  # noqa: E402
 
 UNIT = "ios-linux-app-h85-I-20261225T010203Z-abcdef"
 
@@ -123,6 +126,8 @@ time.sleep(60)
 
 
 class FirstProcess(unittest.TestCase):
+    tools = TOOLS  # where the tree that these tests start lies: without the kit's helper beside it, Python waits
+
     def test_a_tree_counts_from_one_and_sees_nobody_else(self) -> None:
         def body() -> object:
             r, w = os.pipe()
@@ -172,7 +177,12 @@ class FirstProcess(unittest.TestCase):
             with tempfile.TemporaryDirectory(dir=Path.home()) as d:
                 Path(d, "worker.py").write_text(WORKER)
                 first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-                argv = [sys.executable, "-B", str(TOOLS / "frostline_tree.py"), "tree"]
+                argv = [
+                    sys.executable,
+                    "-B",
+                    str(self.tools / "frostline_tree.py"),
+                    "tree",
+                ]
                 argv += [sys.executable, "-I", d + "/worker.py", d, *worker]
                 with first, second, apart(argv, second.fileno()) as pid:
                     second.close()
@@ -203,6 +213,19 @@ class FirstProcess(unittest.TestCase):
 
         # the kernel drops a signal that the first process has no handler for: its worker is asked first, then all of it ends
         self.assertEqual(self.tree(do=do), [128 + signal.SIGTERM, [["S"], True]])
+
+    def test_a_signal_while_it_begins_to_wait_is_not_lost(self) -> None:
+        def do(after: float) -> Callable[[int, str], object]:
+            def end(pid: int, d: str) -> object:
+                time.sleep(after)
+                os.kill(pid, signal.SIGTERM)
+                return bool(wait_for(lambda: os.path.exists(d + "/asked")))
+
+            return end
+
+        for ms in range(0, 24, 2):
+            with self.subTest(after_ms=ms):
+                self.assertEqual(self.tree(do=do(ms / 1000)), [143, True])
 
     def test_a_worker_that_a_signal_ended_is_told_by_the_exit(self) -> None:
         for signum in (signal.SIGKILL, signal.SIGUSR1):
@@ -237,6 +260,19 @@ class FirstProcess(unittest.TestCase):
             self.assertEqual(children, [])
         handlers.assert_not_called()
         wakeup.assert_not_called()
+
+
+@unittest.skipIf(shutil.which("go") is None, "no Go here")
+class FirstProcessBesideTheHelper(FirstProcess):
+    """the same with the kit's helper beside the tree, as in a kit: a first process does not hand its wait over"""
+
+    def setUp(self) -> None:
+        self.tools = Path(tempfile.mkdtemp(prefix="fl-first-", dir=Path.home()))
+        self.addCleanup(shutil.rmtree, self.tools, True)
+        for name in ("tree", "resident"):
+            shutil.copy2(TOOLS / f"frostline_{name}.py", self.tools)
+        for name in (FR.NAME, FR.NAME + ".sha256"):
+            shutil.copy2(worker_binary().with_name(name), self.tools)
 
 
 class WhoseNumber(unittest.TestCase):

@@ -9,9 +9,17 @@ it runs a one-shot Python step; for the end of life it execs back into the same 
 |---|---|---|---|
 | `launch-worker` | launch.py's `worker.py` | the start of the shader compiler's service, whose child it stays | none |
 | `supervise` | `frostline.py _supervise` loop (generic app) | one full loop iteration | steps: app-exit, boot, repair, repin, exec-idle, psave-control; exec back: stop, run.sh exit |
+| `launch-wait` | the wait of `frostline_launch.py supervise` and `tree`, the two stand-ins for the namespace service's processes | until the service has started the process | none |
+| `host-wait` | the wait of `frostline_tree.py host`, the device's supervisor | until the runner has made its mounts and closed that channel | none; one `admit` step for each caller of the headless listener, which decides in Python who it is |
+| `tree-wait` | the wait of `frostline_tree.py tree`, inside the device's namespaces | until the launch worker runs | none; one `handle-test` step for each request, as before |
 | `dnssd-hold` | `serve.py` wait to the bound | to `ready.json` | exec back: bound or mdnsd exit |
 | `msl-hold` | `flmslc.py serve`, the shader compiler's service | until it had no request for a minute | exec back: a request in the cache's `req/` |
 | `clock-hold` | `run.py` TimePage.WARDEN, beside each runner (a child, not an exec in place) | none (the Python part stays for a kit without this binary) | none |
+
+At rest: `launch-worker`, `launch-wait`, `host-wait`, `tree-wait`, `dnssd-hold`, `msl-hold` and `clock-hold` do nothing for hours.
+Their wait happens before the Go runtime starts (`rest.go`; the program's own entry point, `rest_arm64.s`): one thread and 12 KiB of
+private memory instead of five to eight and 1.4 MiB. The first argument, `@r...`, says what to wait for; what comes starts the runtime
+in the same process. One that was woken goes back to rest, by an exec of itself, once it was quiet for 10 s.
 
 Handoff: a sealed memfd (`frostline-handoff`, all four seals) whose sha256 is in argv; refused otherwise (the worker then
 goes back to Python with `event: stay`). Build: `build.sh OUT` (Go 1.25.14, standard library only, reproducible). No digest is

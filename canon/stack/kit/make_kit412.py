@@ -1003,6 +1003,9 @@ for _p in list(STAGE.rglob('__pycache__')):
     shutil.rmtree(_p)
 print('kit native prebuilt', sorted(str(x.relative_to(STAGE)) for top in ('prebuilt-dnssd', 'prebuilt-native') for x in (STAGE / top).glob('*')))
 
+# 7c. the modules that a device's start imports, compiled by the Python that will import them (kit_pyc.py says why and how it stays true)
+subprocess.run(['/usr/bin/python3', '-B', '-I', str(S / 'kit/kit_pyc.py'), str(STAGE)], check=True)
+
 # 8. kit recipe: placeholders for the per-machine parts
 derived_pin = {}
 for name in KIT_TREES:
@@ -1055,9 +1058,8 @@ if DOWNLOAD is None:
     _made, content = import_only(STAGE, derived_file(DERIVED, DERIVED_RECORDS, 'runtime-base', 'inventory.jsonl.xz'),
                                  S / 'kit/kit_variant.py')
     print('import-only kit:', _made['removed'], 'files removed,', _made['tokenised'], 'tokenised; content', content[:12])
-# 9. hygiene: modes, no byte code
-for p in STAGE.rglob('__pycache__'):
-    shutil.rmtree(p)
+# 9. hygiene: modes, no byte code but 7c's
+subprocess.run(['/usr/bin/python3', '-B', '-I', str(S / 'kit/kit_pyc.py'), '--check', str(STAGE)], check=True)
 for p in STAGE.rglob('*'):
     m = p.lstat().st_mode
     if stat.S_ISDIR(m):

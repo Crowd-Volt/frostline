@@ -46,12 +46,10 @@ func TestMemoryGoesBackOnceAfterEachBurst(t *testing.T) {
 	}
 }
 
-// What a burst left behind is really gone from the process.
-func TestAQuietProcessIsSmallAgain(t *testing.T) {
-	k := New()
-	k.Look()
+// burst takes 64 MiB, touches them and lets them go. It says how much the process held with them.
+func burst(t *testing.T) int {
 	held := make([][]byte, 0, 64)
-	for range 64 { // 64 MiB in use, touched, then let go
+	for range 64 {
 		b := make([]byte, 1<<20)
 		for i := 0; i < len(b); i += 4096 {
 			b[i] = 1
@@ -60,6 +58,14 @@ func TestAQuietProcessIsSmallAgain(t *testing.T) {
 	}
 	high := anonymous(t)
 	runtime.KeepAlive(held)
+	return high
+}
+
+// What a burst left behind is really gone from the process.
+func TestAQuietProcessIsSmallAgain(t *testing.T) {
+	k := New()
+	k.Look()
+	high := burst(t)
 	for range calmLooks + 1 {
 		k.Look()
 	}

@@ -34,6 +34,7 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <mach-o/dyld.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -326,10 +327,45 @@ static BOOL js_wrap(const char *class_name, const char *selector, const char *ty
     return YES;
 }
 
+/* Keeping the sink in place, without waking an app that rests. React may be loaded late, and the app may put its own log function there
+ * while it starts React. Both are looked for when a pass of the main run loop ends, which is when the app has done something: a compare
+ * of two pointers, or, while there is no React, of the number of images; only when that number has changed are the two functions
+ * searched for, and not on the main thread. MEASURED: the visit to the main thread every 2 s that this replaces ran for the first
+ * 20 minutes of every app, with React or without, and cost a fifth of the processor time of one at rest; the glass hints, which take
+ * every pass that is not theirs for a change, went back to ten looks a second after each visit, and that cost more than the visit. */
+static _Atomic int js_searching;
+static void *js_found_add, *js_found_get;   /* written by the search, read on the main thread after it */
+static void js_found(void *unused) {        /* main thread */
+    (void)unused;
+    if (!rct_add_log_function || !rct_get_log_function) {
+        rct_add_log_function = (void (*)(RCTLogFunctionBlock))js_found_add;
+        rct_get_log_function = (RCTLogFunctionBlock (*)(void))js_found_get;
+    }
+    js_install_log_function();
+}
+static void js_search(void *unused) {       /* js_queue */
+    (void)unused;
+    void *add = dlsym(RTLD_DEFAULT, "RCTAddLogFunction"), *get = dlsym(RTLD_DEFAULT, "RCTGetLogFunction");
+    if (!add || !get) { atomic_store(&js_searching, 0); return; }
+    js_found_add = add;
+    js_found_get = get;
+    dispatch_async_f(dispatch_get_main_queue(), NULL, js_found);   /* js_searching stays set: there is nothing more to search for */
+}
+static void js_pass(CFRunLoopObserverRef observer, CFRunLoopActivity activity, void *info) {
+    (void)observer; (void)activity; (void)info;
+    static uint32_t searched;
+    if (rct_add_log_function && rct_get_log_function) { js_install_log_function(); return; }
+    uint32_t images = _dyld_image_count();
+    if (images == searched || atomic_exchange(&js_searching, 1)) return;
+    searched = images;
+    dispatch_async_f(js_queue, NULL, js_search);
+}
+
+/* An app that has React from its first moment: its log function is also looked at from outside for the first minute, for one that is
+ * replaced on another thread while the main thread sleeps. */
 static void *js_watch(void *unused) {
     (void)unused;
-    /* The app may replace the RCT log function while it starts React; keep the sink in place. */
-    for (int k = 0; k < 600; ++k) {
+    for (int k = 0; k < 30; ++k) {
         dispatch_sync(dispatch_get_main_queue(), ^{ js_install_log_function(); });
         sleep(2);
     }
@@ -339,7 +375,7 @@ static void *js_watch(void *unused) {
 __attribute__((constructor)) static void frostline_js_console_install(void) {
     js_queue = dispatch_queue_create("frostline.js-console", DISPATCH_QUEUE_SERIAL);
     js_install_log_function();
-    if (!rct_add_log_function) fprintf(stderr, "frostline-js-console rctlog-not-yet-available (watcher retries)\n");
+    if (!rct_add_log_function) fprintf(stderr, "frostline-js-console rctlog-not-yet-available (looked for when images are loaded)\n");
     js_wrap("RCTHost", "instance:didReceiveJSErrorStack:message:originalMessage:name:componentStack:exceptionId:isFatal:extraData:",
             "B84@0:8@16@24@32@40@48@56Q64B72@76", (IMP)js_error, (IMP *)&original_js_error);
     js_wrap("RCTExceptionsManager", "reportSoftException:stack:exceptionId:", "v40@0:8@16@24d32",
@@ -353,6 +389,8 @@ __attribute__((constructor)) static void frostline_js_console_install(void) {
     }
     js_wrap("RCTHTTPRequestHandler", "URLSession:task:didCompleteWithError:", "v40@0:8@16@24@32",
             (IMP)js_complete, (IMP *)&original_complete);
+    CFRunLoopObserverRef passes = CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, 0, js_pass, NULL);
+    if (passes) CFRunLoopAddObserver(CFRunLoopGetMain(), passes, kCFRunLoopCommonModes);   /* kept: it lives as long as the app */
     pthread_t watcher;
-    if (pthread_create(&watcher, NULL, js_watch, NULL) == 0) pthread_detach(watcher);
+    if (rct_add_log_function && rct_get_log_function && pthread_create(&watcher, NULL, js_watch, NULL) == 0) pthread_detach(watcher);
 }

@@ -41,7 +41,7 @@ func TestTheDaemonIsToldOfNewDNSServers(t *testing.T) {
 	until("up\n")
 	read := sha256.Sum256([]byte("nameserver 192.0.2.1\n")) // what the daemon read at its start
 	put("nameserver 192.0.2.7\n")
-	go followResolver(daemon.Process.Pid, conf, hex.EncodeToString(read[:]), 20*time.Millisecond)
+	go followResolver(daemon.Process.Pid, conf, hex.EncodeToString(read[:]), 20*time.Millisecond, nil)
 	until("up\ntold nameserver 192.0.2.7\n")
 	put("nameserver 192.0.2.2\n")
 	until("up\ntold nameserver 192.0.2.7\ntold nameserver 192.0.2.2\n")

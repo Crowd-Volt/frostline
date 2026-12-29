@@ -83,6 +83,22 @@ class Paths(unittest.TestCase):
         self.assertEqual(hello.darwin_to_linux("/../../etc/passwd", "/run/p"), "/run/p/etc/passwd")
 
 
+class Prefix(unittest.TestCase):
+    def test_a_program_is_copied_only_for_a_caller_that_starts_it_there(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as t:
+            artifacts = {}
+            for artifact in hello.HOST_FILES.values():
+                path = os.path.join(t, artifact.replace('/', '_'))
+                with open(path, 'w') as f:
+                    f.write(artifact)
+                artifacts[artifact] = {'path': path, 'sha256': hello.sha256_file(path)}
+            build = {'artifacts': artifacts, 'label': 't'}
+            for name, program in (('with', path), ('without', None)):
+                prefix, files = hello.make_prefix(os.path.join(t, name), build, program)
+                self.assertEqual(os.listdir(os.path.join(prefix, 'bin')), ['hello'] if program else [])
+                self.assertEqual(set(files), {*hello.HOST_FILES, *(['bin/hello'] if program else [])})
+
+
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="hello-test-")

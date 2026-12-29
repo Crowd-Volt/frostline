@@ -1,6 +1,6 @@
 """lab 3 v172 (#1098): DisplayHost's device-orientation and appearance followers wake on the /frames watch instead of polling.
 host_scene.m is Objective-C against Apple frameworks, so this reads the source for the wiring that must not drift:
-all followers go through the one CVSceneFileFollow; its timer re-times from the watch's armed state (1 s armed, 100 ms not) on
+all followers go through the one CVSceneFileFollow; its timer re-times from the watch's armed state (5 s armed, 100 ms not) on
 the timer AND on a kick; no kick source exists under the forced poll (FROSTLINE_SCENE_FILE_POLL=1); the watch thread kicks the
 followers on their file names and on every RESCAN (loss, overflow, re-arm). No Apple frameworks."""
 import os
@@ -43,7 +43,9 @@ class SceneFollowerWiring(unittest.TestCase):
     def test_period_follows_the_armed_state(self):
         self.assertRegex(self.follow, r'fl_dir_watch_armed\(&cvFramesWatch\)\s*\?\s*CV_SCENE_FILE_RECHECK_MS\s*:\s*CV_SCENE_FILE_POLL_MS')
         self.assertIn('CV_SCENE_FILE_POLL_MS = 100', self.text)
-        self.assertIn('CV_SCENE_FILE_RECHECK_MS = 1000', self.text)
+        # not shorter than the watch's own look at its path: what an armed watch can miss is seen there, and every follower is kicked
+        self.assertIn('CV_SCENE_FILE_RECHECK_MS = 5000', self.text)
+        self.assertIn('CV_FRAMES_WATCH_RECHECK_MS = 5000', self.text)
 
     def test_timer_and_kick_both_retime_then_run_the_handler(self):
         # one handler on the timer and one on the kick source; each re-times first, so a lost watch falls back to 100 ms at once

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -182,6 +183,10 @@ func launchWorkerMain(args []string) int {
 		logf("cwd: %v", err)
 		return 1
 	}
+	if pid, err := strconv.Atoi(argStr(args, "--runner")); err == nil && pid > 1 { // from its rest
+		until, _ := strconv.ParseFloat(argStr(args, "--until"), 64)
+		return runnerEnds(run, pid, until, argStr(args, "--kind"), argStr(args, "--output-root"))
+	}
 	raw, err := os.ReadFile(filepath.Join(run, "launch.json"))
 	if err != nil {
 		logf("launch.json: %v", err)
@@ -211,12 +216,31 @@ func launchWorkerMain(args []string) int {
 	for k, v := range plan.Env {
 		env = append(env, k+"="+v)
 	}
-	code, ok := runRunner(plan, env, out, errf)
+	pid := startRunner(plan, env, out, errf)
+	until := monoNow() + plan.Timeout
+	if pid > 0 {
+		restAgain(restText(nil, restItem{'p', pid}, restItem{'t', int(min(max(1, math.Ceil(plan.Timeout)), math.MaxInt32))}),
+			append([]string{"launch-worker"}, append(args, "--runner", strconv.Itoa(pid), "--until", strconv.FormatFloat(until, 'f', 3, 64),
+				"--kind", plan.Kind, "--output-root", plan.OutputRoot)...), nil)
+	}
+	return runnerEnds(run, pid, until, plan.Kind, plan.OutputRoot)
+}
+
+// runnerEnds waits for the runner PID (0: it could not be started, which counts as ended with 2), no longer than UNTIL on the monotonic
+// clock, and says how it ended.
+func runnerEnds(run string, pid int, until float64, kind, outputRoot string) int {
+	code, ok := 2, true
+	if pid > 0 {
+		if code, ok = waitPidfd(pid, time.Duration(max(0, until-monoNow())*float64(time.Second))); !ok {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			code, ok = waitPidfd(pid, 10*time.Second)
+		}
+	}
 	if !ok {
 		logf("the runner did not exit 10 s after SIGKILL")
 		return 1
 	}
-	root := plan.OutputRoot + "/launch/r/"
+	root := outputRoot + "/launch/r/"
 	var paths []string
 	// #1184 review: Python's read_text() fails on an unreadable or non-UTF-8 app.stdout before it writes completion.json
 	b, err := readAppStdout(run)
@@ -234,7 +258,7 @@ func launchWorkerMain(args []string) int {
 		appRun = paths[0]
 	}
 	keys := []string{"kind", "actual_native_exit", "app_run"}
-	vals := []any{plan.Kind, code, appRun}
+	vals := []any{kind, code, appRun}
 	if err := os.WriteFile(filepath.Join(run, "completion.json"), append(pyJSON(keys, vals, true), '\n'), 0o666); err != nil {
 		logf("completion.json: %v", err)
 		return 1
@@ -243,9 +267,9 @@ func launchWorkerMain(args []string) int {
 	return 0
 }
 
-// runRunner starts the runner in its own session, with none of this process's other descriptors, waits for its end, no longer than the
-// plan's time, and says its exit code. One that cannot be started counts as ended with 2, and the app's stderr says why.
-func runRunner(plan launchPlan, env []string, out, errf *os.File) (int, bool) {
+// startRunner starts the runner in its own session, with none of this process's other descriptors. 0: it cannot be started, and the
+// app's stderr says why.
+func startRunner(plan launchPlan, env []string, out, errf *os.File) int {
 	_, _, _ = syscall.RawSyscall(sysCloseRange, 3, uintptr(^uint32(0)), closeRangeCloexec)
 	stdin, err := os.Open(os.DevNull)
 	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
@@ -267,14 +291,9 @@ func runRunner(plan launchPlan, env []string, out, errf *os.File) (int, bool) {
 	_ = errf.Close()
 	_ = stdin.Close()
 	if err != nil {
-		return 2, true
+		return 0
 	}
-	code, ok := waitPidfd(pid, time.Duration(plan.Timeout*float64(time.Second)))
-	if !ok {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		code, ok = waitPidfd(pid, 10*time.Second)
-	}
-	return code, ok
+	return pid
 }
 
 const ( // close_range(2), the same number on every machine

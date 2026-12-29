@@ -13,6 +13,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 import random
 import re
 import shutil
@@ -52,7 +53,8 @@ def worker_binary():
     d = Path(scratch_dir(prefix='fl-resident-bin-'))
     out = d / FR.NAME
     env = dict(os.environ, GOTOOLCHAIN='local', CGO_ENABLED='0', GOFLAGS='-mod=mod', GOPROXY='off', GOCACHE=str(d / 'cache'))
-    p = subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', '-o', str(out), '.'], cwd=WORKER_SRC, env=env,
+    entry = ['-ldflags=-E main.restEntry'] if platform.machine() == 'aarch64' else []   # as build.sh: a wait begins before the runtime
+    p = subprocess.run(['go', 'build', '-trimpath', '-buildvcs=false', *entry, '-o', str(out), '.'], cwd=WORKER_SRC, env=env,
                        capture_output=True, text=True, timeout=300)
     if p.returncode:
         raise AssertionError('go build failed: ' + p.stderr[-2000:])
@@ -63,6 +65,8 @@ def worker_binary():
 
 
 COMM = 'frostline-resid'   # the name the worker gives itself (resident-worker/main.go lean())
+NAMED = 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do n=$(cat /proc/$PPID/comm); [ "$n" = exe ] || break; sleep .05; done; echo "$n" >&2'
+# (what a runner says of the worker's name: one that goes to rest starts itself anew, and is "exe" until it has named itself)
 
 
 def comm(pid):
@@ -343,7 +347,7 @@ class LaunchWorker(unittest.TestCase):
         self.addCleanup(os.close, mine)
         self.addCleanup(os.close, other)
         for helper in (True, False):
-            _, said, _ = self.one_run(['sh', '-c', f'cat /proc/$PPID/comm >&2; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
+            _, said, _ = self.one_run(['sh', '-c', f'{NAMED}; [ -e /proc/self/fd/{other} ] && echo open >&2; exit 0'], helper=helper, fds=(other,))
             self.assertNotIn('open', said)
             self.assertEqual(said.startswith(COMM), helper, said)
         odd = 'caf\udce9'   # a path in Latin-1: Go's JSON would change it, so Python stays
@@ -939,12 +943,15 @@ json.dump({'fd': mine.fileno(), 'kids': {'gen': gen.pid, 'server': server.pid, '
 os.set_inheritable(mine.fileno(), True)
 rec = {'state_file': state, 'state_sha256': hashlib.sha256(b'state').hexdigest(), 'state_bytes': 5,
        'channel_fd': mine.fileno() if not os.environ.get('T_BADFD') else 0, 'device_pid': gen.pid,
-       'kept_server_pid': server.pid, 'generation_pid': gen.pid, 'control': ctl, 'run_dir': T,
+       'generation_pidfd': None, 'kept_server_pid': server.pid, 'generation_pid': gen.pid, 'control': ctl, 'run_dir': T,
        'deadline_monotonic': time.monotonic() + float(os.environ.get('T_BOUND', '60')),
        'wake_monotonic': time.monotonic() + float(os.environ['T_WAKE']) if os.environ.get('T_WAKE') else 0,
        'keep_fds': [], 'shader': {'frames': os.path.join(T, 'frames'), 'stderr': os.path.join(T, 'stderr.log'),
                                   'interpreter_forced': None}, 'teardown_wakes': bool(os.environ.get('T_GRACE')),
        'time_page': bool(os.environ.get('T_PAGE'))}
+if os.environ.get('T_PLAIN'):   # no device host: the app is this runner's own child, and its pidfd tells its end
+    rec.update(channel_fd=None, device_pid=None, generation_pidfd=os.pidfd_open(zombie.pid if os.environ['T_PLAIN'] == 'wrong' else gen.pid))
+    os.set_inheritable(rec['generation_pidfd'], True)
 if os.environ.get('T_CACHES'):
     os.makedirs(os.path.join(T, 'home/Library/Caches/geod/MapTiles'))
     rec['caches'] = {'home': os.path.join(T, 'home'), 'folders': ['Library/Caches/geod', 'Library/Caches/none'],
@@ -988,11 +995,29 @@ class ParkedRunner(unittest.TestCase):
     def test_generation_end(self):
         self.assertEqual(self.run_case({'T_GEN': '0.8'})['event'], 'generation')
 
+    def test_an_app_without_a_device_host_ends_through_its_pidfd(self) -> None:
+        self.assertEqual(self.run_case({'T_PLAIN': '1', 'T_GEN': '0.8'})['event'], 'generation')
+        refused = self.run_case({'T_PLAIN': 'wrong'})   # another process's pidfd: never waited for as the app's
+        self.assertEqual((refused['event'], refused['original']), ('stay', True))
+
     def test_relaunch_request(self):
         def req(p, t):
             (t / 'control' / 'frostline-relaunch-1.req.tmp').write_text('{}')
             os.rename(t / 'control' / 'frostline-relaunch-1.req.tmp', t / 'control' / 'frostline-relaunch-1.req')
         self.assertEqual(self.run_case(act=req)['event'], 'relaunch')
+
+    def test_the_word_that_a_relaunch_follows_wakes_the_runner(self) -> None:
+        def wake(p: subprocess.Popen, t: Path) -> None:
+            (t / 'control' / '.frostline-wake-relaunch.req.tmp').write_text('{}')
+            os.rename(t / 'control' / '.frostline-wake-relaunch.req.tmp', t / 'control' / 'frostline-wake-relaunch.req')
+        self.assertEqual(self.run_case(act=wake)['event'], 'wake')
+
+        def both(p: subprocess.Popen, t: Path) -> None:   # the request came as well: nothing is left to wait for
+            os.kill(p.pid, signal.SIGSTOP)
+            wake(p, t)
+            self._request(t)
+            os.kill(p.pid, signal.SIGCONT)
+        self.assertEqual(self.run_case(act=both)['event'], 'relaunch')
 
     def test_a_time_page_request_wakes_only_a_runner_that_has_the_page(self) -> None:
         def ask(t: Path) -> None:

@@ -2,8 +2,9 @@ package main
 
 // runner: the idle wait of an installed device's runner (runtime/app-runner/run.py _generations), go-device-worker r2.
 // run.py parks here once its generation is idle (guest policy checked, snapshots taken, no request in flight). This process
-// never reads the DeviceHost channel and never reaps a child: it only waits for the generation's end (channel readable),
-// a relaunch request in the host-owned control folder, the kept darlingserver's exit, the --seconds bound, or (r3) the wake
+// never reads the DeviceHost channel and never reaps a child: it only waits for the generation's end (the channel is readable,
+// or without a DeviceHost the pidfd of the app run.py started itself), a relaunch request in the host-owned control folder or the
+// core's word that one is about to follow (event wake), the darlingserver's exit, the --seconds bound, or (r3) the wake
 // time of a sleeping base-layer check run.py handed over (event deferred-check), a request to the live time page (event
 // time-page: run.py is its only writer) or a change in the device caches run.py saves (event caches), and keeps the
 // live shader counters (frames/shader-counters.json) current. Every one of those events execs back into run.py with the
@@ -27,7 +28,7 @@ type runnerPark struct {
 	rec        map[string]any
 	resume     []string
 	keepFds    []int
-	channel    int
+	generation int // readable once the generation has ended: the DeviceHost channel, or the app's pidfd without a DeviceHost
 	serverPfd  int
 	inotify    int
 	control    string
@@ -94,6 +95,7 @@ func runnerMain(args []string) int {
 	if err == nil {
 		var p *runnerPark
 		if p, err = safeNewRunner(rec, resume, fd, sum); err == nil {
+			settled()
 			return p.loop()
 		}
 	}
@@ -126,16 +128,15 @@ func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *
 	if os.Getenv("FROSTLINE_RESIDENT_TEST_PANIC") == "init" {
 		panic("test")
 	}
-	p = &runnerPark{rec: rec, resume: resume, keepFds: rInts(rec, "keep_fds"), channel: rInt(rec, "channel_fd"),
+	p = &runnerPark{rec: rec, resume: resume, keepFds: rInts(rec, "keep_fds"),
 		serverPfd: -1, inotify: -1, control: rStr(rec, "control"), deadline: rNum(rec, "deadline_monotonic"), wake: rNum(rec, "wake_monotonic"),
 		stateFile: rStr(rec, "state_file"), stateSHA: rStr(rec, "state_sha256"), handoffFd: fd, handoffSum: sum,
 		teardownWakes: rBool(rec, "teardown_wakes"), timePage: rBool(rec, "time_page"), caches: newCacheWatch(rMap(rec, "caches"))}
-	if p.channel <= 2 || p.control == "" || p.stateFile == "" || len(p.stateSHA) != 64 || p.deadline <= 0 {
+	if p.control == "" || p.stateFile == "" || len(p.stateSHA) != 64 || p.deadline <= 0 {
 		return nil, fmt.Errorf("record incomplete")
 	}
-	// the channel must be the socket run.py named (an AF_UNIX socket fd), never read here
-	if link, e := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", p.channel)); e != nil || !strings.HasPrefix(link, "socket:") {
-		return nil, fmt.Errorf("channel fd %d is not a socket", p.channel)
+	if p.generation, err = generationFd(rec); err != nil {
+		return nil, err
 	}
 	for _, k := range p.keepFds {
 		_ = setCloexec(k, true) // nothing is started here, but no fd leaks if something ever is; execBack clears it
@@ -151,6 +152,26 @@ func safeNewRunner(rec map[string]any, resume []string, fd int, sum string) (p *
 	p.arm()
 	p.shader = newShaderGate(rMap(rec, "shader"))
 	return p, nil
+}
+
+// generationFd is the fd of the record that tells the generation's end, checked to be what run.py named: the DeviceHost channel
+// (an AF_UNIX socket, never read here), or without a DeviceHost a pidfd that pins the app run.py started.
+func generationFd(rec map[string]any) (int, error) {
+	if fd := rInt(rec, "channel_fd"); fd > 2 {
+		if link, e := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd)); e != nil || !strings.HasPrefix(link, "socket:") {
+			return 0, fmt.Errorf("channel fd %d is not a socket", fd)
+		}
+		return fd, nil
+	}
+	fd, pid := rInt(rec, "generation_pidfd"), rInt(rec, "generation_pid")
+	if fd <= 2 || pid <= 1 {
+		return 0, fmt.Errorf("record incomplete: no fd for the generation's end")
+	}
+	info, e := os.ReadFile(fmt.Sprintf("/proc/self/fdinfo/%d", fd))
+	if e != nil || !strings.Contains(string(info), fmt.Sprintf("\nPid:\t%d\n", pid)) {
+		return 0, fmt.Errorf("fd %d is no pidfd of the app %d", fd, pid)
+	}
+	return fd, nil
 }
 
 // arm (re)creates the inotify watch on the control folder; armed reports whether it is on the folder now at that path.
@@ -200,12 +221,15 @@ func (p *runnerPark) serverGone() bool {
 }
 
 // request is the event a file of this name in the control folder asks for, "" for none: a relaunch (run.py's relaunch_take
-// reads the same names) or something of the live time page (TimePage.poll).
+// reads the same names), the word that one is about to follow (the core's, before it starts the relaunch step: run.py is up again
+// by the time the request comes) or something of the live time page (TimePage.poll).
 func (p *runnerPark) request(name string) string {
 	switch {
 	case !strings.HasSuffix(name, ".req"):
 	case strings.HasPrefix(name, "frostline-relaunch-"):
 		return "relaunch"
+	case strings.HasPrefix(name, "frostline-wake-"):
+		return "wake"
 	case p.timePage && strings.HasPrefix(name, "frostline-time-scale-"):
 		return "time-page"
 	}
@@ -354,7 +378,7 @@ func (p *runnerPark) loop() (code int) {
 		if wait < 0.01 {
 			wait = 0.01
 		}
-		fds := []int{p.channel}
+		fds := []int{p.generation}
 		if p.serverPfd >= 0 {
 			fds = append(fds, p.serverPfd)
 		}
@@ -364,7 +388,7 @@ func (p *runnerPark) loop() (code int) {
 		ready := pollIn(fds, int(wait*1000))
 		for _, f := range ready {
 			switch f {
-			case p.channel:
+			case p.generation:
 				return p.back("generation", "")
 			case p.serverPfd:
 				return p.back("server-died", "")

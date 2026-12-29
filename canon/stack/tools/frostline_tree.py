@@ -465,6 +465,7 @@ def host(state: Path, controller: Path, views: ViewMounts, argv: list[str]) -> i
                         views.serve(mount)
                     except (EOFError, BrokenPipeError, ConnectionResetError):
                         mount_active = False
+                        wait_small_host(state, controller, child.pid, listener, tree)
                 if listener in ready:
                     forward_request(listener, tree)
 
@@ -500,6 +501,25 @@ def reap_strays(woken: int, mine: set[int]) -> None:
                 os.waitpid(int(pid), os.WNOHANG)
 
 
+def wait_small_host(
+    state: Path,
+    controller: Path,
+    child: int,
+    listener: socket.socket,
+    tree: socket.socket,
+) -> None:
+    """The view channel is closed, so nothing is left to mount: the kit's Go helper (resident-worker/treewait.go) waits for the
+    child and for a caller, and starts `admit` below for each one. It returns when the helper cannot, and Python waits on."""
+    from frostline_resident import become, rest_text
+
+    with directory_fd(state / "control-socket") as folder:
+        fds = [listener.fileno(), tree.fileno(), folder]
+        numbers = map(str, [child, *fds])
+        name = endpoint_name(controller)
+        rest = rest_text([signal.SIGINT], ("p", child), ("f", listener.fileno()))
+        become(["host-wait", *numbers, name, os.path.abspath(__file__)], fds, rest)
+
+
 def tree(argv: list[str]) -> int:
     if os.environ.get("FROSTLINE_NSGUARD") != "1":
         raise ValueError("launch worker must run through nsguard")
@@ -510,6 +530,21 @@ def tree(argv: list[str]) -> int:
             if operation != "view":
                 raise ValueError("launch worker did not receive its view channel")
             worker = subprocess.Popen(argv, stdin=fds[0])
+        if not children:
+            # a first process waits in Python: it loses a stop signal, or ends by it without a word to its worker, while Go starts up
+            # (MEASURED: 3 of 12 in its first 24 ms; the runtime takes the signals out of the mask before it has a handler for them)
+            from frostline_resident import become, rest_text
+
+            become(
+                [
+                    "tree-wait",
+                    str(worker.pid),
+                    str(channel.fileno()),
+                    os.path.abspath(__file__),
+                ],
+                [channel.fileno()],
+                rest_text([signal.SIGINT], ("p", worker.pid), ("f", channel.fileno())),
+            )
         requests = {}
         worker_fd = os.pidfd_open(worker.pid)
         try:
@@ -768,6 +803,13 @@ def main(args: list[str]) -> int:
                 if error:
                     print(error, file=sys.stderr)
                 return code
+        if mode == "admit":  # host-wait's: the listener is 0, the channel to the tree 3
+            with (
+                socket.socket(fileno=0) as listener,
+                socket.socket(fileno=3) as tree_end,
+            ):
+                forward_request(listener, tree_end)
+            return 0
         if mode == "cleanup":
             cleanup(*rest)
             return 0

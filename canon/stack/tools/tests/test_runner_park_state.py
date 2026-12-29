@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import ModuleType, SimpleNamespace
 import unittest
@@ -169,8 +170,8 @@ state = {
     'loaded': {n: (p, d) for n, (p, d, _) in m._LOADED.items()}, 'verdicts': None,
     'gen': {'pid': gen.pid, 'ticks': ticks, 'gen': 1},
     'device': {'pid': dev.pid, 'fd': mine.fileno(), 'pidfd': m.park_pidfd(dev)},
-    'kept': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix),
-             'pidfd': m.park_pidfd(kept)},
+    'server': {'pid': kept.pid, 'argv': ['sleep', '60'], 'exec_dir': str(run), 'prefix': str(prefix),
+               'pidfd': m.park_pidfd(kept), 'kept': True},
     'self_sha256': m.sha(os.environ['T_RUNPY']),
 }
 if os.environ.get('T_GRACE'):
@@ -204,13 +205,14 @@ class Clock:   # run.py's clock, which each pass of its loop finds moved on
         return time.monotonic() + self.ahead
 
 
-clock, ages, moves = Clock(), [], [10, 20, 10, 10, 10, 0]   # s between two passes; longer than PAUSED_S is a pause of the device
+clock, ages, asks, moves = Clock(), [], [], [10, 20, 10, 10, 10, 0]   # s between two passes; longer than PAUSED_S is a pause of the device
 
 
 def ready(S, L, grace=False):
     ages.append(round(clock.monotonic() - L['asked_at']))
+    asks.append(L['relaunched'])
     if len(ages) > len(moves):
-        (T / 'ages.json').write_text(json.dumps(ages))
+        (T / 'ages.json').write_text(json.dumps([ages, asks]))
         raise KeyboardInterrupt
     clock.ahead += moves[len(ages) - 1]
     (ctl / ('pass%d' % len(ages))).touch()   # the loop's watch of this folder wakes it
@@ -293,11 +295,11 @@ class ParkState(unittest.TestCase):
         active = {'kept_server': object(), 'device': object()}
         app = {'args': SimpleNamespace(relaunch_requests=True, no_park=False)}
         no_relaunch = {'args': SimpleNamespace(relaunch_requests=False, no_park=False)}
-        self.assertIn('add device to --variant', mod.runner_park_ready(app, {}))
+        self.assertEqual(mod.runner_park_ready(app, {}), 'busy: the app is starting')   # no device host: no reason to stay, only no app yet
         self.assertIn('omit norelaunch', mod.runner_park_ready(no_relaunch, active))
         self.assertIn('XCTest', mod.runner_park_ready(dict(app, xct=True), active))
         every = mod.runner_park_ready(dict(app, xct=True, launch_secrets={'env': {'K': 'v'}}), {})
-        self.assertEqual([part.split()[0] for part in every.split('; ')], ['XCTest', 'idle', 'launch'])
+        self.assertEqual([part.split()[0] for part in every.split('; ')], ['XCTest', 'launch'])
         with patch.object(mod, '_park_threads_idle', return_value=None) as threads_idle:
             self.assertIsNone(mod.runner_park_ready(app, active, grace=True))
             threads_idle.assert_called_once_with(app)
@@ -580,13 +582,14 @@ class ParkState(unittest.TestCase):
             with open(t / 'out', 'w') as out:
                 subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=env, stdout=out, stderr=out, timeout=PARK_HANG_GUARD, check=False)
             self.assertTrue((t / 'ages.json').exists(), (t / 'out').read_text()[-2000:])
-            ages = json.loads((t / 'ages.json').read_text())
+            ages, relaunched = json.loads((t / 'ages.json').read_text())
         finally:
             for pid in json.loads((t / 'pids.json').read_text()).values():
                 with contextlib.suppress(OSError):
                     os.killpg(pid, 9)
         # 10 s later the same; 20 s between two passes is a pause of the whole device; the fourth pass after it takes a relaunch
         self.assertEqual([a // 10 for a in ages], [40, 41, 0, 1, 2, 0, 0], ages)
+        self.assertEqual(relaunched, [False] * 5 + [True] * 2, 'a pause is a start, not a relaunch')
 
     def test_a_park_refusal_is_named_in_the_record_and_in_status(self) -> None:
         """PARK-PICKLE: the refusal was one stderr line. It is in result.json and in the host-owned control folder, whose copy
@@ -865,6 +868,28 @@ class ParkState(unittest.TestCase):
         self.assertEqual(m.held_lock_fds(), before, 'the same locks, none taken again')
         self.assertEqual(gp.sweep_bootstrap_dirs(str(root), grace_s=0), [], 'still held by the resumed runner')
 
+    def test_a_woken_runner_stays_for_the_relaunch_that_was_announced(self) -> None:
+        m = self.m
+        control = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, control, True)
+        word, request = control / 'frostline-wake-relaunch.req', control / 'frostline-relaunch-2.req'
+
+        def resumed(event: str) -> float:
+            word.write_text('{}')
+            request.write_text('{}')
+            state = {'S': {'record': {}, 'args': mock.Mock(), 'run': control, 'prefix': '/p', 'launch_secrets': None, 'LIMITS': [], 'control': control},
+                     'L': {'asked_at': 1.5}, 'verdicts': None}
+            with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), mock.patch.object(m, 'end_on_term'), \
+                    mock.patch.object(m, '_generations', lambda S: None), mock.patch.object(m, '_runner_end', lambda S: None):
+                m.runner_resume_main(state, {'event': event})
+            self.assertFalse(word.exists(), 'read once, whatever woke the runner: the next park would end at once')
+            self.assertTrue(request.exists(), 'the loop takes the request, not the resume')
+            return state['L']['asked_at']
+
+        before = time.monotonic()
+        self.assertGreaterEqual(resumed('wake'), before, 'it does not park again before the request comes')
+        self.assertEqual(resumed('deferred-check'), 1.5)
+
     def test_the_runner_lock_is_held_before_it_has_its_name(self) -> None:
         # REV-2277: retention reads a free runner.lock as a runner gone, so the name must never point at an unlocked file
         import fcntl
@@ -976,9 +1001,9 @@ class ParkState(unittest.TestCase):
         # run read app-exited instead of server-died. The resumed generation and start must be set before server_watch.
         import inspect
         src = inspect.getsource(self.m._generations)
-        resumed = src.index('kept_server, device = _adopt_kept_server(')
+        resumed = src.index('resumed_server = _adopt_server(')
         self.assertLess(src.index("generation, start = R['L']['generation'], R['L']['start']", resumed),
-                        src.index('server_watch(kept_server)', resumed))
+                        src.index('server_watch(resumed_server)', resumed))
 
     def test_park_ready_ignores_a_sleeping_custody_check_only(self):
         m, blc = self.m, self.blc
@@ -1043,6 +1068,51 @@ class ParkState(unittest.TestCase):
 
 
 
+PARKED_PLAIN = r"""
+import importlib.util, json, os, signal, subprocess, sys, time
+from pathlib import Path
+T = Path(os.environ['T_DIR'])
+run, prefix, ctl = T / 'run', T / 'prefix', T / 'control'
+spec = importlib.util.spec_from_file_location('frostline_provider_runner', os.environ['T_RUNPY'])
+m = sys.modules['frostline_provider_runner'] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+if '--resume-fd' in sys.argv:
+    state, rec = m.runner_resume_state()
+    (T / 'event').write_text(rec['event'])
+    m.verify_app = lambda *a: {}   # the app is a shell here
+    sys.exit(m.runner_resume_main(state, rec))
+for d in (run, prefix / 'frames', prefix / 'Users/runner', prefix / 'private/var/log', ctl, T / 'app', T / 'ui-runtime-inputs'):
+    d.mkdir(parents=True)
+(T / 'ui-runtime-inputs/inputs.py').touch()   # the end's check of the runtime: nothing to check here
+for name in ('stdout.log', 'stderr.log', 'server.log'):
+    (run / name).touch()
+h = m.load('fake_harness', T / 'fake_h.py')
+LIMITS = json.loads(os.environ['T_LIMITS'])
+m.harness_ready(h, run, LIMITS, 1024)
+server = h.Server(str(run), None, str(prefix))
+server.proc = subprocess.Popen(['sh', '-c', os.environ.get('T_SERVER', 'exec sleep 60')], start_new_session=True)
+reap_r, reap_w = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+app = subprocess.Popen(['sh', '-c', os.environ['T_APP'].replace('REAP', str(reap_w)).replace('CLIENT', str(prefix / 'frames/client-pid.txt'))], start_new_session=True, pass_fds=(reap_w,))
+os.close(reap_w)
+app.stage_reap_fd = reap_r
+(T / 'pids.json').write_text(json.dumps([server.proc.pid, app.pid]))
+args = m.launch_parser(m.DEFAULT_CONFIG).parse_args(['--core-record', str(T / 'fake_h.py'), '--core-sha256', m.sha(T / 'fake_h.py'), '--app-directory',
+    str(T / 'app'), '--runtime-composition', 'r', '--runtime-receipt', 'b' * 64, '--relaunch-requests', '--seconds', '60'])
+record = {'status': 'running', 'launch': {'pid': app.pid, 'argv': [], 'generations': []}, 'steps': [], 'darlingserver_nofile': {'soft': 1024}}
+now = time.monotonic()
+S = {'SRC': Path(os.environ['T_REPO']) / 'runtime', 'args': args, 'app': T / 'app', 'app_copy': T / 'app', 'control': ctl, 'h': h, 'prefix': str(prefix),
+     'users': prefix / 'Users/runner', 'receipt': {'executable': 'App'}, 'record': record, 'run': run, 'LIMITS': LIMITS, 'xct': False, 'integrity': {'revoked': None, 'app_session': app.pid},
+     'seeded': {}, 'build': {'artifacts': {'server': {'path': h.PYTHON, 'sha256': m.sha(h.PYTHON)}}}, 'env': dict(os.environ), 'INFRA': T, 'guest_roots': [], 'nonce': '', 'argv': ['sh', '-c', 'exec sleep 1'], 'save': lambda: None, 'prefix_id': m.prefix_identity(prefix)}
+L = {'generation': 1, 'start': now, 'snapshots': [1, 2, 3, 4], 'servers': [], 'prev_request': None, 'gen_start': now, 'policy_offset': 0,
+     'policy_checked': True, 'killed_app': None, 'gen_hang': False, 'gen_apps': {'apps': [], 'stages': []}, 'dev_app': None, 'dev_exe': 'App',
+     'dev_registered': set(), 'live_receipts': {}, 'gen_reg_key': None, 'dyld_cache_pending': None, 'server_dir': run,
+     'device': None, 'kept_server': None, 'server': server, 'proc': app, 'asked_at': now - 400, 'relaunched': False}
+if (why := m.runner_park_ready(S, L)) is None:
+    why = m.runner_park(S, L)
+print('did not park:', why)
+"""
+
+
 PARKED_PAGE = r"""
 import argparse, fcntl, importlib.util, io, json, os, socket, struct, subprocess, sys, time
 from pathlib import Path
@@ -1100,6 +1170,108 @@ print(m._runner_park(S, L, m._resident_module(), []))
 """
 
 
+class ParkedPlainPhone(unittest.TestCase):
+    """a phone without the device host: its app is the runner's own child and its darlingserver the generation's own. Parked for real
+    into the Go worker and back, to the run's end."""
+    HARNESS = """
+import os, signal, sys
+SOCKET, SERVER, PYTHON = 'darlingserver.sock', 'server', os.path.realpath(sys.executable)
+class Refused(Exception):
+    pass
+def limits():   # as the tree's harness has them: for a lab of its own, the tools by their paths
+    return ['/usr/bin/taskset', '-c', '0', '/usr/bin/prlimit', '--as=12884901888', '--', '/usr/bin/nice', '-n', '10']
+def kill_session(pid):
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        pass
+class Server:
+    def __init__(self, exec_dir, build, prefix):
+        self.exec_dir, self.prefix = exec_dir, prefix
+        self.argv = limits() + [PYTHON, '-c', 'import sys, time; open(sys.argv[1], "x"); time.sleep(60)', os.path.join(prefix, SOCKET)]
+    def __enter__(self):
+        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        return self
+    def stop(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            self.proc.wait(timeout=5)
+        self.log.close()
+        return self.proc.returncode
+    def __exit__(self, *exc):
+        died = self.proc.poll()
+        self.record = {'argv': self.argv, 'pid': self.proc.pid, 'status_after_stop': self.stop(), 'died_before_stop': died is not None}
+        return False
+"""
+
+    LIMITS = ['taskset', '-c', str(min(os.sched_getaffinity(0))), 'prlimit', '--as=12884901888', '--', 'nice', '-n', '3']   # the launch's
+
+    def parked(self, ask: bool = False, **extra: str) -> tuple[str, dict, list[int], Path]:
+        """ASK: relaunch it once it is parked. (the event that brought the runner back, its final result, [server, app] pids, the test's folder)"""
+        from test_resident_worker import COMM, comm, wait_for, worker_binary
+        binary = worker_binary()
+        if binary is None:
+            self.skipTest('no Go toolchain')
+        t = Path(scratch_dir(prefix='fl-park-plain-'))
+        (t / 'park.py').write_text(PARKED_PLAIN)
+        (t / 'fake_h.py').write_text(self.HARNESS)
+        kit = t / 'kit/stack/tools'
+        kit.mkdir(parents=True)
+        for f in TOOLS.glob('*.py'):
+            (kit / f.name).symlink_to(f)
+        for src in (binary, Path(str(binary) + '.sha256')):
+            shutil.copy2(src, kit / src.name)
+        env = dict(os.environ, T_DIR=str(t), T_REPO=str(REPO), T_RUNPY=str(REPO / 'runtime/app-runner/run.py'), FROSTLINE_HOME=str(t / 'kit'),
+                   T_LIMITS=json.dumps(self.LIMITS), **extra)
+        with open(t / 'out', 'w') as out:
+            p = subprocess.Popen([sys.executable, '-B', str(t / 'park.py')], env=env, stdout=out, stderr=out)
+        self.addCleanup(lambda: (p.kill(), p.wait()))
+        if ask:   # once it is parked
+            self.assertTrue(wait_for(lambda: comm(p.pid) == COMM or p.poll() is not None, PARK_HANG_GUARD))
+            (t / 'control/.ask').write_text('{}')
+            os.rename(t / 'control/.ask', t / 'control/frostline-relaunch-1.req')
+        p.wait(PARK_HANG_GUARD)
+        said = (t / 'out').read_text()
+        pids = json.loads((t / 'pids.json').read_text())
+        for pid in pids:
+            self.addCleanup(lambda pid=pid: subprocess.run(['kill', '-9', '--', f'-{pid}'], stderr=subprocess.DEVNULL))
+        self.assertTrue((t / 'event').exists(), said)
+        return (t / 'event').read_text(), json.loads((t / 'run/result.json').read_text()), pids, t
+
+    def ended(self, pid: int) -> bool:
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] == 'Z'
+        except OSError:
+            return True
+
+    def test_an_app_that_ends_while_parked_ends_the_run_with_its_own_exit(self) -> None:
+        event, result, (server, app), t = self.parked(T_APP='sleep 1; echo "5 5 300 0" >&REAP; exit 3')
+        self.assertEqual((event, result.get('traceback')), ('generation', None), result.get('traceback'))
+        self.assertEqual([(g['pid'], g['exit']) for g in result['launch']['generations']], [(app, 3)])
+        self.assertEqual((result['server']['pid'], result['server']['died_before_stop']), (server, False))
+        self.assertTrue(self.ended(server) and self.ended(app))
+        self.assertNotIn('server_death', result)
+        rows = json.loads((t / 'control/stage-reaps.json').read_text())['generations']   # the pipe came along too
+        self.assertEqual([(r['leader'], r['status']) for r in rows], [(app, '300')])
+
+    def test_a_relaunch_of_a_parked_phone_starts_a_server_and_an_app_of_its_own(self) -> None:
+        event, result, (server, app), t = self.parked(ask=True, T_APP='sh -c "sleep 60 & echo \\$! > CLIENT; wait" & wait')
+        self.assertEqual((event, result.get('traceback')), ('relaunch', None), result.get('traceback'))
+        first, second = result['launch']['generations']
+        self.assertEqual((first['pid'], first['relaunch_request'], second['generation'], second['exit']), (app, 'frostline-relaunch-1.req', 2, 0))
+        self.assertTrue(self.ended(server) and self.ended(app))
+        self.assertEqual((result['server']['pid'], len(result['launch']['servers'])), (server, 1))
+        self.assertNotEqual(result['launch']['servers'][0]['pid'], server)
+        at = self.LIMITS.index('prlimit') + 1   # its server has this launch's limits, though the harness was loaded anew
+        self.assertEqual(result['launch']['servers'][0]['argv'][:len(self.LIMITS) + 1], [*self.LIMITS[:at], '--nofile=1024:', *self.LIMITS[at:]])
+
+    def test_a_server_that_dies_while_parked_is_named_and_takes_its_app_along(self) -> None:
+        event, result, (server, app), _ = self.parked(T_APP='exec sleep 60', T_SERVER='sleep 1; exit 9')
+        self.assertEqual((event, result.get('traceback')), ('server-died', None), result.get('traceback'))
+        self.assertEqual((result['server_death']['pid'], result['server_death']['exit_status'], result['server_death']['kept']), (server, 9, False))
+        self.assertTrue(self.ended(app))
+
+
 class ParkedTimePage(unittest.TestCase):
     """the live time page of a parked runner: the helper holds its files, the runner that comes back is its writer again"""
     def setUp(self) -> None:
@@ -1144,7 +1316,7 @@ class ParkedTimePage(unittest.TestCase):
              'LIMITS': [], 'control': t, 'h': None}
         seen = {}
         with mock.patch.object(m, 'record_writer', return_value=(None, None, None, lambda: None)), mock.patch.object(m, '_runner_end', lambda S: None), \
-                mock.patch.object(m, 'end_on_term'), mock.patch.object(m, 'guest_server_patch'), \
+                mock.patch.object(m, 'end_on_term'), mock.patch.object(m, 'harness_ready'), \
                 mock.patch.object(m, '_generations', lambda S: seen.update(m.TIME_PAGE, ids=dict(m._ARCHIVE_IDS))):
             m.runner_resume_main({'S': S, 'verdicts': None, 'time_page': page, 'archive_ids': {('/p', 'frames.g1'): (1, 2)}}, {'event': 'caches'})
         self.assertEqual(seen, {'page': page, 'ids': {('/p', 'frames.g1'): (1, 2)}})
@@ -1206,7 +1378,7 @@ class ParkedTimePage(unittest.TestCase):
             self.assertFalse(page.park_busy())
         S = {'args': SimpleNamespace(relaunch_requests=True, no_park=False), 'prefix': str(t)}
         L = {'kept_server': object(), 'device': object(), 'policy_checked': True, 'snapshots': [1, 2, 3, 4], 'generation': 1,
-             'proc': SimpleNamespace(pidfd=3, returncode=None), 'asked_at': time.monotonic() - quiet}
+             'proc': SimpleNamespace(pidfd=3, returncode=None), 'asked_at': time.monotonic() - quiet, 'relaunched': True}
         with mock.patch.dict(m.TIME_PAGE, page=page), mock.patch.object(m, '_park_threads_idle', return_value=None):
             self.assertIsNone(m.runner_park_ready(S, L))
             icons = {'set': 'x'}   # the runtime's drawn icons (run.py icons_look): a parked runner keeps none
@@ -1214,7 +1386,18 @@ class ParkedTimePage(unittest.TestCase):
             self.assertIsNone(m.runner_park_ready(S, {**L, 'record': {'icons': {**icons, 'done': True}}}))
             self.assertEqual(m.runner_park_ready(S, L, grace=True), 'busy: the app has just ended', 'a minute at most, and often a relaunch in it')
             self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic())),
-                             'busy: the app was started, relaunched or frozen less than 5 minutes ago, or is frozen', 'just started or relaunched')
+                             'busy: the app was relaunched or frozen less than 5 minutes ago, or is frozen', 'just relaunched')
+            for age, relaunched, parks in ((m.PARK_FIRST_S - 5, False, False), (m.PARK_FIRST_S + 5, False, True),
+                                           (m.PARK_FIRST_S + 5, True, False), (quiet, True, True)):
+                why = m.runner_park_ready(S, dict(L, asked_at=time.monotonic() - age, relaunched=relaunched))
+                self.assertEqual(why is None, parks, (age, relaunched, why))
+            self.assertEqual(m.runner_park_ready(S, dict(L, asked_at=time.monotonic(), relaunched=False)),
+                             'busy: the app was started less than 30 s ago')
+            self.assertGreater(m.PARK_FIRST_S, 20, 'the last look at a start')
+            dead = threading.Event()
+            self.assertIsNone(m.runner_park_ready(S, {**L, 'server_dead': dead}))
+            dead.set()
+            self.assertEqual(m.runner_park_ready(S, {**L, 'server_dead': dead}), 'busy: the app is ending', 'its server has died')
             page.take = object()
             self.assertIn('or is frozen', m.runner_park_ready(S, L))
             page.take = None

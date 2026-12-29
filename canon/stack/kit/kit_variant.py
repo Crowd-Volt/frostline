@@ -168,6 +168,18 @@ def strip_xcode(stage: Path) -> None:
         xr.write_text(json.dumps(receipt, indent=1, sort_keys=True) + '\n')
 
 
+def compiled_from(kit: Path, rel: str) -> list[Path]:
+    """the compiled files of the module REL that the kit builder put beside it (kit_pyc.py)"""
+    module = kit / rel
+    return sorted(module.parent.glob('__pycache__/%s.*.pyc' % module.stem)) if module.suffix == '.py' else []
+
+
+def source_of(rel: str) -> str | None:
+    """the module that REL is a compiled file of, None for any other file"""
+    p = Path(rel)
+    return str(p.parent.parent / (p.name.split('.')[0] + '.py')) if p.suffix == '.pyc' and p.parent.name == '__pycache__' else None
+
+
 def make_import_only(stage: Path, layer_inventory: Path) -> dict:
     import_only_notices(stage, write=False)   # first: a kit of another checkout is refused before anything in it changes
     hashes = inventory_hashes(layer_inventory)
@@ -181,9 +193,10 @@ def make_import_only(stage: Path, layer_inventory: Path) -> dict:
     if xz.is_file():
         (stage / TRANSFER_RAW).write_bytes(lzma.decompress(xz.read_bytes()))
     for rel in DROP_FILES:
-        if (stage / rel).is_file():
-            (stage / rel).unlink()
-            removed.append(rel)
+        for p in [stage / rel, *compiled_from(stage, rel)]:
+            if p.is_file():
+                p.unlink()
+                removed.append(str(p.relative_to(stage)))
     for rel in DROP_TREES:
         top = stage / rel
         if top.is_dir():
@@ -381,6 +394,7 @@ def check(kit: Path, apple_manifests=(), route: str = 'import-only') -> list[str
     problems += ['stack/runtimes/%s: pins no fingerprint, so no import can use it (kit_variant drops it)' % p.name
                  for p, d in descriptors(kit) if not importable(d)]
     problems += ['%s: part of the download route' % rel for rel in DROP_FILES if (kit / rel).exists()]
+    problems += ['%s: compiled from a part of the download route' % p.relative_to(kit) for rel in DROP_FILES for p in compiled_from(kit, rel)]
     problems += ['%s: part of the download route' % rel for rel in DROP_TREES if (kit / rel).exists()]
     table = json.loads((kit / 'stack/setup/tools.json').read_text())['tools']
     problems += ['stack/setup/tools.json: has the %s row' % n for n in DROP_TOOLS if n in table]
@@ -427,6 +441,8 @@ def check(kit: Path, apple_manifests=(), route: str = 'import-only') -> list[str
                     break
         if apple:
             pins = apple.in_data(data)
+            if (module := source_of(rel)) and (kit / module).is_file():
+                pins -= apple.in_data((kit / module).read_bytes())   # it is that module compiled, whose own allowance is asked for
             key = recorded_key(kit, rel)
             if key and pins:
                 records.setdefault(key, []).append((rel, pins))

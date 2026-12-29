@@ -200,6 +200,11 @@ class FramesAndPrefix(GuestRoot):
         self.assertLess(main.index('h.make_prefix('), main.index('prefix_id = prefix_identity(prefix)'))
         self.assertIn('prefix_id', runner._PARK_S_KEYS)
 
+    def test_no_copy_of_the_app_s_program_lies_in_the_prefix(self):
+        """the prefix is memory: the copy (bin/hello, which nothing started) held as much as the program is large, in every device"""
+        calls = [n for n in ast.walk(ast.parse(RUN_PY.read_text())) if isinstance(n, ast.Call) and getattr(n.func, 'attr', None) == 'make_prefix']
+        self.assertEqual([ast.unparse(n.args[2]) for n in calls], ['None'])
+
     def test_a_hard_linked_log_is_replaced_not_appended_to(self):
         """SEC-2525 L1: a second name for a file (Landlock refuses host files across roots, but not the guest's own)"""
         other = self.rundir / 'guest-owned'
