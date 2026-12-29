@@ -84,12 +84,18 @@ func openGuestFolderAt(dfd int, rel string) (int, error) {
 		resolveBeneath|resolveNoSymlinks|resolveNoMagiclinks|resolveNoXdev)
 }
 
-// openGuestFolder opens the folder at path for listing and *at calls: its last component is resolved beneath its parent with
-// no link followed, and must be a folder of the service user, so a guest that swapped the folder for a link gets nothing.
+// openGuestFolder opens the folder at path for listing and *at calls: a folder of the service user. Beneath the state root every
+// component is checked, as the Python readers do (frostline_runs.open_guest_dir): none may be a link. For a path elsewhere this holds
+// for the last component. The state root's own path may hold links.
 func openGuestFolder(path string) (int, error) {
 	dir, name := filepath.Split(path)
 	if name == "" || name == "." || name == ".." {
 		return -1, errors.New("not a single path component")
+	}
+	if state := os.Getenv("FROSTLINE_STATE"); filepath.IsAbs(state) {
+		if below, err := filepath.Rel(state, path); err == nil && filepath.IsLocal(below) {
+			dir, name = state, below
+		}
 	}
 	pfd, err := syscall.Open(filepath.Clean(dir), oPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {

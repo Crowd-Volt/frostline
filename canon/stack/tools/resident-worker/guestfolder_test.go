@@ -347,3 +347,63 @@ func TestParkedMonitorReadsTheFrameFilesBeneathFrames(t *testing.T) {
 		})
 	}
 }
+
+func TestEveryComponentBeneathTheStateRootIsChecked(t *testing.T) {
+	for _, c := range []struct {
+		name, link string // the component that is a link, "" for none
+		opens      bool
+	}{
+		{"no link", "", true},
+		{"the first component", "state/ns", false},
+		{"a component between", "state/ns/p", false},
+		{"the last component", "state/ns/p/frames", false},
+		{"the state root itself", "state", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			frames := filepath.Join(dir, "state", "ns", "p", "frames")
+			must2605(t, os.MkdirAll(frames, 0o755))
+			if c.link != "" {
+				at, target := filepath.Join(dir, c.link), filepath.Join(dir, "target")
+				must2605(t, os.Rename(at, target))
+				must2605(t, os.Symlink(target, at))
+			}
+			t.Setenv("FROSTLINE_STATE", filepath.Join(dir, "state"))
+			fd, err := openGuestFolder(frames)
+			if err == nil {
+				_ = syscall.Close(fd)
+			}
+			if (err == nil) != c.opens {
+				t.Fatalf("opened: %t (%v), want %t", err == nil, err, c.opens)
+			}
+		})
+	}
+}
+
+// A mount on the way is no link: a phone's views are mounted beneath the state root, and the root's folders can lie on other disks.
+func TestAFolderBelowAMountBeneathTheStateRootOpens(t *testing.T) {
+	var state, mounted syscall.Stat_t
+	if syscall.Stat("/dev", &state) != nil || syscall.Lstat("/dev/shm", &mounted) != nil || mounted.Mode&syscall.S_IFMT != syscall.S_IFDIR ||
+		mounted.Dev == state.Dev {
+		t.Skip("/dev/shm is no mount of its own here")
+	}
+	dir, err := os.MkdirTemp("/dev/shm", "fl-folder-")
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	frames := filepath.Join(dir, "frames")
+	must2605(t, os.Mkdir(frames, 0o755))
+	t.Setenv("FROSTLINE_STATE", "/dev")
+	fd, err := openGuestFolder(frames)
+	if err != nil {
+		t.Fatalf("a folder below a mount was refused: %v", err)
+	}
+	_ = syscall.Close(fd)
+	must2605(t, os.Rename(frames, frames+".1"))
+	must2605(t, os.Symlink(frames+".1", frames))
+	if fd, err := openGuestFolder(frames); err == nil {
+		_ = syscall.Close(fd)
+		t.Fatal("a link below the mount was followed")
+	}
+}
