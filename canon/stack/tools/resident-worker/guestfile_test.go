@@ -22,8 +22,8 @@ type guestFileReader struct {
 }
 
 var guestFileReaders = []guestFileReader{
-	{"launchUnits", "launch.stdout", `{"unit": "ios-linux-app-x"}` + "\n", launchStdoutMax, func(dir string) bool {
-		return strings.Join(launchUnits(dir), ",") == "ios-linux-app-x"
+	{"launchUnits", "launch.stdout", `{"unit": "ios-linux-app-x"}` + "\nOBSERVER /x/y\n", launchStdoutMax, func(dir string) bool {
+		return strings.Join(launchUnits(dir, "own"), ",") == "ios-linux-obs-y,own"
 	}, false},
 	{"readAppStdout", "app.stdout", "/out/launch/r/x\n", appStdoutCut, func(dir string) bool {
 		b, err := readAppStdout(dir)

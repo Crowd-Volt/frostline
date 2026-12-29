@@ -28,11 +28,12 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-monpark-'))
 
 from test_resident_worker import worker_binary   # noqa: E402
 
-FRAME = 402 * 874 * 4
+SIZE = (402, 874)
+FRAME = SIZE[0] * SIZE[1] * 4
 
 
-def frame(b):
-    return bytes(b) * (FRAME // 4)
+def frame(b, size: tuple[int, int] = SIZE):
+    return bytes(b) * (size[0] * size[1])
 
 
 def comm(pid):
@@ -56,8 +57,8 @@ UNIT = 'ios-linux-app-h85-I-20261211T120000Z-0cafe0'   # the launch unit the sup
 
 class Launch:
     """A fake launch for monitor.py: PREFIX/frames, RUN/launch.stdout -> controller -> app.stdout -> stderr.log."""
-    def __init__(self, d, bound, go, extra_env=None):
-        self.d = d
+    def __init__(self, d, bound, go, extra_env=None, size: tuple[int, int] = SIZE, first: 'bytes | None' = None):
+        self.d, self.size = d, size
         self.prefix, self.out = d / 'dn-0000cafe/p', d / 'x/run'
         (self.prefix / 'frames').mkdir(parents=True)
         self.out.mkdir(parents=True)
@@ -72,7 +73,7 @@ class Launch:
         self.stderr.write_text('frostline-milestone name=did-finish-launching\n')
         self.seq = 1
         self.present()
-        self.set_frame(frame(b'\x11\x22\x33\xff'))
+        self.set_frame(first or frame(b'\x11\x22\x33\xff', size))
         env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching',
                    FROSTLINE_LAUNCH_UNIT=UNIT)
         env.pop('FROSTLINE_MONITOR_FRAMES', None)
@@ -87,7 +88,7 @@ class Launch:
 
     def present(self):
         self.seq += 1
-        (self.prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, self.seq, self.seq) + b'\0' * 48)
+        (self.prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQQddIIII', 0x52504c46, 1, self.seq, self.seq, 0, 0, 0, *self.size, 0, 0))
 
     def set_frame(self, raw):
         tmp = self.prefix / 'frames/.rgba'
@@ -111,7 +112,7 @@ class Launch:
     def first_ui(self):
         """the UI marker opens detection; the next new frame is the first UI frame"""
         assert wait_for(lambda: self.has(lambda r: r.get('marker') == 'ms:did-finish-launching')), self.rows()
-        self.set_frame(frame(b'\x01\x02\x03\xff'))
+        self.set_frame(frame(b'\x01\x02\x03\xff', self.size))
         return wait_for(lambda: self.has(lambda r: r['event'] == 'first-ui-frame'))
 
     def tracked(self):
@@ -244,6 +245,44 @@ class ParkedMonitor(unittest.TestCase):
         self.assertEqual((end['reason'], end['unique_frames'], end['eval_seen']), ('explicit-keepalive-release', 3, True))
         last = [r for r in go_rows if r['event'] == 'bootstrap-count'][-1]
         self.assertEqual((last['diagnosticd'], last['replies']), (2, 3))
+
+    def test_a_screen_of_any_size(self) -> None:
+        for name, size in (('iPhone 17', SIZE), ('iPhone 17 Pro Max', (440, 956)), ('iPad', (820, 1180))):
+            for go in (None, worker_binary()):
+                with self.subTest(name, go=go is not None), tempfile.TemporaryDirectory(dir=os.environ.get('TMPDIR')) as td:
+                    self.follows(Path(td), size, go)
+
+    def follows(self, d: Path, size: tuple[int, int], go: "Path | None") -> None:
+        """the empty picture, also under a status bar, is not the app's first one; what comes after the first is followed"""
+        def sha(raw: bytes) -> str:
+            return hashlib.sha256(raw).hexdigest()
+        empty, app = frame(b'\0\0\0\0', size), frame(b'\x01\x02\x03\xff', size)
+        bar = frame(b'\xff\xff\xff\xff', (size[0], 60))
+        bar += empty[len(bar):]
+        L = Launch(d, 60, go, size=size, first=empty)
+
+        def said(event: str, raw: bytes) -> bool:
+            return wait_for(lambda: L.has(lambda r: r['event'] == event and r['sha256'] == sha(raw)))
+        try:
+            self.assertTrue(said('frame', empty), L.rows())
+            L.set_frame(bar)
+            self.assertTrue(said('frame', bar), L.rows())
+            self.assertTrue(L.first_ui(), L.rows())
+            first = [(r['event'], r['sha256']) for r in L.rows() if r['event'] in ('first-frame', 'first-ui-frame')]
+            self.assertEqual(first, [('first-frame', sha(app)), ('first-ui-frame', sha(app))])
+            self.assertEqual((L.out / 'first-presented.rgba').read_bytes(), app)
+            if go:
+                self.assertTrue(wait_for(lambda: comm(L.p.pid) == 'frostline-resid'), (d / 'monitor.stderr').read_text())
+            L.set_frame(empty)
+            L.size = (size[0] + 200, size[1])   # a phone that unfolds
+            for raw in (frame(b'\x44\x55\x66\xff', L.size), frame(b'\0\0\0\0', L.size)):
+                L.set_frame(raw)
+                self.assertTrue(said('frame', raw), L.rows())
+            frames = {r['sha256']: (r['known'], r['bytes']) for r in L.rows() if r['event'] == 'frame'}
+            self.assertEqual({frames[sha(x)] for x in (empty, bar)}, {('blank', len(empty))})
+            self.assertEqual(frames[sha(raw)], ('blank', len(raw)))
+        finally:
+            L.close()
 
     def test_an_idle_device_that_only_logs_lets_the_monitor_rest(self) -> None:
         """density 12-04: new stderr counted as activity, and an idle device logs about two diagnostic lines a second, so the

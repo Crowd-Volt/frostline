@@ -2,8 +2,7 @@
 # build_xct_helper.sh STACK: build stack/xct/libFrostlineXCTConfig2.dylib from stack/xct/xctconfig2.m and check it against
 # stack/xct/helper.json (source sha256 first, then the built dylib's).
 #
-# The same command line as the build lab's helper build, which reproduced the pinned dylib byte for byte (MEASURED canon4.28):
-# swift-6.3.3 clang -O1 for arm64 iOS simulator 15.1, cctools ld64 against the iOS 26.5 simulator SDK. The relative source
+# swift-6.3.3 clang -O1 for arm64 iOS simulator 15.1, cctools ld64 against the simulator SDK ours.lock.json names. The relative source
 # name is part of the output, so the source is compiled as ./xctconfig2.m.
 #
 #   FROSTLINE_NATIVE_BUILD  the native-build folder: tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64 (public, pinned in
@@ -28,7 +27,8 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 cp "$SRC" "$W/xctconfig2.m"
 cd "$W"
 "$CL" -target arm64-apple-ios15.1-simulator -isysroot "$SDK" -fobjc-arc -fblocks -O1 -Wall -Wno-unused-function -c xctconfig2.m -o x.o
-"$LD" -dylib -install_name /usr/lib/libFrostlineXCTConfig.dylib -arch arm64 -platform_version ios-simulator 15.1 26.5 -syslibroot "$SDK" \
+SDKV=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDK/SDKSettings.json")   # the header names the SDK that was used
+"$LD" -dylib -install_name /usr/lib/libFrostlineXCTConfig.dylib -arch arm64 -platform_version ios-simulator 15.1 "$SDKV" -syslibroot "$SDK" \
   -undefined error -twolevel_namespace x.o -o x.dylib -lSystem -lobjc -framework Foundation -framework CoreFoundation 2>&1 \
   | { grep -v "static initializer" || true; }
 got=$(sha256sum < x.dylib | cut -c1-64)

@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LANE = HERE.parents[3] / 'runtime/arm-hello/hello.lock.json'
-MINIMUM, SDK_VERSION = '15.1', '26.5'
+MINIMUM = '15.1'
 APP, APP_ID = 'Fixture', 'dev.frostline.fixture'
 DEVELOPER = '__PLATFORMS__/iPhoneSimulator.platform/Developer/'
 # what Xcode writes for a test inside an app: without the first line nothing loads XCTest into the app, and no test ever starts
@@ -66,6 +66,7 @@ def write_plists(out: Path) -> None:
 def build(clang: Path, ld: Path, sdk: Path, out: Path) -> None:
     if not (sdk / 'usr/lib/libSystem.tbd').is_file():
         raise SystemExit('build.py: %s is no iPhoneSimulator SDK (it has no usr/lib/libSystem.tbd)' % sdk)
+    version = json.loads((sdk / 'SDKSettings.json').read_text())['Version']   # the headers name the SDK that was used
     out.mkdir(parents=True)
     write_plists(out)
     binaries = {'App': (out / (APP + '.app') / APP, ['-execute', '-framework', 'UIKit'])}
@@ -76,7 +77,7 @@ def build(clang: Path, ld: Path, sdk: Path, out: Path) -> None:
         obj = out / (source + '.o')
         subprocess.run([str(clang), '-target', 'arm64-apple-ios%s-simulator' % MINIMUM, '-isysroot', str(sdk),
                         '-iframework', str(sdk / 'System/Library/SubFrameworks'), '-fobjc-arc', '-O1', '-Wall', '-Werror', '-c', str(HERE / (source + '.m')), '-o', str(obj)], check=True)
-        subprocess.run([str(ld), '-arch', 'arm64', '-platform_version', 'ios-simulator', MINIMUM, SDK_VERSION, '-syslibroot', str(sdk),
+        subprocess.run([str(ld), '-arch', 'arm64', '-platform_version', 'ios-simulator', MINIMUM, version, '-syslibroot', str(sdk),
                         *link, str(obj), '-framework', 'Foundation', '-lobjc', '-lSystem', '-o', str(binary)], check=True)
         obj.unlink()
 

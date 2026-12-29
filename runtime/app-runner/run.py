@@ -7125,7 +7125,7 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_CI_CPU_FALLBACK', '0', ('app', 'hosted')),   # ci_context.m: no CIContext without a GPU
     ('FROSTLINE_GL_TEXLIMIT', '0', ('app', 'hosted')),   # gl_texture_limit.m: an OpenGL texture above the limit fails
     ('FROSTLINE_GL_CLIP_EDGE', '0', ('app', 'hosted')),   # gl_clip_edge.m: OpenGL loses a polygon at the edge of the screen
-    ('FROSTLINE_TOUCH_BEAT', '0', ('app', 'hosted')),   # touch_beat.h: a tap within one picture of a slow game comes and goes in one go
+    ('FROSTLINE_TOUCH_BEAT', '0', ('app', 'hosted')),   # touch_beat.h: a tap that a busy app hears late comes and goes in one go
     ('FROSTLINE_AX_TEST_ANSWERS', '0', ('hosted',)),   # ax_test_answers.h: a UI test hears of tabs and hidden buttons as Apple's code has it
     ('DARLING_NETPATH', '0', ('core',)),   # the core's route.c (D406), in every process: the network is the loopback, of no kind
     ('FROSTLINE_WL_PUMP_REST', '0', ('core',)),   # the core's kevent_qos.c (D471): an idle workloop keeps its thread

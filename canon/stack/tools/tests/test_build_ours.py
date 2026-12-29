@@ -147,6 +147,23 @@ class TheBuildScriptsNameEveryInput(unittest.TestCase):
             ):
                 self.assertNotIn(word, text, p.name)
 
+    def test_the_sdk_is_named_once_and_the_headers_name_the_one_that_was_used(
+        self,
+    ) -> None:
+        """ours.lock.json has the version; no script writes one of its own into a library, and the iOS of the runtime is
+        another thing"""
+        want = BO.lock()["sdk"]["version"]
+        self.assertEqual(BO.load_derive_inputs().sdk_link_version(), want)
+        self.assertIn(f"iOS {want} simulator SDK", (REPO / "BUILDING.md").read_text())
+        for p in (
+            "runtime/indium-metal/build.sh",
+            "runtime/ui-runtime-inputs/guards/build_guard.sh",
+            "canon/stack/kit/build_xct_helper.sh",
+        ):
+            text = (REPO / p).read_text()
+            self.assertIn('-platform_version ios-simulator 15.1 "$SDKV"', text, p)
+            self.assertIn('"$SDK/SDKSettings.json")', text, p)
+
     def test_build_sh_refuses_with_an_input_unset(self) -> None:
         r = subprocess.run(
             ["bash", str(REPO / "runtime/indium-metal/build.sh")],

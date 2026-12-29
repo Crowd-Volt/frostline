@@ -18,7 +18,7 @@ projects (each pinned by version and sha256), and which you supply yourself.
 | Tools | `git`, `python3` (3.12), `tar`, `xz-utils`, `zstd`, `curl`, `cmake`, `ninja-build`, `bison`, `flex`, `m4`, `build-essential` (the pinned Swift toolchain links against its libstdc++), `golang-go` (any Go from 1.21 on: it fetches the pinned one itself), and the packages `install.sh --check` names. The core build's own tools are pinned in `runtime/arm-bootstrap/inputs.lock.json` and fetched by it |
 | Disk | About 70 GB free: your runtime copy (17 GB), the core build (about 25 GB: its work folder 16 GB, then compose copies the sources twice and builds), our dylibs' toolchain (about 6 GB), the derived inputs (about 340 MB), the kit stage and the archive |
 | Network | Outbound HTTPS to the open source hosts in section 3. Nothing in this build contacts Apple |
-| From you | An iOS 26.5 (build 23F77) arm64 simulator runtime. For XCTest support, Xcode's iOS 26.5 simulator SDK as well (section 2) |
+| From you | An iOS 26.5 (build 23F77) arm64 simulator runtime, and the iOS 27.3 simulator SDK of Xcode 27.3 (section 2) |
 
 ## 2. What you supply, and how to get it
 
@@ -36,13 +36,18 @@ execute bit, link text and sha256 in it must have the digest the tree pins
 (`canon/stack/runtimes/ios-26.5-23F77.json`, `pins.base_layer.inventory_sha256`). Another build, or a copy that lost or
 changed a file, is refused.
 
-**Xcode's iOS 26.5 simulator SDK (optional, for XCTest support).** The XCTest helper is our code, but it is compiled and
-linked against Apple's simulator SDK. The SDK comes with Xcode, which Apple offers to anyone with an Apple account. Copy
+**The iOS 27.3 simulator SDK, from Xcode 27.3 (its build 24C60).** Our helper dylibs, the XCTest helper and the small
+programs that a start of a device links are our code, but they are compiled and linked against Apple's simulator SDK.
+The SDK comes with Xcode, which Apple offers to anyone with an Apple account. Its version has nothing to do with the iOS
+that a device runs: the runtime above stays iOS 26.5, and everything built with the SDK asks for iOS 15.1 or later.
+`canon/stack/kit/ours.lock.json` (`sdk.version`) names the version, and the build refuses another one, as the dylibs
+would not be the pinned bytes. Copy
 `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk` to the build
 machine: the folder itself, where the account that builds can read it. A link into another person's home folder does not
-do. The commands below copy a link as a link, and the core's `record` then stops with `Permission denied`. Without the
-SDK, build a kit without XCTest support (`"xct": "omit"` below). The XCTest files a test run loads come from each user's
-own Xcode when they install the kit ([TESTING.md](canon/docs/TESTING.md)). No kit carries them.
+do. The commands below copy a link as a link, and the core's `record` then stops with `Permission denied`. A kit without
+XCTest support (`"xct": "omit"` below) leaves the XCTest helper out; the other parts need the SDK all the same. The
+XCTest files a test run loads come from each user's own Xcode when they install the kit
+([TESTING.md](canon/docs/TESTING.md)). No kit carries them.
 
 None of these files ever goes into the repository or a kit. The scripts refuse to write derived files into a checkout.
 

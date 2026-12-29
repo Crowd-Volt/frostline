@@ -103,8 +103,8 @@ def supervisor_gone() -> bool:
 
 CLK = os.sysconf('SC_CLK_TCK')
 BTIME = next(int(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime '))
-# canon4.2 H04: copy of lab 2's waitfix3 monitor.py (shared, unchanged) for the canon4.2 screen:
-# FRAME_BYTES = 402 x 874 x 4 (frostline runtime/arm-display/screen_geometry.h); KNOWN gains the 402x874 splash frames.
+
+
 def _resolve_frame_size():
     """device-sizes step 1: resolve (w, h) from FROSTLINE_SCREEN_PT, CANON3_VARIANT devicetype.<id>, or default 402x874."""
     env_pt = os.environ.get('FROSTLINE_SCREEN_PT', '')
@@ -125,9 +125,8 @@ def _resolve_frame_size():
 
 FRAME_W, FRAME_H = _resolve_frame_size()
 FRAME_BYTES = FRAME_W * FRAME_H * 4
-# canon4.11 H13: only the generic blank frame here; an app fixture (the lab's fixture app: run.sh FROSTLINE_FIXTURE)
-# adds its launcher/splash frames (its MONITOR_KNOWN).
-KNOWN = {'ff135e97aad8136253f1654eaded79f837404ac81719065c910e63faf8626c62': 'blank-402'}
+# canon4.11 H13: the launcher and splash frames of an app fixture (the lab's fixture app: run.sh FROSTLINE_FIXTURE)
+KNOWN = {}
 FIXTURE = None
 if os.environ.get('FROSTLINE_FIXTURE'):
     import importlib.util
@@ -293,16 +292,19 @@ markers_seen = set()
 eval_at = None
 ui_first = None
 ui_first_hash = None
-# canon4.3 H05: sha256 of rows >= 64 of the known 402x874 frames (computed from the c4.2 monitor frames whose full hash
-# is in KNOWN). The status bar (P56) draws over rows 0..61 of the splash, so those frames are matched on their body.
+# The status bar (P56) draws over rows 0..61, so a known frame is matched on the rows below it.
 BODY_ROWS = 64
-KNOWN_BODY = {'24e318e0037a34a18af5ef4efdb342466d4f9fed11d42b28d7fbbfeba296a9aa': 'blank-402'}
+KNOWN_BODY = {}   # sha256 of a fixture frame's rows >= BODY_ROWS
 if FIXTURE is not None:
     KNOWN_BODY.update(FIXTURE.MONITOR_KNOWN_BODY)
 
 
 def known_name(digest, raw):
-    return KNOWN.get(digest) or (KNOWN_BODY.get(hashlib.sha256(raw[BODY_ROWS * FRAME_W * 4:]).hexdigest()) if FRAME_W == 402 else None)
+    """what a frame that is not the app's own picture shows. Nothing drawn below the status bar is 'blank', on a screen of any size."""
+    body = raw[BODY_ROWS * FRAME_W * 4:]
+    if body == bytes(len(body)):
+        return 'blank'
+    return KNOWN.get(digest) or (KNOWN_BODY.get(hashlib.sha256(body).hexdigest()) if KNOWN_BODY else None)
 
 
 def _open_guest_stderr(path: str):  # noqa: ANN202 - returns a binary file object or None; ty infers it from the body
@@ -519,7 +521,7 @@ def park_state():
               units=sorted(scanner.units), t_units=scanner.t_units, t_full=scanner.t_full,
               markers_seen=sorted(markers_seen), pending=_b64(pending), count_pending=_b64(count_pending),
               frame_key=frame_key.hex() if frame_key is not None else None,
-              rgba_sig=list(_rgba_sig) if _rgba_sig is not None else None)
+              rgba_sig=list(_rgba_sig) if _rgba_sig is not None else None, frame_size=[FRAME_W, FRAME_H])
     return st
 
 
@@ -536,6 +538,8 @@ def park_restore(st):
     g['count_pending'] = base64.b64decode(st['count_pending'])
     g['frame_key'] = bytes.fromhex(st['frame_key']) if st['frame_key'] is not None else None
     g['_rgba_sig'] = tuple(st['rgba_sig']) if st['rgba_sig'] is not None else None
+    g['FRAME_W'], g['FRAME_H'] = st['frame_size']
+    g['FRAME_BYTES'] = g['FRAME_W'] * g['FRAME_H'] * 4
     scanner.ignore = {int(k): (True if v == -1.0 else v) for k, v in (st['ignore'] or {}).items()}
     scanner.units, scanner.t_units, scanner.t_full = set(st['units'] or ()), st['t_units'], st['t_full']
 
@@ -561,7 +565,7 @@ def park():
             rec = {'state': park_state(), 'log_fd': log_fd, 'stderr_fd': err_fd, 'keep_fds': [log_fd, err_fd],
                    'sigterm_back': signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, None),
                    'loop_min_s': float(globals().get('LOOP_MIN_S') or 0.0), 'clk': CLK, 'btime': BTIME,
-                   'known': KNOWN, 'known_body': KNOWN_BODY, 'ms_rx': MS_RX.pattern.decode(),
+                   'ms_rx': MS_RX.pattern.decode(),
                    'markers': [[k.hex(), v] for k, v in MARKERS.items()]}
             _close_present()
             resume = [sys.executable, '-B', str(Path(__file__).resolve()), *sys.argv[1:]]
@@ -655,16 +659,17 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
         if digest != frame_last:
             frame_last = digest
             last_change = now
+            known = known_name(digest, raw)
             if digest not in unique_frames and len(unique_frames) < 200:
                 idx = len(unique_frames)
                 unique_frames[digest] = {'index': idx, 't': round(time.time() - T0, 3),
-                                         'known': known_name(digest, raw)}
+                                         'known': known}
                 keep_frame(idx, raw)
-                emit(event='frame', index=idx, sha256=digest, known=known_name(digest, raw),
+                emit(event='frame', index=idx, sha256=digest, known=known,
                      bytes=len(raw), after_eval=eval_at is not None)
             else:
-                emit(event='frame-repeat', sha256=digest, known=known_name(digest, raw))
-            if first_frame is None and not known_name(digest, raw):
+                emit(event='frame-repeat', sha256=digest, known=known)
+            if first_frame is None and not known:
                 first_frame = time.time()
                 # Preserve the launch's first presentation for readiness readers that attach later.
                 baseline = OUT / 'first-presented.rgba'
@@ -675,7 +680,7 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
                 except OSError:
                     pass   # readiness can use AX when recording the baseline is unavailable
                 emit(event='first-frame', sha256=digest)
-            if eval_at is not None and not known_name(digest, raw):
+            if eval_at is not None and not known:
                 if ui_first is None:
                     ui_first = time.time()
                     ui_first_hash = digest

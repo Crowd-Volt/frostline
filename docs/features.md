@@ -318,6 +318,15 @@ names those the app has.
 frostline net probe https://api.example.com/health
 ```
 
+**Check that a reminder is set, without waiting for it.** The device writes a line when the app sets a notification of its own,
+with its id and the seconds until it comes, and one when it delivers it:
+
+```sh
+frostline logs --native --all --grep "notification-settings (schedule|deliver)" --tail 5
+```
+
+The line has no title and no text, and there is none for a notification that the app takes back.
+
 Limits: a push is simulated on the device, and nothing comes from Apple's servers. As on an iPhone, an open app shows no banner
 unless it asks for one. A camera permission can be granted, and the camera shows a still picture, a QR code or a test pattern.
 Face ID is Apple's simulator's: nobody is enrolled at first, and a keychain item that asks for a face is given without one. Try that
