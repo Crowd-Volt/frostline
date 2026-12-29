@@ -565,7 +565,8 @@ Plain `frostline logs` is the JavaScript console and has none of these lines.
 
 A service that only your app's question started finds no server on the internet for itself. Purchases, sign-in, translation and calendars your
 app subscribes to do reach theirs. Web addresses that your app lists as its own (associated domains) are not checked with Apple. iOS's iCloud
-service does not start at all: CloudKit answers your app with an error at once.
+service does not start at all: CloudKit answers your app with an error at once. Wallet's does not either: your app is told at once that there are
+no passes and that none can be added.
 
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 

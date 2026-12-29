@@ -129,11 +129,11 @@ class TheFile(unittest.TestCase):
         self.assertEqual({'ap.adprivacyd', 'ap.promotedcontentd', 'ap.PromotedContentJetService', 'webkit.adattributiond', 'rtcreportingd', 'geoanalyticsd', 'parsec-fbf', 'parsecd',
                           'securityuploadd', 'feedbackd', 'diagnosticextensionsd', 'iCloudDriveCore.telemetry-disk-checker', 'proactive.AppleIntelligenceReportingProcessingService',
                           'metricmeasurement.MetricMeasurementHelper', 'triald', 'trial.TrialArchivingService', 'SiriTTSService.TrialProxy', 'mlhostd', 'mlruntimed', 'amsengagementd',
-                          'apsd', 'cloudd', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
+                          'apsd', 'cloudd', 'passd', 'identityservicesd', 'ids_simd', 'ids.IDSCredentialsAgent', 'mobileassetd', 'MobileAsset.ManifestStorageService',
                           'MobileAsset.DownloadService.Builtin', 'assetsubscriptiond', 'cloudphotod', 'assetsd.nebulad', 'photoanalysisd', 'suggestd', 'intelligenceplatformd',
                           'knowledgeconstructiond', 'siriknowledged', 'siriinferenced', 'peopled', 'biomesyncd', 'modelmanagerd', 'logd'} - set(T.NEVER), set())
-        self.assertLessEqual({'passd', 'appleaccountd', 'dasd', 'biomed', 'syncdefaultsd', 'mediaremoted'}, set(T.FOR_AN_APP_ALONE))
-        self.assertFalse({'passd', 'homed'} & set(T.DOES_WITHOUT), 'passd without its partner asks again for good, and the app that asked it stands still')
+        self.assertLessEqual({'appleaccountd', 'dasd', 'biomed', 'syncdefaultsd', 'mediaremoted'}, set(T.FOR_AN_APP_ALONE))
+        self.assertNotIn('homed', T.DOES_WITHOUT)
         self.assertLessEqual({'com.apple.passd.in-app-payment', 'com.apple.geoanalyticsd', 'com.apple.logd', 'com.apple.runningboard'}, set(T.QUIET_NAMES))
 
     def test_a_field_that_would_break_its_line_is_refused(self):
@@ -168,6 +168,10 @@ class ARealRuntime(unittest.TestCase):
         # iCloud's service by each of its names, so that no app starts it by another door
         icloud = next(r for r in rows if r['label'] == 'com.apple.cloudd')
         self.assertEqual((icloud['state'], icloud['reached'], icloud['names']), ('never', 'CloudKit', ['com.apple.cloudasset.cloudd', 'com.apple.cloudd', 'com.apple.cloudd.cache-delete']))
+        # Wallet's too: an app that asks for its passes on its main thread stood still for more than a second while it started
+        wallet = next(r for r in rows if r['label'] == 'com.apple.passd')
+        self.assertEqual((wallet['state'], wallet['reached']), ('never', 'PassKit (Apple Pay, Wallet)'))
+        self.assertLessEqual({'com.apple.passd.library', 'com.apple.passd.payment'}, set(wallet['names']))
         self.assertGreater(len(rows), 400)
         self.assertLess(len(T.table(rows)), 400000)
         shown = subprocess.run([sys.executable, '-B', '-I', str(HERE / 'service_table.py'), str(roots[0]), '--json'], capture_output=True, text=True, check=True)

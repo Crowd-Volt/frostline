@@ -1667,8 +1667,8 @@
   },
   "runtime/ui-runtime-inputs/service_table.py": {
    "version": {
-    "count": 8,
-    "digest": "b86dd4260aff29d8a217859e140d544217324295057d08542fdedb43c07ec68b"
+    "count": 9,
+    "digest": "2893cdccc021f4b0d1c25dd4d576a080fa1ee05df594f324d4361a6d5d938068"
    }
   },
   "runtime/ui-runtime-inputs/test_additions_pins.py": {

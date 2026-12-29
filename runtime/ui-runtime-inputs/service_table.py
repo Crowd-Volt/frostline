@@ -66,6 +66,9 @@ NEVER = {
     # not on the version before. INFERRED that this one is the cause: it alone asks that service without having done so before. Kept from it, it
     # asks again without end and the app waits for good (MEASURED). Not started, CloudKit gets its refusal at once
     'cloudd': "it would ask Apple's iCloud servers, and nobody is signed in here",
+    # MEASURED on iOS 26.5: an app that asks for its passes on its main thread stood still for 1.2 to 1.5 s while this one started, each of 14 times.
+    # Without it the answer is there after 12 to 36 ms and is the same but for one word: no passes, and none can be added
+    'passd': 'there is no Wallet on this phone, and an app that asks for its passes would stand still while it starts',
     'amsengagementd': "it fetches Apple's own offers for the App Store",
     'parsecd': "it fetches web suggestions from Apple's servers, and takes more than two processors while they do not answer",
     # the parts of a phone that SpringBoard lives with
@@ -161,7 +164,7 @@ LAUNCHS_OWN = ('trustd', 'securityd', 'notifyd', 'cfprefsd.xpc.daemon', 'cfprefs
 # the same answer, from a few. So they start for an app, and for a service of iOS unless it is one of DOES_WITHOUT.
 FOR_AN_APP_ALONE = (
     'dasd', 'biomed', 'cdpd', 'syncdefaultsd', 'followupd', 'businessservicesd', 'recentsd', 'email.maild', 'icloudmailagent',
-    'appleaccountd', 'familycircled', 'countryd', 'eligibilityd', 'keychainsharingmessagingd', 'TrustedPeersHelper', 'mediaremoted', 'passd', 'financed', 'swcd',
+    'appleaccountd', 'familycircled', 'countryd', 'eligibilityd', 'keychainsharingmessagingd', 'TrustedPeersHelper', 'mediaremoted', 'financed', 'swcd',
     'donotdisturbd', 'mobiletimerd', 'replicatord', 'localizationswitcherd', 'deviceaccessd', 'intelligencecontextd',
     'textunderstandingd', 'ScreenTimeAgent', 'ManagedSettingsAgent', 'routined', 'assistantd', 'siri.context.service', 'corespeechd', 'mediastream.mstreamd',
     'coreservices.useractivityd', 'FaceTime.FTConversationService', 'CallKit.CallDirectoryMaintenance', 'healthappd', 'healthrecordsd', 'activitysharingd',
