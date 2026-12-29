@@ -35,6 +35,11 @@ class Command(Case):
         env = {'PATH': '%s:%s' % (self.dir / 'tools', os.environ['PATH']), 'BASH_ENV': str(ROOT / 'swb/pods/mac.bash'), 'FL_BASH_ENV': str(before)}
         if not os.path.exists('/usr/bin/xcrun'):
             self.assertEqual(self.run_tool('bash', '-c', '/usr/bin/xcrun --find clang; echo $before', env=env).stdout, "the kit's\nyes\n")
+        for path, name in load('swb/packages.py').MAC_TOOLS.items():       # in a file that a phase starts, as in the phase itself
+            if not os.path.exists(path):
+                self.stand_in(self.dir / 'tools' / name, 'import sys\nprint(%r, *sys.argv[1:])' % name)
+                with self.subTest(path):
+                    self.assertEqual(self.run_tool('bash', '-c', 'said=$(%s "a b" 2>/dev/null || true); echo "$said"' % path, env=env).stdout, name + ' a b\n')
         env['FL_BASH_ENV'] = env['BASH_ENV']                       # a build that a script of a build starts
         self.assertEqual(self.run_tool('bash', '-c', 'echo once', env=env).stdout, 'once\n')
 
