@@ -782,6 +782,27 @@ class TheDiskImageRouteSpace(unittest.TestCase):
         with mock.patch.object(S, "free_bytes", return_value=gib * 2**30):
             F.run_setup_stream(a, S.Quiet())
 
+    def test_a_download_that_is_killed_at_once_is_on_the_record(self) -> None:
+        """`setup --status` reads the state: 5.6 GB lay there and it said nothing (MEASURED 2026-12-29)"""
+        self.apple.side_effect = None
+        kept = []
+
+        def killed(*_: object, **__: object) -> None:
+            kept.append(json.loads((self.fx.cache / "work/key/state.json").read_text()))
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.multiple(
+                STREAM,
+                stream_to_dmg=killed,
+                Unsupported=ValueError,
+                StreamError=ValueError,
+            ),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.setup_with_free(100)
+        self.assertEqual([k["stage"] for k in kept], ["stream"])
+
     def test_a_36_gib_machine_is_refused_before_the_download_with_the_fix_named(
         self,
     ) -> None:

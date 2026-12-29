@@ -12,7 +12,7 @@ Trust: the archive SHA-256 must equal the pinned value (= Apple's _Measurement-S
 segment is HMAC-checked with keys derived from the anonymous ArchiveDecryptionKey before it is decrypted or parsed (the
 same checks as ipsw's pure-Go decrypter, pkg/aea/decrypt.go). The key lives in memory only.
 
-Resume: a checkpoint is written at PBZX block boundaries inside the DMG member (every ~20 s): the DMG length, the
+Resume: a checkpoint is written at PBZX block boundaries inside the DMG member (every ~20 s, and when it stops): the DMG length, the
 ciphertext offset of the AEA cluster that holds the next block, the cluster MAC chain at that cluster and the SHA-256
 midstates of the archive prefix and of the DMG prefix. A rerun re-requests the archive from that cluster, re-checks the
 chain, skips to the block and continues; the final archive SHA-256 still covers every byte. Within one run, every HTTP
@@ -22,6 +22,7 @@ Crypto comes from the system libcrypto (the one Python's ssl module already load
 hashlib release the GIL, so decryption, HMAC and LZMA run on all cores.
 """
 import collections
+import contextlib
 import ctypes
 import ctypes.util
 import hashlib
@@ -638,7 +639,7 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
     member = row['dmg_member']
     ck = None if sink is not None else state.get('stream')
     resume = ck if ck and ck.get('archive_sha256_pin') == row['archive_sha256'] and os.path.exists(dmg_path + '.part') \
-        and os.path.getsize(dmg_path + '.part') >= ck['dmg_offset'] else None
+        and os.path.getsize(dmg_path + '.part') >= ck['dmg_offset'] and 'after' in ck else None   # 'after': since 12-29, see write_member
     t0 = time.monotonic()
     received = [0]
     lock = threading.Lock()
@@ -657,7 +658,14 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
     pool = ThreadPoolExecutor(jobs)
     fd = os.open(dmg_path + '.part', os.O_WRONLY | os.O_CREAT, 0o600) if sink is None else None
     stats = {'resumed_from': start, 'conns': conns, 'jobs': jobs, 'dmg_on_disk': sink is None}
-    finished = False
+    finished, here = False, None   # HERE: where a rerun can go on, as of the last whole block
+
+    def checkpoint() -> None:
+        if here:
+            os.fsync(fd)
+            state['stream'] = here
+            save_state()
+
     try:
         if resume:
             os.ftruncate(fd, resume['dmg_offset'])
@@ -673,20 +681,20 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
         dmg_written = resume['dmg_offset'] if resume else 0
         last_ck = time.monotonic()
 
-        def checkpoint(next_block, pbzx_end, remaining):
+        def mark(next_block: int, pbzx_end: int, remaining: int, after: int) -> None:
             # The cluster that holds next_block (plaintext offset): resume re-reads from its header.
+            nonlocal here
             c = None
             for x in aea.clusters:
                 if x['plain'] <= next_block:
                     c = x
-            if c is None:
-                return
-            os.fsync(fd)
-            state['stream'] = dict(c, archive_sha256_pin=row['archive_sha256'], prologue=aea.prologue, next_block=next_block,
-                                   pbzx_end=pbzx_end, remaining=remaining, dmg_offset=dmg_written, dmg_sha=dsha.midstate())
-            save_state()
+            if c is not None:
+                here = dict(c, archive_sha256_pin=row['archive_sha256'], prologue=aea.prologue, next_block=next_block,
+                            pbzx_end=pbzx_end, remaining=remaining, after=after, dmg_offset=dmg_written, dmg_sha=dsha.midstate())
 
-        def write_member(inner, remaining, pbzx_end):
+        def write_member(inner, remaining, pbzx_end, after):
+            # AFTER: the bytes of error correction that follow the member (17 MB in Apple's archives). A checkpoint keeps the number: a resume that
+            # did not step over them read them as the next entry ("expected an AA01 header"), at the very end and each time again
             nonlocal dmg_written, last_ck
             while remaining:
                 b = inner.read_some(min(remaining, 8 << 20))
@@ -699,10 +707,12 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
                 dsha.update(b)
                 dmg_written += len(b)
                 remaining -= len(b)
-                if sink is None and inner.at_block_boundary() and inner.block_end is not None and time.monotonic() - last_ck > 20 and remaining:
-                    checkpoint(inner.block_end, pbzx_end, remaining)
-                    last_ck = time.monotonic()
-            return remaining
+                if sink is None and inner.at_block_boundary() and inner.block_end is not None and remaining:
+                    mark(inner.block_end, pbzx_end, remaining, after)
+                    if time.monotonic() - last_ck > 20:
+                        checkpoint()
+                        last_ck = time.monotonic()
+            inner.read(after)
 
         def outer_loop(first=None):
             nonlocal found
@@ -722,8 +732,8 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
 
         def inner_entries(inner, end, in_member=None):
             nonlocal found
-            if in_member is not None:
-                write_member(inner, in_member, end)
+            if resume and in_member is not None:
+                write_member(inner, in_member, end, resume['after'])
             while True:
                 e = aa_header(inner.read)
                 if e is None:
@@ -736,12 +746,11 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
                 n = e.get('DAT', 0)
                 if p == member:
                     found = True
-                    write_member(inner, n, end)
+                    write_member(inner, n, end, e.get('YEC', 0))
                 else:
                     while n:
                         n -= len(inner.read(min(n, 4 << 20)))
-                if e.get('YEC'):
-                    inner.read(e['YEC'])
+                    inner.read(e.get('YEC', 0))
             while inner.read(1 << 22):
                 pass
 
@@ -773,6 +782,14 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
             finished = True
         else:
             os.fsync(fd)
+    except BaseException as e:
+        if not isinstance(e, StreamError) or str(e).startswith('download failed'):   # the network, or a stop by hand: all that came is kept
+            with contextlib.suppress(OSError):
+                checkpoint()
+        elif resume and state.pop('stream', None):   # what is on the disk does not go on: a rerun would only end here again
+            save_state()
+            raise StreamError(f'{e}; what was kept of the download does not go on from there, so the next one begins anew') from e
+        raise
     finally:
         fetch.close()
         if fd is not None:
