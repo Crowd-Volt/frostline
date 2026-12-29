@@ -8,10 +8,12 @@ import type { CallRow, DeviceRow } from '../lib/contract'
 import { agentClient, appName, isAgent as isAgentRow } from '../lib/contract'
 import type { CallEntry } from '../lib/host'
 import { foldLoops } from '../lib/loops'
+import { copyText } from '../lib/copy'
 import { clock, duration, isInternal, sayEntry, sayError } from '../lib/words'
 import { Conversation, ConversationContent, ConversationScrollButton } from './ai/conversation'
 import { Tool } from './ai/tool'
 import { notify } from './Toast'
+import { cx } from './ui/primitives'
 
 export function toPart(c: CallEntry): DynamicToolUIPart {
   const r = c.row.result
@@ -58,7 +60,8 @@ interface Shown {
   title: string
 }
 
-export function Session({ device, calls, footer }: { device: DeviceRow; calls: CallEntry[]; footer?: React.ReactNode }) {
+/** actions: in the hand, where the session comes in a sheet, the device's own buttons stand under its name */
+export function Session({ device, calls, footer, actions }: { device: DeviceRow; calls: CallEntry[]; footer?: React.ReactNode; actions?: React.ReactNode }) {
   // the rail reads as what happened: the same call again folds into one row ("Read the screen ×3", failures too), and
   // what a person typed in pieces is one row
   const shown = useMemo(() => {
@@ -104,10 +107,10 @@ export function Session({ device, calls, footer }: { device: DeviceRow; calls: C
           {tag ? <span className="text-fg-3"> · {tag}</span> : null}
         </p>
       </header>
-      <div className="mx-2 h-px shrink-0 bg-line" />
+      {actions ?? <div className="mx-2 h-px shrink-0 bg-line" />}
       {shown.length ? (
         <Conversation className="min-h-0">
-          <TopFade />
+          {actions ? null : <TopFade />}
           <ConversationContent className="gap-px px-0 pt-2 pb-2">
             <Rows shown={shown} />
             <div aria-hidden className="shrink-0" style={{ height: footH }} />
@@ -126,7 +129,7 @@ export function Session({ device, calls, footer }: { device: DeviceRow; calls: C
       {footer ? (
         <div
           ref={foot}
-          className="absolute inset-x-0 bottom-0 bg-bg pt-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-linear-to-t before:from-bg before:to-transparent"
+          className={cx('absolute inset-x-0 bottom-0 pt-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-5 before:h-5 before:bg-linear-to-t before:to-transparent', actions ? 'bg-raised before:from-raised' : 'bg-bg before:from-bg')}
         >
           {footer}
         </div>
@@ -273,7 +276,7 @@ function CallDetail({ row }: { row: CallRow }) {
         {clock(row.t)}
         {typeof r?.ms === 'number' ? ` · took ${duration(r.ms)}` : ''}
       </div>
-      <code className="block rounded-[6px] border border-line bg-black/40 px-2 py-1.5 font-mono text-meta break-words text-fg-2">{argv.join(' ')}</code>
+      <code className="block rounded-[6px] border border-line bg-well px-2 py-1.5 font-mono text-meta break-words text-fg-2">{argv.join(' ')}</code>
       {fields.length ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-meta">
           {fields.map(([k, v]) => (
@@ -288,8 +291,8 @@ function CallDetail({ row }: { row: CallRow }) {
         <button
           className="press self-start text-meta text-fg-3 outline-none hover:text-fg-2"
           onClick={async () => {
-            await navigator.clipboard.writeText(JSON.stringify({ argv: row.argv, result: r }, null, 2)).catch(() => {})
-            notify('The call and its result are copied as JSON.')
+            const ok = await copyText(JSON.stringify({ argv: row.argv, result: r }, null, 2))
+            notify(ok ? 'The call and its result are copied as JSON.' : 'This browser did not let the page copy it.')
           }}
         >
           Copy as JSON

@@ -21,7 +21,18 @@
   --color-blue-text: #4d81ff;
   --color-blue-ink: #ffffff;
   --color-orange: #ff6a1f;
+  --color-orange-ink: #000;
   --color-red: #ff5a52;
+  /* what lies over the page: menus, notes, the island; and what lies in it: a hovered row, a field, a phone's edge */
+  --color-pop: #161616;
+  --color-tip: #1a1a1a;
+  --color-island: #141414;
+  --color-tint: rgb(255 255 255 / 0.07);
+  --color-well: rgb(0 0 0 / 0.4);
+  --color-edge: rgb(255 255 255 / 0.1);
+  /* a surface that says who acts, where there is no outline to say it: the agent waits for you, you have control */
+  --color-needs: color-mix(in oklab, var(--color-orange) 18%, var(--color-bg));
+  --color-control: color-mix(in oklab, var(--color-blue) 20%, var(--color-bg));
 
   --text-meta: 12px;
   --text-meta--line-height: 16px;
@@ -35,6 +46,62 @@
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* what the browser's phone keeps for itself: its notch and its home bar */
+:root {
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+}
+
+/* the devices page under a finger (a phone, a tablet): words of a size to read in the hand, and nothing of the page moves or
+   zooms under a touch that was meant for the app. On a desk nothing of this applies */
+@media (pointer: coarse) {
+  .devices {
+    --text-meta: 13px;
+    --text-meta--line-height: 18px;
+    --text-ui: 15px;
+    --text-ui--line-height: 20px;
+    --text-body: 17px;
+    --text-body--line-height: 24px;
+    touch-action: pan-x pan-y;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  .devices body {
+    overscroll-behavior: none;
+  }
+}
+
+/* and in the light, when the phone in the hand is set to it */
+@media (pointer: coarse) and (prefers-color-scheme: light) {
+  .devices {
+    color-scheme: light;
+    --color-bg: #f2f2f4;
+    --color-raised: #ffffff;
+    --color-raised-2: #e6e6e9;
+    --color-line: rgb(0 0 0 / 0.08);
+    --color-line-2: rgb(0 0 0 / 0.13);
+    --color-fg: #141416;
+    --color-fg-2: #55555b;
+    --color-fg-3: #6c6c72;
+    --color-blue: #1f5cf0;
+    --color-blue-text: #1a51d8;
+    --color-orange: #b8430a;
+    --color-orange-ink: #fff;
+    --color-red: #cf2a20;
+    --color-pop: #ffffff;
+    --color-tip: #ffffff;
+    --color-island: #ffffff;
+    --color-tint: rgb(0 0 0 / 0.06);
+    --color-well: rgb(0 0 0 / 0.05);
+    --color-edge: rgb(0 0 0 / 0.12);
+    --color-needs: color-mix(in oklab, var(--color-orange) 14%, var(--color-bg));
+    --color-control: color-mix(in oklab, var(--color-blue) 12%, var(--color-bg));
+  }
 }
 
 @layer base {
