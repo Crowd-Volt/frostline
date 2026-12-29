@@ -184,6 +184,29 @@ class TeardownMarker(unittest.TestCase):
         (self.ctl / 'app.stdout').write_text('%s\n' % (self.r / 'tmp'))
         self.assertIsNone(self.lookup())
 
+    def teardown_steps(self, freezer):
+        """run.sh from the marker to the unit's stop, with programs that write down what each of them finds"""
+        self.made()
+        home, tools = self.r / 'home', self.r / 'bin'
+        (home / 'libexec').mkdir(parents=True)
+        tools.mkdir()
+        (self.r / 'freezer').write_text(freezer)
+        found = '#!/bin/bash\necho "%s $(cat "$R/freezer") $([ -e "$R/control/' + NAME + '/teardown" ] && echo marked)" >> "$R/steps"\n'
+        for program, name, more in ((tools / 'systemctl', '$2 $3', 'echo runs > "$R/freezer"\n'), (tools / 'python3', 'stop', ''),
+                                    (home / 'libexec/frostline-core', '$1', '')):
+            program.write_text(found % name + more)
+            program.chmod(0o755)
+        text = re.search(r'^UNIT="\$\{FROSTLINE_LAUNCH_UNIT:-\}"\n.*?^\[ -n "\$UNIT" \] && python3 .*? stop .*?\n', RUN_SH, re.S | re.M).group(0)
+        env = dict(os.environ, RUN=str(self.run), R=str(self.r), PREFIX='/p', STACK='/s', FROSTLINE_LAUNCH_UNIT=self.unit, FROSTLINE_HOME=str(home),
+                   FROSTLINE_APP_DATA_STORE='/store', PATH='%s:%s' % (tools, os.environ['PATH']))
+        subprocess.run(['bash', '-uc', guest_read_fn() + control_dir_fn() + text], env=env, stdout=subprocess.DEVNULL, timeout=20, check=True)
+        return (self.r / 'steps').read_text().splitlines()
+
+    def test_a_device_that_stands_still_runs_again_before_it_is_asked(self):
+        """a frozen device's cfprefsd wrote nothing and its runner did not answer: 4 s for each stop, and the last settings lost. The
+        marker comes first, for the core puts no device to sleep that has it (hostfacts/sleep_linux.go, inUse)"""
+        self.assertEqual(self.teardown_steps('stands'), ['thaw %s.service stands marked' % self.unit, 'flush-prefs runs marked', 'stop runs marked'])
+
     def test_no_marker_is_read_or_written_in_the_prefix(self):
         self.assertNotIn('$PREFIX/.frostline-teardown', RUN_SH)
         self.assertIn('--control "$SAVE_CTL"', RUN_SH)

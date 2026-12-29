@@ -20,6 +20,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/ports"
 	"frostline/service"
 	"frostline/service/calllog"
 )
@@ -651,5 +652,98 @@ func TestACallPausedWhileItWaitedIsRefusedAtItsTurn(t *testing.T) {
 	case verb := <-ran:
 		t.Fatalf("%s ran on a paused device", verb)
 	default:
+	}
+}
+
+// sleepingHost is a phone, d1, that the core put to sleep: a wake is what it is asked for.
+type sleepingHost struct {
+	ports.DeviceSleeper
+	asleep atomic.Bool
+}
+
+func (h *sleepingHost) State(_ context.Context, d model.DeviceID) (ports.SleepState, bool, error) {
+	return ports.SleepState{Idle: time.Hour, Asleep: h.asleep.Load()}, d == "d1", nil
+}
+
+func (h *sleepingHost) Sleepers(context.Context) ([]model.DeviceID, error) {
+	return []model.DeviceID{"d1"}, nil
+}
+
+func (h *sleepingHost) Wake(context.Context, model.DeviceID) (bool, error) {
+	return h.asleep.Swap(false), nil
+}
+
+// drowsyHost is a phone, d1, that may sleep after a moment without a call; slept counts how often it did.
+type drowsyHost struct {
+	ports.DeviceSleeper
+	slept atomic.Int32
+}
+
+func (h *drowsyHost) State(_ context.Context, d model.DeviceID) (ports.SleepState, bool, error) {
+	return ports.SleepState{Idle: time.Millisecond}, d == "d1", nil
+}
+
+func (h *drowsyHost) Sleepers(context.Context) ([]model.DeviceID, error) {
+	return []model.DeviceID{"d1"}, nil
+}
+
+func (h *drowsyHost) KeptAwake(context.Context, model.DeviceID) string { return "" }
+
+func (h *drowsyHost) Sleep(context.Context, model.DeviceID) error { h.slept.Add(1); return nil }
+
+func (h *drowsyHost) Wake(context.Context, model.DeviceID) (bool, error) { return false, nil }
+
+// A phone does not fall asleep under a call that runs longer than its idle time.
+func TestAPhoneStaysAwakeUntilItsCallIsOver(t *testing.T) {
+	t.Parallel()
+	host, sleeper := &drowsyHost{}, &service.Sleeper{}
+	sleeper.Host = host
+	during := make(chan int32, 1)
+	natives := stubbed(productionNatives(t), func(context.Context, *service.Request) (service.Reply, error) {
+		sleeper.Set("d1", time.Millisecond) //nolint:contextcheck // the sleep outlives the call
+		before := host.slept.Load()
+		time.Sleep(200 * time.Millisecond)
+		during <- host.slept.Load() - before
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	sock, _ := walkBoxWith(t, natives, &walkRuns{}, func(c *service.Config) {
+		c.Pause = &service.PauseGate{Paused: func(context.Context, string) (bool, error) { return false, nil }, Sleep: sleeper}
+	})
+	t.Cleanup(sleeper.Close)
+	if r := callNative(t, sock, "tap"); r.exit == nil || r.exit.Error != nil {
+		t.Fatalf("the call: %+v", r.exit)
+	}
+	if n := <-during; n != 0 {
+		t.Errorf("it fell asleep %d times under a call", n)
+	}
+}
+
+// A call that needs its phone finds it awake when its handler runs, with nothing asked of the caller; status and device list answer
+// from the core's records and let it sleep.
+func TestACallWakesASleepingPhoneBeforeItsHandlerRuns(t *testing.T) {
+	t.Parallel()
+	host := &sleepingHost{}
+	asleep := make(chan bool, 4)
+	natives := stubbed(productionNatives(t), func(context.Context, *service.Request) (service.Reply, error) {
+		asleep <- host.asleep.Load()
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	})
+	sleeper := &service.Sleeper{Host: host}
+	sock, _ := walkBoxWith(t, natives, &walkRuns{}, func(c *service.Config) {
+		c.Pause = &service.PauseGate{Paused: func(context.Context, string) (bool, error) { return false, nil }, Sleep: sleeper}
+	})
+	sleeper.Start(t.Context())
+	t.Cleanup(sleeper.Close)
+	for _, call := range []struct {
+		verb  string
+		sleep bool
+	}{{"tap", false}, {"look", false}, {"down", false}, {"status", true}, {"device list", true}} {
+		host.asleep.Store(true)
+		if r := callNative(t, sock, call.verb); r.exit == nil || r.exit.Error != nil {
+			t.Fatalf("%s on a sleeping phone: %+v", call.verb, r.exit)
+		}
+		if got := <-asleep; got != call.sleep {
+			t.Errorf("%s ran while the phone slept: %v, want %v", call.verb, got, call.sleep)
+		}
 	}
 }

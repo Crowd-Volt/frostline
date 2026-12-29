@@ -136,6 +136,43 @@ func TestTakeNeverBegan(t *testing.T) {
 	}
 }
 
+// A recording keeps its own device awake, and its account's alone, until it is over: its recorder gone, whatever ended it, the take handed
+// over, or no recorder in time.
+func TestATakeRunsUntilItIsOver(t *testing.T) {
+	state := t.TempDir()
+	take := madeTake(t, filepath.Join(state, "core-io"), "take-1000-a")
+	runs := func(when string, want bool) {
+		t.Helper()
+		if TakeRuns(state, 1000, "d1") != want {
+			t.Errorf("%s: runs is not %v", when, want)
+		}
+		if TakeRuns(state, 1000, "d2") || TakeRuns(state, 100, "d1") {
+			t.Errorf("%s: another device or account records", when)
+		}
+	}
+	runs("just made", true)
+	old := time.Now().Add(-2 * takeStart)
+	if err := os.Chtimes(filepath.Join(take, "identity.json"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	runs("no recorder came", false)
+	lock, err := os.Open(filepath.Join(take, "worker.lock")) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(take, takeRecorder), 10)
+	runs("its recorder writes", true)
+	write(t, filepath.Join(take, TakeExported), 0)
+	runs("handed over", false)
+	if err := errors.Join(os.Remove(filepath.Join(take, TakeExported)), lock.Close()); err != nil {
+		t.Fatal(err)
+	}
+	runs("its recorder was killed", false)
+}
+
 // A name that would break the line it is printed in, or is no folder, is not shown; a mark that is not the core's own is refused.
 func TestATakesNotesAreReadAsTheCoreWroteThem(t *testing.T) {
 	take := madeTake(t, t.TempDir(), "take-1000-a")

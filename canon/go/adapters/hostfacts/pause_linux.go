@@ -79,7 +79,7 @@ func (p *Pauser) unit(ctx context.Context, device model.DeviceID) (dir, name str
 	if err != nil {
 		var why *ports.ErrForkSource
 		if errors.As(err, &why) {
-			return "", "", &ports.ErrPause{Why: why.Why}
+			return "", "", &ports.ErrPause{Why: why.Why, Gone: why.Gone}
 		}
 		return "", "", err
 	}

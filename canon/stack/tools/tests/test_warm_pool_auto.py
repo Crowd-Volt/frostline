@@ -596,6 +596,9 @@ class Mismatch(unittest.TestCase):
             self.assertIsNone(self.ns["_warm_mismatch"](up_args(), self.s))
         finally:
             del os.environ["FROSTLINE_NO_PROGRESS"]
+        # the core's own setting: nothing of the launch
+        with unittest.mock.patch.dict(os.environ, {"FROSTLINE_SLEEP_IDLE": "3"}):
+            self.assertIsNone(self.ns["_warm_mismatch"](up_args(), self.s))
         os.environ["FROSTLINE_ADMIT_RESERVE"] = (
             "4294967296"  # a team box's admission figure for this call (#2510), not a launch setting
         )

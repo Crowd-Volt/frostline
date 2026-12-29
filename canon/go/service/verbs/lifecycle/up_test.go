@@ -307,8 +307,9 @@ func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
 	}{
 		// launch, recipe_read_only, stands_in and started_by: the core's own (#2089, SEC-2758 O4); requires: the core checks it before the launch (requires.go);
 		// "-": Say, which no request carries; state and paused: up --state is the core's (upstate.go), never the runtime's launch;
-		// private: the word of a private device is the core's alone, and the runtime is never told of it (privatedevice.go)
-		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused", "private"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "started_by", "-"}},
+		// private: the word of a private device is the core's alone, and the runtime is never told of it (privatedevice.go);
+		// sleep_idle: the core lets the device sleep, on a record the launch made (sleepidle.go)
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets", "requires", "state", "paused", "private", "sleep_idle"}, []string{"app_path", "app_build", "app_copy", "app_receipt", "secrets", "launch", "recipe_read_only", "stands_in", "started_by", "-"}},
 		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path", "app_build"}},
 	} {
 		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)

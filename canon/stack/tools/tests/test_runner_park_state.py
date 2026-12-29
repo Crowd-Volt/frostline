@@ -176,6 +176,8 @@ state = {
 }
 if os.environ.get('T_GRACE'):
     state.update(at='grace', grace=now_m + 2)
+if os.environ.get('T_SLEEPS'):   # the core's word (hostfacts/sleep_linux.go, tellLaunchScript)
+    (ctl / 'sleeps-between-calls').write_text('{}')
 buf = io.BytesIO()
 pickle.dump({n: (p, d) for n, (p, d, _) in m._LOADED.items()}, buf, protocol=4)
 m._ParkPickler(buf).dump(state)
@@ -573,23 +575,33 @@ class ParkState(unittest.TestCase):
         self.assertTrue(left(), 'a file of this second')
 
     def test_the_loop_counts_a_relaunch_and_a_pause_as_asked(self) -> None:
+        # 10 s later the same; 20 s between two passes is a pause of the whole device; the fourth pass after it takes a relaunch
+        ages, relaunched = self.loop_ages()
+        self.assertEqual([a // 10 for a in ages], [40, 41, 0, 1, 2, 0, 0], ages)
+        self.assertEqual(relaunched, [False] * 5 + [True] * 2, 'a pause is a start, not a relaunch')
+
+    def test_the_loop_counts_no_sleep_between_calls_as_asked(self) -> None:
+        # the same loop in a device that the core puts to sleep between calls: the gap is a sleep, and the runner still comes to rest
+        ages, relaunched = self.loop_ages(T_SLEEPS='1')
+        self.assertEqual([a // 10 for a in ages], [40, 41, 43, 44, 45, 0, 0], ages)
+        self.assertEqual(relaunched, [False] * 5 + [True] * 2)
+
+    def loop_ages(self, **more: str) -> tuple[list[int], list[bool]]:
         # run.py's own loop, resumed 400 s after somebody last asked; each number is that age as a pass of the loop judges it
         t = Path(scratch_dir(prefix='fl-park-loop-'))
         (t / 'helper.py').write_text(RESUMED_RUN)
         env = dict(os.environ, T_DIR=str(t), T_TOOLS=str(TOOLS), T_REPO=str(REPO), T_RUNPY=str(REPO / 'runtime/app-runner/run.py'),
-                   FROSTLINE_HOME=str(TOOLS.parents[1]), T_EVENT='generation', T_LOOP='1')
+                   FROSTLINE_HOME=str(TOOLS.parents[1]), T_EVENT='generation', T_LOOP='1', **more)
         try:
             with open(t / 'out', 'w') as out:
                 subprocess.run([sys.executable, '-B', str(t / 'helper.py')], env=env, stdout=out, stderr=out, timeout=PARK_HANG_GUARD, check=False)
             self.assertTrue((t / 'ages.json').exists(), (t / 'out').read_text()[-2000:])
             ages, relaunched = json.loads((t / 'ages.json').read_text())
+            return ages, relaunched
         finally:
             for pid in json.loads((t / 'pids.json').read_text()).values():
                 with contextlib.suppress(OSError):
                     os.killpg(pid, 9)
-        # 10 s later the same; 20 s between two passes is a pause of the whole device; the fourth pass after it takes a relaunch
-        self.assertEqual([a // 10 for a in ages], [40, 41, 0, 1, 2, 0, 0], ages)
-        self.assertEqual(relaunched, [False] * 5 + [True] * 2, 'a pause is a start, not a relaunch')
 
     def test_a_park_refusal_is_named_in_the_record_and_in_status(self) -> None:
         """PARK-PICKLE: the refusal was one stderr line. It is in result.json and in the host-owned control folder, whose copy

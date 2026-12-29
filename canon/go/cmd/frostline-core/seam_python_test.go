@@ -427,6 +427,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--evidence-dir": "/caller/evidence", "--junit": "/caller/junit.xml", "--same-path": "/tmp/seam", "--path-alias": "/tmp/a=/tmp/b",
 		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
 		"--state": "0123456789ab:start", "--until": "1", "--private": "/caller/key",
+		"--sleep-idle": "3",
 	}
 	lines := map[string][]string{"": base}
 	grammar := catalog().Parser(verb)

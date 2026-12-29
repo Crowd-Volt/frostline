@@ -1,7 +1,12 @@
 // Package statelayout names directories shared with the installed legacy service.
 package statelayout
 
-import "path/filepath"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"path/filepath"
+	"regexp"
+)
 
 // AgentRoot returns the device and session registry under state. An empty
 // state returns the relative path for callers using a pinned state directory.
@@ -30,3 +35,22 @@ func StandbyClaimLock(state, device string) string {
 // settle_hold_linux.go; the Python CLI reads the same prefix in frostline_core.await_settle). One file per watch, in the device's folder,
 // each holding the wall time its watch ends by.
 const SettleHoldPrefix = "settling."
+
+var unsafeKey = regexp.MustCompile(`[^A-Za-z0-9._-]`)
+
+// DeviceKey is a device's file-name key: a readable prefix and a hash, so two names never share a lock (frostline_run.device_key).
+func DeviceKey(device string) string {
+	if device == "" {
+		device = "default"
+	}
+	sum := sha256.Sum256([]byte(device))
+	prefix := unsafeKey.ReplaceAllString(device, "_")
+	return prefix[:min(len(prefix), 40)] + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
+// ScriptLock is the lock a script holds on device for as long as it runs, and the record beside it that names the script
+// (codemode/run Acquire).
+func ScriptLock(state, device string) (lock, record string) {
+	base := filepath.Join(state, "run-dev-"+DeviceKey(device))
+	return base + ".lock", base + ".json"
+}

@@ -245,6 +245,7 @@
   "FROSTLINE_EXEC_TIMEOUT",
   "FROSTLINE_FRAMELOGS",
   "FROSTLINE_NO_PROGRESS",
+  "FROSTLINE_SLEEP_IDLE",
   "FROSTLINE_READY_ALERT_S",
   "FROSTLINE_TREE_WAIT",
   "FROSTLINE_FLOW_AX_TREE",
@@ -1477,6 +1478,20 @@
      "reach": "none"
     },
     {
+     "name": "sleep_idle",
+     "flags": ["--sleep-idle"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "let the device sleep once S seconds (1 to 3600) pass without a call, and wake it with the next one: it then uses no CPU while an agent thinks, and its app stands still meanwhile. A script, a recording, a page that shows it, a person who holds it, an open port forward or an app that loads its code from a development server keeps it awake, and so do the first 45 seconds after its start. 0: never (the default). Given to a device that is up, it sets it there. FROSTLINE_SLEEP_IDLE sets it for each up that does not say",
+     "metavar": "S",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -1554,7 +1569,7 @@
        47,
        48,
        49,
-       50, 51, 52, 53, 54, 55
+       50, 51, 52, 53, 54, 55, 56
       ]
      }
     ],
@@ -1564,7 +1579,7 @@
     "path": "up",
     "examples": ["d.up({app: \"settings\", appearance: \"dark\"})"],
     "fanout": true,
-    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take.",
+    "doc": "Launch on the selected device, or return already: true if the app is running. d.up({project: \"film/postcards\"}) opens the Expo or React Native project in that folder of this machine from the Metro that runs for it, as frostline rn up does (app, port and minutes are its options); it starts none of the project's programs, so start Metro first. A device that is up keeps the build it runs: with already, build.same: false means that another build is filed under NAME now, as after an add; d.down(), then d.up(NAME) starts it. A different running app is a busy refusal. queue: wait in line up to that many seconds (1-240) and start then, while another phone has the whole machine or a team box has no free slot. Omit this call in saved checks. The other options are up's launch flags in camelCase: deviceType (d.device.types()), runtime (an iOS version set up with frostline setup --key; default: the kit's), scale, timeScale, uiTimeout, language, locale, timezone, location (LAT,LON), statusBarTime, statusBar941, autoAllowAlerts, appLogs (Logger lines in d.logs({source: \"native\"}), print in \"app-stdout\"), ownLocalhost (the app's localhost is its own, and it reaches no server of the machine but the ports that net forward PORT --localhost opens), posture, profile, label, appArgs, and from (a snapshot; admin tokens). instantNavigation: true lands pushes, pops and zooms at once, for a run that only wants the result and not the motion (this launch only). park: false turns idle parking off for this run only (the launch variant nopark: the app's saved launch settings still replay, and it is never saved with them; relaunch requests stay on); it also means a cold start: that run does not take a warm standby. state: \"RUN:STATE\" starts at a state of an earlier d.test.flow run (its flow_run): a paused copy is resumed, else the flow replays to it, and reached says which; paused: true leaves the device paused there, a copy for a later state take. sleepIdle: S puts it to sleep after S seconds without a call and your next one wakes it: no CPU while you think, and the app stands still meanwhile.",
     "keywords": "launch start open app expo react native metro project folder boot create new device device type language locale timezone time scale status bar posture",
     "args": {
      "app": "string",
@@ -1595,13 +1610,14 @@
      "from?": "string",
      "appArgs?": "string[]",
      "state?": "string",
-     "paused?": "boolean"
+     "paused?": "boolean",
+     "sleepIdle?": "integer"
     },
     "reply": "FrostlineLifecycle",
     "direct": "up",
     "overloads": [
      "options: { project: string; app?: string; port?: number; minutes?: number }",
-     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean }"
+     "app: string, options?: { minutes?: number; appearance?: Appearance; clearState?: boolean; requires?: string; queue?: number; deviceType?: string; runtime?: string; scale?: number; timeScale?: number; uiTimeout?: number; language?: string; locale?: string; timezone?: string; location?: string; statusBarTime?: string; statusBar941?: boolean; autoAllowAlerts?: boolean; appLogs?: boolean; ownLocalhost?: boolean; instantNavigation?: boolean; posture?: \"closed\" | \"half\" | \"open\"; profile?: \"warm\" | \"lean\"; park?: boolean; label?: string; from?: string; appArgs?: string[]; state?: string; paused?: boolean; sleepIdle?: number }"
     ],
     "options": {
      "minutes": "minutes",
@@ -1631,7 +1647,8 @@
      "from": "from",
      "appArgs": "app-arg",
      "state": "state",
-     "paused": "paused"
+     "paused": "paused",
+     "sleepIdle": "sleep-idle"
     },
     "cli_only_flags": {
      "--app": "takes a .app build path on the host: add the build with the app tool, then d.up(NAME); on a device that is up, d.down() first",
@@ -1687,6 +1704,7 @@
       "--secret-env": "T+",
       "--secret-arg": "W+",
       "--queue": "N:1800",
+      "--sleep-idle": "N:3600",
       "--device-type": "W",
       "--runtime": "W",
       "--label": "W",

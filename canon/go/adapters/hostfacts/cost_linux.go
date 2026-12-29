@@ -66,6 +66,8 @@ type costSession struct {
 	ID     string `json:"id"`
 	Unit   string `json:"unit"`
 	State  string `json:"state"`
+	// Idle is after how many seconds without a call the device sleeps (up --sleep-idle), 0 for never.
+	Idle float64 `json:"sleep_idle_s"`
 }
 
 // Run ticks every CostEvery until ctx ends. ALSO is what else the core looks at then (nil: nothing).
@@ -149,7 +151,7 @@ func (t *CostTracker) sample(s *costSession, now time.Time, building bool) (load
 		return load.Observation{}, load.Key{}, false
 	}
 	usedCores, waitCores := (used-m.used)/1e6/gap, (waited-m.waited)/1e6/gap
-	obs := load.Observation{Cores: usedCores + waitCores, Active: usedCores >= load.ActiveCores, AnonBytes: unitAnon(dir)}
+	obs := load.Observation{Cores: usedCores + waitCores, Active: usedCores >= load.ActiveCores, AnonBytes: unitAnon(dir), Sleeps: s.Idle > 0}
 	m.minute = &load.Minute{Asked: round2(obs.Cores), Used: round2(usedCores), Active: obs.Active}
 	m.at, m.used, m.waited = now, used, waited
 	return obs, m.key, true

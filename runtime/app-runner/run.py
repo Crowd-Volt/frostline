@@ -7905,10 +7905,15 @@ PARK_FIRST_S = 30.0
 PAUSED_S = 15.0   # the runner's loop passes at least every 5 s; a longer gap is a pause of the whole device
 
 
-def asked_since_pause(asked_at, last_pass, now):
+SLEEPS = 'sleeps-between-calls'   # in the control folder: the core lets this device sleep while nobody calls it (up --sleep-idle)
+
+
+def asked_since_pause(asked_at, last_pass, now, control=None):
     """when somebody last asked for this app: a device that was paused and runs again has just been taken up by somebody (a prepared
-    fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment"""
-    return now if now - last_pass > PAUSED_S else asked_at
+    fork that is handed out rested for longer than PARK_QUIET_S), so its runner does not park at that moment. A device that sleeps
+    between calls stands still before nearly every call: there a gap says nothing of a person"""
+    paused = now - last_pass > PAUSED_S and not (control is not None and (Path(control) / SLEEPS).exists())
+    return now if paused else asked_at
 _RESUME_SEEN = {}   # #1212 review 2: the resume record as far as it was read, for the failure path
 
 
@@ -9047,7 +9052,7 @@ def _generations(S):
              gen_pi = pid_identity(SRC) if args.software_display else None   # SEC-2571 N2: loaded once per watch
              last_pass = time.monotonic()
              while proc.poll() is None and time.monotonic() - start < args.seconds:
-                asked_at, last_pass = asked_since_pause(asked_at, last_pass, time.monotonic()), time.monotonic()
+                asked_at, last_pass = asked_since_pause(asked_at, last_pass, time.monotonic(), control), time.monotonic()
                 if _ctl_watch is not None:
                     _ctl_watch.drain()
                 # SEC-2571 N2: the apps this generation ran and their stages, as the kernel places them; recorded at once

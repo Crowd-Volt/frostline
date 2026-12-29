@@ -139,6 +139,8 @@ type Deps struct {
 	// pause gate (service.Config.Pause): it asks Pause whether a device is paused, and both verbs make it forget the device.
 	Pause     ports.DevicePauser
 	PauseGate *service.PauseGate
+	// sleeps is the host side of devices that sleep between calls (up --sleep-idle), nil when Pause has none or no PauseGate asks.
+	sleeps ports.DeviceSleeper
 	// Sessions is the `_session` verb that serves the prepared devices (Session.Prepared): with Pause and a Fork that has a host
 	// share of them (Preparing), Family gives Sessions its prepared devices; without, they are refused.
 	Sessions *Session
@@ -147,6 +149,23 @@ type Deps struct {
 	WaitScreen service.Part
 	// Observe reads a device's screen: up --state checks the state it reached with it (nil: up --state is refused).
 	Observe ports.ObserverOpener
+}
+
+// pausedByCaller says that `device pause` stopped device. One that sleeps between calls stands still too, and is not paused: the next
+// call wakes it. Whether a device stands still and who did it are two reads, and a sleep can end between them: a device is called paused
+// only when both say so twice. When nobody can tell who did it, that is an error and not a pause.
+func (d *Deps) pausedByCaller(ctx context.Context, device string) (bool, error) {
+	id := model.DeviceID(device)
+	for range 2 {
+		paused, err := d.Pause.Paused(ctx, id)
+		if err != nil || !paused || d.sleeps == nil {
+			return paused, err
+		}
+		if slept, err := d.sleeps.PutToSleep(ctx, id); err != nil || slept {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // Family is the verbs of the lifecycle family for the core's registry. ps, devices and apps answer from the stored session records
@@ -159,12 +178,24 @@ type Deps struct {
 // test stages the caller's products and runs them on a device through the host's XCTest runner; it too decides its device check late.
 func (d *Deps) Family() service.Family {
 	store, warm, budget, down, rt, tests, files, push, lend, host, record := d.Store, d.Warm, d.Budget, d.Down, d.Runtime, d.Tests, d.Files, d.Push, d.Lent, d.Host, d.Record
+	var sleep *service.Sleeper
+	if p, ok := d.Pause.(ports.SleepingPauser); ok && d.PauseGate != nil {
+		d.sleeps = p.Sleeper(d.Reads.Sessions)
+		sleep = &service.Sleeper{Host: d.sleeps}
+		d.PauseGate.Sleep = sleep
+	}
 	reads := *d.Reads // the verbs share one copy that knows the device runtime's steps
 	if d.Pause != nil {
 		reads.Paused = func(ctx context.Context, device string) bool {
-			paused, err := d.Pause.Paused(ctx, model.DeviceID(device))
+			paused, err := d.pausedByCaller(ctx, device)
 			return err == nil && paused
 		}
+	}
+	if d.sleeps != nil {
+		reads.Sleeping = func(ctx context.Context, device string) (ports.SleepState, bool, error) {
+			return d.sleeps.State(ctx, model.DeviceID(device))
+		}
+		reads.Slept = func(ctx context.Context, device string) bool { return sleep.Slept(ctx, device, sleptLately) }
 	}
 	reads.State, reads.StatusHost = host.State, host.Status
 	if p, ok := down.Stopper.(interface { // the stop tail's own decider (hostfacts Stopper.PoolDecision), for doctor
@@ -192,7 +223,7 @@ func (d *Deps) Family() service.Family {
 		d.Sessions.ahead = steps
 	}
 	line := &Line{}
-	up := &Up{Line: line, Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, ups: down.ups, ahead: steps, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
+	up := &Up{Line: line, Runtime: rt, Sessions: down.Sessions, Add: add, Slots: d.Slots, Boost: d.Boost, Sleep: sleep.Set, ups: down.ups, ahead: steps, Saved: d.Saved, Stopper: down.Stopper, After: d.AfterUp, Reads: reads}
 	relaunch := &Relaunch{Runtime: rt, Add: add, Down: down, Up: up.Handle, Stop: down.Handle, Wake: d.Wake, Reads: reads}
 	if cat, err := schema.Commands(); err == nil {
 		relaunch.DecodeUp, relaunch.DecodeDown = service.SchemaDecoder(&cat, "up"), service.SchemaDecoder(&cat, "down")
@@ -221,12 +252,12 @@ func (d *Deps) Family() service.Family {
 		verbs = append(verbs, (&Settings{Reads: reads, Device: device}).Natives()...)
 	}
 	if d.Pause != nil {
-		pause := &Pause{Reads: reads, Pauser: d.Pause}
+		pause := &Pause{Reads: reads, Pauser: d.Pause, Keep: sleep.Keep}
 		if d.PauseGate != nil {
 			pause.Forget = d.PauseGate.Forget
 			forgetOnDown(verbs, d.PauseGate.Forget)
 			d.PauseGate.Paused = func(ctx context.Context, device string) (bool, error) {
-				return d.Pause.Paused(ctx, model.DeviceID(device))
+				return d.pausedByCaller(ctx, device)
 			}
 		}
 		verbs = append(verbs, pause.Natives()...)
@@ -265,6 +296,13 @@ func (d *Deps) Family() service.Family {
 		start = func(ctx context.Context) {
 			family(ctx)
 			reads.atStart(ctx, due)
+		}
+	}
+	if sleep != nil { // after a fork's hold that a core left is over
+		family := start
+		start = func(ctx context.Context) {
+			family(ctx)
+			sleep.Start(ctx)
 		}
 	}
 	return service.Family{Name: "lifecycle", Verbs: verbs, Start: start}

@@ -64,6 +64,11 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// Paused says whether `device pause` stopped the device's processes, for its `status` and `device list` mark; nil: no
 	// pauser, so nothing is marked. An unreadable unit is not paused.
 	Paused func(ctx context.Context, device string) bool
+	// Sleeping is a device that sleeps between calls (`up --sleep-idle`) and whether it sleeps now, for the same two marks; ok false: it
+	// never does. An error is a device whose record cannot be read for this: it does not sleep, whatever its up said. Nil: no device does.
+	Sleeping func(ctx context.Context, device string) (state ports.SleepState, ok bool, err error)
+	// Slept says that device slept within its last measured minute or sleeps now, for the load; nil: no device does.
+	Slept func(ctx context.Context, device string) bool
 	// AppEnded says that a device's app ended while its session stayed up, with the supervisor's account of it, for `wait --for ready`
 	// (the observe family's); nil: nobody can tell.
 	AppEnded func(ctx context.Context, device string) (record json.RawMessage, ended bool)

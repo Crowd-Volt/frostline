@@ -72,6 +72,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/fork_linux.go:lockHeld",                      // host: that run's lock file, O_NOFOLLOW, a non-blocking shared flock only
 		"adapters/hostfacts/fork_linux.go:Recover",                       // host: lists the state's own fork-holds folder (names and times only); a noted unit is thawed through freezeUnit
 		"adapters/hostfacts/fork_linux.go:holdNotes",                     // host: the state's own fork-holds folder, O_DIRECTORY|O_NOFOLLOW, owner and mode checked
+		"adapters/hostfacts/sleep_linux.go:writeMark",                    // host: writes the mark of a sleeping device in its own state folder, O_EXCL|O_NOFOLLOW, renamed into place
+		"adapters/hostfacts/sharedwork_linux.go:sharedWork",              // host: the kernel's list of all locks (/proc/locks)
+		"adapters/hostfacts/sharedwork_linux.go:workOf",                  // host: /proc/PID/fd and fdinfo of a process in the device's unit that holds a lock; the names of the files alone, none is opened
 		"adapters/hostfacts/prepared_linux.go:LiveHome",                  // host: the live home fork_linux.go liveHome pinned, opened again through its own descriptor (O_DIRECTORY) to list it
 		"adapters/hostfacts/prepared_linux.go:openBeneath",               // host: a path beneath the account's state folder (a saved app-data home, the prepared mark), openat2 RESOLVE_BENEATH and O_NOFOLLOW, owner checked
 		"adapters/hostfacts/prepared_linux.go:walkBelow",                 // host: a folder below a home opened by LiveHome or openBeneath, openat2 RESOLVE_BENEATH and O_NOFOLLOW
@@ -132,6 +135,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/workspace.go:sweepStaging",                   // host: lists the state folder for the devices' own folders (names only); each io/ is checked the core's own (0700, no link) before sweepFolders lists it
 		"adapters/workspace/take_room.go:CountTakes",                     // host: lists the core-owned private folder for its takes
+		"adapters/workspace/take_room.go:TakeRuns",                       // host: lists the same folder; each take's identity is read through readNote
 		"adapters/workspace/take_room.go:takeUse",                        // host: walks a take of the core-owned private folder for sizes, opens nothing
 		"adapters/workspace/take_room.go:unlocked",                       // host: the core's own lock file in a take, O_NOFOLLOW|O_NONBLOCK
 		"adapters/workspace/take_room.go:readNote",                       // host: the core's own notes in a take of the core-owned private folder

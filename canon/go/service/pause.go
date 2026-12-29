@@ -20,8 +20,11 @@ type PauseGate struct {
 	// Paused says whether the device ("" is the solo one) is paused now.
 	Paused func(ctx context.Context, device string) (bool, error)
 	// Now is the gate's clock (a test's); nil is time.Now.
-	Now  func() time.Time
-	seen map[string]pauseSeen
+	Now func() time.Time
+	// Sleep puts a device that asked for it to sleep between its calls and wakes it for the next (sleep.go): such a device stands still
+	// too, and Paused does not call it paused. nil: none sleeps.
+	Sleep *Sleeper
+	seen  map[string]pauseSeen
 	// forgot counts Forget calls: an answer asked for before one is not kept, since it may be from before a pause or resume.
 	forgot uint64
 	mu     sync.Mutex

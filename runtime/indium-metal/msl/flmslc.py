@@ -20,7 +20,7 @@ Pipeline (each step is a separate tool so the IR can be inspected; --keep keeps 
  5. llvm-link + opt (internalize to the entry points, inline, flmsl-infer-as, O2), triple/datalayout set to AIR's.
  6. llvm-as-19 -> make-metallib.py (Indium's MTLB container writer).
 """
-import contextlib, errno, hashlib, json, os, re, resource, select, shutil, signal, stat, struct, subprocess, sys, tempfile, time
+import contextlib, errno, fcntl, hashlib, json, os, re, resource, select, shutil, signal, stat, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLANG = os.environ.get('FLMSL_CLANG', 'clang-19')
@@ -3178,8 +3178,27 @@ def _claim(req_fd, name):
         return False
 
 
+@contextlib.contextmanager
+def _at_work(log):
+    """A lock on the service's own serve.log while it has a request: a claimed request is this service's alone, whichever phone asked, so
+    the core does not put its phone to sleep meanwhile (adapters/hostfacts/sharedwork_linux.go looks for this lock). Shared: the services of
+    all phones write one log, and none waits for another. A log that cannot be locked, now or at all, stops nothing."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        fcntl.flock(log.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            fcntl.flock(log.fileno(), fcntl.LOCK_UN)   # a compile worker's copy of the descriptor does not keep it
+
+
 def serve_one(cache_fd, req_fd, log, f, scratch):
     """One request file. Never raises for anything the request does. -> True if it was claimed (removed from req/)."""
+    with _at_work(log):   # from before the claim
+        return _serve_one(cache_fd, req_fd, log, f, scratch)
+
+
+def _serve_one(cache_fd, req_fd, log, f, scratch):
     t0 = time.time()
     try:
         data = read_request_bytes(req_fd, f)

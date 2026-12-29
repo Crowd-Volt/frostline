@@ -144,3 +144,28 @@ func TestAnnotatedDevicesDriveTheDemand(t *testing.T) {
 }
 
 func near(a, b float64) bool { return a-b < 0.005 && b-a < 0.005 }
+
+// A device that sleeps between its calls teaches its app's memory and no CPU, active minute or idle: the app would look cheap for the
+// devices that never sleep. Its own minute is kept for admission.
+func TestASleepersMinuteTeachesNoCPU(t *testing.T) {
+	b := newLoadBox(t)
+	key := load.Key{Bundle: "dev.frostline.parity.lab", Build: buildA()}
+	book := &memBook{rows: map[load.Key]load.Figures{}}
+	clock := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	doc := json.RawMessage(strings.Replace(string(session("d1", "s-1", unitA, key.Bundle)), `{`, `{"sleep_idle_s":3,`, 1))
+	tr := tracker(b, book, map[string]json.RawMessage{"d1": doc}, &clock)
+	b.pressure(unitA, 0)
+	tr.Tick(t.Context())
+	for _, used := range []int64{1_000_000 + 7_200_000, 1_000_000 + 7_260_000} { // 0.12 core over the first minute, 0.001 over the next
+		clock = clock.Add(time.Minute)
+		b.usage(unitA, used)
+		tr.Tick(t.Context())
+	}
+	if f := book.rows[key]; f.ActiveN != 0 || f.IdleN != 0 || f.AnonN != 2 {
+		t.Fatalf("learnt %+v", f)
+	}
+	mark := tr.marks[unitA]
+	if mark == nil || mark.minute == nil || mark.minute.Active || mark.minute.Used != 0 {
+		t.Fatalf("its last minute: %+v", mark)
+	}
+}

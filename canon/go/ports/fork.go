@@ -47,6 +47,10 @@ type Held interface {
 var ErrPrefsNotWritten = errors.New("nothing written: no synchronizer seen (usual when no preference has changed since cfprefsd started)")
 
 // ErrForkSource is a device that cannot be held for a fork: not running, or its launch unit or live home cannot be found.
-type ErrForkSource struct{ Why string }
+type ErrForkSource struct {
+	Why string
+	// Gone says that the device's launch unit does not exist any more: no process of it is left.
+	Gone bool
+}
 
 func (e *ErrForkSource) Error() string { return e.Why }

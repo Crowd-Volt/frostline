@@ -268,8 +268,33 @@ only while it draws with Metal.
 | show the camera a QR code or a picture | `frostline device camera set --code https://example.com` |
 | give apps Bluetooth LE peripherals to scan | `frostline device bluetooth set --peripherals '[{"name": "Heart"}]'` |
 | pause the whole device | `frostline device pause`, `frostline device resume` |
+| let it sleep while nobody calls it | `frostline up MyApp --sleep-idle 3` (see below) |
 | use another app's keyboard | `frostline device keyboard add KEYBOARD-ID` |
 | trust your own root certificate | `frostline device trust ca.pem` |
+
+**Let a device sleep between calls.** An agent thinks for seconds between two calls, and an app that animates or shows a map takes
+CPU all that time. `frostline up MyApp --sleep-idle 3` lets the device sleep once 3 seconds pass without a call; the next call wakes
+it and is answered as ever. A sleeping device takes no CPU and keeps its memory. `FROSTLINE_SLEEP_IDLE=3` in the environment, for
+example in the entry of your agent's MCP server, does it for each `up` that does not say. Nothing sleeps unless you ask for it.
+
+- `frostline status` and `frostline device list` say `asleep` and do not wake it. Neither do `state list` and a plain `logs`.
+- A running script or test, a recording, a page that shows the device (`frostline view`), a person who holds it, an open port forward,
+  a held clock (`frame freeze`) and the Metro of `frostline rn up` keep it awake.
+- A start or a relaunch keeps it awake for 45 seconds, whatever its idle time. What a start needed and the device then gives back, some
+  memory above all, is given back by then; a device that fell asleep earlier would hold it for as long as it sleeps.
+- Devices of one machine share the compiled shaders and the check of the runtime's files. A device that compiles a shader or makes that
+  check, which can take some minutes, falls asleep when it is done.
+- The app stands still in its sleep, and then the time has jumped for it, as when an iPhone was locked. A timer or a local notification
+  that came due meanwhile comes with the next call, late by the sleep. A server may have closed a connection. A page that was still
+  loading goes on loading with your next call. If the app has to go on by itself while nobody calls, leave the option out, or wait for
+  the result in the same call (`--expect-visible`).
+- `frostline down`, `down --all` and the end of `--minutes` wake it first, so what the app saved last is kept.
+- If `status` says `sleep_idle_unread`, the core cannot read the device's record for this, and the device stays awake.
+- More devices fit on a machine whose devices sleep. Each new start asks how much CPU the running devices take: one that sleeps between
+  calls counts with what it used in its last measured minute and a part of what it waited for a CPU. That is nothing when nobody called
+  it, and never more than one that stays awake. One that never got to sleep, because its calls come faster than its idle time, counts as
+  one that stays awake. Memory counts in full, asleep or not. If many sleeping devices are called at the same moment, all are slower.
+- `--minutes` runs on. `frostline up MyApp --sleep-idle 0` on a device that is up ends it.
 
 **See the app's HTTP calls, and answer in its server's place.** The app needs no change, no proxy and no certificate. This shows
 the screens that are hard to get: the server is broken, the list is empty, the answer is late, there is no internet.

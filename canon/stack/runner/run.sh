@@ -218,6 +218,10 @@ UNIT="${FROSTLINE_LAUNCH_UNIT:-}"
 TEARDOWN_CTL=$(control_dir) && (
   flock -x 9 && : > "$TEARDOWN_CTL/teardown"
 ) 9< "$TEARDOWN_CTL" 2>/dev/null || true
+# A device that stands still (it sleeps between calls, or somebody paused it) runs again first: a frozen cfprefsd does not write what
+# the app set last and a frozen runner does not answer, so each stop waited out both (3 s and 1 s below) and lost those settings. The
+# marker above comes first: the core puts no device to sleep that has it. A thaw of a unit that runs changes nothing.
+[ -n "$UNIT" ] && timeout -k 1 10 systemctl --user thaw "$UNIT.service" 2>/dev/null || true
 # lab 3 v193 (Wave 2C): a warm-pool standby boots with no app-data store; the runner names the claimed app's own store in
 # CONTROL/claim-appdata.json (host-owned) when `up --warm` claims it. Taken only when this launch had no store and only
 # when it is $R/appdata/<device>/<bundle id> (no link), so the save below and the cfprefsd flush follow the claimed app.
