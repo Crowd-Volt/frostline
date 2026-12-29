@@ -544,6 +544,39 @@ func TestTheStatusHandlerCarriesTheCaptureState(t *testing.T) {
 	}
 }
 
+// The app of a device that sleeps or is paused answers nothing, and a question to it lasts until its limit: status asks it nothing then.
+func TestStatusAsksNothingOfAnAppThatStandsStill(t *testing.T) {
+	t.Parallel()
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	host := fakeHost{
+		session: func(context.Context, string) (ports.StatusSession, error) {
+			return statusSession(t, ready), nil
+		},
+		liveness: func(int, uint64) status.Liveness { return status.Liveness{BootID: "b", Runs: true} },
+	}
+	for name, row := range map[string]struct {
+		unread                error
+		asleep, paused, asked bool
+	}{"awake": {asked: true}, "asleep": {asleep: true}, "paused": {paused: true}, "unread": {asleep: true, unread: errors.New("no record"), asked: true}} {
+		h := statusHandlerOf(host, nil, func() time.Time { return time.Unix(200, 0) }, nil)
+		asked := false
+		h.Capture = func(context.Context, *service.Request) json.RawMessage { asked = true; return nil }
+		h.Paused = func(context.Context, string) bool { return row.paused }
+		h.Sleeping = func(context.Context, string) (ports.SleepState, bool, error) {
+			return ports.SleepState{Idle: 30 * time.Second, Asleep: row.asleep, Since: time.Unix(150, 0)}, true, row.unread
+		}
+		c := statusCall(t, "alice", "alice")
+		c.Stdout = &statusOut{}
+		if o, err := h.Handle(t.Context(), through(&h.Reads, true, c)); err != nil || o.Err != nil {
+			t.Fatalf("%s: %v %+v", name, err, o)
+		}
+		if asked != row.asked {
+			t.Fatalf("%s: asked the app %v, want %v", name, asked, row.asked)
+		}
+	}
+}
+
 // The app of a device can run and answer while its display draws nothing: such a device is stalled, not ready, and the answer has the way
 // out. A device that is paused, or whose app has ended, is said to be that.
 func TestStatusDoesNotSayReadyOfADisplayThatStands(t *testing.T) {

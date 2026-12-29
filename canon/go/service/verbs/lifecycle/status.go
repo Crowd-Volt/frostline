@@ -75,7 +75,9 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	if err != nil {
 		return statusFailure(wire.CodeDeviceFailure, "could not encode status"), nil //nolint:nilerr // the failure is the reply
 	}
-	body = h.withCapture(ctx, c, body) // asks the app, which can end meanwhile: the records that say so are read after it
+	if !h.standsStill(ctx, device) {
+		body = h.withCapture(ctx, c, body) // asks the app, which can end meanwhile: the records that say so are read after it
+	}
 	body = h.withHostRecords(ctx, c, body)
 	body = h.withTrustedRoots(body, device)
 	if read.Found {
@@ -189,6 +191,17 @@ func (h *Status) withWebGL(body, session []byte) (merged []byte, line string) {
 		return body, ""
 	}
 	return merged, setting.DeviceSentence(device)
+}
+
+// standsStill says that device's processes are stopped: it sleeps between calls (`up --sleep-idle`), or `device pause` stopped it. Its app
+// answers nothing then, and a question to it lasts until the observer's own limit (MEASURED: a status of 15.2 s), which a status is not
+// worth: it wakes nobody.
+func (h *Status) standsStill(ctx context.Context, device string) bool {
+	if device == bgDevice || device == lsDevice {
+		return false
+	}
+	state, sleeps, err := h.sleeping(ctx, device)
+	return err == nil && sleeps && state.Asleep || h.Paused != nil && h.Paused(ctx, device)
 }
 
 // withCapture adds `capture`, the motion capture state of a live device (`motion status` was its verb): whether a capture runs and what
