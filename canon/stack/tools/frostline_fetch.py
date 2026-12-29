@@ -103,7 +103,7 @@ from frostline_setup import (  # shared machinery of every route
 
 if TYPE_CHECKING:
     from frostline_setup import Quiet
-    from frostline_ui import UI
+    from frostline_ui import UI, Stage
 
 # rel -> (kind, size, sha256, symlink target, executable, mtime_ns): frostline_setup.load_manifest_mtimes
 type ManifestRow = tuple[str, int | None, str | None, str | None, bool, int]
@@ -647,6 +647,14 @@ def rate(row: dict, r: dict[str, Any]) -> str:
     return f"{_hb(row['archive_bytes'])} in {_ht(r['seconds'])} ({_hb(r['bytes_transferred'] / max(r['seconds'], 1e-6))}/s)"
 
 
+def heard(stg: Stage, text: str) -> None:
+    """A line of the download for the log, and in the stage's own line that the connection is gone: its bar stood still for four minutes and said
+    "4 s left" (MEASURED 2026-12-29). The next byte that comes takes the words away."""
+    stg.note(text)
+    if " retry " in text:
+        stg.extra = "no answer from Apple, trying again"
+
+
 def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
     """frostline setup: download -> verified tree -> sealed layer -> launch inputs, with progress on `ui`."""
     key, row = select(a)
@@ -783,8 +791,8 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                             work.save,
                             jobs=jobs,
                             conns=a.connections,
-                            progress=lambda d, t: stg.progress(d, t),
-                            log=stg.note,
+                            progress=lambda d, t: stg.progress(d, t, ""),
+                            log=lambda text: heard(stg, text),
                             lzfse=lz,
                             sink=sink,
                         )
@@ -871,6 +879,7 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                     return base64.b64decode(box.pop("k"))
 
                 resumed = st_.get("stream", {}).get("cipher", 0)
+                work.save()  # from here on there is something to go on with, or to take away: `setup --status` says so
                 with ui.stage(
                     "Download from Apple", row["archive_bytes"], "bytes"
                 ) as stg:
@@ -891,8 +900,8 @@ def run_setup_stream(a: argparse.Namespace, ui: UI | Quiet) -> dict[str, Any]:
                             work.save,
                             jobs=jobs,
                             conns=a.connections,
-                            progress=lambda d, t: stg.progress(d, t),
-                            log=stg.note,
+                            progress=lambda d, t: stg.progress(d, t, ""),
+                            log=lambda text: heard(stg, text),
                             lzfse=lz,
                         )
                     except FS.Unsupported as e:
