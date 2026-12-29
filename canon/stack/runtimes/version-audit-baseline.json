@@ -495,8 +495,8 @@
   },
   "runtime/arm-display/notification_settings.m": {
    "version": {
-    "count": 4,
-    "digest": "ba5f3950bd354d87943537369813fc2d9fcef0f62e8b776dd9c48c4714e18b5f"
+    "count": 5,
+    "digest": "c8a625228d5f5198ec93986b30004e25603efab04928a2fbe6aa4b846f2a44ae"
    }
   },
   "runtime/arm-display/run.py": {
