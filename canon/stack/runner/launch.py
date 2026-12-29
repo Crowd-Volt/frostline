@@ -2617,7 +2617,7 @@ def _go_worker():
     """go-device-worker (#1184 review 2): exec the kit's Go launch worker in place when its bytes match the kit pin, checked
     through the very descriptor that is executed (a file swapped after the check is never run). Returns why not; this
     Python worker then runs as before. The exec keeps this process's children: the Go worker is told the shader service's PID
-    and stops it when the runner has ended."""
+    and command, starts it again when it ends too early, and stops it when the runner has ended."""
     path = plan.get('resident_worker')
     if not path or 'dev_overlay_source' in plan or 'dev_overlay_expected' in plan:
         return None
@@ -2645,7 +2645,7 @@ def _go_worker():
             _start_shaders()
             sys.stdout.flush()
             sys.stderr.flush()
-            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin, *(['--shader-service', str(svc.pid)] if svc else [])])
+            os.execv('/proc/self/fd/%d' % fd, [path, 'launch-worker', '--sha256', pin, *(['--shader-service', str(svc.pid), '--shader-argv', json.dumps(svc.args)] if svc else [])])
         finally:
             os.close(fd)
     except (OSError, ValueError, IndexError) as error:

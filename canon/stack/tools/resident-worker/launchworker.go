@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -175,9 +174,8 @@ func launchWorkerMain(args []string) int {
 		logf("refused: this binary's digest is not the launch's pin")
 		return 2
 	}
-	if pid, err := strconv.Atoi(argStr(args, "--shader-service")); err == nil && pid > 1 {
-		defer stopShaderService(pid)
-	}
+	shaders := shaderServiceOf(args)
+	defer shaders.stop()
 	run, err := os.Getwd()
 	if err != nil {
 		logf("cwd: %v", err)
@@ -185,7 +183,7 @@ func launchWorkerMain(args []string) int {
 	}
 	if pid, err := strconv.Atoi(argStr(args, "--runner")); err == nil && pid > 1 { // from its rest
 		until, _ := strconv.ParseFloat(argStr(args, "--until"), 64)
-		return runnerEnds(run, pid, until, argStr(args, "--kind"), argStr(args, "--output-root"))
+		return runnerEnds(run, pid, until, argStr(args, "--kind"), argStr(args, "--output-root"), shaders, args)
 	}
 	raw, err := os.ReadFile(filepath.Join(run, "launch.json"))
 	if err != nil {
@@ -218,19 +216,16 @@ func launchWorkerMain(args []string) int {
 	}
 	pid := startRunner(plan, env, out, errf)
 	until := monoNow() + plan.Timeout
-	if pid > 0 {
-		restAgain(restText(nil, restItem{'p', pid}, restItem{'t', int(min(max(1, math.Ceil(plan.Timeout)), math.MaxInt32))}),
-			append([]string{"launch-worker"}, append(args, "--runner", strconv.Itoa(pid), "--until", strconv.FormatFloat(until, 'f', 3, 64),
-				"--kind", plan.Kind, "--output-root", plan.OutputRoot)...), nil)
-	}
-	return runnerEnds(run, pid, until, plan.Kind, plan.OutputRoot)
+	args = append(args, "--runner", strconv.Itoa(pid), "--until", strconv.FormatFloat(until, 'f', 3, 64), "--kind", plan.Kind, "--output-root", plan.OutputRoot)
+	return runnerEnds(run, pid, until, plan.Kind, plan.OutputRoot, shaders, args)
 }
 
 // runnerEnds waits for the runner PID (0: it could not be started, which counts as ended with 2), no longer than UNTIL on the monotonic
-// clock, and says how it ended.
-func runnerEnds(run string, pid int, until float64, kind, outputRoot string) int {
+// clock, and says how it ended. Meanwhile it keeps SHADERS running. ARGS are this personality's own, for a rest.
+func runnerEnds(run string, pid int, until float64, kind, outputRoot string, shaders *shaderService, args []string) int {
 	code, ok := 2, true
 	if pid > 0 {
+		shaders.keepUntil(run, pid, until, args)
 		if code, ok = waitPidfd(pid, time.Duration(max(0, until-monoNow())*float64(time.Second))); !ok {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 			code, ok = waitPidfd(pid, 10*time.Second)
@@ -300,21 +295,6 @@ const ( // close_range(2), the same number on every machine
 	sysCloseRange     = 436
 	closeRangeCloexec = 4
 )
-
-// stopShaderService ends the Metal source compiler that worker.py started before it execed this worker (flmsl_service.start: our
-// child, the leader of its own session) as flmsl_service.stop does: SIGTERM to the group, 5 s, SIGKILL. While it is not reaped its
-// PID is nobody else's.
-func stopShaderService(pid int) {
-	var ws syscall.WaitStatus
-	if p, err := syscall.Wait4(pid, &ws, syscall.WNOHANG, nil); p == pid || err != nil {
-		return // it has ended, or it is no child of ours
-	}
-	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	if _, ended := waitPidfd(pid, 5*time.Second); !ended {
-		_ = syscall.Kill(-pid, syscall.SIGKILL)
-		_, _ = waitPidfd(pid, 5*time.Second)
-	}
-}
 
 // readAppStdout is the first appStdoutCut bytes of the app's stdout (#2631: the app writes it, so its size is the app's choice),
 // opened by openRegular's rules (#2605), refused when it is not UTF-8 as the Python worker's strict decode refuses it. Like the
