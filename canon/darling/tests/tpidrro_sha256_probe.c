@@ -1,6 +1,9 @@
 // The SHA-256 of mldr's tpidrro.c: with the processor's own instructions and without them the answer is the one of Python's hashlib, for
 // every length from 0 to 400 and for a large buffer at an odd address. Rows on stdin: length, digest. argv: a file with the bytes
 #define _GNU_SOURCE
+#include <sys/auxv.h>
+static int without; // the processor says that it has no such instructions
+#define getauxval(which) (without ? 0 : getauxval(which))
 #include "tpidrro.c"
 #include <time.h>
 
@@ -28,6 +31,11 @@ int main(int argc, char** argv)
 		sha256(bytes + 1, len, out);
 		hex(out, 32, digest);
 		rows++;
+		bad += strcmp(digest, want) != 0;
+		without = 1;
+		sha256(bytes + 1, len, out);
+		without = 0;
+		hex(out, 32, digest);
 		bad += strcmp(digest, want) != 0;
 	}
 	uint32_t a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, b[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };

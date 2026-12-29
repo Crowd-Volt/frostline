@@ -34,6 +34,26 @@ static void* fresh(size_t n) { return low(n, PROT_NONE); }
 static char* plain(size_t n) { return low(n, PROT_READ | PROT_WRITE); }
 static char* reserve(size_t n) { void* at = NULL; return vm_guard_reserve_none(n, fresh, &at) < 0 ? NULL : at; }
 
+static char* wanted;
+static void* there(size_t n) { return mmap(wanted, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0); }
+
+// the only reservation there is, with ordinary memory on both sides: what touches it is refused from either side, what ends where it begins is not looked up
+static int at_the_edges(void)
+{
+	char* edge = plain(5 * PAGE);
+	void* got = NULL;
+	wanted = edge + 2 * PAGE;
+	munmap(wanted, PAGE);
+	if (vm_guard_reserve_none(PAGE, there, &got) < 0 || got != wanted) return 1;
+	int bad = vm_guard_mprotect(edge, 3 * PAGE, PROT_READ) != -EACCES;
+	bad |= (vm_guard_mprotect(edge + 2 * PAGE, 3 * PAGE, PROT_READ) != -EACCES) << 1;
+	bad |= (vm_guard_mprotect(edge, 5 * PAGE, PROT_READ) != -EACCES) << 2;
+	edge[0] = edge[4 * PAGE] = 1; // still writable
+	asked = 0;
+	bad |= (vm_guard_mprotect(edge, 2 * PAGE, PROT_READ) != 0 || vm_guard_mprotect(edge + 3 * PAGE, 2 * PAGE, PROT_READ) != 0 || asked != 2) << 3;
+	return bad;
+}
+
 static atomic_int stop;
 static atomic_long wrong, done;
 static void* protects(void* x) // its own pages, all the time: never refused, and what it wrote stays
@@ -59,6 +79,12 @@ int main(void)
 	r = vm_guard_mprotect((void*) (uintptr_t) 0x700000000000, PAGE, PROT_READ);
 	row("no_mapping_is_an_error", r == -ENOMEM, r, 0);
 
+	int status;
+	pid_t child = fork();
+	if (child == 0) _exit(at_the_edges());
+	waitpid(child, &status, 0);
+	row("a_range_that_begins_below_all_or_ends_above_all", status == 0, status, 0);
+
 	char* first = reserve(4 * PAGE);
 	row("a_reservation_is_made", first != NULL, 0, 0);
 	int refused = 0;
@@ -72,9 +98,7 @@ int main(void)
 	munmap(span + 2 * PAGE, 2 * PAGE);
 	void* at = mmap(span + 2 * PAGE, 2 * PAGE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 	munmap(at, 2 * PAGE);
-	static char* wanted;
 	wanted = span + 2 * PAGE;
-	void* there(size_t n) { return mmap(wanted, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0); }
 	void* got = NULL;
 	r = vm_guard_reserve_none(2 * PAGE, there, &got);
 	int over = vm_guard_mprotect(span, 6 * PAGE, PROT_READ);
@@ -87,8 +111,7 @@ int main(void)
 	mmap(wanted, PAGE, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
 	row("a_new_mapping_in_its_place", vm_guard_mprotect(wanted, PAGE, PROT_READ | PROT_WRITE) == 0 && vm_guard_mprotect(wanted + PAGE, PAGE, PROT_READ) == -EACCES, 0, 0);
 
-	int status;
-	pid_t child = fork();
+	child = fork();
 	if (child == 0) _exit(vm_guard_mprotect(first, PAGE, PROT_READ) == -EACCES && vm_guard_mprotect(mine, PAGE, PROT_READ | PROT_WRITE) == 0 ? 0 : 1);
 	waitpid(child, &status, 0);
 	row("a_child_knows_them", status == 0, status, 0);

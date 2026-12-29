@@ -3,6 +3,7 @@
 // outside (D457): the paths leave through /Volumes/SystemRoot, to a folder of the machine's or back into the root by its place on the machine, while
 // what is at that name in the root comes, goes, becomes a link and changes its case
 // large (D452): the names are asked in a folder of 700, whose names come, go, change their case and their place under the asking process
+// before the changes: paths about as long as there is room for
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
@@ -169,6 +170,19 @@ static int large(int to, int back, int changes)
 	for (int n = 0; n < 40; n++) { sprintf(path, "/big/late-%d", n); expand(path, AT_FDCWD, 1, false, ours); seen += strstr(ours, "/Late-") != NULL; }
 	first &= late == 1 && seen == 40;
 	printf("%s names that came while the folder was being listed: %d of 40 are found\n", late == 1 && seen == 40 ? "ok  " : "FAIL", seen);
+	// another thread has the kept folders: the folder is listed, as before
+	nanosleep(&second, NULL);
+	for (int n = 0; n < 2; n++) expand("/big/no-such-1", AT_FDCWD, 1, false, ours);
+	int hits = vchroot_test_kept_hits;
+	expand("/big/no-such-1", AT_FDCWD, 1, false, ours);
+	bool alone = vchroot_test_kept_hits > hits;
+	hits = vchroot_test_kept_hits;
+	kept_folders.busy = 1;
+	expand("/big/no-such-1", AT_FDCWD, 1, false, ours);
+	alone &= vchroot_test_kept_hits == hits && !strcmp(strrchr(ours, '/'), "/no-such-1") && kept_folders.busy == 1;
+	kept_folders.busy = 0;
+	first &= alone;
+	printf("%s a folder that is known is listed while another thread looks at what is kept\n", alone ? "ok  " : "FAIL");
 	vchroot_test_kept_age = 0; // a change behind the listing has a later time already when the clock has gone on by one step
 	for (int i = 0; i < changes; i++)
 	{
@@ -189,6 +203,31 @@ static int large(int to, int back, int changes)
 	return !first || differ != 0 || done < changes / 4 || there < asked / 4 || vchroot_test_kept_hits < asked / 10;
 }
 
+// a path that is as long as there is room for, or a little shorter or longer: names that are not there, in the root and behind a link
+static int long_ones(void)
+{
+	char path[4200], ours[4200], walk[4200];
+	int differ = 0, asked = 0, answered = 0;
+	assert(mkdir("long", 0755) == 0 && symlink("long", "short") == 0);
+	for (int whole = 4096 - (int)strlen(prefix_path) - 24; whole < 4095; whole++)
+		for (int link = 0; link < 2; link++)
+		{
+			strcpy(path, link ? "/short" : "/long");
+			for (int n = strlen(path); n < whole; n++) path[n] = n % 200 == 199 && n + 1 < whole ? '/' : 'n';
+			path[whole] = 0;
+			memcpy(path + (link ? 6 : 5), "/", 1);
+			const int before = vchroot_test_plain_hits + vchroot_test_linked_hits;
+			memset(ours, 0, sizeof(ours)), memset(walk, 0, sizeof(walk));
+			int a = expand(path, AT_FDCWD, 1, false, ours), hit = vchroot_test_plain_hits + vchroot_test_linked_hits - before, b = expand(path, AT_FDCWD, 1, true, walk);
+			asked++, answered += hit;
+			if ((a != b || strcmp(ours, walk)) && differ++ < 10) printf("DIFFER: a path of %d%s\n  asked: %d, %zu long\n  walk:  %d, %zu long\n", whole, link ? " behind a link" : "", a, strlen(ours), b, strlen(walk));
+		}
+	assert(unlink("short") == 0 && rmdir("long") == 0);
+	const bool good = differ == 0 && answered > 10 && answered < asked;
+	printf("%s %d paths about as long as there is room for, %d answered at once, %d differ\n", good ? "ok  " : "FAIL", asked, answered, differ);
+	return !good;
+}
+
 int main(int argc, char** argv)
 {
 	int to[2], back[2], done = 0, asked = 0, differ = 0, there = 0, changes = atoi(argv[2]);
@@ -205,6 +244,7 @@ int main(int argc, char** argv)
 		assert(mkdir(places[1] + strlen("/Volumes/SystemRoot"), 0755) == 0 && (beside = open(places[1] + strlen("/Volumes/SystemRoot"), O_RDONLY | O_DIRECTORY)) >= 0);
 	}
 	assert(!big || (make("big", 0, 2) == 0 && make("other", 1, 3) == 0));
+	if (!big && long_ones()) return 1;
 	pid_t other = fork();
 	if (other == 0)
 	{
@@ -227,7 +267,7 @@ int main(int argc, char** argv)
 			int dfd = AT_FDCWD, follow = any(2);
 			some(path, 4, true);
 			if (outside && any(8)) { char d[300]; strcpy(d, path); snprintf(path, sizeof(path), "%s%s", places[any(2)], d); }
-			else if (any(5) == 0) { char d[256]; some(d, 2, false); dfd = open(d + 1, O_RDONLY | O_DIRECTORY); if (dfd < 0) dfd = AT_FDCWD; else memmove(path, path + strspn(path, "/"), strlen(path)); }
+			else if (any(5) == 0 || outside) { char d[256]; some(d, 2, false); dfd = openat(outside && any(4) ? beside : AT_FDCWD, d + 1, O_RDONLY | O_DIRECTORY); if (dfd < 0) dfd = AT_FDCWD; else memmove(path, path + strspn(path, "/"), strlen(path)); }
 			int a = expand(path, dfd, follow, false, ours), b = expand(path, dfd, follow, true, walk);
 			if (dfd >= 0) close(dfd);
 			asked++;
