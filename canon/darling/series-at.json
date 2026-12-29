@@ -14,7 +14,7 @@
   },
   {
    "path": "canon/darling/core_public.py",
-   "sha256": "ff883d5b3d93cd0ffe71cc96957b4841204f4f754b2377c9159c04db8bc2e21e"
+   "sha256": "980976bf7177f59ba6fb084a3ebe5deb1a8216d20a735d8e5aaac00517008cdf"
   },
   {
    "path": "canon/darling/series/0001-D01-xnu-emulation-work-interval-client.patch",
@@ -1477,12 +1477,100 @@
    "sha256": "0650ade355c59a263dfb5ef52d5bd4e7cf3ac6e8cbc02adce113f034d3eb1ca7"
   },
   {
+   "path": "canon/darling/series/0395-D412-a-known-loader-finds-a-library-by-name-at-once.patch",
+   "sha256": "87ed0d63f4b2b4f883c8908d2d29dcf7dd49b89553e569ce993ece7b50e789a4"
+  },
+  {
    "path": "canon/darling/series/0396-D413-utimes-and-futimes-set-the-time-they-are-given.patch",
    "sha256": "0a7f7306f1a5cad93e980bace93d5be5624a3fde62506051a01a6ad1a47edd68"
   },
   {
+   "path": "canon/darling/series/0417-D434-the-system-layers-libraries-do-not-switch-off-the-caches-own-tables.patch",
+   "sha256": "6e3577c25f02be56de0bed01399a1b571e3ae02a0bbf5f8da6fd6b0e27416197"
+  },
+  {
+   "path": "canon/darling/series/0418-D435-the-loader-begins-its-walk-for-a-name-at-the-library-that-has-it.patch",
+   "sha256": "e60e2836661e84a8ac84f2dbe8042b0f03cda2c8269a35a638d7595510b9b6ac"
+  },
+  {
+   "path": "canon/darling/series/0429-D446-the-loader-of-ios-26-5-finds-a-loaded-library-by-name-at-once.patch",
+   "sha256": "c30afe3e03a529d9b2c89ec1c1a81acc0eee9e5286866c2430476e35bdf61ab8"
+  },
+  {
+   "path": "canon/darling/series/0430-D447-close-asks-no-kqueue-about-a-file-that-none-watches.patch",
+   "sha256": "5503f435e7f20c14b1cceefd91641e1baad8ba8cf62d9e62ffa38ef35e685522"
+  },
+  {
+   "path": "canon/darling/series/0431-D448-the-image-that-holds-an-address-is-asked-of-linux.patch",
+   "sha256": "3caed4ed51ecc96c232a278d250269e2acaddba3a3f87cc5a801f97258362464"
+  },
+  {
+   "path": "canon/darling/series/0432-D449-a-path-without-links-is-answered-by-one-question.patch",
+   "sha256": "32c58a71b735aea33ddaf33048b51eca387f21388ff39232e171dd0eda2f342e"
+  },
+  {
+   "path": "canon/darling/series/0433-D450-a-link-is-followed-under-another-case-of-its-name.patch",
+   "sha256": "dc30790998ee45214b9abb7d35ffcbfe17c0c812495e39406f4104a39bb36951"
+  },
+  {
+   "path": "canon/darling/series/0434-D451-equal-sealed-copies-of-a-large-region-are-one.patch",
+   "sha256": "48886e6eed14ae809a4556228021855c980869e5982ae35559834421579ed754"
+  },
+  {
+   "path": "canon/darling/series/0435-D452-a-name-that-a-large-folder-does-not-have-is-known.patch",
+   "sha256": "b6a92d840ad0bd731e8368d47e5435ee8507a7246b3f4a49efc9e3eaf926037d"
+  },
+  {
+   "path": "canon/darling/series/0436-D453-memory-that-is-given-back-reaches-linux.patch",
+   "sha256": "ae0c0f6dda63f8b5761ecec822bef80f2de2f761ca7145a701274b5ed889091f"
+  },
+  {
    "path": "canon/darling/series/0437-D454-a-timer-whose-moment-is-now-fires.patch",
    "sha256": "8ec627c817b8f26467294aad3b1c8eb45dcb5082de19d5f41034b5de432998e7"
+  },
+  {
+   "path": "canon/darling/series/0440-D457-the-loader-is-built-from-the-series.patch",
+   "sha256": "a5ae5b323c6a3a7c07358dfe95c44a441bd35938b20d43678ae401cf8c30ea4e"
+  },
+  {
+   "path": "canon/darling/series/0441-D458-a-path-through-links-or-out-of-the-root-is-answered-at-once.patch",
+   "sha256": "2ec42e1c30774c8731a6e0c59b8f83aea54556fe7e191b262b7a88c81cb14159"
+  },
+  {
+   "path": "canon/darling/series/0442-D459-a-call-that-waits-for-nothing-looks-before-it-sleeps.patch",
+   "sha256": "16717da4e3a453aa1c04a9713ec05f2b76df3efa09d7564ff03568d64266028e"
+  },
+  {
+   "path": "canon/darling/series/0443-D460-one-thread-receives-the-calls-and-runs-them.patch",
+   "sha256": "6027605e1f93aaee5dde5cff59a0f10a8c96b814ca49a1bab555c2b8313d7930"
+  },
+  {
+   "path": "canon/darling/series/0444-D461-the-loaders-sum-by-the-processors-own-instructions.patch",
+   "sha256": "113c1807707950aa7b1bfb7eb2d7f2e5f432a3fe74c101a6ae94f6ba3954b0af"
+  },
+  {
+   "path": "canon/darling/series/0445-D462-shared-mappings-and-new-threads-are-asked-for-once.patch",
+   "sha256": "382165feacb81baa7e45d0c0627c74a969658a230a568bb10d21552b83491b2c"
+  },
+  {
+   "path": "canon/darling/series/0446-D463-what-is-read-whole-at-the-start-goes-back-to-linux.patch",
+   "sha256": "5b60b9a1f6e75d8d7db8fbafcf70201754c05eab3988243d71658fe92eb0f11d"
+  },
+  {
+   "path": "canon/darling/series/0447-D464-mprotect-asks-for-its-mappings-only-where-one-was-reserved.patch",
+   "sha256": "d9f7a9092c269804ea83a0480831126051e857daa923274fa6e80334259904a9"
+  },
+  {
+   "path": "canon/darling/series/0452-D469-a-close-asks-the-workloops-only-about-descriptors-they-watch.patch",
+   "sha256": "831622152189ae582c0aab7dafa5fde396195ccc03f3db4a089190a8e008c8b4"
+  },
+  {
+   "path": "canon/darling/series/0454-D471-an-idle-workloop-holds-no-thread.patch",
+   "sha256": "fabd36527c08620b87a815a550ad4c5d92c20eec727921cf2dfc15132d320000"
+  },
+  {
+   "path": "canon/darling/series/0455-D472-a-thread-that-is-done-with-one-workloop-serves-the-next.patch",
+   "sha256": "3721fd5fc7e9c83a421133fb1c461274cbf63d9651479e1ffdcbe6cb1d6db22a"
   },
   {
    "path": "canon/darling/superseded.json",
@@ -1509,6 +1597,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "b79d2de383253d7f44a83902f2be05137a1a2c32",
- "release": "4.39.0"
+ "private_commit": "e9b19979a2477aa8034a55b5c21a22dc64983c4c",
+ "release": "4.40.0"
 }
