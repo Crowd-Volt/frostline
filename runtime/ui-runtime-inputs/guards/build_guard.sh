@@ -4,7 +4,7 @@
 #   names each guard's sources)
 # canon4.4: optional assembly sources (no ObjC flags; lab 3 addtls19.py) are linked after SOURCE.m's object.
 # lab 3 0235: GUARD_FRAMEWORKS="Metal QuartzCore CoreGraphics" links extra frameworks (unset: the same link line as before).
-# The same toolchain and flags as lab 3's make_init_guard.sh / addmap18.py (iOS simulator 15.1 target, SDK 26.5, -O2).
+# The same toolchain and flags as lab 3's make_init_guard.sh / addmap18.py (iOS simulator 15.1 target, -O2).
 # Every tool is named, none has a default (canon/stack/kit/build_ours.py sets them from ours.lock.json's toolchain):
 #   CLANG  Swift 6.3.3's clang   LD  cctools-port's ld64   SDK  your iPhoneSimulator SDK (Apple's; never in the tree)
 set -euo pipefail
@@ -19,6 +19,7 @@ for S in "$@"; do
   "$CLANG" -target arm64-apple-ios15.1-simulator -isysroot "$SDK" -O2 -c "$S" -o "$X"
   EXTRA+=("$X")
 done
-"$LD" -dylib -arch arm64 -platform_version ios-simulator 15.1 26.5 -syslibroot "$SDK" \
+SDKV=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDK/SDKSettings.json")   # the header names the SDK that was used
+"$LD" -dylib -arch arm64 -platform_version ios-simulator 15.1 "$SDKV" -syslibroot "$SDK" \
   -install_name "$NAME" -o "$OUT" "$OBJ" "${EXTRA[@]}" -framework Foundation $(for f in ${GUARD_FRAMEWORKS:-}; do printf -- "-framework %s " "$f"; done) -lobjc -lSystem
 sha256sum "$OUT"

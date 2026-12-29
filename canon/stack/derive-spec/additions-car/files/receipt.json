@@ -4752,29 +4752,29 @@
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.3 P49 (lab 3 verdict18 0145 map_guard18.m, byte-identical build 226b0556): -[MLNMapView renderSync] returns NO on a nil Metal device; app child only",
+   "origin": "Frostline canon4.3 P49 (lab 3 verdict18 0145 map_guard18.m, byte-identical build 20d20709): -[MLNMapView renderSync] returns NO on a nil Metal device; app child only",
    "relative": "usr/lib/libFrostlineNoMetalMap.dylib",
-   "sha256": "226b055633455ffe22098b6fcd997f0281250d896fba47f58d81bed8f92cf506",
+   "sha256": "20d20709b9ec6f8d800451d5e0631973ef726718c314839c417561cbe8405809",
    "size": 52624
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.3 P51 (lab 3 verdict16 securityd_init_guard.m 6c2126a2, byte-identical build 46461c15): securityd-only bounded asynchronous SQLite BUSY KCSharing engine-init retry; local SecItem unchanged",
+   "origin": "Frostline canon4.3 P51 (lab 3 verdict16 securityd_init_guard.m 6c2126a2, byte-identical build 95658f3a): securityd-only bounded asynchronous SQLite BUSY KCSharing engine-init retry; local SecItem unchanged",
    "relative": "usr/lib/libFrostlineSecuritydInitGuard.dylib",
-   "sha256": "46461c159f6b20835c4c799d62f7abf9f607439bf385872444b8706390d96584",
+   "sha256": "95658f3a3c7f1e9c2f4dad6a5b9bc0711249964f39fcf7767b9e6ee741543b97",
    "size": 60904
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build d09700ed): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
+   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build 9d3be201): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
    "relative": "usr/lib/libFrostlineTLS19.dylib",
-   "sha256": "d09700ed5a97ddd156b87de92fecfe32f00fb521b73d8b6d704de378fceca8c9",
+   "sha256": "9d3be20124e26755f9fd11211c2c93575b3006c74088348ec73b47f5929d5a9f",
    "size": 71672
   },
   {
    "origin": "core-sbx2 re-export stub: /usr/lib/libnetwork.dylib re-exports nw_protocol_* from Network.framework/Network (genuine 23F77 tree lacks this file; ld -dylib -install_name /usr/lib/libnetwork.dylib -reexport_framework Network)",
    "relative": "usr/lib/libnetwork.dylib",
-   "sha256": "cff5b6bf25ba974f3c652e910e809dfcb0dea405eed6a20f24f243e671fa4391",
+   "sha256": "1d105c1d86a90762224f7a728ee85aa05635f55ead73dbf1aa65750b4dfc9caa",
    "size": 16704
   },
   {
@@ -4950,10 +4950,10 @@
   },
   {
    "mode": 365,
-   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build cddd379e)",
+   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build d85afc4b)",
    "relative": "usr/lib/libFrostlineIndiumMetal.dylib",
-   "sha256": "cddd379ed23554eb3257bda65cfa8b18d89b239f1c694f6883732392e7b00ea8",
-   "size": 2364416
+   "sha256": "d85afc4bc63962193cef9fc35e0f523da45f8437152ed82ef13c71381c675a97",
+   "size": 2347360
   },
   {
    "mode": 365,

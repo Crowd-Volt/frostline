@@ -374,9 +374,9 @@ def deb_member(cache: Path, pkg: dict, member: str) -> bytes:
 
 
 def sdk_link_version() -> str:
-    """The iPhoneSimulator SDK version the helpers link against (the default runtime descriptor's sdk.link_sdk_version)."""
-    rd = load("runtime_descriptor_di", STACK / "runtimes/runtime_descriptor.py")
-    return rd.load_descriptor()["runtime"]["sdk"]["link_sdk_version"]
+    """The version of the iPhoneSimulator SDK our dylibs and the XCTest helper are built with (ours.lock.json, sdk.version):
+    the builder's tool, not the iOS of the runtime they run on."""
+    return json.loads((HERE / "ours.lock.json").read_text())["sdk"]["version"]
 
 
 def descriptor_row() -> dict:

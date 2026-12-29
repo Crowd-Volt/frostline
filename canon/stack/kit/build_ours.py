@@ -16,7 +16,7 @@ fetch      darlinghq/indium at the pinned commit (its tree checked), with runtim
            packages; Darling's elfcalls.h as the in-tree series leaves it (its git blob id pinned): DIR/inputs, inputs.json.
            Also every lavapipe input (Mesa's sources, the sysroot and tool packages, the wheels) into DIR/downloads.
 build      your iPhoneSimulator SDK (Apple's: your own, given by path; never fetched, copied or recorded beyond its version and
-           the sha256 of its SDKSettings.json) of the version the runtime descriptor names, then the five dylibs and the
+           the sha256 of its SDKSettings.json) of the version ours.lock.json names, then the five dylibs and the
            lavapipe Vulkan driver into DIR/out, with DIR/out/build-ours.json: every input with its sha256 and each output's
            sha256 next to the derive spec's pin.
 lavapipe   the lavapipe Vulkan driver alone (no SDK) into DIR/lavapipe-out, with its record: Mesa from Ubuntu 24.04's
@@ -1535,7 +1535,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--sdk",
                 type=Path,
                 required=True,
-                help="your iPhoneSimulator.sdk (Apple's; the version the runtime descriptor names)",
+                help="your iPhoneSimulator.sdk (Apple's; the version ours.lock.json names)",
             )
             s.add_argument(
                 "--layer-stamp",

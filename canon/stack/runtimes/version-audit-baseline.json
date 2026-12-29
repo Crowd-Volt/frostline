@@ -17,18 +17,6 @@
     "digest": "e5631143cf60f75e8cffd4450d1f91fb6db8dbaca3cfbe58b692473ab94dc0bb"
    }
   },
-  "canon/stack/kit/build.sh": {
-   "version": {
-    "count": 1,
-    "digest": "97fd01f6a99bb17411c37aa3420afe658ca9a2eea9d0eb3bb64805e4681f3688"
-   }
-  },
-  "canon/stack/kit/build_xct_helper.sh": {
-   "version": {
-    "count": 2,
-    "digest": "aef2c4122d8e85b80584b6ae29b8f7635894d443af0a4925d905652006c71600"
-   }
-  },
   "canon/stack/kit/install.sh": {
    "offset": {
     "count": 2,
@@ -43,12 +31,6 @@
    "version": {
     "count": 1,
     "digest": "836250af3e5ecaea68354e74601e52d58f36e50ee0a1f01eeabc5c56bfbdd448"
-   }
-  },
-  "canon/stack/kit/xct-fixtures/build.py": {
-   "version": {
-    "count": 1,
-    "digest": "ee192cf1a436ea9835880a72bcd0ccc68ecfbcb5be5cc4c172eb4d57854df292"
    }
   },
   "canon/stack/runner/launch.py": {
@@ -1257,12 +1239,6 @@
     "digest": "c8f88ecdbc539cc3923c7d51f46a9151c4c52a3dde134b338398b1909e7ab5a8"
    }
   },
-  "runtime/indium-metal/build.sh": {
-   "version": {
-    "count": 1,
-    "digest": "691094323817ec45db962dfa55dfe1e390bda2b536dc9c14943e7e3e82e18d1f"
-   }
-  },
   "runtime/indium-metal/census/test_shadercorpus.py": {
    "offset": {
     "count": 1,
@@ -1607,12 +1583,6 @@
    "version": {
     "count": 1,
     "digest": "5360db3f5ae22eddd1cd1bfa8ce7987001d525c3981bccdac1502055586a214f"
-   }
-  },
-  "runtime/ui-runtime-inputs/guards/build_guard.sh": {
-   "version": {
-    "count": 2,
-    "digest": "f5c3fe0c3715c55cb9432c03546f9b02507991e042eee7552d13711c6f75e1b2"
    }
   },
   "runtime/ui-runtime-inputs/guards/go_tls.c": {

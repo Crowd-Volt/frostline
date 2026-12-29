@@ -23,7 +23,7 @@
 #     train: seal.py seal --release, refused unless the core's series is that release's) or, without it, a contributor
 #     seal (seal.py seal --not-a-release: the kit says not a release). A lab build seals nothing here and takes no --release.
 #   - the prebuilt tool-step store: every clang/ld step a launch runs, recorded on a build host that has the pinned Swift
-#     6.3.3 toolchain, cctools and the iPhoneSimulator 26.5 SDK (run.py --prebuilt-record; variant pbrec). It is the
+#     6.3.3 toolchain, cctools and the iPhoneSimulator SDK of ours.lock.json (run.py --prebuilt-record; variant pbrec). It is the
 #     inputs' `record` (the folder the recording wrote, build.sh --record-prebuilt --record DIR), needed by every kit but a
 #     --bootstrap one
 #   - the vendored launch infrastructure (seal.py: the provider's runtime/, or a lab's under the inputs' `infra`) and the
