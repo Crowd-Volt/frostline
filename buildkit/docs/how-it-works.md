@@ -20,6 +20,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `metal/` | the compiler for Metal shaders: how it is built from `runtime/indium-metal`, and what is added to it |
 | `swb/metal/`, `swb/intents/`, `swb/appintents/` | shaders into a library, the classes of an intent definition, the description of App Intents |
 | `swb/coreml/`, `swb/scenekit/`, `swb/onphone.py` | models and scenes, and how a program runs on a phone during a build |
+| `swb/kotlin/` | the compilers for Kotlin, and what makes the framework of a Kotlin module in place of Xcode and Gradle |
 | `swb/patches/` | our changes to swift-build and swift-driver, one subject in each file |
 | `macros/` | macro plugins for SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews |
 | `assets/` | our changes to accord, the compiler for asset catalogs |
@@ -34,6 +35,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `examples/stamp/` | in the new format, whose schemes write a source file before the build and a record after it |
 | `examples/checklist/` | with tests of every kind |
 | `examples/tiles/` | with shaders, a model, scenes and intents; `python3 make-files.py` writes its models and pictures first |
+| `examples/kotlin/` | three with code in Kotlin: called from SwiftUI, a screen in Compose, a pod |
 
 ## Two apps with one file name
 

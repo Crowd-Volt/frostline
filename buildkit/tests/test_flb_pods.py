@@ -190,6 +190,16 @@ import shutil; shutil.copytree('App.xcworkspace', 'Two.xcworkspace')""")
         self.npx = self.stand_in(self.dir / 'tools/npx', npx)
         return {'PATH': '%s:%s' % (self.dir / 'tools', os.environ['PATH'])}
 
+    def test_kotlin_is_not_asked_for_a_clean(self):
+        self.file('App/Podfile')
+        with unittest.mock.patch.object(flb.ours('kotlin.phases'), 'ready', return_value={}) as ready, unittest.mock.patch.object(flb.Project, 'pods'), unittest.mock.patch.dict(os.environ, FLB_CACHE=str(self.dir / 'cache')):
+            for words, asked in (('--only', 'clean'), 0), (('--only', 'packages'), 1), ((), 2):
+                one = flb.Project(self.dir / 'App', flb.the_words().parse_args(['build', str(self.dir / 'App')]))
+                one.words = words
+                one.build()
+                self.assertEqual(ready.call_count, asked, words)
+                one.held.close()
+
     def test_what_to_do_next_after_the_pods_is_said_once(self):
         """`pod install` has an advice of its own (pods/refused.py), so that for a build is not asked as well"""
         self.file('App/App.xcodeproj/project.pbxproj')

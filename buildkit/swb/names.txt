@@ -10,7 +10,6 @@ swb/bin/coremlc ../coreml/coremlc.py
 swb/bin/fl-clang++ fl-clang
 swb/bin/ibtool not-yet
 swb/bin/intentbuilderc ../intents/intentbuilderc.py
-swb/bin/kotlin-framework not-yet
 swb/bin/mapc not-yet
 swb/bin/metal ../metal/front.py
 swb/bin/metallib ../metal/front.py

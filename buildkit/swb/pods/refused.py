@@ -4,7 +4,7 @@ import shlex
 from pathlib import Path
 
 import advice as others
-from listen import ELSEWHERE, read_json
+from listen import read_json
 
 KIT = Path(__file__).resolve().parents[2]
 PLUGIN = re.compile(r'^\[!\] Your Podfile requires that the plugin `([\w.-]+)` be installed', re.M)
@@ -39,7 +39,8 @@ def advice(folder, said):
     if WRONG.search(said):
         return 'The Podfile itself is wrong there, and CocoaPods refuses it on a Mac too. Mend that line, then build again'
     if KOTLIN.search(said):
-        return 'This framework is written in Kotlin, and flb cannot build Kotlin on Linux yet. ' + ELSEWHERE
+        return ('This pod is a module in Kotlin, and flb did not see that before: it reads the folder in the Podfile as it stands there. Write it out, such as '
+                ":path => '../shared', then build again")
     if not pod:
         return others.no_program(folder, said, said)
     place = re.search(r'^    %s \(from `([^`]+)`\)' % re.escape(pod[1]), said, re.M)

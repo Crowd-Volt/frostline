@@ -1,0 +1,17 @@
+#!/bin/sh
+# Starts Gradle, the one that this example was tried with: fetched once and checked. A project of your own has Gradle's script of this name here (`gradle wrapper` makes it).
+set -eu
+version=9.9.2 sum=971fcd7150ca4ba04852c0b2ca0d2d0ab9468e14b03473eab19528809914c76b
+home=${GRADLE_USER_HOME:-$HOME/.gradle}/tally gradle=$home/gradle-$version/bin/gradle
+if [ ! -x "$gradle" ]; then
+  mkdir -p "$home"
+  part=$(mktemp -d "$home/part.XXXXXX")
+  trap 'rm -rf "$part"' EXIT
+  curl -fsSL --retry 3 -o "$part/gradle.zip" "https://services.gradle.org/distributions/gradle-$version-bin.zip"
+  if command -v sha256sum >/dev/null; then echo "$sum  $part/gradle.zip" | sha256sum -c - >/dev/null; else echo "$sum  $part/gradle.zip" | shasum -a 256 -c - >/dev/null; fi
+  unzip -q "$part/gradle.zip" -d "$part"
+  mv "$part/gradle-$version" "$home/" 2>/dev/null || [ -x "$gradle" ]
+  rm -rf "$part"
+  trap - EXIT
+fi
+exec "$gradle" "$@"

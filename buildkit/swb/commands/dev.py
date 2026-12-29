@@ -162,7 +162,9 @@ class Loop:
         project = self.project
         if project.kind == 'package':
             return watch.beside(project.work / 'package'), ()
-        return watch.named(project.work / project.own_work / 'project.pif.json')
+        packages, places = watch.named(project.work / project.own_work / 'project.pif.json')
+        kotlin = flb.ours('kotlin.phases').folder(project.root, self.options.target)        # the kit's, whose place says where its compilers are
+        return packages | ({str(kotlin)} if kotlin else set()), places
 
     def failed(self, error):
         late = sorted(watch.changes(self.seen, self.watched.look()))

@@ -1,0 +1,209 @@
+// From x86sim, https://github.com/x86sim/x86sim, tools/dev/kmp/ios-kmp.init.gradle, commit 462c0f7f, and changed for flb.
+// Copyright (c) 2026 Joshua Warren. MIT licence: its text is in buildkit/NOTICE.
+//
+// In a script phase of an app Gradle's task embedAndSignAppleFrameworkForXcode makes the framework of a Kotlin module. Kotlin's plugin has that task on a Mac alone.
+// This script gives it to Gradle here: the task builds the klibs of the framework, writes down what it is made of, and framework.py links, embeds and signs it.
+//
+// The plugin turns everything for iOS off on arm64 Linux, so it is told that this is x86_64, before it is loaded. phases.py says to it which compiler to take, one that
+// runs here, and gives the names in FLB_KOTLIN_...:
+//   FLB_KOTLIN_TOOL      framework.py
+//   FLB_KOTLIN_VERSION   the version of Kotlin that flb prepared
+//   FLB_KOTLIN_ASK       1: only say the version that the project uses
+//   FLB_KOTLIN_OFFLINE   1: take what Gradle has in its cache, and name what is not there
+//
+// What the task needs of the project is read once, when Gradle has configured it, and never when the task runs: Gradle's configuration cache asks for that. It is
+// read after all projects are configured: a project that changes its framework in an afterEvaluate of its own is then still seen.
+
+// Everything in this Java sees that x86_64. The library of sqlite-jdbc, which Room's code generator loads, has a word of its own for the machine. An included build runs
+// this script again, and by then the answer is wrong.
+if (System.getProperty('org.sqlite.osinfo.architecture') == null) System.setProperty('org.sqlite.osinfo.architecture', System.getProperty('os.arch'))
+System.setProperty('os.arch', 'amd64')
+if (System.getenv('FLB_KOTLIN_OFFLINE') == '1') gradle.startParameter.offline = true
+
+// framework.py, whose reason is Gradle's when it stops
+def run = { String... words ->
+    def process = new ProcessBuilder(words).redirectErrorStream(true).start()
+    def why = []
+    process.inputStream.eachLine {                      // Gradle's own output is not that of its programs
+        System.out.println it
+        if (why || it.startsWith('error: ')) why << it.replaceAll(/\berror: /, '')         // the word is what the build engine looks for, and it has read these lines
+    }
+    if (process.waitFor() != 0) throw new GradleException(why ? why.take(20).join('\n') : 'flb: the framework for iOS could not be made; the reason stands above')
+}
+
+allprojects { project ->
+    // A plugin from Kotlin 2.2 on compiles nothing here for a module with cinterop, and nothing for those that use it. It asks each target once and keeps the answer: this one can.
+    project.plugins.withId('org.jetbrains.kotlin.multiplatform') { plugin ->
+        project.extensions.getByName('kotlin').targets.matching { it.name == 'iosSimulatorArm64' }.all { target ->
+            def type = target.getClass(), answer = null
+            while (type != null && answer == null) {
+                answer = type.declaredFields.find { it.name == 'crossCompilationOnCurrentHostSupported' }
+                if (answer == null) type = type.superclass
+            }
+            if (answer != null) {
+                def yes = type.classLoader.loadClass('org.jetbrains.kotlin.gradle.utils.FutureKt').getMethod('CompletableFuture').invoke(null)
+                yes.complete(true)
+                answer.accessible = true
+                answer.set(target, yes)
+            }
+        }
+    }
+    project.gradle.projectsEvaluated {
+        def kotlin = project.extensions.findByName('kotlin')
+        if (kotlin == null || !kotlin.hasProperty('targets')) return
+        def target = kotlin.targets.findByName('iosSimulatorArm64')
+        if (target == null || !target.hasProperty('binaries')) return
+        def compilation = target.compilations.getByName('main')
+        def version = project.findProperty('kotlin.native.version')
+        if (version == null) {
+            version = kotlin.getClass().classLoader.loadClass('org.jetbrains.kotlin.gradle.plugin.KotlinPluginWrapperKt')
+                .getMethod('getKotlinPluginVersion', org.gradle.api.Project).invoke(null, project)
+        }
+        if (System.getenv('FLB_KOTLIN_ASK') == '1') {
+            println "FLB_KOTLIN\t${version}"
+            return
+        }
+        if (!System.getenv('TARGET_BUILD_DIR')) return      // no script phase: flb has Gradle write the podspec of a module
+        // Only what is in this run can stop it: a project can have more modules than the app uses
+        def stop = { taskName, why ->
+            project.gradle.taskGraph.whenReady { graph -> if (graph.allTasks.any { it.project == project && it.name == taskName }) throw new GradleException("flb: ${why}") }
+        }
+
+        // In every module, those too that the framework only uses: a plugin before Kotlin 2.2 skips this where the machine is no Mac, though its compiler can do it.
+        compilation.compileTaskProvider.configure { it.enabled = true }
+        def foreign = compilation.cinterops.toList()
+        def pods = kotlin.extensions.findByName('cocoapods')?.pods?.findAll { !it.linkOnly }?.collect { it.name } ?: []
+        def packages = foreign.findAll { it.name.startsWith('swiftPMImport') }.collect { it.name }
+        if (pods || packages) {
+            stop(compilation.compileTaskProvider.name, "the Kotlin module ${project.path} calls code of pods or of Swift packages (${(pods + packages).join(', ')}). Kotlin builds that code with Xcode, on a Mac alone. An XCFramework that Kotlin made of the module there (assembleXCFramework), in the app in the place of this phase, can be used here")
+        }
+        if (foreign && version.toString() ==~ /2\.[123]\..*/) {
+            stop(compilation.compileTaskProvider.name, "the Kotlin module ${project.path} calls code in C or Objective-C through cinterop (${foreign.collect { it.name }.join(', ')}). That can be built here with Kotlin 2.4 and newer, and the project uses ${version}")
+            return
+        }
+        foreign.findAll { !(it.name in packages) }.each { one ->
+            def step = project.tasks.named(one.interopProcessingTaskName)
+            step.configure { task ->
+                task.enabled = true
+                task.actions = []
+                task.outputs.upToDateWhen { false }
+                def tool = System.getenv('FLB_KOTLIN_TOOL')
+                task.doLast {
+                    def words = []
+                    def add = { name, values -> values.each { words << name << it.toString() } }
+                    if (task.definitionFile.present) add('-def', [task.definitionFile.get().asFile])
+                    add('-pkg', [task.packageName].findAll())
+                    add('-header', task.headers.files)
+                    add('-compiler-option', task.compilerOpts)
+                    add('-linker-option', task.linkerOpts)
+                    add('-library', task.libraries.files.findAll { it.exists() && !it.name.endsWith('.jar') })
+                    add('-compiler-option', task.allHeadersDirs.collect { "-I${it.absolutePath}" })
+                    add('-headerFilterAdditionalSearchPrefix', task.headerFilterDirs)
+                    add('-Xmodule-name', [task.moduleName])
+                    words.addAll(task.extraOpts.collect { it.toString() })
+                    def out = task.outputFileProvider.get(), said = new File(task.temporaryDir, 'flb.json')
+                    said.text = groovy.json.JsonOutput.toJson([version: "${version}".toString(), project: task.project.path, name: task.interopName, out: out.path, words: words])
+                    run(tool, '--cinterop', said.path)
+                }
+            }
+            // What a module that uses this one gets of it. Kotlin's plugin adds that on a Mac alone
+            kotlin.getClass().classLoader.loadClass('org.jetbrains.kotlin.gradle.artifacts.KotlinNativeKlibArtifactKt').methods.find { it.name == 'createKlibArtifact' }
+                .invoke(null, compilation, "cinterop-${one.name}".toString(), step)
+        }
+
+        // The build type as Kotlin's plugin finds it: the configuration's name, or KOTLIN_FRAMEWORK_BUILD_TYPE where that is another word
+        def names = [System.getenv('CONFIGURATION'), System.getenv('KOTLIN_FRAMEWORK_BUILD_TYPE')].collect { (it ?: '').toUpperCase() }
+        def buildType = names.find { it in ['DEBUG', 'RELEASE'] } ?: (names[0].contains('DEBUG') ? 'DEBUG' : 'RELEASE')
+        // syncFramework in the script phase of a pod (Kotlin's CocoaPods plugin). The frameworks of that plugin are called pod...
+        def pod = project.findProperty('kotlin.native.cocoapods.platform') != null && project.tasks.findByName('syncFramework') != null
+        def frameworks = target.binaries.findAll { it.getClass().name.contains('.Framework') && (!pod || it.name.startsWith('pod')) }
+        // A project can name several. Each has a task: the one that is called "foo" embedAndSignFooAppleFrameworkForXcode
+        frameworks.groupBy { it.name.replaceFirst(/(?i)(debug|release)Framework$/, '') }.each { prefix, both ->
+            def framework = both.find { it.buildType.name() == buildType } ?: both.first()
+            def name = pod ? 'flbSyncFramework' : "embedAndSign${prefix.capitalize()}AppleFrameworkForXcode"
+
+            if (project.plugins.hasPlugin('co.touchlab.skie')) {
+                stop(name, "the Kotlin module ${project.path} uses SKIE, which compiles Swift code into the framework inside of Gradle's own link, on a Mac alone. Without the plugin the framework can be made here, for an app whose Swift code does not use what SKIE adds")
+            }
+            def prepared = System.getenv('FLB_KOTLIN_VERSION')
+            def series = { it.toString().tokenize('.').take(2) }
+            if (prepared && series(version) != series(prepared)) {
+                stop(name, "the project uses Kotlin ${version}, and flb made ready for ${prepared}, because the build files do not say it plainly. FLB_KOTLIN=${version} in the environment of flb says it")
+            }
+
+            def compile = framework.compilation.compileTaskProvider
+            def dependencies = framework.compilation.compileDependencyFiles
+            def exported = project.configurations.getByName(framework.exportConfigurationName)
+            // The first has the Compose resources of the modules and libraries too, the second, of an older plugin, the module's own
+            def aggregate = project.tasks.findByName('iosSimulatorArm64AggregateResources')
+            def resourcesTask = aggregate ?: project.tasks.findByName('assembleIosSimulatorArm64MainResources')
+            def resources = project.layout.buildDirectory.dir(aggregate ? 'kotlin-multiplatform-resources/aggregated-resources/iosSimulatorArm64'
+                : 'generated/compose/resourceGenerator/assembledResources/iosSimulatorArm64Main').get().asFile
+            def build = project.layout.buildDirectory.get().asFile
+            def own = compile.flatMap { it.outputFile }
+            def libraries = dependencies.elements.map { it.collect { it.asFile } }
+            def exports = exported.elements.map { it.collect { it.asFile } }
+
+            // What plugins and the project add to Gradle's own link, which does not run here. framework.py does what moko-resources does there. Another step is named, and nothing is
+            // refused for it: a project may do without. Gradle's and Kotlin's own steps are the link itself.
+            def moko = project.plugins.hasPlugin('dev.icerock.mobile.multiplatform-resources')
+            def lost = [], linkTask = null, compiles = null
+            try {
+                linkTask = framework.linkTaskProvider.get()
+                compiles = compile.get()
+                lost += linkTask.actions.collect { action ->                // each holds what the plugin or the build file gave
+                    def field = action.getClass().declaredFields.find { it.name in ['action', 'closure'] }
+                    (field == null ? action : action.@"${field.name}").getClass().name.replaceFirst(/\$.*$/, '')
+                }.unique().findAll { !(it =~ /^org\.(gradle|jetbrains\.kotlin\.gradle)\./) && !(moko && it.startsWith('dev.icerock.')) }
+                    .collect { it ==~ /(?i)build_[^.]*/ ? "doLast in the build file of ${project.path}" : it }
+                lost += linkTask.finalizedBy.getDependencies(linkTask).findAll { !it.getClass().name.startsWith('org.jetbrains.kotlin.gradle.') }.collect { it.path }
+            } catch (Throwable unread) {                                    // it is only for a sentence
+                project.logger.info("flb: the steps of ${framework.linkTaskName} cannot be read: ${unread}")
+            }
+
+            def jvm = project.findProperty('kotlin.native.jvmArgs')
+            // Compiled libraries of others are kept for the next link, unless the project turns that off
+            def keeps = project.findProperty('kotlin.native.cacheKind.iosSimulatorArm64') ?: project.findProperty('kotlin.native.cacheKind')
+            def linked = project.findProperty('kotlin.apple.createSymbolicLinkToFrameworkInBuiltProductsDir')
+            def plain = [version: "${version}", project: project.path, build: build.path, name: framework.baseName, static: framework.isStatic,
+                         arguments: framework.freeCompilerArgs.collect { it.toString() }, linker: framework.linkerOpts.collect { it.toString() },
+                         options: framework.binaryOptions.collectEntries { [it.key.toString(), it.value.toString()] }, bundles: moko,
+                         place: pod ? "${build}/cocoapods/framework".toString() : null, linked: linked == null || linked.toString().toBoolean(),
+                         heap: Runtime.runtime.maxMemory(), jvm: jvm?.toString(),
+                         kept: keeps?.toString() == 'none' ? null : new File(project.gradle.gradleUserHomeDir, 'caches/modules-2/files-2.1').path]
+            def tool = System.getenv('FLB_KOTLIN_TOOL'), hasResources = resourcesTask != null, said = new File(build, "xcode-frameworks/flb-${framework.baseName}.json")
+
+            if (pod) {              // Kotlin's own does nothing here. It waits for ours, so that whoever asks for it gets the framework
+                project.tasks.named('syncFramework').configure { it.enabled = false; it.dependsOn = [name] }
+            } else if (project.tasks.findByName(name) != null) {            // a plugin before Kotlin 2.1: the build would end well without a framework
+                stop(name, "Kotlin ${version} makes frameworks for iOS on a Mac alone. Kotlin 2.1 and newer ones can be built here")
+                return
+            }
+            if (moko) {             // its task for a static framework, in a script phase of its own, takes the bundles out of the linked framework
+                def framed = new File(build, (pod ? 'cocoapods/framework' : "xcode-frameworks/${System.getenv('CONFIGURATION')}/${System.getenv('SDK_NAME')}") + "/${framework.baseName}.framework")
+                project.tasks.matching { it.name == framework.linkTaskName.replace('link', 'copyResources') }.configureEach {
+                    it.dependsOn = [name]
+                    it.inputFrameworkDirectory.set(framed)
+                }
+            }
+            project.tasks.register(name) { task ->
+                task.group = 'build'
+                task.description = 'Links the iOS framework for the app, embeds and signs it (flb, on Linux)'
+                task.dependsOn(compile, dependencies, exported)
+                if (hasResources) task.dependsOn(resourcesTask)
+                task.doLast {
+                    try {                                       // a plugin of the compiler that is for the link alone
+                        def plugins = { it?.compilerPluginClasspath?.files?.collect { it.name } ?: [] }
+                        lost += (plugins(linkTask) - plugins(compiles)).collect { "compiler plugin ${it}" }
+                    } catch (Throwable unread) {
+                        logger.info("flb: the compiler plugins of the link cannot be read: ${unread}")
+                    }
+                    said.parentFile.mkdirs()
+                    said.text = groovy.json.JsonOutput.toJson(plain + [lost: lost.collect { it.toString() }, own: own.get().toString(), libraries: libraries.get().findAll { it.exists() }.collect { it.path },
+                                                                       exports: exports.get().collect { it.path }, resources: hasResources && resources.isDirectory() ? resources.path : null])
+                    run(tool, said.path)
+                }
+            }
+        }
+    }
+}

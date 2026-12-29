@@ -13,9 +13,9 @@ PATH is an Xcode project or workspace, a folder with one of them or with a Podfi
 program, or a folder of .swift files.
 Build only projects you trust: a build runs the project's own scripts, macros and package plugins, and those of its pods and npm packages, with your rights.
 
-What flb builds lies in its cache ($FLB_CACHE, else ~/.cache/flb), nothing in the project. Two programs that it calls do write there, as on a Mac:
-`pod install` (Pods, Podfile.lock, the workspace, and the pods in the .xcodeproj) and, for an Expo project without a folder ios, `expo prebuild` (that folder,
-package.json, app.json).
+What flb builds lies in its cache ($FLB_CACHE, else ~/.cache/flb), nothing in the project. Three programs that it calls do write there, as on a Mac:
+`pod install` (Pods, Podfile.lock, the workspace, and the pods in the .xcodeproj); for an Expo project without a folder ios `expo prebuild` (that folder,
+package.json, app.json); for a Kotlin module Gradle (build, .gradle, .kotlin).
 Of a few packages of older React Native and Expo versions flb changes one statement in place and says
 so (swb/pods/repairs.py). The compilers come from the kit that toolchain/setup.sh installed; the phone is Frostline's (`frostline up`, `frostline relaunch`,
 `frostline rn up`)."""
@@ -119,7 +119,7 @@ def submodules(folder):
 
 class Project:
     base = os.environ                   # what a build gets
-    looked = False
+    looked, words, settings = False, (), ()
     own_work, own_log, own_settings, swift_words = 'xcode', 'build.log', (), ()     # `flb dev` builds in a folder of its own, with more settings, and a folder of Swift files with more words for the compiler
 
     def __init__(self, path, options):
@@ -148,6 +148,8 @@ class Project:
         self.lock()
         submodules(self.root if self.root.is_dir() else self.root.parent)
         try:
+            if self.kind not in ('package', 'swift') and 'clean' not in self.words:
+                self.base = {**self.base, **ours('kotlin.phases').ready(self.root, self.options.target, self.base)}
             return {'xcodeproj': self.xcode, 'workspace': self.xcode, 'pods': self.pods, 'javascript': self.javascript, 'package': self.package, 'swift': self.folder}[self.kind]()
         except Fail as failure:
             text = ours('advice').of(self, failure) if failure.log and failure.log.name == self.own_log else None

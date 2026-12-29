@@ -13,17 +13,13 @@ One phase of Expo builds a framework inside of its npm package, and leaves a sum
 the framework, so with the next build all Swift that imports it was compiled again, for a new package of plain JavaScript too. A copy stays in the build folder now and is
 put back when the framework is gone. Expo's own script then compares the sums, and builds it when they differ.
 
-The pods of SwiftLint and SwiftFormat bring a program for the Mac. A phase that runs one of them would stop the build; bin/mac-linter takes its place.
-
-A framework in Kotlin is made by a phase that starts Gradle. Kotlin has no compiler for iOS that runs on this Linux, so the phase says that (bin/not-yet) and does not
-let Gradle download for minutes first."""
+The pods of SwiftLint and SwiftFormat bring a program for the Mac. A phase that runs one of them would stop the build; bin/mac-linter takes its place."""
 import re
 
 # A phase that is nothing but the path of a script: CocoaPods copies resources and embeds frameworks so. The script's own first line would choose dash.
 ONE_FILE = re.compile(r'\s*("[^"\n]+\.sh")\s*')
 HERE_DOCUMENT = re.compile(r'(?<!<)<<(?!<)(-?)[ \t]*([\'"]?)([A-Za-z_][A-Za-z0-9_]*)\2')
 PLAIN = {'/bin/sh': 'sh', '/bin/cp': 'cp'}
-KOTLIN = re.compile(r'^(?=[^#\n]*\bgradlew?\b[^\n]*(?:embedAndSign\w*AppleFrameworkForXcode|embedSwiftExportForXcode|:syncFramework|:linkPod\w*Framework\w*)\b)', re.M)
 BEFORE_A_COMMAND = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'exec', 'time'}
 WRITES_SOURCES = {'[Expo] Configure project': '"${PODS_ROOT}/Target Support Files/Pods-${TARGET_NAME}"', '[CP-User] Generate Specs': '"${PODS_ROOT}/../build/generated/ios"'}
 LINTERS = re.compile(r'''(?<![\w/${}])(?:[^\s"'();|&=]*/)?(?:Pods|\$PODS_ROOT|\$\{PODS_ROOT\})/(?:SwiftLint/swiftlint|SwiftFormat/CommandLineTool/swiftformat)\b''')
@@ -86,5 +82,5 @@ def plain_sh(text):
 def for_linux(text, name=''):
     """The script TEXT of the phase NAME"""
     whole = ONE_FILE.fullmatch(text)
-    text = 'sh %s\n' % whole[1] if whole else plain_sh(LINTERS.sub('mac-linter', KOTLIN.sub('kotlin-framework || exit; ', text)))
+    text = 'sh %s\n' % whole[1] if whole else plain_sh(LINTERS.sub('mac-linter', text))
     return (KEEP_TIMES % WRITES_SOURCES[name] if name in WRITES_SOURCES else KEEP_OUTPUTS if name == COPIES_HEADERS else KEEP_FRAMEWORK if name == BUILDS_FRAMEWORK else '') + text

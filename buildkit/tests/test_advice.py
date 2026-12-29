@@ -114,7 +114,7 @@ class AFileThatIsNotThere(Told):
         self.file('repo/shared/build.gradle.kts', 'kotlin {\n    // the XCFramework Shared\n}\n')
         self.assertIn('README.md:1', self.told(said))                  # Gradle builds the app for Android alone
         self.file('repo/gradle/libs.versions.toml', 'kmp = { id = "org.jetbrains.kotlin.multiplatform" }\n')
-        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), and flb cannot build Kotlin on Linux yet\. For now, build')
+        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), in a step that runs on a Mac alone\. .* embedAndSignAppleFrameworkForXcode: ')
         self.assertNotIn('Kotlin', self.told(said.replace('Shared', 'Player')))      # no file for Gradle speaks of that one
 
     def test_a_settings_file(self):

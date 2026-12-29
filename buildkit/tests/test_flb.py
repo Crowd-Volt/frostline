@@ -343,6 +343,11 @@ class WhatABuildSays(unittest.TestCase):
         self.assertEqual(self.failed('[!] No such pod\n' + ''.join("/kit/a.rb:%d:in `block (2 levels) in b'\n" % n for n in range(40))), ['error: Run it failed:\n  [!] No such pod'])
         gradle = '* What went wrong:\nCould not build it.\n> No route\n\n* Try:\n> Run with --scan\n\nBUILD FAILED in 5s\n'
         self.assertEqual(self.failed(gradle), ['error: Run it failed:\n  Could not build it.\n  > No route'])
+        script = "* Where:\nBuild file '/p/build.gradle.kts' line: 8\n\n* What went wrong:\nScript compilation error:\n\n  Line 8: baseNam = 1\n          ^ Unresolved reference 'baseNam'.\n\n1 error\n\n* Try:\n> Run\n"
+        wanted = ["error: Run it failed:\n  Build file '/p/build.gradle.kts' line: 8\n  Script compilation error:\n    Line 8: baseNam = 1\n            ^ Unresolved reference 'baseNam'.\n  1 error"]
+        self.assertEqual(self.failed(script), wanted)
+        guess = {'kind': 'error', 'message': 'Script compilation error:', 'locationContext': {'taskID': 9}}         # the engine's, of the one line with that word
+        self.assertEqual(self.heard({'kind': 'taskStarted', 'id': 9, 'executionDescription': 'Run it'}, guess, {'kind': 'taskOutput', 'taskID': 9, 'data': script}, {'kind': 'taskComplete', 'id': 9, 'result': 'failed'}), [(True, wanted[0])])
         self.assertEqual(self.failed('no ' + 'x' * 5000), ['error: Run it failed:\n  no %s ...' % ('x' * 597)])
         dart = self.failed("lib/a.dart:1:8: Error: Error when reading 'lib/b.dart': No such file\n" + 'more\n' * 20)[0].splitlines()
         self.assertEqual(dart[1:4], ["  lib/a.dart:1:8: Error: Error when reading 'lib/b.dart': No such file", '  ...', '  more'])

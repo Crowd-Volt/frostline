@@ -11,13 +11,13 @@ flb build MyApp        # only build it; the last line is the path of the .app
 flb xcodebuild -scheme MyApp -sdk iphonesimulator build    # or keep the line that your project has for a Mac
 ```
 
-It builds Xcode projects and workspaces, with pods and packages, and apps of React Native and Expo with native code of their own. This is alpha
-software. What it cannot build yet stands [below](#what-does-not-work-yet).
+It builds Xcode projects and workspaces, with pods and packages, and apps of React Native, Expo and Kotlin Multiplatform. This is alpha software. What
+it cannot build yet stands [below](#what-does-not-work-yet).
 
 **Build only projects you trust.** A build runs the project's own scripts, macros, package plugins and package manifests, and those of the packages it
-fetches. With CocoaPods and npm it also runs the scripts of every pod and every npm package that comes with the project. All of them have your rights
-and the network, as on any machine that builds an app. No wall stands around a build, and none that holds a hostile app stands around the phone
-([SECURITY.md](../SECURITY.md)). Use a machine without secrets on it.
+fetches. With CocoaPods and npm it also runs the scripts of every pod and every npm package that comes with the project, and with Kotlin the project's
+Gradle build and its plugins. All of them have your rights and the network, as on any machine that builds an app. No wall stands around a build, and
+none that holds a hostile app stands around the phone ([SECURITY.md](../SECURITY.md)). Use a machine without secrets on it.
 
 ## Install
 
@@ -42,7 +42,7 @@ without `--from-xip`: it builds again only what changed.
 
 To remove the tools, delete `~/buildkit-tc*`, `~/.cache/buildkit` and `~/.cache/flb` (or `/var/tmp/flb-NAME`, [see below](#where-things-lie)). The
 folders of the package managers may belong to other projects of yours too: `~/.cache/org.swift.swiftpm`, `~/.swiftpm`, `~/.cache/CocoaPods`,
-`~/.cocoapods`.
+`~/.cocoapods` and `~/.gradle`.
 
 ### Apple's SDK
 
@@ -77,7 +77,8 @@ starts it. With several apps in the project it stops and lists them.
 
 **React Native and Expo**: a new project has a storyboard for its launch screen, and `flb` prints the two lines that put a plain page in its place.
 They need Metro in a Debug build, and an Expo project that uses only the modules of Expo Go needs no build at all: [React Native and
-Expo](docs/react-native.md).
+Expo](docs/react-native.md). **Kotlin Multiplatform**: give it the folder of the iOS app, `iosApp` in most projects, and install Java first: [Kotlin
+Multiplatform](docs/kotlin.md).
 
 **A project that XcodeGen makes** has a `project.yml` and no `.xcodeproj`, and needs `xcodegen generate` first, as on a Mac.
 [XcodeGen](https://github.com/yonaskolb/XcodeGen) is not a part of these tools. It runs on Linux, and the kit's Swift builds it in a few minutes:
@@ -115,6 +116,7 @@ Where Apple's tools and these disagree, Apple's are right, and it is a fault her
 | **Packages** | local ones and ones from the network, with resources, macros and build plugins |
 | **CocoaPods** | version 1.16.2 comes with the tools, and `flb` installs the pods when the Podfile changed. Pods as static libraries and as frameworks, with resource bundles, scripts and ready-made XCFrameworks that have a part for the simulator |
 | **React Native, Expo** | bare apps and Expo projects with native modules: [docs/react-native.md](docs/react-native.md) |
+| **Kotlin** | 2.1 to 2.5, called from Swift or with a screen in Compose: [docs/kotlin.md](docs/kotlin.md) |
 | **Resources** | asset catalogs with app icons, string catalogs, `.strings` and `.stringsdict`; Metal shaders, Core ML models, SceneKit's scenes and intent definitions: [docs/resources.md](docs/resources.md) |
 | **Macros** | those of SwiftUI, SwiftData, Foundation, Foundation Models, TipKit and previews ([macros/README.md](macros/README.md)), and those of packages |
 | **Live edits** | Swift, and JavaScript through Metro: [docs/dev.md](docs/dev.md) |
@@ -132,7 +134,6 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
 - **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint and SwiftFormat; a `Podfile.lock` that needs a CocoaPods before
   1.14.
 - **Flutter.** `flb` says so when you give it one.
-- **Kotlin.**
 - **Pods in a project of the new `project.xcproj` format**: CocoaPods reads only `project.pbxproj`.
   `flb xcodebuild -project MyApp.xcodeproj -convert-project pbxproj` puts that in its place.
 - Ready-made frameworks that are included by a name in another case.
@@ -148,6 +149,7 @@ there, which other accounts of the machine can read. The compilers keep what the
 
 - `pod install`: `Pods`, `Podfile.lock`, the workspace, and the pods in your `.xcodeproj`
 - `expo prebuild`: the folder `ios` when there is none, `package.json` and `app.json`
+- Gradle: `build`, `.gradle` and `.kotlin`
 
 There are two exceptions, both in what `pod install` and `npm` fetched. For Expo's macros `flb` names Linux programs in the settings in `Pods`. And a
 few packages of older React Native and Expo versions have a statement that these compilers do not take: `flb` writes another one that means the same

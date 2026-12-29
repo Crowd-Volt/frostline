@@ -43,6 +43,8 @@ import left_out  # noqa: E402
 import listen  # noqa: E402
 import store  # noqa: E402
 import testfiles  # noqa: E402
+from kotlin import phases  # noqa: E402
+from listen import Fail  # noqa: E402
 
 FRONTS, SWIFT = HERE / 'bin', KIT / 'swift/usr/bin'
 # what a login session or a terminal sets and no build needs: swift-build plans everything anew when one variable of its environment changed
@@ -120,6 +122,8 @@ class Build:
         with open(self.work / 'build.lock', 'w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             ours = self.derived == self.work / 'dd' or (self.derived / MARK).is_file()      # a folder of the caller's can have a Build of another's
+            if self.only != 'clean':
+                self.env.update(phases.ready(self.project, self.target, self.env))      # nothing, unless a phase makes a framework of Kotlin
             self.forget_another_kit()
             self.platform_folder()
             self.helpers()
@@ -419,6 +423,8 @@ def main():
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except Fail as failure:
+        sys.exit('error: %s' % failure)
     except subprocess.CalledProcessError as failure:
         sys.exit(failure.returncode if failure.returncode > 0 else 1)
     except ValueError as failure:                               # a scheme or a project that cannot be read

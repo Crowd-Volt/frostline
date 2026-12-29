@@ -115,7 +115,8 @@ def missing(folder, paths):
     text = '%s %s not in the project%s. ' % (names_of(path.name if path != first and path.parent == first.parent else path.relative_to(top) for path in gone), 'are' if len(gone) > 1 else 'is', ': %s leaves %s out' % (left_out, first.name) if left_out else '')
     kotlin = of_gradle(top, first) if first.suffix in LIBRARIES else None
     if kotlin:
-        return text + 'Gradle makes it out of Kotlin (%s), and flb cannot build Kotlin on Linux yet. %s' % (kotlin, ELSEWHERE)
+        return text + ('Gradle makes it out of Kotlin (%s), in a step that runs on a Mac alone. What works here is a script phase in the Xcode project that calls '
+                       'embedAndSignAppleFrameworkForXcode: it makes the framework in every build' % kotlin)
     if example:
         return text + 'Beside it lies %s, which shows what belongs into it: copy it to %s and put your own values in' % (example, first.name)
     # When a whole folder is missing, the script that fills it can lie where it belongs, and knows the names of the folders in it.

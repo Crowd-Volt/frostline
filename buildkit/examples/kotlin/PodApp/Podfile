@@ -1,0 +1,7 @@
+# The pod is the Kotlin module beside this app. Gradle writes its podspec.
+platform :ios, '17.0'
+use_frameworks!
+
+target 'TallyPod' do
+  pod 'counted', path: '../counted'
+end
