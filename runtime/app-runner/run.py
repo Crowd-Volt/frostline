@@ -290,6 +290,11 @@ MAC_SIDE_BUNDLES = (
     'CoreServices/CoreGlyphs.bundle', 'CoreServices/CoreGlyphsPriority.bundle', 'CoreServices/CoreGlyphsPrivate.bundle',
     # the built-in voices. Without them AVSpeechSynthesisVoice.speechVoices() is empty and nothing is ever said
     'PrivateFrameworks/TextToSpeechMauiSupport.framework')
+# From iOS 27 on also the logo of "Sign in with Apple" (+[AKUIBundleProvider bundle], read in 27.2: bundleWithPath: this very path). Without it
+# iOS 27.2 ends the app that shows the button: "Assertion failed: (page)", AKAuthorizationAppleIDButtonDrawing.m. iOS 26.5 names the path
+# too and draws the button without an answer there, so it keeps the button that it has
+MAC_SIDE_BUNDLES_27 = (   # own_row: an iOS with a library cache of its own
+    *MAC_SIDE_BUNDLES, 'PrivateFrameworks/AuthKitUI.framework')
 
 
 def link_mac_side_bundles(prefix, names=MAC_SIDE_BUNDLES):
@@ -307,6 +312,31 @@ def link_mac_side_bundles(prefix, names=MAC_SIDE_BUNDLES):
             link.parent.mkdir(parents=True, exist_ok=True)
             os.symlink('/Volumes/SystemRoot%s/System/Library/%s' % (view, name), link)
             linked.append(name)
+    return linked
+
+
+# Frameworks that Apple made public, and that its own libraries still open by the private name. The runtime has a link there, but the
+# loader of an iOS with a library cache of its own finds a library by the name in that cache: no name, no library, whatever the
+# runtime's folder says. Its last try is the real path of the name as it stands, which on a Mac is the Mac's own link to the public
+# folder. Without one Foundation ends the app that loads a picked photo ("Assertion failed: (frameworkLibrary)", NSItemProvider.m).
+# These are all such names in 27.2's cache (24B8117); the private links into the cryptex are in it under their own names.
+MOVED_FRAMEWORKS = ('FileProvider', 'FinanceKitUI', 'LinkPresentation', 'QuickLookThumbnailing')
+
+
+def link_moved_frameworks(prefix, runtime_root, names=MOVED_FRAMEWORKS):
+    """/System/Library/PrivateFrameworks/X.framework in PREFIX as a link to /System/Library/Frameworks/X.framework, a folder there with
+    the runtime's own Info.plist. A name the runtime does not link so, or that PREFIX already has, stays as it is. Returns the names."""
+    linked, public = [], Path(prefix) / 'System/Library/Frameworks'
+    for name in names:
+        bundle = name + '.framework'
+        old, link = Path(runtime_root) / 'System/Library/PrivateFrameworks' / bundle, Path(prefix) / 'System/Library/PrivateFrameworks' / bundle
+        if not old.is_symlink() or os.readlink(old) != '../Frameworks/' + bundle or any(os.path.lexists(p) for p in (link, public / bundle)):
+            continue
+        (public / bundle).mkdir(parents=True)
+        os.symlink('/Volumes/SystemRoot%s/System/Library/Frameworks/%s/Info.plist' % (runtime_root, bundle), public / bundle / 'Info.plist')
+        link.parent.mkdir(exist_ok=True)
+        os.symlink('../Frameworks/' + bundle, link)
+        linked.append(name)
     return linked
 
 
@@ -441,20 +471,26 @@ def _view_host_path(view, guest):
 
 def system_sheet_job(view, label):
     """--system-sheet: the job of one of iOS's own sheets, from the runtime's LaunchAngels plist (on an iPhone RunningBoard keeps these
-    and starts one when somebody asks for its sheet): {spec, program, services, tag}, or None when this runtime has none of LABEL.
+    and starts one when somebody asks for its sheet): {spec, program, services, tag, label}, or None when this runtime has none of LABEL.
+    /Applications/<name>.app instead of a label: a sheet that is an app of iOS's without such a plist (the contacts' second page). It has no service
+    anybody asks for, so its bundle id stands for one, and it is started by the question alone (launcher.c linux_display_job_open_view_service).
     The tag has the view services' vs_ in front: a sheet is an app of iOS that draws into a place given to it, as they are."""
-    if not re.fullmatch(r'[A-Za-z0-9._-]+', label):
+    app = re.fullmatch(r'/Applications/[A-Za-z0-9_-]+\.app', label)
+    if not app and not re.fullmatch(r'[A-Za-z0-9._-]+', label):
         raise RuntimeError('--system-sheet %r: not a job label' % label)
     def there(guest):
         try:
             return _view_host_path(view, guest)
         except AssertionError:   # this runtime has no such file
             return None
-    plist = there('/System/Library/LaunchAngels/%s.plist' % label)
+    plist = there(label + '/Info.plist' if app else '/System/Library/LaunchAngels/%s.plist' % label)
     if not plist:
         return None
     import plistlib
     job = plistlib.loads(plist.read_bytes())
+    if app:
+        bundle, executable = str(job.get('CFBundleIdentifier') or ''), str(job.get('CFBundleExecutable') or '')
+        job = {'Label': label, 'Program': '%s/%s' % (label, executable) if re.fullmatch(r'[A-Za-z0-9_-]+', executable) else '', 'MachServices': {bundle: True}}
     program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
     names = sorted(job.get('MachServices') or {})
     if job.get('Label') != label or not program.startswith('/') or not names or not all(re.fullmatch(r'[A-Za-z0-9._-]+', n) for n in names):
@@ -463,7 +499,13 @@ def system_sheet_job(view, label):
     if not host or not host.is_file() or set(str(host)) & set(':|'):
         return None
     return {'spec': program if host == Path(view) / program.lstrip('/') else '/' + str(host), 'program': program, 'services': names,
-            'tag': 'vs_' + re.sub(r'[^a-z0-9_]', '', os.path.basename(program).lower())[:40]}
+            'label': 'UIKitApplication:' + names[0] if app else label, 'tag': 'vs_' + re.sub(r'[^a-z0-9_]', '', os.path.basename(program).lower())[:40]}
+
+
+def system_sheet_asker(sheets, jobs):
+    """The tag of the daemon that may ask for a sheet of iOS's own that does not ask for itself (LINUX_DISPLAY_SHEET_ASKERS): tccd, for the contacts'
+    second page, on a phone that has both. '' = nobody, and no daemon finds SpringBoard's service for it."""
+    return (jobs.get('com.apple.tccd') or {}).get('tag') or '' if any(label.startswith('/Applications/') for label in sheets) else ''
 
 
 def observer_addition_base(src):
@@ -736,6 +778,31 @@ def compile_lab_census(command, clang, sdk, run, source, record):
     record['lab_census'] = {'source_sha256': sha(source), 'interval_seconds': 60,
                             'mechanism': 'read-only task_threads() count and /proc/self/status Threads to stderr (frostline-census)'}
     return obj
+
+
+# Apple's flags of iOS 27 that a phone here turns off, each with what a phone here does without that (MEASURED on 24B8117, every other flag as
+# Apple's files have it). None has an "Enabled" in its file, only the phase FeatureComplete: that iOS takes them as on is seen by what they do.
+# Not asked: what Apple's own simulator does with them. iOS 26.5 (23F77) has none of the four.
+KEYBOARD_FLAGS = (
+    ('UIKit', 'keyboard_frontboard_scenes'),   # the keyboard is a scene that InputUI draws, an app of Apple's that no phone here runs: nothing is
+    ('UIKit', 'kbarbiter_in_inputui'),         # drawn where it belongs
+    ('KeyboardArbiter', 'DeferringGraph'),     # keys typed as a keyboard never reach the text field
+    ('TextInputUI', 'inputui_candidate_generation_flow'),   # the app asks InputUI for the words over the keys: the row stays empty
+)
+
+
+def keyboard_in_app(runtime_root, already=''):
+    """The value of FEATUREFLAGS_DISABLED (libsystem_featureflags' own override) for a runtime that has flags of KEYBOARD_FLAGS, None for one
+    that has none of them. Without them an app draws its keyboard, takes keys and asks for words as it does on iOS 26. The runtime's own lists
+    say which it has; nothing of them is changed. ALREADY: a value that is set, kept in front."""
+    words = []
+    for domain in dict.fromkeys(d for d, _ in KEYBOARD_FLAGS):
+        try:
+            names = plistlib.loads((Path(runtime_root) / 'System/Library/FeatureFlags/Domain' / (domain + '.plist')).read_bytes())
+        except (OSError, ValueError):
+            continue
+        words += [f'{d}/{name}' for d, name in KEYBOARD_FLAGS if d == domain and isinstance(names, dict) and name in names]
+    return ':'.join([already] * bool(already) + words) if words else None
 
 
 def compile_glass_observers(args, config, command, clang, sdk, run, prefix, record):
@@ -1693,6 +1760,31 @@ def standby_reset_frames(prefix, seeded):
         guest_write(guest_root(prefix), frames / name, data)
 STANDBY_HOME_JOBS = {'securityd', 'trustd', 'containermanagerd'}
 LAUNCHD_JOB_FILES = {'com.apple.Maps.mapspushd': 'com.apple.Maps.pushdaemon'}   # a job whose file has another name than its label
+
+
+def jobs_started_with(own_cache, sharingd, jobs):
+    """'<job>=<helper>' for each job that is started together with another one (LINUX_DISPLAY_JOB_COMPANIONS).
+
+    pkd with sharingd, on an iOS with a library cache of its own: iOS 27.2's sharingd gathers the extensions of all apps when it starts, and asks pkd
+    which of them are switched on; pkd needs 330 ms from its start to its first answer (MEASURED). Started together they lose no time to each other.
+    It is not enough for the first share sheet: see first_extensions_ms. iOS 26.5 gathers nothing and waits for pkd's answer."""
+    pkd = (jobs.get('com.apple.pluginkit.pkd') or {}).get('tag')
+    return ['sharingd=' + pkd] if own_cache and sharingd and pkd else []
+
+
+def job_pauses(own_cache):
+    """Whether every service of the phone gets Swift's pauses at their right length (LINUX_DISPLAY_JOB_PAUSES, linux-uikit-mark/service_pauses.h), and not only
+    the ones that an app's question brings: on an iOS with a library cache of its own. iOS 27.2's securityd rests with them between its questions
+    for iCloud, and used a whole processor without (MEASURED). iOS 26.5's own services were never seen to need it and stay as they are."""
+    return '1' if own_cache else ''
+
+
+def first_extensions_ms(own_cache, sharingd):
+    """How long the first share sheet waits, at the most, for the first extensions sharingd gathers (LINUX_DISPLAY_FIRST_EXTENSIONS_MS, linux-uikit-mark/
+    first_extensions.h). iOS 27.2 makes a sheet's rows from what sharingd has gathered by then. MEASURED: about 0.3 s were missing, so the first sheet of a
+    phone never had an app's extension. On a busy machine it took more than a second once in five. The wait ends with the first extension; the limit is for
+    an iOS that names none. iOS 26.5: no wait."""
+    return 4000 if own_cache and sharingd else 0
 
 
 def jobs_started_again(standby_claim, trustd):
@@ -7385,7 +7477,7 @@ def launch_parser(config):
                     'com.apple.uikit.viewservice.*) as demand jobs')
     ap.add_argument('--system-sheet', action='append', default=[], metavar='LABEL', help='one of iOS\'s own sheets (Face ID\'s: '
                     'com.apple.LocalAuthenticationUIService): the runtime\'s LaunchAngels job of this label, started by the first question for it '
-                    'and given a place above the app (arm-display/system_sheet.h). A label that this runtime does not have is left out and '
+                    'and given a place above the app (arm-display/system_sheet.h); or /Applications/<name>.app, a sheet that is an app of iOS\'s. A label that this runtime does not have is left out and '
                     'recorded. Repeatable. Needs --view-services.')
     ap.add_argument('--daemon-logs', default=None, help='lab 2 L2-SS-0012 (diagnostic): comma list of daemon tags whose os_log is '
                     'mirrored to frames/<tag>.stderr (OS_ACTIVITY_DT_MODE).')
@@ -10427,7 +10519,9 @@ def main(config=DEFAULT_CONFIG):
             # lab 2 t174: the per-entry lists wait in a file until resource_view.after() (below); --full-record keeps them in the record
             record['resource_view'] = spill_view_lists(record['resource_view'], run, args.full_record)
             if fl_switch('FROSTLINE_MAC_SIDE_BUNDLES') != '0':
-                record['mac_side_bundles'] = link_mac_side_bundles(prefix)
+                record['mac_side_bundles'] = link_mac_side_bundles(prefix, MAC_SIDE_BUNDLES if own_row is None else MAC_SIDE_BUNDLES_27)
+                if own_row is not None:   # 26.5's libraries are files, and the view's links lead to them
+                    record['moved_frameworks'] = link_moved_frameworks(prefix, base_layer['root'])
             preparation_stage('resource-view-installed')
             if args.textinputui_input is not None:
                 record['textinputui_source_sha256'] = sha(SRC / 'ui-runtime-inputs/textinputui.py')
@@ -10903,7 +10997,7 @@ def main(config=DEFAULT_CONFIG):
                 vseen.add(sheet['tag'])
                 daemons.append('%s|=%s|%s' % (sheet['spec'], ','.join(sheet['services']), sheet['tag']))
                 demand_tags.append(sheet['tag']); relaunch_tags.append(sheet['tag'])
-                job_labels.append('%s=%s' % (sheet['tag'], label))
+                job_labels.append('%s=%s' % (sheet['tag'], sheet['label']))
                 env['LINUX_DISPLAY_SHEET_TAGS'] = ','.join(x for x in [env.get('LINUX_DISPLAY_SHEET_TAGS'), sheet['tag']] if x)
                 record.setdefault('system_sheets', {})[label] = {k: sheet[k] for k in ('program', 'services', 'tag')}
             # lab 2 C107: touch paths carry the window server's hit-test security analysis (iohid_touch_injector.m), so a view
@@ -11002,6 +11096,22 @@ def main(config=DEFAULT_CONFIG):
                 if location_usage and loc_pw.split('@')[0] + '@' not in (args.launchd_job_prewarm or ''):
                     args.launchd_job_prewarm = ','.join([x for x in [args.launchd_job_prewarm, loc_pw] if x])
                     record['location_prewarm'] = {'keys': location_usage, 'prewarm': loc_pw}
+            asker = system_sheet_asker(record.get('system_sheets', {}), record.get('launchd_jobs', {}))
+            if asker:
+                env['LINUX_DISPLAY_SHEET_ASKERS'] = asker
+                record['system_sheet_askers'] = asker
+            together = jobs_started_with(own_row is not None, args.sharingd_daemon, record.get('launchd_jobs', {}))
+            if together:
+                env['LINUX_DISPLAY_JOB_COMPANIONS'] = ','.join([x for x in [env.get('LINUX_DISPLAY_JOB_COMPANIONS')] if x] + together)
+                record['jobs_started_with'] = together
+            pauses = job_pauses(own_row is not None)
+            if pauses:
+                env['LINUX_DISPLAY_JOB_PAUSES'] = pauses
+                record['job_pauses'] = pauses
+            wait_ms = first_extensions_ms(own_row is not None, args.sharingd_daemon)
+            if wait_ms:
+                env['LINUX_DISPLAY_FIRST_EXTENSIONS_MS'] = str(wait_ms)
+                record['first_extensions_ms'] = wait_ms
             if args.launchd_job_prewarm:   # lab 2 C44
                 assert re.fullmatch(r'[a-z0-9_]+@(\+?[0-9]{1,6}|ui)(,[a-z0-9_]+@(\+?[0-9]{1,6}|ui))*', args.launchd_job_prewarm), args.launchd_job_prewarm   # lab 2 C73: @ui
                 env['LINUX_DISPLAY_JOB_PREWARM'] = args.launchd_job_prewarm
@@ -11190,6 +11300,9 @@ def main(config=DEFAULT_CONFIG):
         # app reading getenv("PATH") got NULL (MEASURED: Blink's ios_system initializeEnvironment, +[NSString stringWithCString:encoding:]
         # NULL cString -> uncaught exception in didFinishLaunching).
         env.setdefault('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')   # launchd's _PATH_STDPATH
+        keyboard = keyboard_in_app(runtime['runtime_root'], env.get('FEATUREFLAGS_DISABLED', ''))
+        if keyboard:
+            env['FEATUREFLAGS_DISABLED'] = record['keyboard_in_app'] = keyboard
         record['app_tmpdir'] = env['TMPDIR']
         record['application_home'] = {'logical_path': '/Users/runner', 'owned_path': str(Path(prefix) / 'Users/runner'),
             'context': 'Explicit simulated home required by the measured CoreFoundation warning; initially empty data directories.'}

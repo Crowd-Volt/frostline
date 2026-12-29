@@ -9,8 +9,10 @@
  *   picker      the photo picker
  *   snapshot    a picture of a map: how many colours it has (one or two = an empty one, about 55 = only the loading grid)
  *   voices      how many voices there are, and how many sound frames a sentence gives
- *   thumbs      small pictures of a PNG, a PDF and a text file */
+ *   thumbs      small pictures of a PNG, a PDF and a text file
+ *   apple       the system's button to sign in with Apple, drawn: its size and how many colours it has (its logo and words on black) */
 #import <AVFoundation/AVFoundation.h>
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <CoreLocation/CoreLocation.h>
 #import <CoreLocationUI/CoreLocationUI.h>
 #import <MapKit/MapKit.h>
@@ -92,6 +94,7 @@ static NSUInteger colours(CGImageRef image) {
   if ([words containsObject:@"snapshot"]) [self snapshot];
   if ([words containsObject:@"voices"]) [self voices];
   if ([words containsObject:@"thumbs"]) [self thumbs];
+  if ([words containsObject:@"apple"]) [self apple];
   if ([words containsObject:@"share"] || [words containsObject:@"picker"]) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self present:words]; });
   }
@@ -219,6 +222,17 @@ static NSUInteger colours(CGImageRef image) {
       else has(@"thumbs.%@ %@", file.pathExtension, said(error));
     }];
   }
+}
+
+- (void)apple {
+  ASAuthorizationAppleIDButton *button = [ASAuthorizationAppleIDButton buttonWithType:ASAuthorizationAppleIDButtonTypeSignIn style:ASAuthorizationAppleIDButtonStyleBlack];
+  button.frame = CGRectMake(0, 0, 240, 48);
+  UIImage *drawn = [[[UIGraphicsImageRenderer alloc] initWithSize:button.bounds.size] imageWithActions:^(UIGraphicsImageRendererContext *c) {
+    [button layoutIfNeeded];
+    [button.layer renderInContext:c.CGContext];
+  }];
+  has(@"apple.button %.0fx%.0f colours %lu", drawn.size.width, drawn.size.height, (unsigned long)colours(drawn.CGImage));
+  [self.stack addArrangedSubview:button];
 }
 @end
 

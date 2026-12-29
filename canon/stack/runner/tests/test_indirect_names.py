@@ -31,7 +31,8 @@ struct dylib_command { uint32_t cmd, cmdsize; struct { union { uint32_t offset; 
 #define LC_LOAD_WEAK_DYLIB 0x80000018u
 #define LC_REEXPORT_DYLIB 0x8000001fu
 #define LC_LOAD_UPWARD_DYLIB 0x80000023u
-enum { LC_SYMTAB = 2, LC_DYSYMTAB = 11, LC_LOAD_DYLIB = 12, LC_ID_DYLIB = 13, LC_SEGMENT_64 = 25, SECTION_TYPE = 0xff, S_NON_LAZY_SYMBOL_POINTERS = 6, S_LAZY_SYMBOL_POINTERS = 7 };
+enum { LC_SYMTAB = 2, LC_DYSYMTAB = 11, LC_LOAD_DYLIB = 12, LC_ID_DYLIB = 13, LC_SEGMENT_64 = 25, SECTION_TYPE = 0xff, S_NON_LAZY_SYMBOL_POINTERS = 6, S_LAZY_SYMBOL_POINTERS = 7, S_SYMBOL_STUBS = 8 };
+#define MH_DYLIB_IN_CACHE 0x80000000u
 #define INDIRECT_SYMBOL_LOCAL 0x80000000u
 #define INDIRECT_SYMBOL_ABS 0x40000000u
 #define SEG_LINKEDIT "__LINKEDIT"
@@ -52,9 +53,12 @@ PROGRAM = r"""
 #include <unistd.h>
 #include "fl_image_name.h"
 #include "indirect_names.h"
+#define FL_ENTRY_FLUSH(p, n) __builtin___clear_cache((char *)(p), (char *)(p) + (n))
+#include "shared_slots.h"
 static void fl_glTexImage2D(void) {}
 static void fl_glTexSubImage2D(void) {}
 static void fl_glDeleteTextures(void) {}
+static void *real_teximage, *real_subimage, *real_delete;
 static atomic_int g_rebound;
 @TEXTURES@
 @SEARCHD@

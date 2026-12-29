@@ -204,6 +204,16 @@ static id arm_open_process_handle(pid_t pid, int wait_ms) {
         usleep(ARM_OPEN_STEP_MS*1000);
     }
 }
+/* The protocol of FrontBoard's open-application service, nil when this iOS has none. On 23F77 FrontBoardServices is in this process
+ * before the listener starts; on 24B8117 nothing has loaded it by then and its protocols are unknown to the runtime: the service was not
+ * set up (errno 78), lsd's request was answered 124, and UIKit declined every URL of the app's own (MEASURED). So it is loaded where
+ * its protocol is missing, by its own name, as the image that the authenticated closure brings in a moment later. */
+static Protocol *arm_open_application_protocol(void) {
+    Protocol *known=NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");
+    if(!known && dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices",RTLD_NOW|RTLD_LOCAL))
+        known=NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");
+    return known;
+}
 @interface ArmOpenApplicationTarget : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, copy) int (^deliver)(NSURL *url);
@@ -524,6 +534,7 @@ void cv_uis_orientation_changed(long orientation) {
 /* fix-1215: what this file needs from a cached image (dh_image.h DH_CACHE_*; dh_cache_pins.py requires the pin table to list exactly these) */
 DH_CACHE_CODE("uis.uikit-services-initialization-context", "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices", 0x13920, 0x13920, 32);
 DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices", 0x46cac, 0x46cac, 32);
+extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __attribute__((weak));   /* system_sheet.h: ENOTSUP = not a sheet */
 @implementation ArmUISOwnedListener
 
 /* loadPinnedFramework for a framework that this iOS build has only in its library cache: the same class, method, place and first bytes,
@@ -967,7 +978,7 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
     NSString *service = @"com.apple.uis.applicationSupportService";
     NSMutableDictionary *services=[@{service:@{}} mutableCopy];
     if(_inputs.frontboard_configure)services[@"com.apple.frontboard.workspace-service"]=@{};
-    BOOL appOpen=getenv("LINUX_DISPLAY_VIEW_SERVICES")&&NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");   /* lab 2 C59b */
+    BOOL appOpen=getenv("LINUX_DISPLAY_VIEW_SERVICES")&&arm_open_application_protocol();   /* lab 2 C59b */
     if(appOpen)services[@"com.apple.frontboard.open"]=@{};
     NSDictionary *plist = @{domain: @{@"Start": @"ManualSession", @"Multiplexing": @"Default",
                                       @"Services": services}};
@@ -1036,7 +1047,7 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
 - (int)startOpenApplicationListener {
     Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
     Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
-    if(!domains||!listeners||!configurations||!NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface"))return ENOSYS;
+    if(!domains||!listeners||!configurations||!arm_open_application_protocol())return ENOSYS;
     NSString *domain=@"org.ios-linux-lab.open-application",*service=@"com.apple.frontboard.open";
     /* The other services a daemon's FrontBoardServices/UIKit asks this endpoint for are registered too and refused at once
      * (their connections invalidated): an unregistered service is never answered, so a daemon's UIKit blocked forever in
@@ -1044,6 +1055,9 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
      * +[UIAirDropActivity _thumbnailSize], and the app's share sheet waited on sharingd). The app's own endpoint serves them. */
     NSArray *refused=@[@"com.apple.uis.applicationSupportService",@"com.apple.frontboard.workspace-service",
         @"com.apple.frontboard.orientation-observer"];   /* #2606: served below unless FROSTLINE_ORIENTATION_OBSERVER=0 */
+    /* the last, on a phone with a daemon that asks for a sheet of iOS's own (tccd, iOS 27): SpringBoard's service for it (system_sheet.h) */
+    NSString *alerts=@"com.apple.springboard.remote-alert-service"; const char *askers=getenv("LINUX_DISPLAY_SHEET_ASKERS");
+    if(askers&&*askers&&cv_system_sheet_accept)refused=[refused arrayByAddingObject:alerts];
     NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
     _openRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{@"Start":@"ManualSession",@"Multiplexing":@"Default",
         @"Services":svc}}];
@@ -1065,6 +1079,11 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
              * own genuine initialization context, as a view service does (C64), instead of an invalidated connection. */
             if(owner&&[r isEqualToString:@"com.apple.uis.applicationSupportService"]&&[owner acceptedDaemonApplicationSupport:connection])return;
             if(owner&&[r isEqualToString:@"com.apple.frontboard.orientation-observer"]&&[owner acceptedOrientationObserver:connection])return;
+            if(owner&&[r isEqualToString:alerts]){
+                id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+                if([process respondsToSelector:@selector(pid)]&&
+                   !cv_system_sheet_accept((__bridge void *)connection,(long)((int (*)(id,SEL))objc_msgSend)(process,@selector(pid)),0)){ [connection activate]; return; }
+            }
             [connection invalidate];
             if(owner)[owner record:@{@"event":@"open-domain-service-refused",@"service":r}];
         }];
@@ -1090,7 +1109,7 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
 - (int)configureOpenConnection:(id)connection viewServicesOnly:(BOOL)viewServicesOnly {
     Class interfaceClass=NSClassFromString(@"BSMutableServiceInterface"),protocolClass=NSClassFromString(@"BSObjCProtocol");
     Class queueClass=NSClassFromString(@"BSServiceDispatchQueue");
-    Protocol *protocol=NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");
+    Protocol *protocol=arm_open_application_protocol();
     if(!interfaceClass||!protocolClass||!queueClass||!protocol)return ENOSYS;
     BOOL ok=NO;
     @synchronized(self){
@@ -1166,7 +1185,6 @@ static NSMutableArray<NSNumber *> *c64Pids;   /* lab 2 t59 C162: the pid each ta
 static mach_port_t c64SendRight;
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
 extern const char *linux_display_job_program(long pid,const char *tag) __attribute__((weak));   /* lab 2 C184/C186 (launcher.c) */
-extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __attribute__((weak));   /* system_sheet.h: ENOTSUP = not a sheet */
 - (int)startViewServiceListener {
     Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
     Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");

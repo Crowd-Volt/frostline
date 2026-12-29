@@ -603,11 +603,31 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd',  # medialibraryd: About (ML3)
                       'com.apple.quicklook.ThumbnailsAgent',   # QLThumbnailGenerator: small pictures of files, else error 4099
                       'com.apple.accessibility.axassetsd')   # the database of voices behind AVSpeechSynthesisVoice
+# From iOS 27 on an app's UNUserNotificationCenter asks usernotificationsd (com.apple.usernotifications.listener), which asks SpringBoard; up to
+# iOS 26 it asks SpringBoard itself, whose part DisplayHost plays (notification_settings.m). MEASURED 24B8117 without it: the lookup answered
+# 124, and requestAuthorization said no with NSCocoaErrorDomain 4099 and no question to the person
+NOTIFICATION_JOBS_FROM_27 = ('com.apple.usernotificationsd',)
 # iOS's own sheets that stand above the app in a place of their own (runtime/arm-display/system_sheet.h). Started by the first question for one
 SYSTEM_SHEETS = ('com.apple.LocalAuthenticationUIService',)   # Face ID: LAContext, a keychain item that asks for a face
+# From iOS 27 on the question for the contacts has a second page, all of them or some, which is a small app of iOS's that tccd asks SpringBoard for.
+# MEASURED 24B8117 without it: "Continue" on the first page, and tccd told the app no. Up to iOS 26 (a simulator's) the one page has the answer
+SYSTEM_SHEETS_FROM_27 = ('/Applications/LimitedAccessPromptView.app',)
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
+
+
+def system_demand_jobs(tokens, runtime):
+    """The daemons every phone has by name, for RUNTIME (the setup key of the iOS that `up --runtime` named; None is the kit's own)."""
+    left_out = ('com.apple.liveactivitiesd', 'com.apple.chronod') if 'noliveact' in tokens else ()   # lab 2 C183
+    major = int(runtime.split('-')[1].split('.')[0]) if runtime else 0
+    return tuple(j for j in SYSTEM_DEMAND_JOBS + (NOTIFICATION_JOBS_FROM_27 if major >= 27 else ()) if j not in left_out)
+
+
+def system_sheets(runtime):
+    """The sheets of iOS's own every phone can show, for RUNTIME (as system_demand_jobs)."""
+    major = int(runtime.split('-')[1].split('.')[0]) if runtime else 0
+    return SYSTEM_SHEETS + (SYSTEM_SHEETS_FROM_27 if major >= 27 else ())
 
 
 def is_settings(app_directory):
@@ -1303,9 +1323,7 @@ def main():
     # them. Unit-test runs (no app under test) keep the old behaviour; nouisysd = off for UI tests only.
     ui_sysd = bool(xct and xct.get('ui_target')) and 'nouisysd' not in tokens
     if '--runtime-base-layer' in flags and (args.xct is None or ui_sysd) and 'nosysd' not in tokens:
-        for j in SYSTEM_DEMAND_JOBS:
-            if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and 'noliveact' in tokens:   # lab 2 C183
-                continue
+        for j in system_demand_jobs(tokens, runtime):
             flags += ['--launchd-demand-job', j]
         if services_on_demand(tokens, args.app_directory):
             flags += ['--service-table', str(pcfg.protected / 'layercache' if overlay_requested else FC.protected_dir(pcfg, 'layercache'))]
@@ -1390,7 +1408,7 @@ def main():
     # microphone input = silence).
     flags += ['--audio-server']
     if 'viewsvc' in tokens and '--runtime-base-layer' in flags:   # lab 2 C59
-        flags += ['--view-services'] + [x for label in SYSTEM_SHEETS for x in ('--system-sheet', label)]
+        flags += ['--view-services'] + [x for label in system_sheets(runtime) for x in ('--system-sheet', label)]
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
     # chains/apps/30-min soak clean); dszc = accepted (no-op)
     flags += ['--darlingserver-zerocopy']

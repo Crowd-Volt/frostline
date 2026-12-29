@@ -18,10 +18,11 @@ RUNTIME = HERE.parents[3] / 'runtime'
 PART = RUNTIME / 'linux-uikit-mark/job_idle_end.h'
 RUN = RUNTIME / 'app-runner/run.py'
 sys.path.insert(0, str(HERE))
+from fake_macho import LIBRARY_C, LOADER_H   # noqa: E402
 from test_apps_first_teardown import LAUNCHER, function, run_c   # noqa: E402
 
 HEADERS = {
-    'mach-o/loader.h': '#pragma once\nstruct mach_header { int magic; }; struct mach_header_64 { int magic; };\n',
+    'mach-o/loader.h': LOADER_H,
     'mach-o/getsect.h': '#include <stdint.h>\n#include <mach-o/loader.h>\nuint8_t *getsectiondata(const struct mach_header_64 *, const char *, const char *, unsigned long *);\n',
     'mach-o/dyld.h': '#include <stdint.h>\n#include <mach-o/loader.h>\nvoid _dyld_register_func_for_add_image(void (*)(const struct mach_header *, intptr_t));\n',
 }
@@ -38,11 +39,15 @@ SERVICE = r'''
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
-static const char *images[] = {"/usr/lib/libobjc.A.dylib", "LIBXPC", 0};
-static struct mach_header heads[2];
-static const char *fl_image_install_name(const struct mach_header *mh) { return images[mh - heads]; }
+#define FL_ENTRY_FLUSH(p, n) __builtin___clear_cache((char *)(p), (char *)(p) + (n))
+#include "linux-ui-observer/stub_slot.h"
+''' + LIBRARY_C + r'''
+static struct library libobjc, libxpc;
+#define HEAD(l) ((const struct mach_header *)(const void *)&(l).head)
+static const char *fl_image_install_name(const struct mach_header *mh) { return mh == HEAD(libxpc) ? "LIBXPC" : "/usr/lib/libobjc.A.dylib"; }
 __attribute__((visibility("default"))) int proc_set_dirty(pid_t pid, bool dirty) { (void)pid; (void)dirty; return 45; }   /* the runtime's own: refused */
-static const void *table[2048] __attribute__((aligned(65536)));   /* libxpc's: "__got" of __DATA_CONST */
+static const void *table[2048] __attribute__((aligned(65536)));   /* libxpc's: "__got" of __DATA_CONST; with SHARED_TABLE the one all libraries share */
+static uint32_t stubs[24] __attribute__((aligned(65536)));
 static pthread_mutex_t xpc = PTHREAD_MUTEX_INITIALIZER;
 static int count, enabled, hold_exit;
 static void tell(bool dirty) { if (enabled) ((int (*)(pid_t, bool))table[7])(getpid(), dirty); }
@@ -53,12 +58,13 @@ __attribute__((visibility("default"))) void xpc_transaction_try_exit_clean(void)
     pthread_mutex_lock(&xpc); if (!count) { printf("ended\n"); fflush(stdout); _exit(0); } pthread_mutex_unlock(&xpc); printf("not now\n"); fflush(stdout); }
 __attribute__((visibility("default"))) void _CFPrefsSynchronizeForProcessTermination(void) { printf("preferences written\n"); fflush(stdout); }
 uint8_t *getsectiondata(const struct mach_header_64 *mh, const char *seg, const char *sect, unsigned long *size) {
-    if ((const struct mach_header *)(const void *)mh != &heads[1] || strcmp(seg, "__DATA_CONST") || strcmp(sect, "__got")) return 0;
+    if (mh != &libxpc.head || strcmp(seg, "__DATA_CONST") || strcmp(sect, "__got") || getenv("SHARED_TABLE")) return 0;
     *size = sizeof(table); return (uint8_t *)table; }
-void _dyld_register_func_for_add_image(void (*f)(const struct mach_header *, intptr_t)) { f(&heads[0], 0); f(&heads[1], 0); }
+void _dyld_register_func_for_add_image(void (*f)(const struct mach_header *, intptr_t)) { f(HEAD(libobjc), 0); f(HEAD(libxpc), 0); }
 #include "linux-uikit-mark/job_idle_end.h"
 int main(int argc, char **argv) {
     table[3] = (const void *)getpid; table[7] = getenv("ANOTHER_TABLE") ? 0 : (const void *)proc_set_dirty;
+    library_make(&libxpc, !getenv("SHARED_TABLE"), MH_DYLIB_IN_CACHE, stubs, (void **)(void *)table, 8, 0);
     if (getenv("BUSY_FROM_THE_START")) count = 1;
     hold_exit = getenv("LAST_MOMENT") != 0;
     frostline_job_idle_end_init();
@@ -85,7 +91,8 @@ class AService(unittest.TestCase):
         for name, text in HEADERS.items():
             (d / name).parent.mkdir(exist_ok=True)
             (d / name).write_text(text)
-        shutil.copytree(PART.parent, d / 'linux-uikit-mark')
+        for part in ('linux-uikit-mark', 'linux-ui-observer'):
+            shutil.copytree(RUNTIME / part, d / part)
         (d / 'service.c').write_text(SERVICE.replace('LIBXPC', '/usr/lib/system/libxpc.dylib'))
         made = subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-rdynamic', '-I', str(d), '-o', str(d / 'service'), str(d / 'service.c'),
                                '-lpthread', '-ldl'], capture_output=True, text=True)
@@ -102,6 +109,13 @@ class AService(unittest.TestCase):
         self.assertEqual((code, said), (0, ['child sees nothing', 'open', 'close', 'preferences written', 'ended']))
         self.assertTrue(0.95 < took < 2, took)
         self.assertRegex(err, r'^frostline-job-idle-end pid=\d+ idle_s=1 preferences=1\n$')
+
+    def test_it_ends_where_all_libraries_share_one_table(self):
+        """MEASURED on iOS 27.2 (24B8117), whose libxpc has no table of its own: no service of a phone ended by itself."""
+        code, said, _, err = self.service('open', 'close', 'wait:3000', SHARED_TABLE='1')
+        self.assertEqual((code, said), (0, ['child sees nothing', 'open', 'close', 'preferences written', 'ended']))
+        self.assertNotIn('is not the one it knows', err)
+        self.assertEqual(self.service('open', 'wait:2500', SHARED_TABLE='1')[:2], (7, ['child sees nothing', 'open', 'wait:2500']))
 
     def test_it_ends_when_nobody_ever_asked(self):
         self.assertEqual(self.service('wait:3000')[:2], (0, ['child sees nothing', 'preferences written', 'ended']))

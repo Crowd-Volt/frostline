@@ -3,7 +3,7 @@
   phone_has.py build --sdk SDK --clang CLANG --ld LD --out DIR   builds DIR/PhoneHas.app from PhoneHas.m
   phone_has.py ask APP [WORD ...] [--device NAME] [--frostline CMD] [--offline]
 
-Each WORD (location button snapshot voices thumbs picker; all of them without one) starts the app and compares its "HAS ..." lines with
+Each WORD (location button snapshot voices thumbs picker apple; all of them without one) starts the app and compares its "HAS ..." lines with
 what an iPhone has to say (written down by hand below, from Apple's documents). A line that differs is printed, and the exit code is 1. `snapshot` draws a map, so it needs
 the internet (--offline leaves it out). It needs Apple's SDK and a phone, so no pull request's check runs it."""
 
@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parent
 BUNDLE = "dev.frostline.phonehas"
 FRAMEWORKS = (
     "UIKit Foundation CoreFoundation CoreGraphics CoreLocation CoreLocationUI MapKit "
-    "PhotosUI AVFoundation AVFAudio QuickLookThumbnailing"
+    "PhotosUI AVFoundation AVFAudio QuickLookThumbnailing AuthenticationServices"
 )
 INFO = {
     "CFBundleIdentifier": BUNDLE,
@@ -50,6 +50,8 @@ def build(args):
     code = Path(args.out) / "PhoneHas.o"
     subprocess.run(
         [args.clang, "-target", "arm64-apple-ios17.0-simulator", "-isysroot", args.sdk]
+        # the SDK of iOS 27 keeps parts of UIKit there; an older one has no such folder, which is no error
+        + ["-iframework", args.sdk + "/System/Library/SubFrameworks"]
         + ["-fobjc-arc", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter"]
         + ["-c", "-o", str(code), str(HERE / "PhoneHas.m")],
         check=True,
@@ -181,6 +183,14 @@ def picker(phone):
     phone.wait("picker 1 picked", r"picker\.image 400x300 colours \d+")
 
 
+def apple(phone):
+    """Its logo is a page of a PDF of iOS's own. Without that page the framework ends the app that shows the button."""
+    phone.up("apple")
+    phone.wait(r"apple\.button 240x48 colours ([5-9]|\d\d+)")
+    if "Sign in with Apple" not in phone.do("look"):
+        phone.wrong.append("no button on the screen")
+
+
 ASK = {
     "location": location,
     "button": button,
@@ -188,6 +198,7 @@ ASK = {
     "voices": voices,
     "thumbs": thumbs,
     "picker": picker,
+    "apple": apple,
 }
 
 

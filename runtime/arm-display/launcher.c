@@ -228,7 +228,7 @@ struct daemon_spec { const char *prog,*ppath; char *dargv[12]; char tag[128]; co
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
                      int on_demand, late_crashes; int crashes, loops; long started; unsigned long long started_ms;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s; lab 3 v196: and ms) */
                      int ext; char xpcname[256]; char extenv[2048]; long prev_pid;
-                     int ext_slot; long ext_host;   /* an extension with a process per host: 1 the first, 2.. the others; the host it runs for */
+                     int ext_slot; long ext_host; unsigned long long ext_instance;   /* an extension with a process per host: 1 the first, 2.. the others; the host it runs for, and which of that host's instances it is (0: it names none) */
                      /* lab 2 C153: a top-level UIKitApplication job's launch options (FrontBoard open request __Arguments /
                       * __Environment, as XCUIApplication.launchArguments/launchEnvironment reach SpringBoard): NUL-separated
                       * arguments and K=V\n lines, owned here (daemon_opt_lock), applied by its next spawn */
@@ -373,7 +373,12 @@ static long daemon_spawn(int idx) {
       if(sp->service){ const char *shared=denv_get(&e,"SIMULATOR_SHARED_RESOURCES_DIRECTORY");
         if(shared&&!denv_get(&e,"IPHONE_SHARED_RESOURCES_DIRECTORY")&&denv_set(&e,"IPHONE_SHARED_RESOURCES_DIRECTORY",shared)){goto env_fail;}
         if(!sp->online&&denv_set(&e,"DNSSD_UDS_PATH",names_of_nobody())){goto env_fail;}
-        if(denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")){goto env_fail;} }   /* linux-uikit-mark/service_pauses.h */
+      }
+      /* Swift's pauses in a service (linux-uikit-mark/service_pauses.h): in one that an app's question brought, and on iOS 27 in every job (run.py
+       * job_pauses). A UI test's app has a library of its own for them. */
+      { const char *every=denv_get(&e,"LINUX_DISPLAY_JOB_PAUSES"); int all=every&&!strcmp(every,"1")&&!daemon_tag_is_top_app(tag);
+        denv_unset(&e,"LINUX_DISPLAY_JOB_PAUSES");
+        if((sp->service||all)&&denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")){goto env_fail;} }
       /* the environment of its own launch list, without what would load or steer anything of ours */
       for(const char *q=sp->service?sp->jobenv:NULL;q&&*q;){ const char *qe=strchr(q,'|'); size_t n=qe?(size_t)(qe-q):strlen(q); char kv[1024];
         if(n&&n<sizeof(kv)){ memcpy(kv,q,n); kv[n]=0; char *eq=strchr(kv,'='); if(eq&&eq!=kv){ *eq=0; if(!daemon_opt_env_refused(kv,strlen(kv))&&denv_set(&e,kv,eq+1)){goto env_fail;} } }
@@ -581,7 +586,7 @@ static long daemon_spawn(int idx) {
       /* lab 2 C153: the open request's arguments (XCUIApplication.launchArguments) after the job's own program arguments */
       char *opt_argv[12+DAEMON_OPT_ARGS_MAX+1]; char *opt_copy=NULL; int opt_argc=0, base_argc=0;
       while(base_argc<12&&sp->dargv[base_argc]){ opt_argv[base_argc]=sp->dargv[base_argc]; base_argc++; }
-      if(sp->optargs&&sp->optargc>0&&daemon_tag_is_top_app(tag)){ pthread_mutex_lock(&daemon_opt_lock);
+      if(sp->optargs&&sp->optargc>0&&(sp->ext||daemon_tag_is_top_app(tag))){ pthread_mutex_lock(&daemon_opt_lock);
         opt_copy=malloc(sp->optargs_len); if(opt_copy){ memcpy(opt_copy,sp->optargs,sp->optargs_len);
           for(char *q=opt_copy;q<opt_copy+sp->optargs_len&&opt_argc<DAEMON_OPT_ARGS_MAX;q+=strlen(q)+1)opt_argv[base_argc+opt_argc++]=q; }
         pthread_mutex_unlock(&daemon_opt_lock); }
@@ -802,6 +807,11 @@ static int tcc_checker_of(int i, const char *service) {
   if(!strcmp(tcc_checkers[k].tag,daemon_specs[i].tag)&&tcc_listed(tcc_checkers[k].services,service))return 1;
  return 0;
 }
+/* whether sp is a job of the extension tag: its first process, or a further one, whose tag has the place behind it (<tag>-2) */
+static int ext_of_tag(const struct daemon_spec *sp, const char *tag) {
+ size_t n=strlen(tag);
+ return sp->ext&&!strncmp(sp->tag,tag,n)&&(!sp->tag[n]||(sp->ext_slot>1&&sp->tag[n]=='-'&&atoi(sp->tag+n+1)==sp->ext_slot));
+}
 /* 1 when one of, else 0:
  * - subject (a pid) is a live process of a job in job_tcc_allow (or tcc_runtime_ext) allowed service, and asks itself (asker == subject) or is asked
  *   about by a runtime checker of that service. Full Photos access covers add-only (kTCCServicePhotosAdd), as on iOS;
@@ -817,7 +827,7 @@ __attribute__((visibility("default"))) int cv_job_tcc_allows(long asker, long su
  for(size_t k=0;k<sizeof(job_tcc_allow)/sizeof(job_tcc_allow[0]);k++)
   if(!strcmp(job_tcc_allow[k].tag,daemon_specs[job].tag)&&(tcc_listed(job_tcc_allow[k].services,service)||tcc_listed(job_tcc_allow[k].services,want)))allowed=1;
  for(size_t k=0;k<sizeof(tcc_runtime_ext)/sizeof(tcc_runtime_ext[0]);k++)
-  if(daemon_specs[job].ext&&!strcmp(tcc_runtime_ext[k].tag,daemon_specs[job].tag)&&tcc_view_program(daemon_specs[job].prog,tcc_runtime_ext[k].program)&&
+  if(ext_of_tag(&daemon_specs[job],tcc_runtime_ext[k].tag)&&tcc_view_program(daemon_specs[job].prog,tcc_runtime_ext[k].program)&&
      (tcc_listed(tcc_runtime_ext[k].services,service)||tcc_listed(tcc_runtime_ext[k].services,want)))allowed=1;
  if(!allowed)return 0;
  return asker==subject||tcc_checker_of(tcc_job_of(asker),service);
@@ -879,17 +889,21 @@ int linux_display_job_is_daemon(long pid) {
  for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid)return strncmp(daemon_specs[i].tag,"vs_",3)!=0;
  return 0;
 }
-/* whether pid is one of iOS's own sheets (run.py: the runtime's LaunchAngels jobs in LINUX_DISPLAY_SHEET_TAGS), the only programs that
- * get a place above the app (system_sheet.h) */
-int linux_display_job_is_sheet(long pid) {
+/* whether pid is a running job of this phone whose tag is in LIST (tags with commas between them; NULL = none) */
+static int daemon_pid_listed(long pid,const char *list) {
  if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
  for(int i=0;i<daemon_count;i++){ if(daemon_pids[i]!=pid)continue;
   const char *tag=daemon_specs[i].tag; size_t n=strlen(tag);
-  for(const char *q=getenv("LINUX_DISPLAY_SHEET_TAGS");q&&*q;){ const char *e=strchr(q,','); size_t k=e?(size_t)(e-q):strlen(q);
+  for(const char *q=list;q&&*q;){ const char *e=strchr(q,','); size_t k=e?(size_t)(e-q):strlen(q);
    if(k==n&&!strncmp(q,tag,n))return 1;
    q=e?e+1:NULL; } }
  return 0;
 }
+/* whether pid is one of iOS's own sheets (run.py --system-sheet: LINUX_DISPLAY_SHEET_TAGS), the only programs that get a place above the
+ * app (system_sheet.h) */
+int linux_display_job_is_sheet(long pid) { return daemon_pid_listed(pid,getenv("LINUX_DISPLAY_SHEET_TAGS")); }
+/* whether pid is a service of iOS's that may ask for such a sheet and draws nothing itself (LINUX_DISPLAY_SHEET_ASKERS: tccd, iOS 27) */
+int linux_display_job_asks_for_sheets(long pid) { return daemon_pid_listed(pid,getenv("LINUX_DISPLAY_SHEET_ASKERS")); }
 /* lab 2 C184: the host program path of the running hosted job tagged <tag> that pid is, or NULL (a read of the job table, as the
  * view-service check; a job's spec is written once, before its first spawn). */
 const char *linux_display_job_program(long pid,const char *tag) {
@@ -1007,21 +1021,26 @@ long linux_display_job_open_view_service(const char *bundle_id,int wait_ms) {
   usleep(50000);
  }
 }
+/* job options (begin): what a job's next start gets behind its own arguments, NUL-terminated strings back to back, and in its
+ * environment, K=V\n lines; it replaces what was there. -2 = over the bounds or not of that form, and what was there stays. */
+static int daemon_store_options(struct daemon_spec *sp,const char *args,size_t args_len,int argc,const char *env) {
+ size_t el=env?strlen(env):0;
+ if(argc<0||argc>DAEMON_OPT_ARGS_MAX||args_len>DAEMON_OPT_BYTES||el>DAEMON_OPT_BYTES||(argc&&(!args||!args_len||args[args_len-1])))return -2;
+ char *na=argc?malloc(args_len):NULL, *ne=el?strdup(env):NULL;
+ if((argc&&!na)||(el&&!ne)){ free(na); free(ne); return -2; }
+ if(na)memcpy(na,args,args_len);
+ pthread_mutex_lock(&daemon_opt_lock);
+ free(sp->optargs); free(sp->optenv); sp->optargs=na; sp->optargs_len=argc?args_len:0; sp->optargc=argc; sp->optenv=ne;
+ pthread_mutex_unlock(&daemon_opt_lock);
+ return 0;
+}
+/* job options (end) */
 /* lab 2 C153: set the launch options of top-level application job <tag> for its next spawn (listener.m, FrontBoard open request).
  * args: argc NUL-terminated strings back to back (args_len bytes); env: K=V\n lines. Replaces earlier options (none = cleared).
  * Returns 0, -1 (no such application job), -2 (over the bounds: the request is refused rather than run without its options). */
 int linux_display_job_set_launch_options(const char *tag,const char *args,size_t args_len,int argc,const char *env) {
  if(!tag||!daemon_tag_is_top_app(tag))return -1;
- size_t el=env?strlen(env):0;
- if(argc<0||argc>DAEMON_OPT_ARGS_MAX||args_len>DAEMON_OPT_BYTES||el>DAEMON_OPT_BYTES||(argc&&(!args||!args_len||args[args_len-1])))return -2;
- for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ struct daemon_spec *sp=&daemon_specs[i];
-   char *na=argc?malloc(args_len):NULL, *ne=el?strdup(env):NULL;
-   if((argc&&!na)||(el&&!ne)){ free(na); free(ne); return -2; }
-   if(na)memcpy(na,args,args_len);
-   pthread_mutex_lock(&daemon_opt_lock);
-   free(sp->optargs); free(sp->optenv); sp->optargs=na; sp->optargs_len=argc?args_len:0; sp->optargc=argc; sp->optenv=ne;
-   pthread_mutex_unlock(&daemon_opt_lock);
-   return 0; }
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag))return daemon_store_options(&daemon_specs[i],args,args_len,argc,env);
  return -1;
 }
 /* lab 2 C154: RunningBoard terminate (runningboard_stub.m executeTerminateRequest) of a running top-level application job:
@@ -1100,40 +1119,63 @@ pthread_mutex_t linux_display_ext_spawn_lock=PTHREAD_MUTEX_INITIALIZER;
  * at once (MEASURED iOS 26.5, a new phone: the voice daemon listed the voices while the app spoke its first sentence, "-[_NSXPCDistantObject
  * ___nsx_pingHost:]: unrecognized selector", ten times in a row, and the app stayed silent). So an extension that draws nothing gets a
  * process for each host, up to EXT_HOSTS; what comes after that shares the first. The further ones have the tag <tag>-N, and their
- * service names carry #N in this bootstrap: who asks for a name decides which one it is, the extension itself or its host. */
+ * service names carry #N in this bootstrap: who asks for a name decides which one it is, the extension itself or its host.
+ * On iOS 27 one host asks for several instances of an extension, each with a number of its own: fileproviderd wants one for each domain,
+ * and one that hears of another's domain ends with "Sent to wrong instance" (MEASURED 27.2, the photos a person picked). Such a process
+ * serves nobody once its host has ended, and does not end by itself: the next life of fileproviderd brings new numbers, and four that
+ * were left would hold every place for good. So the first of them ends when a place is needed and none is free. */
 #define EXT_HOSTS 4
 static int ext_slot_named(const char *name) { const char *h=strrchr(name,'#'); int k=h?atoi(h+1):1; return k>1?k:1; }
-/* the place of host's own process of tag: the one it has, else the first that is free or whose host has ended, else the first */
-static int ext_slot_for(const char *tag,long host) {
- size_t n=strlen(tag); int at[EXT_HOSTS+1]; for(int k=0;k<=EXT_HOSTS;k++)at[k]=-1;
+static int ext_host_ended(const struct daemon_spec *sp) { return sp->ext_host<=0||kill((pid_t)sp->ext_host,0); }
+/* the place of host's own process of tag: the one it has, else the first that is free or whose host has ended (another instance stays
+ * what it is), else the first whose host has ended whichever instance it is (ext_left), else the first */
+static int ext_slot_for(const char *tag,long host,unsigned long long instance) {
+ int at[EXT_HOSTS+1], left=0; for(int k=0;k<=EXT_HOSTS;k++)at[k]=-1;
  for(int i=0;i<daemon_count;i++) { struct daemon_spec *sp=&daemon_specs[i];
-  if(sp->ext&&!strncmp(sp->tag,tag,n)&&sp->ext_slot>0&&sp->ext_slot<=EXT_HOSTS&&(!sp->tag[n]||(sp->tag[n]=='-'&&atoi(sp->tag+n+1)==sp->ext_slot))) {
-   if(sp->ext_host==host)return sp->ext_slot;
+  if(ext_of_tag(sp,tag)&&sp->ext_slot>0&&sp->ext_slot<=EXT_HOSTS) {
+   if(sp->ext_host==host&&sp->ext_instance==instance)return sp->ext_slot;
    at[sp->ext_slot]=i; } }
- for(int k=1;k<=EXT_HOSTS;k++) { if(at[k]<0)return k; long pid=daemon_pids[at[k]], h=daemon_specs[at[k]].ext_host;
-  if(pid<=0||kill((pid_t)pid,0)||h<=0||kill((pid_t)h,0))return k; }
- return 1;
+ for(int k=1;k<=EXT_HOSTS;k++) { if(at[k]<0)return k; long pid=daemon_pids[at[k]]; int ended=ext_host_ended(&daemon_specs[at[k]]);
+  if(pid<=0||kill((pid_t)pid,0)||(ended&&daemon_specs[at[k]].ext_instance==instance))return k;
+  if(ended&&!left)left=k; }
+ return left?left:1;
 }
-/* the name asker means: with #N when it is the N-th process of an extension, or that one's host, and the name is the extension's */
+/* whether the running process of sp is one that its ended host left and that cannot serve this instance: it ends, and a new one takes its place */
+static int ext_left(const struct daemon_spec *sp,int slot,unsigned long long instance) { return slot&&ext_host_ended(sp)&&sp->ext_instance!=instance; }
+/* sp's process is host's now, and that instance of it */
+static void ext_take(struct daemon_spec *sp,int slot,long host,unsigned long long instance) { sp->ext_slot=slot; sp->ext_host=host; sp->ext_instance=instance; }
+/* a process that runs goes on for the next host when its own has ended */
+static void ext_goes_on(struct daemon_spec *sp,int slot,long host) { if(slot&&ext_host_ended(sp))ext_take(sp,slot,host,sp->ext_instance); }
+/* the name asker means: with #N when it is the N-th process of an extension, or that one's host, and the name is the extension's. A host
+ * of several has the endpoints of each from the answer to its launch, and a name alone says none of them. Of two extensions whose names
+ * both begin it (x.preview and x.preview.nonui) it is the longer one's. */
 void linux_display_job_extension_name(long asker,char *name,size_t size) {
  if(asker<=0||!name||strchr(name,'#'))return;
- for(int i=0;i<daemon_count;i++) { struct daemon_spec *sp=&daemon_specs[i]; size_t n=strlen(sp->xpcname), have=strlen(name);
-  if(!sp->ext||sp->ext_slot<2||!n||(daemon_pids[i]!=asker&&sp->ext_host!=asker))continue;
-  if(!strncmp(name,sp->xpcname,n)&&(!name[n]||name[n]=='.')&&have+3<=size) { snprintf(name+have,size-have,"#%d",sp->ext_slot); return; } }
+ int slot=0, hosted=0; size_t have=strlen(name), longest=0;
+ for(int i=0;i<daemon_count;i++) { struct daemon_spec *sp=&daemon_specs[i]; size_t n=strlen(sp->xpcname);
+  if(!sp->ext||!sp->ext_slot||!n||n<longest||(daemon_pids[i]!=asker&&sp->ext_host!=asker)||strncmp(name,sp->xpcname,n)||(name[n]&&name[n]!='.'))continue;
+  if(n>longest) { longest=n; hosted=0; slot=0; }
+  if(daemon_pids[i]==asker) { slot=sp->ext_slot; hosted=-1; }
+  else if(hosted>=0) { slot=sp->ext_slot; hosted++; } }
+ if(hosted<0)hosted=1;   /* its own process, whatever others that host has */
+ if(hosted==1&&slot>1&&have+3<=size)snprintf(name+have,size-have,"#%d",slot);
 }
 int linux_display_job_extension_slot(long pid) {
  for(int i=0;i<daemon_count;i++) if(pid>0&&daemon_specs[i].ext&&daemon_pids[i]==pid)return daemon_specs[i].ext_slot;
  return 0;
 }
 /* extension per host (end) */
-/* host: the process that asks, for an extension that gets a process of its own per host; 0 for one that keeps a single process */
-long linux_display_job_spawn_extension(const char *tag,const char *host_path,const char *names_csv,const char *xpc_name,const char *env_lines,long host,int *reused) {
+/* host: the process that asks, for an extension that gets a process of its own per host; 0 for one that keeps a single process.
+ * instance: which of that host's it is, 0 for the only one. args: argc strings back to back, the extension's own arguments (iOS 27:
+ * what it is; runningboard_stub.m) */
+long linux_display_job_spawn_extension(const char *tag,const char *host_path,const char *names_csv,const char *xpc_name,const char *env_lines,
+                                       const char *args,size_t args_len,int argc,long host,unsigned long long instance,int *reused) {
  char slot_tag[sizeof(daemon_specs[0].tag)], slot_names[2048]; int slot=0;
  if(reused)*reused=0;
  if(!tag||!*tag||!host_path||host_path[0]!='/'||!daemon_image||!daemon_prefix||daemons_stopping||strlen(tag)+4>=sizeof(daemon_specs[0].tag))return -1;
  char guest[4200]; if(snprintf(guest,sizeof(guest),"/Volumes/SystemRoot%s",host_path)>=(int)sizeof(guest)||access(guest,X_OK))return -2;
  pthread_mutex_lock(&ext_spawn_lock);
- if(host>0)slot=ext_slot_for(tag,host);
+ if(host>0)slot=ext_slot_for(tag,host,instance);
  if(slot>1) {
   snprintf(slot_tag,sizeof(slot_tag),"%s-%d",tag,slot); tag=slot_tag;
   char nb[2048], *save=NULL; size_t used=0; slot_names[0]=0; snprintf(nb,sizeof(nb),"%s",names_csv?names_csv:"");
@@ -1144,9 +1186,13 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
  }
  int idx=-1; for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&!strcmp(daemon_specs[i].tag,tag)){ idx=i; break; }
  if(idx>=0){ long cur=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE);
-   if(cur>0&&cur<DAEMON_DEMAND_PLACEHOLDER&&!kill((pid_t)cur,0)){
-    struct daemon_spec *sp=&daemon_specs[idx]; if(slot&&(sp->ext_host<=0||kill((pid_t)sp->ext_host,0))){ sp->ext_slot=slot; sp->ext_host=host; }   /* its host has ended: it goes on for this one */
-    pthread_mutex_unlock(&ext_spawn_lock); if(reused)*reused=1; return cur; } }
+   struct daemon_spec *sp=&daemon_specs[idx]; int runs=cur>0&&cur<DAEMON_DEMAND_PLACEHOLDER&&!kill((pid_t)cur,0);
+   if(runs&&ext_left(sp,slot,instance)){
+    fprintf(stderr,"linux-display extension-left tag=%s pid=%ld host=%ld ended\n",tag,cur,sp->ext_host);
+    kill((pid_t)cur,SIGKILL); runs=0;
+    for(int waited=0;waited<2000&&__atomic_load_n(&sp->live,__ATOMIC_ACQUIRE);waited+=5){ struct timespec ts={0,5*1000000L}; nanosleep(&ts,NULL); }   /* daemon_reaper */
+   }
+   if(runs){ ext_goes_on(sp,slot,host); pthread_mutex_unlock(&ext_spawn_lock); if(reused)*reused=1; return cur; } }
  if(idx<0){
   if(daemon_count>=MAX_DAEMONS){ pthread_mutex_unlock(&ext_spawn_lock); fprintf(stderr,"linux-display extension-spawn tag=%s refused=full\n",tag); return -3; }
   idx=daemon_count; struct daemon_spec *sp=&daemon_specs[idx]; memset(sp,0,sizeof(*sp));
@@ -1160,7 +1206,7 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
   daemon_pids[idx]=0; __atomic_store_n(&daemon_count,daemon_count+1,__ATOMIC_RELEASE);
  }
  struct daemon_spec *sp=&daemon_specs[idx];
- sp->ext_slot=slot; sp->ext_host=host;
+ ext_take(sp,slot,host,instance);
  long old=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE);
  if(old>0&&old<DAEMON_DEMAND_PLACEHOLDER){ linux_display_job_reclaim(old,0,0); __atomic_store_n(&daemon_pids[idx],0,__ATOMIC_RELEASE); } else old=sp->prev_pid;   /* reaped already: its names were reclaimed */
  /* each start writes its own output (the reaper of the previous one may still be running) */
@@ -1169,6 +1215,7 @@ long linux_display_job_spawn_extension(const char *tag,const char *host_path,con
     daemon_text(&daemon_status_paths[idx],"%s/frames/%s.%d-status.txt",daemon_prefix,tag,sp->relaunches)){
    pthread_mutex_unlock(&ext_spawn_lock); return -4; }
  snprintf(sp->extenv,sizeof(sp->extenv),"%s",env_lines?env_lines:"");
+ if(daemon_store_options(sp,args,args_len,argc,NULL)){ daemon_store_options(sp,NULL,0,0,NULL); fprintf(stderr,"linux-display extension-arguments tag=%s refused=%d bytes=%zu\n",tag,argc,args_len); }
  if(names_csv&&*names_csv)fprintf(stderr,"linux-display extension-names tag=%s names=%s count=%d\n",tag,names_csv,reserve_names(names_csv,0));
  sp->state=0;
  long pid=daemon_spawn(idx);

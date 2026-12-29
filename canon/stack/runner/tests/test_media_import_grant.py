@@ -53,8 +53,9 @@ def run_c(program):
 
 ALLOWS = r'''
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-struct daemon_spec { char prog[4096]; char tag[128]; int ext; int top_app; int live; };
+struct daemon_spec { char prog[4096]; char tag[128]; int ext; int ext_slot; int top_app; int live; };
 static struct daemon_spec daemon_specs[12];
 static long daemon_pids[12];
 static int daemon_count;
@@ -129,6 +130,13 @@ int main(void) {
  daemon_specs[10].ext=0; job(10, "vs_x_photospicker", 50, 1, from[0]); printf("picker no extension %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
  job(10, "vs_x_photosfileprovider", 50, 1, "//var/lib/frostline/dn-1/p/runtime-resources/System/Library/ExtensionKit/Extensions/PhotosFileProvider.appex/PhotosFileProvider"); daemon_specs[10].ext=1;
  printf("provider %%d%%d\n", cv_job_tcc_allows(43, 50, "kTCCServicePhotos"), cv_job_tcc_allows(50, 50, "kTCCServiceAddressBook"));
+#define PROVIDER "//var/lib/frostline/dn-1/p/runtime-resources/System/Library/ExtensionKit/Extensions/PhotosFileProvider.appex/PhotosFileProvider"
+ /* its further processes, one for each domain and each life of fileproviderd: by the place the launcher gave, not by a tag that looks like one */
+ for(int k=2;k<=4;k++){ char tag[64]; snprintf(tag, sizeof tag, "vs_x_photosfileprovider-%%d", k); job(10, tag, 50, 1, PROVIDER); daemon_specs[10].ext=1; daemon_specs[10].ext_slot=k;
+  printf("provider at place %%d %%d%%d%%d\n", k, cv_job_tcc_allows(43, 50, "kTCCServicePhotos"), cv_job_tcc_allows(50, 50, "kTCCServicePhotos"), cv_job_tcc_allows(50, 50, "kTCCServiceAddressBook")); }
+ daemon_specs[10].ext_slot=3; printf("provider with another place's tag %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
+ daemon_specs[10].ext_slot=0; printf("provider with a tag alone %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
+ job(10, "vs_x_photosfileproviders", 50, 1, PROVIDER); daemon_specs[10].ext=1; printf("provider by a longer tag %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
  job(10, "vs_x_photosfileprovider", 50, 1, from[0]); daemon_specs[10].ext=1; printf("provider of another program %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
  job(10, "vs_x_other", 50, 1, from[0]); daemon_specs[10].ext=1; printf("other extension %%d\n", cv_job_tcc_allows(50, 50, "kTCCServicePhotos"));
  return 0;
@@ -159,7 +167,8 @@ class MediaImportGrantTest(unittest.TestCase):
             'helper about contactsd': '0', 'helper back photos': '1', 'assetsd back for helper': '1',
             # the system's photo picker, by its place in the resource view: never an app's extension of the same name
             'picker 0': '1110', 'picker 1': '1110', 'picker 2': '0000', 'picker 3': '0000', 'picker 4': '0000', 'picker 5': '0000',
-            'provider': '10', 'provider of another program': '0', 'picker no extension': '0', 'other extension': '0'})
+            'provider': '10', 'provider at place 2': '110', 'provider at place 3': '110', 'provider at place 4': '110',
+            "provider with another place's tag": '0', 'provider with a tag alone': '0', 'provider by a longer tag': '0', 'provider of another program': '0', 'picker no extension': '0', 'other extension': '0'})
 
 
 if __name__ == '__main__':

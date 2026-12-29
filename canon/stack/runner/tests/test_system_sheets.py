@@ -1,9 +1,12 @@
-"""iOS's own sheets above the app (launch.py SYSTEM_SHEETS, run.py --system-sheet, runtime/arm-display/system_sheet.h): Face ID's.
+"""iOS's own sheets above the app (launch.py SYSTEM_SHEETS, run.py --system-sheet, runtime/arm-display/system_sheet.h): Face ID's, and on iOS 27
+the second page of the question for the contacts.
 
 The job comes from the runtime's own LaunchAngels plist and starts with the first question; only such a job gets a place above the app, and only
-when its program has Apple's entitlement for that. Host-only; nothing is launched.
+when its program has Apple's entitlement for that. The contacts' page is an app of iOS's without a plist, and tccd asks for it. Host-only; nothing is
+launched. On a phone only: that the page is there and its answer reaches the app.
 Run: python3 -m unittest canon/stack/runner/tests/test_system_sheets.py"""
 import ast
+import importlib.util
 import json
 import os
 import plistlib
@@ -19,6 +22,7 @@ sys.path.insert(0, str(HERE))
 from test_apps_first_teardown import LAUNCHER, function, run_c   # noqa: E402
 
 FACE = 'com.apple.LocalAuthenticationUIService'
+PAGE = '/Applications/LimitedAccessPromptView.app'
 SHEET = RUNTIME / 'arm-display/system_sheet.h'
 
 
@@ -63,6 +67,26 @@ class TheJob(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.job(self.view, '../' + FACE)
 
+    def test_a_sheet_that_is_an_app_of_ios(self):
+        """It is found by the question's bundle id (launcher.c looks for UIKitApplication:<bundle id>); the plist's sheet keeps its label."""
+        self.assertEqual(self.job(self.view, FACE)['label'], FACE)
+        self.assertIsNone(self.job(self.view, PAGE))
+        app = self.view / PAGE.lstrip('/')
+        app.mkdir(parents=True)
+        info = {'CFBundleIdentifier': 'com.example.Page', 'CFBundleExecutable': 'Page_View'}
+        (app / 'Info.plist').write_bytes(plistlib.dumps(info))
+        self.assertIsNone(self.job(self.view, PAGE))
+        (app / 'Page_View').write_bytes(b'')
+        self.assertEqual(self.job(self.view, PAGE), {'spec': PAGE + '/Page_View', 'program': PAGE + '/Page_View', 'services': ['com.example.Page'],
+                                                     'label': 'UIKitApplication:com.example.Page', 'tag': 'vs_page_view'})
+        for bad in (dict(info, CFBundleIdentifier='a b'), dict(info, CFBundleIdentifier=''), dict(info, CFBundleExecutable='../x'), {}):
+            with self.subTest(bad), self.assertRaises(RuntimeError):
+                (app / 'Info.plist').write_bytes(plistlib.dumps(bad))
+                self.job(self.view, PAGE)
+        for bad in ('/Applications/../x.app', '/usr/x.app', '/Applications/a/b.app'):
+            with self.subTest(bad), self.assertRaises(RuntimeError):
+                self.job(self.view, bad)
+
 
 class TheLaunch(unittest.TestCase):
     def test_every_phone_has_face_ids(self):
@@ -71,6 +95,22 @@ class TheLaunch(unittest.TestCase):
             argv = plan['argv']
             with self.subTest(name):
                 self.assertEqual([argv[i + 1] for i, word in enumerate(argv) if word == '--system-sheet'], [FACE])
+
+    def test_the_contacts_page_from_ios_27_on(self):
+        spec = importlib.util.spec_from_file_location('launch_for_sheets', HERE.parent / 'launch.py')
+        launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launch)
+        for runtime, want in ((None, (FACE,)), ('ios-26.5-23F77-arm64', (FACE,)), ('ios-27.2-24B8117-arm64', (FACE, PAGE))):
+            with self.subTest(runtime):
+                self.assertEqual(launch.system_sheets(runtime), want)
+        self.assertIn("for label in system_sheets(runtime) for x in ('--system-sheet', label)", (HERE.parent / 'launch.py').read_text())
+
+    def test_tccd_may_ask_on_a_phone_with_the_page_and_on_no_other(self):
+        asker = from_run_py('system_sheet_asker')['system_sheet_asker']
+        tccd = {'com.apple.tccd': {'tag': 'tccd'}}
+        self.assertEqual([asker(*x) for x in (({FACE: {}, PAGE: {}}, tccd), ({FACE: {}}, tccd), ({PAGE: {}}, {}), ({}, tccd))], ['tccd', '', '', ''])
+        text = (RUNTIME / 'app-runner/run.py').read_text()
+        self.assertIn("            if asker:\n                env['LINUX_DISPLAY_SHEET_ASKERS'] = asker\n", text)
 
 
 class WhoGetsAPlace(unittest.TestCase):
@@ -95,8 +135,38 @@ int main(void) {
 
     def test_only_a_running_job_of_the_list(self):
         """200 is the sheet's program; the app (900), a UI test's app, another view service and a job that does not run are not."""
-        out = run_c(self.PROGRAM % function(LAUNCHER, 'int linux_display_job_is_sheet(long pid) {'))
-        self.assertEqual(out.split(), ['0', '1', '0', '0', '0', '0', '0', '0'])
+        source = self.listed('int linux_display_job_is_sheet(long pid) ')
+        self.assertEqual(run_c(self.PROGRAM % source).split(), ['0', '1', '0', '0', '0', '0', '0', '0'])
+
+    def listed(self, line):
+        return function(LAUNCHER, 'static int daemon_pid_listed(') + '\n' + next(x for x in LAUNCHER.splitlines() if x.startswith(line))
+
+    def test_who_may_ask_for_one_gets_no_place_of_its_own(self):
+        """100 is a daemon of LINUX_DISPLAY_SHEET_ASKERS: it may ask, as the sheets themselves, and is no sheet; nobody asks where the list is not set."""
+        source = self.listed('int linux_display_job_asks_for_sheets(long pid) ').replace('linux_display_job_asks_for_sheets', 'linux_display_job_is_sheet')
+        self.assertEqual(run_c(self.PROGRAM % source).split(), ['0'] * 8)
+        self.assertEqual(run_c(self.PROGRAM.replace('LINUX_DISPLAY_SHEET_TAGS","vs_other,vs_face,vs_idle', 'LINUX_DISPLAY_SHEET_ASKERS","securityd') % source).split(),
+                         ['0', '0', '1', '0', '0', '0', '0', '0'])
+
+    def test_what_each_of_them_is_let_in_for(self):
+        """The first lines of cv_system_sheet_accept as they are: a scene's workspace is a sheet's alone. 2 = a sheet, 3 = an asker, 4 = neither."""
+        accept = SHEET.read_text()
+        accept = accept[accept.index('int cv_system_sheet_accept('):]
+        body = accept[accept.index('{') + 1:accept.index('    if (!sh_start())')].replace('linux_display_job_asks_for_sheets && ', '').replace('!linux_display_job_is_sheet || ', '')
+        out = run_c(r"""
+#include <errno.h>
+#include <stdio.h>
+#define BOOL int
+static int linux_display_job_is_sheet(long p) { return p == 2; }
+static int linux_display_job_asks_for_sheets(long p) { return p == 3; }
+static int accept_(long pid, int workspace) {%s return 0; }
+int main(void) { for (int w = 0; w < 2; w++) for (long p = 2; p < 5; p++) printf("%%d ", accept_(p, w) == ENOTSUP); return 0; }
+""" % body)
+        self.assertEqual(out.split(), ['0', '0', '1', '0', '1', '1'])
+        opens = (RUNTIME / 'arm-uis-initialization/listener.m').read_text()
+        opens = opens[opens.index('- (int)startOpenApplicationListener {'):opens.index('- (int)configureOpenConnection:(id)connection viewServicesOnly:(BOOL)viewServicesOnly {')]
+        self.assertIn('if(askers&&*askers&&cv_system_sheet_accept)refused=[refused arrayByAddingObject:alerts];', opens)
+        self.assertRegex(opens, r'(?s)isEqualToString:alerts\]\).{0,500}!cv_system_sheet_accept\([^\n]*,0\)\)\{ \[connection activate\]; return; \}\n            \}\n            \[connection invalidate\];')
 
     def test_the_list_is_the_runners_and_the_listener_asks_it(self):
         self.assertIn("env['LINUX_DISPLAY_SHEET_TAGS'] = ','.join(x for x in [env.get('LINUX_DISPLAY_SHEET_TAGS'), sheet['tag']] if x)",
@@ -114,7 +184,7 @@ int main(void) {
             self.assertRegex(text, r'- \(id\)%s[^{]*\{\s*@synchronized\(self\) \{\s*id asker = \[self asker\]' % request)
         self.assertRegex(text, r"BOOL ok = \[token respondsToSelector:has\] && [^\n]*\(token, has, SH_ENTITLEMENT\);\n[^\n]*\n    return ok \? c : nil;")
         accept = text[text.index('int cv_system_sheet_accept('):]
-        self.assertRegex(accept[:accept.index('\n}')], r'if \([^\n]*!linux_display_job_is_sheet\(pid\)[^\n]*\) return ENOTSUP;')
+        self.assertRegex(accept[:accept.index('\n}')], r'if \(!asks && \([^\n]*!linux_display_job_is_sheet\(pid\)\)\) return ENOTSUP;')
 
 
 class TheRecord(unittest.TestCase):

@@ -556,7 +556,16 @@ int main(int argc, char **argv) {
 				SEL modern = NSSelectorFromString(@"registerContainerizedApplicationWithInfoDictionaries:operationUUID:requestContext:saveObserver:registrationError:");
 				if (!ok && [ws respondsToSelector:modern]) {
 					NSDate *tm = [NSDate date]; NSError *me = nil;
-					id promise = ((id (*)(id, SEL, id, id, id, id, NSError **))objc_msgSend)(ws, modern, @[d], [NSUUID UUID], nil, nil, &me);
+					// iOS 27 reads no "_LSBundlePlugins" of the app's dictionary: LSInstallInfo keeps a record per bundle, by the
+					// ApplicationType of each dictionary in the array, and takes the app's extensions from the records that are of an
+					// extension. MEASURED on 24B8117: with the app's dictionary alone the app has 0 extensions and none of them starts.
+					NSMutableArray *installs = [NSMutableArray arrayWithObject:d];
+					for (NSString *xid in plugins) {
+						NSMutableDictionary *x = [plugins[xid] mutableCopy];
+						x[@"ApplicationType"] = @"PluginKitPlugin";
+						[installs addObject:x];
+					}
+					id promise = ((id (*)(id, SEL, id, id, id, id, NSError **))objc_msgSend)(ws, modern, installs, [NSUUID UUID], nil, nil, &me);
 					ok = promise != nil;
 					fprintf(stderr, "frostline-lsregister registerContainerizedApplicationWithInfoDictionaries bundle=%s ok=%d ms=%.0f at=%.0f%s%s\n", bid.UTF8String, ok,
 					        -[tm timeIntervalSinceNow] * 1000, -[h0 timeIntervalSinceNow] * 1000, me ? " " : "", me ? [[me description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String : "");

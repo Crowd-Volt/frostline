@@ -7,7 +7,8 @@
 // other effect; if the directory is missing the open fails and nothing happens.
 // The same dylib carries the preferences flush of cfprefsd (cfprefs_flush.h), the end of a service that has nothing to do (job_idle_end.h), the
 // answer to a service that wants to know when the machine sleeps (system_power.h), the place where one that has no business on the internet asks for
-// a server's name (names_of_nobody.h) and the length of Swift's pauses in one (service_pauses.h).
+// a server's name (names_of_nobody.h), the length of Swift's pauses in one (service_pauses.h) and the first share sheet's wait for the apps' extensions
+// (first_extensions.h).
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -25,6 +26,7 @@
 #include "system_power.h"
 #include "names_of_nobody.h"
 #include "service_pauses.h"
+#include "first_extensions.h"
 
 static volatile int frostline_uikit_marked;
 static volatile int frostline_main_queue_ran;
@@ -85,5 +87,6 @@ __attribute__((constructor)) static void frostline_uikit_mark_init(void) {
     frostline_power_init();
     frostline_names_init();
     frostline_service_pauses_init();
+    frostline_first_extensions_init();
     frostline_job_idle_end_init();
 }

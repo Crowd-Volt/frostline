@@ -17,8 +17,8 @@ spec.loader.exec_module(launch)
 
 def rule():
     """the two lines that decide, as a function of (xct, tokens, flags) -> jobs added"""
-    m = re.search(r"^    ui_sysd = (.+)\n    if (.+):\n        for j in SYSTEM_DEMAND_JOBS:", SRC, re.M)
-    assert m, 'launch.py has no ui_sysd rule before the SYSTEM_DEMAND_JOBS loop'
+    m = re.search(r"^    ui_sysd = (.+)\n    if (.+):\n        for j in system_demand_jobs\(tokens, runtime\):", SRC, re.M)
+    assert m, 'launch.py has no ui_sysd rule before the loop over the system demand jobs'
 
     def decide(xct, tokens, base_layer=True):
         class A:
@@ -48,6 +48,15 @@ class UITestSystemJobs(unittest.TestCase):
         for name, xct, tokens, want in self.TABLE:
             with self.subTest(name):
                 self.assertEqual(bool(decide(xct, tokens)), want)
+
+    def test_an_app_of_ios_27_asks_usernotificationsd(self):
+        """MEASURED on iOS 27.2 without that job: requestAuthorization answered no with NSCocoaErrorDomain 4099, and nobody was asked."""
+        daemon = 'com.apple.usernotificationsd'
+        for runtime, there in ((None, False), ('ios-26.5-23F77-arm64', False), ('ios-27.2-24B8117-arm64', True), ('ios-28.0-25A123-arm64', True)):
+            with self.subTest(runtime):
+                jobs = launch.system_demand_jobs(set(), runtime)
+                self.assertEqual(jobs, launch.SYSTEM_DEMAND_JOBS + ((daemon,) if there else ()))
+        self.assertEqual(set(launch.SYSTEM_DEMAND_JOBS) - set(launch.system_demand_jobs({'noliveact'}, None)), {'com.apple.liveactivitiesd', 'com.apple.chronod'})
 
     def test_needs_the_runtime_base_layer(self):
         self.assertFalse(rule()({'mode': 'ui', 'ui_target': {'path': '/apps/T.app'}}, set(), base_layer=False))

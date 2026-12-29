@@ -24,6 +24,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include "fl_image_name.h"
+#include "shared_slots.h"
 #include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
@@ -81,12 +82,13 @@ static int patch_image(const struct mach_header_64 *mh, void *targets[4]) {
 }
 static void *g_targets[4];
 static void rbg_add_image(const struct mach_header *mh, intptr_t slide) {
-    (void)slide;
     const char *name = fl_image_install_name(mh);
+    int stubs = 0;
     size_t l = name ? strlen(name) : 0;
     if (l < 12 || strcmp(name + l - 12, "/SwiftUICore")) return;
     int n = patch_image((const struct mach_header_64 *)mh, g_targets);
-    fprintf(stderr, "frostline-rbguard on min_scale=%g slots=%d\n", g_min, n);
+    for (int f = 0; !n && f < 4; f++) stubs += fl_stubs_rebind(mh, slide, g_targets[f], (void *)tramps[f]);   /* iOS 27: no table of its own */
+    fprintf(stderr, "frostline-rbguard on min_scale=%g slots=%d\n", g_min, n + stubs);
 }
 __attribute__((constructor)) static void rbg_init(void) {
     const char *e = getenv("FROSTLINE_RB_MIN_SCALE"); if (e) g_min = atof(e); if (g_min <= 0) return;

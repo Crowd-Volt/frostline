@@ -133,11 +133,16 @@ class JobAccountName(unittest.TestCase):
         self.assertEqual(
             re.findall(r'"(\w+)"', names[1]),
             ["getuid", "geteuid", "getgid", "getegid", "statfs", "fstatfs"]
-            + ["getfsstat", "getpwuid_r", "open"],
+            + ["getfsstat", "fsgetpath", "getpwuid_r", "open"],
         )
-        self.assertIn("for (int k = fl_name ? 7 : 0; k < nk; k++)", SOURCE)
+        self.assertIn("enum { FL_NAMED = 8, FL_N = 10 };", SOURCE)
         self.assertIn(
-            'int nk = fl_name ? FL_N : va && !strcmp(va, "0") ? 4 : 7;', SOURCE
+            "for (int k = fl_name ? FL_NAMED : 0; k < nk; k++)",
+            SOURCE,
+        )
+        self.assertIn(
+            'int nk = fl_name ? FL_N : va && !strcmp(va, "0") ? 4 : FL_NAMED;',
+            SOURCE,
         )
 
     def test_the_name_is_only_given_while_the_runtimes_own_apps_ran(self) -> None:

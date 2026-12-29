@@ -24,6 +24,7 @@ struct mach_header { const char *name; }; struct mach_header_64 { const char *na
 extern const struct mach_header images[2];
 static uint32_t _dyld_image_count(void) { return 2; }
 static const struct mach_header *_dyld_get_image_header(uint32_t i) { return &images[i]; }
+static long _dyld_get_image_vmaddr_slide(uint32_t i) { return 0x1000 * (long)(i + 1); }
 """,
     "mach-o/getsect.h": """
 #include <mach-o/loader.h>
@@ -49,6 +50,12 @@ static void other(void) {}
 static void *dlsym(void *h, const char *name) { (void)h; return strcmp(name, "issetugid") ? 0 : (void *)asked; }
 #include <mach-o/loader.h>
 static const char *fl_image_install_name(const struct mach_header *mh) { return mh->name; }
+#define FL_SHARED_SLOTS_H   /* its own test: test_shared_slots.py. Here a library whose table is shared, as all are on iOS 27 */
+static int shared;
+static int fl_stubs_rebind(const struct mach_header *mh, intptr_t slide, const void *from, const void *to) {
+    if (!shared) return 0;
+    printf("the way of %s at %lx: %d to %d\n", mh->name, (long)slide, ((int (*)(void))(uintptr_t)from)(), ((int (*)(void))(uintptr_t)to)()); return 1;
+}
 #include "names_of_nobody.h"
 const struct mach_header images[2] = {{"/usr/lib/libobjc.A.dylib"}, {"/usr/lib/system/libsystem_dnssd.dylib"}};
 const void **calls[2];
@@ -68,6 +75,7 @@ int main(void) {
     setenv("DNSSD_UDS_PATH", "/var/run/another", 1); frostline_names_init(); say("another place");
     setenv("DNSSD_UDS_PATH", FROSTLINE_NAMES_OF_NOBODY, 1); frostline_names_init(); say("the place of nobody");
     frostline_names_init();
+    shared = 1; frostline_names_init();
     return 0;
 }
 """
@@ -81,9 +89,14 @@ class NamesOfNobody(unittest.TestCase):
             for name, text in {**STANDINS, "run.c": PROGRAM}.items():
                 (top / name).parent.mkdir(exist_ok=True)
                 (top / name).write_text(text)
-            shutil.copy(HEADER, top)
+            (top / "part").mkdir()
+            (top / "linux-ui-observer").mkdir()
+            shutil.copy(HEADER, top / "part")
+            shutil.copy(
+                RUNTIME / "linux-ui-observer/shared_slots.h", top / "linux-ui-observer"
+            )
             subprocess.run(
-                [str(CC), "-Wall", "-Wextra", "-Werror", "-I", folder]
+                [str(CC), "-Wall", "-Wextra", "-Werror", "-I", folder, "-I", f"{folder}/part"]
                 + ["-o", str(top / "run"), str(top / "run.c")],
                 check=True,
             )
@@ -97,6 +110,7 @@ class NamesOfNobody(unittest.TestCase):
                 "another place: 0 0",
                 "the place of nobody: 0 1",
                 "frostline-names-of-nobody: this runtime's name client is not the one it knows; the service may find a server's name",
+                "the way of /usr/lib/system/libsystem_dnssd.dylib at 2000: 0 to 1",
             ],
         )
 

@@ -503,6 +503,31 @@ static void rb_vs_lookup_answer(pid_t pid, const char *why) {
         RB_LOG("view-service-lookup-answered pid=%d found=%d why=%s\n", want, match, why);
     }
 }
+/* The answer to FrontBoard's request for the process of a view service, which DisplayHost may be starting this moment: it is looked for
+ * every 100 ms, TRIES times, and then the answer is that there is none. This queue answers every other request of every process too, so it
+ * is not held meanwhile. It was: an app on iOS 27.2 with its keyboard up asks for a process that no phone here has (com.apple.InputUI), and again
+ * as soon as it is told so (MEASURED 24B8117: 4 times in 14 s, on 26.5 never), and each request of its own stood behind 4 s of looking (the same for
+ * a document picker's four, 16 s, before C95). iOS 26.5 goes this way too: each of its view services is waited for here, as long as before, and
+ * the queue answers the others meanwhile. A launch of an extension that rb_ext_launch declined is looked up once, as since C95. The answer itself still takes its 4 s: it is what keeps such an app from asking all the time. */
+static void rb_vs_launch_answer(xpc_connection_t peer, xpc_object_t event, id ctx, NSString *bid, pid_t pid, int tries) {
+    id found = nil;
+    for (NSNumber *q in rb_app_bundles) if ([rb_app_bundles[q] isEqualToString:bid]) { found = rb_handles[q]; break; }
+    if (!found && tries > 0) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), rb_queue, ^{ @autoreleasepool { rb_vs_launch_answer(peer, event, ctx, bid, pid, tries - 1); } });
+        return;
+    }
+    /* lab 2 C65: runningboardd's reply keys (the client builds RBSLaunchResponse from them): the process handle and the
+     * launch assertion's identifier (the host's FrontBoard keeps that assertion for the launched process) */
+    id aid = found ? rb_invoke(objc_getClass("RBSAssertionIdentifier"), "identifierWithClientPid:", @[@(pid)]) : nil;
+    if (found && aid) {
+        NSMutableDictionary *extra = [NSMutableDictionary dictionaryWithObject:aid forKey:@"assertion-identifier"];
+        NSDictionary *mep = rb_vs_managed_endpoints(ctx, bid);   /* lab 2 C67 */
+        if (mep) extra[@"managed-endpoint-by-launch-identifier"] = mep;
+        [NSThread currentThread].threadDictionary[@"FrostlineRBReplyExtra"] = extra;
+    }
+    RB_LOG("view-service-launch-answered pid=%d bundle=%s process=%d\n", pid, bid.UTF8String ?: "none", found && aid);
+    rb_reply(peer, event, found && aid ? found : nil, found && aid ? nil : rb_error(@"launch: no such view service process"));
+}
 /* lab 2 C95: RunningBoard extension launch. pkd / ExtensionKit hosts ask runningboardd to launch an extension
  * (RBSLaunchRequest whose identity is an xpcservice: the document picker's DocumentManagerUICore.Service, PHPicker, QuickLook,
  * an app's share or action extension). runningboardd resolves the extension bundle, starts its executable as a launchd job in
@@ -515,7 +540,7 @@ static void rb_vs_lookup_answer(pid_t pid, const char *why) {
  * presented without its browser after 4.5-5.7 s). LINUX_DISPLAY_EXTENSION_LAUNCH=1|all (run.py FROSTLINE_EXTENSION_LAUNCH,
  * default 1 since lab 2 C97: the extension now runs UIKit and draws, xpc_service_role.m). */
 #define RB_EXT_WAIT_S 12
-extern long linux_display_job_spawn_extension(const char *, const char *, const char *, const char *, const char *, long, int *) __attribute__((weak));
+extern long linux_display_job_spawn_extension(const char *, const char *, const char *, const char *, const char *, const char *, size_t, int, long, unsigned long long, int *) __attribute__((weak));
 extern int linux_display_job_extension_slot(long) __attribute__((weak));
 extern void linux_display_job_set_keyboard(long) __attribute__((weak));
 static NSMutableArray *rb_ext_pending;   /* {peer, event, pid, endpoints (launch id -> name), bid, requester} */
@@ -691,7 +716,7 @@ static void rb_ext_prewarm(pid_t host) {
                     NSString *exeGuest = extension[2];
                     NSString *names = [@[bid, [bid stringByAppendingString:@".viewservice"]] componentsJoinedByString:@","];
                     int reused = 0;
-                    long jp = linux_display_job_spawn_extension(rb_ext_tag(exeGuest).UTF8String, [exeGuest substringFromIndex:19].UTF8String, names.UTF8String, bid.UTF8String, "", 0, &reused);
+                    long jp = linux_display_job_spawn_extension(rb_ext_tag(exeGuest).UTF8String, [exeGuest substringFromIndex:19].UTF8String, names.UTF8String, bid.UTF8String, "", NULL, 0, 0, 0, 0, &reused);
                     RB_LOG("extension-prewarm-spawn bundle=%s host=%d pid=%ld reused=%d\n", bid.UTF8String, host, jp, reused);
                     if (jp <= 0 || reused) continue;
                     if (!rb_ext_prewarmed) rb_ext_prewarmed = [NSMutableSet set];
@@ -730,12 +755,72 @@ static int rb_ext_point_draws_nothing(const char *point) {
 static int rb_ext_point_starts(const char *point) {
     return rb_ext_point_draws_nothing(point) || !strcmp(point, "com.apple.mobileslideshow.photo-picker");
 }
+/* Up to iOS 26 the host of an ExtensionKit extension names the endpoints that it wants with its launch. From iOS 27 on it names none, nor the program,
+ * and looks for two in the answer: the extension's own service and <service>.xpc-session (READ, 24B8117 ExtensionFoundation, AppExtensionProcess.launch).
+ * With one of them missing it says "Failed to get XPC endpoint for ..." (MEASURED: no small picture of an image or a text, a picked photo never came). */
+static int rb_ext_wants_own_endpoints(long ios, int has_program, unsigned long named) { return ios >= 27 && !has_program && !named; }
 /* point rule (end) */
 static BOOL rb_ext_point_is(NSString *bundle, int (*rule)(const char *)) {
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
     id ns = info[@"NSExtension"], ex = info[@"EXAppExtensionAttributes"];
     id point = [ns isKindOfClass:[NSDictionary class]] ? ns[@"NSExtensionPointIdentifier"] : [ex isKindOfClass:[NSDictionary class]] ? ex[@"EXExtensionPointIdentifier"] : nil;
     return [point isKindOfClass:[NSString class]] && rule([point UTF8String]);
+}
+/* iOS 27: an extension of ExtensionKit is told what it is on its command line (ExtensionFoundation, EXExtensionMain: LaunchArguments,
+ * BSServiceDomains). One that is not told takes itself for one of PlugInKit's and understands no message of its host ("no exported object
+ * to receive message"; MEASURED 27.2, small pictures and a picked photo). What to say is ExtensionFoundation's own: runningboardd asks the
+ * identity for the job's description and starts that (READ), and so does this. The description looks up the host's handle; that lookup is a
+ * request to com.apple.runningboard, which is this queue, so on this queue it is answered from here. */
+static id rb_ext_own_identity(id ident) { return rb_responds(ident, "extensionIdentity") ? rb_send0(ident, "extensionIdentity") : nil; }
+/* which of its host's instances an extension on iOS 27 is; 0 = the host names none. On iOS 26 one process serves a host, as before */
+static unsigned long long rb_ext_instance(id ident) {
+    NSUUID *uuid = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 && rb_ext_own_identity(ident) && rb_responds(ident, "uuid") ? rb_send0(ident, "uuid") : nil;
+    if (![uuid isKindOfClass:[NSUUID class]]) return 0;
+    unsigned long long two[2] = {0}; [uuid getUUIDBytes:(unsigned char *)two];
+    return two[0] ^ two[1];
+}
+/* That identity travels inside the process identity as data, and stays nil where ExtensionFoundation is not loaded (RBSExtensionProcessIdentity
+ * looks its class up by name). It is loaded with the first launch that brings one, and the request is read once more. */
+static id rb_launch_request(id message) {
+    Class cls = objc_getClass("RBSLaunchRequest");
+    id req = rb_arg(message, cls, 0), ctx = rb_responds(req, "context") ? rb_send0(req, "context") : nil;
+    id ident = rb_responds(ctx, "identity") ? rb_send0(ctx, "identity") : nil;
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 || !rb_responds(ident, "extensionIdentity") || rb_ext_own_identity(ident)) return req;
+    return dlopen("/System/Library/Frameworks/ExtensionFoundation.framework/ExtensionFoundation", RTLD_NOW) ? rb_arg(message, cls, 0) ?: req : req;
+}
+static NSData *rb_ext_arguments(id ident, pid_t host, int *argc) {
+    *argc = 0;
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 || host <= 0) return nil;
+    id mine = rb_ext_own_identity(ident);
+    if (!rb_responds(mine, "launchdJobDescriptorFor:error:") || !rb_handle_for(host, nil)) return nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method m = class_getClassMethod(objc_getClass("RBSProcessHandle"), sel_registerName("handleForIdentifier:error:"));
+        if (!m) return;
+        SEL sel = method_getName(m);
+        id (*was)(id, SEL, id, NSError **) = (id (*)(id, SEL, id, NSError **))method_getImplementation(m);
+        dispatch_queue_set_specific(rb_queue, &rb_queue, &rb_queue, NULL);
+        method_setImplementation(m, imp_implementationWithBlock(^id(id cls, id who, NSError **error) {
+            if (!dispatch_get_specific(&rb_queue)) return was(cls, sel, who, error);
+            id found = rb_responds(who, "rbs_pid") ? rb_handle_for(((pid_t (*)(id, SEL))objc_msgSend)(who, sel_registerName("rbs_pid")), nil) : nil;
+            if (!found && error) *error = rb_error(@"no such process");
+            return found;
+        }));
+    });
+    NSError *error = nil;
+    id job = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(mine, sel_registerName("launchdJobDescriptorFor:error:"), ident, &error);
+    id properties = rb_responds(job, "jobProperties") ? rb_send0(job, "jobProperties") : nil;
+    NSArray *all = rb_responds(properties, "programArguments") ? rb_send0(properties, "programArguments") : nil;
+    NSMutableData *own = [NSMutableData data];
+    NSMutableArray *named = [NSMutableArray array];
+    for (NSString *a in all) {
+        if (!*argc && ![a hasPrefix:@"-"]) continue;   /* the program itself */
+        const char *z = a.UTF8String; if (!z) continue;
+        [own appendBytes:z length:strlen(z) + 1]; (*argc)++;
+        if ([a hasPrefix:@"-"]) [named addObject:a];
+    }
+    RB_LOG("extension-arguments n=%d bytes=%lu names=%s error=%s\n", *argc, (unsigned long)own.length, [[named componentsJoinedByString:@","] UTF8String], error ? error.description.UTF8String : "-");
+    return own;
 }
 /* returns YES when the request is an extension launch it took (answered now or held) */
 static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid_t requester) {
@@ -771,6 +856,10 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
     /* the host's own FrontBoard launching the extension's view-service session asks only for com.apple.frontboard.workspace-service
      * (MEASURED t40 e12, after pkd's launch): answered with the running job and that endpoint */
     NSMutableSet *ekIds = [ids mutableCopy]; [ekIds removeObject:@"com.apple.frontboard.workspace-service"];
+    /* iOS 27: the same second launch names the view-service domain itself, <service>.viewservice (MEASURED 27.2, a share extension:
+     * declined, its host said "Failed to link to pid"). Only of an extension that runs already: a first launch that asks for it is ExtensionKit's. */
+    NSString *ownDomain = [(xpcId.length ? xpcId : bid) stringByAppendingString:@".viewservice"];
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 && [rb_ext_viewservice.allValues containsObject:ownDomain]) [ekIds removeObject:ownDomain];
     /* lab 2 C112: a non-UI extension (NSExtensionPointIdentifier "...-nonui", e.g. the File Provider's LocalStorage that "On My
      * iPhone" lists) has no scene to host, so the UI-extension trap above does not apply; with launching endpoints its host
      * connects (MEASURED t51 k2-k3). It is launched in the default mode too; LINUX_DISPLAY_EXTENSION_NONUI_LAUNCH=0 = declined. */
@@ -829,15 +918,19 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
         endpoints[lid] = mn; [names addObject:mn];
     }
     for (id k in map) if ([map[k] isKindOfClass:[NSString class]]) { endpoints[k] = map[k]; [names addObject:map[k]]; }
+    if (rb_ext_wants_own_endpoints((long)NSProcessInfo.processInfo.operatingSystemVersion.majorVersion, exe != nil, (unsigned long)(ids.count + map.count)))
+        for (NSString *n in @[svc, [svc stringByAppendingString:@".xpc-session"]]) { endpoints[n] = n; [names addObject:n]; }
     NSMutableString *envLines = [NSMutableString string];
     for (NSString *k in env) if ([k isKindOfClass:[NSString class]] && [env[k] isKindOfClass:[NSString class]] && ![k containsString:@"="] && ![env[k] containsString:@"\n"])
         [envLines appendFormat:@"%@=%@\n", k, env[k]];
+    int argc = 0; NSData *told = rb_ext_arguments(ident, host, &argc);
     NSString *tag = rb_ext_tag(exeGuest);
     int reused = 0;
     unsigned long long t0 = rb_ext_mono_us();
     /* one process for each host, as iOS has it, where nothing is drawn (launcher.c, extension per host); one that draws keeps a single one */
     long jp = linux_display_job_spawn_extension(tag.UTF8String, [exeGuest substringFromIndex:19].UTF8String, [names.array componentsJoinedByString:@","].UTF8String,
-                                                svc.UTF8String, envLines.UTF8String, bundle && rb_ext_point_is(bundle, rb_ext_point_draws_nothing) ? host : 0, &reused);
+                                                svc.UTF8String, envLines.UTF8String, told.bytes, told.length, argc,
+                                                bundle && rb_ext_point_is(bundle, rb_ext_point_draws_nothing) ? host : 0, rb_ext_instance(ident), &reused);
     int slot = linux_display_job_extension_slot ? linux_display_job_extension_slot(jp) : 0;
     NSString *own = slot > 1 ? [NSString stringWithFormat:@"#%d", slot] : @"";   /* how this bootstrap names the further ones */
     if (own.length) for (NSString *k in endpoints.allKeys) endpoints[k] = [endpoints[k] stringByAppendingString:own];
@@ -1031,7 +1124,7 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 if (key && value) { if (!rb_saved_endowments) rb_saved_endowments = [NSMutableDictionary dictionary]; rb_saved_endowments[key] = value; }
                 else error = rb_error(@"saved endowment");
                 note = [NSString stringWithFormat:@"key=%@ saved=%d", key, key && value];
-            } else if ([name isEqualToString:@"executeLaunchRequest:error:"] && rb_ext_launch(peer, event, rb_arg(message, objc_getClass("RBSLaunchRequest"), 0), pid)) {
+            } else if ([name isEqualToString:@"executeLaunchRequest:error:"] && rb_ext_launch(peer, event, rb_launch_request(message), pid)) {
                 /* lab 2 C95: an extension launch (answered or held in rb_ext_launch) */
                 deferLookup = -1;
                 note = @"extension";
@@ -1043,27 +1136,11 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 NSString *bid = nil; id ident = rb_responds(ctx, "identity") ? rb_send0(ctx, "identity") : nil;
                 if (rb_responds(ident, "embeddedApplicationIdentifier")) bid = rb_send0(ident, "embeddedApplicationIdentifier");
                 if (!bid && rb_responds(ctx, "bundleIdentifier")) bid = rb_send0(ctx, "bundleIdentifier");
-                id found = nil;
-                /* lab 2 C95: no 4 s poll for an xpcservice launch (an extension, never a view service DisplayHost is starting).
-                 * The poll ran on this queue once per request: pkd asks 4 times per document picker, so RunningBoard stayed busy
-                 * 16 s after each picker (MEASURED t40 gate runs: replies at +4.1, +8.3, +12.4, +16.6 s) */
+                /* lab 2 C95: no 4 s poll for an xpcservice launch (an extension, never a view service DisplayHost is starting). */
                 BOOL xpcLaunch = rb_responds(ident, "isXPCService") && ((BOOL (*)(id, SEL))objc_msgSend)(ident, sel_registerName("isXPCService"));
-                for (int k = 0; k < 40 && !found && !xpcLaunch; k++) {
-                    for (NSNumber *q in rb_app_bundles) if ([rb_app_bundles[q] isEqualToString:bid]) { found = rb_handles[q]; break; }
-                    if (!found) usleep(100000);
-                }
-                /* lab 2 C65: runningboardd's reply keys (the client builds RBSLaunchResponse from them): the process handle and the
-                 * launch assertion's identifier (the host's FrontBoard keeps that assertion for the launched process) */
-                id aid = found ? rb_invoke(objc_getClass("RBSAssertionIdentifier"), "identifierWithClientPid:", @[@(pid)]) : nil;
-                if (found && aid) {
-                    result = found;
-                    NSMutableDictionary *extra = [NSMutableDictionary dictionaryWithObject:aid forKey:@"assertion-identifier"];
-                    NSDictionary *mep = rb_vs_managed_endpoints(ctx, bid);   /* lab 2 C67 */
-                    if (mep) extra[@"managed-endpoint-by-launch-identifier"] = mep;
-                    [NSThread currentThread].threadDictionary[@"FrostlineRBReplyExtra"] = extra;
-                }
-                else error = rb_error(@"launch: no such view service process");
-                note = [NSString stringWithFormat:@"bundle=%@ process=%d", bid, found != nil];
+                rb_vs_launch_answer(peer, event, ctx, bid, pid, xpcLaunch ? 0 : 40);
+                deferLookup = -1;
+                note = bid ? [@"bundle=" stringByAppendingString:bid] : [NSString stringWithFormat:@"bundle=none identity=%.200s", [[ident description] UTF8String] ?: "none"];
             } else if ([name isEqualToString:@"executeLaunchRequest:error:"] || [name isEqualToString:@"saveEndowment:withError:"]) {
                 /* lab 2 C59 DIAG: what an app-based view service host asks RunningBoard for */
                 Class cls = objc_getClass([name hasPrefix:@"execute"] ? "RBSLaunchRequest" : "RBSSavedEndowment");

@@ -42,7 +42,14 @@ static int patched;
 static int patch_image(const struct mach_header_64 *h, void *targets[4]) {
     (void)h; patched = 0;
     for (int i = 0; i < 4; i++) patched += targets[i] == &styles[i];
+    if (getenv("SHARED_TABLE")) patched = 0;   /* iOS 27: the library has no table of its own */
     return patched;
+}
+static void (*tramps[4])(void);
+static int fl_stubs_rebind(const struct mach_header *h, intptr_t slide, const void *from, const void *to) {
+    (void)h; (void)slide;
+    for (int i = 0; i < 4; i++) if (from == &styles[i] && to == (void *)tramps[i]) { patched++; return 1; }
+    return 0;
 }
 """
 MAIN = r"""
@@ -82,8 +89,9 @@ class ShadowGuard(unittest.TestCase):
             check=True,
         )
 
-    def run_guard(self, *images, matrices=(), scale=None):
+    def run_guard(self, *images, matrices=(), scale=None, **more):
         env = {k: v for k, v in os.environ.items() if not k.startswith("FROSTLINE_RB")}
+        env.update(more)
         if scale is not None:
             env["FROSTLINE_RB_MIN_SCALE"] = scale
         rows = "\n".join(" ".join(repr(float(x)) for x in m) for m in matrices)
@@ -133,6 +141,10 @@ class ShadowGuard(unittest.TestCase):
             "Core",
         ]
         self.assertEqual(self.run_guard(core, *others), ("on", [4, 0, 0, 0, 0]))
+        # iOS 27: its stubs are aimed instead, where it has no table of its own
+        self.assertEqual(
+            self.run_guard(core, *others, SHARED_TABLE="1"), ("on", [4, 0, 0, 0, 0])
+        )
 
     def test_0_switches_it_off_and_another_number_moves_the_border(self):
         self.assertEqual(self.run_guard(scale="0")[0], "off")
