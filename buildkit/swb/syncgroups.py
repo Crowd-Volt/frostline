@@ -127,8 +127,9 @@ class Folders:
                     build['additionalCompilerOptions'] = fact['flags']
                 if path in routed:
                     by_identity[routed[path]]['buildFiles'].append(build)
-                elif kind in filetypes.COMPILED and not path.startswith('/Localized/'):
-                    phase('sources')['buildFiles'].append(build)
+                elif kind in filetypes.COMPILED and (not path.startswith('/Localized/') or kind == 'file.intentdefinition'):
+                    whom = filetypes.classes(kind, fact.get('attributes', []))
+                    phase('sources')['buildFiles'].append({**build, **({'intentsCodegenVisibility': whom} if whom else {})})
                 elif kind in filetypes.HEADERS:
                     if 'framework' in mine.get('productType', '') or 'library' in mine.get('productType', ''):
                         phase('headers')['buildFiles'].append({**build, **({'headerVisibility': fact['role']} if fact.get('role') else {})})

@@ -63,11 +63,14 @@ class Before(Case):
 
     def test_the_keys_change_with_what_a_part_is_built_from(self):
         shutil.copytree(ROOT, self.dir / 'tree', ignore=shutil.ignore_patterns('__pycache__'))
+        for name in ('msl', 'indium-patches'):                  # the compiler for shaders is the phone's
+            shutil.copytree(ROOT.parent / 'runtime/indium-metal' / name, self.dir / 'runtime/indium-metal' / name, ignore=shutil.ignore_patterns('__pycache__'))
 
         def keys():
             return self.run_tool('bash', self.dir / 'tree/toolchain/setup.sh', '--keys', env=self.machine()).stdout.split()
         before = keys()
-        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('macros/Sources/SwiftUIMacros', 3)):
+        for path, part in (('swb/patches/swift-driver', 1), ('assets/patches', 2), ('macros/Sources/SwiftUIMacros', 3), ('metal', 5), ('../runtime/indium-metal/msl', 5),
+                           ('../runtime/indium-metal/indium-patches', 5)):
             one = sorted(each for each in (self.dir / 'tree' / path).iterdir() if each.is_file())[0]
             one.write_text(one.read_text() + '\n')
             now = keys()

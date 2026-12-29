@@ -1,0 +1,560 @@
+--- a/flmslc.py
++++ b/flmslc.py
+@@ -41,2 +41,6 @@
+ 
++class UnsupportedLanguageFeature(CompileError):
++    """A construct of the language that this front end does not implement, named once (never a guessed substitute)."""
++
++
+ class UnsupportedThreadgroupMemory(CompileError):
+@@ -143,3 +147,3 @@
+            'ulong': ('i64', 8), 'uint32_t': ('i32', 4), 'int32_t': ('i32', 4), 'uint16_t': ('i16', 2), 'int16_t': ('i16', 2),
+-           'uint8_t': ('i8', 1), 'int8_t': ('i8', 1)}
++           'uint8_t': ('i8', 1), 'int8_t': ('i8', 1), 'int64_t': ('i64', 8), 'uint64_t': ('i64', 8), 'size_t': ('i64', 8), 'ptrdiff_t': ('i64', 8)}
+ HALF_IS_FLOAT = True  # gen_prelude.py: half is computed as float
+@@ -150,3 +154,9 @@
+     SCALARS['short'] = ('i32', 4); SCALARS['ushort'] = ('i32', 4); SCALARS['int16_t'] = ('i32', 4); SCALARS['uint16_t'] = ('i32', 4)
+-CANON = {'half': 'float' if HALF_IS_FLOAT else 'half', 'short': 'int' if SHORT_IS_INT else 'short', 'ushort': 'uint' if SHORT_IS_INT else 'ushort', 'uint32_t': 'uint', 'int32_t': 'int', 'uint16_t': 'ushort', 'int16_t': 'short', 'uint8_t': 'uchar', 'int8_t': 'char'}
++CANON = {'half': 'float' if HALF_IS_FLOAT else 'half', 'short': 'int' if SHORT_IS_INT else 'short', 'ushort': 'uint' if SHORT_IS_INT else 'ushort', 'uint32_t': 'uint', 'int32_t': 'int', 'uint16_t': 'ushort', 'int16_t': 'short', 'uint8_t': 'uchar', 'int8_t': 'char',
++         'int64_t': 'long', 'uint64_t': 'ulong', 'size_t': 'ulong', 'ptrdiff_t': 'long'}
++
++
++# C's longer spellings of the integer types
++SPELLED_OUT = {'signed': 'int', 'unsigned': 'uint', **{f'{s} {t}': ('u' if s == 'unsigned' else '') + t
++                                                       for s in ('signed', 'unsigned') for t in ('char', 'short', 'int', 'long')}}
+ 
+@@ -155,2 +165,3 @@
+     t = re.sub(r'\b(metal|simd)::', '', t).strip()
++    t = SPELLED_OUT.get(' '.join(t.split()), t)
+     t = re.sub(r'^(?:vector|simd)_((?:float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)[234])$', r'\1', t)
+@@ -201,3 +212,3 @@
+ def split_top(s, sep=','):
+-    out, d, cur, i = [], 0, '', 0
++    out, d, cur, i = [], [], '', 0
+     while i < len(s):
+@@ -208,6 +219,8 @@
+         if ch in '(<[{':
+-            d += 1
+-        elif ch in ')>]}':
+-            d -= 1
+-        if ch == sep and d == 0:
++            d.append(ch)
++        elif ch in ')]}':       # a '<' that is still open in there was "less than"
++            while d and d.pop() == '<': pass
++        elif ch == '>' and d and d[-1] == '<':  # any other one is "greater than" or an arrow
++            d.pop()
++        if ch == sep and not d:
+             out.append(cur); cur = ''
+@@ -402,2 +415,15 @@
+ 
++# short(x) and static_cast<ushort>(x), but not the type of a function, ushort(uint)
++SHORT_CTOR = re.compile(r'(?<![\w:.~>])(?:static_cast\s*<\s*(u?short|u?int16_t)\s*>\s*|(?<!operator )(u?short|u?int16_t))\((?!\s*(?:void|const|device|constant|thread|threadgroup|(?:bool|u?(?:char|short|int|long)|float|half)[234]?)\s*[,)*&])')
++
++
++def conversion(kind, lanes=''):
++    """the prelude's function for `kind(...)`. bool4 is int4 and short is int in this compiler, so these two have their own"""
++    if kind == 'bool':
++        return f'::__msl::truth<{kind}{lanes}>('
++    if SHORT_IS_INT and 'short' in kind + ('short' if '16' in kind else ''):
++        return f"::__msl::make16<{kind}{lanes}, {'false' if kind[0] == 'u' else 'true'}>("
++    return f'::__msl::make<{kind}{lanes}>('
++
++
+ TEMPLATE_HEAD = re.compile(r'\btemplate\s*<')
+@@ -452,3 +478,4 @@
+     s = ATTR_RE.sub(attr_sub, s)
+-    s = VEC_CTOR.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s)
++    s = VEC_CTOR.sub(lambda m: conversion(m.group(1), m.group(2)), s)
++    s = SHORT_CTOR.sub(lambda m: conversion(m.group(1) or m.group(2)), s)
+     s = template_casts(s)
+@@ -458,5 +485,5 @@
+         if token.group('quoted'):
+-            parts.append(VEC_CAST.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s[pos:token.start()]))
++            parts.append(VEC_CAST.sub(lambda m: conversion(m.group(1), m.group(2)), s[pos:token.start()]))
+             parts.append(token.group(0)); pos = token.end()
+-    parts.append(VEC_CAST.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s[pos:]))
++    parts.append(VEC_CAST.sub(lambda m: conversion(m.group(1), m.group(2)), s[pos:]))
+     s = ''.join(parts)
+@@ -601,3 +628,3 @@
+     defaulted constructors retain C++17 aggregate initialization and layout.
+-    Records with methods/constructors keep their own copy semantics.
++    Records with constructors or operators keep their own copy semantics.
+     """
+@@ -608,5 +635,5 @@
+         body = ATTR_RE.sub('', src[m.end():end])
+-        if '(' in body:
+-            continue
+         name = m[1]
++        if '(' in body and re.search(r'\b(?:%s\s*\(|operator\b)' % name, body):
++            continue   # its own constructors say how it is copied; methods alone do not
+         declarations = f' {name}() = default; {name}(const {name}&) = default; {name}(const constant {name}&) = default; '
+@@ -1017,3 +1044,3 @@
+             continue
+-        if tname == 'make' and masked[:tm.start()].rstrip().endswith('::__msl::'):
++        if tname in ('make', 'make16', 'truth') and masked[:tm.start()].rstrip().endswith('::__msl::'):
+             continue
+@@ -1439,2 +1466,35 @@
+ 
++def refuse_unimplemented_bfloat(source):
++    """Metal 3.1 `bfloat` (and bfloat2/3/4) has no implementation here. Without this the compiler reports `unknown type
++    name 'bfloat'`, recovers with float, and then redefines every math function (over a hundred messages for one header).
++    A source that declares a type of that name itself is left to the compiler. No substitute is made: a half or float
++    typedef compiles and computes wrong values."""
++    masked = _DIALECT_TOKENS.sub(
++        lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('quoted') else m[0], source)
++    used = set(re.findall(r'(?<![\w])bfloat[234]?(?![\w])', masked))
++    for name in sorted(used):
++        if re.search(r'\b(?:struct|class|union|enum)\s+(?:alignas\s*\([^)]*\)\s*)?%s\b|\busing\s+%s\s*=|\btypedef\b[^;]*\b%s\s*;'
++                     % (name, name, name), masked):
++            used.discard(name)
++    if used:
++        raise UnsupportedLanguageFeature('bfloat (Metal 3.1) is not implemented: the Metal front end has no bfloat type '
++                                         '(used: %s); no half or float substitute is made' % ', '.join(sorted(used)))
++
++
++def refuse_16_bit_whole(source):
++    """short and ushort are computed as 32-bit integers here. These functions then give another value, so a source that calls one is refused by name: rotate() and its
++    like beside any 16-bit integer, whose place in the call is not looked at, and clz() and its like of something that says or was declared with 16 bits."""
++    masked = _mask_code(_without_simd_header(source))
++    kind = r'\b(?:packed_)?(?:u?short[234]?|u?int16_t)\b'
++    if not SHORT_IS_INT or not re.search(kind, masked):
++        return
++    called = re.search(r'(?<![\w.])(rotate|mulhi|madhi|madsat|addsat|subsat)\s*\(', masked)
++    if not called:
++        small = re.compile('|'.join([kind, *(r'\b%s\b' % name for name in set(re.findall(kind + r'(?:\s*[&*])?\s*([A-Za-z_]\w*)', masked)))]))
++        called = next((one for one in re.finditer(r'(?<![\w.])(clz|ctz|popcount|reverse_bits)\s*\(', masked) if small.search(masked[one.end():match_close(masked, one.end() - 1, '(', ')')])), None)
++    if called:
++        raise UnsupportedLanguageFeature(f'16-bit integers beside {called[1]}() are not implemented: short is computed as int, and '
++                                         f'{called[1]}() of a short would give another value')
++
++
+ def refuse_namespaced_threadgroup(source):
+@@ -1463,5 +1523,48 @@
+ 
++def threadgroup_variables(src):
++    """`threadgroup float row[64];` at the start of a kernel is memory its whole threadgroup shares. clang's OpenCL has such variables
++    in kernels only, and an entry point is an ordinary function here, so each becomes one more parameter: a reference to fixed
++    threadgroup storage, which plan() already gives a variable of its own. A size that names something of the body is left for clang."""
++    masked = _mask_code(src)
++    for e in reversed(find_entries(masked)):
++        brace = masked.find('{', e['close'])
++        if e['stage'] != 'kernel' or brace < 0 or ';' in masked[e['close']:brace] or re.search(r'\btemplate\s*<[^;{}]*>\s*$', masked[:e['start']]):
++            continue
++        end = match_close(masked, brace, '{', '}')
++        body = masked[brace:end]
++        depths = _brace_depths(body)
++        types, params, edits = [], [], []
++        for m in re.finditer(r'(?<=[;{}])\s*(threadgroup\s+([^;(){}=]+);)', body):
++            if depths[m.start(1)] != 1:
++                continue
++            parts = split_top(m[2])
++            first = re.fullmatch(r'\s*((?:[\w:]+(?:\s*<[^;]*>)?\s+)*?[\w:]+(?:\s*<[^;]*>)?)\s+(\w+\s*(?:\[[^\[\]]*\]\s*)*)', parts[0])
++            names = [re.fullmatch(r'\s*(\w+)\s*((?:\[[^\[\]]*\]\s*)*)', d) for d in ([first[2]] if first else []) + parts[1:]]
++            if not first or not all(names):
++                continue
++            used = set(re.findall(r'[A-Za-z_]\w*', first[1] + ' '.join(n[2] for n in names)))
++            if any(re.search(r'\b' + word + r'\s*(?:=|\{|;|\()', body[:m.start()]) for word in used):
++                continue
++            for name in names:
++                kind = first[1]
++                if name[2].strip():
++                    kind = f'__flmsl_shared_{e["name"]}_{name[1]}'
++                    types.append(f'typedef {first[1]} {kind}{" ".join(name[2].split())}; ')
++                params.append(f'threadgroup {kind} &{name[1]} [[flmsl_shared]]')
++            edits.append((brace + m.start(1), brace + m.end(1)))
++        if not params:
++            continue
++        for a, b in reversed(edits):
++            src = src[:a] + re.sub(r'[^\n]', ' ', src[a:b]) + src[b:]
++        inside = masked[e['paren'] + 1:e['close']].strip()
++        src = src[:e['close']] + (', ' if inside not in ('', 'void') else '') + ', '.join(params) + src[e['close']:]
++        if inside == 'void':
++            src = src[:e['paren'] + 1] + src[e['paren'] + 1:e['close']].replace('void', '    ') + src[e['close']:]
++        src = src[:e['start']] + ''.join(types) + src[e['start']:]
++    return src
++
++
+ def workgroup_aliases(source):
+     aliases = {}
+-    for match in re.finditer(r'\btypedef\s+([^;{}]+?)\s+(\w+)\s*(\[[^\]]*\])?\s*;', source):
++    for match in re.finditer(r'\btypedef\s+([^;{}]+?)\s+(\w+)\s*((?:\[[^\]]*\]\s*)*);', source):
+         aliases[match[2]] = dict(type=match[1], array=match[3])
+@@ -1523,4 +1626,4 @@
+             item['llvm_type'] = match[1]
+-            slot, size, align = (vals[item[key]] for key in ('slot', 'size', 'align'))
+-            if slot < 0 or slot > 0xffffffff or slot in slots:
++            slot, size, align = (vals.get(item[key]) for key in ('slot', 'size', 'align'))
++            if slot is not None and (slot < 0 or slot > 0xffffffff or slot in slots):
+                 raise UnsupportedThreadgroupMemory([e['name'] for e in entries], f'invalid or duplicate threadgroup slot {slot} ({item["name"]}, kernel {entry["name"]})')
+@@ -1528,3 +1631,3 @@
+                 raise UnsupportedThreadgroupMemory([e['name'] for e in entries], f'unsized threadgroup parameter {item["name"]} (kernel {entry["name"]})')
+-            slots.add(slot)
++            slots |= {slot} - {None}
+             ll = ll[:match.start()] + ll[match.end():]
+@@ -1593,3 +1696,4 @@
+         e['workgroup'] = []
+-        workgroup_params = [p for p in e['params'] if 'threadgroup' in p['quals']]
++        shared = lambda p: 'flmsl_shared' in dict(p['attrs'])   # threadgroup_variables(): no argument, so no slot
++        workgroup_params = [p for p in e['params'] if 'threadgroup' in p['quals'] and not shared(p)]
+         explicit = sum('threadgroup' in dict(p['attrs']) for p in workgroup_params)
+@@ -1615,3 +1719,3 @@
+                     reason = 'threadgroup array parameter has no known allocation extent'
+-                elif set(an) - {'threadgroup'}:
++                elif set(an) - {'threadgroup', 'flmsl_shared'}:
+                     reason = 'unsupported threadgroup parameter attributes'
+@@ -1630,3 +1734,3 @@
+                 item = dict(symbol=symbol, probe=symbol + '_type', source_type=ty, name=p['name'],
+-                            parameter_index=parameter_index, slot=gen.ev(slot),
++                            parameter_index=parameter_index, slot=None if shared(p) else gen.ev(slot),
+                             size=gen.ev(f'sizeof({ty})'), align=gen.ev(f'alignof({ty})'))
+@@ -1781,2 +1885,4 @@
+         for item in e['workgroup']:
++            if item['slot'] is None:
++                continue
+             slot = V(item['slot'])
+@@ -1796,3 +1902,4 @@
+             lines.append(f'@{symbol} = internal addrspace(3) global {item["llvm_type"]} undef, align {V(item["align"])}')
+-            workgroup_nodes.append(gen.mdnode(f'!{{ptr @{e["name"]}, i32 {item["parameter_index"]}, i32 {V(item["slot"])}, i32 {V(item["size"])}, i32 {V(item["align"])}, !"{symbol}", !"{item["name"]}"}}'))
++            if item['slot'] is not None:
++                workgroup_nodes.append(gen.mdnode(f'!{{ptr @{e["name"]}, i32 {item["parameter_index"]}, i32 {V(item["slot"])}, i32 {V(item["size"])}, i32 {V(item["align"])}, !"{symbol}", !"{item["name"]}"}}'))
+         outs = e['outs']
+@@ -2155,5 +2262,8 @@
+ NO_LOOP_IDIOM_CLANG = [x for f in NO_LOOP_IDIOM for x in ('-mllvm', f)]
++# Loops stay loops: a vectorized one can end in llvm.vector.reduce.smax and its like, which Iridium has only for sums and products of floats
++NO_VECTORS = ['-force-vector-width=1', '-force-vector-interleave=1', '-vectorize-slp=false']
+ # clang's code generation flags (compile_msl), which the precompiled prelude is built with too (prepare_pch)
+ CODEGEN = ['-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16', '-cl-no-stdinc',
+-           '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything']
++           '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-fno-vectorize', '-fno-slp-vectorize', '-Wno-everything',
++           '-fpass-plugin=' + os.path.join(HERE, 'truth.so')]
+ 
+@@ -2226,3 +2336,3 @@
+     # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
+-    optimized = run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}', *NO_LOOP_IDIOM,
++    optimized = run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}', *NO_LOOP_IDIOM, *NO_VECTORS,
+          '-passes=flmsl-depth-comparison-results,flmsl-resource-helpers,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),function(flmsl-word-locals),function(sroa),globaldce,function(flmsl-wg-constants),flmsl-resource-audit',
+@@ -2252,2 +2362,76 @@
+ 
++def lower_function_constants(source, gen):
++    """Keep scalar specialization globals unknown until pipeline creation (MSL 5.8)."""
++    masked = _DIALECT_TOKENS.sub(lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('quoted') else m[0], source)
++    pattern = re.compile(r'\bconstant\s+(?:const\s+)?([A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*'
++                         r'\[\[\s*function_constant\s*\((.*?)\)\s*\]\]\s*;', re.S)
++    physical = {'bool':'bool','char':'char','uchar':'uchar','short':'::int16_t',
++                'ushort':'::uint16_t','int':'int','uint':'uint','long':'long',
++                'ulong':'ulong','float':'float','half':'::__msl_real_half'}
++    records, edits, names = [], [], set()
++    for match in pattern.finditer(masked):
++        ty, name, index = match.groups()
++        if ty not in physical:
++            raise CompileError(f'function constant {name}: unsupported type {ty}')
++        if name in names:
++            raise CompileError(f'function constant {name}: duplicate unqualified name is unsupported')
++        names.add(name)
++        probe = f'__flmsl_fc_probe_{len(records)}'
++        records.append(dict(name=name, type=ty, index=gen.ev(index), probe=probe))
++        replacement = (f'extern constant {physical[ty]} {name}; '
++                       f'extern "C" const constant {physical[ty]}* {probe}() {{ return &{name}; }}')
++        edits.append((match.start(), match.end(), replacement))
++    remainder = masked
++    for start, end, _ in reversed(edits):
++        remainder = remainder[:start] + ' '*(end-start) + remainder[end:]
++    if re.search(r'\[\[\s*function_constant\b', remainder):
++        raise CompileError('unsupported function_constant declaration (requires an uninitialized scalar)')
++    for start, end, text in reversed(edits):
++        source = source[:start] + text + source[end:]
++    return source, records
++
++
++def finish_function_constants(ir, records, vals):
++    """Use clang address probes for C++-mangled globals; preserve unknown values."""
++    if not records:
++        return ir
++    nodes, slots = [], set()
++    next_md = 1 + max([int(x) for x in re.findall(r'^!(\d+) = ', ir, re.M)] or [0])
++    for record in records:
++        name, probe = record['name'], record['probe']
++        index = vals[record['index']]
++        if not 0 <= index <= 65535 or index in slots:
++            raise CompileError(f'function constant {name}: invalid or duplicate index {index}')
++        slots.add(index)
++        function = re.search(r'^define[^\n]*@'+probe+r'\([^\n]*\)[^\n]*\{\n(.*?)^}', ir, re.M|re.S)
++        if not function:
++            raise CompileError(f'function constant {name}: address probe missing')
++        pointer = re.search(r'ret ptr addrspace\(2\) (@(?:"[^"]+"|[-\w.$]+))', function[1])
++        if not pointer:
++            raise CompileError(f'function constant {name}: unsupported address probe')
++        symbol = pointer[1]
++        declaration = re.compile(r'^'+re.escape(symbol)+r' = external (?:dso_local )?addrspace\(2\) constant ([^,\n]+)([^\n]*)$', re.M)
++        ir, count = declaration.subn(lambda m:symbol+' = internal addrspace(2) externally_initialized constant '+m[1]+' undef'+m[2],ir)
++        if count != 1:
++            raise CompileError(f'function constant {name}: expected one scalar constant global')
++        if record['type'] == 'bool':
++            # AIR boolean specialization values are i1. Clang stores C++ bool
++            # as a byte; preserve each load's 0/1 value through an i1 load and
++            # zext while O2 folds its later truncations back to the boolean.
++            ir = re.sub(r'^('+re.escape(symbol)+r' = [^\n]* constant )i8( undef[^\n]*)$',r'\g<1>i1\g<2>',ir,flags=re.M)
++            number = [0]
++            load = re.compile(r'^(\s*)(%[-\w.$]+) = load i8, ptr addrspace\(2\) '+re.escape(symbol)+r'[^\n]*$', re.M)
++            def boolean_load(match):
++                local = f'%__flmsl_fc_bool_{len(nodes)}_{number[0]}'
++                number[0] += 1
++                return match[1]+local+' = load i1, ptr addrspace(2) '+symbol+', align 1\n'+match[1]+match[2]+' = zext i1 '+local+' to i8'
++            ir = load.sub(boolean_load, ir)
++        ir = ir.replace(function[0], '')
++        nodes.append((next_md, f'!{{ptr addrspace(2) {symbol}, !"{record["type"]}", !"{name}", i32 {index}, i1 true}}'))
++        next_md += 1
++    ir += '\n!air.function_constants = !{' + ', '.join('!'+str(n) for n,_ in nodes) + '}\n'
++    ir += '\n'.join('!'+str(n)+' = '+text for n,text in nodes)+'\n'
++    return ir
++
++
+ class CompileOptions:
+@@ -2291,2 +2475,18 @@
+ 
++TWINS = ('redefinition of', 'functions that differ only in their return type cannot be overloaded')
++
++
++def all_errors(path, command):
++    """Every error clang has about PATH, read from a copy without line markers (the build path keeps them, and clang then names places
++    in the author's files): the copy has the same lines. -> the copy's name, clang's words"""
++    plain = path + '.check.metal'
++    open(plain, 'wb').write(_LINE_MARKER.sub(b'', open(path, 'rb').read()))
++    check = [plain if a == path else a for a in command if a not in ('-S', '-emit-llvm')]
++    at = check.index('-o'); del check[at:at + 2]
++    if '--serialize-diagnostics' in check:
++        at = check.index('--serialize-diagnostics'); del check[at:at + 2]
++    check[1:1] = ['-fsyntax-only', '-ferror-limit=0']
++    return plain, run(check, check=False).stderr
++
++
+ def drop_redefinitions(path, command):
+@@ -2294,10 +2494,12 @@
+     sq(half)/sq(float), srgb_to_linear, texture2DProj(texture2d<half>) ...) become one signature. clang names each
+-    later twin ('redefinition of'); its definition is blanked (line count kept) and the first one serves both.
++    later twin ('redefinition of', or 'differ only in their return type' for declarations such as Core Image's
++    make_sampler); its definition is blanked (line count kept) and the first one serves both. When the first is the one that
++    calls its twin (`half f(half x) { return half(f(float(x))); }`), its body goes instead: it would call itself.
+     Returns the number dropped (0: nothing clang called a redefinition)."""
+-    check = [a for a in command if a not in ('-S', '-emit-llvm')]
+-    at = check.index('-o'); del check[at:at + 2]
+-    check[1:1] = ['-fsyntax-only', '-ferror-limit=0']
+-    r = run(check, check=False)
+-    sites = sorted({(int(l), int(c)) for l, c in re.findall(re.escape(path) + r":(\d+):(\d+): error: redefinition of '\w+'", r.stderr)},
+-                   reverse=True)
++    plain, said = all_errors(path, command)
++    place = re.escape(plain) + r':(\d+):(\d+): '
++    sites = {}
++    for m in re.finditer(place + r"error: (?:redefinition of '\w+'|functions that differ only in their return type cannot be overloaded)", said):
++        earlier = re.search(place + r'(error:|note: previous (?:definition|declaration) is here)', said[m.end():])
++        sites[int(m[1]), int(m[2])] = (int(earlier[1]), int(earlier[2])) if earlier and earlier[3] != 'error:' else None
+     if not sites:
+@@ -2306,19 +2508,38 @@
+     starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == '\n']
+-    for line, col in sites:
+-        pos = starts[line - 1] + col - 1
++
++    def function(site):
++        """-> (the name, where its declaration ends, the end of its body or None), or None: not a function"""
++        pos = starts[site[0] - 1] + site[1] - 1
+         paren = text.find('(', pos)
+-        depth, i = 0, paren
+-        while i < len(text):
+-            depth += text[i] == '('; depth -= text[i] == ')'
+-            if depth == 0: break
+-            i += 1
+-        brace = text.find('{', i)
+-        if paren < 0 or brace < 0 or text[i + 1:brace].strip() not in ('', 'const'):
+-            continue   # a redefined variable or type, not a function body: left for clang to report
+-        depth, j = 0, brace
+-        while j < len(text):
+-            depth += text[j] == '{'; depth -= text[j] == '}'
+-            if depth == 0: break
+-            j += 1
+-        a = starts[line - 1]
++        name = re.match(r'\w+', text[pos:])
++        if paren < 0 or not name or text[pos + name.end():paren].strip():
++            return None
++        after = match_close(text, paren, '(', ')') + 1
++        rest = re.match(r'\s*(?:const\b\s*)?([{;])', text[after:])
++        if not rest:
++            return None
++        at = after + rest.end() - 1
++        return name[0], at, match_close(text, at, '{', '}') + 1 if rest[1] == '{' else None
++
++    def blank(a, b, instead=''):
++        """[a, b) without its text; lines and line markers stay"""
++        nonlocal text
++        lines = [l if _LINE_MARKER.fullmatch(l.encode()) else ' ' * len(l) for l in text[a:b].split('\n')]
++        gone = '\n'.join(lines)
++        text = text[:a] + instead + gone[len(instead):] + text[b:]
++    dropped = 0
++    for site, earlier in sorted(sites.items(), reverse=True):
++        later = function(site)
++        if later is None:
++            continue   # a redefined variable or type, not a function: left for clang to report
++        name, at, end = later
++        if name.startswith('__flmsl_'):
++            continue   # two entry points of one name: the source's own mistake
++        first = function(earlier) if earlier else None
++        calls = re.compile(r'(?<![\w.])' + name + r'\s*\(')
++        if first and first[2] and end and calls.search(_mask_code(text[first[1]:first[2]])) and not calls.search(_mask_code(text[at:end])):
++            blank(first[1], first[2], ';')
++            dropped += 1
++            continue
++        a = starts[site[0] - 1]
+         while True:   # its template header(s): `template <class U>` on the lines above
+@@ -2328,5 +2549,37 @@
+             a = prev
+-        text = text[:a] + re.sub(r'[^\n]', ' ', text[a:j + 1]) + text[j + 1:]
++        blank(a, end or at + 1)
++        dropped += 1
+     open(path, 'w').write(text)
+-    return len(sites)
++    return dropped
++
++
++VECTOR_NAME = r'(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])'
++
++
++def vector_declarations(path, command):
++    """`float2 size(w, h);` declares a vector from its parts. clang's vectors take one value in that form and call the rest
++    'excess elements in scalar initializer'; each place it names becomes `float2 size = <the vector made of the parts>`.
++    Returns the number rewritten."""
++    plain, said = all_errors(path, command)
++    sites = {(int(l), int(c)) for l, c in re.findall(re.escape(plain) + r':(\d+):(\d+): error: excess elements in scalar initializer', said)}
++    text = open(path).read()
++    starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == '\n']
++    count = 0
++    for line, col in sorted(sites, reverse=True):
++        pos = starts[line - 1] + col - 1
++        name = re.match(r'(\w+)\s*\(', text[pos:])
++        begin, depth = pos, 0   # back to where the statement begins, past the values of vectors declared before this one
++        while begin and (depth or text[begin - 1] not in ';{}('):
++            begin -= 1
++            depth += (text[begin] == ')') - (text[begin] == '(')
++        statement = text[begin:pos]
++        kind = re.match(r'\s*(?:(?:const|constexpr|constant|thread|static)\s+)*' + VECTOR_NAME + r'\s', statement)
++        if not name or not kind:
++            continue
++        paren = pos + name.end() - 1
++        text = text[:pos] + f'{name[1]} = ::__msl::make<{kind[1]}{kind[2]}>' + text[paren:]
++        count += 1
++    if count:
++        open(path, 'w').write(text)
++    return count
+ 
+@@ -2438,8 +2691,12 @@
+         pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
++        refuse_unimplemented_bfloat(pre)
++        refuse_16_bit_whole(pre)
+         pre = float_literals(pre)
+-        pre, constants = function_constants(pre)
+-        if constants and object_only:
+-            raise CompileError('function constants need a whole library (-c cannot specialise them)')
++        # A whole library takes derived constants and is_function_constant_defined. A source object is linked later, and only
++        # plain scalar constants pass through that.
++        pre, constants = (pre, []) if object_only else function_constants(pre)
+         refuse_namespaced_threadgroup(pre)
+-        pre = resource_arrays(pre)
++        gen = Gen()
++        pre, scalar_constants = lower_function_constants(pre, gen) if object_only else (pre, [])
++        pre = threadgroup_variables(resource_arrays(pre))
+         structs = find_structs(pre)
+@@ -2448,3 +2705,2 @@
+             raise CompileError('no vertex, fragment or kernel function')
+-        gen = Gen()
+         plan(entries, structs, gen, workgroup_aliases(pre))
+@@ -2522,5 +2778,8 @@
+                 # a source that still fails after these repairs reports the compiler's original error
+-                if _round < 3 and 'redefinition of' in str(error) and drop_redefinitions(f'{w}/rewritten.metal', command):
++                if _round < 3 and any(words in str(error) for words in TWINS) and drop_redefinitions(f'{w}/rewritten.metal', command):
+                     t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
+                     continue
++                if _round < 3 and 'excess elements in scalar initializer' in str(error) and vector_declarations(f'{w}/rewritten.metal', command):
++                    t['vector_declarations'] = t.get('vector_declarations', 0) + 1
++                    continue
+                 if _round < 3 and 'incompatible operand types' in str(error):
+@@ -2530,3 +2789,4 @@
+                         continue
+-                raise first_error
++                # what is left after vectors and twins were put right is the source's own error, at its own place
++                raise first_error if 'conditionals_unified' in t else error
+         if options is not None and result.stderr: sys.stderr.write(result.stderr)
+@@ -2539,2 +2799,5 @@
+         vals = parse_impl(ll, entries)
++        ll = finish_function_constants(ll, scalar_constants, vals)
++        if scalar_constants:
++            open(f'{w}/impl.ll', 'w').write(ll)
+         if any(e['workgroup'] for e in entries):
+--- a/gen_prelude.py
++++ b/gen_prelude.py
+@@ -7,2 +7,4 @@
+ import sys
++import re
++import struct
+ from pathlib import Path
+@@ -45,3 +47,3 @@
+ typedef __PTRDIFF_TYPE__ ptrdiff_t;
+-typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;
++typedef char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;
+ typedef int int32_t; typedef unsigned int uint32_t; typedef long int64_t; typedef unsigned long uint64_t;
+@@ -105,2 +107,25 @@
+ }
++// bool4 is int4 here: a conversion to it asks every number whether it is 0, as Metal does
++template<class V, class... A> FLMSL_INLINE constexpr V truth(A... a) {
++  if (__builtin_is_constant_evaluated()) {
++    if constexpr ((!vtr<A>::vec && ...) && sizeof...(A) == vtr<V>::n) { return V{(bool)a...}; }
++  }
++  if constexpr (sizeof...(A) == 0) { return (V)0; }
++  else if constexpr (sizeof...(A) == 1 && !(vtr<A>::vec && ...)) { return (V)(int)(bool)(a, ...); }
++  else { bool b[vtr<V>::n]; int k = 0; (put<bool>(b, k, a), ...); V r; for (int i = 0; i < vtr<V>::n; i++) r[i] = b[i]; return r; }
++}
++// short and ushort are int and uint here: a conversion of whole numbers to them keeps 16 bits
++template<class T> struct real { static constexpr bool yes = false; }; template<> struct real<float> { static constexpr bool yes = true; };
++template<class E, bool Signed> FLMSL_INLINE constexpr E low(E x) { return Signed ? (E)((int)((uint)x << 16) >> 16) : (E)((uint)x & 0xffffu); }
++template<class V, bool Signed, class... A> FLMSL_INLINE constexpr V make16(A... a) {
++  if constexpr (!vtr<V>::vec) { if constexpr ((real<A>::yes || ...)) return (V)(a, ...); else return low<V, Signed>((V)(a, ...)); }
++  else if constexpr ((real<typename vtr<A>::e>::yes || ...)) { return make<V>(a...); }
++  else {
++    typedef typename vtr<V>::e E;
++    if (__builtin_is_constant_evaluated()) {
++      if constexpr ((!vtr<A>::vec && ...) && sizeof...(A) == vtr<V>::n) { return V{low<E, Signed>((E)a)...}; }
++    }
++    V r = make<V>(a...); for (int i = 0; i < vtr<V>::n; i++) r[i] = low<E, Signed>(r[i]); return r;
++  }
++}
+ template<class V, class... A> FLMSL_INLINE constexpr V tcast(A... a) { if constexpr (vtr<V>::vec) return make<V>(a...); else return V(a...); }
+@@ -146,2 +171,9 @@
+ 
++# MSL 4.1 section 6.6, Table 6.6. Quantize each constant to binary16
++# before widening to Frostline's float-backed half computation.
++for name, value in re.findall(r"#define (M_[A-Z0-9_]+)_F ([0-9.]+)f", "\n".join(out)):
++    rounded = struct.unpack("<e", struct.pack("<e", float(value)))[0]
++    w(f"#define {name}_H ((half){rounded.hex()}f)")
++w("#define MAXHALF ((half)65504.0f)\n#define HUGE_VALH ((half)__builtin_inff())")
++
+ # MSL's names are usable with metal:: as well as the historical global spelling.
+@@ -372,2 +404,3 @@
+             w(f"FLMSL_INLINE {M} operator*({M} m, {t} k) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = m.columns[i] * k; return r; }}")
++            w(f"FLMSL_INLINE {M} operator/({M} m, {t} k) {{ {M} result; for (int i = 0; i < {c}; i++) result.columns[i] = m.columns[i] / k; return result; }}")
+             w(f"FLMSL_INLINE {M} operator+({M} a, {M} b) {{ {M} r; for (int i = 0; i < {c}; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }}")
+@@ -513,2 +546,3 @@
+   FLMSL_INLINE {t}4 sample(sampler s, float2 c) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }}
++  FLMSL_INLINE {t}4 sample(sampler s, float2 c, int2 offset) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, offset, false, 0.0f, 0.0f, 0); }}
+   FLMSL_INLINE {t}4 sample(sampler s, float2 c, level l) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }}
+@@ -633,2 +667,3 @@
+   FLMSL_INLINE float read(uint2 coord, uint lod = 0) const { return __air_read_2d_float(t, coord, lod).x; }
++  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }
+   FLMSL_INLINE float4 gather(sampler s, float2 coord, int2 offset = (int2)0) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_depth_2d(t, s.ptr(), coord, true, offset, 0, 0); }
+@@ -888,2 +923,6 @@
+ template<class T> using remove_cv_t = typename remove_cv<T>::type;
++template<class T> struct remove_const { typedef T type; }; template<class T> struct remove_const<const T> { typedef T type; };
++template<class T> using remove_const_t = typename remove_const<T>::type;
++template<class A, class B> struct is_convertible : integral_constant<bool, __is_convertible(A, B)> {};
++template<class A, class B> constexpr bool is_convertible_v = is_convertible<A, B>::value;
+ template<class T> struct __is_int : false_type {}; template<class T> struct __is_flt : false_type {}; template<class T> struct __is_sgn : false_type {};
+@@ -924,2 +963,3 @@
+ w("}")
++w((Path(__file__).with_name("more_functions.h")).read_text())
+ w("using metal::as_type;")

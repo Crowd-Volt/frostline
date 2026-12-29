@@ -31,12 +31,14 @@ OTHER_LICENCE_DIRS = {
     'canon/go/cli/reviewflow/wrapper.js': {'MIT'},
     'canon/go/review': {'MIT'},
     'buildkit/swb/compat/': {'Apache-2.0'},
+    'buildkit/metal/more_functions.h': {'0BSD'},
 }
 # Files whose header names a third-party component's licence, not their own.
 MENTIONS = {
     'canon/go/tools/typescript.py': {'Apache-2.0'},
     'buildkit/assets/UPSTREAM': {'MIT'},
     'buildkit/toolchain/versions.env': {'Apache-2.0'},
+    'buildkit/metal/UPSTREAM': {'0BSD'},
     'canon/valtools/c4378/mklayer65.sh': {'Apache-2.0'},
     'runtime/indium-metal/lab/probes/mapprobe43/build.sh': {'BSD-2-Clause'},
     'runtime/indium-metal/msl/flmslc.py': {'Apache-2.0'},

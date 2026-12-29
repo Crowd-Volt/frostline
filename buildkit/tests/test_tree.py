@@ -56,7 +56,8 @@ class Tree(unittest.TestCase):
         self.assertEqual(self.names(one for one in self.files if one.is_symlink()), [])
 
     def test_every_large_file_is_known(self):
-        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift'}
+        large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift',
+                 'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each
         self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large), [])
 
     def test_what_comes_from_others_is_in_the_notice(self):

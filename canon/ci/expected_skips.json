@@ -62,6 +62,11 @@
    "max": 1
   },
   {
+   "reason": "the headers of LLVM 19 are not here (llvm-19-dev)",
+   "why": "these tests compile the compiler for Metal shaders and then shaders with it. Of the check's parts only msl installs llvm-19-dev, and it runs the tests of runtime/indium-metal/msl, the same compiler's own. They run where a person builds apps: buildkit/toolchain/setup.sh installs the package",
+   "max": 1
+  },
+  {
    "reason": "BKIT_PREFIX names no kit",
    "why": "compile and link with what buildkit/toolchain/setup.sh installs, 7 GB that a runner does not have. The other tests of buildkit ask a stand-in; these run where a kit is: BKIT_PREFIX=KIT python3 -m unittest discover -s buildkit/tests",
    "max": 36

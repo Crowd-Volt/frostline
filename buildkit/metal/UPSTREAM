@@ -1,0 +1,4 @@
+# Indium (Darling Developers, 0BSD): the translator between Metal's libraries and Vulkan that Frostline's phones use.
+# build.sh takes this commit with the runtime's own changes (runtime/indium-metal/indium-patches) and compiles the translator alone.
+INDIUM_URL=https://github.com/darlinghq/indium
+INDIUM_COMMIT=15e3a7ba071f2ffc4df542a6e7c76783fd350441

@@ -39,6 +39,7 @@ from pathlib import Path
 
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import left_out  # noqa: E402
 import listen  # noqa: E402
 import store  # noqa: E402
 import testfiles  # noqa: E402
@@ -110,6 +111,8 @@ class Build:
             FL_CLANG_NO_CPP_MODULES='1',                        # C++ reads headers as text (engine patch 0012, bin/fl-clang)
             SWIFT_DETERMINISTIC_HASHING='1',                    # for the engine alone (engine patch 0046)
             SPM_CUDA='0',                                       # packages.py says why
+            FL_ON_PHONE=str(self.work.parents[1] / 'on-phone'),  # onphone.py; beside the folders of all projects
+            FL_LEFT_OUT=str(self.work / 'left-out'),            # left_out.py
             PYTHONDONTWRITEBYTECODE='1')
 
     def run(self):
@@ -130,6 +133,8 @@ class Build:
             code = 1 if not well else 0 if self.only == 'clean' else self.read_project() or self.requests()
             if scripts and not self.actions('Post', built=not code):
                 code = code or 1
+            for one in left_out.told(self.work / 'left-out') if not code and self.only is None else ():
+                print('warning: ' + one, flush=True)
             return code if code >= 0 else 128 - code
 
     def read_project(self):
@@ -272,7 +277,8 @@ class Build:
             'FL_LINKER_clang': '--ld-path=%s' % (FRONTS / 'ld64'), 'FL_LINKER_swiftc': '-Xclang-linker --ld-path=%s' % (FRONTS / 'ld64'),
             'XCODE_VERSION_ACTUAL': xcode[0], 'XCODE_PRODUCT_BUILD_VERSION': xcode[1],
             'CODE_SIGNING_REQUIRED': 'NO', 'SWIFT_STDLIB_TOOL_STRIP_BITCODE': 'NO',
-            'ENABLE_USER_SCRIPT_SANDBOXING': 'NO', 'DISABLE_TASK_SANDBOXING': 'YES',    # a Mac's program makes the sandbox, and there is none here (README.md says so)
+            'ENABLE_USER_SCRIPT_SANDBOXING': 'NO',              # there is no sandbox for scripts here (README.md says so)
+            'DISABLE_TASK_SANDBOXING': 'YES',                   # nor for the engine's own steps: it would run Core ML's in `sandbox-exec` of the Mac
             'BASH_ENV': HERE / 'pods/mac.bash',                 # a setting reaches the scripts of a build in their environment
             **({'FL_BASH_ENV': os.environ['BASH_ENV']} if os.environ.get('BASH_ENV') else {}),
             'SWIFT_ENABLE_EXPLICIT_MODULES': 'NO',              # with them swift-build looks through all imports again in every build
