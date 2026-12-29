@@ -75,11 +75,44 @@ admin raises the container's memory limit, raise `MemoryMax` and `MemoryHigh` by
 
 The container's own limits come first. The walls a container hits are in public issue #3. The host sets
 `fs.inotify.max_user_instances` and `fs.leases-enable`. ZFS is a local file system for the view cache (`LOCAL_FS` in
-`runtime/ui-runtime-inputs/verdicts.py`), but it cannot carry the store there: the store goes on a tmpfs the container mounts itself.
+`runtime/ui-runtime-inputs/verdicts.py`).
 
-The launch views and the shared cache then belong on that same tmpfs. iOS takes a framework from the shared cache only when the
-framework's own file is on the file system of iOS's loader, and the loader is in the account's views. One tmpfs, seen at the four
-places Frostline looks:
+Each account sees the shared store through an idmapped mount. In an unprivileged container the disk is idmapped by the host already,
+and the kernel does not do that twice. So there the store is kept for **one account**, on the disk:
+
+```sh
+sudo bash install.sh --yes                   # a first install finds it out by itself, and says so
+sudo bash install.sh --yes --one-account     # where Frostline was installed before
+```
+
+The store then lies in a folder that only root can enter (`/var/lib/frostline-store`, mode 0700), with its files the account's own, and
+the account sees it through a plain read-only mount. It cannot change a byte of it. `/etc/frostline/store-owner` says whose it is. A
+second account and a team are refused on such a machine: `frostline team add` says so. For several people, use a machine whose disk
+takes idmapped mounts, or the tmpfs below.
+
+Keep the store, its published layers (`/var/lib/frostline-store`) and the account's state (`~/.local/state/frostline`) on one file
+system, so no separate dataset or volume for one of them. A layer is published by a rename, and iOS takes a framework from the shared
+cache only when the framework's own file is on the file system of iOS's loader, which is in the account's views.
+
+### From a tmpfs store to the disk
+
+An installed machine is not changed by itself, and a plain copy of the store does not work: a layer's seal has its files' inodes. Take the
+runtime out and let the installer put it in again. It needs no download. Your apps and their data stay.
+
+```sh
+frostline setup --export ~/fl-state.zst
+frostline down --all --wait
+# take out what mounts the tmpfs when the container starts, restart the container, then:
+sudo bash install.sh --yes --one-account --import ~/fl-state.zst
+```
+
+### The old way: a tmpfs
+
+A tmpfs that the container mounts itself does take idmapped mounts, so several accounts can use it. It holds about 23 GB of memory for as
+long as the container runs, and it is empty after each restart.
+
+The launch views and the shared cache then belong on that same tmpfs, for the reason above. One tmpfs, seen at the four places Frostline
+looks:
 
 ```sh
 RAM=/var/lib/frostline-ram; OWN=~/.local/state/frostline/protected

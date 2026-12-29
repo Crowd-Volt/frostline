@@ -42,6 +42,10 @@
 #                     boot and let devices join it (about twice as many idle devices fit in the same memory).
 #                     --no-single-owner turns it off again. The choice is kept on upgrade. It goes off by itself when a second
 #                     account installs Frostline here.
+#   --one-account     keep the shared store on the disk for this account alone. For a machine whose disk takes no idmapped mount, such as
+#                     an unprivileged container (Incus, LXD) on ZFS: a first install there does it by itself and says so; a machine that
+#                     has Frostline already needs this word. Nobody else can have Frostline on such a machine, and it cannot be a team box.
+#                     (--single-owner is something else: whether devices share memory pages.) docs: canon/docs/DEV-BOX.md, "A container"
 #   --team            this box is a team box: several accounts, each with its own core, share it. Makes /etc/frostline/team.json with the
 #                     installing account as its first administrator (more members: `sudo frostline team add NAME`). --box-slots N sets the
 #                     number of devices the whole box may run at once (default 24). On a box that is already a team box this changes nothing.
@@ -83,7 +87,7 @@ KIT_PIN_SHA256=""
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
 SELF_KIT=$(realpath -- "$(dirname -- "$0")/.." 2>/dev/null || echo /nonexistent)   # the unpacked kit this installer lies in, when it lies in one
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; ADD_RUNTIME=""; REMOVE=0; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; ADD_RUNTIME=""; REMOVE=0; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; ONE_ACCOUNT=0; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -105,6 +109,7 @@ while [ $# -gt 0 ]; do
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
     --no-single-owner) SINGLE_OWNER=0 ;;
+    --one-account) ONE_ACCOUNT=1 ;;   # frostline_store.py prepare
     --no-warm) ;;   # accepted for the canary's bootstrap install: there is no team update that waits for a shared cache
     --team) TEAM=1 ;;
     --box-slots) BOX_SLOTS="$2"; shift ;;
@@ -118,6 +123,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ "$ONE_ACCOUNT" = 1 ] && [ "$TEAM" = 1 ]; then
+  echo "install.sh: --one-account keeps Frostline to one account and --team shares it among several: leave one of them out. Nothing was changed." >&2; exit 2
+fi
 if [ -n "$ADD_RUNTIME" ]; then   # it does one thing, so nothing that asks for another (--uninstall, --check, --team) is passed over or set aside
   value=0
   for word in "${INSTALL_ARGS[@]}"; do
@@ -746,7 +754,8 @@ if [ "$MODE" = runtime ]; then
     | awk -v later="$PREWARM" '{ bare = $0; gsub(/\033\[[0-9;]*m/, "", bare) } bare ~ /^[{].*[}]$/ { next }
       later == 1 && bare ~ /^✓ iOS .* is (set up|ready)/ { skip = 1; next } skip && bare ~ /^( |$)/ { next } { skip = 0; print; fflush() }' || exit 1   # what to run next is said once, by the account's own setup below
   left=0
-  for view in "$store".d/*; do   # one folder an account, by its uid (UID.own beside it: what it published)
+  views=$store.d; [ ! -f /etc/frostline/store-owner ] || views=${store%/*}.d   # a one-owner store lies in a closed folder, its view beside that
+  for view in "$views"/*; do   # one folder an account, by its uid (UID.own beside it: what it published)
     uid=${view##*/}; case "$uid" in (*[!0-9]*) continue ;; esac
     acct=$(id -nu -- "$uid" 2>/dev/null) || continue   # an account that is gone
     python3 -B "$store_tool" attach --uid "$uid" > /dev/null || { left=1; echo "install.sh: $acct does not see it yet: run this again, or restart the machine" >&2; }
@@ -970,6 +979,24 @@ team_add_command() {
   [ -n "$listen" ] || listen=$(ip -o addr show 2>/dev/null | awk '$2 ~ /^tailscale/ && $4 ~ /^(100[.]|fd7a:115c:a1e0:)/ { sub("/.*", "", $4); print $4; exit }') || true
   case "$listen" in (""|127.*|::1) echo "sudo frostline team add $1 --host 127.0.0.1" ;; (*) echo "sudo frostline team add $1" ;; esac
 }
+# store_owner [RECORD]: the uid that a one-owner store belongs to (frostline_store_mode.py), or nothing on a shared machine; 1, said, when
+# the record is there and names nobody.
+store_owner() {
+  local record=${1:-/etc/frostline/store-owner}
+  [ -e "$record" ] || return 0
+  python3 -I -c 'import json, sys
+uid = json.load(open(sys.argv[1]))["uid"]
+sys.exit(0 if type(uid) is int and uid > 0 and not print(uid) else 1)' "$record" 2>/dev/null \
+    || { echo "install.sh: $record cannot be read, so whose Frostline this machine has is not known. Nothing was changed." >&2; return 1; }
+}
+if [ "$MODE" = install ]; then
+  one=$(store_owner) || exit 1
+  if [ -n "$one" ] && { [ "$one" != "$ACCOUNT_UID" ] || [ "$TEAM" = 1 ]; }; then
+    echo "  ${R}${BADM}${N} ${B}Frostline on this machine is for one account, $(id -nu -- "$one" 2>/dev/null || echo "uid $one")${N}: its disk cannot show the store to several. Nothing was changed."
+    echo "    ${D}Next:${N} install on a machine of its own for $([ "$TEAM" = 1 ] && echo "a team" || echo "$ACCOUNT")   (canon/docs/DEV-BOX.md, \"A container\")"
+    exit 1
+  fi
+fi
 # On a team machine an account outside the team starts no phone (the arbiter refuses it), so its own install says what gives it a place.
 # One that has Frostline here already goes on: this is its update.
 if [ "$MODE" = install ] && [ -f "$TEAM_JSON" ] && members=$(python3 -I -c "$TEAM_MEMBERS_PY" "$TEAM_JSON" 2>/dev/null) \
@@ -2293,8 +2320,24 @@ else bad "memory" "${mem} GiB (needs an 8 GiB machine or larger)"; fi
 runtime_here() {
   local store root
   store=$(cat -- "${2:-/etc/frostline/store}" 2>/dev/null) || store=/var/lib/frostline-store
-  for root in "$1" "$store"; do [ ! -f "$root/cache/runtimes/ios-26.5-23F77-arm64/receipt.json" ] || return 0; done
+  # a one-owner store is shut to the account, so its --check looks through its view
+  for root in "$1" "$store" "${store%/*}.d/${ACCOUNT_UID:-}"; do [ ! -f "$root/cache/runtimes/ios-26.5-23F77-arm64/receipt.json" ] || return 0; done
   return 1
+}
+# prepare_store: whether the account sees the store through an idmapped mount, or the store is kept for it alone, is settled before
+# anything is downloaded (frostline_store.py prepare). A first install on a disk that takes no such mount goes on by itself, and says it.
+prepare_store() {
+  local others before one=() team=()
+  others=$(others_here "$ACCOUNT_UID" | cut -f1 | paste -sd, -) || others='accounts that could not be read'
+  [ "$ONE_ACCOUNT" = 0 ] || one=(--one-account)
+  [ "$TEAM" = 0 ] || team=(--team)
+  before=$(store_owner) || exit 1
+  DOIT_NEXT="as the line above says; then run the same install command again (it resumes)" doit "How the store is shown to $ACCOUNT" \
+    python3 -B "$PREFIX/stack/tools/frostline_store.py" prepare --account "$ACCOUNT" --others "$others" "${one[@]}" "${team[@]}"
+  if [ -z "$before" ] && [ -n "$(store_owner)" ]; then
+    printf '      %s\n' "Frostline on this machine is for $ACCOUNT alone: the store lies on the disk in a folder that only root can enter," \
+      "and $ACCOUNT sees it read-only. A second account or a team cannot be added here (canon/docs/DEV-BOX.md, \"A container\")."
+  fi
 }
 # before the disk check: what earlier kit changes left behind comes back first
 if [ "$FAIL" -eq 0 ] && [ "$MODE" = install ] && [ -e "$PREFIX" ]; then prune_shared_caches "$KIT"; fi
@@ -2982,6 +3025,13 @@ for device, doc in records():
 # of a kit's owner.json and session.json files into it, and the export back for a rollback, are gone, so a switch between a
 # kit with the store (alpha-4.38.8 and newer; kit_session_source) and a kit without it can carry nothing across: it is refused,
 # before anything is touched (the core is not held yet).
+# refuse_older_than_one_owner NEW_KIT_DIR: a kit from before the one-owner store asks for an idmapped view, which such a machine cannot make
+refuse_older_than_one_owner(){
+  local one; one=$(store_owner) || exit 1
+  [ -n "$one" ] && [ -n "$1" ] && [ ! -f "$1/stack/tools/frostline_store_mode.py" ] || return 0
+  bad rollback "that kit cannot use this machine's store, which is kept on the disk for one account: it would start no phone. To go back to it, uninstall with the shared parts first (docs/install.md)"
+  exit 1
+}
 refuse_store_crossing(){ # OLD_KIT_DIR NEW_KIT_DIR ("" = a tarball of this installer kit, which has the store)
   local old new=store way why
   old=$(kit_session_source "$1")
@@ -3046,6 +3096,7 @@ apps_for_old_kit(){ # OLD_KIT_DIR NEW_KIT_DIR: the kit being replaced has the re
 old_kit=''; new_kit=''; [ "$KIT_DIR" != 1 ] || new_kit=$KIT
 if [ "$PHASE" = apply ] && [ -e "$PREFIX" ]; then old_kit=$(readlink -f -- "$PREFIX"); fi
 [ -z "$old_kit" ] || refuse_store_crossing "$old_kit" "$new_kit"   # before anything is touched
+[ -z "$old_kit" ] || refuse_older_than_one_owner "$new_kit"
 if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then   # the old service user's devices: all down before the layout moves
   if live=$(as_user "$OLD_SVC" python3 -I -c "$OLD_LAYOUT_LIVE_PY" "$OLD_STATE" store members 2>/dev/null); then
     [ -z "$live" ] || { bad "devices up" "the old layout moves only with every device down (frostline down --all); up now: ${live//$'\n'/ }"; exit 1; }
@@ -3469,6 +3520,7 @@ if [ "$PHASE" = apply ]; then
   # A derive replaces the store's machine.json by a rename every time; a live namespace binds it by inode. The attach after the build
   # asks frostline-nsd to mount the new file over the old one there (refresh_ns): the core and running devices see it at once.
   doit "The account that unpacks a .dmg" extract_account frostline-extract
+  prepare_store
   if [ "$RUN_SETUP" = 1 ]; then
     log "RUN frostline_store.py build"
     if ! python3 -B "$PREFIX/stack/tools/frostline_store.py" build --min-free-gb "$SETUP_KEEP_FREE_GB" \

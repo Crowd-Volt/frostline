@@ -12,6 +12,11 @@
    "max": 9
   },
   {
+   "reason": "needs root (the store's owner and mounts are real)",
+   "why": "the check runs unprivileged; these cases run by hand in a user namespace over a range of ids (the first lines of test_store_one_owner.py)",
+   "max": 14
+  },
+  {
    "reason": "no writable ZFS directory (set FROSTLINE_TEST_ZFS_DIR)",
    "why": "GitHub's machines have no ZFS; they run where /tmp or the home folder is on ZFS",
    "max": 7

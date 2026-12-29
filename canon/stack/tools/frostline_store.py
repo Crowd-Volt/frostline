@@ -23,6 +23,9 @@ folder, at the paths the seals and cache keys were made for.
              then waits for the lease-break time) and open any file in it to lock it: attach turns file leases off box-wide
              (fs.leases-enable = 0) before it mounts a view, and every lock root takes around the store is outside the store and
              outside the account's published folder (lock_dir, publish_lock).
+             On a one-owner machine (frostline_store_mode.py: a disk that takes no idmapped mount) the store and the account's
+             published layers are the account's on the disk, in a folder only root can enter, and the views are plain read-only binds.
+  prepare    which of the two a machine is, decided and written down before anything is downloaded (install.sh, before build).
   detach     the reverse (an account removed from the box).
   check      what is in the store, and whether anything under it is writable by anyone but root, closed to other accounts (every
              account reads it through its view; PRIVATE_OK are the only exceptions), or leased (leases on, or one still held).
@@ -56,6 +59,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import NoReturn, cast
 
+import frostline_store_mode as store_mode
+
 DEFAULT_STORE = "/var/lib/frostline-store"
 POINTER = Path("/etc/frostline/store")
 KIT_HOME = Path(
@@ -64,6 +69,11 @@ KIT_HOME = Path(
 STATE_TARGET = "/var/lib/frostline"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYED = ("protected/views", "protected/dyld")
+SHOWN = (
+    "cache/runtimes",
+    "derived",
+    "machine.json",
+)  # what an account's namespace mounts of the store (frostline_nsd.STORE_FIXED, STORE_FILES)
 BUILD_UMASK = 0o002  # the builders were written for the service user's umask: they record the modes they intend (setup, derive)
 LEASES = Path("/proc/sys/fs/leases-enable")
 LOCKS = Path("/proc/locks")
@@ -102,12 +112,22 @@ def require_root() -> None:
 
 
 def ensure_store(store: Path) -> None:
-    """The store root and its fixed folders, root's, 0755. The pointer file the launcher reads."""
+    """The store root and its fixed folders, root's, 0755. The pointer file the launcher reads. A one-owner store's closed folder is
+    made first, and shut before anything is in it."""
+    if store_mode.one_owner():
+        shut = Path(store_mode.closed(store))
+        shut.mkdir(mode=0o700, exist_ok=True)
+        os.chown(shut, 0, 0)
+        os.chmod(shut, 0o700)
     for rel in ("", "cache", "protected", "protected/views", "protected/dyld"):
         d = store / rel
         d.mkdir(mode=0o755, exist_ok=True)
         os.chmod(d, 0o755)
         os.chown(d, 0, 0)
+    write_pointer(store)
+
+
+def write_pointer(store: Path) -> None:
     POINTER.parent.mkdir(mode=0o755, exist_ok=True)
     # a name of this call's own: at boot every account's attach unit writes the pointer at once, and with one shared name the
     # loser's file was already renamed away, so that account came up with no view and its core refused to start
@@ -145,7 +165,7 @@ def build_env(store: Path, kit: Path) -> dict[str, str]:
     """The setup's environment. Its cache lock is in lock_dir, not in the store's cache, and it runs no views gc after a derive:
     the store holds no views or dyld caches of its own (publish moves them to <store>.a, prune removes them there), and the gc's
     lock on the store's protected/dyld is a folder any account can open and hold."""
-    return dict(
+    env = dict(
         os.environ,
         FROSTLINE_HOME=str(kit),
         FROSTLINE_STATE=STATE_TARGET,
@@ -154,6 +174,11 @@ def build_env(store: Path, kit: Path) -> dict[str, str]:
         FROSTLINE_VIEW_GC="off",
         FROSTLINE_LIVE_NAMESPACES="refresh",  # frostline_setup.tell_phones_starts
     )
+    env.pop("FROSTLINE_STORE_OWNER", None)
+    if one := store_mode.one_owner():
+        # frostline_setup.builder_uid: what root built before and handed over is still its own to check, replace and remove
+        env["FROSTLINE_STORE_OWNER"] = str(one.uid)
+    return env
 
 
 def run_setup(command: list[str], env: dict[str, str]) -> int:
@@ -212,7 +237,7 @@ def build(args: argparse.Namespace) -> int:
                 break
     finally:  # also one that failed or was cut off: it may have replaced machine.json, and without the new one no phone starts any more
         normalize(store)
-        refresh_live_namespaces()
+        refresh_live_namespaces(handed=True)
     # refused or stopped by hand: the setup has said why and what to type next
     if rc in (2, 130):
         return rc
@@ -237,19 +262,23 @@ def remove_runtime(args: argparse.Namespace) -> int:
         )
     finally:  # as in build: its name may be out of machine.json though the removal was cut off
         normalize(store)
-        refresh_live_namespaces()
+        refresh_live_namespaces(handed=True)
     if rc:
         return rc
     prune_published(store, prefix=args.prefix)
     return 0
 
 
-def refresh_live_namespaces() -> None:
+def refresh_live_namespaces(handed: bool = False) -> None:
     """The derive wrote machine.json anew. Every live namespace still binds the file before it, which no device can start from, so
     each gets the new one: not only that of the account the installer runs for (MEASURED 12-23: a second account's install stopped the
-    first one's phones). One of another kit is left as it is; its core starts again on this one (the arbiter's team.sync)."""
+    first one's phones). One of another kit is left as it is; its core starts again on this one (the arbiter's team.sync).
+    On a one-owner machine the account cannot read all of what root has just built until it is handed over: that comes first (HANDED:
+    the caller has done it)."""
     import frostline_nsproto
 
+    if not handed:
+        hand_over_store(store_dir())
     with contextlib.suppress(OSError):  # no service on this machine yet: no namespace
         for uid in sorted(
             int(n) for n in os.listdir(frostline_nsproto.RUN_DIR) if n.isdigit()
@@ -273,10 +302,63 @@ def normalize(store: Path) -> None:
             os.chmod(
                 d, 0o755
             )  # the top of a mounted folder: the launcher refuses a source another account could write
-            os.chown(d, 0, 0)
+            if not (store_mode.one_owner() and rel in SHOWN):
+                os.chown(d, 0, 0)
     for rel in ("machine.json",):
         if (store / rel).is_file():
             os.chmod(store / rel, 0o644)
+    hand_over_store(store)
+
+
+def hand_over_store(store: Path) -> None:
+    """On a one-owner machine: what root built in the store becomes the account's on the disk, which is how an idmapped view would show
+    it. The rest of the store (its own folders, the download's work, the tools) stays root's."""
+    one = store_mode.one_owner()
+    if one is None:
+        return
+    for rel in SHOWN:
+        parent, _, name = str(store / rel).rpartition("/")
+        try:
+            dfd = os.open(parent, DIRFLAGS)
+        except FileNotFoundError:
+            continue
+        try:
+            with contextlib.suppress(FileNotFoundError):  # nothing built yet
+                hand_over(dfd, name, (one.uid, one.gid))
+        finally:
+            os.close(dfd)
+
+
+def hand_over(dfd: int, name: str, ids: tuple[int, int]) -> int:
+    """Make `name` below dfd, and everything in it, belong to IDS. Through descriptors, no link followed, and a folder only after all it
+    holds, so root is through with a folder before the account has any right in it. What is theirs already is not touched: a change of
+    owner moves the ctime, and the records of a layer name it. -> how many entries changed."""
+    count = 0
+
+    def entry(at: int, child: str, held: os.stat_result) -> int:
+        if (held.st_uid, held.st_gid) == ids:
+            return 0
+        os.chown(child, *ids, dir_fd=at, follow_symlinks=False)
+        if stat.S_ISREG(held.st_mode) and held.st_mode & 0o6000:
+            # the kernel takes these bits away with the owner, and the seal of a runtime has the mode it was built with
+            os.chmod(child, stat.S_IMODE(held.st_mode), dir_fd=at)
+        return 1
+
+    top = os.lstat(name, dir_fd=dfd)
+    if not stat.S_ISDIR(top.st_mode):
+        return entry(dfd, name, top)
+    for _, folders, files, fd in os.fwalk(
+        name, topdown=False, follow_symlinks=False, dir_fd=dfd
+    ):
+        for child in [*folders, *files]:
+            held = os.lstat(child, dir_fd=fd)
+            if not stat.S_ISDIR(held.st_mode):  # a folder: when its own turn came
+                count += entry(fd, child, held)
+        held = os.fstat(fd)
+        if (held.st_uid, held.st_gid) != ids:
+            os.fchown(fd, *ids)
+            count += 1
+    return count
 
 
 def account_state(args: argparse.Namespace) -> tuple[Path, int]:
@@ -330,9 +412,15 @@ def strip_xattrs(fd: int) -> None:
 OWNER = (
     0,
     0,
-)  # what a published tree belongs to; the tests, which cannot chown, set their own ids
+)  # what root makes a tree it takes over; the tests, which cannot chown, set their own ids
 MAX_DEPTH = 200  # deeper than any real view; a tree of folders thousands deep is an attack on the walker
 MAX_ENTRIES = 3_000_000
+
+
+def published_ids() -> tuple[int, int]:
+    """Whose the published layers are on the disk: root's, or on a one-owner machine the account's (its views are plain binds)."""
+    one = store_mode.one_owner()
+    return (one.uid, one.gid) if one else OWNER
 
 
 def lock_entry(fd: int, dev: int, is_dir: bool, names: int = 1) -> int:
@@ -686,7 +774,7 @@ def tree_identity(view: Path) -> tuple[str | None, int]:
 
 
 def view_record(vfd: int) -> tuple[dict[str, object], os.stat_result]:
-    """The record of a view, one plain file of root's below the view's descriptor and never a link, and what it was read from"""
+    """The record of a view, one plain file (root's, or on a one-owner machine the account's: published_ids) below the view's descriptor and never a link, and what it was read from"""
     rfd = os.open(
         "record.json",
         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
@@ -696,7 +784,7 @@ def view_record(vfd: int) -> tuple[dict[str, object], os.stat_result]:
         held = os.fstat(rfd)
         if (
             not stat.S_ISREG(held.st_mode)
-            or held.st_uid != OWNER[0]
+            or held.st_uid != published_ids()[0]
             or held.st_size > 1 << 28
         ):
             raise Unsafe("record.json is not one plain file of the view")
@@ -730,7 +818,7 @@ def view_is_wrong(view: Path) -> bool:
     """Whether the files of a published view are not those of its record, by root's own look. An account's note only asks for it. A view
     that cannot be judged is not wrong."""
     try:
-        vfd = open_chain(view, OWNER[0])
+        vfd = open_chain(view, published_ids()[0])
         try:
             recorded = view_record(vfd)[0].get("identity")
         finally:
@@ -747,10 +835,11 @@ def refresh_view_identity(view: Path) -> None:
     their ctime, so the record is made again here, after the move, with the builders' own function; nothing else in the view is touched.
     Everything is opened below the view's descriptor without following a link: a `record.json` or `runtime-resources` that is a link
     (or anything but one plain root-owned entry) refuses the view."""
-    vfd = open_chain(view, 0)
+    ids = published_ids()
+    vfd = open_chain(view, ids[0])
     try:
         resources = os.lstat("runtime-resources", dir_fd=vfd)
-        if not stat.S_ISDIR(resources.st_mode) or resources.st_uid != 0:
+        if not stat.S_ISDIR(resources.st_mode) or resources.st_uid != ids[0]:
             raise Unsafe("runtime-resources is not a folder of the view")
         doc, held = view_record(vfd)
         identity, entries = tree_identity(view)
@@ -769,7 +858,7 @@ def refresh_view_identity(view: Path) -> None:
         with os.fdopen(fd, "w") as out:
             out.write(json.dumps(doc))
             os.fchmod(out.fileno(), stat.S_IMODE(held.st_mode) & ~0o7022)
-            os.fchown(out.fileno(), 0, 0)
+            os.fchown(out.fileno(), *ids)
         os.rename(tmp, "record.json", src_dir_fd=vfd, dst_dir_fd=vfd)
     finally:
         os.close(vfd)
@@ -853,6 +942,52 @@ def namespace_users(
     return out
 
 
+OPEN_KEY = re.compile(
+    r"/(?:protected/|\.stage/)(views|dyld)[/.]([0-9a-f]{64})(?=/|$| \(deleted\))",
+    re.MULTILINE,
+)
+
+
+def open_keys() -> dict[str, int]:
+    """{protected/<kind>/<key>: a process that has something in it open or mapped, or stands in it}, of every process but this one, for a
+    key in the account's state or in root's staging folder. It is what /proc shows: a descriptor that lies in a socket on its way from
+    one process to another is not there."""
+    found: dict[str, int] = {}
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        links = [f"/proc/{pid}/cwd", f"/proc/{pid}/root"]
+        with contextlib.suppress(OSError):
+            links += [f"/proc/{pid}/fd/{n}" for n in os.listdir(f"/proc/{pid}/fd")]
+        shown = []
+        for link in links:
+            with contextlib.suppress(OSError):  # it ended, or closed it
+                shown.append(os.readlink(link))
+        with (
+            contextlib.suppress(OSError),
+            open(f"/proc/{pid}/maps", errors="replace") as handle,
+        ):
+            shown.append(handle.read())
+        for kind, name in OPEN_KEY.findall("\n".join(shown)):
+            found.setdefault(f"protected/{kind}/{name}", int(pid))
+    return found
+
+
+def opened_meanwhile(staged: list[str], ledger: Ledger) -> dict[str, int]:
+    """The staged keys that a process got into between the first look and the rename, and every key that shares a file with one."""
+    out = {key: pid for key, pid in open_keys().items() if key in staged}
+    while True:
+        more = {
+            key: next(out[k] for k in held.keys if k in out)
+            for held in ledger.shared.values()
+            if held.keys & out.keys()
+            for key in held.keys - out.keys()
+        }
+        if not more:
+            return out
+        out |= more
+
+
 def own_dir(store: Path, uid: int) -> Path:
     """Where the views and dyld caches an account built are kept once published: a folder of its own beside the store, mounted into
     that account's namespace only (never another's: what one account built is not something another account's devices may run)."""
@@ -860,7 +995,8 @@ def own_dir(store: Path, uid: int) -> Path:
 
 
 def ensure_own(store: Path, uid: int) -> None:
-    """The account's published folder (root's, 0700; the idmapped view shows it as the account's own). It belongs to the NAME the uid
+    """The account's published folder (0700; root's, and the idmapped view shows it as the account's own; the account's on a one-owner
+    machine). It belongs to the NAME the uid
     had when it was made: a uid reused by another account after the first was removed gets a fresh folder, never the old
     account's layers (those are moved aside, to be deleted by the administrator)."""
     try:
@@ -879,11 +1015,12 @@ def ensure_own(store: Path, uid: int) -> None:
                     f"{view} is still mounted: the folder of the uid's earlier account stays"
                 )
         mine.rename(top / f".retired-{uid}-{secrets.token_hex(4)}")
+    one = store_mode.one_owner()
     for rel in ("", "protected", *KEYED):
         d = mine / rel
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(d, 0o700)
-        os.chown(d, 0, 0)
+        os.chown(d, *((one.uid, one.gid) if one else (0, 0)))
     marker.write_text(name + "\n")
     stage = top / ".stage"
     stage.mkdir(mode=0o700, exist_ok=True)
@@ -928,7 +1065,8 @@ def publish(args: argparse.Namespace) -> int:
     refuses that key. Keys in use stay where they are (`kept`, no failure). Keys whose files are hard links of each other are all
     taken before any of them is given its name. A state on another file system or mount than the store keeps all of its keys (`kept`
     too: a container whose store is a tmpfs, issue #3). A descriptor an account process holds open on a file it wrote keeps its
-    write access to that file (inside that account's own published layers, never another account's)."""
+    write access to that file (inside that account's own published layers, never another account's). On a one-owner machine the layers
+    are the account's again at the end, so there any descriptor in a key would do: a key that a process has open stays (`kept`)."""
     require_root()
     with open("/proc/sys/fs/protected_hardlinks") as handle:
         if handle.read().strip() != "1":
@@ -940,6 +1078,7 @@ def publish(args: argparse.Namespace) -> int:
     state, uid = account_state(args)
     if uid < 0:
         uid = os.stat(state).st_uid
+    only_the_owner(uid)
     ensure_own(store, uid)
     moved: list[str] = []
     skipped: list[str] = []
@@ -979,7 +1118,7 @@ def publish(args: argparse.Namespace) -> int:
         if kind == "dyld" and dyld < 0:
             continue  # none of the account's own, or locked (kept)
         try:
-            dfd = open_chain(own_dir(store, uid) / rel, 0)
+            dfd = open_chain(own_dir(store, uid) / rel, published_ids()[0])
         except (OSError, Unsafe):
             continue
         folders.append(dfd)
@@ -1054,6 +1193,13 @@ def publish(args: argparse.Namespace) -> int:
                 + ": a mount follows the rename and would then show root's files"
             )
             del keys[key], trees[key]
+    if store_mode.one_owner():
+        for key, pid in open_keys().items():
+            if key in keys:
+                kept[key] = (
+                    f"process {pid} has something in it open, and could write there after the move"
+                )
+                del keys[key], trees[key]
     for key in left_behind(trees):
         del keys[key]
         kept[key] = "shares a file with a folder that stays in the account's state"
@@ -1090,6 +1236,22 @@ def publish(args: argparse.Namespace) -> int:
                 os.close(fd)
         except OSError as error:
             refused.setdefault(owner[path.partition("/")[0]], str(error))
+    if store_mode.one_owner():
+        # every folder in them is root's by now, so nothing more can be opened: who came in after the first look is seen here
+        for key, pid in opened_meanwhile(staged, ledger).items():
+            if key not in refused:
+                staged.remove(key)
+                kept[key] = (
+                    f"process {pid} opened something in it while it was moved: removed, and the next launch makes it again"
+                )
+                remove_tree(stagefd, keys[key].stage)
+        # all of them before the first record is made: a file that two keys share changes with the owner, and the record names its ctime
+        for key in staged:
+            try:
+                if key not in refused:
+                    hand_over(stagefd, keys[key].stage, published_ids())
+            except OSError as error:
+                refused[key] = f"{type(error).__name__}: {error}"
     for key in staged:
         item = keys[key]
         if key not in refused and item.rel == "protected/views":
@@ -1301,7 +1463,7 @@ def prune_account(
     """One account's published dyld caches; the caller holds the store's lock. None: it has none. donor=False: the newest one goes
     too when no kit of `kits` has admitted any (a machine that needs the room: its next launch runs without a cache)."""
     try:
-        dfd = open_chain(own_dir(store, uid) / "protected/dyld", OWNER[0])
+        dfd = open_chain(own_dir(store, uid) / "protected/dyld", published_ids()[0])
     except Unsafe:
         return None
     kfd = -1
@@ -1464,7 +1626,7 @@ def view_dirs(store: Path, uid: int, state: Path) -> list[int]:
     """Descriptors of the account's published views folder (root's) and of its state's own (the account's); the caller closes them."""
     out = []
     for path, owner in (
-        (own_dir(store, uid) / "protected/views", OWNER[0]),
+        (own_dir(store, uid) / "protected/views", published_ids()[0]),
         (state / "protected/views", uid),
     ):
         with contextlib.suppress(Unsafe):
@@ -1500,7 +1662,7 @@ def generation_views(store: Path, uid: int, skip: set[str]) -> set[str]:
     removing one while its generation stays (the generation kept as the newest carry donor, the view's kit gone) let a return to
     that kit build the view again under the same key, and the generation could never be admitted again (MEASURED lab 7 12-14)."""
     try:
-        dfd = open_chain(own_dir(store, uid) / "protected/dyld", OWNER[0])
+        dfd = open_chain(own_dir(store, uid) / "protected/dyld", published_ids()[0])
     except Unsafe:
         return set()
     try:
@@ -1690,7 +1852,7 @@ def prune_views(
     They are root's, mounted read-only into the account's namespace, so its own views gc (frostline_views.plan, the same
     rule) cannot remove them. The caller holds the store's lock. None: it has none."""
     try:
-        dfd = open_chain(own_dir(store, uid) / "protected/views", OWNER[0])
+        dfd = open_chain(own_dir(store, uid) / "protected/views", published_ids()[0])
     except Unsafe:
         return None
     kfd = -1
@@ -2034,11 +2196,12 @@ def write_unit(uid: int, units: Path = Path("/etc/systemd/system")) -> None:
 
 
 def view_dir(store: Path, uid: int, own: bool = False) -> Path:
-    return Path(f"{store}.d/{uid}" + (".own" if own else ""))
+    return Path(store_mode.view_path(store, uid, own))
 
 
 def is_view(view: Path, source: Path) -> bool:
-    """True when `view` is already the read-only idmapped bind of exactly `source` (not of an older folder of that name)."""
+    """True when `view` is already the read-only bind of exactly `source` (not of an older folder of that name): an idmapped one, but on
+    a one-owner machine."""
     try:
         out = subprocess.run(
             [
@@ -2059,7 +2222,7 @@ def is_view(view: Path, source: Path) -> bool:
     options, _, rest = out.partition(" ")
     root = rest.partition("[")[2].rpartition("]")[0]
     return (
-        "idmapped" in options
+        ("idmapped" in options or store_mode.one_owner() is not None)
         and "ro" in options.split(",")
         and "(deleted)" not in out
         and "//deleted" not in out
@@ -2134,11 +2297,239 @@ def held_leases(devices: set[tuple[int, int]], locks: Path | None = None) -> lis
     return out
 
 
+def account_name(uid: int) -> str:
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return f"uid {uid}"
+
+
+def only_the_owner(uid: int) -> None:
+    """On a one-owner machine nobody else gets a view, nor a published layer."""
+    one = store_mode.one_owner()
+    if one and one.uid != uid:
+        die(
+            f"Frostline on this machine is for one account, {account_name(one.uid)}: its disk cannot show one store to several"
+            f" ({store_mode.RECORD}). {account_name(uid)} needs a machine of its own"
+        )
+
+
+def bind_idmapped(source: Path, view: Path, uid: int, gid: int) -> str | None:
+    """SOURCE at VIEW, read-only, root's files shown as the account's. None, or what mount said when it was refused. The bind that a refusal
+    leaves goes again: mount(8) makes it first, WRITABLE, and maps it after (MEASURED, util-linux 2.39.3)."""
+    done = subprocess.run(
+        [
+            "/usr/bin/mount",
+            "--bind",
+            "-o",
+            f"ro,X-mount.idmap=u:0:{uid}:1 g:0:{gid}:1",
+            str(source),
+            str(view),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=dict(os.environ, LC_ALL="C"),
+    )
+    if done.returncode == 0:
+        return None
+    if not unmount(view):
+        die(f"{view}: a mount that was refused halfway cannot be unmounted")
+    said = (done.stdout or "").strip().splitlines()
+    return said[-1] if said else f"mount rc {done.returncode}"
+
+
+def bind_read_only(source: Path, view: Path) -> None:
+    """SOURCE at VIEW on a one-owner machine, whose files are the account's own on the disk: the mount is read-only before it is attached.
+    (`mount --bind -o ro` may attach it first and close it after, and a file opened for writing between the two stays open.)"""
+    import frostline_nsd
+
+    fd = os.open(view, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        frostline_nsd.attach_clone(str(source), fd)
+    except frostline_nsd.Refused as error:
+        die(f"could not make {view}: {error}")
+    finally:
+        os.close(fd)
+
+
+UID_MAP = Path("/proc/self/uid_map")
+
+
+def disk_of(path: Path) -> tuple[str, list[str]]:
+    """(type, mount options) of the file system that `path` is on, from the kernel's table."""
+    import frostline_nsd
+
+    best: tuple[str, str, list[str]] = ("", "?", [])
+    for point, _, options, kind in frostline_nsd.mountinfo_rows():
+        if (
+            str(path) == point or str(path).startswith(point.rstrip("/") + "/")
+        ) and len(point) >= len(best[0]):
+            best = (point, kind, options)
+    return best[1], best[2]
+
+
+def why_no_idmap(store: Path, said: str) -> str:
+    """The cause of a refused idmapped mount, in words, from what this machine is. An old kernel or util-linux is named only when it is one."""
+
+    def older(text: str, least: tuple[int, int]) -> str | None:
+        found = re.search(r"(\d+)\.(\d+)", text)
+        if found is None or (int(found[1]), int(found[2])) >= least:
+            return None
+        return found[0]
+
+    if old := older(os.uname().release, (5, 12)):
+        return f"the kernel is Linux {old}, and idmapped mounts need 5.12"
+    with contextlib.suppress(OSError):
+        version = subprocess.run(
+            ["/usr/bin/mount", "--version"], capture_output=True, text=True
+        ).stdout
+        if old := older(version, (2, 39)):
+            return f"mount is of util-linux {old}, and idmapped mounts need 2.39"
+    kind, options = disk_of(store)
+    if "idmapped" in options:
+        return f"the disk ({kind}) is idmapped by the host already, as in an unprivileged container (Incus, LXD), and the kernel does not do that twice"
+    try:
+        contained = UID_MAP.read_text().split() != ["0", "0", "4294967295"]
+    except OSError:
+        contained = False
+    if contained:
+        return f"this is an unprivileged container, and its disk ({kind}) belongs to the host, so root here may not idmap it"
+    return f"the file system ({kind}) takes none ({said})"
+
+
+def try_idmap(store: Path, uid: int, gid: int) -> str | None:
+    """Whether the disk of the store, and of the published layers, takes an idmapped mount: None, or why not. Tried with an empty folder
+    there, and nothing of it stays."""
+    for place in (store, Path(f"{store}.a")):
+        parent = place if place.is_dir() else place.parent
+        source = Path(tempfile.mkdtemp(prefix=".idmap-", dir=parent))
+        view = Path(tempfile.mkdtemp(prefix=".frostline-idmap-", dir=store.parent))
+        try:
+            said = bind_idmapped(source, view, uid, gid)
+            if said is not None:
+                return why_no_idmap(parent, said)
+            if not unmount(view):
+                die(f"{view} cannot be unmounted")
+        finally:
+            view.rmdir()
+            source.rmdir()
+    return None
+
+
+def one_account_command() -> str:
+    return f"sudo bash {installed_prefix() or kit_dir()}/install/install.sh --yes --one-account"
+
+
+NO_SHARED = (
+    "Frostline's store cannot be shown to an account here by an idmapped mount: %s"
+)
+DEV_BOX = 'canon/docs/DEV-BOX.md, "A container"'
+
+
+def prepare(args: argparse.Namespace) -> int:
+    """Shared or one-owner (frostline_store_mode), before anything is built. Shared wherever an idmapped mount works. One-owner by itself
+    only on a machine that has no Frostline yet, that refused the mount, and where nobody else has Frostline (--others: whom the installer
+    found); on one that has, only by --one-account. A one-owner machine stays one."""
+    require_root()
+    uid, gid = resolve_uid(args)
+    if uid == 0:
+        die("root needs no view")
+    store = store_dir(args.store)
+
+    def answer(mode: str, why: str | None = None) -> int:
+        print(json.dumps({"ok": True, "mode": mode, "why": why}))
+        return 0
+
+    if store_mode.one_owner():
+        only_the_owner(uid)
+        if (
+            store.name != store_mode.INSIDE
+        ):  # cut off between the record and the pointer
+            write_pointer(store / store_mode.INSIDE)
+        return answer("one-owner")
+    several = [name for name in args.others.split(",") if name]
+    if args.team or Path("/etc/frostline/team.json").exists():
+        several.append("a team")
+    why = None
+    if not args.one_account:
+        if is_view(view_dir(store, uid), store):
+            return answer("shared")
+        why = try_idmap(store, uid, gid)
+        if why is None:
+            return answer("shared")
+        if several:
+            die(
+                f"{NO_SHARED % why}. It can be kept for one account here, and this machine has more ({', '.join(several)})."
+                f" Next: give each account a machine of its own, or put the store on a file system that this machine mounts itself: {DEV_BOX}"
+            )
+        if POINTER.exists():
+            die(
+                f"{NO_SHARED % why}. It can be kept for one account, {account_name(uid)}, on the disk. Frostline was set up here before, so that"
+                f" is not changed without your word. Next: {one_account_command()}"
+            )
+    elif several:
+        die(
+            f"--one-account is for a machine that one account uses, and this one has more ({', '.join(several)})"
+        )
+    if gid == 0:
+        die(
+            f"{account_name(uid)}'s group is root's, and a one-owner store belongs to an account with a group of its own"
+        )
+    make_one_owner(store, store_mode.Owner(uid, gid))
+    return answer("one-owner", why)
+
+
+def make_one_owner(store: Path, owner: store_mode.Owner) -> None:
+    """The store's own path becomes the closed folder, with the store, the published layers and the locks in it. A runtime that is there
+    already (an install that came as far as the refused mount) goes along by a rename. One that phones have used does not: its layers were
+    sealed with other owners. A call that was cut off is finished by the next one."""
+    apart = [p for p in (str(store), f"{store}.a") if os.path.ismount(p)]
+    if apart:
+        die(
+            f"{apart[0]} is a file system of its own (a tmpfs?), and a one-owner store lies on the disk. Next: keep the runtime"
+            f" (frostline setup --export FILE), unmount it, and install with --one-account --import FILE: {DEV_BOX}"
+        )
+    used = [
+        str(folder)
+        for kind in KEYED
+        for folder in Path(f"{store}.a").glob(f"*/{kind}/*")
+        if HEX64.fullmatch(folder.name)
+    ]
+    if used or is_view(view_dir(store, owner.uid), store):
+        die(
+            "phones have run from this machine's shared store, and it is not changed in place. Next: keep the runtime (frostline setup --export"
+            ' FILE), uninstall with the shared parts (docs/install.md, "Uninstall"), and install with --one-account --import FILE'
+        )
+    for own in (False, True):  # what a refused mount left there
+        view = view_dir(store, owner.uid, own)
+        if not unmount(view):
+            die(f"{view} cannot be unmounted")
+    shut = Path(f"{store}.one")
+    if shut.exists() or not (store / store_mode.INSIDE).is_dir():
+        shut.mkdir(mode=0o700, exist_ok=True)
+        os.chown(shut, 0, 0)
+        os.chmod(shut, 0o700)
+        for tail in ("", ".a", ".locks"):
+            was, now = Path(f"{store}{tail}"), shut / f"{store_mode.INSIDE}{tail}"
+            if not was.exists():
+                continue
+            if now.exists():
+                die(
+                    f"{was} and {now} are both there: remove the one you do not need, then run this again"
+                )
+            was.rename(now)
+        shut.rename(store)
+    store_mode.write(owner)
+    write_pointer(store / store_mode.INSIDE)
+
+
 def attach(args: argparse.Namespace) -> int:
     require_root()
     uid, gid = resolve_uid(args)
     if uid == 0:
         die("root needs no view")
+    only_the_owner(uid)
     store = store_dir(args.store)
     ensure_store(store)
     ensure_own(store, uid)
@@ -2162,20 +2553,12 @@ def attach(args: argparse.Namespace) -> int:
         if not is_view(view, source):
             if not unmount(view):
                 die(f"{view} shows something else and cannot be unmounted")
-            rc = subprocess.run(
-                [
-                    "/usr/bin/mount",
-                    "--bind",
-                    "-o",
-                    f"ro,X-mount.idmap=u:0:{uid}:1 g:0:{gid}:1",
-                    str(source),
-                    str(view),
-                ]
-            ).returncode
-            if rc:
+            if store_mode.one_owner():
+                bind_read_only(source, view)
+            elif said := bind_idmapped(source, view, uid, gid):
                 die(
-                    f"could not make {view} (mount rc {rc}): idmapped mounts need Linux 5.12 and util-linux 2.39",
-                    rc,
+                    f"{NO_SHARED % why_no_idmap(source, said)}. For one account it can be kept on the disk: {one_account_command()}"
+                    f" (or on a file system that this machine mounts itself: {DEV_BOX})"
                 )
             subprocess.run(
                 ["/usr/bin/mount", "--make-private", str(view)], check=False
@@ -2206,10 +2589,27 @@ def detach(args: argparse.Namespace) -> int:
 
 def check(args: argparse.Namespace) -> int:
     """What is in the store and what is wrong with it: a file not root's, one anybody can write, a store file closed to other
-    accounts (outside PRIVATE_OK), another file system mounted inside, leases on or still held. The walk stays on each root's file
-    system and stops at PROBLEMS_MAX problems."""
+    accounts (outside PRIVATE_OK), another file system mounted inside, leases on or still held. On a one-owner machine what the account
+    sees is the account's, the rest root's, and the closed folder is closed. The walk stays on each root's file system and stops at
+    PROBLEMS_MAX problems."""
     store = store_dir(args.store)
     bad = []
+    one = store_mode.one_owner()
+    if one and not store_mode.is_closed(store):
+        bad.append(
+            f"{store_mode.closed(store)}: not root's alone (0700), and the store in it is the account's: it could write there"
+        )
+    tops = (
+        (*(str(store / rel) for rel in SHOWN), str(own_dir(store, one.uid)))
+        if one
+        else ()
+    )
+
+    def should_be(path: str) -> int:
+        if one and any(path == top or path.startswith(top + "/") for top in tops):
+            return one.uid
+        return OWNER[0]
+
     if leases_on():
         bad.append(
             f"{LEASES} is not 0: an account can lease the store's files through its view (attach turns leases off)"
@@ -2228,7 +2628,8 @@ def check(args: argparse.Namespace) -> int:
         except OSError:
             continue
         # every account's view shows the store; <store>.a/<uid> only to that account, whose own launches built it
-        shared = root == store
+        # (nobody else reads a one-owner store, so there no mode shuts anybody out)
+        shared = root == store and one is None
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             if len(bad) >= PROBLEMS_MAX:
                 break
@@ -2245,7 +2646,7 @@ def check(args: argparse.Namespace) -> int:
                     bad.append(f"{p}: another file system mounted in the store")
                     with contextlib.suppress(ValueError):
                         dirnames.remove(name)
-                elif st.st_uid != OWNER[0]:
+                elif st.st_uid != should_be(p):
                     bad.append(f"{p}: owner {st.st_uid}")
                 elif st.st_mode & 0o002:
                     bad.append(f"{p}: writable by everyone")
@@ -2291,6 +2692,16 @@ def main(argv: list[str]) -> int:
     p.add_argument("--account", required=True)
     p.add_argument("--state")
     p.add_argument("--dry-run", action="store_true")
+    m = sub.add_parser("prepare")
+    m.add_argument("--account")
+    m.add_argument("--uid", type=int)
+    m.add_argument(
+        "--one-account",
+        action="store_true",
+        help="keep the store on the disk for this account alone, without idmapped mounts",
+    )
+    m.add_argument("--others", default="", help="who else has Frostline here: A,B")
+    m.add_argument("--team", action="store_true", help="the machine becomes a team's")
     a = sub.add_parser("attach")
     a.add_argument("--account")
     a.add_argument("--uid", type=int)
@@ -2318,10 +2729,17 @@ def main(argv: list[str]) -> int:
         help="remove only when the disk holds less than this and what goes brings it there",
     )
     args = ap.parse_args(argv)
+    try:
+        store_mode.one_owner()
+    except store_mode.BadRecord as error:
+        die(
+            f"{error}: whether this machine's store is shared cannot be told, so nothing was done"
+        )
     return {
         "build": build,
         "remove": remove_runtime,
         "publish": publish,
+        "prepare": prepare,
         "attach": attach,
         "detach": detach,
         "check": check,

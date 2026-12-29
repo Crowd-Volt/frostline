@@ -23,6 +23,8 @@ Frostline has two modes. Choose by who uses the box, the arm64 Linux machine tha
 | **A started device kept waiting**, for faster launches | one, on a box with 12 GiB of memory or more | off until an admin turns it on |
 
 If more than one person uses the box, use team mode. One person with several laptops or agents does not need it.
+An unprivileged container (Incus, LXD) whose store is on its own disk takes one account only, so no team:
+[DEV-BOX.md](../canon/docs/DEV-BOX.md), "A container".
 
 ## Make a team box
 
