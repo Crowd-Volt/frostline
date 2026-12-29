@@ -676,8 +676,14 @@ class Generations(unittest.TestCase):
 
 
 class RelaunchFromTheKeptStoreTests(unittest.TestCase):
-    """without a device host, the first relaunch after a build's registration was kept goes on as a launch from the kept store:
-    the store goes into the device and no later generation starts the helper or waits for it"""
+    """without a device host a relaunch replaces lsd too. After a build's registration was kept it goes on as a launch from the kept store:
+    the store goes into the device and no later generation starts the helper or waits for it. A change that lsd had not written yet (its
+    mark lies in the folder) would make the next lsd build its whole store anew, 12 to 20 s before the app starts: then the kept store takes
+    that one's place, the app's or else the system's, and the mark goes."""
+
+    MAIN = "com.apple.LaunchServices-1-v2.csstore"
+    MARK = "com.apple.LaunchServices.dirty"
+    DISTRUST = "com.apple.LaunchServices.error"
 
     def setUp(self) -> None:
         tree = ast.parse(RUN_PY.read_text())
@@ -690,50 +696,129 @@ class RelaunchFromTheKeptStoreTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.code = compile(ast.Module(body=[found[0]], type_ignores=[]), "x", "exec")
         self.env = {"LINUX_DISPLAY_WAIT_READY": WAIT, "LINUX_DISPLAY_DAEMONS": JOBS}
-        self.record: dict[str, Any] = {"lsd_app_store": {"source": "save"}}
-        self.stage = mock.Mock()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.run_dir = base / "run"
+        self.run_dir.mkdir()
+        self.prefix = base / "r/p"
+        self.lsdb = self.prefix / "shared-resources/var/db/lsd"
+        self.lsdb.mkdir(parents=True)
+        (self.lsdb / self.MAIN).write_bytes(b"the last written")
+        self.stores = base / "stores"
+        self.record: dict[str, Any] = {
+            "lsd_app_store": {"source": "save"},
+            "lsd_system_store": {"source": "cache", "key": "k"},
+            "launch": {"generations": [{}]},
+        }
 
-    def relaunch(self, kept: list[str], **over: Any) -> None:
+    def keep(self, folder: str, whole: bool = True) -> list[Path]:
+        d = self.stores / folder
+        d.mkdir(parents=True)
+        (d / ("System-" + self.MAIN)).write_bytes(folder.encode())
+        if whole:
+            (d / "complete.json").write_text("{}")
+        return runner.lsd_store_files(d)
+
+    def relaunch(self, kept: list[Path] | None = None, **over: Any) -> str:
+        """what the run's log says of it"""
         names = {
             **vars(runner),
             "device": None,
             "survivors": [],
             "env": self.env,
-            "args": mock.Mock(guest_root=False),
+            "args": mock.Mock(guest_root=False, lsd_system_store=str(self.stores)),
             "record": self.record,
             "app": "/a.app",
             "SRC": "/src",
-            "groot": "/g",
-            "prefix": "/g/p",
+            "groot": runner.guest_root(self.prefix),
+            "prefix": str(self.prefix),
+            "run": self.run_dir,
             "generation": 3,
-            "standby_lsd_kept": lambda *_a: kept,
-            "lsd_store_stage": self.stage,
             **over,
         }
-        exec(self.code, names)  # noqa: S102
+        with mock.patch.object(runner, "standby_lsd_kept", lambda *_a: kept or []):
+            exec(self.code, names)  # noqa: S102
+        log = self.run_dir / "stderr.log"
+        return log.read_text() if log.exists() else ""
+
+    def main(self) -> bytes:
+        return (self.lsdb / self.MAIN).read_bytes()
 
     def test_the_kept_store_ends_the_registrations(self) -> None:
-        self.relaunch(["/kept/System"])
+        kept = self.keep("app")
+        self.assertEqual(self.relaunch(kept), "")
         self.assertEqual(
             self.env, {"LINUX_DISPLAY_DAEMONS": "/bin/lsd|com.apple.lsd|lsd"}
         )
         self.assertEqual(self.record["lsd_app_store"]["used_from_generation"], 4)
-        self.stage.assert_called_once_with(
-            "/g", Path("/g/p/shared-resources/var/db/lsd"), ["/kept/System"], user=True
-        )
-        self.relaunch(["/kept/System"])
-        self.stage.assert_called_once()  # once per launch
+        self.assertEqual(self.main(), b"app")
+        (self.lsdb / self.MAIN).write_bytes(b"what lsd wrote since")
+        self.relaunch(kept)
+        self.assertEqual(self.main(), b"what lsd wrote since")  # once per launch
 
     def test_otherwise_the_next_generation_registers_again(self) -> None:
-        before = dict(self.env)
+        before, kept = dict(self.env), self.keep("app")
         self.relaunch([])
-        self.relaunch(["/k"], survivors=[7])  # an lsd left alive still has the store
-        self.relaunch(["/k"], device=mock.Mock())
-        self.stage.assert_not_called()
-        self.stage.side_effect = OSError("a link in the guest's folder")
-        self.relaunch(["/k"])
+        self.relaunch(kept, survivors=[7])  # an lsd left alive still has the store
+        self.relaunch(kept, device=mock.Mock())
+        with mock.patch.object(runner, "lsd_store_stage", side_effect=OSError("a link in the guest's folder")):
+            self.relaunch(kept)
+        self.assertEqual(self.main(), b"the last written")
         self.assertEqual(self.env, before)
         self.assertNotIn("used_from_generation", self.record["lsd_app_store"])
+
+    def test_a_change_that_was_not_written_costs_no_new_store(self) -> None:
+        self.keep("k")
+        (self.lsdb / self.MARK).touch()
+        before = dict(self.env)
+        said = self.relaunch([])
+        self.assertEqual(said, "frostline-lsd-store unwritten generation=3 next=system\n")
+        self.assertEqual(self.main(), b"k")
+        self.assertFalse((self.lsdb / self.MARK).exists())
+        self.assertEqual(self.env, before)  # the helper registers the app into it, as at `up`
+        self.assertEqual(self.record["launch"]["generations"][-1]["lsd_unwritten"], "system")
+
+    def test_with_the_apps_own_store_no_helper_runs(self) -> None:
+        self.keep("k")
+        kept = self.keep("app")
+        (self.lsdb / self.MARK).touch()
+        self.assertIn("next=app", self.relaunch(kept))
+        self.assertEqual(self.main(), b"app")
+        self.assertFalse((self.lsdb / self.MARK).exists())
+        self.assertNotIn("LINUX_DISPLAY_WAIT_READY", self.env)
+        (self.lsdb / self.MARK).touch()  # and later in the same launch, which starts no helper any more
+        (self.lsdb / self.MAIN).write_bytes(b"what lsd wrote since")
+        self.relaunch(kept)
+        self.assertEqual(self.main(), b"app")
+        self.assertFalse((self.lsdb / self.MARK).exists())
+
+    def test_without_a_helper_only_a_store_that_has_the_app(self) -> None:
+        self.keep("k")
+        (self.lsdb / self.MARK).touch()
+        del self.env["LINUX_DISPLAY_WAIT_READY"]
+        self.assertIn("next=built-anew", self.relaunch([]))
+        self.assertEqual(self.main(), b"the last written")
+        self.assertTrue((self.lsdb / self.MARK).exists())
+
+    def test_the_mark_stays_where_no_whole_store_took_the_place(self) -> None:
+        self.keep("k", whole=False)
+        (self.lsdb / self.MARK).touch()
+        self.assertIn("next=built-anew", self.relaunch([]))
+        self.assertTrue((self.lsdb / self.MARK).exists())
+        with mock.patch.object(runner, "lsd_store_stage", side_effect=OSError("no room")):
+            self.relaunch(self.keep("app"))
+        self.assertTrue((self.lsdb / self.MARK).exists())
+        self.assertIn("LINUX_DISPLAY_WAIT_READY", self.env)
+
+    def test_a_store_that_lsd_distrusts_is_left_to_lsd(self) -> None:
+        before, kept = dict(self.env), self.keep("app")
+        for name in (self.MARK, self.DISTRUST):
+            (self.lsdb / name).touch()
+        self.relaunch(kept)
+        self.assertEqual(self.main(), b"the last written")
+        self.assertTrue((self.lsdb / self.MARK).exists())
+        self.assertEqual(self.env, before)  # an empty store has no app in it: the helper registers it
 
 
 class KeptFromBefore(unittest.TestCase):
