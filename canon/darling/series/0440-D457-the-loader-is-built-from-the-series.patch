@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:28 +0000
+Subject: [PATCH] perf(dyld): the loader is built from the series (D457)
+
+What: core_public.py builds dyld from the tree with the series, like the other six files. It took dyld from the replayed base, because "its tree's dyld
+does not link": libsyscall's mach_vm.c, which the loader links too, calls two helpers that write a log line, and mach_traps.c left both out of the
+loader's variant. They are there now and do nothing. The table of file IDs (D415's, 8 MB of addresses) stays out of the loader, which answers
+fsgetpath as it always has.
+
+Why: the loader has a copy of its own of the emulation's file calls. The base's copy looks up every name on the way to a file one by one, and no
+mend of that since D349 ever reached it. MEASURED: a warm start of Apple's Settings makes 81,600 fstatat calls, and each small service 15,000 to
+17,500, nearly all of them the loader's, 35 for each path of a library.
+
+How it stays right: the same sources as libsystem_kernel, compiled for the loader (VARIANT_DYLD) as before. What the series changed there since the
+base and is only meant for the library is named by that variant.
+
+Evidence: canon/ci/tests/test_core_public.py (every file is built from the series), the guest probes, which all start
+through this loader, and two apps on a phone.
+
+Origin: written for this tree.
+---
+ src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c | 6 ++++++
+ src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c    | 4 ++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+index aad60d9..506bba7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+@@ -13,6 +13,11 @@
+  * getattrlistbulk, which packs through getattrlistat) and answers from that table: the path XNU would give for any node
+  * the caller has looked at, ENOENT otherwise. A stale entry is checked by the caller's own later access, as on XNU (a
+  * path can change after fsgetpath returns). */
++#ifdef VARIANT_DYLD
++/* The loader has its own copy of this file, whose table nobody else would see: it keeps none, and says what it said when it had no such call. */
++void darling_fileid_note(unsigned long dev, unsigned long long ino, const char *guest_path) {}
++long sys_fsgetpath(const char* buf, unsigned long size, void* fsid, unsigned long long objid) { return -ENOTSUP; }
++#else
+ #define FILEID_SLOTS 8192
+ #define FILEID_PATH 1024
+ struct fileid_slot { volatile uint64_t key; uint64_t dev; char path[FILEID_PATH]; };
+@@ -61,3 +66,4 @@ long sys_fsgetpath(const char* buf, unsigned long size, void* fsid, unsigned lon
+ 	}
+ 	return rv;
+ }
++#endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 2095f19..de78b0d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -2425,6 +2425,10 @@ void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned lo
+ 	__simple_printf("darling: vm-remap-server src=%lx size=%lx requested=%lx returned=%lx kr=%d%s n=%llu\n", src, size, requested,
+ 		returned, kr, (kr == 0 && returned != requested) ? " MOVED" : "", n);
+ }
++#else
++/* libsyscall's mach_vm.c, which the loader links as well, calls both: without them dyld does not link. It has nothing to tell of its own. */
++void __darling_vm_map_note(int flags, int cur, int max, unsigned long size, unsigned long address, int kr) {}
++void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned long size, unsigned long requested, unsigned long returned, int kr) {}
+ #endif
+ 
+ /*

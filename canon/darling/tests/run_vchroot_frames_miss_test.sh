@@ -11,6 +11,9 @@
 #    did, so a case variant there still folds; a NEW that answered ENOENT on a failed readback fails these cases.
 #  - time: the median frames miss in NEW is under 0.2 ms; OLD's is printed for the record (8-9 ms at 6.6k on shmem).
 #  - the casefold function's own frame stays under 4.4 KB (it runs inside a stat).
+# D449: a path that names what it means letter by letter is answered by one question before the walk. All of the above is asked of NEW without
+# that question. With it every answer is the same one, a miss in <root>/frames lists no folder either, and a path costs one listing more than by
+# the walk only when a name on it is there in another case alone: the question has listed that folder when it leaves the path to the walk.
 set -euo pipefail
 darling=$(realpath "${1:?usage: run_vchroot_frames_miss_test.sh DARLING_TREE}")
 self=$(realpath "$0")
@@ -128,6 +131,9 @@ int main(int argc, char **argv)
     assert(fd >= 0 && __darling_vchroot(fd) == 0);
     close(fd);
     assert(chdir(argv[1]) == 0);
+#ifdef PLAIN
+    vchroot_test_plain_disabled = getenv("NO_PLAIN") != NULL;
+#endif
     static char line[8192];
     while (fgets(line, sizeof(line), stdin)) {
         line[strcspn(line, "\n")] = 0;
@@ -170,12 +176,16 @@ COUNT
 flags=(-std=gnu11 -Wall -Werror -Wno-unused-function)
 inc=(-I "$tmp" -I "$emu/src/linux_premigration")
 "${CC:-cc}" "${flags[@]}" -O2 -I "$tmp/old" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-old"
-"${CC:-cc}" "${flags[@]}" -O2 -DNEW -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-new"
+plain=() # the source of D360's own time has no such question
+if grep -q vchroot_test_plain_disabled "$tmp/new/vchroot_userspace.c"; then plain=(-DPLAIN); fi
+"${CC:-cc}" "${flags[@]}" -O2 -DNEW "${plain[@]}" -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-new"
 # the sanitizers run the same cases without timing weight
-"${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all -DNEW -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-asan"
+"${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all -DNEW "${plain[@]}" -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-asan"
 (cd "$R" && "$tmp/probe-old" "$R" < "$tmp/cases.txt" > "$tmp/old.out")
-(cd "$R" && "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/new.out")
-(cd "$R" && "$tmp/probe-asan" "$R" < "$tmp/cases.txt" > "$tmp/asan.out")
+(cd "$R" && NO_PLAIN=1 "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/new.out")
+(cd "$R" && NO_PLAIN=1 "$tmp/probe-asan" "$R" < "$tmp/cases.txt" > "$tmp/asan.out")
+(cd "$R" && "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/plain.out")
+(cd "$R" && "$tmp/probe-asan" "$R" < "$tmp/cases.txt" > "$tmp/plain-asan.out")
 
 python3 -I - "$tmp/cases.txt" "$tmp/old.out" "$tmp/new.out" "$tmp/asan.out" <<'CMP'
 import sys
@@ -207,10 +217,38 @@ if new_t >= 0.2:
     bad.append('slow'); print(f'FAIL new frames miss median {new_t:.3f} ms >= 0.2 ms', file=sys.stderr)
 sys.exit(1 if bad else 0)
 CMP
+if [ ${#plain[@]} -gt 0 ]; then
+    python3 -I - "$tmp/cases.txt" "$tmp/new.out" "$tmp/plain.out" "$tmp/plain-asan.out" <<'CMP'
+import sys
+cases = [l.split('\t') for l in open(sys.argv[1]).read().splitlines()]
+walk, plain, asan = (open(f).read().splitlines() for f in sys.argv[2:5])
+walk.pop(); asan.pop()
+ms = float(plain.pop().split('\t')[1])
+assert len(walk) == len(plain) == len(asan) == len(cases), (len(walk), len(plain), len(asan), len(cases))
+bad, more = [], 0
+for (tag, path), w, p, a in zip(cases, walk, plain, asan):
+    wrc, wp, wsc = w.split('\t'); prc, pp, psc = p.split('\t')
+    there = pp.split('/')
+    other = any(n not in there and n.lower() in map(str.lower, there) for n in path.split('/'))   # a name that was found in another case
+    if a != p:
+        bad.append(f'{path}: sanitizer build differs: {a!r} vs {p!r}')
+    if (wrc, wp) != (prc, pp):
+        bad.append(f'{path} ({tag}): the walk says {w!r}, asked for the whole path {p!r}')
+    if not 0 <= int(psc) - int(wsc) <= other:
+        bad.append(f'{path} ({tag}): {psc} folders listed, {wsc} by the walk')
+    more += int(psc) - int(wsc)
+for b in bad:
+    print('FAIL ' + b, file=sys.stderr)
+print(f'asked for whole paths: {len(cases)} answers as by the walk, {more} listings more, frames miss median {ms:.3f} ms')
+if ms >= 0.2:
+    bad.append('slow'); print(f'FAIL frames miss median {ms:.3f} ms >= 0.2 ms, asked for whole paths', file=sys.stderr)
+sys.exit(1 if bad else 0)
+CMP
+fi
 
-(cd "$tmp/new" && "${CC:-cc}" "${flags[@]}" -O2 -fstack-usage -DNEW -I "$tmp/new" "${inc[@]}" -c "$tmp/probe.c" -o probe.o)
+(cd "$tmp/new" && "${CC:-cc}" "${flags[@]}" -O2 -fstack-usage -DNEW "${plain[@]}" -I "$tmp/new" "${inc[@]}" -c "$tmp/probe.c" -o probe.o)
 frame=$(awk '$1 ~ /:vchroot_casefold_component([.].*)?$/ {print $2}' "$tmp/new/probe.su" | sort -n | tail -1)
 if [ -z "$frame" ] || [ "$frame" -gt 4505 ]; then
     echo "FAIL vchroot frames miss: vchroot_casefold_component frame ${frame:-inlined} bytes (limit 4505)" >&2; exit 1
 fi
-echo "PASS vchroot frames miss: a miss in <root>/frames lists no folder, every other path answers and scans as before, casefold frame ${frame} bytes"
+echo "PASS vchroot frames miss: a miss in <root>/frames lists no folder, every other path answers as before and scans as before by the walk, casefold frame ${frame} bytes"

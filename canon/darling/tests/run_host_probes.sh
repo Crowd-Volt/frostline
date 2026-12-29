@@ -62,6 +62,12 @@ probes=(
     run_proc_peer_stat_test.sh
     run_tpidrro_cached_reprotect_test.sh
     run_tpidrro_file_uuid_test.sh
+    run_sim_names_test.sh
+    run_image_of_address_test.sh
+    run_vchroot_changes_test.sh
+    run_tpidrro_sha256_test.sh
+    run_mldr_heap_test.sh
+    run_vm_guard_mprotect_test.sh
     run_dserver_fatal_altstack_test.sh
     run_fork_wait_dead_parent_test.sh
     run_dserver_kernel_sync_test.sh

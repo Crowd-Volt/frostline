@@ -26,9 +26,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import core_public as cp  # noqa: E402
 
-# the trees the binaries were compiled from that darling/ does not hold whole, as built: dyld from the base build, the rest
-# from the build with the series
-COMPILED = ('base/src/external/dyld', 'canon/src/external/libplatform', 'canon/src/external/libpthread', 'canon/src/startup')
+# the trees the binaries were compiled from that darling/ does not hold whole, as built
+COMPILED = ('canon/src/external/dyld', 'canon/src/external/libplatform', 'canon/src/external/libpthread', 'canon/src/startup')
 # build/: the scripts and records that rebuild the core
 BUILD = ('README-SOURCE.md', 'base.json', 'base-o2-overrides.diff', 'base_replay.py', 'build_canon3.py', 'core_public.py',
          'core_record.py', 'darling_series.py', 'export_split.sh', 'series-at.json', 'superseded.json', 'tpidrro_rows.py')

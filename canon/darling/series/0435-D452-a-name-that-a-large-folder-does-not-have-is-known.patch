@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:48:39 +0000
+Subject: [PATCH] perf(emulation): a name that a large folder does not have is
+ known (D452)
+
+What: a large folder that was listed for a name in another case, and did not have it, is remembered as 4 KB of bits. A name whose bits are not
+all set is not there in any case, and the folder is not listed again for it.
+
+Why: every name that is not there is looked for in another case, and that lists the whole folder: 370 us in one of 3,000 names, such as the
+runtime's frameworks, 54 us in one of 400 (MEASURED on this tree's own code); now 4 and 3 us.
+
+How a remembered folder is known to be the same: Linux writes the time into a folder's ctime when a name in it comes, goes or changes, whoever
+does it, and no call sets that time. A folder is kept only when its ctime was the same before and after the listing and lay more than a second
+back by then: every later change gives it another one. It is asked for at each question. A folder that is removed, one that takes its inode, one
+that is renamed or mounted over: the path to it is walked anew each time, and what is kept belongs to the folder, not to its path. On a file
+system that is not known to keep that time nothing is remembered.
+
+Memory: eight folders at most, 4 KB each, written only in a process that asks for missing names in large ones.
+
+Evidence: canon/darling/tests/run_vchroot_changes_test.sh, "large": 40,000 names asked both ways after 4,000 changes by a second process, in
+folders of 500 names that are renamed, exchanged and replaced by a link; path_changes.c in a phone.
+
+Origin: written for this tree.
+---
+ .../libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c   | 174 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 173 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index dcfbbb4..03de79c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -337,6 +337,155 @@ int vchroot_test_casefold_scans; // D360: folders listed for a case-insensitive
+ int vchroot_test_fail_readback; // D360: the /proc/self/fd readback fails
+ #endif
+ 
++// D452: the names that a large folder does not have. A name that is not there is looked for in another case, and that lists the whole folder,
++// each time anew. Of a folder whose names fill more than one buffer, the listing that found nothing is kept as bits (a Bloom filter): a name
++// whose bits are not all set is there in no case. A name whose bits are set is looked for as before.
++// How it is known that the folder is still what was listed: Linux writes the time into a folder's ctime whenever a name in it comes, goes or
++// becomes another one, whoever does it, and no call sets that time. A folder is kept only when its ctime was the same before and after the
++// listing and lay more than a second back by then, so every later change gives it another one. A folder that is removed and one that takes its
++// inode have different ones too; a folder that is renamed keeps its names; a mount over a name adds none; and which folder a path leads to is
++// asked anew each time, before this. Only on file systems that are known to do so (kept_file_system): what else there is, is listed each time.
++enum { KEPT_FOLDERS = 8, KEPT_BITS = 1 << 15 /* 4 KB a folder, written only when there is a large one */ };
++struct folder_state { unsigned long long inode; long long ctime; unsigned int ctime_nsec, dev_major, dev_minor; };
++static struct
++{
++	int busy; // one at a time; whoever finds it taken lists the folder as before
++	unsigned int next;
++	struct folder_state at[KEPT_FOLDERS];
++	unsigned long bits[KEPT_FOLDERS][KEPT_BITS / (8 * sizeof(unsigned long))];
++} kept_folders;
++#ifdef FROSTLINE_VCHROOT_TEST
++int vchroot_test_kept_hits, vchroot_test_kept_made;
++bool vchroot_test_kept_disabled;
++long long vchroot_test_kept_age = 1000000000;
++void (*vchroot_test_in_listing)(void); // a change by another process while a large folder is being listed
++#define KEPT_AGE vchroot_test_kept_age
++#else
++#define KEPT_AGE 1000000000ll
++#endif
++
++__attribute__((noinline)) static bool folder_state(int dfd, struct folder_state* out)
++{
++	struct { long long sec; unsigned int nsec; int pad; } none;
++	struct // Linux's struct statx, 256 bytes
++	{
++		unsigned int mask, block; unsigned long long attributes; unsigned int links, uid, gid; unsigned short mode, pad;
++		unsigned long long inode, size, blocks, attributes_mask;
++		__typeof__(none) atime, btime, ctime, mtime;
++		unsigned int rdev_major, rdev_minor, dev_major, dev_minor; unsigned long long rest[14];
++	} x;
++	_Static_assert(sizeof(x) == 256, "struct statx");
++	if (LINUX_SYSCALL(__NR_statx, dfd, "", 0x1000 /* AT_EMPTY_PATH */, 0x180u /* STATX_CTIME | STATX_INO */, &x) != 0 || (x.mask & 0x180) != 0x180)
++		return false;
++	*out = (struct folder_state) { x.inode, x.ctime.sec, x.ctime.nsec, x.dev_major, x.dev_minor };
++	return true;
++}
++
++static bool same_folder_state(const struct folder_state* a, const struct folder_state* b)
++{
++	return a->inode == b->inode && a->ctime == b->ctime && a->ctime_nsec == b->ctime_nsec && a->dev_major == b->dev_major && a->dev_minor == b->dev_minor;
++}
++
++__attribute__((noinline)) static bool kept_file_system(int dfd)
++{
++#ifdef TEST
++	struct statfs fs;
++#else
++	struct linux_statfs64 fs;
++#endif
++	if (LINUX_SYSCALL(__NR_fstatfs, dfd, &fs) < 0)
++		return false;
++	switch ((unsigned int) fs.f_type)
++	{
++		case 0xef53: case 0x58465342: case 0x9123683e: case 0x01021994: case 0x2fc12fc1: case 0x794c7630: // ext4, xfs, btrfs, tmpfs, zfs, overlay
++			return true;
++	}
++	return false;
++}
++
++// three bits for a name, the same ones for each way strcasecmp calls equal
++static void name_bits(const char* name, unsigned int at[3])
++{
++	unsigned int h = 2166136261u;
++	for (; *name; name++)
++	{
++		const unsigned char c = *name;
++		h = (h ^ (c >= 0x80 ? 0x80 : c >= 'A' && c <= 'Z' ? c + 32u : c)) * 16777619u;
++	}
++	at[0] = h % KEPT_BITS;
++	at[1] = (h * 0x9e3779b1u) >> 17;
++	at[2] = ((h ^ h >> 13) * 0x85ebca6bu) >> 17;
++}
++
++static bool kept_take(void)
++{
++	return !__atomic_exchange_n(&kept_folders.busy, 1, __ATOMIC_ACQUIRE);
++}
++
++static void kept_give(void)
++{
++	__atomic_store_n(&kept_folders.busy, 0, __ATOMIC_RELEASE);
++}
++
++// true: the folder has NAME in no case
++static bool kept_lacks(const struct folder_state* now, const char* name)
++{
++	bool lacks = false;
++	unsigned int at[3];
++	if (!kept_take())
++		return false;
++	for (int i = 0; i < KEPT_FOLDERS && !lacks; i++)
++	{
++		if (kept_folders.at[i].inode == 0 || !same_folder_state(&kept_folders.at[i], now))
++			continue;
++		name_bits(name, at);
++		for (int b = 0; b < 3; b++)
++			lacks |= !(kept_folders.bits[i][at[b] / (8 * sizeof(unsigned long))] >> at[b] % (8 * sizeof(unsigned long)) & 1);
++		break;
++	}
++	kept_give();
++	return lacks;
++}
++
++// the place for the names of a folder that is being listed, taken until kept_end; -1: this one is not kept
++__attribute__((noinline)) static int kept_begin(int dfd, const struct folder_state* now)
++{
++	long long clock[2];
++	if (LINUX_SYSCALL(__NR_clock_gettime, 5 /* CLOCK_REALTIME_COARSE, which the ctimes are made of */, clock) != 0 ||
++	    (clock[0] - now->ctime) * 1000000000ll + clock[1] - now->ctime_nsec <= KEPT_AGE || !kept_file_system(dfd) || !kept_take())
++		return -1;
++	int i = 0;
++	while (i < KEPT_FOLDERS && !(kept_folders.at[i].inode == now->inode && kept_folders.at[i].dev_major == now->dev_major && kept_folders.at[i].dev_minor == now->dev_minor))
++		i++;
++	if (i == KEPT_FOLDERS) // not one that has changed since it was kept
++		i = kept_folders.next++ % KEPT_FOLDERS;
++	kept_folders.at[i].inode = 0;
++	for (unsigned int b = 0; b < sizeof(kept_folders.bits[i]) / sizeof(kept_folders.bits[i][0]); b++)
++		kept_folders.bits[i][b] = 0;
++	return i;
++}
++
++static void kept_name(int i, const char* name)
++{
++	unsigned int at[3];
++	name_bits(name, at);
++	for (int b = 0; b < 3; b++)
++		kept_folders.bits[i][at[b] / (8 * sizeof(unsigned long))] |= 1ul << at[b] % (8 * sizeof(unsigned long));
++}
++
++static void kept_end(int i, int dfd, const struct folder_state* before, bool whole)
++{
++	struct folder_state after;
++	if (whole && folder_state(dfd, &after) && same_folder_state(before, &after))
++	{
++		kept_folders.at[i] = after;
++#ifdef FROSTLINE_VCHROOT_TEST
++		vchroot_test_kept_made++;
++#endif
++	}
++	kept_give();
++}
++
+ // Exact names are looked up first. Scan this directory only after ENOENT.
+ bool vchroot_casefold_component(int dfd, char* name)
+ {
+@@ -368,17 +517,38 @@ bool vchroot_casefold_component(int dfd, char* name)
+ 		    strncmp(entries + prefix_path_len, frames, sizeof(frames) - 1) == 0)
+ 			return false;
+ 	}
++	struct folder_state state;
++	bool known = folder_state(dfd, &state); // D452
++#ifdef FROSTLINE_VCHROOT_TEST
++	known = known && !vchroot_test_kept_disabled;
++#endif
++	if (known && kept_lacks(&state, name))
++	{
++#ifdef FROSTLINE_VCHROOT_TEST
++		vchroot_test_kept_hits++;
++#endif
++		return false;
++	}
+ #ifdef FROSTLINE_VCHROOT_TEST
+ 	vchroot_test_casefold_scans++;
+ #endif
+ 	int scan = LINUX_SYSCALL(__NR_openat, dfd, ".", LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
+ 	if (scan < 0)
+ 		return false;
+-	int len;
++	int len, kept = -1;
+ 	bool found = false;
+ 	while (!found && (len = LINUX_SYSCALL(__NR_getdents64, scan, entries, sizeof(entries))) > 0) {
++		if (known && len > (int)sizeof(entries) - 280) // the first buffer is full: a large one. 280: the longest entry
++			kept = kept_begin(scan, &state);
++		known = false;
++#ifdef FROSTLINE_VCHROOT_TEST
++		if (kept >= 0 && vchroot_test_in_listing)
++			vchroot_test_in_listing();
++#endif
+ 		for (int pos = 0; pos < len;) {
+ 			const struct linux_dirent64* entry = (const void*)&entries[pos];
++			if (kept >= 0)
++				kept_name(kept, entry->d_name);
+ 			if (strcasecmp(entry->d_name, name) == 0) {
+ 				strcpy(name, entry->d_name);
+ 				found = true;
+@@ -387,6 +557,8 @@ bool vchroot_casefold_component(int dfd, char* name)
+ 			pos += entry->d_reclen;
+ 		}
+ 	}
++	if (kept >= 0)
++		kept_end(kept, scan, &state, len == 0);
+ 	LINUX_SYSCALL(__NR_close, scan);
+ 	return found;
+ }

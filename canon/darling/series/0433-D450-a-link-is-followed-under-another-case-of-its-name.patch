@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:37:56 +0000
+Subject: [PATCH] fix(emulation): a link is followed under another case of its
+ name (D450)
+
+What: a link that a path names in another case is followed like any other link. The walk now looks at what the found name is before it goes
+on; before, it kept the answer of the question that had found nothing.
+
+Why: found by run_vchroot_changes_test.sh, which asks each path by the short ways and by the walk alone: /a/a/lib, where a/A is the link ".",
+was answered as /a/X1/Lib by the walk and as /x1/lib by D349's folders, which is right. A ".." behind such a link climbed from the link's own
+folder, and an absolute link reached this way was left to Linux, which looks from its own root.
+
+Cost: one lstat, and only for a name that is there in another case alone.
+
+Evidence: canon/darling/tests/run_vchroot_changes_test.sh, red without this line (1 of 240,000 differs); path_changes.c in a phone.
+
+Origin: written for this tree.
+---
+ src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index ef51901..dcfbbb4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -543,7 +543,8 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
+ 						ctxt->current_path[prevlen - 1] = '/';
+ 						if (dfd >= 0)
+ 							LINUX_SYSCALL(__NR_close, dfd);
+-						if (ctxt->nofollow_any && !ctxt->unknown_component)
++						// D450: what the other spelling names may be a link like any other
++						if (!ctxt->unknown_component)
+ 							status = vchroot_lstat(ctxt->current_path, &st);
+ 					}
+ 					if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)

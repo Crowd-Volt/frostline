@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:33:13 +0000
+Subject: [PATCH] perf(emulation): the image that holds an address is asked of
+ Linux (D448)
+
+What: the line that says who asked for something this tree does not know (a socket option that is refused, an ioctl, a system call) asks
+Linux which mapping holds each address of its backtrace (PROCMAP_QUERY, Linux 6.11) and does not read /proc/self/maps any more. Where
+Linux does not know the question, or the answer alone does not say where the image begins, the list is read as before. The lines say
+the same.
+
+Why: Linux writes that list anew for each reader, one line of text for each mapping, and the search went over it twice, on the thread
+that made the call. An app with a screen has thousands of mappings.
+
+A path of more than about 440 bytes is named right now; reading cut it at the end of its line and named a folder on the way.
+
+Evidence: canon/darling/tests/run_image_of_address_test.sh, and the pull request.
+
+Origin: written for this tree.
+---
+ .../xnu/darling/src/libsystem_kernel/emulation/src/common/maps_query.h      | 36 ++++++++++++++++++++
+ src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c | 68 +++++++++++++++++++++++++++++--------
+ 2 files changed, 90 insertions(+), 14 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/maps_query.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/maps_query.h
+new file mode 100644
+index 0000000..d2501e1
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/maps_query.h
+@@ -0,0 +1,36 @@
++/* Frostline D448: which mapping holds an address, asked of Linux directly (PROCMAP_QUERY on /proc/self/maps, Linux 6.11). Reading that file
++ * for it costs a line of text for each of an app's thousands of mappings, twice over. Included by simple.c and by its host test; needs
++ * LINUX_SYSCALL and __NR_ioctl before it. */
++#ifndef FROSTLINE_MAPS_QUERY_H
++#define FROSTLINE_MAPS_QUERY_H
++
++struct maps_query /* struct procmap_query, linux/fs.h */
++{
++	unsigned long long size, flags, address;                            /* in */
++	unsigned long long start, end, rights, page_size, offset, inode;    /* out, for the mapping that holds the address */
++	unsigned int dev_major, dev_minor, name_size, build_id_size;        /* name_size: in the room for the name, out its bytes with the final 0 */
++	unsigned long long name, build_id;
++};
++#define MAPS_QUERY 0xc0686611ul /* _IOWR('f', 17, struct procmap_query) */
++
++/* 1: the mapping that holds ADDRESS is in Q, its name in NAME (empty without one); 0: nothing is mapped there; -1: Linux cannot say it so */
++static int maps_query(int maps, unsigned long long address, struct maps_query* q, char* name, unsigned int room)
++{
++	*q = (struct maps_query) { .size = sizeof(*q), .address = address, .name_size = name ? room : 0, .name = (unsigned long long) name };
++	long r = LINUX_SYSCALL(__NR_ioctl, maps, MAPS_QUERY, q);
++	if (name && (r != 0 || q->name_size == 0))
++		name[0] = 0;
++	return r == 0 ? 1 : r == -2 /* ENOENT */ ? 0 : -1;
++}
++
++/* Where the file of the mapping Q begins, for a file that is mapped from its first byte with its parts as far from each other as in the
++ * file (a library's code; one file of the library cache): 1 and *BASE. 0: it is not so, or cannot be told */
++static int maps_query_base(int maps, const struct maps_query* q, unsigned long long* base)
++{
++	struct maps_query first;
++	*base = q->start - q->offset;
++	return q->offset == 0 || (q->offset < q->start && maps_query(maps, *base, &first, 0, 0) == 1 && first.start == *base && first.offset == 0
++		&& first.inode == q->inode && first.dev_major == q->dev_major && first.dev_minor == q->dev_minor);
++}
++
++#endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+index de8b367..226bcbd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+@@ -12,6 +12,7 @@
+ 
+ #include <darlingserver/rpc.h>
+ #include "frostline_diag.h" /* Frostline D38 */
++#include "maps_query.h" /* Frostline D448 */
+ 
+ extern char* memchr(char* buf, int c, __SIZE_TYPE__ n);
+ 
+@@ -649,6 +650,49 @@ static const char* simple_maps_parse(const char* l, unsigned long long* start, u
+ 	return p;
+ }
+ 
++/* keep the tail of a long path: the basename is what names the image */
++static void simple_keep_path(struct simple_image_hit* hit, const char* path)
++{
++	int len = __simple_strlen(path), cap = (int) sizeof(hit->path) - 1;
++	const char* from = len > cap ? path + (len - cap) : path;
++	int k = 0;
++	while (from[k] && k < cap)
++	{
++		hit->path[k] = from[k];
++		k++;
++	}
++	hit->path[k] = 0;
++}
++
++/* D448: the same answers as the two passes below, from a few questions to Linux. 0: one of them it cannot answer, all are asked below */
++static int simple_query_images(const unsigned long long* addrs, int n, struct simple_image_hit* out, struct simple_maps_iter* it)
++{
++	int all = simple_maps_open(it);
++	for (int i = 0; all && i < n; i++)
++	{
++		struct maps_query q;
++		int r = maps_query(it->fd, addrs[i], &q, it->buf, sizeof(it->buf));
++		if (r < 0)
++			all = 0;
++		else if (r > 0 && it->buf[0] == '/')
++		{
++			all = maps_query_base(it->fd, &q, &out[i].base);
++			out[i].found = 1;
++			simple_keep_path(&out[i], it->buf);
++		}
++		else if (r > 0)
++		{
++			out[i].found = 2;
++			out[i].base = q.start;
++			out[i].path[0] = '-';
++			out[i].path[1] = 0;
++		}
++	}
++	if (it->fd >= 0)
++		LINUX_SYSCALL(__NR_close, it->fd);
++	return all;
++}
++
+ /* Two passes over /proc/self/maps: which mapping holds each address, then each image's lowest mapping
+  * (its base, the rule the doctor and lab 3's symbolize.py use). Only called on rate-limited log points
+  * and once per process at a native fault. */
+@@ -657,11 +701,16 @@ int __simple_resolve_images(const unsigned long long* addrs, int n, struct simpl
+ {
+ 	struct simple_maps_iter it;
+ 	char line[512];
+-	for (int i = 0; i < n; i++)
++	for (int queried = 0; queried < 2; queried++)
+ 	{
+-		out[i].found = 0;
+-		out[i].base = 0;
+-		out[i].path[0] = 0;
++		for (int i = 0; i < n; i++)
++		{
++			out[i].found = 0;
++			out[i].base = 0;
++			out[i].path[0] = 0;
++		}
++		if (!queried && simple_query_images(addrs, n, out, &it))
++			return 0;
+ 	}
+ 	if (!simple_maps_open(&it))
+ 		return -1;
+@@ -677,16 +726,7 @@ int __simple_resolve_images(const unsigned long long* addrs, int n, struct simpl
+ 				continue;
+ 			if (*path == '/')
+ 			{
+-				/* keep the tail of a long path: the basename is what names the image */
+-				int len = __simple_strlen(path), cap = (int) sizeof(out[i].path) - 1;
+-				const char* from = len > cap ? path + (len - cap) : path;
+-				int k = 0;
+-				while (from[k] && k < cap)
+-				{
+-					out[i].path[k] = from[k];
+-					k++;
+-				}
+-				out[i].path[k] = 0;
++				simple_keep_path(&out[i], path);
+ 				out[i].found = 1;
+ 				out[i].base = s;
+ 			}

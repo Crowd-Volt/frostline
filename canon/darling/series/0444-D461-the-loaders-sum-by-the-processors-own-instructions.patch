@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(mldr): the loader's sum by the processor's own
+ instructions (D461)
+
+What: mldr hashes the loader and the two libraries that it authenticates with the processor's own SHA-256 instructions where it has them
+(HWCAP_SHA2). The blocks are the only thing that changes; padding, lengths and the compared sums stay, and a processor without them takes the
+code that was there.
+
+Why: every guest process hashes 1.2 MB before its first instruction. In plain C that is 4 to 9 ms of each process start, by the instructions 1 ms.
+
+How it stays right: the same bytes give the same sum by either way, or the process does not start; nothing is hashed less.
+
+Evidence: canon/darling/tests/run_tpidrro_sha256_test.sh compiles the tree's own functions and compares both ways with hashlib for every length
+from 0 to 400 and for 4,095, 4,096, 65,537 and 1,300,000 bytes.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 64 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 60 insertions(+), 4 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index ed63ef3..31ed840 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -51,12 +51,16 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/auxv.h>
+ #include <sys/ioctl.h>
+ #include <sys/stat.h>
+ #include <sys/sysmacros.h>
+ #include <sys/types.h>
+ #include <sys/uio.h>
+ #include <unistd.h>
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
+ 
+ #define SYSTEM_ROOT "/Volumes/SystemRoot"
+ #define MAX_IMAGES 16 /* D227: one set per runtime build */
+@@ -193,6 +197,60 @@ static void sha256_block(uint32_t h[8], const uint8_t* p)
+ 	h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+ }
+ 
++#if defined(__aarch64__)
++// The same with the processor's own instructions (FEAT_SHA256). A process hashes 1.2 MB of its loader and libraries here before its first
++// line, which is 7 ms by the code above and 0.7 ms by this.
++#define SHA256_ASM(name, form) static inline uint32x4_t name(uint32x4_t a, uint32x4_t b, uint32x4_t c) \
++	{ __asm__(".arch_extension sha2\n\t" form : "+w" (a) : "w" (b), "w" (c)); return a; }
++SHA256_ASM(sha256h, "sha256h %q0, %q1, %2.4s")
++SHA256_ASM(sha256h2, "sha256h2 %q0, %q1, %2.4s")
++SHA256_ASM(sha256su1, "sha256su1 %0.4s, %1.4s, %2.4s")
++static inline uint32x4_t sha256su0(uint32x4_t a, uint32x4_t b)
++{
++	__asm__(".arch_extension sha2\n\tsha256su0 %0.4s, %1.4s" : "+w" (a) : "w" (b));
++	return a;
++}
++
++static void sha256_blocks_arm(uint32_t h[8], const uint8_t* p, size_t blocks)
++{
++	uint32x4_t abcd = vld1q_u32(h), efgh = vld1q_u32(h + 4);
++
++	for (; blocks > 0; blocks--, p += 64)
++	{
++		uint32x4_t w[4], abcd0 = abcd, efgh0 = efgh;
++
++		for (int i = 0; i < 4; i++)
++			w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p + 16 * i)));
++		for (int i = 0; i < 16; i++)
++		{
++			uint32x4_t wk = vaddq_u32(w[i % 4], vld1q_u32(sha256_k + 4 * i)), before = abcd;
++
++			if (i < 12)
++				w[i % 4] = sha256su1(sha256su0(w[i % 4], w[(i + 1) % 4]), w[(i + 2) % 4], w[(i + 3) % 4]);
++			abcd = sha256h(abcd, efgh, wk);
++			efgh = sha256h2(efgh, before, wk);
++		}
++		abcd = vaddq_u32(abcd, abcd0);
++		efgh = vaddq_u32(efgh, efgh0);
++	}
++	vst1q_u32(h, abcd);
++	vst1q_u32(h + 4, efgh);
++}
++#endif
++
++static void sha256_blocks(uint32_t h[8], const uint8_t* p, size_t blocks)
++{
++#if defined(__aarch64__)
++	if (getauxval(AT_HWCAP) & 1 << 6 /* HWCAP_SHA2 */)
++	{
++		sha256_blocks_arm(h, p, blocks);
++		return;
++	}
++#endif
++	for (; blocks > 0; blocks--, p += 64)
++		sha256_block(h, p);
++}
++
+ static void sha256(const uint8_t* data, size_t len, uint8_t out[32])
+ {
+ 	uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+@@ -200,14 +258,12 @@ static void sha256(const uint8_t* data, size_t len, uint8_t out[32])
+ 	size_t full = len - len % 64, rest = len - full, tail_len = rest < 56 ? 64 : 128;
+ 	uint64_t bits = (uint64_t) len * 8;
+ 
+-	for (size_t off = 0; off < full; off += 64)
+-		sha256_block(h, data + off);
++	sha256_blocks(h, data, full / 64);
+ 	memcpy(tail, data + full, rest);
+ 	tail[rest] = 0x80;
+ 	for (int i = 0; i < 8; i++)
+ 		tail[tail_len - 1 - i] = (uint8_t) (bits >> (8 * i));
+-	for (size_t off = 0; off < tail_len; off += 64)
+-		sha256_block(h, tail + off);
++	sha256_blocks(h, tail, tail_len / 64);
+ 	for (int i = 0; i < 8; i++)
+ 	{
+ 		out[4 * i] = (uint8_t) (h[i] >> 24);

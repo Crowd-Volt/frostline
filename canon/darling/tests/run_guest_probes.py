@@ -71,6 +71,7 @@ PROBES = (
     "file_birth",
     "file_times",
     "timer_now",
+    "path_changes",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"}),
@@ -83,7 +84,7 @@ NETWORKS = {"network_route_behind_bridges": [("docker0", "bridge"), ("br-0123456
 VARIANTS |= {name: ("network_route", {}, {"NETWORK_CARDS": " ".join([*(card for card, _ in cards[:-1]), "en0"])}) for name, cards in NETWORKS.items()}
 # probes that rest past the pumps' and dispatchers' own retirement times, or wait for Linux to repeat a first packet, need longer
 # than the 45 s default
-SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120, "connect_in_progress": 120, "fork_kqueue": 120}
+SLOW = {"workloop_pump_wait": 120, "workloop_fd_reuse": 120, "kqchan_client_death": 120, "connect_in_progress": 120, "fork_kqueue": 120, "path_changes": 120}
 ROW_LIMIT = 40
 # probes after which darlingserver must be back to (within one of) its descriptor count from before the guest started:
 # every process the probe made has ended and been released (D365: a thread parked in its own thread_terminate)
