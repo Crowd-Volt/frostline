@@ -41,7 +41,7 @@ func TestAFrameThatNothingTellsOfIsStillFound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = f.WriteAt(bytes.Repeat([]byte{b}, monFrameBytes), 0)
+		_, err = f.WriteAt(bytes.Repeat([]byte{b}, 402*874*4), 0)
 		if e := f.Close(); err != nil || e != nil {
 			t.Fatal(err, e)
 		}
@@ -57,7 +57,7 @@ func TestAFrameThatNothingTellsOfIsStillFound(t *testing.T) {
 	}
 	defer func() { _ = log.Close() }()
 	m := &monitorPark{presentFd: -1, buf: make([]byte, 64<<10), logFd: int(log.Fd()), busyAt: 100}
-	m.st.Prefix, m.st.UniqueFrames = filepath.Dir(frames), map[string]monFrame{}
+	m.st.Prefix, m.st.UniqueFrames, m.st.FrameSize = filepath.Dir(frames), map[string]monFrame{}, [2]int64{402, 874}
 	defer func() { m.closePresent() }()
 	seen := func(at float64) bool {
 		n := len(m.st.UniqueFrames)
