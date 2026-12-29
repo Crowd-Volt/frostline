@@ -62,6 +62,8 @@ type fakeObserver struct {
 	// stalls is how many reads, before any other, the observer leaves unanswered for 10 s (the app's main thread is busy).
 	stalls int
 	age    time.Duration // how long ago the display changed
+	// drawnAge, when set, is that age once a frame was asked for: a busy machine had drawn no spinner for a while.
+	drawnAge time.Duration
 	// presents, when set, is how often the display presents a frame: AwaitPresent returns at the next one.
 	presents   time.Duration
 	recordAt   int
@@ -71,6 +73,7 @@ type fakeObserver struct {
 	background bool // `device home` sent the app to the background
 	locked     bool // `device lock` holds it there
 	exited     bool
+	noDisplay  bool // there is no activity record
 }
 
 func (o *fakeObserver) App() ports.AppLife                       { return &o.life }
@@ -127,7 +130,7 @@ func (o *fakeObserver) Hits(_ context.Context, ids []observe.NodeID) (map[observ
 	}
 	return o.hits, nil
 }
-func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, true }
+func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, !o.noDisplay }
 func (o *fakeObserver) ActivityRecord(context.Context) (observe.ActivityRead, bool) {
 	if len(o.records) == 0 {
 		return observe.ActivityRead{}, false
@@ -155,7 +158,17 @@ func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Durat
 	return nil
 }
 func (o *fakeObserver) Tiles(_ context.Context, _ bool) (observe.Hashes, observe.Grid, error) {
+	if len(o.frames) == 0 {
+		return observe.Hashes{}, observe.Grid{}, errors.New("no frame")
+	}
 	frame := observe.Hashes{Tiles: o.frames[min(o.frame, len(o.frames)-1)]}
+	if o.drawnAge != 0 {
+		o.age = o.drawnAge
+	}
+	if frame.Tiles == nil {
+		o.frame++
+		return observe.Hashes{}, observe.Grid{}, errors.New("this frame did not come")
+	}
 	if o.cells != nil {
 		frame.Cells = o.cells[min(o.frame, len(o.cells)-1)]
 	}
