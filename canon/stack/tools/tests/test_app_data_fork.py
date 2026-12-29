@@ -1,6 +1,8 @@
 """The clone of saved app data (copy-on-write where the filesystem has it, a plain copy otherwise, a size cap, never an overwrite),
 which `up --from SNAPSHOT` uses. Another device's data is copied by `fork` (Go core), never by `up --from` (DESIGN-multidev).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_app_data_fork"""
+import argparse
+import ast
 import errno
 import hashlib
 import json
@@ -10,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from typing import cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -23,10 +26,13 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import appdata  # noqa: E402
 import frostline_core as F  # noqa: E402
+import frostline_mount  # noqa: E402
+from frostline_commands import up_effects  # noqa: E402
 
 sys.argv = _argv
 
 BUNDLE = 'com.example.app'
+IOS27 = 'runtime.ios-27.2-24B8117-arm64'
 
 
 def seed(store, size=2000):
@@ -196,6 +202,68 @@ class Command(unittest.TestCase):
         self.assertEqual(F.app_data_device('d2'), 'd2')
         self.assertEqual(F.app_data_device(None), 'default')
         self.assertEqual(F.app_data_device(), 'a-s1')
+
+    def home(self, variant: str | None, **options: object) -> Path:
+        """where an `up` with VARIANT keeps the app's data, as the launch itself asks"""
+        kept = up_effects.kept_home(argparse.Namespace(**options), F, {  # ty: ignore[invalid-argument-type]
+            'app': {'bundle_id': BUNDLE}, 'variant': variant})
+        return cast('Path', kept)   # None: it keeps nothing
+
+    def test_what_a_later_ios_saves_never_touches_the_home_of_the_default_one(self) -> None:
+        """An iOS brings the keychain up to itself, and an older one throws the whole of it away: `up APP --runtime 27.2` and `up APP` on
+        one device each have a home, and neither start finds or replaces what the other saved."""
+        mine, later = self.home('lean'), self.home('lean+' + IOS27)
+        self.assertEqual((mine, later), (self.store, self.root / 'a-s1.ios-27.2' / BUNDLE))
+        self.assertEqual((self.home(None), self.home(IOS27, ephemeral=True)), (mine, None))
+        seed(mine)
+        before = digest(mine)
+        prefix = Path(tempfile.mkdtemp(prefix='dn-', dir=F.R))   # a phone's folder lies in the state
+        (prefix / 'Users/runner/Library/Keychains').mkdir(parents=True)
+        (prefix / 'Users/runner/Library/Keychains/keychain-2.db').write_bytes(b'27')
+        (prefix / '.frostline-appdata.json').write_text('{"restore": "none saved"}')
+        self.assertTrue(appdata.save(prefix, later)['saved'])
+        self.assertEqual(digest(mine), before)
+        self.assertEqual((later / 'home/Library/Keychains/keychain-2.db').read_bytes(), b'27')
+        F.app_data_clear(later)   # up --clear-state --runtime 27.2
+        self.assertEqual((digest(mine), later.exists()), (before, False))
+
+    def test_every_part_that_looks_for_a_home_says_for_which_ios(self) -> None:
+        """A place that leaves it out reads or erases what the app saved on the default iOS, and nobody hears of it."""
+        asked, silent = 0, []
+        for path in sorted(Path(F.__file__).parent.rglob('*.py')):
+            text = path.read_text() if 'tests' not in path.parts else ''
+            for call in ast.walk(ast.parse(text if 'app_data_' in text else '')):
+                if not isinstance(call, ast.Call) or getattr(call.func, 'attr', getattr(call.func, 'id', '')) not in ('app_data_store', 'app_data_key'):
+                    continue
+                asked += 1
+                if len(call.args) < 3 and 'variant' not in [k.arg for k in call.keywords]:
+                    silent.append(ast.unparse(call))
+        # the first only asks whether the name is one that can have a home; the second hands on what it was given itself
+        self.assertEqual(sorted(silent), ['app_data_key(device or \'__current__\', variant)', 'app_data_store(bundle)'])
+        self.assertGreaterEqual(asked, 8)
+
+    def test_the_host_shows_a_phone_the_home_of_its_ios(self) -> None:
+        self.assertIsNotNone(frostline_mount.appdata_entry(str(self.home(IOS27).relative_to(self.root))))
+
+    def test_a_snapshot_goes_to_the_ios_that_saved_it_or_a_later_one(self) -> None:
+        kept = mock.patch.object(F, '_snapshot_member_dir', lambda: self.root / 'snapshots')
+        kept.start()
+        self.addCleanup(kept.stop)
+
+        def snapshot(name: str, key: str) -> None:
+            path = F._snapshot_path(name)
+            seed(path)
+            (path / 'meta.json').write_text(json.dumps({'snapshot_bundle': BUNDLE, 'forked_from': key}))
+        snapshot('old', 'default')
+        snapshot('new', 'default.ios-27.2')
+        later = self.home(IOS27)
+        self.assertTrue(F.app_data_fork('old', later, BUNDLE)['files'])
+        F.app_data_clear(later)
+        self.assertTrue(F.app_data_fork('new', later, BUNDLE)['files'])
+        with self.assertRaises(F.Fail) as caught:
+            self.fork('new')
+        self.assertEqual((caught.exception.kind, self.store.exists()), ('usage', False))
+        self.assertIn('up com.example.app --from new --runtime 27.2', str(caught.exception.extra['next']))
 
     def test_the_options_exist_for_the_cli_and_for_mcp(self):
         args = F.parser().parse_args(['up', 'Hello', '--from', 'signed-in'])

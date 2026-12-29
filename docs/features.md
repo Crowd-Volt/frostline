@@ -353,7 +353,7 @@ frostline fork two
 ```
 
 It copies data, not memory: the app starts again on its first screen. The new device has the type of the first one, so the fork of an
-iPad is an iPad.
+iPad is an iPad, and it runs the same iOS.
 
 **Go back to a state of a flow run.** Each `takeScreenshot` step names a state. After a run, you can open the app at one of
 them: Frostline replays the steps up to it. `test flow` prints the run's id.

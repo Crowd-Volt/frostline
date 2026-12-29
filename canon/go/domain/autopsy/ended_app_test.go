@@ -155,6 +155,18 @@ func TestAnAppThatLeavesByItselfAtItsStartIsNoTimeout(t *testing.T) {
 	}
 }
 
+// iOS 27 ends an app of its SDK that has no scenes with a trap: autopsy gives the reason that `up` gave, whichever line told it of the trap.
+func TestAnAppThatIOSEndedIsToldWithApplesReason(t *testing.T) {
+	t.Parallel()
+	by := NewObj("why", "iOS 27 itself ended it: it has no scenes", "hint", "add them")
+	for name, log := range map[string]string{"the record alone": "a line of the app\n", "the log's own lines": appLaunched + trapLines + trapEnd} {
+		out := autopsyOf(log, NewObj("state", "ready", "ui", false, "app_exit", NewObj("pid", int64(41), "exit_signal", "SIGTRAP", "ended_by_ios", by)))
+		if got := out.Obj("verdict").Str("summary"); !strings.HasSuffix(got, " iOS 27 itself ended it: it has no scenes.") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 // A phone in use has hundreds of raw bootstrap requests in its frames folder. They are no logs: with them on the list its autopsy
 // never said "ok", only that something was not read, and an app's log could be what was left out.
 func TestTheRawBootstrapRequestsAreNoLogs(t *testing.T) {

@@ -144,6 +144,18 @@ func TestHumanStatusNamesTheLeanProfileOnly(t *testing.T) {
 	}
 }
 
+// A device on another iOS than the default one says which; one on the default iOS says nothing of it.
+func TestHumanStatusNamesAnotherIOS(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{"lean+runtime.ios-99.0-99Z99-arm64": ", iOS 99.0, up 5 s", "lean": ""} {
+		answer := `{"state":"ready","session":"x","uptime_s":5,"remaining_s":60,"variant":"` + variant + `"}`
+		line := strings.Join(HumanLines(UnicodeMarks, []byte(answer)), " ")
+		if want == "" && strings.Contains(line, "iOS") || !strings.Contains(line, want) {
+			t.Fatalf("%s: %q", variant, line)
+		}
+	}
+}
+
 // A device whose pushes land at once says so, in JSON and to a person; no other device does.
 func TestStatusNamesInstantNavigation(t *testing.T) {
 	t.Parallel()
@@ -207,4 +219,13 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestASentenceBeginsWithACapitalButForApplesNames(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"iOS 27.2 is not set up": "iOS 27.2 is not set up.", "iPhone": "iPhone.", "no app": "No app.", "x": "X."} {
+		if got := Sentence(in); got != want {
+			t.Fatalf("%q: %q", in, got)
+		}
+	}
 }

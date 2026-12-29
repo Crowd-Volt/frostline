@@ -192,7 +192,7 @@ class ClaimShowsItsOwnEntries(unittest.TestCase):
         store = [("appdata", "dev/com.first"), ("appdata", "dev/.com.first.lock")]
         with (
             mock.patch.object(F, "APP_DATA", data),
-            mock.patch.object(F, "app_data_device", lambda: "dev"),
+            mock.patch.object(F, "app_data_device", lambda *_: "dev"),
         ):
             self.assertEqual(F.shown_for_its_app(s, []), [])  # it saved nothing yet
             view = prefix.parent / "v/appdata/dev"

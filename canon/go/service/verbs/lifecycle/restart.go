@@ -299,7 +299,11 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 	}
 	again := nextstep.Words("start the app again")
 	if app := cmp.Or(str(plan.words, "target"), str(plan.words, "app")); app != "" {
-		again = nextstep.Frostline("up", app)
+		words := []string{"up", app}
+		if runs := str(plan.words, "runtime"); runs != "" { // the word of the `up` that is made again: on its iOS
+			words = append(words, "--runtime", runs)
+		}
+		again = nextstep.Frostline(words...)
 	}
 	refuse := func(f *service.Failure, next nextstep.Step) service.Reply {
 		f.Step = next

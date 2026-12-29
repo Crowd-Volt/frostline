@@ -157,8 +157,10 @@ class LaunchEnvironment(unittest.TestCase):
             entry_file=str(self.d / "frostline.py"),
         )
         host.APP_DATA = self.d / "appdata"
-        host.app_data_device.return_value = device
-        host.app_data_store = lambda bundle_id: host.APP_DATA / device / bundle_id
+        host.app_data_key.return_value = device
+        host.app_data_store = lambda bundle_id, variant="": (
+            host.APP_DATA / device / bundle_id
+        )
         host._webgl_saved.return_value = ""
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None

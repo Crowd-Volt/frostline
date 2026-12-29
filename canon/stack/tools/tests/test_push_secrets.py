@@ -123,7 +123,7 @@ class Secrets(unittest.TestCase):
         host = mock.Mock(DEVICE='d1', BG_DEVICE='bg', LS_DEVICE='ls', entry_file=str(self.d / 'frostline.py'))
         host._publish_launch_secrets = fl._publish_launch_secrets
         host.APP_DATA = self.d
-        host.app_data_device.return_value = 'd1'
+        host.app_data_key.return_value = 'd1'
         host._webgl_saved.return_value = ''
         host._bg_processes.return_value = []
         host._bg_freeze.return_value = None

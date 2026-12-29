@@ -15,6 +15,7 @@ import (
 	"frostline/domain/capability"
 	"frostline/domain/lifecycle"
 	"frostline/domain/load"
+	"frostline/domain/model"
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -86,6 +87,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// CutInstall says that the last install of a kit stopped before its end, and the command that finishes it, as doctor shows it; "" or
 	// nil: no row.
 	CutInstall func() (saw, fix string)
+	// Logs opens a log of a run, for the display's word about its glass, as doctor shows it; nil: no row.
+	Logs RunLogs
 	// Load samples the box and the given launch units for doctor's load readout (ports.LoadSampler); nil: no readout.
 	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// LoadNow is Load with no window (ports.LoadSampler); nil: only Load.
@@ -95,6 +98,11 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	// atStart is the host's own work the lifecycle family starts with the core (ports.HostWork.Start); nil: none.
 	atStart    func(ctx context.Context, each func(ctx context.Context))
 	ServiceUID uint32
+}
+
+// RunLogs is the part of ports.LogHost that doctor reads.
+type RunLogs interface {
+	Open(ctx context.Context, dir model.GuestPath, name string) (ports.LogFile, error)
 }
 
 // bgDevice is the runtime's own background device: the shared-cache build and its order passes; lsDevice its LaunchServices

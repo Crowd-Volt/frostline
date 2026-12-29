@@ -305,6 +305,9 @@ func (h *Devices) deviceRow(s *stored, profiles []status.Profile) map[string]any
 		"internal": dname == bgDevice || dname == lsDevice, "state": shown, "orphaned": !s.alive && !terminal(state), "app": app,
 		"device_type": h.deviceType(s, profiles), "prefix": nilIfEmpty(str(s.doc, "prefix")), "run": nilIfEmpty(str(s.doc, "run")),
 		"profile": profile, "cpu_budget": budget}
+	if runs := lifecycle.RuntimeWords(str(s.doc, "variant")); len(runs) == 2 { // another iOS than the default one
+		row["runtime"] = runs[1]
+	}
 	if terminal(state) && strings.HasPrefix(str(s.doc, "reason"), oomReason) {
 		row["out_of_memory"] = true
 	}
@@ -380,7 +383,7 @@ func memoryKill(s *stored, row map[string]any, now time.Time) map[string]any {
 		app = strings.TrimSuffix(str(a, "app_name"), ".app") // the added app's name (its .app folder's or --name's)
 	}
 	kill := map[string]any{"device": nilIfEmpty(device), "app": nilIfEmpty(app), "session": row["session"], "ended": positive(ended)}
-	sayNext(kill, service.AfterMemoryKill(app).Said(device)) // the row's own phone, not the call's
+	sayNext(kill, service.AfterMemoryKill(app, str(s.doc, "variant")).Said(device)) // the row's own phone, not the call's
 	return kill
 }
 
@@ -514,7 +517,9 @@ func typeLines(types []lifecycle.DeviceType) []string {
 		if t.Default {
 			tag = " (default)"
 		}
-		if v := strings.Trim(string(t.RequiresRuntime), `"`); v != "" && v != "null" && v != "0" {
+		if v := strings.Trim(string(t.RequiresRuntime), `"`); folds(t) {
+			tag += " [does not start yet]"
+		} else if v != "" && v != "null" && v != "0" {
 			tag += " [iOS " + v + "+]"
 		}
 		var unmeasured []any
@@ -570,7 +575,11 @@ func deviceLines(res map[string]any) []string {
 		if d["private"] == true {
 			state += " (private)"
 		}
-		row := []string{name, state, strings.TrimSuffix(app, ".app"), screenWords(d["device_type"])}
+		screen := screenWords(d["device_type"])
+		if runs, ok := d["runtime"].(string); ok {
+			screen += ", iOS " + runs
+		}
+		row := []string{name, state, strings.TrimSuffix(app, ".app"), screen}
 		if starts {
 			by, _ := d["started_by"].(map[string]any)
 			row = append(row, sayStarter(by))

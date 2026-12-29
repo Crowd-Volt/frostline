@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
@@ -72,7 +73,7 @@ func (g *MemoryKillGate) Refusal(ctx context.Context, verb *Verb, device string)
 	}
 	f := Fail(ClassSession, fmt.Sprintf("the kernel ended %s at its memory ceiling%s%s. Every process of the device stopped with it, so %s cannot run on it; nothing was done",
 		named, when, size, verb.Name))
-	f.Step = AfterMemoryKill(kill.App)
+	f.Step = AfterMemoryKill(kill.App, kill.Variant)
 	f = f.For(wire.DeviceID(device)).WithText("reason", "out-of-memory")
 	detail := map[string]any{"ended": nil, "peak_bytes": nil, "limit_bytes": nil, "app": nil, "session": nil}
 	if !kill.Ended.IsZero() {
@@ -118,11 +119,12 @@ func agoText(d time.Duration) string {
 	return strconv.Itoa(int(d/(24*time.Hour))) + " days ago"
 }
 
-// AfterMemoryKill is the way on after the kernel ended a device at its memory ceiling: the account's memory, and the up that starts app again.
-func AfterMemoryKill(app string) nextstep.Step {
+// AfterMemoryKill is the way on after the kernel ended a device at its memory ceiling: the account's memory, and the up that starts app again on
+// the iOS that the device's launch, variant, ran.
+func AfterMemoryKill(app, variant string) nextstep.Step {
 	step := nextstep.Frostline("limits").Hint("limits shows your memory; then start the app again")
 	if nextstep.IsName(app) {
-		return step.Or(nextstep.Frostline("up", app))
+		return step.Or(nextstep.Frostline(append([]string{"up", app}, lifecycle.RuntimeWords(variant)...)...))
 	}
 	return step.Or(nextstep.Frostline("app", "list"))
 }

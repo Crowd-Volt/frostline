@@ -135,11 +135,27 @@ def set_device(name):
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
-def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False, exited: bool = False) -> 'ERR.Step':
+def other_ios(session: 'dict[str, Any]', asked: str | None) -> tuple[str, str] | None:
+    """(the iOS that SESSION's phone runs, the one that an `up` asked for) as versions where they are two, else None. ASKED: a setup key, none
+    for the default iOS"""
+    runs = ERR.runtime_words(session)
+    wants = ERR.runtime_words({'variant': f'runtime.{asked}' if asked else ''})
+    if runs == wants:
+        return None
+    import frostline_runtimes as FRT
+    usual = FRT.default_version()
+    return (runs[1] if runs else usual, wants[1] if wants else usual)
+
+
+def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False, exited: bool = False, two: tuple[str, str] | None = None) -> 'ERR.Step':
     """the way on for an `up` of a device that SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
-    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for; EXITED: that app has ended"""
+    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for; EXITED: that app has ended;
+    TWO: other_ios, where that phone is no way on for this `up`"""
     if (session or {}).get('state') == 'stopping':
         return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
+    if two:
+        return ERR.Step('status', hint=f'{DEVICE or "the device"} runs iOS {two[0]}: for iOS {two[1]} give the up another --device name, or take this one down '
+                                       'if you started it, then type the same line again')
     if same_app and exited:
         return ERR.Step('relaunch', ways=[ERR.Step('autopsy')],
                         hint=f'{DEVICE or "the device"} is still up: this starts the app there again, and autopsy says why it exited')
@@ -3705,6 +3721,8 @@ def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None 
     typed = (TYPED_UP or sys.argv[1:]) if words is None else ['up', *words]
     if any(str(w).split('=', 1)[0] == '--app-arg' for w in (typed[:typed.index('--')] if '--' in typed else typed)):
         return ERR.Step(hint='; '.join(filter(None, ('type the same line again' + (f' with --device {device}' if device else ''), hint))))
+    end = typed.index('--') if '--' in typed else len(typed)   # the core names an iOS by its setup key; a person's word is its version
+    typed = [x for i, w in enumerate(typed) for x in (ERR.runtime_words({'variant': 'runtime.' + w[10:]}) if i < end and str(w).startswith('--runtime=ios-') else (w,))]
     end = typed.index('--') if '--' in typed else 0   # the core hands the app over behind it, where a `--json` put at the line's end would be an app too
     if end and typed[0][:1] != '-' and not any(x[:1] == '-' for x in typed[end + 1:]):
         typed = [typed[0], *typed[end + 1:], *typed[1:end]]
@@ -4613,7 +4631,7 @@ def up_progress(s, run, now=None):
     return out
 
 
-APP_DATA = R / 'appdata'   # canon4.25 goal 1: <state>/appdata/<device>/<bundle id>/home (+ meta.json)
+APP_DATA = R / 'appdata'   # canon4.25 goal 1: <state>/appdata/<app_data_key: device, and its iOS>/<bundle id>/home (+ meta.json)
 BUNDLE_ID_RE = r'[0-9A-Za-z][0-9A-Za-z._-]{0,254}'
 
 
@@ -4624,6 +4642,15 @@ def app_data_device(device='__current__'):
     if device != '__current__':
         return device or 'default'
     return _DEV_ARG if _DEV_ARG and _DEV_ARG != 'auto' else 'default'
+
+
+def app_data_key(device: 'str | None' = '__current__', variant: 'str | None' = '') -> str:
+    """the folder of APP_DATA that holds what apps save on DEVICE under the iOS that VARIANT names: the device's name for the default iOS,
+    and the name with that iOS behind it for another one (default.ios-27.2; no device name has a dot in it). An iOS brings the keychain and
+    its own databases in the home up to itself, and an older one throws away what it cannot read, so a home stays with the iOS
+    that wrote it. As StoreKey in canon/go/domain/lifecycle/runtime.go."""
+    words = ERR.runtime_words({'variant': variant})
+    return app_data_device(device) + (NAMES.OTHER_IOS + words[1] if words else '')
 
 
 def _snapshot_member_dir():
@@ -4702,7 +4729,24 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
                    next=ERR.Step('state', 'list', hint="your snapshots; to start from another device's app data there is `fork`, on that device"))
     if snapshot_bundle != bundle_id:
         raise Fail('usage', 'snapshot %s belongs to %s, not %s' % (source, snapshot_bundle, bundle_id))
+    wrote, runs = _saved_by(_forked_from(snapshot)), _saved_by(Path(store).parent.name)
+    if wrote and wrote > runs:
+        ios = '.'.join(map(str, wrote))
+        raise Fail('usage', 'snapshot %s holds what iOS %s saved, and an older iOS cannot read all of it' % (source, ios),
+                   next=ERR.Step('up', bundle_id, '--from', source, '--runtime', ios))
     return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
+
+
+def _forked_from(snapshot: Path) -> str:
+    try:
+        return str(json.loads((snapshot / 'meta.json').read_text()).get('forked_from') or '')
+    except (OSError, ValueError, AttributeError):
+        return ''
+
+
+def _saved_by(key: str) -> tuple[int, ...]:
+    """the iOS that a folder of APP_DATA names (app_data_key) as numbers, () for the default one"""
+    return tuple(int(x) for x in key.partition(NAMES.OTHER_IOS)[2].split('.') if x.isdecimal())
 
 
 def _snapshot_app_target(name):
@@ -4723,10 +4767,11 @@ def app_data_busy_next(other: str) -> 'ERR.Step':
     return ERR.Step('device', 'list', hint=f'end {where} first if you started it, or {own}')
 
 
-def app_data_store(bundle_id, device=None):
+def app_data_store(bundle_id, device=None, variant=''):
+    """the saved data of an app on DEVICE (the one this command names when None) under the iOS that the launch's VARIANT names"""
     if not re.fullmatch(BUNDLE_ID_RE, bundle_id or '') or '..' in bundle_id:
         return None
-    return APP_DATA / (device or app_data_device()) / bundle_id
+    return APP_DATA / app_data_key(device or '__current__', variant) / bundle_id
 
 
 KEYCHAIN_REL = Path('Library/Keychains')   # canon4.33 L4-0184: the simulator keychain (simctl keeps it across a reinstall)
@@ -5325,7 +5370,7 @@ def _warm_cli():
         _warm_env_settings=_warm_env_settings, _warm_given=_warm_given, _net_fakes_waiting=_net_fakes_waiting,
         _app_args_public=_app_args_public, _SecretRef=_SecretRef,
         _warm_kit_id=_warm_kit_id, _warm_mismatch=_warm_mismatch, _warm_trust_digest=_warm_trust_digest,
-        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
+        app_data_clear=app_data_clear, app_data_device=app_data_device, app_data_key=app_data_key, app_data_holder=app_data_holder, capacity_check=capacity_check, claim_shown=claim_shown,
         show_to_tree=show_to_tree, hide_from_tree=hide_from_tree, shown_for_its_app=shown_for_its_app, metal_refused=metal_refused,
         app_data_store=app_data_store, launch_up=_launch_up, control_dir=control_dir, control_write=control_write,
         device_budget=device_budget, down_mismatch=down_mismatch, host_timezone=host_timezone,
@@ -5761,7 +5806,35 @@ def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
         exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid, s))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
         exit_ = {'pid': pid, 'read_error': type(e).__name__}
-    return dict(exit_, verified=True)
+    return dict(with_ios_reason(s, pid, app_run, exit_), verified=True)
+
+
+def with_ios_reason(s: dict, pid: int, app_run: object, exit_: dict) -> dict:
+    """EXIT_, with Apple's reason (`ended_by_ios`) where iOS itself ended app process PID and the app said nothing of its own"""
+    if exit_.get('exit_signal') != 'SIGTRAP' or exit_.get('abort_reason') or not (by := _ios_ended(s, pid, app_run)):
+        return exit_
+    return {**exit_, 'ended_by_ios': by}
+
+
+def _ios_ended(s: dict, pid: int, app_run: object) -> dict | None:
+    """{why, hint} when iOS's own rule ended app process PID, which ran into a trap and said nothing of its own, with `up`, the
+    words that start it on the default iOS, where it runs there; else None"""
+    import frostline_ios_end as FIE
+    import frostline_runs as FRU
+    try:
+        run = Path(str(app_run))
+        log = FRU.read_guest_file(run / 'stderr.log', 4 << 20, tail=True).decode('utf-8', 'replace')
+        # the phone can write the runner's record: a folder without an iOS library cache says nothing
+        cache = ((FRU.read_guest_json(run / 'result.json') or {}).get('dyld_cache') or {}).get('directory')
+        app = s.get('app') or {}
+        place = Path(app['dir'], 'expanded', app['app_name']) if app.get('dir') and app.get('app_name') else None
+        by = FIE.reason(log, pid, Path(cache) if cache else None, place)
+        if by and (hint := by.pop('on_26', None)) and (name := ERR._app_name(s)):
+            # beside this phone, which stays up a minute for its logs; one without a name has the whole machine, so the line waits for it
+            by.update(hint=hint, up=['--device', 'auto', 'up', name] if s.get('device') else ['up', name, '--queue', '120'])
+        return by
+    except (OSError, AttributeError, TypeError, ValueError):   # a record of another shape
+        return None
 
 
 def _ended_before_picture(s: dict) -> dict:
@@ -11872,7 +11945,7 @@ def shown_for_its_app(s, entries) -> list[tuple[str, str]]:
     if not s.get('prefix'):
         return []
     view = Path(s['prefix']).parent / 'v'
-    own = claim_shown(None, app_data_store((s.get('app') or {}).get('bundle_id')))
+    own = claim_shown(None, app_data_store((s.get('app') or {}).get('bundle_id'), variant=s.get('variant')))
     return [x for x in own if x not in entries and os.path.lexists(view / x[0] / x[1])]
 
 

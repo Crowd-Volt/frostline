@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"frostline/domain/status"
@@ -60,7 +61,8 @@ func (h *State) list(ctx context.Context, c *service.Request) (service.Reply, er
 	mine := appdata.VisibleTo(stores, "", true)
 	rows := make([]any, 0, len(mine))
 	for i := range mine {
-		if c.Device != "" && mine[i].Key != dataKey(string(c.Device)) || !c.Reaches(mine[i].Key) {
+		device, _ := lifecycle.StoreDevice(mine[i].Key)
+		if c.Device != "" && device != dataKey(string(c.Device)) || !c.Reaches(device) {
 			continue
 		}
 		rows = append(rows, storeRow(&mine[i]))
@@ -93,11 +95,13 @@ func (h *State) visible(c *service.Request, snaps []appdata.Snapshot) appdata.Li
 }
 
 func storeRow(s *appdata.Store) map[string]any {
-	return map[string]any{"store": s.Path, "saved": s.Saved, "saved_at": anyOf(s.SavedAt), "files": anyOf(s.Files), "bytes": anyOf(s.Bytes),
-		"device": s.Key, "bundle_id": s.Bundle}
+	row := map[string]any{"store": s.Path, "saved": s.Saved, "saved_at": anyOf(s.SavedAt), "files": anyOf(s.Files), "bytes": anyOf(s.Bytes),
+		"bundle_id": s.Bundle}
+	putDevice(row, s.Key)
+	return row
 }
 
-// clear is `state clear`: erase what an app keeps on the call's device (every app's with --all).
+// clear is `state clear`: erase what an app keeps on the call's device (every app's with --all), under every iOS it ran on there.
 func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	args, ok := typedArgs[schema.StateClearArgs](c.Args)
@@ -130,7 +134,7 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 	var targets []appdata.Store
 	if isSet(args.All) {
 		for i := range stores {
-			if stores[i].Key == key {
+			if ofDevice(stores[i].Key, string(c.Device)) {
 				targets = append(targets, stores[i])
 			}
 		}
@@ -143,7 +147,7 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 			return h.refuseApp(c, "state clear", started, refusal, nil)
 		}
 		for i := range stores {
-			if stores[i].Key == key && stores[i].Bundle == bundle {
+			if ofDevice(stores[i].Key, string(c.Device)) && stores[i].Bundle == bundle {
 				targets = append(targets, stores[i])
 			}
 		}
@@ -157,23 +161,25 @@ func (h *State) clear(ctx context.Context, c *service.Request) (service.Reply, e
 			return h.reply(c, "state clear", started, res, func(m status.Marks) []string { return stateLines(m, res) })
 		}
 	}
+	for i := range targets { // before the first is erased: a refusal leaves all of them
+		t := &targets[i]
+		if running, err := h.inUse(ctx, t.Path); err != nil {
+			return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
+		} else if running {
+			return h.refuseLaunch(c, "state clear", started, cliFail("busy", fmt.Sprintf("%s is running on device %s: its data can be erased once it is down", t.Bundle, key),
+				map[string]any{"next": nextstep.Frostline("status").Hint("end it first if you started it, then run this again")})), nil
+		}
+	}
 	out := make([]any, 0, len(targets))
 	for i := range targets {
 		t := &targets[i]
-		if t.Key == key && (c.Device != "" || key == "default") {
-			if running, err := h.inUse(ctx, t.Path); err != nil {
-				return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
-			} else if running {
-				return h.refuseLaunch(c, "state clear", started, cliFail("busy", fmt.Sprintf("%s is running on device %s: its data can be erased once it is down", t.Bundle, key),
-					map[string]any{"next": nextstep.Frostline("status").Hint("end it first if you started it, then run this again")})), nil
-			}
-		}
 		cleared, err := h.Saved.Clear(ctx, ports.StoreRef{Key: t.Key, Bundle: t.Bundle}, isSet(args.KeepKeychain), false)
 		if err != nil {
 			return h.saved(c, "state clear", started, err)
 		}
 		row := objectOf(cleared)
-		row["bundle_id"], row["device"] = t.Bundle, key
+		row["bundle_id"] = t.Bundle
+		putDevice(row, t.Key)
 		out = append(out, row)
 	}
 	personWrote(c, string(c.Device))
@@ -299,7 +305,7 @@ func pinnedSource(ctx context.Context, saved ports.SavedData, c *service.Request
 // not record as saved from the call's device, which the token forced. A pinned call whose device has the data key of none (no
 // device, auto or default: the device started without --device) reaches none; serve pins no new token to auto or default.
 func offPin(c *service.Request, s *appdata.Snapshot) bool {
-	return c.Pinned && (dataKey(string(c.Device)) == dataKey("") || s.Device != dataKey(string(c.Device)))
+	return c.Pinned && (dataKey(string(c.Device)) == dataKey("") || !ofDevice(s.Device, string(c.Device)))
 }
 
 func (h *State) remove(ctx context.Context, c *service.Request, member, name string) (map[string]any, error) {
@@ -347,7 +353,14 @@ func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, er
 	case refusal != nil:
 		return h.done(c, "state save", started, nil, refuse(refusal.Class, refusal.What, refusal.Step))
 	}
-	key := dataKey(string(c.Device))
+	stores, err := h.Saved.Stores(ctx)
+	if err != nil {
+		return h.done(c, "state save", started, nil, err)
+	}
+	key, err := h.savedKey(ctx, string(c.Device), bundle, stores)
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the session records could not be read")
+	}
 	store := h.Saved.Store(ports.StoreRef{Key: key, Bundle: bundle})
 	if store == "" {
 		return h.done(c, "state save", started, nil, refuse("usage", "give an added app name or a valid bundle ID", nextstep.Step{}))
@@ -367,11 +380,12 @@ func (h *State) save(ctx context.Context, c *service.Request) (service.Reply, er
 		return h.done(c, "state save", started, nil, err)
 	}
 	res := objectOf(report)
-	res["ok"], res["action"], res["snapshot"], res["bundle_id"], res["device"] = true, "save", name, bundle, key
+	res["ok"], res["action"], res["snapshot"], res["bundle_id"] = true, "save", name, bundle
+	putDevice(res, key)
 	return h.done(c, "state save", started, res, nil)
 }
 
-// restore is `state restore`: a snapshot cloned into the call's device's empty store of its app.
+// restore is `state restore`: a snapshot cloned into the call's device's empty store of its app, under the iOS that saved it.
 func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
 	args, ok := typedArgs[schema.StateRestoreArgs](c.Args)
@@ -396,7 +410,17 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 		return h.done(c, "state restore", started, nil, refuse("not-found", "no snapshot called "+name, nextstep.Frostline("state", "list")))
 	}
 	device := string(c.Device)
+	snaps, err := h.Saved.Snapshots(ctx, snapshotMember)
+	if err != nil {
+		return h.done(c, "state restore", started, nil, err)
+	}
 	key := dataKey(device)
+	for i := range snaps {
+		if snaps[i].Name == name {
+			_, version := lifecycle.StoreDevice(snaps[i].Device)
+			key = lifecycle.StoreKeyOn(device, version)
+		}
+	}
 	into := ports.StoreRef{Key: key, Bundle: bundle}
 	report, err := h.Saved.Restore(ctx, &ports.SnapshotRestore{Member: snapshotMember, Name: name, Device: device, Into: into,
 		InUse: func(ctx context.Context) (bool, error) { return h.inUse(ctx, h.Saved.Store(into)) }})
@@ -405,6 +429,7 @@ func (h *State) restore(ctx context.Context, c *service.Request) (service.Reply,
 	}
 	personWrote(c, device)
 	res := objectOf(report)
-	res["ok"], res["action"], res["snapshot"], res["bundle_id"], res["device"] = true, "restore", name, bundle, key
+	res["ok"], res["action"], res["snapshot"], res["bundle_id"] = true, "restore", name, bundle
+	putDevice(res, key)
 	return h.done(c, "state restore", started, res, nil)
 }

@@ -572,20 +572,21 @@ class WhatUpAnswers(unittest.TestCase):
         for name, case in {
             "its own words say why": {"abort_reason": "Fatal error: found nil"},
             "the phone ended it": {"killed_by": "render-watchdog", "watchdog": {}},
+            "iOS ended it": {"ended_by_ios": {"why": "no scenes", "hint": "add one"}},
         }.items():
             with (
                 self.subTest(name),
                 mock.patch.object(FRU, "watchdog_text", return_value="it drew nothing"),
             ):
                 f = self.answer("before its first picture", {}, self.WITHOUT, **case)
-                self.assertNotIn(offer, f.extra["next"])
+                self.assertNotIn(offer, str(f.extra))
         with self.subTest("it ran with them"):
             services = self.WITHOUT.replace("services=False", "services=True")
             f = self.answer("before its first picture", {}, services)
-            self.assertNotIn(offer, f.extra["next"])
+            self.assertNotIn(offer, str(f.extra))
         with self.subTest("it drew a picture"):
             f = self.answer("before", {"first_ui": 1.0}, self.WITHOUT)
-            self.assertNotIn(offer, f.extra["next"])
+            self.assertNotIn(offer, str(f.extra))
 
 
 if __name__ == "__main__":

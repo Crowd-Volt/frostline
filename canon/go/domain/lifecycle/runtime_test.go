@@ -1,6 +1,9 @@
 package lifecycle
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestPickRuntimeMatchesExactlyOne(t *testing.T) {
 	t.Parallel()
@@ -32,6 +35,40 @@ func TestVersionBelowComparesNumbers(t *testing.T) {
 	} {
 		if got := VersionBelow(tc.a, tc.b); got != tc.below {
 			t.Fatalf("%s below %s: %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+// What an app saves under another iOS lies beside what it saves under the default one, and the key says both the device and the iOS.
+func TestEachIOSHasAKeyOfItsOwnForWhatADevicesAppsSave(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ device, variant, key, name, version string }{
+		{"", "", "default", "default", ""}, {"auto", "lean", "default", "default", ""}, {"d1", "", "d1", "d1", ""},
+		{"", "runtime.ios-27.2-24B8117-arm64", "default.ios-27.2", "default", "27.2"},
+		{"d-ios-1", "lean+runtime.ios-27.2-24B8117-arm64", "d-ios-1.ios-27.2", "d-ios-1", "27.2"},
+	} {
+		key := StoreKey(tc.device, tc.variant)
+		if device, version := StoreDevice(key); key != tc.key || device != tc.name || version != tc.version || StoreKeyOn(tc.device, version) != key {
+			t.Errorf("%q %q: %q, of %q on %q", tc.device, tc.variant, key, device, version)
+		}
+	}
+}
+
+// A printed `up` of a phone that runs another iOS names it, by the version a person types.
+func TestTheIOSOfAVariantAsAFlagOfUp(t *testing.T) {
+	t.Parallel()
+	for variant, key := range map[string]string{
+		"": "", "device": "", "scale.3+lean": "", "runtime.": "", "xruntime.ios-27.2-24B8117-arm64": "",
+		"runtime.ios-27.2-24B8117-arm64":               "27.2",
+		"services+runtime.ios-27.3-24C64-arm64+tz.UTC": "27.3",
+		"runtime.other": "other",
+	} {
+		var want []string
+		if key != "" {
+			want = []string{"--runtime", key}
+		}
+		if got := RuntimeWords(variant); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", variant, got, want)
 		}
 	}
 }

@@ -309,7 +309,9 @@ def build_parser(
         leaf(group, "DEVICE_TYPES", "types")
         leaf(group, "CLAIM", "claim")
         leaf(group, "ROTATE", "rotate")
-        CU.catalog_parser(group, "device posture", "fold a dual-panel device")
+        CU.catalog_parser(
+            group, "device posture", "for a device that folds; none starts yet"
+        )
         for name, text in (
             ("pause", "stop the device's processes where they are; memory is kept"),
             ("resume", "start a paused device's processes again where they stopped"),

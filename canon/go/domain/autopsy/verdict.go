@@ -678,6 +678,10 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 		v.update("summary", v.verdict.Str("summary")+" "+sampledText(in.sampled, in.sampledDropped))
 	}
 
+	if by := in.sess.Obj("app_exit").Obj("ended_by_ios"); by != nil { // Apple's own rule, in the words of `up`
+		v.update("summary", v.verdict.Str("summary")+" "+by.Str("why")+".")
+	}
+
 	for _, f := range v.verdict.List("stack_frames") {
 		fr := asObj(f)
 		src := pyStr(firstTruthy(fr.Get("source"), ""))

@@ -563,6 +563,7 @@ var coreAlone = map[string]string{
 	"up --state":           "up --state is the core's (upstate.go): a copy taken or a replay, never the runtime's launch",
 	"up --paused":          "--paused is up --state's: the core refuses it alone",
 	"up --private":         "the word of a private device is the core's alone: the runtime is never told of it (privatedevice.go)",
+	"up --posture":         "no device type that folds starts yet: the core refuses the word before any launch (lifecycle/runtime.go)",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.

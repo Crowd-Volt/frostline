@@ -49,7 +49,7 @@ func TestSentenceMatchesThePythonOne(t *testing.T) {
 	}
 	inputs := []string{"device x is private to its owner", "ends with a bracket (x)", "a question?", "loud!", "done.",
 		"", "\x1c\x1dlead and trail\x1e\x1f", "  spaced  ", "Already capital", "élan vital", "\u00a0nbsp", "x", "9 lives",
-		"\u3000wide space", "ends with a colon:", "ßtraße", "ﬁx", "ǆemal"}
+		"\u3000wide space", "ends with a colon:", "ßtraße", "ﬁx", "ǆemal", "iOS 27.2 is not set up", "iPhone"}
 	cases := make([]humanCase, len(inputs))
 	for i := range inputs {
 		cases[i] = humanCase{Sentence: &inputs[i]}

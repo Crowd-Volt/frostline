@@ -340,7 +340,7 @@ interface FrostlineDeviceNamespace {
   rotate(options: { orientation: Orientation }): FrostlineEnvironment;
   rotate(orientation: Orientation): FrostlineEnvironment;
   /**
-   * Fold the selected dual-panel device (iphone-duo, iOS 27.1+): half grants the app a division region along the fold, open removes it.
+   * For a device that folds. No such device type starts yet, so the call is refused as unsupported.
    * Example: d.device.posture({state: "half"})
    */
   posture(options: { state: Posture }): FrostlineEnvironment;

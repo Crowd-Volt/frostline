@@ -804,6 +804,7 @@ def _ended_at_start(host: Host, s: dict, pid: int, within: float) -> dict:
         known = "exit_signal" in exit_ or "exit_status" in exit_
         next_is_there = host.app_pid(s) not in (None, pid)
         if known or next_is_there or host.time.time() >= until:
+            exit_ = host.with_ios_reason(s, pid, s.get("app_run"), exit_)
             return runs.app_ended(pid, exit_, when="at its start")
         host.time.sleep(0.05)
 
@@ -1481,7 +1482,7 @@ def _cmd_test(
     # clears the host app's saved data on this device (a prior `up` of the same bundle) before the target launches fresh.
     if getattr(a, "clear_state", False):
         cleared = host.app_data_clear(
-            host.app_data_store(receipt["bundle_id"], dev or host.app_data_device()),
+            host.app_data_store(receipt["bundle_id"], dev, a.variant),
             keychain=host._clear_keychain(a),
             force=bool(getattr(a, "force", False)),
         )

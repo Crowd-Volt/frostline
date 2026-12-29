@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_gc as GC  # noqa: E402
+import frostline_names as NAMES  # noqa: E402
 import frostline_session as SS  # noqa: E402
 
 BUNDLE = "com.apple.Preferences"
@@ -99,6 +100,17 @@ class SessionData(unittest.TestCase):
         old = self.store("a-abc123", 48)
         self.auto()
         self.assertFalse(old.exists())
+
+    def test_what_a_session_saved_under_another_ios_is_the_sessions_too(self) -> None:
+        self.assertEqual(GC.OTHER_IOS, NAMES.OTHER_IOS)
+        self.assertTrue(GC.is_proof("proof-0123456789.ios-27.2"))
+        old, held = (
+            self.store("a-abc123.ios-27.2", 48),
+            self.store("a-def456.ios-27.2", 48),
+        )
+        self.auto(live=frozenset({"a-def456"}))
+        self.assertFalse(old.exists())
+        self.assertTrue(held.exists())  # its device runs
 
     def test_what_is_not_a_session_device_is_never_touched(self) -> None:
         keep = [

@@ -38,8 +38,9 @@ type forkWorld struct {
 	claims   map[string]*claim
 	// localhost: whose localhost the last fork's up asked for ("own", "machine", "" for neither)
 	localhost string
-	// kind: the device type the last fork's up named, "" for none
+	// kind and runtime: the device type and the iOS that the last fork's up named, "" for none
 	kind     string
+	runtime  string
 	log      []string
 	slept    []time.Duration
 	stores   []appdata.Store
@@ -305,8 +306,8 @@ func (w *forkWorld) up(_ context.Context, c *service.Request) (service.Reply, er
 	}
 	args, ok := typedArgs[schema.UpArgs](c.Args)
 	w.localhost, w.standsIn = localhostOf(args), c.StandsIn
-	if w.kind = ""; ok {
-		w.kind = deref(args.DeviceType)
+	if w.kind, w.runtime = "", ""; ok {
+		w.kind, w.runtime = deref(args.DeviceType), deref(args.Runtime)
 	}
 	if ok && (args.InstantNavigation != nil || args.Variant != nil) {
 		w.log = append(w.log, "launch options")
@@ -416,6 +417,23 @@ func TestAForkIsADeviceOfItsParentsType(t *testing.T) {
 		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
 		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.kind != want {
 			t.Errorf("%s: the fork is a %q (%+v %v)", variant, w.kind, reply, obj)
+		}
+	}
+}
+
+// The copied data was written by an iOS: the copy of a phone on another iOS than the default runs that one too. One on the default iOS
+// has a fork that names none.
+func TestAForkRunsTheIOSOfItsParent(t *testing.T) {
+	t.Parallel()
+	for variant, want := range map[string]string{
+		"runtime.ios-27.2-24B8117-arm64":                               "ios-27.2-24B8117-arm64",
+		"lean+devicetype.iphone-17-pro+runtime.ios-27.2-24B8117-arm64": "ios-27.2-24B8117-arm64",
+		"lean": "",
+	} {
+		w := newForkWorld()
+		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)
+		if reply, obj := w.call(t, `{}`); reply.Code != 0 || obj["ok"] != true || w.runtime != want {
+			t.Errorf("%s: the fork runs %q (%+v %v)", variant, w.runtime, reply, obj)
 		}
 	}
 }

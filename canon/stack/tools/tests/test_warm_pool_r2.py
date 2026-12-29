@@ -196,7 +196,7 @@ class Box:
             _launch_module=lambda: None,
             _standby_decisions=decisions,
             _webgl_saved=lambda bid: "",
-            app_data_store=lambda bid: box.root / "appdata/dev" / bid,
+            app_data_store=lambda bid, variant="": box.root / "appdata/dev" / bid,
             app_data_holder=lambda *x: None,
             app_data_device=lambda: "dev",
             app_data_clear=lambda *x, **k: {},

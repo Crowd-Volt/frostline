@@ -217,7 +217,8 @@ func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
 		reply := ports.Report{"ok": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
 		boot := &countedBoot{launcherStub: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
 		h := &Up{Runtime: boot, Sessions: runningSessions{live: map[string]bool{"running": true}},
-			Saved: &fakeSaved{stores: []appdata.Store{{Key: dataKey("persons"), Bundle: "org.example.demo", Saved: true}}}}
+			Saved: &fakeSaved{stores: []appdata.Store{{Key: dataKey("persons"), Bundle: "org.example.demo", Saved: true},
+				{Key: dataKey("later") + ".ios-27.2", Bundle: "org.example.demo", Saved: true}}}}
 		args, derr := service.NativeDecoders(&cat)["up"](json.RawMessage(`{"target":"Demo"}`))
 		if derr != nil {
 			t.Fatal(derr)
@@ -252,8 +253,10 @@ func TestAnAgentsUpClaimsTheDeviceBeforeTheLaunch(t *testing.T) {
 		t.Errorf("an agent's up of b: claims %v, booted %v, %s", claims, booted, out)
 	}
 	// REVIEW-2008c N1: the claim says the device already held saved data, so the session's end leaves it
-	if claims, booted, out := launch("persons", true); !booted || strings.Join(claims, ",") != "sessa:persons found=true" {
-		t.Errorf("an agent's up of a person's device: claims %v, booted %v, %s", claims, booted, out)
+	for _, device := range []string{"persons", "later"} { // also what was saved on another iOS alone
+		if claims, booted, out := launch(device, true); !booted || strings.Join(claims, ",") != "sessa:"+device+" found=true" {
+			t.Errorf("an agent's up of a person's device: claims %v, booted %v, %s", claims, booted, out)
+		}
 	}
 	if _, booted, out := launch("theirs", true); booted || !strings.Contains(out, `"refused_by":"custody"`) || !strings.Contains(out, "another agent session") {
 		t.Errorf("an agent launched another session's device: booted %v, %s", booted, out)

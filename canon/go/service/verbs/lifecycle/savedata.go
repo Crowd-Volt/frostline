@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
 	"frostline/ports"
@@ -16,6 +18,55 @@ import (
 
 // dataKey is frostline_core.app_data_device: the key of the saved app data of the device a call acts on.
 func dataKey(device string) string { return lifecycle.PushDataKey(device) }
+
+// ofDevice says whether the store under key is one of device's, whichever iOS wrote it.
+func ofDevice(key, device string) bool {
+	name, _ := lifecycle.StoreDevice(key)
+	return name == dataKey(device)
+}
+
+// savedKey is the key of the data of bundle that a call on device means when it names no iOS: that of the iOS the app last ran on there, or
+// else the one the device last ran. Where that iOS saved nothing of the app and one other did, it is the other's, unless the app runs
+// at this moment: then the home it runs with is meant.
+func (r *Reads) savedKey(ctx context.Context, device, bundle string, stores []appdata.Store) (string, error) {
+	sessions, err := r.load(ctx)
+	if err != nil {
+		return "", err
+	}
+	key, own, runs, newest := dataKey(device), false, false, -1.0
+	for _, s := range sessions {
+		data, _ := s.doc["app_data"].(map[string]any)
+		store := str(data, "store")
+		k := path.Base(path.Dir(store))
+		if store == "" || !ofDevice(k, device) {
+			continue
+		}
+		mine, began := path.Base(store) == bundle, num(s.doc, "t_up")
+		if mine && !own || mine == own && began > newest {
+			key, own, newest = k, mine, began
+			runs = mine && s.alive && !terminal(str(s.doc, "state"))
+		}
+	}
+	var saved []string
+	for i := range stores {
+		if stores[i].Saved && stores[i].Bundle == bundle && ofDevice(stores[i].Key, device) {
+			saved = append(saved, stores[i].Key)
+		}
+	}
+	if len(saved) == 1 && !runs {
+		return saved[0], nil
+	}
+	return key, nil
+}
+
+// putDevice puts the device of a data key into an answer, and the iOS that wrote the data when it is not the default one.
+func putDevice(res map[string]any, key string) {
+	device, version := lifecycle.StoreDevice(key)
+	res["device"] = device
+	if version != "" {
+		res["runtime"] = version
+	}
+}
 
 // snapshotMember is whose snapshots a call sees: the local user's.
 const snapshotMember = "local"

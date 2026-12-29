@@ -155,6 +155,16 @@ func TestARestartWhoseUpFailsSaysTheDeviceIsDown(t *testing.T) {
 	}
 }
 
+func TestARestartWhoseUpFailsNamesTheIOSOfTheDevice(t *testing.T) {
+	t.Parallel()
+	box := restartBox(t, strings.Replace(restartable, `"target":"Demo"`, `"target":"Demo","runtime":"27.2"`, 1))
+	box.upFails = true
+	_, answer := relaunchedOn(t, box.relaunch, "phone2")
+	if next, _ := answer["next"].(string); !strings.Contains(next, "frostline --device phone2 up Demo --runtime 27.2") {
+		t.Fatalf("answered %v", answer)
+	}
+}
+
 func TestRelaunchStartsTheDeviceAgainForAWebGLSetOffSinceUp(t *testing.T) {
 	t.Parallel()
 	box := restartBox(t, strings.Replace(restartable, `"bundle":`, `"webgl":"on","bundle":`, 1))

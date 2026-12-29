@@ -22,6 +22,7 @@ func TestACallOnADeviceEndedAtItsMemoryCeilingSaysWhenAndHowMuch(t *testing.T) {
 	kills := map[model.DeviceID]ports.MemoryKill{
 		"d1": {Ended: ended, Session: "s-1", App: "Big Feed", Peak: 3_900_000_000, Limit: 4_000_000_000, Kills: 1},
 		"":   {App: "-x"},
+		"d3": {App: "Feed", Variant: "runtime.ios-27.2-24B8117-arm64"},
 	}
 	g := &MemoryKillGate{Now: func() time.Time { return ended.Add(3 * time.Minute) }, Killed: func(_ context.Context, d model.DeviceID) (ports.MemoryKill, bool, error) {
 		if d == "broken" {
@@ -49,6 +50,10 @@ func TestACallOnADeviceEndedAtItsMemoryCeilingSaysWhenAndHowMuch(t *testing.T) {
 	if detail["ended"] != float64(ended.Unix()) || detail["peak_bytes"] != 3.9e9 || detail["limit_bytes"] != 4e9 || detail["app"] != "Big Feed" ||
 		detail["session"] != "s-1" {
 		t.Fatalf("memory_kill %v", detail)
+	}
+	f = g.Refusal(t.Context(), &look, "d3")
+	if f == nil || !slices.Equal(f.Said().Or, []string{"frostline --device d3 up Feed --runtime 27.2"}) { // on the iOS it ran
+		t.Fatalf("%+v", f)
 	}
 	// the solo device, with no end time, no size, and an app name a shell would read as an option
 	f = g.Refusal(t.Context(), &look, "")

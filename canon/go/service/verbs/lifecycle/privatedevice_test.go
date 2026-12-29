@@ -227,17 +227,18 @@ func (r recordsOf) Changed(string) <-chan struct{} { return nil }
 // `state clear --all --private` ends the word with the data, without the key too, and says what it was; every other clear leaves it.
 func TestOnlyClearAllPrivateEndsAWord(t *testing.T) {
 	t.Parallel()
-	mine := []appdata.Store{{Key: "mine", Bundle: "com.demo.App", Saved: true}, {Key: "mine", Bundle: "com.other.App", Saved: true}, {Key: "yours", Bundle: "com.demo.App", Saved: true}}
+	mine := []appdata.Store{{Key: "mine", Bundle: "com.demo.App", Saved: true}, {Key: "mine", Bundle: "com.other.App", Saved: true},
+		{Key: "mine.ios-27.2", Bundle: "com.demo.App", Saved: true}, {Key: "yours", Bundle: "com.demo.App", Saved: true}}
 	for name, tc := range map[string]struct {
 		args, key string
 		says      string
 		ends      bool
 		cleared   int
 	}{
-		"without the key":       {args: `{"all":true,"private":true}`, says: "was private", ends: true, cleared: 2},
-		"with the key":          {args: `{"all":true,"private":true}`, key: testKey, says: "was private", ends: true, cleared: 2},
-		"all, with the key":     {args: `{"all":true}`, key: testKey, cleared: 2},
-		"one app, with the key": {args: `{"app":"Demo"}`, key: testKey, cleared: 1},
+		"without the key":       {args: `{"all":true,"private":true}`, says: "was private", ends: true, cleared: 3},
+		"with the key":          {args: `{"all":true,"private":true}`, key: testKey, says: "was private", ends: true, cleared: 3},
+		"all, with the key":     {args: `{"all":true}`, key: testKey, cleared: 3},
+		"one app, with the key": {args: `{"app":"Demo"}`, key: testKey, cleared: 2},
 		"without --all":         {args: `{"app":"Demo","private":true}`, key: testKey, says: "goes with --all"},
 		"keeping the keychain":  {args: `{"all":true,"private":true,"keep_keychain":true}`, says: "logins"},
 		"alone":                 {args: `{"private":true}`, says: "or --all"},

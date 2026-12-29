@@ -29,10 +29,10 @@ func TestAMemoryKillIsReadFromTheRecordAndItsControllersMemoryRecord(t *testing.
 	}
 	oom := `"reason":"out of memory: the kernel ended the whole device at a memory ceiling (frostline limits shows yours)"`
 	b := book{sessions: map[string][]byte{
-		"d1":     []byte(`{"id":"s-1","state":"ended",` + oom + `,"ended":1797206462.5,"unit":"` + unit + `","app":{"app_name":"Big Feed.app"}}`),
+		"d1":     []byte(`{"id":"s-1","state":"ended",` + oom + `,"ended":1797206462.5,"unit":"` + unit + `","app":{"app_name":"Big Feed.app"},"variant":"device+runtime.other"}`),
 		"d2":     []byte(`{"id":"s-2","state":"ended","reason":"down","ended":1797206462,"unit":"` + unit + `"}`),
 		"d3":     []byte(`{"id":"s-3","state":"ready",` + oom + `,"unit":"` + unit + `"}`),
-		"d4":     []byte(`{"id":"s-4","state":"failed",` + oom + `,"unit":"` + linked + `"}`),
+		"d4":     []byte(`{"id":"s-4","state":"failed",` + oom + `,"unit":"` + linked + `","variant":7}`), // a variant of another shape is none
 		"d5":     []byte(`{"id":"s-5","state":"ended",` + oom + `,"unit":"../../elsewhere"}`),
 		"@solo":  []byte(`{"id":"s-6","state":"ended",` + oom + `}`),
 		"broken": []byte(`{"state":`),
@@ -43,7 +43,7 @@ func TestAMemoryKillIsReadFromTheRecordAndItsControllersMemoryRecord(t *testing.
 	if err != nil || !killed {
 		t.Fatalf("d1: %+v %v %v", got, killed, err)
 	}
-	if got.Session != "s-1" || got.App != "Big Feed" || got.Peak != 3_900_000_000 || got.Limit != 4_000_000_000 || got.Kills != 1 ||
+	if got.Session != "s-1" || got.App != "Big Feed" || got.Peak != 3_900_000_000 || got.Limit != 4_000_000_000 || got.Kills != 1 || got.Variant != "device+runtime.other" ||
 		!got.Ended.Equal(time.Unix(1797206462, 500_000_000)) {
 		t.Fatalf("d1: %+v", got)
 	}

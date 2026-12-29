@@ -235,8 +235,7 @@ func (h *Up) holdsData(ctx context.Context, device string) bool {
 	if err != nil {
 		return true
 	}
-	key := dataKey(device)
-	return slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == key })
+	return slices.ContainsFunc(stores, func(s appdata.Store) bool { return ofDevice(s.Key, device) })
 }
 
 // launched settles the claim claimStarted made once the launch has answered, however it answered: with MADE, the run this call's
@@ -1163,10 +1162,8 @@ func (h *Relaunch) runningOn(ctx context.Context, device string) *string {
 
 // runtimeOf is the setup key of the runtime that a session's variant names, nil for the default one.
 func runtimeOf(variant string) *string {
-	for _, tok := range variantTokens(variant) {
-		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
-			return &key
-		}
+	if key := lifecycle.RuntimeOf(variant); key != "" {
+		return &key
 	}
 	return nil
 }

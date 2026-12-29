@@ -1,12 +1,18 @@
 package lifecycleverbs
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/model"
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -52,6 +58,7 @@ func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply,
 	h.addRelease(ctx, res)
 	h.addCutInstall(res)
 	h.addServe(res)
+	h.addGlass(ctx, res)
 	return h.finish(c, "doctor", started, res, func(m status.Marks) []string { return hostLines(m, res) })
 }
 
@@ -234,6 +241,68 @@ func (h *Doctor) addServe(res map[string]any) {
 	if res["status"] == "ok" {
 		res["status"] = "warn"
 	}
+}
+
+// addGlass warns when the display of a running device refused Frostline's glass: what it relies on in Apple's QuartzCore is known build by
+// build (runtime/arm-display/glass/glass_ca.c), and on a build it does not know, bars, buttons and the search field have no body. The display
+// says so once, when it starts, in the head of the run's log. The app writes to that log too, so nothing of it is repeated here. A device
+// whose glass is drawn, or whose log cannot be read, adds no row.
+func (h *Doctor) addGlass(ctx context.Context, res map[string]any) {
+	if h.Logs == nil || h.Sessions == nil || h.Judge == nil {
+		return
+	}
+	all, err := h.load(ctx)
+	if err != nil {
+		return
+	}
+	var bare []string
+	beside := false // one of them runs another iOS than the default one
+	for _, s := range all {
+		if s.alive && !terminal(str(s.doc, "state")) && s.device() != bgDevice && s.device() != lsDevice && h.refusedGlass(ctx, s) {
+			on := "the default iOS"
+			if runs := lifecycle.RuntimeWords(str(s.doc, "variant")); len(runs) == 2 {
+				on, beside = "iOS "+runs[1], true
+			}
+			bare = append(bare, cmp.Or(s.device(), "solo")+" ("+on+")")
+		}
+	}
+	if len(bare) == 0 {
+		return
+	}
+	// the display refuses for more than one reason (a build that nobody read, one that is laid out in another way): what they share is said
+	fix := "take a newer kit (frostline update; a person decides this) and start the app again"
+	if beside {
+		fix += ", or start the app of another iOS on the default one (without --runtime)"
+	}
+	checks, _ := res["checks"].([]any)
+	res["checks"] = append(checks, map[string]any{"name": "glass", "status": "warn",
+		"saw": "no Liquid Glass on " + listed(bare) + ": this kit cannot draw it with Apple's QuartzCore there, so bars and buttons have no body",
+		"fix": fix})
+	if res["status"] == "ok" {
+		res["status"] = "warn"
+	}
+}
+
+// The display's own word (glass_ca.c), and how much of a run's log is looked at for it.
+const (
+	glassRefused = "frostline-glass-ca refuse: "
+	glassHead    = 256 << 10
+)
+
+// refusedGlass looks for glassRefused at the head of the session's log.
+func (h *Doctor) refusedGlass(ctx context.Context, s *stored) bool {
+	dir := model.NewGuestPath(str(s.doc, "app_run"))
+	if dir.IsZero() {
+		return false
+	}
+	file, err := h.Logs.Open(ctx, dir, "stderr.log")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	head := make([]byte, min(file.Size(), glassHead))
+	n, err := file.ReadAt(head, 0)
+	return (err == nil || errors.Is(err, io.EOF)) && bytes.Contains(append([]byte("\n"), head[:n]...), []byte("\n"+glassRefused))
 }
 
 func intField(m map[string]any, key string) int {

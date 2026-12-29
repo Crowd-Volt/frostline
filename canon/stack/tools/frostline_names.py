@@ -15,6 +15,7 @@ DEVICE_NAME_LIMIT = 16
 DEVICE_RE = rf"[0-9A-Za-z][0-9A-Za-z-]{{0,{DEVICE_NAME_LIMIT - 1}}}"
 SLOT_RE = r"[dt][0-9]{1,2}"  # `up --device auto` / `test` slots
 SESSION_DEVICE_RE = r"a-[0-9A-Za-z][0-9A-Za-z-]{0,13}"  # an agent session's device (frostline_session.py)
+OTHER_IOS = ".ios-"  # behind a device's name in the folder of what its apps save under another iOS than the default one
 RESERVED = {"bgcache", "bgls", "auto", "default"}
 GATE_ENV = "FROSTLINE_GATED"  # set by the top-level CLI for its children: a command that carries it is a step of another command
 

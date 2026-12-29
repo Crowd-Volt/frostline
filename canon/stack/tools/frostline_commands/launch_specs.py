@@ -194,7 +194,7 @@ class UpArgs:
         None,
         "--posture",
         choices=("closed", "half", "open"),
-        help="foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline device posture`",
+        help="for a device that folds; none starts yet, so `up` refuses it and says so",
     )
     language: str | None = flag(
         None,

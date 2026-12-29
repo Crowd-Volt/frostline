@@ -49,8 +49,8 @@ func posturePlan(profile *lifecycle.DeviceType, id, state string) (string, *serv
 		if id == "" {
 			id = "this device"
 		}
-		return "", fail("unsupported", id+" has one panel: a posture needs a dual-panel device (iOS 27.1+)").
-			WithStep(nextstep.Words("start the app on another device, with --device-type iphone-duo"))
+		return "", fail("unsupported", id+" does not fold, and no device type that folds starts yet: there is no posture to set").
+			WithStep(nextstep.Words("leave the posture out: every device has one screen"))
 	}
 	switch launched := jsonWord(profile.Posture); {
 	case launched == "open" && state != "closed":

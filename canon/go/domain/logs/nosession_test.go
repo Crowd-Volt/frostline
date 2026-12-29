@@ -207,3 +207,32 @@ func TestADevicePutAwayAfterItsAppSaysHowTheAppEnded(t *testing.T) {
 		t.Errorf("a session that ran out says %q", message)
 	}
 }
+
+// Every step that starts the app again starts it on the iOS it ran.
+func TestTheUpNamesTheIOSOfThePhone(t *testing.T) {
+	t.Parallel()
+	const up = "frostline --device d1 up Hello --runtime 27.2"
+	for name, c := range map[string]struct{ state, reason, more, next, or string }{
+		"down":    {state: "ended", reason: "down", next: up},
+		"minutes": {state: "ended", reason: "app bound reached", more: `,"app_seconds":3600`, next: up + " --minutes 120"},
+		"its app": {state: "ended", reason: "app exited", more: `,"app_exit":{"pid":7}`, next: "frostline --device d1 autopsy", or: up},
+		"failed":  {state: "failed", next: "frostline --device d1 autopsy", or: up},
+		"ended":   {state: "ended", next: "frostline --device d1 autopsy", or: up},
+		"orphan":  {state: "ready", next: up},
+	} {
+		raw := []byte(`{"state":"` + c.state + `","reason":"` + c.reason + `","variant":"device+runtime.ios-27.2-24B8117-arm64","app":{"display":"Hello"}` + c.more + `}`)
+		_, fields := NoSession(raw, c.state, false, "d1")
+		next, or := "", []string(nil)
+		for _, f := range fields {
+			switch f.Key {
+			case "next":
+				_ = json.Unmarshal(f.Value, &next)
+			case "or":
+				_ = json.Unmarshal(f.Value, &or)
+			}
+		}
+		if next != c.next || strings.Join(or, "|") != c.or {
+			t.Errorf("%s: %q or %q, want %q or %q", name, next, or, c.next, c.or)
+		}
+	}
+}

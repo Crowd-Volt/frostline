@@ -18,6 +18,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/appdata"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/internal/sampler"
 	"frostline/ports"
@@ -408,7 +409,7 @@ func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key 
 	}
 	if homeDigest(live) != rec.Prepared.Seed {
 		diff := "?"
-		if seed, serr := p.Host.StoreHome(ctx, ports.StoreRef{Key: dataKey(key), Bundle: rec.App.Bundle}); serr == nil {
+		if seed, serr := p.Host.StoreHome(ctx, ports.StoreRef{Key: lifecycle.StoreKey(key, rec.Variant), Bundle: rec.App.Bundle}); serr == nil {
 			diffs := homeDifferences(live, seed)
 			diff = fmt.Sprintf("%d entries: %s", len(diffs), strings.Join(diffs[:min(len(diffs), preparedDiffNames)], ", "))
 		}
@@ -611,16 +612,18 @@ func (p *Prepared) clearLeftover(ctx context.Context, name, bundle string) bool 
 	if err != nil {
 		return false
 	}
-	ref := ports.StoreRef{Key: dataKey(name), Bundle: bundle}
-	if !slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == ref.Key && s.Bundle == bundle }) {
+	stores = slices.DeleteFunc(slices.Clone(stores), func(s appdata.Store) bool { return !ofDevice(s.Key, name) || s.Bundle != bundle })
+	if len(stores) == 0 {
 		return true
 	}
 	if !p.Host.Marked(name, bundle) {
 		return false
 	}
-	if _, err := p.Saved.Clear(ctx, ref, false, false); err != nil {
-		slog.Warn("prepared: an earlier prepared device's data could not be removed", "device", name, "err", err)
-		return false
+	for i := range stores {
+		if _, err := p.Saved.Clear(ctx, ports.StoreRef{Key: stores[i].Key, Bundle: bundle}, false, false); err != nil {
+			slog.Warn("prepared: an earlier prepared device's data could not be removed", "device", name, "err", err)
+			return false
+		}
 	}
 	p.Host.Unmark(name)
 	return true
@@ -662,7 +665,7 @@ func (p *Prepared) prepareOne(ctx context.Context, c *service.Request, device, n
 	if why := p.unwanted(ctx, device); why != "" {
 		return fail(why+" while it was forked", nil)
 	}
-	seed, err := p.Host.StoreHome(ctx, ports.StoreRef{Key: dataKey(name), Bundle: bundle})
+	seed, err := p.Host.StoreHome(ctx, ports.StoreRef{Key: lifecycle.StoreKey(name, rec.Variant), Bundle: bundle})
 	if err != nil {
 		return fail("the seed cannot be read", err)
 	}

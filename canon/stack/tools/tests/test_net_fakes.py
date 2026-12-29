@@ -125,7 +125,7 @@ class WaitingFakes(unittest.TestCase):
         host = mock.Mock(DEVICE="n1", BG_DEVICE="bg", LS_DEVICE="ls")
         host.entry_file = str(self.root / "frostline.py")
         host.APP_DATA = self.root
-        host.app_data_device.return_value = "n1"
+        host.app_data_key.return_value = "n1"
         host._publish_launch_secrets = fl._publish_launch_secrets
         host._webgl_saved.return_value = ""
         host._bg_processes.return_value = []

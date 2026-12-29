@@ -223,6 +223,27 @@ class AnUpWhosePlaceIsTaken(unittest.TestCase):
             self.assertEqual((said["next"], said.get("or")), (want, None))
             self.assertTrue(said["hint"])
 
+    def test_a_phone_on_another_ios_is_no_way_on(self) -> None:
+        """`up --runtime 27.2` of the app that this phone runs on iOS 26.5 was told to go on with it there"""
+        key = "ios-99.0-99Z99-arm64"
+        for variant, asked, two in (
+            ("lean", None, None),
+            (f"runtime.{key}+lean", key, None),
+            ("lean", key, ("26.5", "99.0")),
+            (f"runtime.{key}", None, ("99.0", "26.5")),
+        ):
+            with self.subTest(variant=variant, asked=asked):
+                self.assertEqual(CORE.other_ios({"variant": variant}, asked), two)
+        with mock.patch.object(CORE, "DEVICE", "d1"):
+            said = CORE.busy_next({}, True, True, ("26.5", "99.0")).said("d1")
+        self.assertEqual(said["next"], "frostline --device d1 status")
+        self.assertTrue(
+            said["hint"].startswith(
+                "d1 runs iOS 26.5: for iOS 99.0 give the up another"
+            ),
+            said,
+        )
+
     def test_an_app_that_has_exited_is_started_again_where_it_was(self) -> None:
         said = self.step({"state": "ready"}, same_app=True, exited=True)
         self.assertEqual(
@@ -241,6 +262,11 @@ class AnUpWhosePlaceIsTaken(unittest.TestCase):
             with mock.patch.object(CORE, "TYPED_UP", list(typed)):
                 said = CORE._same_up_on_device(device="auto").said("d1")
             self.assertEqual(said, {"hint": "type the same line again with --device auto"})  # fmt: skip
+        with mock.patch.object(
+            CORE, "TYPED_UP", ["up", "--runtime=ios-99.0-99Z99-arm64", "--", "Demo"]
+        ):  # as the core hands it over
+            said = CORE._same_up_on_device(device="auto").said("d1")
+        self.assertEqual(said["next"], "frostline --device auto up Demo --runtime 99.0")
         with mock.patch.object(CORE, "TYPED_UP", ["up", "Demo", "--", "--app-arg"]):
             self.assertIn("next", CORE._same_up_on_device(device="auto").said("d1"))
 

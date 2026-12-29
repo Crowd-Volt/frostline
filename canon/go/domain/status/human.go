@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 )
@@ -193,8 +194,12 @@ func Sentence(m string) string {
 }
 
 // pyUpper is m with its first character as Python's str.upper gives it (a few become two or three: ß is SS).
+// iOS, iPhone and iPad begin a sentence as they are.
 func pyUpper(m string) string {
 	r, size := utf8.DecodeRuneInString(m)
+	if next, _ := utf8.DecodeRuneInString(m[size:]); unicode.IsUpper(next) {
+		return m
+	}
 	if u, ok := fullUpper[r]; ok {
 		return u + m[size:]
 	}
@@ -269,6 +274,9 @@ func statusLines(m Marks, o object) []string {
 			if json.Unmarshal(dt["points"], &pts) == nil && len(pts) >= 2 {
 				dtPart = fmt.Sprintf(", %s %dx%d", dt.str("name"), int64(pts[0]), int64(pts[1]))
 			}
+		}
+		if runs := lifecycle.RuntimeWords(o.str("variant")); len(runs) == 2 { // another iOS than the default one
+			dtPart += ", iOS " + runs[1]
 		}
 		up, _ := o.num("uptime_s")
 		left := ""

@@ -181,8 +181,9 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 	docs := map[string]string{
 		"d1": doc("s1", "d1", "Hello $(id).app", 1090, why),
 		"d2": doc("s2", "d2", "Wiki", 1095, `"reason":"down"`),
-		"d3": doc("s3", "d3", "", 0, why),                // no app, no end time
-		"d4": doc("s4", "d4", "-rf\u001b[2J", 1080, why), // a name a shell or a terminal would act on
+		"d3": doc("s3", "d3", "", 0, why),                                                             // no app, no end time
+		"d4": doc("s4", "d4", "-rf\u001b[2J", 1080, why),                                              // a name a shell or a terminal would act on
+		"d5": doc("s5", "d5", "Feed", 1070, why+`,"variant":"device+runtime.ios-27.2-24B8117-arm64"`), // on another iOS than the default one
 	}
 	now := time.Unix(1100, 0)
 	list := func(args string, at time.Time) map[string]any {
@@ -209,6 +210,8 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline app list"}},
 		map[string]any{"device": "d4", "app": "-rf\x1b[2J", "session": "s4", "ended": 1080.0,
 			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline app list"}},
+		map[string]any{"device": "d5", "app": "Feed", "session": "s5", "ended": 1070.0,
+			"next": "frostline limits", "hint": "limits shows your memory; then start the app again", "or": []any{"frostline --device d5 up Feed --runtime 27.2"}},
 	}
 	byDevice := func(v any) []any {
 		rows, _ := v.([]any)
@@ -235,7 +238,7 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 			marked[deviceOf(row)] = true
 		}
 	}
-	if !reflect.DeepEqual(marked, map[string]bool{"d1": true, "d3": true, "d4": true}) {
+	if !reflect.DeepEqual(marked, map[string]bool{"d1": true, "d3": true, "d4": true, "d5": true}) {
 		t.Fatalf("--all rows %v", rows)
 	}
 	// the human lines: the plain list with no row left, and --all with the rows marked
@@ -254,6 +257,8 @@ func TestDeviceListNamesADeviceEndedOutOfMemory(t *testing.T) {
 		"    Next:  frostline limits", "    Or:    frostline app list", "    Hint:  limits shows your memory; then start the app again",
 		"  Out of memory: d4 (-rf\\x1b[2J) was ended by the kernel on 1970-01-01 00:18 UTC, at its memory ceiling.",
 		"    Next:  frostline limits", "    Or:    frostline app list", "    Hint:  limits shows your memory; then start the app again",
+		"  Out of memory: d5 (Feed) was ended by the kernel on 1970-01-01 00:17 UTC, at its memory ceiling.",
+		"    Next:  frostline limits", "    Or:    frostline --device d5 up Feed --runtime 27.2", "    Hint:  limits shows your memory; then start the app again",
 	}
 	if got := deviceLines(plain); strings.Join(got, "\n") != strings.Join(wantLines, "\n") {
 		t.Fatalf("plain lines:\n%s", strings.Join(got, "\n"))
@@ -442,6 +447,10 @@ func TestTypeLines(t *testing.T) {
 	if len(got) != 2 || got[0] != "Device types (frostline up APP --device-type ID):" || got[1] != want {
 		t.Fatalf("%q", got)
 	}
+	types[0].Posture = json.RawMessage(`"open"`) // a type that folds: no iOS is enough for it yet
+	if got = typeLines(types); !strings.Contains(got[1], "(default) [does not start yet] [provisional") || strings.Contains(got[1], "27.1") {
+		t.Fatalf("%q", got)
+	}
 }
 
 // `app list` shows what `up` replays and `device list` shows a label beside the device (test_dj_launch_recipe and test_device_labels,
@@ -484,11 +493,13 @@ func TestDeviceListIsAnAlignedTable(t *testing.T) {
 	res := map[string]any{"devices": []map[string]any{
 		{"device": "alice", "label": "DJ lane", "state": "ready", "app": "Hello.app", "device_type": iphone},
 		{"device": "sim-2", "state": "booting", "app": "Settings", "device_type": status.DeviceType{Points: status.Points{402, 874}}},
+		{"device": "sim-3", "state": "ready", "app": "Hello.app", "device_type": iphone, "runtime": "99.0"},
 	}, "not_listed": "1 ended or internal (--all lists them)"}
 	want := []string{
 		"  DEVICE           STATE    APP       SCREEN",
 		"  alice (DJ lane)  ready    Hello     iPhone 17 (402x874 pt)",
 		"  sim-2            booting  Settings  402x874 pt",
+		"  sim-3            ready    Hello     iPhone 17 (402x874 pt), iOS 99.0",
 		"  1 ended or internal (--all lists them)",
 	}
 	if got := deviceLines(res); strings.Join(got, "\n") != strings.Join(want, "\n") {

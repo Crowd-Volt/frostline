@@ -263,8 +263,9 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		return h.refuseLaunch(c, "fork", started, failed), nil
 	}
 	defer settled()
-	before, _ := h.Source.Labels(ctx, model.DeviceID(parent)) // the landing check's reference; a fork without it reports no match
-	copied, held, copyErr := h.copyLive(ctx, parent, bundle, name)
+	before, _ := h.Source.Labels(ctx, model.DeviceID(parent))                                  // the landing check's reference; a fork without it reports no match
+	into := ports.StoreRef{Key: lifecycle.StoreKey(name, str(rec, "variant")), Bundle: bundle} // the copy starts on the parent's iOS (launch)
+	copied, held, copyErr := h.copyLive(ctx, parent, into)
 	if copyErr != nil {
 		h.dropPrivate(ctx, name, loosen)
 		undo()
@@ -277,7 +278,7 @@ func (h *Fork) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	out := h.launch(start, c, app, name, ends == agentsession.EndsRun, str(rec, "variant"))
 	if !out.OK || out.already { // a fork that did not start is no device: the store this call made goes, unless a device came up under the name since
 		if h.readUp(ctx, name) == nil {
-			h.dropStore(ctx, bundle, name)
+			h.dropStore(ctx, into)
 			h.dropPrivate(ctx, name, loosen)
 		}
 		undo() // a lent up that found the name running settled nothing: the claim never marks that device this fork's
@@ -382,7 +383,7 @@ func (h *Fork) forkName(ctx context.Context, c *service.Request, parent, bundle,
 		return "", "device-failed", "the saved app data cannot be read: " + err.Error(), none
 	}
 	keeps := func(device string) bool {
-		return slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == dataKey(device) && s.Bundle == bundle && s.Saved })
+		return slices.ContainsFunc(stores, func(s appdata.Store) bool { return ofDevice(s.Key, device) && s.Bundle == bundle && s.Saved })
 	}
 	busy := func(device string) bool { return h.busy(ctx, device) }
 	if name != "" {
@@ -530,7 +531,7 @@ func untilTick(now model.MonotonicNS, clock ports.DeviceClock) time.Duration {
 
 // copyLive holds the parent and clones its live home into the fork's store; the hold is released on every path. The store is
 // dropped only when this call published it and the copy then turned out torn: a refused clone (the store holds data) made nothing.
-func (h *Fork) copyLive(ctx context.Context, parent, bundle, name string) (ports.CloneReport, time.Duration, error) {
+func (h *Fork) copyLive(ctx context.Context, parent string, into ports.StoreRef) (ports.CloneReport, time.Duration, error) {
 	hold, err := h.Source.Hold(ctx, model.DeviceID(parent), forkHoldMax)
 	if err != nil {
 		return ports.CloneReport{}, 0, err
@@ -545,14 +546,14 @@ func (h *Fork) copyLive(ctx context.Context, parent, bundle, name string) (ports
 				copyErr = &ports.SavedError{Kind: "internal", Message: fmt.Sprintf("the copy failed: %v", r)}
 			}
 		}()
-		report, copyErr = h.Saved.CloneLive(copyCtx, &ports.LiveClone{Home: hold.Home(), From: parent, Into: ports.StoreRef{Key: dataKey(name), Bundle: bundle}})
+		report, copyErr = h.Saved.CloneLive(copyCtx, &ports.LiveClone{Home: hold.Home(), From: parent, Into: into})
 	}()
 	took, intact, releaseErr := hold.Release()
 	switch {
 	case copyErr != nil:
 		return report, took, copyErr
 	case !intact:
-		h.dropStore(ctx, bundle, name) // published by this call, from a copy the hold did not cover
+		h.dropStore(ctx, into) // published by this call, from a copy the hold did not cover
 		return report, took, &ports.SavedError{Kind: "timeout", Message: fmt.Sprintf("the copy outlived the parent's %s hold, so it was dropped", forkHoldMax)}
 	case releaseErr != nil:
 		return report, took, fmt.Errorf("thaw the parent: %w", releaseErr)
@@ -561,15 +562,15 @@ func (h *Fork) copyLive(ctx context.Context, parent, bundle, name string) (ports
 }
 
 // dropStore removes the store this call published for its fork (and nothing else: see Handle).
-func (h *Fork) dropStore(ctx context.Context, bundle, name string) {
-	_, _ = h.Saved.Clear(context.WithoutCancel(ctx), ports.StoreRef{Key: dataKey(name), Bundle: bundle}, false, false)
+func (h *Fork) dropStore(ctx context.Context, store ports.StoreRef) {
+	_, _ = h.Saved.Clear(context.WithoutCancel(ctx), store, false, false)
 }
 
 // dropPrivate lets the word this call gave a copy that did not start go (loosen, service.Caller.SharePrivate), once nothing of the copy
 // is saved.
 func (h *Fork) dropPrivate(ctx context.Context, name string, loosen func()) {
 	stores, err := h.Saved.Stores(context.WithoutCancel(ctx))
-	if err == nil && !slices.ContainsFunc(stores, func(s appdata.Store) bool { return s.Key == dataKey(name) }) {
+	if err == nil && !slices.ContainsFunc(stores, func(s appdata.Store) bool { return ofDevice(s.Key, name) }) {
 		loosen()
 	}
 }
@@ -691,12 +692,16 @@ func sameLocalhost(words map[string]any, variant string) {
 }
 
 // launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's:
-// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen.
+// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen, and runs the same iOS, which
+// wrote that data.
 func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
 	sameLocalhost(up, variant)
 	if kind := status.NamedDeviceType(variant); kind != "" {
 		up["device_type"] = kind
+	}
+	if key := lifecycle.RuntimeOf(variant); key != "" {
+		up["runtime"] = key
 	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes
