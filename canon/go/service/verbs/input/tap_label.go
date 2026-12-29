@@ -270,7 +270,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 		return Reply{}, err
 	}
 	moving := false
-	if len(found.Hits) == 0 && wait == 0 {
+	if len(found.Hits) == 0 && wait == 0 || r.mayBeComing(&found) {
 		if view, moving, err = r.stillComing(ctx, &found, view); err != nil {
 			return Reply{}, err
 		}
@@ -313,7 +313,14 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 	return r.settleAndTap(ctx, view, r.pick(view, pool))
 }
 
-// stillComing looks again for a name that is not on a screen that still moves. A page that slides in comes after the page before it, and a
+// mayBeComing says that nothing on the screen shows the name and only identifiers have it in them. While the screen moves, what has the
+// name may still come. MEASURED on iOS 27.2: Settings names its rows com.apple.settings.general.keyboard and so on, so a `tap Settings` in
+// the middle of the push, before the back button was there, opened Keyboard.
+func (r *labelRun) mayBeComing(found *service.Found) bool {
+	return !r.contains && observe.OnlyInIdentifiers(found.Screen.Nodes, r.label, found.Hits)
+}
+
+// stillComing looks again for a name that is not on a screen that still moves, or that only identifiers there have in them. A page that slides in comes after the page before it, and a
 // tap with an expected text does not wait for the last input to settle (service/tails.go, overtakes), so its look can come in the middle
 // of the slide (MEASURED 2026-12-23: 20 of 60 such taps ended with not-found). It ends with the name, with a look that began after the
 // screen's last change, or after labelComing. A name the page that leaves has is mostly there at the first look, so one that comes is
@@ -322,7 +329,7 @@ func (r *labelRun) tap(ctx context.Context) (Reply, error) {
 // look's, and moving says that the name is not there and the screen still moved.
 func (r *labelRun) stillComing(ctx context.Context, found *service.Found, view *labelView) (_ *labelView, moving bool, err error) {
 	end := r.verbs.now().Add(time.Duration(labelComing * float64(r.o.scale()) * float64(time.Second)))
-	for len(found.Hits) == 0 && ctx.Err() == nil {
+	for (len(found.Hits) == 0 || r.mayBeComing(found)) && ctx.Err() == nil {
 		age, told := r.obs.LastChangeAge(ctx)
 		moving = told && age.Seconds() < labelQuiet || r.animationPending(ctx)
 		if !moving && (!told || age >= r.verbs.now().Sub(view.at)) || !r.verbs.now().Before(end) {

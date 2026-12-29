@@ -117,6 +117,15 @@ func (t Tree) SystemAlert() *observe.SystemAlert {
 	return &alert
 }
 
+// SystemSheet is the sheet of iOS's own that is above the app, or nil.
+func (t Tree) SystemSheet() *observe.SystemSheet {
+	if t.ext == nil || t.ext.sheet == nil {
+		return nil
+	}
+	sheet := *t.ext.sheet
+	return &sheet
+}
+
 // Skipped lists the nodes validation dropped or normalized, in payload order.
 func (t Tree) Skipped() []observe.SkippedNode { return slices.Clone(t.skipped) }
 
@@ -134,10 +143,7 @@ func (t Tree) Labels(opts observe.LabelOptions) observe.LabelSummary {
 		alert.Buttons = slices.Clone(alert.Buttons)
 		out.SystemAlert = &alert
 	}
-	if t.ext != nil && t.ext.sheet != nil {
-		sheet := *t.ext.sheet
-		out.SystemSheet = &sheet
-	}
+	out.SystemSheet = t.SystemSheet()
 	return out
 }
 

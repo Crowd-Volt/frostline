@@ -15,8 +15,10 @@ import (
 // points as the observer wrote them.
 type Screen struct {
 	// App is the app's own tree of this read, before the other processes' views were added: what the effect of an input compares.
-	App   AppTree
-	Cut   *observe.TreeCut
+	App AppTree
+	Cut *observe.TreeCut
+	// Sheet is the sheet of iOS's own above the app (Face ID's), or nil. It takes every touch, also where the app shows beside it.
+	Sheet *observe.SystemSheet
 	Nodes []observe.Node
 	// Scrollers are the app's scroll views, in display points as the observer wrote them.
 	Scrollers []observe.Scroller

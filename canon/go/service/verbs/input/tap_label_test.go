@@ -21,6 +21,8 @@ import (
 // labelScreens is the app `tap-label` looks at: screens[min(inputs sent, last)], what its hit test says, and a display that has
 // been still for as long as still says.
 type labelScreens struct { //nolint:govet // read order
+	// sheetBy is the sheet of iOS that the nth look sees.
+	sheetBy func(looks int) *observe.SystemSheet
 	ports.Observer
 	observeverbs.Verbs // find's words for no match and for several
 	sent               func() int
@@ -179,6 +181,9 @@ func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
 func (l *labelScreens) Seek(_ context.Context, _ *service.Request, _ ports.Observer, q service.SeekQuery) (service.Found, *service.Failure) {
 	l.seeks = append(l.seeks, q)
 	screen := l.screen()
+	if l.sheetBy != nil {
+		screen.Sheet = l.sheetBy(len(l.seeks))
+	}
 	if l.takes != nil {
 		l.takes()
 	}
@@ -340,6 +345,37 @@ func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 	}
 }
 
+// iOS 27's Settings has the word in the identifiers of its rows. A row is no answer to it while the page still slides in and its back button
+// is to come; on a screen at rest, and on one that never rests, it is.
+func TestTapLabelDoesNotTakeAnIdentifierForANameThatMayStillCome(t *testing.T) {
+	row, text := button(1, "Keyboard", 200, 760), button(1, "Settings of the keyboard", 200, 760)
+	row.Identifier = "com.apple.settings.general.keyboard"
+	list, page := []observe.Node{row}, []observe.Node{row, button(2, "Settings", 40, 80)}
+	const moving, atRest = 10 * time.Millisecond, time.Hour
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		argv  []string
+		still time.Duration
+		reads [][]observe.Node
+		says  string
+	}{
+		"it comes":                     {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{list, list, page}, says: `"tap":[40,80]`},
+		"it comes, with a wait":        {argv: []string{"tap", "Settings", "--wait", "3"}, still: moving, reads: [][]observe.Node{list, page}, says: `"tap":[40,80]`},
+		"at rest the row is meant":     {argv: []string{"tap", "Settings"}, still: atRest, reads: [][]observe.Node{list, page}, says: `"tap":[200,760]`},
+		"it moves for ever":            {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"a part was asked for":         {argv: []string{"tap", "Settings", "--contains"}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"words a person reads":         {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{{text}}, says: `"tap":[200,760]`},
+		"the whole identifier":         {argv: []string{"tap", row.Identifier}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"several parts of identifiers": {argv: []string{"tap", "general"}, still: atRest, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+	} {
+		b, l := labelBox(t)
+		l.byRead, l.stillBy = tc.reads, func(int) time.Duration { return tc.still }
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes(), Held: time.Second}, 2: {Hit: yes(), Rest: yes(), Held: time.Second}}
+		if got := b.run("a", tc.argv...); len(b.sent) != 1 || !strings.Contains(got.raw, tc.says) {
+			t.Errorf("%s: %d taps, want one and %s: %s", name, len(b.sent), tc.says, got.raw)
+		}
+	}
+}
+
 func TestTapLabelTakesTheLastControlOfSeveralAndHonoursIndex(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{pt(1, "Save", "UILabel", 50, 100), button(2, "Save", 120, 200), button(3, "Save", 100, 300)})
 	has(t, b.run("a", "tap", "Save"), `"tap":[100,300]`)
@@ -364,6 +400,41 @@ func TestTapLabelOnACoveredMatchTapsAndWarns(t *testing.T) {
 	l.still = time.Second
 	got := b.run("a", "tap", "Next", "--wait", "0.01")
 	has(t, got, `"occluded_receiver":{"cls":"UIView","frame":[0,150,402,100],"label":"Banner"},"occluded_tap":"not hittable: the touch goes to UIView 'Banner'"`)
+}
+
+// Face ID's sheet lies above the whole app and needs a quarter of a second to leave after the app took its question back. A tap on the app
+// waits for that; under a sheet that stays it goes out as at any covered target and says who gets it. What the sheet itself shows is tapped at once.
+func TestTapLabelWaitsForASheetOfIOSToLeave(t *testing.T) {
+	sheet := &observe.SystemSheet{Name: "Face ID", Service: observe.FaceIDSheet, PID: 7}
+	cancel := button(5, "Cancel", 200, 500)
+	cancel.Synthetic, cancel.PID = "hosted", 7
+	screen := []observe.Node{button(1, "Unlock", 100, 200), button(2, "Cancel", 100, 300), cancel}
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		label  string
+		up     int // the looks that see the sheet
+		looks  int
+		says   string
+		silent bool
+	}{
+		"it leaves":       {label: "Unlock", up: 1, looks: 2, says: `"tap":[100,200]`, silent: true},
+		"it stays":        {label: "Unlock", up: 99, looks: 5, says: `"occluded_tap":"not hittable: the touch goes to a sheet of iOS's own 'Face ID'"`},
+		"the sheet's own": {label: "Cancel", up: 99, looks: 1, says: `"tap":[200,500]`, silent: true},
+		"no sheet at all": {label: "Unlock", up: 0, looks: 1, says: `"tap":[100,200]`, silent: true},
+	} {
+		b, l := labelBox(t, screen)
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes()}, 2: {Hit: yes()}}
+		l.sheetBy = func(looks int) *observe.SystemSheet {
+			if looks <= tc.up {
+				return sheet
+			}
+			return nil
+		}
+		got := b.run("a", "tap", tc.label)
+		if len(b.sent) != 1 || len(l.seeks) < tc.looks || tc.looks < 5 && len(l.seeks) != tc.looks || !strings.Contains(got.raw, tc.says) ||
+			tc.silent == strings.Contains(got.raw, "occluded_tap") {
+			t.Errorf("%s: %d taps after %d looks, want one after %d and %s: %s", name, len(b.sent), len(l.seeks), tc.looks, tc.says, got.raw)
+		}
+	}
 }
 
 func keyboardView() observe.Node {

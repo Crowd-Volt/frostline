@@ -75,7 +75,7 @@ func (o observer) look(ctx context.Context, look ctrl.Look) (ports.Screen, error
 	_ = json.Unmarshal(tree.Reply(), &reply)
 	var scrollers []observe.Scroller
 	_ = json.Unmarshal(reply.Scrollers, &scrollers) // a scroll view the observer wrote badly is one the search does not use
-	return ports.Screen{Nodes: tree.Nodes(), Scrollers: scrollers, Locator: tree.LocatorNodes(), Cut: tree.Cut(), App: app, Geometry: geometry,
+	return ports.Screen{Nodes: tree.Nodes(), Scrollers: scrollers, Locator: tree.LocatorNodes(), Cut: tree.Cut(), Sheet: tree.SystemSheet(), App: app, Geometry: geometry,
 		Orientation: orientation, RunMS: reply.RunMS}, nil
 }
 
