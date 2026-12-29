@@ -3,7 +3,7 @@
   "schema_version": 2,
   "key": "ios-27.2-24B8117",
   "label": "iOS 27.2 (24B8117) arm64",
-  "status": "partial",
+  "status": "opt-in",
   "runtime": {
     "platform": "iOS",
     "version": "27.2",

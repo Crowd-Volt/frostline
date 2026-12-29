@@ -32,7 +32,9 @@ def load(name, path):
 
 
 def doc(key):
-    return json.loads((RUNTIMES / (key + '.json')).read_text())
+    """The kit's own descriptor; 27.2's as it was while the kit held it as data only, which is what most of these rules are about"""
+    d = json.loads((RUNTIMES / (key + '.json')).read_text())
+    return d | {'status': 'partial'} if key == D272 else d
 
 
 class Catalog:
@@ -216,7 +218,7 @@ class R3SealedCatalog(unittest.TestCase):
             shutil.copytree(RUNTIMES, root, ignore=shutil.ignore_patterns('tests', '__pycache__'))
             recorded = seal.tree(root)
             self.assertEqual(seal.runtimes_problems(recorded, root), [])
-            (root / (D272 + '.json')).write_text((root / (D272 + '.json')).read_text().replace('"partial"', '"complete"'))
+            (root / (D272 + '.json')).write_text((root / (D272 + '.json')).read_text().replace('"opt-in"', '"complete"'))
             self.assertTrue(seal.runtimes_problems(recorded, root))
             shutil.copy(RUNTIMES / (D272 + '.json'), root)
             (root / 'runtime_descriptor.py').unlink()
@@ -274,6 +276,9 @@ class R4ExplicitPartialSetup(unittest.TestCase):
     def setUp(self):
         sys.argv = ['frostline_setup']
         self.S = load('setup_r4', TOOLS / 'frostline_setup.py')
+        self.S.STATUS = self.S.STATUS | {'ios-27.2-24B8117-arm64': 'partial'}   # as a runtime that this kit holds as data only
+        rows = self.S.BUILDS
+        self.S.BUILDS = rows | {'ios-27.2-24B8117-arm64': rows['ios-27.2-24B8117-arm64'] | {'status': 'partial'}}
 
     def test_unstaged_manifest_is_unavailable_before_fetch(self):
         with tempfile.TemporaryDirectory() as t:

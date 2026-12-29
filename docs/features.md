@@ -567,7 +567,8 @@ Plain `frostline logs` is the JavaScript console and has none of these lines.
 A service that only your app's question started finds no server on the internet for itself. Purchases, sign-in, translation and calendars your
 app subscribes to do reach theirs. Web addresses that your app lists as its own (associated domains) are not checked with Apple. iOS's iCloud
 service does not start at all: CloudKit answers your app with an error at once. Wallet's does not either: your app is told at once that there are
-no passes and that none can be added. The service behind `BADownloadManager` (BackgroundAssets) does not start: your app gets an error.
+no passes and that none can be added. The service behind `BADownloadManager` (BackgroundAssets) does not start: your app gets an error,
+or no answer at all from a call in the callback form ([more](compatibility.md#what-it-does-not-do)).
 
 **Find and keep files from a run.** Screenshots, recordings and reports stay for a while after a run.
 
@@ -607,5 +608,5 @@ box, and `frostline usage` shows who ran what.
 
 ## What it cannot do
 
-No two apps side by side on the iPad, no iOS version other than 26.5, no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
+No two apps side by side on the iPad, no iOS version other than 26.5 and [27.2, early](compatibility.md#ios-272-early), no live camera video, no Bluetooth Classic or app-as-peripheral, no App Store downloads, and no building or signing
 of apps. [What works, app by app](compatibility.md) · [Known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md)

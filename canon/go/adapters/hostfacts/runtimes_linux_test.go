@@ -74,7 +74,7 @@ func TestReadRuntimesMarksWhatThisStateDerived(t *testing.T) {
 	if r := rts[0]; !r.Default || r.Version != "26.5" || r.Build != "23F77" || r.SetupKey != "ios-26.5-23F77-arm64" || r.Status != "complete" {
 		t.Fatalf("default first: %+v", r)
 	}
-	if r := rts[1]; r.Key != "ios-27.2-24B8117" || r.Status != "partial" || rts[2].Status != "opt-in" {
+	if r := rts[1]; r.Key != "ios-27.2-24B8117" || r.Status != "opt-in" || rts[2].Status != "opt-in" {
 		t.Fatalf("then by key: %+v", rts)
 	}
 	if d := derivedOf(rts); d["ios-26.5-23F77-arm64"] || d["ios-99.0-99Z99-arm64"] {
