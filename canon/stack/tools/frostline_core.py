@@ -3715,6 +3715,22 @@ def _next_down(h):
 TYPED_UP: list[str] = []   # what was typed after `frostline`, for an up that the core handed over (lifecycle._launch_args): argv says `_runtime up` there
 
 
+def _typed_flow() -> list[str] | None:
+    """the `test flow` that this process runs, without what the core added to it; None for any other command"""
+    typed = sys.argv[1:]
+    return [w for w in typed if not w.startswith(('--failure-as=', '--flow-root='))] if typed[:2] == ['test', 'flow'] and not TYPED_UP else None
+
+
+def _same_flow_on_device(typed: list[str]) -> 'ERR.Step':
+    """this flow again on a device that nobody runs: only `up` picks one by itself (--device auto). Without the command where values came
+    in beside the line (--env-file=-), which the line does not show"""
+    used = {_session_device(p) for p, _ in live_sessions()}
+    name = next((n for n in _auto_names() if n not in used), 'flow')
+    if any(w.startswith(('--env-file', '--secrets')) for w in typed):
+        return ERR.Step(hint=f'type the same line again with --device {name}, or when they have ended')
+    return ERR.Step('--device', name, *typed, hint='or type the same line again when they have ended')
+
+
 def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None = 'auto', hint: str = '') -> 'ERR.Step':
     """this command again, on a free device or the one named (words: what was typed after `up`, when this process runs it for the core). Without
     the command where the app was given arguments: one may be a password, and an answer does not repeat those (Go's lifecycle.upInLine)"""
@@ -3736,6 +3752,8 @@ QUEUE_BARE_S = 600   # a bare --queue
 def _same_up_in_line(holders: list[dict]) -> 'ERR.Step':
     """this command again, waiting in line until the phones that hold the machine have ended by themselves (as long as --queue goes);
     words alone where the command may hold a password"""
+    if _typed_flow() is not None:   # a flow has no --queue
+        return ERR.Step(hint='type the same line again when they have ended')
     typed = _same_up_on_device(device=DEVICE)
     if not typed.commands:
         return ERR.Step(hint='type the same line again, with --queue at its end: it waits in line and starts by itself')
@@ -3754,7 +3772,9 @@ def _machine_busy(message: str, why: str, holders: list[tuple[str, dict]], besid
     """the refusal of an `up` that phones keep out of the machine. It says `waits_for`: the core's `up --queue` waits for their end and asks
     again. The next step waits for them, or starts BESIDE them; it never ends one, which may be somebody else's work."""
     step = _same_up_in_line([x for _, x in holders])
-    if beside:
+    if beside and _typed_flow() is not None:
+        step = beside
+    elif beside:
         step = ERR.Step(ways=[beside, step]) if step.commands else ERR.Step(
             hint='type the same line again with --device auto, or with --queue at its end: then it waits in line and starts by itself')
     return Fail('busy', message, holders=[_holder(p, x) for p, x in holders], why=why, waits_for='machine', next=step)
@@ -3825,10 +3845,12 @@ def busy_if_devices(evict=False):
     devs = [_holder(p, x) for p, x in held]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')
+        flow = _typed_flow()
         raise _machine_busy('%d device session%s %s running on this box: %s. A solo launch needs the whole box, so it waits for '
-                            'them to end. Start yours on a device beside them instead (`--device auto`).' % (
-                                len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed),
-                            'Devices share the box; a solo launch runs alone.', held, beside=_same_up_on_device())
+                            'them to end. Start yours on a device beside them instead (`--device %s`).' % (
+                                len(devs), '' if len(devs) == 1 else 's', 'is' if len(devs) == 1 else 'are', listed, 'auto' if flow is None else 'NAME'),
+                            'Devices share the box; a solo launch runs alone.', held,
+                            beside=_same_up_on_device() if flow is None else _same_flow_on_device(flow))
 
 
 def _proc_started(pid):
