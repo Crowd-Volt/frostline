@@ -340,6 +340,37 @@ func TestTapLabelLooksAgainForANameWhileTheScreenMoves(t *testing.T) {
 	}
 }
 
+// iOS 27's Settings has the word in the identifiers of its rows. A row is no answer to it while the page still slides in and its back button
+// is to come; on a screen at rest, and on one that never rests, it is.
+func TestTapLabelDoesNotTakeAnIdentifierForANameThatMayStillCome(t *testing.T) {
+	row, text := button(1, "Keyboard", 200, 760), button(1, "Settings of the keyboard", 200, 760)
+	row.Identifier = "com.apple.settings.general.keyboard"
+	list, page := []observe.Node{row}, []observe.Node{row, button(2, "Settings", 40, 80)}
+	const moving, atRest = 10 * time.Millisecond, time.Hour
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		argv  []string
+		still time.Duration
+		reads [][]observe.Node
+		says  string
+	}{
+		"it comes":                     {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{list, list, page}, says: `"tap":[40,80]`},
+		"it comes, with a wait":        {argv: []string{"tap", "Settings", "--wait", "3"}, still: moving, reads: [][]observe.Node{list, page}, says: `"tap":[40,80]`},
+		"at rest the row is meant":     {argv: []string{"tap", "Settings"}, still: atRest, reads: [][]observe.Node{list, page}, says: `"tap":[200,760]`},
+		"it moves for ever":            {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"a part was asked for":         {argv: []string{"tap", "Settings", "--contains"}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"words a person reads":         {argv: []string{"tap", "Settings"}, still: moving, reads: [][]observe.Node{{text}}, says: `"tap":[200,760]`},
+		"the whole identifier":         {argv: []string{"tap", row.Identifier}, still: moving, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+		"several parts of identifiers": {argv: []string{"tap", "general"}, still: atRest, reads: [][]observe.Node{list}, says: `"tap":[200,760]`},
+	} {
+		b, l := labelBox(t)
+		l.byRead, l.stillBy = tc.reads, func(int) time.Duration { return tc.still }
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes(), Rest: yes(), Held: time.Second}, 2: {Hit: yes(), Rest: yes(), Held: time.Second}}
+		if got := b.run("a", tc.argv...); len(b.sent) != 1 || !strings.Contains(got.raw, tc.says) {
+			t.Errorf("%s: %d taps, want one and %s: %s", name, len(b.sent), tc.says, got.raw)
+		}
+	}
+}
+
 func TestTapLabelTakesTheLastControlOfSeveralAndHonoursIndex(t *testing.T) {
 	b, _ := labelBox(t, []observe.Node{pt(1, "Save", "UILabel", 50, 100), button(2, "Save", 120, 200), button(3, "Save", 100, 300)})
 	has(t, b.run("a", "tap", "Save"), `"tap":[100,300]`)

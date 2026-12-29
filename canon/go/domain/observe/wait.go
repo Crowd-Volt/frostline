@@ -88,6 +88,15 @@ func MatchWithSubstring(nodes []Node, label string, contains bool) []int {
 	return hits
 }
 
+// OnlyInIdentifiers says that every hit has the label as a part of its identifier and of nothing a person reads: the farthest match there is.
+func OnlyInIdentifiers(nodes []Node, label string, hits []int) bool {
+	want := FoldLabel(label)
+	return len(hits) != 0 && !slices.ContainsFunc(hits, func(i int) bool {
+		n := &nodes[i]
+		return FoldLabel(n.Identifier) == want || containsWords(FoldLabel(n.Label), want) || containsWords(FoldLabel(n.Text), want)
+	})
+}
+
 // humps spaces an identifier's camel case into words: "settingsButton" is "settings Button".
 func humps(id string) string {
 	var out strings.Builder
