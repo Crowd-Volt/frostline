@@ -30,6 +30,8 @@ SLOTS = ('0236-D256', '0237-D257', '0238-D258', '0239-D259', '0240-D260', '0241-
 # D303 (#2169) widens D263's donor rule. Its hunks are numbered for the whole series (D295 moved process.cpp in between), so they
 # are placed by their context, which must occur once, on top of SLOTS.
 LATE_SLOTS = ('0283-D303',)
+# D462 asks for a thread by its name alone: placed by its context too, so the harness runs with the header as it is today
+LATE_HEADER = '0445-D462'
 FILES = {'call.cpp': DS + 'src/call.cpp', 'process.cpp': DS + 'src/process.cpp', 'thread.cpp': DS + 'src/thread.cpp'}
 ENOSYS, EPERM = 38, 1
 
@@ -95,7 +97,7 @@ def identity_hpp():
         hunks = file_hunks(series(slot), DS + 'internal-include/darlingserver/identity.hpp')
         if hunks:
             text, _ = apply_hunks(text, hunks)
-    return text
+    return apply_by_context(text, file_hunks(series(LATE_HEADER), DS + 'internal-include/darlingserver/identity.hpp'))
 
 
 @functools.lru_cache(maxsize=None)
@@ -299,8 +301,8 @@ class Series(unittest.TestCase):
         for fn in ('guestPidOf', 'lifetimeDescriptor', 'exited', 'live', 'sameAddress', 'threadInProcess', 'linuxParentOf',
                    'isLinuxAncestor', 'mayControl', 'lookupByPidfd'):
             self.assertIn(' ' + fn + '(', hpp)
-        device = body_of(hpp[hpp.index('threadInProcess('):], 'if (guestLevel() == 0) {')   # review F6: one read, no scan
-        self.assertIn('return readStatus(path, s)', device)
+        device = body_of(hpp[hpp.index('threadInProcess('):], 'if (guestLevel() == 0) {')   # review F6: one question, no scan
+        self.assertIn('return access(path, F_OK) == 0;', device)
         self.assertNotIn('opendir', device)
         for name in ('SetTracer', 'PtraceSigexc', 'PtraceThupdate', 'DebugListPorts', 'TaskIdentityForPidfd'):
             self.assertIsNotNone(call_body(call, name), name)

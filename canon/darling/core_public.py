@@ -53,7 +53,7 @@ flat-namespace -U binds of calloc and os_unfair_lock, against libsystem_platform
 (--link-root: the user's own sealed RuntimeRoot from frostline setup, never a bundled Apple file).
 
 The record: core_record.py, the writer build_canon3.py (the lab's fastloop core) also calls, so the two routes' shared fields
-come from one function. `passed` is true only because the guest probes and the darlingserver safety test ran in this record
+come from one function. `passed` is true only because the guest probes and darlingserver's two tests ran in this record
 call, on the artifacts it hashes (hashed before and after them); a gate that fails or cannot run writes no record. Before
 the gates, a byte scan refuses an artifact that still names any /home/ or one of the folders build prefix-mapped. The
 records are the builder's own statement: what ties a core to a series for anyone else is the sealed digest in a released

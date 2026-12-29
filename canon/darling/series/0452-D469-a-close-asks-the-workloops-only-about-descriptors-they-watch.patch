@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(emulation): a close asks the workloops only about
+ descriptors they watch (D469)
+
+What: a close() asks the workloops of a process only about a descriptor that one of them may have a note for. One bit a number, for the first 65,536,
+is set before the backend hears of a note and cleared by the close() that finds none left; a higher number is always looked for, as before.
+
+Why: once any descriptor was watched, each close() of the process took the workloops' lock twice and looked at every note of every workloop. MEASURED
+in one start of Apple's Settings: 29 ms of searchd alone, 9 of the display's host. D447 did the same for the kqueues.
+
+How it stays right: the bit is set and cleared with the workloops' lock held, and set before the note exists, so a close() that begins after a note was
+made sees it. A note that comes while its number is being closed stays, and keeps the bit, as before (D301).
+
+Evidence: canon/darling/tests/run_workloop_close_test.sh with the tree's own functions, and the guest probe workloop_fd_reuse.
+
+What it holds: 8 KB of addresses, of which a process touches one page.
+
+Origin: written for this tree.
+---
+ .../darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c | 25 ++++++++++++++++++++-----
+ 1 file changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 59bfd44..a3ca701 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1170,9 +1170,7 @@ static void wl_notify_superseded(struct wl_record *w);
+ static int wl_fd_notes_seen;
+ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(void) {
+     if(!__atomic_load_n(&wl_fd_notes_seen,__ATOMIC_ACQUIRE))return 0;
+-    os_unfair_lock_lock(&wl_lock);
+-    uint64_t before=wl_next_generation;
+-    os_unfair_lock_unlock(&wl_lock);
++    uint64_t before=__atomic_load_n(&wl_next_generation,__ATOMIC_ACQUIRE);   /* D469: a look at one number needs no lock */
+     return before;
+ }
+ /* D390: in a fork child (sys_fork). Every close() takes wl_lock once a descriptor was noted, and a thread of the parent may have held
+@@ -1181,8 +1179,22 @@ __attribute__((visibility("hidden"))) void darling_workloop_atfork_child(void) {
+     wl_lock=OS_UNFAIR_LOCK_INIT;
+     __atomic_store_n(&wl_fd_notes_seen,0,__ATOMIC_RELEASE);
+ }
++/* D469: the numbers that a workloop has a note for, or had one until its next close(). Nearly every close() is of one that has none: it
++ * needs no lock and no look through the records. Set with wl_lock held before the backend hears of the note, cleared with it held when
++ * a close() has found that none is left; a number past the bits always counts as noted. */
++enum { WL_FD_BITS=65536 };
++static uint32_t wl_fd_noted[WL_FD_BITS/32];
++static int wl_fd_may_have_note(int fd) {
++    return fd>=WL_FD_BITS || __atomic_load_n(&wl_fd_noted[fd/32],__ATOMIC_ACQUIRE)>>(fd%32)&1;
++}
++static void wl_fd_note(uint64_t fd,int noted) {
++    if(fd>=WL_FD_BITS)return;
++    if(noted)__atomic_fetch_or(&wl_fd_noted[fd/32],1u<<(fd%32),__ATOMIC_RELEASE);
++    else __atomic_fetch_and(&wl_fd_noted[fd/32],~(1u<<(fd%32)),__ATOMIC_RELEASE);
++}
+ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uint64_t before) {
+-    if(!before || fd<0)return;
++    if(!before || fd<0 || !wl_fd_may_have_note(fd))return;
++    int left=0;
+     os_unfair_lock_lock(&wl_lock);
+     for(int i=0;i<__atomic_load_n(&wl_hwm,__ATOMIC_ACQUIRE);i++) {
+         struct wl_record *w=WLR(i);
+@@ -1190,8 +1202,9 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         int closed=0;
+         for(int j=0;j<wl_ncap(w);j++) {
+             struct wl_native_note *n=WL_NN(w,j);
+-            if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->identity>before ||   /* D301: when it was added */
++            if(!n->used || n->closed || n->ident!=(uint64_t)fd ||
+                (!wl_filter_is_fd(n->filter) && n->filter!=EVFILT_VNODE))continue;
++            if(n->identity>before) {left=1;continue;}   /* D301: when it was added */
+             n->closed=1;closed=1;
+             static unsigned long long reports;unsigned long long reports_n;
+             if(getenv("DARLING_TRACE_KEVENT") && (reports_n=__frostline_diag_due(&reports,32)))
+@@ -1205,6 +1218,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         if(closed)wl_native_kick(w);
+         if(closed)wl_release_if_unused(w); /* verdict21: the last fd note may have gone with this close */
+     }
++    if(!left)wl_fd_note((uint64_t)fd,0);
+     os_unfair_lock_unlock(&wl_lock);
+ }
+ /* Call with wl_lock held after the backend refused a removal with ENOENT.
+@@ -1546,6 +1560,7 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+      * record above (D231c): a delete that reaches here is to drop the backend knote now, including one whose event was
+      * copied out and is still pending here, which no worker holds. */
+     if(in.flags&EV_DELETE)in.flags|=EV_ENABLE;
++    else if(is_fd)wl_fd_note(e->ident,1);   /* D469 */
+     long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+     if(ret<0) {
+         if((e->flags&EV_DELETE) && -ret==ENOENT && wl_pending_cancel(w,slot)) {

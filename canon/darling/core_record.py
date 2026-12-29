@@ -5,7 +5,7 @@ Both call write() below, so every field they share (kind, passed, the gates, bui
 capabilities, system_link_inputs, darling_tree) comes from one function, and the two routes cannot disagree on what a
 field means.
 
-`passed` comes only from gates(): the guest probes and the darlingserver safety test, run by write() on the very files it
+`passed` comes only from gates(): the guest probes and darlingserver's two tests, run by write() on the very files it
 hashes, and the files are hashed again after the gates, so the record names the bytes that passed. A gate that fails
 raises GateFailed before either record is written.
 
@@ -28,9 +28,10 @@ LIBKQ = 'src/external/libkqueue/'
 SERVER = 'src/external/darlingserver/'
 SRVBIN = SERVER + 'darlingserver'
 # the gates, in order. A probe gets ({'build': ...} as a file, the link runtime, its evidence folder, the native-build folder
-# it compiles with); the safety test gets the Darling tree and the darlingserver to test.
+# it compiles with); the server's two tests get the Darling tree and the darlingserver to test.
 GUEST_PROBES = (sys.executable, '-B', str(HERE / 'tests/run_guest_probes.py'))
 DSERVER_SAFETY = ('bash', str(HERE / 'tests/run_dserver_safety_test.sh'))
+DSERVER_ONE_THREAD = ('bash', str(HERE / 'tests/run_dserver_one_thread_test.sh'))
 # To do with the next core: make tests/run_dserver_dead_client_test.sh DARLINGSERVER a gate here (clients that die in the middle of a
 # call). Nothing runs it today.
 # capability -> every (tree file, text) it needs: run.py and launch.py read them from core.json
@@ -136,6 +137,8 @@ def gates(tree: Path, build: dict, runtime_root: Path | None, evidence: Path, na
             probe.unlink()
     # Darling D289-D291, D295: raw RPC calls this core's darlingserver must survive, a fresh server per scenario
     gate('dserver-safety', [*DSERVER_SAFETY, str(tree), build['artifacts'][SRVBIN]['path']])
+    # Darling D460, D462: its one thread sleeps once a call, and messages, timers, parked calls and deaths stay right with it
+    gate('dserver-one-thread', [*DSERVER_ONE_THREAD, str(tree), build['artifacts'][SRVBIN]['path']])
     unchanged(build['artifacts'], 'during the gates')
     return results
 

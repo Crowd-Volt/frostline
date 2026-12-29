@@ -215,8 +215,11 @@ cat > "$tmp/probe.c" <<'PROBE'
 #include <signal.h>
 #include <sys/wait.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/event.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 int kqueue_impl(void);
@@ -224,6 +227,8 @@ int kevent64_impl(int kq, const struct kevent64_s *ch, int nch, struct kevent64_
     const struct timespec *ts);
 long sys_dup2(int fd_from, int fd_to);
 long dup2_internal(int fd_from, int fd_to) __attribute__((weak));
+void __darling_kqueue_register_listen(int fd);
+_Bool __darling_kqueue_get_listen_status(int fd);
 
 static int failures;
 static const char *current;
@@ -250,6 +255,37 @@ static int wait_read(int kq, struct kevent64_s *out)
     struct timespec ts = { 0, 100 * 1000 * 1000 };
     memset(out, 0, sizeof(*out));
     return kevent64_impl(kq, NULL, 0, out, 1, 0, &ts);
+}
+
+/* D447: whatever a watch asks for, its number counts as watched, and so does one above the 65,536 that are kept as bits. (A
+ * socket's own watch: kqueue_close_unwatched.c, in the guest.) AT: the number, 0 for any */
+static void each_kind_ends(int kq, int other, int at)
+{
+    static const struct { const char *low, *high; int16_t filter; uint32_t fflags; } kinds[] = {
+        { "a watch for reading", "a watch for reading, a number above the bits", EVFILT_READ, 0 },
+        { "a watch for writing", "a watch for writing, a number above the bits", EVFILT_WRITE, 0 },
+        { "a watch of a file", "a watch of a file, a number above the bits", EVFILT_VNODE, NOTE_WRITE } };
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        char file[] = "/tmp/dup2-kqueue.XXXXXX";
+        int pair[2] = { -1, -1 };
+        current = at ? kinds[i].high : kinds[i].low;
+        if (kinds[i].filter == EVFILT_VNODE) {
+            pair[0] = mkstemp(file);
+            unlink(file);
+        } else if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair))
+            pair[0] = -1;
+        int m = at ? dup2(pair[0], at) : dup(pair[0]);
+        CHECK(m >= 0);
+        struct kevent64_s ch = { .ident = (uint64_t)m, .filter = kinds[i].filter, .flags = EV_ADD | EV_CLEAR, .fflags = kinds[i].fflags };
+        CHECK(kevent64_impl(kq, &ch, 1, NULL, 0, 0, NULL) == 0);
+        CHECK(sys_dup2(other, m) == m);
+        ch.flags = EV_DELETE;
+        errno = 0;
+        CHECK(kevent64_impl(kq, &ch, 1, NULL, 0, 0, NULL) == -1 && errno == ENOENT);   /* it went with its file */
+        close(m);
+        close(pair[0]);
+        close(pair[1]);
+    }
 }
 
 int main(void)
@@ -284,6 +320,22 @@ int main(void)
     CHECK(write(a[1], "a", 1) == 1);
     CHECK(wait_read(kq, &out) == 0);
     CHECK(read(a_reader, &c, 1) == 1 && c == 'a');
+
+    each_kind_ends(kq, b[0], 0);
+    struct rlimit files;
+    if (getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_max > 70000) {
+        files.rlim_cur = files.rlim_cur > 70001 ? files.rlim_cur : 70001;
+        CHECK(setrlimit(RLIMIT_NOFILE, &files) == 0);
+        each_kind_ends(kq, b[0], 70000);
+    } else
+        printf("SKIP a number above 65,536: this account may not have one\n");
+
+    current = "a listener that nobody watched: its number is no listener any more";
+    int heard = dup(a_reader);
+    __darling_kqueue_register_listen(heard);
+    CHECK(__darling_kqueue_get_listen_status(heard));
+    CHECK(sys_dup2(b[0], heard) == heard);
+    CHECK(!__darling_kqueue_get_listen_status(heard));
 
     /* posix_spawn's child: libkqueue is not fork-aware, so a delete there would go through the epoll set it shares
        with the parent and silently end the parent's registration on that number. */

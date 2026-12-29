@@ -1,0 +1,500 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:19:12 +0000
+Subject: [PATCH] perf(server): shared mappings and new threads are asked for
+ once (D462)
+
+What: the server asks Linux for a process's shared mappings one by one (PROCMAP_QUERY with "shared" and "this one or the next") where it had
+the whole list written out as text and read it back. And a thread that is new to it is asked for by its name in the process's list (is it there), and the
+time it started at is read; it used to read the thread's status twice and the list of all threads of the process as well.
+A thread that ends asks for the signal of a semaphore only when it was given one.
+
+Why: a process has a thousand mappings and more, of which a few are shared; the list was read for each sealed or shared region that is copied. MEASURED
+in a warm start of Apple's Settings, processor of the server: 63 ms for these lists and 134 for new
+threads; after it 10 and 85.
+One start makes 1,700 threads, most of a dispatch queue; each asked the server six questions in its life, the signal of semaphore 0 was one of them.
+
+How it stays right: Linux says the same of a mapping by either way (the test compares every field); a kernel without the question gets the text as before.
+threadInProcess has just asked for the thread under the caller's own process when the Thread is made; the second, equal question goes. The status said in
+which pid namespace the thread lives: Linux makes no thread in another one than its process's, and the process is registered only when it lives in the
+guests' (D256), so its name in that list is its own number.
+XNU's bsdthread_terminate signals only a semaphore that is not MACH_PORT_NULL, and libpthread hands one over only to a joiner of a thread with a stack
+of the caller's.
+
+Evidence: canon/darling/tests/run_dserver_shared_regions_test.sh (a process that maps, unmaps and protects 400 times, both ways: 0 differ),
+run_dserver_one_thread_test.sh, row threads: one read a thread where it was three; test_darling_identity.py has the header with this change, nested pid
+namespaces and threads of others included; run_thread_end_test.sh, the calls of a thread's end in their order.
+
+Origin: written for this tree.
+---
+ src/external/darlingserver/internal-include/darlingserver/identity.hpp      |  10 ++-
+ src/external/darlingserver/internal-include/darlingserver/procmap.hpp       | 157 ++++++++++++++++++++++++++++++++++++
+ src/external/darlingserver/internal-include/darlingserver/thread.hpp        |   2 +-
+ src/external/darlingserver/src/call.cpp                                     |   2 +-
+ src/external/darlingserver/src/process.cpp                                  |  58 +------------
+ src/external/darlingserver/src/server.cpp                                   |  46 +++--------
+ src/external/darlingserver/src/thread.cpp                                   |  53 ++++++------
+ .../emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c      |   4 +-
+ 8 files changed, 210 insertions(+), 122 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/identity.hpp b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+index b7696c5..bdcd232 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/identity.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/identity.hpp
+@@ -188,9 +188,11 @@ namespace DarlingServer {
+ 		};
+ 
+ 		/* Darling D258: Linux process `pid` (darlingserver's view) runs a thread whose own id is `nstid`, in the guests'
+-		 * pid namespace. On a device (guests in the server's namespace) that is one read of /proc/<pid>/task/<nstid>,
++		 * pid namespace. On a device (guests in the server's namespace) that is one question about /proc/<pid>/task/<nstid>,
+ 		 * never a directory scan, so a refused call costs the server loop O(1) whatever the caller's thread count (review
+-		 * F6); a thread of another namespace never matches (review F1). Container mode: the guests' tids are not the
++		 * F6); a thread of another namespace never matches (review F1). D462: it is asked whether the name is there, and its
++		 * status is not read (25 us, for each thread that is made): Linux makes no thread in another pid namespace than its
++		 * process's, and pid is a process that guestPidOf found in the guests'. Container mode: the guests' tids are not the
+ 		 * server's, so the caller's task list is scanned, at most 4096 entries. Strict: no "only unregistered thread"
+ 		 * fallback, so it never vouches for a thread it did not find. */
+ 		static inline bool threadInProcess(pid_t pid, pid_t nstid) {
+@@ -201,8 +203,8 @@ namespace DarlingServer {
+ 			char path[96];
+ 			Status s;
+ 			if (guestLevel() == 0) {
+-				snprintf(path, sizeof(path), "/proc/%d/task/%d/status", (int)pid, (int)nstid);
+-				return readStatus(path, s) && s.depth == depth && s.own() == nstid;
++				snprintf(path, sizeof(path), "/proc/%d/task/%d", (int)pid, (int)nstid);
++				return access(path, F_OK) == 0;
+ 			}
+ 			snprintf(path, sizeof(path), "/proc/%d/task", (int)pid);
+ 			DIR* dir = opendir(path);
+diff --git a/src/external/darlingserver/internal-include/darlingserver/procmap.hpp b/src/external/darlingserver/internal-include/darlingserver/procmap.hpp
+new file mode 100644
+index 0000000..7e66880
+--- /dev/null
++++ b/src/external/darlingserver/internal-include/darlingserver/procmap.hpp
+@@ -0,0 +1,157 @@
++/**
++ * This file is part of Darling.
++ *
++ * Copyright (C) 2021 Darling developers
++ *
++ * Darling is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * Darling is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/* What Linux says about another process's mappings (/proc/<pid>/maps). Used by process.cpp and server.cpp; run_dserver_shared_regions_test.sh compiles it alone. */
++#ifndef _DARLINGSERVER_PROCMAP_HPP_
++#define _DARLINGSERVER_PROCMAP_HPP_
++
++#include <atomic>
++#include <cerrno>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++
++/* PROCMAP_QUERY (uapi linux/fs.h, Linux 6.11+); defined here because the build's host headers predate it. */
++struct dserver_procmap_query {
++	uint64_t size;
++	uint64_t query_flags;
++	uint64_t query_addr;
++	uint64_t vma_start;
++	uint64_t vma_end;
++	uint64_t vma_flags;
++	uint64_t vma_page_size;
++	uint64_t vma_offset;
++	uint64_t inode;
++	uint32_t dev_major;
++	uint32_t dev_minor;
++	uint32_t vma_name_size;
++	uint32_t build_id_size;
++	uint64_t vma_name_addr;
++	uint64_t build_id_addr;
++};
++static_assert(sizeof(struct dserver_procmap_query) == 104, "procmap_query ABI");
++#define DSERVER_PROCMAP_QUERY _IOWR('f', 17, struct dserver_procmap_query)
++#define DSERVER_PROCMAP_VMA_READABLE 0x01
++#define DSERVER_PROCMAP_VMA_WRITABLE 0x02
++#define DSERVER_PROCMAP_VMA_EXECUTABLE 0x04
++#define DSERVER_PROCMAP_VMA_SHARED 0x08
++#define DSERVER_PROCMAP_COVERING_OR_NEXT_VMA 0x10
++
++/* maps_fd: an open /proc/<pid>/maps. 1: found, 0: no such VMA (ENOENT), -1: query unsupported or failed (use the text reader). */
++static inline int dserverProcmapAsk(int maps_fd, uintptr_t address, uint64_t queryFlags, struct dserver_procmap_query* out) {
++	static std::atomic<bool> unsupported{false};
++	if (unsupported.load(std::memory_order_relaxed)) {
++		return -1;
++	}
++	memset(out, 0, sizeof(*out));
++	out->size = sizeof(*out);
++	out->query_flags = queryFlags;
++	out->query_addr = address;
++	if (ioctl(maps_fd, DSERVER_PROCMAP_QUERY, out) == 0) {
++		return 1;
++	}
++	if (errno == ENOENT) {
++		return 0;
++	}
++	if (errno == ENOTTY || errno == EINVAL || errno == EOPNOTSUPP) {
++		unsupported.store(true, std::memory_order_relaxed);
++	}
++	return -1;
++};
++
++static inline int dserverProcmapOpen(pid_t pid) {
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
++	return open(path, O_RDONLY | O_CLOEXEC);
++};
++
++/* the same for one question about process pid */
++static inline int dserverProcmapQuery(pid_t pid, uintptr_t address, uint64_t queryFlags, struct dserver_procmap_query* out) {
++	int fd = dserverProcmapOpen(pid);
++	if (fd < 0) {
++		return -1;
++	}
++	int found = dserverProcmapAsk(fd, address, queryFlags, out);
++	close(fd);
++	return found;
++};
++
++/* D462: every shared mapping of process pid that is backed by a file or a memory object, in the order of their addresses. Linux looks them out itself
++ * (PROCMAP_QUERY_VMA_SHARED with COVERING_OR_NEXT): a process has a thousand mappings and more, of which a few are shared, and each was written out
++ * as a line of text and read back. each(query): vma_start, vma_end, vma_flags, vma_offset, dev_major, dev_minor and inode are filled in.
++ * text: the lines of /proc/<pid>/maps instead, as a kernel without the question needs it. false: neither can be read. */
++template<class Each>
++static inline bool dserverSharedRegions(pid_t pid, Each each, bool text = false) {
++	int fd = dserverProcmapOpen(pid);
++	if (fd < 0) {
++		return false;
++	}
++	struct dserver_procmap_query q;
++	uintptr_t at = 0;
++	for (bool first = true; !text; first = false) {
++		int found = dserverProcmapAsk(fd, at, DSERVER_PROCMAP_VMA_SHARED | DSERVER_PROCMAP_COVERING_OR_NEXT_VMA, &q);
++		if (found < 0 && first) {
++			break;
++		}
++		if (found <= 0 || q.vma_end <= at) {
++			close(fd);
++			return true;   /* the last one, or the process is gone: what was seen until then, as the text reader has it */
++		}
++		at = q.vma_end;
++		if (q.inode != 0) {
++			each(q);
++		}
++	}
++	FILE* file = fdopen(fd, "r");
++	if (!file) {
++		close(fd);
++		return false;
++	}
++	char line[512];
++	while (fgets(line, sizeof(line), file)) {
++		unsigned long start, end, offset, inode;
++		unsigned int major, minor;
++		char perms[8];
++		if (!strchr(line, '\n') && !feof(file)) {
++			/* An over-long line (long path): discard its remainder; the fields we need come first. */
++			int c;
++			while ((c = fgetc(file)) != EOF && c != '\n') {}
++		}
++		if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu", &start, &end, perms, &offset, &major, &minor, &inode) != 7 || perms[3] != 's' || inode == 0) {
++			continue;
++		}
++		memset(&q, 0, sizeof(q));
++		q.vma_start = start;
++		q.vma_end = end;
++		q.vma_offset = offset;
++		q.dev_major = major;
++		q.dev_minor = minor;
++		q.inode = inode;
++		q.vma_flags = (perms[0] == 'r' ? DSERVER_PROCMAP_VMA_READABLE : 0) | (perms[1] == 'w' ? DSERVER_PROCMAP_VMA_WRITABLE : 0) |
++			(perms[2] == 'x' ? DSERVER_PROCMAP_VMA_EXECUTABLE : 0) | DSERVER_PROCMAP_VMA_SHARED;
++		each(q);
++	}
++	fclose(file);
++	return true;
++};
++
++#endif // _DARLINGSERVER_PROCMAP_HPP_
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 7311b20..509a01b 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -198,7 +198,7 @@ namespace DarlingServer {
+ 
+ 		struct KernelThreadConstructorTag {};
+ 
+-		Thread(std::shared_ptr<Process> process, NSID nsid, void* stackHint = nullptr);
++		Thread(std::shared_ptr<Process> process, NSID nsid, void* stackHint = nullptr, bool listed = false);
+ 		Thread(KernelThreadConstructorTag tag);
+ 		~Thread() noexcept(false);
+ 
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index b055e85..2378926 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -197,7 +197,7 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			}
+ 
+ 			try {
+-				tmp = std::make_shared<Thread>(process, header->tid, stackHint);
++				tmp = std::make_shared<Thread>(process, header->tid, stackHint, true);
+ 			} catch (std::system_error e) {
+ 				return tmp;
+ 			}
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index d68b9a9..8d51b05 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -20,6 +20,7 @@
+ #include <darlingserver/process.hpp>
+ #include <darlingserver/registry.hpp>
+ #include <darlingserver/identity.hpp>
++#include <darlingserver/procmap.hpp>
+ #include <darlingserver/server.hpp>   // Darling D358: notifyDead removes a pending exec listener
+ #include <sys/syscall.h>
+ #include <unistd.h>
+@@ -37,63 +38,6 @@
+ #include <sys/ioctl.h>
+ #include <fcntl.h>
+ 
+-/* PROCMAP_QUERY (uapi linux/fs.h, Linux 6.11+); defined here because the build's host headers predate it. */
+-struct dserver_procmap_query {
+-	uint64_t size;
+-	uint64_t query_flags;
+-	uint64_t query_addr;
+-	uint64_t vma_start;
+-	uint64_t vma_end;
+-	uint64_t vma_flags;
+-	uint64_t vma_page_size;
+-	uint64_t vma_offset;
+-	uint64_t inode;
+-	uint32_t dev_major;
+-	uint32_t dev_minor;
+-	uint32_t vma_name_size;
+-	uint32_t build_id_size;
+-	uint64_t vma_name_addr;
+-	uint64_t build_id_addr;
+-};
+-static_assert(sizeof(struct dserver_procmap_query) == 104, "procmap_query ABI");
+-#define DSERVER_PROCMAP_QUERY _IOWR('f', 17, struct dserver_procmap_query)
+-#define DSERVER_PROCMAP_VMA_READABLE 0x01
+-#define DSERVER_PROCMAP_VMA_WRITABLE 0x02
+-#define DSERVER_PROCMAP_VMA_EXECUTABLE 0x04
+-#define DSERVER_PROCMAP_VMA_SHARED 0x08
+-#define DSERVER_PROCMAP_COVERING_OR_NEXT_VMA 0x10
+-
+-/* 1: found, 0: no such VMA (ENOENT), -1: query unsupported or failed (use the text reader). */
+-static int dserverProcmapQuery(pid_t pid, uintptr_t address, uint64_t queryFlags, struct dserver_procmap_query* out) {
+-	static std::atomic<bool> unsupported{false};
+-	if (unsupported.load(std::memory_order_relaxed)) {
+-		return -1;
+-	}
+-	char path[64];
+-	snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
+-	int fd = open(path, O_RDONLY | O_CLOEXEC);
+-	if (fd < 0) {
+-		return -1;
+-	}
+-	memset(out, 0, sizeof(*out));
+-	out->size = sizeof(*out);
+-	out->query_flags = queryFlags;
+-	out->query_addr = address;
+-	int rc = ioctl(fd, DSERVER_PROCMAP_QUERY, out);
+-	int err = errno;
+-	close(fd);
+-	if (rc == 0) {
+-		return 1;
+-	}
+-	if (err == ENOENT) {
+-		return 0;
+-	}
+-	if (err == ENOTTY || err == EINVAL || err == EOPNOTSUPP) {
+-		unsupported.store(true, std::memory_order_relaxed);
+-	}
+-	return -1;
+-};
+-
+ static DarlingServer::Log processLog("process");
+ 
+ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int pipe):
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 1b8cc0c..48c9fa5 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include <cstdint>
++#include <darlingserver/procmap.hpp>
+ #include <darlingserver/server.hpp>
+ #include <sys/socket.h>
+ #include <stdexcept>
+@@ -594,46 +595,23 @@ struct DTapeHooks {
+ 		} catch (...) {
+ 			return false;
+ 		}
+-		char path[64];
+-		snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
+-		FILE* file = fopen(path, "re");
+-		if (!file) {
+-			return false;
+-		}
+-		char line[512];
+ 		const long page_size = sysconf(_SC_PAGESIZE);
+-		while (fgets(line, sizeof(line), file)) {
+-			unsigned long start, end, offset, inode;
+-			unsigned int major, minor;
+-			char perms[8];
+-			if (!strchr(line, '\n') && !feof(file)) {
+-				/* An over-long line (long path): discard its remainder; the fields we need come first. */
+-				int c;
+-				while ((c = fgetc(file)) != EOF && c != '\n') {}
+-			}
+-			if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu", &start, &end, perms, &offset, &major, &minor, &inode) != 7) {
+-				continue;
+-			}
+-			if (perms[3] != 's' || inode == 0) {
+-				continue;
+-			}
++		return dserverSharedRegions(pid, [&](const struct dserver_procmap_query& region) {
+ 			dtape_memory_region_info_t info = {};
+-			info.start_address = start;
+-			info.page_count = (end - start) / page_size;
+-			info.map_offset = offset;
+-			info.backing_identity.device_major = major;
+-			info.backing_identity.device_minor = minor;
+-			info.backing_identity.inode = inode;
++			info.start_address = region.vma_start;
++			info.page_count = (region.vma_end - region.vma_start) / page_size;
++			info.map_offset = region.vma_offset;
++			info.backing_identity.device_major = region.dev_major;
++			info.backing_identity.device_minor = region.dev_minor;
++			info.backing_identity.inode = region.inode;
+ 			info.shared = true;
+ 			int protection = dtape_memory_protection_none;
+-			if (perms[0] == 'r') protection |= dtape_memory_protection_read;
+-			if (perms[1] == 'w') protection |= dtape_memory_protection_write;
+-			if (perms[2] == 'x') protection |= dtape_memory_protection_execute;
++			if (region.vma_flags & DSERVER_PROCMAP_VMA_READABLE) protection |= dtape_memory_protection_read;
++			if (region.vma_flags & DSERVER_PROCMAP_VMA_WRITABLE) protection |= dtape_memory_protection_write;
++			if (region.vma_flags & DSERVER_PROCMAP_VMA_EXECUTABLE) protection |= dtape_memory_protection_execute;
+ 			info.protection = (dtape_memory_protection_t)protection;
+ 			callback(arg, &info);
+-		}
+-		fclose(file);
+-		return true;
++		});
+ 	};
+ 
+ 	static uintptr_t dtape_hook_task_allocate_pages(void* task_context, size_t page_count, int protection, uintptr_t address_hint, dtape_memory_flags_t flags) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 8e6f700..3b5baa2 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -344,14 +344,17 @@ static bool waitWindowCloseLocked(const DarlingServer::Thread* thread) {
+ 
+ DarlingServer::StackPool DarlingServer::Thread::stackPool(IDLE_THREAD_STACK_COUNT, THREAD_STACK_SIZE, USE_THREAD_GUARD_PAGES);
+ 
+-DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void* stackHint):
++DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void* stackHint, bool listed):
+ 	_nstid(nsid),
+ 	_process(process)
+ {
+ 	_tid = -1;
+ 
+-	// Darling D258: guests in darlingserver's own pid namespace (every Frostline device): the tid is the directory name
+-	{
++	// Darling D258: guests in darlingserver's own pid namespace (every Frostline device): the tid is the directory name.
++	// listed: threadInProcess has just asked Linux this very question for the caller (call.cpp)
++	if (listed && Identity::guestLevel() == 0) {
++		_tid = _nstid;
++	} else {
+ 		Identity::Status status;
+ 		std::string path = "/proc/" + std::to_string(process->id()) + "/task/" + std::to_string(_nstid) + "/status";
+ 		if (Identity::guestLevel() == 0 && Identity::readStatus(path.c_str(), status) && status.depth == Identity::serverDepth() && status.own() == _nstid) {
+@@ -359,33 +362,35 @@ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void*
+ 		}
+ 	}
+ 
+-	for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {
+-		if (_tid != -1) {
+-			break;
+-		}
+-		std::ifstream statusFile(entry.path() / "status");
+-		std::string line;
++	if (_tid == -1) {   // the whole list only then: opening it reads every thread of the process
++		for (const auto& entry: std::filesystem::directory_iterator("/proc/" + std::to_string(process->id()) + "/task")) {
++			if (_tid != -1) {
++				break;
++			}
++			std::ifstream statusFile(entry.path() / "status");
++			std::string line;
+ 
+-		while (std::getline(statusFile, line)) {
+-			if (line.substr(0, sizeof("NSpid") - 1) == "NSpid") {
+-				auto pos = line.find_last_of('\t');
+-				std::string id;
++			while (std::getline(statusFile, line)) {
++				if (line.substr(0, sizeof("NSpid") - 1) == "NSpid") {
++					auto pos = line.find_last_of('\t');
++					std::string id;
+ 
+-				if (pos != line.npos) {
+-					id = line.substr(pos + 1);
+-				}
++					if (pos != line.npos) {
++						id = line.substr(pos + 1);
++					}
+ 
+-				if (id.empty()) {
+-					throw std::runtime_error("Failed to parse thread ID");
+-				}
++					if (id.empty()) {
++						throw std::runtime_error("Failed to parse thread ID");
++					}
+ 
+-				if (std::stoi(id) != _nstid) {
+-					continue;
+-				}
++					if (std::stoi(id) != _nstid) {
++						continue;
++					}
+ 
+-				_tid = std::stoi(entry.path().filename().string());
++					_tid = std::stoi(entry.path().filename().string());
+ 
+-				break;
++					break;
++				}
+ 			}
+ 		}
+ 	}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+index c72b3fa..f24d1a8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+@@ -43,7 +43,9 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
+ 	if (port != 0)
+ 		mach_port_deallocate(mach_task_self(), port);
+ 
+-	semaphore_signal_trap_impl(join_sem);
++	// Frostline D462: only a joiner that gave its thread a stack of its own hands a semaphore over; as in XNU nobody is asked for a signal to none
++	if (join_sem != 0)
++		semaphore_signal_trap_impl(join_sem);
+ 
+ 	// point of no return; let xtrace know
+ 	_xtrace_thread_exit();

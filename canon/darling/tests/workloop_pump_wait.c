@@ -210,9 +210,12 @@ static int closed_under_note(void)
 #define CLOSED_QUEUES 8
 /* longer than the dispatcher's own 5 s retirement, so the thread count below moves only with the pumps */
 #define SETTLE_S 7
+/* and longer than a workloop's thread stays after its last use: its last look at the idle record, then five seconds of rest (D472) */
+#define GONE_S 12
 
 /* queues whose only note loses its descriptor to close() while their pumps sleep, and nothing cancels the source: each pump
- * must be woken to see that its record is retired, or its thread stays */
+ * must be woken to see that its record is retired, or its backend's descriptors stay. Its thread rests for five seconds more, for
+ * another workloop (D472), and goes. */
 static int closed_without_cancel(void)
 {
     dispatch_queue_t queue[CLOSED_QUEUES];
@@ -223,13 +226,16 @@ static int closed_without_cancel(void)
         CHECK(poke(&r[i]) == 0);
     }
     sleep(SETTLE_S);
-    int before = threads();
+    int before = threads(), fds_before = open_fds();
     for (int i = 0; i < CLOSED_QUEUES; i++)
         CHECK(close(r[i].fds[0]) == 0);
+    sleep(3);
+    int fds_after = open_fds();
     sleep(4);
     int after = threads();
-    printf("ROW pump-wait closed-without-cancel threads %d -> %d\n", before, after);
+    printf("ROW pump-wait closed-without-cancel threads %d -> %d fds %d -> %d\n", before, after, fds_before, fds_after);
     CHECK(after <= before - CLOSED_QUEUES);
+    CHECK(fds_after <= fds_before - 3 * CLOSED_QUEUES);   /* the one closed here, the backend's queue, its pipe */
     for (int i = 0; i < CLOSED_QUEUES; i++) {
         end(&r[i]);
         CHECK(ended(&r[i]) == 0);
@@ -291,7 +297,7 @@ int main(void)
     long rounds = 0;
     CHECK(churned(4, 500, &rounds) == 0);
     mark("first-churn");
-    sleep(SETTLE_S);
+    sleep(GONE_S);
     int base_threads = threads(), base_fds = open_fds();
     printf("ROW pump-wait baseline threads=%d fds=%d\n", base_threads, base_fds);
     CHECK(after_rest() == 0);
@@ -302,7 +308,7 @@ int main(void)
     mark("closed-without-cancel");
     CHECK(churned(4, 4000, &rounds) == 0);
     mark("churn");
-    sleep(SETTLE_S);
+    sleep(GONE_S);
     mark("settled");
     int end_threads = threads(), end_fds = open_fds();
     printf("ROW pump-wait churn rounds=%ld threads=%d fds=%d\n", rounds, end_threads, end_fds);

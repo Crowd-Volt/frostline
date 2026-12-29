@@ -35,7 +35,11 @@
  *                    to 0 with -EPERM. first_ids_root is the same against a server started with DARLINGSERVER_GUEST_ROOT=1:
  *                    every id 0.
  *   call_interrupt_call  a call, an interrupt_enter and another call sent back to back from each of 8 threads of a forked child
- *                    (D369). The server must end the child (SIGKILL) and keep answering the parent.
+ *                    (D369), at a server with a worker thread (DARLINGSERVER_WORKER=1), where the second call can come while the
+ *                    first one runs. The server must end the child (SIGKILL) and keep answering the parent.
+ *   call_interrupt_call_alone  the same at a server whose one thread takes the calls in and runs them (D460). They cannot meet, so the
+ *                    child lives and each of its messages has one right answer: the interrupt's calls 0, a call its own, or -EBUSY for
+ *                    the one that came while another waited (D305), never for both.
  * Usage: dserver_safety_probe SCENARIO PREFIX */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -202,19 +206,39 @@ static int server_fds(void)
 
 /* D369: one thread of the child sends a call, an interrupt_enter and a call without waiting, then reads what comes back */
 static void cic_send(int s, void* m, size_t n) { sendto(s, m, n, 0, (struct sockaddr*)&srv, srvlen); }
-static void cic_drain(int s, int ms)
+struct cic_got { int own, busy, enter, leave, again, other; }; /* what came back in one round */
+static int cic_sum(const struct cic_got* g) { return g->own + g->busy + g->enter + g->leave + g->again + g->other; }
+static void cic_drain(int s, int ms, int most, int own, struct cic_got* got) /* until so many came or ms passed without one; own: what a kprintf that comes alone is answered */
 {
-    struct timeval tv = { 0, ms * 1000 };
+    struct timeval tv = { ms / 1000, ms % 1000 * 1000 };
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     char b[1024];
-    while (recv(s, b, sizeof b, 0) >= 0) {}
+    ssize_t n;
+    while (most-- > 0 && (n = recv(s, b, sizeof b, 0)) >= 0) {
+        const dserver_rpc_replyhdr_t* h = (const dserver_rpc_replyhdr_t*)b;
+        if (n < (ssize_t)sizeof *h) got->other++;
+        else if (h->number == dserver_callnum_kprintf && h->code == own) got->own++;
+        else if (h->number == dserver_callnum_kprintf && h->code == -EBUSY) got->busy++;
+        else if (h->number == dserver_callnum_interrupt_enter && h->code == 0) got->enter++;
+        else if (h->number == dserver_callnum_interrupt_exit && h->code == 0) got->leave++;
+        else if (h->number == dserver_callnum_interrupt_exit && h->code == -EBUSY) got->again++; /* it met the second call: asked again */
+        else got->other++;
+    }
 }
 static char g_cic_text[1024];
+static int g_cic_unanswered; /* rounds in which a message had no answer, or a wrong one */
 static void* cic_thread(void* arg)
 {
     (void)arg;
     int s = sock_new();
     if (checkin(s) != 0) return NULL;
+    dserver_rpc_call_kprintf_t alone;
+    memset(&alone, 0, sizeof alone);
+    hdr(&alone.header, dserver_callnum_kprintf);
+    alone.body.string = (uint64_t)(uintptr_t)g_cic_text;
+    alone.body.string_length = 8;
+    char reply[512];
+    int own = call(s, &alone, sizeof alone, reply, sizeof reply);
     for (int i = 0; i < 600; i++) {
         dserver_rpc_call_kprintf_t a, c;
         memset(&a, 0, sizeof a);
@@ -234,13 +258,21 @@ static void* cic_thread(void* arg)
         cic_send(s, &e, sizeof e);
         if (i % 3 == 2) usleep(i % 30);
         cic_send(s, &c, sizeof c);
-        cic_drain(s, 20);
+        struct cic_got got = { 0 };
+        cic_drain(s, 20, 4, own, &got);
         cic_send(s, &x, sizeof x);
-        cic_drain(s, 5);
+        for (int asked = 1, had; cic_sum(&got) < 3 + asked; ) {
+            had = cic_sum(&got);
+            cic_drain(s, 1000, 1, own, &got);
+            if (cic_sum(&got) == had) break;
+            if (got.again == asked) { cic_send(s, &x, sizeof x); asked++; }
+        }
+        cic_drain(s, 1, 4, own, &got); /* and none too many */
+        if (!got.own || got.own + got.busy != 2 || got.enter != 1 || got.leave != 1 || got.other) __atomic_fetch_add(&g_cic_unanswered, 1, __ATOMIC_RELAXED);
     }
     return NULL;
 }
-static int call_interrupt_call(void)
+static int call_interrupt_call(const char* scenario, const char* want)
 {
     memset(g_cic_text, 'x', sizeof g_cic_text - 1);
     pid_t child = fork();
@@ -250,19 +282,21 @@ static int call_interrupt_call(void)
         pthread_t th[T];
         for (int i = 0; i < T; i++) pthread_create(&th[i], NULL, cic_thread, NULL);
         for (int i = 0; i < T; i++) pthread_join(th[i], NULL);
-        _exit(0);
+        if (g_cic_unanswered) printf("ROW rounds without their four right answers=%d of %d\n", g_cic_unanswered, 600 * T);
+        fflush(stdout);
+        _exit(g_cic_unanswered ? 1 : 0);
     }
     int st = 0;
     waitpid(child, &st, 0);
     usleep(300000);
     int a = alive_elsewhere();
-    const char* how = WIFSIGNALED(st) ? (WTERMSIG(st) == SIGKILL ? "killed" : "signalled") : "exited";
+    const char* how = WIFSIGNALED(st) ? (WTERMSIG(st) == SIGKILL ? "killed" : "signalled") : WEXITSTATUS(st) ? "exited" : "answered";
     printf("ROW child=%s alive_after=%s\n", how, word(a));
-    if (a != 0) { printf("VERDICT call_interrupt_call FAIL (the server does not answer after a call, an interrupt and a call sent together)\n"); return 1; }
+    if (a != 0) { printf("VERDICT %s FAIL (the server does not answer after a call, an interrupt and a call sent together)\n", scenario); return 1; }
     /* SEC-2972 F4: the throw is reached 5/5 within 300 calls a thread on a server without D369 (lab 5, 12-14); a child that
        was not killed means the throw was not reached or the catch did not end it, and proves nothing */
-    if (strcmp(how, "killed") != 0) { printf("VERDICT call_interrupt_call FAIL (the child was not ended: %s; the worker's catch must end it)\n", how); return 1; }
-    printf("VERDICT call_interrupt_call PASS\n");
+    if (strcmp(how, want) != 0) { printf("VERDICT %s FAIL (the child was %s, not %s)\n", scenario, how, want); return 1; }
+    printf("VERDICT %s PASS\n", scenario);
     return 0;
 }
 
@@ -578,7 +612,8 @@ int main(int argc, char** argv)
         printf("VERDICT %s PASS\n", scenario);
         return 0;
     }
-    if (strcmp(scenario, "call_interrupt_call") == 0) return call_interrupt_call();
+    if (strcmp(scenario, "call_interrupt_call") == 0) return call_interrupt_call(scenario, "killed");
+    if (strcmp(scenario, "call_interrupt_call_alone") == 0) return call_interrupt_call(scenario, "answered");
     fprintf(stderr, "unknown scenario %s\n", scenario);
     return 2;
 }

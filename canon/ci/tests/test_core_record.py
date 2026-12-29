@@ -82,8 +82,8 @@ def darling_tree(root: Path) -> None:
 
 
 class Gates:
-    def gates(self, guest=PASS, safety=PASS):
-        return mock.patch.multiple(cr, GUEST_PROBES=guest, DSERVER_SAFETY=safety)
+    def gates(self, guest=PASS, safety=PASS, one_thread=PASS):
+        return mock.patch.multiple(cr, GUEST_PROBES=guest, DSERVER_SAFETY=safety, DSERVER_ONE_THREAD=one_thread)
 
 
 class PublicFixture(unittest.TestCase, Gates):
@@ -223,7 +223,7 @@ class Record(PublicFixture):
         self.assertEqual((core['kind'], receipt['kind']), (cr.KIND, cr.KIND))
         self.assertIs(core['passed'], True)
         self.assertIs(receipt['passed'], True)
-        self.assertEqual([g['name'] for g in receipt['gates']], ['guest-probes', 'dserver-safety'])
+        self.assertEqual([g['name'] for g in receipt['gates']], ['guest-probes', 'dserver-safety', 'dserver-one-thread'])
         self.assertEqual(receipt['artifacts'], core['build']['artifacts'])
         self.assertEqual(core['build']['route'], 'public')
         self.assertEqual(len(core['build']['artifacts']), len(cp.ARTIFACTS))
@@ -555,8 +555,8 @@ class HostPackages(unittest.TestCase):
 
 class Passed(PublicFixture):
     def test_a_failing_gate_writes_nothing(self) -> None:
-        for guest, safety in ((FAIL, PASS), (PASS, FAIL)):
-            with self.subTest(guest=guest is FAIL), self.gates(guest, safety), self.assertRaisesRegex(cp.Refused, 'no record'):
+        for which in ('guest', 'safety', 'one_thread'):
+            with self.subTest(which), self.gates(**{which: FAIL}), self.assertRaisesRegex(cp.Refused, 'no record'):
                 self.record()
             self.assertEqual(self.written(), [])
 

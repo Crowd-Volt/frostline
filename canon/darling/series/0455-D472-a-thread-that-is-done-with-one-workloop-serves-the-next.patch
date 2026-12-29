@@ -1,0 +1,147 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:29:40 +0000
+Subject: [PATCH] perf(emulation): a thread that is done with one workloop
+ serves the next (D472)
+
+What: a thread whose workloop has nothing more for it rests for five seconds and takes the next workloop that needs a pump or a dispatcher, from
+whoever finds the need. At most sixteen rest in a process; then a thread ends as it did.
+
+Why: Darwin serves all workloops from one pool. Here each new workloop had a thread made for it that went with it, and the manager made them one after
+the other, waiting for each to be known to the server. MEASURED in one warm start of an app: 821 threads made in the app, 1,700 on the phone, about
+0.3 ms of processor each.
+
+How it stays right: the list of those that rest changes under wl_lock only, and who takes one off gives it its work in the same hold; so one that wakes
+by its time is still on the list, or has work. A helper keeps nothing of the workloop before: its two loops (wl_native_pump, wl_request_pump) hold all
+they know in their own frame, end on their own ways as before, and begin anew; the client's callback runs in a worker of the work queue, with the
+priority of its event, as before. More than sixteen at once are made as before, so as many workloops run at once as did. A phone at rest holds no thread
+more. FROSTLINE_WL_HELPERS=0 makes one for each.
+
+Evidence: canon/darling/tests/run_workloop_helpers_test.sh: 400 workloops one after the other 18 threads where it was 384, 400 with a note none where it
+was 400, a hundred at once each waiting for all others, 2,400 requests and events about the moment in which a helper ends each told once, no thread left;
+workloop_helper_turns.c in iOS: two priorities in turn, each callback with its own.
+
+Origin: written for this tree.
+---
+ .../libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c | 71 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 65 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 789bf3b..029e112 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -372,12 +372,69 @@ static uint64_t wl_next_generation;
+ static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers,wl_retired,wl_released;
+ static uint64_t wl_native_retire_marks,wl_native_retired,wl_native_idle_marks; /* verdict21 */
+ static unsigned wl_empty_reports;
++/* D472: Darwin's workloops are served by one pool of threads. Here each new workloop had a thread made for it, which went with it:
++ * MEASURED in one warm start of an app, 821 threads in the app and 1,700 on the phone, 0.3 ms of processor each, and all of them made
++ * one after the other by the manager, which waits for each to be known to the server. A thread whose workloop has nothing more for it
++ * rests here now and takes the next one that needs a pump or a dispatcher, from whoever finds the need: no thread is made, and the
++ * manager is not asked. At most WL_HELPERS_REST rest, each for WL_HELPER_REST_S; then it ends as before.
++ *   wl_helpers changes under wl_lock only. Who takes a helper off it gives it work in the same hold, so one that wakes by its time
++ *   finds itself on the list (and leaves it), or finds its work. FROSTLINE_WL_HELPERS=0 makes a thread for each, as before. */
++#define WL_HELPERS_REST 16
++#define WL_HELPER_REST_S 5
++static void *wl_native_pump(void *context);
++static void *wl_request_pump(void *context);
++struct wl_helper { struct wl_helper *next; int told,native; struct wl_record *w; };
++static struct wl_helper *wl_helpers;
++static int wl_helpers_resting,wl_helpers_off=-1;
++static uint64_t wl_helpers_again;
++/* Call under wl_lock: W needs a pump (native) or a dispatcher; 0 when no helper rests. */
++static int wl_helper_take(struct wl_record *w,int native) {
++    struct wl_helper *h=wl_helpers;
++    if(!h)return 0;
++    wl_helpers=h->next;wl_helpers_resting--;wl_helpers_again++;
++    h->w=w;h->native=native;
++    sem_up(&h->told);
++    return 1;
++}
++static void *wl_helper(struct wl_record *w,int native) {
++    for(;;) {
++        if(native)wl_native_pump(w);
++        else wl_request_pump(w);
++        struct wl_helper me={0};
++        os_unfair_lock_lock(&wl_lock);
++        if(wl_helpers_off<0) {const char *v=getenv("FROSTLINE_WL_HELPERS");wl_helpers_off=v && v[0]=='0';}
++        int rest=!wl_helpers_off && wl_helpers_resting<WL_HELPERS_REST;
++        if(rest) {me.next=wl_helpers;wl_helpers=&me;wl_helpers_resting++;}
++        os_unfair_lock_unlock(&wl_lock);
++        if(!rest)return NULL;
++        if(!sem_down(&me.told,WL_HELPER_REST_S)) {
++            os_unfair_lock_lock(&wl_lock);
++            struct wl_helper **at=&wl_helpers;
++            while(*at && *at!=&me)at=&(*at)->next;
++            int gone=*at!=NULL;
++            if(gone) {*at=me.next;wl_helpers_resting--;}
++            os_unfair_lock_unlock(&wl_lock);
++            if(gone)return NULL;
++        }
++        w=me.w;native=me.native;
++    }
++}
++static void *wl_native_helper(void *w) {return wl_helper(w,1);}
++static void *wl_request_helper(void *w) {return wl_helper(w,0);}
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+ static void wl_request_signal(struct wl_record *w,int site) {
+     wl_signal_sites[site]++;
+     sem_up(&w->request_ready);
+-    if(!w->request_started) {wl_ready_ups++;sem_up(&wl_ready);}
++    if(w->request_started)return;
++    if(w->present && w->enabled && w->pending && wl_helper_take(w,0)) {w->request_started=1;return;}   /* D472: as the manager chooses */
++    wl_ready_ups++;sem_up(&wl_ready);
++}
++/* D472: call under wl_lock: W's backend has no pump and needs one. */
++static void wl_pump_wanted(struct wl_record *w) {
++    w->native_started=1;
++    if(wl_helper_take(w,1))return;
++    w->native_started=2;sem_up(&wl_ready);
+ }
+ struct wl_iovec { void *base; unsigned long length; };
+ static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
+@@ -730,8 +787,8 @@ static uint64_t wl_pumps_away,wl_pumps_back;
+ /* Call under wl_lock: a pump for a record that has none, 0 when it has one. */
+ static int wl_pump_back(struct wl_record *w) {
+     if(w->native_started!=WL_PUMP_AWAY)return 0;
+-    w->native_started=2;wl_pumps_back++;
+-    sem_up(&wl_ready);
++    wl_pumps_back++;
++    wl_pump_wanted(w);
+     return 1;
+ }
+ static void wl_release_if_unused(struct wl_record *w) {
+@@ -1270,6 +1327,7 @@ __attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(v
+ __attribute__((visibility("hidden"))) void darling_workloop_atfork_child(void) {
+     wl_lock=OS_UNFAIR_LOCK_INIT;
+     wl_watch_fd=-1;   /* D471: the guard table has closed it */
++    wl_helpers=NULL;wl_helpers_resting=0;   /* D472: the parent's threads */
+     __atomic_store_n(&wl_fd_notes_seen,0,__ATOMIC_RELEASE);
+ }
+ /* D469: the numbers that a workloop has a note for, or had one until its next close(). Nearly every close() is of one that has none: it
+@@ -1829,11 +1887,13 @@ static void *wl_pump(void *unused) {
+                 break;
+             }
+             if(!selected && first && wl_power_from(++wl_empty_wakes,1024))wl_report_manager("empty-wakes");
++            int taken=selected && wl_helper_take(selected,native);   /* D472 */
+             os_unfair_lock_unlock(&wl_lock);
+             if(!selected)break;
++            if(taken)continue;
+             /* pthread creation never holds the workloop state lock. */
+             pthread_t thread;int error;
+-            for(unsigned attempt=0;(error=pthread_create(&thread,NULL,native?wl_native_pump:wl_request_pump,selected))==EAGAIN;attempt++)
++            for(unsigned attempt=0;(error=pthread_create(&thread,NULL,native?wl_native_helper:wl_request_helper,selected))==EAGAIN;attempt++)
+                 wl_eagain_backoff(native?3:2,attempt);
+             if(error) {__simple_printf("workloop helper creation failed: %d\n",error);__simple_abort();}
+             pthread_detach(thread);
+@@ -1951,8 +2011,7 @@ retry_locked:
+             /* 0 = unrequested, 2 = pending, 1 = claimed by the manager, WL_PUMP_AWAY = idle, the set watches it.
+              * Thread pressure is scheduling, not a kevent registration error.
+              * The existing manager retries EAGAIN outside every event lock. */
+-            w->native_started=2;
+-            sem_up(&wl_ready);
++            wl_pump_wanted(w);
+         }
+     }
+ unlock:

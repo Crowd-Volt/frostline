@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:38:01 +0000
+Subject: [PATCH] perf(server): equal sealed copies of a large region are one
+ (D451)
+
+What: a large region that is sent as ordinary memory and equals a sealed copy that still lives is answered with that copy. Before, each
+receiver had one of its own.
+
+Why: lsd answers every client that asks with the whole LaunchServices store. It keeps the store as ordinary memory, so each answer read
+it anew into a new memfd: a phone at rest held five equal copies, 4.25 MiB each (MEASURED), held by darlingserver for its clients.
+
+How it stays right: only sealed copies are compared, and a sealed copy cannot change. Every receiver maps it copy-on-write, as before,
+so its own writes stay its own. The list of live copies holds no reference: a listed one gives up each of its references under the
+list's lock and leaves the list with the last. Compared are whole regions of 1 MiB and more, with the two newest of the same size,
+outside the lock; unequal ones mostly differ in their first page.
+
+Evidence: canon/darling/tests/run_alike_copies_test.py: equal, unequal in the last byte, another size, not sealed, gone and back, four
+threads, with the address, the undefined-behaviour and the thread checker; it is red when the comparison is short, when a copy stays
+on the list after its end, and when a reference is given up outside the lock.
+
+Origin: written for this tree.
+---
+ .../duct-tape/internal-include/darlingserver/duct-tape/memory.h             |  2 +
+ src/external/darlingserver/duct-tape/src/memory.c                           | 85 +++++++++++++++++++++++++++++++++++--
+ 2 files changed, 83 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index 0d636d4..d4ae415 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -19,6 +19,8 @@ typedef struct dtape_map_shared_descriptor {
+ 	dtape_memory_backing_identity_t backing_identity;
+ 	bool sealed;   /* lab 2 C36: F_SEAL_WRITE|SHRINK|GROW applied: the pages never change, so private maps of it are copies */
+ 	int owner_pid;   /* lab 3 v82 D188: the task charged for this descriptor's fd (0: none) */
++	bool listed;   /* one of the live sealed copies that a later equal one is answered with (memory.c, dtape_descriptor_alike) */
++	struct dtape_map_shared_descriptor* next_listed;
+ } dtape_map_shared_descriptor_t;
+ 
+ typedef struct dtape_map_shared_entry {
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index a292a49..1a6875a 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -404,6 +404,8 @@ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int mem
+ 	desc->size = size;
+ 	desc->backing_identity = identity;
+ 	desc->sealed = false;   /* lab 2 C36 */
++	desc->listed = false;
++	desc->next_listed = NULL;
+ 
+ 	return desc;
+ };
+@@ -412,8 +414,28 @@ static void dtape_map_shared_descriptor_retain(dtape_map_shared_descriptor_t* de
+ 	os_ref_retain(&desc->refcount);
+ };
+ 
++/* The live sealed copies of DTAPE_ALIKE_MIN and more, newest first. The list holds no reference: a listed descriptor gives up each of
++ * its references under this lock and leaves the list with the last one, so whoever finds it there can still take one. */
++static dtape_map_shared_descriptor_t* dtape_listed;
++static int dtape_listed_lock;
++static void dtape_listed_take(void) { while (__atomic_exchange_n(&dtape_listed_lock, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&dtape_listed_lock, __ATOMIC_RELAXED)) {} } }
++static void dtape_listed_give(void) { __atomic_store_n(&dtape_listed_lock, 0, __ATOMIC_RELEASE); }
++
++static bool dtape_listed_release(dtape_map_shared_descriptor_t* desc) {
++	dtape_listed_take();
++	bool last = os_ref_release(&desc->refcount) == 0;
++	for (dtape_map_shared_descriptor_t** at = &dtape_listed; last && *at; at = &(*at)->next_listed) {
++		if (*at == desc) {
++			*at = desc->next_listed;
++			break;
++		}
++	}
++	dtape_listed_give();
++	return last;
++}
++
+ static void dtape_map_shared_descriptor_release(dtape_map_shared_descriptor_t* desc) {
+-	if (os_ref_release(&desc->refcount) != 0) {
++	if (desc->listed ? !dtape_listed_release(desc) : os_ref_release(&desc->refcount) != 0) {
+ 		return;
+ 	}
+ 
+@@ -932,13 +954,15 @@ static struct {
+ 	uint64_t mapped_private, overwrite_mapped, overwrite_written, kernel_copyouts;
+ 	uint64_t snapshots_sealed, private_entry_maps, events, snapshots_referenced;
+ 	uint64_t miss_region, miss_record, miss_backing, miss_modified;
++	uint64_t alike, bytes_alike;
+ } dtape_zc_stats;
+ 
+ static void dtape_zc_event(void) {
+ 	if ((++dtape_zc_stats.events & 255) == 1) {
+-		dtape_log_error("zerocopy: misses region=%llu record=%llu backing=%llu modified=%llu",
++		dtape_log_error("zerocopy: misses region=%llu record=%llu backing=%llu modified=%llu alike=%llu (%llu MB)",
+ 			(unsigned long long)dtape_zc_stats.miss_region, (unsigned long long)dtape_zc_stats.miss_record,
+-			(unsigned long long)dtape_zc_stats.miss_backing, (unsigned long long)dtape_zc_stats.miss_modified);
++			(unsigned long long)dtape_zc_stats.miss_backing, (unsigned long long)dtape_zc_stats.miss_modified,
++			(unsigned long long)dtape_zc_stats.alike, (unsigned long long)(dtape_zc_stats.bytes_alike >> 20));
+ 		dtape_log_error("zerocopy: referenced=%llu (%llu MB) copied_once=%llu (%llu MB) mapped_private=%llu overwrite_mapped=%llu overwrite_written=%llu kernel=%llu snapshots_sealed=%llu private_entry_maps=%llu snapshots_referenced=%llu",
+ 			(unsigned long long)dtape_zc_stats.referenced, (unsigned long long)(dtape_zc_stats.bytes_referenced >> 20),
+ 			(unsigned long long)dtape_zc_stats.copied_once, (unsigned long long)(dtape_zc_stats.bytes_copied_once >> 20),
+@@ -959,6 +983,59 @@ static bool dtape_descriptor_seal(dtape_map_shared_descriptor_t* descriptor) {
+ 	return descriptor->sealed;
+ }
+ 
++/*
++ * A sender that keeps its bytes as ordinary memory is read anew for every receiver: lsd answers each client that asks with the whole
++ * LaunchServices store, and a phone at rest held five equal copies of it, 4.25 MiB each (MEASURED). FRESH is such a copy, sealed. When an
++ * equal one still lives, that one is the answer and FRESH goes: neither can change, and every receiver maps it copy-on-write, so nobody
++ * can tell them apart. Compared is with the two newest of the same size, outside the lock; unequal ones mostly differ in their first page.
++ */
++#define DTAPE_ALIKE_MIN (1024 * 1024)
++#define DTAPE_ALIKE_LOOKS 2
++static dtape_map_shared_descriptor_t* dtape_descriptor_alike(dtape_map_shared_descriptor_t* fresh) {
++	dtape_map_shared_descriptor_t* looks[DTAPE_ALIKE_LOOKS];
++	dtape_map_shared_descriptor_t* found = NULL;
++	unsigned count = 0;
++	if (!fresh->sealed || fresh->size < DTAPE_ALIKE_MIN) {
++		return fresh;
++	}
++	dtape_listed_take();
++	for (dtape_map_shared_descriptor_t* d = dtape_listed; d && count < DTAPE_ALIKE_LOOKS; d = d->next_listed) {
++		if (d->size == fresh->size) {
++			dtape_map_shared_descriptor_retain(d);
++			looks[count++] = d;
++		}
++	}
++	dtape_listed_give();
++	void* own = count ? mmap(NULL, fresh->size, PROT_READ, MAP_PRIVATE, fresh->memfd, 0) : MAP_FAILED;
++	for (unsigned i = 0; i < count; ++i) {
++		void* other = own == MAP_FAILED || found ? MAP_FAILED : mmap(NULL, fresh->size, PROT_READ, MAP_PRIVATE, looks[i]->memfd, 0);
++		if (other != MAP_FAILED) {
++			if (memcmp(own, other, fresh->size) == 0) {
++				found = looks[i];
++			}
++			munmap(other, fresh->size);
++		}
++		if (found != looks[i]) {
++			dtape_map_shared_descriptor_release(looks[i]);
++		}
++	}
++	if (own != MAP_FAILED) {
++		munmap(own, fresh->size);
++	}
++	if (found) {
++		__atomic_fetch_add(&dtape_zc_stats.alike, 1, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&dtape_zc_stats.bytes_alike, fresh->size, __ATOMIC_RELAXED);
++		dtape_map_shared_descriptor_release(fresh);
++		return found;
++	}
++	dtape_listed_take();
++	fresh->listed = true;
++	fresh->next_listed = dtape_listed;
++	dtape_listed = fresh;
++	dtape_listed_give();
++	return fresh;
++}
++
+ /* Remember a private mapping of a sealed memfd made by darlingserver (only large ones: each record holds an fd). */
+ static void dtape_map_record_private(vm_map_t map, uint64_t address, uint64_t size, uint64_t page_offset, dtape_map_shared_descriptor_t* descriptor) {
+ 	if (size < DTAPE_PRIVATE_RECORD_MIN || !descriptor->sealed) {
+@@ -1110,7 +1187,7 @@ static kern_return_t dtape_copyin_memfd(vm_map_t src_map, vm_map_address_t src_a
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+ 	dtape_descriptor_seal(descriptor);   /* no writable mapping exists: it is immutable either way; the seal makes it checkable */
+-	m->descriptor = descriptor;
++	m->descriptor = dtape_descriptor_alike(descriptor);
+ 	m->memfd_offset = 0;
+ 	dtape_zc_stats.copied_once++;
+ 	dtape_zc_stats.bytes_copied_once += len;

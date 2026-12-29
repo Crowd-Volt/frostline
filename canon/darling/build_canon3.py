@@ -624,7 +624,7 @@ def main(argv: list[str]) -> int:
         'policy': ('frostline-canon3 lab route: all seven artifacts built from the composed series on o2\'s command lines '
                    '(as core_public.py); no o2 object, archive or library linked; no qualification claim'),
     }
-    # the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
+    # the gates (guest probes against the link runtime, darlingserver's two tests) run on the artifacts before either record
     # exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)
     core_record.write(owner, core, receipt, canon_src, link_root_p, owner, native_build=native_build, system_link=system_link)
     print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
