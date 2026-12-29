@@ -193,7 +193,7 @@ and an account that may make a user namespace, which Ubuntu 24.04 forbids until
 | 1. fetch | under a minute (19 MB) |
 | 2. our dylibs | about 6 minutes for the toolchain with 6 jobs, then under a minute each for fetch and build |
 | 3. derive | about as long as reading your runtime once (17 GB): about 20 minutes on a 16 GiB, 8-vCPU machine with a network disk; the trees themselves are about 340 MB |
-| 4. core | about 21 minutes on a 16-vCPU machine: about 4 minutes each for the fork fetch and the sources, about 10 minutes for compose, under 2 minutes for the two CMake builds with 16 jobs; then the relink and record against your runtime |
+| 4. core | about 21 minutes on a 16-vCPU machine: about 4 minutes each for the fork fetch and the sources, about 10 minutes for compose, under 2 minutes for the CMake build with 16 jobs; then the relink and record against your runtime |
 | 5. kit | a few minutes, plus one recorded launch per documented launch variant for a release kit |
 
 ## 7. Checking your build against a release
