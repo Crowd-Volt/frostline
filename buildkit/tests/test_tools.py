@@ -177,7 +177,7 @@ class ForTheEngine(support.Case):
 
     def test_a_tool_that_is_not_there_yet_says_what_it_is_for(self):
         tools = self.kit() / 'swb/bin'
-        for name, what in (('ibtool', 'storyboards'), ('momc', 'Core Data'), ('metal', 'Metal shaders'), ('coremlc', 'Core ML'), ('intentbuilderc', 'Siri intents'), ('scntool', 'SceneKit'), ('TextureAtlas', 'texture atlases'), ('xcodebuild', 'xcodebuild')):
+        for name, what in (('ibtool', 'storyboards'), ('momc', 'Core Data'), ('metal', 'Metal shaders'), ('coremlc', 'Core ML'), ('intentbuilderc', 'Siri intents'), ('scntool', 'SceneKit'), ('TextureAtlas', 'texture atlases')):
             self.assertIn(what, self.run_tool(tools / name, '-c', 'x', code=69).stderr)
 
     def test_intents_that_nobody_can_find_are_said(self):
@@ -226,7 +226,7 @@ class ShortcutPhrases(support.Case):
 
 class Names(support.Case):
     def test_every_name_leads_somewhere_and_can_be_run(self):
-        made_by_setup, kit = {'lipo', 'otool', 'dsymutil'}, self.kit()                  # toolchain/lib/layout.sh
+        made_by_setup, kit = {'otool', 'dsymutil'}, self.kit()                  # toolchain/lib/layout.sh
         self.assertGreater(len(support.names()), 10)
         for folder in (kit / 'swb/bin', kit / 'swb/script-bin'):
             for one in folder.iterdir():

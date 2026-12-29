@@ -1,0 +1,12 @@
+#!/bin/bash
+# pod: the kit's CocoaPods. `pod install` beside a Podfile, as on a Mac; flb calls it by itself when it is needed.
+# A Podfile is a program, and a pod can bring a script of its own that runs during the install. Both run with your rights.
+KIT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+[ -x "$KIT/cocoapods/bin/pod" ] || { echo "pod: error: the kit $KIT has no CocoaPods; run toolchain/setup.sh again" >&2; exit 1; }
+export PATH=$KIT/swb/script-bin:$KIT/swb/bin:$PATH                       # a Mac's sh, cp and others, and the kit's tools of Xcode
+export GEM_HOME=$KIT/cocoapods GEM_PATH=$KIT/cocoapods RUBYOPT="-r$KIT/swb/pods/mac.rb${RUBYOPT:+ $RUBYOPT}"
+export NODE_OPTIONS="--require=$KIT/swb/pods/expo-scan.js${NODE_OPTIONS:+ $NODE_OPTIONS}"          # Expo looks for its modules during the install too
+export LANG=${LANG:-C.UTF-8} COCOAPODS_DISABLE_STATS=${COCOAPODS_DISABLE_STATS:-true} CP_CACHE_DIR=${CP_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/CocoaPods}
+export CONFIG_SITE=${CONFIG_SITE:-$KIT/swb/pods/config.site} FL_BASH_ENV=${BASH_ENV:-} BASH_ENV=$KIT/swb/pods/mac.bash
+export FL_IPHONE_SDK=simulator                                           # what swb/bin/xcrun answers a script that asks for the SDK of a real iPhone
+exec /usr/bin/ruby "$KIT/cocoapods/bin/pod" "$@"

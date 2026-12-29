@@ -79,6 +79,19 @@ class ForScripts(support.Case):
         self.assertIn('-target', self.call('a.o', '-Wl,-dead_strip', '-lz', '-o', 'x', SDKROOT='/sdk'))
         self.assertIn('arm64-apple-ios16.0-simulator', self.call('-target', 'arm64-apple-ios16.0-simulator', 'a.o', '-lgcc', '-o', 'x', SDKROOT='/sdk'))
 
+    def test_a_library_of_a_mac_is_for_the_app(self):
+        words = self.call('-x', 'c', '-', '-dynamiclib', '-o', 'Stub', '-install_name', '@rpath/A.framework/A')
+        self.assertEqual(words[:4], ['-target', 'arm64-apple-ios-simulator', '-isysroot', str((self.tools / 'sdk/default/SDK').resolve())])
+        self.assertIn('--ld-path=%s' % (self.tools / 'swb/bin/ld64'), words)
+
+    def test_the_same_processor_twice(self):
+        """React Native's script for glog ends with CXX="$CXX:-$CC", so its compiler for C++ is the one for C with all its words once more."""
+        words = self.call('-arch', 'arm64', '-isysroot', '/sdk:-/kit/cc', '-arch', 'arm64', '-isysroot', '/sdk', '-c', 'a.cpp', name='cc')
+        self.assertEqual(words[:8], ['-target', 'arm64-apple-ios-simulator', '-isysroot', '/sdk:-/kit/cc', '-isysroot', '/sdk', '-c', 'a.cpp'])
+        self.assertNotIn('-arch', words)
+        done = self.run_tool(self.tools / 'swb/script-bin/cc', '-arch', 'arm64', '-arch', 'x86_64', '-c', 'a.c', code=1)
+        self.assertIn('one -arch at a time', done.stderr)
+
     def test_the_command_can_name_the_simulator_itself(self):
         words = self.call('-x', 'c', '-arch', 'arm64', 's.c', '-dynamiclib', '-miphonesimulator-version-min=13.0', '-isysroot', '/sdk', '-o', 'App')
         self.assertIn('arm64-apple-ios13.0-simulator', words)
@@ -113,6 +126,13 @@ class Xcrun(support.Case):
     def test_another_sdk_is_an_error(self):
         for name in ('iphoneos', 'macosx', 'watchsimulator'):
             self.assertIn(name, self.call('--sdk', name, '--show-sdk-path', code=72))
+
+    def test_while_pods_are_installed_the_simulator_stands_in(self):
+        """the words of glog's script, which has no platform then"""
+        pods = {'FL_IPHONE_SDK': 'simulator'}
+        self.assertEqual(self.call('-find', '-sdk', 'iphoneos', 'cc', **pods), str(self.tools / 'swb/script-bin/cc'))
+        self.assertEqual(self.call('-sdk', 'iphoneos', '--show-sdk-path', **pods), self.call('--show-sdk-path'))
+        self.assertIn('macosx', self.call('--sdk', 'macosx', '--show-sdk-path', code=72, **pods))
 
     def test_a_tool_that_reads_no_sdk_runs_for_a_real_iphone_too(self):
         lipo = self.stand_in(self.tools / 'swb/bin/lipo')

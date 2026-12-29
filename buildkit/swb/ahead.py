@@ -1,11 +1,12 @@
-"""What would stop a build, or the phone after it, and can be read in the project before: a configuration that it does not have, an iOS that no phone has."""
+"""What would stop a build, or the phone after it, and can be read in the project before: a configuration that it does not have, an iOS that no phone has, a launch page."""
 import argparse
 import re
+import shlex
 
 import packages
 import project as reader
 from advice import FIRST_PHONE
-from listen import Fail, read_json, say
+from listen import ELSEWHERE, Fail, read_json, say
 
 DEBUG = re.compile('debug|dev', re.I)
 
@@ -18,6 +19,7 @@ def look(project, path, target, ask):
         return
     if oldest and project.config not in oldest:
         choose(project, path, list(oldest), started)
+    launch_page(project, path, target)
     made_for, why = oldest.get(project.config), ''
     if project.options.ios and (made_for == '' or packages.newer(made_for, project.options.ios)):      # it makes nothing newer than it is
         made_for = project.options.ios
@@ -28,11 +30,27 @@ def look(project, path, target, ask):
 
 def choose(project, path, names, started):
     """Xcode's templates call the configuration for development Debug, and a project can have only names of its own. Then it is the one in which a scheme starts the app."""
-    likely = [one for one in started if DEBUG.search(one)] or started or [one for one in names if DEBUG.search(one)] or names
+    fits = [one for one in names if 'Debug' in one] if project.kind == 'javascript' else names        # their scripts look for that word
+    started = [one for one in started if one in fits]
+    likely = [one for one in started if DEBUG.search(one)] or started or [one for one in fits if DEBUG.search(one)] or fits
     if project.options.config or len(likely) != 1 and not started:
-        raise Fail('%s has no configuration %s. Choose one with --config: %s' % (path.name, project.config, ', '.join(names)))
+        raise Fail('%s has no configuration %s. %s' % (path.name, project.config, 'Choose one with --config: ' + ', '.join(fits) if fits else 'It has %s, and only a Debug app can be built' % ', '.join(names)))
     say('%s has no configuration Debug; %s is taken%s. --config takes another one: %s' % (path.name, likely[0], ', in which a scheme of the project starts the app' if started else '', ', '.join(names)))
     project.config = likely[0]
+
+
+def launch_page(project, path, target):
+    """The templates of React Native and Expo have one storyboard, and iOS shows it only while the app starts. An app does without: UILaunchScreen in its Info.plist is a plain page."""
+    found = reader.launch_page(str(path), target, project.config)
+    if found:
+        file, name, info = map(str, found)
+        splash = next((one for one in (read_json(folder / 'node_modules/expo-splash-screen/package.json') for folder in (project.root, *project.root.parents)) if one), {}) if project.kind == 'javascript' else {}
+        if splash and packages.newer('55', splash.get('version')):              # from 55 on it looks first whether there is one
+            raise Fail('storyboards cannot be built on Linux with this version of flb, and expo-splash-screen %s ends an app that comes without %s. Its versions from 55 on, those of Expo SDK 55 and later, '
+                       'do not. %s' % (splash['version'], name, ELSEWHERE))
+        raise Fail("%s has a storyboard for the page that iOS shows while the app starts, and storyboards cannot be built on Linux with this version of flb. The app does not need it. These two lines "
+                   "take it out of the project and give the app a plain page in its place; then run flb again:\n  sed -i %s %s\n  %s -c 'Delete :UILaunchStoryboardName' -c 'Add :UILaunchScreen dict' %s"
+                   % (target, shlex.quote('/%s in Resources/d' % re.sub(r'([][\\/.*^$])', r'\\\1', name)), shlex.quote(file), shlex.quote(str(packages.KIT / 'swb/bin/PlistBuddy')), shlex.quote(info)))
 
 
 def older_phone(project, target, oldest, ask, why=''):
@@ -69,3 +87,10 @@ def version(text):
     if not re.fullmatch(r'\d+(\.\d+)*', text):
         raise argparse.ArgumentTypeError('%r is no version of iOS, such as 26.5' % text)
     return text
+
+
+def values(root):
+    """A project in JavaScript that shows which addresses and keys it needs, and does not have them"""
+    example = next((root / name for name in ('.env.example', '.env.sample', '.env.template') if (root / name).is_file()), None)
+    if example and not any(root.glob('.env')) and not any(root.glob('.env.local')):
+        say('the project has a %s and no .env, where such an app finds its addresses and keys. If it stops at one, copy the file to .env and put your own values in' % example.name)

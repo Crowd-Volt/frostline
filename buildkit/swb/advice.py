@@ -1,5 +1,5 @@
 """What a person can do next when a build has stopped. The errors stand above it and say what is wrong; this says what helps, in a sentence or two, and only what can be
-seen in the project's files or in the log. Where nothing is known it is silent."""
+seen in the project's files or in the log. Where nothing is known it is silent. swb/pods/refused.py knows more about its own."""
 import itertools
 import os
 import plistlib
@@ -16,10 +16,10 @@ FIRST_PHONE = '26.5'                                            # the oldest iOS
 FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
 FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
                        r"|Unable to open base configuration reference file '([^']+)'")
-NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build'}
-SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', 'Carthage', 'vendor'}
+NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build', '.symlinks', '.pub-cache'}
+SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', '.dart_tool', 'Carthage', 'vendor'}
 TELLS = {'.md', '.txt', '.rst', '.sh', '.py', '.rb', '.js', '.mjs', '.yml', '.yaml', '.toml', '.mk', ''}
-ONLY_NAME = {'project.yml', 'project.yaml', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
+ONLY_NAME = {'project.yml', 'project.yaml', 'pubspec.yaml', 'Podfile', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
 LEAD = re.compile(r'readme|contributing|building|development|setup|install|makefile|justfile|bootstrap', re.I)
 EXAMPLE = re.compile(r'example|sample|template|dist\b|placeholder|dummy', re.I)
 LIBRARIES = ('.xcframework', '.framework', '.a')
@@ -131,28 +131,58 @@ def gone_files(folder, said, log):
 
 # ---------------------------------------------------------------- a ready-made library without a part for the simulator
 NO_LIBRARY = re.compile(r"no library for this platform was found in '([^']+\.xcframework)'")
+NO_SLICE = 'Unable to find matching slice in'                       # said by the script that CocoaPods writes, which then leaves the library out
 NOT_FOUND = re.compile(r'ld64\.lld: error: (?:framework not found for -framework |library not found for -l)(\S+)')
 
 
 def parts(library):
-    """The names of the parts of an XCFramework"""
+    """(the names of its parts, whether one of them is for the simulator on arm64) of an XCFramework"""
     try:
-        return sorted(one['LibraryIdentifier'] for one in plistlib.loads((library / 'Info.plist').read_bytes())['AvailableLibraries'])
+        listed = plistlib.loads((library / 'Info.plist').read_bytes())['AvailableLibraries']
+        return sorted(one['LibraryIdentifier'] for one in listed), any(
+            one.get('SupportedPlatform') == 'ios' and one.get('SupportedPlatformVariant') == 'simulator' and 'arm64' in one.get('SupportedArchitectures', ()) for one in listed)
     except (OSError, ValueError, KeyError, TypeError):
-        return []
+        return [], True
+
+
+def libraries(folder, depth=7):
+    """The XCFrameworks below FOLDER, those of its pods and plugins too"""
+    level, seen = [Path(folder)], set()
+    for _ in range(depth):
+        below = []
+        for one in level:
+            try:
+                children = sorted(child for child in one.iterdir() if child.is_dir() and child.name not in ('.git', 'node_modules', '.build'))
+            except OSError:
+                continue
+            yield from (child for child in children if child.suffix == '.xcframework')
+            for child in children:                              # .symlinks holds links to the plugins
+                if child.suffix != '.xcframework' and child.resolve() not in seen:
+                    seen.add(child.resolve())
+                    below.append(child)
+        level = below
+
+
+NO_ARM64 = ('The library %s has no part for a simulator on arm64 (%s). So the app cannot be built for one, also not on a Mac with a processor of Apple\'s. A newer version of the library may '
+            'have that part; its maker knows')
 
 
 def no_part(library):
-    names = parts(library)
+    names = parts(library)[0]
     if not any(name.startswith('ios') for name in names):
         return 'The library %s has no part for iOS (it has %s), and Xcode stops here too. Ask the author of the project how the app is built for an iPhone' % (library.name, ', '.join(names))
-    return ('The library %s has no part for a simulator on arm64 (it has %s). So the app cannot be built for one, also not on a Mac with a processor of Apple\'s. A newer version of the library '
-            'may have that part; its maker knows' % (library.name, ', '.join(names)))
+    return NO_ARM64 % (library.name, 'it has ' + ', '.join(names))
 
 
 def without_simulator(folder, said, log):
     named = NO_LIBRARY.search(said)
-    return no_part(Path(named[1])) if named and parts(Path(named[1])) else None
+    if named:
+        return no_part(Path(named[1])) if parts(Path(named[1]))[0] else None
+    if NO_SLICE not in log or 'ld64.lld: error: ' not in said:
+        return None
+    lacking = [one for one in libraries(folder) if not parts(one)[1]]
+    wanted = [one for one in lacking if one.stem in NOT_FOUND.findall(said)]
+    return no_part((wanted or lacking)[0]) if wanted or len({one.name for one in lacking}) == 1 else None
 
 
 def not_made_yet(folder, said, log):
@@ -162,15 +192,26 @@ def not_made_yet(folder, said, log):
 
 
 LEFT_OUT = re.compile(r'EXCLUDED_ARCHS\b.*\barm64\b')
+
+
+def pod_without_arm64(folder, said, log):
+    """The linker looks for a pod that was not built, because its own podspec leaves arm64 out for the simulator"""
+    for name in NOT_FOUND.findall(said):
+        for one in (one for pods in ('Pods', 'ios/Pods') for one in sorted(Path(folder, pods, 'Target Support Files', name).glob('*.xcconfig'))):
+            if LEFT_OUT.search(one.read_text(errors='replace')):
+                return NO_ARM64 % (name, 'its podspec leaves that out')
+    return None
+
+
 NOT_ARM64 = re.compile(r'which is not in EXCLUDED_ARCHS \([^)]*\barm64\b[^)]*\)')
 
 
 def arm64_left_out(folder, said, log):
-    """The app itself is not built for arm64, so what the phone would run is not there. Many a project was changed so when the first Macs with Apple's processors came."""
+    """The app itself is not built for arm64, so what the phone would run is not there. Many a pod asked for that when the first Macs with Apple's processors came."""
     if not NOT_ARM64.search(log):
         return None
     top = top_of(folder)
-    for one in files(top, 6, lambda one: one.name == 'project.pbxproj' or one.suffix == '.xcconfig'):
+    for one in files(top, 6, lambda one: one.name in ('Podfile', 'project.pbxproj') or one.suffix in ('.podspec', '.xcconfig')):
         text = one.read_text(errors='replace')
         found = LEFT_OUT.search(text)
         if found:
@@ -198,6 +239,8 @@ def mac_program(folder, said, log):
 
 def no_program(folder, said, log):
     for script, name in ((one or three, two or four) for one, two, three, four in NO_PROGRAM.findall(said)):
+        if name in ('cargo', 'rustup', 'rustc'):                    # listen.py has the words for these
+            continue
         whose = 'A script of the build%s' % (' (%s)' % Path(script).name if script and not re.fullmatch(r'Script-\w+\.sh|sh|bash', Path(script).name) else '')
         if name == 'brew':
             return '%s installs programs with brew, as on a Mac, and cannot do that here. %s' % (whose, ELSEWHERE)
@@ -206,9 +249,9 @@ def no_program(folder, said, log):
 
 
 # ---------------------------------------------------------------- code that does not fit
-ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
-PACKAGE = re.compile(r'/checkouts/([^/]+)/')
+ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
+PACKAGE = re.compile(r'/(?:checkouts|Pods|node_modules)/(?!Headers/|Target Support Files/)((?:@[^/]+/)?[^/]+)/')
 ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer")
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
@@ -281,6 +324,13 @@ def included(folder):
     return '. Before that: ' + text if text else ''
 
 
+def for_metro(answer, expo):
+    """What to do when Frostline's ANSWER is that Metro cannot read the code of a package. EXPO: whether the app is one of Expo's"""
+    found = re.search(r'\bnode_modules/((?:@[^/\s]+/)?[^/\s]+)/\S+: ', str(answer.get('message'))) if answer.get('error') == 'cold-bundle' else None
+    return '' if not found else '\nMetro cannot read the code of the package %s. Most likely its version does not fit the React Native of this project. %s' % (
+        found[1], '`npx expo install --fix` takes the versions that fit' if expo else 'Take one that was made for it')
+
+
 def memory(jobs):
     """JOBS: how many compilers the person wanted at once, 0 when nothing was said"""
     return 'This machine ran out of memory, and Linux ended a part of the build for it. ' + (
@@ -288,7 +338,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, not_made_yet, arm64_left_out, mac_program, no_program, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
+KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
@@ -303,7 +353,13 @@ def of(project, failure):
     needs = NEEDS.search(failure.said)
     if needs and needs[1] == project.options.ios:               # the project may be made for a newer one, so nothing in it is wrong
         return '%s is made for iOS %s or later, so an app that uses it cannot be built with --ios %s' % (needs[2], needs[3], needs[1])
-    return after(project.place, failure.said, failure.log.read_text(errors='replace'))
+    log = failure.log.read_text(errors='replace')
+    text = None
+    if (project.place / 'Podfile').is_file():
+        from pods import refused                                # it imports this file
+        pods = project.work / 'pods.log'
+        text = refused.after(project.place, failure.said, (pods.read_text(errors='replace') if pods.is_file() else '') + log)
+    return text or after(project.place, failure.said, log)
 
 
 def last_words(ask, device):

@@ -49,7 +49,7 @@ NOT_SCANNED = ('canon/go/vendor/', 'canon/darling/series/', 'runtime/indium-meta
                'LICENSE', 'COPYING', 'THIRD-PARTY-NOTICES', 'canon/ci/tests/test_licence.py', 'canon/go/codemode/runpolicy/internal/yaml/')
 # Licence prose without a short name; a file whose header has it must be named in LICENSE section 1 on its own.
 LICENCE_PROSE = re.compile(r'LICENSE file at the root|Permission is hereby granted|either version 2|Apache License')
-THIRD_PARTY_FILES = ('runtime/indium-metal/msl/make-metallib.py',)
+THIRD_PARTY_FILES = ('runtime/indium-metal/msl/make-metallib.py', 'buildkit/swb/pods/CompilerPlugin.swift')
 # Whole Darling files (their header says "This file is part of Darling") outside a patch; LICENSE section 1 names each folder.
 DARLING_COPY_DIRS = ('canon/darling/tests/identity/fixtures/',)
 PATCH_SUFFIXES = ('.patch', '.diff')

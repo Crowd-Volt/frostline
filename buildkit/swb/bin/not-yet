@@ -9,8 +9,8 @@ case "$name" in
   coremlc|coremlcompiler) what="Core ML models (.mlmodel, .mlpackage)";;
   intentbuilderc) what="Siri intents (.intentdefinition)";;
   scntool|copySceneKitAssets) what="SceneKit files (.scn, .scnassets)";;
+  kotlin-framework) what="Kotlin Multiplatform frameworks";;
   TextureAtlas|TextureConverter) what="texture atlases";;
-  xcodebuild) what="scripts that call xcodebuild";;
   *) what="$name";;
 esac
 echo "error: $what cannot be built on Linux with this version of flb" >&2

@@ -1,0 +1,89 @@
+#!/usr/bin/env -S python3 -I -B
+"""xcodebuild for the scripts of a project. It answers two things and stops at everything else.
+
+  xcodebuild -version                               the Xcode that the kit's SDK comes in
+  xcodebuild build -scheme NAME [-sdk iphonesimulator] [-destination 'generic/platform=iOS Simulator'] [-configuration NAME]
+             [-derivedDataPath FOLDER] [NAME=VALUE]...
+      in the folder of a Swift package: its product NAME, as Expo builds its package expo-modules-jsi. A dynamic library becomes a framework in
+      Products/CONFIGURATION-iphonesimulator/PackageFrameworks, with its module beside that folder and its header for Objective-C in
+      Intermediates.noindex/GeneratedModuleMaps-iphonesimulator. The settings go on top of the kit's, SYMROOT and OBJROOT say other places for the two folders."""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(KIT / 'swb'))
+import listen  # noqa: E402
+
+WITH_VALUE = {'-scheme', '-sdk', '-destination', '-configuration', '-derivedDataPath'}
+NO_EFFECT = {'build', '-quiet', '-parallelizeTargets', '-disableAutomaticPackageResolution', '-skipPackagePluginValidation', '-skipMacroValidation'}
+SETTING = re.compile(r'([A-Za-z_]\w*)=(.*)')
+# a project with one target that uses the package's product: that is how swift-build builds a product
+PROJECT = '''// !$*UTF8*$!
+{ archiveVersion = 1; objectVersion = 77; rootObject = P; objects = {
+  P = { isa = PBXProject; buildConfigurationList = L; mainGroup = G; packageReferences = (R); targets = (T); };
+  G = { isa = PBXGroup; children = (S); sourceTree = "<group>"; };
+  S = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = uses.c; sourceTree = "<group>"; };
+  R = { isa = XCLocalSwiftPackageReference; relativePath = %s; };
+  D = { isa = XCSwiftPackageProductDependency; package = R; productName = %s; };
+  F = { isa = PBXBuildFile; fileRef = S; };
+  C = { isa = PBXSourcesBuildPhase; files = (F); };
+  T = { isa = PBXNativeTarget; name = UsesPackage; buildConfigurationList = L; buildPhases = (C); packageProductDependencies = (D); productType = "com.apple.product-type.library.static"; };
+  L = { isa = XCConfigurationList; buildConfigurations = (N); defaultConfigurationName = %s; };
+  N = { isa = XCBuildConfiguration; name = %s; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_NAME = UsesPackage; }; };
+}; }
+'''
+
+
+def stop(text):
+    print('error: xcodebuild: ' + text, file=sys.stderr)
+    sys.exit(65)
+
+
+def version():
+    sdk = json.loads((KIT / 'sdk/default/SDK/SDKSettings.json').read_text())['Version']
+    build = re.search(r'^%s=\S+:(\S+)' % re.escape(sdk), (KIT / 'sdks.txt').read_text() if (KIT / 'sdks.txt').is_file() else '', re.M)
+    print('Xcode %s\nBuild version %s' % (sdk, build[1] if build else 'unknown'))
+
+
+def package(words):
+    package, given, settings, rest = Path.cwd(), {}, [], iter(words)
+    for word in rest:
+        if word in WITH_VALUE:
+            given[word] = next(rest, '')
+        elif SETTING.fullmatch(word):
+            settings.append(word)
+        elif word not in NO_EFFECT:
+            stop('%s cannot be done on Linux with this version of flb' % word)
+    if 'build' not in words or '-scheme' not in given or not (package / 'Package.swift').is_file():
+        stop('only one scheme of a Swift package can be built, in the folder of that package')
+    if given.get('-sdk', 'iphonesimulator') != 'iphonesimulator' or given.get('-destination', 'generic/platform=iOS Simulator') != 'generic/platform=iOS Simulator':
+        stop('%s %s: only the simulator of iOS can be built for' % (given.get('-sdk', ''), given.get('-destination', '')))
+    data, config = Path(given.get('-derivedDataPath') or package / '.build/DerivedData').resolve(), given.get('-configuration', 'Debug')
+    work, project = data / 'flb', data / 'UsesPackage.xcodeproj'
+    project.mkdir(parents=True, exist_ok=True)
+    (data / 'uses.c').write_text('/* made by flb */\n')
+    (project / 'project.pbxproj').write_text(PROJECT % (json.dumps(os.path.relpath(package, data)), json.dumps(given['-scheme']), json.dumps(config), json.dumps(config)))
+    # Swift 6.4 lets a public extension of a C++ type into a library that other versions can use only when it is told that such types can change.
+    if 'BUILD_LIBRARY_FOR_DISTRIBUTION=YES' in settings and re.search(r'interoperabilityMode\(\s*\.Cxx', (package / 'Package.swift').read_text(errors='replace')):
+        settings.append('OTHER_SWIFT_FLAGS=$(inherited) -enable-experimental-feature AssumeResilientCxxTypes')
+    try:
+        listen.run([KIT / 'bin/bkit', 'swb', project, 'UsesPackage', work, config, *settings], data / 'build.log')
+    except listen.Fail as failure:
+        stop(str(failure))
+    names = {SETTING.fullmatch(one)[1] for one in settings}
+    for setting, folder in (('SYMROOT', 'Products'), ('OBJROOT', 'Intermediates.noindex')):
+        place = data / 'Build' / folder
+        if setting not in names and not place.exists():
+            place.parent.mkdir(exist_ok=True)
+            place.symlink_to(work / 'dd/Build' / folder)
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] in (['-version'], ['--version']):
+        version()
+    else:
+        package(sys.argv[1:])

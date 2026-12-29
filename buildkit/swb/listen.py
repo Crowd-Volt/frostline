@@ -38,8 +38,11 @@ ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not re
 LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the event has no reason; it stands in what the step printed
 LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
-JAVA_PLACE = re.compile(r'\s+at [\w.$/<>@-]+\(.*\)$')  # a hundred of these stand below what a Java program says
+TRACE = re.compile(r'''\s+at [\w.$/<>@-]+\(.*\)$|/\S+:\d+:in [`'].*'$''')  # a hundred of these stand below what a program in Java or Ruby says
 WENT_WRONG = re.compile(r'^\* What went wrong:\n(.+(?:\n(?!\* ).+)*)', re.M)  # Gradle's paragraph about a failure; three others follow
+# a file of a pod, an npm package or a Swift package; a phase that React Native's or Expo's template has
+OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.swiftmodule[/:]|warning: Compile .*: argument unused during compilation: "
+                    r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
 OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated)")  # about how we call SwiftPM, not about the project
@@ -56,7 +59,7 @@ def why(said):
     if links:
         return [*(line[:600] for one in links[:5] for line in one.splitlines()), *['... and %d more' % (len(links) - 5)] * (len(links) > 5)]
     gradle = WENT_WRONG.findall(said)
-    lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not JAVA_PLACE.match(line)]
+    lines = gradle[-1].splitlines() if gradle else [line for line in said.splitlines() if line.strip() and not TRACE.match(line)]
     above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Node writes it with a capital
     return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
 
@@ -146,21 +149,23 @@ def ended_for_memory(proc='/proc', groups='/sys/fs/cgroup'):
     return 0
 
 
-def run(command, log, env=None):
-    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; those about what a .dSYM leaves out are only counted. Raises when it fails."""
-    listener, shown, errors, left_out, last, ended = Listener(), {}, 0, 0, [], ended_for_memory()
-    child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True,
-                             errors='replace', start_new_session=True)
+def run(command, log, env=None, cwd=None):
+    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; warnings about other people's code and about a .dSYM are only counted. Raises when it fails."""
+    listener, shown, errors, last, ended = Listener(), {}, 0, [], ended_for_memory()
+    counted = {'about code of pods and packages': [OTHERS, 0], 'about what a .dSYM leaves out': [NOT_IN_DSYM, 0]}
+    child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd,
+                             text=True, errors='replace', start_new_session=True)
     try:
         with open(log, 'w') as kept, child.stdout:
             for line in child.stdout:
                 kept.write(line)
-                last = last if line.startswith('{') or line.strip().isdigit() else [*last[-15:], line.rstrip()]  # not the engine's own records
+                last = last if line.startswith('{') or line.strip().isdigit() or TRACE.match(line.rstrip()) else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)
                 if said and said[1] not in shown:
                     shown[said[1]] = said[0]
-                    if not said[0] and NOT_IN_DSYM.match(said[1]):
-                        left_out += 1
+                    kind = next((one for one in counted.values() if not said[0] and one[0].match(said[1])), None)
+                    if kind:
+                        kind[1] += 1
                         continue
                     errors += said[0]
                     if errors <= 30:
@@ -172,8 +177,9 @@ def run(command, log, env=None):
         except ProcessLookupError:
             pass
         raise
-    if left_out:
-        say('%s about what a .dSYM leaves out: %s' % ('1 warning is' if left_out == 1 else '%d warnings are' % left_out, log))
+    for what, (_, number) in counted.items():
+        if number:
+            say('%s %s: %s' % ('1 warning is' if number == 1 else '%d warnings are' % number, what, log))
     if code:
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)

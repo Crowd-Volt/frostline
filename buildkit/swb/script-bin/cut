@@ -1,0 +1,13 @@
+#!/bin/bash
+# cut as on a Mac, where several lists count together (`cut -d - -f 1 -f 3`). GNU's wants one.
+options=() kind= lists=
+while [[ ${1-} == -?* && $1 != -- ]]; do
+  case $1 in
+    -[bcf]) [[ ${kind:-$1} == "$1" && $# -gt 1 ]] || break; kind=$1 lists+=${lists:+,}$2; shift ;;
+    -[bcf]*) [[ ${kind:-${1:0:2}} == "${1:0:2}" ]] || break; kind=${1:0:2} lists+=${lists:+,}${1:2} ;;
+    -d) options+=("$1" "${2-}"); shift $(($# > 1)) ;;
+    *) options+=("$1") ;;
+  esac
+  shift
+done
+exec /usr/bin/cut "${options[@]}" ${kind:+"$kind" "$lists"} "$@"
