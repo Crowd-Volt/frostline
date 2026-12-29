@@ -152,7 +152,17 @@ def build_env(store: Path, kit: Path) -> dict[str, str]:
         FROSTLINE_OUTPUT="human",
         FROSTLINE_SETUP_LOCK=str(lock_dir(store) / SETUP_LOCK),
         FROSTLINE_VIEW_GC="off",
+        FROSTLINE_LIVE_NAMESPACES="refresh",  # frostline_setup.tell_phones_starts
     )
+
+
+def run_setup(command: list[str], env: dict[str, str]) -> int:
+    """COMMAND's exit code. A Ctrl-C reaches it too, as it is on the same terminal: it says what is kept and what to type next, so this process
+    waits for it and adds nothing."""
+    with subprocess.Popen(command, env=env) as child:
+        while True:
+            with contextlib.suppress(KeyboardInterrupt):
+                return child.wait()
 
 
 def build(args: argparse.Namespace) -> int:
@@ -192,18 +202,45 @@ def build(args: argparse.Namespace) -> int:
     ]
     script = f'set -e; mount --bind "$1" {STATE_TARGET}; umask {BUILD_UMASK:03o}; cd /; "${{@:2}}"'
     rc = 0
-    for cmd in steps:
-        rc = subprocess.run(
-            ["/usr/bin/unshare", "-m", "bash", "-c", script, "_", str(store)] + cmd,
-            env=env,
-        ).returncode
-        if rc:
-            break
+    try:
+        for cmd in steps:
+            rc = run_setup(
+                ["/usr/bin/unshare", "-m", "bash", "-c", script, "_", str(store)] + cmd,
+                env,
+            )
+            if rc:
+                break
+    finally:  # also one that failed or was cut off: it may have replaced machine.json, and without the new one no phone starts any more
+        normalize(store)
+        refresh_live_namespaces()
+    # refused or stopped by hand: the setup has said why and what to type next
+    if rc in (2, 130):
+        return rc
     if rc:
         die(f"setup failed (rc {rc})", rc)
-    normalize(store)
-    refresh_live_namespaces()
     print(json.dumps({"ok": True, "store": str(store)}))
+    return 0
+
+
+def remove_runtime(args: argparse.Namespace) -> int:
+    """`install.sh --runtime VERSION --remove`: `frostline setup --key KEY --remove` as root on the store (as build), and every live namespace gets the
+    machine.json without it (setup hands it on before the files go), then the accounts' views of it go. 3: a phone runs it, and nothing was removed."""
+    require_root()
+    store, kit = store_dir(args.store), kit_dir()
+    script = f'set -e; mount --bind "$1" {STATE_TARGET}; umask {BUILD_UMASK:03o}; cd /; "${{@:2}}"'
+    try:
+        rc = run_setup(
+            ["/usr/bin/unshare", "-m", "bash", "-c", script, "_", str(store)]
+            + ["/usr/bin/python3", "-B", str(kit / "stack/tools/frostline.py"), "setup"]
+            + ["--cache-dir", STATE_TARGET + "/cache", "--key", args.key, "--remove"],
+            build_env(store, kit),
+        )
+    finally:  # as in build: its name may be out of machine.json though the removal was cut off
+        normalize(store)
+        refresh_live_namespaces()
+    if rc:
+        return rc
+    prune_published(store, prefix=args.prefix)
     return 0
 
 
@@ -1609,12 +1646,28 @@ def kit_view_sources(
     return out
 
 
-def usable_view(key: object, sources: Mapping[str, set[str] | None]) -> bool:
+def runtime_is_gone(key: object, store: Path | None = None) -> bool:
+    """Whether the iOS that a view shows was taken off this machine (setup --runtime VERSION --remove): its folder in cache/runtimes is not there.
+    STORE: for root, who sees the shared store at its own place and not where the accounts have it."""
+    root = key.get("runtime_root") if isinstance(key, dict) else None
+    if not isinstance(root, str) or "/cache/runtimes/" not in root:
+        return False
+    if store is not None and root.startswith(STATE_TARGET + "/"):
+        root = f"{store}/{root[len(STATE_TARGET) + 1 :]}"
+    runtimes = root[: root.index("/cache/runtimes/") + len("/cache/runtimes")]
+    return os.path.isdir(runtimes) and not os.path.exists(root)
+
+
+def usable_view(
+    key: object, sources: Mapping[str, set[str] | None], store: Path | None = None
+) -> bool:
     """Whether a launch of an installed kit (`sources`: kit_view_sources) can come to this view key again. Two kits often have the same
     resource_view.py and other additions (MEASURED 12-24, 4.38.48 and the kit after it): by that file alone the views of a kit that is
     gone, 2.1 GB each, stayed for good. A key that does not name its additions counts as usable."""
     source = key.get("view_source") if isinstance(key, dict) else None
     if not isinstance(source, str) or source not in sources:
+        return False
+    if runtime_is_gone(key, store):
         return False
     receipts = sources[source]
     receipt = cast("dict[str, object]", key).get("additions_receipt")
@@ -1687,7 +1740,7 @@ def prune_views(
                     if not sources
                     else "its donor.json is unreadable"
                 )
-            elif usable_view(key, sources) and not (spare or wrong):
+            elif usable_view(key, sources, store) and not (spare or wrong):
                 kept[name] = "an installed kit uses it"
             elif name in pinned and not wrong:
                 kept[name] = "a published shared cache was built against it"
@@ -2231,6 +2284,9 @@ def main(argv: list[str]) -> int:
     b.add_argument("--min-free-gb", type=int, default=0)
     b.add_argument("--xctest-platform")
     b.add_argument("setup_args", nargs="*")
+    w = sub.add_parser("remove")
+    w.add_argument("--key", required=True)
+    w.add_argument("--prefix")
     p = sub.add_parser("publish")
     p.add_argument("--account", required=True)
     p.add_argument("--state")
@@ -2264,6 +2320,7 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     return {
         "build": build,
+        "remove": remove_runtime,
         "publish": publish,
         "attach": attach,
         "detach": detach,

@@ -3,6 +3,9 @@ package service
 import (
 	"encoding/json"
 	"testing"
+
+	"frostline/domain/nextstep"
+	"frostline/domain/status"
 )
 
 // TestEveryFailedBodySaysWhy pins that a failure printing its own body always carries a message: the body's own when it has
@@ -25,6 +28,15 @@ func TestEveryFailedBodySaysWhy(t *testing.T) {
 		f.Body = json.RawMessage(c.body)
 		if got := string(f.Printed("type")); got != c.want {
 			t.Errorf("%s: printed %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAFailureBeginsWithACapitalButForApplesNames(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{"iOS 27.2 is not set up": "x iOS 27.2 is not set up.", "no app": "x No app.", "a": "x A."} {
+		if got := FailureLines(status.Marks{Fail: "x"}, in, "", nextstep.Said{}); len(got) != 1 || got[0] != want {
+			t.Fatalf("%q: %q", in, got)
 		}
 	}
 }

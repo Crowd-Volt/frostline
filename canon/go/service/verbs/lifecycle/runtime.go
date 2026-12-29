@@ -53,9 +53,9 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 		return nil
 	}
 	if !rt.Derived {
-		setUp := []string{"setup", "--key", rt.Version} // a list, as the parser takes only this kit's keys and archtest tries others
+		setUp := []string{"setup", "--runtime", rt.Version} // a list, as the parser takes only this kit's versions and archtest tries others
 		return cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
-			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...)})
+			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...).Hint("it says how much disk that takes, and names the command for root where root keeps the iOS files")})
 	}
 	key := rt.SetupKey
 	a.Runtime = &key

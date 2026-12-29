@@ -64,7 +64,7 @@ class RuntimeToken(unittest.TestCase):
         self.assertEqual(RECIPE['additions'], {'receipt_sha256': 'b' * 64})   # the default's recipe is not changed
 
     def test_refuses_a_runtime_not_set_up_or_data_only(self):
-        with self.assertRaisesRegex(SystemExit, r'not set up on this box.*frostline setup --key ios-99\.0-99Z99-arm64'):
+        with self.assertRaisesRegex(SystemExit, r'not set up on this box.*frostline setup --runtime ios-99\.0-99Z99-arm64'):
             self.bound({'kit_recipe_sha256': 'k'})
         with self.assertRaisesRegex(SystemExit, r'^frostline: the ios-99\.0-99Z99-arm64 runtime is data only'):
             self.bound({'runtimes': {F.FAKE_SETUP_KEY: {}}}, status='partial')

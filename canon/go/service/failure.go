@@ -435,7 +435,7 @@ func FailureLines(m status.Marks, message, why string, next nextstep.Said) []str
 	if text == "" {
 		text = "Something went wrong"
 	}
-	text = strings.ToUpper(text[:1]) + text[1:]
+	text = capital(text)
 	if !strings.HasSuffix(text, ".") && !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "!") && !strings.HasSuffix(text, ")") {
 		text += "."
 	}

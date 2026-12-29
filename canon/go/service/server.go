@@ -1340,12 +1340,20 @@ func (s *Server) concurrent(verb string) bool {
 	return ok && native.Concurrent
 }
 
+// capital is m, not empty, with a capital first letter; iOS, iPhone and iPad begin a sentence as they are.
+func capital(m string) string {
+	if len(m) > 1 && m[1] >= 'A' && m[1] <= 'Z' {
+		return m
+	}
+	return strings.ToUpper(m[:1]) + m[1:]
+}
+
 func sentence(m string) string {
 	m = strings.TrimSpace(m)
 	if m == "" {
 		return "Something went wrong."
 	}
-	m = strings.ToUpper(m[:1]) + m[1:]
+	m = capital(m)
 	if strings.HasSuffix(m, ".") || strings.HasSuffix(m, "?") || strings.HasSuffix(m, "!") || strings.HasSuffix(m, ")") {
 		return m
 	}

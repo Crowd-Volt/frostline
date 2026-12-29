@@ -26,9 +26,10 @@
 #   --import FILE     take the runtime from a `frostline setup --export` file (another box's, or a CI cache's) instead of
 #                     downloading it; every file is checked against the pinned manifest again. The only way to import one on
 #                     an installed box: the runtime lives in the shared store, which only root writes
-#   --runtime VERSION  set up another iOS beside the one that every install has, for example 27.2 (`frostline setup --list` names
+#   --runtime VERSION  set up another iOS beside the one that every install has, for example 27.2, early (`frostline setup --list` names
 #                     them): Apple's runtime into the shared store, and what a start on it needs. Nothing else is done: the kit, the
-#                     core and the phones that are up stay as they are. With --import-from: from files you got from Apple
+#                     core and the phones that are up stay as they are. With --import-from: from files you got from Apple.
+#                     With --remove: that iOS goes from the machine again. Apps, their data and the default iOS stay
 #   --xctest-platform DIR  your Xcode (26.6 or later, copied from a Mac: Xcode.app or its iPhoneSimulator.platform), for
 #                     `frostline test xctest`. To add or change it later: sudo bash /opt/frostline/install/install.sh --yes
 #                     --xctest-platform DIR
@@ -82,7 +83,7 @@ KIT_PIN_SHA256=""
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=""; ACCOUNT=""; KIT=""; RUN_SETUP=1; FORCE=0;
 INSTALL_ARGS=("$@")
 SELF_KIT=$(realpath -- "$(dirname -- "$0")/.." 2>/dev/null || echo /nonexistent)   # the unpacked kit this installer lies in, when it lies in one
-KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; ADD_RUNTIME=""; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
+KIT_ROUTE=download; TEAM=0; BOX_SLOTS=24; VERBOSE=0; ASK=0; IMPORT_FROM=""; ADD_RUNTIME=""; REMOVE=0; IMPORT=""; XCTEST=""; PREWARM=1; SINGLE_USE=0; KEEP_PREV=0; SINGLE_OWNER=""; CODE_MODE=""; TOOLCHAIN_FROM=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -96,7 +97,8 @@ while [ $# -gt 0 ]; do
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
     --import-from) IMPORT_FROM="$2"; shift ;;
-    --runtime) ADD_RUNTIME="${2:?--runtime needs a version, for example 27.2}"; shift ;;
+    --runtime) ADD_RUNTIME=${2:-}; [ -n "$ADD_RUNTIME" ] || { printf 'install.sh: --runtime needs a version, for example 27.2. Nothing was changed.\n  Next:  frostline setup --list\n' >&2; exit 2; }; shift ;;
+    --remove) REMOVE=1 ;;
     --import) IMPORT="$2"; shift ;;
     --xctest-platform) XCTEST="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
@@ -112,7 +114,7 @@ while [ $# -gt 0 ]; do
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
     -h|--help) sed -n '2,/^set -euo pipefail$/{/^set /!s/^# \{0,1\}//p;}' "$0"; exit 0 ;;
-    *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
+    *) printf 'install.sh: unknown option %s (see --help)\n  Next:  bash %q --help\n' "$1" "$0" >&2; exit 2 ;;
   esac
   shift
 done
@@ -122,11 +124,14 @@ if [ -n "$ADD_RUNTIME" ]; then   # it does one thing, so nothing that asks for a
     if [ "$value" = 1 ]; then value=0; continue; fi
     case "$word" in
       --runtime|--import-from|--user|--prefix) value=1 ;;
-      --yes|-y|--force|--no-prewarm) ;;
-      *) echo "install.sh: --runtime sets up another iOS and does nothing else, so $word cannot stand beside it (--import-from, --force, --no-prewarm, --user, --prefix and --yes can). Nothing was changed." >&2; exit 2 ;;
+      --yes|-y|--force|--no-prewarm|--remove) ;;
+      *) echo "install.sh: --runtime sets up another iOS and does nothing else, so $word cannot stand beside it (--remove, --import-from, --force, --no-prewarm, --user, --prefix and --yes can). Nothing was changed." >&2; exit 2 ;;
     esac
   done
   MODE=runtime
+  if [ "$REMOVE" = 1 ] && [ -n "$IMPORT_FROM" ]; then echo "install.sh: --remove takes that iOS off this machine and --import-from sets it up: leave one of them out. Nothing was changed." >&2; exit 2; fi
+elif [ "$REMOVE" = 1 ]; then echo "install.sh: --remove needs the iOS that is to go: --runtime 27.2 --remove. Frostline itself: --uninstall. Nothing was changed.
+  Next:  frostline setup --status" >&2; exit 2
 fi
 if [ -z "$MODE" ]; then
   if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
@@ -638,6 +643,45 @@ if [ "$MODE" = first-setup ]; then   # frostline update, after the installer it 
   first_setup_again
   exit 0
 fi
+# --runtime VERSION --remove. Its phones first: one that rests after a `down`, ready for the next `up`, is Frostline's own and is ended; one that somebody uses
+# refuses, with the command that ends it. Phones on another iOS are not touched. RUNTIME_DOCS_PY prints the sessions of the account's records that name
+# the iOS; device_rows says which of them are up. The setup looks once more itself, at the files that processes have open.
+RUNTIME_DOCS_PY='import json, os, sqlite3, sys
+path = os.path.join(sys.argv[1], "control-socket/tap-state.sqlite")
+if not os.path.exists(path):
+    sys.exit(0)
+db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+if not db.execute("SELECT 1 FROM sqlite_master WHERE name = ?", ("session_docs",)).fetchone():
+    sys.exit(0)
+for (doc,) in db.execute("SELECT doc FROM session_docs"):
+    try:
+        s = json.loads(doc)
+    except ValueError:
+        continue
+    if isinstance(s, dict) and isinstance(s.get("id"), str) and "runtime." + sys.argv[2] in str(s.get("variant") or "").split("+"):
+        print(s["id"])'
+remove_runtime() {
+  local key accounts acct uid st member rows on kind d s up=''
+  key=$(python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import frostline_setup; print(frostline_setup.runtime_named(sys.argv[2]))' "$(dirname -- "$store_tool")" "$ADD_RUNTIME") || return 2
+  WRAP=/usr/local/bin/frostline; RUN_ACCOUNT=$ACCOUNT; RUN_UID=$ACCOUNT_UID; RUN_STATE=$STATE
+  accounts=$(guard_accounts) || { echo "install.sh: the accounts that have Frostline here could not be read, so their phones could not be looked at. Nothing was removed." >&2; return 1; }
+  while IFS=$'\t' read -r acct uid st <&4; do
+    member=member; [ "$acct" != "$RUN_ACCOUNT" ] || member=''
+    on=$(as_user "$acct" timeout 30 python3 -I -c "$RUNTIME_DOCS_PY" "$st" "$key" 2>/dev/null | head -c 65536) || on=''
+    [ -n "$on" ] || continue
+    rows=$(device_rows "$acct" "$uid" "$st" $member)
+    while read -r kind d s; do
+      grep -qxF -- "$s" <<< "$on" || continue
+      if [ "$kind" = free ]; then
+        as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device "$d" down --session "$s" --only-unclaimed > /dev/null || true
+      elif [ "$kind" = up ]; then up+="  as $acct:  frostline --device $d down"$'\n'; fi
+    done <<< "$rows"
+  done 4<<< "$accounts"
+  if [ -n "$up" ]; then
+    printf 'install.sh: iOS %s is in use, and nothing was removed. End its phones first, then run this again:\n%s' "$ADD_RUNTIME" "$up" >&2; return 3
+  fi
+  python3 -B "$store_tool" remove --key "$key" --prefix "$PREFIX"
+}
 # --runtime VERSION (frostline_setup.beside_command names it): `frostline setup --key VERSION` as root, in the shared store, and the derive that
 # makes its launch inputs, both by the ACTIVE kit's own tools. Then every account that has a view of the store sees the new machine.json
 # in its running namespace. No step of an install runs: no kit is unpacked, no core is held or started again, no phone is asked down.
@@ -652,9 +696,10 @@ if [ "$MODE" = runtime ]; then
     holder=$(install_lock_holder)
     printf 'install.sh: a Frostline install or update is running%s: run this again when it has ended\n' "${holder:+ ($holder)}" >&2; exit 1
   fi
+  if [ "$REMOVE" = 1 ]; then remove_runtime; exit; fi
   python3 -B "$store_tool" build --min-free-gb 10 -- --key "$ADD_RUNTIME" ${IMPORT_FROM:+--import-from "$IMPORT_FROM"} $([ "$FORCE" = 1 ] && echo --force) \
-    | awk -v later="$PREWARM" '/^[{].*[}]$/ { next } later == 1 && /^✓ iOS .* is (set up|ready)/ { skip = 1; next } skip && /^( |$)/ { next }
-      { skip = 0; print; fflush() }' || exit 1   # what to run next is said once, by the account's own setup below
+    | awk -v later="$PREWARM" '{ bare = $0; gsub(/\033\[[0-9;]*m/, "", bare) } bare ~ /^[{].*[}]$/ { next }
+      later == 1 && bare ~ /^✓ iOS .* is (set up|ready)/ { skip = 1; next } skip && bare ~ /^( |$)/ { next } { skip = 0; print; fflush() }' || exit 1   # what to run next is said once, by the account's own setup below
   left=0
   for view in "$store".d/*; do   # one folder an account, by its uid (UID.own beside it: what it published)
     uid=${view##*/}; case "$uid" in (*[!0-9]*) continue ;; esac

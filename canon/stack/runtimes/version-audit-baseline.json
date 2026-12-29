@@ -175,8 +175,8 @@
     "digest": "3109cec9a437bca3476e073f4ee225c82ac5cef5f04953e5add11264fffd56ac"
    },
    "version": {
-    "count": 6,
-    "digest": "666260104e970f3c782bda394a6ea641c865225d72070234297270a2852bfcec"
+    "count": 9,
+    "digest": "91a6dd9df7003828e51d8db612e59d04aaba5f22ec4d2c5f5100564767456053"
    }
   },
   "canon/stack/tools/frostline_stats.py": {

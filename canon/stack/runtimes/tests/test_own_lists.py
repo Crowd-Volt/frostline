@@ -168,7 +168,7 @@ class Derived(unittest.TestCase):
         with mock.patch.object(launch, 'FL_HOME', self.kit.home), mock.patch.dict(sys.modules, {'frostline_runtimes': runtimes}):
             bound, _ = launch.runtime_bound(recipe, machine, D.FAKE)
             del machine['runtimes'][D.FAKE]['derived']['font']   # no file of the kit says that this runtime has a font: the made list does
-            with self.assertRaisesRegex(SystemExit, 'lacks its font files on this box: run `frostline setup --key ' + D.FAKE):
+            with self.assertRaisesRegex(SystemExit, 'lacks its font files on this box: run `frostline setup --runtime ' + D.FAKE):
                 launch.runtime_bound(recipe, machine, D.FAKE)
         self.assertEqual({k: v for k, v in bound.items() if k != 'runtime_base'},
                          {'additions_glass': {'receipt_sha256': derived['additions-glass']['receipt_sha256']}, 'view_trees': ['font']})   # none of 26.5's
