@@ -40,10 +40,12 @@ from pathlib import Path
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import listen  # noqa: E402
+import store  # noqa: E402
 
 FRONTS, SWIFT = HERE / 'bin', KIT / 'swift/usr/bin'
 # what a login session or a terminal sets and no build needs: swift-build plans everything anew when one variable of its environment changed
 SESSION = re.compile(r'(SSH_|XDG_SESSION|TMUX|TERM|WINDOWID|COLORTERM|STY$|SHLVL$|OLDPWD$|PWD$|_$|DBUS_SESSION|INVOCATION_ID$|JOURNAL_STREAM$|LINES$|COLUMNS$|DISPLAY$|WAYLAND_|LS_COLORS$|LESS|MOTD_SHOWN$|SYSTEMD_EXEC_PID$|MEMORY_PRESSURE_|XDG_VTNR$|'
+                     r'FLB?_STORE$|'                                     # store.py: whether there is a store changes no command
                      # the session of a coding agent
                      r'CLAUDE_PID$|CLAUDE_CODE_(SESSION_ID|CHILD_\w+|TASK_LIST_ID|MESSAGING_\w+)$|T3CODE_THREAD_ID$)')
 
@@ -156,12 +158,13 @@ class Build:
             code, said = self.engine(settings, targets, 'settings')
             return code
         before = made.get('before', 0) if self.scheme and not self.scheme.one_after_the_other() else 0
-        if before:
-            # Xcode builds these beside the app, and a script of the app can take what they made (plug-ins that it copies). They come before it in the list, so they are built first.
-            code = self.build(settings, targets[:before])
-            if code:
-                return code
-        return self.build(settings, targets)
+        with store.during(self.work, {'build': self.work, 'data': self.derived, 'project': self.project.parent}, KIT / 'swift/usr', say):
+            if before:
+                # Xcode builds these beside the app, and a script of the app can take what they made (plug-ins that it copies). They come before it in the list, so they are built first.
+                code = self.build(settings, targets[:before])
+                if code:
+                    return code
+            return self.build(settings, targets)
 
     def build(self, settings, targets):
         code, said = self.engine(settings, targets)
@@ -271,11 +274,14 @@ class Build:
             **{'FL_BEFORE_15_%d' % major: '-Wno-error=#warnings' for major in range(2, 15)}}
         before_15 = '$(FL_BEFORE_15_$(IPHONEOS_DEPLOYMENT_TARGET:base:base))'       # twice: 13.4.1 has two dots
         other_case = '-idirafter "%s"' % (self.work / 'case-names')                 # case_names.py
+        # The store of compiled files is for C++, and for C that imports no modules. Tests look for files beside __FILE__, which the store writes in another way.
+        page = '"%s%s"' % (store.PAGE, self.work / 'store/page')
+        plain.update(FL_STORE_C_=page, FL_STORE_C_NO=page, FL_STORE_IN_xctest='"%s"' % store.PAGE)
         simulator = {
             'ARCHS': 'arm64', 'ONLY_ACTIVE_ARCH': 'YES', 'CODE_SIGN_IDENTITY': '-', 'ALTERNATE_LINKER': 'lld', 'MODULE_VERIFIER_KIND': 'builtin',
             'CC': KIT / 'c-family/bin/clang', 'CPLUSPLUS': KIT / 'c-family/bin/clang++',
-            'OTHER_CFLAGS': '$(inherited) -resource-dir %s %s %s' % (resources, other_case, before_15),
-            'OTHER_CPLUSPLUSFLAGS': '$(inherited) %s' % before_15,
+            'OTHER_CFLAGS': '$(inherited) -resource-dir %s %s $(FL_STORE_C_$(CLANG_ENABLE_MODULES)) $(FL_STORE_IN_$(WRAPPER_EXTENSION)) %s' % (resources, other_case, before_15),
+            'OTHER_CPLUSPLUSFLAGS': '$(inherited) %s $(FL_STORE_IN_$(WRAPPER_EXTENSION)) %s' % (page, before_15),
             # -fno-define-target-os-macros: Swift sees TARGET_OS_SIMULATOR and its like only when the SDK's header defines them, not when clang has them built in.
             'OTHER_SWIFT_FLAGS': '$(inherited) -resource-dir %s -Isystem %s -Xcc -idirafter -Xcc %s -Xcc -idirafter -Xcc "%s" -Xcc -fno-define-target-os-macros -runtime-compatibility-version none '
                                  '-Xfrontend -enable-cross-import-overlays %s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins),

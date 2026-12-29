@@ -1,13 +1,29 @@
-"""What the npm packages of a React Native or Expo project bring for a Mac, and have for Linux too."""
+"""What the npm packages of a React Native or Expo project bring for a Mac, and have for Linux too, and what they write anew in every install."""
+import contextlib
 import json
 import os
 import platform
 import re
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 PLUGIN = re.compile(r'(-load-plugin-executable(?: -Xfrontend)? )"([^"#]+)#(\w+)"')
 SCAN = Path(__file__).with_name('expo-scan.js')
+
+
+@contextlib.contextmanager
+def same_times(folder):
+    """Around `pod install`: React Native writes hundreds of source files into FOLDER in every one. Those with the content that they had keep their times, or the next build would
+    compile them, and all that includes their headers, for nothing."""
+    keep = Path(__file__).resolve().parents[1] / 'bin/keep-times'
+    with tempfile.NamedTemporaryFile() as record:
+        subprocess.run([keep, 'save', record.name, folder], check=True)
+        try:
+            yield
+        finally:
+            subprocess.run([keep, 'restore', record.name], check=True)
 
 
 def runs_here(path):

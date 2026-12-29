@@ -5,7 +5,7 @@
   flb build PATH      build the app; the last line is the path of the .app
   flb run PATH        build it and show it on a phone; run it again after each edit
   flb xcodebuild ...  do what a line of xcodebuild says that a project has already
-  flb fetch PATH      only fetch the packages and pods; flb clean PATH: delete what was built for PATH
+  flb fetch PATH      only fetch the packages and pods; flb store: the compiled C++ that is kept; flb clean PATH: delete what was built for PATH
 
 PATH is an Xcode project or workspace, a folder with one of them or with a Podfile, a React Native or Expo project, a Swift package that makes one
 program, or a folder of .swift files.
@@ -209,7 +209,8 @@ class Project:
         if not installed.is_file() or not lock.is_file() or lock.read_bytes() != installed.read_bytes() or not mark.is_file() \
                 or mark.read_text() != state() and not (npm and npm.plain(mark.read_text(), state())):
             say('pod install in %s' % folder)
-            self.pod_install(folder)
+            with ours('pods.npm').same_times(folder / 'build/generated/ios'):
+                self.pod_install(folder)
             for one in ours('pods.npm').macro_plugins(folder / 'Pods', self.macro_plugin):
                 say('warning: this macro plugin is for a Mac, and its package has none for Linux; what is compiled with it fails: %s' % one)
             if npm:
@@ -368,7 +369,7 @@ class Project:
         return info
 
     def environment(self, info=None):
-        env = dict(os.environ, BKIT_JOBS=str(self.jobs))
+        env = dict(self.base, BKIT_JOBS=str(self.jobs), FL_STORE=str(cache() / 'compiled'))
         if self.options.jobs:                                   # the engine's own name for it; it takes all processors by itself
             env.update(SchedulerLaneWidth=str(self.options.jobs))
         if self.options.ios:
@@ -529,6 +530,9 @@ def show_with_metro(app, name, device, port, root=Path()):
         frostline(device, 'rn', 'down')
     add(app, name, device)
     answer = frostline(device, 'rn', 'up', name, '--port', port)
+    if 'already up' in str(answer.get('message')):
+        frostline(device, 'down')                               # some seconds after `rn down` Frostline makes a phone ready for the next app, and `rn up` refuses beside one
+        answer = frostline(device, 'rn', 'up', name, '--port', port)
     if not answer.get('ok'):
         raise Fail('`frostline rn up` failed: %s%s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else '',
                                                           ours('advice').for_metro(answer, 'expo' in native_packages(root))))

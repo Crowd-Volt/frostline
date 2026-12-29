@@ -1,5 +1,6 @@
 """swb/build.py: what it gives to swift-build, and what it does when that stops. The engine, the compiler and the project reader are stand-ins."""
 import contextlib
+import io
 import json
 import os
 import stat
@@ -67,6 +68,13 @@ class Building(support.Case):
             self.assertIn('-idirafter "%s"' % (self.dir / 'work/case-names') if flags is c else '-Xcc -idirafter -Xcc "%s"' % (self.dir / 'work/case-names'), flags)
         for flags in c, cxx:                                    # C++ reads the first only as long as no project sets the second
             self.assertTrue(flags.startswith('$(inherited) ') and flags.endswith('$(FL_BEFORE_15_$(IPHONEOS_DEPLOYMENT_TARGET:base:base))'), flags)
+        page = '"-fdepscan-prefix-map=/^page=%s"' % (self.dir / 'work/store/page')       # the store of compiled files: C++ always, C when it imports no modules, and never tests
+        self.assertIn(page, cxx)
+        self.assertIn('$(FL_STORE_C_$(CLANG_ENABLE_MODULES))', c)
+        self.assertEqual([given.get('FL_STORE_C_' + one) for one in ('', 'NO', 'YES')], [page, page, None])
+        for flags in c, cxx:
+            self.assertRegex(flags, r'(page"|MODULES\)\)) \$\(FL_STORE_IN_\$\(WRAPPER_EXTENSION\)\)')
+        self.assertEqual(given['FL_STORE_IN_xctest'], '"-fdepscan-prefix-map=/^page="')
         self.assertEqual([given.get('FL_BEFORE_15_%d' % major) for major in (12, 14, 15)], ['-Wno-error=#warnings'] * 2 + [None])
         self.assertEqual((given['SWIFT_ENABLE_EXPLICIT_MODULES'], given['DISABLE_TASK_SANDBOXING']), ('NO', 'YES'))
         self.assertTrue(all(value.startswith('$(inherited)') for name, value in given.items() if name.startswith('OTHER_')), 'the project loses its own flags')
@@ -189,12 +197,24 @@ else:
             self.assertEqual((made.exists(), mine.exists()), (stays, True))
 
     def test_what_a_session_sets_does_not_reach_the_engine(self):
-        with unittest.mock.patch.dict(os.environ, {'SSH_CONNECTION': 'a', 'CLAUDE_CODE_SESSION_ID': 'b', 'INVOCATION_ID': 'c', 'MY_TOKEN': 'd'}):
+        with unittest.mock.patch.dict(os.environ, {'SSH_CONNECTION': 'a', 'CLAUDE_CODE_SESSION_ID': 'b', 'INVOCATION_ID': 'c', 'MY_TOKEN': 'd', 'FLB_STORE': '0', 'FL_STORE': '/x'}):
             self.assertEqual(self.one().run(), 0)
         seen = json.loads((self.dir / 'environment').read_text())
-        self.assertEqual([seen.get(name) for name in ('SSH_CONNECTION', 'CLAUDE_CODE_SESSION_ID', 'INVOCATION_ID', 'MY_TOKEN', 'SPM_CUDA')], [None, None, None, 'd', '0'])
+        self.assertEqual([seen.get(name) for name in ('SSH_CONNECTION', 'CLAUDE_CODE_SESSION_ID', 'INVOCATION_ID', 'FLB_STORE', 'FL_STORE', 'MY_TOKEN', 'SPM_CUDA')], [None, None, None, None, None, 'd', '0'])
         plans = self.dir / 'work/dd/Build/Intermediates.noindex/XCBuildData'
         self.assertEqual(stat.S_IMODE(plans.stat().st_mode), 0o700, 'the plans hold MY_TOKEN')
+
+    def test_the_store_of_compiled_files_is_ready_before_the_engine_and_brought_to_its_size_after_it(self):
+        page = self.dir / 'work/store/page'
+        self.stand_in(self.engine, 'print("PAGE", open(%r).read().splitlines()[4:6]); open(%r, "w").write("hit")' % (str(page), str(page.with_name('tally'))))
+        with unittest.mock.patch.object(self.build.store.Store, 'ready', return_value=None), unittest.mock.patch.object(self.build.store.Store, 'fit_in', return_value='too large') as fit_in, \
+                unittest.mock.patch.dict(os.environ, {'FL_STORE': str(self.dir / 'kept')}), contextlib.redirect_stdout(io.StringIO()) as out, open(self.dir / 'said', 'w') as err, contextlib.redirect_stderr(err):
+            self.assertEqual(self.one().run(), 0)
+        self.assertIn("PAGE ['/^build=%s', '/^project=%s']" % (self.dir / 'work', self.dir), out.getvalue())
+        said = (self.dir / 'said').read_text()
+        self.assertIn('build: 1 of 1 files of C++', said)
+        self.assertIn('build: warning: too large', said)
+        fit_in.assert_called_once_with()
 
     def test_an_engine_that_crashed_is_started_once_more_with_a_new_plan(self):
         plan = 'work/dd/Build/Intermediates.noindex/XCBuildData/plan'
@@ -206,8 +226,10 @@ else:
             self.assertEqual(len(self.said(self.engine)), 2)
             self.assertFalse((self.dir / plan).exists())
             os.unlink(str(self.engine) + '.said')
-        self.stand_in(self.engine, 'print(\'{"kind":"error"}\'); sys.exit(1)')
-        self.assertEqual(self.one().run(), 1)
+        self.stand_in(self.engine, 'print(\'{"kind":"error"}\\nerror: build failed\', end=""); sys.exit(1)')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(self.one().run(), 1)
+        self.assertTrue(out.getvalue().endswith('failed\n'), 'what comes next would be a part of this line')
         self.assertEqual(len(self.said(self.engine)), 1, 'an error in the code is no crash')
 
     def test_a_compiler_that_was_ended_from_outside(self):

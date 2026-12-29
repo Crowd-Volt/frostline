@@ -1,4 +1,4 @@
-#!/usr/bin/env -S python3 -I -B
+#!/usr/bin/env -S python3 -I -S -B
 """Swift's open clang, told what Apple's clang takes for granted. Called as fl-clang, fl-clang++, or as clang and clang++ of the kit's c-family folder.
 
   - C++ and Objective-C++ read headers as text. Xcode passes -fmodules -fno-cxx-modules and module maps there; the open clang imports modules all the
@@ -7,19 +7,27 @@
   - The toolchain's own include folder is searched last (<swift/bridging> lies there), as in Xcode's.
   - In Objective-C the documentation warnings are off: the open clang ends with a segmentation fault when an @implementation holds declarations that come
     from two files. The object file is the same.
-Everything else reaches clang as it was given."""
+Everything else reaches clang as it was given.
+
+A compile that reads its headers as text goes through the store of compiled files (swb/store.py says what that is) when a setting names its page with KEEP.
+It runs for every file of every pod, so it imports little."""
 import os
-import shlex
 import sys
-from pathlib import Path
 
 NAME = 'clang++' if sys.argv[0].endswith('++') else 'clang'
-REAL = str(Path(__file__).resolve().parents[2] / 'swift/usr/bin' / NAME)
-ONE_VALUE = {'-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-MF', '-MT', '-MQ', '-target', '--target', '-isysroot', '--sysroot', '-resource-dir',
+SWIFT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))), 'swift/usr')
+REAL = os.path.join(SWIFT, 'bin', NAME)
+ONE_VALUE = {'-x', '-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', '-imacros', '-MF', '-MT', '-MQ', '-target', '--target', '-isysroot', '--sysroot', '-resource-dir',
+             '-ivfsoverlay', '-iframework', '-cxx-isystem', '-F', '-D', '-U', '-Xpreprocessor', '-Xassembler',
              '-arch', '-working-directory', '-main-file-name', '-dependency-file', '-Xclang', '-Xlinker', '-framework', '--serialize-diagnostics', '-serialize-diagnostic-file'}
 LANGUAGES = {'.c': 'c', '.i': 'c', '.m': 'objective-c', '.mi': 'objective-c', '.mm': 'objective-c++', '.M': 'objective-c++', '.mii': 'objective-c++',
              **dict.fromkeys(('.cpp', '.cc', '.cxx', '.c++', '.cp', '.C', '.CPP', '.ii'), 'c++')}
 MODULES = ('-fmodules', '-fcxx-modules', '-fno-cxx-modules', '-fmodules-validate-once-per-build-session', '-fmodules-validate-system-headers')
+# How a setting names the page of the store: clang takes this word from anybody and does nothing with it, so scripts and scanners may read the setting too.
+PAGE = '-fdepscan-prefix-map=/^page='
+# What makes a compile unfit for the store: it reads or writes files that the store does not know of, or somebody looks for the sources by the paths in it.
+NOT_KEPT = ('-fmodule', '-fcxx-modules', '-include-pch', '-fplugin', '-fpass-plugin', '-load', '-mllvm', '-save-temps', '--save-temps', '-ftime-trace', '-gsplit-dwarf', '-index-store-path', '-fprofile', '-fcs-profile', '-fauto-profile',
+            '-fcoverage', '-ftest-coverage', '--coverage', '-foptimization-record', '-fsave-optimization-record', '-frandomize-layout-seed-file', '-emit-', '-fsyntax-only', '-fdepscan')
 MODULE_OPTIONS = ('-fmodule-map-file=', '-fmodule-name=', '-fmodules-cache-path=', '-fmodules-prune-', '-fbuild-session-file=', '-fmodules-ignore-macro=')
 
 
@@ -27,7 +35,13 @@ def expanded(words):
     """WORDS with every @file replaced by the words in it"""
     for word in words:
         if word.startswith('@') and os.path.isfile(word[1:]):
-            yield from expanded(shlex.split(Path(word[1:]).read_text()))
+            with open(word[1:]) as file:
+                text = file.read()
+            if any(sign in text for sign in '\\"\'#'):
+                import shlex
+                yield from expanded(shlex.split(text))
+            else:
+                yield from expanded(text.split())
         else:
             yield word
 
@@ -63,10 +77,131 @@ def told(words):
     if any(one.startswith('objective-c') for one in found) and any(word == '-Weverything' or word.startswith(('-Wdocumentation', '-Werror=documentation')) for word in words):
         more += ['-Wno-documentation', '-Wno-documentation-unknown-command']
     if apple:
-        more += ['-idirafter', str(Path(REAL).parents[1] / 'include')]
+        more += ['-idirafter', os.path.join(SWIFT, 'include')]
     at = words.index('--') if '--' in words else len(words)
     return [*words[:at], *more, *words[at:]]
 
 
+def fit(words):
+    """Whether WORDS compile one file in a way that the store can keep"""
+    files, seen, rest = 0, set(), iter(words)
+    for word in rest:
+        if word.startswith(NOT_KEPT) or word in ('-E', '-S', '-M', '-MM', '--', '-'):
+            return False
+        seen.add(word)
+        if word in ONE_VALUE and word != '-Xclang':
+            next(rest, None)
+        elif not word.startswith('-'):
+            files += 1
+    return files == 1 and {'-c', '-o', '-MMD', '-MF', '-target'} <= seen and languages(words) <= {'c', 'c++', 'objective-c', 'objective-c++'}
+
+
+def not_in_the_key(text):
+    """Whether the outcome of compiling TEXT hangs on something that the key of a compile does not hold: a file that the assembler reads, or that the source asks for with
+    __has_embed, or the time of the source"""
+    return b'.incbin' in text or b'__has_embed' in text or b'__TIMESTAMP__' in text or b'.include' in text and any(one.lstrip().startswith((b'"', b'\\"')) for one in text.split(b'.include')[1:])
+
+
+def look_through(place, known_place, began, outside):
+    """Read the list of all files that a compile read, at PLACE: 'fit' or 'unfit' for the store, or 'again' when one of them was saved after BEGAN. What lies OUTSIDE of the
+    project, in the SDK or the toolchain, is not looked at and taken out of the list, as clang does it with -MMD. KNOWN_PLACE: the files that an earlier compile looked at."""
+    with open(place, encoding='utf-8', errors='surrogateescape') as file:
+        name, _, rest = file.read().partition(':')
+    listed = [one for one in rest.replace('\\\n', ' ').replace('\\ ', '\0').split() if not one.startswith(outside) or one.endswith('/SDKSettings.json')]
+    try:
+        with open(known_place, encoding='utf-8', errors='surrogateescape') as file:
+            known = set(file.read().split('\n'))
+    except OSError:
+        known = set()
+    fresh = []
+    for one in listed:
+        path = one.replace('\0', ' ').replace('\\#', '#').replace('$$', '$')
+        about = os.stat(path)
+        if about.st_ctime_ns > began:                               # no program can set this time back
+            return 'again'
+        line = '%d %d %s' % (about.st_ctime_ns, about.st_size, path)
+        if line not in known:
+            with open(path, 'rb') as file:
+                if not_in_the_key(file.read()):
+                    return 'unfit'
+            fresh.append(line)
+    if fresh:
+        with open(known_place, 'ab') as file:
+            file.write(('\n'.join(fresh) + '\n').encode('utf-8', 'surrogateescape'))
+    with open(place, 'w', encoding='utf-8', errors='surrogateescape') as file:
+        file.write(' \\\n  '.join([name + ':', *listed]).replace('\0', '\\ ') + '\n')
+    return 'fit'
+
+
+def run(command):
+    """(exit status, what it said) of a compile"""
+    said = os.memfd_create('said')
+    child = os.posix_spawn(REAL, command, os.environ, file_actions=[(os.POSIX_SPAWN_DUP2, said, 2)])
+    code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    text = os.pread(said, os.fstat(said).st_size, 0)
+    os.close(said)
+    return code, text
+
+
+def through_the_store(words, page):
+    """Compile with WORDS for the real clang through the store that PAGE describes. True: all is said and made. False: that did not work out, for whatever reason. Then clang has
+    to run without the store, and only what it says and makes then counts."""
+    with open(page) as file:
+        store, silence, known, tally, *maps = file.read().splitlines()
+    if not store or not fit(words):
+        return False
+    after = dict(zip(words, words[1:]))
+    outside = tuple(one.rstrip('/') + '/' for one in (after.get('-isysroot'), after.get('-resource-dir'), SWIFT) if one)
+    command = [REAL, '-fdepscan=inline', '-fdepscan-prefix-map-sdk=/^sdk', '-fdepscan-prefix-map-toolchain=/^toolchain', '-Xclang', '-fcas-path', '-Xclang', store, '-Xclang', '-fcache-compile-job']
+    for one in maps:
+        name, _, folder = one.partition('=')
+        command += ['-fdepscan-prefix-map', folder, name]
+    command += ['-MD' if word == '-MMD' else word for word in words]
+    # With -R clang says whether the store had it, and also writes that into the file with its messages, which the engine shows as warnings. So that file is made apart.
+    asks, messages = [*command, '-Rcompile-job-cache'], after.get('--serialize-diagnostics')
+    if messages:
+        at = asks.index('--serialize-diagnostics')
+        del asks[at:at + 2]
+    import time
+    for _ in range(3):
+        began = time.time_ns() - 20_000_000                             # the clock that gives files their time is some milliseconds behind
+        code, text = run(asks)
+        how = [one for one in ('hit', 'miss', 'skipped') if b'remark: compile job cache %s for' % one.encode() in text]
+        text = b''.join(line for line in text.splitlines(True) if not line.startswith(b'remark: compile job cache '))
+        if code == 0 and messages:
+            if not text:
+                with open(silence, 'rb') as file, open(messages, 'wb') as copy:
+                    copy.write(file.read())
+            else:
+                code, text = run(command)                               # from the store now
+        found = look_through(after['-MF'], known, began, outside) if code == 0 and how in (['hit'], ['miss']) else 'unfit'
+        if found != 'again':
+            break
+    with open(tally, 'ab') as file:
+        file.write(b'%s\n' % (how[0] if found == 'fit' else 'without').encode())
+    if found != 'fit':
+        return False
+    os.write(2, text)
+    return True
+
+
+def main(words):
+    if words[:1] == ['-cc1']:                                           # a job that clang itself has planned
+        os.execv(REAL, [REAL, *words])
+    import _signal
+    _signal.signal(_signal.SIGINT, _signal.SIG_DFL)                     # a build that is stopped ends this without a word, as it ends clang
+    page, words = None, list(expanded(words))
+    for one in [one for one in words if one.startswith(PAGE)]:
+        page = one[len(PAGE):]
+        words.remove(one)
+    words = told(words)
+    try:
+        if page and through_the_store(words, page):
+            return 0
+    except (OSError, ValueError):                                       # the store may cost time, and never a build
+        pass
+    os.execv(REAL, [REAL, *words])
+
+
 if __name__ == '__main__':
-    os.execv(REAL, [REAL, *told(list(expanded(sys.argv[1:])))])
+    sys.exit(main(sys.argv[1:]))

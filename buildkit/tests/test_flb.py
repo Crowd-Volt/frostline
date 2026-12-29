@@ -240,6 +240,7 @@ class Building(Command):
         (self.dir / 'App/Resources').mkdir()
         (self.dir / 'App/Resources/b.txt').symlink_to('../Shared/b.txt')
         one = flb.Project(self.dir / 'App', Namespace(config='Debug', target=None, jobs=1, ios=None))
+        self.assertEqual(one.environment()['FL_STORE'], str(flb.cache() / 'compiled'))
         one.work = self.dir / 'work'
         one.work.mkdir()
         app = one.bundle(self.file('program', 'x'), 'App', {})
