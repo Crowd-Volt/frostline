@@ -27,11 +27,18 @@ func (e *evidence) setRelaunched(sess *Obj) {
 	if e.relaunches == 0 {
 		return
 	}
-	keep(&e.exits, func(x *exitEvent) bool { p := e.procByPID[x.pid]; return p == nil || !p.byRelaunch })
-	keep(&e.stageExits, func(x *exitEvent) bool { // DisplayHost's image ends with its app, by the app's own status
+	// both stages of DisplayHost end with their app, by the app's own status, and each writes a line of its own that does not name the app
+	passedOn := func(x *exitEvent) bool {
 		p := e.launchedBefore(x.file, x.line)
-		return p == nil || !p.byRelaunch || x.status.exitCode == nil || *x.status.exitCode != 128+9
+		return p != nil && p.byRelaunch && p.endLine < x.line && x.status.exitCode != nil && *x.status.exitCode == 128+9
+	}
+	keep(&e.exits, func(x *exitEvent) bool {
+		if p := e.procByPID[x.pid]; p != nil {
+			return !p.byRelaunch
+		}
+		return x.hasPID || !passedOn(x)
 	})
+	keep(&e.stageExits, func(x *exitEvent) bool { return !passedOn(x) })
 }
 
 // relaunchEnded are the processes that the session's relaunches ended: each one's row says from which it started, and those of the rows
