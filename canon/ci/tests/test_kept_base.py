@@ -111,6 +111,7 @@ class Name(Case):
         self.assertIn('DARLING_NETPATH', core)
         for switch in core:
             other(switch, self.name(**{switch: '0'}))
+            other(switch + ', another value', self.name(**{switch: '1'}))
         other('time zone', self.name(TZ='Asia/Tokyo'))
         app = self.apps['base']
 
@@ -125,7 +126,7 @@ class Name(Case):
         changed("app's link", lambda: ((app / 'link').unlink(), (app / 'link').symlink_to('B')), lambda: ((app / 'link').unlink(), (app / 'link').symlink_to('A')))
         text = self.flow.read_text()
         changed('flow', lambda: self.flow.write_text(text + '- back\n'), lambda: self.flow.write_text(text))
-        self.assertEqual(len(seen), 18 + len(core))
+        self.assertEqual(len(seen), 18 + 2 * len(core))
 
     def test_a_script_of_the_preview_changed_alone_is_another_name(self) -> None:
         root = self.root / 'checkout'
