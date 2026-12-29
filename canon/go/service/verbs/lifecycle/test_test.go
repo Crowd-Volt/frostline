@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/principal"
 	"frostline/ports"
@@ -1219,5 +1220,88 @@ func TestAHeadlessRunWithNoDeviceAnswersWhatTheRunnerSaid(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(s.tree)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("staged with no device: %v", err)
+	}
+}
+
+// Test bundles run on each iOS that this box has set up with the user's XCTest files. Every other one is refused in one sentence before
+// anything is staged, and the default one, named by any of its names, is a run like every other.
+func TestTheIOSThatTestBundlesRunOn(t *testing.T) {
+	t.Parallel()
+	const other = "--variant=runtime.ios-99.0-99Z99-arm64"
+	for name, c := range map[string]struct{ args, kind, message, ran string }{
+		"another":                {args: `"runtime":"99.0"`, ran: other},
+		"another by its build":   {args: `"runtime":"99Z99","variant":"scale.1"`, ran: "--variant=scale.1+runtime.ios-99.0-99Z99-arm64"},
+		"by the variant":         {args: `"variant":"runtime.ios-99.0-99Z99-arm64+scale.1"`, ran: "--variant=scale.1+runtime.ios-99.0-99Z99-arm64"},
+		"without XCTest":         {`"runtime":"97.0"`, "unsupported", "iOS 97.0 (97Z97) has no XCTest files of your Xcode yet, so it runs no tests.", ""},
+		"not set up":             {`"runtime":"98.0"`, "unsupported", "iOS 98.0 (98Z98) is not set up on this box for this kit.", ""},
+		"data only":              {`"runtime":"27.2"`, "unsupported", "iOS 27.2 (24B8117) is data only in this kit: it runs no tests.", ""},
+		"none of the kit's":      {`"runtime":"28.0"`, "usage", `This kit has no iOS runtime "28.0".`, ""},
+		"a type that folds":      {`"device_type":"folds"`, "unsupported", "The folds device type does not start yet", ""},
+		"the default one":        {args: `"runtime":"26.5"`},
+		"the default by key":     {args: `"runtime":" 23F77 "`},
+		"no word":                {args: `"variant":"scale.1"`, ran: "--variant=scale.1"},
+		"the default, a variant": {args: `"runtime":"26.5","variant":"scale.1"`, ran: "--variant=scale.1"},
+	} {
+		s := newTestStage(t)
+		s.handle.Types = func() ([]lifecycle.DeviceType, error) {
+			return []lifecycle.DeviceType{{ID: "folds", Posture: json.RawMessage(`"open"`)}}, nil
+		}
+		s.handle.Runtimes = func() ([]lifecycle.Runtime, error) {
+			rts, err := kitRuntimes()
+			for i := range rts {
+				rts[i].Tests = rts[i].Derived
+			}
+			bare := rts[1] // set up, without XCTest's files
+			bare.Tests, bare.Version, bare.Build = false, "97.0", "97Z97"
+			return append(rts, bare), err
+		}
+		var ran []string
+		s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+			ran = in.Argv
+			summaryOf(t, in, passing())
+			return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`), "same_paths": json.RawMessage(`[]`)}, nil
+		}
+		req, out, _ := s.request(t, `{"target":"/home/a/Products/Demo.xctestrun",`+c.args+`}`, newArtifacts())
+		if _, err := s.handle.Handle(t.Context(), req); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		obj := answerOf(t, out)
+		if c.kind == "" {
+			said := ""
+			for _, word := range ran {
+				if strings.HasPrefix(word, "--variant") || strings.HasPrefix(word, "--runtime") {
+					said += word
+				}
+			}
+			if ran == nil || said != c.ran {
+				t.Errorf("%s: %v ran %q", name, obj, ran)
+			}
+			continue
+		}
+		message, _ := obj["message"].(string)
+		if ran != nil || obj["error"] != c.kind || !strings.Contains(message, c.message) {
+			t.Errorf("%s: %v, ran %q", name, obj, ran)
+		}
+	}
+}
+
+// The way out of an iOS without XCTest's files is one that works: they come from the default iOS when that has them, else from the user's Xcode.
+func TestAnIOSWithoutXCTestNamesTheWayThatGivesIt(t *testing.T) {
+	t.Parallel()
+	for given, want := range map[bool]string{true: `"next":"frostline setup --runtime 99.0"`, false: "--xctest-platform, as root: every iOS on this machine"} {
+		s := newTestStage(t)
+		s.handle.Runtimes = func() ([]lifecycle.Runtime, error) {
+			rts, err := kitRuntimes()
+			rts[0].Tests = given
+			return rts, err
+		}
+		req, out, _ := s.request(t, `{"target":"/home/a/Products/Demo.xctestrun","runtime":"99.0"}`, newArtifacts())
+		if _, err := s.handle.Handle(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		said, err := json.Marshal(answerOf(t, out))
+		if err != nil || !strings.Contains(string(said), want) {
+			t.Errorf("the default iOS has them: %v: %s", given, said)
+		}
 	}
 }

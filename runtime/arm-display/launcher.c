@@ -1294,10 +1294,13 @@ static int spawn_daemons(char **argv) {
  {
   const char *list=getenv("LINUX_DISPLAY_DAEMONS");
   /* lab 2 C104: launchd's SecureSocketWithKey exports each declared socket's path in the named variable to the jobs it starts
-   * (display.c launchd_socket_fd binds it on the job's first launch_activate_socket). */
+   * (display.c launchd_socket_fd binds it on the job's first launch_activate_socket).
+   * The folder's name is short: the kernel binds the path on the host, below the device's prefix, in 107 bytes, and the longest name of
+   * testmanagerd's sockets has 44. With 20 bytes here that one was refused (ENAMETOOLONG): iOS 26.5's testmanagerd never
+   * asks for it, iOS 27.2's does and ends at once, so no UI test began there (MEASURED). */
   { const char *sl=getenv("LINUX_DISPLAY_JOB_SOCKETS"); char sdir[256]="";
     if(sl&&*sl){ static const char *bases[]={"/private/tmp","/tmp","/Users/runner/tmp"}; mkdir("/private",0755); mkdir("/private/tmp",01777);
-      for(unsigned b=0;b<sizeof(bases)/sizeof(bases[0])&&!sdir[0];b++){ char d[256]; snprintf(d,sizeof(d),"%s/com.apple.launchd.fl",bases[b]);
+      for(unsigned b=0;b<sizeof(bases)/sizeof(bases[0])&&!sdir[0];b++){ char d[256]; snprintf(d,sizeof(d),"%s/launchd",bases[b]);
         if(!mkdir(d,0700)||errno==EEXIST)snprintf(sdir,sizeof(sdir),"%s",d);
         else fprintf(stderr,"linux-display launchd-socket-dir-failed dir=%s errno=%d\n",d,errno); }
       if(sdir[0])setenv("LINUX_DISPLAY_JOB_SOCKET_DIR",sdir,1); }

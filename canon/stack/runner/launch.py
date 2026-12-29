@@ -2190,6 +2190,8 @@ def runtime_bound(recipe, m, key):
         listed = layout(name)
         if k in recipe and listed:
             recipe[k] = dict(recipe[k], receipt_sha256=listed['receipt_sha256'])
+        elif k in recipe and (derived.get(name) or {}).get('xctest'):
+            pass   # XCTest's files, given on this box: setup made the list and its receipt (prepare_installed takes both from there)
         else:
             recipe.pop(k, None)
     return recipe, m['runtimes'][key]

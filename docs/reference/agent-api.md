@@ -646,7 +646,7 @@ Test runners.
 ### `d.test.xctest`
 
 ```ts
-d.test.xctest(options: { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: "on" | "off"; nonBlinkingCursor?: "on" | "off"; autocorrect?: "on" | "off"; prediction?: "on" | "off"; language?: string; locale?: string; deviceType?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }): FrostlineTest
+d.test.xctest(options: { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: "on" | "off"; nonBlinkingCursor?: "on" | "off"; autocorrect?: "on" | "off"; prediction?: "on" | "off"; language?: string; locale?: string; deviceType?: string; runtime?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }): FrostlineTest
 ```
 
 Run an XCTest plan staged in the caller area.

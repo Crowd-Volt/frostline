@@ -38,7 +38,7 @@ TARGET = {
 
 
 class XctLaunchSeam(unittest.TestCase):
-    def launch_args(self, root: Path, mode: str) -> Namespace:
+    def launch_args(self, root: Path, mode: str, variant: str = "") -> Namespace:
         """the arguments lifecycle's `_test-step run` hands up_effects.execute for a run config of MODE"""
         xr = root / "fixture.xctestrun"
         xr.touch()
@@ -62,6 +62,7 @@ class XctLaunchSeam(unittest.TestCase):
             "--no-same-path",
             "--max-iterations",
             "1",
+            *(["--variant", variant] if variant else []),
         ]
         cfg = {"blueprint": "Probe", "mode": mode, "app_receipt_sha256": "fixture"}
         if mode == "hosted":  # as frostline_test.prepare gives a UI test's target
@@ -177,6 +178,31 @@ class XctLaunchSeam(unittest.TestCase):
                     )
                 else:
                     refused.assert_not_called()
+
+    def test_the_launcher_hears_which_ios_the_tests_run_on(self) -> None:
+        """the core names another iOS by the token runtime.KEY; the launcher binds it only when `up` says the same key in its environment,
+        and refused a test run otherwise: \"up asked for ''\""""
+        second = "ios-27.2-24B8117-arm64"
+        key = second
+        with (
+            tempfile.TemporaryDirectory() as td,
+            contextlib.ExitStack() as stack,
+        ):
+            root = Path(td)
+            made = {"additions-xct": {"path": "${STATE}/xct"}}
+            stack.enter_context(mock.patch.object(F, "R", root))
+            (root / "machine.json").write_text(
+                json.dumps({"runtimes": {key: {"derived": made}}})
+            )
+            args = self.launch_args(root, "hosted", f"uisdark+runtime.{key}")
+            self.up(stack, root, args)
+            started = F.subprocess.Popen
+            assert isinstance(started, mock.Mock)
+            env = started.call_args.kwargs["env"]
+            self.assertEqual(env["FROSTLINE_RUNTIME_ASKED"], key)
+            self.assertEqual(
+                args.variant.split("+").count(f"runtime.{key}"), 1, args.variant
+            )
 
 
 if __name__ == "__main__":

@@ -17,6 +17,8 @@ type Runtime struct {
 	// Derived says this state holds this kit's launch inputs for it: the default's at machine.json's top level, any other's at
 	// machine.json runtimes[setup key], derived for this kit's recipe.
 	Derived bool
+	// Tests says the launch inputs hold the user's XCTest files too (derived.additions-xct): `test xctest` runs on this iOS.
+	Tests bool
 }
 
 var runtimeKeyVersion = regexp.MustCompile(`^ios-([0-9]+(?:\.[0-9]+)+)-`)

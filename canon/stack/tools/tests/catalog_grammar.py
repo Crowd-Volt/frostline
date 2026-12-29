@@ -343,6 +343,7 @@ REACHES = {
         "target_name": "none",
         "variant": "none",
         "xctestrun": "none",
+        "runtime": "none",
     },
     "test xctest --headless": {
         "junit": "none",

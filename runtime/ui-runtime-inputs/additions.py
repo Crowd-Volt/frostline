@@ -134,7 +134,8 @@ def verify(directory, digest):
             expected[parent] = 'dir'
             parent = os.path.dirname(parent)
         resources.append({'relative': relative, 'source': path, 'size': item['size'],
-                          'sha256': item['sha256'], 'origin': item['origin'], 'mode': mode})
+                          'sha256': item['sha256'], 'origin': item['origin'], 'mode': mode,
+                          **({'replaces': item['replaces']} if 'replaces' in item else {})})
     assert _tree(directory) == expected, 'additive tree inventory changed'
     return {'directory': str(directory), 'receipt_sha256': digest, 'file': str(source),
             'sha256': pins['sha256'], 'bytes': pins['size'], 'install_relative': RELATIVE,

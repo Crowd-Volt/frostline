@@ -1894,7 +1894,9 @@ def derive_with_progress(a, ui, key: str = DEFAULT_KEY):
                 last = json.loads(line)
             except ValueError:
                 continue
-            if last.get('tree'):
+            if last.get('damaged'):
+                ui.say(f"{ui.mark('warn')} {last['damaged']}")
+            elif last.get('tree'):
                 n += 1
                 stg.progress(n, trees, last['tree'])
                 stg.note('derived %s (%s files)' % (last['tree'], last.get('files', '-')))
@@ -3108,13 +3110,22 @@ def state_dir():
 
 
 def derive_stale(key: str = DEFAULT_KEY):
-    """machine.json (or its runtimes[key], an opt-in runtime) missing, or derived for another kit (a kit update): derive again."""
+    """machine.json (or its runtimes[key], an opt-in runtime) missing, or derived for another kit (a kit update): derive again. An opt-in
+    runtime also when the default one was given an Xcode since: its XCTest files are those (frostline_derive.py)."""
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         return False
     try:
         m = json.loads((state_dir() / 'machine.json').read_text())
+        tree = (m.get('derived') or {}).get('additions-xct') or {}
+        given = tree.get('receipt_sha256')
         m = m if key == DEFAULT_KEY else (m.get('runtimes') or {}).get(key) or {}
+        had = m.get('xctest_from', given)
+        if had != given:
+            import frostline_derive
+            # None: that derive found the files damaged and said so. Until somebody gives an Xcode again the next one would find the same
+            if had is not None or frostline_derive.xctest_given(tree):
+                return True
         kf = json.loads((Path(home) / 'stack/KIT-FILES.json').read_text())
         return m.get('kit_recipe_sha256') != kf.get('content_sha256')
     except (OSError, ValueError):

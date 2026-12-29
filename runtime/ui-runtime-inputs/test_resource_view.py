@@ -263,6 +263,21 @@ class ResourceViewTests(unittest.TestCase):
         self.assertEqual(snapshot(self.base), base_before)
         self.assertEqual(snapshot(self.glyph), input_before)
 
+    def test_an_addition_covers_only_the_file_that_its_row_names(self):
+        relative = 'System/Library/PrivateFrameworks/Other.framework/Other'
+        source = self.work / 'xcode-file'
+        write(source, b'SYNTHETIC FILE OF XCODE')
+        item = {'relative': relative, 'source': str(source), 'size': source.stat().st_size, 'sha256': digest(source.read_bytes()),
+                'origin': 'synthetic', 'mode': 0o444}
+        view = lambda **more: resource_view.install(self.font, self.font_digest, self.prefix(), self.base,
+                                                    runtime_additions={'receipt_sha256': digest(b'receipt'), 'resources': [dict(item, **more)]})
+        base = digest((self.base / relative).read_bytes())
+        copy = view(replaces=base)['addition_copies'][0]
+        self.assertEqual(Path(copy['destination']).read_bytes(), source.read_bytes())
+        for wrong in ({}, {'replaces': digest(b'another file')}):
+            with self.assertRaisesRegex(AssertionError, 'differs from base file'):
+                view(**wrong)
+
     def test_exact_existing_dangling_base_alias_is_preserved(self):
         alias = self.base / resource_view.GLYPH_ALIAS
         alias.symlink_to(resource_view.GLYPH_ALIAS_TARGET)

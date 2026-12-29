@@ -276,22 +276,31 @@ def xctest_version(root):
         return None, None, ()
 
 
-def derived_xct_layout(layout, plat_root, version, build):
+def derived_xct_layout(layout, plat_root, version, build, own: Path | None = None):
     """lab 3 v58: the additions-xct layout for an Xcode this kit does not pin: (layout, {sha: path}, receipt text). The receipt is the
-    kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it)."""
-    kit_receipt = kit_json(f'{SPEC}/additions-xct/files/receipt.json')
-    # C144: use the same CoreUI color repositories as an ordinary application launch.
-    # XCTest hosts and their target jobs share this runtime resource view.
-    car_receipt = kit_json(f'{SPEC}/additions-car/files/receipt.json')
-    car_layout = kit_json(f'{SPEC}/additions-car/layout.json')
-    rows = [r for r in car_receipt['resources'] if not r['relative'].startswith('Developer/')]
-    entries = [dict(e) for e in car_layout['entries'] if (e.get('p') or e['path']) != 'receipt.json'
-               and not (e.get('p') or e['path']).startswith('resources/Developer')]
-    # build_tree resolves src=kit against additions-xct; car bytes are already
-    # receipt-verified by the preceding additions-car derivation in this loop.
-    for e in entries:
-        if (e.get('k') or e.get('type')) in ('f', 'file'):
-            e['src'] = 'xcode'
+    kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it).
+    OWN: the RuntimeRoot of a runtime with its own lists; LAYOUT is then its additions, made here, whose files name their sources
+    themselves. Such a runtime is laid under a launch whole, with the two test frameworks it brings for its own test daemon
+    (XCTestSupport, XCTAutomationSupport, of an older Xcode): Xcode's stand in for them, as on the default runtime, and a row says
+    which file it "replaces", so that no other one can be covered."""
+    if own:
+        kit_receipt = json.loads(next(e for e in layout['entries'] if e['p'] == 'receipt.json')['text'])
+        rows = list(kit_receipt['resources'])
+        entries = [dict(e) for e in layout['entries'] if e['p'] != 'receipt.json']
+    else:
+        kit_receipt = kit_json(f'{SPEC}/additions-xct/files/receipt.json')
+        # C144: use the same CoreUI color repositories as an ordinary application launch.
+        # XCTest hosts and their target jobs share this runtime resource view.
+        car_receipt = kit_json(f'{SPEC}/additions-car/files/receipt.json')
+        car_layout = kit_json(f'{SPEC}/additions-car/layout.json')
+        rows = [r for r in car_receipt['resources'] if not r['relative'].startswith('Developer/')]
+        entries = [dict(e) for e in car_layout['entries'] if (e.get('p') or e['path']) != 'receipt.json'
+                   and not (e.get('p') or e['path']).startswith('resources/Developer')]
+        # build_tree resolves src=kit against additions-xct; car bytes are already
+        # receipt-verified by the preceding additions-car derivation in this loop.
+        for e in entries:
+            if (e.get('k') or e.get('type')) in ('f', 'file'):
+                e['src'] = 'xcode'
     files, srcs = [], {}
     for e in entries:
         if e.get('src') == 'xcode':
@@ -311,6 +320,9 @@ def derived_xct_layout(layout, plat_root, version, build):
                          '(frostline setup --derive --xctest-platform)' % (version, build, rel)}
         if execu:
             row['mode'] = 0o555
+        theirs = own / 'Developer' / rel if own else None
+        if theirs and theirs.is_file() and (was := sha(theirs)) != digest:
+            row['replaces'] = was
         rows.append(row)
         files.append(rel)
     need = ('Library/Frameworks/XCTest.framework/XCTest', 'Library/PrivateFrameworks/XCTestCore.framework/XCTestCore',
@@ -334,10 +346,12 @@ def derived_xct_layout(layout, plat_root, version, build):
     return dict(layout, entries=entries, receipt_sha256=rd), srcs, rp
 
 
-def derive_xct(layout: dict, dest: Path, platform: Path | str, version: str, build: str, layer_root: Path, have: dict | None = None) -> dict:
+def derive_xct(layout: dict, dest: Path, platform: Path | str, version: str | None, build: str | None, layer_root: Path, have: dict | None = None,
+               own: bool = False) -> dict:
     """the tree DEST for test runs: this kit's own files and the XCTest files under PLATFORM, from Xcode VERSION (BUILD), put in place whole.
-    -> its row for machine.json; HAVE, the row of the tree that is there, when that is the same already"""
-    dlayout, srcs, rp = derived_xct_layout(layout, platform, version, build)
+    -> its row for machine.json; HAVE, the row of the tree that is there, when that is the same already. OWN: LAYOUT is of a runtime with
+    its own lists"""
+    dlayout, srcs, rp = derived_xct_layout(layout, platform, version, build, layer_root if own else None)
     try:
         if have and dlayout['receipt_sha256'] == have.get('receipt_sha256') == sha(dest / 'receipt.json'):
             return have
@@ -352,6 +366,19 @@ def derive_xct(layout: dict, dest: Path, platform: Path | str, version: str, bui
                        'files': sum(1 for e in dlayout['entries'] if (e.get('p') or '').startswith('resources/Developer/'))}}
 
 
+def xct_files_whole(tree: Path) -> bool:
+    """whether TREE has XCTest files and each has the sum that the tree's receipt names"""
+    files = [r for r in json.loads((tree / 'receipt.json').read_text())['resources'] if r['relative'].startswith('Developer/')]
+    return bool(files) and all(sha(tree / 'resources' / r['relative']) == r['sha256'] for r in files)
+
+
+def xctest_given(row: dict) -> bool:
+    """whether the XCTest files that machine.json names for the default runtime (ROW: its derived additions-xct) are there, each as its receipt says"""
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        return sha(Path(row['path']) / 'receipt.json') == row['receipt_sha256'] and xct_files_whole(Path(row['path']))
+    return False
+
+
 def renewed_xct(layout: dict, dest: Path, was: dict, layer_root: Path) -> dict | None:
     """an update has no Xcode at hand: the XCTest files stay as the tree DEST has them (WAS: its row in machine.json), each with the sum its
     receipt names, and this kit's own files take the place of the older kit's. The whole tree used to stay, so a UI test went on with the
@@ -359,8 +386,7 @@ def renewed_xct(layout: dict, dest: Path, was: dict, layer_root: Path) -> dict |
     row, whole = None, False
     with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
         row = was if sha(dest / 'receipt.json') == was.get('receipt_sha256') else None
-        files = [r for r in json.loads((dest / 'receipt.json').read_text())['resources'] if r['relative'].startswith('Developer/')]
-        whole = bool(files) and all(sha(dest / 'resources' / r['relative']) == r['sha256'] for r in files)
+        whole = xct_files_whole(dest)
     if whole:   # also behind an update that ended between the tree and its row
         try:
             return derive_xct(layout, dest, dest / 'resources/Developer', was['xctest'].get('version'), was['xctest'].get('build'), layer_root, row)
@@ -559,7 +585,20 @@ def main():
         raise SystemExit('derive: derive the default runtime first (frostline setup --derive)')
     prior, pinned = (old_machine.get('runtimes') or {}).get(RUNTIME, {}) if other else old_machine, {} if other else XCT_PINNED
     if a.xctest_platform and own:
-        raise SystemExit(f"derive: this kit runs no XCTest on {desc['label']} yet: derive it without --xctest-platform")
+        raise SystemExit(f"derive: {desc['label']} takes the XCTest files that the default runtime has: give --xctest-platform to the default "
+                         'one (without --key), then derive this one again without it')
+    beside = {}
+    if own:   # XCTest is Xcode's, the same files on every iOS: those the default runtime was given, checked against its receipt
+        given = (old_machine.get('derived') or {}).get('additions-xct') or {}
+        whole = xctest_given(given)
+        beside = {'xctest_from': given['receipt_sha256'] if whole else None}   # frostline_setup.derive_stale: another Xcode given since
+        if whole:
+            xcode, xct_form = {'_root': Path(given['path']) / 'resources/Developer'}, 'derived'
+            version, build = (given.get('xctest') or {}).get('version'), (given.get('xctest') or {}).get('build')
+        elif given:
+            say(stage='derive', tree='additions-xct', skipped='the XCTest files of the default runtime are damaged',
+                damaged=f"{desc['label']} goes on without UI tests and unit tests: the XCTest files that iOS {recipe['runtime_base'].get('runtime_version')} was given are damaged. "
+                        'Give your Xcode again: sudo bash /opt/frostline/install/install.sh --yes --xctest-platform DIR')
     if a.xctest_platform:
         xlayout = kit_json(f'{SPEC}/additions-xct/layout.json')
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
@@ -580,9 +619,10 @@ def main():
     derived = {}
     t0 = time.monotonic()
     for name in ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct'):
-        if name not in own if own else other and not (HOME / SPEC / name / 'layout.json').is_file():
+        own_xct = bool(own) and name == 'additions-xct' and xct_form is not None
+        if name not in own and not own_xct if own else other and not (HOME / SPEC / name / 'layout.json').is_file():
             continue   # an opt-in runtime's spec names the trees it has
-        layout = own.get(name) or kit_json(f'{SPEC}/{name}/layout.json')
+        layout = own[_runtimes().OWN_LIST_TREE] if own_xct else own.get(name) or kit_json(f'{SPEC}/{name}/layout.json')
         dest = out / name
         if name == 'additions-xct' and xct_form is None:   # lab 3 v58: the person gave their Xcode to an earlier derive
             od = (prior.get('derived') or {}).get(name) or {}   # FU-5: this runtime's own earlier tree
@@ -590,7 +630,8 @@ def main():
                 derived[name] = row
                 continue
         if name == 'additions-xct' and xct_form == 'derived':
-            derived[name] = derive_xct(layout, dest, xcode['_root'], version, build, root)
+            had = (prior.get('derived') or {}).get(name) if own_xct and not a.force and (dest / 'receipt.json').is_file() else None
+            derived[name] = derive_xct(layout, dest, xcode['_root'], version, build, root, had, own=own_xct)
             continue
         if not a.force and dest.is_dir() and (dest / 'receipt.json').is_file() and sha(dest / 'receipt.json') == layout['receipt_sha256']:
             derived[name] = dict(path=str(dest), receipt_sha256=layout['receipt_sha256'], **pinned.get(name, {}))
@@ -630,7 +671,7 @@ def main():
          'generation': {'runtime_version': desc['runtime']['version'] if other else recipe['runtime_base'].get('runtime_version'),
                         'runtime_build': desc['runtime']['build'] if other else recipe['runtime_base'].get('runtime_build'),
                         'inventory_sha256': inv, 'kit_version': recipe['version']},
-         'derived': derived, 'dns_upstream': str(arch), 'seconds': round(time.monotonic() - t0, 1)}
+         'derived': derived, 'dns_upstream': str(arch), 'seconds': round(time.monotonic() - t0, 1), **beside}
     # the top level stays the default's; an opt-in runtime's inputs are runtimes[key], kept while they are this kit's
     kept = {k: v for k, v in (old_machine.get('runtimes') or {}).items() if v.get('kit_recipe_sha256') == m['kit_recipe_sha256']}
     m = dict(old_machine, runtimes=dict(kept, **{RUNTIME: m})) if other else dict(m, runtimes=kept) if kept else m
