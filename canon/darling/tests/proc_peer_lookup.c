@@ -3,7 +3,8 @@
  * and one Landlock domain per guest: the open fails). Exits 0 when every check holds.
  * The probe forks its peers first, then confines itself with a Landlock ruleset (raw Linux calls, no privilege) that handles
  * READ_FILE and allows it beneath every top-level folder but /proc, every non-numeric /proc entry and its own /proc/<pid>.
- * Every other /proc/<pid> file then fails to open (EACCES), the peer's included. Before D351 the peer's lookups answer ESRCH. */
+ * Every other /proc/<pid> file then fails to open, the peer's included: EACCES, or ENOENT where the machine's own /proc is mounted
+ * with hidepid=invisible (a team machine). Before D351 the peer's lookups answer ESRCH. */
 #include <errno.h>
 #include <signal.h>
 #include <stdint.h>
@@ -65,6 +66,7 @@ static long linux_call(long nr, long a0, long a1, long a2, long a3, long a4)
 #define L_O_CLOEXEC 02000000
 #define L_O_PATH 010000000
 #define L_PR_SET_NO_NEW_PRIVS 38
+#define L_ENOENT 2
 #define L_EACCES 13
 #define LANDLOCK_READ_FILE (1ULL << 2)
 #define LANDLOCK_RULE_PATH_BENEATH 1
@@ -205,7 +207,7 @@ int main(void)
     /* the device's condition: the peer's /proc cannot be opened, this process's own can */
     long peer_open = open_stat(peer), own_open = open_stat(self);
     printf("ROW confined peer_stat_open=%ld own_stat_open=%s\n", peer_open, own_open >= 0 ? "ok" : "refused");
-    CHECK(peer_open == -L_EACCES && own_open >= 0);
+    CHECK((peer_open == -L_EACCES || peer_open == -L_ENOENT) && own_open >= 0);
 
     struct timeval now;
     struct answer a;
