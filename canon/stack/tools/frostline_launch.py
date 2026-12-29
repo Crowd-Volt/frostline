@@ -315,10 +315,10 @@ def run_through_service(
         os.set_blocking(wake_w, False)
         # REV-2646 #3: a call inside a waiting `supervise` (queued_writer) must leave that process's signals and descriptors as
         # they were, or a stop while it waits in line goes into a pipe no one reads
-        handlers = {
-            sig: signal.signal(sig, lambda n, _f: os.write(wake_w, bytes([n])))
-            for sig in FORWARD
-        }
+        # The number goes into the pipe as the signal comes, not when Python runs its handler: one that came just before the select
+        # would not end it, and would lie there until something else did
+        before = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        handlers = {sig: signal.signal(sig, lambda _n, _f: None) for sig in FORWARD}
         if mask is not None:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         try:
@@ -327,7 +327,8 @@ def run_through_service(
                 ready, _, _ = select.select(watched, [], [])
                 if wake_r in ready:
                     for n in os.read(wake_r, 64):
-                        proto.send_frame(sock, {"signal": n})
+                        if n in FORWARD:
+                            proto.send_frame(sock, {"signal": n})
                 if notify and notify.sock in ready:
                     notify.forward()
                 if sock in ready:
@@ -341,6 +342,7 @@ def run_through_service(
         finally:
             for sig, old in handlers.items():
                 signal.signal(sig, old)
+            signal.set_wakeup_fd(before)
             os.close(wake_r)
             os.close(wake_w)
             if notify:

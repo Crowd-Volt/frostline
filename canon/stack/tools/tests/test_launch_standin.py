@@ -36,6 +36,17 @@ proto.SOCKET = sys.argv[2]
 import frostline_launch
 sys.exit(frostline_launch.main(sys.argv[3:]))
 """
+# the same, where a stop signal always comes to Python too late to end its wait: another thread takes it
+LATE = """
+import select, signal, threading
+threading.Thread(target=threading.Event().wait, daemon=True).start()
+wait = select.select
+def late(*watched):
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    print("waits", flush=True)
+    return wait(*watched)
+select.select = late
+"""
 OPS = {
     "supervise": ["supervise", "--", "host"],
     "tree": ["tree", "--env", "A=b", "--", "/worker.py"],
@@ -86,13 +97,15 @@ class StandIns(unittest.TestCase):
         self.listener.bind(str(self.dir / "nsd.sock"))
         self.listener.listen(4)
 
-    def ask(self, op: str) -> tuple[subprocess.Popen[bytes], socket.socket]:
+    def ask(
+        self, op: str, start: str = START
+    ) -> tuple[subprocess.Popen[bytes], socket.socket]:
         """a stand-in of its own process that has sent its request, and the service's end of the connection"""
         p = subprocess.Popen(
             [
                 sys.executable,
                 "-c",
-                START,
+                start,
                 str(self.tools),
                 str(self.dir / "nsd.sock"),
                 *OPS[op],
@@ -256,6 +269,19 @@ class InPython(StandIns):
             self.assertEqual(proto.recv_frame(conn)[0], {"signal": int(signal.SIGTERM)})
             proto.send_frame(conn, {"exit": 3})
             self.assertEqual(self.end(p), (3, ""))
+
+    def test_a_signal_just_before_the_wait_is_not_lost(self) -> None:
+        for op in OPS:
+            p, conn = self.ask(op, LATE + START)
+            with p.stdout or contextlib.nullcontext() as out, self.subTest(op=op):
+                proto.send_frame(conn, {"ok": True, "pid": 1})
+                self.assertEqual(out.readline() if out else b"", b"waits\n")
+                time.sleep(0.2)  # from its word into the wait
+                conn.settimeout(5)
+                p.send_signal(signal.SIGTERM)
+                self.assertEqual(
+                    proto.recv_frame(conn)[0], {"signal": int(signal.SIGTERM)}
+                )
 
 
 @unittest.skipIf(shutil.which("go") is None, "no Go here")
