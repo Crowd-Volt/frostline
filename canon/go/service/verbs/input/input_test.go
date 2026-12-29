@@ -248,6 +248,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	if b.field != nil {
 		verbs.Virtual()
+		b.field.now = verbs.Now
 		verbs.WithTyping(inputverbs.Typing{Controlled: []string{"RCT"},
 			Open: func(context.Context, model.DeviceID) (ports.Typist, error) { return b.field, nil }})
 	}

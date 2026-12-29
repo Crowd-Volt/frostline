@@ -397,7 +397,9 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 		fieldSecure = true
 	}
 	if t.call.check && held.Status == "ok" {
-		t.poll(ctx, verifyPause) // the app's own answer to the change: a field that cuts or formats what it is given
+		// the app's own answer to the change: a field that cuts, formats or empties what it is given. The whole time, and not until the
+		// display presents: the text itself brings a picture, before the app has answered
+		t.pause(ctx, verifyPause)
 	}
 	if err := t.verified(ctx, body); err != nil {
 		return nil, err

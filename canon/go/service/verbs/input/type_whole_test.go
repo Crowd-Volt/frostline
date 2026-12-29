@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/domain/observe"
 )
@@ -148,6 +149,14 @@ func TestAnInsertTheFieldDidNotTakeWholeIsNotCalledTyped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The text brings a picture before the app has answered it: the answer waits for the app all the same.
+func TestAnInsertIsJudgedAfterTheAppHadItsTime(t *testing.T) {
+	f := field("")
+	f.lag = 100 * time.Millisecond
+	f.later = func(f *testField) { f.text, f.start, f.end = nil, 0, 0 }
+	has(t, typeBox(t, f).run("one", "type", "é1", "--via", "text"), `"check":"unverified: the field took the whole text, and the app has emptied it since"`)
 }
 
 // Words that stood behind the caret do not make up for typed ones that are gone.

@@ -53,6 +53,10 @@ type testField struct { //nolint:govet // read order
 	// takes is what the field takes of an insert (its delegate, its keyboard's kind), and later what the app does after it.
 	takes func(text []rune) []rune
 	later func(f *testField)
+	// lag is how long after the insert the app does it (at once when 0); the display presents all the while, as a caret makes it.
+	lag time.Duration
+	due time.Time
+	now func() time.Time
 	// noAnswer: that query (0 is the first) gets no answer in time, as from a busy app.
 	noAnswer func(query int) bool
 	// other, when set, is what a query reads: the focus has gone on to another field since the tree.
@@ -343,6 +347,10 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 		if f.touched {
 			f.queries++
 		}
+		if !f.due.IsZero() && f.now().After(f.due) {
+			f.due = time.Time{}
+			f.later(f)
+		}
 		none := f.unfocused || f.unfocusedUntilTap || f.holder != nil && f.holder(f) == 0
 		reply["still_first_responder"] = 0 // the observer writes this one as 1 or 0
 		if !none {
@@ -382,8 +390,10 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 			delete(reply, "before")
 			delete(reply, "after")
 		}
-		if f.later != nil {
+		if f.later != nil && f.lag == 0 {
 			f.later(f)
+		} else if f.later != nil {
+			f.due = f.now().Add(f.lag)
 		}
 	}
 	return json.Marshal(reply)
@@ -494,7 +504,10 @@ func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe
 	}
 	return out, nil
 }
-func (s *fieldScreen) Activity(context.Context) (uint64, bool) { return 0, false }
+func (s *fieldScreen) Activity(context.Context) (uint64, bool) { return 0, s.field.lag > 0 }
+func (s *fieldScreen) AwaitPresent(context.Context, uint64, time.Duration) error {
+	return nil
+}
 func (s *fieldScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
 	return s.Read(ctx, false)
 }
