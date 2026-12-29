@@ -74,7 +74,7 @@ func (w *labelView) annotate(ctx context.Context, obs ports.Observer, pool []int
 	var ids []observe.NodeID
 	for _, i := range pool {
 		n := &w.up[i]
-		if n.Visible != nil && *n.Visible && len(n.Center) == 2 && n.Synthetic == "" && n.Hit == nil {
+		if n.Visible != nil && *n.Visible && len(n.Center) == 2 && n.Synthetic == "" && n.Hit == nil && !w.underSheet(i) {
 			if _, asked := w.hit[n.ID]; !asked && !slices.Contains(ids, n.ID) {
 				ids = append(ids, n.ID)
 			}
@@ -96,8 +96,17 @@ func (w *labelView) annotate(ctx context.Context, obs ports.Observer, pool []int
 	}
 }
 
+// underSheet says that node i is the app's and a sheet of iOS's own is above the app. The sheet takes the touch, also in the quarter of a
+// second it needs to leave (MEASURED on both iOS: such a tap was sent, called ok, and the app never heard of it). The app's own hit test
+// knows nothing of it.
+func (w *labelView) underSheet(i int) bool { return w.screen.Sheet != nil && w.up[i].Synthetic == "" }
+
 // hitOf is the hit test's answer for node i: nil when it was not asked or did not say.
 func (w *labelView) hitOf(i int) *bool {
+	if w.underSheet(i) {
+		no := false
+		return &no
+	}
 	if n := &w.up[i]; n.Hit != nil {
 		return n.Hit
 	}
@@ -113,6 +122,9 @@ type receiver struct { //nolint:govet // wire key order
 
 // receiverOf is what takes a touch at node i's centre when it is not the node: the view the hit test named, else only its class.
 func (w *labelView) receiverOf(i int) receiver {
+	if w.underSheet(i) {
+		return receiver{Class: "a sheet of iOS's own", Label: w.screen.Sheet.Name}
+	}
 	h := w.hit[w.up[i].ID]
 	if h.By != nil {
 		for j := range w.raw {

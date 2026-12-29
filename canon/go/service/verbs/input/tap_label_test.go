@@ -21,6 +21,8 @@ import (
 // labelScreens is the app `tap-label` looks at: screens[min(inputs sent, last)], what its hit test says, and a display that has
 // been still for as long as still says.
 type labelScreens struct { //nolint:govet // read order
+	// sheetBy is the sheet of iOS that the nth look sees.
+	sheetBy func(looks int) *observe.SystemSheet
 	ports.Observer
 	observeverbs.Verbs // find's words for no match and for several
 	sent               func() int
@@ -179,6 +181,9 @@ func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {
 func (l *labelScreens) Seek(_ context.Context, _ *service.Request, _ ports.Observer, q service.SeekQuery) (service.Found, *service.Failure) {
 	l.seeks = append(l.seeks, q)
 	screen := l.screen()
+	if l.sheetBy != nil {
+		screen.Sheet = l.sheetBy(len(l.seeks))
+	}
 	if l.takes != nil {
 		l.takes()
 	}
@@ -395,6 +400,41 @@ func TestTapLabelOnACoveredMatchTapsAndWarns(t *testing.T) {
 	l.still = time.Second
 	got := b.run("a", "tap", "Next", "--wait", "0.01")
 	has(t, got, `"occluded_receiver":{"cls":"UIView","frame":[0,150,402,100],"label":"Banner"},"occluded_tap":"not hittable: the touch goes to UIView 'Banner'"`)
+}
+
+// Face ID's sheet lies above the whole app and needs a quarter of a second to leave after the app took its question back. A tap on the app
+// waits for that; under a sheet that stays it goes out as at any covered target and says who gets it. What the sheet itself shows is tapped at once.
+func TestTapLabelWaitsForASheetOfIOSToLeave(t *testing.T) {
+	sheet := &observe.SystemSheet{Name: "Face ID", Service: observe.FaceIDSheet, PID: 7}
+	cancel := button(5, "Cancel", 200, 500)
+	cancel.Synthetic, cancel.PID = "hosted", 7
+	screen := []observe.Node{button(1, "Unlock", 100, 200), button(2, "Cancel", 100, 300), cancel}
+	for name, tc := range map[string]struct { //nolint:govet // read order
+		label  string
+		up     int // the looks that see the sheet
+		looks  int
+		says   string
+		silent bool
+	}{
+		"it leaves":       {label: "Unlock", up: 1, looks: 2, says: `"tap":[100,200]`, silent: true},
+		"it stays":        {label: "Unlock", up: 99, looks: 5, says: `"occluded_tap":"not hittable: the touch goes to a sheet of iOS's own 'Face ID'"`},
+		"the sheet's own": {label: "Cancel", up: 99, looks: 1, says: `"tap":[200,500]`, silent: true},
+		"no sheet at all": {label: "Unlock", up: 0, looks: 1, says: `"tap":[100,200]`, silent: true},
+	} {
+		b, l := labelBox(t, screen)
+		l.hits = map[observe.NodeID]ports.Hit{1: {Hit: yes()}, 2: {Hit: yes()}}
+		l.sheetBy = func(looks int) *observe.SystemSheet {
+			if looks <= tc.up {
+				return sheet
+			}
+			return nil
+		}
+		got := b.run("a", "tap", tc.label)
+		if len(b.sent) != 1 || len(l.seeks) < tc.looks || tc.looks < 5 && len(l.seeks) != tc.looks || !strings.Contains(got.raw, tc.says) ||
+			tc.silent == strings.Contains(got.raw, "occluded_tap") {
+			t.Errorf("%s: %d taps after %d looks, want one after %d and %s: %s", name, len(b.sent), len(l.seeks), tc.looks, tc.says, got.raw)
+		}
+	}
 }
 
 func keyboardView() observe.Node {
