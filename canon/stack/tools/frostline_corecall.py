@@ -74,9 +74,15 @@ def _read_frame(conn: "socket.socket") -> dict[str, Any]:
     return frame
 
 
-def core_call(verb: str, args: dict[str, Any], store: str, what: str) -> dict[str, Any]:
-    """one internal-verb call to frostline-core over its socket (wire v1); its typed result. A core that cannot answer
-    raises CoreCallError, never an empty answer."""
+def core_call(
+    verb: str,
+    args: dict[str, Any],
+    store: str,
+    what: str,
+    wait_s: float | None = None,
+) -> dict[str, Any]:
+    """one internal-verb call to frostline-core over its socket (wire v1); its typed result, waited for up to WAIT_S
+    (CALL_TIMEOUT_S by itself). A core that cannot answer raises CoreCallError, never an empty answer."""
     import socket
     import struct  # imported here: the CLI's fresh-process import budget (test_cli_dispatch_budget)
 
@@ -120,6 +126,8 @@ def core_call(verb: str, args: dict[str, Any], store: str, what: str) -> dict[st
             conn.settimeout(CALL_TIMEOUT_S)
             conn.connect(CORE_SOCKET)
             conn.sendall(struct.pack(">I", len(body)) + body)
+            if wait_s is not None:
+                conn.settimeout(wait_s)
             while True:
                 frame = _read_frame(conn)
                 if frame.get("t") == "exit":
