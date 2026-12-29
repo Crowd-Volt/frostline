@@ -1,8 +1,117 @@
 {
- "release": "4.39.0",
+ "release": "4.40.0",
  "last": {
-  "release": "4.38.49",
-  "kit_sha256": "c0c4c674fb38c1949b7abc54769de886905e7833bcc5288b27a72c8835913ef1"
+  "release": "4.39.0",
+  "kit_sha256": "1f8541f17dd9d7ee7d453b64d9d97787e6fcf249708584f04d05db00ae5d9272"
  },
- "changes": []
+ "changes": [
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer6Server10_lookWorthEv",
+   "reason": "D460: the server says whether a look for the next call is worth it before it sleeps"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer6Server5_lookEP11epoll_eventi",
+   "reason": "D460: the server looks for the next call for a moment before it sleeps"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer6Server8runReadyEm",
+   "reason": "D460: the thread that receives the calls runs the microthreads that can run"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "dserver_run_while_waiting",
+   "reason": "D460: a lock held by a sleeping microthread lets the others run until it is free"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZNSt10unique_ptrIN13DarlingServer9WorkQueueISt10shared_ptrINS0_6ThreadEEEESt14default_deleteIS5_EED2Ev",
+   "reason": "D460: the queue of the worker thread is made only when DARLINGSERVER_WORKER=1 asks for that thread"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer6ThreadC1ESt10shared_ptrINS_7ProcessEEiPvb",
+   "reason": "D462: a thread is made with the word that Linux has just listed it, so it is not asked for twice"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZN13DarlingServer6ThreadC2ESt10shared_ptrINS_7ProcessEEiPvb",
+   "reason": "D462: a thread is made with the word that Linux has just listed it, so it is not asked for twice"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZNSt12__shared_ptrIN13DarlingServer6ThreadELN9__gnu_cxx12_Lock_policyE2EEC2ISaIvEJRSt10shared_ptrINS0_7ProcessEERiRPvbEEESt20_Sp_alloc_shared_tagIT_EDpOT0_",
+   "reason": "D462: make_shared of the thread's constructor with the new argument"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export added",
+   "symbol": "_ZNSt23_Sp_counted_ptr_inplaceIN13DarlingServer6ThreadESaIvELN9__gnu_cxx12_Lock_policyE2EEC2IJRSt10shared_ptrINS0_7ProcessEERiRPvbEEES2_DpOT_",
+   "reason": "D462: make_shared of the thread's constructor with the new argument"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export removed",
+   "symbol": "_ZN13DarlingServer6ThreadC1ESt10shared_ptrINS_7ProcessEEiPv",
+   "reason": "D462: the thread's constructor has one argument more; the old form has no caller"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export removed",
+   "symbol": "_ZN13DarlingServer6ThreadC2ESt10shared_ptrINS_7ProcessEEiPv",
+   "reason": "D462: the thread's constructor has one argument more; the old form has no caller"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export removed",
+   "symbol": "_ZNSt12__shared_ptrIN13DarlingServer6ThreadELN9__gnu_cxx12_Lock_policyE2EEC2ISaIvEJRSt10shared_ptrINS0_7ProcessEERiRPvEEESt20_Sp_alloc_shared_tagIT_EDpOT0_",
+   "reason": "D462: make_shared of the thread's constructor in its old form"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "export removed",
+   "symbol": "_ZNSt23_Sp_counted_ptr_inplaceIN13DarlingServer6ThreadESaIvELN9__gnu_cxx12_Lock_policyE2EEC2IJRSt10shared_ptrINS0_7ProcessEERiRPvEEES2_DpOT_",
+   "reason": "D462: make_shared of the thread's constructor in its old form"
+  },
+  {
+   "artifact": "darlingserver",
+   "change": "import added",
+   "symbol": "fdopen",
+   "reason": "D462: the text of a process's mappings is read from an open file where Linux cannot be asked for one mapping"
+  },
+  {
+   "artifact": "mldr",
+   "change": "export added",
+   "symbol": "sim_names_arm",
+   "reason": "D412: the question of a known loader for a library by its name is answered by the core"
+  },
+  {
+   "artifact": "mldr",
+   "change": "export added",
+   "symbol": "tpidrro_find_image",
+   "reason": "D412: finds the one mapping of the loader's file in this process"
+  },
+  {
+   "artifact": "mldr",
+   "change": "export added",
+   "symbol": "tpidrro_runtime_root",
+   "reason": "D412: names the runtime's folder once it is accepted"
+  },
+  {
+   "artifact": "mldr",
+   "change": "import added",
+   "symbol": "mremap",
+   "reason": "D463: what is read whole at the start takes memory of its own from Linux and gives it back"
+  }
+ ]
 }
