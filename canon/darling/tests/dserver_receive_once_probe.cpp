@@ -63,6 +63,17 @@ int main(int argc, char** argv) {
 	}
 	std::printf("%s one message that comes alone is one receive: %ld receives for 1000\n", receives <= 1000 && !wrong && !silent ? "PASS" : "FAIL", receives.load());
 	bool ok = receives <= 1000 && !wrong && !silent;
+	// more than one receive asks for (16) are there before the first one, and none comes after them: nothing else would say that some are left
+	uint32_t waiting = 0;
+	for (; waiting < 40; waiting++) {
+		uint32_t n[2] = { senders, 1000 + waiting };
+		if (send(alone, n, sizeof(n), MSG_DONTWAIT) < 0) break;
+	}
+	take(1000 + waiting);
+	bool all = got == 1000 + waiting && !wrong && !silent;
+	if (waiting <= 16) std::printf("SKIP this Linux lets only %u messages wait (net.unix.max_dgram_qlen)\n", waiting);
+	else std::printf("%s all that wait are received at once: %ld of %u\n", all ? "PASS" : "FAIL", got - 1000, waiting);
+	ok = ok && all;
 	std::vector<std::thread> t;
 	for (uint32_t s = 0; s < senders; s++) t.emplace_back([=] {
 		int c = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -74,9 +85,10 @@ int main(int argc, char** argv) {
 			if (rand_r(&seed) % 40 == 0) usleep(rand_r(&seed) % 120);
 		}
 	});
-	take(1000 + (long)senders * each);
+	const long before = got;
+	take(before + (long)senders * each);
 	for (auto& x : t) x.join();
-	ok = ok && got == 1000 + (long)senders * each && !wrong && !silent;
-	std::printf("%s eight senders in bursts: %ld messages, %ld out of order, %ld waits in vain\n", ok ? "PASS" : "FAIL", got - 1000, wrong, silent);
+	ok = ok && got == before + (long)senders * each && !wrong && !silent;
+	std::printf("%s eight senders in bursts: %ld messages, %ld out of order, %ld waits in vain\n", ok ? "PASS" : "FAIL", got - before, wrong, silent);
 	return !ok;
 }
