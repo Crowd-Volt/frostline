@@ -381,6 +381,57 @@ func TestAViewRenamedUnderItsMountIsStillTheReceipts(t *testing.T) {
 	}
 }
 
+// An update moves an account's view from its own folder into the machine's store and shows it at the same path (frostline_store.py publish).
+// `down` of a device that had ended before said, each time, that its cleanup could not be verified, with nothing left behind.
+func TestAViewThatMovedToTheStoreIsStillTheReceipts(t *testing.T) {
+	inside := "/protected/views/" + tdGen + "/runtime-resources"
+	for name, c := range map[string]struct {
+		root  string
+		clean bool
+	}{
+		"the account's own folder": {"/home/u/state" + inside, true},
+		"the store":                {"/store.a/1000" + inside, true},
+		"another view":             {"/home/u/state/protected/views/" + strings.Repeat("b", 64) + "/runtime-resources", false},
+		"inside it":                {"/home/u/state" + inside + "/System", false},
+		"not a clean path":         {"/home/u/state/x/.." + inside, false},
+		"another folder":           {"/home/u/elsewhere/" + tdGen + "/runtime-resources", false},
+	} {
+		for _, stableToo := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stable too %v", name, stableToo), func(t *testing.T) {
+				b := tdFixture(t)
+				b.record["state"] = "ended"
+				b.build(t)
+				source := b.state + inside
+				mustWrite(t, b.mountinfo, "1 0 0:1 / / rw - ext4 /dev/root rw\n41 1 0:1 /home/u/state "+b.state+" rw - ext4 /dev/root rw\n"+
+					"42 41 0:1 /store.a/1000/protected/views/"+tdGen+" "+filepath.Dir(source)+" ro - ext4 /dev/root rw\n")
+				name := filepath.Join(b.appRun(), "result.json")
+				raw, err := os.ReadFile(name) //nolint:gosec // the fixture's own
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorded := "/store.a/1000" + inside
+				if stableToo {
+					recorded = c.root
+				}
+				text := strings.Replace(string(raw), fmt.Sprintf(`"root":%q`, source), fmt.Sprintf(`"root":%q`, recorded), 1)
+				text = strings.Replace(text, `"state":"reused"}}`, fmt.Sprintf(`"state":"reused","mount":{"mount_id":575,"root":%q}}}`, c.root), 1)
+				if text == string(raw) || !strings.Contains(text, `"mount_id":575`) {
+					t.Fatalf("the fixture is not what this test edits: %s", raw)
+				}
+				mustWrite(t, name, text)
+				s, _, _ := b.stopper()
+				got, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if out := plainReport(t, got.Report); (out["ok"] == true) != c.clean || (out["teardown"] == "unverified") == c.clean {
+					t.Errorf("%v", out)
+				}
+			})
+		}
+	}
+}
+
 // The record of a phone that is kept ready names its run from the start. A second `down` that met it as it started said that its cleanup
 // could not be verified, and so did every later one, with nothing left behind. Its receipt decides, and only an early one of its own.
 func TestTheEarlyReceiptOfAPhoneKeptReadyIsRead(t *testing.T) {
