@@ -24,12 +24,14 @@ type appProc struct {
 	reasonLocked bool
 	launched     bool
 	relaunched   bool // the app was launched again after this process's SIGKILL
+	byRelaunch   bool // and a relaunch had sent it (setRelaunched)
+	unsure       bool // and nothing says who had sent it
 	byReceipt    bool // started by a receipt read before the log's first launch line
 }
 
 // failed says whether the process ended badly.
 func (p *appProc) failed() bool {
-	return p.end == "abort" || p.end == "crash" || p.end == "signal" || p.end == "exit" && p.exitCode != nil && *p.exitCode != 0
+	return !p.byRelaunch && (p.end == "abort" || p.end == "crash" || p.end == "signal" || p.end == "exit" && p.exitCode != nil && *p.exitCode != 0)
 }
 
 // appProcess is the record of an app pid: found, or started at the given line.
@@ -146,7 +148,7 @@ func (e *evidence) forgetProc(p *appProc) {
 
 // appLaunched starts the process a launch line names. The app process this log saw end last by SIGKILL is marked relaunched: a
 // relaunch (each launchApp of a flow) stops the app with SIGKILL and launches it again, but the log cannot tell that kill from an
-// OOM kill or anyone else's, nor from a line the app wrote itself, so the mark changes no verdict: the end stays a signal.
+// OOM kill or anyone else's, nor from a line the app wrote itself, so the mark changes no verdict: setRelaunched asks the record.
 func (e *evidence) appLaunched(st *scanState, pid int64, file string, line int) {
 	if prev := st.lastExit; prev != nil && prev.end == "signal" && prev.signal == "SIGKILL" {
 		prev.relaunched = true
@@ -242,6 +244,9 @@ func (e *evidence) processesOut() (list []value, total int) {
 		end, file, line := p.end, p.endFile, p.endLine
 		if end == "" {
 			end, file, line = "no-end", p.file, p.line // still running, or stopped with its session
+		}
+		if p.byRelaunch {
+			end = "relaunch"
 		}
 		var reason, exitCode, sig, relaunched value
 		if p.failed() && p.reason != "" {

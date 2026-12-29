@@ -214,6 +214,7 @@ type evidence struct {
 	total         int
 	stamp         int64 // of the line that is read now (stampOf)
 	launchSeen    bool  // the log has a launch line (rxLaunched)
+	relaunches    int   // how many times a relaunch ended the app
 }
 
 type cgroupHit struct {

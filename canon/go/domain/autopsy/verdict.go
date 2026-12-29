@@ -662,6 +662,9 @@ func buildVerdict(in *verdictInput, s scrubber) (verdict, hints *Obj) {
 			"summary", fmt.Sprintf("Run is %s with no crash, hang, OOM, or limit failure detected.", pyStr(in.sess.Get("state"))))
 	}
 	in.last.tell(v)
+	if k := v.verdict.Str("kind"); (k == "ok" || k == "unknown") && ev.relaunches != 0 {
+		v.update("summary", v.verdict.Str("summary")+ev.relaunchedText())
+	}
 	if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 && in.last != nil {
 		v.update("summary", fmt.Sprintf("%s The scan was cut: %s.", v.verdict.Str("summary"), cutText(in.cuts[0])))
 	} else if v.verdict.Str("kind") == "unknown" && len(in.cuts) > 0 {

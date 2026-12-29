@@ -526,6 +526,31 @@ def relaunch_names(cur: dict) -> dict[str, Any]:
     }
 
 
+RELAUNCH_ROWS = 20
+RELAUNCHED_PIDS = 1000
+
+
+def relaunch_rows(cur: dict, row: dict) -> dict[str, Any]:
+    """the fields of the session record CUR that say which relaunches it had, with the new one's ROW: the last ones whole, of the
+    others the app that each ended. `autopsy` tells a relaunch's kill from anyone else's by them"""
+    rows = [*cur.get("relaunches", []), row]
+    old = [pid for r in rows[:-RELAUNCH_ROWS] for pid in _ended_app(r)]
+    return {"relaunches": rows[-RELAUNCH_ROWS:], **relaunched_pids(cur, *old)}
+
+
+def relaunched_pids(cur: dict, *pids: int) -> dict[str, Any]:
+    known = [*dict.fromkeys([*cur.get("relaunched_pids", []), *pids])]
+    return {"relaunched_pids": known[-RELAUNCHED_PIDS:]} if known else {}
+
+
+def _ended_app(row: dict) -> list[int]:
+    """the app that the relaunch of ROW ended: none when nothing ran, or when it was gone before the runner took the request"""
+    phases = row.get("phases") or {}
+    gone, taken = phases.get("app_exit"), phases.get("request_taken")
+    by_itself = gone is not None and (taken is None or gone < taken)
+    return [row["from_pid"]] if row.get("from_pid") and not by_itself else []
+
+
 def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
     """The record this relaunch marked `relaunching` and did not finish (REVIEW-1586 B1/B2):
     - its request withdrawn, or never written: `ready`, or `failed` when the supervisor is gone;
@@ -571,7 +596,7 @@ def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
             "generation": now,
             # the new app's, or none yet (the next input looks for it): input sent to the old one's says ok and is lost
             "context": host.context_id(run.fr),
-            "relaunches": [*cur.get("relaunches", []), row][-20:],
+            **relaunch_rows(cur, row),
             "relaunch_abandoned": None,
             **relaunch_names(cur),
         }
@@ -582,11 +607,11 @@ def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
         "phase": dict(run.phase),
         "at": round(host.time.time(), 3),
     }
-    host.write_session(
-        dict(cur, relaunch_abandoned=abandoned),
-        fields=("relaunch_abandoned",),
-        expect=expect,
-    )
+    left = {
+        "relaunch_abandoned": abandoned,
+        **relaunched_pids(cur, *_ended_app({"from_pid": run.old, "phases": run.phase})),
+    }
+    host.write_session(dict(cur, **left), fields=tuple(left), expect=expect)
     return "abandoned"
 
 
@@ -1152,8 +1177,9 @@ def _relaunch(
         context=ctx or cur.get("context"),
         **names,
     )
-    cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
-    fields = ("state", "generation", "context", "relaunches", *names)
+    rows = relaunch_rows(cur, rec)
+    cur.update(rows)
+    fields = ("state", "generation", "context", *rows, *names)
     _record_relaunch(host, cur, fields, t0)
     services_are_from(build)
     host.counter_set(cur, "reload", home)

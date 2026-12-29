@@ -11638,11 +11638,10 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     cur = read_session() or s
     # the new app's context, or none yet (the next input then looks for it): with the old app's, that input says ok and is lost
     ctx = context_id(fr)
-    from frostline_commands.lifecycle import relaunch_names
-    names = relaunch_names(cur)
-    cur.update(state='ready', generation=_generation(fr), context=ctx, **names)
-    cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
-    if not write_session(cur, fields=('state', 'generation', 'context', 'relaunches', *names), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+    from frostline_commands.lifecycle import relaunch_names, relaunch_rows
+    names, rows = relaunch_names(cur), relaunch_rows(cur, rec)
+    cur.update(state='ready', generation=_generation(fr), context=ctx, **names, **rows)
+    if not write_session(cur, fields=('state', 'generation', 'context', *rows, *names), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next=ERR.Step('status'))   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)

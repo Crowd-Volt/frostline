@@ -62,8 +62,8 @@ func (e *evidence) lastDeathOf(sess *Obj) *lastDeath {
 	if !placed && (recordFailed(record) || !recordSays(record)) {
 		ends = append(ends, appDeath{pid: recorded, record: record})
 	}
-	// a SIGKILL right before the next start is most likely that relaunch's own: it is the one told only when there is no other
-	if other := slices.DeleteFunc(slices.Clone(ends), func(d appDeath) bool { return d.proc != nil && d.proc.relaunched }); len(other) != 0 {
+	// a SIGKILL right before the next start is most likely that relaunch's own when no record says so: told only when there is no other
+	if other := slices.DeleteFunc(slices.Clone(ends), func(d appDeath) bool { return d.proc != nil && d.proc.unsure }); len(other) != 0 {
 		ends = other
 	}
 	if len(ends) == 0 {
@@ -71,7 +71,7 @@ func (e *evidence) lastDeathOf(sess *Obj) *lastDeath {
 	}
 	l := &lastDeath{appDeath: ends[len(ends)-1], bootAt: e.bootTime(sess, record, recorded)}
 	for _, d := range ends[:len(ends)-1] {
-		if d.proc == nil || !d.proc.relaunched {
+		if d.proc == nil || !d.proc.unsure {
 			l.earlier = append(l.earlier, d)
 		}
 	}

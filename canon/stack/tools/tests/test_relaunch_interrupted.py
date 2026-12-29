@@ -243,6 +243,7 @@ class RelaunchInterrupted(RelaunchCase):
                 self.assertTrue(list((self.d / "control").glob("*.withdrawn")))
 
     def test_p4_a_taken_request_with_no_new_app_is_reported_abandoned(self) -> None:
+        (self.d / "app-pid").write_text(str(os.getpid()))  # a process that runs
         child = self.start()
         self.take(child)
         self.wait_for(
@@ -255,6 +256,7 @@ class RelaunchInterrupted(RelaunchCase):
         self.assertEqual(rec["state"], "relaunching")
         self.assertEqual(rec["relaunch_abandoned"]["t0"], rec["relaunch_t0"])
         self.assertIn("frames_archived", rec["relaunch_abandoned"]["phase"])
+        self.assertEqual(rec["relaunched_pids"], [os.getpid()])
 
     def test_p5_a_taken_request_with_a_new_app_alive_is_ready_on_the_new_generation(
         self,
