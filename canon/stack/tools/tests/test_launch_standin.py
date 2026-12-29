@@ -369,10 +369,11 @@ class Tree(unittest.TestCase):
 
             self.assertTrue(wait_for(lambda: handler() is not None))
             pid = handler()
-            held = {
-                os.stat(f"/proc/{pid}/fd/{fd}").st_ino
-                for fd in os.listdir(f"/proc/{pid}/fd")
-            }
+            held = set()
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                # Python may read a module just now, whose file is closed again
+                with contextlib.suppress(FileNotFoundError):
+                    held.add(os.stat(f"/proc/{pid}/fd/{fd}").st_ino)
             self.assertIn(os.fstat(theirs.fileno()).st_ino, held)
             self.assertNotIn(self.channel, held)
 
