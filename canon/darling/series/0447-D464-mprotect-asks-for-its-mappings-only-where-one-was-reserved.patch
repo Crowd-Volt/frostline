@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(mldr): mprotect asks for its mappings only where one was
+ reserved (D464)
+
+What: mldr's mprotect looks the range up in the process's mappings, and takes the lock that this needs, only when it touches the addresses in which
+something was reserved. Two words keep the lowest and the highest address that a reserved mapping has ever had; they only grow. Outside of them it is
+Linux's mprotect and nothing else.
+
+Why: each mprotect of an app was nine system calls and a lock for the whole process, although nearly none is near a reserved range, and most processes
+never reserve one. MEASURED: one warm start of Apple's Settings opens its own list of mappings 12,752 times for this. One
+mprotect in a guest probe 3.4 us where it was 6.4.
+
+How it stays right: the words are widened before the address of a reserved range is handed out, and never narrowed. A range outside of them holds none;
+a range that touches them is looked up as before, with the lock. A child has the words with the mappings.
+
+Evidence: canon/darling/tests/run_vm_guard_mprotect_test.sh with the tree's own functions: one system call without a reservation (nine before); no
+permission for any part of one, also by a range that begins beside it, which then changes nothing; what takes its place is ordinary memory; a child
+knows it; six threads protect their own pages while 2,000 are made and go.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/elfcalls.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/startup/mldr/elfcalls/elfcalls.c b/src/startup/mldr/elfcalls/elfcalls.c
+index 4fb1a01..452b28f 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.c
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -153,6 +153,15 @@ _Static_assert(offsetof(struct vm_guard_query, build_id_addr) == 96, "build ID p
+  * an inherited owner without relying on libc atfork (Darwin uses raw clone).
+  * A same-TID recursive call is refused, never allowed to unlock its caller. */
+ static uint64_t vm_guard_owner;
++/* Everything that was ever reserved here lies in between: widened with the gate held, before the address is handed out, and never narrowed.
++ * A range outside of it has no reservation in it, and most processes never make one: their mprotect is Linux's own, without the gate and
++ * without a look at the mappings. A fork child has both, the mappings and this. */
++static uint64_t vm_guard_lowest = UINT64_MAX, vm_guard_highest;
++
++static int vm_guard_outside(uint64_t start, uint64_t end)
++{
++	return end <= __atomic_load_n(&vm_guard_lowest, __ATOMIC_ACQUIRE) || start >= __atomic_load_n(&vm_guard_highest, __ATOMIC_ACQUIRE);
++}
+ struct vm_guard_gate { uint64_t owner, old_signals; };
+ 
+ static long vm_guard_enter(struct vm_guard_gate* gate)
+@@ -224,6 +233,7 @@ static long vm_guard_range(void* address, size_t length, uint64_t* end)
+  * Query/open/name-buffer errors fail closed, with no protection fallback. */
+ static long vm_guard_inspect(uint64_t start, uint64_t end, int verify_none)
+ {
++	if (!verify_none && vm_guard_outside(start, end)) return 0;
+ 	long fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
+ 	if (fd < 0) return -errno;
+ 	long result = 0;
+@@ -284,6 +294,8 @@ static long vm_guard_reserve_none(size_t length, void* (*allocate)(size_t), void
+ 	} else if (syscall(SYS_prctl, VM_GUARD_PR_SET_VMA, 0, address, length, vm_guard_name) < 0) {
+ 		result = -errno;
+ 	} else {
++		if (start + length > vm_guard_highest) __atomic_store_n(&vm_guard_highest, start + length, __ATOMIC_RELEASE);
++		if (start < vm_guard_lowest) __atomic_store_n(&vm_guard_lowest, start, __ATOMIC_RELEASE);
+ 		result = vm_guard_inspect(start, start + length, 1);
+ 	}
+ 	if (result < 0) {
+@@ -308,6 +320,8 @@ static long vm_guard_mprotect(void* address, size_t length, int protection)
+ 	uint64_t end;
+ 	long result = vm_guard_range(address, length, &end);
+ 	if (result < 0) return result;
++	if (vm_guard_outside((uintptr_t)address, end))
++		return syscall(SYS_mprotect, address, length, protection) < 0 ? -errno : 0;
+ 	struct vm_guard_gate gate;
+ 	result = vm_guard_enter(&gate);
+ 	if (result < 0) return result;

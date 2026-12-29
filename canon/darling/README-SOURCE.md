@@ -21,9 +21,9 @@ The kit's core is built by `build/core_public.py`, run from the Frostline source
    rest by name). A patch in `build/series/` that the order leaves out is superseded by a later one
    (`build/superseded.json`) and is not applied. `build/series-at.json` is the release's record of
    the series: the digest of every series file and of the files that fix the order.
-3. The build. Two CMake builds of the Darling tree (`core_public.py build`): `dyld` from the base, and `darlingserver`,
-   `mldr`, `libsystem_kernel.dylib`, `libsystem_kernel_firstpass.dylib`, `libsystem_platform.dylib` and
-   `libsystem_pthread.dylib` from the base with the series applied. `libsystem_kernel.dylib` is then relinked against that
+3. The build. One CMake build of the Darling tree, the base with the series applied (`core_public.py build`): `darlingserver`,
+   `mldr`, `dyld`, `libsystem_kernel.dylib`, `libsystem_kernel_firstpass.dylib`, `libsystem_platform.dylib` and
+   `libsystem_pthread.dylib`. `libsystem_kernel.dylib` is then relinked against that
    `libsystem_platform.dylib` and the iOS simulator runtime's `libSystem.B.dylib` (the user's own runtime: no Apple file is
    in this archive or in the kit). The toolchain and the host packages are pinned in the same `inputs.lock.json`.
 4. The record. `core_public.py record` runs the guest probes and the darlingserver safety test on the seven files and
@@ -51,13 +51,12 @@ No artifact of this kit is built from an earlier "o2" build tree; the name survi
   or changes.
 - `darling-compiled/`: the other trees the seven files were compiled from, copied from this kit's own build as built
   (step 3), with nothing left out but `.git`:
-  - `darling-compiled/base/src/external/dyld`: the base build's dyld tree, the source of `dyld`;
+  - `darling-compiled/canon/src/external/dyld`: the source of `dyld`;
   - `darling-compiled/canon/src/external/libplatform`: the source of `libsystem_platform.dylib`;
   - `darling-compiled/canon/src/external/libpthread`: the source of `libsystem_pthread.dylib`;
   - `darling-compiled/canon/src/startup`: the source of `mldr`.
 
-  `base/` is the base build's tree and `canon/` the tree with the series applied (step 3 builds `dyld` from the first and
-  the rest from the second).
+  `canon/` is the tree with the series applied (step 3).
 - The build also reads the other submodules of the Darling tree, for their headers and CMake files. Those are not in this
   archive: they are unmodified upstream Darling, at the commits the pinned fork (step 1) records for them.
 - `build/series/`: the series (step 2).

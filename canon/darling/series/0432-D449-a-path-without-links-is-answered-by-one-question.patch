@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:33:13 +0000
+Subject: [PATCH] perf(emulation): a path without links is answered by one
+ question (D449)
+
+What: a path that names what it means letter by letter is answered by one question to Linux. openat2 with RESOLVE_NO_SYMLINKS reaches the end
+of it: then no link lies on the way, each name is there in its own case, and the walk's answer is the path itself behind the root. A name
+that is not there is looked for in another case in the last folder that the same question reaches, as the walk does it. Any other path (a
+link anywhere, "..", the way out to the machine, /.nofollow, a folder beside the root) goes through the walk as before.
+
+Why: with D349 a call for a path of three names and more was six calls to Linux before its own: the root opened and closed, the folders
+resolved, their place read back and closed, and the last name looked at. Now it is two. A name that is not there took eleven and more.
+
+Nothing is remembered from one path to the next. A folder on the way that another process has renamed, removed, mounted something over or
+put a link in the place of is seen by the next call, as it was.
+
+Evidence: canon/darling/tests/run_vchroot_fast_dirs_test.sh, canon/darling/tests/path_changes.c, and the pull request.
+
+Origin: written for this tree.
+---
+ .../libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c   | 117 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 116 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index d740e49..ef51901 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -26,6 +26,7 @@
+ #	define LINUX_O_DIRECTORY O_DIRECTORY
+ #	define LINUX_O_CLOEXEC O_CLOEXEC
+ #	define LINUX_AT_FDCWD AT_FDCWD
++#	define LINUX_O_NOFOLLOW O_NOFOLLOW
+ 
+ #	define __simple_sprintf sprintf
+ #	define linux_dirent64 dirent
+@@ -147,10 +148,22 @@ static int vchroot_fast_off;
+ #ifdef FROSTLINE_VCHROOT_TEST
+ int vchroot_test_fast_calls, vchroot_test_fast_hits;
+ bool vchroot_test_fast_disabled;
++int vchroot_test_plain_hits; // D449
++bool vchroot_test_plain_disabled;
+ void (*vchroot_test_after_open)(void); // between openat2 and the readback (the deletion race)
+ #endif
+ __attribute__((noinline)) static bool vchroot_fast_dirs(const char** input_path, struct context* ctxt);
+ 
++// D449: a path that needs no walk. Most paths name what they mean letter by letter: no link on the way, no "..", each name in its own case. For
++// such a path the walk's answer is the path itself behind the root, and one question tells that it is such a one: openat2 with
++// RESOLVE_NO_SYMLINKS reaches the end of it. A link anywhere (ELOOP) and whatever else openat2 says no to leaves the path to the walk above.
++// Nothing is remembered from one path to the next, so nothing can be out of date: a folder that was renamed, removed, mounted over or became
++// a link since is asked about again, as the walk does it.
++// A name that is not there (ENOENT) is looked for in its folder in another case, as the walk does it; the folder is the last one that the
++// same question reaches. A name behind a file (ENOTDIR) is not looked for by the walk either.
++#define VCHROOT_RESOLVE_NO_SYMLINKS 0x04
++static bool vchroot_plain(const char* input_path, struct context* ctxt);
++
+ #ifndef TEST
+ VISIBLE
+ #endif
+@@ -295,7 +308,7 @@ int vchroot_expand(struct vchroot_expand_args* args)
+ 		}
+ 	}
+ 
+-	int rv = vchroot_run(input_path, &ctxt);
++	int rv = vchroot_plain(input_path, &ctxt) ? 0 : vchroot_run(input_path, &ctxt);
+ 	if (ctxt.current_path_len > 0)
+ 		strcpy(args->path, ctxt.current_path);
+ 	else
+@@ -763,6 +776,108 @@ static bool vchroot_fast_dirs(const char** input_path, struct context* ctxt)
+ 	return true;
+ }
+ 
++// D449: true: the answer is in ctxt->current_path. false: nothing in ctxt has changed that the walk does not set itself
++static bool vchroot_plain(const char* input_path, struct context* ctxt)
++{
++#ifdef FROSTLINE_VCHROOT_TEST
++	if (vchroot_test_fast_disabled || vchroot_test_plain_disabled)
++		return false;
++#endif
++	if (vchroot_fast_off || ctxt->nofollow_any)
++		return false;
++	char* const path = ctxt->current_path;
++	int base = *input_path == '/' ? ctxt->current_root_len : ctxt->current_path_len;
++	const int sure = ctxt->current_root_len;
++	if (*input_path == '/')
++		memcpy(path, ctxt->current_root, base);
++	else if (sure > 0 && (base < sure || strncmp(path, ctxt->current_root, sure) != 0 || (base > sure && path[sure] != '/')))
++		return false; // a cwd or dfd beside the root (vchroot_fast_dirs says more)
++
++	int len = base, names = 0;
++	bool follow = ctxt->follow;
++	for (const char* p = input_path; *p;)
++	{
++		const char* end;
++		if (*p == '/')
++		{
++			p++;
++			continue;
++		}
++		next_component(p, &end);
++		const int n = end - p;
++		if (n == 1 && p[0] == '.')
++		{
++			p = end;
++			continue;
++		}
++		if ((n == 2 && p[0] == '.' && p[1] == '.') || (sure > 0 && n == sizeof("SystemRoot") - 1 && strncasecmp_l(p, "SystemRoot", n, LC_C_LOCALE) == 0) ||
++		    len + 1 + n + 2 > (int)sizeof(ctxt->current_path))
++			goto walk;
++		path[len++] = '/';
++		memcpy(path + len, p, n);
++		len += n;
++		names++;
++		follow = ctxt->follow || *end; // before a "/" or "/." a link is meant as its folder
++		p = end;
++	}
++	if (names == 0)
++		goto walk;
++	path[len] = '\0';
++
++	struct vchroot_open_how how = { VCHROOT_LINUX_O_PATH | LINUX_O_CLOEXEC | (follow ? 0 : LINUX_O_NOFOLLOW), 0, VCHROOT_RESOLVE_NO_SYMLINKS };
++	int fd = LINUX_SYSCALL(__NR_openat2, LINUX_AT_FDCWD, path, &how, sizeof(how));
++#ifdef FROSTLINE_VCHROOT_TEST
++	if (vchroot_test_after_open)
++		vchroot_test_after_open();
++#endif
++	if (fd == -LINUX_ENOENT)
++	{
++		// up to the last folder that is there, and one name in it
++		int cut = len;
++		how.flags = VCHROOT_LINUX_O_PATH | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC;
++		do
++		{
++			while (path[--cut] != '/')
++				;
++			path[cut] = '\0';
++			fd = LINUX_SYSCALL(__NR_openat2, LINUX_AT_FDCWD, cut ? path : "/", &how, sizeof(how));
++			if (fd == -LINUX_ENOENT && cut > base)
++				path[cut] = '/';
++		} while (fd == -LINUX_ENOENT && cut > base);
++		if (fd < 0)
++			goto walk;
++		char* const name = path + cut + 1;
++		char* rest = strchr(name, '/');
++		if (rest)
++			*rest = '\0';
++		// a name in another case, or one that is there by now: the walk goes on from it
++		const bool other = vchroot_casefold_component(fd, name);
++		LINUX_SYSCALL(__NR_close, fd);
++		if (other)
++			goto walk;
++		if (rest)
++			*rest = '/';
++		path[cut] = '/';
++	}
++	else if (fd >= 0)
++		LINUX_SYSCALL(__NR_close, fd);
++	else if (fd != -LINUX_ENOTDIR)
++	{
++		if (fd == -VCHROOT_LINUX_ENOSYS || fd == -VCHROOT_LINUX_EPERM)
++			vchroot_fast_off = 1;
++		goto walk;
++	}
++	ctxt->current_path_len = len;
++#ifdef FROSTLINE_VCHROOT_TEST
++	vchroot_test_plain_hits++;
++#endif
++	return true;
++walk:
++	if (*input_path != '/')
++		path[base] = '\0'; // the folder that a relative path begins at
++	return false;
++}
++
+ static bool next_component(const char* from, const char** end)
+ {
+ 	const char* pos = from;

@@ -12,7 +12,7 @@ plan's command lines (its compile and link argv) in place of CMake:
   * two source roots mirror the h84 source tree the plan compiled (directories as directories, h84's relative links kept,
     every other file a link to h84's): 'canon' with the composed tree's xnu, darlingserver and libkqueue in place of h84's and
     its other files (src/startup, libpthread) laid over h84's; 'base' with the base tree's three subtrees and nothing else,
-    for dyld alone, which core_public builds from the replayed base. Every h84 and o2-source path in every compile and link
+    for what core_public builds from the replayed base: nothing since D457, dyld is canon's too. Every h84 and o2-source path in every compile and link
     argument is rewritten into the side's mirror, so a header reached through the SDK and include farms (relative links into
     xnu) is the composed tree's, never o2's or h84's (#2240, D253, D311).
   * every compile unit of every link the seven artifacts need (their objects, the static archives they embed, the firstpass
@@ -64,7 +64,7 @@ GATED = cp.CANON_SUBTREES
 KERNEL = cp.KERNEL
 SERVER = 'src/external/darlingserver/'
 PTHREAD = cp.PTHREAD
-# the artifact core_public builds in its 'base' build (dyld) is built on the base side; the rest on the canon side
+# an artifact core_public builds in its 'base' build is built on the base side (none since D457); the rest on the canon side
 SIDE_OF = {name: 'base' if which == 'base' else 'canon' for name, (which, _) in cp.ARTIFACTS.items()}
 # o2's own folders and h84's generated RPC headers: rewritten to this build's, never read
 RPC_GEN = 'src/external/darlingserver/scripts/generate-rpc-wrappers.py'
@@ -253,7 +253,7 @@ def base_copies(series: Path, paths: set[str], dest: Path) -> dict[str, Path]:
 
 def mirror_sides(series: Path, sides: dict, overlay: dict[str, Path], root: Path) -> None:
     """both sides' source mirrors: each takes every path the series owns from its own tree, never h84's copy. canon: the
-    gated subtrees and OVERLAY (the composed tree's other files); base (dyld): the gated subtrees from the gate tree, the rest
+    gated subtrees and OVERLAY (the composed tree's other files); base: the gated subtrees from the gate tree, the rest
     of OVERLAY's paths as the series first added them (base_copies)"""
     mirror(H84, sides['canon'].mirror, sides['canon'].tree, overlay)
     mirror(H84, sides['base'].mirror, sides['base'].tree, base_copies(series, set(overlay), root / 'base-owned'))
@@ -622,7 +622,7 @@ def main(argv: list[str]) -> int:
         'plan_sha256': sha(BASE / 'plan.json'), 'darling_tree': darling, 'pins': pins,
         'units': {name: len(b[1]) for name, b in build.items()}, 'new_sources': news,
         'policy': ('frostline-canon3 lab route: all seven artifacts built from the composed series on o2\'s command lines '
-                   '(dyld from the base tree, as core_public.py); no o2 object, archive or library linked; no qualification claim'),
+                   '(as core_public.py); no o2 object, archive or library linked; no qualification claim'),
     }
     # the gates (guest probes against the link runtime, the darlingserver safety test) run on the artifacts before either record
     # exists, so a core that fails one is never published (core_record.py, the writer core_public.py record shares)

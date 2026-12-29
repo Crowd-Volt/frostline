@@ -210,12 +210,17 @@ class Relink(unittest.TestCase):
         with self.assertRaisesRegex(cp.Refused, r'@CMakeFiles/k.rsp, which .* does not hold: .*-d keeprsp'):
             cp.relink_command(LINE, '/o', '/rt', str(self.b))
 
+    def test_every_file_is_built_from_the_series(self):
+        """D457: dyld came from the replayed base, and none of the series' path mends ever reached the loader"""
+        self.assertEqual({which for which, _ in cp.ARTIFACTS.values()}, {'canon', 'relinked'})
+        self.assertIn('system_loader', cp.CANON_TARGETS)
+
     def test_the_build_keeps_response_files(self) -> None:
         """every ninja run of the build keeps its response files, so the replayed link line finds its object list"""
         self.assertEqual(cp.NINJA, ('ninja', '-d', 'keeprsp'))
         src = Path(cp.__file__).read_text()
         self.assertEqual(src.count("['ninja', '-C', str(b)"), 0)
-        self.assertEqual(src.count("[*NINJA, '-C', str(b)"), 2)
+        self.assertEqual(src.count("[*NINJA, '-C', str(canon)"), 2)
 
 
 class PrefixMaps(unittest.TestCase):

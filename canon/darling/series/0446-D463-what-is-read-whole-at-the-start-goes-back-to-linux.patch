@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 06:03:29 +0000
+Subject: [PATCH] perf(mldr): what is read whole at the start goes back to
+ Linux (D463)
+
+What: mldr's read_all (the loader and the two libraries it authenticates, and the list of mappings) and dylinker_symbol (the loader's symbol
+table) take memory of their own from Linux and give it back; they used malloc and free. The symbol table is read once for both names that are
+looked up in it (dylinker_symbols), not once for each.
+
+Why: mldr stays in each guest process for its whole life, and nothing calls glibc's heap again. After one buffer as large as dyld_sim was
+freed, glibc serves the next from its heap and keeps up to twice that size at the heap's end. So every process of a phone held a whole copy
+of libdyld's file and a symbol table that nobody reads again. MEASURED on a phone at rest: 0.41 MiB in each of about 27 processes, 11 MiB.
+
+How it stays right: the bytes are still a private copy that is hashed whole and then compared, so a file that changes meanwhile cannot pass;
+no file is mapped, so a file that becomes shorter is refused and does not end the process. Each error answers as before.
+
+Evidence: canon/darling/tests/run_mldr_heap_test.sh compiles the tree's own two functions: files of ten sizes, a table of 9,000 names (one, several,
+there twice, not defined), malloc's heap and the mapped size before and after. Before the change the heap keeps 3,072 KiB in it, after it 0. run_tpidrro_file_uuid_test.sh and
+run_sim_names_test.sh are green unchanged.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 37 ++++++++++++++++++++++++++-----------
+ src/startup/mldr/loader.c           |  8 ++++++--
+ src/startup/mldr/mldr.c             | 71 ++++++++++++++++++++++++++++++++++++++---------------------------------
+ 3 files changed, 70 insertions(+), 46 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 31ed840..36f8d96 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -41,6 +41,9 @@
+ // A forked child never emulates (its getpid is not the binding's). tpidrro_site_at allocates
+ // nothing and takes no lock; a revocation is one atomic store.
+ 
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE // mremap
++#endif
+ #include <time.h>
+ #include "tpidrro.h"
+ 
+@@ -53,6 +56,7 @@
+ #include <string.h>
+ #include <sys/auxv.h>
+ #include <sys/ioctl.h>
++#include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/sysmacros.h>
+ #include <sys/types.h>
+@@ -274,19 +278,22 @@ static void sha256(const uint8_t* data, size_t len, uint8_t out[32])
+ }
+ 
+ // ---- outside the handler -------------------------------------------------------------------------
++// The whole file, in memory of its own that give_back returns to Linux. Out of malloc it stayed with the process for good: once a buffer
++// as large as dyld_sim was freed, glibc takes smaller ones from its heap and keeps up to twice that at the heap's end, so each guest
++// process held a copy of libdyld (0.41 MiB, 11 MiB a phone) that nobody reads again.
+ static uint8_t* read_all(int fd, size_t* size)
+ {
+ 	size_t cap = 1 << 16, len = 0;
+-	uint8_t* buf = malloc(cap);
++	uint8_t* buf = mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+ 
+-	while (buf != NULL)
++	while (buf != MAP_FAILED)
+ 	{
+ 		ssize_t n;
+ 
+ 		if (len == cap)
+ 		{
+-			uint8_t* bigger = realloc(buf, cap * 2);
+-			if (bigger == NULL)
++			uint8_t* bigger = mremap(buf, cap, cap * 2, MREMAP_MAYMOVE);
++			if (bigger == MAP_FAILED)
+ 				break;
+ 			buf = bigger;
+ 			cap *= 2;
+@@ -298,15 +305,23 @@ static uint8_t* read_all(int fd, size_t* size)
+ 			break;
+ 		if (n == 0)
+ 		{
++			mremap(buf, cap, len > 0 ? len : 1, 0); // give_back knows the length only
+ 			*size = len;
+ 			return buf;
+ 		}
+ 		len += (size_t) n;
+ 	}
+-	free(buf);
++	if (buf != MAP_FAILED)
++		munmap(buf, cap);
+ 	return NULL;
+ }
+ 
++static void give_back(void* buf, size_t size)
++{
++	if (buf != NULL)
++		munmap(buf, size > 0 ? size : 1);
++}
++
+ // Whether the 64-bit arm64 Mach-O image whose first size bytes are at p has the pinned file type
+ // and UUID and a __TEXT segment at vmaddr 0 and file offset 0; *text_size gets __TEXT's file size
+ static int macho_matches(const uint8_t* p, uint64_t size, const struct tpidrro_pin_image* pin, uint64_t* text_size)
+@@ -494,11 +509,11 @@ static const char* authenticate(const struct tpidrro_pin_image* pin, int image,
+ 		ok = (uint64_t) size == (uint64_t) st->st_size;
+ 	if (!ok)
+ 	{
+-		free(data);
++		give_back(data, size);
+ 		return "sha256";
+ 	}
+ 	ok = macho_matches(data, size, pin, text_size) && sites_match(data, *text_size, image, sites, nsites);
+-	free(data);
++	give_back(data, size);
+ 	return ok ? NULL : "file_header_or_words";
+ }
+ 
+@@ -540,7 +555,7 @@ const char* tpidrro_runtime_root(void)
+ const char* tpidrro_find_image(const struct stat* file, uint64_t* start, uint64_t* end)
+ {
+ 	int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+-	size_t size;
++	size_t size = 0;
+ 	uint8_t* maps = fd < 0 ? NULL : read_all(fd, &size);
+ 	const char* why = "cannot read /proc/self/maps";
+ 
+@@ -551,7 +566,7 @@ const char* tpidrro_find_image(const struct stat* file, uint64_t* start, uint64_
+ 		maps[size > 0 ? size - 1 : 0] = '\0'; // the last byte is the final newline
+ 		why = find_mapping((const char*) maps, file, start, end);
+ 	}
+-	free(maps);
++	give_back(maps, size);
+ 	return why;
+ }
+ 
+@@ -934,7 +949,7 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 	if (maps == NULL || maps_fd < 0)
+ 	{
+ 		fprintf(stderr, "darling: tpidrro-emulation not prebound: cannot read /proc/self/maps\n");
+-		free(maps);
++		give_back(maps, maps_size);
+ 		return 0;
+ 	}
+ 	maps[maps_size > 0 ? maps_size - 1 : 0] = '\0'; // the last byte is the final newline
+@@ -1034,7 +1049,7 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 			fprintf(stderr, "darling: tpidrro-emulation prebound site=%d image=%s pc=0x%" PRIx64 "\n", staged[s].site,
+ 				pin->name, staged[s].pc);
+ 	}
+-	free(maps);
++	give_back(maps, maps_size);
+ 	if (other_build)
+ 		fprintf(stderr, "darling: tpidrro-emulation pins of other runtime builds skipped=%d\n", other_build);
+ 
+diff --git a/src/startup/mldr/loader.c b/src/startup/mldr/loader.c
+index 664c178..4a251b8 100644
+--- a/src/startup/mldr/loader.c
++++ b/src/startup/mldr/loader.c
+@@ -391,8 +391,12 @@ no_slide:
+ 	// arm-hello: the experimental TPIDRRO emulation's main-thread identity, before dyld runs
+ 	if (expect_dylinker && lr->tpidrro_emulation != NULL)
+ 	{
+-		lr->dyld_main_thread = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, "__main_thread", slide) : 0;
+-		lr->dyld_last_call = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, SIM_NAMES_LAST_CALL, slide) : 0; // D446
++		unsigned long found[2] = { 0, 0 };
++
++		if (symtab != NULL)
++			dylinker_symbols(fd, fat_offset, symtab, slide, 2, (const char* const[]){ "__main_thread", SIM_NAMES_LAST_CALL }, found); // D446
++		lr->dyld_main_thread = found[0];
++		lr->dyld_last_call = found[1];
+ 	}
+ #endif
+ 
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index c995b01..1a8ece3 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -101,8 +101,8 @@ static bool is_kernel_at_least(int major, int minor);
+ static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+ #if defined(__x86_64__) || defined(__aarch64__)
+ static void setup_stack64(const char* filepath, struct load_results* lr);
+-static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
+-		const char* name, uintptr_t slide);
++static void dylinker_symbols(int fd, uint32_t fat_offset, const struct symtab_command* symtab, uintptr_t slide,
++		int count, const char* const* names, unsigned long* found);
+ #endif
+ static void setup_stack32(const char* filepath, struct load_results* lr);
+ 
+@@ -571,11 +571,11 @@ static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char*
+ #undef GEN_32BIT
+ 
+ #if defined(__x86_64__) || defined(__aarch64__)
+-// arm-hello: where one symbol of the dynamic linker being loaded is mapped, from the linker's own
+-// symbol table (nlist_64 entries and string table read from the file); 0 unless exactly one
+-// defined, non-debugging symbol has that name
+-static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
+-		const char* name, uintptr_t slide)
++// arm-hello: where symbols of the dynamic linker being loaded are mapped, from the linker's own
++// symbol table (nlist_64 entries and string table, read from the file once for all of them); 0 for a
++// name unless exactly one defined, non-debugging symbol has it
++static void dylinker_symbols(int fd, uint32_t fat_offset, const struct symtab_command* symtab, uintptr_t slide,
++		int count, const char* const* names, unsigned long* found)
+ {
+ 	struct nlist_64_entry
+ 	{
+@@ -587,35 +587,40 @@ static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct s
+ 	};
+ 	enum { NLIST_N_STAB = 0xe0, NLIST_N_TYPE = 0x0e, NLIST_N_SECT = 0x0e };
+ 
+-	const size_t name_size = strlen(name) + 1;
+-	struct nlist_64_entry* symbols = malloc((size_t) symtab->nsyms * sizeof(*symbols));
+-	char* strings = malloc(symtab->strsize);
+-	unsigned long found = 0;
+-	int matches = 0;
+-
+-	if (symbols == NULL || strings == NULL
+-			|| pread(fd, symbols, (size_t) symtab->nsyms * sizeof(*symbols), fat_offset + symtab->symoff)
+-				!= (ssize_t) ((size_t) symtab->nsyms * sizeof(*symbols))
+-			|| pread(fd, strings, symtab->strsize, fat_offset + symtab->stroff) != (ssize_t) symtab->strsize)
+-		goto out;
+-
+-	for (uint32_t i = 0; i < symtab->nsyms; i++)
++	const size_t rows = (size_t) symtab->nsyms * sizeof(struct nlist_64_entry), tables = rows + symtab->strsize;
++	// memory of its own, not malloc's: the process would keep it (read_all in elfcalls/tpidrro.c)
++	struct nlist_64_entry* symbols = mmap(NULL, tables, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++	const char* strings = (const char*) symbols + rows;
++
++	for (int n = 0; n < count; n++)
++		found[n] = 0;
++	if (symbols == MAP_FAILED)
++		return;
++	if (pread(fd, symbols, rows, fat_offset + symtab->symoff) == (ssize_t) rows
++			&& pread(fd, (char*) symbols + rows, symtab->strsize, fat_offset + symtab->stroff) == (ssize_t) symtab->strsize)
+ 	{
+-		const struct nlist_64_entry* s = &symbols[i];
++		for (int n = 0; n < count; n++)
++		{
++			const size_t name_size = strlen(names[n]) + 1;
++			int matches = 0;
+ 
+-		if ((s->n_type & NLIST_N_STAB) != 0 || (s->n_type & NLIST_N_TYPE) != NLIST_N_SECT)
+-			continue;
+-		if (s->n_strx >= symtab->strsize || symtab->strsize - s->n_strx < name_size
+-				|| memcmp(strings + s->n_strx, name, name_size) != 0)
+-			continue;
+-		found = s->n_value + slide;
+-		matches++;
+-	}
++			for (uint32_t i = 0; i < symtab->nsyms; i++)
++			{
++				const struct nlist_64_entry* s = &symbols[i];
+ 
+-out:
+-	free(symbols);
+-	free(strings);
+-	return matches == 1 ? found : 0;
++				if ((s->n_type & NLIST_N_STAB) != 0 || (s->n_type & NLIST_N_TYPE) != NLIST_N_SECT)
++					continue;
++				if (s->n_strx >= symtab->strsize || symtab->strsize - s->n_strx < name_size
++						|| memcmp(strings + s->n_strx, names[n], name_size) != 0)
++					continue;
++				found[n] = s->n_value + slide;
++				matches++;
++			}
++			if (matches != 1)
++				found[n] = 0;
++		}
++	}
++	munmap(symbols, tables);
+ }
+ #endif
+ 

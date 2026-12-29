@@ -5,7 +5,7 @@
   core_public.py series-at --release R --private-commit C  write series-at.json from this checkout (export.py's step)
   core_public.py compose --out D [--fork F] [--series-at REF]
                                                          D/replay (base_replay), D/series (git), D/src/{base,canon}
-  core_public.py build --out D --link-root R [--jobs N]  two CMake builds, the link-root relink, D/artifacts, D/build.json
+  core_public.py build --out D --link-root R [--jobs N]  the CMake build, the link-root relink, D/artifacts, D/build.json
   core_public.py record --out D --link-root R --native-build N
                                                          the gates on D/artifacts (the guest probes compile with N's clang, ld
                                                          and SDK), then D/core.json, D/fastloop-build-receipt.json,
@@ -41,8 +41,9 @@ What the records are: the builder's own statement, written by honest tooling (a 
 patched interpreter can write anything). What ties a core to a series for anyone else is the series digest a released kit
 was sealed with (stack/core.json darling_tree.series_digest, computed by the seal from the tree it sealed), or a rebuild.
 
-The build: canon's tree gives mldr, darlingserver, libsystem_kernel (and its firstpass), libsystem_platform and
-libsystem_pthread; the replayed base gives dyld, which canon never rebuilds (its tree's dyld does not link). Every compile
+The build: canon's tree gives all seven files: mldr, darlingserver, dyld, libsystem_kernel (and its firstpass),
+libsystem_platform and libsystem_pthread. (Until D457 dyld came from the replayed base: its copy of libsystem_kernel's emulation
+had none of the series in it.) Every compile
 gets -O2 -g -fno-omit-frame-pointer last, through a compiler launcher, as the lab's o2 plan appends them (a later -O0 in a
 CMakeLists, mldr's, does not win), and with them -ffile-prefix-map and -fdebug-prefix-map from the core folder, the toolchain,
 the host packages, the work folder and $HOME to fixed relative names, frostline/<root> (PREFIX_PLACEHOLDERS), so no build machine
@@ -111,12 +112,11 @@ PLATFORM = 'src/external/libplatform/libsystem_platform.dylib'
 # into CMakeFiles/system_kernel.rsp when the line would pass about 128 KiB), and the relink replays that line after the build
 NINJA = ('ninja', '-d', 'keeprsp')
 UNBOUND = ('-Wl,-U,_calloc', '-Wl,-U,_os_unfair_lock_lock', '-Wl,-U,_os_unfair_lock_unlock')
-CANON_TARGETS = ('mldr', 'darlingserver', 'system_kernel', 'platform', 'system_pthread')
-BASE_TARGETS = ('system_loader',)
+CANON_TARGETS = ('mldr', 'darlingserver', 'system_kernel', 'platform', 'system_pthread', 'system_loader')
 # artifact (the sealed core's file name in <kit>/core/artifacts) -> (build, path in that build)
 ARTIFACTS = {
     'darlingserver': ('canon', 'src/external/darlingserver/darlingserver'),
-    'dyld': ('base', 'src/external/dyld/dyld'),
+    'dyld': ('canon', 'src/external/dyld/dyld'),
     'libsystem_platform.dylib': ('canon', PLATFORM),
     'libsystem_pthread.dylib': ('canon', 'src/external/libpthread/src/libsystem_pthread.dylib'),
     'libsystem_kernel.dylib': ('relinked', KERNEL),
@@ -858,13 +858,11 @@ def build(out: Path, link_root: Path, jobs: int) -> dict:
             raise Refused(f'{name} exited {r.returncode}: see {logs / (name + ".log")}')
 
     canon = out / 'build' / 'canon'
-    for which, targets in (('canon', CANON_TARGETS), ('base', BASE_TARGETS)):
-        b = out / 'build' / which
-        step('configure-' + which, configure_argv(cb, out / 'src' / which, b, launcher, link_launcher, maps))
-        if which == 'canon':  # libsystem_pthread first: the TPIDRRO table pins its bytes (PTHREAD_ROW)
-            step('build-canon-pthread', [*NINJA, '-C', str(b), '-j%d' % jobs, 'system_pthread'])
-            rec['pins'] = {'libsystem_pthread.dylib': pin_pthread(out / 'src' / 'canon' / TPIDRRO_TABLE, b / PTHREAD)}
-        step('build-' + which, [*NINJA, '-C', str(b), '-j%d' % jobs] + list(targets))
+    step('configure-canon', configure_argv(cb, out / 'src' / 'canon', canon, launcher, link_launcher, maps))
+    # libsystem_pthread first: the TPIDRRO table pins its bytes (PTHREAD_ROW)
+    step('build-canon-pthread', [*NINJA, '-C', str(canon), '-j%d' % jobs, 'system_pthread'])
+    rec['pins'] = {'libsystem_pthread.dylib': pin_pthread(out / 'src' / 'canon' / TPIDRRO_TABLE, canon / PTHREAD)}
+    step('build-canon', [*NINJA, '-C', str(canon), '-j%d' % jobs, *CANON_TARGETS])
     line = subprocess.run(['ninja', '-C', str(canon), '-t', 'commands', KERNEL], env=e, check=True, capture_output=True,
                           text=True).stdout.splitlines()[-1]
     relinked = out / 'build' / 'relinked' / KERNEL
@@ -972,7 +970,7 @@ def record(out: Path, link_root: Path, native_build: Path, inputs: Path = WQ_INP
     receipt = {'name': 'frostline-canon3', 'route': 'public', 'darling_tree': darling, 'pins': built.get('pins', {}),
                'flags': built['flags'], 'prefix_map': built['prefix_map'], 'toolchain': built['toolchain'],
                'host_tools': built['host_tools'],
-               'policy': 'core_public.py: every artifact built from the composed series (dyld from the replayed base)'}
+               'policy': 'core_public.py: every artifact built from the composed series'}
     public = {'kind': 'frostline-core-public', **{k: darling[k] for k in (
                   'fork', 'base_tree', 'replayed_base', 'series_head_tree', *SERIES_FIELDS) if k in darling},
               'pins': built.get('pins', {}), 'flags': built['flags'], 'prefix_map': built['prefix_map'], 'jobs': built['jobs'],

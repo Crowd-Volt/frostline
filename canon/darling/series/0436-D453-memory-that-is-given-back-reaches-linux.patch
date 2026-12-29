@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sun, 27 Dec 2026 00:48:39 +0000
+Subject: [PATCH] perf(emulation): memory that is given back reaches Linux
+ (D453)
+
+What: madvise gives memory back. FREE_REUSABLE and FREE drop the whole pages inside the range (Linux MADV_DONTNEED); they used to be
+answered with 0 and nothing done. ZERO zeroes private anonymous memory by dropping its pages, and is refused with ENOTSUP for anything
+else; it used to be refused always (D286).
+
+Why: Apple's allocator gives free pages back with FREE_REUSABLE and zeroes large ranges with ZERO. None of the first ever reached Linux,
+so what an app or a service once used it held for good; and for each refused ZERO the allocator wrote the zeros itself. MEASURED, twelve
+phones at rest: 507 MiB of 3,645 MiB anonymous memory were pages full of zeros, and eleven minutes later the same.
+
+How it stays right: after FREE_REUSABLE and FREE a page's contents are undefined on Darwin, so dropping is allowed for every kind of
+memory; bytes beside the range in its first and last page stay. ZERO must zero: MADV_DONTNEED does that only for private anonymous memory
+(a file's private page would read as the file again), and Linux says which it is, because it takes MADV_FREE for nothing else. The refusal
+and the caller's own zeroing stay for files, shared memory, locked pages, holes and ranges that are not whole pages.
+
+Evidence: canon/darling/tests/run_madvise_zero_test.sh runs the real sys_madvise against Linux: each of these cases, the bytes and the pages
+that are held afterwards.
+
+Origin: written for this tree.
+---
+ .../src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c       | 32 ++++++++++++++++++++++++++------
+ 1 file changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+index 5c4f67c..ca34176 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+@@ -10,20 +10,40 @@
+ #define MADV_FREE_REUSABLE 7
+ #define MADV_FREE_REUSE 8
+ #define MADV_ZERO 11
++#define LINUX_ADVICE_DONTNEED 4
++#define LINUX_ADVICE_FREE 8
++#define HOST_PAGE 4096ul
+ 
+ long sys_madvise(void* addr, unsigned long len, int advice)
+ {
+ 	int ret;
+ 
+-	if (advice == MADV_FREE_REUSABLE || advice == MADV_FREE_REUSE)
+-		advice = MADV_FREE;
++	// The pages belong to the system again and what they hold is undefined (XNU: vm_map_reusable_range, VM_SYNC_KILLPAGES). Answered
++	// with 0 and nothing done, all memory that Apple's allocator ever gave back stayed with the process. Only whole pages inside the
++	// range go (XNU rounds outwards, and would take the neighbours' bytes too). It stays advice: where Linux refuses (locked pages), the
++	// answer is 0 as before.
++	if (advice == MADV_FREE || advice == MADV_FREE_REUSABLE) {
++		unsigned long first = ((unsigned long)addr + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
++		unsigned long end = ((unsigned long)addr + len) & ~(HOST_PAGE - 1);
++		if (end > first && end - first <= len)
++			LINUX_SYSCALL(__NR_madvise, first, end - first, LINUX_ADVICE_DONTNEED);
++		return 0;
++	}
+ 
+ 	// D286: MADV_ZERO (macOS 15 / iOS 18) zero-fills the range, or fails with ENOTSUP where it cannot; callers (libpas' zero
+ 	// fill, libmalloc) then zero the range themselves. Answering 0 without zeroing left stale data in memory the caller treats as
+-	// zero. Linux has no call that zeroes a range whatever backs it (MADV_DONTNEED re-reads a file-backed private page), so fail
+-	// honestly.
+-	if (advice == MADV_ZERO)
+-		return -ENOTSUP;
++	// zero. MADV_DONTNEED zeroes private anonymous memory and nothing else (a file's private page reads as the file again, a shared
++	// one keeps its bytes), and Linux itself says which it is: it takes MADV_FREE for private anonymous memory only. A range that it
++	// refuses in part has at most pages that may already read as zero, which the caller then zeroes itself.
++	// Refused every time, the zeroing by hand left each such range as pages full of zeros: 42 MiB of a phone at rest (MEASURED).
++	if (advice == MADV_ZERO) {
++		if ((((unsigned long)addr | len) & (HOST_PAGE - 1)) || !len)
++			return -ENOTSUP;
++		if (LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_ADVICE_FREE) < 0 ||
++			LINUX_SYSCALL(__NR_madvise, addr, len, LINUX_ADVICE_DONTNEED) < 0)
++			return -ENOTSUP;
++		return 0;
++	}
+ 
+ 	// advice < 0 are identical between OS X and Linux
+ 	// advice >= 5 are specific to OS X/BSD

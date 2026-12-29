@@ -9,6 +9,8 @@
 #    out of a real Volumes/SystemRoot directory in the prefix): the new answer must stay inside the prefix.
 #  - a directory deleted between the open and the readback (a test hook in the new code) gives the walk's answer.
 #  - the fast check's stack frame stays under 4.5 KB (it runs inside every stat).
+# D449: a path that names what it means letter by letter is answered by one question before both. The new source runs twice, without that
+# question (against the old source, as said above) and with it: every answer of the two runs is the same one, the documented differences too.
 set -euo pipefail
 darling=$(realpath "${1:?usage: run_vchroot_fast_dirs_test.sh DARLING_TREE}")
 self=$(realpath "$0")
@@ -197,6 +199,9 @@ int main(int argc, char **argv)
     assert(fd >= 0 && __darling_vchroot(fd) == 0);
     close(fd);
     assert(chdir(root) == 0);
+#ifdef PLAIN
+    vchroot_test_plain_disabled = getenv("NO_PLAIN") != NULL;
+#endif
     static char line[16384];
     while (fgets(line, sizeof(line), stdin)) {
         line[strcspn(line, "\n")] = 0;
@@ -228,6 +233,9 @@ int main(int argc, char **argv)
 #ifdef NEW
         hits = vchroot_test_fast_hits;
 #endif
+#ifdef PLAIN
+        int plain = vchroot_test_plain_hits;
+#endif
         int rc = vchroot_expand(&x);
 #ifdef NEW
         hits = vchroot_test_fast_hits - hits;
@@ -235,6 +243,9 @@ int main(int argc, char **argv)
         assert(!del_dir[0] || strcmp(tag, "f2"));   /* the hook ran: the open happened before the delete */
 #endif
         del_dir[0] = 0;
+#ifdef PLAIN
+        if (vchroot_test_plain_hits != plain) { printf("%d\t%s\tPLAIN\n", rc, x.path); if (own) close(dfd); continue; }
+#endif
         printf("%d\t%s\t%s\n", rc, x.path, hits ? "FAST" : "-");
         if (own) close(dfd);
     }
@@ -245,12 +256,15 @@ PROBE
 flags=(-std=gnu11 -Wall -Werror -Wno-unused-function)
 inc=(-I "$tmp" -I "$emu/src/linux_premigration")
 "${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all -I "$tmp/old" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-old"
-"${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all -DNEW -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-new"
+plain=() # the source of D349's own time has no such question
+if grep -q vchroot_test_plain_disabled "$tmp/new/vchroot_userspace.c"; then plain=(-DPLAIN); fi
+"${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined -fno-sanitize-recover=all -DNEW "${plain[@]}" -I "$tmp/new" "${inc[@]}" "$tmp/probe.c" -o "$tmp/probe-new"
 if nm "$tmp/probe-old" | grep -q vchroot_fast_dirs || ! nm "$tmp/probe-new" | grep -q vchroot_fast_dirs; then
     echo "FAIL vchroot fast dirs: the old arm has the check or the new one lacks it" >&2; exit 1
 fi
 (cd "$R" && "$tmp/probe-old" "$R" < "$tmp/cases.txt" > "$tmp/old.out")
-(cd "$R" && "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/new.out")
+(cd "$R" && NO_PLAIN=1 "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/new.out")
+(cd "$R" && "$tmp/probe-new" "$R" < "$tmp/cases.txt" > "$tmp/plain.out")
 
 python3 -I - "$tmp/cases.txt" "$tmp/old.out" "$tmp/new.out" "$R" <<'CMP'
 import re, sys
@@ -284,6 +298,23 @@ for cs, o, n in bad[:20]:
 print('compared %s, fast path taken %d, failing %d' % (counts, fast, len(bad)))
 sys.exit(1 if bad or fast < 1000 else 0)
 CMP
+if [ ${#plain[@]} -gt 0 ]; then
+    python3 -I - "$tmp/cases.txt" "$tmp/new.out" "$tmp/plain.out" <<'CMP'
+import re, sys
+cases, walk, plain = (open(p, 'rb').read().split(b'\n') for p in sys.argv[1:4])
+assert len(cases) == len(walk) == len(plain)
+taken, bad = 0, []
+for c, w, p in zip(cases, walk, plain):
+    if not c: continue
+    w, p = (re.sub(rb'/proc/\d+', b'/proc/PID', x).split(b'\t') for x in (w, p))
+    taken += p[2] == b'PLAIN'
+    if w[:2] != p[:2]: bad.append((c, w, p))
+for c, w, p in bad[:20]:
+    print('DIFFER %s\n  the walk: %s\n  asked: %s' % tuple(str(x) for x in (c, w, p)), file=sys.stderr)
+print('asked for whole paths: %d of %d answered at once, %d answered otherwise than by the walk' % (taken, len(cases) - 1, len(bad)))
+sys.exit(1 if bad or taken < 5000 else 0)
+CMP
+fi
 
 # the fast check runs inside every stat: its own frame holds one 4 KB buffer (two made it 8.4 KB), and it is
 # never inlined, so vchroot_run's frame, which stays live through the walk's 4 KB casefold call, stays under 1 KB
