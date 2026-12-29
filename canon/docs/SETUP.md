@@ -172,8 +172,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   of 53 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins its fingerprint too, and both kits can check and lay it down. Its libraries are no files: setup
-  looks at the UUID of the library cache it brings instead. It is laid down as data, no kit starts it yet, and `setup` says so
-  before it downloads. (`kit_variant.py` drops a descriptor that pins no fingerprint from the import-only kit.)
+  looks at the UUID of the library cache it brings instead. `frostline setup --runtime 27.2` sets it up beside iOS 26.5; it is early, and
+  `setup --list` says so. (`kit_variant.py` drops a descriptor that pins no fingerprint from the import-only kit.)
 The runtime's shared-cache builder and order files, taken from the `.dmg` or from beside a `.simruntime`'s RuntimeRoot,
 are checked by one pinned digest (`pins.runtime_tools.sha256`). `--export`/`--import` and `--import-image` rebuild the
 runtime from the pinned manifest, so they work with the download kit only.
@@ -267,9 +267,11 @@ Then add the build's full manifest (made once from a verified tree, for example 
 
 `frostline setup --runtime 27.2` sets up a runtime whose status is `opt-in`, beside the one that every install has. The version, the build and
 the setup key all name it; a name that matches none is refused with the ones the kit knows. `frostline up --runtime 27.2` starts a phone on it.
+Such a runtime is early: what does not work on it yet is in [docs/compatibility.md](../../docs/compatibility.md#ios-272-early).
 
 - **Room.** Setup says how much disk the runtime takes before it asks for the first byte, and refuses when that is not there: for iOS 27.2
-  about 23 GB (MEASURED on ext4: 20.6 GB for Apple's files, then up to 2.1 GB for the view that a first start makes).
+  about 23 GB (MEASURED on ext4: 20.6 GB for Apple's files, then up to 2.1 GB for the view that a first start makes). Apple's disk image of
+  8.3 GB lies beside the files until they are unpacked, so 29 GB are needed for a while, and 10 GB stay free.
 - **On an installed machine** the runtime goes into the shared store, which only root writes. `setup --runtime` prints the one command:
   `sudo bash /opt/frostline/install/install.sh --runtime 27.2`. This mode lays the runtime down, makes its launch inputs and shows them to
   every account. It unpacks no kit, restarts no core, and phones that are up stay up. Beside `--runtime` only `--remove`, `--yes`, `--import-from`,
@@ -281,6 +283,8 @@ the setup key all name it; a name that matches none is refused with the ones the
   does with the default one. An `up` that names another iOS than the phone at rest starts from nothing and says so.
 - **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,
   names the runtime that does not start yet, and gives the command.
+- **Cut off.** The next step of every failure names the same runtime again (`step_beside`). A download has a checkpoint every 20 seconds and
+  one when it stops (frostline_stream.py); one that does not lead to the end is dropped, and the next run begins anew.
 - **Taking it off** (`--remove`, on an installed machine `install.sh --runtime 27.2 --remove`). First the devices: one that rests on that iOS after a
   `down` is ended, one that somebody uses refuses (exit 3) and names the account, and devices on another iOS are not touched. Then its name
   leaves machine.json, so no `up` starts on it any more, and every account gets the new machine.json at once: new phones on iOS 26.5 start

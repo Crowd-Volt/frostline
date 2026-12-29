@@ -31,8 +31,18 @@ Any Xcode from 26.6 on works:
   renews Frostline's own files beside them, so a test draws with the same libraries as `frostline up`; passing a
   different platform replaces your Xcode's files.
 
-Bundles built against the 27.2 SDK (deployment target up to iOS 26.5) run on the 26.5 runtime. A bundle whose deployment
-target is iOS 27 cannot run on this runtime at all (dyld refuses it).
+Bundles built against the 27.2 SDK (deployment target up to iOS 26.5) run on the 26.5 runtime. Run a bundle whose deployment
+target is iOS 27 on iOS 27.2: on 26.5 it may start, and fails where it uses something that only iOS 27 has.
+
+## On iOS 27.2 (early)
+
+```bash
+frostline test xctest Products/ --runtime 27.2
+```
+
+[iOS 27.2](../../docs/compatibility.md#ios-272-early) is set up once beside iOS 26.5. Without `--runtime` tests run on iOS 26.5.
+The XCTest files of your Xcode are given once, with `--xctest-platform` as above, and reach every iOS on the machine, whichever
+was set up first. An iOS that has none is refused before anything starts, with what to do.
 
 ## Hosted bundles (a test host app) and logic bundles
 

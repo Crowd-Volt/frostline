@@ -159,7 +159,7 @@ class LoaderOptIn(unittest.TestCase):
         self.assertIn('frostline setup --runtime %s, then remove %s' % (runtime, old), said[0])
 
     def test_checkout_catalog_is_unchanged(self):
-        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'partial'})
+        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'opt-in'})
         self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))
 
 
@@ -171,7 +171,9 @@ class SetupOptIn(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_data_only_is_partial_only(self):
-        self.assertTrue(S.data_only('ios-27.2-24B8117-arm64'))
+        with mock.patch.dict(S.STATUS, {'ios-77.0-77A1-arm64': 'partial'}):
+            self.assertTrue(S.data_only('ios-77.0-77A1-arm64'))
+        self.assertFalse(S.data_only('ios-27.2-24B8117-arm64'))
         self.assertFalse(S.data_only(F.FAKE_SETUP_KEY))
         self.assertFalse(S.data_only(S.DEFAULT_KEY))
 
@@ -240,7 +242,7 @@ class SetupOptIn(unittest.TestCase):
         with mock.patch.object(S, 'BUILDS', rows):
             got = S.list_rows()
         self.assertEqual({k: v['status'] for k, v in got.items()},
-                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'partial', F.FAKE_SETUP_KEY: 'opt-in'})
+                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', F.FAKE_SETUP_KEY: 'opt-in'})
 
 
 if __name__ == '__main__':

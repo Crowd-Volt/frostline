@@ -15,6 +15,7 @@ for you, skip this page: use it over `ssh`, or with [the laptop client](laptop.m
 - [1. Machine requirements](#1-machine-requirements)
 - [2. Download and verify by hand](#2-download-release-assets)
 - [3. Install options](#3-install): your own runtime copy, XCTest, teams, timings
+- [iOS 27.2 beside iOS 26.5 (early)](#ios-272-beside-ios-265-early): set it up, use it, take it off again
 - [4. First run](#4-first-run)
 - [5. Driving apps and connecting agents](#5-driving-apps-and-connecting-agents)
 - [6. Updating and troubleshooting](#6-updating--troubleshooting)
@@ -227,7 +228,7 @@ core; THIRD-PARTY-NOTICES lists them). About the runtime it holds:
 - 298 single file-identity hashes of 53 Apple files, each file's exact set listed in
   `canon/stack/kit/import_only_allow.json`. Five are raw bytes in two Darling core binaries, compiled from Darling's
   pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. Three are in the
-  descriptor of iOS 27.2, which this kit can lay down as data but not start.
+  descriptor of iOS 27.2, which `frostline setup --runtime 27.2` sets up beside iOS 26.5 (early).
 - the identifiers our patches check before they adapt Apple code: 14 Mach-O UUIDs, symbols, offsets and about 0.3 KB of
   instruction-byte patterns.
 - identity values of seven simulated devices (`stack/devices/`), measured on Apple's simulator, and recorded test output
@@ -260,6 +261,40 @@ for a download.
 was tested with, which came from Apple. When the fingerprint differs, setup cannot say which file differs, because no
 list is shipped. It gives the counts and sizes. The usual causes are macOS metadata (`._*` files) or folders a copy
 without `sudo` could not read. Copy again with the commands above.
+
+### iOS 27.2 beside iOS 26.5 (early)
+
+iOS 27.2 (build 24B8117) can be set up beside iOS 26.5. It is early: [what does not work on it yet](compatibility.md#ios-272-early). Nothing of it
+is downloaded unless you ask for it, and iOS 26.5 stays the iOS of every device that does not name another one.
+
+```sh
+sudo bash /opt/frostline/install/install.sh --runtime 27.2   # once per machine; `frostline setup --runtime 27.2` prints this line
+frostline up MyApp --runtime 27.2                            # a device on iOS 27.2
+frostline up MyApp                                           # a device on iOS 26.5, as without 27.2
+```
+
+- **What it takes.** 8.3 GB from Apple, the same way as iOS 26.5, and about 23 GB on the disk, 6 GB more while it is set up. Setup asks for that
+  room, and 10 GB that stay free, before it downloads anything. It took 11 minutes on a 16-CPU Arm VM with a fast line, one and a half of
+  them the download. Devices that are up stay up meanwhile. Its last minute is a first start for the account that typed the line. Another account of the
+  machine has that minute at its own first `up`, or before it with `frostline setup --runtime 27.2`.
+- **When it is cut off**, run the same line again. A download goes on where it was; an unpack that was cut off starts
+  over from the download that is there. Without a network it tries for up to about a quarter of an hour before it stops. `frostline setup --status`
+  names a setup that is not through. Nothing starts on it before it is whole and checked.
+- **Both at once.** Two devices can run the two versions side by side: `frostline --device NAME up MyApp --runtime 27.2`. One device can
+  also run first the one and then the other.
+- **An app's saved data** belongs to one iOS of a device, its keychain items too. The first start on iOS 27.2 begins without the data of iOS
+  26.5, which is there again at the next start on 26.5. `state save` takes the data of the iOS that the app ran on last and says which
+  one that is, `state restore` puts it back for that iOS, and `state clear` erases the app's data of both.
+- **`frostline update`** makes both ready for the new release. When iOS 27.2 cannot be made ready, the update goes on with iOS 26.5 and gives the
+  command for the other.
+- **Your own copy** goes with `--import-from PATH`, as [above](#bring-your-own-runtime) for iOS 26.5.
+- **Take it off again** and get its room back. Your apps, their data and iOS 26.5 stay, and so does what apps saved on
+  iOS 27.2, for the next time it is set up. While a device still runs it, nothing is removed and the account of that device is named. When the
+  removal is stopped in the middle, iOS 26.5 goes on, and the same line finishes it:
+
+```sh
+sudo bash /opt/frostline/install/install.sh --runtime 27.2 --remove
+```
 
 ### Cloning an Installed Machine (Private Account Only)
 

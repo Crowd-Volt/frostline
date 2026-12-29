@@ -244,7 +244,8 @@ App by app, compared with a Mac: [docs/compatibility.md](docs/compatibility.md).
 
 ## Devices, and where iOS comes from
 
-**Devices:** iPhone 17 (the default), 17 Pro Max, Air, 16 and 16 Plus. No iPad. **iOS version:** 26.5 only.
+**Devices:** iPhone 17 (the default), 17 Pro Max, Air, 16 and 16 Plus. No iPad. **iOS version:** 26.5, and
+[27.2, early](docs/compatibility.md#ios-272-early), if you ask for it.
 [All device types](docs/compatibility.md#devices-and-ios-version)
 
 **Frostline does not include iOS.** No part of iOS, the simulator runtime or Xcode is in this repository or its releases.

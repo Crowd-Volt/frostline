@@ -12,7 +12,10 @@ numbers are on [numbers.md](numbers.md). The current list of known problems: [kn
 
 ## What it does not do
 
-Frostline is not Apple's Simulator, and it does not replace a Mac. You still need Xcode, on a Mac or a macOS CI runner, to ship your app to the App Store and to build most apps. Plain Swift and Xcode projects also build on Linux, with our [build tools](../buildkit/README.md) (alpha). App Store downloads are encrypted and do not run. It has one runtime, iOS 26.5. It does not look or behave exactly like Apple's Simulator. Counting only what Apple's Simulator itself runs, on kit 4.38.45 (2026-12-17): of 76 open-source apps with a Mac capture, 75 open, 75 reach every scripted step and 48 match the Mac on every step in every run; 26 of 26 release-board core flows pass ([the numbers](../canon/docs/numbers/PARITY-4.38.45.md)). SwiftUI, UIKit and React Native are the focus. Flutter support is a work in progress. 3D, Metal, games and maps are partial, everything is drawn on the CPU, and some apps crash. The camera shows a still picture, a QR code or a test pattern, not video. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
+Frostline is not Apple's Simulator, and it does not replace a Mac. You still need Xcode, on a Mac or a macOS CI runner, to ship your app to the App Store and to build most apps. Plain Swift and Xcode projects also build on Linux, with our [build tools](../buildkit/README.md) (alpha). App Store downloads are encrypted and do not run. It runs iOS 26.5, and [iOS 27.2, early](#ios-272-early), if you set it up. It does not look or behave exactly like Apple's Simulator. Counting only what Apple's Simulator itself runs, on kit 4.38.45 (2026-12-17): of 76 open-source apps with a Mac capture, 75 open, 75 reach every scripted step and 48 match the Mac on every step in every run; 26 of 26 release-board core flows pass ([the numbers](../canon/docs/numbers/PARITY-4.38.45.md)). SwiftUI, UIKit and React Native are the focus. Flutter support is a work in progress. 3D, Metal, games and maps are partial, everything is drawn on the CPU, and some apps crash. The camera shows a still picture, a QR code or a test pattern, not video. It is not a sandbox for code you do not trust: run it on a box that holds no secrets. Read [the known issues](../canon/docs/ALPHA-KNOWN-ISSUES.md) first.
+
+On every iOS here, `BADownloadManager.fetchCurrentDownloads` in its callback form may never call back. No BackgroundAssets service runs on a device,
+and iOS's framework can drop the refusal. This happens more often than in 0.4.0, so give such a call a time limit of your own.
 
 ## Devices and iOS version
 
@@ -28,11 +31,50 @@ Choose a device with `frostline up MyApp --device-type iphone-air`. A similar mo
 | iPhone 16 Plus | `iphone-16-plus` | 430 x 932 | iPhone 15 Plus, iPhone 15 Pro Max |
 | iPad (A16) | `ipad-a16` | 820 x 1180 | iPad (10th generation), iPad Air (4th generation), iPad Air (5th generation), iPad Air 11-inch (M2), iPad Air 11-inch (M3) |
 
-The list on your box also names the iPhone Duo (`iphone-duo`, `iphone-duo-closed`), but it does not start: it
-needs iOS 27.1 or later.
+The list on your box also names `iphone-duo` and `iphone-duo-closed`. They do not start, on any iOS.
 
-**iOS 26.5 (build 23F77) is the only version apps run on.** Other versions, iOS 27 included, do not work yet.
-[Where does iOS come from?](install.md#where-does-ios-come-from)
+**Apps run on iOS 26.5 (build 23F77) unless you ask for iOS 27.2 (build 24B8117), which is early.** No other version works yet, 27.0, 27.1
+and 27.3 included. [Where does iOS come from?](install.md#where-does-ios-come-from)
+
+### iOS 27.2 (early)
+
+iOS 27.2 is new here, and some things do not work on it yet. It goes beside iOS 26.5, never in its place: a device runs 26.5 unless you name 27.2,
+and an install that does not ask for 27.2 downloads nothing of it. Set it up once on the box, then name it for a device:
+
+```sh
+frostline setup --runtime 27.2          # on an installed box it prints the one command for root
+frostline up MyApp --runtime 27.2
+```
+
+It takes 8.3 GB from Apple and about 23 GB more on the disk. More about it, and how to take it off again:
+[install.md](install.md#ios-272-beside-ios-265-early).
+
+What does not work yet, or differs from iOS 26.5 here:
+
+- **UI tests.** `frostline test xctest Products/ --runtime 27.2` runs unit and UI tests, with the XCTest files of your own Xcode
+  ([how](../canon/docs/TESTING.md#on-ios-272-early)). Far fewer tests have run there than on iOS 26.5. `frostline appium` runs on iOS 26.5 only.
+- **Apps built with the iOS 27 SDK that do not use scenes.** iOS 27 itself ends them, as on a Mac. `up` says so.
+- **Settings, just after its start.** For about 1.5 seconds the search field has no glass yet, as on iOS 26.5, and a row of the list shows under it.
+- **Web pages with WebGL.** It is missing.
+- **Maps.** The first map picture on a new device is an empty grid. The second one is right. On a new device the pins of a map can also lack their
+  balloons until the page with the map is opened again.
+- **Contacts with `--auto-allow-alerts`.** iOS 27 asks in two steps: an alert, then a page where a person shares all contacts or picks some. The option
+  answers the alert only. In CI, use `frostline device privacy grant com.example.myapp contacts` before the app asks.
+- **Location.** While an app uses the location, iOS 27.2 also asks two of Apple's location servers that iOS 26.5 does not ask:
+  `gsp-ssl.ls.apple.com` and `gspx-ssl.ls.apple.com`.
+- **Health.** The sheet that asks for permission does not come. A workout that an app starts some minutes after its first one can stay without an answer.
+- **RealityKit.** Some apps with a RealityKit scene end.
+- **The zoom from a picture to its page** (`navigationTransition(.zoom)`). It costs more time per picture than on iOS 26.5, where an empty glass
+  that grows with the page is left out.
+- **Memory.** A device with a small app takes about 10 to 40 MiB more than on iOS 26.5 (our sample app: 232 MiB against 208 to 219 on one machine,
+  234 against 197 to 222 on another). It is iOS's own services that take it, not the app. A device with Settings takes less than on iOS 26.5.
+- **`frostline view --drawn`.** It draws nothing itself yet and shows the device's pictures, as `frostline view` does.
+- **Keyboard.** iOS 27 leaves the on-screen keyboard and the words above its keys to an app of Apple's that no device here runs. So four of Apple's
+  feature flags are off on a device with iOS 27.2, and the keyboard is drawn as on iOS 26: `UIKit/keyboard_frontboard_scenes`,
+  `UIKit/kbarbiter_in_inputui`, `TextInputUI/inputui_candidate_generation_flow` and `KeyboardArbiter/DeferringGraph`. No file of Apple's is
+  changed for it. The keyboard can look different from a Mac's.
+
+The figures on this page are from iOS 26.5. Nothing on it was compared with a Mac on iOS 27.2 yet.
 
 ### iPad
 
