@@ -1,6 +1,7 @@
 """A machine whose disk takes no idmapped mount (an unprivileged container on ZFS) keeps the shared store on the disk for one account
 (frostline_store_mode.py). Two kinds of tests: what is decided and said runs as anybody; `RealMounts` makes the store, its views and a
-published layer for real and tries as the account to write there. It needs root over a range of ids, which a user namespace gives:
+published layer for real and tries as the account to write there. It needs root over a range of ids: InANamespace gives it a user
+namespace of its own. By hand:
 
     unshare --user --map-root-user --map-auto --mount python3 -m unittest canon/stack/tools/tests/test_store_one_owner.py"""
 
@@ -380,7 +381,48 @@ def ids_here() -> bool:
         )
 
 
-@unittest.skipUnless(ids_here(), "needs root (the store's owner and mounts are real)")
+NAMESPACE = ("unshare", "--user", "--map-root-user", "--map-auto", "--mount")
+
+
+class InANamespace(unittest.TestCase):
+    def test_the_real_mounts_as_root_of_a_user_namespace(self) -> None:
+        try:
+            able = subprocess.run([*NAMESPACE, "true"], capture_output=True, text=True)
+        except OSError as error:
+            self.skipTest(f"no user namespace over a range of ids: {error}")
+        if able.returncode:
+            self.skipTest(
+                f"no user namespace over a range of ids: {able.stderr.strip()}"
+            )
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d, 0o755)
+            # the account of the tests has to come through to it, and the folders above it may be shut: so it is seen at /mnt there
+            done = subprocess.run(
+                [
+                    *NAMESPACE,
+                    "/bin/sh",
+                    "-c",
+                    'mount --bind "$1" /mnt && shift && exec "$@"',
+                    "_",
+                    d,
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "unittest",
+                    f"{Path(__file__).stem}.RealMounts",
+                ],
+                cwd=Path(__file__).parent,
+                env=dict(os.environ, TMPDIR="/mnt", FROSTLINE_TEST_DISK="/mnt"),
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(done.returncode, 0, done.stderr[-6000:])
+        ran = re.search(r"^Ran (\d+) tests", done.stderr, re.M)
+        assert ran
+        here = unittest.TestLoader().getTestCaseNames(RealMounts)
+        self.assertEqual((int(ran[1]), "skipped" in done.stderr), (len(here), False))
+
+
 class RealMounts(unittest.TestCase):
     def setUp(self) -> None:
         # names of this run's own: publish asks /proc who has a key open, and another run of these tests is there too
@@ -802,6 +844,15 @@ class RealMounts(unittest.TestCase):
         problems = "\n".join(call(S.check)[1]["problems"])
         self.assertIn("derived/new: owner 0", problems)
         self.assertIn(f"{self.shut}: not root's alone", problems)
+
+
+def load_tests(
+    loader: unittest.TestLoader, found: unittest.TestSuite, pattern: str | None
+) -> unittest.TestSuite:
+    """RealMounts by itself only where it can run; elsewhere InANamespace runs it, and no skip is counted for it"""
+    cases = [Record, Service, Prepare, Cause, Team, Installer]
+    cases.append(RealMounts if ids_here() else InANamespace)
+    return unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in cases)
 
 
 if __name__ == "__main__":

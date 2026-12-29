@@ -12,9 +12,9 @@
    "max": 9
   },
   {
-   "reason": "needs root (the store's owner and mounts are real)",
-   "why": "the check runs unprivileged; these cases run by hand in a user namespace over a range of ids (the first lines of test_store_one_owner.py)",
-   "max": 14
+   "reason": "no user namespace over a range of ids",
+   "why": "test_store_one_owner.py runs its rooted cases in a user namespace, which needs newuidmap (package uidmap) and a line for the account in /etc/subuid; a runner without them cannot",
+   "max": 1
   },
   {
    "reason": "no writable ZFS directory (set FROSTLINE_TEST_ZFS_DIR)",
