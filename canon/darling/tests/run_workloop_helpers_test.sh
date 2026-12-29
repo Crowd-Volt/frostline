@@ -178,7 +178,9 @@ static int asks(uint64_t id) /* the workloop has something to run: 1 = it was no
     struct wl_record *w = takes(id);
     int fresh = !w->pending;
     w->present = w->enabled = 1;
+    uint64_t manager_told = wl_ready_ups;
     if (fresh) { w->pending = 1; wl_request_signal(w, 1); }
+    if (wl_ready_ups == manager_told && !w->request_started) CHECK_ABORT("a request that nobody serves, or whose record looks free while it is served");
     pthread_mutex_unlock(&wl_lock);
     return fresh;
 }
@@ -271,6 +273,9 @@ int main(void)
     row("of a hundred that are done at once no more than the bound rest", most > 1 && most <= WL_HELPERS_REST);
 #endif
     row("at rest every record is given back and no helper is left", gone() && threads() == base);
+#if HELPERS
+    row("nor counted as one that rests", !wl_helpers && !wl_helpers_resting);
+#endif
     pthread_t t[6]; for (uintptr_t i = 0; i < 6; i++) pthread_create(&t[i], NULL, asker, (void *)i);
     for (int i = 0; i < 6; i++) pthread_join(t[i], NULL);
     usleep(300000);

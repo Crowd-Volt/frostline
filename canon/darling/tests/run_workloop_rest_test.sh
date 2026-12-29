@@ -209,6 +209,8 @@ int main(int argc, char **argv)
     pthread_mutex_lock(&wl_lock); wl_native_kick(&table[2]); pthread_mutex_unlock(&wl_lock);
     int was = threads(); usleep(200000);
     row("a kick brings its pump back", threads() == was + 1);
+    within(6000, all_rest);
+    row("which rests twice as long, as it came for nothing", table[2].native_rest_s == 2 * WL_PUMP_REST_S && table[3].native_rest_s == WL_PUMP_REST_S);
 #endif
     /* its last note goes: the record is given back, with its descriptors */
     pthread_mutex_lock(&wl_lock); close(table[0].note); table[0].live = 0; wl_release_if_unused(&table[0]); pthread_mutex_unlock(&wl_lock);
@@ -226,11 +228,13 @@ int main(int argc, char **argv)
     printf("%ld events about the moment in which a pump goes\n", all); row("none lost, none twice", lost == 0 && all > 50);
 #if RESTS
     row("pumps went and came back meanwhile", wl_pumps_back > (uint64_t)LOOPS + 5);
+    row("and all rest again, the one that was opened anew too", within(15000, all_rest));
     /* a backend that comes back at once with nothing is not at rest */
-    within(6000, all_rest); __atomic_store_n(&table[3].zero_now, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&table[3].zero_now, 1, __ATOMIC_RELEASE);
     pthread_mutex_lock(&wl_lock); wl_native_kick(&table[3]); pthread_mutex_unlock(&wl_lock);
-    uint64_t went = wl_pumps_away; usleep(1700000);
+    uint64_t went = wl_pumps_away; clock_t used = clock(); usleep(1700000); used = clock() - used;
     row("a wait that ends early with nothing sends no pump away", wl_pumps_away == went && table[3].turns > 100);
+    row("and the one that waits for all hears of it once, not without a pause", used < CLOCKS_PER_SEC * 8 / 10);
 #endif
     return bad;
 }
