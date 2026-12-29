@@ -609,7 +609,7 @@ end_interrupted_build() {   # end_interrupted_build ACCOUNT UID STATE: the phone
   [ -n "$(build_phone_left "$2" "$unit")" ] || return 0
   as_user "$1" XDG_RUNTIME_DIR="/run/user/$2" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device bgcache down --session "$sid" --why "kit update: its shared-cache build was interrupted" || true
   left=$(build_phone_left "$2" "$unit" | tr '\n' ' ') || true
-  [ -z "$left" ] || echo "warning: $1: the phone of an interrupted shared-cache build still runs (${left% }); it ends by itself at its own time limit. Until then give a device a name: frostline up --device NAME"
+  [ -z "$left" ] || echo "$1: the phone of an interrupted shared-cache build still runs (${left% }); it ends by itself at its own time limit. Until then give a device a name: frostline up --device NAME" >> "${BUILD_LEFT:-/dev/stdout}"
 }
 stop_free_standbys() {   # every account's free standbys and kit warm-ups ended; 1, with the devices still up named, when any account has one
   local accounts acct uid st rows free kit up d s n round quiet member deadline all='' who='' shown=''
@@ -3069,7 +3069,10 @@ fi
 # exit 3: devices are up (the only step that refuses so; callers can tell it from a failed install, rc 1)
 if [ "$UPGRADE" = 1 ]; then DOIT_RC=3 DOIT_NEXT="as the account named above, fix its runner folder, then this installer again (the core was not touched)" doit "Check each account's runner folder" move_runner_state check; fi
 [ "$PHASE" != apply ] || trap on_exit EXIT   # SEC-3084: from the guard on, any exit starts the first setups it ended again
+BUILD_LEFT=$(mktemp) || BUILD_LEFT=/dev/null   # what end_interrupted_build has to say: the output of a step goes to the log alone
 if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT="as each account named above, frostline down --all, then this installer again (the core was not touched)" doit "End the free warm-pool standbys" stop_free_standbys; fi
+[ ! -s "$BUILD_LEFT" ] || warn "cache build" "$(cat -- "$BUILD_LEFT")"
+[ "$BUILD_LEFT" = /dev/null ] || rm -f -- "$BUILD_LEFT"
 # After the standbys' end: each `down` makes the core start the job again for what it still has to record (order records, the first
 # keyboard). It then waits for a quiet machine, up to 30 minutes at no load, or runs a phone of its own, and a core with either in its
 # unit is not held: MEASURED 12-23, an update refused after 58 s with "end it by the pid above (kill PID)". The same kit once more (an

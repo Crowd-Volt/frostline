@@ -819,11 +819,14 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             if line.startswith(
                 (
                     'if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=',
+                    "BUILD_LEFT=$(mktemp)",
+                    '[ ! -s "$BUILD_LEFT" ]',
+                    '[ "$BUILD_LEFT" = /dev/null ]',
                     'doit "Hold the Frostline core for the switch"',
                 )
             )
         ]
-        assert len(site) == 2, site
+        assert len(site) == 5, site
         with tempfile.TemporaryDirectory() as d:
             calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()
@@ -885,7 +888,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     else "first_setup_ended() { true; }\n"
                 )
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
-                'doit() { shift; "$@" || exit 1; }\n'
+                'doit() { shift; "$@" >> "$DIR/log" || exit 1; }\n'  # a step's output is not on the terminal
+                'warn() { echo "WARN $1: $2"; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
                 "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
                 'others_here() { cat "$DIR/others"; }\n'
@@ -897,9 +901,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + 'build_phone_left() { ! grep -q -- "--device bgcache down" "$CALLS" || [ -n "$PHONE_LEFT" ] || return 0; echo "$2.service"; }\n'
                 + shell_function("end_interrupted_build")
                 + shell_function("stop_free_standbys")
-                + site[0]
-                + "\n"
-                + site[1]
+                + "\n".join(site)
                 + "\n"
             )
             done = subprocess.run(
@@ -970,8 +972,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             " --why kit update: its shared-cache build was interrupted"
         )
         self.assertEqual(calls, [lst, *self.SETUP, down, lst, "HOLD"])
-        self.assertNotIn("still runs", self.said)
-        # one that stays is told, with what to do meanwhile
+        self.assertEqual(self.said, "")
+        # one that stays is told on the terminal, with what to do meanwhile
         rc, calls, err = self.stop([], docs=[self.BUILD], phone_left=True)
         self.assertEqual((rc, calls[-1]), (0, "HOLD"), err)
         self.assertIn(f"still runs ({self.BUILD['unit']}.service)", self.said)
