@@ -567,6 +567,50 @@ first_setup_ended() {   # first_setup_ended UID: 0 once the account's first-setu
   done
   return 1
 }
+# The warm-up session record of the kit being replaced, read as the service user (the owner of both), read-only, from the
+# state store (the only place a session lives).
+BG_SESSION_DOC_PY='
+import os, sqlite3, sys
+state = sys.argv[1]
+try:
+    db = sqlite3.connect("file:%s?mode=ro" % os.path.join(state, "control-socket/tap-state.sqlite"), uri=True)
+    row = db.execute("SELECT doc FROM session_docs WHERE device = ?", ("bgcache",)).fetchone()
+except sqlite3.Error:
+    row = None
+if row:
+    print(row[0])
+'
+# The first setup's shared-cache build runs a phone of its own (device bgcache), whose programs have units of their own. Ending the first setup ends
+# the build and the phone's supervisor and left the phone: it ran on through the update with the old kit's files until its own time limit, and held UDP
+# 5353, so that the account's next `frostline up` without a device name failed after 30 s (MEASURED 12-29). Its record names its session and its unit.
+BUILD_PHONE_PY='
+import json, os, re, sys
+try:
+    s = json.loads(sys.stdin.read())
+    sid, unit, pid = s["id"], s["unit"], int(s.get("supervisor_pid") or 0)
+    ours = re.fullmatch(os.environ["KIT_JOBS"], sid) and re.fullmatch(r"ios-linux-app-h85-I-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}", unit)
+except (ValueError, KeyError, TypeError):
+    sys.exit(0)   # no build was recorded
+try:
+    watched = pid > 1 and os.fsencode(sid) in open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+except OSError:
+    watched = False
+if ours and not watched:   # a build whose supervisor lives goes on, or is ended by its own steps
+    print(sid, unit)
+'
+build_phone_left() {   # build_phone_left UID UNIT: the control groups of that launch, its unit and its helpers, that still hold a program
+  local c
+  find "/sys/fs/cgroup/user.slice/user-$1.slice/user@$1.service" -type d \( -name "$2.service" -o -name "frostline-helper-${2#ios-linux-app-h85-I-}-*.scope" \) 2>/dev/null \
+    | while IFS= read -r c; do ! grep -qx 'populated 1' "$c/cgroup.events" 2>/dev/null || echo "${c##*/}"; done
+}
+end_interrupted_build() {   # end_interrupted_build ACCOUNT UID STATE: the phone of a build that has no supervisor any more, ended by its exact session
+  local sid='' unit='' left
+  read -r sid unit < <(as_user "$1" python3 -I -c "$BG_SESSION_DOC_PY" "$3" | KIT_JOBS=$KIT_JOBS python3 -I -c "$BUILD_PHONE_PY") || return 0
+  [ -n "$(build_phone_left "$2" "$unit")" ] || return 0
+  as_user "$1" XDG_RUNTIME_DIR="/run/user/$2" FROSTLINE_OUTPUT=json timeout 120 "$WRAP" --device bgcache down --session "$sid" --why "kit update: its shared-cache build was interrupted" || true
+  left=$(build_phone_left "$2" "$unit" | tr '\n' ' ') || true
+  [ -z "$left" ] || echo "warning: $1: the phone of an interrupted shared-cache build still runs (${left% }); it ends by itself at its own time limit. Until then give a device a name: frostline up --device NAME"
+}
 stop_free_standbys() {   # every account's free standbys and kit warm-ups ended; 1, with the devices still up named, when any account has one
   local accounts acct uid st rows free kit up d s n round quiet member deadline all='' who='' shown=''
   local -A first
@@ -585,6 +629,7 @@ stop_free_standbys() {   # every account's free standbys and kit warm-ups ended;
     as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 60 systemctl --user stop frostline-first-setup.service 2>/dev/null || true
     rows=${first[$acct]}
     if ! first_setup_ended "$uid"; then rows+=$'\n'"up first-setup -"; fi
+    end_interrupted_build "$acct" "$uid" "$st"
     while :; do
       free=$(sed -n 's/^free //p' <<< "$rows"); kit=$(sed -n 's/^kit - //p' <<< "$rows")
       if grep -q '^up ' <<< "$rows"; then break; fi
@@ -1578,19 +1623,6 @@ if running:
     own = len(sys.argv) > 2 and any(w.startswith(sys.argv[2] + "/") for w in running)
     build = own and not {"--reorder-only", "--ls-only"} & set(running)
     print("build" if build else "pass", next((a for a in apps if a), ""))
-'
-# The warm-up session record of the kit being replaced, read as the service user (the owner of both), read-only, from the
-# state store (the only place a session lives).
-BG_SESSION_DOC_PY='
-import os, sqlite3, sys
-state = sys.argv[1]
-try:
-    db = sqlite3.connect("file:%s?mode=ro" % os.path.join(state, "control-socket/tap-state.sqlite"), uri=True)
-    row = db.execute("SELECT doc FROM session_docs WHERE device = ?", ("bgcache",)).fetchone()
-except sqlite3.Error:
-    row = None
-if row:
-    print(row[0])
 '
 # Where the kit in DIR keeps who is up and who owns what: a kit with the state store (frostline-core's _session, _owner) in the
 # "store", a kit from before it in session.json and owner.json "files". The installer never moves anything between the two.
