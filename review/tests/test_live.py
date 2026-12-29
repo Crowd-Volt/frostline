@@ -549,6 +549,12 @@ class LiveTests(unittest.TestCase):
         self.wait_for(lambda: self.hub.stats['scene_sessions'] == 2, 'the scene asked for again')
         self.assertEqual((src.form, src.head), (2, None))      # the first form draws less: MEASURED 17.6 % of Settings from pictures, 0.3 with the second
 
+    def test_a_tap_presses_as_long_as_the_command_does_and_a_long_press_as_long_as_the_finger(self):
+        dev = SimpleNamespace(name='alpha', takes=frozenset(('tap',)))
+        for ms, hold in ((None, 40), (5, 40), (800, 800), (60_000, live.TOUCH_MS), (True, 40), ('800', 40), (800.5, 40)):
+            _, what = self.hub.command(dev, {'kind': 'tap', 'x': 1, 'y': 2, **({} if ms is None else {'ms': ms})})
+            self.assertEqual(what, {'kind': 'tap', 'x': 1.0, 'y': 2.0, 'hold_ms': hold}, ms)
+
     def test_a_finger_goes_its_own_way_and_is_told_as_a_swipe(self):
         dev = SimpleNamespace(name='alpha', takes=frozenset(('tap', 'swipe', 'touch')))
         way = [[0, 10, 700], [40, 11.25, 500], [80, 12, 300]]
@@ -682,7 +688,7 @@ class LiveTests(unittest.TestCase):
         want = [['--device', 'alpha', 'type', '--secret', '--no-check', '<stdin:-rf>'], ['--device', 'alpha', 'device', 'home'],
                 ['--device', 'alpha', 'device', 'rotate', 'landscape-left'], ['--device', 'alpha', 'key', 'return']]
         self.wait_for(lambda: all(w in cli() for w in want) and self.touches.exists(), 'the CLI calls')
-        self.assertEqual(json.loads(self.touches.read_text().splitlines()[0]), ['alpha', {'kind': 'tap', 'x': 60.0, 'y': 140.0, 'hold_ms': 16}])
+        self.assertEqual(json.loads(self.touches.read_text().splitlines()[0]), ['alpha', {'kind': 'tap', 'x': 60.0, 'y': 140.0, 'hold_ms': 40}])
 
     def test_the_apps_script_goes_compressed_and_a_revisit_loads_nothing(self):
         script = '/canvas/assets/index-abc.js'
