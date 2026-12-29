@@ -1,0 +1,403 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Fri, 25 Dec 2026 09:45:00 +0000
+Subject: [PATCH] perf(mldr): the loader of iOS 27.2 finds a library by its name
+ without reading the library again (D412)
+
+What: in a runtime build that elfcalls/sim_names.c has a row for, the runtime's own loader (usr/lib/dyld_sim) compares a name with
+a loaded library through mldr. The two comparisons are Apple's: the library's path, then its install name. The install name is found
+by one walk over the load commands. A library matches when, and only when, it did before; one with a pseudo library is still asked
+in Apple's own code.
+
+Why: dyld walks all loaded libraries for each name a library links. On iOS 27.2 each step first made an Image of the library (a walk
+over its commands and segments, a block called for each) and then walked the commands again. MEASURED on 24B8117, a start of
+ParityLab: 9.8 of 21.1 s of processor time of the whole start were in this one function, 2.4 of the app's 4.35 s and 2.8 of
+DisplayHost's 3.7 s. On iOS 26.5, whose loader reads the name directly, it is 0.3 s.
+
+How: host dyld, which is built from this tree, maps dyld_sim and calls dyld3::deallocateExistingSharedCache last before it starts it.
+mldr finds that function by its symbol, as it finds __main_thread, and lets it begin with a call that looks for the mapped image and
+puts a branch at the entry of its matchesPath. Before anything is written the image's UUID, the seven words that were read, and host
+dyld's four are compared. Another runtime, another word: nothing is changed, and the process is as fast as it was. No file is changed.
+
+Evidence: canon/darling/tests/run_sim_names_test.sh, and the pull request.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/CMakeLists.txt       |   1 +
+ src/startup/mldr/elfcalls/sim_names.c | 231 ++++++++++++++++++++++++++++++++++
+ src/startup/mldr/elfcalls/sim_names.h |  12 ++
+ src/startup/mldr/elfcalls/tpidrro.c   |  23 ++++
+ src/startup/mldr/elfcalls/tpidrro.h   |   7 ++
+ src/startup/mldr/loader.c             |   3 +
+ src/startup/mldr/loader.h             |   2 +
+ src/startup/mldr/mldr.c               |   3 +
+ 8 files changed, 282 insertions(+)
+
+diff --git a/src/startup/mldr/CMakeLists.txt b/src/startup/mldr/CMakeLists.txt
+index b67706e..02593bd 100644
+--- a/src/startup/mldr/CMakeLists.txt
++++ b/src/startup/mldr/CMakeLists.txt
+@@ -22,6 +22,7 @@ set(mldr_sources
+ 	elfcalls/elfcalls.c
+ 	elfcalls/threads.c
+ 	elfcalls/tpidrro.c
++	elfcalls/sim_names.c
+ )
+ 
+ add_executable(mldr ${mldr_sources})
+diff --git a/src/startup/mldr/elfcalls/sim_names.c b/src/startup/mldr/elfcalls/sim_names.c
+new file mode 100644
+index 0000000..c538c61
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/sim_names.c
+@@ -0,0 +1,231 @@
++// D412: names in the loader of a known runtime build
++//
++// The runtime's own loader (usr/lib/dyld_sim) keeps a list of the libraries it has loaded, and for each name that a library asks for
++// it walks that list: dyld4::JustInTimeLoader::matchesPath compares the name with the library's path and then with its install name. On
++// iOS 27.2 the second comparison makes an Image of the library first (a walk over all its load commands and segments, with a block called
++// for each) and then walks the load commands again for the name: more than half of what an app's start computed (MEASURED).
++//
++// Here the same question is answered by the same two comparisons, with one walk over the load commands to LC_ID_DYLIB. Only the way to
++// the name is another one: a library matches when, and only when, it did before.
++//
++// How it gets there: host dyld is our own build, maps dyld_sim, and calls dyld3::deallocateExistingSharedCache last before it starts it.
++// That call goes through sim_names_before_sim, which finds the image where it is mapped and lets matchesPath begin with a branch to
++// sim_names_matches. Nothing is changed in a process whose runtime is not one of sim_builds, on a word that is not the one read in that
++// build, or in any file. Off then means as before: slower, never wrong.
++#include <fcntl.h>
++#include <limits.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include "sim_names.h"
++#include "tpidrro.h"
++
++#if defined(__aarch64__)
++
++#define SIM_MAGIC 0xfeedfacfu
++enum { SIM_LC_ID_DYLIB = 0xd, SIM_LC_UUID = 0x1b, SIM_ENTRY = 16 /* the bytes a branch to anywhere takes */ };
++
++// What was read in one build of dyld_sim (dyld-1376.6 of iOS 27.2). A row is good for exactly the file with its UUID.
++struct sim_build
++{
++	const char* name;
++	uint8_t uuid[16];
++	uint32_t matches_path; // JustInTimeLoader::matchesPath(RuntimeState const&, char const*) const, from the image's header
++	struct { uint32_t at, word; } words[7]; // the entry that sim_names_apple holds, and the four that say how a loader lies in memory
++};
++static const struct sim_build sim_builds[] = {
++	{ "24B8117", { 0xd7, 0x53, 0xcb, 0xa8, 0xf4, 0xed, 0x38, 0x13, 0xb9, 0x1c, 0xc6, 0xf0, 0x49, 0x18, 0xfc, 0xf4 }, 0x1f334, {
++		{ 0x1f334, 0xd101c3ff }, { 0x1f338, 0xa90457f6 }, { 0x1f33c, 0xa9054ff4 }, { 0x1f340, 0xa9067bfd },
++		{ 0x1f354, 0xf9401416 },   // ldr x22, [x0, #0x28]
++		{ 0x1f368, 0x36a00256 },   // tbz w22, #20
++		{ 0x1f3b0, 0xf9403660 } } }, // ldr x0, [x19, #0x68]
++};
++enum { SIM_HEADER = 0x20 /* loadAddress(): ldr x0, [x0, #0x20] */, SIM_BITS = 0x28, SIM_PSEUDO = 0x68, SIM_OTHER_NAME = 20 };
++
++// the entry of host dyld's last call: sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; str xzr, [sp, #8]
++static const uint32_t last_call_words[4] = { 0xd10083ff, 0xa9017bfd, 0x910043fd, 0xf90007ff };
++
++static const struct sim_build* sim_build;
++static struct stat sim_file;
++
++__attribute__((visibility("hidden"))) uint64_t sim_names_apple_rest, sim_names_last_call_rest;
++__attribute__((visibility("hidden"))) bool sim_names_apple(const uint8_t* loader, const void* state, const char* path);
++__attribute__((visibility("hidden"))) void sim_names_before_sim(void);
++
++// Both begin with the four words that the branch took the place of, none of which depends on where it is, and go on behind them.
++__asm__(
++"	.text\n"
++"	.p2align 2\n"
++"	.hidden sim_names_apple\n"
++"	.type sim_names_apple, %function\n"
++"sim_names_apple:\n"
++"	sub sp, sp, #0x70\n"
++"	stp x22, x21, [sp, #0x40]\n"
++"	stp x20, x19, [sp, #0x50]\n"
++"	stp x29, x30, [sp, #0x60]\n"
++"	adrp x16, sim_names_apple_rest\n"
++"	ldr x16, [x16, :lo12:sim_names_apple_rest]\n"
++"	br x16\n"
++"	.size sim_names_apple, .-sim_names_apple\n"
++"	.hidden sim_names_before_sim\n"
++"	.type sim_names_before_sim, %function\n"
++"sim_names_before_sim:\n"
++"	stp x29, x30, [sp, #-16]!\n"
++"	mov x29, sp\n"
++"	bl sim_names_sim_is_mapped\n"
++"	ldp x29, x30, [sp], #16\n"
++"	sub sp, sp, #0x20\n"
++"	stp x29, x30, [sp, #0x10]\n"
++"	add x29, sp, #0x10\n"
++"	str xzr, [sp, #8]\n"
++"	adrp x16, sim_names_last_call_rest\n"
++"	ldr x16, [x16, :lo12:sim_names_last_call_rest]\n"
++"	br x16\n"
++"	.size sim_names_before_sim, .-sim_names_before_sim\n");
++
++// The name in LC_ID_DYLIB of a mapped image, as mach_o::Header::installName() finds it: NULL without one
++static inline const char* install_name(const uint8_t* mh)
++{
++	uint32_t ncmds, cmd, size, at;
++	const uint8_t* p = mh + 32;
++
++	memcpy(&ncmds, mh + 16, 4);
++	for (uint32_t i = 0; i < ncmds; i++, p += size)
++	{
++		memcpy(&cmd, p, 4);
++		memcpy(&size, p + 4, 4);
++		if (size < 8)
++			return NULL;
++		if (cmd == SIM_LC_ID_DYLIB)
++		{
++			memcpy(&at, p + 8, 4);
++			return at < size ? (const char*) p + at : NULL;
++		}
++	}
++	return NULL;
++}
++
++// JustInTimeLoader::matchesPath. A loader that has a pseudo library is asked in Apple's own way: the name is then that library's to tell
++__attribute__((visibility("hidden"))) bool sim_names_matches(const uint8_t* loader, const void* state, const char* path)
++{
++	const char* name;
++	const uint8_t* mh;
++	void* pseudo;
++	uint64_t bits;
++
++	memcpy(&bits, loader + SIM_BITS, 8);
++	memcpy(&pseudo, loader + SIM_PSEUDO, 8);
++	if (strcmp(path, (const char*) loader + (uint16_t) bits) == 0)
++		return true;
++	if (pseudo != NULL)
++		return sim_names_apple(loader, state, path);
++	if (!(bits >> SIM_OTHER_NAME & 1))
++		return false;
++	memcpy(&mh, loader + SIM_HEADER, 8);
++	name = install_name(mh);
++	return name != NULL && strcmp(path, name) == 0;
++}
++
++// The branch at the entry of a function in [start, end), which becomes writable as a whole for that moment, so that it stays one mapping
++static const char* branch(uint8_t* start, uint8_t* end, uint8_t* site, void* to)
++{
++	uint32_t words[2] = { 0x58000050 /* ldr x16, #8 */, 0xd61f0200 /* br x16 */ };
++	uint64_t target = (uint64_t) to;
++
++	if (mprotect(start, (size_t) (end - start), PROT_READ | PROT_WRITE) != 0)
++		return "its page is not to be written";
++	memcpy(site, words, 8);
++	memcpy(site + 8, &target, 8);
++	__builtin___clear_cache((char*) site, (char*) site + SIM_ENTRY);
++	return mprotect(start, (size_t) (end - start), PROT_READ | PROT_EXEC) != 0 ? "its page does not get its rights back" : NULL;
++}
++
++static const struct sim_build* build_of(const uint8_t* mh, size_t size)
++{
++	uint32_t magic, ncmds, cmd, cmdsize, off = 32;
++
++	if (size < 32)
++		return NULL;
++	memcpy(&magic, mh, 4);
++	memcpy(&ncmds, mh + 16, 4);
++	if (magic != SIM_MAGIC)
++		return NULL;
++	for (uint32_t i = 0; i < ncmds && (uint64_t) off + 24 <= size; i++, off += cmdsize)
++	{
++		memcpy(&cmd, mh + off, 4);
++		memcpy(&cmdsize, mh + off + 4, 4);
++		if (cmdsize < 8 || cmdsize > size)
++			return NULL;
++		if (cmd == SIM_LC_UUID)
++			for (size_t b = 0; b < sizeof(sim_builds) / sizeof(sim_builds[0]); b++)
++				if (memcmp(mh + off + 8, sim_builds[b].uuid, 16) == 0)
++					return &sim_builds[b];
++	}
++	return NULL;
++}
++
++// Called by host dyld in place of its last call before dyld_sim runs, on the process's only thread
++__attribute__((visibility("hidden"), used)) void sim_names_sim_is_mapped(void)
++{
++	uint64_t start, end;
++	const char* why = tpidrro_find_image(&sim_file, &start, &end);
++
++	if (why == NULL && build_of((const uint8_t*) start, end - start) != sim_build)
++		why = "another build is mapped";
++	for (size_t i = 0; why == NULL && i < sizeof(sim_build->words) / sizeof(sim_build->words[0]); i++)
++		if ((uint64_t) sim_build->words[i].at + 4 > end - start || memcmp((const uint8_t*) start + sim_build->words[i].at, &sim_build->words[i].word, 4) != 0)
++			why = "other words";
++	if (why == NULL)
++	{
++		sim_names_apple_rest = start + sim_build->matches_path + SIM_ENTRY;
++		why = branch((uint8_t*) start, (uint8_t*) end, (uint8_t*) start + sim_build->matches_path, (void*) sim_names_matches);
++	}
++	if (why != NULL)
++		fprintf(stderr, "darling: sim-names off build=%s reason=%s\n", sim_build->name, why);
++	else
++		fprintf(stderr, "darling: sim-names on build=%s\n", sim_build->name);
++}
++
++void sim_names_arm(const char* root, unsigned long last_call)
++{
++	char path[PATH_MAX];
++	uint8_t head[4096];
++	const char* why = NULL;
++	uint64_t page = (uint64_t) sysconf(_SC_PAGESIZE), at = last_call & ~(page - 1);
++	ssize_t n;
++	int fd;
++
++	if (root == NULL || snprintf(path, sizeof(path), "%s/usr/lib/dyld_sim", root) >= (int) sizeof(path) || (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
++		return;
++	n = pread(fd, head, sizeof(head), 0);
++	sim_build = n > 0 && fstat(fd, &sim_file) == 0 ? build_of(head, (size_t) n) : NULL;
++	close(fd);
++	if (sim_build == NULL)
++		return;
++	if (last_call == 0)
++		why = "host dyld does not name its last call";
++	else if (memcmp((const void*) last_call, last_call_words, sizeof(last_call_words)) != 0)
++		why = "host dyld's last call has another entry";
++	else
++	{
++		sim_names_last_call_rest = last_call + SIM_ENTRY;
++		why = branch((uint8_t*) at, (uint8_t*) ((last_call + SIM_ENTRY + page - 1) & ~(page - 1)), (uint8_t*) last_call, (void*) sim_names_before_sim);
++	}
++	if (why != NULL)
++		fprintf(stderr, "darling: sim-names off build=%s reason=%s\n", sim_build->name, why);
++}
++
++#else
++
++void sim_names_arm(const char* root, unsigned long last_call)
++{
++	(void) root;
++	(void) last_call;
++}
++
++#endif
+diff --git a/src/startup/mldr/elfcalls/sim_names.h b/src/startup/mldr/elfcalls/sim_names.h
+new file mode 100644
+index 0000000..b5af00d
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/sim_names.h
+@@ -0,0 +1,12 @@
++#ifndef _MLDR_SIM_NAMES_H_
++#define _MLDR_SIM_NAMES_H_
++
++// D412: the loader of a runtime build that is known here compares names without reading each library's header anew; see sim_names.c
++
++// Host dyld's function that sim_names_arm looks for: the last one it calls before it starts the runtime's own loader
++#define SIM_NAMES_LAST_CALL "__ZN5dyld329deallocateExistingSharedCacheEv"
++
++// As mldr starts, before host dyld runs: ROOT is the runtime root (a Linux path, or NULL), LAST_CALL where that function is mapped, or 0
++void sim_names_arm(const char* root, unsigned long last_call);
++
++#endif
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 49a4a0d..ed63ef3 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -476,6 +476,29 @@ static const char* find_mapping(const char* maps, const struct stat* st, uint64_
+ 	return found == 1 ? NULL : "mapped_more_than_once";
+ }
+ 
++const char* tpidrro_runtime_root(void)
++{
++	return runtime_root_problem == NULL ? runtime_root : NULL;
++}
++
++const char* tpidrro_find_image(const struct stat* file, uint64_t* start, uint64_t* end)
++{
++	int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++	size_t size;
++	uint8_t* maps = fd < 0 ? NULL : read_all(fd, &size);
++	const char* why = "cannot read /proc/self/maps";
++
++	if (fd >= 0)
++		close(fd);
++	if (maps != NULL)
++	{
++		maps[size > 0 ? size - 1 : 0] = '\0'; // the last byte is the final newline
++		why = find_mapping((const char*) maps, file, start, end);
++	}
++	free(maps);
++	return why;
++}
++
+ // ---- L4-0065: images in the admitted simulator shared cache --------------------------------------
+ // dyld_sim maps the cache before it runs libSystem's initializers, so its mappings exist when the
+ // emulation prebinds. A pinned image that is not mapped from its own file is looked for there: by
+diff --git a/src/startup/mldr/elfcalls/tpidrro.h b/src/startup/mldr/elfcalls/tpidrro.h
+index 5d390f9..58b64e6 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.h
++++ b/src/startup/mldr/elfcalls/tpidrro.h
+@@ -11,6 +11,13 @@ void tpidrro_set_runtime_root(const char* dyld_root_path, const char* prefix);
+ // L4-0065: the simulator shared cache dyld_sim maps from DYLD_SHARED_CACHE_DIR; see tpidrro.c
+ void tpidrro_set_shared_cache(const char* dir, const char* region);
+ 
++// D412: that root as a Linux path once it is recorded, NULL when it is not one that is accepted
++const char* tpidrro_runtime_root(void);
++
++// D412: the one private r-x mapping of FILE at file offset 0 in this process, or the reason there is none
++struct stat;
++const char* tpidrro_find_image(const struct stat* file, uint64_t* start, uint64_t* end);
++
+ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages,
+ 	const struct tpidrro_pin_site* sites, int nsites);
+ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out);
+diff --git a/src/startup/mldr/loader.c b/src/startup/mldr/loader.c
+index 2143bf3..664c178 100644
+--- a/src/startup/mldr/loader.c
++++ b/src/startup/mldr/loader.c
+@@ -390,7 +390,10 @@ no_slide:
+ #ifdef GEN_64BIT
+ 	// arm-hello: the experimental TPIDRRO emulation's main-thread identity, before dyld runs
+ 	if (expect_dylinker && lr->tpidrro_emulation != NULL)
++	{
+ 		lr->dyld_main_thread = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, "__main_thread", slide) : 0;
++		lr->dyld_last_call = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, SIM_NAMES_LAST_CALL, slide) : 0; // D412
++	}
+ #endif
+ 
+ 	if (header.filetype == MH_EXECUTE)
+diff --git a/src/startup/mldr/loader.h b/src/startup/mldr/loader.h
+index e8077b6..d5488fb 100644
+--- a/src/startup/mldr/loader.h
++++ b/src/startup/mldr/loader.h
+@@ -30,6 +30,8 @@ struct load_results {
+ 	// arm-hello: with that mode, where host dyld's _main_thread (its libpthread's main thread
+ 	// structure) is mapped, from dyld's symbol table; 0 when not exactly one such symbol
+ 	unsigned long dyld_main_thread;
++	// D412: where the last function is mapped that host dyld calls before it starts the runtime's own loader, or 0
++	unsigned long dyld_last_call;
+ 
+ 	size_t argc;
+ 	size_t envc;
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index c762c70..c995b01 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -36,6 +36,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #include "loader.h"
+ #include "elfcalls/threads.h"
+ #include "elfcalls/tpidrro.h"
++#include "elfcalls/sim_names.h"   // Darling D412
+ #include "secret_argv.h"   // Darling D320: mldr_secret_argv_apply
+ #include <sys/resource.h>
+ #include <sys/prctl.h>
+@@ -374,6 +375,8 @@ int main(int argc, char** argv, char** envp)
+ 		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"), vchroot_dir);
+ 		// L4-0065: and where an admitted simulator shared cache maps them from
+ 		tpidrro_set_shared_cache(getenv("DYLD_SHARED_CACHE_DIR"), getenv("DYLD_SHARED_REGION"));
++		// D412: and, in a runtime build that is known, how its loader finds a library by name (elfcalls/sim_names.c)
++		sim_names_arm(tpidrro_runtime_root(), mldr_load_results.dyld_last_call);
+ 
+ 		if (mldr_load_results.dyld_main_thread != 0)
+ 			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);

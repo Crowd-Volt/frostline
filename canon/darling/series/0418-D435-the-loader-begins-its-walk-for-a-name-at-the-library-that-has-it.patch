@@ -1,0 +1,277 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 21:25:00 +0000
+Subject: [PATCH] perf(mldr): the loader of iOS 27.2 begins its walk for a name
+ at the library that has it (D435)
+
+What: in a runtime build that elfcalls/sim_names.c has a row for, the names of the loaded libraries are kept in an index. The two loops of
+the runtime's loader that ask the loaded libraries for a name one after the other begin at the first one that says yes, and are over at
+once when none does. dyld's own loops go on from there, and each yes is still said by the comparison of D412.
+
+Why: dyld walks that list from its head for each name that a library links, about a thousand libraries in an app with a screen, and once
+more for each place where a library that is not loaded yet may lie. MEASURED on 24B8117, a start of Settings, with D412 and D434: 1.06 of
+the 4.4 s of processor time of the app's process went into the way over a library's segments to its name, 0.2 s into comparing.
+
+How: before each of the two loops stands a branch to code that asks sim_names_first how many libraries at the head of the list would say
+no, and sets the loop's registers past them. The answer 0 is always right, and is given for any list but the one of the loaded libraries.
+The index follows the list by the count of changes that dyld's vector keeps for its own checks: each added library is one change, so as
+many changes as added libraries say that nothing else happened; else the index is made anew. It holds 3,072 names in 16 KB a process of
+that runtime. Libraries behind them, and any behind one whose name Apple's code must tell, are asked one by one, as before. The words
+that were read, those around both loops too, are compared before anything is written.
+
+Evidence: canon/darling/tests/run_sim_names_test.sh, and the pull request.
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/sim_names.c | 171 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 167 insertions(+), 4 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/sim_names.c b/src/startup/mldr/elfcalls/sim_names.c
+index 578ef5c..9b8c159 100644
+--- a/src/startup/mldr/elfcalls/sim_names.c
++++ b/src/startup/mldr/elfcalls/sim_names.c
+@@ -13,6 +13,12 @@
+ // sim_names_matches. Nothing is changed in a process whose runtime is not one of sim_builds, on a word that is not the one read in that
+ // build, or in any file. Off then means as before: slower, never wrong.
+ //
++// D435: the walk down the list begins where the first library matches (sim_names_first). For each name that a library links, dyld asks every
++// loaded library from the first on, about a thousand in an app with a screen, and that was most of what was left of it. The names of the
++// loaded libraries are kept in an index, and the two loops that ask most begin at the first library that says yes, or are over when none
++// does; the libraries before it would all have said no. dyld's loops go on from there themselves. The index follows the list by the count of
++// changes that dyld keeps for its own checks: libraries that were added are added, after any other change it is made anew.
++//
+ // D434: libraries that take the place of ones in the cache
+ //
+ // "Is any library of the cache overridden?" is a question of libswiftCore and libobjc. Swift's lists in the cache are looked up in a table
+@@ -43,6 +49,7 @@
+ #if defined(__aarch64__)
+ 
+ #define SIM_MAGIC 0xfeedfacfu
++#define SIM_LOADER_MAGIC 0x6c347964u /* a Loader's first word, which Loader::matchesPath compares */
+ enum { SIM_LC_ID_DYLIB = 0xd, SIM_LC_UUID = 0x1b, SIM_ENTRY = 16 /* the bytes a branch to anywhere takes */ };
+ 
+ // What was read in one build of dyld_sim (dyld-1376.6 of iOS 27.2). A row is good for exactly the file with its UUID.
+@@ -53,14 +60,17 @@ struct sim_build
+ 	uint32_t matches_path; // JustInTimeLoader::matchesPath(RuntimeState const&, char const*) const, from the image's header
+ 	uint32_t overridden;   // D434: APIs::dyld_shared_cache_some_image_overridden(); APIs is the RuntimeState
+ 	uint32_t counts;       // D434: RuntimeState::incOverriddenCachedDylibCount(), whose one caller, JustInTimeLoader::make, has just added the loader
+-	struct { uint32_t at, word; } words[22]; // the entries that sim_names_apple* hold, and the words that say how a loader and the state lie in memory
++	uint32_t dependents, dependents_loop, dependents_none; // D435: JustInTimeLoader::loadDependents asks the loaded libraries: before, the loop, behind it
++	uint32_t variants, variants_loop, variants_none;       // D435: Loader::getLoader asks them, for each place where a library may lie
++	struct { uint32_t at, word; } words[48]; // the entries that sim_names_apple* hold, and the words that say how a loader and the state lie in memory
+ };
+ static const struct sim_build sim_builds[] = {
+-	{ "24B8117", { 0xd7, 0x53, 0xcb, 0xa8, 0xf4, 0xed, 0x38, 0x13, 0xb9, 0x1c, 0xc6, 0xf0, 0x49, 0x18, 0xfc, 0xf4 }, 0x1f334, 0x9058, 0x1916c, {
++	{ "24B8117", { 0xd7, 0x53, 0xcb, 0xa8, 0xf4, 0xed, 0x38, 0x13, 0xb9, 0x1c, 0xc6, 0xf0, 0x49, 0x18, 0xfc, 0xf4 }, 0x1f334, 0x9058, 0x1916c, 0x20488, 0x20498, 0x20520, 0x2482c, 0x2483c, 0x248a8, {
+ 		{ 0x1f334, 0xd101c3ff }, { 0x1f338, 0xa90457f6 }, { 0x1f33c, 0xa9054ff4 }, { 0x1f340, 0xa9067bfd },
+ 		{ 0x1f354, 0xf9401416 },   // ldr x22, [x0, #0x28]
+ 		{ 0x1f368, 0x36a00256 },   // tbz w22, #20
+ 		{ 0x1f3b0, 0xf9403660 },   // ldr x0, [x19, #0x68]
++		{ 0x2327c, 0x528f2c88 }, { 0x23280, 0x72ad8688 },   // Loader::matchesPath: the magic of a loader
+ 		{ 0x9058, 0xd100c3ff }, { 0x905c, 0xa9014ff4 }, { 0x9060, 0xa9027bfd }, { 0x9064, 0x910083fd },
+ 		{ 0x9068, 0xb9441813 },    // ldr w19, [x0, #0x418]
+ 		{ 0x1916c, 0xa9bd6ffc }, { 0x19170, 0xa9014ff4 }, { 0x19174, 0xa9027bfd }, { 0x19178, 0x910083fd },
+@@ -68,11 +78,19 @@ static const struct sim_build sim_builds[] = {
+ 		{ 0x17380, 0xa942a688 },   // RuntimeState::add: ldp x8, x9, [x20, #0x28]
+ 		{ 0x1738c, 0xf8297913 },   //                    str x19, [x8, x9, lsl #3]
+ 		{ 0x20864, 0x36b000c8 },   // JustInTimeLoader::overridesDylibInCache: tbz w8, #22
++		{ 0x1736c, 0xb9004008 },   // RuntimeState::add: str w8, [x0, #0x40]
++		{ 0x17388, 0xf9001a8a },   //                    str x10, [x20, #0x30]
++		{ 0x20480, 0xf9401e79 }, { 0x20484, 0xf9401b28 },   // loadDependents: ldr x25, [x19, #0x38]; ldr x8, [x25, #0x30]
++		{ 0x20488, 0xb40004c8 }, { 0x2048c, 0xf940173a }, { 0x20490, 0xb940433b }, { 0x20494, 0xd37df11c },   // cbz x8; x26 the list, w27 its changes, x28 its bytes
++		{ 0x20498, 0xb9404328 }, { 0x204b0, 0xaa1503e2 }, { 0x204b4, 0x94000b72 }, { 0x204c0, 0x54000300 }, { 0x20520, 0xf9402268 },   // the path is in x21
++		{ 0x24828, 0xf9400b48 },   // getLoader: ldr x8, [x26, #0x10]
++		{ 0x2482c, 0xb40003e8 }, { 0x24830, 0xf940075b }, { 0x24834, 0xb940235c }, { 0x24838, 0xd37df116 },   // cbz x8; x27 the list, w28 its changes, x22 its bytes
++		{ 0x2483c, 0xb9402348 }, { 0x2484c, 0xf9401e81 }, { 0x24854, 0xaa1303e2 }, { 0x24858, 0x97fffa89 }, { 0x24894, 0xf10022d6 }, { 0x248a8, 0x91002318 },   // the path is in x19
+ 		{ 0x2184c, 0x97ffd6c0 },   // JustInTimeLoader::make: bl RuntimeState::add
+ 		{ 0x2186c, 0x97ffde40 } } }, //                      bl RuntimeState::incOverriddenCachedDylibCount
+ };
+ enum { SIM_HEADER = 0x20 /* loadAddress(): ldr x0, [x0, #0x20] */, SIM_BITS = 0x28, SIM_PSEUDO = 0x68, SIM_OTHER_NAME = 20,
+-	SIM_OVERRIDES = 22, SIM_LOADED = 0x28 /* the list of loaders, then how many there are */, SIM_OVERRIDDEN_COUNT = 0x418 };
++	SIM_OVERRIDES = 22, SIM_LIST = 0x20 /* a Vector of loaders */, SIM_LOADED = 0x28 /* its loaders, then how many there are */, SIM_OVERRIDDEN_COUNT = 0x418 };
+ 
+ // the entry of host dyld's last call: sub sp, sp, #0x20; stp x29, x30, [sp, #0x10]; add x29, sp, #0x10; str xzr, [sp, #8]
+ static const uint32_t last_call_words[4] = { 0xd10083ff, 0xa9017bfd, 0x910043fd, 0xf90007ff };
+@@ -81,9 +99,12 @@ static const struct sim_build* sim_build;
+ static struct stat sim_file;
+ 
+ __attribute__((visibility("hidden"))) uint64_t sim_names_apple_rest, sim_names_overridden_rest, sim_names_counts_rest, sim_names_last_call_rest;
++__attribute__((visibility("hidden"))) uint64_t sim_names_dependents_loop, sim_names_dependents_none, sim_names_variants_loop, sim_names_variants_none;
+ __attribute__((visibility("hidden"))) bool sim_names_apple(const uint8_t* loader, const void* state, const char* path);
+ __attribute__((visibility("hidden"))) bool sim_names_apple_overridden(const uint8_t* apis);
+ __attribute__((visibility("hidden"))) void sim_names_apple_counts(uint8_t* state);
++__attribute__((visibility("hidden"))) void sim_names_dependents(void);
++__attribute__((visibility("hidden"))) void sim_names_variants(void);
+ __attribute__((visibility("hidden"))) void sim_names_before_sim(void);
+ 
+ // All begin with the four words that the branch took the place of, none of which depends on where it is, and go on behind them.
+@@ -137,7 +158,53 @@ __asm__(
+ "	adrp x16, sim_names_last_call_rest\n"
+ "	ldr x16, [x16, :lo12:sim_names_last_call_rest]\n"
+ "	br x16\n"
+-"	.size sim_names_before_sim, .-sim_names_before_sim\n");
++"	.size sim_names_before_sim, .-sim_names_before_sim\n"
++// D435: what stands before the two loops, with the list from the first library on that matches. What the loops keep lies in registers that a
++// call leaves alone, and both functions have kept their own x30.
++"	.hidden sim_names_dependents\n"
++"	.type sim_names_dependents, %function\n"
++"sim_names_dependents:\n"
++"	cbz x8, 1f\n"
++"	add x0, x25, #0x20\n"
++"	mov x1, x25\n"
++"	mov x2, x21\n"
++"	bl sim_names_first\n"
++"	ldr x8, [x25, #0x30]\n"
++"	subs x8, x8, x0\n"
++"	b.eq 1f\n"
++"	ldr x26, [x25, #0x28]\n"
++"	add x26, x26, x0, lsl #3\n"
++"	ldr w27, [x25, #0x40]\n"
++"	lsl x28, x8, #3\n"
++"	adrp x16, sim_names_dependents_loop\n"
++"	ldr x16, [x16, :lo12:sim_names_dependents_loop]\n"
++"	br x16\n"
++"1:	adrp x16, sim_names_dependents_none\n"
++"	ldr x16, [x16, :lo12:sim_names_dependents_none]\n"
++"	br x16\n"
++"	.size sim_names_dependents, .-sim_names_dependents\n"
++"	.hidden sim_names_variants\n"
++"	.type sim_names_variants, %function\n"
++"sim_names_variants:\n"
++"	cbz x8, 1f\n"
++"	mov x0, x26\n"
++"	ldr x1, [x20, #0x38]\n"
++"	mov x2, x19\n"
++"	bl sim_names_first\n"
++"	ldr x8, [x26, #0x10]\n"
++"	subs x8, x8, x0\n"
++"	b.eq 1f\n"
++"	ldr x27, [x26, #8]\n"
++"	add x27, x27, x0, lsl #3\n"
++"	ldr w28, [x26, #0x20]\n"
++"	lsl x22, x8, #3\n"
++"	adrp x16, sim_names_variants_loop\n"
++"	ldr x16, [x16, :lo12:sim_names_variants_loop]\n"
++"	br x16\n"
++"1:	adrp x16, sim_names_variants_none\n"
++"	ldr x16, [x16, :lo12:sim_names_variants_none]\n"
++"	br x16\n"
++"	.size sim_names_variants, .-sim_names_variants\n");
+ 
+ // The name in LC_ID_DYLIB of a mapped image, as mach_o::Header::installName() finds it: NULL without one
+ static inline const char* install_name(const uint8_t* mh)
+@@ -182,6 +249,96 @@ __attribute__((visibility("hidden"))) bool sim_names_matches(const uint8_t* load
+ 	return name != NULL && strcmp(path, name) == 0;
+ }
+ 
++// D435: the names of the loaded libraries. A slot holds the upper 20 bits of a name's hash and, in the lower 12, the library's place in the
++// list plus one; the lower 12 bits of the hash say where to begin to look. Equal names lie in the order in which they were added.
++enum { SLOTS = 4096, NAMES = 3072 /* more would make the ways through the slots long: the libraries behind them are asked one by one */ };
++static struct
++{
++	atomic_flag busy;
++	uint32_t changes;      // dyld's count of changes of the list when it was as long as it is known here
++	uint32_t known, names; // how many libraries, how many names of them
++	uint32_t slots[SLOTS];
++} list_index = { .busy = ATOMIC_FLAG_INIT };
++
++static uint32_t hash_of(const char* name)
++{
++	uint32_t hash = 2166136261u;
++
++	for (; *name != 0; name++)
++		hash = (hash ^ (uint8_t) *name) * 16777619u;
++	return hash ^ hash >> 15;
++}
++
++static void keep_name(const char* name, uint32_t place)
++{
++	uint32_t hash = hash_of(name), at = hash % SLOTS;
++
++	while (list_index.slots[at] != 0)
++		at = (at + 1) % SLOTS;
++	list_index.slots[at] = (hash & ~(uint32_t) (SLOTS - 1)) | (place + 1);
++	list_index.names++;
++}
++
++static size_t first_in(const uint8_t* const* list, uint64_t size, uint32_t changes, const void* state, const char* path)
++{
++	uint32_t hash = hash_of(path);
++
++	// each library that is added is one change, any other change is one that adds none: so equal steps say that libraries were only added
++	if (size < list_index.known || changes - list_index.changes != size - list_index.known)
++	{
++		memset(list_index.slots, 0, sizeof(list_index.slots));
++		list_index.known = list_index.names = 0;
++	}
++	for (; list_index.known < size && list_index.names + 2 <= NAMES; list_index.known++)
++	{
++		const uint8_t* loader = list[list_index.known];
++		const uint8_t* mh;
++		const char* name;
++		uint32_t magic;
++		uint64_t bits;
++		void* pseudo;
++
++		memcpy(&magic, loader, 4);
++		memcpy(&bits, loader + SIM_BITS, 8);
++		memcpy(&mh, loader + SIM_HEADER, 8);
++		memcpy(&pseudo, loader + SIM_PSEUDO, 8);
++		if (magic != SIM_LOADER_MAGIC || pseudo != NULL) // its name is Apple's code to tell: from here on they are asked one by one
++			break;
++		keep_name((const char*) loader + (uint16_t) bits, list_index.known);
++		if ((bits >> SIM_OTHER_NAME & 1) && (name = install_name(mh)) != NULL)
++			keep_name(name, list_index.known);
++	}
++	list_index.changes = changes - (uint32_t) (size - list_index.known);
++	for (uint32_t at = hash % SLOTS; list_index.slots[at] != 0; at = (at + 1) % SLOTS)
++	{
++		uint32_t place = list_index.slots[at] % SLOTS - 1;
++
++		if ((list_index.slots[at] ^ hash) < SLOTS && sim_names_matches(list[place], state, path))
++			return place;
++	}
++	return list_index.known;
++}
++
++// How many libraries at the head of a list would say no to PATH one after the other: the place of the first that matches, or all of them.
++// Less than that is right too, 0 always: the loop then asks the rest itself. dyld calls it under the lock of its loaders; the flag is for a
++// caller that has the lock for reading only.
++__attribute__((visibility("hidden"))) size_t sim_names_first(const uint8_t* vector, const uint8_t* state, const char* path)
++{
++	const uint8_t* const* list;
++	uint32_t changes;
++	uint64_t size;
++	size_t first;
++
++	if (vector != state + SIM_LIST || atomic_flag_test_and_set_explicit(&list_index.busy, memory_order_acquire))
++		return 0;
++	memcpy(&list, vector + 8, 8);
++	memcpy(&size, vector + 0x10, 8);
++	memcpy(&changes, vector + 0x20, 4);
++	first = first_in(list, size, changes, state, path);
++	atomic_flag_clear_explicit(&list_index.busy, memory_order_release);
++	return first;
++}
++
+ // D434: is this a loader of one of the three libraries that this tree brings in the place of Apple's?
+ static bool system_layer(const uint8_t* loader)
+ {
+@@ -282,11 +439,17 @@ __attribute__((visibility("hidden"), used)) void sim_names_sim_is_mapped(void)
+ 			{ (uint8_t*) start + sim_build->matches_path, (void*) sim_names_matches },
+ 			{ (uint8_t*) start + sim_build->overridden, (void*) sim_names_overridden },
+ 			{ (uint8_t*) start + sim_build->counts, (void*) sim_names_counts },
++			{ (uint8_t*) start + sim_build->dependents, (void*) sim_names_dependents },
++			{ (uint8_t*) start + sim_build->variants, (void*) sim_names_variants },
+ 		};
+ 
+ 		sim_names_apple_rest = start + sim_build->matches_path + SIM_ENTRY;
+ 		sim_names_overridden_rest = start + sim_build->overridden + SIM_ENTRY;
+ 		sim_names_counts_rest = start + sim_build->counts + SIM_ENTRY;
++		sim_names_dependents_loop = start + sim_build->dependents_loop;
++		sim_names_dependents_none = start + sim_build->dependents_none;
++		sim_names_variants_loop = start + sim_build->variants_loop;
++		sim_names_variants_none = start + sim_build->variants_none;
+ 		why = branch((uint8_t*) start, (uint8_t*) end, branches, sizeof(branches) / sizeof(branches[0]));
+ 	}
+ 	if (why != NULL)
