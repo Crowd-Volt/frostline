@@ -11,14 +11,15 @@ member of the result is not written. With the constant on, or without one, the f
 only a function that read such an argument was refused; one that did not look at it, or only returned such a member, was translated, and
 what it left in the tile memory was lost without a word.
 
-Test: test/absent-imageblock. run-air-tests.sh also takes the vertex and fragment functions that a test names.
+Test: test/absent-imageblock. run-air-tests.sh also takes the vertex and fragment functions that a test names,
+and validates the modules of a test that has no kernel.
 ---
  src/iridium/air.cpp                           |  38 +++++++
  test/absent-imageblock/README.md              |  15 +++
  test/absent-imageblock/absent-imageblock.cpp  | 105 ++++++++++++++++++
  .../shadersrc/absent-imageblock.ll            | 103 +++++++++++++++++
- test/run-air-tests.sh                         |   4 +-
- 5 files changed, 264 insertions(+), 1 deletion(-)
+ test/run-air-tests.sh                         |   6 ++--
+ 5 files changed, 265 insertions(+), 2 deletions(-)
  create mode 100644 test/absent-imageblock/README.md
  create mode 100644 test/absent-imageblock/absent-imageblock.cpp
  create mode 100644 test/absent-imageblock/shadersrc/absent-imageblock.ll
@@ -335,7 +336,7 @@ index 0000000..1bd7b5d
 +!47 = !{i32 2, !"air.function_constant", !31, !"air.imageblock_data", !"air.imageblock_data_size", i32 8, !"air.struct_type_info", !48, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"Tile", !"air.arg_name", !"tile"}
 +!48 = !{i32 0, i32 4, i32 0, !"float", !"seen", i32 4, i32 4, i32 0, !"float", !"depth"}
 diff --git a/test/run-air-tests.sh b/test/run-air-tests.sh
-index 043c6ec..c5b4c21 100755
+index 043c6ec..032841f 100755
 --- a/test/run-air-tests.sh
 +++ b/test/run-air-tests.sh
 @@ -29,8 +29,10 @@ for t in $tests; do
@@ -350,3 +351,12 @@ index 043c6ec..c5b4c21 100755
  		llvm-as-19 "$ll" -o "$out/$t/$t.air" &&
  		python3 "$here/air-ops/make-metallib.py" "$out/$t/$t.air" "$out/$t/$t.metallib" $kernels &&
  		(cd "$out/$t" && xxd -i -n "$(echo "${t}_metallib" | tr - _)" "$t.metallib" > "$t.h")
+@@ -49,7 +51,7 @@ for t in $tests; do
+ 	{ echo "$t: BUILD FAILED"; status=1; continue; }
+ 	if (cd "$out/$t" && timeout 120 ./t > run.log 2>&1); then result=ok; else result=FAILED; status=1; fi
+ 	invalid=""
+-	if [ -n "$validate" ] && [ -n "$names" ]; then
++	if [ -n "$validate" ] && [ -n "$kernels" ]; then
+ 		# Indium 0098: "; air-test linked-only: NAME" kernels translate only with linked functions; the test's own program
+ 		# writes those translations (<name>.<case>.spv), and every module in the folder is validated
+ 		alone=""
