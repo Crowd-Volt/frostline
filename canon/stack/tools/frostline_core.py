@@ -135,11 +135,27 @@ def set_device(name):
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
-def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False, exited: bool = False) -> 'ERR.Step':
+def other_ios(session: 'dict[str, Any]', asked: str | None) -> tuple[str, str] | None:
+    """(the iOS that SESSION's phone runs, the one that an `up` asked for) as versions where they are two, else None. ASKED: a setup key, none
+    for the default iOS"""
+    runs = ERR.runtime_words(session)
+    wants = ERR.runtime_words({'variant': f'runtime.{asked}' if asked else ''})
+    if runs == wants:
+        return None
+    import frostline_runtimes as FRT
+    usual = FRT.default_version()
+    return (runs[1] if runs else usual, wants[1] if wants else usual)
+
+
+def busy_next(session: 'dict[str, Any] | None' = None, same_app: bool = False, exited: bool = False, two: tuple[str, str] | None = None) -> 'ERR.Step':
     """the way on for an `up` of a device that SESSION has. Whoever started what is there may still need it, so no command here ends it; and none
-    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for; EXITED: that app has ended"""
+    starts a phone of another name, which stays up and which nobody asked for. SAME_APP: it runs the app that this `up` asked for; EXITED: that app has ended;
+    TWO: other_ios, where that phone is no way on for this `up`"""
     if (session or {}).get('state') == 'stopping':
         return ERR.Step('wait', '--for', 'device-gone', '--timeout', 120, hint='it is going down: type the same line again when it is gone')
+    if two:
+        return ERR.Step('status', hint=f'{DEVICE or "the device"} runs iOS {two[0]}: for iOS {two[1]} give the up another --device name, or take this one down '
+                                       'if you started it, then type the same line again')
     if same_app and exited:
         return ERR.Step('relaunch', ways=[ERR.Step('autopsy')],
                         hint=f'{DEVICE or "the device"} is still up: this starts the app there again, and autopsy says why it exited')
@@ -3705,6 +3721,8 @@ def _same_up_on_device(words: 'Sequence[str] | None' = None, device: str | None 
     typed = (TYPED_UP or sys.argv[1:]) if words is None else ['up', *words]
     if any(str(w).split('=', 1)[0] == '--app-arg' for w in (typed[:typed.index('--')] if '--' in typed else typed)):
         return ERR.Step(hint='; '.join(filter(None, ('type the same line again' + (f' with --device {device}' if device else ''), hint))))
+    end = typed.index('--') if '--' in typed else len(typed)   # the core names an iOS by its setup key; a person's word is its version
+    typed = [x for i, w in enumerate(typed) for x in (ERR.runtime_words({'variant': 'runtime.' + w[10:]}) if i < end and str(w).startswith('--runtime=ios-') else (w,))]
     end = typed.index('--') if '--' in typed else 0   # the core hands the app over behind it, where a `--json` put at the line's end would be an app too
     if end and typed[0][:1] != '-' and not any(x[:1] == '-' for x in typed[end + 1:]):
         typed = [typed[0], *typed[end + 1:], *typed[1:end]]
@@ -5761,7 +5779,35 @@ def _how_app_ended(s: dict, pid: int, app_run: object) -> dict:
         exit_ = FRU.app_exit(dict(s, app_run=str(app_run) if app_run else None), pid, app_exit_scrubber(s), reaped_before=FRU.pid_reaped(pid, s))
     except Exception as e:   # as _record_dead_app: a line the app shaped never stops the supervisor
         exit_ = {'pid': pid, 'read_error': type(e).__name__}
-    return dict(exit_, verified=True)
+    return dict(with_ios_reason(s, pid, app_run, exit_), verified=True)
+
+
+def with_ios_reason(s: dict, pid: int, app_run: object, exit_: dict) -> dict:
+    """EXIT_, with Apple's reason (`ended_by_ios`) where iOS itself ended app process PID and the app said nothing of its own"""
+    if exit_.get('exit_signal') != 'SIGTRAP' or exit_.get('abort_reason') or not (by := _ios_ended(s, pid, app_run)):
+        return exit_
+    return {**exit_, 'ended_by_ios': by}
+
+
+def _ios_ended(s: dict, pid: int, app_run: object) -> dict | None:
+    """{why, hint} when iOS's own rule ended app process PID, which ran into a trap and said nothing of its own, with `up`, the
+    words that start it on the default iOS, where it runs there; else None"""
+    import frostline_ios_end as FIE
+    import frostline_runs as FRU
+    try:
+        run = Path(str(app_run))
+        log = FRU.read_guest_file(run / 'stderr.log', 4 << 20, tail=True).decode('utf-8', 'replace')
+        # the phone can write the runner's record: a folder without an iOS library cache says nothing
+        cache = ((FRU.read_guest_json(run / 'result.json') or {}).get('dyld_cache') or {}).get('directory')
+        app = s.get('app') or {}
+        place = Path(app['dir'], 'expanded', app['app_name']) if app.get('dir') and app.get('app_name') else None
+        by = FIE.reason(log, pid, Path(cache) if cache else None, place)
+        if by and (hint := by.pop('on_26', None)) and (name := ERR._app_name(s)):
+            # beside this phone, which stays up a minute for its logs; one without a name has the whole machine, so the line waits for it
+            by.update(hint=hint, up=['--device', 'auto', 'up', name] if s.get('device') else ['up', name, '--queue', '120'])
+        return by
+    except (OSError, AttributeError, TypeError, ValueError):   # a record of another shape
+        return None
 
 
 def _ended_before_picture(s: dict) -> dict:

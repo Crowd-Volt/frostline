@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -16,6 +17,31 @@ type Runtime struct {
 	// Derived says this state holds this kit's launch inputs for it: the default's at machine.json's top level, any other's at
 	// machine.json runtimes[setup key], derived for this kit's recipe.
 	Derived bool
+}
+
+var runtimeKeyVersion = regexp.MustCompile(`^ios-([0-9]+(?:\.[0-9]+)+)-`)
+
+// RuntimeOf is the setup key of the iOS that a launch's variant names, "" for the default one.
+func RuntimeOf(variant string) string {
+	for tok := range strings.SplitSeq(variant, "+") {
+		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
+			return key
+		}
+	}
+	return ""
+}
+
+// RuntimeWords are the words --runtime and 27.2 for the variant of a phone that runs another iOS than the default one, else none: an `up` of
+// its app that a next step gives starts the default iOS without them. As runtime_words in canon/stack/tools/frostline_errors.py.
+func RuntimeWords(variant string) []string {
+	key := RuntimeOf(variant)
+	if key == "" {
+		return nil
+	}
+	if m := runtimeKeyVersion.FindStringSubmatch(key); m != nil {
+		key = m[1]
+	}
+	return []string{"--runtime", key}
 }
 
 // PickRuntime is the runtime want names: its version (27.2 or ios-27.2), build, descriptor key or setup key, matched exactly. No

@@ -25,7 +25,7 @@ var NotInReference = map[string]string{ //nolint:gochecknoglobals // a fixed tab
 
 // referenceNotes are lines the reference adds under a command's page: what its help does not say about using it today.
 var referenceNotes = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"device posture": "Needs a foldable device type, which needs iOS 27: not available yet.",
+	"device posture": "Needs a device type that folds, and none starts yet.",
 }
 
 // Reference renders docs/reference/cli.md: the `--help` page of every public command and subcommand, grouped as `help --all`

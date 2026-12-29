@@ -39,12 +39,13 @@ func (k MemoryKills) Killed(ctx context.Context, device model.DeviceID) (ports.M
 		return ports.MemoryKill{}, false, err
 	}
 	var rec struct { //nolint:govet // read order
-		ID     string          `json:"id"`
-		State  string          `json:"state"`
-		Reason string          `json:"reason"`
-		Ended  json.RawMessage `json:"ended"`
-		Unit   string          `json:"unit"`
-		App    struct {
+		ID      string          `json:"id"`
+		State   string          `json:"state"`
+		Reason  string          `json:"reason"`
+		Ended   json.RawMessage `json:"ended"`
+		Unit    string          `json:"unit"`
+		Variant json.RawMessage `json:"variant"`
+		App     struct {
 			Name string `json:"app_name"`
 		} `json:"app"`
 	}
@@ -55,6 +56,7 @@ func (k MemoryKills) Killed(ctx context.Context, device model.DeviceID) (ports.M
 		return ports.MemoryKill{}, false, nil
 	}
 	kill := ports.MemoryKill{Session: rec.ID, App: strings.TrimSuffix(rec.App.Name, ".app")}
+	_ = json.Unmarshal(rec.Variant, &kill.Variant) // of another shape: the default iOS
 	var ended float64
 	if json.Unmarshal(rec.Ended, &ended) == nil && ended > 0 && ended < 4e9 {
 		whole, fraction := math.Modf(ended)

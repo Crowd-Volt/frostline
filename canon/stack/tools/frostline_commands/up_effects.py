@@ -673,6 +673,7 @@ def reserve_launch(
             not same_app or _asks_for_a_place(a) or host.own_first_start()
         ):  # it holds the whole machine: the next step waits for it
             host.busy_solo_holds_box()
+        two = host.other_ios(s, getattr(a, "runtime", None))
         exited = FRU.app_gone(s) is not None  # the device stays up for its logs
         if exited:
             h["state"] = "app-exited"
@@ -685,7 +686,8 @@ def reserve_launch(
                 else "is already running"
                 if s.get("state") == "ready"
                 else f"is already {s.get('state')}",
-                f"on device {host.DEVICE} " if host.DEVICE else "",
+                (f"on device {host.DEVICE} " if host.DEVICE else "")
+                + (f"on iOS {two[0]} " if two else ""),
                 ", ".join(
                     x
                     for x in (
@@ -702,7 +704,7 @@ def reserve_launch(
             session=s.get("id"),
             device=host.DEVICE,
             holders=[h],
-            next=host.busy_next(s, same_app, exited),
+            next=host.busy_next(s, same_app, exited, two),
             why="One app runs per device (or in the solo session) at a time.",
         )
     if lock_fd is None:
@@ -1667,7 +1669,11 @@ def finish_launch(
             # nothing drawn, and no word of its own about it: the one thing an app can need that this phone runs without
             if (
                 not s.get("first_ui")
-                and not (ended.get("abort_reason") or ended.get("killed_by"))
+                and not (
+                    ended.get("abort_reason")
+                    or ended.get("killed_by")
+                    or ended.get("ended_by_ios")
+                )
                 and "launch: services=False " in launch_said
             ):
                 out[

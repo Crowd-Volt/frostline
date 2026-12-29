@@ -955,7 +955,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "foldable posture at launch (iOS 27.1+ runtimes): half grants a division scene region (UIView reservedRegions(kind: .division)); change it live with `frostline device posture`",
+     "help": "for a device that folds; none starts yet, so `up` refuses it and says so",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8079,7 +8079,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "open, half or closed (a dual-panel device such as iphone-duo, iOS 27.1+)",
+     "help": "open, half or closed: for a device that folds, and none starts yet",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8117,7 +8117,7 @@
     "path": "device.posture",
     "examples": ["d.device.posture({state: \"half\"})"],
     "fanout": true,
-    "doc": "Fold the selected dual-panel device (iphone-duo, iOS 27.1+): half grants the app a division region along the fold, open removes it.",
+    "doc": "For a device that folds. No such device type starts yet, so the call is refused as unsupported.",
     "keywords": "posture fold foldable hinge duo half open closed reservedRegions division",
     "args": {"state": "Posture"},
     "reply": "FrostlineEnvironment",
@@ -13279,7 +13279,7 @@
       },
       {
        "name": "posture",
-       "help": "fold a dual-panel device",
+       "help": "for a device that folds; none starts yet",
        "metavar": "posture"
       },
       {

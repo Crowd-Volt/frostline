@@ -1,6 +1,7 @@
 package lifecycleverbs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,7 +42,8 @@ func kitRuntimes() ([]lifecycle.Runtime, error) {
 func kitTypes() ([]lifecycle.DeviceType, error) {
 	return []lifecycle.DeviceType{
 		{ID: "iphone-17-pro", Name: "iPhone 17 Pro", Default: true, Points: []int{402, 874}},
-		{ID: "fold", Name: "Fold", Points: []int{600, 900}, RequiresRuntime: json.RawMessage(`"99.0"`)},
+		{ID: "fold", Name: "Fold", Points: []int{600, 900}, Covers: []string{"Fold Ultra"}, RequiresRuntime: json.RawMessage(`"99.0"`)},
+		{ID: "slim", Name: "Slim", Points: []int{420, 912}, RequiresRuntime: json.RawMessage(`"26.5"`)}, // the default iOS is just enough
 	}, nil
 }
 
@@ -130,6 +132,129 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 	// the fold runs on the runtime it needs
 	if _, obj, boot := runtimeUp(t, &reads, `{"target":"Demo","runtime":"99.0","device_type":"Fold"}`); boot.spec == nil || *boot.spec.Runtime != "ios-99.0-99Z99-arm64" {
 		t.Fatalf("fold on 99.0: %v", obj)
+	}
+}
+
+// A device type that the default iOS cannot run is refused before anything starts, without --runtime too, and the command it prints starts the
+// app on the device of the call, on an iOS that this box has set up.
+func TestADeviceTypeOfALaterIOSIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	noneSetUp := func() ([]lifecycle.Runtime, error) {
+		rts, err := kitRuntimes()
+		rts[2].Version = "99.1" // new enough, and in the kit, but nobody set it up here
+		return []lifecycle.Runtime{rts[0], rts[2], rts[3]}, err
+	}
+	partial := func() ([]lifecycle.Runtime, error) {
+		rts, err := kitRuntimes()
+		rts[1].Status = "partial"
+		return rts, err
+	}
+	below := func() ([]lifecycle.Runtime, error) { // set up, but older than the type needs
+		rts, err := kitRuntimes()
+		rts[1].Version = "27.0"
+		return rts, err
+	}
+	const list = "frostline setup --list"
+	for _, tc := range []struct {
+		runtimes           func() ([]lifecycle.Runtime, error)
+		args, device, next string
+	}{
+		{kitRuntimes, `{"target":"Demo","device_type":"fold"}`, "", "frostline up Demo --device-type fold --runtime 99.0"},
+		{kitRuntimes, `{"target":"My App","device_type":" Fold "}`, "mia-1", "frostline --device mia-1 up 'My App' --device-type fold --runtime 99.0"},
+		{kitRuntimes, `{"app":"/x/Probe.app","device_type":"Fold Ultra"}`, "", "frostline up /x/Probe.app --device-type fold --runtime 99.0"},
+		{kitRuntimes, `{"target":"Demo","variant":"lean+devicetype.fold"}`, "", "frostline up Demo --device-type fold --runtime 99.0"},
+		{noneSetUp, `{"target":"Demo","device_type":"fold"}`, "", list},
+		{partial, `{"target":"Demo","device_type":"fold"}`, "", list},
+		{below, `{"target":"Demo","device_type":"fold"}`, "", list},
+	} {
+		boot := &specRecorder{}
+		var out strings.Builder
+		c := requiresUp(t, tc.args, &out)
+		c.Device = wire.DeviceID(tc.device)
+		reply, err := (&Up{Runtime: boot, Reads: Reads{Runtimes: tc.runtimes, Types: kitTypes}}).Handle(t.Context(), c)
+		obj := map[string]any{}
+		if err != nil || json.Unmarshal([]byte(out.String()), &obj) != nil {
+			t.Fatalf("%s: %v %q", tc.args, err, out.String())
+		}
+		if boot.spec != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || obj["error"] != "unsupported" || obj["next"] != tc.next ||
+			(obj["hint"] == "it names the runtimes: one of iOS 99.0 or later runs this type") != (tc.next == list) ||
+			obj["message"] != "The fold device type needs iOS 99.0 or later, and without --runtime a phone runs iOS 26.5. Nothing was started." {
+			t.Errorf("%s: started %v, exit %d, %v", tc.args, boot.spec != nil, reply.Code, obj)
+		}
+	}
+}
+
+// A type that folds starts on no iOS of the kit, a later one included, and neither does a posture: one sentence before anything starts, and a
+// step that starts something. No command that is printed names the type.
+func TestNothingThatFoldsStarts(t *testing.T) {
+	t.Parallel()
+	types := func() ([]lifecycle.DeviceType, error) {
+		all, err := kitTypes()
+		return append(all, lifecycle.DeviceType{ID: "folds", Name: "Folds (open)", Covers: []string{"Folds 2"}, RequiresRuntime: json.RawMessage(`"27.1"`),
+			Posture: json.RawMessage(`"open"`)}), err
+	}
+	const (
+		aType   = "The folds device type does not start yet, on any iOS of this kit. Nothing was started."
+		posture = "A posture is for a device that folds, and no iOS of this kit starts one yet. Nothing was started."
+		list    = "frostline device types"
+	)
+	for _, tc := range []struct{ args, message, next string }{
+		{`{"target":"Demo","device_type":"folds"}`, aType, list},
+		{`{"target":"Demo","device_type":" Folds (Open) ","runtime":"99.0"}`, aType, list}, // iOS 99.0 is set up, and above the type's floor
+		{`{"target":"Demo","device_type":"Folds 2","runtime":"26.5"}`, aType, list},
+		{`{"target":"Demo","device_type":"folds","runtime":"98.0"}`, aType, list}, // nobody is sent to set an iOS up for it
+		{`{"target":"Demo","device_type":"folds","posture":"half"}`, aType, list},
+		{`{"target":"Demo","variant":"lean+devicetype.folds","runtime":"99.0"}`, aType, list},
+		{`{"target":"Demo","device_type":"slim","variant":"devicetype.folds"}`, aType, list},
+		{`{"target":"Demo","posture":"open"}`, posture, "frostline up Demo"},
+		{`{"target":"My App","posture":"half","device_type":"slim","runtime":"99.0"}`, posture, "frostline up 'My App' --device-type slim --runtime 99.0"},
+		{`{"target":"Demo","posture":"half","runtime":"98.0"}`, posture, "frostline up Demo --runtime 98.0"},
+		{`{"target":"Demo","variant":"lean+posture.half"}`, posture, "<nil>"},
+	} {
+		reply, obj, boot := runtimeUp(t, &Reads{Runtimes: kitRuntimes, Types: types}, tc.args)
+		if boot.spec != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || obj["error"] != "unsupported" || obj["message"] != tc.message ||
+			fmt.Sprint(obj["next"]) != tc.next || fmt.Sprint(obj["hint"]) == "" {
+			t.Errorf("%s: started %v, exit %d, %v", tc.args, boot.spec != nil, reply.Code, obj)
+		}
+	}
+	noTypes := func() ([]lifecycle.DeviceType, error) { return nil, errors.New("profiles folder unreadable") }
+	if _, obj, boot := runtimeUp(t, &Reads{Runtimes: kitRuntimes, Types: noTypes}, `{"target":"Demo","device_type":"folds"}`); boot.spec == nil {
+		t.Errorf("a list that cannot be read is the launch's to judge: %v", obj)
+	}
+}
+
+// Every other launch starts as before: a type that the default iOS runs, a type that nobody knows, one whose list cannot be read. One that
+// names no type does not read the lists.
+func TestADeviceTypeOfTheDefaultIOSStarts(t *testing.T) {
+	t.Parallel()
+	noTypes := func() ([]lifecycle.DeviceType, error) { return nil, errors.New("profiles folder unreadable") }
+	noRuntimes := func() ([]lifecycle.Runtime, error) { return nil, errors.New("descriptors unreadable") }
+	for _, tc := range []struct {
+		args  string
+		reads Reads
+	}{
+		{`{"target":"Demo","device_type":"iphone-17-pro"}`, Reads{Runtimes: kitRuntimes, Types: kitTypes}},
+		{`{"target":"Demo","device_type":"slim"}`, Reads{Runtimes: kitRuntimes, Types: kitTypes}},
+		{`{"target":"Demo","device_type":"nobody-knows"}`, Reads{Runtimes: kitRuntimes, Types: kitTypes}},
+		{`{"target":"Demo","device_type":"fold"}`, Reads{Runtimes: kitRuntimes, Types: noTypes}},
+		{`{"target":"Demo","device_type":"fold"}`, Reads{Runtimes: noRuntimes, Types: kitTypes}},
+		{`{"target":"Demo","device_type":"fold"}`, Reads{Runtimes: kitRuntimes}},
+		{`{"target":"Demo","device_type":"fold"}`, Reads{Types: kitTypes}},
+	} {
+		if _, obj, boot := runtimeUp(t, &tc.reads, tc.args); boot.spec == nil {
+			t.Errorf("%s: %v", tc.args, obj)
+		}
+	}
+	read := 0
+	counted := Reads{
+		Runtimes: func() ([]lifecycle.Runtime, error) { read++; return kitRuntimes() },
+		Types:    func() ([]lifecycle.DeviceType, error) { read++; return kitTypes() },
+	}
+	if _, obj, boot := runtimeUp(t, &counted, `{"target":"Demo"}`); boot.spec == nil || read != 0 {
+		t.Errorf("an ordinary launch read %d lists: %v", read, obj)
+	}
+	if _, obj, boot := runtimeUp(t, &counted, `{"target":"Demo","device_type":"iphone-17-pro"}`); boot.spec == nil || read != 1 {
+		t.Errorf("a type that runs any iOS read %d lists, not the types alone: %v", read, obj)
 	}
 }
 
@@ -370,5 +495,30 @@ func TestARelaunchFilesItsFolderForTheRuntimeOfItsDevice(t *testing.T) {
 	h := &Relaunch{Runtime: runtime, Add: add, Down: &Down{Sessions: appRecord{doc: `{"id":"s1","variant":"lean+runtime.` + later + `"}`}}}
 	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 || launches != 1 {
 		t.Fatalf("%+v %v after %d launches: %s", reply, err, launches, out)
+	}
+}
+
+// The row of a device on another iOS than the default one names it; a device on the default iOS has no such field.
+func TestDeviceListNamesAnotherIOS(t *testing.T) {
+	t.Parallel()
+	record := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5,"variant":"lean%s"}`
+	for variant, want := range map[string]any{"+runtime.ios-99.0-99Z99-arm64": "99.0", "": nil} {
+		reads := psReads(t, map[string]string{"d1": fmt.Sprintf(record, variant)})
+		reads.BgFrozen = func() *lifecycle.BgPause { return nil }
+		reads.HostCPUs = func() []int { return []int{0} }
+		reads.Paused = func(context.Context, string) bool { return false }
+		h := &Devices{Reads: reads}
+		var buf bytes.Buffer
+		c := call(&buf)
+		c.Args = decoded(t, "device list", `{"all":true}`)
+		if out, err := h.Handle(t.Context(), c); err != nil || out.Err != nil {
+			t.Fatalf("%v %v", err, out.Err)
+		}
+		var reply struct {
+			Devices []map[string]any `json:"devices"`
+		}
+		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil || len(reply.Devices) != 1 || reply.Devices[0]["runtime"] != want {
+			t.Fatalf("%q: %v %s", variant, err, buf.String())
+		}
 	}
 }

@@ -1163,10 +1163,8 @@ func (h *Relaunch) runningOn(ctx context.Context, device string) *string {
 
 // runtimeOf is the setup key of the runtime that a session's variant names, nil for the default one.
 func runtimeOf(variant string) *string {
-	for _, tok := range variantTokens(variant) {
-		if key, ok := strings.CutPrefix(tok, "runtime."); ok {
-			return &key
-		}
+	if key := lifecycle.RuntimeOf(variant); key != "" {
+		return &key
 	}
 	return nil
 }

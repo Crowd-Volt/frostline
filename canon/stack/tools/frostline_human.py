@@ -791,7 +791,8 @@ def failure(ui: 'UI', cmd: str | None, kind: str | None, message: str | None, ex
 
 def _sentence(m):
     m = (m or 'Something went wrong').strip()
-    m = m[0].upper() + m[1:]
+    if not m[1:2].isupper():   # iOS, iPhone and iPad begin a sentence as they are
+        m = m[0].upper() + m[1:]
     return m if m.endswith(('.', '?', '!', ')')) else m + '.'
 
 

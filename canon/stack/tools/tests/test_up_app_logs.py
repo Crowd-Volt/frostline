@@ -160,6 +160,7 @@ class AppLogs(unittest.TestCase):
         host = self.host(variant)
         host.H.app_info = H.app_info
         host.DEVICE = device
+        host.other_ios = F.other_ios
         host.own_first_start.return_value = None
         host.busy_solo_holds_box.side_effect = Fail("busy", "the machine is taken")
         self.enterContext(mock.patch.object(F, "DEVICE", device))
@@ -170,6 +171,12 @@ class AppLogs(unittest.TestCase):
         with self.assertRaises(Fail) as got:
             up_effects.reserve_launch(a, host, intent)
         return got.exception
+
+    def test_a_device_on_another_ios_says_which(self) -> None:
+        no = self.refused("runtime.ios-99.0-99Z99-arm64", "com.example.demo", "Demo")
+        self.assertIn("is already running on device d1 on iOS 99.0 (", no.message)
+        said = F.ERR.settled(no.fields, "d1")
+        self.assertIn("d1 runs iOS 99.0: for iOS 26.5 give the up", said["hint"])
 
     def test_at_the_command_line_the_refusal_names_the_one_command(self) -> None:
         no = self.refused(

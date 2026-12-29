@@ -3,6 +3,7 @@ package logs
 import (
 	"encoding/json"
 	"fmt"
+	"frostline/domain/lifecycle"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
 	"math"
@@ -28,6 +29,7 @@ type sessionFacts struct {
 	Abandoned  json.RawMessage            `json:"relaunch_abandoned"`
 	AppExit    json.RawMessage            `json:"app_exit"`
 	Standby    json.RawMessage            `json:"standby"`
+	Variant    json.RawMessage            `json:"variant"`
 }
 
 // spare is a phone of the warm pool that no `up` has taken: it runs, and no app of the caller's is starting on it.
@@ -97,15 +99,21 @@ func clockUTC(raw json.RawMessage) string {
 	return time.Unix(int64(whole), int64(frac*1e9)).UTC().Format("15:04") + " UTC"
 }
 
-// upAgain starts the app of the last session, or lists the added apps when its record names none that a command can take.
-func upAgain(name string, minutes int) nextstep.Step {
-	switch {
-	case !nextstep.IsName(name):
-		return nextstep.Frostline("app", "list").Hint("the list has the names that `up` starts")
-	case minutes != 0:
-		return nextstep.Frostline("up", name, "--minutes", strconv.Itoa(minutes))
+// upAgain starts the app of the last session on the iOS it ran, or lists the added apps when its record names none that a command can take.
+func (s *sessionFacts) upAgain(minutes int) nextstep.Step {
+	name := s.appName()
+	if !nextstep.IsName(name) {
+		return anApp()
 	}
-	return nextstep.Frostline("up", name)
+	words := append([]string{"up", name}, lifecycle.RuntimeWords(rawText(s.Variant))...)
+	if minutes != 0 {
+		words = append(words, "--minutes", strconv.Itoa(minutes))
+	}
+	return nextstep.Frostline(words...)
+}
+
+func anApp() nextstep.Step {
+	return nextstep.Frostline("app", "list").Hint("the list has the names that `up` starts")
 }
 
 // NoSession is the message and the fields (why, the next step, and the last session) of a refusal for lack of a running session. raw is the
@@ -134,7 +142,7 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			where = "device " + device
 		}
 		add("why", "never-started")
-		way(upAgain("", 0))
+		way(anApp())
 		return "no app is running: nothing has been started on " + where, fields
 	}
 	var s sessionFacts
@@ -164,11 +172,11 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 	switch {
 	case state == "ended" && reason == "down":
 		add("why", "down")
-		way(upAgain(app, 0))
+		way(s.upAgain(0))
 		return fmt.Sprintf("no app is running: %s was stopped (down)%s", named, when), fields
 	case s.spare() && (!alive || state == "ended" || state == "failed"): // it was kept for its time, or something ended it: no app of the caller's did
 		add("why", "standby")
-		way(upAgain("", 0))
+		way(anApp())
 		return "no app is running: the spare phone that was kept here for the next up has ended", fields
 	case state == "ended" && reason == "app bound reached":
 		count := ""
@@ -176,12 +184,12 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			count = fmt.Sprintf(" (%d)", minutes)
 		}
 		add("why", "minutes")
-		way(upAgain(app, max(60, minutes*2)).Hint("a longer session"))
+		way(s.upAgain(max(60, minutes*2)).Hint("a longer session"))
 		return fmt.Sprintf("no app is running: the session of %s ended%s because its --minutes%s ran out", named, when, count), fields
 	case state == "ended" && reason == appExited && strings.HasPrefix(string(s.AppExit), "{"):
 		add("why", "app-ended")
 		add("app_exit", s.AppExit)
-		way(nextstep.Frostline("autopsy").Hint("it says why the app ended").Or(upAgain(app, 0)))
+		way(nextstep.Frostline("autopsy").Hint("it says why the app ended").Or(s.upAgain(0)))
 		return "no app is running: " + s.afterItsApp(named), fields
 	case state == "failed":
 		detail := ""
@@ -189,7 +197,7 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = ": " + reason
 		}
 		add("why", "launch-failed")
-		way(nextstep.Frostline("autopsy").Hint("autopsy explains it from the run record").Or(upAgain(app, 0)))
+		way(nextstep.Frostline("autopsy").Hint("autopsy explains it from the run record").Or(s.upAgain(0)))
 		return fmt.Sprintf("no app is running: the launch of %s failed%s", named, detail), fields
 	case state == "ended":
 		detail := ""
@@ -197,16 +205,16 @@ func NoSession(raw []byte, state string, alive bool, device string) (message str
 			detail = " (" + reason + ")"
 		}
 		add("why", "ended")
-		way(nextstep.Frostline("autopsy").Hint("autopsy says why it ended").Or(upAgain(app, 0)))
+		way(nextstep.Frostline("autopsy").Hint("autopsy says why it ended").Or(s.upAgain(0)))
 		return fmt.Sprintf("no app is running: the session of %s ended%s%s", named, when, detail), fields
 	case !alive:
 		add("why", "supervisor-gone")
-		way(upAgain(app, 0).Hint("the new start cleans up what is left of this one"))
+		way(s.upAgain(0).Hint("the new start cleans up what is left of this one"))
 		return fmt.Sprintf("no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; its run record is %s",
 			named, state, rawText(s.Run)), fields
 	case s.spare():
 		add("why", "standby")
-		way(upAgain("", 0))
+		way(anApp())
 		return "no app is running: the phone here is a spare that the next up takes", fields
 	case state == "relaunching" && strings.HasPrefix(strings.TrimSpace(string(s.Abandoned)), "{"):
 		add("why", "relaunch-abandoned")

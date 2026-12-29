@@ -115,6 +115,14 @@ class NoSession(unittest.TestCase):
             s = {'state': 'ended', 'reason': 'down', 'app': {'display': display}}
             self.assertEqual(said(ERR.no_session(s, False))[1]['next'], want)
 
+    def test_up_line_names_the_ios_of_the_phone(self) -> None:
+        """a phone on another iOS than the default one: its app's `up` without the word would start the default one"""
+        s = {'state': 'ended', 'reason': 'app bound reached', 'app': APP, 'app_seconds': 3600}
+        for variant, flag in (('device+runtime.ios-27.2-24B8117-arm64', ' --runtime 27.2'), ('runtime.x;y', " --runtime 'x;y'"), ('device', ''), (None, ''), (7, '')):
+            with self.subTest(variant=variant):
+                self.assertEqual(said(ERR.no_session(dict(s, variant=variant), False, 'd1'), 'd1')[1]['next'],
+                                 f'frostline --device d1 up Hello{flag} --minutes 120')
+
     def test_app_gone(self):
         msg, x = said(ERR.app_gone({'app': APP, 'run': '/r/s1'}))
         self.assertIn('Hello is not running: its process exited while the session stayed up (run record /r/s1)', msg)

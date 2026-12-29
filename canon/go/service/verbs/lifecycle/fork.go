@@ -691,12 +691,16 @@ func sameLocalhost(words map[string]any, variant string) {
 }
 
 // launch starts the fork with up (a run's fork with its own time limit, forkRunMinutes) and reads the answer. variant is its parent's:
-// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen.
+// the fork is a device of the same type, since the copied data may hold what the app laid out for that screen, and runs the same iOS, which
+// wrote that data.
 func (h *Fork) launch(ctx context.Context, c *service.Request, app, name string, ofRun bool, variant string) forkOut {
 	up := map[string]any{"app": app}
 	sameLocalhost(up, variant)
 	if kind := status.NamedDeviceType(variant); kind != "" {
 		up["device_type"] = kind
+	}
+	if key := lifecycle.RuntimeOf(variant); key != "" {
+		up["runtime"] = key
 	}
 	if ofRun {
 		up["minutes"] = forkRunMinutes

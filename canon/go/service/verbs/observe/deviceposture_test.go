@@ -53,9 +53,9 @@ func TestPostureSendsTheFoldOfTheLaunchedPanel(t *testing.T) {
 func TestPostureRefusesWhatTheLaunchedPanelCannotTake(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ device, state, class, next string }{
-		{"iphone-17-pro", "half", "unsupported", "--device-type iphone-duo"},
-		{"", "half", "unsupported", "--device-type iphone-duo"},
-		{"iphone-duo-nope", "half", "unsupported", "--device-type iphone-duo"},
+		{"iphone-17-pro", "half", "unsupported", "leave the posture out"},
+		{"", "half", "unsupported", "leave the posture out"},
+		{"iphone-duo-nope", "half", "unsupported", "leave the posture out"},
 		{"iphone-duo", "closed", "unsupported", "--device-type iphone-duo-closed"},
 		{"iphone-duo-closed", "half", "unsupported", "--device-type iphone-duo --posture half"},
 	} {

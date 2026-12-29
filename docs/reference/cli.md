@@ -221,7 +221,7 @@ Flags
   --secret-env VAR=NAME         the app's environment variable VAR = the secret NAME (repeatable)
   --secret-arg NAME             a launch argument from a secret (repeatable)
   --appearance {light,dark}     light or dark mode
-  --posture {closed,half,open}  foldable posture at launch (iOS 27.1+)
+  --posture {closed,half,open}  for a device that folds; none starts yet
   --language LANGUAGE           device language, e.g. fr-FR (kept for later launches)
   --locale LOCALE               region format, e.g. fr_FR (default: from --language)
   --timezone ZONE               time zone, e.g. America/New_York (default: yours)
@@ -355,7 +355,7 @@ Commands
   list           devices, apps and time left
   types          device models and screen sizes
   rotate         turn the device
-  posture        fold or unfold a foldable device
+  posture        for a device that folds; none starts yet
   pause          stop the device where it is
   resume         start a paused device again
   appearance     switch light or dark
@@ -646,7 +646,7 @@ Examples
 #### `frostline device posture`
 
 ```text
-Fold or unfold a foldable device
+For a device that folds; none starts yet
 
 Usage
   frostline device posture STATE
@@ -656,11 +656,11 @@ Examples
   frostline device posture open
 
 Arguments
-  STATE  open, half or closed (a dual-panel device such as iphone-duo, iOS 27.1+) One of: open,
-         half, closed.
+  STATE  open, half or closed: for a device that folds, and none starts yet One of: open, half,
+         closed.
 ```
 
-Needs a foldable device type, which needs iOS 27: not available yet.
+Needs a device type that folds, and none starts yet.
 
 #### `frostline device privacy`
 

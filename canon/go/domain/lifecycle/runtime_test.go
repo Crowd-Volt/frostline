@@ -1,6 +1,9 @@
 package lifecycle
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestPickRuntimeMatchesExactlyOne(t *testing.T) {
 	t.Parallel()
@@ -32,6 +35,25 @@ func TestVersionBelowComparesNumbers(t *testing.T) {
 	} {
 		if got := VersionBelow(tc.a, tc.b); got != tc.below {
 			t.Fatalf("%s below %s: %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+// A printed `up` of a phone that runs another iOS names it, by the version a person types.
+func TestTheIOSOfAVariantAsAFlagOfUp(t *testing.T) {
+	t.Parallel()
+	for variant, key := range map[string]string{
+		"": "", "device": "", "scale.3+lean": "", "runtime.": "", "xruntime.ios-27.2-24B8117-arm64": "",
+		"runtime.ios-27.2-24B8117-arm64":               "27.2",
+		"services+runtime.ios-27.3-24C64-arm64+tz.UTC": "27.3",
+		"runtime.other": "other",
+	} {
+		var want []string
+		if key != "" {
+			want = []string{"--runtime", key}
+		}
+		if got := RuntimeWords(variant); !slices.Equal(got, want) {
+			t.Errorf("%q: %q, want %q", variant, got, want)
 		}
 	}
 }

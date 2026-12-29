@@ -15,6 +15,8 @@ type MemoryKill struct {
 	// Session and App are the session's id and its app's name (the .app folder's or --name's), "" when the record has none.
 	Session string
 	App     string
+	// Variant is the launch's variant, "+"-joined: which iOS the device ran (lifecycle.RuntimeWords).
+	Variant string
 	// Peak and Limit are the unit's memory.peak and memory.max in bytes, from the record its stop hook saved (unit-cgroup.json in
 	// the session's own controller folder); 0 when it saved none. Kills is the kernel's oom_kill count there.
 	Peak, Limit, Kills int64
