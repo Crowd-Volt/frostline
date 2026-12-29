@@ -97,7 +97,8 @@ for i in "${!pids[@]}"; do wait "${pids[$i]}" || { echo "build.sh: compile faile
 declare -A want; for o in "${objs[@]}"; do want[$o]=1; done
 link=(); for o in $O/obj/*.o; do [ -n "${want[$o]}" ] && link+=("$o"); done
 [ ${#link[@]} = ${#objs[@]} ] || { echo "build.sh: missing objects" >&2; exit 1; }
-"$LD" -arch arm64 -platform_version ios-simulator 15.1 26.5 -syslibroot $SDK -dylib \
+SDKV=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["Version"])' "$SDK/SDKSettings.json")   # the header names the SDK that was used
+"$LD" -arch arm64 -platform_version ios-simulator 15.1 "$SDKV" -syslibroot $SDK -dylib \
   -install_name ${INSTALL_NAME:-/usr/lib/libFrostlineIndiumMetal.dylib} -o $O/libFrostlineIndiumMetal.dylib "${link[@]}" \
   -framework Foundation -framework UIKit -framework Metal -framework QuartzCore -framework CoreGraphics -framework IOSurface -lobjc -lc++ -lSystem
 ls -la $O/libFrostlineIndiumMetal.dylib; sha256sum $O/libFrostlineIndiumMetal.dylib

@@ -454,7 +454,7 @@ DERIVED_RECORDS = derived_records(DERIVED, {
     'format': DI.FORMAT, 'runtime_build': _descriptor['runtime']['build'],
     'fingerprint': _descriptor['pins']['base_layer']['inventory_sha256'], 'spec_sha256': sha(S / 'derive-spec/spec.json'),
     'script_sha256': sha(S / 'kit/derive_inputs.py'), 'xct': INPUTS['xct']})
-# the XCTest helper in derived/xct links against the SDK the runtime descriptor pins; the inputs' SDK is that one
+# the XCTest helper in derived/xct links against the SDK ours.lock.json names; the inputs' SDK is that one
 if INPUTS['xct'] == 'build' and DI.sdk_version(Path(INPUTS['sdk'])) != DI.sdk_link_version():
     raise SystemExit("make_kit: the inputs' 'sdk' %s is iPhoneSimulator %s; this tree's XCTest helper links against %s"
                      % (INPUTS['sdk'], DI.sdk_version(Path(INPUTS['sdk'])), DI.sdk_link_version()))
