@@ -541,25 +541,33 @@ func TestPicturesOfOnePixelAreBoundedToo(t *testing.T) {
 
 // A picture that would not fit waits outside, whatever its size: the bound is not passed by one.
 func TestWhatWaitsNeverPassesItsBound(t *testing.T) {
+	// made first: what is timed below is the wait, not the making
+	noise := [][]byte{noisy(0, 9_000_000), noisy(1, 9_000_000), noisy(2, 9_000_000)}
 	line := stuck{let: make(chan struct{})}
 	s := newSceneSession(line, 2)
 	defer s.stop()
 	defer close(line.let)
-	added := make(chan struct{}, 8)
+	added := make(chan struct{}, len(noise))
 	go func() {
-		for i := range uint64(8) {
-			if s.beside.add([]fls1.RawImage{rawImage(fls1.FormatA8, 3000, 3000, noisy(i, 9_000_000))}) != nil {
+		for _, px := range noise {
+			if s.beside.add([]fls1.RawImage{rawImage(fls1.FormatA8, 3000, 3000, px)}) != nil {
 				return
 			}
 			added <- struct{}{}
 		}
 	}()
 	most := 0
-	for range 100 {
+	look := func() {
 		time.Sleep(10 * time.Millisecond)
 		s.beside.mu.Lock()
 		most = max(most, s.beside.bytes)
 		s.beside.mu.Unlock()
+	}
+	for late := time.Now().Add(time.Minute); len(added) < 2 && time.Now().Before(late); {
+		look() // a busy machine takes seconds to take them in
+	}
+	for range 100 {
+		look() // the third stays outside
 	}
 	if most > pictureMostBytes || len(added) != 2 {
 		t.Fatalf("%d of nine million bytes are in, %d bytes at most", len(added), most)
