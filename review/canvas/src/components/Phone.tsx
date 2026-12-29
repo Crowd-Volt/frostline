@@ -5,7 +5,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import type { InputBody } from '../lib/contract'
 import type { Host, Picture } from '../lib/host'
-import { tapOf } from '../lib/press'
+import { OneFinger, tapOf } from '../lib/press'
 import { screenWords } from '../lib/screen'
 import { SceneLayer } from './SceneLayer'
 import { cx } from './ui/primitives'
@@ -106,7 +106,7 @@ export function Phone(p: Props) {
       ? '0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-orange)'
       : p.ring === 'blue'
         ? '0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-blue)'
-        : '0 0 0 1px rgb(255 255 255 / 0.10)'
+        : '0 0 0 1px var(--color-edge)'
 
   return (
     <motion.div
@@ -125,7 +125,7 @@ export function Phone(p: Props) {
       )}
       {p.host?.drawn && p.device && !p.still && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
       {p.instead ? (
-        <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] text-center text-fg-2', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
+        <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] text-center text-[#a3a3a3]', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
           {p.instead}
         </div>
       ) : !p.still && !hasFrame && slow ? (
@@ -201,6 +201,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
   const queue = useRef<InputBody[]>([])
   const sending = useRef(false)
   const ids = useRef(0)
+  const [finger] = useState(() => new OneFinger())
   const claiming = useRef<Promise<boolean> | null>(null)
 
   const toPoints = (clientX: number, clientY: number) => {
@@ -281,7 +282,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
       data-device-input
       className="finger absolute inset-0 touch-none outline-none select-none [-webkit-touch-callout:none]"
       onPointerDown={async (e) => {
-        if (e.button !== 0 || !e.isPrimary) return // a second finger that rests on the screen takes nothing from the first
+        if (!finger.down(e)) return
         layer.current?.focus({ preventScroll: true })
         layer.current?.setPointerCapture(e.pointerId)
         const p = toPoints(e.clientX, e.clientY)
@@ -302,14 +303,14 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
         }
       }}
       onPointerMove={(e) => {
-        if (!down.current || !e.isPrimary) return
+        if (!down.current || !finger.is(e)) return
         const p = toPoints(e.clientX, e.clientY)
         down.current.way.push([Math.round(performance.now() - down.current.t), p.x, p.y])
         if (down.current.local) host.local(device).move(p.x, p.y, performance.now())
         setTouch((t) => (t ? { ...t, x: p.cssX, y: p.cssY } : t))
       }}
       onPointerUp={async (e) => {
-        if (!e.isPrimary) return
+        if (!finger.up(e)) return
         const d = down.current
         down.current = null
         setTouch((t) => (t ? { ...t, down: false } : t))
@@ -329,7 +330,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
       }}
       onContextMenu={(e) => e.preventDefault()} // a long press is the app's, not the browser's menu
       onPointerCancel={(e) => {
-        if (!e.isPrimary) return
+        if (!finger.up(e)) return
         if (down.current?.local) host.local(device).end(performance.now())
         down.current = null
         setTouch(null)

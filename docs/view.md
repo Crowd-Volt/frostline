@@ -61,6 +61,11 @@ does not.
 - With `--drawn`, the corner of a screen says how much of it is drawn and how much is still filled in from the device's
   picture.
 
+**On a phone or a small tablet** the open device has the screen to itself. The arrow under it leads back to the list, and the
+button on the other side opens everything else: the session, rotate, the links and stop. What an agent asks you stands between
+the two. Turn your phone on its side and the buttons move beside the device. The page follows your phone's light or dark
+setting. Text goes in with the device's own keyboard, on its screen.
+
 ## Take over and give back
 
 1. Click the screen of a device the agent is using. The page says **You're driving**. From then on the agent's calls on that

@@ -27,7 +27,7 @@ export function ConversationScrollButton({ style }: { style?: CSSProperties }) {
   return (
     <button
       style={style}
-      className="press absolute bottom-3 left-1/2 inline-flex h-7 -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-[#1a1a1a] px-2.5 text-meta text-fg-2 shadow-[0_6px_18px_rgba(0,0,0,0.45)] hover:text-fg"
+      className="press absolute bottom-3 left-1/2 inline-flex h-7 -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-tip px-2.5 text-meta text-fg-2 shadow-[0_6px_18px_rgba(0,0,0,0.45)] hover:text-fg"
       onClick={() => scrollToBottom()}
     >
       <ChevronDown size={14} /> Newest

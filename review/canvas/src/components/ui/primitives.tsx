@@ -18,8 +18,8 @@ const VARIANT: Record<Variant, string> = {
   needs: 'bg-orange text-black hover:brightness-105',
 }
 const SIZE: Record<Size, string> = {
-  sm: 'h-7 px-2.5 text-ui rounded-[8px] gap-1.5',
-  md: 'h-8 px-3 text-ui rounded-[9px] gap-2',
+  sm: 'h-7 px-2.5 text-ui rounded-[8px] gap-1.5 pointer-coarse:h-11 pointer-coarse:rounded-[12px] pointer-coarse:px-4',
+  md: 'h-8 px-3 text-ui rounded-[9px] gap-2 pointer-coarse:h-11 pointer-coarse:rounded-[12px]',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: Size }>(
@@ -47,7 +47,7 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
           ref={ref}
           aria-label={label}
           className={cx(
-            'press grid size-8 place-items-center rounded-[9px] text-fg-2 outline-none hover:bg-white/[0.07] hover:text-fg disabled:text-fg-3 disabled:hover:bg-transparent',
+            'press grid size-8 place-items-center rounded-[9px] text-fg-2 outline-none hover:bg-tint hover:text-fg disabled:text-fg-3 disabled:hover:bg-transparent',
             className,
           )}
           {...rest}
@@ -76,7 +76,7 @@ export function Tip({ text, children, side = 'bottom' }: { text: ReactNode; chil
         <RTooltip.Content
           side={side}
           sideOffset={6}
-          className="tip z-50 max-w-72 rounded-[7px] border border-line bg-[#1a1a1a] px-2 py-1 text-meta text-fg shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
+          className="tip z-50 max-w-72 rounded-[7px] border border-line bg-tip px-2 py-1 text-meta text-fg shadow-[0_6px_20px_rgba(0,0,0,0.45)]"
         >
           {text}
         </RTooltip.Content>
@@ -94,7 +94,7 @@ export function MenuContent({ children, align = 'end' }: { children: ReactNode; 
       <Dropdown.Content
         align={align}
         sideOffset={6}
-        className="menu z-50 min-w-52 rounded-[10px] border border-line bg-[#161616] p-1 shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
+        className="menu z-50 min-w-52 rounded-[10px] border border-line bg-pop p-1 shadow-[0_12px_36px_rgba(0,0,0,0.55)]"
       >
         {children}
       </Dropdown.Content>
@@ -108,8 +108,8 @@ export function MenuItem({ children, onSelect, disabled, hint, danger }: { child
       disabled={disabled}
       onSelect={onSelect}
       className={cx(
-        'flex h-8 cursor-default items-center gap-2 rounded-[7px] px-2 text-ui outline-none select-none data-[disabled]:text-fg-3',
-        danger ? 'text-red data-[highlighted]:bg-red/[0.12]' : 'text-fg data-[highlighted]:bg-white/[0.07]',
+        'flex h-8 cursor-default items-center pointer-coarse:h-11 gap-2 rounded-[7px] px-2 text-ui outline-none select-none data-[disabled]:text-fg-3',
+        danger ? 'text-red data-[highlighted]:bg-red/[0.12]' : 'text-fg data-[highlighted]:bg-tint',
       )}
     >
       {children}

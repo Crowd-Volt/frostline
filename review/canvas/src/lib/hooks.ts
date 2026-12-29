@@ -14,14 +14,57 @@ export function useWatch(host: Host, name: string | null, kinds: Kind[]) {
   }, [host, name, key])
 }
 
-export function useViewport(): { w: number; h: number } {
-  const [v, setV] = useState(() => ({ w: window.innerWidth, h: window.innerHeight }))
+export interface Viewport {
+  w: number
+  h: number
+  /** what the browser's phone keeps for its notch and its home bar (viewport-fit=cover) */
+  safe: { t: number; r: number; b: number; l: number }
+}
+
+function viewport(): Viewport {
+  const css = getComputedStyle(document.documentElement)
+  const px = (side: string) => parseFloat(css.getPropertyValue('--safe-' + side)) || 0
+  // the page's own size, not innerWidth: Safari counts that at whatever zoom the turn of a phone leaves for a moment
+  const { clientWidth: w, clientHeight: h } = document.documentElement
+  return { w, h, safe: { t: px('t'), r: px('r'), b: px('b'), l: px('l') } }
+}
+
+export function useViewport(): Viewport {
+  const [v, setV] = useState(viewport)
   useEffect(() => {
-    const on = () => setV({ w: window.innerWidth, h: window.innerHeight })
+    const on = () => setV(viewport())
+    on()
+    // a turned phone does not always tell its window (`resize`), but the page's root always has its new size
+    const root = new ResizeObserver(on)
+    root.observe(document.documentElement)
     addEventListener('resize', on)
-    return () => removeEventListener('resize', on)
+    return () => {
+      root.disconnect()
+      removeEventListener('resize', on)
+    }
   }, [])
   return v
+}
+
+/** how much of the page's foot the keyboard of the browser's own phone covers: the page itself does not get smaller for it */
+export function useKeyboard(): number {
+  const [h, setH] = useState(0)
+  useEffect(() => {
+    const v = window.visualViewport
+    if (!v) return
+    const on = () => {
+      const covered = Math.round(window.innerHeight - v.height - v.offsetTop)
+      setH(v.scale === 1 && covered > 60 ? covered : 0)
+    }
+    on()
+    v.addEventListener('resize', on)
+    v.addEventListener('scroll', on)
+    return () => {
+      v.removeEventListener('resize', on)
+      v.removeEventListener('scroll', on)
+    }
+  }, [])
+  return h
 }
 
 /** the #d= part of the address: which device is in focus */
