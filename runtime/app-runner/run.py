@@ -7128,6 +7128,8 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_TOUCH_BEAT', '0', ('app', 'hosted')),   # touch_beat.h: a tap within one picture of a slow game comes and goes in one go
     ('FROSTLINE_AX_TEST_ANSWERS', '0', ('hosted',)),   # ax_test_answers.h: a UI test hears of tabs and hidden buttons as Apple's code has it
     ('DARLING_NETPATH', '0', ('core',)),   # the core's route.c (D406), in every process: the network is the loopback, of no kind
+    ('FROSTLINE_WL_PUMP_REST', '0', ('core',)),   # the core's kevent_qos.c (D471): an idle workloop keeps its thread
+    ('FROSTLINE_WL_HELPERS', '0', ('core',)),   # the core's kevent_qos.c (D472): a workloop's thread serves no other one
 )
 # lab 3 v177 (whole-stack review): documented spellings of a rollback value, projected as the row's value. DisplayHost clamps a
 # rest beat under 1000 ms to 1000, and the design names 0 as the off value; before, a caller's 0 was dropped on the installed route.
@@ -7154,6 +7156,8 @@ DARLINGSERVER_SWITCHES = (
     ('DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE', ''),   # D156/D161
     ('DARLING_EXPORT_STALE_RETIRE', ''),   # D162: 0 turns the export retire off
     ('DARLING_TIMER_CANCEL_REARM', '1'),   # D254: 1 = a timer cancel re-arms the host timer (B10 default), 0 = D254 as cut
+    ('DARLINGSERVER_WORKER', ''),   # D460: 1 = a second thread runs the calls that the first receives
+    ('DARLINGSERVER_LOOK', ''),   # D460: 0 = the server sleeps at once when no call is there
 )
 
 

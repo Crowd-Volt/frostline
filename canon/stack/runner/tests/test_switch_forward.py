@@ -1,6 +1,7 @@
 """lab 2 t140: launch.py forwards a caller's plain run-time switch to run.py for every switch the runner reads (derived from the
 runner's source), not a hand list. Host-only; nothing is launched."""
 import importlib.util
+import json
 import re
 import tempfile
 import unittest
@@ -102,7 +103,9 @@ CONSUMER_SOURCES = {
     'app': ('app-runner/text_input.m', 'app-runner/touch_beat.h', 'linux-ui-observer/glass/glass_hint.m', *PIECES),   # LinuxUIObserver.dylib
     'hosted': ('app-runner/text_input.m', 'app-runner/touch_beat.h', 'app-runner/ax_test_answers.h', 'linux-ui-observer/glass/glass_hint.m', *PIECES),   # FrostlineHostedTree.dylib
     'service': ('linux-ui-observer/log_objects.m',),                                                # FrostlineXPCServiceRole.dylib
-    'core': ('../canon/darling/series/0389-D406-an-app-is-told-of-the-network-that-there-is.patch',),   # libsystem_kernel, in every process
+    'core': ('../canon/darling/series/0389-D406-an-app-is-told-of-the-network-that-there-is.patch',   # libsystem_kernel, in every process
+             '../canon/darling/series/0454-D471-an-idle-workloop-holds-no-thread.patch',
+             '../canon/darling/series/0455-D472-a-thread-that-is-done-with-one-workloop-serves-the-next.patch'),
 }
 CONSUMER_STEPS = {'DisplayHost': ('iohid-touch-compile', 'genuine-ca-compile'), 'app': ('text-input-compile',),
                   'hosted': ('hosted-tree-compile',)}
@@ -175,6 +178,16 @@ class DarlingserverSwitches(unittest.TestCase):
         patch = (HERE.parents[3] / 'canon/darling/series/0235-D254-timer-cancel-never-rearms.patch').read_text()
         self.assertIn('dtape_timer_cancel_rearm = e && e[0] == \'1\' && !e[1];', patch)
         self.assertIn(('DARLING_TIMER_CANCEL_REARM', '1'), self.ns['DARLINGSERVER_SWITCHES'])
+
+    def test_the_ways_back_of_the_one_thread_reach_the_server(self):
+        # D460 names both; the front cuts the caller's environment to env_keep, and the runner passes on what its table has
+        patch = (HERE.parents[3] / 'canon/darling/series/0443-D460-one-thread-receives-the-calls-and-runs-them.patch').read_text()
+        kept = json.loads((HERE.parents[1] / 'tools/verbs.json').read_text())['env_keep']
+        for name, value in (('DARLINGSERVER_WORKER', '1'), ('DARLINGSERVER_LOOK', '0')):
+            self.assertIn('getenv("%s")' % name, patch)
+            self.assertIn(name, kept)
+            self.assertEqual(self.project({name: value})[0].get(name), value)
+            self.assertNotIn(name, self.project()[0])
 
 
 class RollbackSwitches(unittest.TestCase):
@@ -253,6 +266,8 @@ class RollbackSwitches(unittest.TestCase):
             'FROSTLINE_PACING_REST_BEAT_MS': ('1000', 'if(restBeatMs<1000)restBeatMs=1000;'),
             'FROSTLINE_RB_MIN_SCALE': ('0', 'if (e) g_min = atof(e); if (g_min <= 0) return;'),
             'DARLING_NETPATH': ('0', "known = value && value[0] == '0' && !value[1] ? 2 : 1;"),
+            'FROSTLINE_WL_PUMP_REST': ('0', "wl_watch_off=v && v[0]=='0';"),
+            'FROSTLINE_WL_HELPERS': ('0', "wl_helpers_off=v && v[0]=='0';"),
         }
         for name, value, consumers in self.table:
             read = 0

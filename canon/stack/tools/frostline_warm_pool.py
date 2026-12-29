@@ -941,7 +941,7 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_ADMIT_RESERVE",  # a team box's admission figure for one call (#2510), written into the core's environment
 )
 # a launch's switches whose names do not begin with FROSTLINE_ (verbs.json env_keep lets them through)
-WARM_ENV_TOO = ("DARLING_NETPATH",)
+WARM_ENV_TOO = ("DARLING_NETPATH", "DARLINGSERVER_WORKER", "DARLINGSERVER_LOOK")
 
 
 def _warm_kit_id(fl: ModuleType) -> str:
