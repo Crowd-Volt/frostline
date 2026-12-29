@@ -1349,9 +1349,10 @@ class ResourceViewTests(unittest.TestCase):
 
     def test_the_feature_files_that_apple_needs_as_files_are_no_links(self):
         """iOS reads a feature's file only when it is no link (O_NOFOLLOW). A link reads as a missing file and its features as off: the TV
-        provider service threw at every start for want of VSA.plist. Every other domain stays a link, which costs a start nothing."""
+        provider service threw at every start for want of VSA.plist, and the agent of Family Controls ended, and
+        AlarmKit never opened. Every other domain stays a link, which costs a start nothing."""
         domain = 'System/Library/FeatureFlags/Domain/'
-        real = ('VSA', 'TCC', 'UIKit', 'Keyboards', 'TextInputUI')
+        real = ('VSA', 'FamilyControls', 'MobileTimerFlags', 'TCC', 'UIKit', 'Keyboards', 'TextInputUI')
         for name in (*real, 'Photos'):
             write(self.base / (domain + name + '.plist'), b'SYNTHETIC FEATURES ' + name.encode())
         ours = self.work / 'SwiftUI.plist'   # a file of ours in that folder makes it a real one, as in every kit

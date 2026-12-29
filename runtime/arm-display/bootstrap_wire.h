@@ -202,7 +202,7 @@ static inline uint32_t bootstrap_registry_lookup(const char *name) {
  * view services, which are reserved last, and the phone came up without them and without a word (MEASURED). Only the entries in use are
  * touched, so the size costs nothing. A launch whose list does not fit ends (launcher.c, run.py job_name_room). The dynamic
  * org.frostline.webkit.* names have their own table below, issue #3287. */
-#define BOOTSTRAP_RESERVED_MAX 2048
+#define BOOTSTRAP_RESERVED_MAX 2560   /* iOS 26.5: 1,567 names in all (ui-runtime-inputs/service_table.py), the view services' and the extensions' beside them */
 /* lab 2 C74: failed_until = CLOCK_MONOTONIC second until which the name answers 124 (its job crash-looped or exited for good;
  * 0 = serving, LONG_MAX = for the rest of the launch). orphan_deaths = job deaths while callers waited on the name unchecked-in. */
 struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; long failed_until; int orphan_deaths; };

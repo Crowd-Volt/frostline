@@ -158,11 +158,12 @@ int main(void) {
 
     def test_the_launcher_has_a_place_for_every_job(self):
         """The jobs of a plain start (the recorded launch plan), the runtime's 64 view services, and 64 more for the runner's own helpers and
-        for extensions, which take a place each while the phone runs."""
+        for extensions, which take a place each while the phone runs; and every service of iOS that an app may ask for by its name (382 in iOS 26.5,
+        ui-runtime-inputs/service_table.py)."""
         argv = json.loads((Path(__file__).resolve().parent / 'fixtures/launch-plan-26.5.json').read_text())['plain']['argv']
-        jobs = sum(argv.count(flag) for flag in ('--launchd-job', '--launchd-demand-job', '--app-service-job', '--framework-xpc-service'))
-        self.assertGreater(jobs, 40)
-        self.assertGreaterEqual(int(re.search(r'(?m)^#define MAX_DAEMONS (\d+)', LAUNCHER).group(1)), jobs + 64 + 64)
+        jobs = sum(argv.count(flag) for flag in ('--launchd-job', '--launchd-demand-job', '--framework-xpc-service'))
+        self.assertGreater(jobs, 25)
+        self.assertGreaterEqual(int(re.search(r'(?m)^#define MAX_DAEMONS (\d+)', LAUNCHER).group(1)), jobs + 64 + 64 + 400)
 
     def test_run_py_counts_before_the_launch(self):
         self.assertRegex((REPO / 'runtime/app-runner/run.py').read_text(),

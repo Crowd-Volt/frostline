@@ -54,7 +54,7 @@ func TestDoctorRequiresAnswersEachCapabilityWithoutTheMachineCheck(t *testing.T)
 
 	out.Reset()
 	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"requires":"background-tasks"}`, "alice", &out, wire.OutputHuman)); err != nil ||
-		!strings.Contains(out.String(), "background-tasks  unsupported: the background task scheduler (dasd) is not hosted") ||
+		!strings.Contains(out.String(), "background-tasks  unsupported: BGTaskScheduler takes no task in a simulator") ||
 		!strings.Contains(out.String(), "Not available here: background-tasks.") {
 		t.Fatalf("%v %q", err, out.String())
 	}

@@ -15,16 +15,17 @@ import (
 type lookText struct {
 	Verdict string `json:"verdict"`
 	nextstep.Said
-	WebGLNote   string               `json:"webgl_note"`
-	LabelsNote  string               `json:"labels_note"`
-	TreeNote    string               `json:"tree_note"`
-	TreeNext    string               `json:"tree_next"`
-	TreeHint    string               `json:"tree_hint"`
-	ImageReason string               `json:"image_reason"`
-	Image       json.RawMessage      `json:"image_b64"`
-	InlinePNG   json.RawMessage      `json:"png_b64"`
-	SystemAlert json.RawMessage      `json:"system_alert"`
-	SystemSheet *observe.SystemSheet `json:"system_sheet"`
+	WebGLNote   string                   `json:"webgl_note"`
+	LabelsNote  string                   `json:"labels_note"`
+	TreeNote    string                   `json:"tree_note"`
+	TreeNext    string                   `json:"tree_next"`
+	TreeHint    string                   `json:"tree_hint"`
+	ImageReason string                   `json:"image_reason"`
+	Image       json.RawMessage          `json:"image_b64"`
+	InlinePNG   json.RawMessage          `json:"png_b64"`
+	SystemAlert json.RawMessage          `json:"system_alert"`
+	SystemSheet *observe.SystemSheet     `json:"system_sheet"`
+	Missing     []observe.MissingService `json:"services_missing"`
 	// Total is nil for a look that did not read the tree (--labels 0): the count is unknown, not zero.
 	Total         *int                `json:"labels_total"`
 	RowsTotal     *int                `json:"rows_total"`
@@ -49,6 +50,9 @@ func Look(w io.Writer, reply []byte) error {
 	}
 	if r.WebGLNote != "" {
 		fmt.Fprintln(&page, "  "+r.WebGLNote)
+	}
+	for _, m := range r.Missing {
+		fmt.Fprintln(&page, "  "+m.Line())
 	}
 	if r.Image != nil || r.InlinePNG != nil {
 		line := "  Inline image available with --json"

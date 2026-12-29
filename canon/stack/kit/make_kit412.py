@@ -755,7 +755,7 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # webgl: ALPHA-KNOWN-ISSUES documents `--variant webgl`. It adds run.py flags (--webgl, --msl-cache) to the WebKit bridge, the
 # Indium layer and the MSL plugin the default entries already carry: no compile or link step. MEASURED on 4.38.21 with the
 # branch overlaid, lab 4, 2026-12-04: `up APP --variant webgl` ready in 5.4-6.5 s (3 launches).
-# noappsvc: ALPHA-KNOWN-ISSUES documents it. It leaves the jobs of APP_SERVICE_JOBS out (launch.py app_service_jobs): fewer jobs, no
+# noappsvc: ALPHA-KNOWN-ISSUES documents it. iOS's services on demand get no table (launch.py services_on_demand): fewer jobs, no
 # compile or link step. Settings' own phone starts without them on the default entries already.
 _DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
                             'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep', 'pwpicker', 'pwsharingd',

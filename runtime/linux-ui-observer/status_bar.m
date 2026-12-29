@@ -40,6 +40,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad */
+#include "early_calendar.h"
+#include "early_services.h"
 
 static _Atomic int fsb_logs;
 #define FSB_LOG(...) do { if (atomic_fetch_add(&fsb_logs, 1) < 96) { fprintf(stderr, "frostline-status-bar " __VA_ARGS__); fputc('\n', stderr); } } while (0)
@@ -711,10 +713,19 @@ static BOOL fsb_install(void) {
     return YES;
 }
 
+/* The app of a UI test runs without the observer, which tells DisplayHost elsewhere what an app declares (launcher.c sets this for it). */
+static BOOL fsb_alone(void) {
+    const char *on = getenv("LINUX_UI_OBSERVER_EARLY_SERVICES");
+    return on && !strcmp(on, "1");
+}
+
 static void fsb_try(void) {
     if (fsb_window) return;
     @try {
-        if (fsb_install()) return;
+        if (fsb_install()) {
+            if (fsb_alone()) fl_early_services(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));
+            return;
+        }
     } @catch (NSException *x) {
         FSB_LOG("refused: exception %s", x.reason.UTF8String ?: "?");
         return;
@@ -726,6 +737,7 @@ static void fsb_try(void) {
 __attribute__((constructor)) static void frostline_status_bar_install(void) {
     const char *on = getenv("LINUX_UI_OBSERVER_STATUS_BAR");
     if (!on || strcmp(on, "1")) return;
+    if (fsb_alone()) fl_early_calendar(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));
     dispatch_async(dispatch_get_main_queue(), ^{ fsb_try(); });
     /* That first try comes before there is a window, the next one half a second later. MEASURED 12-26: there the app's main thread stood
      * for 200 ms, as the bar's view classes waited for the accessibility bundles that load after the first picture (text_input.m,

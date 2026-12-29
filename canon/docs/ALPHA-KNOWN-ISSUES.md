@@ -34,7 +34,18 @@ support it in part (and what is missing) or do not (and why), and exits 12 if on
 Calendar, calls, game-center, health, secure-enclave, sign-in, storekit and translation are answered by iOS's own services, which start when an
 app asks for them. Once an app asks StoreKit or Game Center, iOS's store services connect to Apple by themselves, to its usage reporting
 (`xp.apple.com`) too. On a machine that lets nothing out, a product request or a subscription's status waits 30 s or longer, also where the firewall
-refuses at once. `--variant noappsvc` starts none of these services. Tests that run inside the app (`frostline test xctest` without an app under test) do not have them yet.
+refuses at once. `--variant noappsvc` starts none of these services.
+
+Every other service of iOS 26.5 that an app asks for starts the same way, at its question, and most end about half a minute after the last one
+(29 of the 200 that came up were still there two minutes later: they keep something to do, HealthKit's and HomeKit's among them).
+Those that nobody signed in, no radio and no home screen would leave without work never start; one line in `frostline logs --native` and in `frostline look`
+names the service, the framework and the reason. A service that only an app's question starts asks the internet nothing for itself, unless its
+answer to the app comes from there (purchases, sign-in, translation, a subscribed calendar). The weather, the music catalogue
+and the check of an app's associated domains reach no server and answer with an error or with nothing. iOS's iCloud service (`cloudd`) does not start:
+it would ask Apple's servers although nobody is signed in. CloudKit answers with an error at once. Wallet's (`passd`) does not either, because an app that asks for its
+passes would stand still for more than a second while it starts: the answer comes at once, no passes, and none can be added. The service behind `BADownloadManager`
+(`backgroundassets.user`) gives no answer here, so it does not start and the app gets an error. An app that asks for a service of its
+own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), and the service 10 to 90 MB while it runs. Tests that run inside the app (`frostline test xctest` without an app under test) do not have them yet.
 
 ## Apps
 

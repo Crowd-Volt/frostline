@@ -1,6 +1,6 @@
 """check.py APP [--device NAME] [--only calendar,health,...]: ServiceProbe (build.sh) on a phone, each answer against iOS's own.
 
-Without a question none of launch.py's APP_SERVICE_JOBS may run but the calendar's, which starts early because the app declares the calendar; then with the questions, and each line must be what iOS answers on a phone where
+Without a question no service of iOS that an app's question starts may run but the calendar's and Health's, which start early because the app declares them; then with the questions, and each line must be what iOS answers on a phone where
 nobody is signed in. Without the services every line but appleid's is another one. The same questions once more AGAIN_S later: by then the
 services have ended, as the log says, and each has to come back for the next message with what was saved before. In two starts, because some of
 them ask each other for as long as others are there.
@@ -32,13 +32,17 @@ WANT = {
 INTERNET = {'products': r'0 products, 1 unknown, may pay 1'}
 AGAIN_S = 130   # a service ends 30 s after its last transaction; one that another one asks meanwhile later
 FIRST = ('calendar', 'reminders', 'health', 'enclave', 'accounts', 'products', 'games')
-# Who has to have ended before the second question. Not there: workout, whose session the app keeps and healthd with it.
-ENDED = {'calendar': 'calaccessd', 'reminders': 'remindd', 'health': 'healthd', 'accounts': 'accountsd', 'products': 'storekitd', 'games': 'gamed', 'enclave': 'ctkd',
+# Who has to have ended before the second question. Not there: healthd, which stays for five minutes in an app that declares Health, and longer in
+# one with a workout.
+ENDED = {'calendar': 'calaccessd', 'reminders': 'remindd', 'accounts': 'accountsd', 'products': 'storekitd', 'games': 'gamed', 'enclave': 'ctkd',
          'dial': 'callservicesd', 'appleid': 'akd', 'passkey': 'authenticationservicesagent', 'devicecheck': 'devicecheckd', 'screentime': 'screentimeagent', 'tv': 'videosubscriptionsd'}
 # What the calendar's service asks at its own start: Spotlight (and with it the photo library) and the widgets. It starts early for this app, which
 # declares the calendar (runtime/linux-ui-observer/early_calendar.h).
 CALENDAR = {'com.apple.' + n for n in ('calaccessd', 'spotlight.IndexAgent', 'corespotlight.receiver.photos', 'chronoservices', 'sessionservices',
                                        'nano.nanoregistry.paireddeviceregistry', 'extensionkitservice')}
+# And Health's, which starts with the first picture (early_services.h): whether somebody is signed in, the hours of sleep, and the Bluetooth of a
+# heart rate strap.
+HEALTH = {'com.apple.' + n for n in ('healthd.server', 'accountsd.accountmanager', 'sleepd.sleepserver', 'server.bluetooth.le.att.xpc')}
 
 
 def frostline(*args):
@@ -119,7 +123,7 @@ def steps(app, device):
     print('%s  steps: %s' % ('ok   ' if right else 'WRONG', said.get('steps', 'no answer')))
     late = 'walked@%d' % AGAIN_S
     again = answers(device, [late], AGAIN_S + 60).get(late, 'no answer')
-    print('%s  after healthd ended, %s' % ('ok   ' if again == 'sum 42, no error' else 'WRONG', again))
+    print('%s  %d s later, %s' % ('ok   ' if again == 'sum 42, no error' else 'WRONG', AGAIN_S, again))
     frostline('down', '--device', device, '--wait')
     return (not right) + (again != 'sum 42, no error') + still(app, device, {'walked': 'sum 42, no error'})
 
@@ -141,8 +145,8 @@ def main():
     # and the network's state (configd_sim), which every phone starts with its first picture: a message can be there a moment before
     names = set(re.findall(r'linux-display job-demand(?:-message)? name=([\w.]+)', native(a.device, 'job-demand')))
     started = sorted(n for n in names if not re.fullmatch(r'com\.apple\.(tccd|iconservices|lsd\..*|SystemConfiguration\..*_sim)', n))
-    right = 'com.apple.calaccessd' in started and set(started) <= CALENDAR
-    print('%s  asks nothing, declares the calendar: started %s' % ('ok   ' if right else 'WRONG', ' '.join(started) or 'none of them'))
+    right = 'com.apple.calaccessd' in started and set(started) <= CALENDAR | HEALTH
+    print('%s  asks nothing, declares the calendar and Health: started %s' % ('ok   ' if right else 'WRONG', ' '.join(started) or 'none of them'))
     wrong += not right
     frostline('down', '--device', a.device, '--wait')
     for part in ([n for n in want if n in FIRST], [n for n in want if n not in FIRST]):

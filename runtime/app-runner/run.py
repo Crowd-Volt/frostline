@@ -259,7 +259,8 @@ def seed_home_folders(anchor, prefix, bundle_id, ssrd_home, automation):
                     parents=True, exist_ok=True)
     # CoreSimulator makes the app's cache and support containers before launch; this prefix has no such service, so seed them
     for relative in ['Library/Preferences', 'Library/Caches', 'Library/Application Support', 'Library/Caches/' + bundle_id,
-                     'Library/Application Support/' + bundle_id + '/RCTAsyncLocalStorage_V1', 'Documents', 'tmp', 'Media']:
+                     'Library/Application Support/' + bundle_id + '/RCTAsyncLocalStorage_V1', 'Documents', 'tmp', 'Media',
+                     'Library/Shortcuts']:   # the service of Shortcuts opens its database there and does not make the folder
         guest_mkdir(anchor, home / relative, parents=True)
     # Photos keeps its library at the literal /var/mobile/Media, not $HOME (MEASURED 4.38.37): linked into the saved home, it persists
     guest_symlink(anchor, '../../Users/runner/Media', Path(prefix) / 'var/mobile/Media', parents=True)
@@ -7075,11 +7076,8 @@ def release_free_heap(collect=True):
         return False
 
 
-# Names of the app services that the start of every app looks up by itself: UIKit's keyboard asks the password service whether to offer a saved
-# password. The lookup alone starts nothing (it costs 86 MB a phone, MEASURED on iOS 26.5); once the job runs, the name is served.
-APP_JOB_QUIET_NAMES = ('com.apple.AuthenticationServices.AutoFill',)
-# The apps that get none of the app services, whatever phone they run on (launcher.c linux_display_job_start_wanted; launch.py is_settings).
-APP_JOBS_NOT_FOR = ('com.apple.Preferences',)
+# The apps that get none of iOS's services on demand, whatever phone they run on (launcher.c services_for_app; launch.py is_settings).
+SERVICES_NOT_FOR = ('com.apple.Preferences',)
 
 # After how many seconds without anything to do a service ends that launchd may end (job_idle_end.h; launcher.c doubles it with each start).
 JOB_IDLE_END_S = 30
@@ -7098,6 +7096,27 @@ def idle_end_tags(jobs, demand_tags, prewarm):
     brings them back, and that Apple's own list lets end. A job that is started early to be there before the first question stays."""
     early = {entry.split('@')[0] for entry in (prewarm or '').split(',')}
     return [tag for tag, job in jobs.items() if tag in demand_tags and tag not in early and job_may_end_idle(job)]
+
+
+def services_on_demand(args, record, SRC):
+    """DisplayHost's environment for the services of iOS that start when an app asks for them (launcher.c linux_display_service_take_in): the table
+    of all of the runtime's services and the folder their programs lie in. FROSTLINE_LAZY_SERVICES=0 leaves them out, FROSTLINE_LAZY_TRY=<label,...>
+    starts those too that the table keeps back, for a trial (both also as FROSTLINE_CHILD_ENV_...)."""
+    if args.runtime_base_layer is None:
+        raise RuntimeError('--service-table needs the runtime base layer (the launch lists)')
+    source, root = SRC / 'ui-runtime-inputs/service_table.py', os.path.realpath(Path(args.runtime_base_layer) / 'RuntimeRoot')
+    table = load('service_table', source).ensure(args.service_table, root, args.runtime_base_layer_receipt)
+    env = {'LINUX_DISPLAY_SERVICE_TABLE': '/Volumes/SystemRoot' + os.path.realpath(table['path']), 'LINUX_DISPLAY_SERVICE_ROOT': root,
+           'LINUX_DISPLAY_SERVICE_NOT_FOR': ','.join(SERVICES_NOT_FOR)}
+    tried = fl_switch('FROSTLINE_LAZY_TRY', '')
+    if tried:
+        if not re.fullmatch(r'[A-Za-z0-9._,-]{1,4000}', tried):
+            raise SystemExit('FROSTLINE_LAZY_TRY takes the labels of services, divided by commas')
+        env['LINUX_DISPLAY_SERVICE_TRY'] = tried
+    record['services_on_demand'] = dict(table, source_sha256=sha(source), tried=tried,
+                                        rule='the first message of the app to one of its names starts a service; the phone\'s own programs start none')
+    return env
+
 
 # Names that a running phone adds by itself: an extension job checks in the services of its bundle (display.c extension-checkin-reserve).
 JOB_NAMES_SPARE = 128
@@ -7333,9 +7352,9 @@ def launch_parser(config):
     ap.add_argument('--launchd-demand-start', action='store_true', help='lab 2 C16: launchd on-demand start. A --launchd-job whose '
                     'plist sets neither RunAtLoad nor KeepAlive is not spawned at launch: its MachServices are reserved and the first '
                     'lookup of one starts it (launchd semantics); jobs with RunAtLoad/KeepAlive start at launch as before.')
-    ap.add_argument('--app-service-job', action='append', default=[], metavar='LABEL', help='a runtime launchd job behind a framework that an '
-                    'app calls (calendar, purchases, ...): a --launchd-demand-job that only a question of the app starts, not one of the phone\'s own '
-                    'background jobs (launcher.c linux_display_job_start_wanted). A label that this runtime does not have is left out and recorded.')
+    ap.add_argument('--service-table', type=Path, metavar='DIR', help='every service of the runtime that an app may ask for: DisplayHost gets the table '
+                    'of them (ui-runtime-inputs/service_table.py, kept in DIR, which no app can write) and starts the one whose name an app asks for, at '
+                    'its first message (launcher.c linux_display_service_take_in)')
     ap.add_argument('--framework-xpc-service', action='append', default=[], metavar='XPC', help='lab 2 C53: host a framework XPC '
                     'service of the runtime (path of the .xpc bundle from the runtime root, e.g. /System/Library/Frameworks/Speech.framework/'
                     'XPCServices/localspeechrecognition.xpc) as a demand job with the XPC-service role library, as C17 hosts extensionkitservice; '
@@ -9578,7 +9597,6 @@ def main(config=DEFAULT_CONFIG):
     guard_guest_launch = args.software_display
     guest_guard = INFRA / 'arm-cpu-query/source_guard.py'
     # lab 2 C16: a demand-only job is a hosted launchd job like any other (prefix /Volumes, SIMULATOR_ARCHS, ...).
-    args.launchd_demand_job = args.launchd_demand_job + [j for j in args.app_service_job if j not in args.launchd_demand_job]
     args.launchd_job = list(args.launchd_job) + [j for j in args.launchd_demand_job if j not in args.launchd_job]
     if args.extensionkit_service:   # lab 2 C17: the genuine discovery service replaces the empty-registry STOPGAP
         args.extension_registry = False
@@ -10733,13 +10751,7 @@ def main(config=DEFAULT_CONFIG):
             dev_plist = Path(args.runtime_base_layer) / 'RuntimeRoot/Developer/Library/LaunchDaemons' / ('%s.plist' % label)
             if not (Path(view) / jdir.lstrip('/') / ('%s.plist' % label)).exists() and dev_plist.is_file():
                 jdir, jplist = '/Developer/Library/LaunchDaemons', dev_plist
-            try:
-                jplist = jplist or _view_host_path(view, '%s/%s.plist' % (jdir, LAUNCHD_JOB_FILES.get(label, label)))
-            except AssertionError:   # its word for "the view has no such name": an app's service that this iOS lacks is left out
-                if label not in args.app_service_job:
-                    raise
-                record.setdefault('app_service_jobs_absent', []).append(label)
-                continue
+            jplist = jplist or _view_host_path(view, '%s/%s.plist' % (jdir, LAUNCHD_JOB_FILES.get(label, label)))
             job = plistlib.loads(jplist.read_bytes())
             assert job.get('Label') == label, label
             program = job.get('Program') or job['ProgramArguments'][0]
@@ -11012,14 +11024,10 @@ def main(config=DEFAULT_CONFIG):
                 env['LINUX_DISPLAY_JOB_SOCKETS'] = ','.join(job_sockets)
                 record['launchd_job_sockets'] = {'sockets': job_sockets, 'path': '/private/tmp/launchd/<name>',
                                                  'rule': 'Unix Sockets of a hosted job: created on its first launch_activate_socket'}
-            app_jobs = [record['launchd_jobs'][j]['tag'] for j in args.app_service_job if j in record.get('launchd_jobs', {})]
-            if app_jobs:   # started by an app's question alone (launcher.c linux_display_job_start_wanted)
-                env['LINUX_DISPLAY_APP_JOBS'] = ','.join(app_jobs)
-                env['LINUX_DISPLAY_APP_JOB_QUIET_NAMES'] = ','.join(APP_JOB_QUIET_NAMES)
-                env['LINUX_DISPLAY_APP_JOBS_NOT_FOR'] = ','.join(APP_JOBS_NOT_FOR)
-                record['app_service_jobs'] = {'tags': app_jobs, 'quiet_names': list(APP_JOB_QUIET_NAMES), 'not_for': list(APP_JOBS_NOT_FOR)}
+            if args.service_table is not None and fl_switch('FROSTLINE_LAZY_SERVICES') != '0':
+                env.update(services_on_demand(args, record, SRC))
             idle_tags = idle_end_tags(runtime_jobs, demand_tags, args.launchd_job_prewarm)
-            if idle_tags:
+            if idle_tags or 'LINUX_DISPLAY_SERVICE_TABLE' in env:
                 env['LINUX_DISPLAY_JOB_IDLE_END'] = str(JOB_IDLE_END_S)
                 env['LINUX_DISPLAY_JOB_IDLE_END_TAGS'] = ','.join(idle_tags)
                 record['launchd_idle_end'] = {'tags': idle_tags, 'seconds': JOB_IDLE_END_S,

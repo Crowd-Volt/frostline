@@ -106,7 +106,7 @@ func TestLines(t *testing.T) {
 	rep := Check([]string{"keychain", "background-tasks"}, Launch{}, nil)
 	got := strings.Join(Lines(&rep, marks), "\n")
 	want := "ok keychain          supported: kept with the app's data; up --clear-state erases it unless --keep-keychain\n" +
-		"x background-tasks  unsupported: the background task scheduler (dasd) is not hosted, and no command runs a scheduled task\n" +
+		"x background-tasks  unsupported: BGTaskScheduler takes no task in a simulator, on a Mac neither (BGTaskSchedulerErrorDomain 1), and no command runs one\n" +
 		"\n" +
 		"x Not available here: background-tasks."
 	if got != want {

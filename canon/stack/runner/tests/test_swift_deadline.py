@@ -104,5 +104,34 @@ class SwiftDeadline(unittest.TestCase):
         self.assertIn('NOT REBOUND', SOURCE)
 
 
+class Services(unittest.TestCase):
+    """A service of iOS has the same pauses as an app: it loads no library of an app's, so its own carries the mend and calls it."""
+
+    RUNTIME = OBS.parent
+
+    def test_the_library_of_every_service_calls_it_and_the_launcher_says_for_whom(self):
+        mark, part = (self.RUNTIME / 'linux-uikit-mark' / name for name in ('uikit_mark.c', 'service_pauses.h'))
+        self.assertIn('frostline_service_pauses_init();', mark.read_text().split('__attribute__((constructor))', 1)[1])
+        self.assertRegex(part.read_text(), r'#define FL_SWIFT_DEADLINE_CALLED\n#include "../linux-ui-observer/swift_deadline.m"\n')
+        launcher = (self.RUNTIME / 'arm-display/launcher.c').read_text()
+        said = launcher.index('denv_set(&e,"FROSTLINE_SERVICE_PAUSES","1")')
+        self.assertGreater(launcher.rindex('if(sp->service){', 0, said), launcher.rindex('denv_unset(&e,"XPC_SERVICE_NAME")', 0, said))
+        self.assertEqual(launcher.count('FROSTLINE_SERVICE_PAUSES'), 1)
+        # nowhere else: the phone's own background jobs carry the library too, and nobody has looked at what a longer pause does to them
+        self.assertRegex(part.read_text(), r'static void frostline_service_pauses_init\(void\) \{\n    if \(!getenv\("FROSTLINE_SERVICE_PAUSES"\)\) return;\n')
+
+    def test_that_copy_neither_starts_by_itself_nor_silences_an_extensions(self):
+        """the library is in extensions too: with a mark of its own there the extension's copy would leave the work to one that nobody calls"""
+        cc = shutil.which('cc') or shutil.which('clang')
+        if not cc:
+            self.skipTest('no C compiler')
+        lines = re.search(r'^#ifdef FL_SWIFT_DEADLINE_CALLED\n.*?^#endif\n', SOURCE, re.S | re.M)[0]
+        start = re.search(r'^.*static void frostline_swift_deadline_install\(void\) \{$', SOURCE, re.M)[0]
+        for called, flag in (True, ['-DFL_SWIFT_DEADLINE_CALLED']), (False, []):
+            seen = subprocess.run([cc, '-E', '-P', *flag, '-'], input='#define FL_FIRST_COPY(m) MARK(m)\n' + lines + start, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(('MARK(' in seen, 'constructor' in seen), (not called, not called), seen)
+            self.assertEqual('return !dlsym(RTLD_DEFAULT, "frostline_swift_deadline_mark")' in seen, called, 'a service inside a framework has the extension\'s copy')
+
+
 if __name__ == '__main__':
     unittest.main()

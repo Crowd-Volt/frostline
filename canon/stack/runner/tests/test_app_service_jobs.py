@@ -1,8 +1,9 @@
-"""iOS's services behind the frameworks an app calls (launch.py APP_SERVICE_JOBS): each starts from an app's question and from nothing else.
+"""iOS's services behind the frameworks an app calls: each starts from an app's question and from nothing else.
 
 An app that uses none of them must run none: they are 30 to 100 MB each. MEASURED on iOS 26.5: securityd looks up accountsd in every start and
 UIKit's keyboard the password service, so without the rule below two of them ran in every phone. The rule (launcher.c
-linux_display_job_start_wanted) is compiled here as it stands and asked who may start what. Host-only; nothing is launched.
+linux_display_job_start_wanted) is compiled here as it stands and asked who may start what; how a service joins the phone's jobs is in
+runtime/arm-display/tests/test_service_table.py. Host-only; nothing is launched.
 Run: python3 -m unittest canon/stack/runner/tests/test_app_service_jobs.py"""
 import ast
 import importlib.util
@@ -35,34 +36,37 @@ PROGRAM = r'''
 #include <unistd.h>
 #define MAX_DAEMONS 16
 #define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L
-struct daemon_spec { const char *tag; int ext, live; };
+struct daemon_spec { const char *tag; int ext, live, service; const char *quiet; int for_app, without, by_app; };
 static struct daemon_spec daemon_specs[MAX_DAEMONS] = {
- {"securityd",0,1}, {"calaccessd",0,1}, {"x_share",1,1}, {"vs_mail",0,1}, {"app_t",0,1}, {"accountsd",0,0}, {"geod",0,0}, {"gone",0,0}};
-static long daemon_pids[MAX_DAEMONS] = {100, 200, 300, 400, 500, DAEMON_DEMAND_PLACEHOLDER+5, DAEMON_DEMAND_PLACEHOLDER+6, 700};
-static int daemon_count = 8;
+ {"securityd",0,1}, {"calaccessd",0,1,'d',"",0,1}, {"x_share",1,1}, {"vs_mail",0,1}, {"app_t",0,1}, {"accountsd",0,0,'d',"com.apple.quiet,com.apple.loud"}, {"geod",0,0}, {"gone",0,0}, {"biomed",0,0,'d',"",1}};
+static long daemon_pids[MAX_DAEMONS] = {100, 200, 300, 400, 500, DAEMON_DEMAND_PLACEHOLDER+5, DAEMON_DEMAND_PLACEHOLDER+6, 700, DAEMON_DEMAND_PLACEHOLDER+8};
+static int daemon_count = 9;
 %(top)s
 %(listed)s
+%(asked)s
 %(wanted)s
-static int is(long pid, long owner) { return pid==owner||pid==owner+1; }   /* 101 is a thread or child of 100 */
+static int is(long pid, long *up, int max) { int n=0; if(pid==666)return 0; up[n++]=pid; if(pid%%100)up[n++]=pid-pid%%100; return n; }   /* 101 is a child of 100; 666 is gone */
 int main(void) {
  setenv("LINUX_DISPLAY_UITEST_APP_UI","1",1); setenv("LINUX_DISPLAY_JOB_LABELS","app_t=UIKitApplication:dev.example.t",1);
  const char *acc="com.apple.accountsd.accountmanager";
  long a=DAEMON_DEMAND_PLACEHOLDER+5, g=DAEMON_DEMAND_PLACEHOLDER+6;
- printf("nothing listed %%d\n", linux_display_job_start_wanted(acc,a,100,is));
- setenv("LINUX_DISPLAY_APP_JOBS","calaccessd,accountsd",1); setenv("LINUX_DISPLAY_APP_JOB_QUIET_NAMES","com.apple.quiet,com.apple.loud",1);
  printf("the app %%d\n", linux_display_job_start_wanted(acc,a,900,is));
  printf("its extension %%d\n", linux_display_job_start_wanted(acc,a,300,is));
  printf("a view service %%d\n", linux_display_job_start_wanted(acc,a,400,is));
  printf("the UI test's app %%d\n", linux_display_job_start_wanted(acc,a,500,is));
  printf("a running app service %%d\n", linux_display_job_start_wanted(acc,a,200,is));
  printf("securityd %%d\n", linux_display_job_start_wanted(acc,a,100,is));
+ printf("a child of the app's service %%d\n", linux_display_job_start_wanted(acc,a,201,is));
+ printf("a process that is gone %%d\n", linux_display_job_start_wanted(acc,a,666,is));
  printf("a child of securityd %%d\n", linux_display_job_start_wanted(acc,a,101,is));
  printf("DisplayHost itself %%d\n", linux_display_job_start_wanted(acc,a,(long)getpid(),is));
  printf("the app, a quiet name %%d\n", linux_display_job_start_wanted("com.apple.quiet",a,900,is));
  printf("the app, a name that only begins like one %%d\n", linux_display_job_start_wanted("com.apple.quie",a,900,is));
  printf("securityd, another kind of job %%d\n", linux_display_job_start_wanted("com.apple.geod",g,100,is));
  printf("a pid whose job is gone %%d\n", linux_display_job_start_wanted(acc,a,700,is));
- setenv("LINUX_DISPLAY_APP_JOBS_NOT_FOR","com.apple.Preferences",1); setenv("LINUX_DISPLAY_APP_BUNDLE_ID","com.apple.Preferences.more",1);
+ printf("the app, a service for an app alone %%d\n", linux_display_job_start_wanted("com.apple.biome",DAEMON_DEMAND_PLACEHOLDER+8,900,is));
+ printf("a running app service, a service for an app alone %%d\n", linux_display_job_start_wanted("com.apple.biome",DAEMON_DEMAND_PLACEHOLDER+8,200,is));
+ setenv("LINUX_DISPLAY_SERVICE_NOT_FOR","com.apple.Preferences",1); setenv("LINUX_DISPLAY_APP_BUNDLE_ID","com.apple.Preferences.more",1);
  printf("another app %%d\n", linux_display_job_start_wanted(acc,a,900,is));
  setenv("LINUX_DISPLAY_APP_BUNDLE_ID","com.apple.Preferences",1);
  printf("Settings %%d\n", linux_display_job_start_wanted(acc,a,900,is));
@@ -96,18 +100,20 @@ class TheRule(unittest.TestCase):
     def test_who_may_start_an_app_service(self):
         out = run_c(PROGRAM % {'top': function(LAUNCHER, 'static int daemon_tag_is_top_app(const char *tag) {'),
                                'listed': function(LAUNCHER, 'static int tag_listed(const char *list,const char *s) {'),
+                               'asked': function(LAUNCHER, 'static int services_for_app(') + function(LAUNCHER, 'static int job_of(') + function(LAUNCHER, 'static int asked_for_app('),
                                'wanted': function(LAUNCHER, 'int linux_display_job_start_wanted(')})
         self.assertEqual(dict(line.rsplit(' ', 1) for line in out.splitlines()), {
-            'nothing listed': '1', 'the app': '1', 'its extension': '1', 'a view service': '1', "the UI test's app": '1', 'a running app service': '1',
+            "a child of the app's service": '1', 'a process that is gone': '0', 'the app': '1', 'its extension': '1', 'a view service': '1', "the UI test's app": '1', 'a running app service': '1',
             'securityd': '0', 'a child of securityd': '0', 'DisplayHost itself': '0', 'the app, a quiet name': '0',
             'the app, a name that only begins like one': '1', 'securityd, another kind of job': '1', 'a pid whose job is gone': '1',
+            'the app, a service for an app alone': '1', 'a running app service, a service for an app alone': '0',
             'another app': '1', 'Settings': '-1', 'Settings, another kind of job': '1'})
 
     def test_the_lookup_asks_the_rule_before_it_starts_a_job(self):
         display = (RUN.parents[1] / 'arm-display/display.c').read_text()
         self.assertEqual(display.count('linux_display_job_demand_hook(old)'), 1)
         lookup = display[display.index('linux-display job-demand name=') - 700:display.index('linux-display job-demand name=')]
-        self.assertIn('int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_owner_match);\n'
+        self.assertIn('int wanted=linux_display_job_start_wanted(de->name,old,asker==device_host_pid?(long)getpid():asker,pid_chain);\n'
                       '     if(wanted<=0){ error=124; absent=wanted<0;', lookup)
 
     def test_a_service_that_the_app_never_gets_is_refused_at_once(self):
@@ -179,19 +185,7 @@ int main(void) {
         self.assertIn('sa_policy_answer(sa_policy, def != nil, alt != nil, oth != nil, turned)', self.ALERT)
 
 
-class TheList(unittest.TestCase):
-    def test_each_service_once_and_none_of_the_phones_own(self):
-        jobs = launch.APP_SERVICE_JOBS
-        self.assertEqual(len(jobs), len(set(jobs)))
-        self.assertFalse(set(jobs) & set(launch.SYSTEM_DEMAND_JOBS))
-        self.assertIn('noappsvc', launch.ACCEPTED_TOKENS)
-
-    def test_a_service_comes_with_those_it_cannot_rest_without(self):
-        """MEASURED on iOS 26.5: healthd without sleepd and ScreenTimeAgent without dmd look the name up again without pause."""
-        for one, needs in (('healthd', 'sleepd'), ('ScreenTimeAgent', 'dmd')):
-            self.assertIn('com.apple.' + one, launch.APP_SERVICE_JOBS)
-            self.assertIn('com.apple.' + needs, launch.APP_SERVICE_JOBS)
-
+class ThePhone(unittest.TestCase):
     def test_settings_is_left_out_by_its_bundle_id_alone(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(launch.is_settings(d))
@@ -203,13 +197,15 @@ class TheList(unittest.TestCase):
         """A warm phone has the services for whatever app claims it; Settings on it is told as on a phone of its own (is_settings) that there are none."""
         run = RUN.read_text()
         apps = next(ast.literal_eval(n.value) for n in ast.parse(run).body
-                    if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'APP_JOBS_NOT_FOR' for t in n.targets))
+                    if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'SERVICES_NOT_FOR' for t in n.targets))
         for app in apps:
             with tempfile.TemporaryDirectory() as d:
                 (Path(d) / 'receipt.json').write_text(json.dumps({'bundle_id': app}))
                 self.assertTrue(launch.is_settings(d))
         self.assertEqual(apps, ('com.apple.Preferences',))
-        self.assertIn("env['LINUX_DISPLAY_APP_JOBS_NOT_FOR'] = ','.join(APP_JOBS_NOT_FOR)", run)
+        self.assertIn("'LINUX_DISPLAY_SERVICE_NOT_FOR': ','.join(SERVICES_NOT_FOR)", run)
+        for block in ('int linux_display_service_take_in(', 'void linux_display_service_missing(', 'int linux_display_job_start_wanted('):
+            self.assertIn('services_for_app()', function(LAUNCHER, block))
 
     def test_which_phone_gets_them(self):
         """A warm phone is started with Settings when no app is named, and then handed to any app: without the services that app's calendar,
@@ -220,26 +216,55 @@ class TheList(unittest.TestCase):
                                          ('com.apple.Preferences', {'device', 'standby', 'noappsvc'}, False)):
                 (Path(d) / 'receipt.json').write_text(json.dumps({'bundle_id': bundle}))
                 with self.subTest(bundle=bundle, tokens=sorted(tokens)):
-                    self.assertEqual(launch.app_service_jobs(tokens, d), launch.APP_SERVICE_JOBS if want else ())
+                    self.assertEqual(launch.services_on_demand(tokens, d), want)
 
-    def test_run_takes_what_launch_passes(self):
-        source = (HERE.parent / 'launch.py').read_text()
-        self.assertIn("for j in app_service_jobs(tokens, args.app_directory):\n            flags += ['--app-service-job', j]", source)
-        run = RUN.read_text()
-        self.assertIn("ap.add_argument('--app-service-job'", run)
-        names = next(ast.literal_eval(n.value) for n in ast.parse(run).body
-                     if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'APP_JOB_QUIET_NAMES' for t in n.targets))
-        self.assertEqual(names, ('com.apple.AuthenticationServices.AutoFill',))
-        # each is a demand job
-        self.assertIn('args.launchd_demand_job = args.launchd_demand_job + [j for j in args.app_service_job if j not in args.launchd_demand_job]', run)
-        for env in ('LINUX_DISPLAY_APP_JOBS', 'LINUX_DISPLAY_APP_JOB_QUIET_NAMES', 'LINUX_DISPLAY_APP_JOBS_NOT_FOR'):
-            self.assertEqual(len(re.findall(r"env\['%s'\]" % env, run)), 1)
+    def test_no_service_of_an_app_stands_in_a_list(self):
+        """The runtime's own launch lists say what there is (service_table.py): a list here would be the one that lacks the next service."""
+        self.assertFalse(hasattr(launch, 'APP_SERVICE_JOBS'))
+        self.assertIn('noappsvc', launch.ACCEPTED_TOKENS)
+
+    def test_run_gives_the_display_host_the_table_and_the_folder_of_the_programs(self):
+        tree = ast.parse(RUN.read_text())
+        made = next(n for n in tree.body if getattr(n, 'name', '') == 'services_on_demand')
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            (root / 'layer/RuntimeRoot/System/Library/LaunchDaemons').mkdir(parents=True)
+            (root / 'layer/RuntimeRoot/System/Library/LaunchDaemons/a.plist').write_bytes(
+                plistlib.dumps({'Label': 'com.apple.a', 'Program': '/a', 'MachServices': {'com.apple.a': True}}))
+            for tried, want in (('', None), ('com.apple.b,com.apple.c', 'com.apple.b,com.apple.c')):
+                source = RUN.parents[1]
+                said = {'os': os, 'Path': Path, 're': re, 'sha': lambda p: 'sum', 'SERVICES_NOT_FOR': ('dev.example.none', 'dev.example.more'), 'fl_switch': lambda name, default='1': tried}
+
+                def load(name, path):
+                    spec = importlib.util.spec_from_file_location(name, path)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    return module
+                said['load'] = load
+                exec(compile(ast.Module(body=[made], type_ignores=[]), 'run.py', 'exec'), said)
+                record = {}
+                env = said['services_on_demand'](SimpleNamespace(runtime_base_layer=root / 'layer', runtime_base_layer_receipt='seal', service_table=root / 'kept'), record, source)
+                table = Path(env['LINUX_DISPLAY_SERVICE_TABLE'].removeprefix('/Volumes/SystemRoot'))
+                self.assertEqual((table.parent, env['LINUX_DISPLAY_SERVICE_ROOT']), (root / 'kept', str(root / 'layer/RuntimeRoot')))
+                self.assertIn(b'com.apple.a\t', table.read_bytes())
+                self.assertEqual(env['LINUX_DISPLAY_SERVICE_NOT_FOR'], 'dev.example.none,dev.example.more')
+                self.assertEqual((env.get('LINUX_DISPLAY_SERVICE_TRY'), record['services_on_demand']['cache']), (want, 'hit' if tried else 'made'))
+            said['fl_switch'] = lambda name, default='1': 'com.apple.b com.apple.c'
+            with self.assertRaisesRegex(SystemExit, 'divided by commas'):
+                said['services_on_demand'](SimpleNamespace(runtime_base_layer=root / 'layer', runtime_base_layer_receipt='seal', service_table=root / 'kept'), {}, source)
+
+    def test_launch_asks_for_them_and_a_switch_leaves_them_out(self):
+        source, run = (HERE.parent / 'launch.py').read_text(), RUN.read_text()
+        self.assertIn("if services_on_demand(tokens, args.app_directory):\n            flags += ['--service-table', ", source)
+        self.assertIn("if args.service_table is not None and fl_switch('FROSTLINE_LAZY_SERVICES') != '0':\n                env.update(services_on_demand(args, record, SRC))", run)
+        # their idle end has no list of tags: the time alone reaches the launcher, in a phone whose own jobs never end too
+        self.assertIn("if idle_tags or 'LINUX_DISPLAY_SERVICE_TABLE' in env:\n                env['LINUX_DISPLAY_JOB_IDLE_END'] = str(JOB_IDLE_END_S)", run)
 
 
 class TheJobsFile(unittest.TestCase):
     """run.py's own lines that find a job's file, run against a runtime that has two"""
 
-    def jobs(self, wanted, services):
+    def jobs(self, wanted):
         tree, names = ast.parse(RUN.read_text()), {'_view_host_path', 'LAUNCHD_JOB_FILES'}
         loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For) and ast.unparse(n.iter) == 'args.launchd_job')
         end = next(i for i, line in enumerate(loop.body) if ast.unparse(line).startswith("assert job.get('Label') == label"))
@@ -251,20 +276,16 @@ class TheJobsFile(unittest.TestCase):
             for file, label in (('com.apple.calaccessd', 'com.apple.calaccessd'), ('com.apple.Maps.pushdaemon', 'com.apple.Maps.mapspushd')):
                 (folder / (file + '.plist')).write_bytes(plistlib.dumps({'Label': label}))
             said = {'os': os, 'Path': Path, 'plistlib': plistlib, 're': re, 'prefix': Path(d).resolve() / 'p', 'record': {}, 'found': [],
-                    'args': SimpleNamespace(launchd_job=wanted, app_service_job=services, runtime_base_layer=d)}
+                    'args': SimpleNamespace(launchd_job=wanted, runtime_base_layer=d)}
             exec(compile(ast.Module(body=[*known, loop], type_ignores=[]), 'run.py', 'exec'), said)
         return said['found'], said['record']
 
-    def test_a_service_that_this_ios_lacks_is_left_out_and_said(self):
-        found, record = self.jobs(['com.apple.calaccessd', 'com.apple.not-in-this-ios'], ['com.apple.calaccessd', 'com.apple.not-in-this-ios'])
-        self.assertEqual((found, record), (['com.apple.calaccessd'], {'app_service_jobs_absent': ['com.apple.not-in-this-ios']}))
-
     def test_a_job_of_the_phone_itself_is_never_left_out(self):
         with self.assertRaises(AssertionError):
-            self.jobs(['com.apple.not-in-this-ios'], [])
+            self.jobs(['com.apple.not-in-this-ios'])
 
     def test_a_job_whose_file_has_another_name_is_found_beside_them(self):
-        self.assertEqual(self.jobs(['com.apple.Maps.mapspushd', 'com.apple.calaccessd'], ['com.apple.calaccessd']),
+        self.assertEqual(self.jobs(['com.apple.Maps.mapspushd', 'com.apple.calaccessd']),
                          (['com.apple.Maps.mapspushd', 'com.apple.calaccessd'], {}))
 
 

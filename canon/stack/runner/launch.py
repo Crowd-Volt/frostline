@@ -38,7 +38,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'assistant', 'speec
                       'nopwnet',   # configd_sim's @ui prewarm off (network state ready before the first keyboard)
                       'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and the per-service prewarm opt-ins
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
-                      'noappsvc',   # none of APP_SERVICE_JOBS
+                      'noappsvc',   # none of iOS's services that an app's question starts (services_on_demand)
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
                       'pwloc', 'nopwloc',   # lab 2 t150: locationd prewarm at arming on test runs too / on app launches neither
@@ -603,22 +603,6 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       'com.apple.liveactivitiesd', 'com.apple.chronod', 'com.apple.medialibraryd',  # medialibraryd: About (ML3)
                       'com.apple.quicklook.ThumbnailsAgent',   # QLThumbnailGenerator: small pictures of files, else error 4099
                       'com.apple.accessibility.axassetsd')   # the database of voices behind AVSpeechSynthesisVoice
-# iOS's own services behind the frameworks an ordinary app calls, each from the runtime's own launchd job. Without its service such a call
-# ends with "Domain is tearing down" (NSCocoaErrorDomain 4099) or an error of the framework that says nothing.
-APP_SERVICE_JOBS = ('com.apple.calaccessd', 'com.apple.remindd',   # EventKit
-                    # HealthKit; without sleepd healthd looks its name up without pause (0.8 of a processor)
-                    'com.apple.healthd', 'com.apple.sleepd',
-                    'com.apple.ctkd',   # keys in the Secure Enclave, CryptoTokenKit
-                    'com.apple.accountsd', 'com.apple.akd', 'com.apple.AuthenticationServicesCore.AuthenticationServicesAgent',   # sign-in, passkeys
-                    # StoreKit; storekitd asks the others
-                    'com.apple.storekitd', 'com.apple.appstored', 'com.apple.amsaccountsd', 'com.apple.itunesstored',
-                    # one framework each
-                    'com.apple.translationd', 'com.apple.gamed', 'com.apple.devicecheckd', 'com.apple.videosubscriptionsd', 'com.apple.shazamd',
-                    # Screen Time; without dmd ScreenTimeAgent looks its name up without pause (0.85 of a processor), DeviceActivity asks the third
-                    'com.apple.ScreenTimeAgent', 'com.apple.dmd', 'com.apple.UsageTrackingAgent',
-                    # MarketplaceKit, the App Intents of widgets and shortcuts
-                    'com.apple.managedappdistributiond', 'com.apple.linkd', 'com.apple.siriactionsd',
-                    'com.apple.telephonyutilities.callservicesd')   # CallKit, LiveCommunicationKit
 # iOS's own sheets that stand above the app in a place of their own (runtime/arm-display/system_sheet.h). Started by the first question for one
 SYSTEM_SHEETS = ('com.apple.LocalAuthenticationUIService',)   # Face ID: LAContext, a keychain item that asks for a face
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
@@ -627,7 +611,7 @@ SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (to
 
 
 def is_settings(app_directory):
-    """iOS's own Settings. At every start it asks five of APP_SERVICE_JOBS for rows of its first list (the Apple Account, Siri's shortcuts,
+    """iOS's own Settings. At every start it asks five services of iOS for rows of its first list (the Apple Account, Siri's shortcuts,
     screen time), and nobody opens Settings here for those: MEASURED on iOS 26.5, 90 MB more of its own memory and a process that never rests."""
     try:
         return json.loads((Path(app_directory) / 'receipt.json').read_bytes()).get('bundle_id') == 'com.apple.Preferences'
@@ -635,12 +619,11 @@ def is_settings(app_directory):
         return False
 
 
-def app_service_jobs(tokens, app_directory):
-    """Which of APP_SERVICE_JOBS this phone gets: all, or none with noappsvc and in Settings' own phone. A warm phone (up --standby) starts with
-    Settings unless an app is named, and whatever app claims it later asks for them: it has them whatever it starts with."""
-    if 'noappsvc' in tokens or ('standby' not in tokens and is_settings(app_directory)):
-        return ()
-    return APP_SERVICE_JOBS
+def services_on_demand(tokens, app_directory):
+    """Whether this phone starts iOS's own services when the app asks for one (run.py --service-table): the calendar's, the App Store's, the
+    Enclave's, any that the runtime has. Not with noappsvc and not in Settings' own phone. A warm phone (up --standby) starts with Settings unless
+    an app is named, and whatever app claims it later asks for them: it has them whatever it starts with."""
+    return 'noappsvc' not in tokens and ('standby' in tokens or not is_settings(app_directory))
 
 
 def launch_secrets_flags(env):
@@ -1324,8 +1307,8 @@ def main():
             if j in ('com.apple.liveactivitiesd', 'com.apple.chronod') and 'noliveact' in tokens:   # lab 2 C183
                 continue
             flags += ['--launchd-demand-job', j]
-        for j in app_service_jobs(tokens, args.app_directory):
-            flags += ['--app-service-job', j]
+        if services_on_demand(tokens, args.app_directory):
+            flags += ['--service-table', str(pcfg.protected / 'layercache' if overlay_requested else FC.protected_dir(pcfg, 'layercache'))]
         flags += ['--bluetooth-service']   # steal-shims: Bluetooth LE for apps (runtime/linux-bluetooth), a demand job; off with nosysd
     # lab 2 t143: the simulator's network state. configd_sim (NetworkInformation_sim, DNSConfiguration_sim) was never hosted, so
     # every app saw lo0 only (no en0, no IPv4, no DNS): NWPathMonitor and AFNetworkAvailability said no Wi-Fi/wired, the keyboard's

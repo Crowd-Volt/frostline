@@ -48,6 +48,7 @@ static void fl_err_open(void) {
 #include "../linux-ui-observer/fl_image_name.h"
 #include "../linux-ui-observer/early_calendar.h"
 #include "../linux-ui-observer/app_gate.h"
+#include "../linux-ui-observer/early_services.h"
 #include <sys/mman.h>
 // L3-0357: per-process snapshots survive a crash and do not grow with shader count.
 // No shader source, compiler text or application data is recorded.
@@ -1320,6 +1321,7 @@ static void fl_ready_check(void) {
             snprintf(full, sizeof full, "ax=%s ax_wait_s=%.2f axbundles=%u %s", ax, fl_now_s() - asked_s, axb, detail.UTF8String);
         }
         fl_milestone("ui-ready", ax ? full : detail.UTF8String);
+        fl_early_services(CFBundleGetInfoDictionary(CFBundleGetMainBundle()));
         /* lab 2 C73: tells DisplayHost the app's first UI is up (its @ui job prewarm: sharingd and lsd start after it, not before) */
         { int rfd = open("/frames/frostline-ui-ready", O_WRONLY | O_CREAT | O_TRUNC, 0644); if (rfd >= 0) close(rfd); }
     };

@@ -275,8 +275,8 @@
     "digest": "d6a22a8bda19b1592cc41fa07d3ff48ee42fad24019489d78ed424c69fc25a1f"
    },
    "version": {
-    "count": 39,
-    "digest": "4aa8a5116f42c898dfb0a96b1d218f15d19b905d9eb665c18151a7917778166b"
+    "count": 38,
+    "digest": "f8c53fb8908f974f818d5e5e2094b691e3b5121f8b0b17a01fbed2f31cfcc8c4"
    }
   },
   "runtime/app-runner/skia_raster_bg.mm": {
@@ -363,8 +363,8 @@
     "digest": "c64ea7c9528bb658267ae0377af9b0d37400b3211de34187ea4ce4ed72dd28ed"
    },
    "version": {
-    "count": 1,
-    "digest": "de1bd1cd07c22bf75e38ca835d8003286b20d6b390e50557bebed3d2f4b44b86"
+    "count": 2,
+    "digest": "ab9a6285e33af8831bda57269032dd5c993d97ada53c8f6bfbb2e36966a8e991"
    }
   },
   "runtime/arm-display/ca_display_info.h": {
@@ -463,8 +463,8 @@
     "digest": "ed9c9bae643dd0102743c0361de1b3ca318e47560652737fa77fb9293cbd4eac"
    },
    "version": {
-    "count": 7,
-    "digest": "92978e3a87676783543b7847672b799fe11004fd2c63f79f17ea6c50dfed9332"
+    "count": 12,
+    "digest": "fdf6c43ff594bf4d153f6661f3296ec40c43e3a07d49b5589a5c41fd73a3ff4f"
    }
   },
   "runtime/arm-display/linux_child.c": {
@@ -481,8 +481,8 @@
   },
   "runtime/arm-display/notification_settings.m": {
    "version": {
-    "count": 5,
-    "digest": "c8a625228d5f5198ec93986b30004e25603efab04928a2fbe6aa4b846f2a44ae"
+    "count": 6,
+    "digest": "7686f7e3e68e3887ead7ed51b8626f8dd3d1c649c18edd9cb86a952a833e804e"
    }
   },
   "runtime/arm-display/run.py": {
@@ -1403,6 +1403,12 @@
     "digest": "5b0828c0f9c70ac818cc3b26f988f9c40b239260ac55c207730fddbbb1ad9af3"
    }
   },
+  "runtime/linux-ui-observer/early_services.h": {
+   "version": {
+    "count": 1,
+    "digest": "b8832a67cb6404689f45497675d2850f2febc80494d9a2f26091bebc7090edb2"
+   }
+  },
   "runtime/linux-ui-observer/entry_patch.h": {
    "offset": {
     "count": 2,
@@ -1535,6 +1541,24 @@
     "digest": "13b207b3cb340aae36a5b2b54983a1b5e8a5d2b05c7bc12690d6c4708f8ad58a"
    }
   },
+  "runtime/linux-uikit-mark/names_of_nobody.h": {
+   "version": {
+    "count": 1,
+    "digest": "596692259b895eb4ed366a6d9e05794788e222e2be32c34a949cec52bc7aac91"
+   }
+  },
+  "runtime/linux-uikit-mark/service_pauses.h": {
+   "version": {
+    "count": 1,
+    "digest": "929a891a013e7538bdbd2b80354354615dce31af691afbc249e9c0bc48244d5b"
+   }
+  },
+  "runtime/linux-uikit-mark/system_power.h": {
+   "version": {
+    "count": 1,
+    "digest": "35d6e2e76ccac43f73e71c2597856f4a17d024fa014baa425ce89592f8396bc7"
+   }
+  },
   "runtime/linux-webkit-bridge/webkit_bridge.m": {
    "offset": {
     "count": 4,
@@ -1551,8 +1575,8 @@
     "digest": "1ffdc8a342fa020ad6deff3ebcdc9a4ec6dfcefc65aec6bcdc39c4a0296e5739"
    },
    "version": {
-    "count": 3,
-    "digest": "5fbff38fe1c91c234bdf4e42792b806815a6f532fbc8f04b6912168e26d55c50"
+    "count": 4,
+    "digest": "45acf42d7f2cd61a34d25729484539f0278fa7c2eafea14c197806b06e47a494"
    }
   },
   "runtime/phone-has/phone_has.py": {
@@ -1631,14 +1655,20 @@
     "digest": "abfad6c0d0b7848ac29bf3d94ea2cb44142893718fd2abe6e7d375c8515970fd"
    },
    "version": {
-    "count": 4,
-    "digest": "db6d0010b7e85cf0396d5c0c54e05fde8d6284a2b6df00390fc8dfc7a91157e7"
+    "count": 6,
+    "digest": "a270f4287901b951736f718205b60bb9d65b616be2ed5bd86d9fc6e9fdeda762"
    }
   },
   "runtime/ui-runtime-inputs/runtime_pins.py": {
    "version": {
     "count": 1,
     "digest": "f7a00664278322f70b45e7e5ec8594a82ef670ab54d6b5bd9a64806992c91f89"
+   }
+  },
+  "runtime/ui-runtime-inputs/service_table.py": {
+   "version": {
+    "count": 10,
+    "digest": "023c879944ac94e8a4b91b891cc9a5309eb313c624cf56c80eb9e2e2dc20c3ab"
    }
   },
   "runtime/ui-runtime-inputs/test_additions_pins.py": {
@@ -1675,6 +1705,12 @@
    "version": {
     "count": 2,
     "digest": "383543f948a848ca3ba324efffb87161d161a78e9ebc813c5961392ee449215a"
+   }
+  },
+  "runtime/ui-runtime-inputs/test_service_table.py": {
+   "version": {
+    "count": 4,
+    "digest": "62e435b4627cdf9622a4a6637285e2063754a173a4f625f955848b9a98b98490"
    }
   },
   "runtime/ui-runtime-inputs/test_textinputui.py": {

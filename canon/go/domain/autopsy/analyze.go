@@ -392,6 +392,7 @@ func Analyze(src *Source, opt Options) *Obj {
 		ev.scanFile(d.rel, d.root.Display(d.rel), lines, controller != nil && d.root == controller)
 	}
 	ev.daemonLoops()
+	ev.setAsked()
 	ev.finishProcesses()
 	ev.setRelaunched(sess)
 	last := ev.lastDeathOf(sess)

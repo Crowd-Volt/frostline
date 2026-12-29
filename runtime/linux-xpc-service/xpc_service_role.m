@@ -164,7 +164,7 @@ static void fxs_xpc_get_instance(unsigned char *uuid) { if (uuid) memset(uuid, 0
 static struct fxs_target {
     const char *symbol; const void *replacement;
     int main;                       /* the main executable's binds too */
-    const char *images[5];          /* image path suffixes, NULL-terminated */
+    const char *images[9];          /* image path suffixes, NULL-terminated */
     const void *old; int slots;     /* the resolved libxpc address (NULL = not yet), slots rewritten so far */
 } fxs_targets[] = {
     {.symbol = "xpc_get_instance", .replacement = (const void *)&fxs_xpc_get_instance,
@@ -174,7 +174,11 @@ static struct fxs_target {
      .images = {"/BoardServices.framework/BoardServices", NULL}},
     {.symbol = "xpc_main", .replacement = (const void *)&fxs_xpc_service_main, .main = 1,
      .images = {"/Foundation.framework/Foundation", "/ExtensionFoundation.framework/ExtensionFoundation",
-                "/BoardServices.framework/BoardServices", "/PlugInKit.framework/PlugInKit", NULL}},
+                "/BoardServices.framework/BoardServices", "/PlugInKit.framework/PlugInKit",
+                /* the other frameworks of iOS 26.5 that call it for a service (READ: their import lists); a helper of theirs ended with
+                 * "An XPC service cannot be launched directly" (MEASURED: SetStoreUpdateService, which HomeKit's service asks) */
+                "/BiomeFoundation.framework/BiomeFoundation", "/VoiceShortcutClient.framework/VoiceShortcutClient",
+                "/AudioToolboxCore.framework/AudioToolboxCore", "/AccessibilityUIService.framework/AccessibilityUIService", NULL}},
 };
 #define FXS_TARGETS (sizeof(fxs_targets) / sizeof(fxs_targets[0]))
 

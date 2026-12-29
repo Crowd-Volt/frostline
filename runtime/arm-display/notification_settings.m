@@ -370,6 +370,24 @@ static NSString *ns_uns_string(NSString *key) {
     return table[key] ?: key;
 }
 
+/* Whether BID is a program of iOS that asks nobody: its bundle in System/Library/UserNotifications/Bundles says so, and SpringBoard's own service then
+ * writes the right down without a question (READ in 26.5: UNSNotificationAuthorizationService, suppressUserAuthorizationPrompt). MEASURED on iOS 26.5:
+ * passd asks in the name of Wallet's pay sheet some seconds after an app's first look at the passes; as a question to the person it stood in front of an
+ * app that had asked for nothing. This process' file paths are not those of the runtime, so the file is looked for where ns_uns_string looks too. */
+static BOOL ns_asks_nobody(NSString *bid) {
+    if (!bid.length || [bid containsString:@"/"]) return NO;
+    id desc = ns_send1((id)objc_getClass("UNCNotificationSourceDescription"), "sourceDescriptionWithBundleIdentifier:", bid);
+    SEL quiet = sel_registerName("suppressUserAuthorizationPrompt");
+    if ([desc respondsToSelector:quiet] && ((BOOL (*)(id, SEL))objc_msgSend)(desc, quiet)) return YES;
+    const char *root = getenv("SIMULATOR_ROOT") ?: getenv("IPHONE_SIMULATOR_ROOT");
+    NSString *file = [NSString stringWithFormat:@"/System/Library/UserNotifications/Bundles/%@.bundle/Info.plist", bid];
+    for (NSString *base in @[@"/Volumes/SystemRoot", root ? @(root) : @""]) {
+        NSDictionary *says = [NSDictionary dictionaryWithContentsOfFile:[base stringByAppendingString:file]][@"UNUserNotificationCenter"];
+        if ([says isKindOfClass:NSDictionary.class]) return [says[@"UNSuppressUserAuthorizationPrompt"] isEqual:@YES];
+    }
+    return NO;
+}
+
 - (id)sectionFor:(NSString *)bid { return [[self.settings gateway] sectionForID:bid create:YES]; }
 
 - (void)requestAuthorizationWithOptions:(NSUInteger)options forBundleIdentifier:(NSString *)bid completionHandler:(void (^)(BOOL, NSError *))completion {
@@ -382,6 +400,7 @@ static NSString *ns_uns_string(NSString *key) {
         else if (completion) completion(status >= 2, nil);
         return;
     }
+    if (ns_asks_nobody(bid)) { NSET_LOG("authorization-unasked bundle=%s\n", bid.UTF8String); [self record:YES options:options bundle:bid then:completion]; return; }
     @synchronized (_waiting) {
         NSMutableArray *w = _waiting[bid];
         if (w) { [w addObject:completion ?: ^(BOOL g, NSError *e) {}]; return; }   /* one prompt per app at a time */

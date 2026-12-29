@@ -5,7 +5,9 @@
 // /proc/<pid>/maps cannot see UIKitCore once the shared dyld cache is admitted (lab 4 L4-0110: the image is a range of the
 // cache file), so the maps test alone answered "no UIKit" for every process. Generic: nothing names a process. No output, no
 // other effect; if the directory is missing the open fails and nothing happens.
-// The same dylib carries the preferences flush of cfprefsd (cfprefs_flush.h) and the end of a service that has nothing to do (job_idle_end.h).
+// The same dylib carries the preferences flush of cfprefsd (cfprefs_flush.h), the end of a service that has nothing to do (job_idle_end.h), the
+// answer to a service that wants to know when the machine sleeps (system_power.h), the place where one that has no business on the internet asks for
+// a server's name (names_of_nobody.h) and the length of Swift's pauses in one (service_pauses.h).
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -20,6 +22,9 @@
 #include "cfprefs_flush.h"
 #include "../linux-ui-observer/fl_image_name.h"
 #include "job_idle_end.h"
+#include "system_power.h"
+#include "names_of_nobody.h"
+#include "service_pauses.h"
 
 static volatile int frostline_uikit_marked;
 static volatile int frostline_main_queue_ran;
@@ -77,5 +82,8 @@ static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) 
 __attribute__((constructor)) static void frostline_uikit_mark_init(void) {
     _dyld_register_func_for_add_image(frostline_uikit_image);
     frostline_cfprefs_flush_init();
+    frostline_power_init();
+    frostline_names_init();
+    frostline_service_pauses_init();
     frostline_job_idle_end_init();
 }
