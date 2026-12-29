@@ -393,6 +393,7 @@ func Analyze(src *Source, opt Options) *Obj {
 	}
 	ev.daemonLoops()
 	ev.finishProcesses()
+	ev.setRelaunched(sess)
 	last := ev.lastDeathOf(sess)
 	ev.only(last)
 

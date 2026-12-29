@@ -350,6 +350,20 @@ class RelaunchLeft(TRI.RelaunchCase):
             )
         self.assertEqual(asked, ["s1"])
 
+    def test_the_record_keeps_every_app_that_a_relaunch_ended(self) -> None:
+        from frostline_commands import lifecycle
+
+        cur: dict[str, Any] = {}
+        for pid in range(1, 41):
+            row: dict[str, Any] = {"from_pid": pid, "pid": pid + 1}
+            if pid == 3:  # gone before the runner took the request
+                row["phases"] = {"app_exit": 0.0, "request_taken": 0.05}
+            if pid == 4:  # nothing ran when it began
+                row["from_pid"] = None
+            cur.update(lifecycle.relaunch_rows(cur, row))
+        self.assertEqual([r["pid"] for r in cur["relaunches"]], [*range(22, 42)])
+        self.assertEqual(cur["relaunched_pids"], [1, 2, *range(5, 21)])
+
     def test_a_relaunch_that_begins_meanwhile_is_its_own(self) -> None:
         """the one before it was left, and the supervisor's step has read that: it writes nothing over the new one's record"""
         child = self.start()
