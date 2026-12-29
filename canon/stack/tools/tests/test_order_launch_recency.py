@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -430,6 +431,67 @@ class MissingRecord(Fixture):
             self.assertEqual(
                 (got["state"], got.get("queued"), queued), ("missing", None, [])
             )
+
+    def started(
+        self, runtime: str | None, variant: str | None = None
+    ) -> tuple[str, str]:
+        """(what the reader does, the record it does it with) at the beginning of an `up` of Used, before its variant is staged"""
+        made: list[list[str]] = []
+        with (
+            mock.patch.object(F, "INSTALLED", True),
+            mock.patch.object(F, "readahead_dir", return_value=self.ra),
+            mock.patch.object(
+                F.subprocess, "Popen", side_effect=lambda argv, **_: made.append(argv)
+            ),
+        ):
+            F.readahead_start(
+                SimpleNamespace(app=self.apps["Used"], variant=variant, runtime=runtime)
+            )
+        verb = made[0][made[0].index(str(F.READAHEAD_TOOL)) + 1]
+        at = made[0].index(verb) + (1 if verb == "trace" else 2)
+        return verb, Path(made[0][at]).name.removesuffix(".order.marshal")
+
+    def test_a_start_on_another_iOS_reads_and_writes_a_record_of_its_own(self) -> None:
+        app = self.apps["Used"]
+        here, there = (F.readahead_order_key(app, v) for v in (None, "runtime.x"))
+        self.assertEqual(self.started(None), ("replay-order", here))
+        self.assertEqual(self.started("x"), ("replay-order", there))
+        self.assertEqual(
+            self.started("x", "axlazy")[1],
+            F.readahead_order_key(app, "axlazy+runtime.x"),
+        )
+        stale = [{"app": app, "variant": "", "key": "k", "why": "cache", "at": 1}]
+        with mock.patch.object(
+            F, "_order_stale_edit", side_effect=lambda fn: fn(stale)
+        ):
+            # the default iOS's record is due: a start on the other one leaves it alone, and does not record in its place
+            self.assertEqual(self.started("x"), ("replay-order", there))
+            self.assertEqual(self.started(None), ("trace", here))
+            stale[0]["variant"] = "runtime.x"
+            self.assertEqual(self.started("x"), ("trace", there))
+            self.assertEqual(self.started(None), ("replay-order", here))
+
+    def test_a_start_on_another_iOS_takes_its_own_item_and_its_own_cache(self) -> None:
+        both = [
+            {"app": self.apps["Used"], "variant": v, "why": "cache"}
+            for v in ("", "runtime.x")
+        ]
+        for runtime, left in ((None, "runtime.x"), ("x", "")):
+            kept = list(both)
+
+            def edit(
+                fn: Callable[[list[Any]], list[Any]], kept: list[Any] = kept
+            ) -> list[Any]:
+                kept[:] = fn(kept)
+                return kept
+
+            with mock.patch.object(F, "_order_stale_edit", side_effect=edit):
+                self.assertEqual(self.started(runtime)[0], "trace")
+            self.assertEqual([x["variant"] for x in kept], [left])
+        with mock.patch.object(F, "_order_gen_last", return_value=None) as last:
+            self.started("x")
+            self.started(None)
+        self.assertEqual([c.args[1] for c in last.call_args_list], ["runtime.x", None])
 
     def spawned(self, variant: str) -> dict[str, Any]:
         """the launch log after a start of Used with VARIANT"""

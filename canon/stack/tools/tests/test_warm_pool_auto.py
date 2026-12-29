@@ -575,6 +575,22 @@ class Mismatch(unittest.TestCase):
             else:
                 self.assertIn(why, said, given)
 
+    def test_a_claim_and_its_standby_have_the_same_ios(self) -> None:
+        other = "ios-99.0-99Z99-arm64"
+        for runs, asked, why in (
+            (None, None, None),
+            (other, other, None),
+            (None, other, "runs the default iOS, this launch asks for iOS 99.0"),
+            (other, None, "runs iOS 99.0, this launch asks for the default iOS"),
+            (other, "ios-98.0-98Z98-arm64", "asks for iOS 98.0"),
+        ):
+            s = dict(self.s, variant="device" + ("+runtime." + runs if runs else ""))
+            got = self.ns["_warm_mismatch"](up_args(runtime=asked), s)
+            if why is None:
+                self.assertIsNone(got, (runs, asked))
+            else:
+                self.assertIn(why, got or "", (runs, asked))
+
     def test_kit_runtime_and_environment(self) -> None:
         (self.box.root / "kit" / "KIT-MANIFEST.sha256").write_text(
             "m2"
@@ -916,6 +932,38 @@ class Refill(unittest.TestCase):
     def test_a_standing_request_is_refilled(self) -> None:
         out = self.request()
         self.assertIsNone(self.ns["_pool_refill_decision"](out["requested"])[0])
+
+    def test_the_standby_after_a_phone_of_another_ios_has_that_ios(self) -> None:
+        other = "ios-99.0-99Z99-arm64"
+        booted: list[SimpleNamespace] = []
+
+        class Parser:
+            def parse_args(self, argv: list[str]) -> SimpleNamespace:
+                return SimpleNamespace(argv=argv)
+
+        ns = self.box.ns(
+            parser=lambda: Parser(),
+            launch_up=lambda a: booted.append(a) or {"ok": True, "session": "sb-2"},
+        )
+        for variant, runtime, words in (
+            ("device+runtime." + other, other, ["--runtime", other]),
+            ("device", None, []),
+        ):
+            self.box.put(dict(self.session, variant=variant), alive=False)
+            named: Record = {"runtime": runtime} if runtime else {}
+            out = self.request(**named)
+            res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
+            self.assertTrue(res["refilled"], res)
+            argv = booted.pop().argv
+            self.assertEqual(argv[argv.index("--standby-idle") + 2 :], words)
+        # a request that names another iOS than its session ran boots nothing: the file is the account's own
+        for variant, runtime in (("device", other), ("device+runtime." + other, None)):
+            self.box.put(dict(self.session, variant=variant), alive=False)
+            named: Record = {"runtime": runtime} if runtime else {}
+            out = self.request(**named)
+            res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
+            self.assertEqual((res["refilled"], booted), (False, []))
+            self.assertIn("another iOS", res["why"])
 
     def test_the_refill_takes_the_cores_decision_and_reads_no_policy_of_its_own(
         self,

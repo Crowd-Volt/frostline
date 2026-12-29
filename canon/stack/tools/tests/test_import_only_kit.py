@@ -698,6 +698,11 @@ class TheVariant(unittest.TestCase):
             b"12da24de1e85cfe0f8661bf76c36424fa7de9d32c64f619fd641982c7e3b3ccb",
             KV.recorded_pins(),
         )
+        # the files that a view of iOS 27.2 shows from their own place
+        d = json.loads((STACK / "runtimes/ios-27.2-24B8117.json").read_text())
+        held = {f["sha256"].encode() for f in d["pins"]["files_in_view"]}
+        self.assertTrue(held)
+        self.assertLessEqual(held, KV.recorded_pins())
 
     def test_only_a_descriptor_an_import_can_use_ships(self) -> None:
         """io4 M1: a descriptor without a fingerprint (no import can use it) shipped its trampolines file hash, uncounted"""

@@ -52,7 +52,6 @@ STANDBY_REFUSED = (
     ("from_device", "--from"),
     ("exec_host", "--exec-host"),
     ("variant", "--variant"),
-    ("runtime", "--runtime"),  # a standby boots the default runtime only
     ("language", "--language"),
     ("locale", "--locale"),
     ("timezone", "--timezone"),
@@ -903,13 +902,13 @@ WARM_DEFAULT_ONLY = (
     "instant_navigation",
     "device_type",
     "posture",
-    "runtime",  # ios27 R1c: a standby boots the default runtime; an opt-in one launches plain
 )
 WARM_CLAIM_OK = (
     "app_arg",  # the claim carries them to the app (_claim_arguments_refused: but no secret one)
     "sleep_idle",  # the core writes it on the claimed session's record once the up has answered
     "requires",  # the core checks it before the launch; nothing of the device depends on it
     "private",  # the core gives the device its word before the launch, and the claim marks its run
+    "runtime",  # the standby has the iOS of the phone before it: _warm_mismatch compares the two
     "target",
     "app",
     "minutes",
@@ -1056,6 +1055,11 @@ def _warm_mismatch(
             )
     if not (getattr(a, "target", None) or getattr(a, "app", None)):
         return "no app named"
+    ios = (fl.SS.runtime_of(s), getattr(a, "runtime", None))
+    if ios[0] != ios[1]:
+        return "the standby runs {}, this launch asks for {}".format(
+            *("iOS " + key.split("-")[1] if key else "the default iOS" for key in ios)
+        )  # a key: ios-27.2-BUILD-arm64
     minutes = getattr(a, "minutes", None) or 23
     if minutes > WARM_POOL_CLAIM_MINUTES:
         return f"--minutes {minutes} is longer than a claim serves ({WARM_POOL_CLAIM_MINUTES})"
@@ -1537,6 +1541,8 @@ def _pool_refill_once(
                     str(int(math.ceil(cfg["idle_min"])) + WARM_POOL_CLAIM_MINUTES),
                     "--standby-idle",
                     str(cfg["idle_min"]),
+                    # the iOS of the phone before it: the next `up` of that app asks for the same one
+                    *(["--runtime", req["runtime"]] if req.get("runtime") else []),
                 ]
             )
             ns._member_app_snapshot = str(
@@ -1622,6 +1628,8 @@ def _pool_refill_decision(
         return "another session ran on this device after the request", req
     if not fl._pool_staged_app(req.get("app") or ""):
         return "the request names no staged app copy of this host", req
+    if req.get("runtime") != fl.SS.runtime_of(s):
+        return "the request names another iOS than the session before it ran", req
     have = fl._pool_standbys()
     if len(have) >= cfg["size"]:  # lab 3 v198 (REVIEW-1266 P3): no device names
         return f"the pool is full ({len(have)} of {cfg['size']})", req

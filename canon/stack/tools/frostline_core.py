@@ -3178,6 +3178,14 @@ def _trace_stop_sweep(ra, max_age_s=6 * 3600):
             pass
 
 
+def _order_words(a: argparse.Namespace) -> str | None:
+    """a launch's variant with the iOS it names (`up --runtime`), before staged_variant has written that word into it: the read-ahead begins
+    first. Without it a start on iOS 27.2 read ahead what the app reads on 26.5, and a recording start on 27.2 wrote 27.2's files into 26.5's
+    record: each start of the one iOS made the next start of the other record again (MEASURED: 6 s of processor time and 1 s of the start)"""
+    words = [getattr(a, 'variant', None), 'runtime.' + a.runtime if getattr(a, 'runtime', None) else None]
+    return '+'.join(w for w in words if w) or None
+
+
 def readahead_start(a):
     """lab 4 L4-0051/L4-0081: started before anything else in `up`. A recording launch (prewarm sets
     FROSTLINE_READAHEAD_TRACE=1) runs the first-touch tracer instead of a replay; it stops TAIL s after the supervisor
@@ -3186,10 +3194,11 @@ def readahead_start(a):
     if ra is None:
         return None
     app = getattr(a, 'app', None)
-    v1, order = readahead_key(app), readahead_order_key(app, getattr(a, 'variant', None))
-    fg = os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and INSTALLED and _order_fg_record(app, getattr(a, 'variant', None))
+    variant = _order_words(a)
+    v1, order = readahead_key(app), readahead_order_key(app, variant)
+    fg = os.environ.get('FROSTLINE_READAHEAD_TRACE') != '1' and INSTALLED and _order_fg_record(app, variant)
     if fg:   # L4-0140: this launch takes the item (a recording that is discarded or fails is queued again by the next check)
-        want = (str(Path(app).resolve()), getattr(a, 'variant', None) or '')
+        want = (str(Path(app).resolve()), variant or '')
         _order_stale_edit(lambda items: [x for x in items if (x.get('app'), x.get('variant') or '') != want])
     if os.environ.get('FROSTLINE_READAHEAD_TRACE') == '1' or fg:
         # active density r2 review (#1180): one stop path per trace, not per process. The pid alone was reused by a later `up` in the
@@ -3209,8 +3218,8 @@ def readahead_start(a):
         out = open(ra / '.replay-last.json', 'wb')   # the last replay's own summary (diagnostic)
     except OSError:
         out = subprocess.DEVNULL
-    order = _order_replay_key(ra, app, getattr(a, 'variant', None), order)   # lab 4 L4-0134
-    gen = _order_gen_last(ra, getattr(a, 'variant', None))
+    order = _order_replay_key(ra, app, variant, order)   # lab 4 L4-0134
+    gen = _order_gen_last(ra, variant)
     # lab 4 L4-0133: no reads of another generation's cache (the generation the variant's last launch admitted)
     subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'replay-order', str(ra), order, v1] + ([gen] if gen else []),
                      stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -5269,7 +5278,7 @@ def _asked_runtime(a: argparse.Namespace) -> str | None:
     s = read_session() or {}
     if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         return None
-    return next((w[8:] for w in (s.get('variant') or '').split('+') if w.startswith('runtime.')), None)
+    return SS.runtime_of(s)
 
 
 def _resolve_caller_app(a, name):
@@ -5295,7 +5304,7 @@ def _warm_cli():
         ADMIT_ASK_S=ADMIT_ASK_S, AGENT_ROOT=AGENT_ROOT, APPS=APPS, BG_DEVICE=BG_DEVICE, CANON=CANON, CFG=CFG,
         DEFAULT_UI_TIMEOUT=DEFAULT_UI_TIMEOUT, DEFAULT_UP_TIMEOUT=DEFAULT_UP_TIMEOUT, DEVICE=DEVICE,
         DEVICE_MAX=DEVICE_MAX, DEVICE_RAM_GB=DEVICE_RAM_GB, Fail=Fail, H=H, LAUNCH_LOCK=LAUNCH_LOCK, LS_DEVICE=LS_DEVICE,
-        PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R,
+        PRESSURE_WAIT_S=PRESSURE_WAIT_S, R=R, SS=SS,
         RAM_RESERVE_GB=RAM_RESERVE_GB, RECIPE=RECIPE, RELAUNCH_MIN_REMAINING_S=RELAUNCH_MIN_REMAINING_S, STATE=STATE,
         _boot_id=_boot_id, _capacity_why=_capacity_why, _pool_slot_why=_pool_slot_why, _pool_store_why=_pool_store_why, _room_why=_room_why,
         _claim_arguments_refused=_claim_arguments_refused, _claim_bound_check=_claim_bound_check, _claim_localhost=_claim_localhost, _claimed_localhost=_claimed_localhost,
@@ -15258,6 +15267,8 @@ def cmd_prewarm(a):
                 subprocess.run([KIT_FRONT, 'look', '--out', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
+            if up.get('ok') and runtime:   # the default iOS has its icons drawn by its shared-cache build, which an iOS beside it has not: its first Settings was grey
+                _icons_drawn(s.get('app_run'))
             try:
                 down = subprocess.run(down_own(me, name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180).returncode == 0
             except subprocess.TimeoutExpired:   # on a machine that busy the launch's own answer still counts
@@ -17009,7 +17020,7 @@ def _own_apps_after_down() -> dict[str, Any] | None:
     key, icons = _own_apps_missing(s), _question_icons_missing(s)
     if not key and not icons:
         return None
-    runtime = next((t[len('runtime.'):] for t in (s.get('variant') or '').split('+') if t.startswith('runtime.')), None)
+    runtime = SS.runtime_of(s)
     app = H.runtime_layer(CFG, runtime)
     app = app and app / 'RuntimeRoot/Applications/Preferences.app'
     if not app or not (app / 'Info.plist').is_file():
@@ -17024,8 +17035,11 @@ def _own_apps_after_down() -> dict[str, Any] | None:
 
 
 def _phone_started_since(t: float) -> bool:
+    """a person's phone that started since T, or that is before its first screen: it may have begun while the `down` still ran"""
+    def starts(x: dict[str, Any]) -> bool:
+        return x.get('state') in BOOTING_STATES and (supervisor_alive(x) or (not x.get('supervisor_pid') and time.time() - (x.get('t_up') or 0) < 600))
     return any(x.get('device') not in (BG_DEVICE, LS_DEVICE) and not _free_standby(x)
-               and max(x.get('t_up') or 0, (x.get('standby') or {}).get('claimed_at') or 0) >= t for x in stored_sessions().values())
+               and (max(x.get('t_up') or 0, (x.get('standby') or {}).get('claimed_at') or 0) >= t or starts(x)) for x in stored_sessions().values())
 
 
 def _own_apps_make(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:

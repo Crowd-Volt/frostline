@@ -168,8 +168,8 @@ Every import is checked with no manifest, in every kit (`inspect_import`):
   (`pins.base_layer.inventory_sha256`, `52e92045…`). It is the digest `kit_verify` already checks on every `up`, so the
   sealed import is the runtime every kit is tested with.
 - what it cannot say: which file differs, when one does (the kit has no hash of Apple's files to compare with), and anything about
-  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 297 single file-identity hashes
-  of 52 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
+  Apple's signature. The kit still names runtime paths with their sizes, modes and times, and 298 single file-identity hashes
+  of 53 Apple files, in text or as raw bytes (`canon/stack/kit/import_only_allow.json`); docs/install.md lists the rest of what
   it holds of Apple's.
 - the iOS 27.2 runtime pins its fingerprint too, and both kits can check and lay it down. Its libraries are no files: setup
   looks at the UUID of the library cache it brings instead. It is laid down as data, no kit starts it yet, and `setup` says so
@@ -277,6 +277,8 @@ the setup key all name it; a name that matches none is refused with the ones the
 - **Its first start** is made by setup, as the default's is: Settings on that iOS, once a kit. It runs beside phones that are up, on
   a device that only Frostline uses, and it is left out while less than 3.5 GB of memory is free. Without it the first `up --runtime` does that work, and later ones keep doing a part of it: `up` keeps
   the list of iOS's own apps only from a phone without saved app data.
+- **Its next starts.** The phone that is kept ready after `down` runs the iOS of the phone before it, so the next `up` of that iOS takes it, as it
+  does with the default one. An `up` that names another iOS than the phone at rest starts from nothing and says so.
 - **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,
   names the runtime that does not start yet, and gives the command.
 

@@ -47,6 +47,12 @@ def key(device: str | None) -> str:
     return device or SOLO
 
 
+def runtime_of(session: Mapping[str, Any]) -> str | None:
+    """the setup key of the iOS that SESSION runs (its variant token runtime.KEY, from `up --runtime`), None for the kit's default one"""
+    words = str(session.get("variant") or "").split("+")
+    return next((w[len("runtime.") :] for w in words if w.startswith("runtime.")), None)
+
+
 def _call(action: str, device: str | None = None, **args: object) -> dict[str, Any]:
     wire: dict[str, Any] = {"action": action}
     if device is not None:

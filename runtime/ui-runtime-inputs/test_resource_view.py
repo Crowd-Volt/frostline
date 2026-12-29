@@ -887,6 +887,59 @@ class ResourceViewTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'font already exists in base runtime'):
             resource_view.install(self.font, self.font_digest, self.prefix(), self.base)
 
+    def with_own_file(self, data=b'SYNTHETIC FONT OF MOVING STROKES'):
+        relative = 'System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc'
+        write(self.base / relative, data)
+        write(self.base / 'System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/Beside.ttf', b'SYNTHETIC')
+        build = resource_view._PINS.DEFAULT_BUILD
+        pin = {'relative': relative, 'sha256': digest(data), 'size': len(data)}
+        rows = patch.dict(resource_view._PINS.ADDITIONS, {build: dict(resource_view._PINS.ADDITIONS[build], files_in_view=[pin])})
+        rows.start()
+        self.addCleanup(rows.stop)
+        return relative, data
+
+    def test_a_file_that_must_lie_under_the_root_is_in_the_view_itself(self):
+        """iOS 27's font parser follows the links of a font's path: outside the simulator's root it takes no font of moving strokes. The rest of the
+        framework stays links."""
+        relative, data = self.with_own_file()
+        for how in ('a second name', 'a copy'):
+            refused = patch.object(os, 'link', side_effect=PermissionError(errno.EPERM, 'another owner')) if how == 'a copy' else patch.object(os, 'link', os.link)
+            with refused:
+                r = self.install()
+            root = Path(r['view_root'])
+            file = root / relative
+            self.assertEqual((os.path.realpath(file), file.read_bytes()), (str(root.resolve() / relative), data), how)
+            self.assertEqual(file.stat().st_ino == (self.base / relative).stat().st_ino, how == 'a second name')
+            self.assertTrue((file.parent / 'Beside.ttf').is_symlink(), how)
+            resource_view.after(r)
+            file.unlink()
+            file.symlink_to(self.base / relative)
+            with self.assertRaisesRegex(AssertionError, 'not a file|leads out of the view|in the view changed'):
+                resource_view.after(r)
+
+    def test_a_folder_that_leads_the_file_out_of_the_view_is_refused(self):
+        """the file itself is the right one, but its folder is a link to the runtime's: a font there loses its moving strokes"""
+        relative, _ = self.with_own_file()
+        r = self.install()
+        root = Path(r['view_root'])
+        folder, aside = (root / relative).parent, self.work / 'aside'
+        os.rename(folder, aside)
+        folder.symlink_to(aside)
+        self.assertEqual((root / relative).stat().st_ino, (aside / Path(relative).name).stat().st_ino)
+        with self.assertRaisesRegex(AssertionError, 'leads out of the view'):
+            resource_view.after(r)
+
+    def test_a_file_in_the_view_has_the_bytes_of_its_pin(self):
+        relative, data = self.with_own_file()
+        (self.base / relative).write_bytes(data[:-1] + b'.')
+        with self.assertRaisesRegex(AssertionError, 'the runtime has another'):
+            self.install()
+
+    def test_ios_27_holds_its_chinese_font_and_ios_26_holds_nothing(self):
+        held = {build: [f['relative'] for f in row.get('files_in_view', ())] for build, row in resource_view._PINS.ADDITIONS.items()}
+        self.assertEqual(held['24B8117'], ['System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc'])
+        self.assertEqual(held['23F77'], [])
+
     def test_extra_font_copy_checks_the_open_descriptor_identity(self):
         source = self.extra_fonts / 'Helvetica.ttc'
         outside = self.work / 'same-bytes-different-font-inode'
@@ -1098,6 +1151,42 @@ class ResourceViewTests(unittest.TestCase):
         self.assertTrue((view / app / 'Plugin.dylib').is_symlink())
         resource_view.after(record)
 
+    def test_a_complete_runtime_has_its_apps_programs_as_files_of_the_view(self):
+        """iOS 27.2 is one complete runtime, its own layer. LaunchServices' scanner opens a bundle's program without following a link and wants its
+        real path inside the bundle; every other large file stays a link. A composed runtime beside its layer is made as before."""
+        layer = self.work / 'layer'
+        uuid = (0x1b).to_bytes(4, 'little') + (24).to_bytes(4, 'little') + bytes(range(16))
+
+        def macho(kind):
+            return (b'\xcf\xfa\xed\xfe' + bytes(8) + kind.to_bytes(4, 'little') + (1).to_bytes(4, 'little') + (24).to_bytes(4, 'little')
+                    + bytes(8) + uuid + bytes(resource_view.VIEW_COPY_MAX))
+        app, extension = 'Applications/Service.app', 'System/Library/ExtensionKit/Extensions/Picture.appex'
+        for bundle, program in ((app, 'Service'), (extension, 'Picture')):
+            for root in (layer, self.base):
+                write(root / bundle / program, macho(2), 0o555)
+                write(root / bundle / 'Plugin.dylib', macho(6), 0o555)
+                write(root / bundle / 'Info.plist', b'SYNTHETIC SERVICE PLIST')
+
+        def view(root):
+            entries = {}
+            for parent, dirs, files in os.walk(root):
+                for name in dirs + files:
+                    path = os.path.join(parent, name)
+                    entries[os.path.relpath(path, root)] = ('l', os.readlink(path)) if os.path.islink(path) else ('d' if name in dirs else 'f', None)
+            record = self.split_mount_view({'root': str(root), 'entries': entries}, ls_bundles=True)
+            resource_view.after(record)
+            return record, Path(record['view_root'])
+        record, made = view(self.base)
+        for rel in (app + '/Service', extension + '/Picture'):
+            fd = os.open(made / rel, os.O_RDONLY | os.O_NOFOLLOW)
+            self.addCleanup(os.close, fd)
+            self.assertEqual(os.read(fd, 1 << 20), macho(2))
+            self.assertEqual(stat.S_IMODE((made / rel).stat().st_mode), 0o555)
+            self.assertIn(rel, {x['relative'] for x in record['bundle_executable_links'] if x['copied']})
+        self.assertTrue((made / app / 'Plugin.dylib').is_symlink())
+        record, made = view(layer)   # the default iOS: composed files that lie on another mount than the view stay links
+        self.assertTrue((made / app / 'Service').is_symlink())
+
     def test_the_programs_we_start_are_files_of_the_view_where_the_runtime_brings_them(self):
         """A runtime with its own files has no added file under usr/libexec, so the whole folder was a link out of the view, and a process
         started there has no main bundle (MEASURED: trustd ended at its first question, and no certificate was judged)."""
@@ -1169,6 +1258,26 @@ class ResourceViewTests(unittest.TestCase):
         (self.base / securityd).unlink()
         write(self.base / securityd, b'#!/bin/sh\n', 0o555)
         self.assertTrue((view(folder=True) / securityd).is_symlink())   # no program
+
+    def test_a_runtime_that_brings_all_its_flag_files_has_them_all_read(self):
+        """libsystem_featureflags follows no link to a flag file, but it does follow one to their folder. The default runtime has added files there,
+        so its folder is opened and only NOFOLLOW_FILES are read; one with no added file (iOS 27.2) is read as Apple made it."""
+        layer, _, _ = self.split_mount_store()
+        flags = 'System/Library/FeatureFlags/'
+        rels = [flags + 'Domain/UIKit.plist', flags + 'Domain/Another.plist', flags + 'Global.plist']
+        for rel in rels:
+            for root in (layer, self.base):
+                write(root / rel, b'SYNTHETIC FLAGS ' + rel.encode())
+        entries = {}
+        for parent, dirs, files in os.walk(layer):
+            for name in dirs + files:
+                relative = os.path.relpath(os.path.join(parent, name), layer)
+                entries[relative] = ('d' if name in dirs else 'f', None)
+        view = Path(self.split_mount_view({'root': str(layer), 'entries': entries}, ls_bundles=True)['view_root'])
+        for rel in rels:
+            fd = os.open(view / rel, os.O_RDONLY | os.O_NOFOLLOW)
+            self.addCleanup(os.close, fd)
+            self.assertEqual(os.read(fd, 200), b'SYNTHETIC FLAGS ' + rel.encode())
 
     def preference_bundles_layer(self):
         """A layer with Settings pane bundles: directly in PreferenceBundles, in one of its grouping folders (Privacy), with a

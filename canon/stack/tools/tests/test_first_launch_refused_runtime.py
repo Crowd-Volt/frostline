@@ -205,6 +205,44 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
         took = (row["waited_s"], row["first_frame_s"], row["seconds"])
         self.assertEqual(took, (14.0, 9.0, 40.0))
 
+    def test_only_an_ios_beside_the_default_one_waits_for_its_icons(self) -> None:
+        """the default iOS has them from its shared-cache build; one that did not start has none to wait for"""
+        for runtime, ok, waited in (
+            ("27.2", True, 1),
+            (None, True, 0),
+            ("27.2", False, 0),
+        ):
+            stopped = subprocess.CompletedProcess([], 0, "", "")
+            with (
+                self.subTest(runtime=runtime, ok=ok),
+                mock.patch.object(core, "_prewarm_up", return_value={"ok": ok}),
+                mock.patch.object(core, "_prewarm_lsd_store", return_value=None),
+                mock.patch.object(core, "_icons_drawn") as drawn,
+                mock.patch.object(core.subprocess, "run", return_value=stopped),
+                mock.patch.object(
+                    core, "read_session", return_value={"app_run": "/its/run"}
+                ),
+                mock.patch.object(core, "_launch_caches", return_value={}),
+                mock.patch.object(core, "down_own", return_value=["true"]),
+                mock.patch.object(core, "INSTALLED", new=False),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                (Path(d) / "Info.plist").write_bytes(b"")
+                asked = Namespace(
+                    app=[d],
+                    shot=None,
+                    timeout=60,
+                    variant="",
+                    runtime=runtime,
+                    cache="later",
+                    order="later",
+                )
+                with contextlib.suppress(core.Fail):
+                    core.cmd_prewarm(asked)
+                self.assertEqual(bool(drawn.call_count), bool(waited))
+                if waited:
+                    drawn.assert_called_with("/its/run")
+
     def test_the_phone_of_a_person_who_was_first_is_the_check_of_the_kit(self) -> None:
         """An `up` that waited for an update gets in before the update's own first start"""
         busy = {"ok": False, "error": "busy", "message": "1 device session is running"}

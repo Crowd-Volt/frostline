@@ -74,6 +74,15 @@ class Of27(unittest.TestCase):
             d['pins']['font'].update(bad)
             self.assertTrue([p for p in rd.validate_descriptor(d) if p.startswith('pins.font')], bad)
 
+    def test_the_files_a_view_holds_itself_are_named_in_full(self):
+        rd = self.R.loader()
+        d = next(x for x in rd.all_descriptors() if (x.get('pins') or {}).get('files_in_view'))
+        self.assertEqual([p for p in rd.validate_descriptor(d) if 'files_in_view' in p], [])
+        for bad in ({'relative': '/System/Library/a.ttc'}, {'relative': 'System/Library/../a.ttc'}, {'sha256': 'x'}, {'size': 0}, {'more': 1}):
+            other = copy.deepcopy(d)
+            other['pins']['files_in_view'][0].update(bad)
+            self.assertTrue([p for p in rd.validate_descriptor(other) if p.startswith('pins.files_in_view')], bad)
+
 
 class Kit(D.Kit):
     """test_derive_opt_in's kit with a default list like the real one, and a fake runtime that brings its font itself."""

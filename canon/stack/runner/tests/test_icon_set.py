@@ -54,7 +54,10 @@ class IconSet(unittest.TestCase):
             self.layer / "RuntimeRoot/System/Library/CoreServices/SystemVersion.plist"
         )
         version.parent.mkdir(parents=True)
-        version.write_bytes(plistlib.dumps({"ProductBuildVersion": BUILD}))
+        version.write_bytes(
+            plistlib.dumps({"ProductBuildVersion": BUILD, "ProductVersion": "26.5"})
+        )
+        self.version = version
         self.args = SimpleNamespace(
             icon_sets=self.root,
             xct=None,
@@ -125,7 +128,9 @@ class IconSet(unittest.TestCase):
         return out
 
     def place(self, phone: tuple[Path, Path], icons: dict[str, Any]) -> dict[str, Any]:
-        out: dict[str, Any] = runner.icon_set_place(*phone, self.root, icons)
+        out: dict[str, Any] = runner.icon_set_place(
+            *phone, self.root, icons, self.layer
+        )
         return out
 
     def look(
@@ -157,6 +162,31 @@ class IconSet(unittest.TestCase):
             ).read_bytes()
         )
         self.assertEqual(meta["MCMMetadataIdentifier"], runner.ICON_GROUP.name)
+
+    def test_a_new_home_of_ios_27_is_no_updated_one(self) -> None:
+        """its container manager throws the pictures away in a home that no build noted itself in"""
+        icons, first = self.of(), self.phone()
+        self.assertEqual(self.place(first, icons)["placed"], 0)
+        self.assertFalse((first[1] / runner.CONTAINER_NOTE).exists(), "no set yet")
+        self.draw(first[1], 1)
+        self.keep(first, icons)
+        old = self.phone()
+        self.assertEqual(self.place(old, icons)["placed"], 1)
+        self.assertFalse((old[1] / "Library").exists(), "iOS 26.5 gets no note")
+        version = {"ProductBuildVersion": BUILD, "ProductVersion": "27.2"}
+        self.version.write_bytes(plistlib.dumps(version))
+        new, used = self.phone(), self.phone()
+        self.assertEqual(self.place(new, icons)["placed"], 1)
+        note = plistlib.loads((new[1] / runner.CONTAINER_NOTE).read_bytes())
+        self.assertEqual(note, {"LastBuildInfo": version})
+        theirs = used[1] / runner.CONTAINER_NOTE
+        theirs.parent.mkdir(parents=True)
+        theirs.write_bytes(b"of another build")
+        self.assertEqual(self.place(used, icons)["placed"], 1)
+        self.assertEqual(theirs.read_bytes(), b"of another build")
+        self.version.write_bytes(plistlib.dumps({"ProductBuildVersion": BUILD}))
+        broken = self.phone()
+        self.assertEqual(self.place(broken, icons)["placed"], 0, "and no error")
 
     def test_only_the_runtimes_own_app_takes_part(self) -> None:
         record = {"daemon_indium_metal": LAYER}

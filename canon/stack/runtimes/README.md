@@ -8,7 +8,7 @@ anchors it names.
 | File | What it is |
 |---|---|
 | `ios-26.5-23F77.json` | iOS 26.5 (23F77) arm64, the default (`"default": true`, status complete) |
-| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220); 18 of the 37 anchors found by the scanner, none used by the C yet |
+| `ios-27.2-24B8117.json` | iOS 27.2 (24B8117) arm64, status partial: setup and additions pins measured on a test box (#1232, #1220); its patch anchors are where the scanner found them, or found by hand in its library cache |
 | `runtime_descriptor.py` | loader/validator (schema 1 and 2); generates `frostline_setup.BUILDS`, `base_layer.MANIFESTS`, `additions.RUNTIME_PINS`; no fallback |
 | `runtime_census.py` | census of runtime facts still written by hand in the tree, classified data / derivable / behaviour |
 | `runtime_anchor_scan.py` | `verify` (schema + anchors vs Mach-O images), `resolve` (find sites in a new image), `emit-c` (the C anchor tables) and `audit` (version/offset drift) |
@@ -107,6 +107,9 @@ makes its two launch inputs, `font` and `additions-glass`, from the default runt
 them and the launch asks for the same two digests. Nothing is composed for it (`runtime`, `runtime-transfer`): its sealed layer is the whole
 runtime. A new build of our libraries is therefore pinned once, in `canon/stack/derive-spec`. `frostline test` has no list for it yet, so
 `--xctest-platform` is refused with this key.
+`pins.files_in_view` (optional, a list of `relative`, `sha256`, `size`) names files of the runtime that a launch's view of it holds itself,
+not as a link into the runtime. 27.2 has one: its font parser takes `PingFangUI.ttc` only when the file's real path lies under the simulator's
+root; as a link it was turned down, and every Chinese and Japanese character was an empty box.
 
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`--key`), then has a first start of its own, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`

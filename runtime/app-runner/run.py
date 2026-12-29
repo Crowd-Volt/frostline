@@ -173,6 +173,12 @@ PROVIDER_PINNED_FRAMEWORKS = frozenset({'BoardServices', 'UIKitServices', 'BaseB
 LSD_SCAN_EPOCH = 'c11-c12-c30'   # lab 2 C19: the Darling behaviour lsd's system scan depends on (statfs fsid + getattrlist volumes; C30: file ids, PATH_FROM_ID)
 
 
+def lsd_scan_epoch(stamp):
+    """what a kept LaunchServices database of that iOS was made with (STAMP: its version). Until the view held the programs of iOS 27's own apps
+    and extensions as files (resource_view.py ls_bundle_file), its databases named none of them; those of iOS 26 were right and stay"""
+    return LSD_SCAN_EPOCH + ('-programs' if int((stamp.get('runtime_version') or '0').split('.')[0]) >= 27 else '')
+
+
 # lab 2 C188: device settings (frostline up --reduce-motion etc.): name -> (preference domain, key). Accessibility keys are
 # what libAccessibility's _AXS getters read; the keyboard keys are TextInput's (TIPreferencesController, domain
 # com.apple.keyboard.preferences).
@@ -3498,6 +3504,10 @@ class HomeFolders:
 # - A set is read back whole and by its digests, under a lock: one that a power cut left half written is thrown away and drawn again.
 ICON_GROUP = Path('Containers/Shared/SystemGroup/systemgroup.com.apple.lsd.iconscache')
 ICON_FOLDER = ICON_GROUP / 'Library/Caches/com.apple.IconsCache'
+# The folder's manager (containermanagerd) notes in the home which build ran last. On iOS 27 a home without that note is an updated one to it, and
+# it throws the kept pictures away: on a new phone Settings had no icon for 5 s, from its second start on all at once (MEASURED 27.2: with the
+# build alone in the note all 9 in the first picture, without the note or with another of its lines 0). iOS 26.5 keeps them without it.
+CONTAINER_NOTE, CONTAINER_NOTE_SINCE = Path('Library/MobileContainerManager/System/mcm_migration_status.plist'), 27
 ICON_OWN_APPS = '.frostline-own-apps'   # at the phone's root (job_identity.c FL_OWN_APPS)
 ICON_UUID = '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}'
 ICON_INDEX = {'store.index', 'store-source-registry.map', '__cache_info__'}
@@ -3520,8 +3530,20 @@ def runtime_app(receipt, base_layer):
         return False
 
 
+def runtime_version(base_layer):
+    return plistlib.loads((Path(base_layer) / 'RuntimeRoot/System/Library/CoreServices/SystemVersion.plist').read_bytes())
+
+
 def runtime_build(base_layer):
-    return plistlib.loads((Path(base_layer) / 'RuntimeRoot/System/Library/CoreServices/SystemVersion.plist').read_bytes()).get('ProductBuildVersion')
+    return runtime_version(base_layer).get('ProductBuildVersion')
+
+
+def container_note_new(anchor, home, base_layer):
+    """a new HOME is told that the runtime of BASE_LAYER ran in it last (CONTAINER_NOTE). One that has a note keeps it: with the note of another
+    build it is an updated home indeed, and what iOS does then is right."""
+    version = runtime_version(base_layer)
+    if int(version['ProductVersion'].split('.')[0]) >= CONTAINER_NOTE_SINCE and not os.path.lexists(Path(home) / CONTAINER_NOTE):
+        guest_write(anchor, Path(home) / CONTAINER_NOTE, plistlib.dumps({'LastBuildInfo': version}, fmt=plistlib.FMT_BINARY), mode=0o600, parents=True)
 
 
 def icon_set(args, record, receipt):
@@ -3558,7 +3580,7 @@ def icons_start(args, record, receipt, prefix, home):
     try:
         if icons := icon_set(args, record, receipt):
             guest_write(guest_root(prefix), Path(prefix) / ICON_OWN_APPS, '')
-            record['icons'] = {**icon_set_place(prefix, home, args.icon_sets, icons), 'since': time.monotonic()}
+            record['icons'] = {**icon_set_place(prefix, home, args.icon_sets, icons, args.runtime_base_layer), 'since': time.monotonic()}
     except Exception as error:   # noqa: BLE001 - a cache only
         record['icons_error'] = repr(error)[:300]
 
@@ -3631,7 +3653,7 @@ def icon_folder(prefix, home):
     return guest_dir(guest_root(prefix), base / found[0]), found[0]
 
 
-def icon_set_place(prefix, home, root, icons):
+def icon_set_place(prefix, home, root, icons, base_layer):
     """put the set ICONS (icon_set) of the folder ROOT into the device's HOME, before any process of the device can look there.
     -> ICONS and what was done, for the record; icons_look and icon_set_keep take it"""
     t0, out, anchor, cdir = time.monotonic(), {**icons, 'placed': 0, 'last': 0}, guest_root(prefix), Path(root) / icons['set']
@@ -3652,8 +3674,9 @@ def icon_set_place(prefix, home, root, icons):
         guest_write(anchor, Path(home) / ICON_GROUP / '.com.apple.mobile_container_manager.metadata.plist', plistlib.dumps({
             'MCMMetadataIdentifier': ICON_GROUP.name, 'MCMMetadataContentClass': 13, 'MCMMetadataSchemaVersion': 1,
             'MCMMetadataUUID': str(uuid.uuid4()).upper(), 'MCMMetadataInfo': {}}, fmt=plistlib.FMT_BINARY))
+        container_note_new(anchor, home, base_layer)
         return {**out, 'placed': sum(n.endswith('.isdata') for n in files), 'last': time.time(), 'seconds': round(time.monotonic() - t0, 3)}
-    except OSError as error:
+    except (OSError, ValueError, KeyError) as error:
         with contextlib.suppress(OSError):
             guest_rmtree(anchor, Path(home) / ICON_GROUP)
         return {**out, 'why': repr(error)[:200]}
@@ -6869,6 +6892,7 @@ class SpilledList:
 
 
 VIEW_SPILL_KEYS = ('base_layer_links', 'base_layer_hardlinks', 'bundle_executable_links', 'addition_copies')
+VIEW_SPILL_LATE_KEYS = ('symlinks',)   # an iOS that brings its own library cache has all of its view's links here (27.2: 61,677, 26.5: 1,141)
 VIEW_SPILL_MIN = 2000
 VIEW_SPILL_FILE = 'view-record-lists.json'
 VIEW_SPILL_KEPT = 'view-record-lists.kept'   # beside a spill kept for diagnosis: `frostline gc` retention reads it
@@ -6902,21 +6926,21 @@ def spill_off(full_record):
     return full_record or fl_switch('FROSTLINE_VIEW_SPILL') == '0'
 
 
-def spill_view_lists(view, run_dir, full_record=False):
+def spill_view_lists(view, run_dir, full_record=False, keys=VIEW_SPILL_KEYS):
     """lab 2 t174: the resource view record carries one dict per file the view links (67,755 for the base layer alone: 40 MB of
     JSON, about 85 MiB of Python objects in this runner for the whole life of every device; MEASURED lab 2 t174 with tracemalloc). The
     only readers are save() (which elides lists over 64 entries) and resource_view.after() when the launch ends. Write the big lists
     to the run directory (0600, digest kept in the record) and keep a count in their place; restore_view_lists() brings them back
     for after(). Returns the view unchanged when nothing is large, when the launch asked for --full-record (its result.json carries
     every list, so nothing may stand in for one: the record is byte for byte what it was before the spill), or when
-    FROSTLINE_VIEW_SPILL=0. A stored view keeps them in a file of its own from its second start on (view_cache._short): only the counts are
-    put in then, and nothing is written here."""
-    if isinstance(view, dict) and 'spilled_lists' in view:
+    FROSTLINE_VIEW_SPILL=0. There is one file. A stored view keeps them in a file of its own from its second start on (view_cache._short):
+    only the counts are put in then, and nothing is written here."""
+    if isinstance(view, dict) and view.get('spilled_lists'):
         view.update({k: SpilledList(n) for k, n in view['spilled_lists']['keys'].items()})
         return view
     if spill_off(full_record) or not isinstance(view, dict):
         return view
-    big = {k: view[k] for k in VIEW_SPILL_KEYS if isinstance(view.get(k), list) and len(view[k]) >= VIEW_SPILL_MIN}
+    big = {k: view[k] for k in keys if isinstance(view.get(k), list) and len(view[k]) >= VIEW_SPILL_MIN}
     if not big:
         return view
     path = Path(run_dir) / VIEW_SPILL_FILE
@@ -6927,6 +6951,15 @@ def spill_view_lists(view, run_dir, full_record=False):
         view[k] = SpilledList(n)
     view['spilled_lists'] = {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data), 'keys': counts}
     return view
+
+
+def spill_view_lists_late(record, run_dir, full_record=False):
+    """The links of an iOS that brings its own library cache, once the start is over: 50 MB of this runner on 27.2, and writing them takes
+    0.18 s, which a start would wait for (both MEASURED). A phone that ends before has them still in memory. Never fails a phone. This is for
+    the first start on a stored view and for a view of the launch's own: later starts find them in the stored view's file (view_cache.install's long)."""
+    with contextlib.suppress(OSError):
+        if isinstance(record.get('resource_view'), dict):
+            record['resource_view'] = spill_view_lists(record['resource_view'], run_dir, full_record, VIEW_SPILL_LATE_KEYS)
 
 
 def restore_view_lists(view):
@@ -9161,6 +9194,8 @@ def _generations(S):
                     save()
                 if questions_due(args, record, generation) and questions_look(args, record, prefix, users):
                     save()
+                if len(snapshots) >= 4 and 'runner_heap_trim_settled' not in record:
+                    spill_view_lists_late(record, run, args.full_record)
                 if RUNNER_PARK['tried'] != (generation, len(snapshots), policy_checked):   # go-device-worker r2: idle -> Go
                     _why = runner_park_ready(S, locals())
                     if _why is None:
@@ -10356,7 +10391,7 @@ def main(config=DEFAULT_CONFIG):
                         _VERDICTS.tree_identity, revoke=revoke,
                         reuse=fl_switch('FROSTLINE_VIEW_REUSE', '1') != '0', read_only=overlay_doc is not None, channel=view_channel,
                         aside=views_aside,
-                        long=None if spill_off(args.full_record) else (VIEW_SPILL_KEYS, VIEW_SPILL_MIN))   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
+                        long=None if spill_off(args.full_record) else (VIEW_SPILL_KEYS + VIEW_SPILL_LATE_KEYS, VIEW_SPILL_MIN))   # lab 3 v73 (L3-0380): FROSTLINE_CHILD_ENV_FROSTLINE_VIEW_REUSE=0
                 except (OSError, subprocess.SubprocessError, AssertionError) as error:
                     record['view_cache'] = {'key': view_key, 'state': 'fallback', 'error': repr(error)}
                     target = Path(prefix) / 'runtime-resources'
@@ -11263,7 +11298,7 @@ def main(config=DEFAULT_CONFIG):
                         if sv.get('ProductVersion') and sv.get('ProductBuildVersion') else {}
                 key = hashlib.sha256(json.dumps({'runtime_base_layer_receipt': args.runtime_base_layer_receipt,
                                                  # /4: kept only from before any bundle is registered (lsd_system_store_start); /3 stores are not reused
-                                                 'scan_epoch': LSD_SCAN_EPOCH, 'schema': 'lsd-system-store/4',
+                                                 'scan_epoch': lsd_scan_epoch(lsd_runtime_stamp()), 'schema': 'lsd-system-store/4',
                                                  'simulator_root': env.get('SIMULATOR_ROOT') if args.stable_simulator_root else 'per-launch',
                                                  # lab 2 C48: lsd stamps its store with SHA-256(SIMULATOR_ROOT, SIMULATOR_RUNTIME_VERSION,
                                                  # SIMULATOR_RUNTIME_BUILD_VERSION, CPU type) (CoreServices LSDBHeader::GetCurrentSimulatorRootHash)
@@ -11474,6 +11509,8 @@ def main(config=DEFAULT_CONFIG):
                                                             cached=(record.get('dyld_cache') or {}).get('state') == 'admitted',
                                                             enabled=fl_switch('FROSTLINE_DYLD_LEAF_ALIASES') != '0')
             record['dyld_leaf_aliases_source_sha256'] = sha(SRC / 'ui-runtime-inputs/leaf_aliases.py')
+            if record.get('resource_view'):   # the libraries inserted below as /usr/lib/<name>, where dyld's root is not the view
+                record['own_library_links'] = leaf_aliases.link_own(prefix, record['resource_view']['view_root'], env.get('DYLD_ROOT_PATH', ''))
         # lab 2 C157: CLI touches use the contact shape of Apple's synthetic touches (Recap: major radius 0.027, no minor/quality);
         # decoded XCTest contacts keep their own radius (iohid_touch_injector.m). FROSTLINE_TOUCH_FINGER=legacy = the old 5/7 finger.
         if fl_switch('FROSTLINE_TOUCH_FINGER', '') == 'legacy':

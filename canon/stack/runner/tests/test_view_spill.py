@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from _names import GUEST_HELPERS, RUNNER_PY, guest_helper_ns
 
 HERE = Path(__file__).resolve().parent
@@ -20,7 +22,8 @@ def load():
     src = RUNNER.read_text()
     tree = ast.parse(src)
     want = {'SpilledList', 'VIEW_SPILL_KEYS', 'VIEW_SPILL_MIN', 'VIEW_SPILL_FILE', 'VIEW_SPILL_KEPT', 'spill_view_lists', 'restore_view_lists',
-            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal', 'spill_off'} | GUEST_HELPERS
+            'VIEW_SPILL_LATE_KEYS', 'spill_view_lists_late', 'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill',
+            '_spill_removal', 'spill_off'} | GUEST_HELPERS
     nodes = []
     for n in tree.body:
         if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in want:
@@ -45,7 +48,7 @@ class ViewSpillBase(unittest.TestCase):
                      'base_layer_links': [{'relative': 'a%d' % i, 'target': 't%d' % i} for i in range(2500)],
                      'base_layer_hardlinks': [{'relative': 'h%d' % i} for i in range(2100)],
                      'bundle_executable_links': [{'relative': 'b%d' % i} for i in range(10)],
-                     'symlinks': [{'relative': 's%d' % i} for i in range(5000)]}
+                     'some_list': [{'relative': 's%d' % i} for i in range(5000)]}
         self.original = json.loads(json.dumps(self.view))
 
     def after_stub(self, seen):
@@ -89,6 +92,30 @@ class StoredLists(ViewSpillBase):
         self.assertNotIn('removed', out['spilled_lists'])   # the next launch's too
         self.assertEqual(json.loads(self.file.read_text()), self.lists)
 
+    def test_the_second_start_of_an_ios_with_its_own_library_cache_never_holds_its_links(self):
+        # what run.py asks of the stored view (long=): without the links in it they came back into every runner from the second start on, 50 MB a phone,
+        # and the late step had nothing to do, since the other lists wait in the view's file already
+        install = next(n for n in ast.walk(ast.parse(RUNNER.read_text())) if isinstance(n, ast.Call) and ast.unparse(n.func) == 'view_cache.install')
+        asked = next(k.value for k in install.keywords if k.arg == 'long')
+        long = eval(compile(ast.Expression(asked), 'long', 'eval'), dict(self.ns, args=SimpleNamespace(full_record=False)))
+        sys.path.insert(0, str(RUNNER.parents[1] / 'ui-runtime-inputs'))
+        self.addCleanup(sys.path.pop, 0)
+        import view_cache
+        links = [{'relative': 's%d' % i, 'target': '/build/p/t%d' % i} for i in range(3000)]
+        stored = {'build_prefix': '/build/p', 'record': {'view_root': '/build/p/x', 'symlinks': links, 'addition_copies': [{'relative': 'c'}] * 2000},
+                  'identity': 'f' * 64, 'entries': 3000, 'built': 1.5}
+        (self.home / 'record.json').write_text(json.dumps(stored))
+        view_cache._make_short(self.home, stored, long)
+        short = view_cache._short(self.home, long)
+        self.assertNotIn('symlinks', short['record'])
+        view = dict(short['record'], spilled_lists=dict({k: short['lists'][k] for k in ('path', 'sha256', 'bytes', 'keys')}, prefix=['/build/p/', '/launch/p/']))
+        record = {'resource_view': self.ns['spill_view_lists'](view, self.run_dir)}
+        self.ns['spill_view_lists_late'](record, self.run_dir)
+        self.assertEqual((record['resource_view']['symlinks'].count, list(self.run_dir.iterdir())), (3000, []), 'and nothing is written')
+        seen = []
+        self.ns['view_record_after'](record['resource_view'], lambda r: seen.append(r['symlinks'][7]) or r, self.run_dir)
+        self.assertEqual(seen, [{'relative': 's7', 'target': '/launch/p/t7'}])
+
     def test_a_check_that_fails_says_where_the_lists_are(self):
         def after(record):
             raise AssertionError('base layer link changed')
@@ -109,10 +136,56 @@ class ViewSpill(ViewSpillBase):
         self.assertIsInstance(view['base_layer_links'], self.ns['SpilledList'])
         self.assertIsInstance(view['base_layer_hardlinks'], self.ns['SpilledList'])
         self.assertEqual(len(view['bundle_executable_links']), 10, 'a short list stays')
-        self.assertEqual(len(view['symlinks']), 5000, 'only the named lists spill')
+        self.assertEqual(len(view['some_list']), 5000, 'only the named lists spill')
         self.assertEqual(view['spilled_lists']['keys'], {'base_layer_links': 2500, 'base_layer_hardlinks': 2100})
         restored = self.ns['restore_view_lists'](view)
         self.assertEqual(restored, self.original)
+
+    def links(self, n):
+        return [{'relative': 'System/Library/x/%d' % i, 'target': '/Volumes/SystemRoot/t/%d' % i} for i in range(n)]
+
+    def test_the_links_of_an_ios_with_its_own_library_cache_leave_memory_after_the_start(self):
+        # iOS 27.2: 61,677 links and no base_layer_links; they stayed in every runner, 50 MB a phone
+        record = {'resource_view': {'view_root': '/p', 'symlinks': self.links(61677)}}
+        view = record['resource_view'] = self.ns['spill_view_lists'](record['resource_view'], self.dir)
+        self.assertEqual((len(view['symlinks']), list(self.dir.iterdir())), (61677, []), 'nothing is written on the way to the first picture')
+        self.ns['spill_view_lists_late'](record, self.dir)
+        view = record['resource_view']
+        self.assertIsInstance(view['symlinks'], self.ns['SpilledList'])
+        self.assertEqual(self.ns['compact'](view)['symlinks'], {'elided': 'list', 'count': 61677})
+        self.ns['spill_view_lists_late'](record, self.dir)   # the next look finds them gone already
+        seen = []
+        out = self.ns['view_record_after'](view, lambda r: seen.append(r['symlinks']) or dict(r, resource_view_unchanged=True), self.dir)
+        self.assertEqual(seen, [self.links(61677)], 'the check at the end reads the real links')
+        self.assertTrue(out['spilled_lists']['removed'])
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_the_late_step_leaves_everything_else_as_it_is(self):
+        few = {'view_root': '/p', 'symlinks': self.links(1141)}   # iOS 26.5 has a few beside its base layer's links
+        for view, full in ((dict(few), False), ({'symlinks': self.links(3000)}, True), (None, False)):
+            record = {'resource_view': view}
+            before = json.loads(json.dumps(record))
+            self.ns['spill_view_lists_late'](record, self.dir, full)
+            self.assertEqual(record, before)
+        self.ns['spill_view_lists_late']({}, self.dir)
+        self.assertEqual(list(self.dir.iterdir()), [])
+        both = {'resource_view': self.ns['spill_view_lists'](dict(self.view, symlinks=self.links(3000)), self.dir)}
+        self.ns['spill_view_lists_late'](both, self.dir)   # there is one file, and it is taken: the first lists are not lost
+        self.assertEqual(self.ns['restore_view_lists'](both['resource_view']), dict(self.original, symlinks=self.links(3000)))
+
+    def test_a_full_disk_after_the_start_does_not_end_the_phone(self):
+        record = {'resource_view': {'symlinks': self.links(3000)}}
+        self.ns['spill_view_lists_late'](record, self.dir / 'gone')
+        self.assertEqual(record, {'resource_view': {'symlinks': self.links(3000)}})
+
+    def test_the_late_step_comes_when_the_start_is_over_and_before_the_heap_is_given_back(self):
+        text = RUNNER.read_text()
+        step = "if len(snapshots) >= 4 and 'runner_heap_trim_settled' not in record:"
+        first, late, trim = text.index(step), text.index('spill_view_lists_late(record, run, args.full_record)'), text.index("record['runner_heap_trim_settled'] = release_free_heap()")
+        self.assertEqual(text.count(step), 2)
+        self.assertLess(first, late)
+        self.assertLess(late, text.index('_why = runner_park(S, locals())'), 'a runner that parks does not hand them over')
+        self.assertLess(late, trim)
 
     def test_the_file_is_private_and_matches_its_digest(self):
         view = self.ns['spill_view_lists'](self.view, self.dir)
@@ -138,7 +211,7 @@ class ViewSpill(ViewSpillBase):
         view = self.ns['spill_view_lists'](self.view, self.dir)
         out = self.ns['compact'](view)
         self.assertEqual(out['base_layer_links'], {'elided': 'list', 'count': 2500})
-        self.assertEqual(out['symlinks'], {'elided': 'list', 'count': 5000})
+        self.assertEqual(out['some_list'], {'elided': 'list', 'count': 5000})
         self.assertEqual(out['view_root'], '/p/runtime-resources')
 
     def test_off_switch_and_small_views_do_nothing(self):
@@ -203,7 +276,7 @@ class ViewSpill(ViewSpillBase):
         for line in calls:
             self.assertIn("view_record_after(record['resource_view'], resource_view.after, run, args.full_record)", line)
         self.assertIn("spill_view_lists(record['resource_view'], run, args.full_record)", text)
-        self.assertEqual(text.count('spill_view_lists('), 2, 'the definition and the install site; nothing spills again after after()')
+        self.assertEqual(text.count('spill_view_lists('), 3, 'the definition, the install site and the late step; nothing spills again after after()')
         self.assertIn("json.dumps(out, separators=(',', ':'), default=view_json_default)", text)
 
 

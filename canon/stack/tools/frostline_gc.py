@@ -987,7 +987,7 @@ def put_off(state_dir: str | os.PathLike, why: str) -> None:
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
-         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = (),
+         clock: Callable[[], float] = time.monotonic, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = (),
          icon_sets: str | os.PathLike | None = None, join: bool = False) -> dict:
     """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
     then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
@@ -1004,7 +1004,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
     except OSError as e:
         return {'ran': False, 'skipped': 'no lock: %s' % (e.strerror or e)}
     try:
-        t_end = clock() + budget_s
+        t_end, waited = clock() + budget_s, False
         while True:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1012,7 +1012,13 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             except OSError:
                 if not join or clock() >= t_end:
                     return {'ran': False, 'skipped': 'another pass is running'}
+                waited = True
                 time.sleep(0.05)
+        if waited:   # the caller read them before the wait
+            try:
+                pin_names = {*pin_names, *pins(state_dir, env)}
+            except PinsUnreadable as e:
+                return {'ran': False, 'error': str(e)}
         last, more = _stamp(state_dir)
         wait = AUTO_MORE_EVERY_S if more else cfg['every_s']   # a pass that left work behind is followed by one soon
         if not force and 0 <= now - last < wait:

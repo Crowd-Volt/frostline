@@ -232,14 +232,14 @@ class CacheDisable(unittest.TestCase):
         def install(*a: object, **kw: object) -> tuple[dict[str, Any], dict[str, Any]]:
             asked.update(key=a[4], doc=a[5], aside=kw['aside'], long=kw['long'])
             return {}, {}
-        ctx = dict(spill_off=lambda full: full, VIEW_SPILL_KEYS=('links',), VIEW_SPILL_MIN=9, view_cache=NS(key=lambda *_: ('first', {'runtime_tree': 't'}), install=install,
+        ctx = dict(spill_off=lambda full: full, VIEW_SPILL_KEYS=('links',), VIEW_SPILL_LATE_KEYS=('late',), VIEW_SPILL_MIN=9, view_cache=NS(key=lambda *_: ('first', {'runtime_tree': 't'}), install=install,
                                  passing=lambda state, key, doc: ('other', dict(doc, instead_of=key, state=state), [key])),
                    SRC=Path(), sha=lambda p: 'sha', install_args={}, record={}, resource_view=NS(switched_off=lambda: []), prefix='', revoke=None, overlay_doc=None,
                    view_channel=None, runtime={'runtime_root': '', 'manifest_sha256': 'm'}, _VERDICTS=NS(tree_identity=None), subprocess=subprocess, os=os, sys=sys, Path=Path,
                    args=NS(verdict_cache=Path('/state/verdicts'), view_ls_bundles=False, runtime_base_layer_receipt='', full_record=False), hashlib=hashlib, json=json)
         execute([switch, node], ctx)
         self.assertEqual(asked, {'key': 'other', 'doc': {'runtime_tree': 't', 'instead_of': 'first', 'state': Path('/state')}, 'aside': ['first'],
-                                 'long': (('links',), 9)})
+                                 'long': (('links', 'late'), 9)})
         vars(ctx['args']).update(full_record=True)   # its result.json carries every list
         execute([switch, node], ctx)
         self.assertIsNone(asked['long'])

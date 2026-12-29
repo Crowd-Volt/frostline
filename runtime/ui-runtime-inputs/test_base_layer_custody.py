@@ -1333,11 +1333,26 @@ class StaleWalkPacingTests(unittest.TestCase):
         clock.now += 11.0
         self.assertEqual([pacer.take(500) for _ in range(4)], [0.0] * 4)
 
+    def test_a_worker_accounts_for_a_batch_and_sleeps_seldom(self):
+        """A folder holds about ten entries. A sleep for each folder was most of the walk's processor time."""
+        clock = _Clock()
+        naps = []
+        entries = 20 * blc._Pacer.BATCH
+        pacer = blc._Pacer(entries, 100.0, clock=lambda: clock.now, sleep=lambda s: (naps.append(s), clock.sleep(s)))
+        for _ in range(entries // 8):
+            pacer.walked(8)
+        self.assertLessEqual(len(naps), 20)
+        self.assertEqual((pacer.done.value, pacer.held), (entries, 0))
+        self.assertAlmostEqual(clock.now - 1000.0, 95.0, delta=5.5)   # and it still takes the time it was given
+        pacer.walked(5)
+        self.assertEqual(pacer.held, 5)
+
     def test_a_paced_walk_gives_the_same_digest_and_takes_its_time_across_its_workers(self):
         root = self.layer / 'RuntimeRoot'
         plain = blc.walk_digest(root, processes=4)
         t0 = time.monotonic()
-        paced = blc.walk_digest(root, processes=4, pace=(plain[1], 2.5))
+        with mock.patch.object(blc._Pacer, 'BATCH', 1):   # every folder is accounted for at once: this layer holds fewer entries than a batch
+            paced = blc.walk_digest(root, processes=4, pace=(plain[1], 2.5))
         elapsed = time.monotonic() - t0
         self.assertEqual(paced, plain)
         self.assertGreater(elapsed, 1.2)   # paced: the walk took its time (a loaded box only adds to it)
@@ -1350,6 +1365,34 @@ class StaleWalkPacingTests(unittest.TestCase):
         blc.walk_digest(root, processes=4)
         self.assertIsNone(blc._PACER)
         self.assertEqual(bucket.done.value, sum(1 for _ in root.rglob('*')) + 1 - self.top_entries(root))
+
+    def test_a_subtree_that_takes_too_long_is_shared_and_the_digest_is_the_same(self):
+        root = self.layer / 'RuntimeRoot'
+        deep = root / 'System/Library/Big/Assets'
+        for i in range(40):
+            (deep / f'{i:02d}/x/y').mkdir(parents=True)
+            (deep / f'{i:02d}/x/y/leaf').write_bytes(b'%d' % i)
+        digest, count, lines = blc.walk_digest(root, processes=4, collect=True)
+        for alone in (-1.0, 0.0005):   # -1: a worker gives the rest away after one folder
+            with mock.patch.object(blc, 'WALK_ALONE_S', alone):
+                again = blc.walk_digest(root, processes=4, collect=True)
+                self.assertEqual((again[0], again[1], sorted(again[2])), (digest, count, sorted(lines)))
+                self.assertEqual(blc.walk_digest(root, processes=4), (digest, count))
+        (deep / '07/x/y/leaf').write_bytes(b'another')
+        with mock.patch.object(blc, 'WALK_ALONE_S', -1.0):
+            self.assertNotEqual(blc.walk_digest(root, processes=4)[0], digest)
+
+    def test_a_folder_that_goes_away_while_it_is_shared_fails_the_walk(self):
+        root = self.layer / 'RuntimeRoot'
+        (root / 'a/b/c/here/gone').mkdir(parents=True)
+        scandir = os.scandir
+
+        def scan(path):
+            if str(path).endswith('/gone'):
+                raise FileNotFoundError(path)
+            return scandir(path)
+        with mock.patch.object(blc, 'WALK_ALONE_S', -1.0), mock.patch.object(blc.os, 'scandir', scan), self.assertRaises(FileNotFoundError):
+            blc.walk_digest(root, processes=2)
 
     @staticmethod
     def top_entries(root: Path, split_depth: int = 3) -> int:

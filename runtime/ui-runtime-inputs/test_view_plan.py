@@ -5,12 +5,14 @@ The plan of 728,000 names took 14 s, and of 820,000 names twice, in the layer an
 (MEASURED 12-23); it is part of a phone's first start after every update.
 """
 
+import contextlib
 import os
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,96 @@ import resource_view
 
 class Plan(unittest.TestCase):
     def test_every_entry_of_the_base_is_read_as_before(self) -> None:
+        self.reads_as_before()
+
+    def test_many_hands_read_the_same(self) -> None:
+        with mock.patch.object(base_layer_cache, "WALK_ALONE_S", 0):
+            self.reads_as_before()
+
+    def test_a_slow_disk_is_read_by_many_hands_and_a_quick_one_by_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(40):
+                (Path(tmp) / f"{i:02d}/in").mkdir(parents=True)
+                (Path(tmp) / f"{i:02d}/f").write_text("x")
+            alone = base_layer_cache.walk_modes(tmp)
+            self.assertEqual((len(alone[1]), len(alone[2])), (121, 81))
+            real, hands = os.scandir, set()
+            four = threading.Barrier(4)
+
+            def slow(path: str) -> Any:
+                if threading.current_thread() is not threading.main_thread():
+                    hands.add(threading.get_ident())
+                    if len(hands) <= 4 and path.endswith("/in"):
+                        with contextlib.suppress(threading.BrokenBarrierError):
+                            four.wait(5)  # four folders are open at one time
+                            met.append(path)
+                return real(path)
+
+            met: list[str] = []
+            with mock.patch.object(base_layer_cache.os, "scandir", slow):
+                self.assertEqual(base_layer_cache.walk_modes(tmp), alone)
+                self.assertEqual(hands, set())
+                with (
+                    mock.patch.object(base_layer_cache, "WALK_ALONE_S", 0),
+                    mock.patch.object(base_layer_cache, "WALK_HANDS", 4),
+                ):
+                    self.assertEqual(base_layer_cache.walk_modes(tmp), alone)
+        self.assertEqual(len(hands), 4)
+        self.assertGreaterEqual(len(met), 4)
+
+    def test_an_entry_that_goes_away_under_the_walk_ends_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a").mkdir()
+            (Path(tmp) / "a/f").write_text("x")
+
+            class Gone:
+                path = tmp + "/a/f"
+
+                def stat(self, *, follow_symlinks: bool) -> os.stat_result:
+                    raise FileNotFoundError(2, "gone", self.path)
+
+            class Listing(list[Any]):
+                def __enter__(self) -> "Listing":
+                    return self
+
+                def __exit__(self, *_: object) -> None:
+                    pass
+
+            real = os.scandir
+
+            def going(path: str) -> Any:
+                return Listing([Gone()]) if path.endswith("/a") else real(path)
+
+            for alone in (60, 0):
+                with (
+                    mock.patch.object(base_layer_cache, "WALK_ALONE_S", alone),
+                    mock.patch.object(base_layer_cache.os, "scandir", going),
+                    self.assertRaises(FileNotFoundError),
+                ):
+                    base_layer_cache.walk_modes(tmp)
+
+    def test_a_first_start_reads_the_names_once(self) -> None:
+        """the key and the plan are made of one reading: 820,000 names were read twice, each time from the disk where it is cold"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "Root"
+            (base / "a/b").mkdir(parents=True)
+            (base / "a/f").write_text("x")
+            real, read = os.scandir, []
+
+            def counted(path: str) -> Any:
+                read.append(str(path))
+                return real(path)
+
+            layer = {"entries": {"a/new": ("f", None)}, "root": str(base)}
+            with mock.patch.object(base_layer_cache, "_store"):
+                with mock.patch.object(os, "scandir", counted):
+                    plan = base_layer_cache.cached_plan(
+                        resource_view._layer_plan, resource_view.__file__, tmp, "k", {}
+                    )(base, layer)
+            self.assertEqual(sorted(read), sorted(str(base / x) for x in ("", "a", "a/b")))
+            self.assertEqual(plan["merge"], resource_view._layer_plan(base, layer)["merge"])
+
+    def reads_as_before(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "Root"
             for d in ("a/b/c", "a b/ü", "shut/in", ".hidden"):
@@ -88,7 +180,7 @@ class KeptPlan(unittest.TestCase):
     def state(self, key: str = "layer", off: tuple[str, ...] = ()) -> str:
         """how a start gets its plan now: 'miss' = made anew"""
 
-        def real(base: Path, *_a: object) -> dict[str, Any]:
+        def real(base: Path, *_a: object, **_k: object) -> dict[str, Any]:
             nothing: dict[str, Any] = {"entries": {}, "children": {}}
             return dict(nothing, root=base, merge=set(), expand=set())
 

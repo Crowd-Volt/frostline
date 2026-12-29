@@ -73,6 +73,11 @@ func TestUpRuntimeAdmitsByVersionBuildOrKey(t *testing.T) {
 			t.Fatalf("%s: %v %+v", want, obj, boot.spec)
 		}
 	}
+	// a phone made ready ahead of its app (up --standby) has the runtime it is asked for, as any other launch
+	if _, obj, boot := runtimeUp(t, &reads, `{"target":"Demo","runtime":"99.0","standby":true}`); boot.spec == nil || boot.spec.Runtime == nil ||
+		*boot.spec.Runtime != "ios-99.0-99Z99-arm64" {
+		t.Fatalf("standby: %v %+v", obj, boot.spec)
+	}
 	for _, args := range []string{`{"target":"Demo","runtime":"26.5"}`, `{"target":"Demo","runtime":"ios-26.5-23F77-arm64"}`, `{"target":"Demo"}`} {
 		_, obj, boot := runtimeUp(t, &reads, args)
 		if boot.spec == nil || boot.spec.Runtime != nil {
@@ -104,8 +109,6 @@ func TestUpRuntimeRefusesWithNext(t *testing.T) {
 			"The fold device type needs iOS 99.0 or later; --runtime 26.5 is iOS 26.5.", "frostline device types", "a --runtime of iOS 99.0 or later"},
 		{"token", `{"target":"Demo","variant":"lean+runtime.ios-99.0-99Z99-arm64"}`, service.ClassUsage, "--variant takes no runtime. token",
 			"frostline setup --list", "with --runtime"},
-		{"standby", `{"target":"Demo","runtime":"iOS 26.5","standby":true}`, service.ClassUsage, "drop --runtime from up --standby",
-			"", "leave out --standby"},
 		{"types unreadable", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "The device types could not be read",
 			"frostline doctor", ""},
 		{"no reader", `{"target":"Demo","runtime":"99.0"}`, service.ClassUnsupported, "reads no iOS runtimes", "", ""},
