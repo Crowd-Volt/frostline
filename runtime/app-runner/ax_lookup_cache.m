@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include "../linux-ui-observer/fl_image_name.h"
+#include "../arm-iohid-transport/person_keys.h"
 
 static BOOL (*fl_ax_orig_connect)(id, SEL, NSError **);
 static os_unfair_lock fl_ax_lock = OS_UNFAIR_LOCK_INIT;
@@ -148,6 +149,73 @@ static void fl_kbd_load_model_on_request(void) {
     fprintf(stderr, "frostline-kbd-model load=on-request\n");
 }
 
+// A letter that a person types as a hardware key while the software keyboard is on the glass gets its touch, and a program's
+// letters stay as they were sent.
+//
+// Apple's typing engine in kbd weighs touches, not letters. For a hardware keyboard kbd makes the touch itself, in the middle
+// of the key (-[TIKeyboardInputManagerWrapper handleKeyboardInput:...] asks isHardwareKeyboardAutocorrectionEnabled, then calls
+// addSynthesizedTouchToInput:keyboardState:); from the software keyboard the finger's touch comes along. A Frostline phone
+// shows the software keyboard and takes hardware keys, and UIKit, which sees no keyboard attached, sends kbd "no hardware
+// keyboard" with a key that has no touch: neither case, so the engine read letters it had no touch for. After a curly
+// apostrophe it then took the last two words for a slip of the first ("know what" -> "know"), and each later word was lost the
+// same way (MEASURED 26.5: 22 of 25 sentences with "don't" or "can't" lost words; Apple's simulator loses none). With the
+// touch, as Apple makes it, every sentence is whole, and words are corrected as on a phone in the hand.
+//
+// A program's keys (person_keys.h) stay without a touch, and a correction that comes of them is blocked the way Apple blocks one
+// that the person has undone (shouldBlockAutocorrection:): the text stands as it was sent, as after a UI test's typeText on
+// Apple's simulator, and no word is lost here either. The suggestions stay. The finger's next key ends it: it has a touch. The
+// Chinese and Japanese input managers are left out: what they put for the letters is what was typed them for, no correction.
+// Only a key gets a touch: one character or a backspace, corrections on, no touch yet and no accepted candidate. The mode
+// itself stays: hardware mode would take the software keyboard and its suggestions away.
+// isHardwareKeyboardAutocorrectionEnabled has two other callers, both ask it in hardware mode only (READ, TextInputCore 26.5).
+// Host test: canon/stack/runner/tests/test_kbd_touch.py compiles from here to the end mark as C.
+static id fl_kbd_get(id o, const char *name) { return ((id (*)(id, SEL))objc_msgSend)(o, sel_registerName(name)); }
+static BOOL fl_kbd_is(id o, const char *name) { return ((BOOL (*)(id, SEL))objc_msgSend)(o, sel_registerName(name)); }
+static BOOL (*fl_kbd_asks_orig)(id, SEL);
+static void (*fl_kbd_touch_orig)(id, SEL, id, id);
+static BOOL (*fl_kbd_block_orig)(id, SEL, id);
+static BOOL fl_kbd_program;   // the last key was a program's
+static BOOL fl_kbd_asks(id self, SEL _cmd) {   // -isHardwareKeyboardAutocorrectionEnabled, at each key: may it be given a touch?
+    fl_kbd_program = NO;
+    if (fl_kbd_asks_orig(self, _cmd)) return YES;
+    return fl_kbd_is(fl_kbd_get(self, "keyboardState"), "autocorrectionEnabled");
+}
+static void fl_kbd_touch(id self, SEL _cmd, id input, id state) {   // -addSynthesizedTouchToInput:keyboardState:, for a key without one
+    if (!fl_kbd_is(state, "hardwareKeyboardMode")) {   // the answer above is ours: a key, and nothing else that comes without a touch
+        id text = fl_kbd_get(input, "string");
+        BOOL letter = text && ((unsigned long (*)(id, SEL))objc_msgSend)(text, sel_registerName("length")) == 1;
+        if (fl_kbd_get(input, "acceptedCandidate") || !(letter || fl_kbd_is(input, "isBackspace"))) return;
+        if (!fl_person_keys()) { fl_kbd_program = YES; return; }
+    }
+    fl_kbd_touch_orig(self, _cmd, input, state);
+}
+static BOOL fl_kbd_converts(id self) {
+    Class converting = objc_getClass("TIKeyboardInputManagerMecabra");
+    for (Class c = object_getClass(self); converting && c; c = class_getSuperclass(c)) if (c == converting) return YES;
+    return NO;
+}
+static BOOL fl_kbd_block(id self, SEL _cmd, id correction) {   // -shouldBlockAutocorrection:
+    return (fl_kbd_program && !fl_kbd_converts(self)) || fl_kbd_block_orig(self, _cmd, correction);
+}
+static void fl_kbd_touch_for_keys(void) {
+    Class c = objc_getClass("TIKeyboardInputManager"), in = objc_getClass("TIKeyboardInput");
+    Class st = objc_getClass("TIKeyboardState");
+    Method asks = c ? class_getInstanceMethod(c, sel_registerName("isHardwareKeyboardAutocorrectionEnabled")) : NULL;
+    Method touch = c ? class_getInstanceMethod(c, sel_registerName("addSynthesizedTouchToInput:keyboardState:")) : NULL;
+    Method block = c ? class_getInstanceMethod(c, sel_registerName("shouldBlockAutocorrection:")) : NULL;
+    BOOL known = asks && touch && block && class_getInstanceMethod(c, sel_registerName("keyboardState")) && in && st
+        && class_getInstanceMethod(in, sel_registerName("string")) && class_getInstanceMethod(in, sel_registerName("isBackspace"))
+        && class_getInstanceMethod(in, sel_registerName("acceptedCandidate"))
+        && class_getInstanceMethod(st, sel_registerName("autocorrectionEnabled"))
+        && class_getInstanceMethod(st, sel_registerName("hardwareKeyboardMode"));
+    if (!known) { fprintf(stderr, "frostline-kbd-touch off (this TextInputCore is another one)\n"); return; }
+    fl_kbd_touch_orig = (void (*)(id, SEL, id, id))method_setImplementation(touch, (IMP)fl_kbd_touch);
+    fl_kbd_block_orig = (BOOL (*)(id, SEL, id))method_setImplementation(block, (IMP)fl_kbd_block);
+    fl_kbd_asks_orig = (BOOL (*)(id, SEL))method_setImplementation(asks, (IMP)fl_kbd_asks);
+    fprintf(stderr, "frostline-kbd-touch on\n");
+}
+// end of the touch for keys
+
 // lab 2 t70 C182: the keyboard daemon's first input manager. kbd builds it for the first keyboard state of the first text field
 // (-[TIKeyboardInputManager initWithConfig:keyboardState:]); about 60% of that init is +[TIAppAutofillManager sharedInstance], a
 // process-wide dispatch-once whose SFAppAutoFillOneTimeCodeProvider soft-links IMCore (dlopen) and connects SafariCore's agents
@@ -159,7 +227,7 @@ static void fl_kbd_load_model_on_request(void) {
 static void fl_kbd_warm_init(void) {
     const char *prog = getprogname();
     if (!prog || strcmp(prog, "kbd")) return;
-    dispatch_async(dispatch_get_main_queue(), ^{ fl_kbd_load_model_on_request(); });
+    dispatch_async(dispatch_get_main_queue(), ^{ fl_kbd_load_model_on_request(); fl_kbd_touch_for_keys(); });
     const char *on = getenv("LINUX_DISPLAY_KBD_WARM");
     if (on && !strcmp(on, "0")) { fprintf(stderr, "frostline-kbd-warm off\n"); return; }
     dispatch_async(dispatch_get_main_queue(), ^{

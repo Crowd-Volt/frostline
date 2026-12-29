@@ -83,6 +83,7 @@ type liveLine struct {
 	Name    string         `json:"name,omitempty"`
 	Owner   string         `json:"owner,omitempty"` // the panel's hold id: live sends the line only while it holds the device
 	Fingers [][][3]float64 `json:"fingers,omitempty"`
+	Person  bool           `json:"person,omitempty"` // the keys of a panel are a person's: iOS corrects them as in the hand
 }
 
 func (l *liveLine) encode() []byte {
@@ -205,7 +206,7 @@ func (k *keyboard) onKey(raw []byte) []*liveLine {
 		}
 		name = string(ch)
 	}
-	return append(k.flush(), &liveLine{Kind: "key", Name: chord + name})
+	return append(k.flush(), &liveLine{Kind: "key", Name: chord + name, Person: true})
 }
 
 // chord is the held ctrl, alt and cmd as a prefix of a key name ("cmd+"); empty when none is held.
@@ -230,7 +231,7 @@ func (k *keyboard) flush() []*liveLine {
 	if k.pending.Len() == 0 {
 		return nil
 	}
-	line := &liveLine{Kind: "type", Text: k.pending.String()}
+	line := &liveLine{Kind: "type", Text: k.pending.String(), Person: true}
 	k.pending.Reset()
 	return []*liveLine{line}
 }

@@ -18,6 +18,9 @@ func (v *Verbs) Virtual() {
 	v.pause = func(_ context.Context, d time.Duration) { at = at.Add(d) }
 }
 
+// Now is that clock.
+func (v *Verbs) Now() time.Time { return v.now() }
+
 // Advance lets d pass on the clock.
 func (v *Verbs) Advance(d time.Duration) { v.pause(context.Background(), d) }
 

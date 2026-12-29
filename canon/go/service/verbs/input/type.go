@@ -492,13 +492,28 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 		body.end(t.o.footer(out))
 		return Reply{Watched: watched}, &typeFailure{body: body, kind: kind, class: class, message: check}
 	}
-	shown, _ := body.get("text").(string)
-	reply := Reply{Body: body, Watched: watched, Text: "✓ Typed " + strconv.QuoteToASCII(shown)}
+	reply := Reply{Body: body, Watched: watched, Text: typedText(body, t.call.secret)}
 	if err := t.o.strictly(out, map[string]any{}); err != nil {
 		return reply, err
 	}
 	body.end(t.o.footer(out))
 	return reply, nil
+}
+
+// typedText is the reply for a person to read. Where the field does not hold the text as it was sent it says so, and what the
+// field reads.
+func typedText(body *fields, secret bool) string {
+	shown, _ := body.get("text").(string)
+	out := "✓ Typed " + strconv.QuoteToASCII(shown)
+	check, _ := body.get("check").(string)
+	if check == "" || check == "ok" || strings.HasPrefix(check, "ok after ") {
+		return out
+	}
+	out += " (" + strings.TrimPrefix(check, "ok: ")
+	if field, _ := body.get("field").(*string); field != nil && !secret && *field != "" && *field != shown && !typing.IsSecure(*field) {
+		out += "; the field reads " + strconv.Quote(*field)
+	}
+	return out + ")"
 }
 
 // screen reads the whole screen, in the interface points a caller sees.

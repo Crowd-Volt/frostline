@@ -50,7 +50,20 @@ type testField struct { //nolint:govet // read order
 	noCaret bool
 	// insert is the observer's answer to its own insert, in turn.
 	inserts []string
-	hosted  bool
+	// takes is what the field takes of an insert (its delegate, its keyboard's kind), and later what the app does after it.
+	takes func(text []rune) []rune
+	later func(f *testField)
+	// lag is how long after the insert the app does it (at once when 0); the display presents all the while, as a caret makes it.
+	lag time.Duration
+	due time.Time
+	now func() time.Time
+	// noAnswer: that query (0 is the first) gets no answer in time, as from a busy app.
+	noAnswer func(query int) bool
+	// other, when set, is what a query reads: the focus has gone on to another field since the tree.
+	other  string
+	hosted bool
+	// page: the field is a web page's, and the observer's answer to an insert gives no text.
+	page    bool
 	devices int
 	stdin   string
 	// doubleStart: a plan of several characters that lands on an empty field has its first doubleStart typed twice, as UIKit
@@ -273,6 +286,14 @@ func (f *testField) shown() string {
 	return string(f.text)
 }
 
+// said is the field's text as the observer's text verbs give it.
+func (f *testField) said() string {
+	if f.secure {
+		return fmt.Sprintf("<secure: %d chars>", typing.UTF16Len(string(f.text)))
+	}
+	return string(f.text)
+}
+
 func (f *testField) node(hash string) observe.Node {
 	yes := true
 	members := map[string]any{"i": 3, "cls": f.class, "field": true, "vis": true, "f": []float64{20, 100, 300, 40},
@@ -287,6 +308,11 @@ func (f *testField) node(hash string) observe.Node {
 	value := f.shown()
 	if len(f.text) == 0 {
 		value = "Placeholder"
+	}
+	if most := 240; f.secure {
+		value = string([]rune(value)[:min(32, len([]rune(value)))]) // as the observer cuts a value in its tree
+	} else if len([]rune(value)) > most {
+		value = string([]rune(value)[:most])
 	}
 	members["value"] = value
 	if f.secure && hash != "" {
@@ -309,8 +335,21 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 	reply := map[string]any{"status": "ok"}
 	switch verb {
 	case "query":
+		n := 0
+		for _, was := range f.asked {
+			if was == "query" {
+				n++
+			}
+		}
+		if f.noAnswer != nil && f.noAnswer(n-1) {
+			return nil, &ports.ReadError{Cause: fmt.Errorf("no answer"), Kind: ports.ReadTimedOut}
+		}
 		if f.touched {
 			f.queries++
+		}
+		if !f.due.IsZero() && f.now().After(f.due) {
+			f.due = time.Time{}
+			f.later(f)
 		}
 		none := f.unfocused || f.unfocusedUntilTap || f.holder != nil && f.holder(f) == 0
 		reply["still_first_responder"] = 0 // the observer writes this one as 1 or 0
@@ -322,10 +361,9 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 			break
 		}
 		reply["responder"] = f.class
-		if f.secure {
-			reply["after"] = fmt.Sprintf("<secure: %d chars>", len(f.text))
-		} else {
-			reply["after"] = string(f.text)
+		reply["after"] = f.said()
+		if f.other != "" {
+			reply["after"] = f.other
 		}
 	case "caret":
 		if argument == "end" {
@@ -339,8 +377,23 @@ func (f *testField) Ask(_ context.Context, verb, argument string, _ time.Duratio
 			status, f.inserts = f.inserts[0], f.inserts[1:]
 		}
 		reply["status"], reply["responder"] = status, f.class
+		reply["before"] = f.said()
 		if status == "ok" {
-			f.put([]rune(argument))
+			put := []rune(argument)
+			if f.takes != nil {
+				put = f.takes(put)
+			}
+			f.put(put)
+		}
+		reply["after"] = f.said()
+		if f.page {
+			delete(reply, "before")
+			delete(reply, "after")
+		}
+		if f.later != nil && f.lag == 0 {
+			f.later(f)
+		} else if f.later != nil {
+			f.due = f.now().Add(f.lag)
 		}
 	}
 	return json.Marshal(reply)
@@ -451,7 +504,10 @@ func (s *fieldScreen) Hits(_ context.Context, ids []observe.NodeID) (map[observe
 	}
 	return out, nil
 }
-func (s *fieldScreen) Activity(context.Context) (uint64, bool) { return 0, false }
+func (s *fieldScreen) Activity(context.Context) (uint64, bool) { return 0, s.field.lag > 0 }
+func (s *fieldScreen) AwaitPresent(context.Context, uint64, time.Duration) error {
+	return nil
+}
 func (s *fieldScreen) Search(ctx context.Context, _ uint32) (ports.Screen, error) {
 	return s.Read(ctx, false)
 }

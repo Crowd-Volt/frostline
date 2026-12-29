@@ -14,6 +14,15 @@ INJECTOR = HERE.parent / 'iohid_touch_injector.m'
 DOWN, MOVE, UP, KEY_DOWN, KEY_UP, FRAME, FINGER = 1, 2, 3, 5, 6, 7, 8
 EAGAIN, ESTALE = 11, 116   # Linux's
 NEVER, FOR_EVER = -1, 1 << 40
+PERSON = 0x10000   # person_keys.h: above the page of a key that a person pressed
+NOTIFY = '''#include <stdint.h>
+#define NOTIFY_STATUS_OK 0
+#define weak_import weak   /* Apple's word for it */
+static uint64_t whose_keys;
+static inline uint32_t notify_register_check(const char *name, int *token) { (void)name; *token = 3; return 0; }
+static inline uint32_t notify_set_state(int token, uint64_t state) { (void)token; whose_keys = state; return 0; }
+static inline uint32_t notify_get_state(int token, uint64_t *state) { (void)token; *state = whose_keys; return 0; }
+'''
 SHIM = '''#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +36,7 @@ SHIM = '''#define _GNU_SOURCE
 #include <unistd.h>
 #include "screen_geometry.h"
 #include "iohid_ring.h"
+#include "person_keys.h"
 typedef int BOOL;
 enum { NO, YES };
 typedef struct { unsigned val[8]; } audit_token_t;
@@ -114,9 +124,9 @@ static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger 
     return e;
 }
 static CVTouchEventRef make_key(uint32_t context, uint32_t page, uint32_t usage, BOOL down, uint64_t ticks, uint64_t sender, char *stage, size_t capacity) {
-    (void)context; (void)page; (void)sender; (void)stage; (void)capacity;
+    (void)context; (void)sender; (void)stage; (void)capacity;
     CVTouchEventRef e = calloc(1, sizeof(*e));
-    e->phase = down ? 20 : 21; e->n = 1; e->x[0] = usage; e->ticks = ticks; return e;
+    e->phase = down ? 20 : 21; e->n = 1; e->x[0] = usage; e->slot[0] = page; e->ticks = ticks; return e;
 }
 '''
 CALL = '''
@@ -165,6 +175,7 @@ int sent(void) { return publishes; }
 int phase(int k) { return got[k].e.phase; }
 int fingers(int k) { return (int)got[k].e.n; }
 int how(int k, int f) { return (int)got[k].e.how[f]; }
+int page(int k) { return (int)got[k].e.slot[0]; }
 int edge(int k, int f) { return (int)got[k].e.edge[f]; }
 double at_x(int k, int f) { return got[k].e.x[f]; }
 double at_y(int k, int f) { return got[k].e.y[f]; }
@@ -210,9 +221,10 @@ class FullRingTest(unittest.TestCase):
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory(prefix='full-ring-')
         cls.addClassCleanup(tmp.cleanup)
+        (Path(tmp.name) / 'notify.h').write_text(NOTIFY)
         (Path(tmp.name) / 't.c').write_text(program(INJECTOR.read_text()))
         cls.lib = f'{tmp.name}/t.so'
-        subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-shared', '-fPIC', '-I', str(HERE.parent),
+        subprocess.run(['cc', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-shared', '-fPIC', '-I', tmp.name, '-I', str(HERE.parent),
                         '-I', str(HERE.parents[1] / 'arm-display'), '-o', cls.lib, f'{tmp.name}/t.c'], check=True, capture_output=True, text=True)
         c = cls.c = ctypes.CDLL(cls.lib)
         c.stands.argtypes = [ctypes.c_longlong] * 2
@@ -437,6 +449,25 @@ class FullRingTest(unittest.TestCase):
                 self.c.rest(5)
                 ups = [(p, int(f[0][1])) for p, f in self.events()[24:]]
                 self.assertEqual(ups, want)
+
+    def test_a_persons_key_goes_up_as_the_key_that_went_down(self):
+        """the word of who pressed it stands above the page in the plan, and goes to no app"""
+        for who in 0, PERSON:
+            letter = (0, 0, 0, 7 | who, 4)
+            for plan, before in (([(KEY_DOWN, *letter), (KEY_DOWN, 0, 0, 0, 7 | who, 5)], []),   # down, and the next key finds the ring full
+                                 ([(KEY_DOWN, *letter), (KEY_UP, *letter)], []),   # its lift finds it full
+                                 ([(KEY_UP, *letter)], [(KEY_DOWN, *letter)])):   # its lift is a plan of its own
+                with self.subTest(who=who, steps=plan):
+                    self.c.begin()
+                    if before:
+                        self.assertEqual(self.play(before)[0], 0)
+                    self.c.stands(0, FOR_EVER)
+                    self.assertEqual(self.play([(MOVE, 0, 9, 9)] * 23 + plan)[0], EAGAIN)
+                    self.c.reads_again()
+                    self.assertEqual(self.c.owed(), 0)
+                    self.c.rest(5)
+                    keys = [(p, self.c.page(k), int(f[0][1])) for k, (p, f) in enumerate(self.events()) if p >= 20]
+                    self.assertEqual(keys, [(20, 7, 4), (21, 7, 4)])
 
     def test_a_finger_is_lifted_once_when_only_the_key_beside_it_finds_the_ring_full(self):
         self.c.stands(0, FOR_EVER)

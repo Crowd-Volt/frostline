@@ -28,6 +28,7 @@
 #include "../arm-display/screen_geometry.h"
 #include "plan_claim.h"
 #include "iohid_ring.h"
+#include "person_keys.h"
 
 typedef struct __IOHIDEvent *CVTouchEventRef;
 extern CVTouchEventRef IOHIDEventCreateDigitizerEvent(const void *, uint64_t,
@@ -835,6 +836,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             uint32_t usage=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|1);
             BOOL down=IOHIDEventGetIntegerValue(source,(3<<16)|2)!=0;
             if(page!=7){error=ENOTSUP;goto done;}
+            if(down)fl_person_keys_say(0);   /* a UI test's: not corrected, also after a person typed on this phone */
             error=router(0,0,1,0,&route);
             if(error)error=router(FL_SCREEN_PT_W/2.0,FL_SCREEN_PT_H/2.0,0,0,&route);
             if(error)goto done;
@@ -844,6 +846,7 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
         }else if(type==30){
             /* C147: XCTest typeText dispatches text HID events, not page-7 keys.
              * Preserve the decoded payload; only attach the audited foreground route. */
+            fl_person_keys_say(0);
             error=router(0,0,1,0,&route);
             if(error)error=router(FL_SCREEN_PT_W/2.0,FL_SCREEN_PT_H/2.0,0,0,&route);
             if(error)goto done;
@@ -1113,6 +1116,12 @@ static int lift_owed(void) {
 /* What a plan's sender is told of it. SENT: how many events the app has of it; a plan that broke off after the first is never sent again. */
 struct plan_end { uint32_t late_ms, sent; };
 
+/* Before the first key of a plan goes out: a person's or a program's (person_keys.h). A plan without keys says nothing. */
+static void plan_says_whose_keys(const struct cv_plan *plan) {
+    for (uint32_t k = 0; k < plan->header.step_count; ++k)
+        if (plan->steps[k].kind == CV_STEP_KEY_DOWN) { fl_person_keys_say((plan->steps[k].arg & FL_PERSON_KEY) != 0); return; }
+}
+
 static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan, struct plan_end *end) {
     if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION)
         return publish_device_orientation(i, plan_index, plan->steps[0].arg);
@@ -1203,6 +1212,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     input_activity();   /* canon4.12 */
     record(i, "{\"event\":\"frostline-plan-start\",\"plan\":%d,\"steps\":%u,\"context_id\":%u}",
            plan_index, plan->header.step_count, context);
+    plan_says_whose_keys(plan);
     for (uint32_t k = 0; k < plan->header.step_count; ++k) {
         const struct cv_plan_step *s = &plan->steps[k];
         uint64_t sender_id = cv_iohid_transport_registry_id(i->transport);
@@ -1271,10 +1281,10 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             uint64_t keyboard_id = cv_iohid_transport_keyboard_registry_id(i->transport);
             if (keyboard_id) sender_id = keyboard_id;
             char key_stage[96] = {0};
-            event = make_key(context, s->arg, s->reserved, s->kind == CV_STEP_KEY_DOWN, ticks, sender_id,
+            event = make_key(context, fl_key_page(s->arg), s->reserved, s->kind == CV_STEP_KEY_DOWN, ticks, sender_id,
                              key_stage, sizeof(key_stage));
             if (event) record(i, "{\"event\":\"frostline-key\",\"plan\":%d,\"page\":%u,\"usage\":%u,"
-                              "\"down\":%d,\"stage\":\"%s\"}", plan_index, s->arg, s->reserved,
+                              "\"down\":%d,\"stage\":\"%s\"}", plan_index, fl_key_page(s->arg), s->reserved,
                               s->kind == CV_STEP_KEY_DOWN, key_stage);
         } else {
             phase = s->kind == CV_STEP_DOWN ? 0 : s->kind == CV_STEP_MOVE ? 1 : 2;
@@ -1308,8 +1318,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             fingers.multi = 0; fingers.on = !error && phase == 2 ? 0 : fingers.on || phase != 1;
             fingers.at[0] = (struct cv_finger){tx, ty, 0, (uint32_t)phase, edge};
         }
-        if (s->kind == CV_STEP_KEY_DOWN && !error) key_is(&keys, s->arg, s->reserved, 1);
-        if (s->kind == CV_STEP_KEY_UP) key_is(&keys, s->arg, s->reserved, error != 0);
+        if (s->kind == CV_STEP_KEY_DOWN && !error) key_is(&keys, fl_key_page(s->arg), s->reserved, 1);   /* the page alone: an owed key goes up with it */
+        if (s->kind == CV_STEP_KEY_UP) key_is(&keys, fl_key_page(s->arg), s->reserved, error != 0);
         /* lab 4 L4-0096: a touch-down or key-down asks DisplayHost's pacing clock to sample every 2 ms until the response is
          * presented (genuine_ca_output.m cv_gca_input_boost, same process; looked up once, absent = no boost) */
         if (!error && (phase == 0 || s->kind == CV_STEP_KEY_DOWN)) {

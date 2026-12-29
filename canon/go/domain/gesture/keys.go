@@ -103,6 +103,18 @@ func Taps(usages []uint32, holdMS, gapMS int64) []Step {
 	return out
 }
 
+// ByPerson marks the keys of steps as a person's: iOS corrects what a person types as on a phone in the hand, and no word that a
+// program types.
+func ByPerson(steps []Step) []Step {
+	out := slices.Clone(steps)
+	for i := range out {
+		if out[i].Kind == KeyDown || out[i].Kind == KeyUp {
+			out[i].Arg |= personKey
+		}
+	}
+	return out
+}
+
 // Presses sends one edge for each key: down in the chord's order, or up in reverse.
 func Presses(usages []uint32, down bool) []Step {
 	kind, order := KeyDown, slices.Clone(usages)

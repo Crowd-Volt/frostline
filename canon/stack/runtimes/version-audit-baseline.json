@@ -251,8 +251,8 @@
   },
   "runtime/app-runner/ax_lookup_cache.m": {
    "version": {
-    "count": 1,
-    "digest": "6222e8174d41f9b9e7ee522c925e78225521cf7d9afd467a4d867275ba094d07"
+    "count": 3,
+    "digest": "193dcfb330ae8e97f0c1ea4b1088be1dd89894584d4532bd19f1cd069d30f657"
    }
   },
   "runtime/app-runner/ax_systemwide.m": {
@@ -957,6 +957,16 @@
    "offset": {
     "count": 3,
     "digest": "207ff3f30b545e3d27cf2a1e76f3ae312da092450c621c459af507c107b49ef6"
+   }
+  },
+  "runtime/arm-iohid-transport/person_keys.h": {
+   "offset": {
+    "count": 1,
+    "digest": "1153f2107a6b192fd337c6575391680e46a219aaa3d5936f05cc165cae84f26d"
+   },
+   "version": {
+    "count": 1,
+    "digest": "3d56e17660789923766e45dacf4584236d098736279a08bc34b2c198a72986f2"
    }
   },
   "runtime/arm-iohid-transport/plan_claim.h": {

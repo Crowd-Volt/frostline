@@ -1136,6 +1136,15 @@ class LiveTests(unittest.TestCase):
         self.assertEqual(send(kind='type', text='stra\u00dfe'), 400)       # a letter with no US key: no way in
         self.assertFalse(any('type' in c for c in self.cli()))
 
+    def test_only_what_says_so_is_a_persons(self):
+        (self.tmp / 'live-types').write_text('')
+        _, send = self._live()
+        for body in ({'kind': 'type', 'text': 'teh'}, {'kind': 'key', 'name': 'return'}):
+            for said in ({}, {'person': True}, {'person': 'yes'}):
+                self.assertEqual(send(**body, **said), 202)
+        self.wait_for(lambda: len(self._touches()) == 6, 'the six inputs')
+        self.assertEqual([t.get('person') for t in self._touches()], [None, True, None] * 2)
+
     def test_a_tap_never_overtakes_the_text_before_it(self):
         os.environ['FAKE_TYPE_S'] = '0.6'
         self.addCleanup(os.environ.pop, 'FAKE_TYPE_S', None)
