@@ -542,6 +542,16 @@ static NSArray *gh_material_keys(void) {
                   @"inputBlurDistance0", @"inputBlurDistance1", @"inputBlurDistance2", @"inputBlurDistance3", @"inputBlurDistance4",
                   @"inputShadowOpacity", @"inputSDRShadowOpacity", @"inputShadowRadius", @"inputShadowAmount", @"inputShadowHeight",
                   @"inputSDRHoldingToneWhite", @"inputClamp", @"inputTintColor", @"inputColor", @"inputAmount"];
+    /* iOS 27's glass has more: without the fill the page stands sharp under a bar, without the limit a glass over white is too bright,
+     * without the ring's shadow it has no edge on a white page */
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        if ([[NSProcessInfo processInfo] operatingSystemVersion].majorVersion >= 27)
+            k = [k arrayByAddingObjectsFromArray:@[@"inputBlurFillBlurRadius", @"inputBlurFillLightenOpacity", @"inputBlurFillDarkenOpacity",
+                                                   @"inputBlurFillNormalOpacity", @"inputFaceColorMatrixMaxLumaSDR",
+                                                   @"inputRingShadowOpacity", @"inputRingShadowBlurRadius", @"inputRingShadowStrokeWidth",
+                                                   @"inputRingShadowOffset", @"inputRingShadowMask"]];
+    });
     return k;
 }
 /* lab 2 glass phase M: SwiftUI glass groups (MEASURED, probe v2 .glassEffect(.regular.tint(c)), .glassProminent): the group layer

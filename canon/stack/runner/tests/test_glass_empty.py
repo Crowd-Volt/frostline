@@ -23,6 +23,7 @@ TOLD = ('BlurRadius=0 FaceColorMatrixBlack=0 FaceColorMatrixWhite=1 FaceColorMat
         'BlurOpacity2=0 BlurOpacity3=0 BlurOpacity4=0 BlurDistance0=0 BlurDistance1=0 BlurDistance2=0 BlurDistance3=0 BlurDistance4=0 ShadowOpacity=0 '
         'SDRShadowOpacity=0 ShadowRadius=0 ShadowAmount=0 ShadowHeight=0 SDRHoldingToneWhite=1 Clamp=1 src=uikit').split()
 HINT = {'have': 1, 'tinted': 0, 'tintm': 0, 'ktint': 0, 'highlight': 1, 'key': 0, 'fill': 0}
+QC = tuple('QC_' + n for n in 'START GB_RENDER GB_VTABLE VB_RENDER VB_VTABLE GAUSS_RENDER KVA_GET_FLOAT'.split())
 LEAST = 0.0005   # the hint writes four digits, and half of one of the 255 levels is 0.002
 PIECES = r'''
 static fg_hint fg_hints[24];
@@ -37,9 +38,9 @@ static void render(const char *kva, int best) {
 }
 '''
 MAIN = r'''
-/* main HINT-NUMBERS -- FILTER-WORDS -- P-LINE: what the rule says of the glass, then whether the render left it alone. Group 0 is the same glass with the other word about "off" */
+/* main BUILD HINT-NUMBERS -- FILTER-WORDS -- P-LINE: what the rule says of the glass, then whether the render left it alone. Group 0 is the same glass with the other word about "off" */
 int main(int argc, char **argv) {
-    fg_hint g; memset(&g, 0, sizeof(g)); int i = 1, n = 0; static char kva[0x18 + 8 * 80], item[80][0x20], value[80][0x18 + 8 * 8];
+    fg_hint g; memset(&g, 0, sizeof(g)); int i = 2, n = 0; fg_q = &fg_builds[atoi(argv[1])]; static char kva[0x18 + 8 * 80], item[80][0x20], value[80][0x18 + 8 * 8];
     g.n = 1; g.mat.have = atoi(argv[i++]); g.tinted = atoi(argv[i++]); g.tintm = atoi(argv[i++]); g.ktint = atoi(argv[i++]); g.highlight = atoi(argv[i++]);
     g.lights[0].color[3] = strtof(argv[i++], NULL); g.lights[1].color[3] = strtof(argv[i++], NULL);
     for (i++; strcmp(argv[i], "--"); i++, n++) {
@@ -69,7 +70,8 @@ class EmptyGlassTest(unittest.TestCase):
         call = cls.cut('if (flat) {   /* glass-4', 'if (best < 0) {\n        /* lab 2 glass phase L')
         program = Path(cls.dir.name) / 'empty.c'
         heads = ''.join(f'#include {h}\n' for h in ('"glass_cpu.h"', '<math.h>', '<stdio.h>', '<stdlib.h>', '<string.h>'))
-        program.write_text(heads + read + '\n' + rule + PIECES % (words, call) + MAIN)
+        build = cls.cut('struct fg_build {', 'static const struct fg_build *fg_build_of(') + cls.cut('static const struct fg_build *fg_q', '#define SF(o)')   # what the numbers of a build are, and which one runs
+        program.write_text('#define %s 0\n' * len(QC) % QC + heads + read + '\n' + build + rule + PIECES % (words, call) + MAIN)
         cls.exe = program.with_suffix('')
         build = subprocess.run(['cc', '-std=gnu11', '-O1', '-Wall', '-Werror', '-I', str(GLASS), str(program), '-o', str(cls.exe), '-lm'], capture_output=True, text=True)
         if build.returncode:
@@ -85,9 +87,9 @@ class EmptyGlassTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.dir.cleanup()
 
-    def empty(self, inputs=None, told=None, **hint):
-        words = [*map(str, {**HINT, **hint}.values()), '--', *(FILTER if inputs is None else inputs), '--', 'P ' + ' '.join(TOLD if told is None else told)]
-        run = subprocess.run([str(self.exe), *words], capture_output=True, text=True, timeout=30)
+    def empty(self, inputs=None, told=None, build=0, **hint):
+        words = [build, *map(str, {**HINT, **hint}.values()), '--', *(FILTER if inputs is None else inputs), '--', 'P ' + ' '.join(TOLD if told is None else told)]
+        run = subprocess.run([str(self.exe), *map(str, words)], capture_output=True, text=True, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
         rule, left = run.stdout.split()
         self.assertEqual(rule, left, 'the render does what the rule says of this glass')
@@ -110,6 +112,11 @@ class EmptyGlassTest(unittest.TestCase):
     def test_the_glass_of_a_zoom_is_empty(self):
         self.assertTrue(self.empty())
         self.assertTrue(self.empty(list(reversed(FILTER))), 'the order of the inputs says nothing')
+
+    def test_the_numbers_are_ios_26_5s_and_say_nothing_of_another_build(self):
+        """In iOS 27.2 the same numbers are other inputs."""
+        self.assertTrue(self.empty(build=0))
+        self.assertFalse(self.empty(build=1))
 
     def test_the_same_glass_in_dark_appearance_is_empty(self):
         """In dark it differs in one input, and in no other way: how the edge glow blends, of which there is none."""

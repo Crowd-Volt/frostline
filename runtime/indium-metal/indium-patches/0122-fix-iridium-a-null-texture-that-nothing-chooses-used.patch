@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Fri, 25 Dec 2026 10:55:05 +0000
+Subject: [PATCH] fix(iridium): a null texture that nothing chooses, used as it
+ is or not at all
+
+RenderBox of iOS 27 calls a pipeline's linked custom_blend with one null texture
+for each of its texture parameters. Once that function is inlined, the calls on
+its parameters are calls on the null texture itself, and where it does not look
+at them the null texture has no user left. Either way the value reached the
+translation, which has no type for it, and the whole fragment was refused.
+
+air.is_null_texture of it is true, any other texture call that returns something
+gives zero, as for a null texture that was chosen (0065), and a null texture
+without users goes. A write to one and any other user are refused as before.
+
+Test: test/linked-functions.
+---
+ src/iridium/air.cpp                           | 52 +++++++++++++++++++
+ test/linked-functions/README.md               |  2 +
+ test/linked-functions/linked-functions.cpp    |  7 +++
+ .../shadersrc/linked-functions-effects.ll     | 27 ++++++++++
+ 4 files changed, 88 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 074e238..51e99da 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -395,6 +395,57 @@ static unsigned lowerTexturePointerLoads(LLVMValueRef function) {
+ 	return (unsigned)loads.size();
+ }
+ 
++// Indium 0122 (Frostline): a null texture that nothing chooses, used as it is or not at all. RenderBox of iOS 27 calls a pipeline's linked custom_blend with one
++// null texture for each of its three texture parameters; once that function is inlined, the calls on its parameters are calls on the null texture itself, and
++// where it does not look at them (a blend without a picture) the null texture has no user left. Either way the value reached the translation, which has no type
++// for it, and the whole fragment was refused: the icon of Siri in Settings had no light band. air.is_null_texture is true, any other texture call that returns something
++// gives zero (as for a chosen one, see 0065 below), and a null texture without users goes. A write and any other user are left (refused by name as before).
++static unsigned lowerNullTextures(LLVMValueRef function) {
++	if (!function) return 0;
++	auto calleeName = [](LLVMValueRef call) -> std::string_view {
++		if (!DynamicLLVM::LLVMIsACallInst(call)) return {};
++		size_t len = 0;
++		const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(call), &len);
++		return name ? std::string_view(name, len) : std::string_view();
++	};
++	std::vector<LLVMValueRef> nulls;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst))
++			if (calleeName(inst).rfind("air.get_null_texture_", 0) == 0) nulls.push_back(inst);
++	unsigned lowered = 0;
++	for (auto null: nulls) {
++		std::set<LLVMValueRef> calls;
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(null); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			auto name = calleeName(user);
++			if (name.rfind("air.", 0) != 0 || name.find("_texture") == name.npos || name.rfind("air.write_texture_", 0) == 0) continue;
++			bool texture = DynamicLLVM::LLVMGetOperand(user, 0) == null;
++			for (int k = 1; k < DynamicLLVM::LLVMGetNumOperands(user) - 1; ++k) if (DynamicLLVM::LLVMGetOperand(user, k) == null) texture = false;
++			if (texture && DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(user)) != LLVMVoidTypeKind) calls.insert(user);
++		}
++		for (auto call: calls) {
++			auto type = DynamicLLVM::LLVMTypeOf(call);
++			auto answer = calleeName(call).rfind("air.is_null_texture", 0) == 0 ? DynamicLLVM::LLVMConstInt(type, 1, false) : DynamicLLVM::LLVMConstNull(type);
++			std::vector<LLVMValueRef> members;   // of a struct result: no constant struct is left behind for the translation
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(call); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				if (DynamicLLVM::LLVMIsAInstruction(user) && DynamicLLVM::LLVMGetInstructionOpcode(user) == LLVMExtractValue) members.push_back(user);
++			}
++			for (auto member: members) {
++				DynamicLLVM::LLVMReplaceAllUsesWith(member, DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMTypeOf(member)));
++				DynamicLLVM::LLVMInstructionEraseFromParent(member);
++			}
++			DynamicLLVM::LLVMReplaceAllUsesWith(call, answer);
++			DynamicLLVM::LLVMInstructionEraseFromParent(call);
++			++lowered;
++		}
++		if (DynamicLLVM::LLVMGetFirstUse(null)) continue;
++		DynamicLLVM::LLVMInstructionEraseFromParent(null);
++		++lowered;
++	}
++	return lowered;
++}
++
+ // lab 3 v144 (Iridium 0065): a phi or select between textures and air.get_null_texture_<dim>() (RealityKit's fsRealityPbr:
+ //   %t = phi ptr addrspace(1) [ air.get_null_texture_2d(), %debug ], [ %46 (a texture argument), %material ]
+ // used by nine air.sample_texture_2d calls; VRMKit's materials stop at "pointer phi over a pointer that is not a buffer address").
+@@ -2339,6 +2390,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	lowerPieceWrittenLocals(moduleRef, _function);   // Indium 0097
+ 	lowerLocalMemcpys(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	lowerNullTextureChoices(_function);   // lab 3 v144 (Iridium 0065)
++	lowerNullTextures(_function);   // Indium 0122
+ 	lowerTexturePointerLoads(_function);   // lab 3 v144 (Iridium 0065)
+ 	// lab 3 v79 (indium 0036): a select between two constant or device pointers whose every user is a load becomes a select of
+ 	// the two loads; SPIR-V cannot select between pointers of different storage classes. Both loads run, so only selects whose
+diff --git a/test/linked-functions/README.md b/test/linked-functions/README.md
+index bd9d947..aef3dae 100644
+--- a/test/linked-functions/README.md
++++ b/test/linked-functions/README.md
+@@ -13,6 +13,8 @@ The program checks, through Indium's `Library` API:
+ - a stitched `shade` = `plus(twice(x), t)`, after a node that returns nothing: `2x + t`;
+ - `call_optional`, which calls `tint` only behind a bit of a `uint4` function constant (the form of newer RenderBox fragments,
+   Indium 0102): with the bit clear and nothing linked every thread writes `2x`; with the bit set it is left out;
++- the bit set and `tint` linked (Indium 0122): `call_optional` gives it a null texture, and nothing chooses between that and another one.
++  `seven` does not look at it: `7x`. `asks` does: it is null, and a texel and the width of it are 0: `9x`;
+ - the same with stubs on, as the Metal layer asks: with the bit set the function waits for the pipeline (nullptr, no stub), linked to
+   `hundred` it writes `100x`, and a pipeline that links nothing gets a stub that writes nothing;
+ - `scaled` of the second library, made with a function constant of its own and linked as `shade` (Indium 0107): `x * 5 + t`; with
+diff --git a/test/linked-functions/linked-functions.cpp b/test/linked-functions/linked-functions.cpp
+index 8d83f75..7af02d8 100644
+--- a/test/linked-functions/linked-functions.cpp
++++ b/test/linked-functions/linked-functions.cpp
+@@ -8,6 +8,7 @@
+ //   - linked to a stitched `shade` (MTLFunctionStitchingGraph): plus(twice(x), t) after a node that returns nothing: 2x + t;
+ //   - call_optional, which calls `tint` only when a bit of a uint4 function constant is set: translated with nothing linked when
+ //     the bit is clear (the branch is dead), left out when it is set (Indium 0102);
++//   - call_optional gives `tint` a null texture: linked to `seven`, which does not look at it, x * 7; to `asks`, which does, x * 9 (Indium 0122);
+ //   - the same as the Metal layer asks it, with stubs: first newFunction(name, constants), where nullptr means that the function waits
+ //     for a pipeline, then with the pipeline's links; a pipeline that links nothing gets a stub that draws nothing;
+ //   - linked to `scaled`, made with a function constant of its own (Indium 0107): x * 5 + t;
+@@ -248,6 +249,12 @@ int main(int, char** argv) {
+ 			std::printf("%s optional call switched on, nothing linked: left out\n", kept ? "PASS" : "FAIL");
+ 			failures += !kept;
+ 
++			// the caller gives `tint` a null texture: once linked and inlined, no choice stands between it and the calls on it (Indium 0122)
++			failures += !run(*device, *queue, optional->newFunction("call_optional", state(4), { libraryFunction(*effects, "seven", "tint") }),
++				"linked to a function that does not look at its null texture", [](float x, float) { return x * 7.0f; });
++			failures += !run(*device, *queue, optional->newFunction("call_optional", state(4), { libraryFunction(*effects, "asks", "tint") }),
++				"linked to one that does: the texture is null, a texel and the width of it are 0", [](float x, float) { return x * 9.0f; });
++
+ 			setenv("FROSTLINE_INDIUM_STUB", "1", 1);
+ 			auto hundred = libraryFunction(*effects, "hundred", "dye");
+ 			failures += !run(*device, *queue, optional->newFunction("call_dye", state(3)), "asked with constants, call switched off",
+diff --git a/test/linked-functions/shadersrc/linked-functions-effects.ll b/test/linked-functions/shadersrc/linked-functions-effects.ll
+index bd30fff..d1856fd 100644
+--- a/test/linked-functions/shadersrc/linked-functions-effects.ll
++++ b/test/linked-functions/shadersrc/linked-functions-effects.ll
+@@ -3,12 +3,16 @@
+ ;   float plus(float a, float b) { return a + b; }           void touch() { }
+ ;   float hundred(float x) { return x * 100; }
+ ;   constant float gain [[function_constant(1)]];            float scaled(float a, float b) { return a * gain + b; }   (Indium 0107)
++;   float seven(float x, texture2d<float> t) { return x * 7; }
++;   float asks(float x, texture2d<float> t) { return is_null_texture(t) ? x * 9 + t.read(uint2(0)).y + t.get_width() : -1; }   (Indium 0122)
+ ; air-test visible: mul_add
+ ; air-test visible: twice
+ ; air-test visible: plus
+ ; air-test visible: touch
+ ; air-test visible: hundred
+ ; air-test visible: scaled
++; air-test visible: seven
++; air-test visible: asks
+ target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
+ target triple = "air64-apple-macosx14.0.0"
+ 
+@@ -46,6 +50,29 @@ define float @scaled(float %a, float %b) {
+   ret float %r
+ }
+ 
++define float @seven(float %x, ptr addrspace(1) %t) {
++  %r = fmul float %x, 7.000000e+00
++  ret float %r
++}
++
++define float @asks(float %x, ptr addrspace(1) %t) {
++  %null = call i1 @air.is_null_texture_2d(ptr addrspace(1) %t)
++  %texel = call { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1) %t, ptr addrspace(2) null, <2 x i32> zeroinitializer, <2 x i32> zeroinitializer, i32 0, i32 1)
++  %v = extractvalue { <4 x float>, i8 } %texel, 0
++  %y = extractelement <4 x float> %v, i64 1
++  %w = call i32 @air.get_width_texture_2d(ptr addrspace(1) %t, i32 0)
++  %wide = uitofp i32 %w to float
++  %m = fmul float %x, 9.000000e+00
++  %a = fadd float %m, %y
++  %b = fadd float %a, %wide
++  %r = select i1 %null, float %b, float -1.000000e+00
++  ret float %r
++}
++
++declare i1 @air.is_null_texture_2d(ptr addrspace(1))
++declare { <4 x float>, i8 } @air.read_texture_2d.v4f32(ptr addrspace(1), ptr addrspace(2), <2 x i32>, <2 x i32>, i32, i32)
++declare i32 @air.get_width_texture_2d(ptr addrspace(1), i32)
++
+ !air.function_constants = !{!40}
+ !air.version = !{!20}
+ !air.language_version = !{!21}
+-- 
+2.43.0
+

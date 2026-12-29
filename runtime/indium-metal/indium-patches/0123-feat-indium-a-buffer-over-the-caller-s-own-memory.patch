@@ -1,0 +1,550 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline <noreply@frostline.invalid>
+Date: Tue, 29 Dec 2026 00:55:32 +0000
+Subject: [PATCH] feat(indium): a buffer over the caller's own memory
+
+Device::newBufferNoCopy makes a shared buffer whose storage is memory the caller has: nothing is copied, so what the CPU writes there after
+the buffer was made is what the GPU reads, and what the GPU writes is there. Metal's newBufferWithBytesNoCopy: promises that; the layer above
+could only copy once, and whatever was drawn from bytes written later stayed empty.
+
+The memory is imported with VK_EXT_external_memory_host, which lavapipe has. The caller hears that it is free only when the last user of the
+buffer is gone: a command buffer that runs, or a texture over it. Memory that is not made of whole pages, and a device without the extension
+or without coherent memory for it, give nullptr. The slack behind every other buffer (0060) is missing here, because what follows the
+caller's memory is not ours.
+
+Test: test/caller-memory.
+---
+ include/indium/device.hpp                     |  14 ++
+ private-include/indium/buffer.private.hpp     |   7 +
+ private-include/indium/device.private.hpp     |   2 +
+ private-include/indium/dynamic-vk.hpp         |   1 +
+ src/indium/buffer.cpp                         | 115 ++++++++++--
+ src/indium/device.cpp                         |  13 ++
+ test/caller-memory/README.md                  |  14 ++
+ test/caller-memory/caller-memory.cpp          | 177 ++++++++++++++++++
+ test/caller-memory/shadersrc/caller-memory.ll |  33 ++++
+ 9 files changed, 362 insertions(+), 14 deletions(-)
+ create mode 100644 test/caller-memory/README.md
+ create mode 100644 test/caller-memory/caller-memory.cpp
+ create mode 100644 test/caller-memory/shadersrc/caller-memory.ll
+
+diff --git a/include/indium/device.hpp b/include/indium/device.hpp
+index c513220..8cdb37e 100644
+--- a/include/indium/device.hpp
++++ b/include/indium/device.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include <array>
+ #include <string>
++#include <functional>
+ #include <memory>
+ #include <mutex>
+ #include <cstdint>
+@@ -201,6 +202,19 @@ namespace Indium {
+ 		 * has no known texel size, or if the device takes no image with a row pitch of the caller's choice.
+ 		 */
+ 		virtual std::shared_ptr<Texture> newTextureWithBuffer(const TextureDescriptor& descriptor, const std::shared_ptr<Buffer>& buffer, size_t offset, size_t bytesPerRow) = 0;
++
++		/**
++		 * Creates a shared buffer whose storage is the caller's own memory: nothing is copied, so what the
++		 * CPU writes there later is what the GPU reads, and the other way round. `pointer` and `length` must
++		 * be whole pages, mapped for reading and writing.
++		 *
++		 * `released` is called once, on any thread, when nothing uses the memory any more: after the buffer,
++		 * the textures over it and the command buffers that use them are gone.
++		 *
++		 * Returns `nullptr`, and never calls `released`, if the device cannot take this memory
++		 * (VK_EXT_external_memory_host).
++		 */
++		virtual std::shared_ptr<Buffer> newBufferNoCopy(void* pointer, size_t length, std::function<void()> released) = 0;
+ 		virtual std::shared_ptr<SamplerState> newSamplerState(const SamplerDescriptor& descriptor) = 0;
+ 		virtual std::shared_ptr<DepthStencilState> newDepthStencilState(const DepthStencilDescriptor& descriptor) = 0;
+ 
+diff --git a/private-include/indium/buffer.private.hpp b/private-include/indium/buffer.private.hpp
+index 4a11c9d..ac5a1fd 100644
+--- a/private-include/indium/buffer.private.hpp
++++ b/private-include/indium/buffer.private.hpp
+@@ -6,6 +6,8 @@
+ 
+ #include <vulkan/vulkan.h>
+ 
++#include <functional>
++
+ namespace Indium {
+ 	class PrivateDevice;
+ 
+@@ -19,6 +21,8 @@ namespace Indium {
+ 	public:
+ 		PrivateBuffer(std::shared_ptr<PrivateDevice> device, size_t length, ResourceOptions options);
+ 		PrivateBuffer(std::shared_ptr<PrivateDevice> device, const void* pointer, size_t length, ResourceOptions options);
++		// over the caller's own memory; throws std::runtime_error if the device cannot take it
++		PrivateBuffer(std::shared_ptr<PrivateDevice> device, void* pointer, size_t length, std::function<void()> released);
+ 		~PrivateBuffer();
+ 
+ 		virtual std::shared_ptr<Device> device() override;
+@@ -41,5 +45,8 @@ namespace Indium {
+ 		// after the members other libraries' inline accessors read
+ 		uint64_t _gpuAddress = 0;
+ 		MemoryPool::Allocation _allocation;
++		// the memory is the caller's: it is no part of the pool
++		bool _imported = false;
++		std::function<void()> _released;
+ 	};
+ };
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index 35713fb..4eb4e53 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -98,6 +98,7 @@ namespace Indium {
+ 			MemoryBudget        = 1 << 4,
+ 			ExternalMemoryDMABuf = 1 << 5,
+ 			ImageDRMFormatModifier = 1 << 6,
++			ExternalMemoryHost = 1 << 7,
+ 		};
+ 
+ 		friend inline Feature operator|(Feature lhs, Feature rhs) {
+@@ -130,6 +131,7 @@ namespace Indium {
+ 		virtual std::shared_ptr<ComputePipelineState> newComputePipelineState(std::shared_ptr<Function> computeFunction, PipelineOption options = PipelineOption::None, std::shared_ptr<ComputePipelineReflection> reflection = nullptr) override;
+ 		virtual std::shared_ptr<Buffer> newBuffer(size_t length, ResourceOptions options) override;
+ 		virtual std::shared_ptr<Buffer> newBuffer(const void* pointer, size_t length, ResourceOptions options) override;
++		virtual std::shared_ptr<Buffer> newBufferNoCopy(void* pointer, size_t length, std::function<void()> released) override;
+ 		virtual std::shared_ptr<Library> newLibrary(const void* data, size_t length) override;
+ 		virtual std::shared_ptr<Library> newLibrary(const void* spirv, size_t length, const LibraryReflection& reflection, std::string* errorMessage = nullptr) override;
+ 		virtual std::shared_ptr<Texture> newTexture(const TextureDescriptor& descriptor) override;
+diff --git a/private-include/indium/dynamic-vk.hpp b/private-include/indium/dynamic-vk.hpp
+index bd4b8d3..3d26d84 100644
+--- a/private-include/indium/dynamic-vk.hpp
++++ b/private-include/indium/dynamic-vk.hpp
+@@ -182,6 +182,7 @@ namespace Indium {
+ 			_macro(vkGetImageMemoryRequirements) \
+ 			_macro(vkGetImageSubresourceLayout) \
+ 			_macro(vkGetMemoryFdPropertiesKHR) \
++			_macro(vkGetMemoryHostPointerPropertiesEXT) \
+ 			_macro(vkGetPhysicalDeviceFeatures2) \
+ 			_macro(vkGetPhysicalDeviceFormatProperties) \
+ 			_macro(vkGetPhysicalDeviceImageFormatProperties) \
+diff --git a/src/indium/buffer.cpp b/src/indium/buffer.cpp
+index d1a9a33..064a629 100644
+--- a/src/indium/buffer.cpp
++++ b/src/indium/buffer.cpp
+@@ -9,22 +9,10 @@
+ 
+ Indium::Buffer::~Buffer() {};
+ 
+-Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size_t length, ResourceOptions options):
+-	_privateDevice(device),
+-	_length(length)
+-{
+-	_storageMode = static_cast<StorageMode>((static_cast<size_t>(options) >> 4) & 0xf);
+-
+-	// lab 3 v131 (Indium 0060): slack after every buffer. A GPU tolerates a shader that reads a little past a buffer's
+-	// length (allocations are padded, pages are large); lavapipe runs the shader on the CPU, and a buffer whose memory ends
+-	// at a page boundary faulted on the next byte (MEASURED: an app's venue-pack renderer, SIGSEGV in llvmpipe code at a
+-	// page-aligned address right after the venue loaded). Device addresses (Iridium's Metal pointers) bypass robust buffer
+-	// access, so the slack is allocated. The buffer's length stays the requested one. FROSTLINE_INDIUM_BUFFER_PAD=bytes
+-	// (default 4096; 0 = off).
+-	static const size_t pad = [] { const char* v = getenv("FROSTLINE_INDIUM_BUFFER_PAD"); return v ? (size_t)strtoull(v, nullptr, 10) : (size_t)4096; }();
++static VkBufferCreateInfo bufferInfo(VkDeviceSize size) {
+ 	VkBufferCreateInfo info {};
+ 	info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+-	info.size = length + pad;
++	info.size = size;
+ 	info.usage =
+ 		VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+ 		VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+@@ -41,6 +29,23 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ 	// TODO: maybe make this CONCURRENT instead? we already know all the queue families that can access it;
+ 	//       that info is available in the PrivateDevice instance.
+ 	info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++	return info;
++};
++
++Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size_t length, ResourceOptions options):
++	_privateDevice(device),
++	_length(length)
++{
++	_storageMode = static_cast<StorageMode>((static_cast<size_t>(options) >> 4) & 0xf);
++
++	// lab 3 v131 (Indium 0060): slack after every buffer. A GPU tolerates a shader that reads a little past a buffer's
++	// length (allocations are padded, pages are large); lavapipe runs the shader on the CPU, and a buffer whose memory ends
++	// at a page boundary faulted on the next byte (MEASURED: an app's venue-pack renderer, SIGSEGV in llvmpipe code at a
++	// page-aligned address right after the venue loaded). Device addresses (Iridium's Metal pointers) bypass robust buffer
++	// access, so the slack is allocated. The buffer's length stays the requested one. FROSTLINE_INDIUM_BUFFER_PAD=bytes
++	// (default 4096; 0 = off).
++	static const size_t pad = [] { const char* v = getenv("FROSTLINE_INDIUM_BUFFER_PAD"); return v ? (size_t)strtoull(v, nullptr, 10) : (size_t)4096; }();
++	const auto info = bufferInfo(length + pad);
+ 
+ 	if (DynamicVK::vkCreateBuffer(_privateDevice->device(), &info, nullptr, &_buffer) != VK_SUCCESS) {
+ 		// TODO
+@@ -90,9 +95,88 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, cons
+ 	}
+ };
+ 
++// The slack that every other buffer has (above) is missing here: what follows the caller's memory is not ours.
++Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, void* pointer, size_t length, std::function<void()> released):
++	_privateDevice(device),
++	_length(length),
++	_storageMode(StorageMode::Shared),
++	_imported(true)
++{
++	constexpr auto handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
++	auto vkDevice = _privateDevice->device();
++
++	VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties {};
++	hostProperties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT;
++	VkPhysicalDeviceProperties2 properties {};
++	properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
++	properties.pNext = &hostProperties;
++	DynamicVK::vkGetPhysicalDeviceProperties2(_privateDevice->physicalDevice(), &properties);
++	const auto page = hostProperties.minImportedHostPointerAlignment;
++	if (page == 0 || reinterpret_cast<uintptr_t>(pointer) % page != 0 || length % page != 0) {
++		throw std::runtime_error("The memory is not made of whole pages");
++	}
++
++	VkMemoryHostPointerPropertiesEXT pointerProperties {};
++	pointerProperties.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
++	if (DynamicVK::vkGetMemoryHostPointerPropertiesEXT(vkDevice, handleType, pointer, &pointerProperties) != VK_SUCCESS) {
++		throw std::runtime_error("The device cannot take this memory");
++	}
++
++	VkExternalMemoryBufferCreateInfo external {};
++	external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
++	external.handleTypes = handleType;
++	auto info = bufferInfo(length);
++	info.pNext = &external;
++	if (DynamicVK::vkCreateBuffer(vkDevice, &info, nullptr, &_buffer) != VK_SUCCESS) {
++		throw std::runtime_error("Failed to create a buffer for the caller's memory");
++	}
++
++	VkMemoryRequirements requirements;
++	DynamicVK::vkGetBufferMemoryRequirements(vkDevice, _buffer, &requirements);
++	const size_t index = _privateDevice->findMemoryType(requirements.memoryTypeBits & pointerProperties.memoryTypeBits, _storageMode);
++	// nobody is told when the caller writes, so only memory that needs no flush will do
++	const bool coherent = index != SIZE_MAX
++		&& (_privateDevice->memoryProperties().memoryTypes[index].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
++
++	VkImportMemoryHostPointerInfoEXT import {};
++	import.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
++	import.handleType = handleType;
++	import.pHostPointer = pointer;
++	VkMemoryAllocateFlagsInfo flags {};
++	flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
++	flags.pNext = &import;
++	flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
++	VkMemoryAllocateInfo allocate {};
++	allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
++	allocate.pNext = &flags;
++	allocate.allocationSize = length;
++	allocate.memoryTypeIndex = static_cast<uint32_t>(index);
++
++	if (!coherent || requirements.size > length || DynamicVK::vkAllocateMemory(vkDevice, &allocate, nullptr, &_memory) != VK_SUCCESS) {
++		DynamicVK::vkDestroyBuffer(vkDevice, _buffer, nullptr);
++		throw std::runtime_error("The device cannot take this memory");
++	}
++	if (DynamicVK::vkBindBufferMemory(vkDevice, _buffer, _memory, 0) != VK_SUCCESS) {
++		DynamicVK::vkDestroyBuffer(vkDevice, _buffer, nullptr);
++		DynamicVK::vkFreeMemory(vkDevice, _memory, nullptr);
++		throw std::runtime_error("The device cannot take this memory");
++	}
++	_allocation.memory = _memory;
++	_allocation.size = length;
++	_mapped = pointer;
++	_released = std::move(released);
++};
++
+ Indium::PrivateBuffer::~PrivateBuffer() {
+ 	// the mapping belongs to the memory block and goes away with it
+ 	DynamicVK::vkDestroyBuffer(_privateDevice->device(), _buffer, nullptr);
++	if (_imported) {
++		DynamicVK::vkFreeMemory(_privateDevice->device(), _memory, nullptr);
++		if (_released) {
++			_released();
++		}
++		return;
++	}
+ 	_privateDevice->memoryPool().free(_privateDevice->device(), _allocation);
+ };
+ 
+@@ -121,6 +205,9 @@ void* Indium::PrivateBuffer::contents() {
+ };
+ 
+ void Indium::PrivateBuffer::didModifyRange(Range<size_t> range) {
++	if (_imported) {
++		return;   // coherent, and never mapped through Vulkan
++	}
+ 	// Vulkan only flushes whole multiples of nonCoherentAtomSize (or up to the end of the memory)
+ 	auto vulkanRange = MemoryPool::flushRange(_allocation, range.start, range.length, _privateDevice->properties().limits.nonCoherentAtomSize);
+ 	if (vulkanRange.size == 0) {
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index e11ef6a..5a808af 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -332,6 +332,7 @@ Indium::PrivateDevice::PrivateDevice(VkPhysicalDevice physicalDevice):
+ 		{ VK_EXT_MEMORY_BUDGET_EXTENSION_NAME, Feature::MemoryBudget },
+ 		{ VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME, Feature::ExternalMemoryDMABuf },
+ 		{ VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME, Feature::ImageDRMFormatModifier },
++		{ VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME, Feature::ExternalMemoryHost },
+ 	};
+ 
+ 	for (const auto& prop: extProps) {
+@@ -848,6 +849,18 @@ std::shared_ptr<Indium::Buffer> Indium::PrivateDevice::newBuffer(const void* poi
+ 	return std::make_shared<PrivateBuffer>(shared_from_this(), pointer, length, options);
+ };
+ 
++std::shared_ptr<Indium::Buffer> Indium::PrivateDevice::newBufferNoCopy(void* pointer, size_t length, std::function<void()> released) {
++	ensureLogicalDevice();
++	if (!pointer || !length || !(_features & Feature::ExternalMemoryHost)) {
++		return nullptr;
++	}
++	try {
++		return std::make_shared<PrivateBuffer>(shared_from_this(), pointer, length, std::move(released));
++	} catch (const std::runtime_error&) {
++		return nullptr;
++	}
++};
++
+ size_t Indium::PrivateDevice::findMemoryType(uint32_t memoryTypeBits, StorageMode storageMode) const {
+ 	return chooseMemoryType(memoryProperties(), memoryTypeBits, storageMode);
+ };
+diff --git a/test/caller-memory/README.md b/test/caller-memory/README.md
+new file mode 100644
+index 0000000..63ec897
+--- /dev/null
++++ b/test/caller-memory/README.md
+@@ -0,0 +1,14 @@
++# caller-memory
++
++A buffer over the caller's own memory (`Device::newBufferNoCopy`, Indium 0123; Metal's `newBufferWithBytesNoCopy:`).
++
++- the GPU reads what the CPU wrote there after the buffer was made, also before the second use of the same buffer;
++- what a kernel and a copy write is in the caller's memory, and no other byte of it is changed;
++- `contents()` is the caller's pointer;
++- a texture over the buffer reads the caller's memory;
++- the memory is given back once, and only when the last command buffer that uses it is through and the texture over it is gone;
++- memory that is not made of whole pages is refused, and never given back.
++
++No Metal compiler was used: `shadersrc/caller-memory.ll` is hand-written AIR.
++
++    INDIUM_BUILD=... sh test/run-air-tests.sh caller-memory
+diff --git a/test/caller-memory/caller-memory.cpp b/test/caller-memory/caller-memory.cpp
+new file mode 100644
+index 0000000..c67ab2d
+--- /dev/null
++++ b/test/caller-memory/caller-memory.cpp
+@@ -0,0 +1,177 @@
++// Copyright (C) 2026 Frostline
++//
++// A buffer over the caller's own memory (Indium 0123): the memory is written after the buffer was made, so a buffer that took a copy
++// is seen. Prints SKIP and exits 0 without a Vulkan device.
++
++#include "caller-memory.h"
++
++#include <indium/indium.hpp>
++
++#include <sys/mman.h>
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <functional>
++#include <memory>
++#include <stdexcept>
++#include <string>
++#include <thread>
++
++namespace {
++
++unsigned failures = 0;
++
++void check(const std::string& what, const std::function<bool()>& body) {
++	bool ok = false;
++	try { ok = body(); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); }
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
++	failures += !ok;
++}
++
++constexpr size_t bytes = 65536, count = bytes / 4, used = 1024;
++
++// whole pages of the caller, and how often they were given back
++struct Pages {
++	int32_t* at = static_cast<int32_t*>(mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
++	std::atomic<int> released { 0 };
++	~Pages() { munmap(at, bytes); }
++	void fill(int32_t first) { for (size_t k = 0; k < count; ++k) at[k] = first + int32_t(k); }
++};
++
++bool holds(const int32_t* got, size_t from, size_t to, int32_t first) {
++	unsigned wrong = 0;
++	for (size_t k = from; k < to; ++k) if (got[k] != first + int32_t(k) && ++wrong <= 3) std::printf("  int %zu: %d, expected %d\n", k, got[k], first + int32_t(k));
++	return !wrong;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	if (Indium::copyAllDevices().empty()) {
++		std::printf("SKIP no device\n");
++		Indium::finit();
++		return 0;
++	}
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		std::atomic<bool> polling { true };
++		std::thread poll([&]() { while (polling) device->pollEvents(100000000); });
++		auto queue = device->newCommandQueue();
++		auto library = device->newLibrary(caller_memory_metallib, caller_memory_metallib_len);
++		auto function = library ? library->newFunction("add") : nullptr;
++		auto pipeline = function ? device->newComputePipelineState(function) : nullptr;
++		if (!pipeline) throw std::runtime_error("the kernel does not load");
++
++		auto over = [&](Pages& p) {
++			auto b = device->newBufferNoCopy(p.at, bytes, [&p]() { ++p.released; });
++			if (!b) throw std::runtime_error("the device does not take the caller's memory");
++			return b;
++		};
++		auto plain = [&]() { return device->newBuffer(bytes, Indium::ResourceOptions::StorageModeShared); };
++		auto ints = [](const std::shared_ptr<Indium::Buffer>& b) { return static_cast<int32_t*>(b->contents()); };
++		auto record = [&](const std::shared_ptr<Indium::Buffer>& in, const std::shared_ptr<Indium::Buffer>& out) {
++			auto commandBuffer = queue->commandBuffer();
++			auto encoder = commandBuffer->computeCommandEncoder();
++			encoder->setComputePipelineState(pipeline);
++			encoder->setBuffer(in, 0, 0);
++			encoder->setBuffer(out, 0, 1);
++			encoder->dispatchThreadgroups(Indium::Size { 16, 1, 1 }, Indium::Size { used / 16, 1, 1 });
++			encoder->endEncoding();
++			return commandBuffer;
++		};
++
++		auto add = [&](const std::shared_ptr<Indium::Buffer>& in, const std::shared_ptr<Indium::Buffer>& out) {
++			auto commandBuffer = record(in, out);
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++		};
++
++		check("a kernel reads what the CPU wrote after the buffer was made, each time", [&] {
++			Pages p;
++			auto out = plain();
++			p.fill(1);
++			auto b = over(p);
++			p.fill(70000);
++			add(b, out);
++			const bool first = holds(ints(out), 0, used, 71000);
++			p.fill(90000);
++			add(b, out);
++			return first && holds(ints(out), 0, used, 91000) && ints(b) == p.at;
++		});
++
++		check("a copy reads it too, up to its last byte", [&] {
++			Pages p;
++			auto b = over(p), out = plain();
++			p.fill(5);
++			auto commandBuffer = queue->commandBuffer();
++			auto copy = commandBuffer->blitCommandEncoder();
++			copy->copy(b, 0, out, 0, bytes);
++			copy->endEncoding();
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			return holds(ints(out), 0, count, 5);
++		});
++
++		check("what a kernel writes is in the caller's memory, and nothing else there is changed", [&] {
++			Pages p;
++			p.fill(300);
++			auto in = plain(), b = over(p);
++			for (size_t k = 0; k < count; ++k) ints(in)[k] = int32_t(k);
++			add(in, b);
++			return holds(p.at, 0, used, 1000) && holds(p.at, used, count, 300);
++		});
++
++		check("a texture over the buffer reads the caller's memory", [&] {
++			Pages p;
++			auto b = over(p);
++			Indium::TextureDescriptor d {};
++			d.textureType = Indium::TextureType::e2D;
++			d.pixelFormat = Indium::PixelFormat::R32Uint;
++			d.width = 64;
++			d.height = 8;
++			d.usage = Indium::TextureUsage::ShaderRead;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto texture = device->newTextureWithBuffer(d, b, 0, 256);
++			p.fill(42);
++			int32_t got[64 * 8] {};
++			texture->getBytes(Indium::Region::make2D(0, 0, 64, 8), 0, got, 256);
++			const bool right = holds(got, 0, 64 * 8, 42);
++			b.reset();
++			const bool kept = p.released == 0;
++			texture.reset();
++			return right && kept && p.released == 1;
++		});
++
++		check("the memory is given back once, after the last command buffer that uses it", [&] {
++			Pages p;
++			auto out = plain();
++			p.fill(11);
++			auto b = over(p);
++			auto commandBuffer = record(b, out);
++			b.reset();
++			const bool kept = p.released == 0;
++			commandBuffer->commit();
++			commandBuffer->waitUntilCompleted();
++			commandBuffer.reset();
++			for (int k = 0; k < 200 && !p.released; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(10));
++			return kept && p.released == 1 && holds(ints(out), 0, used, 1011);
++		});
++
++		check("refused, and never given back: no whole pages, nothing at all", [&] {
++			Pages p;
++			auto released = [&p]() { ++p.released; };
++			return !device->newBufferNoCopy(p.at + 1, bytes / 2, released) && !device->newBufferNoCopy(p.at, bytes - 4, released)
++				&& !device->newBufferNoCopy(nullptr, bytes, released) && !device->newBufferNoCopy(p.at, 0, released) && p.released == 0;
++		});
++
++		polling = false;
++		device->wakeupEventLoop();
++		poll.join();
++	}
++	Indium::finit();
++	std::printf("%u failures\n", failures);
++	return failures ? 1 : 0;
++}
+diff --git a/test/caller-memory/shadersrc/caller-memory.ll b/test/caller-memory/shadersrc/caller-memory.ll
+new file mode 100644
+index 0000000..f840015
+--- /dev/null
++++ b/test/caller-memory/shadersrc/caller-memory.ll
+@@ -0,0 +1,33 @@
++; Hand-written AIR (no Metal compiler): a kernel that reads one buffer and writes another (Indium 0123). caller-memory.cpp runs it.
++target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"
++target triple = "air64-apple-ios18.0.0-simulator"
++
++; out[id] = in[id] + 1000
++define void @add(ptr addrspace(1) nocapture readonly %in, ptr addrspace(1) nocapture %out, i32 %id) local_unnamed_addr #0 {
++entry:
++  %at = zext i32 %id to i64
++  %p = getelementptr inbounds i32, ptr addrspace(1) %in, i64 %at
++  %v = load i32, ptr addrspace(1) %p, align 4
++  %n = add i32 %v, 1000
++  %q = getelementptr inbounds i32, ptr addrspace(1) %out, i64 %at
++  store i32 %n, ptr addrspace(1) %q, align 4
++  ret void
++}
++
++attributes #0 = { nounwind }
++
++!llvm.module.flags = !{!0}
++!air.version = !{!1}
++!air.language_version = !{!2}
++!air.kernel = !{!10}
++
++!0 = !{i32 1, !"wchar_size", i32 4}
++!1 = !{i32 2, i32 5, i32 0}
++!2 = !{!"Metal", i32 3, i32 0, i32 0}
++!3 = !{}
++
++!10 = !{ptr @add, !3, !20}
++!20 = !{!21, !22, !23}
++!21 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"in"}
++!22 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read_write", !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"out"}
++!23 = !{i32 2, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"id"}

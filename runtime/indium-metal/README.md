@@ -71,7 +71,9 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
   until IOSurface exists.
 - A presented frame is still copied once in the app (texture rows into the surface; 5-8 ms at 3x). Rendering straight into
   the surface (lavapipe host-pointer import) would remove it.
-- `newBufferWithBytesNoCopy` copies once.
+- `newBufferWithBytesNoCopy` stands on the caller's own memory on iOS 27 (Indium 0123); only memory that is not made of whole pages,
+  which Metal does not allow, is copied once there (logged). On iOS 26.5 it is always copied once (logged): what the app writes there later
+  is not drawn.
 - Heaps: each heap resource is its own Indium allocation; the heap keeps Metal's accounting only, so
   aliasing never shares memory (`makeAliasable` returns the bytes to the heap's accounting) and sparse heaps are automatic ones.
 - Visible functions (`[[visible]]`, function tables, linked functions) are answered as functions of type Visible with no
@@ -79,6 +81,8 @@ rule recognises (`flutter_metal_auto` in `canon/stack/runner/launch.py`; the lau
   `vsRealityPbr`) is not translated yet.
 - Function graphs come as an `MTLStitchedLibraryDescriptor` or, from MetalPerformanceShaders, as a text (`newLibraryWithDAG:functions:error:`,
   `fl_dag.h`). The text's form is what iOS 26.5 sends; anything else in it is refused with its place.
+- Core Image's kernels are not translated (it builds them as stitched compute functions). Core Image therefore draws with its own processor
+  renderer: in an app by `runtime/linux-ui-observer/ci_context.m`, in iOS 27's services that draw with this layer by `fl_core_image.h`.
 - `newLibraryWithSource:` (runtime MSL compilation) needs the flmslc host service (`msl/`): with
   `FROSTLINE_INDIUM_MSL_CACHE` set, MapLibre's maps and Rive's runtime shaders draw; without it the call fails.
   The service is started by hand on the lab; the ship form (run.py starts it with the variant) is not written yet.

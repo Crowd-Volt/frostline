@@ -2803,7 +2803,9 @@ static void cvst_tick(void *image, void *(*byId)(uint32_t), void (*rel)(void *),
     if (!cvst.init) {
         void (*lk)(void *) = dlsym(image, "CARenderContextLock"), (*ulk)(void *) = dlsym(image, "CARenderContextUnlock");
         void *(*root)(void *) = dlsym(image, "CARenderContextGetRootLayer");
-        if (st_tap_init(&cvst.t) || stq_init(&cvst.q, &stq_pins_23F77, byId, rel, lk, ulk, root)) {
+        Dl_info at; const stq_pins *pins = root && dladdr((void *)root, &at) ? stq_pins_for(fl_anchor_image_uuid(at.dli_fbase)) : NULL;
+        if (!pins) { cvst.init = -1; fprintf(stderr, "frostline-scene-tap off: no numbers for this iOS\n"); return; }
+        if (st_tap_init(&cvst.t) || stq_init(&cvst.q, pins, byId, rel, lk, ulk, root)) {
             cvst.init = -1; fprintf(stderr, "frostline-scene-tap off\n"); return; }
         cvst.q.changed = changed; cvst.q.commit = commit; cvst.q.emit = cvst_emit; cvst.q.room = cvst_room; cvst.q.atom = cvst_atom; cvxs_wire(&cvst.q); cvst.init = 1;
         memset(&cvst.glass, 0, sizeof cvst.glass); *(void **)&cvst.said = dlsym(RTLD_DEFAULT, "frostline_glass_said");

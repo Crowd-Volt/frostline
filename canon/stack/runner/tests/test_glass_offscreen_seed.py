@@ -15,6 +15,15 @@ HERE = Path(__file__).resolve().parent
 GLASS = HERE.parents[3] / 'runtime/arm-display/glass'
 BEGIN = 'typedef struct { uint8_t *px; long st; int x0, y0, w, h; } fg_dst;'
 END = '/* backdrop scale k < 1 (fallback when'
+# the row of the QuartzCore build that the functions read their offsets from: 23F77 first, then the build of iOS 27.2
+TABLE, TABLE_END = 'struct fg_build {', '#define DST(o)'
+BUILDS = 2
+# where each build keeps them, written out: the driver puts its surfaces there, so a wrong shift in the table is noticed. Context: the
+# picture, its bytes a row, x, y, width, height, the pushed surface. Surface: the same six, then the capture's width and height.
+PLACES = {
+    '23F77': ((0x9e0, 0x9f0, 0xa08, 0xa0c, 0xa10, 0xa14, 0x2b0), (0xa0, 0x98, 0x30, 0x34, 0x38, 0x3c, 0x28, 0x2c)),
+    '24B8117': ((0xa70, 0xa80, 0xa98, 0xa9c, 0xaa0, 0xaa4, 0x2d0), (0xa8, 0xa0, 0x38, 0x3c, 0x40, 0x44, 0x30, 0x34)),
+}
 HEAD = r'''
 #include <math.h>
 #include <stdint.h>
@@ -33,7 +42,13 @@ static void fill(uint8_t *p, uint8_t c, uint8_t a) { for (int i = 0; i < N; i++)
  * axis a b o n: fg_seed_axis at 1 px per point.
  * asked x0 y0 x1 y1 SCALE OX OY: the pixel fg_glass_dest reads on an intermediate at OX,OY: the one whose alpha alone makes it held. */
 int main(int argc, char **argv) {
+    if (!strcmp(argv[1], "row")) {   /* row UUID: the build whose numbers are taken for it */
+        unsigned char uuid[16]; for (int i = 0; i < 16; i++) { unsigned b; sscanf(argv[2] + 2 * i, "%2x", &b); uuid[i] = b; }
+        const struct fg_build *r = fg_build_of(uuid); puts(r ? r->build : "none"); return 0;
+    }
     if (!strcmp(argv[1], "axis")) { printf("%d\n", fg_seed_axis(atof(argv[2]), atof(argv[3]), 1.f, atoi(argv[4]), atoi(argv[5]))); return 0; }
+    int row = atoi(getenv("ROW")); fg_q = &fg_builds[row]; const int *C = in_context[row], *S = in_surface[row];
+    if (strcmp(fg_q->build, builds[row])) return 5;
     float u[4]; for (int i = 0; i < 4; i++) u[i] = atof(argv[2 + i]);
     int asked = !strcmp(argv[1], "asked"), ox = asked ? atoi(argv[7]) : 0, oy = asked ? atoi(argv[8]) : 0;
     uint8_t ctx[0xb00] = {0}, s0[0x100] = {0}, o[0x100] = {0};
@@ -41,11 +56,11 @@ int main(int argc, char **argv) {
     fill(page, 200, 255);
     if (!strcmp(argv[6], "held")) fill(inter, 90, 255);
     if (!strcmp(argv[7], "grey")) fill(cap, 60, 255);
-    put(ctx, 0x9e0, &p, 8); put(ctx, 0x9f0, &st, 8); put(ctx, 0xa10, &w, 4); put(ctx, 0xa14, &h, 4);
-    put(s0, 0xa0, &c, 8); put(s0, 0x98, &st, 8); put(s0, 0x28, &w, 4); put(s0, 0x2c, &h, 4);
+    put(ctx, C[0], &p, 8); put(ctx, C[1], &st, 8); put(ctx, C[4], &w, 4); put(ctx, C[5], &h, 4);
+    put(s0, S[0], &c, 8); put(s0, S[1], &st, 8); put(s0, S[6], &w, 4); put(s0, S[7], &h, 4);
     if (strcmp(argv[6], "frame")) {
-        put(o, 0x30, &ox, 4); put(o, 0x34, &oy, 4);
-        put(o, 0xa0, &q, 8); put(o, 0x98, &st, 8); put(o, 0x38, &w, 4); put(o, 0x3c, &h, 4); put(ctx, 0x2b0, &op, 8);
+        put(o, S[2], &ox, 4); put(o, S[3], &oy, 4);
+        put(o, S[0], &q, 8); put(o, S[1], &st, 8); put(o, S[4], &w, 4); put(o, S[5], &h, 4); put(ctx, C[6], &op, 8);
     }
     if (asked) {
         for (int i = 0; i < N; i++) {
@@ -74,18 +89,31 @@ class OffscreenSeedTest(unittest.TestCase):
         source = (GLASS / 'glass_ca.c').read_text()
         rd = next(line for line in source.splitlines() if line.startswith('#define RD('))
         functions = source[source.index(BEGIN):source.index(END)]
+        numbers = ''.join(line + '\n' for line in source.splitlines() if line.startswith('#define QC_'))
+        table = source[source.index(TABLE):source.index('\n', source.index(TABLE_END)) + 1]
         cls.dir = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.dir.cleanup)
         src = Path(cls.dir.name) / 'driver.c'
         cls.exe = src.with_suffix('')
-        src.write_text(HEAD + rd + '\n' + functions + MAIN)
+        rows = [','.join('{%s}' % ','.join(map(str, p[i])) for p in PLACES.values()) for i in (0, 1)]
+        places = 'static const int in_context[][7] = {%s}, in_surface[][8] = {%s};\n' % tuple(rows)
+        places += 'static const char *const builds[] = {%s};\n' % ','.join('"%s"' % b for b in PLACES)
+        src.write_text(HEAD + rd + '\n' + numbers + table + functions + places + MAIN)
         build = subprocess.run(['cc', '-std=gnu11', '-O1', '-w', '-I', str(GLASS), str(src), '-o', str(cls.exe), '-lm'], capture_output=True, text=True)
         if build.returncode:
             raise AssertionError(build.stderr)
 
     def run_driver(self, *args):
-        out = subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, check=True)
-        return [int(v) for v in out.stdout.split()]
+        rows = [subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, check=True, env={'ROW': str(n)}).stdout for n in range(BUILDS)]
+        self.assertEqual(rows, rows[:1] * BUILDS)   # the same on every build that the table names
+        return [int(v) for v in rows[0].split()]
+
+    def test_a_build_nobody_has_read_has_no_row(self):
+        """27.3's QuartzCore, one that differs from 27.2's in its last byte, and none: refused, never a neighbour's numbers."""
+        for uuid, build in (('8be360dff68a37c799eeddaf3da9a99f', '23F77'), ('67ded336d4103abe88226985e6c5d9cd', '24B8117'),
+                            ('4d63219c95ac38ceae8d817cf21b8482', 'none'), ('67ded336d4103abe88226985e6c5d9cc', 'none'), ('0' * 32, 'none')):
+            said = subprocess.run([str(self.exe), 'row', uuid], capture_output=True, text=True, check=True)
+            self.assertEqual(said.stdout.strip(), build, uuid)
 
     def check(self, glasses, rest, expected):
         for name, glass in glasses.items():

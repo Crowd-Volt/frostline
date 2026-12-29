@@ -33,6 +33,7 @@
 #include <sys/mman.h>
 #include "fl_webgl.h"
 #include "fl_constant_list.h"
+#include "fl_alpha_format.h"
 #include <atomic>
 #include <string.h>
 #include <stdio.h>
@@ -179,6 +180,7 @@ static struct objc_method_description fl_find_desc(Protocol *p, SEL s, int depth
     if (m) return m;
     struct objc_method_description d = fl_find_desc([[self class] fl_protocol], s, 0);
     if (!d.types) d = fl_find_desc(@protocol(MTLResource), s, 0);
+    if (!d.types) d = fl_find_desc(objc_getProtocol("MTLDeviceSPI"), s, 0);
     if (!d.types) return [NSMethodSignature signatureWithObjCTypes:"@@:"];
     return [NSMethodSignature signatureWithObjCTypes:d.types];
 }
@@ -202,6 +204,15 @@ static FLIDevice *fl_shared;
 static const void *kFLPoolKey = &kFLPoolKey, *kFLTexKey = &kFLTexKey, *kFLIdKey = &kFLIdKey;
 
 template <typename T, typename M> static T fl_cast(M v) { return static_cast<T>(static_cast<size_t>(v)); }
+static bool fl_own_memory;    // newBufferWithBytesNoCopy: stands on the caller's memory (iOS 27, fl_metal_entry_install); iOS 26.5 copies once, as it did
+static bool fl_alpha_views;   // a view that reads a texture as alpha, or an alpha texture as another format, has channels of its own
+// the format that Indium stores F as, and the channels that it is read with for an app that chose SW
+static size_t fl_stored(MTLPixelFormat f, MTLTextureSwizzleChannels sw, Indium::TextureSwizzleChannels &channels) {
+    unsigned char ch[4] = { (unsigned char)sw.red, (unsigned char)sw.green, (unsigned char)sw.blue, (unsigned char)sw.alpha };
+    size_t stored = fl_stored_format((size_t)f, ch);
+    channels = { static_cast<Indium::TextureSwizzle>(ch[0]), static_cast<Indium::TextureSwizzle>(ch[1]), static_cast<Indium::TextureSwizzle>(ch[2]), static_cast<Indium::TextureSwizzle>(ch[3]) };
+    return stored;
+}
 
 static Indium::ResourceOptions fl_res_options(MTLResourceOptions o) {
     size_t storage = (o & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift;
@@ -359,6 +370,14 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 - (void)getBytes:(void *)dst bytesPerRow:(NSUInteger)bpr fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level {
     [self getBytes:dst bytesPerRow:bpr bytesPerImage:bpr * r.size.height fromRegion:r mipmapLevel:level slice:0];
 }
+// A view of A8, or one of another format over A8: stored and read by fl_alpha_format.h's rule. The icon service of iOS 27 draws a shadow into an
+// R8 texture and reads it through an A8 view: with alpha 1 everywhere the shadow lay over the whole icon. Only where Metal has no file (iOS 27,
+// fl_metal_entry_install): iOS 26.5's icons change with it too, by 5 to 13 of 255 towards the system's own colours (MEASURED), and stay as they were.
+- (FLITexture *)fl_viewA8:(MTLPixelFormat)f type:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices {
+    Indium::TextureSwizzleChannels channels;
+    size_t stored = fl_stored(f, self.swizzle, channels);
+    return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(stored), fl_cast<Indium::TextureType>(type), { levels.location, levels.length }, { slices.location, slices.length }, channels) format:f type:type];
+}
 - (FLITexture *)fl_view:(std::shared_ptr<Indium::Texture>)v format:(MTLPixelFormat)f type:(MTLTextureType)type {
     FLITexture *t = [FLITexture new];
     t->_t = v; t->_type = type; t->_fmt = f; t->_w = _w; t->_h = _h; t->_d = _d; t->_mips = _mips; t->_array = _array;
@@ -367,12 +386,18 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 }
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)f {
     FLHIT();
-    try { return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f)) format:f type:_type]; }
+    try {
+        if (fl_alpha_views && fl_view_has_channels(f, _fmt)) return [self fl_viewA8:f type:_type levels:NSMakeRange(0, _mips) slices:NSMakeRange(0, _t->arrayLength())];
+        return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f)) format:f type:_type];
+    }
     catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
 }
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)f textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices {
     FLHIT();
-    try { return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f), fl_cast<Indium::TextureType>(type), { levels.location, levels.length }, { slices.location, slices.length }) format:f type:type]; }
+    try {
+        if (fl_alpha_views && fl_view_has_channels(f, _fmt)) return [self fl_viewA8:f type:type levels:levels slices:slices];
+        return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f), fl_cast<Indium::TextureType>(type), { levels.location, levels.length }, { slices.location, slices.length }) format:f type:type];
+    }
     catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
 }
 @end
@@ -383,26 +408,18 @@ static FLITexture *fl_over_surface(FLITexture *t) { while (t && !t->_surface) t 
 static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false, FLIBuffer *over = nil, NSUInteger offset = 0, NSUInteger bytesPerRow = 0) {
     Indium::TextureDescriptor td {};
     td.textureType = fl_cast<Indium::TextureType>(d.textureType);
-    td.pixelFormat = fl_cast<Indium::PixelFormat>(d.pixelFormat);
-    // Vulkan has no A8 format (lavapipe lacks VK_FORMAT_A8_UNORM_KHR): store R8 (same 1-byte texel, so uploads and
-    // blits are unchanged) and read it as Metal reads A8, (0, 0, 0, r). Impeller's glyph atlas is A8.
+    // A8 is stored as R8 (fl_alpha_format.h; same 1-byte texel, so uploads and blits are unchanged). Impeller's glyph atlas is A8.
     // lab 3 v151: the descriptor's own swizzle (MTLTextureDescriptor.swizzle, iOS 13) was dropped, so a texture made with
     // one read as identity. PPSSPP's Metal backend makes its text atlas R8Unorm with swizzle (One, One, One, Red): read
     // as (r, 0, 0, 1), every label drew on an opaque red box (board B 4.37.8: G8-PPSSPP, 6 steps). Indium's
     // TextureSwizzle numbers its channels as Metal does (Zero 0 .. Alpha 5).
     MTLTextureSwizzleChannels sw = d.swizzle;
-    Indium::TextureSwizzle ch[4] = { static_cast<Indium::TextureSwizzle>(sw.red), static_cast<Indium::TextureSwizzle>(sw.green),
-                                     static_cast<Indium::TextureSwizzle>(sw.blue), static_cast<Indium::TextureSwizzle>(sw.alpha) };
-    if (d.pixelFormat == MTLPixelFormatA8Unorm) {
-        td.pixelFormat = Indium::PixelFormat::R8Unorm;
-        // A8 reads (0, 0, 0, r); the descriptor's swizzle then picks from those channels
-        for (auto &c : ch)
-            c = c == Indium::TextureSwizzle::Alpha ? Indium::TextureSwizzle::Red
-              : (c == Indium::TextureSwizzle::Red || c == Indium::TextureSwizzle::Green || c == Indium::TextureSwizzle::Blue) ? Indium::TextureSwizzle::Zero : c;
-    }
+    // A8 reads (0, 0, 0, r); the descriptor's swizzle then picks from those channels
+    Indium::TextureSwizzleChannels channels;
+    td.pixelFormat = fl_cast<Indium::PixelFormat>(fl_stored(d.pixelFormat, sw, channels));
     bool identity = sw.red == MTLTextureSwizzleRed && sw.green == MTLTextureSwizzleGreen && sw.blue == MTLTextureSwizzleBlue && sw.alpha == MTLTextureSwizzleAlpha;
     if (!identity || d.pixelFormat == MTLPixelFormatA8Unorm)   // every other texture keeps the old path (no view swizzle set)
-        td.swizzle = { ch[0], ch[1], ch[2], ch[3] };
+        td.swizzle = channels;
     td.width = d.width; td.height = MAX(d.height, 1); td.depth = MAX(d.depth, 1);
     td.mipmapLevelCount = MAX(d.mipmapLevelCount, 1); td.sampleCount = MAX(d.sampleCount, 1); td.arrayLength = MAX(d.arrayLength, 1);
     MTLStorageMode sm = d.storageMode;
@@ -2065,6 +2082,13 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 @end
 @implementation FLIDevice
 + (Protocol *)fl_protocol { return @protocol(MTLDevice); }
+// iOS 27's RealityKit takes the device `as! MTLDeviceSPI`, a protocol of Metal's own that no SDK declares, and ends the app when it is
+// not one (MEASURED on 27.2: "Could not cast value of type 'FLIDevice' to 'MTLDeviceSPI'", every app that shows a RealityKit scene).
+// What it then asks beyond MTLDevice is answered with 0, as every method that this device does not have. iOS 26 never asks: unchanged.
++ (void)load {
+    if (![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 0, 0}]) return;
+    if (Protocol *own = objc_getProtocol("MTLDeviceSPI")) class_addProtocol(self, own);
+}
 - (NSString *)name { return [NSString stringWithFormat:@"Frostline Indium (%s)", fl_idev->name().c_str()]; }
 - (uint64_t)registryID { return 0x46524f53544dULL; }
 - (MTLArchitecture *)architecture {
@@ -2181,8 +2205,16 @@ static size_t fl_surface_bpe(MTLPixelFormat f);
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)o { FLHIT(); return [self fl_buffer:NULL length:len options:o]; }
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)p length:(NSUInteger)len options:(MTLResourceOptions)o { FLHIT(); return [self fl_buffer:p length:len options:o]; }
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)p length:(NSUInteger)len options:(MTLResourceOptions)o deallocator:(void (^)(void *, NSUInteger))d {
-    // Indium cannot wrap foreign host memory: copy once (later CPU writes to `p` are not seen; logged once).
-    FLHIT(); fl_note("copying", [self class], _cmd);
+    // On iOS 27 the buffer is the caller's own memory (Indium 0123): what is written there later is drawn. The icon service of iOS 27 makes such
+    // buffers. That it fills them only afterwards is a guess that nobody proved. iOS 26.5 keeps its copy until this was seen to be as good there.
+    // The caller hears that it may free the memory when no command buffer uses it any more, not when this object goes.
+    FLHIT(); void (^done)(void *, NSUInteger) = [d copy];
+    std::shared_ptr<Indium::Buffer> own;
+    if (fl_own_memory) try { FLLOCK; own = fl_idev->newBufferNoCopy(p, len, done ? std::function<void()>([done, p, len] { done(p, len); }) : std::function<void()>()); }
+    catch (const std::exception& e) { FLLOG("newBufferNoCopy %lu: %s", (unsigned long)len, e.what()); }
+    if (own) { FLIBuffer *b = [FLIBuffer new]; b->_b = own; b->_length = len; b->_options = o; return b; }
+    // iOS 26.5, no whole pages, or a driver that takes no memory of others: copy once (later CPU writes to `p` are not seen; logged once)
+    fl_note("copying", [self class], _cmd);
     FLIBuffer *b = [self fl_buffer:p length:len options:o]; if (b) { b->_noCopy = p; b->_dealloc = [d copy]; } return b;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d { FLHIT(); return fl_new_texture(d); }
@@ -3123,6 +3155,7 @@ static id<MTLDevice> fl_device(void) {
 }
 #include "fl_qc_scope.h"   // np1 (re-land of #2242): which QuartzCore call gets this device
 #include "fl_metal_entry.h"   // the same rule where Metal has no file (iOS 27)
+#include "fl_core_image.h"   // and Core Image in a service there
 #include "fl_cached_image.h"
 static id<MTLDevice> fl_system_device(void) {
     static id<MTLDevice> sys; static dispatch_once_t once;
@@ -3329,16 +3362,25 @@ static void *fl_metal_entry(void) {
     if (++n <= 6) FLLOG("Metal's entry: %s +0x%lx: %s", path ? (strrchr(path, '/') ?: path) : "?", path ? (unsigned long)(lr - (uintptr_t)who.dli_fbase) : 0ul, yes ? "this device" : "nil");
     return yes ? fl_MTLCreateSystemDefaultDevice() : NULL;
 }
+// The services that draw with this layer (scope all) on such an iOS: Core Image works on the processor there (fl_core_image.h).
+static bool fl_ci_wanted;
+static void fl_core_image_cpu(void) {
+    if (!fl_ci_wanted) return;
+    int got = fl_ci_use_cpu();
+    if (got) { fl_ci_wanted = false; FLLOG("Core Image: %s", got > 0 ? "its own processor renderer" : "-[CIContext initWithOptions:] has another form, left as it is"); }
+}
 static void fl_metal_entry_install(void) {
     void *entry = dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice"); Dl_info m = {};
     if (!entry || !dladdr(entry, &m) || !m.dli_fname || m.dli_saddr != entry || !strstr(m.dli_fname, "/Metal.framework/Metal")) return;
     if (!fl_me_needed(((const struct mach_header_64 *)m.dli_fbase)->flags, access(m.dli_fname, F_OK) == 0)) return;
+    fl_alpha_views = fl_own_memory = true;
     const fl_me_jump jump = fl_me_jump_to((uintptr_t)(void *)fl_metal_entry);
     const uintptr_t page = (uintptr_t)getpagesize(), lo = (uintptr_t)entry & ~(page - 1), hi = ((uintptr_t)entry + sizeof jump + page - 1) & ~(page - 1);
     if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_WRITE | PROT_EXEC)) { FLLOG("Metal's entry: not replaced (errno %d): system frameworks get no device", errno); return; }
     memcpy(entry, &jump, sizeof jump); sys_icache_invalidate(entry, sizeof jump);
     if (mprotect((void *)lo, hi - lo, PROT_READ | PROT_EXEC)) FLLOG("Metal's entry: page protection not restored (errno %d)", errno);
     FLLOG("Metal's entry replaced (it is in the shared cache only)");
+    fl_ci_wanted = fl_scope_all; fl_core_image_cpu();
 }
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
@@ -3348,6 +3390,7 @@ static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
         static const bool itrace = getenv("FROSTLINE_INDIUM_IMAGE_TRACE") != NULL; static std::atomic<long> seen{0};
         long k = ++seen; if (itrace && (strstr(path, "Map") || strstr(path, "Vector") || k % 100 == 0)) FLLOG("image #%ld %s", k, path); }
     if (strstr(path, "libFrostlineIndiumMetal")) return;
+    if (fl_ci_wanted && strstr(path, "/CoreImage.framework/CoreImage")) fl_core_image_cpu();
     if (!fl_scope_all && (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) && !fl_system_renderer(path)) return;
     if (fl_trace && fl_system_renderer(path)) FLLOG("renderer image %s", path);
     if (!fl_scope_all && strstr(path, "/QuartzCore.framework/QuartzCore")) fl_qc_pin(mh0);

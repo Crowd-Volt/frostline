@@ -80,11 +80,41 @@ DH_CACHE_SCAN("glass.glass-background-filter-vtable", "/System/Library/Framework
 DH_CACHE_SCAN("glass.variable-blur-filter-vtable", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE, 0x334db0, 0x334ef0, 0x0cb22c, 1);
 DH_CACHE_SCAN("glass.gaussian-blur-filter-vtables", "/System/Library/Frameworks/QuartzCore.framework/QuartzCore", QC_VB_VTABLE & ~0xffff, 0x330000, 0x340000, 0x0ca6c8, 1);
 _Static_assert(QC_GB_RENDER == 0x0ccc24 && QC_VB_RENDER == 0x0cb22c && QC_GAUSS_RENDER == 0x0ca6c8, "dh cache scan targets");
+/* What of QuartzCore this file relies on, one row per build (by LC_UUID); a build with no row is refused, and `frostline doctor` says so.
+ * The first row holds the numbers named above. A later build exists only in Apple's shared cache, so its offsets are the cache's own (cache_only).
+ * READ for 24B8117, in that build's own code: functions and vtables by symbol; the fields from SWContext::set_destination,
+ * SWContext::set_surface and Context::push_surface, which write them (dst_shift once stood here as 0x98, taken from the second buffer);
+ * the key numbers by the names of the keys. They move with every build: 400 is the blur radius in the first row and another key in the next.
+ * A row goes in when somebody has read that build. No row is taken over from a neighbour: a wrong number draws, or keeps from drawing, without
+ * a word, and no row is refused aloud. */
+struct fg_build {
+    const char *build; unsigned char uuid[16]; int cache_only;
+    uint32_t start, gb_render, gb_vtable, vb_render, vb_vtable, gauss_render, gauss_from /* its vtable slots: 64 KB from here */, kva_get_float;
+    uint32_t ctx_output;       /* Context: the pushed output surface */
+    uint32_t dst_shift;        /* Context: the top-level destination record, from +0x9e0. The picture is its first pointer; the one 8 bytes on is
+                                * a second buffer, whose record would read the width and height as the place */
+    uint32_t surface_shift;    /* Surface: every field from +0x28 on */
+    unsigned key_bleed, key_face_saturation, key_inner_refraction_height, key_radius;
+    float neutral_chan;        /* fg_tuning pm_chan_n: how the face between the dark and the light range takes its levels */
+};
+static const struct fg_build fg_builds[] = {
+    {"23F77", {0x8b, 0xe3, 0x60, 0xdf, 0xf6, 0x8a, 0x37, 0xc7, 0x99, 0xee, 0xdd, 0xaf, 0x3d, 0xa9, 0xa9, 0x9f}, 0,
+     QC_START, QC_GB_RENDER, QC_GB_VTABLE, QC_VB_RENDER, QC_VB_VTABLE, QC_GAUSS_RENDER, QC_VB_VTABLE & ~0xffff, QC_KVA_GET_FLOAT, 0x2b0, 0, 0, 333, 376, 387, 400, 1.f},
+    {"24B8117", {0x67, 0xde, 0xd3, 0x36, 0xd4, 0x10, 0x3a, 0xbe, 0x88, 0x22, 0x69, 0x85, 0xe6, 0xc5, 0xd9, 0xcd}, 1,
+     0x16d8ec, 0xf2a74, 0x5ed0c898, 0xef980, 0x5ed0c3a8, 0xef174, 0x5ed0c2e8, 0x59528, 0x2d0, 0x90, 8, 346, 395, 406, 426, -1.f},
+};
+static const struct fg_build *fg_build_of(const unsigned char uuid[16]) {   /* NULL: nobody has read that build */
+    for (size_t i = 0; i < sizeof(fg_builds) / sizeof(*fg_builds); i++) if (!memcmp(uuid, fg_builds[i].uuid, 16)) return &fg_builds[i];
+    return NULL;
+}
+static const struct fg_build *fg_q = &fg_builds[0];
+#define SF(o) ((o) + fg_q->surface_shift)
+#define DST(o) ((o) + fg_q->dst_shift)
 
-#define A_BLEED_AMOUNT 333
-#define A_FACE_SATURATION 376
-#define A_INNER_REFRACTION_HEIGHT 387
-#define A_RADIUS 400
+#define A_BLEED_AMOUNT (fg_q->key_bleed)
+#define A_FACE_SATURATION (fg_q->key_face_saturation)
+#define A_INNER_REFRACTION_HEIGHT (fg_q->key_inner_refraction_height)
+#define A_RADIUS (fg_q->key_radius)
 #define HINTS "/Users/runner/tmp/frostline-glass-hints.txt"   /* phase C: the app TMPDIR (the prefix has no private/tmp) */
 #define HINTS_OLD "/private/tmp/frostline-glass-hints.txt"
 /* lab 2 t66 (C177): DisplayHost's own diagnostic switches no longer come from files in the guest tmp (/private/tmp and
@@ -164,6 +194,8 @@ static uint64_t fg_now(void) {
 /* fg-empty-begin (compiled by canon/stack/runner/tests/test_glass_empty.py) */
 typedef struct { int have, swiftui, off;   /* off: every value of the P line is one without effect (fg_off_told) */
                  float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r;
+                 float fill_blur, fill_light, fill_dark, fill_norm, max_luma;   /* iOS 27: BlurFill..., FaceColorMatrixMaxLumaSDR (glass_cpu.h pm_fill_*) */
+                 float ring_op, ring_blur, ring_width, ring_off, ring_mask;   /* iOS 27: RingShadow... (pm_ring_*) */
                  float bo0, bo1, bd0, bd1, bscale; } fg_mat;   /* the blur's ramp, BlurOpacity0/1 at BlurDistance0/1, and the scale the app gave its backdrop */
 typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; uint64_t sgrid[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 /* A glass with every effect off shows its backdrop as it is. Apple's zoom transition (UIKit preferredTransition .zoom, SwiftUI
@@ -172,7 +204,9 @@ typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHA
  * known" further down (MEASURED, full speed, iOS 26.5).
  * The table is that glass as the render tree carries it, one and the same set in every picture of both zooms, opening and closing. Only
  * this set is off, and the same with BleedDarkenBlend 0, which is what the glass carries in dark appearance (FG_OFF_DARKEN). An input that is not in the table, one that is missing, one that is there twice, or any other value, however small: the
- * glass is drawn as before. key: the input's atom (scene_tap_qc.h stq_fp_glass), n: how many numbers it holds (0: a name, not compared). */
+ * glass is drawn as before. key: the input's atom (scene_tap_qc.h stq_fp_glass), n: how many numbers it holds (0: a name, not compared).
+ * The numbers are those of iOS 26.5 (23F77) alone. In another build the same number is another input, and nobody has read its zoom: there no
+ * glass is taken for an empty one, and each is drawn (docs/compatibility.md, iOS 27.2). */
 typedef struct { unsigned key; const char *name; unsigned n; double v[2]; } fg_off_input;
 enum { FG_OFF_DARKEN = 0x153, FG_OFF_LIMIT = 0x187, FG_OFF_FACE_FILL = 0x177, FG_OFF_SHADOW_FILL = 0x1a6 };
 static const fg_off_input fg_off[] = {
@@ -203,7 +237,7 @@ static int fg_off_same(const fg_off_input *t, const double *v) {
  * objects (key +0x10, value +0x18), each value a Vector (count +0x10, f64 +0x18) */
 static int fg_off_now(const char *kva) {
     uint32_t n = kva ? RD(uint32_t, kva, 0x10) : 0; uint64_t seen = 0;
-    if (!n || n > FG_OFF_N) return 0;
+    if (fg_q != &fg_builds[0] || !n || n > FG_OFF_N) return 0;
     for (uint32_t i = 0; i < n; i++) {
         const char *it = RD(char *, kva, 0x18 + 8 * (size_t)i), *v = it ? RD(char *, it, 0x18) : NULL; unsigned k = 0;
         while (it && k < FG_OFF_N && fg_off[k].key != RD(uint32_t, it, 0x10)) k++;
@@ -309,6 +343,7 @@ static int fg_vs_files(FILE *out[], fg_hint_sig *sig) {
 
 static fg_tuning fg_tune;
 static int fg_tune_ready;
+static void fg_tune_start(void) { fg_default_tuning(&fg_tune); fg_tune.pm_chan_n = fg_q->neutral_chan; fg_tune_ready = 1; }
 static long fg_tune_mtime_ns;
 static int fg_dump_on;
 static int fg_xray_on, fg_xray_seq; static unsigned fg_xray_done;
@@ -414,7 +449,7 @@ static void fg_area_add(fg_area *a, float x, float y, float w, float h) {
     a->x0 = fminf(a->x0, x); a->y0 = fminf(a->y0, y); a->x1 = fmaxf(a->x1, x + w); a->y1 = fmaxf(a->y1, y + h);
 }
 static void fg_area_capture(fg_area *a, const void *s0, float scale) {
-    fg_area_add(a, RD(int, s0, 0x30) / scale, RD(int, s0, 0x34) / scale, RD(int, s0, 0x28) / scale, RD(int, s0, 0x2c) / scale);
+    fg_area_add(a, RD(int, s0, SF(0x30)) / scale, RD(int, s0, SF(0x34)) / scale, RD(int, s0, SF(0x28)) / scale, RD(int, s0, SF(0x2c)) / scale);
 }
 static void fg_area_note(const fg_area *a, int anim, uint64_t now) {
     if (a->x1 > a->x0 && a->y1 > a->y0) fg_note(a->x0, a->y0, a->x1 - a->x0, a->y1 - a->y0, anim, now);
@@ -430,25 +465,25 @@ typedef struct { uint8_t *px; long st; int x0, y0, w, h; } fg_dst;
  * cap_r: the input's px per output px (1: one space; scale / N for a native render-space pass, which is seeded only from the
  * push stack: its capture is in another pixel space, so it is never copied in). */
 static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int gy, int always_seed, float cap_r) {
-    uintptr_t o = RD(uintptr_t, ctx, 0x2b0);
+    uintptr_t o = RD(uintptr_t, ctx, fg_q->ctx_output);
     *seeded = 0;
     if (o) {
-        d->px = RD(uint8_t *, o, 0xa0); d->st = RD(long, o, 0x98);
-        d->x0 = RD(int, o, 0x30); d->y0 = RD(int, o, 0x34); d->w = RD(int, o, 0x38); d->h = RD(int, o, 0x3c);
+        d->px = RD(uint8_t *, o, SF(0xa0)); d->st = RD(long, o, SF(0x98));
+        d->x0 = RD(int, o, SF(0x30)); d->y0 = RD(int, o, SF(0x34)); d->w = RD(int, o, SF(0x38)); d->h = RD(int, o, SF(0x3c));
     } else {
-        d->px = RD(uint8_t *, ctx, 0x9e0); d->st = RD(long, ctx, 0x9f0);
-        d->x0 = RD(int, ctx, 0xa08); d->y0 = RD(int, ctx, 0xa0c); d->w = RD(int, ctx, 0xa10); d->h = RD(int, ctx, 0xa14);
+        d->px = RD(uint8_t *, ctx, DST(0x9e0)); d->st = RD(long, ctx, DST(0x9f0));
+        d->x0 = RD(int, ctx, DST(0xa08)); d->y0 = RD(int, ctx, DST(0xa0c)); d->w = RD(int, ctx, DST(0xa10)); d->h = RD(int, ctx, DST(0xa14));
     }
     if (!d->px || d->w <= 0 || d->h <= 0 || d->w > 8192 || d->h > 8192 || d->st < (long)d->w * 4) return 0;
-    uint8_t *sp = RD(uint8_t *, s0, 0xa0);
+    uint8_t *sp = RD(uint8_t *, s0, SF(0xa0));
     if (sp == d->px || gx < 0) return o ? 1 : 2;   /* gx < 0: the output only, no seeding (phase L: seeded after the match) */
-    int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sw = RD(int, s0, 0x28), sh = RD(int, s0, 0x2c);
+    int sx = RD(int, s0, SF(0x30)), sy = RD(int, s0, SF(0x34)), sw = RD(int, s0, SF(0x28)), sh = RD(int, s0, SF(0x2c));
     int cx = sx + sw / 2 - d->x0, cy = sy + sh / 2 - d->y0;
     if (gx > 0 || gy > 0) { cx = gx - d->x0; cy = gy - d->y0; }   /* phase L: test at the matched glass centre */
     /* lab 4 L4-0086: a pooled intermediate can hold an earlier frame's pixels, so "non-clear centre" is not "already holds
      * the backdrop": the variable blur, whose output depends only on its input, always seeds (always_seed) */
     if (!always_seed && cx >= 0 && cy >= 0 && cx < d->w && cy < d->h && d->px[(long)cy * d->st + (long)cx * 4 + 3] != 0) return o ? 1 : 2;
-    long sst = RD(long, s0, 0x98);
+    long sst = RD(long, s0, SF(0x98));
     /* lab 2 glass phase L (MEASURED, frostline-glass-diag): a glass whose layer sits in an offscreen layer image (the
      * action sheet's _UIPopoverShapeLayerChromeView has a mask, so CA renders its subtree into an intermediate pushed on
      * top of the frame) gets a capture taken from that intermediate: render_layers +0x1bc calls capture_backdrop on the
@@ -466,8 +501,8 @@ static int fg_out_dest(void *ctx, void *s0, fg_dst *d, int *seeded, int gx, int 
             for (int y = 0; y < d->h; y++) memset(d->px + (long)y * d->st, 0, (size_t)d->w * 4);
         for (int depth = 1; depth <= 8; depth++) {
             uint8_t *pp; long pst; int px0, py0, pw, ph;
-            if (p) { pp = RD(uint8_t *, p, 0xa0); pst = RD(long, p, 0x98); px0 = RD(int, p, 0x30); py0 = RD(int, p, 0x34); pw = RD(int, p, 0x38); ph = RD(int, p, 0x3c); }
-            else { pp = RD(uint8_t *, ctx, 0x9e0); pst = RD(long, ctx, 0x9f0); px0 = RD(int, ctx, 0xa08); py0 = RD(int, ctx, 0xa0c); pw = RD(int, ctx, 0xa10); ph = RD(int, ctx, 0xa14); }
+            if (p) { pp = RD(uint8_t *, p, SF(0xa0)); pst = RD(long, p, SF(0x98)); px0 = RD(int, p, SF(0x30)); py0 = RD(int, p, SF(0x34)); pw = RD(int, p, SF(0x38)); ph = RD(int, p, SF(0x3c)); }
+            else { pp = RD(uint8_t *, ctx, DST(0x9e0)); pst = RD(long, ctx, DST(0x9f0)); px0 = RD(int, ctx, DST(0xa08)); py0 = RD(int, ctx, DST(0xa0c)); pw = RD(int, ctx, DST(0xa10)); ph = RD(int, ctx, DST(0xa14)); }
             int qx = cx + d->x0 - px0, qy = cy + d->y0 - py0;
             if (pp && pp != d->px && pw > 0 && ph > 0 && pw <= 8192 && ph <= 8192 && pst >= (long)pw * 4 && qx >= 0 && qy >= 0 && qx < pw && qy < ph &&
                 pp[(long)qy * pst + (long)qx * 4 + 3] != 0) {
@@ -706,7 +741,7 @@ static void fg_load_hints(uint64_t now) {
     if (force) fg_hint_checked = now;   /* idle stack: a hint file event reads now (no throttle, no take-grid wait) */
     else if (!fg_hint_due(now)) return;   /* live: the 100 ms throttle; in a take: the grid bucket (#1224) */
     struct stat st;
-    if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
+    if (!fg_tune_ready) fg_tune_start();
     fg_read_switches();   /* t66 C177: the runner's environment, not guest-tmp files */
     fg_load_tuning();
     fg_dump_on = fg_diag_exists("frostline-glass-dump-on");
@@ -741,7 +776,8 @@ static void fg_load_hints(uint64_t now) {
     if (plan == FG_HINT_KEEP && retry && (hp || nvs)) plan = FG_HINT_PARSE;
     if (plan == FG_HINT_KEEP) { for (int i = 0; i < nvs; i++) fclose(vsf[i]); return; }
     fg_grid_cache_pass(&fg_gcache);
-    char line[1024]; int n = 0, nv = 0, nl = 0, files = 0; fg_hint *cur = NULL;
+    char line[4096];   /* the longest line of iOS 27's inputs has about half of that; what lies behind 4,095 letters would be read as a line of its own */
+    int n = 0, nv = 0, nl = 0, files = 0; fg_hint *cur = NULL;
     for (int fi = 0; fi <= nvs; fi++) {   /* lab 2 t65: each verified view service's file first (own slots), then the app's */
     int app = fi == nvs;
     int gcap = app ? 24 : 8, vcap = app ? 8 : 2, lcap = app ? 4 : 2;   /* t65: services cannot be crowded out by the app file */
@@ -783,7 +819,7 @@ static void fg_load_hints(uint64_t now) {
             cur->n++;
         } else if (line[0] == 'P' && cur) {
             /* lab 2 glass phase M: "P key=value ..." material inputs of the group above */
-            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1; m->tone = 0; m->clampv = 0; m->off = 1;
+            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1; m->tone = 0; m->clampv = 0; m->max_luma = 1; m->ring_mask = 1; m->off = 1;
             for (char *tok = strtok(line + 1, " \n"); tok; tok = strtok(NULL, " \n")) {
                 char *eq = strchr(tok, '='); if (!eq) continue; *eq = 0; const char *v = eq + 1;
                 if (!fg_off_told(tok, v)) m->off = 0;
@@ -793,6 +829,10 @@ static void fg_load_hints(uint64_t now) {
                 PF("OuterRefractionHeight", out_h) PF("RefractionOpacity", refr_op) PF("BleedAmount", bleed) PF("ShadowOpacity", shadow_op)
                 PF("SDRShadowOpacity", sdr_shadow) PF("ShadowRadius", shadow_r)
                 PF("SDRHoldingToneWhite", tone) PF("Clamp", clampv)   /* lab 2 t137 */
+                PF("BlurFillBlurRadius", fill_blur) PF("BlurFillLightenOpacity", fill_light) PF("BlurFillDarkenOpacity", fill_dark)
+                PF("BlurFillNormalOpacity", fill_norm) PF("FaceColorMatrixMaxLumaSDR", max_luma)
+                PF("RingShadowOpacity", ring_op) PF("RingShadowBlurRadius", ring_blur) PF("RingShadowStrokeWidth", ring_width)
+                PF("RingShadowOffset", ring_off) PF("RingShadowMask", ring_mask)
                 PF("BlurOpacity0", bo0) PF("BlurOpacity1", bo1) PF("BlurDistance0", bd0) PF("BlurDistance1", bd1)
 #undef PF
                 if (!strcmp(tok, "FaceColorMatrixFillColor")) sscanf(v, "%f,%f,%f,%f", &m->fill[0], &m->fill[1], &m->fill[2], &m->fill[3]);
@@ -1045,32 +1085,32 @@ static void fg_diag(void *ctx, void *s0, float H, float scale, float cx0, float 
         fp = nfp;
     }
     bt[k] = 0;
-    int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sw = RD(int, s0, 0x28), sh = RD(int, s0, 0x2c);
+    int sx = RD(int, s0, SF(0x30)), sy = RD(int, s0, SF(0x34)), sw = RD(int, s0, SF(0x28)), sh = RD(int, s0, SF(0x2c));
     char a0[128], a1[128], a2[128];
-    fg_diag_stats(RD(uint8_t *, s0, 0xa0), RD(long, s0, 0x98), sx, sy, sw, sh, sx, sy, sw, sh, a0, sizeof(a0));
-    uintptr_t o = RD(uintptr_t, ctx, 0x2b0);
+    fg_diag_stats(RD(uint8_t *, s0, SF(0xa0)), RD(long, s0, SF(0x98)), sx, sy, sw, sh, sx, sy, sw, sh, a0, sizeof(a0));
+    uintptr_t o = RD(uintptr_t, ctx, fg_q->ctx_output);
     int ox = 0, oy = 0, ow = 0, oh = 0; uint8_t *opx = NULL;
-    if (o) { opx = RD(uint8_t *, o, 0xa0); ox = RD(int, o, 0x30); oy = RD(int, o, 0x34); ow = RD(int, o, 0x38); oh = RD(int, o, 0x3c);
-             fg_diag_stats(opx, RD(long, o, 0x98), ox, oy, ow, oh, sx, sy, sw, sh, a1, sizeof(a1)); }
+    if (o) { opx = RD(uint8_t *, o, SF(0xa0)); ox = RD(int, o, SF(0x30)); oy = RD(int, o, SF(0x34)); ow = RD(int, o, SF(0x38)); oh = RD(int, o, SF(0x3c));
+             fg_diag_stats(opx, RD(long, o, SF(0x98)), ox, oy, ow, oh, sx, sy, sw, sh, a1, sizeof(a1)); }
     else snprintf(a1, sizeof(a1), "-");
-    uint8_t *tpx = RD(uint8_t *, ctx, 0x9e0); int tx = RD(int, ctx, 0xa08), ty = RD(int, ctx, 0xa0c), tw = RD(int, ctx, 0xa10), th = RD(int, ctx, 0xa14);
+    uint8_t *tpx = RD(uint8_t *, ctx, DST(0x9e0)); int tx = RD(int, ctx, DST(0xa08)), ty = RD(int, ctx, DST(0xa0c)), tw = RD(int, ctx, DST(0xa10)), th = RD(int, ctx, DST(0xa14));
     int ux = (int)(cx0 * scale), uy = (int)(cy0 * scale), uw = (int)(cw * scale), uh = (int)(ch * scale);
-    fg_diag_stats(tpx, RD(long, ctx, 0x9f0), tx, ty, tw, th, ux, uy, uw, uh, a2, sizeof(a2));
+    fg_diag_stats(tpx, RD(long, ctx, DST(0x9f0)), tx, ty, tw, th, ux, uy, uw, uh, a2, sizeof(a2));
     char ch2[600]; int kk = 0; ch2[0] = 0;
     for (uintptr_t p = o ? RD(uintptr_t, o, 0x8) : 0; p && kk < 520; p = RD(uintptr_t, p, 0x8)) {
-        char a3[128]; int px0 = RD(int, p, 0x30), py0 = RD(int, p, 0x34), pw = RD(int, p, 0x38), ph = RD(int, p, 0x3c);
-        fg_diag_stats(RD(uint8_t *, p, 0xa0), RD(long, p, 0x98), px0, py0, pw, ph, ux, uy, uw, uh, a3, sizeof(a3));
+        char a3[128]; int px0 = RD(int, p, SF(0x30)), py0 = RD(int, p, SF(0x34)), pw = RD(int, p, SF(0x38)), ph = RD(int, p, SF(0x3c));
+        fg_diag_stats(RD(uint8_t *, p, SF(0xa0)), RD(long, p, SF(0x98)), px0, py0, pw, ph, ux, uy, uw, uh, a3, sizeof(a3));
         kk += snprintf(ch2 + kk, sizeof(ch2) - kk, " [%d,%d %dx%d {%s}]", px0, py0, pw, ph, a3);
     }
     fprintf(stderr, "frostline-glass-diag chain%s\n", ch2);
     fprintf(stderr, "frostline-glass-diag h=%.0f scale=%.2f coarse=%.0f,%.0f,%.0fx%.0f s0=%d,%d %dx%d px=%p {%s} out=%s%d,%d %dx%d px=%p {%s} top=%d,%d %dx%d px=%p {%s} bt=%s\n",
-            H, scale, cx0, cy0, cw, ch, sx, sy, sw, sh, (void *)RD(uint8_t *, s0, 0xa0), a0, o ? "" : "none ", ox, oy, ow, oh, (void *)opx, a1, tx, ty, tw, th, (void *)tpx, a2, bt);
+            H, scale, cx0, cy0, cw, ch, sx, sy, sw, sh, (void *)RD(uint8_t *, s0, SF(0xa0)), a0, o ? "" : "none ", ox, oy, ow, oh, (void *)opx, a1, tx, ty, tw, th, (void *)tpx, a2, bt);
 }
 
 static void fg_gb_render(const void *self, const void *filter, const void *layer, void *ctx, float f,
                          void **surfaces, float *offsets, const void *src_layer, const void *color_matrix) {
     (void)self; (void)f; (void)src_layer; (void)color_matrix;
-    if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
+    if (!fg_tune_ready) fg_tune_start();
     if (!surfaces || !surfaces[0] || !filter || !ctx) return;
     void *s0 = surfaces[0];
     uint64_t now = fg_now();
@@ -1082,8 +1122,8 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     float sat = kva ? (float)fg_get_float(kva, A_FACE_SATURATION, 1) : 1;
     float bleed = kva ? (float)fg_get_float(kva, A_BLEED_AMOUNT, 0.35 * H) : 0.35f * H;
     float scale = (offsets && offsets[0] > 0 ? offsets[0] : 0.25f) * fg_render_n;
-    float cx0 = RD(int, s0, 0x30) / scale + bleed, cy0 = RD(int, s0, 0x34) / scale + bleed;
-    float cw = RD(int, s0, 0x28) / scale - 2 * bleed, ch = RD(int, s0, 0x2c) / scale - 2 * bleed;
+    float cx0 = RD(int, s0, SF(0x30)) / scale + bleed, cy0 = RD(int, s0, SF(0x34)) / scale + bleed;
+    float cw = RD(int, s0, SF(0x28)) / scale - 2 * bleed, ch = RD(int, s0, SF(0x2c)) / scale - 2 * bleed;
     fg_diag(ctx, s0, H, scale, cx0, cy0, cw, ch);
     fg_area_scope area = {0, 0, 0, 0, 0, now}; fg_area_capture(&area, s0, scale);   /* lab 4 L4-0089: the sample area, recorded on every return */
     __attribute__((cleanup(fg_once_fin))) fg_once_t once; memset(&once, 0, sizeof(once));   /* lab 2 t139: this pass, for the repeat check */
@@ -1143,8 +1183,8 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     if (fg_dest_log < 16) {
         fg_dest_log++;
         fprintf(stderr, "frostline-glass-ca dest h=%.0f scale=%.3f k=%d src=%s cur=%d,%d %dx%d s0=%d,%d %dx%d coarse=%.0f,%.0f,%.0fx%.0f\n", H, scale, k,
-                dk == 1 ? (seeded ? "ctx+0x2b0(seeded)" : "ctx+0x2b0") : "ctx+0x9e0", d.x0, d.y0, d.w, d.h, RD(int, s0, 0x30), RD(int, s0, 0x34),
-                RD(int, s0, 0x28), RD(int, s0, 0x2c), cx0, cy0, cw, ch);
+                dk == 1 ? (seeded ? "ctx+0x2b0(seeded)" : "ctx+0x2b0") : "ctx+0x9e0", d.x0, d.y0, d.w, d.h, RD(int, s0, SF(0x30)), RD(int, s0, SF(0x34)),
+                RD(int, s0, SF(0x28)), RD(int, s0, SF(0x2c)), cx0, cy0, cw, ch);
     }
     /* match the app's hint group whose union is centred in the coarse box and whose short side is h */
     fg_shape sh; memset(&sh, 0, sizeof(sh));
@@ -1367,7 +1407,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             if (rx + rw > d.x0 + d.w) rw = d.x0 + d.w - rx;
             if (ry + rh > d.y0 + d.h) rh = d.y0 + d.h - ry;
             if (rw > 0 && rh > 0) {
-                uintptr_t o = RD(uintptr_t, ctx, 0x2b0);
+                uintptr_t o = RD(uintptr_t, ctx, fg_q->ctx_output);
                 const fg_once_t *l = &fg_once_last;
                 if (l->on && l->gen == fg_rgen && l->o == o && l->px == d.px && l->rx == rx && l->ry == ry && l->rw == rw && l->rh == rh && l->H == H &&
                     fg_rect_sum(d.px, d.st, d.x0, d.y0, rx, ry, rw, rh) != l->after) {
@@ -1393,6 +1433,10 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         sh.pm_shadow = g_mat->sdr_shadow > 0 && g_mat->sdr_shadow < 1 ? g_mat->sdr_shadow : 0;   /* lab 2 t128: the group's own shadow */
         sh.pm_shadow_r = g_mat->shadow_r > 0 && g_mat->shadow_r < 200 ? g_mat->shadow_r : 0;
         if (g_mat->in_h > 0 && g_mat->in_h < 200 && fabsf(g_mat->in_amt) < 400) { sh.pm_in_amt = g_mat->in_amt; sh.pm_in_h = g_mat->in_h; }   /* glass-3 */
+        sh.pm_fill_blur = g_mat->fill_blur; sh.pm_fill_light = g_mat->fill_light; sh.pm_fill_dark = g_mat->fill_dark; sh.pm_fill_norm = g_mat->fill_norm;
+        sh.pm_max_luma = g_mat->max_luma;
+        sh.pm_ring_op = g_mat->ring_op; sh.pm_ring_blur = g_mat->ring_blur; sh.pm_ring_width = g_mat->ring_width;
+        sh.pm_ring_off = g_mat->ring_off; sh.pm_ring_mask = g_mat->ring_mask;
         sh.pm_bo0 = g_mat->bo0; sh.pm_bo1 = g_mat->bo1; sh.pm_bd0 = g_mat->bd0; sh.pm_bd1 = g_mat->bd1;
         sh.pm_cell = g_mat->bscale * (fl_screen_is_pad() ? 2.f : 3.f);   /* the capture on the real screen, whatever we draw at */
     }
@@ -1404,7 +1448,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     if (k > 1) {
         /* phase D (MEASURED g49: up to ~20 ms/call when the whole 327x642 output was resampled at k = 4): resample only
          * the input's rect within the output */
-        int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
+        int sx = RD(int, s0, SF(0x30)), sy = RD(int, s0, SF(0x34)), sx1 = sx + RD(int, s0, SF(0x28)), sy1 = sy + RD(int, s0, SF(0x2c));
         if (sx < d.x0) sx = d.x0; if (sy < d.y0) sy = d.y0; if (sx1 > d.x0 + d.w) sx1 = d.x0 + d.w; if (sy1 > d.y0 + d.h) sy1 = d.y0 + d.h;
         if (sx1 <= sx || sy1 <= sy) return;
         d.px += (long)(sy - d.y0) * d.st + (long)(sx - d.x0) * 4; d.x0 = sx; d.y0 = sy; d.w = sx1 - sx; d.h = sy1 - sy;
@@ -1412,7 +1456,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         tx0 = d.x0 * k; ty0 = d.y0 * k; tw = d.w * k; th = d.h * k;
     }
     if (nx_pass) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px); t129: or its own scale */
-        int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
+        int sx = RD(int, s0, SF(0x30)), sy = RD(int, s0, SF(0x34)), sx1 = sx + RD(int, s0, SF(0x28)), sy1 = sy + RD(int, s0, SF(0x2c));
         if (nxdev) {   /* t134: the capture box from the input's N px to the output's (the render's); shaded at the render's N */
             float r = fg_render_n / up;
             sx = (int)floorf(sx * r); sy = (int)floorf(sy * r); sx1 = (int)ceilf(sx1 * r); sy1 = (int)ceilf(sy1 * r);
@@ -1562,8 +1606,8 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
     fg_dst d; int seeded = 0;
     int dk = fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1, 1.f);
     if (!dk) return;
-    float cx0 = RD(int, s0, 0x30) / scale, cy0 = RD(int, s0, 0x34) / scale;
-    float cw = RD(int, s0, 0x28) / scale, ch = RD(int, s0, 0x2c) / scale;
+    float cx0 = RD(int, s0, SF(0x30)) / scale, cy0 = RD(int, s0, SF(0x34)) / scale;
+    float cw = RD(int, s0, SF(0x28)) / scale, ch = RD(int, s0, SF(0x2c)) / scale;
     int best = -1; float bd = 1e9f;
     for (int i = 0; i < fg_nvhints; i++) {
         fg_vhint *v = &fg_vhints[i];
@@ -1608,8 +1652,8 @@ static int fg_native_gauss(const void *filter, void *ctx, void *s0, float backdr
     fg_load_hints(fg_now());
     const void *kva = RD(void *, filter, 0x28);
     const float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
-    const uint8_t *sp = RD(uint8_t *, s0, 0xa0); const long sst = RD(long, s0, 0x98);
-    const int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sw = RD(int, s0, 0x28), sh = RD(int, s0, 0x2c);
+    const uint8_t *sp = RD(uint8_t *, s0, SF(0xa0)); const long sst = RD(long, s0, SF(0x98));
+    const int sx = RD(int, s0, SF(0x30)), sy = RD(int, s0, SF(0x34)), sw = RD(int, s0, SF(0x28)), sh = RD(int, s0, SF(0x2c));
     fg_dst d; int seeded = 0;
     if (!(r > 0 && r < 512) || !sp || sw > 8192 || sh > 8192 || sst < (long)sw * 4 || !fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0, 1.f) ||
         d.px == sp || !fg_own_blur_output(sx, sy, sw, sh, d.x0, d.y0, d.w, d.h)) return 0;
@@ -1617,7 +1661,7 @@ static int fg_native_gauss(const void *filter, void *ctx, void *s0, float backdr
      * SwiftUI .blur(radius: 70), capture 1208x2625 at -1,-1, output 1206x2622 at 0,0; redrawing it from the capture left a black
      * page): leave to CA an output that is most of the screen, or that holds opaque pixels where the capture does not */
     static int left_log;
-    if (fg_output_is_page(d.w, d.h, RD(int, ctx, 0xa10), RD(int, ctx, 0xa14)) ||
+    if (fg_output_is_page(d.w, d.h, RD(int, ctx, DST(0xa10)), RD(int, ctx, DST(0xa14))) ||
         fg_dest_holds_page(d.px, d.st, d.x0, d.y0, d.w, d.h, sp, sst, sx, sy, sw, sh)) {
         if (left_log++ < 8) fprintf(stderr, "frostline-glass-ca native gauss left to CA: its output is or holds the page, radius=%.2f capture %dx%d at %d,%d out %dx%d at %d,%d\n",
                                     r, sw, sh, sx, sy, d.w, d.h, d.x0, d.y0);
@@ -1646,8 +1690,8 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
         if (fg_gauss_log < 24) {
             fg_gauss_log++;
             fprintf(stderr, "frostline-glass-ca gauss n=%d radius=%.2f s0=%d,%d %dx%d scale=%.3f area=%.0f,%.0f,%.0fx%.0f top=%d,%d %dx%d\n", fg_gauss_log, r,
-                    RD(int, surfaces[0], 0x30), RD(int, surfaces[0], 0x34), RD(int, surfaces[0], 0x28), RD(int, surfaces[0], 0x2c),
-                    sc, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, RD(int, ctx, 0xa08), RD(int, ctx, 0xa0c), RD(int, ctx, 0xa10), RD(int, ctx, 0xa14));
+                    RD(int, surfaces[0], SF(0x30)), RD(int, surfaces[0], SF(0x34)), RD(int, surfaces[0], SF(0x28)), RD(int, surfaces[0], SF(0x2c)),
+                    sc, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, RD(int, ctx, DST(0xa08)), RD(int, ctx, DST(0xa0c)), RD(int, ctx, DST(0xa10)), RD(int, ctx, DST(0xa14)));
         }
     }
     if (fg_render_n > 1 && !cm && !fg_nx_off() && surfaces && surfaces[0] && filter && ctx &&
@@ -1664,15 +1708,15 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
          * surface from the layer's content replaced the page with the layer's transparent pixels (dark page, 4 of 4 runs). The blur
          * here is only for a filter output of its own (output rect = capture rect, e.g. the selected-tab pill); the rest stays CA's. */
         fg_dst dq; int sq = 0;
-        int own = fg_out_dest(ctx, s0, &dq, &sq, -1, -1, 0, 1.f) && dq.x0 == RD(int, s0, 0x30) && dq.y0 == RD(int, s0, 0x34) &&
-                  dq.w == RD(int, s0, 0x28) && dq.h == RD(int, s0, 0x2c);
+        int own = fg_out_dest(ctx, s0, &dq, &sq, -1, -1, 0, 1.f) && dq.x0 == RD(int, s0, SF(0x30)) && dq.y0 == RD(int, s0, SF(0x34)) &&
+                  dq.w == RD(int, s0, SF(0x28)) && dq.h == RD(int, s0, SF(0x2c));
         if (own && !fg_gauss_original && fg_tune.gauss_self >= 0.5f) {
             const void *kva = RD(void *, filter, 0x28);
             float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
             fg_dst d; int seeded = 0;
             if (r >= 0 && r < 512 && fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1, 1.f)) {
                 float sg = r * fg_tune.gauss_k * (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
-                fg_gauss_rect(d.px, d.st, d.x0, d.y0, d.w, d.h, RD(int, s0, 0x30), RD(int, s0, 0x34), RD(int, s0, 0x28), RD(int, s0, 0x2c),
+                fg_gauss_rect(d.px, d.st, d.x0, d.y0, d.w, d.h, RD(int, s0, SF(0x30)), RD(int, s0, SF(0x34)), RD(int, s0, SF(0x28)), RD(int, s0, SF(0x2c)),
                               sg, (const float *)cm);
                 return;
             }
@@ -1716,6 +1760,14 @@ static int fg_patch_slot(const struct dh_img *qc, uintptr_t vtable, uintptr_t fn
     return slot;
 }
 
+/* the LC_UUID of a loaded image; 1 found */
+static int fg_image_uuid(const struct mach_header *mh, unsigned char uuid[16]) {
+    const struct mach_header_64 *h = (const struct mach_header_64 *)mh; const unsigned char *c = (const unsigned char *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; i++, c += ((const struct load_command *)c)->cmdsize)
+        if (((const struct load_command *)c)->cmd == LC_UUID) { memcpy(uuid, c + 8, 16); return 1; }
+    return 0;
+}
+
 static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
     Dl_info info;
@@ -1723,21 +1775,25 @@ static void fg_image_added(const struct mach_header *mh, intptr_t slide) {
     uintptr_t base = (uintptr_t)mh;
     void *h = dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_LAZY);
     void *start = h ? dlsym(h, "CARenderServerStart") : NULL;
-    if ((uintptr_t)start != base + QC_START) {
-        fprintf(stderr, "frostline-glass-ca refuse: CARenderServerStart at +0x%lx, pinned +0x%x\n", (unsigned long)((uintptr_t)start - base), QC_START);
+    unsigned char uuid[16] = {0}; const struct fg_build *row = fg_image_uuid(mh, uuid) ? fg_build_of(uuid) : NULL;
+    if (!row) { fprintf(stderr, "frostline-glass-ca refuse: no row for this QuartzCore\n"); return; }
+    if ((uintptr_t)start != base + row->start) {
+        fprintf(stderr, "frostline-glass-ca refuse: CARenderServerStart at +0x%lx, pinned +0x%x\n", (unsigned long)((uintptr_t)start - base), row->start);
         return;
     }
     struct dh_img qc;   /* lab 2 t176: the vtables are in __DATA_CONST, which a cached QuartzCore moves */
-    if (dh_img_open(&qc, mh, info.dli_fname)) {
+    if (row->cache_only ? dh_img_cache_only(&qc, mh) : dh_img_open(&qc, mh, info.dli_fname)) {
         fprintf(stderr, "frostline-glass-ca refuse: %s\n", qc.why);
         return;
     }
-    fg_get_float = (kva_get_float_fn)(base + QC_KVA_GET_FLOAT);
+    fg_q = row;
+    fg_tune_start();
+    fg_get_float = (kva_get_float_fn)(base + row->kva_get_float);
     fg_qc_base = base;
-    int a = fg_patch_slot(&qc, QC_GB_VTABLE, QC_GB_RENDER, (void *)&fg_gb_render, (void **)&fg_gb_orig);
-    int b = fg_patch_slot(&qc, QC_VB_VTABLE, QC_VB_RENDER, (void *)&fg_vb_render, (void **)&fg_vb_orig);
+    int a = fg_patch_slot(&qc, row->gb_vtable, row->gb_render, (void *)&fg_gb_render, (void **)&fg_gb_orig);
+    int b = fg_patch_slot(&qc, row->vb_vtable, row->vb_render, (void *)&fg_vb_render, (void **)&fg_vb_orig);
     /* L4-0089: the vtables sit in [QC_VB_VTABLE & ~0xffff, +0x10000) with the two above (MEASURED 23F77) */
-    int g = fg_patch_all(&qc, QC_VB_VTABLE & ~(uintptr_t)0xffff, (QC_VB_VTABLE & ~(uintptr_t)0xffff) + 0x10000, QC_GAUSS_RENDER,
+    int g = fg_patch_all(&qc, row->gauss_from, (uintptr_t)row->gauss_from + 0x10000, row->gauss_render,
                          (void *)&fg_gauss_render, (void **)&fg_gauss_orig);
     fg_said_on = fg_said_known((const void *)(base + FG_SAID_AT_NODE), (const void *)(base + FG_SAID_AT_HANDLE));
     fg_installed = 1;
