@@ -475,7 +475,12 @@ static NSString *ns_icon_path(NSString *bid) {
              fire ? fire.timeIntervalSinceNow : -1.0);
     if (!fire) return;
     double delay = MAX(0, fire.timeIntervalSinceNow);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), _q, ^{
+    /* On time: dispatch_after lets a timer come late by a tenth of its wait, up to a minute. MEASURED on iOS 26.5: "in 60 s", added three
+     * times five seconds apart, came 63.5 s after the last add, three times of three. */
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, _q);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        dispatch_source_cancel(timer);   /* once; the block holds the timer until here */
         NSMutableArray *list = self->_pending[bid];
         /* Removed or replaced meanwhile. By identity: an equal request added later has a timer of its own (an app adds its daily
          * reminder at every start), and by value the older timers would deliver it too, a repeating one once per add. */
@@ -485,6 +490,7 @@ static NSString *ns_icon_path(NSString *bid) {
         (void)[self deliver:req bundle:bid foreground:NULL];
         if (repeats) [self schedule:req bundle:bid];
     });
+    dispatch_resume(timer);
 }
 
 /* The outcome is one word: "not-authorized" (dropped, as iOS drops it), "failed", "banner" (an app not in front: the banner is

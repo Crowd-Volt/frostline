@@ -25,13 +25,28 @@ class NotificationSameIdTest(unittest.TestCase):
 
     def test_a_timer_asks_for_its_own_request_before_anything_else(self) -> None:
         body = self.method("- (void)schedule:(id)req bundle:(NSString *)bid {")
-        fires = body[body.index("dispatch_after(") :]
+        fires = body[body.index("dispatch_source_set_event_handler(") :]
         gate = "if ([list indexOfObjectIdenticalTo:req] == NSNotFound) return;"
         self.assertEqual(fires.count(gate), 1)
         for step in ("removeObject", "deliver:req", "schedule:req"):
             self.assertLess(fires.index(gate), fires.index(step), step)
         self.assertNotIn("containsObject:", body)
         self.assertNotIn("removeObject:", body)
+
+    def test_a_notification_comes_on_time(self) -> None:
+        """dispatch_after lets a timer come a tenth of its wait late: 63.5 s for 60, up to a minute for a daily reminder"""
+        body = self.method("- (void)schedule:(id)req bundle:(NSString *)bid {")
+        self.assertNotIn("dispatch_after(", body)
+        self.assertRegex(
+            body,
+            r"dispatch_source_create\(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, _q\);\s+"
+            r"dispatch_source_set_timer\(timer, .*, DISPATCH_TIME_FOREVER, 50 \* NSEC_PER_MSEC\);",
+        )
+        handler = body[body.index("dispatch_source_set_event_handler(") :]
+        self.assertLess(
+            handler.index("dispatch_source_cancel(timer);"), handler.index("return;")
+        )
+        self.assertIn("});\n    dispatch_resume(timer);", handler)
 
     def test_a_delivered_notification_replaces_the_one_with_its_identifier(
         self,
