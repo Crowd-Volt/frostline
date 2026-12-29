@@ -60,6 +60,17 @@ typedef struct {
     /* the blur's own ramp (glassBackground inputBlurOpacity0/1 at inputBlurDistance0/1, points, negative inside) and the px per point of the
      * backdrop Core Animation captures for this glass on the real screen (the layer's scale x 3); 0 = not known: fg_render's own values */
     float pm_bo0, pm_bo1, pm_bd0, pm_bd1, pm_cell;
+    /* iOS 27, glassBackground inputBlurFill*: a second, much softer picture of the page is laid into what the lens reads, before the face takes its
+     * levels: the lighter of the two at pm_fill_light, the darker at pm_fill_dark, then the soft one itself at pm_fill_norm. That is what keeps the
+     * page's text from being read through a bar whose own BlurRadius is 0. All 0 (iOS 26.5 has no such inputs): none. */
+    float pm_fill_blur, pm_fill_light, pm_fill_dark, pm_fill_norm;
+    /* iOS 27, inputFaceColorMatrixMaxLumaSDR: what a white page comes to before the face takes its levels, brighter places grow greyer on the
+     * way; 1 or 0 (not told): no limit */
+    float pm_max_luma;
+    /* iOS 27, glassBackground inputRingShadow*: a thin dark line along the edge, black at pm_ring_op from the edge pm_ring_width points inwards,
+     * softened with a Gaussian of pm_ring_blur points, moved pm_ring_off points down; it lies over the face and under the highlight. pm_ring_mask:
+     * how much of what the softening carries out of the glass is left away (1: all). pm_ring_op 0 (iOS 26.5 has no such inputs): none. */
+    float pm_ring_op, pm_ring_blur, pm_ring_width, pm_ring_off, pm_ring_mask;
     /* glass-3: the inner lens, glassBackground inputInnerRefractionAmount and inputInnerRefractionHeight (points, glass_hint.m "P").
      * 0 = not known: -0.8 h over 0.25 h (the values UIKit glass reports: Backyard Birds' tab bar, h 62, -49.6 over 15.5). */
     float pm_in_amt, pm_in_h;
@@ -125,7 +136,11 @@ typedef struct {
     float pm_chan;   /* levels: 0 = on the luma with the chroma following (spec 3.3), 1 = per channel; blended */
     /* the light-range face's own chan / mk (the dark-range face uses pm_chan / pm_mk) */
     float pm_chan_l, pm_mk_l;
-    /* the neutral-range face (neither: black <= 0.4 and white >= 0.75, e.g. SwiftUI .clear) has its own chan */
+    /* the neutral-range face (neither: black <= 0.4 and white >= 0.75: SwiftUI .clear, and the regular light glass of iOS 27) has its own
+     * chan; below 0 the chroma is kept as it is and only the luma takes the levels, which is Core Animation's own rule. MEASURED on Apple's
+     * simulator, iOS 27.2, black 0.4 white 1.03 fill 0.2, nine colours of a page under a glass: off by 4 of 255 in the middle and 8 at most;
+     * per channel (1, the default) by 16 and 45, a glass over a coloured page came out pale. So iOS 27.2 has -1 (glass_ca.c fg_builds) and
+     * iOS 26.5, where nobody has asked it of .clear, keeps 1. */
     float pm_chan_n;
     /* lab 2 t138: QuartzCore's gaussianBlur filter (a CABackdropLayer's blur, e.g. the selected tab pill: gaussianBlur 2 + its colour
      * matrix) is drawn here (fg_gauss_rect) instead of by CA's software blur, whose output spreads colour ~20 pt past an edge as a flat

@@ -143,7 +143,8 @@ class GlassBlurTest(unittest.TestCase):
             return text[at:text.index(end, at)]
         shapes = cut("} else if (line[0] == 'S' && cur", "} else if (line[0] == 'P' && cur) {")
         read = cut("if (line[0] == 'G' && n < gcap) {", "} else if (line[0] == 'H' && cur) {").replace(shapes, '')
-        rule = cut('/* fg-empty-begin', '/* fg-empty-end */').split('*/', 1)[1]
+        rule = ''.join(f'#define {n} 0\n' for n in sorted(set(re.findall(r'\bQC_\w+', text)))) + cut('struct fg_build {', '#define SF(o)')
+        rule += cut('/* fg-empty-begin', '/* fg-empty-end */').split('*/', 1)[1]
         heads = ''.join(f'#include {h}\n' for h in ('"glass_cpu.h"', '<math.h>', '<stdio.h>', '<stdlib.h>', '<string.h>'))
         give = cut('    if (g_mat) {\n        sh.pm = 1;', '    fg_state *st = fg_slot_for(')
         source, exe = Path(self.dir.name) / 'wires.c', Path(self.dir.name) / 'wires'

@@ -188,13 +188,21 @@ typedef struct {
     const stq_atom *trans; unsigned ntrans; const stq_atom *trans_sub; unsigned ntrans_sub;
     int64_t modifier_vt, shmem_vt;   /* CA::Render::PresentationModifier and the Shmem its values are in (stq_mod_read); 0: none read */
     int64_t mesh_vt;          /* CA::Render::MeshTransform (stq_mesh) */
+    uint8_t uuid[16];         /* LC_UUID of the build's QuartzCore (stq_pins_for) */
 } stq_pins;
 static const stq_pins stq_pins_23F77 = {"23F77", -0x1018, 0x2ce0, 0x13858, 0x1940, 0x9960, 0x13e68, 0x13bc0, 0x13c88, 0x10f20, 0x14220,
                                         stq_atoms_23F77, STQ_N(stq_atoms_23F77), 0x15698, 0x3c8, 0x10dd8, 0x5608, 0x141b0, 0xbe90,
                                         stq_blends_23F77, STQ_N(stq_blends_23F77), stq_subs_23F77, STQ_N(stq_subs_23F77),
                                         stq_fdefs_23F77, STQ_N(stq_fdefs_23F77), 0x203, 0x100, 0xd9, 0x1f6, 0x11b, 0x2e1, 0x98f0, 0x15058, 0x10590, 0x10648, 0x14408, 0x1c88, -0xde0,
                                         0xc920, 0xca28, 0x13d50, stq_trans_23F77, STQ_N(stq_trans_23F77),
-                                        stq_trans_sub_23F77, STQ_N(stq_trans_sub_23F77), 0x14020, -0x370, 0x10ca8};
+                                        stq_trans_sub_23F77, STQ_N(stq_trans_sub_23F77), 0x14020, -0x370, 0x10ca8,
+                                        {0x8b, 0xe3, 0x60, 0xdf, 0xf6, 0x8a, 0x37, 0xc7, 0x99, 0xee, 0xdd, 0xaf, 0x3d, 0xa9, 0xa9, 0x9f}};
+/* the numbers of the QuartzCore with this LC_UUID, or NULL: then the feed stays off and a page shows the device's pictures. The root's own check
+ * (stq_check) is no proof of the build: on iOS 27.2 the base of a layer lies as on 26.5, but every class has another vtable and pictures, surfaces
+ * and glass shapes other fields (READ), so the reader found the status bar's clock and took it for the whole screen */
+static inline const stq_pins *stq_pins_for(const uint8_t *uuid) {
+    return uuid && !memcmp(uuid, stq_pins_23F77.uuid, 16) ? &stq_pins_23F77 : NULL;
+}
 
 /* glass B's caps: per commit, at most STQ_RES_LOOKUPS table lookups and STQ_RES_NODES chain
  * nodes read; per lookup, STQ_RES_CHAIN chain nodes and STQ_RES_PROBES probes of the visited map; STQ_RES_REQ sources queued per

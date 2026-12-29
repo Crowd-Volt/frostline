@@ -2523,6 +2523,21 @@ class SceneTapReader(unittest.TestCase):
         m, out, st = self.gb('gbprobe')
         self.assertEqual((st['hit'], st['miss']), (1, 1))
 
+    def test_an_iOS_without_numbers_of_its_own_has_no_feed(self):
+        """iOS 27.2's root passes the check of the root, and was then read with 26.5's numbers: a page got the clock for the whole screen"""
+        known, other = '8be360dff68a37c799eeddaf3da9a99f', '67ded336d4103abe88226985e6c5d9cd'
+        words = ', '.join('{%s}' % ', '.join('0x' + u[i:i + 2] for i in range(0, 32, 2)) for u in (known, other))
+        with tempfile.TemporaryDirectory() as d:
+            src, exe = Path(d, 't.c'), Path(d, 't')
+            src.write_text('#include <stdio.h>\n#include "scene_tap_qc.h"\nint main(void) { static const uint8_t u[2][16] = {%s};\n'
+                           'printf("%%d %%d %%d", stq_pins_for(u[0]) == &stq_pins_23F77, !stq_pins_for(u[1]), !stq_pins_for(NULL)); return 0; }\n' % words)
+            subprocess.run([CC, '-std=gnu11', '-w', '-I', str(HDR.parent), str(src), '-lm', '-o', str(exe)], check=True)
+            self.assertEqual(subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout, '1 1 1')
+        host = (HDR.parent / 'genuine_ca_output.m').read_text()
+        start = host[host.index('if (!cvst.init) {'):host.index('if (stq_check(&cvst.q, owned, w, h) != 1)')]
+        self.assertIn('stq_pins_for(fl_anchor_image_uuid(', start)
+        self.assertNotIn('stq_pins_23F77', start)
+
     def test_refuses_a_root_that_is_not_the_display(self):
         _m, out = self.run_driver('refuse')
         self.assertEqual(out[:2], ['check -1', 'commit -1'])

@@ -554,6 +554,73 @@ static inline void fg_level_read(float l, int from, float u, float v, float out[
     for (int c = 0; c < 4; c++) out[c] += (b[c] - out[c]) * f;
 }
 
+/* ---- the soft picture that iOS 27 lays into a glass (fg_shape pm_fill_*) ----
+ * READ in QuartzCore 24B8117 (GlassBackgroundFilter::render +0xf2a74 and the glass_background functions of its Metal library): its radius goes by
+ * the rule of fg_blur_level, but it is the same all over the glass and is read twice, a quarter of the level in texels to the upper left and to the
+ * lower right. The two shares of the lighter and the darker one are taken down together when they come to more than 1. */
+typedef struct { float level, off, light, dark, norm; } fg_fillp;
+static float fg_share(float v) { return v > 0.f ? v < 1.f ? v : 1.f : 0.f; }
+static int fg_fill_of(const fg_shape *s, const fg_tuning *t, float cell, fg_fillp *f) {
+    memset(f, 0, sizeof(*f));
+    if (!s->pm) return 0;
+    f->light = fg_share(s->pm_fill_light); f->dark = fg_share(s->pm_fill_dark); f->norm = fg_share(s->pm_fill_norm);
+    float both = f->light + f->dark; if (both > 1.f) { f->light /= both; f->dark /= both; }
+    if (!(both > 0.f || f->norm > 0.f)) return 0;
+    const float r = t->blur_k * fmaxf(0.f, s->pm_fill_blur);
+    f->level = fg_blur_level(r, cell, 0.5f);
+    f->off = 0.25f * fg_blur_level(r, cell, cell) * 0.5f / cell;   /* its own level, texels of its capture -> of the 0.5 grid */
+    return 1;
+}
+static float *fg_soft; static size_t fg_soft_cap;
+static const float *fg_fill_grid(const fg_fillp *f, int from, int gw, int gh) {
+    size_t n = (size_t)gw * gh * 4;
+    if (n > fg_soft_cap) { free(fg_soft); fg_soft = malloc(n * sizeof(float)); fg_soft_cap = fg_soft ? n : 0; }
+    if (!fg_soft_cap) return NULL;
+    const float d = from ? 0.5f * f->off : f->off;
+    for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++) {
+        float a[4], b[4], *o = fg_soft + ((size_t)y * gw + x) * 4;
+        fg_level_read(f->level, from, x + 0.5f - d, y + 0.5f - d, a); fg_level_read(f->level, from, x + 0.5f + d, y + 0.5f + d, b);
+        for (int c = 0; c < 4; c++) o[c] = 0.5f * (a[c] + b[c]);
+    }
+    return fg_soft;
+}
+static inline void fg_fill_in(const fg_fillp *f, const float *soft, float *c) {
+    for (int k = 0; k < 3; k++) {
+        float v = f->light * fmaxf(c[k], soft[k]) + f->dark * fminf(c[k], soft[k]) + (1.f - f->light - f->dark) * c[k];
+        c[k] = v + (soft[k] - v) * f->norm;
+    }
+}
+
+/* ---- the dark line along the edge of a glass of iOS 27 (fg_shape pm_ring_*) ----
+ * READ in the glass_background functions of QuartzCore 24B8117: with d the distance to the (moved) edge, negative inside, what a Gaussian leaves of
+ * the band from the edge to its width inwards, by the shader's own polynomial for the tail. */
+typedef struct { float op, inv, width, off, out, in, far; } fg_ringp;
+static int fg_ring_of(const fg_shape *s, fg_ringp *r) {
+    memset(r, 0, sizeof(*r));
+    if (!s->pm || !(s->pm_ring_op > 0.f) || !(s->pm_ring_width > 0.f)) return 0;
+    const float blur = fmaxf(s->pm_ring_blur, 1e-6f), tail = 2.f * 1.41422f * blur;   /* the polynomial ends at 2 */
+    r->op = s->pm_ring_op; r->inv = 0.7071f / blur; r->width = s->pm_ring_width; r->off = s->y_up ? -s->pm_ring_off : s->pm_ring_off;
+    r->out = 1.f - fg_share(s->pm_ring_mask); r->in = -(r->width + tail) - fabsf(r->off); r->far = tail + fabsf(r->off);
+    return 1;
+}
+static inline float fg_tail(float v) {
+    v = v > -2.f ? v < 2.f ? v : 2.f : -2.f; const float q = v * v;
+    return (((0.00295448f * q - 0.0344543f) * q + 0.168213f) * q - 0.560547f) * v + 0.5f;
+}
+/* the share of black at column X, row Y of the distances S (w x h) */
+static inline float fg_ring_at(const fg_ringp *r, const float *S, int w, int h, int x, int y) {
+    float d = S[(size_t)y * w + x];
+    if (d <= r->in || d >= r->far) return 0.f;
+    if (r->off != 0.f) {
+        float v = y - r->off; v = v > 0.f ? v < h - 1 ? v : (float)(h - 1) : 0.f;
+        int y0 = (int)v, y1 = y0 + 1 < h ? y0 + 1 : y0;
+        const float a = S[(size_t)y0 * w + x]; d = a + (S[(size_t)y1 * w + x] - a) * (v - y0);
+    }
+    const float a = fg_tail(d * r->inv) - fg_tail((d + r->width) * r->inv);
+    return r->op * fg_share(a);
+}
+static inline void fg_ring_px(uint8_t *p, float a) { for (int k = 0; k < 3; k++) p[k] = (uint8_t)(p[k] * (1.f - a) + 0.5f); }
+
 /* phase L: bilinear tap of an 8-bit region (ri/bi channel order) as floats in RGB order, 0..1 */
 static inline void fg_bilinear_u8(const uint8_t *img, int w, int h, float u, float v, int ri, int bi, float out[4]) {
     if (u < 0) u = 0; if (v < 0) v = 0;
@@ -604,9 +671,13 @@ static double fg_down_u8(const uint8_t *src, ptrdiff_t sst, int rw, int rh, int 
 /* the glass face of one blurred backdrop colour, in place (lab 2 glass phase N: one model, spec 3.3): saturation, then levels on
  * the luma with the chroma following it (rgb x Y'/Y, UIKit's luma model), then the fill colour at its alpha; optionally the
  * group's SDF-layer matrix M mixed over it at pm_mk */
-typedef struct { float sat, black, ws, mk, chan, ch_cap, native_face; float A[3][4]; float fill[4]; float tone, clampv, tmode; } fg_facep;
+typedef struct { float sat, black, ws, mk, chan, ch_cap, native_face; float A[3][4]; float fill[4]; float tone, clampv, tmode, dim; } fg_facep;
 static inline void fg_face(const fg_facep *f, float *c, int round) {
     (void)round;
+    if (f->dim > 0.f) {   /* pm_max_luma; READ in the glass_background functions of QuartzCore 24B8117: how much is left falls with the brightness */
+        float y = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2], left = fminf(1.f, fmaxf(0.f, 1.f - y * f->dim)), sat = 1.f + 0.3f * (1.f - left);
+        for (int k = 0; k < 3; k++) c[k] = left * (y + sat * (c[k] - y));
+    }
     float L = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
     float r = L > 1e-4f ? (f->black + f->ws * L) / L : 0.f;
     /* lab 2 glass phase P: the same face written as luma + chroma gain, v = (black + ws L) + g (cs - L), g = r (1 - chan) + ws chan
@@ -616,11 +687,12 @@ static inline void fg_face(const fg_facep *f, float *c, int round) {
     if (f->ch_cap > 0.f && g > f->ch_cap) g = f->ch_cap;
     /* Phase Q: CA::ColorMatrix::set_ycc_composite applies levels to Y and saturation to Cb/Cr independently.
      * The native glass_background shader applies that affine matrix directly. Y'/Y is not a chroma gain. */
-    if (f->native_face >= 0.5f) g = 1.f;
+    const int kept = f->native_face >= 0.5f || f->chan < 0.f;   /* pm_chan_n */
+    if (kept) g = 1.f;
     float vl = f->black + f->ws * L;
     for (int k = 0; k < 3; k++) {
         float cs = L + f->sat * (c[k] - L);
-        float v = L > 1e-4f ? vl + g * (cs - L) : f->black * (1.f - f->chan) + (f->black + f->ws * cs) * f->chan;
+        float v = kept || L > 1e-4f ? vl + g * (cs - L) : f->black * (1.f - f->chan) + (f->black + f->ws * cs) * f->chan;
         v = v * (1.f - f->fill[3]) + f->fill[k] * f->fill[3];
         if (f->tmode > 0.5f && f->tone > 0.f && f->tone < 1.f) {   /* lab 2 t137: SDR holding tone (glass_cpu.h tone_mode) */
             if (f->tmode < 1.5f) v *= f->tone;
@@ -730,6 +802,7 @@ static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_s
     so->capx *= k; so->capy *= k; so->capw *= k; so->caph *= k;
     so->hh *= k; so->smooth *= k; so->pm_in_amt *= k; so->pm_in_h *= k;
     if (so->pm_blur > 0) so->pm_blur *= k;
+    so->pm_fill_blur *= k; so->pm_ring_blur *= k; so->pm_ring_width *= k; so->pm_ring_off *= k;
     so->pm_bd0 *= k; so->pm_bd1 *= k;
     so->pm_shadow_r = (s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f) * k;
     for (int j = 0; j < 2; j++) { so->lights[j].height *= k; so->lights[j].height_offset *= k; }
@@ -937,8 +1010,10 @@ luma_done:;
         ramp[i] = fg_blur_level(t->blur_k * br * (o0 + (o1 - o0) * i / FG_RAMP), cell, 0.5f);
         lmin = fminf(lmin, ramp[i]); lmax = fmaxf(lmax, ramp[i]);
     }
+    fg_fillp fill; const int filled = fg_fill_of(s, t, cell, &fill);
+    if (filled) lmax = fmaxf(lmax, fill.level);
     const int from = fast && lmin >= 0.75f;
-    if (from) { lmax = fmaxf(lmax, 1.f); for (int i = 0; i <= FG_RAMP; i++) ramp[i] = fmaxf(ramp[i], 1.f); }
+    if (from) { lmax = fmaxf(lmax, 1.f); fill.level = fmaxf(fill.level, 1.f); for (int i = 0; i <= FG_RAMP; i++) ramp[i] = fmaxf(ramp[i], 1.f); }
     if (!fg_blur_levels(fg_small, sw, sh, (int)ceilf(lmax))) return;
     const int gw = fg_mip_w[from], gh = fg_mip_h[from]; const float gs = from ? 0.25f : 0.5f;
     if ((size_t)gw * gh * 4 > fg_wide_cap) { free(fg_wide); fg_wide = malloc((size_t)gw * gh * 4 * sizeof(float)); fg_wide_cap = fg_wide ? (size_t)gw * gh * 4 : 0; }
@@ -953,7 +1028,8 @@ luma_done:;
             fg_level_read(ramp[i] + (ramp[i + 1] - ramp[i]) * (q - i), from, x + 0.5f, y + 0.5f, fg_wide + ((size_t)y * gw + x) * 4);
         }
     }
-    const float *G = fg_wide;
+    const float *G = fg_wide, *B = filled ? fg_fill_grid(&fill, from, gw, gh) : NULL;
+    if (filled && !B) return;
     double t2 = fg_ms();
     if (xr) {
         xr->gw = gw; xr->gh = gh; xr->gs = gs; xr->sigma = sqrtf(fg_level_var((int)lmax)) / 0.5f; xr->L = st->L_cur; xr->black = black; xr->white = white;
@@ -967,6 +1043,9 @@ luma_done:;
     fp.mk = s->sdfm && range != 2 ? (range == 1 ? t->pm_mk_l : t->pm_mk) : 0.f; fp.chan = range == 1 ? t->pm_chan_l : range == 2 ? t->pm_chan_n : t->pm_chan; fp.ch_cap = t->ch_cap; fp.native_face = t->native_face;
     /* lab 2 t137: the holding tone of materials the light-range fit does not cover (that fit, to the sim's output, already holds it) */
     if (s->pm && !(range == 1 && b_in > t->ad_lbmin && w_in >= t->ad_lwmin)) { fp.tone = s->pm_tone; fp.clampv = s->pm_clamp; fp.tmode = t->tone_mode; }
+    if (s->pm && s->pm_max_luma > 0.f && s->pm_max_luma < 1.f) fp.dim = 1.f - s->pm_max_luma;
+    fg_ringp line; const int lined = fg_ring_of(s, &line);
+#define FG_LINE(x) fg_ring_at(&line, g->S, fw, fh, (x) + gox, y + goy)
     for (int k = 0; k < 3; k++) for (int j = 0; j < 4; j++) fp.A[k][j] = j < 3 ? s->M[k * 5 + j] : s->M[k * 5 + 3] + s->M[k * 5 + 4];
     float outer = s->flat ? 0.f : t->outer_scale * 0.2f * s->hh * 0.30f;
     if (xr) xr->outer_px = outer;
@@ -979,7 +1058,7 @@ luma_done:;
         if (!fg_face_cap || !fg_vrow_cap || !fg_hx_cap) return;   /* out of memory: the backdrop stays plain this frame */
     }
     if (fast) {
-        for (size_t i = 0; i < (size_t)gw * gh; i++) { float *o = fg_face_g + i * 4; memcpy(o, G + i * 4, 4 * sizeof(float)); fg_face(&fp, o, 0); }
+        for (size_t i = 0; i < (size_t)gw * gh; i++) { float *o = fg_face_g + i * 4; memcpy(o, G + i * 4, 4 * sizeof(float)); if (B) fg_fill_in(&fill, B + i * 4, o); fg_face(&fp, o, 0); }
         for (int x = 0; x < rw; x++) {
             float u = (x + 0.5f) * gs - 0.5f; if (u < 0) u = 0; if (u > gw - 1) u = (float)(gw - 1);
             fg_hx0[x] = (int)u; fg_hfx[x] = u - (int)u;
@@ -992,6 +1071,7 @@ luma_done:;
             size_t i = (size_t)y * rw + x, gi = (size_t)(y + goy) * fw + (x + gox);
             if (fast) {
                 uint8_t cl = g->cls[gi];
+                if (lined && line.out > 0.f && (cl == 0 || cl == 5)) { float a = FG_LINE(x) * line.out; if (a > 0.f) fg_ring_px(row + x * 4, a); }
                 if (cl == 0) continue;   /* the backdrop, unchanged */
                 if (cl == 1) {
                     if (!vrow_y) {   /* this row's vertical interpolation of the face grid (+1 column for the right tap) */
@@ -1024,6 +1104,7 @@ luma_done:;
                         for (int k = 0; k < 3; k++) { int v = (int)(a0[k] + (a0[4 + k] - a0[k]) * fx + 0.5f); p[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
 #endif
                     }
+                    if (lined) for (int xx = x; xx < xe; xx++) { float a = FG_LINE(xx); if (a > 0.f) fg_ring_px(row + xx * 4, a); }
                     x = xe - 1;
                     continue;
                 }
@@ -1036,10 +1117,12 @@ luma_done:;
                 if (cl == 2) {
                     float d = g->d[gi], qx = x + 0.5f + g->nx[gi] * d, qy = y + 0.5f + g->ny[gi] * d, o[4];
                     fg_bilinear(fg_face_g, gw, gh, qx * gs - 0.5f, qy * gs - 0.5f, o);
+                    if (lined) { float a = FG_LINE(x); for (int k = 0; k < 3; k++) o[k] *= 1.f - a; }
                     fg_put(row + x * 4, o, ri, bi);
                     continue;
                 }
             }
+            const float dark = lined ? FG_LINE(x) : 0.f;
             float S = g->S[gi], nx = g->nx[gi], ny = g->ny[gi], d = g->d[gi];
             float b0f[4]; const float *b0 = b0f;
             if (fast) { const uint8_t *q = fg_snap + i * 4; b0f[0] = q[ri] * (1.f / 255); b0f[1] = q[1] * (1.f / 255); b0f[2] = q[bi] * (1.f / 255); b0f[3] = q[3] * (1.f / 255); }
@@ -1052,8 +1135,10 @@ luma_done:;
                 float qx = lx + nx * d, qy = ly + ny * d;
                 float c[4];
                 fg_bilinear(G, gw, gh, qx * gs - 0.5f, qy * gs - 0.5f, c);
+                if (B) { float soft[4]; fg_bilinear(B, gw, gh, lx * gs - 0.5f, ly * gs - 0.5f, soft); fg_fill_in(&fill, soft, c); }   /* read where the pixel is, not through the lens */
                 if (xr) { float *q = xr->refr + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
                 fg_face(&fp, c, g->round[gi] > 0);
+                for (int k = 0; k < 3; k++) c[k] *= 1.f - dark;
                 if (xr) { float *q = xr->face + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
                 float ring = g->ring[gi];
                 if (s->highlight && t->native_highlight >= 0.5f && (ring > 0 || g->rim[gi] > 0)) {
@@ -1078,6 +1163,7 @@ luma_done:;
                 float a = g->a[gi];
                 float o[4] = {b0[0], b0[1], b0[2], b0[3]};
                 if (S > -0.5f) FG_SHARP_TAP(lx + nx * outer - 0.5f, ly + ny * outer - 0.5f, o);
+                if (lined) for (int k = 0; k < 3; k++) o[k] *= 1.f - dark * line.out;
                 for (int k = 0; k < 3; k++) out[k] = c[k] * a + o[k] * (1 - a);
                 if (xr) { float *q = xr->edge + i * 4; q[0] = out[0]; q[1] = out[1]; q[2] = out[2]; q[3] = 1.f; }
             } else if (d > 0) {
@@ -1085,6 +1171,7 @@ luma_done:;
                 out[3] = b0[3];
                 if (xr) { float *q = xr->refr + i * 4; q[0] = out[0]; q[1] = out[1]; q[2] = out[2]; q[3] = 1.f; memcpy(xr->edge + i * 4, q, 4 * sizeof(float)); }
             }
+            if (lined && !(S < 0.5f)) for (int k = 0; k < 3; k++) out[k] *= 1.f - dark * line.out;
             float shd = g->shadow[gi];
             if (shd != 1.f && fg_sc_on) shd = 1.f - (1.f - shd) * fg_sc_fade(rx + x + 0.5f, ry + y + 0.5f);   /* lab 2 t128 */
             if (shd != 1.f) for (int k = 0; k < 3; k++) out[k] *= shd;
@@ -1097,6 +1184,7 @@ luma_done:;
         }
     }
 #undef FG_SHARP_TAP
+#undef FG_LINE
     st->last_hash = full; st->cache_w = rw; st->cache_h = rh; st->cache_x = rx; st->cache_y = ry;
     fg_shadow_ring(dst, stride, dx0, dy0, dw, dh, s, t, st, rx, ry, rw, rh);   /* lab 2 t128: after the region, which it never touches */
     double t3 = fg_ms();

@@ -405,18 +405,18 @@
   },
   "runtime/arm-display/glass/glass_ca.c": {
    "offset": {
-    "count": 19,
-    "digest": "24811e52d1feaa8d887ce1d7f390aeb633c57f416d9400f1cd306082a4d1e64f"
+    "count": 20,
+    "digest": "26bd0ef07b7944f1a52e59995af2c45f4ecf078f6408d03e8accfd18ed13db60"
    },
    "version": {
-    "count": 4,
-    "digest": "82f6bf65355f2dbd3d5c18aace22f1bc6606303d9f0bbfb5db62bb1ae931c73b"
+    "count": 6,
+    "digest": "dff6a83f33a3abdd0cc9c2498d83036027de9d5e5482d43abccf3670b8ebb04c"
    }
   },
   "runtime/arm-display/glass/glass_cpu.c": {
    "offset": {
-    "count": 3,
-    "digest": "10c7ac14f6602fda746e8d801cce34e06ee55645400713bc81b49880543749c5"
+    "count": 4,
+    "digest": "1310821c4afb32166e250f47fae3a9bd5875bb0e7742e3d93ca72816e0c7eef8"
    },
    "version": {
     "count": 6,
@@ -425,8 +425,8 @@
   },
   "runtime/arm-display/glass/glass_cpu.h": {
    "version": {
-    "count": 5,
-    "digest": "7c32140d613db03e133354832fe1ba8543b0a0b220066c9d5a8ee8fcfe7cdfe7"
+    "count": 8,
+    "digest": "35680a83e3a409497a176f365d909fc7394536c227d3dd511b819ac13ed03141"
    }
   },
   "runtime/arm-display/glass/glass_said.h": {
@@ -698,11 +698,11 @@
   "runtime/arm-genuine-ca/scene_tap_qc.h": {
    "offset": {
     "count": 31,
-    "digest": "33904c250c46ca298a54da93e0279a729aa6c916bf07a147e6a3101e6ab559bd"
+    "digest": "521289fe3c2ba6aad03827c88dd1ca6af3cb80efe597665d4d71d5e249045740"
    },
    "version": {
-    "count": 11,
-    "digest": "bc1918e30b734c45a9e2bcab25534b48f63c7cb787656cd754d5598eb1d14fea"
+    "count": 12,
+    "digest": "2945964fd17224fbd3353a30466cb764865c5c2f64ba49353ca20ddadd55b2d0"
    }
   },
   "runtime/arm-genuine-ca/sw_backdrop_luma.h": {
