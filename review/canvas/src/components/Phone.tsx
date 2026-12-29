@@ -3,7 +3,7 @@
 import { motion } from 'motion/react'
 import type { CSSProperties, ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import type { InputBody } from '../lib/contract'
+import { type InputBody, pressed } from '../lib/contract'
 import type { Host, Picture } from '../lib/host'
 import { OneFinger, tapOf } from '../lib/press'
 import { screenWords } from '../lib/screen'
@@ -269,10 +269,6 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [host, device])
 
-  const KEYS: Record<string, string> = {
-    Enter: 'return', Backspace: 'backspace', Delete: 'delete', Tab: 'tab', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
-  }
-
   return (
     <div
       ref={layer}
@@ -346,13 +342,10 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
           return
         }
         if (!host.holds(device)) return
-        if (e.key.length === 1) {
-          send({ kind: 'type', text: e.key })
-          e.preventDefault()
-        } else if (KEYS[e.key]) {
-          send({ kind: 'key', name: KEYS[e.key] })
-          e.preventDefault()
-        }
+        const input = pressed(e.key)
+        if (!input) return
+        send(input)
+        e.preventDefault()
       }}
     >
       {touch ? (

@@ -3,7 +3,9 @@ package inputverbs
 // The typed-field check (lab 4 L4-0137): a HID key held past UIKit's press-and-hold delay opens the accent popover, and a
 // busy app loses or doubles keys. The check reads the tree before and after, finds the field whose value changed and compares
 // here: a secure field by its keyed hash or its bullet count, any other field exactly. On lost keys it deletes only what it
-// is proved to have typed and types again, at most typeRetypes times. Only the verdict goes out.
+// is proved to have typed and types again, at most typeRetypes times. Where the keyboard wrote the text otherwise ("omw"
+// written out, a full stop for two spaces, curly quotes) or words are gone, slower keys would come out the same: the text is
+// put in whole by the observer instead, so that it stands as it was sent, as after a UI test's typeText. Only the verdict goes out.
 
 import (
 	"context"
@@ -177,6 +179,7 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		key = hex.EncodeToString(newSalt())
 	}
 	retyped, pid, gap := 0, 0, int64(0)
+	whole, put := false, false // the text goes in by the observer's insert, not by keys; it did
 	var waited []float64
 	paced := func() {
 		if retyped != 0 { // the pace that worked, so a caller can see this field needs slow keys
@@ -218,7 +221,10 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			after, verdict = read, typing.Judge(before, read, text, key)
 			if verdict.State == typing.Arrived {
 				check := "ok"
-				if retyped != 0 {
+				switch {
+				case whole:
+					check = putInWhole
+				case retyped != 0:
 					check = fmt.Sprintf("ok after %d retype%s", retyped, plural(retyped))
 				}
 				body.set("ok", true) // the whole text is in the field, whatever the injector said
@@ -271,6 +277,14 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			body.set("check", unknownEnd)
 			return nil
 		}
+		if typed, known := before.Focused(); known && (verdict.State == typing.NoField || verdict.Field == typed) {
+			if held, _ := before.Get(typed); held.Cut() {
+				// what stood behind the part that was read would count as this call's own, and be deleted
+				body.set("check", "unverified: the text that the field held before typing could not be read whole; nothing erased")
+				unwritten(verdict.How)
+				return nil
+			}
+		}
 		if verdict.State == typing.NoField {
 			if typed, known := before.Focused(); known && typing.IsSecure(after.Text(typed)) && holdsByHash(after, typed, key, text) {
 				// a password field focused again clears on the first key: the same text typed again leaves the same hash. It
@@ -309,12 +323,27 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			unwritten(verdict.How)
 			return nil
 		}
-		plainDiffers := verdict.State == typing.Differs && !typing.IsSecure(value.Text)
-		if !secret && proved && plainDiffers && !typing.KeyLoss(earlier.Text, value.Text, text) {
-			// plain text the app changed (smart dashes, autocorrect, formatting): not a lost key
-			body.set("check", fmt.Sprintf("ok: the app changed the text (%d characters arrived)", verdict.Count))
-			paced()
+		if value.Cut() && strings.HasPrefix(earlier.Text+text, value.Text) {
+			body.set("check", "unverified: the field reads as typed, as far as its text can be read here")
+			unwritten(verdict.How)
 			return nil
+		}
+		plainDiffers := verdict.State == typing.Differs && !typing.IsSecure(value.Text)
+		var gone []string
+		if !secret && proved && plainDiffers {
+			var became typing.Kept
+			became, gone = typing.Became(earlier.Text, value.Text, text)
+			lost := typing.KeyLoss(earlier.Text, value.Text, text)
+			native := field.Input && !field.Hosted && !value.Web
+			switch {
+			case !lost && (became == typing.Restyled || became == typing.Rewritten && (put || !native)):
+				// plain text the app changed (capitals, formatting; a page's smart dashes): not a lost key
+				body.set("check", fmt.Sprintf("ok: the app changed the text (%d characters arrived)", verdict.Count))
+				paced()
+				return nil
+			case native && (became == typing.Rewritten || !lost):
+				whole = true
+			}
 		}
 		if secret && verdict.State != typing.Arrived && !typing.IsSecure(value.Text) &&
 			typing.FormattedMatch(earlier.Text, value.Text, text) {
@@ -345,7 +374,11 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			failed("mismatch: the typed text is not whole at one place beside the earlier text; nothing erased")
 			return nil
 		}
-		if retyped >= typeRetypes {
+		if whole && put {
+			failed("mismatch: " + withoutWords(gone) + ", though it was put in whole")
+			return nil
+		}
+		if retyped >= typeRetypes && !whole {
 			others := ""
 			if verdict.State == typing.Differs {
 				others = " (other characters)"
@@ -422,6 +455,19 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 		if lostFocus() {
 			return nil
 		}
+		if whole {
+			put = true
+			answer, err := t.insertOnce(ctx)
+			if err != nil {
+				return err
+			}
+			if answer.Status != "ok" {
+				failed("mismatch: the keyboard changed the text, and the field did not take it whole: " + answer.Status)
+				return nil
+			}
+			body.set("via", "text")
+			continue
+		}
 		again, err := t.typeKeys(ctx, keys, gap, secret, !secret && earlier.Text == "")
 		if err != nil {
 			return err
@@ -433,6 +479,21 @@ func (t *typed) checkField(ctx context.Context, body *fields, keys []gesture.Tex
 			return nil
 		}
 	}
+}
+
+// putInWhole is the check of a text that the keyboard had changed when it came as keys.
+const putInWhole = "ok: the keyboard changed the text, so it was put in whole"
+
+// withoutWords says which of the typed words are not in the field; a few are named.
+func withoutWords(gone []string) string {
+	const most = 5
+	switch {
+	case len(gone) == 0:
+		return "the field does not hold the text"
+	case len(gone) > most:
+		return fmt.Sprintf("the field lacks %d of the typed words, %q first", len(gone), gone[0])
+	}
+	return fmt.Sprintf("the field lacks %q", gone)
 }
 
 // backspaces deletes count characters, a count the caller has proved this call typed. sure is false when the injector did

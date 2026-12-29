@@ -146,7 +146,7 @@ func TestTheHelperSocketAdmitsInputAndSaysTheScreen(t *testing.T) {
 	c.send(t, msgKey, map[string]any{"type": "down", "usage": 11})
 	c.send(t, msgKey, map[string]any{"type": "up", "usage": 11})
 	c.send(t, msgKey, map[string]any{"type": "down", "usage": 12})
-	if line := live.line(t); line != `{"kind":"type","text":"hi","owner":"`+fmt.Sprint(tap["owner"])+`"}` { // typePause after the last key
+	if line := live.line(t); line != `{"kind":"type","text":"hi","owner":"`+fmt.Sprint(tap["owner"])+`","person":true}` { // typePause after the last key
 		t.Fatalf("type %s", line)
 	}
 

@@ -177,7 +177,7 @@ interface FrostlineDevice {
   tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; expect?: Conditions; strict?: boolean }): FrostlineAction;
   tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; scroll?: number; settle?: boolean; strict?: boolean }): FrostlineAction;
   tap(x: number, y: number): FrostlineAction;
-  /** Enter text in a field or the current focus. */
+  /** Enter text in a field or the current focus, letter for letter: the keyboard corrects none of it. */
   type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean }): FrostlineAction;
   type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean }): FrostlineAction;
   /** d.swipe("up"), down, left or right: the finger goes that way through the middle of the screen and slows to a stop, so a list moves by most of a page (up shows what is below). Or swipe between points in interface coordinates, with one finger, or 2 or 3 (fingers) side by side 50 pt apart across the travel. */

@@ -82,6 +82,8 @@ type focus struct { //nolint:govet // read order
 	Secure        flag   `json:"secure"`
 	IsSecure      flag   `json:"isSecure"`
 	after, before json.RawMessage
+	// earlier is what the field held before an insert.
+	earlier json.RawMessage
 }
 
 // value is the field's text as the answer gives it ("after", else "field_text"); nil when it gives none.
@@ -115,7 +117,7 @@ func decodeFocus(raw json.RawMessage) (focus, error) {
 	if err := json.Unmarshal(raw, &members); err != nil {
 		return out, unreadable(err)
 	}
-	out.after, out.before = members["after"], members["field_text"]
+	out.after, out.before, out.earlier = members["after"], members["field_text"], members["before"]
 	return out, nil
 }
 
@@ -149,7 +151,29 @@ func (t *typed) values(ctx context.Context, key string, pid int) (*typing.Values
 	}
 	// an observer without the verb may answer an unknown one with the field's text: it is asked only when the tree says so
 	t.caretVerb = t.caretVerb || slices.Contains(tree.Caps, "caret")
-	return typing.ValuesOf(tree.Nodes), true
+	out := typing.ValuesOf(tree.Nodes)
+	if pid == 0 {
+		t.readWhole(ctx, out)
+	}
+	return out, true
+}
+
+// readWhole asks for the focused input's text where the tree cut it: a text of 300 characters read as 240 looked like lost
+// keys, was deleted and typed again. A secret in a field that shows it is not asked for: the query carries what the field reads.
+func (t *typed) readWhole(ctx context.Context, values *typing.Values) {
+	field, known := values.Focused()
+	value, _ := values.Get(field)
+	if !known || !value.Cut() || t.call.secret && !typing.IsSecure(value.Text) {
+		return
+	}
+	held, err := t.query(ctx)
+	if err != nil || !held.focused() {
+		return
+	}
+	if text := held.value(); text != nil && strings.HasPrefix(masked(*text), value.Text) {
+		value.Text, value.Whole = masked(*text), true
+		values.Set(field, value)
+	}
 }
 
 // classify says whether the focused field is secure: true, false when focus is proved and every visible field of its class is
@@ -372,6 +396,9 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 	if bool(held.Secure) || bool(held.IsSecure) || strings.Contains(strings.ToLower(held.class()), "secure") {
 		fieldSecure = true
 	}
+	if t.call.check && held.Status == "ok" {
+		t.poll(ctx, verifyPause) // the app's own answer to the change: a field that cuts or formats what it is given
+	}
 	if err := t.verified(ctx, body); err != nil {
 		return nil, err
 	}
@@ -379,6 +406,11 @@ func (t *typed) insert(ctx context.Context) (*fields, error) {
 		fieldSecure = true
 	}
 	body.set("field_secure", fieldSecure)
+	if t.call.check && held.Status == "ok" {
+		if err := t.checkInsert(ctx, body, &held); err != nil {
+			return nil, err
+		}
+	}
 	return body, nil
 }
 

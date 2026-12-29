@@ -972,7 +972,7 @@ TYPE = Command[TypeArgs, Host, Result](
     handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
-        'frostline type "hello"',
+        'frostline type "hello"   (letter for letter: the keyboard corrects none of it)',
         'frostline type "hello" --via hid',
         'frostline type "hello" --into "Message" --submit   (tap the field if it has no focus, type, press return)',
         'frostline type "new" --into "Name" --clear   (what was in the field is replaced)',

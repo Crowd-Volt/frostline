@@ -1086,6 +1086,7 @@ Usage
   frostline type [flags] [TEXT]
 
 Examples
+  # letter for letter: the keyboard corrects none of it
   frostline type "hello"
   frostline type "hello" --via hid
   # tap the field if it has no focus, type, press return

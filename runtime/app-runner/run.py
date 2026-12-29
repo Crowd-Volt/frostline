@@ -12696,7 +12696,7 @@ def main(config=DEFAULT_CONFIG):
                 iohid_sources = SRC / 'arm-iohid-transport'
                 for name in ['iohid_transport.h', 'iohid_ring.h', 'iohid_transport.c',
                              'iohid_scratch_serializer.h', 'iohid_scratch_serializer.c',
-                             'iohid_touch_injector.h', 'iohid_touch_injector.m', 'plan_claim.h']:
+                             'iohid_touch_injector.h', 'iohid_touch_injector.m', 'plan_claim.h', 'person_keys.h']:
                     record['display_provider']['sources']['arm-iohid-transport/' + name] = sha(iohid_sources / name)
                 obj = run / 'iohid-transport.o'
                 display_command('iohid-transport-compile', [lane_root/lane['clang'], '-target', 'arm64-apple-ios15.1-simulator',

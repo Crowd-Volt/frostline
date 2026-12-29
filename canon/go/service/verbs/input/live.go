@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ import (
 //
 // stdout is records. A record is one JSON line; a line with "bytes": N is followed by exactly N bytes:
 //
-//	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...]}             first, once: the kinds stdin takes
+//	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...],"times":200}   first, once: the kinds stdin takes, a key's most times
 //	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
 //	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
@@ -46,12 +47,19 @@ import (
 //
 // stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
-// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or {"kind":"key","name":"return"}, as keys to
-// whatever has the focus. A line may name "owner": the hold id it was sent under (`device hold --owner`). Each line is checked as
-// it is sent, not as it is read: it goes only while its owner holds the device (a line with no owner: while nobody does), and
-// only to the device session the live session began on; else its record says ok false and nothing was sent. A give-back or a
-// take answers once the line being sent has landed. The session ends when stdin ends, the caller goes, or the device's session
-// does: a relaunch that restarts the services ends it at once, whether or not stdin is still open, and "ended" says so.
+// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or
+// {"kind":"key","name":"return"[,"times":1]}, as keys to whatever has the focus, both with "person":true when somebody's hand
+// presses them. "times" presses the key that often in one line (1 to 200): each line is a plan of its own and waits for the one
+// before it, so a held backspace goes as one line with what has piled up meanwhile. A line may name "owner": the hold id it was
+// sent under (`device hold --owner`). Each line is checked as it is sent, not as it is read: it goes only while its owner holds
+// the device (a line with no owner: while nobody does), and only to the device session the live session began on; else its record
+// says ok false and nothing was sent. A give-back or a take answers once the line being sent has landed. The session ends when
+// stdin ends, the caller goes, or the device's session does: a relaunch that restarts the services ends it at once, whether or not
+// stdin is still open, and "ended" says so.
+//
+// A person's keys are corrected as in the hand ("teh" is "the", a sentence begins with a capital). Without "person" they are a
+// script's: no word is corrected; a curly quote, a dash for "--", ". " for two spaces and a text shortcut the field still makes. `frostline type`
+// looks at the field afterwards and answers for the text.
 //
 // Typed text may be a password. It is in no record, error or log: its plan is journaled under a random key and removed from the
 // guest's folder once played, as `type --secret` does. It is not read back: the viewer shows the field.
@@ -77,6 +85,9 @@ const (
 	liveHoldMS     = 40
 	liveSwipeMS    = 300
 	liveMaxText    = 200
+	liveMaxTimes   = 200
+	// liveRepeatGapMS is the pause between the presses of one line's key
+	liveRepeatGapMS = 20
 	// livePlayMax bounds how long one line plays, at the device's time scale: a take or give-back waits for the line being
 	// sent (service.LandMax), so it must end well inside that wait. 200 characters play for about 8 s at
 	// scale 1; a slowed device takes shorter lines.
@@ -111,6 +122,7 @@ type liveRecord struct { //nolint:govet // wire key order
 	Error     string          `json:"error,omitempty"`
 	Device    string          `json:"device,omitempty"`
 	Inputs    []string        `json:"inputs,omitempty"`
+	Times     int             `json:"times,omitempty"` // a core without it presses a key once a line, whatever the line says
 	Type      string          `json:"type,omitempty"`
 	W         int             `json:"w,omitempty"`
 	H         int             `json:"h,omitempty"`
@@ -233,7 +245,7 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	geometry := obs.Geometry()
 	out := &liveOut{w: request.Call.Stdout}
 	one := 1
-	if err := out.write(&liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height), Inputs: liveKinds()}, nil); err != nil {
+	if err := out.write(&liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height), Inputs: liveKinds(), Times: liveMaxTimes}, nil); err != nil {
 		return Reply{}, err
 	}
 	session, stop := context.WithCancel(ctx)
@@ -477,6 +489,8 @@ type liveInput struct {
 	Y2      *float64       `json:"y2"`
 	HoldMS  *float64       `json:"hold_ms"`
 	MS      *float64       `json:"ms"`
+	Times   *int           `json:"times"`
+	Person  *bool          `json:"person"`
 	Kind    string         `json:"kind"`
 	Text    string         `json:"text"`
 	Name    string         `json:"name"`
@@ -489,6 +503,15 @@ func liveKinds() []string { return []string{"tap", "swipe", "touch", "type", "ke
 
 // keys is the line's key steps; ok is false for a touch. An error never repeats the text.
 func (in *liveInput) keys() (steps []gesture.Step, ok bool, err error) {
+	times, whose := 1, slices.Clone[[]gesture.Step]
+	if in.Person != nil && *in.Person {
+		whose = gesture.ByPerson
+	}
+	if in.Times != nil {
+		if times = *in.Times; in.Kind != "key" || times < 1 || times > liveMaxTimes {
+			return nil, true, fmt.Errorf("times is for a key, 1 to %d", liveMaxTimes)
+		}
+	}
 	switch in.Kind {
 	case "type":
 		if n := utf8.RuneCountInString(in.Text); n < 1 || n > liveMaxText {
@@ -498,13 +521,17 @@ func (in *liveInput) keys() (steps []gesture.Step, ok bool, err error) {
 		if !typable {
 			return nil, true, errors.New("the text has a character with no key on a US keyboard")
 		}
-		return gesture.PlanText(keys, gesture.DefaultGapMS), true, nil
+		return whose(gesture.PlanText(keys, gesture.DefaultGapMS)), true, nil
 	case "key":
 		key, err := gesture.KeyNamed(in.Name)
 		if err != nil {
 			return nil, true, asRefusal(err)
 		}
-		return gesture.Taps([]uint32{key.Usage}, 0, gesture.DefaultGapMS), true, nil
+		gap := int64(gesture.DefaultGapMS)
+		if times > 1 {
+			gap = liveRepeatGapMS
+		}
+		return whose(gesture.Taps(slices.Repeat([]uint32{key.Usage}, times), 0, gap)), true, nil
 	}
 	return nil, false, nil
 }

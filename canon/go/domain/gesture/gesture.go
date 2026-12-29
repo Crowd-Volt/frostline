@@ -37,6 +37,8 @@ const (
 	MaxSteps = 8192
 	// keyboardPage is the HID usage page of every key step.
 	keyboardPage = 0x07
+	// personKey, above the page, says that a person pressed the key (runtime/arm-iohid-transport/person_keys.h).
+	personKey = 0x10000
 )
 
 // Step is one injector step. Delay is how long, in app milliseconds, the injector waits after it.

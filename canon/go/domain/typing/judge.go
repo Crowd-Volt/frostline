@@ -58,9 +58,6 @@ type Verdict struct {
 
 func runes(text string) int { return utf8.RuneCountInString(text) }
 
-// hashLimit is the longest text a secure field is judged by hash for.
-const hashLimit = 32
-
 // Judge finds the field the text went into, comparing the reads before and after typing it. key is the check's own hash key
 // (empty: secure fields are judged by length).
 func Judge(before, after *Values, text, key string) Verdict {
@@ -89,7 +86,7 @@ func Judge(before, after *Values, text, key string) Verdict {
 	// key): its keyed hash says whether it holds the text.
 	// A field that already held the text (the same hash before typing) is not proof: the keys may not have landed yet.
 	if value, seen := after.Get(typed); known && seen && key != "" && value.Hash != "" && IsSecure(value.Text) &&
-		runes(text) <= hashLimit && value.Hash == ValueHash(key, text) {
+		value.Hash == ValueHash(key, text) {
 		if held, _ := before.Get(typed); held.Hash != value.Hash {
 			return Verdict{Field: typed, State: Arrived, How: ByHash}
 		}
@@ -121,7 +118,7 @@ func Judge(before, after *Values, text, key string) Verdict {
 			case n > runes(text):
 				state = Long
 			}
-			if key != "" && base == 0 && value.Hash != "" && runes(text) <= hashLimit {
+			if key != "" && base == 0 && value.Hash != "" {
 				// The whole text is what was typed: compare it, not only its length (a login was rejected with the right number
 				// of bullets).
 				if value.Hash == ValueHash(key, text) {

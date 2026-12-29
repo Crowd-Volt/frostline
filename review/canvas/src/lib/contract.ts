@@ -89,10 +89,21 @@ export type InputBody =
   | { kind: 'swipe'; x1: number; y1: number; x2: number; y2: number; ms: number }
   /** one finger's own way, [ms, x, y] each, from down to up: for a device the page draws, whose list has gone that way already */
   | { kind: 'touch'; way: [number, number, number][] }
-  | { kind: 'type'; text: string }
-  | { kind: 'key'; name: string }
+  /** person: somebody's hand typed it, so the device corrects it as at its own keyboard */
+  | { kind: 'type'; text: string; person?: true }
+  | { kind: 'key'; name: string; person?: true }
   | { kind: 'home' }
   | { kind: 'rotate'; to: 'portrait' | 'landscape-left' | 'landscape-right' | 'upside-down' }
+
+const KEYS: Record<string, string> = {
+  Enter: 'return', Backspace: 'backspace', Delete: 'delete', Tab: 'tab', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',
+}
+
+/** a key that somebody pressed over a device (KeyboardEvent.key), as the device's input; null for one it does not take */
+export function pressed(key: string): InputBody | null {
+  if (key.length === 1) return { kind: 'type', text: key, person: true }
+  return KEYS[key] ? { kind: 'key', name: KEYS[key], person: true } : null
+}
 
 export function appName(d: Pick<DeviceRow, 'app' | 'name' | 'display'>): string {
   if (d.display) return d.display

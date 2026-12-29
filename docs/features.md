@@ -104,7 +104,7 @@ Limits: Frostline runs arm64 simulator builds. It does not build apps, and App S
 ```sh
 frostline tap "General"
 frostline tap 200 400
-frostline type "hello"
+frostline type "hello"                   # letter for letter: iOS corrects none of it
 frostline swipe 200 700 200 200 300      # from, to, and how many ms
 frostline key return
 frostline key back                       # the back button, or the edge swipe

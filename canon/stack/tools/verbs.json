@@ -3292,7 +3292,7 @@
    "not_in_skill": "See the CLI help for this command.",
    "core_route": "public",
    "examples": [
-    "frostline type \"hello\"",
+    "frostline type \"hello\"   (letter for letter: the keyboard corrects none of it)",
     "frostline type \"hello\" --via hid",
     "frostline type \"hello\" --into \"Message\" --submit   (tap the field if it has no focus, type, press return)",
     "frostline type \"new\" --into \"Name\" --clear   (what was in the field is replaced)",
@@ -3585,7 +3585,7 @@
    "cli": {
     "prog": "frostline type",
     "description": null,
-    "epilog": "examples:\n  frostline type \"hello\"\n  frostline type \"hello\" --via hid\n  frostline type \"hello\" --into \"Message\" --submit   (tap the field if it has no focus, type, press return)\n  frostline type \"new\" --into \"Name\" --clear   (what was in the field is replaced)\n  frostline type @e3~s1 \"hello\"   (@e3~s1 is a field ref from look --only or the last action)\n  frostline type --secret --into Password --submit < password.txt\n  frostline type --secret < password.txt   (from stdin; never echoed or logged)",
+    "epilog": "examples:\n  frostline type \"hello\"   (letter for letter: the keyboard corrects none of it)\n  frostline type \"hello\" --via hid\n  frostline type \"hello\" --into \"Message\" --submit   (tap the field if it has no focus, type, press return)\n  frostline type \"new\" --into \"Name\" --clear   (what was in the field is replaced)\n  frostline type @e3~s1 \"hello\"   (@e3~s1 is a field ref from look --only or the last action)\n  frostline type --secret --into Password --submit < password.txt\n  frostline type --secret < password.txt   (from stdin; never echoed or logged)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -3610,7 +3610,7 @@
     "path": "type",
     "examples": ["d.type(\"Wi-Fi\", {into: \"Search\"})"],
     "fanout": true,
-    "doc": "Enter text in a field or the current focus.",
+    "doc": "Enter text in a field or the current focus, letter for letter: the keyboard corrects none of it.",
     "keywords": "enter text keyboard fill input field paste",
     "args": {
      "text": "string",

@@ -166,6 +166,18 @@ func TestTypeLinesStayWithinLivesLimit(t *testing.T) {
 	}
 }
 
+func TestEveryKeyOfAPanelIsAPersons(t *testing.T) {
+	var k keyboard
+	for _, l := range append(press(&k, 4), press(&k, 40)...) { // an a, then return
+		if !strings.Contains(string(l.encode()), `"person":true`) {
+			t.Errorf("%s", l.encode())
+		}
+	}
+	if k.pending.Len() != 0 {
+		t.Fatal("return did not send the text before it")
+	}
+}
+
 func TestKeysTheHubCannotNameSendNothing(t *testing.T) {
 	var k keyboard
 	for _, body := range []string{`{"type":"down","usage":0}`, `{"type":"down","usage":999}`, `{"type":"down","usage":58}`,

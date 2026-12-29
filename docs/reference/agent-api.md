@@ -119,7 +119,7 @@ Example: d.tap({x: 200, y: 400})
 d.type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions; intoWait?: number; verify?: boolean; check?: boolean }): FrostlineAction
 ```
 
-Enter text in a field or the current focus.
+Enter text in a field or the current focus, letter for letter: the keyboard corrects none of it.
 Example: d.type("Wi-Fi", {into: "Search"})
 
 ### `d.swipe`

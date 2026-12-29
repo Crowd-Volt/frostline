@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/domain/gesture"
 	"frostline/domain/model"
 	"frostline/ports"
 	"frostline/service"
@@ -65,6 +66,75 @@ func TestLiveTypingIsKeysAndItsErrorsNeverRepeatTheText(t *testing.T) {
 	}
 	if none := (&liveInput{Kind: "key", Name: "nokey"}); func() bool { _, _, err := none.keys(); return err == nil }() {
 		t.Error("an unknown key was taken")
+	}
+}
+
+// A held backspace is one line with a number: the page sends what piled up while the last line played.
+func TestALiveKeyIsPressedAsOftenAsItsLineSays(t *testing.T) {
+	read := func(line string) ([]gesture.Step, error) {
+		var in liveInput
+		if err := json.Unmarshal([]byte(line), &in); err != nil {
+			return nil, err
+		}
+		steps, typed, err := in.keys()
+		if !typed && err == nil {
+			t.Fatalf("%s is no key", line)
+		}
+		return steps, err
+	}
+	for line, want := range map[string]int{
+		`{"kind":"key","name":"backspace"}`:              1,
+		`{"kind":"key","name":"backspace","times":1}`:    1,
+		`{"kind":"key","name":"backspace","times":2}`:    2,
+		`{"kind":"key","name":"left","times":200}`:       liveMaxTimes,
+		`{"kind":"key","name":"backspace","times":null}`: 1,
+	} {
+		steps, err := read(line)
+		if err != nil || len(steps) != 2*want {
+			t.Fatalf("%s: %d steps, %v", line, len(steps), err)
+		}
+		for i, s := range steps { // each press ends before the next begins: a key that stays down repeats by itself
+			if s.Kind != []gesture.Kind{gesture.KeyDown, gesture.KeyUp}[i%2] || s.Reserved != steps[0].Reserved {
+				t.Fatalf("%s: step %d is %+v", line, i, s)
+			}
+		}
+	}
+	// twenty presses a second go, with half of each second left for what a line costs beside its keys
+	if steps, _ := read(`{"kind":"key","name":"backspace","times":10}`); gesture.Duration(steps) > 250 {
+		t.Errorf("ten presses take %d ms", gesture.Duration(steps))
+	}
+	if steps, _ := read(`{"kind":"key","name":"left","times":200}`); gesture.Duration(steps) > livePlayMax.Milliseconds() {
+		t.Errorf("the most presses take %d ms: no line of them would go", gesture.Duration(steps))
+	}
+	for _, bad := range []string{`{"kind":"key","name":"backspace","times":0}`, `{"kind":"key","name":"backspace","times":-3}`,
+		`{"kind":"key","name":"backspace","times":201}`, `{"kind":"key","name":"backspace","times":2.5}`,
+		`{"kind":"type","text":"a","times":2}`, `{"kind":"tap","x":1,"y":1,"times":2}`} {
+		if steps, err := read(bad); err == nil { // never fewer presses than were asked for, without a word
+			t.Errorf("%s was taken as %d steps", bad, len(steps))
+		}
+	}
+}
+
+// iOS corrects a person's text and leaves a script's as it was sent; both are keys, so the line and then the plan say whose
+// they are. A script from before the word must not find its text corrected.
+func TestALineSaysThatAPersonPressedItsKeys(t *testing.T) {
+	const page, person = 0x07, 0x10007
+	for _, line := range []string{`{"kind":"type","text":"Hi"%s}`, `{"kind":"key","name":"backspace","times":3%s}`, `{"kind":"key","name":"return"%s}`} {
+		for word, want := range map[string]uint32{``: page, `,"person":false`: page, `,"person":true`: person} {
+			var in liveInput
+			if err := json.Unmarshal([]byte(strings.Replace(line, "%s", word, 1)), &in); err != nil {
+				t.Fatal(err)
+			}
+			steps, _, err := in.keys()
+			if err != nil || len(steps) == 0 {
+				t.Fatalf("%s with %s: %v", line, word, err)
+			}
+			for _, s := range steps {
+				if s.Arg != want {
+					t.Errorf("%s with %s: a key's page is %#x", line, word, s.Arg)
+				}
+			}
+		}
 	}
 }
 

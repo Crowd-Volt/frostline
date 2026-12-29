@@ -39,6 +39,8 @@ type Value struct {
 	Text string
 	Hash string
 	Web  bool
+	// Whole says that Text was read from the field itself, not out of the tree, which carries only the beginning of a long one.
+	Whole bool
 }
 
 // Values are the fields that have a value, in the tree's order, and the native text inputs the observer marked focused.
@@ -204,6 +206,24 @@ func ValueHash(key, text string) string {
 
 // Bullet is what a secure field shows for each character.
 const Bullet = '•'
+
+// The most the observer's tree carries of one value: characters in UTF-16 units, and bullets.
+const (
+	treeText    = 240
+	treeBullets = 32
+)
+
+// Cut reports whether the value may be only the beginning of what its field holds.
+func (v Value) Cut() bool {
+	if v.Whole {
+		return false
+	}
+	if IsSecure(v.Text) {
+		return runes(v.Text) == treeBullets
+	}
+	n := UTF16Len(v.Text)
+	return n == treeText || n == treeText-1 // one less where a pair would be torn
+}
 
 // IsSecure reports whether a value is a secure field's: bullets and nothing else.
 func IsSecure(value string) bool {

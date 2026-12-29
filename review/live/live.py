@@ -71,6 +71,8 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  US keyboard has) goes down the live session with the lease's hold id: the core sends it only
                                  while that hold is live (on a core whose live session takes touches only: `type --secret` on
                                  stdin). The call log and every watcher see that something was typed, never the text.
+                                 "person": true on type and key says that somebody's hand typed it: the device then corrects it
+                                 as at its own keyboard. Without it no word is corrected; quotes still become curly and "--" a dash
   POST   /v1/devices             {"app", "name"}: start a device on an installed app (`frostline up`)            host token only
   DELETE /v1/d/NAME              stop it (`frostline --device NAME down`)                                          host token only
   GET    /v1/jobs                the starts and stops of the last hour                                             host token only
@@ -1905,6 +1907,7 @@ class Hub:
             ms = body.get('ms') if isinstance(body.get('ms'), int) and 50 <= body['ms'] <= 3000 else 300
             return 'touch', {'kind': 'swipe', 'x1': num('x1'), 'y1': num('y1'), 'x2': num('x2'), 'y2': num('y2'), 'ms': ms}
         base = device_argv(dev.name)
+        person = {'person': True} if body.get('person') is True else {}
         if kind == 'type':
             text = body.get('text')
             if not isinstance(text, str) or not text or len(text) > MAX_TEXT or not utf8(text):
@@ -1916,14 +1919,14 @@ class Hub:
             if 'type' in dev.takes:
                 if not all(' ' <= c <= '~' for c in text):        # the keys a US keyboard has (`type --secret` refuses the rest too)
                     raise ValueError('text has a character with no key on a US keyboard')
-                return 'touch', {'kind': 'type', 'text': text}
+                return 'touch', {'kind': 'type', 'text': text, **person}
             # a core whose live session takes touches only: the CLI; no read-back: the person sees the field
             return 'cli', ([*base, 'type', '--secret', '--no-check'], text.encode())
         if kind == 'key':
             if body.get('name') not in KEYS:
                 raise ValueError('unknown key')
             if 'key' in dev.takes and body['name'] not in ('back', 'dismiss'):        # those two are gestures, not keys
-                return 'touch', {'kind': 'key', 'name': body['name']}
+                return 'touch', {'kind': 'key', 'name': body['name'], **person}
             return 'cli', ([*base, 'key', body['name']], None)
         if kind == 'home':
             return 'cli', ([*base, 'device', 'home'], None)
