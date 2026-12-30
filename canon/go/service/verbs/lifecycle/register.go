@@ -31,6 +31,10 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if l, ok := host.(ports.LoadSampler); ok { // a host that can read its cgroups samples the load
 		sample, now = l.LoadSample, l.LoadNow
 	}
+	var most func() load.Most
+	if m, ok := host.(ports.DeviceCounter); ok { // a host that knows its memory and the administrator's setting counts devices
+		most = m.MostDevices
+	}
 	var runtimes func() ([]lifecycle.Runtime, error)
 	if r, ok := host.(interface {
 		Runtimes() ([]lifecycle.Runtime, error)
@@ -55,6 +59,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		Price:        price,
 		Load:         sample,
 		LoadNow:      now,
+		Most:         most,
 		ServeWarning: serveWarning,
 		CutInstall:   cutInstall,
 		atStart:      atStart,

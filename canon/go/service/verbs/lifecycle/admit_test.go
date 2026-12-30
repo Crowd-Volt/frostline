@@ -163,6 +163,31 @@ func TestAdmitHoldsTheOperatorCount(t *testing.T) {
 	}
 }
 
+// The count that the memory carries is asked at each `_admit`, and the lower of it and the administrator's own holds.
+func TestAdmitHoldsTheCountThatTheMemoryCarries(t *testing.T) {
+	ask := func(most load.Most) map[string]any {
+		reads := psReads(t, loadSessions())
+		reads.Load = func(_ context.Context, units []load.Unit) (load.Sample, error) { return quietBox(units), nil }
+		reads.Most = func() load.Most { return most }
+		var out statusOut
+		if _, err := (&Admit{Reads: reads}).Handle(t.Context(), memberCall(t, "_admit", `{}`, "alice", &out, wire.OutputJSON)); err != nil {
+			t.Fatal(err)
+		}
+		return jsonOut(t, &out)
+	}
+	if obj := ask(load.Most{N: 1}); obj["admit"] != false || obj["reason"] != string(load.ReasonCount) || obj["max_devices"] != 1.0 ||
+		!strings.Contains(fmt.Sprint(obj["why"]), load.OpenDevices) {
+		t.Fatalf("a count of 1 that is reached: %v", obj)
+	}
+	if obj := ask(load.Most{N: load.CoreDevices, Opened: true}); obj["admit"] != true || obj["max_devices"] != 248.0 {
+		t.Fatalf("opened: %v", obj)
+	}
+	t.Setenv("FROSTLINE_MAX_DEVICES", "1")
+	if obj := ask(load.Most{N: load.CoreDevices, Opened: true}); obj["max_devices"] != 1.0 || strings.Contains(fmt.Sprint(obj["why"]), "sudo") {
+		t.Fatalf("the administrator's own lower count: %v", obj)
+	}
+}
+
 // A host without a load reader admits, and says why.
 func TestAdmitWithoutALoadReaderAdmits(t *testing.T) {
 	obj := admitCall(t, loadSessions(), `{}`, nil, nil)

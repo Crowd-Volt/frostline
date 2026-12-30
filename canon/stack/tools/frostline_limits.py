@@ -2,9 +2,9 @@
 """frostline limits: the limits that apply to you now, read from the core through the public CLI.
 
 Every value comes from where it is enforced: on a team box the box's and the account's device slots and the account's memory
-share from the arbiter (`slot.status`: the numbers of /etc/frostline/team.json its `spawn supervise` refuses past), the core's own
-device cap from `status` (`config.resources.max_devices`, the formula `up` checks) and the account's call share from `device list`
-(`limits`, as the core holds calls to it). Nothing is recomputed
+share from the arbiter (`slot.status`: the numbers of /etc/frostline/team.json its `spawn supervise` refuses past), the administrator's
+own count from `status` (`config.resources.max_devices`), and the count that the memory carries and the account's call share from
+`device list` (`limits`, as the core holds devices and calls to them). Nothing is recomputed
 here, so this view cannot drift from what the core does. Every other limit is a constant documented in the Limits table of
 ALPHA-KNOWN-ISSUES.md.
 """
@@ -27,11 +27,16 @@ from frostline_memshare import pressure_lines, slot_status, team_share  # noqa: 
 CLI_TIMEOUT_S = 60
 OTHER = "every other limit, and how to raise it: the Limits table in ALPHA-KNOWN-ISSUES.md (the kit's docs folder)"
 DEVICE_SOURCES = {"FROSTLINE_MAX_DEVICES": "FROSTLINE_MAX_DEVICES"}
-# DESIGN-density-6-admission PR 3: without it there is no fixed count; the box admits by its measured load and memory
 DEVICES_RAISE = "an administrator raises or removes FROSTLINE_MAX_DEVICES=N on the core's unit (systemctl --user edit frostline-core)"
 TEAM_FILE = "/etc/frostline/team.json"
 BOX_SLOTS_RAISE = "an administrator: sudo frostline team box --slots N"
 MEMBER_SLOTS_RAISE = "an administrator: sudo frostline team set NAME --slots N"
+DEVICES_FILE = "/etc/frostline/pool/devices"
+DEVICES_OPEN = (
+    "an administrator lets the memory alone refuse (when many apps grow at once, some devices then end and the machine can stand still"
+    " for seconds): echo memory | sudo tee /etc/frostline/pool/devices"
+)
+DEVICES_CLOSE = "no further, one core keeps no more; an administrator goes back to the count that the memory carries: sudo rm /etc/frostline/pool/devices"
 CALLS_RAISE = (
     "each device you have up adds calls, up to a fixed ceiling; or send fewer at once"
 )
@@ -157,6 +162,21 @@ def limits(executable: str) -> list[dict[str, Any]]:
             }
         )
     for limit in devices.get("limits") or []:
+        if isinstance(limit, dict) and limit.get("name") == "devices":
+            opened, ignored = limit.get("opened") is True, limit.get("ignored")
+            rows.append(
+                {
+                    "name": "devices",
+                    "scope": limit.get("scope"),
+                    "value": limit.get("value"),
+                    "used": limit.get("used"),
+                    "source": f"opened in {DEVICES_FILE}: the memory refuses first"
+                    if opened
+                    else "what the box's memory carries"
+                    + (f"; the setting does not count: {ignored}" if ignored else ""),
+                    "raise": DEVICES_CLOSE if opened else DEVICES_OPEN,
+                }
+            )
         if isinstance(limit, dict) and limit.get("name") == "calls":
             rows.append(
                 {

@@ -355,6 +355,27 @@ class Limits(Extension):
         )  # the list takes no place of the calls it counts
         self.assertIn("ALPHA-KNOWN-ISSUES.md", text)
 
+    def test_the_count_that_the_memory_carries_and_what_opens_it(self) -> None:
+        self.answer(["status"], {"ok": True, "config": {"resources": {}}})
+        for more, source, way in (
+            ({"opened": False}, "what the box's memory carries", "echo memory | sudo"),
+            (
+                {"opened": False, "ignored": "it holds another word"},
+                "the setting does not count: it holds another word",
+                "echo memory | sudo",
+            ),
+            ({"opened": True}, "the memory refuses first", "sudo rm "),
+        ):
+            row = {"name": "devices", "scope": "account", "value": 47, "used": 2}
+            self.answer(
+                ["device", "list"], {"ok": True, "live": 2, "limits": [{**row, **more}]}
+            )
+            text = self.run_ext("frostline_limits.py").stdout
+            self.assertIn("47 devices for your account", text)
+            self.assertIn(source, text)
+            self.assertIn(way, text)
+            self.assertIn("/etc/frostline/pool/devices", text)
+
     def test_a_core_without_limits_says_so(self) -> None:
         self.answer(["status"], {"ok": True, "config": {"resources": {}}})
         self.answer(["device", "list"], {"ok": True, "live": 0})

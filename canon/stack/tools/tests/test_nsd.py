@@ -1506,6 +1506,138 @@ class Server(unittest.TestCase):
         self.assertEqual(set(L.ARB_ROOT_OPS), set(N.ARB.ROOT_OPS))
 
 
+class OpenRequests(unittest.TestCase):
+    """How many requests may be open at once: a running device holds two of its account's for its whole life."""
+
+    GIB = 1 << 30
+
+    def test_the_count_is_the_cores_own(self) -> None:
+        """the core refuses first, in words: both count alike"""
+        go = (TOOLS.parents[1] / "go/domain/load/most.go").read_text()
+        for line in (
+            f"DeviceShare = {N.DEVICE_SHARE >> 20} << 20",
+            f"FewestDevices = {N.FEWEST_DEVICES}",
+            f"CoreDevices = {N.CORE_DEVICES}",
+            f'DevicesFile = "{N.DEVICES_FILE}"',
+            f'DevicesWord = "{N.DEVICES_WORD}"',
+        ):
+            self.assertIn(line, " ".join(go.split()))
+        unit = (TOOLS.parent / "kit/systemd/frostline-core.service").read_text()
+        self.assertIn(f"FileDescriptorStoreMax={N.CORE_DEVICES}\n", unit)
+
+    def test_an_account_gets_the_devices_that_the_memory_carries(self) -> None:
+        for mib, devices in (
+            (7885, 47),
+            (32012, 47),
+            (64 << 10, 96),
+            (128 << 10, 192),
+            (1 << 20, 248),
+        ):
+            limit = N.workers_per_uid(mib << 20, False)
+            self.assertEqual(
+                limit, N.WORKERS_PER_DEVICE * devices + N.PASSING_WORKERS, mib
+            )
+            held = {pid: 1000 for pid in range(2 * devices)}
+            self.assertIsNone(N.too_many(held, 1000, False, limit), mib)
+
+    def test_the_administrator_opens_it_until_the_memory_refuses(self) -> None:
+        self.assertEqual(
+            N.workers_per_uid(32012 << 20, True), 2 * 248 + N.PASSING_WORKERS
+        )
+        self.assertEqual(
+            N.workers_per_uid(1024 * self.GIB, True), N.MAX_WORKERS_PER_UID
+        )
+
+    def test_only_roots_own_file_opens_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "devices")
+            self.assertFalse(N.devices_opened(path), "no file")
+
+            def says(text: str, mode: int = 0o644) -> bool:
+                with open(path, "w") as f:
+                    f.write(text)
+                os.chmod(path, mode)
+                return N.devices_opened(path)
+
+            self.assertTrue(says("memory\n"))
+            for text in ("", "on", "200", "memory 200"):
+                self.assertFalse(says(text), text)
+            self.assertFalse(says("memory", 0o664), "its group may write it")
+            self.assertTrue(says("memory"))
+            with mock.patch.object(N.os, "geteuid", return_value=os.geteuid() + 1):
+                self.assertFalse(N.devices_opened(path), "another account's")
+            link = os.path.join(d, "link")
+            os.symlink(path, link)
+            self.assertFalse(N.devices_opened(link), "a link")
+
+    def test_the_core_may_hold_the_helper_of_every_device_it_can_keep(self) -> None:
+        """a device's helper is a process with 5 to 6 threads in the core's own cgroup"""
+        unit = (TOOLS.parent / "kit/systemd/frostline-core.service").read_text()
+        (tasks,) = [
+            int(line.split("=", 1)[1])
+            for line in unit.splitlines()
+            if line.startswith("TasksMax=")
+        ]
+        self.assertGreaterEqual(tasks, 512 + 6 * N.CORE_DEVICES)
+        self.assertLessEqual(tasks, 4096)  # still a limit: no more than one device's
+
+    def test_an_account_at_its_limit_leaves_room_for_others(self) -> None:
+        limit = N.workers_per_uid(1024 * self.GIB, True)
+        self.assertLessEqual(limit, N.MAX_WORKERS // 4)
+        held = {pid: 1000 for pid in range(limit)}
+        why = N.too_many(held, 1000, False, limit)
+        assert why is not None
+        self.assertIn(f"this account has {limit} open", why)
+        self.assertIn("frostline down --device NAME", why)
+        self.assertIsNone(N.too_many(held, 1001, False, limit))
+        del held[0]  # one that ended makes room again
+        self.assertIsNone(N.too_many(held, 1000, False, limit))
+
+    def test_a_machine_that_is_full_serves_root_alone(self) -> None:
+        held = {pid: 1000 + pid % 8 for pid in range(N.MAX_WORKERS)}
+        why = N.too_many(held, 2000, False, 512)
+        assert why is not None
+        self.assertIn("all accounts of this machine together", why)
+        self.assertIsNone(N.too_many(held, 0, True, 512))
+
+    def test_the_workers_take_little_of_roots_memory(self) -> None:
+        for gib in (8, 16, 32, 64, 512):  # about 3 MiB a worker, a sixteenth at most
+            for opened in (False, True):
+                taken = N.workers_per_uid(gib * self.GIB, opened) * 3 << 20
+                self.assertLess(taken, gib * self.GIB / 16, (gib, opened))
+
+    def test_the_service_asks_the_rule_and_says_why(self) -> None:
+        """One turn of the accept loop: the connection over the limit is told why and gets no worker."""
+        ours, theirs = socket.socketpair()
+        self.addCleanup(ours.close)
+        listener = mock.Mock()
+        listener.accept.side_effect = [(theirs, None), SystemExit]
+        with (
+            mock.patch.object(N, "check_root_path"),
+            mock.patch.object(N.os, "geteuid", return_value=0),
+            mock.patch.object(N, "SERVE_PID", None),
+            mock.patch.object(N, "SERVER_PID", None),
+            mock.patch.object(N, "listening_sockets", return_value=[(listener, False)]),
+            mock.patch.object(N, "guard_forwards"),
+            mock.patch.object(N, "tick"),
+            mock.patch.object(N, "short_due", return_value=False),
+            mock.patch.object(N, "notify"),
+            mock.patch.object(N.signal, "signal"),
+            mock.patch.object(N.select, "select", return_value=([listener], [], [])),
+            mock.patch.object(N, "workers_per_uid", return_value=0),
+            mock.patch.object(
+                N.os, "fork", side_effect=AssertionError("a worker was made")
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            N.serve()
+        ours.settimeout(10)
+        reply, _ = proto.recv_frame(ours)
+        self.assertEqual((reply["ok"], reply["code"]), (False, "busy"))
+        self.assertIn("this account has 0 open", reply["err"])
+
+
 class StandInFolder(unittest.TestCase):
     """#2136: another account must not list an account's stand-ins (launcher pids); the account's core reads one by pid."""
 

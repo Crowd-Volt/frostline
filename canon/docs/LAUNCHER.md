@@ -105,7 +105,8 @@ The operation table is `frostline_nsd.OPS` (name, who may ask, whether descripto
 connection: `slot.acquire` replies when a slot is free and holds it until the connection closes (the same pidfd rule frees a slot whose
 holder died); `slot.list` is a root operation. The service already keeps no state in its accept loop that a worker needs: a worker is a
 forked child per connection, so slots live in the accept loop (an inline operation) or a state file under `/run/frostline-nsd`.
-Per-uid limits (`MAX_WORKERS_PER_UID`) are the first quota. The forward lease (`frostline_forward_lease.py`) moves here the same way.
+Per-uid limits (`workers_per_uid`: two requests for each device that the machine's memory carries or the administrator opened, never more
+than a quarter of `MAX_WORKERS`) are the first quota. The forward lease (`frostline_forward_lease.py`) moves here the same way.
 
 ## The shared store
 

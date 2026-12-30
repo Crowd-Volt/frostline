@@ -13,6 +13,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/appdata"
 	"frostline/domain/lifecycle"
+	"frostline/domain/load"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -398,6 +399,24 @@ func TestDeviceListSaysThatNoCallIsOpen(t *testing.T) {
 		t.Fatalf("%v %v", err, out.Err)
 	}
 	if want := `"limits":[{"name":"calls","scope":"account","value":8,"used":0}]`; !strings.Contains(buf.String(), want) {
+		t.Fatalf("no %s in %s", want, buf.String())
+	}
+}
+
+// The count of devices stands beside the calls, with whether the administrator opened it, for `frostline limits`.
+func TestDeviceListNamesTheCountOfDevices(t *testing.T) {
+	var buf bytes.Buffer
+	c := call(&buf)
+	c.Args = decoded(t, "device list", `{}`)
+	c.SetShare(func() service.Limit { return service.Limit{Name: "calls", Scope: "account", Value: 8} })
+	c.Principal.UID = 1000
+	reads := psReads(t, nil)
+	reads.BgFrozen, reads.HostCPUs = func() *lifecycle.BgPause { return nil }, func() []int { return []int{0} }
+	reads.Most = func() load.Most { return load.Most{N: 47, Ignored: "why"} }
+	if out, err := (&Devices{Reads: reads}).Handle(context.Background(), c); err != nil || out.Err != nil {
+		t.Fatalf("%v %v", err, out.Err)
+	}
+	if want := `{"opened":false,"ignored":"why","name":"devices","scope":"account","value":47,"used":0}]`; !strings.Contains(buf.String(), want) {
 		t.Fatalf("no %s in %s", want, buf.String())
 	}
 }

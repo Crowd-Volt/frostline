@@ -25,10 +25,12 @@ type LifecycleBook interface {
 
 // Lifecycle is ports.LifecycleHost on a Linux host: the store for sessions, the kit and state folders for the rest.
 type Lifecycle struct {
-	Book    LifecycleBook
-	Home    string // the kit
-	State   string // the state folder
-	Locales *Locales
+	// DevicesFile is the administrator's setting for the count of devices (load.DevicesFile when empty).
+	DevicesFile string
+	Book        LifecycleBook
+	Home        string // the kit
+	State       string // the state folder
+	Locales     *Locales
 	// Costs learns each app's device cost (nil: a book that keeps no costs); the core runs it (CostTracker.Run).
 	Costs *CostTracker
 	Roots ProcRoots

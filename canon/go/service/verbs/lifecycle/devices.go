@@ -146,15 +146,24 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	if err := h.privateCount(c, hidden, args != nil && isSet(args.Private), res); err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "the private devices could not be read: "+err.Error())
 	}
-	if calls, ok := c.CallShare(); ok { // the core's own limits; the box's device cap is Python's (status config.resources)
-		res["limits"] = []listedLimit{{calls, calls.Used}}
+	if calls, ok := c.CallShare(); ok { // the core's own limits; the administrator's lower count is Python's (status config.resources)
+		limits := []listedLimit{{Limit: calls, Used: calls.Used}}
+		if h.Most != nil {
+			most := h.Most()
+			limits = append(limits, listedLimit{Limit: service.Limit{Name: "devices", Scope: "account", Value: most.N},
+				Used: accountDevicesUp(all), Opened: &most.Opened, Ignored: most.Ignored})
+		}
+		res["limits"] = limits
 	}
 	h.statusFields(c, all, res)
 	return h.reply(c, "device list", started, res, func(status.Marks) []string { return deviceLines(res) })
 }
 
 // listedLimit is a limit as `device list` shows it: `used` stands there at 0 too. The list takes no place of the calls it counts.
+// Opened is the count of devices alone: whether the administrator opened it (load.Most); Ignored says why their setting does not count.
 type listedLimit struct {
+	Opened  *bool  `json:"opened,omitempty"`
+	Ignored string `json:"ignored,omitempty"`
 	service.Limit
 	Used int `json:"used"`
 }

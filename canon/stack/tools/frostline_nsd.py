@@ -27,7 +27,8 @@ no_new_privs and execs. The account's own code never runs with a capability.
 The account's namespace (kept alive by an idle root-owned process that lives in it, `frostline-ns-holder`, with no capability) holds what the runtime's
 installed layout assumes: /var/lib/frostline is the account's real state folder, the kit and the shared store's folders are
 read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in `userns.json` (the record of what is trusted), with
-one live folder in it: root's /etc/frostline/pool (the warm pool's policy), bound read-only, so a running core reads a change at once.
+one live folder in it: root's /etc/frostline/pool (the warm pool's policy, the count of devices), bound read-only, so a running core
+reads a change at once.
 """
 
 import ctypes
@@ -144,7 +145,7 @@ ADMIN_FILES = (
     "guest-ids",
     "readahead",  # SEC-3454 F1: a single-use machine's `off` (install.sh readahead_policy), read by frostline_core.readahead_dir
 )  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
-# root's live settings folder (the warm pool's policy, Go hostfacts.WarmPoolFile): made root's 0755 when missing and bound
+# root's live settings folder (the warm pool's policy, Go hostfacts.WarmPoolFile, and the count of devices, load.DevicesFile): made root's 0755 when missing and bound
 # read-only into the namespace, never copied, so an admin's change reaches a running core at its next down (a copy is taken only at a
 # build, and a build waits for every device to end, a standby among them). Its readers judge the folder and the file by what they see,
 # which is the host's own owner and mode: one that is not root's or is writable by others turns the pool off and says why.
@@ -153,7 +154,25 @@ HEX64 = re.compile(r"[0-9a-f]{64}")
 STORE_FIXED = ("cache/runtimes", "derived")
 STORE_FILES = ("machine.json",)
 STORE_KEYED = ("protected/views", "protected/dyld")
-MAX_WORKERS_PER_UID, MAX_WORKERS = 96, 2048
+# Requests open at once, one worker process each. A running device holds two for its whole life (its supervisor's and its tree's); the
+# rest come and go. So this count holds an account to the devices that the machine's memory carries, whatever its core says: the core
+# counts the same (canon/go/domain/load/most.go has the reasons, tests/test_nsd.py compares the numbers) and refuses first, in words.
+# Where the administrator opened the count, one account may hold what the most devices of one core need, and never more than a quarter
+# of all, so an account at its limit leaves room for others. Then a small machine's memory says less: a worker holds about 3 MiB of
+# root's memory, which no account's own limit counts, and a device takes well over 128 MiB.
+DEVICE_SHARE = 680 << 20
+FEWEST_DEVICES = 47
+CORE_DEVICES = 248  # the control channels a core can keep, one a device (frostline-core.service FileDescriptorStoreMax)
+DEVICES_FILE = (
+    POOL_DIR + "/devices"
+)  # the administrator's: DEVICES_WORD opens the count
+DEVICES_WORD = "memory"
+WORKERS_PER_DEVICE = 2
+PASSING_WORKERS = (
+    16  # starts, stops, the runtime's own devices and questions beside devices that run
+)
+MAX_WORKERS = 2048
+MAX_WORKERS_PER_UID = WORKERS_PER_DEVICE * CORE_DEVICES + PASSING_WORKERS
 SIGNALS = {
     signal.SIGTERM,
     signal.SIGINT,
@@ -4266,6 +4285,51 @@ def leave(*_signal_args: object) -> NoReturn:
     sys.exit(0)
 
 
+def devices_opened(path: str = DEVICES_FILE) -> bool:
+    """Whether the administrator lets the memory alone refuse: root's own file, writable by nobody else, that holds DEVICES_WORD."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        return (
+            stat.S_ISREG(st.st_mode)
+            and st.st_uid == os.geteuid()
+            and not st.st_mode & 0o022
+            and os.read(fd, 64).decode("ascii", "replace").strip() == DEVICES_WORD
+        )
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def workers_per_uid(mem_total: int | None = None, opened: bool | None = None) -> int:
+    """How many requests one account may have open on a machine of MEM_TOTAL bytes whose administrator OPENED the count (None: this one)."""
+    if mem_total is None:
+        mem_total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    devices = min(CORE_DEVICES, max(FEWEST_DEVICES, mem_total // DEVICE_SHARE))
+    if devices_opened() if opened is None else opened:
+        devices = max(devices, min(CORE_DEVICES, mem_total // (128 << 20)))
+    return WORKERS_PER_DEVICE * devices + PASSING_WORKERS
+
+
+def too_many(
+    workers: dict[int, int], uid: int, on_root_socket: bool, per_uid: int
+) -> str | None:
+    """Why one more request of UID is refused beside WORKERS (worker pid -> uid); None: it is served."""
+    mine = sum(1 for u in workers.values() if u == uid)
+    if mine >= per_uid:
+        return (
+            f"too many open requests: this account has {mine} open, the most on this machine "
+            f"(a running device holds {WORKERS_PER_DEVICE}); try again in a moment, or stop a device (frostline down --device NAME)"
+        )
+    if len(workers) >= MAX_WORKERS and not on_root_socket:
+        return "too many open requests: all accounts of this machine together have the most it serves; try again when a device has ended"
+    return None
+
+
 def serve(path: str | None = None, root_path: str | None = None) -> int:
     check_root_path(
         KIT
@@ -4356,21 +4420,12 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
             signal.SIG_BLOCK, {signal.SIGCHLD}
         )  # reap() changes `workers`: not while it is counted
         try:
-            busy = (len(workers) >= MAX_WORKERS and not on_root_socket) or sum(
-                1 for u in workers.values() if u == uid
-            ) >= MAX_WORKERS_PER_UID
+            busy = too_many(workers, uid, on_root_socket, workers_per_uid())
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
         if busy:
             try:
-                proto.send_frame(
-                    conn,
-                    {
-                        "ok": False,
-                        "err": "too many requests are open at the namespace service just now: try again in a moment",
-                        "code": "busy",
-                    },
-                )
+                proto.send_frame(conn, {"ok": False, "err": busy, "code": "busy"})
             except OSError:
                 pass
             conn.close()

@@ -38,7 +38,10 @@ MemoryMin=256M
 # weight costs nothing. Where a box's own drop-in moves the core into the slice (docs/DEV-BOX.md: why not to), it weighs against each
 # launch unit.
 CPUWeight=400
-TasksMax=512
+# Each running device keeps one small helper here (frostline-resident supervise), MEASURED at 5 to 6 threads: 8 for each of the 248 devices
+# that a core can keep (FileDescriptorStoreMax), and 512 for the core and the calls it serves. With 512 for everything the core could
+# start no process any more at 84 devices. What the account may hold in all stays its user slice's limit.
+TasksMax=2496
 # The core's verbs (status, look, input) answer while a share device boots with its launch boost (cpu.weight 1000 for 12 s at most,
 # canon/docs/ARBITER.md "Launch-boost tokens"): where the core is in the devices' slice it is a sibling of theirs, and would otherwise
 # lose a contended CPU 10:1 to a booting device. It is latency-bound and small; the weight only matters while the CPU is contended.

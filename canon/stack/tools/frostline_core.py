@@ -4066,6 +4066,7 @@ def _admit(app=None, hold=False, uncached: bool = False):
         return ('absent' if isinstance(e.__cause__, (FileNotFoundError, ConnectionRefusedError)) else 'unanswered', str(e))
     if r.get('admit') is not True and (r.get('admit') is not False or not r.get('reason')):
         raise Fail('internal', 'the load reader gave no decision: %s' % json.dumps(r)[:200])
+    ADMIT_SEEN['max_devices'] = r.get('max_devices')   # the count that holds here, the administrator's or the memory's
     ADMIT_SEEN['preempt'] = r.get('preempt') if r.get('preempt') in ('pause', 'stop') else None   # onboarding-3: what this up does to the build (up_effects)
     return None if r['admit'] or (r['reason'] == 'memory' and FC.team_box(unreadable=False)) else (r['reason'], r.get('why'))
 
@@ -4138,7 +4139,7 @@ def _pool_store_why(s: dict[str, Any]) -> str | None:
 
 
 def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, uncached: bool = False):
-    """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the administrator's count (HARD=False: any
+    """lab 4 L4-0245 / DESIGN-density-6-admission PR 3: refuse at once for memory or the count of devices (HARD=False: any
     reason), naming who holds which device. lab 3 v197: free warm-pool standbys yield first (EVICT; never for a standby's own boot)."""
     if not DEVICE or DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
@@ -4153,7 +4154,7 @@ def capacity_check(evict=True, app=None, hard=True, hold=False, line=False, unca
     if why is None:
         return b
     reason = (b.get('admit') or {}).get('reason', 'memory')
-    lim = {'name': reason, 'scope': 'box', 'value': b['max_devices'] if reason == 'devices' else None, 'used': len(held)}
+    lim = {'name': reason, 'scope': 'box', 'value': ADMIT_SEEN.get('max_devices') or b['max_devices'] if reason == 'devices' else None, 'used': len(held)}
     held = [h for h in held if not h.get('pool')]   # a standby is the host's: never named as a device to stop
     # lab 4 L4-0254 (4.36 review): one actionable command, as in every other refusal, and the other ways beside it. Never the end of a
     # device: which of them can go is not known here, and the first may be somebody's work
