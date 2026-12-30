@@ -24,6 +24,9 @@ func TestTheCountOfDevicesFollowsTheMemory(t *testing.T) {
 // One more than the count is refused at once, and told how many are up, that more can be opened, what it risks and the command; those that
 // were let in and have no session yet count. Memory that is short as well does not hide it.
 func TestOneMoreThanTheCountIsToldWhatOpensIt(t *testing.T) {
+	if want := "echo " + DevicesWord + " | sudo tee " + DevicesFile; OpenDevices != want {
+		t.Errorf("the command writes another word or file than the one that is read: %q, want %q", OpenDevices, want)
+	}
 	s := box(0, 0)
 	w := want(0.1)
 	w.Most, w.Devices, w.Pending = Most{N: 47}, 45, 1

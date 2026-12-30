@@ -35,7 +35,7 @@ func MostDevices(memTotal int64, opened bool) int {
 }
 
 // OpenDevices is the administrator's command that opens the count. The file is read at each start of a device, so nothing starts again.
-const OpenDevices = "echo memory | sudo tee " + DevicesFile
+const OpenDevices = "echo memory | sudo tee /etc/frostline/pool/devices"
 
 // DevicesFile is the administrator's setting: it holds the word DevicesWord. It lies in the one folder that the namespace service binds
 // into the core's namespace (frostline_nsd.POOL_DIR), and that service reads it too.
