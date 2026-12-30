@@ -67,14 +67,22 @@
 
 @end
 
-__attribute__((constructor)) static void begin(void) {
-    // XCTest comes later than this library. It is there when the test bundle has been loaded.
+// XCTest takes an observer on the main thread alone, and ends the program when one comes from another.
+static void listen(void) {
     static FLBFailures *failures;
+    Class center = NSClassFromString(@"XCTestObservationCenter");
+    if (failures || !center) return;
+    class_addProtocol(FLBFailures.class, NSProtocolFromString(@"XCTestObservation"));        // XCTest takes no other observer
+    failures = [FLBFailures new];
+    [[center sharedTestObservationCenter] addTestObserver:failures];
+}
+
+__attribute__((constructor)) static void begin(void) {
+    // Tests inside of an app: XCTest's own library stands before this one and has loaded it all. Other tests: XCTest is there when the test bundle has been loaded.
+    // A bundle can load on any thread at any time, and the system loads some of its own while the tests run.
+    listen();
     [NSNotificationCenter.defaultCenter addObserverForName:NSBundleDidLoadNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
-        Class center = NSClassFromString(@"XCTestObservationCenter");
-        if (failures || !center) return;
-        class_addProtocol(FLBFailures.class, NSProtocolFromString(@"XCTestObservation"));        // XCTest takes no other observer
-        failures = [FLBFailures new];
-        [[center sharedTestObservationCenter] addTestObserver:failures];
+        if (NSThread.isMainThread) listen();
+        else dispatch_async(dispatch_get_main_queue(), ^{ listen(); });
     }];
 }
