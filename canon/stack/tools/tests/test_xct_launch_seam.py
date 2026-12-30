@@ -55,13 +55,19 @@ class XctLaunchSeam(unittest.TestCase):
             "Probes.Titles/long()",
         ]
         for module, want in (("Probes", both), (None, said)):
-            cfg = dict(module=module, skip_identifiers=said)
             with tempfile.TemporaryDirectory() as folder:
-                self.launch_args(Path(folder), "logic", "", **cfg)
+                self.launch_args(
+                    Path(folder), "logic", module=module, skip_identifiers=said
+                )
                 self.assertEqual(self.skipped, want)
 
     def launch_args(
-        self, root: Path, mode: str, variant: str = "", **more: object
+        self,
+        root: Path,
+        mode: str,
+        variant: str = "",
+        others: Path | None = None,
+        **more: object,
     ) -> Namespace:
         """the arguments lifecycle's `_test-step run` hands up_effects.execute for a run config of MODE"""
         xr = root / "fixture.xctestrun"
@@ -109,12 +115,13 @@ class XctLaunchSeam(unittest.TestCase):
             mock.patch.object(
                 ft, "configure", side_effect=self.configured
             ),  # the mode is the run config's own
-            mock.patch.object(ft, "watch", return_value="suite"),
+            mock.patch.object(ft, "watch", return_value="suite") as watched,
             mock.patch.object(
                 F, "read_session", return_value={"id": "seam", "state": "ready"}
             ),
             mock.patch.object(F, "supervisor_alive", return_value=True),
-            mock.patch.object(F, "own_app_run", return_value=runner),
+            mock.patch.object(F, "own_app_run", side_effect=[None, *[runner] * 9]),
+            mock.patch.object(F, "_app_run_since", return_value=others),
             mock.patch.object(F.time, "sleep"),
             mock.patch("frostline_commands.up_effects.execute", cmd_up),
             mock.patch.object(F, "via_front", return_value=["true"]),
@@ -122,7 +129,18 @@ class XctLaunchSeam(unittest.TestCase):
         ):
             F.cmd_test_step(Namespace(phase="run", argv=json.dumps(argv)))
         cmd_up.assert_called()
+        self.assertEqual(watched.call_args.args[0], runner)
         return cmd_up.call_args.args[0]
+
+    def test_a_test_follows_its_own_run_and_not_the_newest_one(self) -> None:
+        """the phone at rest that starts after a `down` is newer than the test's first second: its end was told as the test's
+        ("launch-failed", exit 8) although the test had passed"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            other = root / "the-phone-at-rest"
+            other.mkdir()
+            (other / "stderr.log").write_text("")
+            self.launch_args(root, "hosted", others=other)
 
     def up(self, stack: contextlib.ExitStack, root: Path, args: Namespace) -> mock.Mock:
         """up_effects.execute on ARGS with the boot stubbed past the app choice (test_up_refusal's harness); -> metal_refused"""

@@ -1640,15 +1640,9 @@ def _cmd_test(
                     host.read_session() or {}, iname, None
                 )
             ):
-                # lab 4 L4-0100: a device takes its own run (the newest run may be another device's); solo unchanged
-                app_run = (
-                    host.own_app_run(host.read_session() or {})
-                    if host.DEVICE
-                    else (
-                        host.own_app_run(host.read_session() or {})
-                        or host._app_run_since(t0)
-                    )
-                )  # canon4.18
+                # the run that this session's own controller names, and never "the newest one": the phone at rest that starts after
+                # a `down` is newer than the moment the test began, and its end was then told as this test's end
+                app_run = host.own_app_run(host.read_session() or {})
                 pixels.poll()
                 host.time.sleep(1)
             pixels.poll()
