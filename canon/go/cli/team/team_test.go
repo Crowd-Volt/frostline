@@ -444,6 +444,14 @@ func TestTeamAddOfAnAccountThatComesBackWithdrawsItsOldInvites(t *testing.T) {
 	}
 }
 
+func TestTeamAddSaysWhoseNumberTheAccountHasNow(t *testing.T) {
+	env, fake, _, errs := newEnv(t, 0)
+	fake.member.Joined, fake.member.Replaced = true, "carol"
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || !strings.Contains(errs.String(), "carol is off the team: that account is gone, and its number (") {
+		t.Fatalf("code %d: %s", code, errs)
+	}
+}
+
 func TestUnusedInvitesOfAPersonAreWithdrawnWhenTheyLeaveTheTeam(t *testing.T) {
 	for invites, want := range map[string][2]string{
 		arbiter.InvitesWithdrawn: {"added again; its unused invites are withdrawn)\n", ""},

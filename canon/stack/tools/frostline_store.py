@@ -2573,7 +2573,8 @@ def attach(args: argparse.Namespace) -> int:
 
 def detach(args: argparse.Namespace) -> int:
     require_root()
-    uid, _ = resolve_uid(args)
+    # a number is enough: the account may have been deleted, and its views are still to go
+    uid = args.uid if args.uid is not None else resolve_uid(args)[0]
     store = store_dir(args.store)
     left = [
         str(view)

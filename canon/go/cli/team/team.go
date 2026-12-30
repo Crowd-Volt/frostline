@@ -516,6 +516,9 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 	if err != nil {
 		return r.failed(err)
 	}
+	if member.Replaced != "" {
+		_, _ = fmt.Fprintf(r.Err, "frostline: team %s: %s is off the team: that account is gone, and its number (%d) is %s's now\n", call.verb, member.Replaced, member.UID, name)
+	}
 	if member.Port == 0 {
 		return r.Fail(render.ClientPermission, "the arbiter answered something unreadable", nextstep.Step{}, 1)
 	}

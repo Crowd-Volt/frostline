@@ -1124,6 +1124,39 @@ class OneNamespaceAnAccount(unittest.TestCase):
             N.ensure_ns(1000, 1000, "someone", self.OWN)
             self.assertEqual(built, ["new", "new"])
 
+    def test_a_new_account_with_a_deleted_ones_number_gets_a_namespace_of_its_own(
+        self,
+    ) -> None:
+        """`userdel` alone leaves the namespace. The next account with that number, name and path was given it: its state folder is the deleted
+        one, no view could be mounted there, and the core of the new account never started."""
+        same = {"kit": N.KIT, "state_arg": self.OWN, "name": "someone"}
+        real = open
+        for suffix, new in (("//deleted", 1), ("", 0)):
+            built: list[object] = []
+            row = f"9 1 8:1 {self.OWN}{suffix} {N.STATE_TARGET} rw - ext4 /dev/x rw\n"
+
+            def table(path: Any, *a: Any, row: str = row, **k: Any) -> Any:  # noqa: ANN401
+                return (
+                    io.StringIO(row)
+                    if path == "/proc/4242/mountinfo"
+                    else real(path, *a, **k)
+                )
+
+            def build(*a: object, built: list[object] = built) -> dict[str, object]:
+                built.append(a)
+                return {"holder": 5}
+
+            with (
+                self.other_kits_namespace(build) as (end, record),
+                mock.patch.object(N, "open", table, create=True),
+                mock.patch.object(N, "refresh_ns", return_value=0),
+                mock.patch.object(N, "pool_id", return_value=None),
+                mock.patch.object(ARB, "holds_any", return_value=True),
+            ):
+                record.write_text(json.dumps(same))
+                N.ensure_ns(1000, 1000, "someone", self.OWN, for_core=True)
+                self.assertEqual((len(built), end.call_count), (new, new), suffix)
+
     def test_roots_settings_reach_the_namespace_at_the_next_core_start(self) -> None:
         """root's settings files are copied into the namespace when it is built; a live namespace with older copies is built again
         at the next start of the core, never under devices that run (MEASURED 12-07 lab 8: a policy written, nsd and core
