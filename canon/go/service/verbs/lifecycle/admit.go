@@ -116,8 +116,8 @@ func (h *Admit) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 				int(startingHold.Minutes()), end, strings.Join(stuck, ", "))
 		}
 	}
-	if w.Cap > 0 {
-		res["max_devices"] = w.Cap
+	if n := lowest(w.Cap, w.Most.N); n > 0 {
+		res["max_devices"] = n
 	}
 	if !d.Admit && hold {
 		in := inLine{asked: started, reason: d.Reason, why: str(res, "why"), pid: int(c.Principal.PID)}
@@ -227,6 +227,9 @@ func (h *Admit) want(ctx context.Context, args *schema.InternalAdmitArgs, s *loa
 		key.Uncached = key.Uncached || u.Role == load.RoleBuild
 	}
 	w, stuck := load.Want{Cap: operatorCap()}, []string(nil)
+	if h.Most != nil {
+		w.Most = h.Most()
+	}
 	if h.Price != nil {
 		w.Predicted = h.Price(ctx, key)
 	} else {
@@ -314,6 +317,14 @@ func operatorCap() int {
 		return 0
 	}
 	return n
+}
+
+// lowest is the smaller of two counts, of which 0 is none.
+func lowest(a, b int) int {
+	if a == 0 || b > 0 && b < a {
+		return b
+	}
+	return a
 }
 
 func admitLines(res map[string]any) func(status.Marks) []string {

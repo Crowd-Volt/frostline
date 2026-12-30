@@ -48,6 +48,11 @@ type LoadSampler interface {
 	LoadNow(ctx context.Context, units []load.Unit) (load.Sample, error)
 }
 
+// DeviceCounter is a host that says how many devices one account may have up on it, read anew each time.
+type DeviceCounter interface {
+	MostDevices() load.Most
+}
+
 // AppPricer is a host that keeps the per-app cost model (DESIGN-density-6-admission PR 2): what one active device of an app
 // costs, for admission to price a device before it starts.
 type AppPricer interface {

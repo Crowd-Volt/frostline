@@ -3,8 +3,8 @@ package load
 import "fmt"
 
 // Admission (DESIGN-density-6-admission §6, PR 3 of 3): whether one more device starts now, or waits in line and why. The
-// memory floor is the only hard limit; the CPU knee and the start pace make a device wait, never fail. An administrator's
-// FROSTLINE_MAX_DEVICES is a plain count on top. The box's CPU pressure alone is its own reason (pressure): any process
+// memory floor and the count that the memory carries (Most) are the hard limits; the CPU knee and the start pace make a device wait,
+// never fail. An administrator's FROSTLINE_MAX_DEVICES is a plain count on top, a lower one. The box's CPU pressure alone is its own reason (pressure): any process
 // on the box, any account's, raises it, so it only delays a start for a bounded time and never refuses one (root's ruling
 // on SEC-3049 F5); only the account's own demand over the knee (cpu) can.
 
@@ -12,8 +12,8 @@ import "fmt"
 type Reason string
 
 // The reasons a device waits: the account's devices ask more CPU than the knee, the box's CPU pressure is over its knee
-// while they do not, its memory is at the floor, too many devices are starting at once, or the administrator's device
-// count is reached.
+// while they do not, its memory is at the floor, too many devices are starting at once, or a count of devices is reached: the
+// administrator's or the one that the memory carries (Most).
 const (
 	ReasonCPU      Reason = "cpu"
 	ReasonPressure Reason = "pressure"
@@ -26,6 +26,8 @@ const (
 
 // Want is the device asking to start and what the box already carries that the sample does not show yet.
 type Want struct {
+	// Most is the count that the box's memory carries, or the administrator opened; its zero value is none.
+	Most Most
 	// Predicted is the new device's cost: its app's figures from the cost model, else the prior (uncached while the
 	// shared cache builds).
 	Predicted Prediction
@@ -114,6 +116,8 @@ func Admit(s *Sample, w *Want) Decision {
 	switch {
 	case w.Cap > 0 && w.Devices+w.Pending >= w.Cap:
 		d.Reason, d.Why = ReasonCount, fmt.Sprintf("the administrator's FROSTLINE_MAX_DEVICES=%d devices are up", w.Cap)
+	case w.Most.N > 0 && w.Devices+w.Pending >= w.Most.N:
+		d.Reason, d.Why = ReasonCount, w.Most.why(w.Devices+w.Pending, w.Starting+w.Pending)
 	case free < w.Predicted.AnonBytes:
 		d.Reason, d.Why = ReasonMemory, fmt.Sprintf("%.1f GiB is free over the reserve of %.1f GiB and a device of this app takes about %.1f GiB",
 			gibs(max(0, free)), gibs(r.MemReserve+r.BgReserve), gibs(w.Predicted.AnonBytes))+memoryFix(&r, first, free, w.Predicted.AnonBytes)

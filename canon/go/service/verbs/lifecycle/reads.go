@@ -93,6 +93,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	Load func(ctx context.Context, units []load.Unit) (load.Sample, error)
 	// LoadNow is Load with no window (ports.LoadSampler); nil: only Load.
 	LoadNow func(ctx context.Context, units []load.Unit) (load.Sample, error)
+	// Most is how many devices the account may have up on this box, for `_admit` and `device list` (ports.DeviceCounter); nil: no count.
+	Most func() load.Most
 	// Price is the cost model's prediction for one active device of an app (ports.AppPricer); nil: the prior.
 	Price func(ctx context.Context, key load.Key) load.Prediction
 	// atStart is the host's own work the lifecycle family starts with the core (ports.HostWork.Start); nil: none.
