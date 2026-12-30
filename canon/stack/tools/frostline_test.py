@@ -976,6 +976,15 @@ def prepare(xctestrun, target=None, platform=None):
     return d, cfg
 
 
+def for_xctest(cfg: dict[str, Any], key: str) -> list[str]:
+    """The names of cfg's KEY (only_identifiers, skip_identifiers) as XCTest gets them. Xcode writes a test into an .xctestrun without its
+    module: Class/test, Suite/test(). XCTest honours some of those names only with the module in front (MEASURED on phones: a test of Swift
+    Testing in a logic bundle, chosen or skipped, and one skipped method of a hosted Swift class: it ran although the file skips it). So each
+    such name goes in with both spellings; one that fits nothing changes nothing."""
+    names, module = cfg.get(key) or [], cfg.get('module')
+    return [x for one in names for x in ([one, f'{module}.{one}'] if module and one and '.' not in one.split('/')[0] else [one])]
+
+
 def configure(cfg, skip_file):
     """lab 3 0174 xct_hostcfg + loop4 env: the configuration helper (sha-pinned) and the relaunch skip list."""
     helper = json.loads(HELPER_JSON.read_text())
@@ -996,7 +1005,7 @@ def configure(cfg, skip_file):
         if not isinstance(identifiers, list) or not all(isinstance(x, str) and x and not any(c in x for c in '\r\n\0') for x in identifiers):
             raise ValueError('OnlyTestIdentifiers must contain nonempty single-line identifiers')
         only_file = Path(skip_file).with_name('only.txt')
-        only_file.write_text('\n'.join(identifiers) + '\n')
+        only_file.write_text('\n'.join(for_xctest(cfg, 'only_identifiers')) + '\n')
         e['FROSTLINE_XCT_ONLY_FILE'] = DARWIN + str(only_file)
 
     cfg['overrides'] = {'xctconfig_helper': {'path': str(path), 'sha256': helper['sha256']}, 'skip_file': str(skip_file)}
