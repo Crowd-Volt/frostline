@@ -3151,6 +3151,8 @@ def refresh_base_layer_custody():
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         return {'skipped': 'not an installed kit'}
+    if builder_uid() != os.geteuid():   # a one-owner store: root's record would be of files that are the account's
+        return {'skipped': 'the account it belongs to does this itself, next'}
     launch_module = HERE.parents[1] / 'frostline/runtime/ui-runtime-inputs/base_layer.py'
     if not launch_module.is_file():
         return {'skipped': 'launch base_layer.py not found'}

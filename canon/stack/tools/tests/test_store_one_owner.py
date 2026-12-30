@@ -222,6 +222,24 @@ class Prepare(unittest.TestCase):
             self.assertEqual(self.prepare()[0], 0)
             self.assertEqual(S.store_dir(), top / "lib/frostline-store/store")
 
+    def test_root_leaves_the_fingerprint_to_the_account_the_runtime_belongs_to(
+        self,
+    ) -> None:
+        """before: `skipped: refused: not a directory of this user (or the shared store)`, in the middle of a good update"""
+        with (
+            mock.patch.dict(os.environ, {"FROSTLINE_HOME": "/no/kit"}),
+            mock.patch.object(SETUP, "builder_uid", return_value=os.geteuid() + 1),
+        ):
+            self.assertIn(
+                "the account it belongs to",
+                SETUP.refresh_base_layer_custody()["skipped"],
+            )
+        with mock.patch.dict(os.environ, {"FROSTLINE_HOME": "/no/kit"}):
+            self.assertNotIn(
+                "the account it belongs to",
+                str(SETUP.refresh_base_layer_custody()),
+            )
+
 
 class Cause(unittest.TestCase):
     """what is said of a refused mount"""
