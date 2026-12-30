@@ -226,7 +226,7 @@ static void gh_scan(CALayer *l, int depth, int *budget) {
  * cornerRadius stays 0, and the SDF element copies them with match-corner-radii), else cornerRadius on the
  * maskedCorners. CACornerRadii is {minXMaxY, maxXMaxY, maxXMinY, minXMinY} (CGSize each; UIKit layers are y down, so
  * minY is the top). */
-typedef struct { double r[4]; int cont; char src; double raw[4]; } gh_corner;
+typedef struct { double r[4]; int cont; char src; double raw[4]; BOOL capsule; } gh_corner;
 static BOOL gh_corner_any(gh_corner c) { return c.r[0] > 0 || c.r[1] > 0 || c.r[2] > 0 || c.r[3] > 0; }
 static gh_corner gh_corner_of(CALayer *l, char src) {
     gh_corner c = {{-1, -1, -1, -1}, 0, '-', {0, 0, 0, 0}};
@@ -248,6 +248,7 @@ static gh_corner gh_corner_of(CALayer *l, char src) {
     }
     if (c.src == '-') {
         double r = p.cornerRadius;
+        c.capsule = isnan(r);
         if (!(isfinite(r) && r > 0.25)) return c;
         unsigned mc = (unsigned)l.maskedCorners & 15u;
         if (!mc) mc = 15;
@@ -269,14 +270,17 @@ static BOOL gh_same(CGRect a, CGRect b) {
 static gh_corner gh_corner_find(CALayer *element, CALayer *source, CALayer *backdrop, CALayer *root, CGRect r) {
     gh_corner c = gh_corner_of(source, 's');
     if (gh_corner_any(c)) return c;
+    BOOL capsule = c.capsule;
     c = gh_corner_of(element, 'e');
     if (gh_corner_any(c)) return c;
+    capsule |= c.capsule;
     for (NSString *k in element.animationKeys) {
         CAAnimation *a = [element animationForKey:k];
         CALayer *src = nil;
         @try { src = [a valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
         if (![src isKindOfClass:[CALayer class]] || src == source) continue;
         c = gh_corner_of(src, 'a'); if (gh_corner_any(c)) return c;
+        capsule |= c.capsule;
     }
     CALayer *starts[2] = {source, backdrop};
     for (int s = 0; s < 2; s++) {
@@ -284,10 +288,15 @@ static gh_corner gh_corner_find(CALayer *element, CALayer *source, CALayer *back
         for (CALayer *u = starts[s]; u && u != root && hops < 24; u = u.superlayer, hops++) {
             if (!gh_same(gh_lrect(u, root), r)) continue;
             c = gh_corner_of(u, 'p'); if (gh_corner_any(c)) return c;
-            if (u.mask && gh_same(gh_lrect(u.mask, root), r)) { c = gh_corner_of(u.mask, 'm'); if (gh_corner_any(c)) return c; }
+            capsule |= c.capsule;
+            if (u.mask && gh_same(gh_lrect(u.mask, root), r)) { c = gh_corner_of(u.mask, 'm'); if (gh_corner_any(c)) return c; capsule |= c.capsule; }
         }
     }
-    return (gh_corner){{-1, -1, -1, -1}, 0, '-', {0, 0, 0, 0}};
+    /* only a shape that is its bounds can be square: one drawn from a picture has its own form (gh_sdf_grid), and an unknown one stays as it was */
+    @try { capsule |= ![[[element valueForKey:@"mode"] description] isEqualToString:@"bounds"]; } @catch (NSException *x) { (void)x; capsule = YES; }
+    c = (gh_corner){{-1, -1, -1, -1}, 0, capsule ? '-' : 'q', {0, 0, 0, 0}, capsule};
+    gh_unrounded_corners(capsule, c.r);
+    return c;
 }
 /* a UIGlassEffect view or tab bar platter: its own layer, else a subview's layer with the same window rect */
 static gh_corner gh_view_corner(UIView *v, CALayer *root, CGRect r) {
