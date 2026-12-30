@@ -25,6 +25,7 @@ LANGUAGES = {'.c': 'c', '.i': 'c', '.m': 'objective-c', '.mi': 'objective-c', '.
 MODULES = ('-fmodules', '-fcxx-modules', '-fno-cxx-modules', '-fmodules-validate-once-per-build-session', '-fmodules-validate-system-headers')
 # How a setting names the page of the store: clang takes this word from anybody and does nothing with it, so scripts and scanners may read the setting too.
 PAGE = '-fdepscan-prefix-map=/^page='
+NONE = '/none'
 # What makes a compile unfit for the store: it reads or writes files that the store does not know of, or somebody looks for the sources by the paths in it.
 NOT_KEPT = ('-fmodule', '-fcxx-modules', '-include-pch', '-fplugin', '-fpass-plugin', '-load', '-mllvm', '-save-temps', '--save-temps', '-ftime-trace', '-gsplit-dwarf', '-index-store-path', '-fprofile', '-fcs-profile', '-fauto-profile',
             '-fcoverage', '-ftest-coverage', '--coverage', '-foptimization-record', '-fsave-optimization-record', '-frandomize-layout-seed-file', '-emit-', '-fsyntax-only', '-fdepscan')
@@ -196,7 +197,7 @@ def main(words):
         words.remove(one)
     words = told(words)
     try:
-        if page and through_the_store(words, page):
+        if page and page != NONE and through_the_store(words, page):
             return 0
     except (OSError, ValueError):                                       # the store may cost time, and never a build
         pass

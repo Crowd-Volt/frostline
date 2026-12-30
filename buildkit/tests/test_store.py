@@ -353,7 +353,7 @@ class Front(StandIns):
 
     def test_the_last_page_counts(self):
         """what OTHER_CFLAGS says for tests comes behind the store's page"""
-        self.compile(self.store.PAGE + str(self.work / 'store/page'), self.store.PAGE, page='')
+        self.compile(self.store.PAGE + str(self.work / 'store/page'), self.store.PAGE + self.store.NONE, page='')
         self.assertNotIn('-fcas-path', self.calls[-1])
         self.assertFalse([word for word in self.calls[-1] if 'depscan' in word])
 
@@ -479,6 +479,12 @@ class NeverOld(support.Case):
         return [str(word) for word in (self.tools / 'swb/bin/fl-clang++', *TARGET, '-isysroot', self.dir / 'sdk', '-std=c++20', '-O0', '-I', at / 'first', '-I', at / 'second', '-I', self.runs[number] / 'made',
                                        '-MMD', '-MT', 'dependencies', '-MF', out / 'a.d', '--serialize-diagnostics', out / 'a.dia', *more, '-c', at / source, '-o', out / 'a.o',
                                        *([self.store.PAGE + str(self.runs[number] / 'store/page')] if store else []))]
+
+    def test_clang_takes_the_words_itself(self):
+        """The engine's scanner and the scripts of a project see them before bin/fl-clang does"""
+        for page in str(self.runs[0] / 'store/page'), self.store.NONE:
+            done = subprocess.run([self.tools / 'swift/usr/bin/clang++', *TARGET, self.store.PAGE + page, '-fsyntax-only', '-x', 'c++', '/dev/null'], capture_output=True, text=True)
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
 
     def compile(self, number=0, store=True, code=0, **more):
         """(what the store did, the object) of a compile in checkout NUMBER"""

@@ -75,7 +75,7 @@ class Building(support.Case):
         self.assertEqual([given.get('FL_STORE_C_' + one) for one in ('', 'NO', 'YES')], [page, page, None])
         for flags in c, cxx:
             self.assertRegex(flags, r'(page"|MODULES\)\)) \$\(FL_STORE_IN_\$\(WRAPPER_EXTENSION\)\)')
-        self.assertEqual(given['FL_STORE_IN_xctest'], '"-fdepscan-prefix-map=/^page="')
+        self.assertEqual(given['FL_STORE_IN_xctest'], '"-fdepscan-prefix-map=/^page=/none"', 'clang refuses the word with nothing behind it')
         self.assertEqual([given.get('FL_BEFORE_15_%d' % major) for major in (12, 14, 15)], ['-Wno-error=#warnings'] * 2 + [None])
         self.assertEqual(given['SWIFT_ENABLE_EXPLICIT_MODULES'], 'NO')
         self.assertEqual(given['DISABLE_TASK_SANDBOXING'], 'YES', 'the engine runs the compiler of models in the sandbox-exec of a Mac')

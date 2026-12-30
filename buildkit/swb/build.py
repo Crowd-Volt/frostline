@@ -298,7 +298,7 @@ class Build:
         other_case = '-idirafter "%s"' % (self.work / 'case-names')                 # case_names.py
         # The store of compiled files is for C++, and for C that imports no modules. Tests look for files beside __FILE__, which the store writes in another way.
         page = '"%s%s"' % (store.PAGE, self.work / 'store/page')
-        plain.update(FL_STORE_C_=page, FL_STORE_C_NO=page, FL_STORE_IN_xctest='"%s"' % store.PAGE)
+        plain.update(FL_STORE_C_=page, FL_STORE_C_NO=page, FL_STORE_IN_xctest='"%s%s"' % (store.PAGE, store.NONE))
         simulator = {
             'ARCHS': 'arm64', 'ONLY_ACTIVE_ARCH': 'YES', 'CODE_SIGN_IDENTITY': '-', 'ALTERNATE_LINKER': 'lld', 'MODULE_VERIFIER_KIND': 'builtin',
             'CC': KIT / 'c-family/bin/clang', 'CPLUSPLUS': KIT / 'c-family/bin/clang++',
