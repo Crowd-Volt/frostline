@@ -3899,6 +3899,25 @@ def own_first_start() -> dict | None:
     return solo[0] if solo and all(OWN_FIRST_START.fullmatch(str(x.get('id'))) for x in solo) else None
 
 
+FIRST_START_YIELDED = 'your own up goes first'
+
+
+def first_start_yields() -> bool:
+    """An `up` that only the first start of a new member's account keeps out ends that start and goes first: it does the same work, and nobody
+    asked for the other one (frostline_arbiter.start_first_setup; an install's and an update's own first start is the check of the kit, and
+    stays). MEASURED 12-30: such an `up`, 30 s after `team add`, was refused, and in line it waited until that phone's 10 minutes were over."""
+    if DEVICE in (BG_DEVICE, LS_DEVICE) or not (own := own_first_start()) or not own.get('yields') or not supervisor_alive(own):
+        return False
+    print("frostline up: Frostline was preparing this account's first phone in the background; yours goes first", file=sys.stderr, flush=True)
+    env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_DEVICE'}
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(down_own([sys.executable, '-B', str(Path(CLI_FILE).resolve())], own['id'], FIRST_START_YIELDED), capture_output=True, env=env, timeout=60, check=False)
+    end = time.monotonic() + 20
+    while supervisor_alive(own) and time.monotonic() < end:
+        time.sleep(.1)
+    return not supervisor_alive(own)
+
+
 def busy_solo_holds_box():
     """L4-0247: a device `up` while the solo session holds the box (the host LAUNCH.lock exclusive)"""
     if own := own_first_start():
@@ -15234,19 +15253,20 @@ def _prewarm_up(me: list[str], *argv: object, **kw: Any) -> dict[str, Any]:  # n
         return {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
 
 
-def _phone_of_this_kit(limit_s: float) -> str | None:
+def _phone_of_this_kit(limit_s: float, comes_s: float = 0) -> str | None:
     """The device of a phone that showed its first picture on this kit, or None. An `up` that waited for an update gets in before the update's own
-    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting, and
-    says so once; one whose app ended before it drew anything (ready, ui False) proves nothing any more."""
-    cli, end, said = str(Path(CLI_FILE).resolve()), time.monotonic() + limit_s, False
+    first start, which then finds the machine taken: the person's phone is the check of the new kit then. Waits for one that is starting (COMES_S
+    for one whose `up` has no session yet), and says so once; one whose app ended before it drew anything (ready, ui False) proves nothing any more."""
+    cli, began, said = str(Path(CLI_FILE).resolve()), time.monotonic(), False
+    end, comes = began + limit_s, began + comes_s
     while True:
         phones = [s for k, s in live_sessions() if _session_device(k) not in (None, BG_DEVICE, LS_DEVICE) and s.get('supervisor_cli') == cli
                   and not _free_standby(s) and s.get('ui') is not False]
         if done := next((s for s in phones if s.get('state') == 'ready'), None):
             return str(_said(done.get('device')))
-        if not phones or time.monotonic() >= end:
+        if time.monotonic() >= (end if phones else comes):
             return None
-        if not said:
+        if phones and not said:
             print(ERR.OWN_PHONE_FIRST % _said(phones[0].get('device')) + ', waiting for its first screen: it is the check of the new kit', file=sys.stderr, flush=True)
             said = True
         time.sleep(1)
@@ -15324,6 +15344,7 @@ def cmd_prewarm(a):
         raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SS.key(DEVICE), cur)),
                    next=ERR.Step('status', hint='end it first if you started it, then run this again'))   # L4-0247
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
+    yields = os.environ.pop('FROSTLINE_FIRST_START_YIELDS', '')   # this start's alone: the jobs after it do not give way
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
     # lab 4 L4-0100: device mode. up/down inherit FROSTLINE_DEVICE; the budget options pass through. The first-touch tracer
     # watches every new process of this user, so with other devices live the order recording is skipped.
@@ -15349,17 +15370,20 @@ def cmd_prewarm(a):
             wait = a.timeout + (900 if gen else 0)
             up = _prewarm_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
                              '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *(['--runtime', runtime] if runtime else []), *budget,
-                             env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
+                             env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0', FROSTLINE_FIRST_START_YIELDS=yields,
                                       **({} if runtime or shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
                              timeout=wait + 120)
             waited, own = round(time.time() - t, 1), None
             if up.get('error') == 'busy' and attempt == 1 and not runtime and (own := _phone_of_this_kit(wait)) is None:
                 continue   # the phone that had the machine is gone, or showed no picture in all that time: a start of its own says why
+            if (up.get('stopped_by') or {}).get('why') == FIRST_START_YIELDED and attempt < 3 and (own := _phone_of_this_kit(wait, comes_s=60)) is None:
+                continue
             s = read_session() or {}
             caches = _launch_caches(s.get('app_run'))
             shot = None
             if up.get('ok') and a.shot and i == 0 and attempt == 1:
-                subprocess.run([KIT_FRONT, 'look', '--out', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
+                with contextlib.suppress(subprocess.TimeoutExpired):   # MEASURED 12-30: it ended this command, and the phone stayed its 10 minutes
+                    subprocess.run([KIT_FRONT, 'look', '--out', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
             if up.get('ok') and runtime:   # the default iOS has its icons drawn by its shared-cache build, which an iOS beside it has not: its first Settings was grey

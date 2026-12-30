@@ -54,6 +54,10 @@ def share_the_box(host: Host, fd: int) -> float:
     except OSError:
         pass
     started = time.monotonic()
+    if host.first_start_yields():
+        with contextlib.suppress(OSError):
+            host._launch_lock(fd, fcntl.LOCK_SH)
+            return time.monotonic() - started
     if host.own_first_start():
         print(
             "frostline up: Frostline is updating: its own first start of the new kit is running, usually a minute; this one "
@@ -647,6 +651,8 @@ def reserve_launch(
     # before the session dict holds the path; staging, the capacity check, the supervisor log and the spawn still run after that).
     # MEASURED (r1, 4.37.11): `up --device b1` on a running b1 left the tracer at 100% of a core until its 240 s deadline.
     a._trace_stop_unrecorded = trace_stop
+    if not host.DEVICE:
+        host.first_start_yields()
     s = host.read_session()
     if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
         h = host._holder(
@@ -1066,6 +1072,10 @@ def stage_launch(
         "ui_timeout": float(getattr(a, "ui_timeout", None) or 300),
         "queue_s": max(min(getattr(a, "queue", 0) or 0, 1800), 0) or None,  # --queue
     }
+    if os.environ.get(
+        "FROSTLINE_FIRST_START_YIELDS"
+    ):  # cmd_prewarm's word, for a new member's first setup
+        s["yields"] = True
     if device_type_info:
         s["device_type"] = device_type_info
     s["framestats"] = (

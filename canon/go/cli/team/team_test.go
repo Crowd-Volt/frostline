@@ -216,6 +216,19 @@ func TestTeamInviteRunsTheIdempotentAdd(t *testing.T) {
 	}
 }
 
+// The first phone of a new member takes far longer than every one after it, and nothing said so before they met it.
+func TestTeamAddSaysHowLongTheFirstPhoneTakes(t *testing.T) {
+	env, fake, out, _ := newEnv(t, 0)
+	said := "The first one takes about a minute, once"
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || strings.Contains(out.String(), said) {
+		t.Fatalf("code %d, for one who was a member before: %s", code, out)
+	}
+	fake.member.Joined = true
+	if code := runTeam(env, false, "add", "alice", "--host", "h.example"); code != 0 || !strings.Contains(out.String(), "alice can start a phone now. "+said) {
+		t.Fatalf("code %d: %s", code, out)
+	}
+}
+
 func TestTeamInviteSaysWhereToLookWhenTheServeIsNotRunning(t *testing.T) {
 	env, fake, out, _ := newEnv(t, 0)
 	fake.member.Serve = "enabled"

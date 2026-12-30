@@ -489,7 +489,7 @@ first_setup_again() {   # every first setup the record names, started again (the
     acct=${line% *} uid=${line##* }   # a name may hold a space
     [ -n "$uid" ] && [ "$(id -u -- "$acct" 2>/dev/null)" = "$uid" ] || continue   # an account gone or made again since: not its
     as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 30 systemctl --user reset-failed frostline-first-setup.service > /dev/null 2>&1 || true
-    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 30 /usr/bin/systemd-run --user --collect --quiet --unit=frostline-first-setup --setenv=FROSTLINE_HOME="$kit" --property=Nice=10 --property=KillMode=process -- "$kit/libexec/frostline-client/frostline-linux-arm64" setup > /dev/null 2>&1 || true
+    as_user "$acct" XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" timeout 30 /usr/bin/systemd-run --user --collect --quiet --unit=frostline-first-setup --setenv=FROSTLINE_HOME="$kit" --setenv=FROSTLINE_FIRST_START_YIELDS=1 --property=Nice=10 --property=KillMode=process -- "$kit/libexec/frostline-client/frostline-linux-arm64" setup > /dev/null 2>&1 || true
   done 5< "$FIRST_SETUP_STOPPED"
   rm -f -- "$FIRST_SETUP_STOPPED"
 }

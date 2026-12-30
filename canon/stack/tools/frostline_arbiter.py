@@ -2645,6 +2645,7 @@ def start_first_setup(pw: pwd.struct_passwd) -> None:
             "--quiet",
             "--unit=frostline-first-setup",
             f"--setenv=FROSTLINE_HOME={N.KIT}",
+            "--setenv=FROSTLINE_FIRST_START_YIELDS=1",  # to the member's own `up` (frostline_core.first_start_yields)
             "--property=Nice=10",
             # #2174: setup starts the shared-cache build detached and returns; the unit's default control-group kill ended that
             # build with setup (MEASURED lab 4: the worker started, wrote nothing, gone with the unit), so no member's cache

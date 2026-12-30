@@ -945,7 +945,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
     AGAIN = [  # frostline_arbiter.start_first_setup's start, with the active kit (test_the_start_is_the_arbiters)
         "systemctl --user reset-failed frostline-first-setup.service",
         "/usr/bin/systemd-run --user --collect --quiet --unit=frostline-first-setup --setenv=FROSTLINE_HOME=KIT"
-        " --property=Nice=10 --property=KillMode=process -- KIT/libexec/frostline-client/frostline-linux-arm64 setup",
+        " --setenv=FROSTLINE_FIRST_START_YIELDS=1 --property=Nice=10 --property=KillMode=process -- KIT/libexec/frostline-client/frostline-linux-arm64 setup",
     ]
 
     def down(self, device: str, session: str) -> str:
