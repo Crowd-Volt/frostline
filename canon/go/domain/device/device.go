@@ -200,6 +200,12 @@ type (
 		Result *Tail
 		Sender Sender
 	}
+	// Aside says a running lifecycle call only waits now for something outside the device (an `up` in line for the machine). While it
+	// stands aside the device's other calls run as if it were not there.
+	Aside struct{ ID string }
+	// Return says the call wants to go on: what comes from now on waits for it, and it hears Resumed when no input and no other
+	// lifecycle call runs any more.
+	Return struct{ ID string }
 	// Finish says the call ended, its watch included. Its place is free.
 	Finish struct{ ID string }
 	// Overdue says the watchdog of the call fired.
@@ -213,6 +219,8 @@ func (Leave) isEvent()     {}
 func (TailBegin) isEvent() {}
 func (TailEnd) isEvent()   {}
 func (PutBack) isEvent()   {}
+func (Aside) isEvent()     {}
+func (Return) isEvent()    {}
 func (Finish) isEvent()    {}
 func (Overdue) isEvent()   {}
 func (Expire) isEvent()    {}
@@ -228,6 +236,8 @@ type (
 		Previous *Tail
 		ID       string
 	}
+	// Resumed says a call that stood aside has its turn again.
+	Resumed struct{ ID string }
 	// Refused says the call was refused before anything was sent.
 	Refused struct {
 		ID     string
@@ -271,6 +281,7 @@ const (
 )
 
 func (Started) isEffect()  {}
+func (Resumed) isEffect()  {}
 func (Refused) isEffect()  {}
 func (Left) isEffect()     {}
 func (StopTail) isEffect() {}
@@ -286,6 +297,8 @@ type entry struct {
 	phase   CallPhase
 	overdue bool // orthogonal to the phase: its watchdog fired
 	passed  bool // a lifecycle call started while it waited: no later one passes it again
+	aside   bool // it stands aside, without a turn (Aside), until it is Resumed
+	returns bool // it asked for its turn again (Return)
 }
 
 type kept struct {
@@ -365,6 +378,10 @@ func (s *State) On(at time.Time, ev Event) []Effect {
 		return s.tailEnd(at, ev.ID, ev.Result)
 	case PutBack:
 		return s.putBack(at, ev.Sender, ev.Result)
+	case Aside:
+		return s.standAside(at, ev.ID)
+	case Return:
+		return s.goOn(at, ev.ID)
 	case Finish:
 		return s.finish(at, ev.ID)
 	case Overdue:
@@ -420,7 +437,7 @@ func (s *State) admit(at time.Time, c *Call) []Effect {
 // pump starts every waiting call that may run now: lifecycle calls first (they pass queued inputs), then the rest in arrival
 // order. An Exclusive call never passes an earlier one.
 func (s *State) pump(at time.Time) []Effect {
-	var out []Effect
+	out := s.resume()
 	for _, lifecycleOnly := range []bool{true, false} {
 		exclusiveAhead := false
 		still := make([]string, 0, len(s.waiting))
@@ -437,6 +454,19 @@ func (s *State) pump(at time.Time) []Effect {
 			out = append(out, started...)
 		}
 		s.waiting = still
+	}
+	return out
+}
+
+// resume gives a call that stood aside its turn again, by the rules of a lifecycle call that starts.
+func (s *State) resume() []Effect {
+	var out []Effect
+	for _, id := range s.order() {
+		if e := s.calls[id]; e.returns && !s.blocked(e, false) {
+			e.aside, e.returns = false, false
+			s.calls[id] = e
+			out = append(out, Resumed{ID: id})
+		}
 	}
 	return out
 }
@@ -470,7 +500,7 @@ func (s *State) waitsFor(e entry, exclusiveAhead bool) Wait { //nolint:gocritic 
 // lifecycleAhead reports a lifecycle call that runs, or that waits and arrived before e.
 func (s *State) lifecycleAhead(e entry) bool { //nolint:gocritic // as blocked
 	for _, o := range s.calls {
-		if o.call.Stops && (o.phase != Waiting || o.seq < e.seq) {
+		if o.call.Stops && (!o.aside || o.returns) && (o.phase != Waiting || o.seq < e.seq) {
 			return true
 		}
 	}
@@ -480,7 +510,7 @@ func (s *State) lifecycleAhead(e entry) bool { //nolint:gocritic // as blocked
 // lifecycleRuns reports a lifecycle call that runs.
 func (s *State) lifecycleRuns() bool {
 	for _, o := range s.calls {
-		if o.call.Stops && o.phase != Waiting {
+		if o.call.Stops && !o.aside && o.phase != Waiting {
 			return true
 		}
 	}
@@ -592,6 +622,33 @@ func (s *State) putBack(at time.Time, sender Sender, result *Tail) []Effect {
 	}
 	s.kept = &kept{at: at, result: result, sender: sender}
 	return []Effect{Keep{At: at.Add(s.limits.Keep)}}
+}
+
+// standAside takes a running lifecycle call out of the others' way.
+func (s *State) standAside(at time.Time, id string) []Effect {
+	e, ok := s.calls[id]
+	if !ok || e.phase == Waiting || !e.call.Stops {
+		return nil
+	}
+	e.aside, e.returns = true, false
+	s.calls[id] = e
+	return s.pump(at)
+}
+
+// goOn asks for the turn of a call that stands aside. The screen it finds is not the one a running watch looks at.
+func (s *State) goOn(at time.Time, id string) []Effect {
+	e, ok := s.calls[id]
+	if !ok || !e.aside {
+		return nil
+	}
+	e.returns = true
+	s.calls[id] = e
+	var out []Effect
+	if s.watcher != "" {
+		out = append(out, StopTail{ID: s.watcher})
+	}
+	s.kept = nil
+	return append(out, s.pump(at)...)
 }
 
 func (s *State) finish(at time.Time, id string) []Effect {

@@ -310,6 +310,7 @@ type script struct {
 	leaves  bool // its caller may give up while it waits
 	overdue bool // its watchdog may fire while it runs
 	putBack bool // it takes a result it cannot carry
+	aside   bool // it stands aside once and comes back
 }
 
 type pos uint8
@@ -320,6 +321,8 @@ const (
 	running
 	tailing
 	ending
+	aside
+	returning
 	done
 )
 
@@ -334,6 +337,7 @@ type sim struct {
 	fired    map[string]bool
 	stopped  map[string]bool // watchers told to stop
 	order    map[string]int  // arrival order, as the callers see it
+	aside    map[string]bool // calls that stood aside once
 	passes   map[string]int  // how often a lifecycle call started while the call waited behind it
 	now      time.Time
 	trace    []string
@@ -361,6 +365,7 @@ func (m *sim) clone() *sim {
 	c.stopped = maps.Clone(m.stopped)
 	c.order = maps.Clone(m.order)
 	c.passes = maps.Clone(m.passes)
+	c.aside = maps.Clone(m.aside)
 	c.trace = slices.Clone(m.trace)
 	return &c
 }
@@ -389,6 +394,13 @@ func (m *sim) enabled(scripts []script) []step {
 			} else {
 				out = append(out, step{ev: Finish{ID: id}, label: "finish " + id})
 			}
+			if sc.aside && !m.aside[id] {
+				out = append(out, step{ev: Aside{ID: id}, label: "aside " + id})
+			}
+		case aside:
+			out = append(out, step{ev: Return{ID: id}, label: "return " + id}, step{ev: Finish{ID: id}, label: "give up " + id})
+		case returning:
+			out = append(out, step{ev: Finish{ID: id}, label: "give up " + id})
 		case tailing:
 			out = append(out, step{ev: TailEnd{ID: id, Result: &Tail{Line: id}}, label: "tail-end " + id})
 		case ending:
@@ -424,6 +436,9 @@ func (m *sim) crash() {
 			continue
 		}
 		running = append(running, e.call)
+		if m.pos[id] == aside || m.pos[id] == returning { // a rebuilt device has it running; it is cancelled
+			m.pos[id] = ending
+		}
 	}
 	m.s, _ = Recovered(m.now, m.s.limits, running, m.s.watcher)
 }
@@ -457,11 +472,15 @@ func (m *sim) apply(t *testing.T, scripts map[string]script, st step) {
 				delete(m.took, id) // put back once
 			}
 		}
+	case Aside:
+		m.pos[ev.ID], m.aside[ev.ID] = aside, true
+	case Return:
+		m.pos[ev.ID] = returning
 	case Leave, Expire:
 	}
 	ran := map[string]bool{} // what ran before this event, and what started earlier in it
 	for id, e := range m.s.calls {
-		ran[id] = e.phase != Waiting
+		ran[id] = e.phase != Waiting && !e.aside
 	}
 	for _, eff := range m.s.On(m.now, st.ev) {
 		switch eff := eff.(type) {
@@ -476,6 +495,9 @@ func (m *sim) apply(t *testing.T, scripts map[string]script, st step) {
 			// Observable properties, whatever the arrival order: no input or screen read starts beside a running lifecycle
 			// call; no lifecycle call starts beside a running input; a read starts after every input admitted before it ended.
 			for id, o := range m.s.calls {
+				if o.aside && !o.returns {
+					continue // it is in nobody's way
+				}
 				if id != eff.ID && !ran[id] { // o waits
 					if !sc.call.Stops && (sc.call.Class == Exclusive || sc.call.Screen) && o.call.Stops && m.order[id] < m.order[eff.ID] {
 						m.fail(t, "%s started ahead of the lifecycle call %s that arrived first", eff.ID, id)
@@ -521,6 +543,14 @@ func (m *sim) apply(t *testing.T, scripts map[string]script, st step) {
 					delete(m.carried, eff.Previous)
 				}
 			}
+		case Resumed:
+			ran[eff.ID] = true
+			m.pos[eff.ID] = running
+			for id, o := range m.s.calls {
+				if id != eff.ID && ran[id] && !o.aside && (o.call.Stops || o.call.Class == Exclusive && o.call.Carries) {
+					m.fail(t, "%s went on beside %s", eff.ID, id)
+				}
+			}
 		case Refused:
 			m.answered[eff.ID]++
 			m.pos[eff.ID] = done
@@ -550,7 +580,7 @@ func (m *sim) check(t *testing.T, scripts map[string]script) {
 		m.fail(t, "a table refused %d transitions", s.faults)
 	}
 	for id, e := range s.calls {
-		want := map[pos]CallPhase{unadmitted: 0, waiting: Waiting, running: Running, tailing: Watching, ending: Running, done: 0}[m.pos[id]]
+		want := map[pos]CallPhase{unadmitted: 0, waiting: Waiting, running: Running, tailing: Watching, ending: Running, aside: Running, returning: Running, done: 0}[m.pos[id]]
 		if e.phase != want {
 			m.fail(t, "%s is %s on the device and at %d in its script", id, e.phase, m.pos[id])
 		}
@@ -593,6 +623,11 @@ func (m *sim) check(t *testing.T, scripts map[string]script) {
 		m.fail(t, "exclusive calls ran %v, out of arrival order %v", m.ran, m.admitted)
 	}
 	// Nothing that can start waits: the decision is a fixed point.
+	for id, e := range s.calls {
+		if (e.returns && !s.blocked(e, false)) || e.returns != (m.pos[id] == returning) || e.aside != (m.pos[id] == aside || m.pos[id] == returning) {
+			m.fail(t, "%s at %d stands aside %v, returns %v", id, m.pos[id], e.aside, e.returns)
+		}
+	}
 	ahead := false
 	for _, id := range s.waiting {
 		e := s.calls[id]
@@ -609,7 +644,7 @@ func (m *sim) key() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%+v|%v|%v|%s|%s|%v|%v|%v|%v", s.View(), m.pos, m.answered, s.holder, s.wedgedBy, m.ran, m.admitted, m.fired, len(m.took))
 	for _, id := range s.order() {
-		fmt.Fprintf(&b, "|%s:%v:%v", id, s.calls[id].phase, s.calls[id].overdue)
+		fmt.Fprintf(&b, "|%s:%v:%v:%v", id, s.calls[id].phase, s.calls[id].overdue, m.aside[id])
 	}
 	fmt.Fprintf(&b, "|watcher:%s|stopped:%v|crashed:%v", s.watcher, m.stopped, m.crashed)
 	if s.kept != nil {
@@ -654,7 +689,7 @@ func explore(t *testing.T, scripts []script) int {
 		}
 	}
 	walk(&sim{s: New(limits), pos: map[string]pos{}, answered: map[string]int{}, carried: map[*Tail]string{}, took: map[string]*Tail{},
-		fired: map[string]bool{}, stopped: map[string]bool{}, order: map[string]int{}, passes: map[string]int{}, now: t0})
+		fired: map[string]bool{}, stopped: map[string]bool{}, order: map[string]int{}, passes: map[string]int{}, aside: map[string]bool{}, now: t0})
 	return len(seen)
 }
 
@@ -774,12 +809,63 @@ func TestEveryInterleavingOfInputsAroundARelaunchAndADown(t *testing.T) {
 	t.Logf("%d states", n)
 }
 
+// A launch that stands aside and comes back never goes on beside an input or another lifecycle call, whatever the order.
+func TestEveryInterleavingOfALaunchThatStandsAside(t *testing.T) {
+	up := Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	relaunch := Call{ID: "relaunch", Sender: bob, Class: Shared, Screen: true, Stops: true}
+	second := Call{ID: "second", Sender: bob, Class: Shared, Screen: true, Stops: true}
+	down := Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}
+	n := explore(t, []script{
+		{call: up, aside: true, overdue: true},
+		{call: relaunch, leaves: true},
+		{call: tap("tap", bob), tail: true},
+		{call: look("look", alice), leaves: true},
+	})
+	n += explore(t, []script{{call: up, aside: true}, {call: second, aside: true}, {call: down, leaves: true}, {call: tap("tap", bob)}})
+	t.Logf("%d states", n)
+}
+
 // A down never waits for the launch it is there to stop.
 func TestADownDoesNotWaitForALaunch(t *testing.T) {
 	s := New(limits)
 	s.On(t0, Admit{Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}})
 	if started(s.On(t0, Admit{Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}}), "down") == nil {
 		t.Fatal("down waited for the launch")
+	}
+}
+
+// A launch that only waits in line for the machine (`up --queue`) keeps nobody from the phone that runs under the same name: MEASURED
+// 12-30, a look there hung for as long as the launch waited, and so did the look of Frostline's own first start, which then never ended.
+func TestALaunchThatStandsAsideHoldsNobodyUp(t *testing.T) {
+	s := New(limits)
+	up := Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	s.On(t0, Admit{up})
+	if started(s.On(t0, Admit{look("before", alice)}), "before") != nil {
+		t.Fatal("a look raced the launch")
+	}
+	if effects := s.On(t0, Aside{ID: "up"}); started(effects, "before") == nil {
+		t.Fatalf("the look that waited still does: %v", effects)
+	}
+	relaunch := Call{ID: "relaunch", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	if started(s.On(t0, Admit{tap("tap", alice)}), "tap") == nil {
+		t.Fatal("a tap waits for the launch in line")
+	}
+	s.On(t0, Finish{ID: "tap"})
+	if started(s.On(t0, Admit{relaunch}), "relaunch") == nil {
+		t.Fatal("a relaunch waits for the launch in line")
+	}
+	s.On(t0, Finish{ID: "before"})
+	if effects := s.On(t0, Return{ID: "up"}); has(effects, Resumed{ID: "up"}) {
+		t.Fatal("the launch goes on beside a relaunch that is half way")
+	}
+	if started(s.On(t0, Admit{look("after", alice)}), "after") != nil {
+		t.Fatal("a look raced the launch that goes on")
+	}
+	if effects := s.On(t0, Finish{ID: "relaunch"}); !has(effects, Resumed{ID: "up"}) || started(effects, "after") != nil {
+		t.Fatalf("the relaunch's end did not let the launch go on, alone: %v", effects)
+	}
+	if effects := s.On(t0, Finish{ID: "up"}); started(effects, "after") == nil || s.faults != 0 {
+		t.Fatalf("%v, %d faults", effects, s.faults)
 	}
 }
 

@@ -338,11 +338,16 @@ var inLineLook = 2 * time.Second //nolint:gochecknoglobals // see above
 func (h *Up) awaitMachine(ctx context.Context, c *service.Request, p *linePlace, off <-chan struct{}, end time.Time, prog *launchProgress) bool {
 	said := ""
 	defer h.Line.leave(p.device)
+	// The phone it waits for may be the one its own words mean: a look or a tap there is not kept waiting until that phone has ended.
+	var back func() <-chan struct{}
+	if c.StandAside != nil {
+		back = c.StandAside()
+	}
 	for {
 		first, left := h.room.before(p)
 		held, err := h.keepOut(ctx, p.device)
 		if err == nil && len(held) == 0 && first == nil {
-			return true
+			return back == nil || h.turnAgain(ctx, back(), off, end)
 		}
 		if remaining := end.Sub(h.now()); remaining <= 0 {
 			return false
@@ -364,6 +369,22 @@ func (h *Up) awaitMachine(ctx context.Context, c *service.Request, p *linePlace,
 		default:
 		}
 	}
+}
+
+// turnAgain waits, at most until end, until the launch has its device's turn again. A relaunch ends the phone that has the machine and starts
+// it anew: in between nothing keeps the line, and a launch let in there would run beside it. false: the time was up, the call ended or a down
+// called the launch off (that down may itself be what has the turn, so it is never waited for then).
+func (h *Up) turnAgain(ctx context.Context, resumed, off <-chan struct{}, end time.Time) bool {
+	limit := time.NewTimer(max(end.Sub(h.now()), 0))
+	defer limit.Stop()
+	select {
+	case <-resumed:
+		return true
+	case <-off:
+	case <-ctx.Done():
+	case <-limit.C:
+	}
+	return false
 }
 
 // sayAhead says what an up in line waits for, as far as the call c may read of it.
