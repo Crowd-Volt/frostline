@@ -2,6 +2,7 @@
 
 A run counts as right only when that is certain: it ended by itself, and every test that was chosen has a result."""
 import copy
+import hashlib
 import json
 import os
 import plistlib
@@ -436,6 +437,25 @@ def reads_its_source(sources):
     """The folders of the test files in SOURCES that ask for their own path, as snapshot tests do to find their pictures. They are shown on the phone at the same path."""
     folders = sorted({one.parent for one in sources if one.is_file() and READS_ITS_SOURCE.search(one.read_bytes())})
     return [one for one in folders if not any(other in one.parents for other in folders)]
+
+
+def seen(folder, copies):
+    """What makes Frostline show FOLDER at its own path. It refuses one with a link that leads out of it, and then no test runs: a copy in COPIES goes in its place, with the files themselves."""
+    here = folder.resolve()
+    links = [one for one in folder.rglob('*') if one.is_symlink() and (os.path.isabs(os.readlink(one)) or here not in one.resolve().parents)]
+    if not links:
+        return str(folder)
+    copy = copies / hashlib.sha256(str(folder).encode()).hexdigest()[:16]
+    shutil.rmtree(copy, ignore_errors=True)
+    shutil.copytree(folder, copy, symlinks=True)
+    for one in links:
+        mine = copy / one.relative_to(folder)
+        mine.unlink()
+        if one.is_file():
+            shutil.copy2(one, mine)
+        elif one.is_dir() and one.resolve() not in (here, *here.parents):          # one that leads back up has no end
+            shutil.copytree(one, mine, ignore=lambda where, names: [name for name in names if os.path.islink(os.path.join(where, name))])
+    return '%s=%s' % (copy, folder)
 
 
 def junit(outcomes):
