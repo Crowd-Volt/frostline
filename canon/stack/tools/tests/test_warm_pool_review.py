@@ -522,6 +522,9 @@ class ClaimFakes:
             own_app_run=lambda s: box.root,
             metal_refused=lambda d, variant, target: None,
             _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
+            _app_for_device=lambda app, kind, typed, tree: (
+                None
+            ),  # test_device_sizes_tools
             stage_app=lambda app: (
                 str(staged),
                 "dig",

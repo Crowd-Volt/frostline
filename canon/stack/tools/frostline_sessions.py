@@ -58,6 +58,15 @@ def runtime_of(session: Mapping[str, Any]) -> str | None:
     return next((w[len("runtime.") :] for w in words if w.startswith("runtime.")), None)
 
 
+def type_of(session: Mapping[str, Any]) -> str | None:
+    """the id of the device type that SESSION was started as (its variant token devicetype.ID, from `up --device-type`), None when the
+    start named none (frostline_devices.DEFAULT_ID)"""
+    words = str(session.get("variant") or "").split("+")
+    return next(
+        (w[len("devicetype.") :] for w in words if w.startswith("devicetype.")), None
+    )
+
+
 def _call(action: str, device: str | None = None, **args: object) -> dict[str, Any]:
     wire: dict[str, Any] = {"action": action}
     if device is not None:

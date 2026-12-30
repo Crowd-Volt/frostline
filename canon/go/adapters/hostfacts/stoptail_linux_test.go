@@ -292,7 +292,7 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 		device string
 		policy string
 		env    string
-		// what the request says of the iOS: nothing for the default one
+		// what the request says of the iOS and of the device type: nothing for the default ones
 		runtime string
 		epoch   int
 		ok      bool
@@ -306,6 +306,10 @@ func TestTheRefillIsAskedWithTheCoresPoolDecision(t *testing.T) {
 		"an unclaimed standby":        {edit: func(r map[string]any) { r["standby"] = map[string]any{"pid": 1} }, ok: true, epoch: 3, policy: "2\n"},
 		"a phone of another iOS": {edit: func(r map[string]any) { r["variant"] = "lean+runtime.ios-99.0-99Z99-arm64+x" }, ok: true, epoch: 3,
 			policy: "2\n", want: "requested", runtime: `"runtime": "ios-99.0-99Z99-arm64", `},
+		"a named phone of another iOS": {edit: func(r map[string]any) { r["variant"] = "lean+devicetype.iphone-duo+runtime.ios-99.0-99Z99-arm64" }, ok: true,
+			epoch: 3, policy: "2\n", want: "requested", runtime: `"runtime": "ios-99.0-99Z99-arm64", "device_type": "iphone-duo", `},
+		"a named phone of the default iOS": {edit: func(r map[string]any) { r["variant"] = "lean+devicetype.iphone-17-pro" }, ok: true, epoch: 3,
+			policy: "2\n", want: "requested", runtime: `"device_type": "iphone-17-pro", `},
 		"a phone of the default iOS with another variant": {edit: func(r map[string]any) { r["variant"] = "lean+runtimes" }, ok: true, epoch: 3,
 			policy: "2\n", want: "requested"},
 		"an app not staged here": {edit: func(r map[string]any) {

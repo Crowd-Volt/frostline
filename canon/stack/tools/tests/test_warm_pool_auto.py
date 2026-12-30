@@ -26,11 +26,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import frostline_cliux as CU  # noqa: E402
+import frostline_devices as DEV  # noqa: E402
 import frostline_sessions as SS  # noqa: E402
 import session_store_fake as SSF  # noqa: E402
 from warm_pool_fixture import load  # noqa: E402
 
 Record = dict[str, Any]
+DEVICES = HERE.parent.parent / "devices"
 
 NAMES = {
     "_warm_kit_id",
@@ -288,6 +290,8 @@ class Box:
             _capacity_why=lambda b, held: None,
             _resolve_caller_app=lambda a, name: str(self.app),
             _claim_localhost=lambda a, s: None,  # test_up_own_localhost's subject
+            DEV=DEV,
+            _devices_dir=lambda: DEVICES,
         )
         fakes.update(over)
         ns = _load(**fakes)
@@ -586,6 +590,36 @@ class Mismatch(unittest.TestCase):
         ):
             s = dict(self.s, variant="device" + ("+runtime." + runs if runs else ""))
             got = self.ns["_warm_mismatch"](up_args(runtime=asked), s)
+            if why is None:
+                self.assertIsNone(got, (runs, asked))
+            else:
+                self.assertIn(why, got or "", (runs, asked))
+
+    def test_a_claim_and_its_standby_are_the_same_device_type(self) -> None:
+        for runs, asked, why in (
+            (None, "iphone-17", None),  # the default type by its name
+            (None, "iPhone 17", None),
+            ("iphone-17", None, None),
+            ("iphone-duo", "iphone-duo", None),
+            (
+                "iphone-duo",
+                "iphone-duo-closed",
+                "the standby is an iPhone Duo (open), this launch asks for an iPhone Duo (closed)",
+            ),
+            (
+                None,
+                "iphone-duo",
+                "the standby is an iPhone 17, this launch asks for an iPhone Duo",
+            ),
+            (
+                "iphone-duo",
+                None,
+                "the standby is an iPhone Duo (open), this launch asks for an iPhone 17",
+            ),
+            (None, "no-such-phone", "unknown device type"),
+        ):
+            s = dict(self.s, variant="device" + ("+devicetype." + runs if runs else ""))
+            got = self.ns["_warm_mismatch"](up_args(device_type=asked), s)
             if why is None:
                 self.assertIsNone(got, (runs, asked))
             else:
@@ -933,7 +967,7 @@ class Refill(unittest.TestCase):
         out = self.request()
         self.assertIsNone(self.ns["_pool_refill_decision"](out["requested"])[0])
 
-    def test_the_standby_after_a_phone_of_another_ios_has_that_ios(self) -> None:
+    def test_the_standby_is_the_phone_before_it_again(self) -> None:
         other = "ios-99.0-99Z99-arm64"
         booted: list[SimpleNamespace] = []
 
@@ -945,25 +979,35 @@ class Refill(unittest.TestCase):
             parser=lambda: Parser(),
             launch_up=lambda a: booted.append(a) or {"ok": True, "session": "sb-2"},
         )
-        for variant, runtime, words in (
-            ("device+runtime." + other, other, ["--runtime", other]),
-            ("device", None, []),
-        ):
+        same: list[tuple[str, Record, list[str]]] = [
+            ("device+runtime." + other, {"runtime": other}, ["--runtime", other]),
+            ("device", {}, []),
+            (
+                "device+devicetype.iphone-duo+runtime." + other,
+                {"runtime": other, "device_type": "iphone-duo"},
+                ["--runtime", other, "--device-type", "iphone-duo"],
+            ),
+        ]
+        for variant, named, words in same:
             self.box.put(dict(self.session, variant=variant), alive=False)
-            named: Record = {"runtime": runtime} if runtime else {}
             out = self.request(**named)
             res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
             self.assertTrue(res["refilled"], res)
             argv = booted.pop().argv
             self.assertEqual(argv[argv.index("--standby-idle") + 2 :], words)
-        # a request that names another iOS than its session ran boots nothing: the file is the account's own
-        for variant, runtime in (("device", other), ("device+runtime." + other, None)):
+        # a request that names another iOS or type than its session ran boots nothing: the file is the account's own
+        differs: list[tuple[str, Record, str]] = [
+            ("device", {"runtime": other}, "another iOS"),
+            ("device+runtime." + other, {}, "another iOS"),
+            ("device", {"device_type": "iphone-duo"}, "another device type"),
+            ("device+devicetype.iphone-duo", {}, "another device type"),
+        ]
+        for variant, named, why in differs:
             self.box.put(dict(self.session, variant=variant), alive=False)
-            named: Record = {"runtime": runtime} if runtime else {}
             out = self.request(**named)
             res = ns["_pool_refill"](SimpleNamespace(token=out["requested"]))
             self.assertEqual((res["refilled"], booted), (False, []))
-            self.assertIn("another iOS", res["why"])
+            self.assertIn(why, res["why"])
 
     def test_the_refill_takes_the_cores_decision_and_reads_no_policy_of_its_own(
         self,

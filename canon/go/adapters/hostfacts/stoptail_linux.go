@@ -27,6 +27,7 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/domain/status"
 	"frostline/internal/kithome"
 	"frostline/internal/statelayout"
 	"frostline/internal/teambox"
@@ -309,7 +310,7 @@ func strerror(err error) string {
 
 // refillApp is the staged app a down after which the device gets a standby boots (a
 // named device's app session that reached its UI and was stopped cleanly), "" for any other. The standby runs that session's iOS
-// (sessionRuntime).
+// (sessionRuntime) as that session's device type (requestRefill).
 func (s *Stopper) refillApp(device string, rec map[string]any, ok bool) string {
 	if device == "" || device == bgDevice || device == lsDevice || !ok {
 		return ""
@@ -419,6 +420,10 @@ func (s *Stopper) requestRefill(ctx context.Context, as ports.RunAs, rec map[str
 		if key := sessionRuntime(rec); key != "" { // the standby boots the iOS that this app was started on
 			req.WriteString(`, "runtime": `)
 			observe.WritePyString(&req, key)
+		}
+		if variant, _ := rec["variant"].(string); status.NamedDeviceType(variant) != "" { // and as the device type that it was started as
+			req.WriteString(`, "device_type": `)
+			observe.WritePyString(&req, status.NamedDeviceType(variant))
 		}
 		req.WriteString(`, "boot_id": `)
 		observe.WritePyOptional(&req, s.bootID())
