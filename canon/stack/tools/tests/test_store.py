@@ -1657,6 +1657,29 @@ class Unmount(unittest.TestCase):
         self.assertEqual((gone, len(ran)), (False, 1))
 
 
+class Detach(unittest.TestCase):
+    def test_the_views_of_a_deleted_account_go_by_its_number(self) -> None:
+        gone: list[Path] = []
+
+        def unmount(view: Path) -> bool:
+            gone.append(view)
+            return True
+
+        args = types.SimpleNamespace(uid=4123, account=None, store="/nowhere/store")
+        with (
+            mock.patch.object(S, "require_root"),
+            mock.patch.object(S.pwd, "getpwuid", side_effect=KeyError("no such uid")),
+            mock.patch.object(S, "unmount", unmount),
+            contextlib.redirect_stdout(io.StringIO()) as said,
+        ):
+            self.assertEqual(S.detach(args), 0)
+        self.assertEqual(
+            gone,
+            [S.view_dir(Path(args.store), 4123, own) for own in (True, False)],
+        )
+        self.assertTrue(json.loads(said.getvalue())["ok"])
+
+
 class RootWaitsOnNothingInAView(unittest.TestCase):
     """An account's view of the store shows every store file as its own: through it the account can open (and lock) even root's
     0600 files, and lease any of them. So no lock root waits on is in the store or an account's published folder, and no view is

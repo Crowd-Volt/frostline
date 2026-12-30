@@ -1746,6 +1746,20 @@ def core_runs(uid: int) -> bool:
     return start_time(pid) == start
 
 
+def state_is_gone(holder: int) -> bool:
+    """The state folder that the holder's namespace shows was deleted: its account went without an uninstall, and an account made since may have
+    its number, its name and its path. Read from the kernel's own table: nothing of the account's file system is asked."""
+    try:
+        with open(f"/proc/{holder}/mountinfo") as f:
+            rows = mountinfo_rows(f.read())
+    except OSError:  # the holder ended
+        return False
+    return any(
+        point == STATE_TARGET and root.endswith("//deleted")
+        for point, root, _, _ in rows
+    )
+
+
 def ensure_ns(
     uid: int,
     gid: int,
@@ -1766,7 +1780,8 @@ def ensure_ns(
             rec.get("state_arg") == want
             or rec.get("real_state") == os.path.realpath(want)
         )
-        live = rec is not None and ns_alive(uid)
+        holder = holder_of(uid, rec)
+        live = rec is not None and holder is not None and not state_is_gone(holder)
         current = (
             live
             and rec.get("kit") == KIT

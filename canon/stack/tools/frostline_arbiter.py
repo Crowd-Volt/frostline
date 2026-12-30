@@ -1463,6 +1463,25 @@ def account(name: object) -> pwd.struct_passwd:
     return pw
 
 
+def leave_number(members: dict[str, Any], pw: pwd.struct_passwd) -> str:
+    """Take the member off that had this account's number before it and whose own account is gone (deleted without `team remove`, or
+    renamed); -> its name, or "". `team remove` would end by number, so it would end what the new account runs."""
+    before = next(
+        (n for n, m in members.items() if m["uid"] == pw.pw_uid and n != pw.pw_name), ""
+    )
+    if not before:
+        return ""
+    try:
+        pwd.getpwnam(before)
+    except KeyError:
+        del members[before]
+        return before
+    raise refused(
+        f"{pw.pw_name} has the same number ({pw.pw_uid}) as {before}, who is on the team: give {pw.pw_name} a number of its own",
+        "exists",
+    )
+
+
 def first_free(used: set[int], lo: int, hi: int, what: str) -> int:
     for n in range(lo, hi + 1):
         if n not in used:
@@ -1510,7 +1529,9 @@ def op_team_add(
                 f"{pw.pw_name} is on the team with another uid ({entry['uid']}): remove it first",
                 "exists",
             )
+        replaced = ""
         if entry is None:
+            replaced = leave_number(members, pw)
             used = {m["port"] for m in members.values()}
             port = req.get(
                 "port"
@@ -1542,7 +1563,8 @@ def op_team_add(
         "ok": True,
         "member": describe(pw.pw_name, entry)
         | {"pin": pin, "serve": serve_state(pw)}
-        | ({"joined": True} if joined else {}),
+        | ({"joined": True} if joined else {})
+        | ({"replaced": replaced} if replaced else {}),
     }
 
 

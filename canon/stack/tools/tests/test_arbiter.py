@@ -2321,6 +2321,38 @@ class Add(unittest.TestCase):
                 r = ARB.op_team_add(None, peer(uid=0), {"name": MYNAME}, [])
                 self.assertEqual(r["member"].get("joined"), joined)
 
+    def test_add_of_an_account_with_the_number_of_a_deleted_one(self) -> None:
+        """deleted without `team remove`, the old member stayed on the list, and the new account's add was an internal error"""
+        old = {
+            "carol": member(uid=ME, admin=True),
+            "bob": member(uid=BOB, port=7402, net=1),
+        }
+        for gone in (True, False):
+            with (
+                self.subTest(gone=gone),
+                box({"v": 1, "box_slots": 4, "members": dict(old)}),
+                mock.patch.object(ARB, "account", return_value=pwd.getpwuid(ME)),
+                mock.patch.object(ARB, "prepare_member", return_value="a" * 64),
+                mock.patch.object(ARB, "serve_state", return_value="active"),
+                mock.patch.object(ARB, "end_member") as ended,
+                mock.patch.object(
+                    ARB.pwd, "getpwnam", side_effect=KeyError if gone else None
+                ),
+            ):
+                if gone:
+                    r = ARB.op_team_add(None, peer(uid=0), {"name": MYNAME}, [])
+                    self.assertEqual(r["member"]["replaced"], "carol")
+                    now = (ARB.load_team() or {})["members"]
+                    self.assertEqual(set(now), {MYNAME, "bob"})
+                    self.assertFalse(now[MYNAME]["admin"])
+                else:
+                    with self.assertRaises(N.Refused) as e:
+                        ARB.op_team_add(None, peer(uid=0), {"name": MYNAME}, [])
+                    self.assertEqual(e.exception.code, "exists")
+                    now = (ARB.load_team() or {})["members"]
+                    self.assertEqual(set(now), {"carol", "bob"})
+                ended.assert_not_called()
+
     def asked_of_logind(self, closing: int) -> list[str]:
         """start_manager where logind starts the manager only after CLOSING calls; -> the commands"""
         pw, asked, clock = pwd.getpwuid(ME), list[str](), iter(range(10**6))

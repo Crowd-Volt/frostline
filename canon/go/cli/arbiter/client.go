@@ -109,11 +109,13 @@ type Member struct {
 	Name  string `json:"name,omitempty"`
 	Pin   string `json:"pin,omitempty"`
 	Serve string `json:"serve,omitempty"`
-	UID   int    `json:"uid"`
-	Port  int    `json:"port"`
-	Slots int    `json:"slots"`
-	Held  int    `json:"held,omitempty"`
-	Admin bool   `json:"admin"`
+	// Replaced: the member that had this account's number before it. Its account is gone, so this `team add` took it off the team.
+	Replaced string `json:"replaced,omitempty"`
+	UID      int    `json:"uid"`
+	Port     int    `json:"port"`
+	Slots    int    `json:"slots"`
+	Held     int    `json:"held,omitempty"`
+	Admin    bool   `json:"admin"`
 	// Joined: this `team add` put the account on the team (it was not on it).
 	Joined bool `json:"joined,omitempty"`
 }
