@@ -7279,7 +7279,11 @@ def shutdown_resources(s, left=None):
     if run and ((s.get('boot_id') and s['boot_id'] != _boot_id())
                 or _run_created(run) < s.get('t_up', float('inf')) - 2):
         run = None
-    out = shutdown.inspect(R, s, run, runtime_stopped, custody=bool(globals().get('INSTALLED', True)))   # canon4.36: the lab route keeps no protected views (strict when unknown)
+    # a start of the machine since then ended every program and every mount of the launch: no view is left whose receipt could be read
+    restarted = bool(s.get('boot_id') and _boot_id() and s['boot_id'] != _boot_id())
+    out = shutdown.inspect(R, s, run, runtime_stopped, custody=bool(globals().get('INSTALLED', True)) and not restarted)   # canon4.36: the lab route keeps no protected views (strict when unknown)
+    if restarted and 'shared_cache_identity' in out:
+        out['shared_cache_identity'] = 'none: the machine was started again since this launch'
     out['errors'].extend(errors)
     out['cleanup_verified'] = out['cleanup_verified'] and not errors
     return out

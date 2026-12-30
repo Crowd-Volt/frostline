@@ -290,7 +290,13 @@ func (s *Stopper) shutdownResources(ctx context.Context, rec map[string]any, lef
 	if run != "" && s.staleRun(rec, run) {
 		run = ""
 	}
-	out := inspectTeardown(s.State, s.roots().MountInfo, rec, run, stopped, s.Kit != nil)
+	// A start of the machine ended every program and every mount of the launch, so there is no view left whose receipt could be read: what
+	// the kernel shows now is the whole answer. Without this such a phone said "unverified" at every down, for good.
+	restarted := s.earlierBoot(rec)
+	out := inspectTeardown(s.State, s.roots().MountInfo, rec, run, stopped, s.Kit != nil && !restarted)
+	if _, told := out["shared_cache_identity"]; told && restarted {
+		out["shared_cache_identity"] = "none: the machine was started again since this launch"
+	}
 	all, _ := out["errors"].([]string)
 	out["errors"] = append(all, errs...)
 	out["cleanup_verified"] = out["cleanup_verified"] == true && len(errs) == 0
@@ -299,7 +305,7 @@ func (s *Stopper) shutdownResources(ctx context.Context, rec map[string]any, lef
 
 // staleRun says whether the app run belongs to an earlier boot or was made before this session's up.
 func (s *Stopper) staleRun(rec map[string]any, run string) bool {
-	if b, _ := rec["boot_id"].(string); truthy(rec["boot_id"]) && b != s.bootID() {
+	if b, _ := rec["boot_id"].(string); truthy(rec["boot_id"]) && b != s.bootID() { // one that cannot be read too: then nothing is certain
 		return true
 	}
 	up := math.Inf(1)
@@ -307,6 +313,13 @@ func (s *Stopper) staleRun(rec map[string]any, run string) bool {
 		up = t
 	}
 	return runCreated(run) < up-2
+}
+
+// earlierBoot says whether the machine was certainly started again since the launch: both boots are known, and they differ.
+func (s *Stopper) earlierBoot(rec map[string]any) bool {
+	then, _ := rec["boot_id"].(string)
+	now := s.bootID()
+	return then != "" && now != "" && then != now
 }
 
 func (s *Stopper) bootID() string {
