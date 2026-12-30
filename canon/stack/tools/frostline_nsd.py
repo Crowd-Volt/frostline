@@ -4349,7 +4349,12 @@ def serve(path: str | None = None, root_path: str | None = None) -> int:
         if busy:
             try:
                 proto.send_frame(
-                    conn, {"ok": False, "err": "too many open requests", "code": "busy"}
+                    conn,
+                    {
+                        "ok": False,
+                        "err": "too many requests are open at the namespace service just now: try again in a moment",
+                        "code": "busy",
+                    },
                 )
             except OSError:
                 pass

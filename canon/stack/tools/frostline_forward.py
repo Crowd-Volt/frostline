@@ -482,8 +482,8 @@ def lease(spec: dict, device: str | None) -> tuple[socket.socket, socket.socket]
     except proto.ProtocolError as exc:
         raise LeaseRefused('forward-firewall', str(exc)) from exc
     try:
-        proto.send_frame(sock, {'v': proto.PROTOCOL, 'op': 'forward.lease', 'device': device, 'id': spec['id'], 'port': int(spec['port']),
-                                'name': spec.get('name'), 'localhost': bool(spec.get('localhost'))})
+        proto.send_request(sock, {'v': proto.PROTOCOL, 'op': 'forward.lease', 'device': device, 'id': spec['id'], 'port': int(spec['port']),
+                                  'name': spec.get('name'), 'localhost': bool(spec.get('localhost'))})
         reply, fds = proto.recv_frame(sock, want_fds=True)
     except (OSError, EOFError, proto.ProtocolError) as exc:
         sock.close()

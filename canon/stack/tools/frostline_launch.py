@@ -273,7 +273,7 @@ def run_through_service(
     except proto.ProtocolError as e:
         raise Refused(str(e)) from e
     with sock:
-        proto.send_frame(
+        proto.send_request(
             sock,
             {
                 "v": proto.PROTOCOL,

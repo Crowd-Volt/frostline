@@ -354,6 +354,36 @@ func TestServiceClosingWithoutAnswerIsAnError(t *testing.T) {
 	}
 }
 
+// The service refuses a call past its bound without reading it, and closes. The caller said "broken pipe" and never the reason.
+func TestARefusalFromBeforeTheRequestWasReadIsHeard(t *testing.T) {
+	path := startFake(t, nil).path + ".busy"
+	var lc net.ListenConfig
+	listener, err := lc.Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		if conn, aerr := listener.Accept(); aerr == nil {
+			body := `{"ok":false,"err":"too many","code":"busy"}`
+			_, _ = conn.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(body))), body...)) //nolint:gosec // a test message
+			_ = conn.Close()
+		}
+	}()
+	conn, err := Dial(ctx5(t), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	<-closed
+	var refusal *Refusal
+	if _, err = conn.Call(ctx5(t), "hello", nil); !errors.As(err, &refusal) || refusal.Code != "busy" || refusal.Message != "too many" {
+		t.Fatalf("err %v", err)
+	}
+}
+
 func TestUnreachableServiceSaysHowToLookAtIt(t *testing.T) {
 	_, err := (&Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}).TeamShow(ctx5(t))
 	if err == nil || !errors.Is(err, ErrUnreachable) || !strings.Contains(err.Error(), "frostline-nsd.socket") {
