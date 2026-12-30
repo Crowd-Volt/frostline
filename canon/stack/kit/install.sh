@@ -2326,14 +2326,22 @@ runtime_here() {
 }
 # prepare_store: whether the account sees the store through an idmapped mount, or the store is kept for it alone, is settled before
 # anything is downloaded (frostline_store.py prepare). A first install on a disk that takes no such mount goes on by itself, and says it.
+# A rollback runs this installer over a kit from before the step (0.5.0 and older). The kit's own tool is asked, not its version: only its own
+# "I do not know that word" leaves the step out, and the log says so. Any other failure, and --one-account, goes on to the step and its error.
 prepare_store() {
-  local others before one=() team=()
+  local others before knows tool="$PREFIX/stack/tools/frostline_store.py" one=() team=()
+  if [ "$ONE_ACCOUNT" = 0 ] && ! knows=$(LC_ALL=C python3 -B "$tool" prepare --help 2>&1); then
+    case "$knows" in (*"invalid choice: 'prepare'"*)
+      log "the store: this kit has no step \"prepare\", so it is left out: its attach asks for the idmapped view itself"
+      return 0 ;;
+    esac
+  fi
   others=$(others_here "$ACCOUNT_UID" | cut -f1 | paste -sd, -) || others='accounts that could not be read'
   [ "$ONE_ACCOUNT" = 0 ] || one=(--one-account)
   [ "$TEAM" = 0 ] || team=(--team)
   before=$(store_owner) || exit 1
   DOIT_NEXT="as the line above says; then run the same install command again (it resumes)" doit "How the store is shown to $ACCOUNT" \
-    python3 -B "$PREFIX/stack/tools/frostline_store.py" prepare --account "$ACCOUNT" --others "$others" "${one[@]}" "${team[@]}"
+    python3 -B "$tool" prepare --account "$ACCOUNT" --others "$others" "${one[@]}" "${team[@]}"
   if [ -z "$before" ] && [ -n "$(store_owner)" ]; then
     printf '      %s\n' "Frostline on this machine is for $ACCOUNT alone: the store lies on the disk in a folder that only root can enter," \
       "and $ACCOUNT sees it read-only. A second account or a team cannot be added here (canon/docs/DEV-BOX.md, \"A container\")."
