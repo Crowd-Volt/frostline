@@ -596,14 +596,38 @@ func TestTheJobFollowsACleanStopAfterItsAnswer(t *testing.T) {
 	}
 }
 
-// A session that is long over cannot always be verified in full: after a restart of the machine, or once `gc` took its run's folder, no
+// A start of the machine ends every program and every mount of a launch. The stop of a session from before it says so and is done with it: it
+// said "unverified" at every down, for good. Only a boot that is known, and is another one, says that.
+func TestAStopOfASessionFromBeforeTheMachineStartedAgainIsVerified(t *testing.T) {
+	t.Parallel()
+	for then, sure := range map[string]bool{"another-boot": true, "": false} {
+		b := tdFixture(t)
+		b.record["state"], b.record["boot_id"] = "ended", then
+		b.build(t)
+		if !sure {
+			mustT(t, os.RemoveAll(b.appRun()))
+		}
+		s, _, _ := b.stopper()
+		got, err := s.Reap(t.Context(), ports.RunAs{Device: "d1"}, ports.StopSpec{}, "s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := plainReport(t, got.Report)
+		resources, _ := out["shutdown_resources"].(map[string]any)
+		identity, _ := resources["shared_cache_identity"].(string)
+		if out["ok"] != sure || (out["teardown"] == "unverified") == sure || strings.Contains(identity, "started again") != sure {
+			t.Errorf("boot %q: %v", then, out)
+		}
+	}
+}
+
+// A session that is long over cannot always be verified in full: once `gc` took its run's folder, no
 // receipt says which shared cache it used. Its stop still says that nothing is left, in the fields that the end of a private device reads
 // (lifecycleverbs.nothingLeft): without them its data could never be erased.
 func TestAStopOfAnOldSessionStillSaysThatNothingIsLeft(t *testing.T) {
 	t.Parallel()
 	for name, change := range map[string]func(b *tdBox){
-		"from before the machine started again": func(b *tdBox) { b.record["boot_id"] = "another-boot" },
-		"its run's folder is gone":              func(b *tdBox) { mustT(t, os.RemoveAll(b.appRun())) },
+		"its run's folder is gone": func(b *tdBox) { mustT(t, os.RemoveAll(b.appRun())) },
 	} {
 		b := tdFixture(t)
 		b.record["state"] = "ended"
