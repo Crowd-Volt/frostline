@@ -10,11 +10,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # What only a whole build needs. The rest of a module's arguments is kept as it is. (-import-underlying-module: the module's own Objective-C half, which a patch gets with the module.)
+# -vfsoverlay: a file as it was at the last build (previews.py). A live edit reads the file itself, and one that does not compile so waits for the build.
 DROP = set('''-c -incremental -enable-batch-mode -save-temps -emit-dependencies -emit-module -serialize-diagnostics -emit-const-values -emit-objc-header
     -experimental-emit-module-separately -disable-cmo -validate-clang-modules-once -no-color-diagnostics -parseable-output -use-frontend-parseable-output
     -explicit-module-build -whole-module-optimization -enable-testing -warnings-as-errors -g -import-underlying-module -profile-generate -profile-coverage-mapping'''.split())
 DROP_WITH_VALUE = set('''-output-file-map -emit-module-path -const-gather-protocols-list -emit-objc-header-path -clang-build-session-file -driver-use-frontend-path
-    -num-threads -index-store-path -index-unit-output-path -pch-output-dir'''.split())
+    -num-threads -vfsoverlay -index-store-path -index-unit-output-path -pch-output-dir'''.split())
 CALL = 'builtin-SwiftDriver -- '                                # what the engine's log has before the words of each call of the Swift compiler
 
 

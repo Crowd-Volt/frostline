@@ -380,6 +380,15 @@ class Manifests(Case):
         self.read('import PackageDescription\nimport Foundation\nimport AppKit\nimport Darwin\n', 'import PackageDescription\nimport Foundation\n// not on this machine: import AppKit\nimport Glibc\n')
         self.read('import func Darwin.exit\n', 'import func Glibc.exit\n')
 
+    def test_the_library_that_an_address_lies_in(self):
+        """A manifest can look for Xcode by it. Linux's C library keeps the function from Swift; here it finds nothing."""
+        text = 'import Foundation\nvar info = Dl_info()\nlet found = dladdr(#dsohandle, &info) != 0'
+        self.read(text, text + '\n' + manifest.NO_DLADDR)
+        self.read('#if canImport(AppKit)\nimport AppKit\n#endif\n' + text, '#if true\n// not on this machine: import AppKit\n#endif\n' + text + '\n' + manifest.NO_DLADDR)
+        for text in ('// dladdr(a, &b)\n', 'let a = "dladdr(a, &b)"\n', 'func dladdr(_ a: Int) {}\nlet a = dladdr(1)\n'):
+            with self.subTest(text):
+                self.read(text, text)
+
     def test_a_block_about_the_c_library_keeps_its_answer(self):
         text = '#if canImport(Darwin)\nimport Darwin\n#else\nimport Glibc\n#endif\n'
         self.read(text, text)
@@ -398,6 +407,33 @@ class Manifests(Case):
         path.write_text('let a = 1\n')
         self.run_tool(kit / 'swb/manifest-swiftc', path, '-o', out)
         self.assertEqual(self.said(swiftc)[1][4], str(path))
+
+    def test_a_folder_in_other_capitals(self):
+        """As on a Mac's disk. What is added behind the manifest was tried with SwiftPM itself."""
+        kit = self.kit()
+        swiftc = self.stand_in(kit / 'swift/usr/bin/swiftc')
+        out = self.dir / 'out/manifest'
+        out.parent.mkdir()
+        for name in ('One/ios/sources/a.swift', 'One/Sources/Core/a.swift', 'Two/Sources/core/a.swift', 'Both/Sources/core/a.swift', 'Both/Sources/CORE/a.swift', 'Both/Sources/Right/a.swift', 'Three/tests/ThreeTests/a.swift'):
+            self.file(name)
+        text = 'import PackageDescription\nlet package = Package(name: "P", targets: [%s])\n'
+        for folder, targets, added in (('One', '.target(name: "Core"), .target(name: "App", path: "ios/Sources")', True), ('One', '.target(name: "Core", path: "ios/sources")', False),
+                                       ('One', '.target(name: "Core"), .target(name: "Gone", path: "ios/Nothing")', False), ('One', '.target(name: "Core", path: "/IOS/sources")', False),
+                                       ('Two', '.target(\n  name: "Core")', True), ('Both', '.target(name: "Core")', False), ('Both', '.target(name: "Right")', False),
+                                       ('Three', '.testTarget(name: "ThreeTests")', True)):
+            with self.subTest(folder=folder, targets=targets):
+                path = self.file(folder + '/Package.swift', text % targets)
+                # SwiftPM gives a manifest on the disk by a list of names too, as one out of a repository
+                listed = self.file('tmp/list.yaml', json.dumps({'roots': [{'type': 'file', 'name': str(path), 'external-contents': str(self.file('tmp/1234', text % targets))}]}))
+                self.run_tool(kit / 'swb/manifest-swiftc', '-vfsoverlay', listed, path, '-o', out)
+                given = Path(next(word for word in self.said(swiftc)[-1] if word.endswith('.swift')))
+                self.assertEqual(given != path, added)
+                if added:
+                    self.assertTrue(given.read_text().startswith('#sourceLocation(file: "%s", line: 1)\n%s\n#sourceLocation(file: "flb"' % (path, text % targets)))
+                    self.assertTrue(given.read_text().endswith('})("%s")\n' % path.parent))
+        self.file('Two/Package.swift', 'func f() {}\n.target(name: "Core")\n')     # one that names it otherwise is left alone
+        self.run_tool(kit / 'swb/manifest-swiftc', self.dir / 'Two/Package.swift', '-o', out)
+        self.assertIn(str(self.dir / 'Two/Package.swift'), self.said(swiftc)[-1])
 
     def test_a_manifest_out_of_a_repository(self):
         """SwiftPM gives it a name that is on no disk, and a list of where its text is"""

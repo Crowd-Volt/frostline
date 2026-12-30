@@ -66,6 +66,15 @@ def generations(inside):
     return sorted((one for one in inside.iterdir() if GENERATION.fullmatch(one.name)), key=lambda one: int(one.name[3:]))
 
 
+def reason(done):
+    """Why the program DONE stopped, in one line. One that crashes prints a list of places in itself last, which tells nobody anything."""
+    lines = [line for line in done.stderr.splitlines() if line.strip()]
+    named = next((line.strip() for line in lines if re.search(r'\berror: |\bERROR: ', line)), None)
+    if named or lines and not re.match(r'\s*#\d+ ', lines[-1]):
+        return named or lines[-1].strip()
+    return 'it crashed (exit status %d)' % done.returncode if lines else 'it does not say why (exit status %d)' % done.returncode
+
+
 class Store:
     """FOLDER: where the stores of all compilers lie. SWIFT: the folder usr of the toolchain whose clang compiles."""
     def __init__(self, folder, swift, size=None):
@@ -110,7 +119,7 @@ class Store:
                                        '-Rcompile-job-cache', '-c', str(source), '-o', str(made)], capture_output=True, text=True, errors='replace')
             silent = subprocess.run([str(self.clang), '-target', 'arm64-apple-ios17.0-simulator', '--serialize-diagnostics', str(self.place / 'silence.dia'), '-c', str(source), '-o', str(made)], capture_output=True)
             if done.returncode or silent.returncode or 'compile job cache hit' not in done.stderr:
-                return 'clang cannot use a store in %s: %s' % (self.place, (done.stderr.strip().splitlines() or ['it does not say why'])[-1])
+                return 'clang cannot use a store in %s: %s' % (self.place, reason(done))
         finally:
             source.unlink()
             made.unlink(missing_ok=True)

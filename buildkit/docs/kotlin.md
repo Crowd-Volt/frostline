@@ -42,7 +42,8 @@ Mac: for `ComposeApp` that build takes six minutes instead of two and a half. Af
 - `flb` links the framework itself, and Gradle's own link step does not run. What a Gradle plugin adds behind that step is therefore not done, and the
   build says which step it was. moko-resources is the exception: its bundles are copied.
 - The framework has no debug information. A crash in Kotlin names the function and not the line.
-- A module with an Android part needs the Android SDK, as on a Mac.
+- A project with an Android part needs no Android SDK for its iOS app. Only a build file that itself reads something out of that SDK does, and Gradle
+  says so.
 - An app with a Compose screen needs `CADisableMinimumFrameDurationOnPhone` in its own `Info.plist`, as in JetBrains' template. Compose stops at
   launch without it, and the build setting `INFOPLIST_KEY_...` of that name does not put it there, with Xcode neither.
 - Without a network: `flb fetch PATH` gets the compilers beforehand, but not the libraries that Gradle fetches, so let Gradle run once too. With

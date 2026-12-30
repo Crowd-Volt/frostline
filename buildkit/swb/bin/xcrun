@@ -22,7 +22,7 @@ FRONTS = KIT / 'swb/bin'
 # where each tool lies: our fronts first, then Swift's own, then LLVM's under the names it gives them
 OURS = {'strip': 'mach-strip'}                                  # not under its own name, since `strip` on the PATH is this machine's
 LLVM = {'otool': 'llvm-otool', 'nm': 'llvm-nm', 'objdump': 'llvm-objdump', 'dsymutil': 'dsymutil', 'libtool': 'llvm-libtool-darwin'}
-WITHOUT_SDK = set('actool ar codesign copypng dsymutil dwarfdump ibtool install_name_tool libtool lipo llvm-cov llvm-profdata momc nm objdump otool plutil ranlib size strings strip '
+WITHOUT_SDK = set('actool ar codesign copypng dsymutil dwarfdump extractLocStrings genstrings ibtool install_name_tool libtool lipo llvm-cov llvm-profdata momc nm objdump otool plutil ranlib size strings strip '
                   'swift-demangle xcstringstool'.split())
 QUESTIONS = ('--show-sdk-path', '--show-sdk-version', '--show-sdk-build-version', '--show-sdk-platform-path')
 

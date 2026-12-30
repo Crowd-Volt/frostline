@@ -8,6 +8,7 @@ swb/bin/compileSceneKitShaders not-yet
 swb/bin/copySceneKitAssets ../scenekit/scnassets.py
 swb/bin/coremlc ../coreml/coremlc.py
 swb/bin/fl-clang++ fl-clang
+swb/bin/genstrings extractLocStrings
 swb/bin/intentbuilderc ../intents/intentbuilderc.py
 swb/bin/mapc momc
 swb/bin/metal ../metal/front.py

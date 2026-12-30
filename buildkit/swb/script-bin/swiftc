@@ -1,0 +1,13 @@
+#!/bin/bash
+# swiftc for the scripts of a project. A compile for the simulator gets what the build itself gives the open compiler (toolchain/lib/flags.sh): without it Swift finds
+# none of the SDK's modules. The build hooks of Dart packages compile their own library this way. Anything else goes to the open compiler as it is.
+KIT=$(cd "$(dirname "$(realpath "$0")")/../.." && pwd)
+before=; target=
+for word; do
+  [ "$before" != -target ] || target=$word
+  before=$word
+done
+case "$target" in
+  *-apple-ios*-simulator) BKIT_TARGET=$target exec "$KIT/bin/bkit" swiftc "$@";;
+esac
+exec "$KIT/swift/usr/bin/swiftc" "$@"

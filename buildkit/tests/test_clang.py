@@ -1,4 +1,4 @@
-"""swb/bin/fl-clang, what the open clang has to be told; swb/script-bin/clang, the compiler for a project's own scripts; swb/bin/xcrun."""
+"""swb/bin/fl-clang, what the open clang has to be told; swb/script-bin/clang, the compiler for a project's own scripts, and swiftc beside it; swb/bin/xcrun."""
 import unittest
 
 import support
@@ -104,6 +104,28 @@ class ForScripts(support.Case):
         self.assertNotIn('-isysroot', self.call('-target', 'arm64-apple-macos14', '-c', 'm.c'))
 
 
+class Swiftc(support.Case):
+    """A script that calls the Swift compiler by hand, as the build hooks of Dart packages do"""
+
+    def setUp(self):
+        super().setUp()
+        self.tools = self.kit()
+        self.ours, self.open = self.stand_in(self.tools / 'bin/bkit', 'import os; print(os.environ.get("BKIT_TARGET"))'), self.stand_in(self.tools / 'swift/usr/bin/swiftc')
+
+    def test_for_the_simulator_it_gets_what_the_build_gives(self):
+        words = ['-emit-library', '-sdk', '/x/iPhoneSimulator.sdk', '-target', 'arm64-apple-ios15.0-simulator', '-o', 'lib.dylib', 'a file.swift']
+        done = self.run_tool(self.tools / 'swb/bin/xcrun', '--sdk', 'iphonesimulator', 'swiftc', *words)
+        self.assertEqual((self.said(self.ours), self.said(self.open)), ([['swiftc', *words]], []))
+        self.assertEqual(done.stdout.strip(), 'arm64-apple-ios15.0-simulator')
+
+    def test_for_anything_else_it_is_the_open_compiler(self):
+        for words in (['tool.swift'], ['-target', 'aarch64-unknown-linux-gnu', 'a.swift'], ['-target', 'arm64-apple-ios15.0', 'a.swift'], []):
+            with self.subTest(words=words):
+                self.run_tool(self.tools / 'swb/script-bin/swiftc', *words)
+                self.assertEqual(self.said(self.open)[-1], words)
+        self.assertEqual(self.said(self.ours), [])
+
+
 class Xcrun(support.Case):
     def setUp(self):
         super().setUp()
@@ -161,7 +183,7 @@ class Xcrun(support.Case):
         self.assertEqual(done.stdout.strip(), self.call('--show-sdk-path'))
 
     def test_a_tool_that_is_nowhere_fails_as_on_a_mac(self):
-        self.assertIn('unable to find utility "extractLocStrings", not a developer tool or in PATH', self.call('extractLocStrings', '-o', 'x', code=72))
+        self.assertIn('unable to find utility "xcresulttool", not a developer tool or in PATH', self.call("xcresulttool", "get", code=72))
 
 
 if __name__ == '__main__':
