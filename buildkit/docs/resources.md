@@ -1,6 +1,26 @@
-# Metal, Core ML, SceneKit and intents
+# Storyboards, Core Data, Metal, Core ML, SceneKit and intents
 
-`buildkit/examples/tiles` is an app with every kind of file on this page; `python3 make-files.py` in its folder writes its models and pictures first.
+`buildkit/examples/pages` is an app with storyboards and a Core Data model. `buildkit/examples/tiles` has every other kind of file on this page;
+`python3 make-files.py` in its folder writes its models and pictures first.
+
+## Storyboards, xibs and Core Data
+
+They are compiled on this machine and need no phone, also those that an older Xcode saved. Only an xib in the format of Xcode 4 has to be opened once in
+a newer Xcode first; the build says so.
+
+A word in a storyboard or xib that these tools do not know does not stop the build. The build names it and the view it stands on, and the view gets the
+default there. So the app starts, and that one view can look different from Xcode's. These are left out in this way today:
+
+- the menu of a button or of a bar button item
+- the content configuration of a list cell
+- some words for the look of a navigation bar or tab bar (`navigationBarAppearance`, `tabBarAppearance`); the fonts and colours of its title are read
+- exact colours for print: such a colour comes out close to Xcode's
+
+An outlet that leads to nothing in the file does not stop the build either. The build names it, and it is nil when the app runs.
+
+A view or controller of a kind that is not known stops the build, because its page could not open.
+
+In a Core Data model, a predicate with `FETCH()` or with a `CAST` of a text to a number stops the build.
 
 ## Metal
 

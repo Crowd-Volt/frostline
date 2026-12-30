@@ -1,0 +1,631 @@
+SweetPad: a storyboard as Xcode 4 to 7 saved it, and pages that were drawn for another phone.
+older.rs brings a document into today's form before anything reads it. A cell's content stands there as a plain view. A page has the size of the phone that it was drawn for, not the one that its file names: ibtool of Xcode 27.3 gives each page the size of the document's device, and one of today's to a document without a device when the app runs before iOS 17 or the document is one of Xcode 4. A page in a container view is as big as that view. What stands in a page moves with it, as the autoresizing masks in the file say. Measured with 52 small storyboards of ours, 46 of them at iOS 17 and 13: every size and place is Apple's. For an iPad's device in a storyboard for the iPad alone it was not asked.
+For a XIB the size of the page alone was changed, before iOS 17; now what is in it moves too. Without it a label as wide as its page came out 82 points wide instead of 362. That Xcode does the same in a XIB was not asked.
+The calibrated colors of a document that does not say colorMatched, so of all before Xcode 8, are the screen's own numbers: a half white was 0.57. A document without Auto Layout goes by its masks alone, and constraints that still stand in it are left out. A color of the system whose name is not known no longer stops the build. A segue of kind show keeps its class.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index e30d202..85da81c 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -14,6 +14,7 @@
+ 
+ mod localization;
+ mod nib;
++mod older;
+ mod output;
+ mod package;
+ mod ignored;
+@@ -226,6 +227,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+     let source = package::source(input)?;
+     let mut document = sweetpad_lib::xcscheme::parse_file(&source).map_err(|e| e.to_string())?;
+     texts::plain(&mut document);
++    older::prepare(&mut document, args.deployment_major);
+     let extension = if matches!(extension, "nib" | "storyboardc") {
+         if document.child("scenes").is_some() {
+             "storyboard"
+@@ -249,7 +251,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+         .unwrap_or("Storyboard");
+     if args.compile.is_none() && args.compilation_directory.is_none() {
+         if extension == "xib" {
+-            xib::compile(&document, &options, args.deployment_major)?;
++            xib::compile(&document, &options)?;
+         } else if document.attr("targetRuntime") == Some("watchKit") {
+             watch::compile(&document, &options)?;
+         } else {
+@@ -282,7 +284,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+         Vec::new()
+     };
+     if extension == "xib" {
+-        let compiled = xib::compile(&document, &options, args.deployment_major)?;
++        let compiled = xib::compile(&document, &options)?;
+         package::write_xib(
+             &out,
+             &compiled,
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+new file mode 100644
+index 0000000..50fcb7c
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -0,0 +1,411 @@
++//! Frostline: what an older Xcode left to its compiler. The document is brought
++//! into the form that Interface Builder has today, and all after this reads
++//! that alone.
++
++use std::collections::HashMap;
++
++use sweetpad_lib::xcscheme::Element;
++
++use super::{remarks, uikit};
++
++/// Prepares a document for a deployment target of iOS `major`.
++pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
++    content_views(document);
++    if document.attr("useAutolayout") == Some("NO") {
++        by_masks(document);
++    }
++    if document.attr("colorMatched") != Some("YES") {
++        plain_colors(document);
++    }
++    unknown_colors(document);
++    alone(document, major);
++    let known = canvas(document, major, false);
++    let old = of_old(document, major);
++    // A page in another's container view is as big as that view, where the
++    // document names a device. The container has its size only when the page
++    // that it stands in has its own, so pages in pages come later.
++    let mut waiting = match document.child("device") {
++        Some(_) => embedded_pages(document),
++        None => HashMap::new(),
++    };
++    for controller in controllers(document) {
++        if !controller.attr("id").is_some_and(|id| waiting.contains_key(id)) {
++            page(controller, known, old);
++        }
++    }
++    while !waiting.is_empty() {
++        let ready: Vec<_> = waiting
++            .iter()
++            .filter(|(_, (_, parent))| !waiting.contains_key(parent))
++            .map(|(id, _)| id.clone())
++            .collect();
++        for id in &ready {
++            let size = waiting
++                .remove(id)
++                .and_then(|(container, _)| document.descendants_named("containerView")
++                    .into_iter()
++                    .find(|view| view.attr("id") == Some(&container))
++                    .and_then(size_of));
++            for controller in controllers(document) {
++                if controller.attr("id") == Some(id) {
++                    page(controller, size, old);
++                }
++            }
++        }
++        // Pages that hold each other: the file's word stands.
++        if ready.is_empty() {
++            break;
++        }
++    }
++}
++
++/// Everything that stands in the scenes of a storyboard.
++fn controllers(document: &mut Element) -> impl Iterator<Item = &mut Element> {
++    document
++        .children
++        .iter_mut()
++        .filter(|scenes| scenes.name == "scenes")
++        .flat_map(|scenes| &mut scenes.children)
++        .flat_map(|scene| &mut scene.children)
++        .filter(|objects| objects.name == "objects")
++        .flat_map(|objects| &mut objects.children)
++}
++
++/// Gives the page of a controller its own free size, or `known`; an `old` one
++/// goes to the corner of the screen as well.
++fn page(controller: &mut Element, known: Option<(f64, f64)>, old: bool) {
++    let own = controller
++        .children
++        .iter()
++        .find(|size| size.name == "size" && size.attr("key") == Some("freeformSize"))
++        .and_then(|size| Some((of(size, "width")?, of(size, "height")?)));
++    if let Some(size) = own.or(known)
++        && let Some(view) = controller
++            .children
++            .iter_mut()
++            .find(|view| view.attr("key") == Some("view"))
++    {
++        // It may have stood below a bar of the canvas.
++        if old
++            && let Some(frame) = view
++                .children
++                .iter_mut()
++                .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
++        {
++            put(frame, "x", 0.0);
++            put(frame, "y", 0.0);
++        }
++        resize(view, size);
++    }
++}
++
++/// A document without Auto Layout: Interface Builder passes over constraints
++/// that still stand there, and all views go by their masks. The mask that a
++/// view does not name lets the space above and below it change.
++fn by_masks(element: &mut Element) {
++    element.children.retain(|child| child.name != "constraints");
++    element
++        .attributes
++        .retain(|(name, _)| name != "translatesAutoresizingMaskIntoConstraints");
++    if element.name == "subviews" {
++        for view in &mut element.children {
++            if view.child("autoresizingMask").is_none() {
++                let words = [
++                    ("key", "autoresizingMask"),
++                    ("flexibleMinY", "YES"),
++                    ("flexibleMaxY", "YES"),
++                ];
++                view.children.push(Element {
++                    name: "autoresizingMask".to_string(),
++                    attributes: words
++                        .map(|(name, value)| (name.to_string(), value.to_string()))
++                        .to_vec(),
++                    children: Vec::new(),
++                    text: String::new(),
++                });
++            }
++        }
++    }
++    element.children.iter_mut().for_each(by_masks);
++}
++
++/// A color of the system whose name nothing here knows: the default counts.
++fn unknown_colors(element: &mut Element) {
++    let parent = remarks::named(element);
++    element.children.retain(|color| {
++        match color.attr("cocoaTouchSystemColor") {
++            Some(name)
++                if color.attr("systemColor").is_none()
++                    && color.attr("xcode11CocoaTouchSystemColor").is_none()
++                    && !uikit::is_legacy_color(name) =>
++            {
++                remarks::say(format!(
++                    "cocoaTouchSystemColor=\"{name}\" of {} in {parent} is no color known here, so the default counts",
++                    remarks::named(color)
++                ));
++                false
++            }
++            _ => true,
++        }
++    });
++    element.children.iter_mut().for_each(unknown_colors);
++}
++
++/// Before Xcode 8 a document did not say `colorMatched`: the numbers of its
++/// calibrated colors are the screen's own, and no white or clear of them is
++/// `UIColor`'s.
++fn plain_colors(element: &mut Element) {
++    if element.name == "color" {
++        let space = element
++            .attr("customColorSpace")
++            .or_else(|| element.attr("colorSpace"));
++        let white = match space {
++            Some("calibratedWhite") => Some(element.attr("white").unwrap_or("0").to_string()),
++            Some("calibratedRGB") => None,
++            _ => return,
++        };
++        element
++            .attributes
++            .retain(|(name, _)| !matches!(name.as_str(), "colorSpace" | "customColorSpace" | "white"));
++        let mut put = |name: &str, value: String| element.attributes.push((name.to_string(), value));
++        if let Some(white) = white {
++            for channel in ["red", "green", "blue"] {
++                put(channel, white.clone());
++            }
++        }
++        put("colorSpace", "sRGB".to_string());
++    }
++    element.children.iter_mut().for_each(plain_colors);
++}
++
++/// Gives the pages of a XIB the size of the device that it was drawn for, as
++/// Interface Builder's compiler does it for an app that runs before iOS 17.
++/// Cells, and pages with a size of their own, keep theirs. That what is in the
++/// page moves too was seen in storyboards only; without it a view that is as
++/// wide as its page comes out narrow on a phone.
++fn alone(document: &mut Element, major: Option<u32>) {
++    if major.is_none_or(|major| major >= 17)
++        || !matches!(
++            document.attr("targetRuntime"),
++            Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")
++        )
++    {
++        return;
++    }
++    let Some(size) = canvas(document, major, true) else {
++        return;
++    };
++    for view in document
++        .children
++        .iter_mut()
++        .filter(|objects| objects.name == "objects")
++        .flat_map(|objects| &mut objects.children)
++        .filter(|view| {
++            matches!(
++                view.name.as_str(),
++                "view" | "scrollView" | "tableView" | "collectionView" | "textView"
++            )
++        })
++    {
++        if !view.children.iter().any(|metrics| {
++            metrics.attr("key") == Some("simulatedDestinationMetrics")
++                && metrics.name == "freeformSimulatedSizeMetrics"
++        }) {
++            resize(view, size);
++        }
++    }
++}
++
++/// Xcode 4 wrote the content view of a table's cell as any other view.
++fn content_views(element: &mut Element) {
++    if element.name == "tableViewCell" {
++        let id = format!("{}-content", element.attr("id").unwrap_or("cell"));
++        for view in &mut element.children {
++            if view.name == "view" && view.attr("key") == Some("contentView") {
++                view.name = "tableViewCellContentView".to_string();
++                // Its color is not in what Interface Builder makes of it.
++                view.children
++                    .retain(|color| color.attr("key") != Some("backgroundColor"));
++                if view.attr("id").is_none() {
++                    view.attributes.push(("id".to_string(), id.clone()));
++                }
++            }
++        }
++    }
++    element.children.iter_mut().for_each(content_views);
++}
++
++/// How big ibtool of Xcode 27.3 makes the pages of a storyboard, whatever their
++/// file says: as the device that the document was drawn for. Without one that
++/// it knows, a page keeps its size from iOS 17 on, but for documents of Xcode 4.
++/// A page that stands `alone`, in a XIB, can be an iPad's.
++fn canvas(document: &Element, major: Option<u32>, alone: bool) -> Option<(f64, f64)> {
++    let device = document.child("device");
++    let portrait = match device.and_then(|device| device.attr("id")) {
++        Some("retina4_0") => (320.0, 568.0),
++        Some("retina4_7") => (375.0, 667.0),
++        Some("retina5_5") => (414.0, 736.0),
++        Some("retina5_9") => (375.0, 812.0),
++        Some("retina6_0") => (390.0, 844.0),
++        Some("retina6_1" | "retina6_5") => (414.0, 896.0),
++        Some("retina6_12") => (393.0, 852.0),
++        Some("retina6_3") => (402.0, 874.0),
++        Some("retina6_7") => (430.0, 932.0),
++        Some("retina6_9") => (440.0, 956.0),
++        // No phone of today: another stands in for it, always upright.
++        Some("retina3_5") => return Some((393.0, 852.0)),
++        // The same for an iPad in a storyboard that is not for the iPad alone.
++        Some("ipad9_7" | "ipad10_2" | "ipad7_9")
++            if !alone && document.attr("targetRuntime") != Some("iOS.CocoaTouch.iPad") =>
++        {
++            return Some((393.0, 852.0));
++        }
++        Some("ipad9_7") => (768.0, 1024.0),
++        Some("ipad10_2") => (810.0, 1080.0),
++        Some("ipad7_9") => (744.0, 1133.0),
++        _ if !of_old(document, major) => return None,
++        _ if document.attr("targetRuntime") == Some("iOS.CocoaTouch.iPad") => {
++            return Some((820.0, 1180.0));
++        }
++        // The square page of Xcode 6 and 7 that stood for every device.
++        _ if document.attr("useTraitCollections") == Some("YES") => return Some((600.0, 600.0)),
++        _ => return Some((393.0, 852.0)),
++    };
++    Some(
++        match device.and_then(|device| device.attr("orientation")) {
++            Some("landscape") => (portrait.1, portrait.0),
++            _ => portrait,
++        },
++    )
++}
++
++/// Whether the pages of a document are laid out as before iOS 17: for an app
++/// that runs there, and always for a document of Xcode 4.
++fn of_old(document: &Element, major: Option<u32>) -> bool {
++    major.is_some_and(|major| major < 17) || document.attr("version") == Some("1.0")
++}
++
++/// The controllers whose page stands in a container view, each with that view
++/// and the controller of the page around it.
++fn embedded_pages(document: &Element) -> HashMap<String, (String, String)> {
++    let mut pages = HashMap::new();
++    for objects in document.descendants_named("objects") {
++        for controller in &objects.children {
++            for container in controller.descendants_named("containerView") {
++                for segue in container.descendants_named("segue") {
++                    if segue.attr("kind") == Some("embed")
++                        && let (Some(page), Some(view), Some(around)) = (
++                            segue.attr("destination"),
++                            container.attr("id"),
++                            controller.attr("id"),
++                        )
++                    {
++                        pages.insert(page.to_string(), (view.to_string(), around.to_string()));
++                    }
++                }
++            }
++        }
++    }
++    pages
++}
++
++fn size_of(view: &Element) -> Option<(f64, f64)> {
++    let frame = view
++        .children
++        .iter()
++        .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))?;
++    Some((of(frame, "width")?, of(frame, "height")?))
++}
++
++fn of(element: &Element, attribute: &str) -> Option<f64> {
++    element.attr(attribute)?.parse().ok()
++}
++
++/// Gives `view` another size, and moves what is in it as the autoresizing masks
++/// in the file say, of views with constraints too. A view without one stays; its
++/// constraints move it later.
++fn resize(view: &mut Element, to: (f64, f64)) {
++    let Some(frame) = view
++        .children
++        .iter_mut()
++        .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
++    else {
++        return;
++    };
++    let (Some(width), Some(height)) = (of(frame, "width"), of(frame, "height")) else {
++        return;
++    };
++    if (width, height) == to {
++        return;
++    }
++    put(frame, "width", to.0);
++    put(frame, "height", to.1);
++    for child in view
++        .children
++        .iter_mut()
++        .filter(|subviews| subviews.name == "subviews")
++        .flat_map(|subviews| &mut subviews.children)
++    {
++        let Some(mask) = child.child("autoresizingMask") else {
++            continue;
++        };
++        let may = |word: &str| mask.attr(word) == Some("YES");
++        let across = [may("flexibleMinX"), may("widthSizable"), may("flexibleMaxX")];
++        let down = [may("flexibleMinY"), may("heightSizable"), may("flexibleMaxY")];
++        let Some(frame) = child
++            .children
++            .iter_mut()
++            .find(|rect| rect.name == "rect" && rect.attr("key") == Some("frame"))
++        else {
++            continue;
++        };
++        let (Some(x), Some(y), Some(w), Some(h)) = (
++            of(frame, "x"),
++            of(frame, "y"),
++            of(frame, "width"),
++            of(frame, "height"),
++        ) else {
++            continue;
++        };
++        let (x, w) = share((x, w), width, to.0, across);
++        let (y, h) = share((y, h), height, to.1, down);
++        put(frame, "x", x);
++        put(frame, "y", y);
++        resize(child, (w, h));
++    }
++}
++
++/// Where a view stands along one side that grows from `old` to `new`: the space
++/// before it, its own length and the space behind it take their part of the
++/// difference, each by its size, when the mask lets them.
++fn share((at, long): (f64, f64), old: f64, new: f64, may: [bool; 3]) -> (f64, f64) {
++    let parts = [at, long, old - at - long];
++    let free = may.iter().filter(|may| **may).count();
++    if free == 0 || new == old {
++        return (at, long);
++    }
++    let sum: f64 = parts.iter().zip(may).filter(|(_, may)| *may).map(|(part, _)| part).sum();
++    let gain = |which: usize| match (may[which], sum == 0.0) {
++        (false, _) => 0.0,
++        #[allow(clippy::cast_precision_loss)]
++        (true, true) => (new - old) / free as f64,
++        (true, false) => (new - old) * parts[which] / sum,
++    };
++    // It stands on whole points; the last digits of the parts are no point.
++    let start = at + gain(0);
++    let end = start + long + gain(1);
++    let whole = (start + 1e-6).floor();
++    if may[1] {
++        (whole, (end - 1e-6).ceil() - whole)
++    } else {
++        (whole, long)
++    }
++}
++
++fn put(element: &mut Element, attribute: &str, value: f64) {
++    for (name, text) in &mut element.attributes {
++        if name == attribute {
++            *text = value.to_string();
++        }
++    }
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+index f565b98..7ab5196 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+@@ -404,40 +404,6 @@ fn view_nib(
+             }
+         });
+     }
+-    if controller.children.iter().any(|e| {
+-        e.attr("key") == Some("simulatedTopBarMetrics") && e.attr("translucent") == Some("NO")
+-    }) {
+-        let device = document.child("device").and_then(|d| d.attr("id"));
+-        let height = match device {
+-            Some("retina6_1") => Some(896.0),
+-            Some("retina5_9") => Some(812.0),
+-            Some("retina4_7") => Some(667.0),
+-            _ => None,
+-        };
+-        if let (Some(frame), Some(height)) = (
+-            view.children_named("rect")
+-                .find(|r| r.attr("key") == Some("frame")),
+-            height,
+-        ) {
+-            let width = frame
+-                .attr("width")
+-                .and_then(|w| w.parse().ok())
+-                .ok_or("a root view has no width")?;
+-            encoder
+-                .frame_overrides
+-                .insert(id(view)?.to_string(), [0.0, 0.0, width, height]);
+-        }
+-    }
+-    // Frostline: a scene that has a size of its own.
+-    if let Some(size) = controller
+-        .children_named("size")
+-        .find(|size| size.attr("key") == Some("freeformSize"))
+-        && let (Some(width), Some(height)) = (number(size, "width")?, number(size, "height")?)
+-    {
+-        encoder
+-            .frame_overrides
+-            .insert(id(view)?.to_string(), [0.0, 0.0, width, height]);
+-    }
+     encoder.register_controller_guides(controller, view);
+     let root_view = encoder.root_view(view)?;
+     if document.attr("useSafeAreas") == Some("YES")
+@@ -877,7 +843,9 @@ fn segue_template(
+     }
+     if matches!(
+         template_class,
+-        "UIStoryboardSegueTemplate" | "UIStoryboardPushSegueTemplate"
++        "UIStoryboardSegueTemplate"
++            | "UIStoryboardPushSegueTemplate"
++            | "UIStoryboardShowSegueTemplate"
+     ) && let Some(class) = custom_class(segue, options)
+     {
+         let value = encoder.graph.string(&class);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 9f48ccb..90661dc 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -1024,10 +1024,10 @@ impl<'a> Encoder<'a> {
+         if !no(element, "autoresizesSubviews") {
+             self.graph.set(object, "UIAutoresizeSubviews", true);
+         }
+-        let mask = if element.attr("key") == Some("navigationBar") {
+-            2
+-        } else {
+-            autoresizing_mask(element)
++        // A navigation controller's bar has the same one whatever its file says.
++        let mask = match autoresizing_mask(element) {
++            _ if element.attr("key") == Some("navigationBar") => 2,
++            mask => mask,
+         };
+         if mask != 0 {
+             self.graph.set(object, "UIAutoresizingMask", mask);
+diff --git a/sweetpad-cli/src/cli/ibtool/xib.rs b/sweetpad-cli/src/cli/ibtool/xib.rs
+index 644d45d..e14f45c 100644
+--- a/sweetpad-cli/src/cli/ibtool/xib.rs
++++ b/sweetpad-cli/src/cli/ibtool/xib.rs
+@@ -7,13 +7,9 @@ use sweetpad_lib::xcscheme::Element;
+ use super::Options;
+ use super::remarks;
+ use super::storyboard::{in_xib, is_controller, nib_root, proxy};
+-use super::uikit::{Encoder, number, prepare_cell};
++use super::uikit::{Encoder, prepare_cell};
+ 
+-pub(super) fn compile(
+-    document: &Element,
+-    options: &Options<'_>,
+-    deployment_major: Option<u32>,
+-) -> Result<Vec<u8>, String> {
++pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Vec<u8>, String> {
+     if document.attr("type") == Some("com.apple.InterfaceBuilder3.Cocoa.XIB") {
+         // Frostline builds the iOS compiler only: the AppKit one embeds a macOS color profile.
+         return Err("a macOS XIB; fl-ibtool compiles iOS documents only".to_string());
+@@ -40,15 +36,6 @@ pub(super) fn compile(
+         })
+         .collect();
+     let mut encoder = Encoder::new(document, options);
+-    let device_canvas = deployment_major
+-        .filter(|v| *v < 17)
+-        .filter(|_| {
+-            matches!(
+-                document.attr("targetRuntime"),
+-                Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")
+-            )
+-        })
+-        .map(|_| legacy_canvas(document.child("device")));
+     let mut top = Vec::new();
+     for element in &elements {
+         if element.name == "placeholder" {
+@@ -64,32 +51,6 @@ pub(super) fn compile(
+         ) && !is_controller(element)
+         {
+             encoder.declare(element)?;
+-            // Before iOS 17, full-screen top-level views use the simulated device's
+-            // dimensions. Freeform views, cells and views inside them keep their own frames.
+-            if let Some((width, height)) = device_canvas
+-                && matches!(
+-                    element.name.as_str(),
+-                    "view" | "scrollView" | "tableView" | "collectionView" | "textView"
+-                )
+-                && !element.children.iter().any(|c| {
+-                    c.attr("key") == Some("simulatedDestinationMetrics")
+-                        && c.name == "freeformSimulatedSizeMetrics"
+-                })
+-                && let Some(frame) = element
+-                    .children_named("rect")
+-                    .find(|r| r.attr("key") == Some("frame"))
+-                && let Some(id) = element.attr("id")
+-            {
+-                encoder.frame_overrides.insert(
+-                    id.into(),
+-                    [
+-                        number(frame, "x")?.unwrap_or(0.0),
+-                        number(frame, "y")?.unwrap_or(0.0),
+-                        width,
+-                        height,
+-                    ],
+-                );
+-            }
+         }
+     }
+     let mut objects = top.clone();
+@@ -135,26 +96,3 @@ fn objects_of(document: &Element) -> Result<&Element, String> {
+         .child("objects")
+         .ok_or_else(|| "the XIB has no objects".to_string())
+ }
+-
+-fn legacy_canvas(device: Option<&Element>) -> (f64, f64) {
+-    let portrait = match device.and_then(|d| d.attr("id")) {
+-        Some("retina4_0") => (320.0, 568.0),
+-        Some("retina4_7") => (375.0, 667.0),
+-        Some("retina5_5") => (414.0, 736.0),
+-        Some("retina5_9") => (375.0, 812.0),
+-        Some("retina6_1" | "retina6_5") => (414.0, 896.0),
+-        Some("retina6_12" | "retina3_5") => (393.0, 852.0),
+-        Some("retina6_3") => (402.0, 874.0),
+-        Some("retina6_7") => (430.0, 932.0),
+-        Some("retina6_9") => (440.0, 956.0),
+-        Some("ipad9_7") => (768.0, 1024.0),
+-        Some("ipad10_2") => (810.0, 1080.0),
+-        Some("ipad7_9") => (744.0, 1133.0),
+-        _ => (600.0, 600.0),
+-    };
+-    if device.and_then(|d| d.attr("orientation")) == Some("landscape") {
+-        (portrait.1, portrait.0)
+-    } else {
+-        portrait
+-    }
+-}

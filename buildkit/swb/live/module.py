@@ -65,6 +65,15 @@ class Module:
         text = Path(file).read_text(errors='replace')
         self.now[file] = text, set(re.findall(r'\w+', text))
 
+    def holds(self, file):
+        """Whether FILE has the text that this module knows of it: a script wrote it again as it was, or somebody saved it without a change"""
+        if file not in self.base or file in self.unknown:
+            return False
+        try:
+            return Path(file).read_text(errors='replace') == (self.now[file][0] if file in self.now else self.base[file])
+        except OSError:
+            return False
+
     def joins(self, file):
         """FILE is a new one of this module: the app was built without it."""
         self.base.setdefault(file, '')

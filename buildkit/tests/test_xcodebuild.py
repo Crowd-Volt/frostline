@@ -192,7 +192,7 @@ class Commands(Case):
 
     def test_the_older_format_in_the_place_of_the_newer(self):
         line, place = ('-project', 'Stamp.xcodeproj', '-convert-project'), self.dir / 'app/Stamp.xcodeproj'
-        before = load('swb/pbx.py', 'pbx').Project(str(place)).o
+        before = load('swb/pbx.py').Project(str(place)).o
         self.assertIn('only Xcode writes that format', self.flb(*line, 'xcproj', code=70).stderr)
         self.assertIn("the formats are 'pbxproj' and 'xcproj'", self.flb(*line, 'json', code=64).stderr)
         self.assertIn('name it with -project', self.flb('-workspace', 'All.xcworkspace', '-convert-project', 'pbxproj', code=64).stderr)
@@ -203,7 +203,7 @@ class Commands(Case):
         for _ in range(2):                                      # the second time there is nothing to do
             self.flb(*line, 'pbxproj')
             self.assertEqual(sorted(one.name for one in place.iterdir() if one.is_file()), ['project.pbxproj'])
-        after = load('swb/pbx.py', 'pbx').Project(str(place)).o
+        after = load('swb/pbx.py').Project(str(place)).o
         self.assertEqual({name: {**one, 'preferredProjectObjectVersion': 0} for name, one in after.items()}, {name: {**one, 'preferredProjectObjectVersion': 0} for name, one in before.items()})
 
     def test_which_project(self):

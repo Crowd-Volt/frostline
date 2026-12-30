@@ -5,7 +5,7 @@
 #        FL_IBTOOL_UPSTREAM  a folder that holds the files of UPSTREAM already (no network then, except for cargo)
 #
 # Fetches exactly the files that UPSTREAM lists, at its commit, and checks each one's sha256; applies patches/; builds with the crates that Cargo.lock
-# names; then compiles the three files in tests/fixtures.
+# names; then compiles the files in tests/fixtures.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/UPSTREAM"

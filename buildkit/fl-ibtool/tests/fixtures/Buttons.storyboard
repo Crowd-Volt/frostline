@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="21507" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="fir-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies><deployment identifier="iOS"/><plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="21505"/></dependencies>
+    <scenes><scene sceneID="sce-ne-001"><objects>
+        <viewController id="fir-vc-001" customClass="ButtonsController" customModule="Smoke" customModuleProvider="target" sceneMemberID="viewController"><view key="view" contentMode="scaleToFill" id="roo-vw-001"><rect key="frame" x="0.0" y="0.0" width="393" height="852"/><autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+            
+                <subviews>
+                    <button opaque="NO" tag="1" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="but-to-001"><rect key="frame" x="20" y="100" width="200" height="50"/><state key="normal" title="Button"/>
+                        <buttonConfiguration key="configuration" style="plain" title="Show all" image="chevron.right" catalog="system" imagePlacement="trailing" imagePadding="12"><fontDescription key="titleFontDescription" type="boldSystem" pointSize="22"/></buttonConfiguration></button>
+                    <button opaque="NO" tag="2" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="but-to-002"><rect key="frame" x="20" y="200" width="200" height="50"/><state key="normal" title="Button"/>
+                        <buttonConfiguration key="configuration" style="filled" title="Buy" subtitle="Once and for all" titleAlignment="center" titlePadding="6" cornerStyle="capsule" buttonSize="large"><color key="baseBackgroundColor" red="0.0" green="0.5" blue="0.25" alpha="1" colorSpace="custom" customColorSpace="sRGB"/><fontDescription key="subtitleFontDescription" style="UICTFontTextStyleFootnote"/></buttonConfiguration></button>
+                    <button opaque="NO" tag="3" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="but-to-003"><rect key="frame" x="20" y="300" width="200" height="50"/><state key="normal" title="Button"/>
+                        <buttonConfiguration key="configuration" style="gray" title="Above" image="star" catalog="system" imagePlacement="top" buttonSize="mini"><directionalEdgeInsets key="contentInsets" top="20" leading="60" bottom="4" trailing="10"/></buttonConfiguration></button>
+                    <button opaque="NO" tag="4" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" translatesAutoresizingMaskIntoConstraints="NO" id="but-to-004"><rect key="frame" x="20" y="400" width="200" height="50"/><state key="normal" title="Button"/>
+                        <buttonConfiguration key="configuration" style="tinted" title="As it comes"></buttonConfiguration></button>
+                </subviews>
+                <viewLayoutGuide key="safeArea" id="saf-ea-001"/><color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/><constraints><constraint firstItem="but-to-001" firstAttribute="centerX" secondItem="saf-ea-001" secondAttribute="centerX" id="con-x0-001"/>
+                    <constraint firstItem="but-to-001" firstAttribute="top" secondItem="saf-ea-001" secondAttribute="top" constant="40" id="con-y0-001"/>
+                    <constraint firstItem="but-to-002" firstAttribute="centerX" secondItem="saf-ea-001" secondAttribute="centerX" id="con-x0-002"/>
+                    <constraint firstItem="but-to-002" firstAttribute="top" secondItem="saf-ea-001" secondAttribute="top" constant="160" id="con-y0-002"/>
+                    <constraint firstItem="but-to-003" firstAttribute="centerX" secondItem="saf-ea-001" secondAttribute="centerX" id="con-x0-003"/>
+                    <constraint firstItem="but-to-003" firstAttribute="top" secondItem="saf-ea-001" secondAttribute="top" constant="280" id="con-y0-003"/>
+                    <constraint firstItem="but-to-004" firstAttribute="centerX" secondItem="saf-ea-001" secondAttribute="centerX" id="con-x0-004"/>
+                    <constraint firstItem="but-to-004" firstAttribute="top" secondItem="saf-ea-001" secondAttribute="top" constant="400" id="con-y0-004"/></constraints></view></viewController>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="fir-re-001" userLabel="First Responder" customClass="UIResponder" sceneMemberID="firstResponder"/>
+    </objects></scene></scenes>
+</document>

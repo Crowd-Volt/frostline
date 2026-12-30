@@ -3,6 +3,7 @@ the project is the example with all kinds of tests."""
 import json
 import os
 import plistlib
+import re
 import shutil
 import sys
 import types
@@ -258,6 +259,29 @@ class FlbTest(Stands):
         self.assertIn('1 test of 4: 1 passed', self.flb('--only', 'testB').stdout, 'a person may ask for one that the scheme leaves out')
         self.flb('--config', 'Debug')
         self.assertTrue([words for words in self.said(self.bkit) if words[0] == 'swb'][-1][-1] == 'Debug')
+
+    def test_the_scripts_that_a_scheme_has_for_a_build(self):
+        """They make files that the tests need, or the app"""
+        folder = self.dir / 'checklist/Checklist.xcodeproj/xcshareddata/xcschemes'
+        text = (folder / 'Checklist.xcscheme').read_text()
+        own = text.replace('<BuildActionEntries>', '<PreActions><ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction"><ActionContent title="Own" scriptText="true"/>'
+                           '</ExecutionAction></PreActions><BuildActionEntries>', 1)
+        def scripts(*words):
+            said = self.flb(*words).stderr
+            built = [one for one in self.said(self.bkit) if one[0] == 'swb'][-1]
+            name = built[built.index('--scripts') + 1] if '--scripts' in built else None
+            self.assertEqual('the scripts that the scheme %s has for a build run with this one' % name in said, bool(name))
+            return name
+        self.assertIsNone(scripts())
+        (folder / 'Checklist.xcscheme').write_text(own)
+        self.assertEqual((scripts(), scripts('--no-scripts'), scripts('--scheme', 'Checklist', '--no-scripts')), ('Checklist', None, None))
+        self.assertIsNone(scripts('--scheme', 'Checklist'), 'a scheme that is named builds the tests itself, and its scripts run with that')
+        self.assertEqual([one for one in self.said(self.bkit) if one[0] == 'swb'][-1][1:4], ['--scheme', '--for', 'Testing'])
+        (folder / 'Checklist.xcscheme').write_text(text)
+        (folder / 'Run it.xcscheme').write_text(re.sub('<Testables>.*</Testables>', '', own, flags=re.S))
+        self.assertIsNone(scripts(), 'the scheme of the name of the app counts, and has none')
+        os.rename(folder / 'Checklist.xcscheme', folder / 'Only tests.xcscheme')
+        self.assertEqual((scripts(), scripts('--scheme', 'Only tests')), ('Run it', None), 'the app is built by that one, but not when somebody names another')
 
     # ------------------------------------------------------------ packages
     def test_a_package(self):

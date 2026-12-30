@@ -24,6 +24,10 @@ class Engine:
         self.no = None
         self.began = None
         self.late = []
+        self.same = False
+
+    def holds(self, files):
+        return list(files) if self.same else []
 
     def base(self, log, root, began=None):
         self.began = began
@@ -94,6 +98,22 @@ class Saves(Timed):
             {k: said[k] for k in ('id', 'files', 'changed', 'waiting', 'unfinished')}, dict(id=1, files=[str(self.a)], changed=['M.f'], waiting=[], unfinished=True)
         )
         self.assertGreaterEqual(said['seconds'], 0)
+
+    def test_a_file_that_is_written_again_as_it_was_is_no_save(self):
+        """The script of a scheme does that in each build"""
+        self.save(self.a, 'shown')
+        self.engine.same = True
+        heard, before = len(self.said), self.live.number
+        os.utime(self.a, (5, 5))
+        self.assertTrue(self.live.keeps([self.a], 2), 'the live app has all of it')
+        os.utime(self.b, (5, 5))
+        self.assertTrue(self.live.keeps([self.b], 2), 'one that was never saved too')
+        self.assertEqual((len(self.said), self.live.number, len(self.engine.asked)), (heard, before, 1))
+        self.engine.same = False
+        self.assertEqual(self.save(self.a, 'refused', verdict='refused', reason='x')['id'], before + 1)
+        self.engine.same = True
+        os.utime(self.a, (9, 9))
+        self.assertEqual(self.wait('working', 'shown')['id'], before + 2, 'after a word that was not good, the person hears again')
 
     def test_the_three_other_words(self):
         said = self.save(self.a, 'waiting', verdict='waiting', waiting=[dict(id=3)], anew=['P.n'], inside=['P'], compile_ms=4)

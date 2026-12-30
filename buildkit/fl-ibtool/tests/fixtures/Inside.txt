@@ -1,0 +1,54 @@
+== UIViewController-chi-vc-001.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection, UIRuntimeOutletConnection, UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject, UIStoryboardEmbedSegueTemplate), UINibTopLevelObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UIClassSwapper: UIClassName='UIViewController', UIExternalObjectsTableForViewLoading=NSDictionary{'UpstreamPlaceholder-1': UIStoryboardEmbedSegueTemplate}, UINibName='chi-vc-001-view-roo-ma-02', UIOriginalClassName='UIViewController', UIStoryboardSegueTemplates=NSArray(UIStoryboardEmbedSegueTemplate)
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIProxyObject: UIProxiedObjectIdentifier='UIStoryboardPlaceholder'
+UIRuntimeOutletConnection: UIDestination=UIClassSwapper, UILabel='sceneViewController', UISource=UIProxyObject
+UIRuntimeOutletConnection: UIDestination=UIClassSwapper, UILabel='viewController', UISource=UIStoryboardEmbedSegueTemplate
+UIRuntimeOutletConnection: UIDestination=UIProxyObject, UILabel='storyboard', UISource=UIClassSwapper
+UIStoryboardEmbedSegueTemplate: UIContainerView=None, UIDestinationViewControllerIdentifier='UIViewController-ins-vc-001', UIPerformOnViewLoad=True
+== UIViewController-fir-vc-001.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection, UIRuntimeOutletConnection, UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject, UIStoryboardEmbedSegueTemplate), UINibTopLevelObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UIClassSwapper: UIClassName='UIViewController', UIExternalObjectsTableForViewLoading=NSDictionary{'UpstreamPlaceholder-1': UIStoryboardEmbedSegueTemplate}, UINibName='fir-vc-001-view-roo-ma-01', UIOriginalClassName='UIViewController', UIStoryboardSegueTemplates=NSArray(UIStoryboardEmbedSegueTemplate)
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIProxyObject: UIProxiedObjectIdentifier='UIStoryboardPlaceholder'
+UIRuntimeOutletConnection: UIDestination=UIClassSwapper, UILabel='sceneViewController', UISource=UIProxyObject
+UIRuntimeOutletConnection: UIDestination=UIClassSwapper, UILabel='viewController', UISource=UIStoryboardEmbedSegueTemplate
+UIRuntimeOutletConnection: UIDestination=UIProxyObject, UILabel='storyboard', UISource=UIClassSwapper
+UIStoryboardEmbedSegueTemplate: UIContainerView=None, UIDestinationViewControllerIdentifier='UIViewController-chi-vc-001', UIPerformOnViewLoad=True
+== UIViewController-ins-vc-001.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection, UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject), UINibTopLevelObjectsKey=NSArray(UIClassSwapper, UIProxyObject, UIProxyObject, UIProxyObject), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UIClassSwapper: UIClassName='UIViewController', UIExternalObjectsTableForViewLoading=NSDictionary{}, UINibName='ins-vc-001-view-roo-ma-03', UIOriginalClassName='UIViewController'
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIProxyObject: UIProxiedObjectIdentifier='UIStoryboardPlaceholder'
+UIRuntimeOutletConnection: UIDestination=UIClassSwapper, UILabel='sceneViewController', UISource=UIProxyObject
+UIRuntimeOutletConnection: UIDestination=UIProxyObject, UILabel='storyboard', UISource=UIClassSwapper
+== chi-vc-001-view-roo-ma-02.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection, UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UIProxyObject, UIProxyObject, UIProxyObject, UIView, UIView), UINibTopLevelObjectsKey=NSArray(UIProxyObject, UIProxyObject, UIProxyObject, UIView), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIProxyObject: UIProxiedObjectIdentifier='UpstreamPlaceholder-1'
+UIRuntimeOutletConnection: UIDestination=UIView, UILabel='containerView', UISource=UIProxyObject
+UIRuntimeOutletConnection: UIDestination=UIView, UILabel='view', UISource=UIProxyObject
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=18, UIBounds=(0 0 335 200), UICenter=(167.5 100), UIDeepDrawRect=True, UIOpaque=True, UISubviews=NSMutableArray(UIView), UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=34, UIBounds=(0 0 315 100), UICenter=(167.5 60), UIDeepDrawRect=True, UITag=4, UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+== fir-vc-001-view-roo-ma-01.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection, UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UILabel, UIProxyObject, UIProxyObject, UIProxyObject, UIView, UIView, UIView), UINibTopLevelObjectsKey=NSArray(UIProxyObject, UIProxyObject, UIProxyObject, UIView), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UILabel: UIAdjustsFontSizeToFit=True, UIAutoresizeSubviews=True, UIAutoresizingMask=40, UIBaselineAdjustment=1, UIBounds=(0 0 280 21), UICenter=(160 66.5), UIContentMode=7, UIDeepDrawRect=True, UIDisableUpdateTextColorOnTraitCollectionChange=True, UIFont=UIFont(NSName='.SFUI-Regular', NSSize=14.000, UIFontDescriptor=UIFontDescriptor(UIFontDescriptorAttributes=NSDictionary{'NSCTFontUIUsageAttribute': 'CTFontRegularUsage', 'NSFontSizeAttribute': NSNumber(NS.dblval=14.000)}, UIFontDescriptorOptions=2147517444), UIFontMaximumPointSizeAfterScaling=0.000, UIFontName='.SFUI-Regular', UIFontPointSize=14.000, UIFontPointSizeForScaling=0.000, UIFontTextStyleForScaling=None, UIFontTraits=0, UISystemFont=True), UIShadowOffset=(0 -1), UITag=2, UIText='Wide', UITextAlignment=0, UITextColor=UIColor(NSColorSpace=2, NSRGB=302e3520302e3520302e35, UIAlpha=1.000, UIBlue=0.500, UIColorComponentCount=4, UIGreen=0.500, UIRed=0.500), UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIProxyObject: UIProxiedObjectIdentifier='UpstreamPlaceholder-1'
+UIRuntimeOutletConnection: UIDestination=UIView, UILabel='containerView', UISource=UIProxyObject
+UIRuntimeOutletConnection: UIDestination=UIView, UILabel='view', UISource=UIProxyObject
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=18, UIBounds=(0 0 375 667), UICenter=(187.5 333.5), UIDeepDrawRect=True, UIOpaque=True, UISubviews=NSMutableArray(UIView, UILabel, UIView), UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=34, UIBounds=(0 0 335 200), UICenter=(187.5 200), UIDeepDrawRect=True, UITag=1, UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=5, UIBounds=(0 0 100 100), UICenter=(175 380), UIDeepDrawRect=True, UIOpaque=True, UITag=3, UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0
+== ins-vc-001-view-roo-ma-03.nib
+NSObject: IBUINibLNEVersionKey=1, UINibAccessibilityConfigurationsKey=NSArray(), UINibConnectionsKey=NSArray(UIRuntimeOutletConnection), UINibKeyValuePairsKey=NSArray(), UINibObjectsKey=NSArray(UIProxyObject, UIProxyObject, UIView), UINibTopLevelObjectsKey=NSArray(UIProxyObject, UIProxyObject, UIView), UINibTraitStorageListsKey=NSArray(), UINibVisibleWindowsKey=NSArray()
+UIProxyObject: UIProxiedObjectIdentifier='IBFilesOwner'
+UIProxyObject: UIProxiedObjectIdentifier='IBFirstResponder'
+UIRuntimeOutletConnection: UIDestination=UIView, UILabel='view', UISource=UIProxyObject
+UIView: UIAutoresizeSubviews=True, UIAutoresizingMask=18, UIBounds=(0 0 315 100), UICenter=(157.5 50), UIDeepDrawRect=True, UIOpaque=True, UIViewLargeContentStoredProperties=None, UIViewSemanticContentAttribute=0

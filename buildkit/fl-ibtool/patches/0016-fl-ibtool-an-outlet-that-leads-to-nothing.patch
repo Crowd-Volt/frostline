@@ -1,0 +1,119 @@
+SweetPad: an outlet that leads to nothing in the app.
+A constraint with "remove at build time" stands in the file and not in the app, and so does each constraint of a document without Auto Layout. An outlet to one stopped a xib with "isn't in this nib"; it is left out now, without a word, and the app finds nil there.
+Any other outlet or action whose end was left out, or was never in the file, no longer stops a xib either: a warning names it and says that it is nil when the app runs. In a storyboard it was a warning before, which called the outlet's name a word that is not known.
+What Xcode's ibtool does with such a file was not asked.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index 50fcb7c..d257e48 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -2,7 +2,7 @@
+ //! into the form that Interface Builder has today, and all after this reads
+ //! that alone.
+ 
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
+@@ -11,6 +11,7 @@ use super::{remarks, uikit};
+ /// Prepares a document for a deployment target of iOS `major`.
+ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+     content_views(document);
++    without_their_outlets(document);
+     if document.attr("useAutolayout") == Some("NO") {
+         by_masks(document);
+     }
+@@ -99,6 +100,33 @@ fn page(controller: &mut Element, known: Option<(f64, f64)>, old: bool) {
+     }
+ }
+ 
++/// An outlet may lead to a constraint that stands in the file and not in the
++/// app: one with "remove at build time", or any in a document without Auto
++/// Layout. The app has nothing there, as from a Mac, and nobody is told.
++fn without_their_outlets(document: &mut Element) {
++    let all = document.attr("useAutolayout") == Some("NO");
++    let gone: HashSet<String> = document
++        .descendants_named("constraint")
++        .into_iter()
++        .filter(|constraint| all || constraint.attr("placeholder") == Some("YES"))
++        .filter_map(|constraint| constraint.attr("id").map(str::to_string))
++        .collect();
++    if !gone.is_empty() {
++        without_outlets_to(document, &gone);
++    }
++}
++
++fn without_outlets_to(element: &mut Element, gone: &HashSet<String>) {
++    if element.name == "connections" {
++        element
++            .children
++            .retain(|one| !one.attr("destination").is_some_and(|id| gone.contains(id)));
++    }
++    for child in &mut element.children {
++        without_outlets_to(child, gone);
++    }
++}
++
+ /// A document without Auto Layout: Interface Builder passes over constraints
+ /// that still stand there, and all views go by their masks. The mask that a
+ /// view does not name lets the space above and below it change.
+diff --git a/sweetpad-cli/src/cli/ibtool/remarks.rs b/sweetpad-cli/src/cli/ibtool/remarks.rs
+index db4e555..9fce1dd 100644
+--- a/sweetpad-cli/src/cli/ibtool/remarks.rs
++++ b/sweetpad-cli/src/cli/ibtool/remarks.rs
+@@ -81,6 +81,22 @@ pub(super) fn left_out(element: &Element, child: &Element) {
+     nothing(child);
+ }
+ 
++/// Says that the thing that `connection` leads to is not in the app.
++pub(super) fn leads_nowhere(connection: &Element) {
++    let (what, then) = match connection.name.as_str() {
++        "action" => ("selector", "nothing answers it"),
++        "outletCollection" => ("property", "it is missing in there"),
++        _ => ("property", "it is nil when the app runs"),
++    };
++    say(format!(
++        "the {} {} leads to {}, which is not in the app, so {then}",
++        if connection.name == "action" { "action" } else { "outlet" },
++        connection.attr(what).unwrap_or("without a name"),
++        connection.attr("destination").unwrap_or("nothing"),
++    ));
++    nothing(connection);
++}
++
+ /// Children that are one value, of which it says nothing to name the parts.
+ const VALUES: &[&str] = &[
+     "color",
+@@ -110,6 +126,13 @@ pub(super) fn unread(element: &Element) {
+             left_out(parent, element);
+             continue;
+         }
++        // Its name is read when it is written into the page, and not before.
++        if matches!(element.name.as_str(), "outlet" | "outletCollection" | "action")
++            && element.unread().any(|(name, _)| matches!(name.as_str(), "property" | "selector"))
++        {
++            leads_nowhere(element);
++            continue;
++        }
+         let told = |name: &str| !ignored::attribute(&element.name, name);
+         let left: Vec<_> = element
+             .unread()
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 90661dc..6688b6b 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -320,10 +320,10 @@ impl<'a> Encoder<'a> {
+                     .attr("destination")
+                     .ok_or("an outlet has no destination")?;
+                 let Some(destination) = self.ids.get(destination).copied() else {
++                    // Frostline: what it leads to was left out, or was never
++                    // there. The page opens without it.
+                     if strict {
+-                        return Err(format!(
+-                            "the connection destination {destination} isn't in this nib"
+-                        ));
++                        remarks::leads_nowhere(connection);
+                     }
+                     continue;
+                 };

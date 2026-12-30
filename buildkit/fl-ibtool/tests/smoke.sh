@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# smoke.sh FL-IBTOOL: a storyboard, a xib and a Core Data model of ours compile.
+# smoke.sh FL-IBTOOL: storyboards, xibs and Core Data models of ours compile, and say what Xcode's ibtool says of them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); bin=$(realpath "${1:?usage: smoke.sh FL-IBTOOL}"); files=$here/fixtures
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
@@ -33,12 +33,84 @@ END
 ! grep -aq NSHeadIndent "$out/Smoke.nib" || fail "Smoke.nib has an indent that nobody asked for"
 for file in Smoke.storyboardc/Info.plist Smoke.momd/Smoke.mom Smoke.momd/VersionInfo.plist; do [ -f "$out/$file" ] || fail "$file was not written"; done
 # A nib and a class are named after what the document says. What is no file name is refused, and what an earlier build made stays (patch 0006).
-refused() { ! said=$("$@" 2>&1) && [[ $said == *'invalid output file name'* ]] || fail "a name that is none was taken: $said"; }
+no_file_name() { ! said=$("$@" 2>&1) && [[ $said == *'invalid output file name'* ]] || fail "a name that is none was taken: $said"; }
 page=$(<"$files/Smoke.storyboard") model=$(<"$files/Smoke.xcdatamodeld/Smoke.xcdatamodel/contents"); mkdir "$out/Names.xcdatamodel"
 for name in 'a/b' 'a\b'; do
   printf '%s\n' "${page//vw1-aa-001/"$name"}" > "$out/Names.storyboard"
-  refused "${ib[@]}" --compile "$out/Smoke.storyboardc" "$out/Names.storyboard"
+  no_file_name "${ib[@]}" --compile "$out/Smoke.storyboardc" "$out/Names.storyboard"
   [ -f "$out/Smoke.storyboardc/Info.plist" ] || fail "a storyboard that was refused took the one before it away"
   printf '%s\n' "${model//'representedClassName="Track"'/"representedClassName=\"$name\""}" > "$out/Names.xcdatamodel/contents"
-  refused "$bin" momc --action generate --module Smoke "$out/Names.xcdatamodel" "$out/classes"
+  no_file_name "$bin" momc --action generate --module Smoke "$out/Names.xcdatamodel" "$out/classes"
 done
+# What a model says with predicates and expressions (patch 0011): each one read back out of the compiled file, beside what it has to be.
+"$bin" momc --module Smoke "$files/Shelf.xcdatamodel" "$out/Shelf.mom" || fail "a model with fetch requests does not compile (patch 0011)"
+python3 -I "$here/model.py" "$out/Shelf.mom" | diff "$files/Shelf.txt" - >&2 || fail "a model says something else than its source (patch 0011)"
+# What Xcode refuses is refused here too, and the words say where.
+refused() {   # WORDS SED-LINE: the model, changed, does not compile, and WORDS stand in the error
+  rm -rf "$out/Bad.xcdatamodel"; mkdir "$out/Bad.xcdatamodel"; sed "$2" "$files/Shelf.xcdatamodel/contents" > "$out/Bad.xcdatamodel/contents"
+  ! said=$("$bin" momc --module Smoke "$out/Bad.xcdatamodel" "$out/Bad.mom" 2>&1) || fail "a model compiles that Xcode refuses: $1 (patch 0011)"
+  [[ $said == *"$1"* ]] || fail "\"$1\" is missing in: $said (patch 0011)"
+}
+refused "the fetch request template byTitle: the predicate" 's/pages BETWEEN/pages BETWEN/'
+refused "The fetch request template full is for the entity Shed" 's/name="full" entity="Shelf"/name="full" entity="Shed"/'
+refused "Shelf.count must have a derivation expression" 's/ derivationExpression="books.@count"//'
+refused "The configuration Cloud holds the entity Shed" 's,^</model>,<configuration name="Cloud"><memberEntity name="Shed"/></configuration></model>,'
+# Pages of older projects (patches 0012 to 0014) and a page of buttons, each value read back out of the archive. Older.txt and OlderWindow.txt hold what ibtool of Xcode 27.3
+# writes for these files. In the two Oldest and in Inside (pages in pages) the sizes, the places and the colours are as it makes them in smaller files, in
+# Buttons.txt what a button's configuration says is as UIKit of iOS 26.5 archives it and reads it; the rest of these is ours.
+# metaFont, contentMode="TopLeft", userComments, a text in base64, the segue "push", an object beside the page; a main window with tabs in one xib.
+page() { python3 -I "$here/nib.py" "$2" | diff "$files/$1.txt" - >&2 || fail "$1 says something else than its list (patches 0012 to 0015)"; }
+said=$("${ib[@]}" --warnings --compile "$out/Older.storyboardc" "$files/Older.storyboard" 2>&1) || fail "Older.storyboard does not compile: $said"
+said+=$("${ib[@]}" --warnings --compile "$out/OlderWindow.nib" "$files/OlderWindow.xib" 2>&1) || fail "OlderWindow.xib does not compile: $said"
+said+=$("${ib[@]}" --warnings --compile "$out/Oldest.storyboardc" "$files/Oldest.storyboard" 2>&1) || fail "Oldest.storyboard does not compile: $said"
+said+=$("${ib[@]}" --warnings --compile "$out/OldestPage.nib" "$files/OldestPage.xib" 2>&1) || fail "OldestPage.xib does not compile: $said"
+said+=$("${ib[@]}" --warnings --compile "$out/Inside.storyboardc" "$files/Inside.storyboard" 2>&1) || fail "Inside.storyboard does not compile: $said"
+said+=$("${ib[@]}" --warnings --compile "$out/Buttons.storyboardc" "$files/Buttons.storyboard" 2>&1) || fail "Buttons.storyboard does not compile: $said"
+[ -z "$said" ] || fail "a page of words that are all known brings a warning: $said"
+page Older "$out/Older.storyboardc"; page OlderWindow "$out/OlderWindow.nib"; page Oldest "$out/Oldest.storyboardc"; page OldestPage "$out/OldestPage.nib"; page Inside "$out/Inside.storyboardc"; page Buttons "$out/Buttons.storyboardc"
+# A word that nobody knows does not stop a build, and it is named; one that Xcode passes over too is not.
+sed -e 's/<imageView [^>]*>/&<variation key="heightClass=compact" sparkle="1"\/><color key="tintColor" cocoaTouchSystemColor="sparklingColor"\/>/' -e 's/<imageView /<imageView glimmer="YES" animating="YES" /' -e 's/contentMode="TopLeft"/contentMode="sideways"/' -e 's/kind="push"/kind="hop"/' "$files/Older.storyboard" > "$out/Odd.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Odd.storyboardc" "$out/Odd.storyboard" 2>&1) || fail "a word that nobody knows stops the build: $said (patch 0012)"
+for text in 'glimmer="YES" of <imageView> ima-ge-one is not known here and was left out' 'contentMode="sideways" of <imageView> ima-ge-one is no word known here, so the default counts' 'kind="hop" of <segue> seg-ue-001 is no word known here, so it is a push' 'sparkle="1" of <variation key="heightClass=compact"> is not known here and was left out' \
+  'cocoaTouchSystemColor="sparklingColor" of <color key="tintColor"> in <imageView> ima-ge-one is no color known here, so the default counts'; do
+  [[ $said == *"warning: $text"* ]] || fail "\"$text\" is missing in: $said (patch 0012)"
+done
+[ "$(grep -c 'warning: ' <<< "$said")" = 5 ] || fail "not five warnings: $said (patches 0012 and 0014)"
+# What nearly every file of an older project holds brings no warning at all: segues, bars, cells, traits and notes in Common.storyboard, thirty kinds of view in
+# CommonViews.xib, an old grid in Grid.storyboard. A page that nothing opens is one line, not one for each of its words.
+for page in Common.storyboard CommonViews.xib Grid.storyboard; do
+  said=$("${ib[@]}" --warnings --compile "$out/$page.out" "$files/$page" 2>&1) || fail "$page does not compile: $said (patches 0012 to 0017)"
+  [ -z "$said" ] || fail "$page brings a warning: $said (patches 0012 to 0017)"
+done
+sed '/destination="ins-vc-001"/d' "$files/Inside.storyboard" > "$out/Alone.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Alone.storyboardc" "$out/Alone.storyboard" 2>&1) || fail "Alone.storyboard does not compile: $said"
+[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *"<viewController> ins-vc-001 is left out: no segue leads to it and it has no storyboard identifier"* ]] ||
+  fail "a page that nothing opens is not told in one line: $said (patch 0013)"
+# A document of Xcode 4 has the size of a phone of today for an app of iOS 17 too, and one that was drawn lying has a page that lies.
+"${ib[@]}" --minimum-deployment-target 17.0 --compile "$out/Oldest17.storyboardc" "$files/Oldest.storyboard" >&2 || fail "Oldest.storyboard does not compile for iOS 17"
+page Oldest "$out/Oldest17.storyboardc"
+sed 's/orientation="portrait"/orientation="landscape"/' "$files/Inside.storyboard" > "$out/Lying.storyboard"
+"${ib[@]}" --compile "$out/Lying.storyboardc" "$out/Lying.storyboard" >&2 || fail "a storyboard that was drawn lying does not compile (patch 0014)"
+said=$(python3 -I "$here/nib.py" "$out/Lying.storyboardc"); [[ $said == *"UIBounds=(0 0 667 375)"* ]] || fail "a page that was drawn lying stands (patch 0014)"
+# A segue that opens a popover, and a note for translators on something that is no view.
+note='<attributedString key="userComments"><fragment content="no name"\/><\/attributedString>'
+sed -e 's/kind="modal"/kind="popoverPresentation"/' -e "s/<navigationItem [^>]*>/&$note/" "$files/Common.storyboard" > "$out/Popover.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Popover.storyboardc" "$out/Popover.storyboard" 2>&1) || fail "a segue to a popover does not compile: $said (patch 0013)"
+[ -z "$said" ] || fail "a segue to a popover or a note for translators brings a warning: $said (patches 0012 and 0013)"
+grep -aqr UIStoryboardPopoverPresentationSegueTemplate "$out/Popover.storyboardc" || fail "a segue to a popover is another one (patch 0013)"
+# An outlet to a constraint that is not in the app is no error and no news: one that is removed at build time, and any without Auto Layout. One to nothing is told.
+wide() {   # SED-LINE: OldestPage.xib with an outlet to a constraint of its label, changed by the line; what is said about it
+  sed -e 's/<outlet property="name"/<outlet property="breadth" destination="9" id="10"\/>&/' -e 's/id="5">/&<constraints><constraint firstAttribute="width" constant="280" id="9"\/><\/constraints>/' -e "$1" "$files/OldestPage.xib" > "$out/Wide.xib"
+  "${ib[@]}" --warnings --compile "$out/Wide.nib" "$out/Wide.xib" 2>&1 || fail "a page with an outlet does not compile: $1 (patch 0016)"
+}
+wide 's/a/a/' | diff /dev/null - >&2 || fail "an outlet to a constraint is told (patch 0016)"
+grep -aq NSLayoutConstraint "$out/Wide.nib" && grep -aq breadth "$out/Wide.nib" || fail "the outlet to a constraint is not in the page (patch 0016)"
+for gone in 's/constant="280"/& placeholder="YES"/' 's/propertyAccessControl="none"/& useAutolayout="NO"/'; do
+  wide "$gone" | diff /dev/null - >&2 || fail "an outlet to a constraint that is not in the app is told: $gone (patch 0016)"
+  ! grep -aq breadth "$out/Wide.nib" || fail "an outlet leads to a constraint that is not in the app: $gone (patch 0016)"
+done
+[[ $(wide 's/destination="9"/destination="99"/') == *"warning: the outlet breadth leads to 99, which is not in the app, so it is nil when the app runs"* ]] || fail "an outlet to nothing is not told (patch 0016)"
+# A byte order mark before the text.
+{ printf '\357\273\277'; cat "$files/OldestPage.xib"; } > "$out/Marked.xib"
+"${ib[@]}" --compile "$out/Marked.nib" "$out/Marked.xib" >&2 || fail "a file that begins with a byte order mark does not compile (patch 0017)"
+cmp "$out/Marked.nib" "$out/OldestPage.nib" >&2 || fail "a byte order mark changes the page (patch 0017)"

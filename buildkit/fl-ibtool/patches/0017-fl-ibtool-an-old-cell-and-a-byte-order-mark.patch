@@ -1,0 +1,39 @@
+SweetPad: the content of an old collection view cell, and a file that begins with a byte order mark.
+In older files the content of a collection view's cell has no identifier. The compiler then makes one with a word of its own on it, and named that word as unknown.
+A file that begins with a byte order mark was refused as no XML.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 6688b6b..c09b1fe 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -1093,10 +1093,12 @@ impl<'a> Encoder<'a> {
+ 
+     #[allow(clippy::float_cmp)] // Archive only exact departures from UIKit's defaults.
+     fn view_priorities(&mut self, element: &Element, object: Id) -> Result<(), String> {
+-        if (self
+-            .collection_contents
+-            .contains(&std::ptr::from_ref(element))
+-            || no(element, "translatesAutoresizingMaskIntoConstraints"))
++        // Frostline: read in any case, or `remarks` names it on the content of an old cell.
++        let by_constraints = no(element, "translatesAutoresizingMaskIntoConstraints");
++        if (by_constraints
++            || self
++                .collection_contents
++                .contains(&std::ptr::from_ref(element)))
+             && (element.child("constraints").is_some()
+                 // Frostline: a stack lays its views out by constraints too.
+                 || (element.name == "stackView" && subviews(element).next().is_some())
+diff --git a/sweetpad-lib/src/xcscheme.rs b/sweetpad-lib/src/xcscheme.rs
+index 817c296..aaa8274 100644
+--- a/sweetpad-lib/src/xcscheme.rs
++++ b/sweetpad-lib/src/xcscheme.rs
+@@ -154,7 +154,8 @@ pub fn parse(input: &str) -> Result<Element, ParseError> {
+ 
+ pub fn parse_file(path: &Path) -> Result<Element, Error> {
+     let s = fs::read_to_string(path)?;
+-    Ok(parse(&s)?)
++    // Frostline: some editors put a mark of the byte order before the text.
++    Ok(parse(s.strip_prefix('\u{feff}').unwrap_or(&s))?)
+ }
+ 
+ /// Serialize an element tree back to Xcode's `.xcscheme` /

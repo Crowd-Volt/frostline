@@ -21,6 +21,8 @@ import publish
 COMPILER = HERE.parents[1] / 'bin/fl-ibtool'
 VALUED = {'--sdkroot', '--module', '--action', '--swift-version', '--print-diagnostic-categories',
           *('--%s-deployment-target' % one for one in ('iphonesimulator', 'iphoneos', 'macosx', 'watchos', 'tvos', 'xros'))}
+OWN_ERROR = re.compile(r"^error: (momc|mapc): (?:(?:can't read )?(/.*?\.(?:xcdatamodeld?|xcmappingmodel)(?:/contents|/xcmapping\.xml)?): )?(.*)")
+NOT_YET = "SweetPad's momc doesn't compile yet"
 RELATIVE = re.compile(rb'(representedClassName|customClassName)="\.')
 
 
@@ -40,7 +42,11 @@ def main(tool, words):
             paths.append(word)
     if options.get('--action', 'compile') == 'generate':
         import momc_codegen
-        sys.exit(momc_codegen.main(words))
+        from xml.etree.ElementTree import ParseError
+        try:
+            sys.exit(momc_codegen.main(words))
+        except (ParseError, OSError, ValueError) as error:
+            sys.exit('error: the data model %s cannot be read: %s' % (paths[0], error))
     if len(paths) != 2:
         sys.exit('error: %s takes one input and one output' % tool)
     source, out = Path(paths[0]), Path(paths[1])
@@ -51,16 +57,25 @@ def main(tool, words):
         return
     out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.%s-' % tool, dir=out.parent) as work:
-        if tool == 'momc':
-            source = named(source, options.get('--module', ''), Path(work))
+        read = named(source, options.get('--module', ''), Path(work)) if tool == 'momc' else source
         made = Path(work) / 'out' / out.name
         made.parent.mkdir()
-        done = subprocess.run([str(COMPILER), tool, *(part for pair in options.items() if pair[0] != '--action' for part in pair), str(source), str(made)],
+        done = subprocess.run([str(COMPILER), tool, *(part for pair in options.items() if pair[0] != '--action' for part in pair), str(read), str(made)],
                               stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, text=True, errors='replace')
-        if done.returncode or not made.exists():
-            sys.exit('%s\nerror: %s could not compile %s' % (done.stdout.strip(), tool, paths[0]))
-        sys.stderr.write(''.join(line + '\n' for line in done.stdout.splitlines() if 'warning: ' in line))
-        publish.publish(made, out)
+        said = done.stdout.replace(str(read), str(source))          # the copy is gone when a person reads this
+        refused = done.returncode or not made.exists()
+        if not refused:
+            sys.stderr.write(''.join(line + '\n' for line in said.splitlines() if 'warning: ' in line))
+            publish.publish(made, out)
+    if refused:         # not inside, as in ibtool
+        sys.exit(why(said, tool, paths[0]))
+
+
+def why(said, tool, source):
+    """What the compiler SAID, with each error in the form FILE: error: REASON. swift-build looks for the name of a file at the begin of a line, and took `error: momc` for one: the
+    reason was a note then, and a person read only that there was an error."""
+    lines = [OWN_ERROR.sub(lambda found: '%s: error: %s' % (found[2] or source, found[3]), line).replace(NOT_YET, 'these tools do not compile yet') for line in said.strip().splitlines()]
+    return '\n'.join(lines if any(': error: ' in line for line in lines) else [*lines, '%s: error: %s could not compile it and did not say why' % (source, tool)])
 
 
 def named(source, module, work):

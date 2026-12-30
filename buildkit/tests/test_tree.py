@@ -57,6 +57,9 @@ class Tree(unittest.TestCase):
 
     def test_every_large_file_is_known(self):
         large = {'assets/patches/0001-new-readers-symbols-and-stickers.patch', 'assets/patches/0004-ios-catalogs.patch', 'macros/Sources/FoundationMacros/PredicateMacro.swift', 'fl-ibtool/Cargo.lock',
+                 # two new parts of the compiler for storyboards and models, each a patch
+                 'fl-ibtool/patches/0011-fl-ibtool-predicates-and-expressions-in-Core-Data-models.patch',
+                 'fl-ibtool/patches/0012-fl-ibtool-the-words-of-older-pages.patch',
                  'swb/flutter/releases.json',             # the sums of 133 engines of Flutter, 12 files each
                  'tests/tiles-values.json'}               # what 216 kernels of examples/tiles give on a Mac, 64 numbers each
         self.assertEqual(self.names(one for one, data in self.texts.items() if len(data) > 45_000 and str(one.relative_to(ROOT)) not in large), [])

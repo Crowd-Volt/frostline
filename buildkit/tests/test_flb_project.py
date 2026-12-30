@@ -76,6 +76,27 @@ class BeforeTheBuild(Case):
                 project.look(self.dir, 'Named', scheme)                 # `flb dev` builds one project many times
                 self.assertEqual([one.args[2] for one in look.call_args_list], asked)
 
+    def test_the_scheme_is_chosen_for_the_configuration_that_is_built(self):
+        """A project without Debug gets another configuration here, and that one says which of several schemes builds"""
+        project, schemes = flb.Project.__new__(flb.Project), ahead.schemes
+        project.scheme, project.config, project.options = None, 'Debug', Namespace(target=None)
+        def look(path, app, scheme): project.config, self.looked = 'Beta', (app, scheme)
+        with unittest.mock.patch.object(schemes, 'for_app', return_value=('One', True)) as taken, unittest.mock.patch.object(schemes, 'without') as without:
+            with unittest.mock.patch.multiple(project, application=lambda path: 'App', look=look, create=True):
+                self.assertEqual(ahead.chosen(project, self.dir), ('One', True))
+            self.assertEqual((taken.call_args.args, self.looked), ((self.dir, 'App', 'Beta'), ('App', False)))
+            project.options.target = 'App'
+            self.assertEqual(ahead.chosen(project, self.dir), ('App', False))
+            without.assert_called_once_with(self.dir, 'App', 'Beta')
+            project.options.words = []
+            self.assertEqual(ahead.chosen(project, self.dir), ('App', False), '-target in a line of xcodebuild')
+            without.assert_called_once()
+            project.scheme = 'Two'
+            self.assertEqual(ahead.chosen(project, self.dir), ('Two', True))
+            project.scheme, project.options.target, taken.side_effect = None, None, schemes.Failed('no')
+            with unittest.mock.patch.multiple(project, application=lambda path: 'App', look=look, create=True), self.assertRaisesRegex(flb.Fail, 'no'):
+                ahead.chosen(project, self.dir)
+
     def test_a_project_that_names_no_ios(self):
         """It is made for the iOS of the SDK, as in Xcode"""
         with unittest.mock.patch.object(ahead.packages, 'KIT', self.kit()):

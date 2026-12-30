@@ -1,0 +1,16 @@
+entity Book shown as Key:title
+  bought | NSAttributeDescription | Key:timeIntervalSinceReferenceDate >= 0.0 | Key:timeIntervalSinceReferenceDate <= 978307200.0
+  pages | NSAttributeDescription
+  place | NSCompositeAttributeDescription | room | row
+  shelf | NSRelationshipDescription
+  sortTitle | NSDerivedAttributeDescription | canonical:(Key:title)
+  title | NSAttributeDescription
+  index long where Key:pages > 300
+entity Shelf shown as nothing
+  books | NSRelationshipDescription
+  count | NSDerivedAttributeDescription | count:(Key:books)
+  longBooks | NSFetchedPropertyDescription | and(Key:shelf == $FETCH_SOURCE, Key:pages > 300)
+request byTitle for Book limit 20 type 0 flags 31 | and(Key:title contains3 $TITLE, not(or(Key:pages between {1, 10}, Key:shelf == nil)))
+request full for Shelf limit 0 type 1 flags 26 | (subquery(Key:books, b, and(($b).pages > multiply:by:(2, 50), ($b).title != ''))).@count > 3
+request placed for Book limit 0 type 0 flags 30 | or(and(any KeyPath:shelf.books.title in {'a', 'b'}, KeyPath:place.room begins '1'), Key:bought < date 0.0)
+request rows for Book limit 0 type 2 flags 14 | Key:pages > 1

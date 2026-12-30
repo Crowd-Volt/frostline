@@ -30,6 +30,22 @@ class TheBuild(Pretend):
         self.engine = self.new()
         self.assertEqual(self.base()['modules'], 1, 'its target is gone')
 
+    def test_a_file_that_has_the_text_that_it_had(self):
+        self.base(self.line('App', self.a, self.b))
+        m, text = self.engine.modules['App'], self.a.read_text()
+        self.assertEqual(self.engine.holds([str(self.a), str(self.b), '/no/such.swift']), [str(self.a), str(self.b)])
+        self.a.write_text(text + '// more')
+        self.assertEqual(self.engine.holds([str(self.a)]), [])
+        m.read(str(self.a))
+        self.assertEqual(self.engine.holds([str(self.a)]), [str(self.a)], 'the last edit had it')
+        self.a.write_text(text)
+        self.assertEqual(self.engine.holds([str(self.a)]), [], 'back to the text of the build is an edit')
+        m.unknown = {str(self.b)}
+        self.assertEqual(self.engine.holds([str(self.b)]), [], 'nobody knows which text the app has')
+        self.b.unlink()
+        m.unknown = set()
+        self.assertEqual(self.engine.holds([str(self.b)]), [])
+
     def test_a_log_whose_target_is_gone(self):
         self.base(self.line('App', self.a), self.line('Kit', self.b))
         (self.root / 'Kit.SwiftFileList').unlink()

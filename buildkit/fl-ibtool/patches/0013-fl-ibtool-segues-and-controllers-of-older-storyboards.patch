@@ -1,0 +1,918 @@
+SweetPad: segues and view controllers of older storyboards.
+The segue kinds push, modal and popover presentation; the info button's segue, which a tap on the row took before; what a controller says of itself (how it is presented, whether it hides the bar below, its edges, its runtime attributes); the toolbar and the hidden bars of a navigation controller; the widths of a split view; objects that stand beside a page; view controllers in a xib, as in the MainWindow.xib of old projects.
+Held against ibtool of Xcode 27.3 with 100 small storyboards of ours: 93 are Apple's in every value. Of the other seven, two hold the same pages in another order, three lack a second copy of a bar's look that nothing refers to, one lacks the bar that Apple gives an image picker, and one keeps a segue whose trigger the controller does not have.
+A page that no segue leads to and that has no identifier is left out, as before; it is named in one line, and its words are not.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard.rs b/sweetpad-cli/src/cli/ibtool/storyboard.rs
+index a104041..2567411 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard.rs
+@@ -16,6 +16,7 @@ pub(super) struct Compiled {
+     pub info: Vec<u8>,
+ }
+ 
++mod controller_words;
+ mod controllers;
+ 
+ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compiled, String> {
+@@ -31,6 +32,8 @@ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compi
+     Ok(compiled)
+ }
+ 
++pub(super) use controllers::{in_xib, is_controller};
++
+ pub(super) fn proxy(graph: &mut Graph, identifier: &str) -> Id {
+     let object = graph.object("UIProxyObject");
+     let identifier = graph.string(identifier);
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs
+new file mode 100644
+index 0000000..8733ac8
+--- /dev/null
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs
+@@ -0,0 +1,290 @@
++//! Frostline: the attributes of a view controller and of a segue that stand in
++//! one archive key each, as ibtool of Xcode 27.3 writes them.
++
++use sweetpad_lib::xcscheme::Element;
++
++use crate::cli::ibtool::nib::{Id, Value};
++use crate::cli::ibtool::remarks;
++use crate::cli::ibtool::uikit::words::{Words, word};
++use crate::cli::ibtool::uikit::{Encoder, integer, no, number, yes};
++
++const PRESENTATIONS: Words = &[
++    ("fullScreen", 0),
++    ("pageSheet", 1),
++    ("formSheet", 2),
++    ("currentContext", 3),
++    ("custom", 4),
++    ("overFullScreen", 5),
++    ("overCurrentContext", 6),
++    ("popover", 7),
++    ("automatic", -2),
++];
++const TRANSITIONS: Words = &[
++    ("coverVertical", 0),
++    ("flipHorizontal", 1),
++    ("crossDissolve", 2),
++    ("partialCurl", 3),
++];
++
++/// The key where the attribute says `bool`; the other word is the default.
++type Says = (&'static str, bool, &'static str, bool);
++
++const ANY: &[Says] = &[
++    ("hidesBottomBarWhenPushed", true, "UIHidesBottomBarWhenPushed", true),
++    ("definesPresentationContext", true, "UIDefinesPresentationContext", true),
++    (
++        "providesPresentationContextTransitionStyle",
++        true,
++        "UIProvidesPresentationContextTransitionStyle",
++        true,
++    ),
++    ("wantsFullScreenLayout", true, "UIWantsFullScreenLayout", true),
++    (
++        "autoresizesArchivedViewToFullSize",
++        false,
++        "UIAutoresizesArchivedViewToFullSize",
++        false,
++    ),
++];
++const NAVIGATION: &[Says] = &[
++    ("toolbarHidden", false, "UIToolbarShown", true),
++    ("navigationBarHidden", true, "UINavigationBarHidden", true),
++    (
++        "hidesBarsOnSwipe",
++        true,
++        "UINavigationControllerCondensesBarsOnSwipe",
++        true,
++    ),
++    // ibtool writes this key for the attribute above and has none for
++    // hidesBarsOnTap itself.
++    (
++        "hidesBarsOnSwipe",
++        true,
++        "UINavigationControllerHidesBarsOnTap",
++        true,
++    ),
++    (
++        "hidesBarsWhenKeyboardAppears",
++        true,
++        "UINavigationControllerCondensesBarsWhenKeyboardAppears",
++        true,
++    ),
++    (
++        "hidesBarsWhenVerticallyCompact",
++        true,
++        "UINavigationControllerHidesBarsWhenVerticallyCompact",
++        true,
++    ),
++];
++const SPLIT: &[Says] = &[(
++    "presentsWithGesture",
++    false,
++    "UISplitViewControllerPresentsWithGesture",
++    false,
++)];
++
++/// What a controller says of itself.
++pub(super) fn controller(
++    encoder: &mut Encoder<'_>,
++    element: &Element,
++    object: Id,
++) -> Result<(), String> {
++    let own = match element.name.as_str() {
++        "navigationController" | "imagePickerController" => NAVIGATION,
++        "splitViewController" => SPLIT,
++        _ => &[],
++    };
++    for &(attribute, says, key, value) in ANY.iter().chain(own) {
++        if if says {
++            yes(element, attribute)
++        } else {
++            no(element, attribute)
++        } {
++            encoder.graph.set(object, key, value);
++        }
++    }
++    if let Some(identifier) = element.attr("restorationIdentifier") {
++        let identifier = encoder.graph.string(identifier);
++        encoder
++            .graph
++            .replace(object, "UIRestorationIdentifier", identifier);
++    }
++    let presentation = word(element, "modalPresentationStyle", PRESENTATIONS, -2);
++    if presentation != -2 {
++        encoder
++            .graph
++            .set(object, "UIModalPresentationStyle", presentation);
++    }
++    let transition = word(element, "modalTransitionStyle", TRANSITIONS, 0);
++    if transition != 0 {
++        encoder
++            .graph
++            .set(object, "UIModalTransitionStyle", transition);
++    }
++    if let Some(edges) = element
++        .children_named("extendedEdge")
++        .find(|e| e.attr("key") == Some("edgesForExtendedLayout"))
++    {
++        let edges = bits(edges, &["top", "left", "bottom", "right"]);
++        if edges != 15 {
++            encoder
++                .graph
++                .set(object, "UIKeyEdgesForExtendedLayout", edges);
++        }
++    }
++    match element.name.as_str() {
++        "splitViewController" => {
++            for (attribute, key) in [
++                (
++                    "minimumPrimaryColumnWidth",
++                    "UISplitViewControllerMinimumPrimaryColumnWidth",
++                ),
++                (
++                    "maximumPrimaryColumnWidth",
++                    "UISplitViewControllerMaximumPrimaryColumnWidth",
++                ),
++                (
++                    "preferredPrimaryColumnWidthFraction",
++                    "UISplitViewControllerPreferredPrimaryColumnWidthFraction",
++                ),
++            ] {
++                if let Some(value) = number(element, attribute)? {
++                    encoder.graph.set(object, key, value);
++                }
++            }
++        }
++        "avPlayerViewController" => {
++            encoder.graph.set(
++                object,
++                "AVShowsPlaybackControls",
++                !no(element, "showsPlaybackControls"),
++            );
++            let gravity = encoder.graph.string(
++                element
++                    .attr("videoGravity")
++                    .unwrap_or("AVLayerVideoGravityResizeAspect"),
++            );
++            encoder.graph.set(object, "AVVideoLayerGravity", gravity);
++        }
++        "glkViewController" => {
++            encoder.graph.set(
++                object,
++                "GLKViewControllerPreferredFramesPerSecondCoderKey",
++                integer(element, "preferredFramesPerSecond")?.unwrap_or(1),
++            );
++            for (attribute, key) in [
++                (
++                    "pauseOnWillResignActive",
++                    "GLKViewControllerPauseOnWillResignActiveCoderKey",
++                ),
++                (
++                    "resumeOnDidBecomeActive",
++                    "GLKViewControllerResumeOnDidBecomeActiveCoderKey",
++                ),
++            ] {
++                encoder.graph.set(object, key, !no(element, attribute));
++            }
++        }
++        _ => {}
++    }
++    encoder.runtime_attributes(element, object)
++}
++
++/// One bit for each of `sides` that `element` says YES to.
++fn bits(element: &Element, sides: &[&str]) -> i64 {
++    sides
++        .iter()
++        .enumerate()
++        .filter(|(_, side)| yes(element, side))
++        .map(|(bit, _)| 1 << bit)
++        .sum()
++}
++
++/// The class of a segue's template. Interface Builder's compiler reads a kind
++/// that it doesn't know as a push, the first one there was.
++pub(super) fn segue_class(segue: &Element) -> Result<&'static str, String> {
++    Ok(match segue.attr("kind").ok_or("a segue has no kind")? {
++        "show" | "showDetail" => "UIStoryboardShowSegueTemplate",
++        "presentation" => "UIStoryboardPresentationSegueTemplate",
++        "custom" => "UIStoryboardSegueTemplate",
++        "unwind" => "UIStoryboardUnwindSegueTemplate",
++        "embed" => "UIStoryboardEmbedSegueTemplate",
++        "modal" => "UIStoryboardModalSegueTemplate",
++        "popoverPresentation" => "UIStoryboardPopoverPresentationSegueTemplate",
++        "push" => "UIStoryboardPushSegueTemplate",
++        other => {
++            remarks::say(format!(
++                "kind=\"{other}\" of {} is no word known here, so it is a push",
++                remarks::named(segue)
++            ));
++            "UIStoryboardPushSegueTemplate"
++        }
++    })
++}
++
++/// What a segue says of itself, beside where it goes.
++pub(super) fn segue(
++    encoder: &mut Encoder<'_>,
++    segue: &Element,
++    template: Id,
++    class: &str,
++) -> Result<(), String> {
++    if let Some(selector) = segue.attr("destinationCreationSelector") {
++        let selector = encoder.graph.string(selector);
++        encoder.graph.set(
++            template,
++            "UICustomPrepareForChildViewControllersSegueName",
++            selector,
++        );
++    }
++    if no(segue, "animates") {
++        encoder.graph.set(template, "UIAnimates", false);
++    }
++    match class {
++        "UIStoryboardPushSegueTemplate" => {
++            // Which side of a split view it goes to: 1 is the detail.
++            let side = integer(segue, "splitViewControllerTargetIndex")?.unwrap_or(0);
++            for key in ["UIDestinationContainmentContext", "UISplitViewControllerIndex"] {
++                encoder.graph.set(template, key, side);
++            }
++        }
++        "UIStoryboardPresentationSegueTemplate" | "UIStoryboardModalSegueTemplate" => {
++            for (attribute, key, values) in [
++                (
++                    "modalPresentationStyle",
++                    "UIModalPresentationStyle",
++                    PRESENTATIONS,
++                ),
++                (
++                    "modalTransitionStyle",
++                    "UIModalTransitionStyle",
++                    TRANSITIONS,
++                ),
++            ] {
++                if segue.attr(attribute).is_some() {
++                    let value = word(segue, attribute, values, -3);
++                    if value != -3 {
++                        encoder.graph.set(template, key, value);
++                    }
++                }
++            }
++        }
++        "UIStoryboardPopoverPresentationSegueTemplate" => {
++            let arrows = segue
++                .child("popoverArrowDirection")
++                .map_or(0, |arrows| bits(arrows, &["up", "down", "left", "right"]));
++            encoder
++                .graph
++                .set(template, "UIPermittedArrowDirections", arrows);
++            for key in [
++                "UIPassthroughViews",
++                "UIAnchorBarButtonItem",
++                "UIAnchorView",
++            ] {
++                encoder.graph.set(template, key, Value::Nil);
++            }
++        }
++        _ => {}
++    }
++    Ok(())
++}
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+index 609b11d..f565b98 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
+-use super::{Compiled, nib_root, outlet, proxy};
++use super::{Compiled, controller_words, nib_root, outlet, proxy};
+ use crate::cli::ibtool::nib::Id;
+-use crate::cli::ibtool::uikit::Encoder;
+-use crate::cli::ibtool::{Options, custom_class};
++use crate::cli::ibtool::uikit::words::word;
++use crate::cli::ibtool::uikit::{Encoder, integer, number};
++use crate::cli::ibtool::{Options, custom_class, remarks};
+ use crate::cli::keyed_archive::{self, Plist};
+ 
+ fn class(element: &Element) -> Result<&'static str, String> {
+@@ -22,6 +23,9 @@ fn class(element: &Element) -> Result<&'static str, String> {
+         "splitViewController" => Ok("UISplitViewController"),
+         "tabBarController" => Ok("UITabBarController"),
+         "pageViewController" => Ok("UIPageViewController"),
++        "avPlayerViewController" => Ok("AVPlayerViewController"),
++        "glkViewController" => Ok("GLKViewController"),
++        "imagePickerController" => Ok("UIImagePickerController"),
+         other => Err(format!("unsupported controller <{other}>")),
+     }
+ }
+@@ -102,7 +106,10 @@ fn external_ids(controller: &Element) -> Vec<String> {
+                     && connection
+                         .attr("kind")
+                         .is_some_and(|kind| kind != "relationship")
+-                    && e.attr("id").is_some_and(|id| inside.contains(id))
++                    && (e.attr("id").is_some_and(|id| inside.contains(id))
++                        || connection
++                            .attr("popoverAnchorView")
++                            .is_some_and(|anchor| inside.contains(anchor)))
+                     && let Some(id) = connection.attr("id")
+                 {
+                     external.insert(id.to_string());
+@@ -264,14 +271,41 @@ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compi
+                 controllers.insert(id(element)?, element);
+                 order.push(element);
+             } else if !matches!(element.name.as_str(), "placeholder" | "exit")
+-                && !matches!(element.name.as_str(), "view" | "imageView" | "label")
++                && !matches!(element.name.as_str(), "customObject" | "barButtonItem")
+                 && super::super::uikit::gestures::class(&element.name).is_none()
++                && crate::cli::ibtool::uikit::view_class(element).is_err()
+             {
++                if element.name == "searchDisplayController" {
++                    return Err(format!(
++                        "{} is a UISearchDisplayController, which iOS 13 took away; Xcode refuses it too",
++                        remarks::named(element)
++                    ));
++                }
+                 return Err(format!("unsupported scene object <{}>", element.name));
+             }
+         }
+     }
+     let reachable = reachable_controllers(document, &controllers, &order)?;
++    // Frostline: a page that nothing can open is not in the app, so its words
++    // are not worth a line each.
++    for objects in document
++        .children_named("scenes")
++        .flat_map(|s| s.children_named("scene"))
++        .filter_map(|s| s.child("objects"))
++    {
++        for page in &objects.children {
++            if class(page).is_ok() && !reachable.contains(id(page)?) {
++                remarks::say_of(
++                    "a page that nothing opens".to_string(),
++                    format!(
++                        "{} is left out: no segue leads to it and it has no storyboard identifier",
++                        remarks::named(page)
++                    ),
++                );
++                remarks::nothing(objects);
++            }
++        }
++    }
+     let segue_targets: HashSet<&str> = order
+         .iter()
+         .filter(|e| e.attr("id").is_some_and(|id| reachable.contains(id)))
+@@ -394,6 +428,16 @@ fn view_nib(
+                 .insert(id(view)?.to_string(), [0.0, 0.0, width, height]);
+         }
+     }
++    // Frostline: a scene that has a size of its own.
++    if let Some(size) = controller
++        .children_named("size")
++        .find(|size| size.attr("key") == Some("freeformSize"))
++        && let (Some(width), Some(height)) = (number(size, "width")?, number(size, "height")?)
++    {
++        encoder
++            .frame_overrides
++            .insert(id(view)?.to_string(), [0.0, 0.0, width, height]);
++    }
+     encoder.register_controller_guides(controller, view);
+     let root_view = encoder.root_view(view)?;
+     if document.attr("useSafeAreas") == Some("YES")
+@@ -402,7 +446,11 @@ fn view_nib(
+     {
+         encoder.unused_safe_area();
+     }
+-    if let Some(refresh) = controller.child("refreshControl") {
++    // Frostline: Interface Builder's compiler takes it from a table's controller only.
++    if let Some(refresh) = controller
++        .child("refreshControl")
++        .filter(|_| controller.name == "tableViewController")
++    {
+         encoder.declare(refresh)?;
+         let control = encoder.view(refresh)?;
+         encoder.document_tint(control, refresh)?;
+@@ -494,6 +542,7 @@ fn controller_nib(
+         )?;
+         controller_view(&mut encoder, controller, object)?;
+         controller_flags(&mut encoder, controller, object);
++        controller_words::controller(&mut encoder, controller, object)?;
+         controller_relationships(&mut encoder, controller, object, &bars, &nav_items)?;
+         split_properties(&mut encoder, controller, object)?;
+         page_properties(&mut encoder, controller, object)?;
+@@ -528,35 +577,31 @@ fn page_properties(
+         (
+             "transitionStyle",
+             "UITransitionStyle",
+-            &["pageCurl", "scroll"][..],
++            &[("pageCurl", 0), ("scroll", 1)][..],
+             0_i64,
+         ),
+         (
+             "navigationOrientation",
+             "UINavigationOrientation",
+-            &["horizontal", "vertical"][..],
++            &[("horizontal", 0), ("vertical", 1)][..],
+             0,
+         ),
+         (
+             "spineLocation",
+             "UISpineLocation",
+-            &["none", "min", "mid", "max"][..],
++            &[("none", 0), ("min", 1), ("mid", 2), ("max", 3)][..],
+             2,
+         ),
+     ] {
+-        let value = match controller.attr(attribute) {
+-            Some(value) => i64::try_from(
+-                choices
+-                    .iter()
+-                    .position(|c| *c == value)
+-                    .ok_or_else(|| format!("unsupported page controller {attribute}={value}"))?,
+-            )
+-            .unwrap(),
+-            None => default,
+-        };
+-        encoder.graph.set(object, key, value);
++        encoder
++            .graph
++            .set(object, key, word(controller, attribute, choices, default));
+     }
+-    encoder.graph.set(object, "UIPageSpacing", 0_i64);
++    encoder.graph.set(
++        object,
++        "UIPageSpacing",
++        integer(controller, "pageSpacing")?.unwrap_or(0),
++    );
+     if controller.attr("doubleSided") == Some("YES") {
+         encoder.graph.set(object, "UIDoubleSided", true);
+     }
+@@ -601,29 +646,179 @@ fn navigation_bars(
+ ) -> Result<HashMap<String, Id>, String> {
+     let mut bars = HashMap::new();
+     for controller in group {
+-        if let Some(bar) = controller
+-            .child("navigationBar")
+-            .or_else(|| controller.child("tabBar"))
+-        {
++        // Frostline: the bar at the foot, which stands there hidden. Its height
++        // is the system's own, as that of a tab bar.
++        if let Some(bar) = controller.child("toolbar") {
+             encoder.declare(bar)?;
+-            if bar.name == "tabBar" {
+-                // Xcode 27 archives a controller-owned tab bar at its intrinsic
+-                // height, with its width supplied by the controller at load time.
+-                encoder
+-                    .frame_overrides
+-                    .insert(id(bar)?.to_string(), [0.0, 0.0, 0.0, 54.0]);
+-            }
++            let width = bar
++                .children_named("rect")
++                .find(|rect| rect.attr("key") == Some("frame"))
++                .map(|rect| number(rect, "width"))
++                .transpose()?
++                .flatten()
++                .unwrap_or(0.0);
++            encoder
++                .frame_overrides
++                .insert(id(bar)?.to_string(), [0.0, 0.0, width, 54.0]);
+             let object = encoder.view(bar)?;
+-            if bar.name == "tabBar" {
+-                encoder.graph.replace(object, "UIAutoresizingMask", 10_i64);
+-            }
+             encoder.document_tint(object, bar)?;
++            let controller = encoder
++                .lookup(id(controller)?)
++                .ok_or("missing toolbar owner")?;
++            encoder.graph.set(controller, "UIToolbar", object);
++        }
++        if let Some(object) = controller_bar(encoder, controller)? {
+             bars.insert(id(controller)?.to_string(), object);
+         }
+     }
+     Ok(bars)
+ }
+ 
++fn controller_bar(encoder: &mut Encoder<'_>, controller: &Element) -> Result<Option<Id>, String> {
++    let Some(bar) = controller
++        .child("navigationBar")
++        .or_else(|| controller.child("tabBar"))
++    else {
++        return Ok(None);
++    };
++    encoder.declare(bar)?;
++    if bar.name == "tabBar" {
++        // Xcode 27 archives a controller-owned tab bar at its intrinsic
++        // height, with its width supplied by the controller at load time.
++        encoder
++            .frame_overrides
++            .insert(id(bar)?.to_string(), [0.0, 0.0, 0.0, 54.0]);
++    }
++    let object = encoder.view(bar)?;
++    if bar.name == "tabBar" {
++        encoder.graph.replace(object, "UIAutoresizingMask", 10_i64);
++    }
++    encoder.document_tint(object, bar)?;
++    Ok(Some(object))
++}
++
++/// Frostline: whether a XIB may hold `element` as a controller.
++pub(in crate::cli::ibtool) fn is_controller(element: &Element) -> bool {
++    class(element).is_ok()
++}
++
++/// Frostline: a view controller that stands in a XIB, as in the MainWindow.xib
++/// of old projects. Its view and its children are in the same archive.
++pub(in crate::cli::ibtool) fn in_xib(
++    encoder: &mut Encoder<'_>,
++    controller: &Element,
++    options: &Options<'_>,
++) -> Result<Id, String> {
++    in_xib_under(encoder, controller, None, options)
++}
++
++fn in_xib_under(
++    encoder: &mut Encoder<'_>,
++    controller: &Element,
++    parent: Option<(Id, Option<Id>)>,
++    options: &Options<'_>,
++) -> Result<Id, String> {
++    let wrapped = custom_class(controller, options).is_some();
++    let object = encoder.graph.object(if wrapped {
++        "UIClassSwapper"
++    } else {
++        class(controller)?
++    });
++    encoder.bind(id(controller)?, object);
++    encoder.objects.push(object);
++    let bar = controller_bar(encoder, controller)?;
++    if let Some(view) = view(controller) {
++        let root = encoder.root_view(view)?;
++        encoder.graph.set(object, "UIView", root);
++        if view.name == "view" && view.child("viewLayoutGuide").is_none() {
++            encoder.unused_safe_area();
++        }
++    }
++    let mut items = HashMap::new();
++    if let Some(item) = controller.child("tabBarItem") {
++        let item = encoder.tab_item(item)?;
++        encoder.graph.set(object, "UITabBarItem", item);
++    }
++    let parent_bar = parent.and_then(|(_, bar)| bar);
++    if let Some(item) = controller.child("navigationItem") {
++        let item = encoder.navigation_item(item, parent_bar)?;
++        items.insert(id(controller)?.to_string(), item);
++    } else if let Some(bar) = parent_bar {
++        let item = encoder.graph.object("UINavigationItem");
++        encoder.graph.set(item, "UILargeTitleDisplayMode", 0_i64);
++        encoder.graph.set(item, "UINavigationBar", bar);
++        encoder.graph.set(object, "UINavigationItem", item);
++    }
++    if let Some((parent, _)) = parent {
++        encoder.graph.set(object, "UIParentViewController", parent);
++    }
++    controller_metadata(encoder, controller, object, None, &items)?;
++    if let Some(name) = controller.attr("nibName") {
++        let name = encoder.graph.string(name);
++        encoder.graph.set(object, "UINibName", name);
++    }
++    controller_flags(encoder, controller, object);
++    controller_words::controller(encoder, controller, object)?;
++    split_properties(encoder, controller, object)?;
++    page_properties(encoder, controller, object)?;
++    let tabs = controller.name == "tabBarController";
++    let mut children = Vec::new();
++    for child in controller
++        .children_named("viewControllers")
++        .flat_map(|list| &list.children)
++    {
++        children.push(in_xib_under(
++            encoder,
++            child,
++            Some((object, bar.filter(|_| !tabs))),
++            options,
++        )?);
++    }
++    if !children.is_empty() {
++        for key in ["UIChildViewControllers", "UIViewControllers"] {
++            let array = encoder.graph.array("NSMutableArray", &children);
++            encoder.graph.set(object, key, array);
++        }
++    }
++    if tabs {
++        let array = encoder.graph.array("NSMutableArray", &children);
++        encoder
++            .graph
++            .set(object, "UICustomizableViewControllers", array);
++    }
++    if let Some(bar) = bar {
++        encoder
++            .graph
++            .set(object, if tabs { "UITabBar" } else { "UINavigationBar" }, bar);
++        encoder.graph.set(bar, "UIDelegate", object);
++        let items: Vec<Id> = children
++            .iter()
++            .filter_map(|child| {
++                match encoder.graph.value(
++                    *child,
++                    if tabs {
++                        "UITabBarItem"
++                    } else {
++                        "UINavigationItem"
++                    },
++                ) {
++                    Some(super::super::nib::Value::Object(item)) => Some(item),
++                    _ => None,
++                }
++            })
++            .collect();
++        if tabs {
++            let items = encoder.graph.array("NSArray", &items);
++            encoder.graph.replace(bar, "UIItems", items);
++        } else if !items.is_empty() {
++            let items = encoder.graph.array("NSMutableArray", &items);
++            encoder.graph.set(bar, "UIItems", items);
++        }
++    }
++    controller_class(encoder, controller, object, wrapped, options)?;
++    Ok(object)
++}
++
+ fn navigation_items(
+     encoder: &mut Encoder<'_>,
+     group: &[&Element],
+@@ -674,23 +869,24 @@ fn segue_template(
+     options: &Options<'_>,
+ ) -> Result<Id, String> {
+     let kind = segue.attr("kind").ok_or("a segue has no kind")?;
+-    let class = match kind {
+-        "show" | "showDetail" => "UIStoryboardShowSegueTemplate",
+-        "presentation" => "UIStoryboardPresentationSegueTemplate",
+-        "custom" => "UIStoryboardSegueTemplate",
+-        "unwind" => "UIStoryboardUnwindSegueTemplate",
+-        "embed" => "UIStoryboardEmbedSegueTemplate",
+-        other => return Err(format!("unsupported segue kind {other:?}")),
+-    };
+-    let template = encoder.graph.object(class);
++    let template_class = controller_words::segue_class(segue)?;
++    let template = encoder.graph.object(template_class);
+     if let Some(identifier) = segue.attr("identifier") {
+         let value = encoder.graph.string(identifier);
+         encoder.graph.set(template, "UIIdentifier", value);
+     }
+-    if kind == "custom" {
+-        let class = custom_class(segue, options).ok_or("a custom segue has no class")?;
++    if matches!(
++        template_class,
++        "UIStoryboardSegueTemplate" | "UIStoryboardPushSegueTemplate"
++    ) && let Some(class) = custom_class(segue, options)
++    {
+         let value = encoder.graph.string(&class);
+         encoder.graph.set(template, "UISegueClassName", value);
++    } else if kind == "custom" {
++        remarks::say(format!(
++            "{} is a custom segue without a class",
++            remarks::named(segue)
++        ));
+     }
+     if kind == "unwind" {
+         encoder.graph.set(
+@@ -732,60 +928,12 @@ fn segue_template(
+                 .graph
+                 .set(template, "UIContainerView", super::super::nib::Value::Nil);
+         }
+-        "presentation" => {
+-            if segue.attr("animates") == Some("NO") {
+-                encoder.graph.set(template, "UIAnimates", false);
+-            }
+-            presentation_styles(encoder, segue, template)?;
+-        }
+         _ => {}
+     }
++    controller_words::segue(encoder, segue, template, template_class)?;
+     Ok(template)
+ }
+ 
+-fn presentation_styles(
+-    encoder: &mut Encoder<'_>,
+-    segue: &Element,
+-    template: Id,
+-) -> Result<(), String> {
+-    for (attribute, key, values) in [
+-        (
+-            "modalPresentationStyle",
+-            "UIModalPresentationStyle",
+-            &[
+-                ("fullScreen", 0),
+-                ("pageSheet", 1),
+-                ("formSheet", 2),
+-                ("currentContext", 3),
+-                ("custom", 4),
+-                ("overFullScreen", 5),
+-                ("overCurrentContext", 6),
+-                ("popover", 7),
+-                ("automatic", -2),
+-            ][..],
+-        ),
+-        (
+-            "modalTransitionStyle",
+-            "UIModalTransitionStyle",
+-            &[
+-                ("coverVertical", 0),
+-                ("flipHorizontal", 1),
+-                ("crossDissolve", 2),
+-                ("partialCurl", 3),
+-            ][..],
+-        ),
+-    ] {
+-        if let Some(value) = segue.attr(attribute) {
+-            let (_, value) = values
+-                .iter()
+-                .find(|(name, _)| *name == value)
+-                .ok_or_else(|| format!("unsupported {attribute}: {value}"))?;
+-            encoder.graph.set(template, key, *value);
+-        }
+-    }
+-    Ok(())
+-}
+-
+ fn templates_and_extras(
+     encoder: &mut Encoder<'_>,
+     document: &Element,
+@@ -798,7 +946,18 @@ fn templates_and_extras(
+     for controller in group {
+         let mut views = Vec::new();
+         for extra in extras(document, controller) {
+-            views.push(encoder.root_view(extra)?);
++            // Frostline: things beside the page that only an outlet holds.
++            views.push(match extra.name.as_str() {
++                "customObject" => encoder.custom_object(extra)?,
++                "barButtonItem" => encoder.bar_button(extra)?,
++                _ => encoder.root_view(extra)?,
++            });
++            if extra.name == "view"
++                && document.attr("useSafeAreas") == Some("YES")
++                && extra.child("viewLayoutGuide").is_none()
++            {
++                encoder.unused_safe_area();
++            }
+         }
+         if !views.is_empty() {
+             top.extend(views.iter().copied());
+@@ -954,6 +1113,10 @@ fn controller_relationships(
+         encoder.graph.set(child, "UIParentViewController", object);
+         child_objects.push(child);
+     }
++    if child_objects.is_empty() && controller.name == "tabBarController" {
++        let array = encoder.graph.array("NSMutableArray", &[]);
++        encoder.graph.set(object, "UIViewControllers", array);
++    }
+     if !child_objects.is_empty() {
+         let array = encoder.graph.array("NSMutableArray", &child_objects);
+         encoder.graph.set(object, "UIChildViewControllers", array);
+@@ -1040,13 +1203,10 @@ fn split_properties(
+                 ][..],
+             ),
+         ] {
+-            if let Some(value) = controller.attr(attr) {
+-                let value = values
+-                    .iter()
+-                    .find(|(name, _)| *name == value)
+-                    .ok_or_else(|| format!("unknown split view {attr}={value}"))?
+-                    .1;
+-                encoder.graph.set(object, key, value);
++            if controller.attr(attr).is_some() {
++                encoder
++                    .graph
++                    .set(object, key, word(controller, attr, values, 0));
+             }
+         }
+         encoder
+diff --git a/sweetpad-cli/src/cli/ibtool/xib.rs b/sweetpad-cli/src/cli/ibtool/xib.rs
+index 2e31900..644d45d 100644
+--- a/sweetpad-cli/src/cli/ibtool/xib.rs
++++ b/sweetpad-cli/src/cli/ibtool/xib.rs
+@@ -5,7 +5,8 @@ use std::borrow::Cow;
+ use sweetpad_lib::xcscheme::Element;
+ 
+ use super::Options;
+-use super::storyboard::{nib_root, proxy};
++use super::remarks;
++use super::storyboard::{in_xib, is_controller, nib_root, proxy};
+ use super::uikit::{Encoder, number, prepare_cell};
+ 
+ pub(super) fn compile(
+@@ -27,8 +28,7 @@ pub(super) fn compile(
+     ) {
+         return Err("this isn't an iOS XIB".to_string());
+     }
+-    let objects = document.child("objects").ok_or("the XIB has no objects")?;
+-    let elements: Vec<_> = objects
++    let elements: Vec<_> = objects_of(document)?
+         .children
+         .iter()
+         .map(|e| {
+@@ -58,7 +58,11 @@ pub(super) fn compile(
+             let object = proxy(&mut encoder.graph, identifier);
+             encoder.bind(element.attr("id").ok_or("a placeholder has no id")?, object);
+             top.push(object);
+-        } else {
++        } else if !matches!(
++            element.name.as_str(),
++            "customObject" | "barButtonItem" | "navigationItem" | "tabBarItem"
++        ) && !is_controller(element)
++        {
+             encoder.declare(element)?;
+             // Before iOS 17, full-screen top-level views use the simulated device's
+             // dimensions. Freeform views, cells and views inside them keep their own frames.
+@@ -90,9 +94,16 @@ pub(super) fn compile(
+     }
+     let mut objects = top.clone();
+     for element in &elements {
+-        if element.name != "placeholder" {
+-            top.push(encoder.view(element)?);
+-        }
++        top.push(match element.name.as_str() {
++            "placeholder" => continue,
++            // Frostline: things beside the page that only an outlet holds.
++            "customObject" => encoder.custom_object(element)?,
++            "barButtonItem" => encoder.bar_button(element)?,
++            "navigationItem" => encoder.navigation_item(element, None)?,
++            "tabBarItem" => encoder.tab_item(element)?,
++            _ if is_controller(element) => in_xib(&mut encoder, element, options)?,
++            _ => encoder.view(element)?,
++        });
+     }
+     objects.extend(encoder.objects.iter().copied());
+     let connections = encoder.connections(document)?;
+@@ -103,10 +114,28 @@ pub(super) fn compile(
+         &connections,
+         &encoder.key_value_pairs,
+     );
++    if !encoder.visible_windows.is_empty() {
++        let windows = encoder.graph.array("NSArray", &encoder.visible_windows);
++        encoder
++            .graph
++            .replace(root, "UINibVisibleWindowsKey", windows);
++    }
+     encoder.install_accessibility(root);
++    for (element, source) in elements.iter().zip(&objects_of(document)?.children) {
++        if let Cow::Owned(cell) = element {
++            remarks::unread(cell);
++            remarks::nothing(source);
++        }
++    }
+     Ok(encoder.graph.write(root))
+ }
+ 
++fn objects_of(document: &Element) -> Result<&Element, String> {
++    document
++        .child("objects")
++        .ok_or_else(|| "the XIB has no objects".to_string())
++}
++
+ fn legacy_canvas(device: Option<&Element>) -> (f64, f64) {
+     let portrait = match device.and_then(|d| d.attr("id")) {
+         Some("retina4_0") => (320.0, 568.0),

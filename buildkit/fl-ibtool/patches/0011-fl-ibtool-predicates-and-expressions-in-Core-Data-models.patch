@@ -1,0 +1,2279 @@
+SweetPad: Core Data models with predicates and expressions: fetch request templates, fetched properties, derived attributes, partial indexes, a name for Spotlight; composite attributes; the bounds of dates and decimals.
+SweetPad's momc refused every model that has one of these. momc/predicate.rs reads the format strings as Foundation does and archives what Foundation would archive: held against Foundation on an iOS 26 simulator with 601 formats of ours and 10,000 made by chance, and against 318 small models of ours compiled by momc of Xcode 27.3.
+A model that Xcode's momc refuses is refused as well (a template for an entity that is not there, a configuration without a relationship's destination, a constraint on another entity's property), so that a mistake does not wait for the phone.
+Not read: FETCH() in a predicate, a CAST of a text to a number, whole numbers past 64 bits, and an expression in an index; each is an error that says so.
+
+diff --git a/sweetpad-cli/src/cli/momc/codegen.rs b/sweetpad-cli/src/cli/momc/codegen.rs
+index 691334e..ad347eb 100644
+--- a/sweetpad-cli/src/cli/momc/codegen.rs
++++ b/sweetpad-cli/src/cli/momc/codegen.rs
+@@ -191,6 +191,7 @@ fn swift_attribute_type(attribute: &Attribute) -> String {
+             );
+         }
+         AttributeType::ObjectId => "NSObject?",
++        AttributeType::Composite => "[String: Any]?",
+     }
+     .to_string()
+ }
+@@ -336,6 +337,7 @@ fn objc_attribute(attribute: &Attribute) -> (&'static str, String, Option<String
+         AttributeType::Uuid => (COPY, "NSUUID *"),
+         AttributeType::Uri => (COPY, "NSURL *"),
+         AttributeType::Binary => (RETAIN, "NSData *"),
++        AttributeType::Composite => (COPY, "NSDictionary<NSString *, id> *"),
+         AttributeType::Transformable | AttributeType::ObjectId => {
+             let class = attribute
+                 .custom_class
+diff --git a/sweetpad-cli/src/cli/momc/compile.rs b/sweetpad-cli/src/cli/momc/compile.rs
+index f4ad813..8c28e5d 100644
+--- a/sweetpad-cli/src/cli/momc/compile.rs
++++ b/sweetpad-cli/src/cli/momc/compile.rs
+@@ -4,7 +4,10 @@
+ 
+ use sweetpad_lib::xcode_hash::sha256;
+ 
+-use super::model::{Attribute, AttributeType, Entity, Model, Property, Relationship};
++use super::model::{
++    Attribute, AttributeType, Entity, FetchRequest, FetchedProperty, Model, Property, Relationship,
++};
++use super::predicate::Expression;
+ use crate::cli::keyed_archive::{Archiver, Class, MUTABLE_ARRAY, NULL, Plist, SET};
+ 
+ const MODEL: Class = &["NSManagedObjectModel", "NSObject"];
+@@ -19,6 +22,24 @@ const RELATIONSHIP: Class = &[
+     "NSPropertyDescription",
+     "NSObject",
+ ];
++const DERIVED_ATTRIBUTE: Class = &[
++    "NSDerivedAttributeDescription",
++    "NSAttributeDescription",
++    "NSPropertyDescription",
++    "NSObject",
++];
++const COMPOSITE_ATTRIBUTE: Class = &[
++    "NSCompositeAttributeDescription",
++    "NSAttributeDescription",
++    "NSPropertyDescription",
++    "NSObject",
++];
++const FETCHED_PROPERTY: Class = &[
++    "NSFetchedPropertyDescription",
++    "NSPropertyDescription",
++    "NSObject",
++];
++const FETCH_REQUEST: Class = &["NSFetchRequest", "NSPersistentStoreRequest", "NSObject"];
+ const FETCH_INDEX: Class = &["NSFetchIndexDescription", "NSObject"];
+ const FETCH_INDEX_ELEMENT: Class = &["NSFetchIndexElementDescription", "NSObject"];
+ const DATE: Class = &["NSDate", "NSObject"];
+@@ -88,7 +109,31 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+             });
+         }
+     };
++    for (name, request) in &model.templates {
++        if request.entity.as_deref().and_then(|e| model.entity(e)).is_none() {
++            report(
++                true,
++                "",
++                format!(
++                    "The fetch request template {name} is for the entity {}, which isn't in the model",
++                    request.entity.as_deref().unwrap_or("(none)")
++                ),
++                0,
++            );
++        }
++    }
++    for (name, members) in &model.configurations {
++        for member in members.iter().filter(|m| model.entity(m).is_none()) {
++            report(
++                true,
++                "",
++                format!("The configuration {name} holds the entity {member}, which isn't in the model"),
++                0,
++            );
++        }
++    }
+     for entity in &model.entities {
++        check_own(model, entity, &mut report);
+         if let Some(parent) = &entity.parent
+             && model.entity(parent).is_none()
+         {
+@@ -123,15 +168,7 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+                 _ => {}
+             }
+             if attribute.stored_in_truth_file {
+-                report(
+-                    false,
+-                    &at,
+-                    format!(
+-                        "{at} is set to be stored using a Spotlight external record file, which is \
+-                         deprecated. Use Core Spotlight integration instead."
+-                    ),
+-                    5,
+-                );
++                report(false, &at, truth_file(&at), 5);
+             }
+         }
+         for relationship in &entity.relationships {
+@@ -140,9 +177,31 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+                 .destination
+                 .as_deref()
+                 .and_then(|d| model.entity(d));
+-            if destination.is_none() {
++            if let Some(destination) = destination {
++                let without: Vec<&str> = model
++                    .configurations
++                    .iter()
++                    .filter(|(_, m)| m.contains(&entity.name) && !m.contains(&destination.name))
++                    .map(|(name, _)| name.as_str())
++                    .collect();
++                if !without.is_empty() {
++                    report(
++                        true,
++                        &at,
++                        format!(
++                            "{at} destination entity {} is missing from these configurations: {}",
++                            destination.name,
++                            without.join(", ")
++                        ),
++                        8,
++                    );
++                }
++            } else {
+                 report(true, &at, format!("{at} must have a destination entity"), 2);
+             }
++            if relationship.stored_in_truth_file {
++                report(false, &at, truth_file(&at), 5);
++            }
+             if relationship.delete_rule == 0 && !quiet.delete_rule {
+                 report(
+                     false,
+@@ -154,13 +213,95 @@ pub(super) fn check(model: &Model, quiet: Quiet) -> Vec<Diagnostic> {
+                 );
+             }
+             if relationship.inverse.is_none() && !quiet.inverse {
+-                report(false, &at, format!("{at} should have an inverse"), 2);
++                if relationship.to_many {
++                    let text = format!(
++                        "{at} has no inverse, so an object can be in the {} of one owner only",
++                        relationship.property.name
++                    );
++                    report(false, &at, text, 7);
++                } else {
++                    report(false, &at, format!("{at} should have an inverse"), 2);
++                }
+             }
+         }
+     }
+     out
+ }
+ 
++fn truth_file(at: &str) -> String {
++    format!(
++        "{at} is set to be stored using a Spotlight external record file, which is deprecated. Use \
++         Core Spotlight integration instead."
++    )
++}
++
++/// Frostline: what an entity says of its derived attributes, its uniqueness
++/// constraints and its indexes. Where momc has a sentence, it is momc's.
++fn check_own(model: &Model, entity: &Entity, report: &mut dyn FnMut(bool, &str, String, u32)) {
++    if entity.is_abstract && !model.entities.iter().any(|e| e.parent.as_ref() == Some(&entity.name))
++    {
++        let text = format!("abstract entity {} has no children", entity.name);
++        report(false, &entity.name, text, 1);
++    }
++    for attribute in &entity.attributes {
++        let at = format!("{}.{}", entity.name, attribute.property.name);
++        let Some(derivation) = &attribute.derived else {
++            continue;
++        };
++        if derivation.is_none() {
++            report(true, &at, format!("{at} must have a derivation expression"), 2);
++        }
++        if let Some(Expression::KeyPath(None, path)) = derivation
++            && let Some((before, _)) = path.rsplit_once('.')
++            && before.split('.').any(|key| key.starts_with('@'))
++        {
++            let text = format!("{at} key path \u{201c}{path}\u{201d} uses an operator as an intermediate component");
++            report(true, &at, text, 2);
++        }
++        if attribute.default.is_some() || attribute.default_date.is_some() {
++            report(true, &at, format!("{at} is derived, and a derived attribute can't have a default value"), 2);
++        }
++    }
++    let of = |e: &Entity, name: &str| {
++        e.attributes.iter().any(|a| a.property.name == name)
++            || e.relationships.iter().any(|r| r.property.name == name)
++    };
++    for name in entity.uniqueness.iter().flatten().filter(|name| !of(entity, name)) {
++        let text = format!(
++            "In the Uniqueness Constraints attribute for entity {}, {name} is not a valid property",
++            entity.name
++        );
++        report(true, &entity.name, text, 1);
++    }
++    for index in &entity.fetch_indexes {
++        let at = format!("{}|{}", entity.name, index.name);
++        if index.elements.is_empty() {
++            report(true, &at, "A fetch index should have one or more elements.".into(), 3);
++        }
++        for (i, (name, kind, _)) in index.elements.iter().enumerate() {
++            let at = format!("{at}[{i}]");
++            if !of(entity, name) && !model.ancestors(entity).any(|e| of(e, name)) {
++                let text = format!("A fetch index element must specify either a property or an expression, and {name} is no property of {}.", entity.name);
++                report(true, &at, text, 3);
++            }
++            let fits = std::iter::once(entity)
++                .chain(model.ancestors(entity))
++                .flat_map(|e| &e.attributes)
++                .find(|a| a.property.name == *name)
++                .is_some_and(|a| {
++                    matches!(
++                        a.kind,
++                        Some(AttributeType::Integer16 | AttributeType::Integer32 | AttributeType::Float)
++                    )
++                });
++            if *kind == 1 && !fits {
++                let text = "R-Tree elements only support the Integer 16, Integer 32, and Float attribute types.";
++                report(true, &at, text.into(), 3);
++            }
++        }
++    }
++}
++
+ /// The model as a `.mom` file.
+ #[allow(clippy::too_many_lines)]
+ pub(super) fn archive(model: &Model) -> Vec<u8> {
+@@ -178,7 +319,7 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+         .entities
+         .iter()
+         .map(|e| {
+-            (0..e.attributes.len() + e.relationships.len())
++            (0..e.attributes.len() + e.relationships.len() + e.fetched.len())
+                 .map(|_| a.reserve())
+                 .collect()
+         })
+@@ -201,8 +342,18 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+         let me = Plist::Uid(entities[i]);
+         let mut fields = Vec::new();
+         for (j, attribute) in entity.attributes.iter().enumerate() {
+-            let fields = attribute_fields(&mut a, attribute, &me, &mut self_expression);
+-            a.object(Some(properties[i][j]), ATTRIBUTE, fields);
++            write_attribute(
++                &mut a,
++                attribute,
++                &me,
++                &mut self_expression,
++                Some(properties[i][j]),
++            );
++        }
++        for (j, fetched) in entity.fetched.iter().enumerate() {
++            let at = entity.attributes.len() + entity.relationships.len() + j;
++            let fields = fetched_fields(&mut a, fetched, &me, &uid_of);
++            a.object(Some(properties[i][at]), FETCHED_PROPERTY, fields);
+         }
+         for (j, relationship) in entity.relationships.iter().enumerate() {
+             let destination = relationship.destination.as_deref().unwrap_or_default();
+@@ -227,7 +378,8 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+             .attributes
+             .iter()
+             .map(|a| &a.property.name)
+-            .chain(entity.relationships.iter().map(|r| &r.property.name));
++            .chain(entity.relationships.iter().map(|r| &r.property.name))
++            .chain(entity.fetched.iter().map(|f| &f.property.name));
+         let entries = names
+             .zip(&properties[i])
+             .map(|(name, &uid)| (a.string(name), Plist::Uid(uid)))
+@@ -283,6 +435,10 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+         if entity.is_abstract {
+             fields.push(("NSIsAbstract", Plist::Bool(true)));
+         }
++        if let Some(name) = &entity.spotlight_name {
++            let name = name.archive(&mut a);
++            fields.push(("NSCoreSpotlightDisplayName", name));
++        }
+         if !entity.fetch_indexes.is_empty() {
+             let indexes = entity
+                 .fetch_indexes
+@@ -308,6 +464,7 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+                         .collect();
+                     let elements = a.collection(crate::cli::keyed_archive::ARRAY, elements);
+                     let name = a.string(&index.name);
++                    let predicate = index.predicate.as_ref().map_or(NULL, |p| p.archive(&mut a));
+                     a.object(
+                         Some(at),
+                         FETCH_INDEX,
+@@ -315,7 +472,7 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+                             ("NSEntity", me.clone()),
+                             ("NSIndexElements", elements),
+                             ("NSIndexName", name),
+-                            ("NSPartialIndexPredicate", NULL),
++                            ("NSPartialIndexPredicate", predicate),
+                         ],
+                     )
+                 })
+@@ -340,6 +497,7 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+             let tuples = entity
+                 .uniqueness
+                 .iter()
++                .filter(|tuple| !tuple.is_empty())
+                 .map(|tuple| {
+                     let names = tuple.iter().map(|n| a.string(n)).collect();
+                     a.collection(MUTABLE_ARRAY, names)
+@@ -358,13 +516,26 @@ pub(super) fn archive(model: &Model) -> Vec<u8> {
+         .map(|(e, &uid)| (a.string(&e.name), Plist::Uid(uid)))
+         .collect();
+     let all = a.dictionary(true, entries);
++    let templates = if model.templates.is_empty() {
++        NULL
++    } else {
++        let templates = model
++            .templates
++            .iter()
++            .map(|(name, request)| {
++                let entity = request.entity.as_deref().and_then(uid_of);
++                (a.string(name), fetch_request(&mut a, request, entity))
++            })
++            .collect();
++        a.dictionary(true, templates)
++    };
+     let identifier = a.string(&model.version_identifier);
+     let identifiers = a.collection(SET, vec![identifier]);
+     let mut fields = vec![
+         ("CDMCompilerToolVersion", Plist::Real(TOOL_VERSION)),
+         ("CDMCompilerXcodeVersion", Plist::Int(XCODE_VERSION)),
+         ("NSEntities", all),
+-        ("NSFetchRequestTemplates", NULL),
++        ("NSFetchRequestTemplates", templates),
+         ("NSVersionIdentifiers", identifiers),
+     ];
+     if !model.configurations.is_empty() {
+@@ -452,6 +623,117 @@ fn property_fields(
+     fields
+ }
+ 
++/// Frostline: a fetch request as `NSFetchRequest` archives itself, read out of
++/// models that momc of Xcode 27.3 made. The flags are: distinct results 1,
++/// sub-entities 2, property values 4, objects as faults 8, pending changes
++/// 16. A request for object ids loads no values, one for dictionaries sees no
++/// pending changes.
++fn fetch_request(a: &mut Archiver, request: &FetchRequest, entity: Option<u64>) -> Plist {
++    let mut flags = 0b1_1110;
++    match request.result_type {
++        1 | 4 => flags &= !0b100,
++        2 => flags &= !0b1_0000,
++        _ => {}
++    }
++    flags |= i64::from(request.distinct);
++    let predicate = request.predicate.as_ref().map_or(NULL, |p| p.archive(a));
++    a.object(
++        None,
++        FETCH_REQUEST,
++        vec![
++            ("NSAllocationType", Plist::Int(0)),
++            ("NSBatchSize", Plist::Int(request.batch_size)),
++            ("NSEntity", entity.map_or(NULL, Plist::Uid)),
++            ("NSFetchLimit", Plist::Int(request.limit)),
++            ("NSFetchOffset", Plist::Int(0)),
++            ("NSFetchRequestFlags", Plist::Int(flags)),
++            ("NSHasFetchRequestFlags", Plist::Bool(true)),
++            ("NSHavingPredicate", NULL),
++            ("NSPredicate", predicate),
++            ("NSRelationshipKeyPathsForPrefetching", NULL),
++            ("NSResultType", Plist::Int(request.result_type)),
++            ("NSSortDescriptors", NULL),
++            ("NSValuesToFetch", NULL),
++            ("NSValuesToGroupBy", NULL),
++        ],
++    )
++}
++
++fn fetched_fields(
++    a: &mut Archiver,
++    fetched: &FetchedProperty,
++    entity: &Plist,
++    uid_of: &impl Fn(&str) -> Option<u64>,
++) -> Vec<(&'static str, Plist)> {
++    let mut fields = property_fields(a, &fetched.property, entity);
++    fields.push(("NSIsReadOnly", Plist::Bool(true)));
++    let found = fetched
++        .request
++        .as_ref()
++        .and_then(|request| request.entity.as_deref())
++        .and_then(|name| Some((name, uid_of(name)?)));
++    let request = fetched
++        .request
++        .as_ref()
++        .map_or(NULL, |r| fetch_request(a, r, found.map(|(_, uid)| uid)));
++    fields.push(("NSFetchRequest", request));
++    fields.push((
++        "_NSFetchRequestEntityName",
++        a.optional_string(found.map(|(name, _)| name)),
++    ));
++    let bits = property_bits(&fetched.property, false) | READ_ONLY;
++    fields.push(("_P", Plist::Int(bits)));
++    fields
++}
++
++/// The bit of `_P` for a property that only Core Data sets.
++const READ_ONLY: i64 = 4;
++
++/// An attribute in the place `at`: a plain one, a derived one or a composite
++/// with its parts.
++fn write_attribute(
++    a: &mut Archiver,
++    attribute: &Attribute,
++    entity: &Plist,
++    self_expression: &mut Option<Plist>,
++    at: Option<u64>,
++) -> Plist {
++    let mut fields = attribute_fields(a, attribute, entity, self_expression);
++    if let Some(derivation) = &attribute.derived {
++        let derivation = derivation.as_ref().map_or(NULL, |e| derived(e).archive(a));
++        fields.push(("NSDerivationExpression", derivation));
++        fields.push(("NSFilteringPredicate", NULL));
++        fields.push(("NSIsReadOnly", Plist::Bool(true)));
++        return a.object(at, DERIVED_ATTRIBUTE, fields);
++    }
++    if attribute.kind != Some(AttributeType::Composite) {
++        return a.object(at, ATTRIBUTE, fields);
++    }
++    let parts: Vec<Plist> = attribute
++        .parts
++        .iter()
++        .map(|part| write_attribute(a, part, entity, self_expression, None))
++        .collect();
++    let parts = if parts.is_empty() {
++        NULL
++    } else {
++        a.collection(MUTABLE_ARRAY, parts)
++    };
++    fields.push(("NSCompositeElements", parts));
++    a.object(at, COMPOSITE_ATTRIBUTE, fields)
++}
++
++/// A derived attribute counts by a function: `items.@count` is `count:(items)`.
++fn derived(expression: &Expression) -> Expression {
++    if let Expression::KeyPath(None, path) = expression
++        && let Some((of, "@count")) = path.rsplit_once('.')
++    {
++        let of = Expression::KeyPath(None, of.to_string());
++        return Expression::Function("count:".into(), vec![of], false);
++    }
++    expression.clone()
++}
++
+ fn attribute_fields(
+     a: &mut Archiver,
+     attribute: &Attribute,
+@@ -460,11 +742,7 @@ fn attribute_fields(
+ ) -> Vec<(&'static str, Plist)> {
+     let kind = attribute.kind;
+     let mut fields = property_fields(a, &attribute.property, entity);
+-    let class_name = match kind {
+-        Some(AttributeType::Transformable) => attribute.custom_class.as_deref(),
+-        Some(kind) => value_class(kind),
+-        None => None,
+-    };
++    let class_name = attribute.custom_class.as_deref().or(kind.and_then(value_class));
+     let default = default_value(a, attribute);
+     let mut flags = 0;
+     if attribute.external_storage {
+@@ -500,6 +778,9 @@ fn attribute_fields(
+         bits |= 0x800;
+         fields.push(("NSAllowsCloudEncryption", Plist::Bool(true)));
+     }
++    if attribute.derived.is_some() {
++        bits |= READ_ONLY;
++    }
+     if !predicates.is_empty() {
+         let predicates = a.collection(crate::cli::keyed_archive::ARRAY, predicates);
+         let warnings = warnings
+@@ -541,6 +822,14 @@ fn relationship_fields(
+             a.optional_string(relationship.inverse.as_deref()),
+         ),
+     ]);
++    if relationship.spotlight {
++        bits |= 0x100;
++        fields.push(("NSIndexedBySpotlight", Plist::Bool(true)));
++    }
++    if relationship.stored_in_truth_file {
++        bits |= 0x200;
++        fields.push(("NSIsStoredInTruth", Plist::Bool(true)));
++    }
+     if relationship.ordered {
+         bits |= 0x400;
+         fields.push(("NSIsOrdered", Plist::Bool(true)));
+@@ -564,25 +853,25 @@ fn value_class(kind: AttributeType) -> Option<&'static str> {
+         AttributeType::Binary => "NSData",
+         AttributeType::Uuid => "NSUUID",
+         AttributeType::Uri => "NSURL",
++        AttributeType::Composite => "NSDictionary",
+         AttributeType::Transformable | AttributeType::ObjectId => return None,
+     })
+ }
+ 
+ /// An attribute's default as an object of its type. momc keeps none for a
+-/// UUID, URI, binary or transformable attribute, and gives a date whose
+-/// default isn't a whole number of seconds the reference date itself.
++/// UUID, URI, binary or transformable attribute, and a date's in whole
++/// seconds.
+ fn default_value(a: &mut Archiver, attribute: &Attribute) -> Plist {
+     let Some(kind) = attribute.kind else {
+         return NULL;
+     };
+     if kind == AttributeType::Date {
+         let seconds = match (&attribute.default_date, &attribute.default) {
+-            (Some(seconds), _) => seconds.trim().parse::<i64>().unwrap_or(0),
+-            (None, Some(_)) => 0,
++            (Some(seconds), _) => seconds.trim().parse::<f64>().unwrap_or(0.0).trunc(),
++            (None, Some(_)) => 0.0,
+             (None, None) => return NULL,
+         };
+-        #[allow(clippy::cast_precision_loss)]
+-        let time = Plist::Real(seconds as f64);
++        let time = Plist::Real(seconds);
+         return a.object(None, DATE, vec![("NS.time", time)]);
+     }
+     let Some(text) = attribute.default.as_deref() else {
+@@ -708,16 +997,35 @@ fn validation(
+     let mut predicates = Vec::new();
+     let mut warnings = Vec::new();
+     let string = kind == AttributeType::String;
++    // Frostline: a date is compared by its seconds since 2001. A bound of any other type counts
++    // for nothing.
++    let date = kind == AttributeType::Date;
++    let checked = string
++        || date
++        || kind.is_integer()
++        || matches!(
++            kind,
++            AttributeType::Double | AttributeType::Float | AttributeType::Decimal
++        );
++    let codes = match kind {
++        AttributeType::String => (1670, 1660),
++        AttributeType::Date => (1640, 1630),
++        _ => (1620, 1610),
++    };
+     let bounds = [
+-        (&attribute.min, 3, if string { 1670 } else { 1620 }),
+-        (&attribute.max, 1, if string { 1660 } else { 1610 }),
++        (attribute.min.as_ref().filter(|_| checked), 3, codes.0),
++        (attribute.max.as_ref().filter(|_| checked), 1, codes.1),
+     ];
+     for (bound, operator, warning) in bounds {
+         let Some(bound) = bound else { continue };
+         let me = self_of(a, self_expression);
+-        let left = if string { length_of(a, me) } else { me };
++        let left = match kind {
++            AttributeType::String => key_of(a, me, "length"),
++            AttributeType::Date => key_of(a, me, "timeIntervalSinceReferenceDate"),
++            _ => me,
++        };
+         let constant = match kind {
+-            AttributeType::Double | AttributeType::Float => {
++            AttributeType::Double | AttributeType::Float | AttributeType::Date => {
+                 Plist::Real(bound.trim().parse().unwrap_or(0.0))
+             }
+             _ => Plist::Int(leading_integer(bound)),
+@@ -768,9 +1076,9 @@ fn self_of(a: &mut Archiver, cached: &mut Option<Plist>) -> Plist {
+         .clone()
+ }
+ 
+-/// `SELF.length`, as a key path expression.
+-fn length_of(a: &mut Archiver, me: Plist) -> Plist {
+-    let key = a.string("length");
++/// A key of `SELF`, as a key path expression.
++fn key_of(a: &mut Archiver, me: Plist, key: &str) -> Plist {
++    let key = a.string(key);
+     let specifier = a.object(
+         None,
+         KEY_PATH_SPECIFIER,
+diff --git a/sweetpad-cli/src/cli/momc/mod.rs b/sweetpad-cli/src/cli/momc/mod.rs
+index 1c11c6a..78b0a7b 100644
+--- a/sweetpad-cli/src/cli/momc/mod.rs
++++ b/sweetpad-cli/src/cli/momc/mod.rs
+@@ -12,10 +12,9 @@
+ //!   Definition or Category/Extension, in Swift or Objective-C, and with
+ //!   `--dry-run` lists them (see [`codegen`]).
+ //!
+-//! A model with fetch request templates, fetched properties, derived or
+-//! composite attributes, predicates on its indexes, or a minimum or maximum
+-//! on a date, decimal or binary attribute is an error: those need an
+-//! `NSPredicate` parser this doesn't have.
++//! Predicates and expressions (in fetch request templates, fetched
++//! properties, derived attributes, on indexes) are read by [`predicate`],
++//! which writes them as Foundation archives them.
+ 
+ // What this prints is momc's output, which Swift Build parses, so it
+ // doesn't go through `Output`.
+@@ -24,6 +23,7 @@
+ mod codegen;
+ mod compile;
+ mod model;
++mod predicate;
+ #[cfg(test)]
+ pub(crate) mod tests;
+ 
+diff --git a/sweetpad-cli/src/cli/momc/model.rs b/sweetpad-cli/src/cli/momc/model.rs
+index af80c9b..8f5d2a4 100644
+--- a/sweetpad-cli/src/cli/momc/model.rs
++++ b/sweetpad-cli/src/cli/momc/model.rs
+@@ -3,6 +3,8 @@
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
++use super::predicate::{Expression, Predicate, expression, predicate};
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub(super) enum Language {
+     Swift,
+@@ -17,6 +19,26 @@ pub(super) struct Model {
+     pub entities: Vec<Entity>,
+     /// Each configuration's name and its entities' names.
+     pub configurations: Vec<(String, Vec<String>)>,
++    /// Frostline: the fetch request templates, by name.
++    pub templates: Vec<(String, FetchRequest)>,
++}
++
++/// Frostline: a fetch request, a template's or a fetched property's.
++#[derive(Debug)]
++pub(super) struct FetchRequest {
++    pub entity: Option<String>,
++    pub predicate: Option<Predicate>,
++    pub limit: i64,
++    pub batch_size: i64,
++    pub result_type: i64,
++    pub distinct: bool,
++}
++
++/// Frostline: a property whose value is what a fetch request finds.
++#[derive(Debug)]
++pub(super) struct FetchedProperty {
++    pub property: Property,
++    pub request: Option<FetchRequest>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -41,6 +63,9 @@ pub(super) struct Entity {
+     pub user_info: Vec<(String, String)>,
+     pub attributes: Vec<Attribute>,
+     pub relationships: Vec<Relationship>,
++    pub fetched: Vec<FetchedProperty>,
++    /// What Spotlight shows as the name of one of these.
++    pub spotlight_name: Option<Expression>,
+     pub fetch_indexes: Vec<FetchIndex>,
+     /// Each uniqueness constraint's property names.
+     pub uniqueness: Vec<Vec<String>>,
+@@ -73,6 +98,7 @@ pub(super) enum AttributeType {
+     Uri,
+     Transformable,
+     ObjectId,
++    Composite,
+ }
+ 
+ impl AttributeType {
+@@ -92,6 +118,7 @@ impl AttributeType {
+             "URI" => AttributeType::Uri,
+             "Transformable" => AttributeType::Transformable,
+             "ObjectID" => AttributeType::ObjectId,
++            "Composite" => AttributeType::Composite,
+             _ => return None,
+         })
+     }
+@@ -112,7 +139,9 @@ impl AttributeType {
+             AttributeType::Uuid => 1100,
+             AttributeType::Uri => 1200,
+             AttributeType::Transformable => 1800,
+-            AttributeType::ObjectId => 2000,
++            // Frostline: "ObjectID" is no word of the editor, and Apple's momc takes it for none.
++            AttributeType::ObjectId => 0,
++            AttributeType::Composite => 2100,
+         }
+     }
+ 
+@@ -145,7 +174,11 @@ pub(super) struct Attribute {
+     pub min: Option<String>,
+     pub max: Option<String>,
+     pub regex: Option<String>,
+-    pub indexed: bool,
++    /// Frostline: how Core Data works out a derived attribute, and nothing
++    /// for one that says it is derived and not how.
++    pub derived: Option<Option<Expression>>,
++    /// The parts of a composite attribute.
++    pub parts: Vec<Attribute>,
+ }
+ 
+ #[derive(Debug)]
+@@ -159,6 +192,8 @@ pub(super) struct Relationship {
+     pub max_count: u32,
+     /// No Action 0, Nullify 1, Cascade 2, Deny 3.
+     pub delete_rule: u32,
++    pub spotlight: bool,
++    pub stored_in_truth_file: bool,
+ }
+ 
+ #[derive(Debug)]
+@@ -167,6 +202,7 @@ pub(super) struct FetchIndex {
+     /// Each element's property, type (Binary 0, R-Tree 1) and whether it
+     /// sorts ascending.
+     pub elements: Vec<(String, u32, bool)>,
++    pub predicate: Option<Predicate>,
+ }
+ 
+ impl Model {
+@@ -184,6 +220,15 @@ impl Model {
+     }
+ }
+ 
++/// What the model around an entity says about how to read it.
++struct Around<'a> {
++    /// The composites that attributes can have as their type.
++    composites: Vec<&'a Element>,
++    /// The oldest Xcode that the model says it is for, before 9 when there
++    /// were no fetch indexes; `None` is "Automatic", this one.
++    tools: Option<u32>,
++}
++
+ fn yes(element: &Element, key: &str) -> bool {
+     element.attr(key) == Some("YES")
+ }
+@@ -211,20 +256,26 @@ pub(super) fn parse(root: &Element) -> Result<Model, String> {
+     if root.name != "model" {
+         return Err("the contents file isn't a data model".to_string());
+     }
+-    for (name, what) in [
+-        ("fetchRequest", "fetch request templates"),
+-        ("fetchedProperty", "fetched properties"),
+-    ] {
+-        if !root.descendants_named(name).is_empty() {
+-            return Err(format!(
+-                "the model has {what}, which SweetPad's momc doesn't compile yet"
+-            ));
+-        }
+-    }
++    let around = Around {
++        composites: root.children_named("composite").collect(),
++        tools: root
++            .attr("minimumToolsVersion")
++            .and_then(|tools| tools.strip_prefix("Xcode "))
++            .and_then(|tools| tools.split('.').next()?.parse().ok()),
++    };
+     let entities = root
+         .children_named("entity")
+-        .map(entity)
++        .map(|element| entity(element, &around))
+         .collect::<Result<_, _>>()?;
++    let mut templates: Vec<(String, FetchRequest)> = Vec::new();
++    for element in root.children_named("fetchRequest") {
++        let name = text(element, "name").unwrap_or_default();
++        let request = fetch_request(element)
++            .map_err(|why| format!("the fetch request template {name}: {why}"))?;
++        // Of two with one name the last counts.
++        templates.retain(|(other, _)| *other != name);
++        templates.push((name, request));
++    }
+     let configurations = root
+         .children_named("configuration")
+         .map(|c| {
+@@ -244,19 +295,65 @@ pub(super) fn parse(root: &Element) -> Result<Model, String> {
+         version_identifier: text(root, "userDefinedModelVersionIdentifier").unwrap_or_default(),
+         entities,
+         configurations,
++        templates,
+     })
+ }
+ 
+-fn entity(element: &Element) -> Result<Entity, String> {
++fn fetch_request(element: &Element) -> Result<FetchRequest, String> {
++    let whole = |key: &str| element.attr(key).and_then(|n| n.trim().parse().ok());
++    Ok(FetchRequest {
++        entity: text(element, "entity"),
++        predicate: element
++            .attr("predicateString")
++            .map(predicate)
++            .transpose()?,
++        limit: whole("fetchLimit").unwrap_or(0),
++        batch_size: whole("fetchBatchSize").unwrap_or(0),
++        result_type: whole("resultType").unwrap_or(0),
++        distinct: yes(element, "returnDistinctResults"),
++    })
++}
++
++fn fetched_property(
++    entity: &str,
++    element: &Element,
++    around: &Around,
++) -> Result<FetchedProperty, String> {
++    let property = Property {
++        // Core Data stores nothing for one.
++        transient: true,
++        ..property(element, around)
++    };
++    let request = element
++        .child("fetchRequest")
++        .map(fetch_request)
++        .transpose()
++        .map_err(|why| format!("{entity}.{}: {why}", property.name))?;
++    Ok(FetchedProperty { property, request })
++}
++
++fn entity(element: &Element, around: &Around) -> Result<Entity, String> {
+     let name = text(element, "name").unwrap_or_default();
+     let attributes: Vec<Attribute> = element
+         .children_named("attribute")
+-        .map(|a| attribute(&name, a))
++        .map(|a| attribute(&name, a, around, 0))
+         .collect::<Result<_, _>>()?;
+     let mut fetch_indexes: Vec<FetchIndex> = element
+         .children_named("fetchIndex")
+         .map(|index| fetch_index(&name, index))
+         .collect::<Result<_, _>>()?;
++    // Frostline: each property marked indexed gets a fetch index of its own, then come the
++    // compound indexes.
++    let indexed = ["attribute", "relationship"]
++        .iter()
++        .flat_map(|kind| element.children_named(kind))
++        .filter(|property| yes(property, "indexed"))
++        .filter_map(|property| text(property, "name"));
++    fetch_indexes.extend(indexed.map(|name| FetchIndex {
++        name: format!("by{}Index", capitalized(&name)),
++        elements: vec![(name, 0, true)],
++        predicate: None,
++    }));
+     if let Some(compound) = element.child("compoundIndexes") {
+         fetch_indexes.extend(compound.children_named("compoundIndex").enumerate().map(
+             |(i, index)| {
+@@ -274,15 +371,24 @@ fn entity(element: &Element) -> Result<Entity, String> {
+                                 .map(|name| (name.to_string(), 0, true))
+                         })
+                         .collect(),
++                    predicate: None,
+                 }
+             },
+         ));
+     }
+-    // An attribute marked indexed gets a fetch index of its own.
+-    fetch_indexes.extend(attributes.iter().filter(|a| a.indexed).map(|a| FetchIndex {
+-        name: format!("by{}Index", capitalized(&a.property.name)),
+-        elements: vec![(a.property.name.clone(), 0, true)],
+-    }));
++    // Frostline: in a model for an Xcode before 9 an index has the names of what it indexes.
++    // Those of one property come first, in the order of the names.
++    if around.tools.is_some_and(|tools| tools < 9) {
++        for index in &mut fetch_indexes {
++            let names: Vec<&str> = index.elements.iter().map(|e| e.0.as_str()).collect();
++            index.name = names.join("_");
++        }
++        fetch_indexes.sort_by_key(|index| match index.elements.as_slice() {
++            [(name, ..)] => (0, name.clone()),
++            _ => (1, String::new()),
++        });
++        fetch_indexes.dedup_by(|a, b| a.elements.len() == 1 && a.name == b.name);
++    }
+     Ok(Entity {
+         class_name: text(element, "representedClassName"),
+         parent: text(element, "parentEntity"),
+@@ -297,8 +403,17 @@ fn entity(element: &Element) -> Result<Entity, String> {
+         user_info: user_info(element),
+         relationships: element
+             .children_named("relationship")
+-            .map(relationship)
++            .map(|r| relationship(r, around))
+             .collect(),
++        fetched: element
++            .children_named("fetchedProperty")
++            .map(|f| fetched_property(&name, f, around))
++            .collect::<Result<_, _>>()?,
++        spotlight_name: element
++            .attr("coreSpotlightDisplayNameExpression")
++            .map(expression)
++            .transpose()
++            .map_err(|why| format!("{name}'s display name for Spotlight: {why}"))?,
+         attributes,
+         fetch_indexes,
+         uniqueness: element
+@@ -314,54 +429,72 @@ fn entity(element: &Element) -> Result<Entity, String> {
+     })
+ }
+ 
+-fn property(element: &Element) -> Property {
++fn property(element: &Element, around: &Around) -> Property {
++    let mut user_info = user_info(element);
++    // Frostline: a model that says which Xcode it is for keeps what isn't for Sync Services.
++    if around.tools.is_some() && !yes(element, "syncable") {
++        user_info.push(("com.apple.syncservices.Syncable".into(), "NO".into()));
++    }
+     Property {
+         name: text(element, "name").unwrap_or_default(),
+         optional: yes(element, "optional"),
+         transient: yes(element, "transient"),
+         version_hash_modifier: text(element, "versionHashModifier"),
+         renaming_identifier: text(element, "elementID"),
+-        user_info: user_info(element),
++        user_info,
+     }
+ }
+ 
+-fn attribute(entity: &str, element: &Element) -> Result<Attribute, String> {
+-    let property = property(element);
+-    let unsupported = |what: &str| {
+-        Err(format!(
+-            "{entity}.{} is {what}, which SweetPad's momc doesn't compile yet",
+-            property.name
+-        ))
+-    };
+-    let type_name = element.attr("attributeType").unwrap_or_default();
+-    if type_name == "Composite" {
+-        return unsupported("a composite attribute");
+-    }
+-    if yes(element, "derived") {
+-        return unsupported("a derived attribute");
+-    }
+-    let kind = AttributeType::parse(type_name);
+-    let bounded = element.attr("minValueString").is_some()
+-        || element.attr("maxValueString").is_some()
+-        || element.attr("minDateTimeInterval").is_some()
+-        || element.attr("maxDateTimeInterval").is_some();
+-    let checked = matches!(
+-        kind,
+-        Some(
+-            AttributeType::Integer16
+-                | AttributeType::Integer32
+-                | AttributeType::Integer64
+-                | AttributeType::Double
+-                | AttributeType::Float
+-                | AttributeType::String
+-        )
+-    );
+-    if bounded && !checked {
+-        return unsupported(&format!(
+-            "a {type_name} attribute with a minimum or maximum"
+-        ));
++fn attribute(
++    entity: &str,
++    element: &Element,
++    around: &Around,
++    depth: usize,
++) -> Result<Attribute, String> {
++    let mut property = property(element, around);
++    let at = format!("{entity}.{}", property.name);
++    // Frostline: a derived attribute is always stored, whatever the model says.
++    property.transient &= !yes(element, "derived");
++    let kind = AttributeType::parse(element.attr("attributeType").unwrap_or_default());
++    // Frostline: the parts of a composite are attributes of the entity too. Apple writes one
++    // whose composite isn't in the model without parts.
++    let mut parts = Vec::new();
++    if kind == Some(AttributeType::Composite)
++        && let Some(composite) = around
++            .composites
++            .iter()
++            .find(|c| c.attr("name").is_some() && c.attr("name") == element.attr("composite"))
++    {
++        if depth > 16 {
++            return Err(format!("{at}: the composite attributes hold each other"));
++        }
++        parts = composite
++            .children_named("attribute")
++            .map(|part| attribute(entity, part, around, depth + 1))
++            .collect::<Result<_, _>>()?;
+     }
++    // A date's bounds are seconds since 2001; the date beside them in words counts for nothing.
++    let bound = |date: &str, plain: &str| {
++        if kind == Some(AttributeType::Date) {
++            let given = element.attr(date).map(str::to_string);
++            given.or_else(|| element.attr(plain).map(|_| "0".to_string()))
++        } else {
++            text(element, plain)
++        }
++    };
++    let derived = yes(element, "derived")
++        .then(|| {
++            element
++                .attr("derivationExpression")
++                .filter(|source| !source.trim().is_empty())
++                .map(expression)
++                .transpose()
++        })
++        .transpose()
++        .map_err(|why| format!("{at} has an invalid derivationExpression: {why}"))?;
+     Ok(Attribute {
++        derived,
++        parts,
+         kind,
+         default: text(element, "defaultValueString"),
+         default_date: text(element, "defaultDateTimeInterval"),
+@@ -373,19 +506,18 @@ fn attribute(entity: &str, element: &Element) -> Result<Attribute, String> {
+         cloud_encryption: yes(element, "allowsCloudEncryption"),
+         transformer: text(element, "valueTransformerName"),
+         custom_class: text(element, "customClassName"),
+-        min: text(element, "minValueString"),
+-        max: text(element, "maxValueString"),
++        min: bound("minDateTimeInterval", "minValueString"),
++        max: bound("maxDateTimeInterval", "maxValueString"),
+         regex: text(element, "regularExpressionString"),
+-        indexed: yes(element, "indexed"),
+         property,
+     })
+ }
+ 
+-fn relationship(element: &Element) -> Relationship {
++fn relationship(element: &Element, around: &Around) -> Relationship {
+     let to_many = yes(element, "toMany");
+     let count = |key: &str| element.attr(key).and_then(|n| n.parse().ok());
+     Relationship {
+-        property: property(element),
++        property: property(element, around),
+         destination: text(element, "destinationEntity"),
+         inverse: text(element, "inverseName"),
+         to_many,
+@@ -398,22 +530,25 @@ fn relationship(element: &Element) -> Relationship {
+             Some("Deny") => 3,
+             _ => 0,
+         },
++        spotlight: yes(element, "spotlightIndexingEnabled"),
++        stored_in_truth_file: yes(element, "storedInTruthFile"),
+     }
+ }
+ 
+ fn fetch_index(entity: &str, element: &Element) -> Result<FetchIndex, String> {
+     let name = text(element, "name").unwrap_or_default();
+-    if element.attr("partialIndexPredicate").is_some() {
+-        return Err(format!(
+-            "{entity}'s fetch index {name} has a predicate, which SweetPad's momc doesn't compile yet"
+-        ));
+-    }
++    let predicate = element
++        .attr("partialIndexPredicate")
++        .map(predicate)
++        .transpose()
++        .map_err(|why| format!("{entity}'s fetch index {name}: {why}"))?;
+     let elements = element
+         .children_named("fetchIndexElement")
+         .map(|e| match text(e, "property") {
+             Some(property) => Ok((
+                 property,
+-                u32::from(e.attr("type") == Some("R-Tree")),
++                // Frostline: the editor's word is RTree; Apple takes any other for Binary.
++                u32::from(e.attr("type") == Some("RTree")),
+                 e.attr("order") != Some("descending"),
+             )),
+             None => Err(format!(
+@@ -421,7 +556,11 @@ fn fetch_index(entity: &str, element: &Element) -> Result<FetchIndex, String> {
+             )),
+         })
+         .collect::<Result<_, _>>()?;
+-    Ok(FetchIndex { name, elements })
++    Ok(FetchIndex {
++        name,
++        elements,
++        predicate,
++    })
+ }
+ 
+ /// `name` with its first letter upper case, as accessor names spell it.
+diff --git a/sweetpad-cli/src/cli/momc/predicate.rs b/sweetpad-cli/src/cli/momc/predicate.rs
+new file mode 100644
+index 0000000..d47cdce
+--- /dev/null
++++ b/sweetpad-cli/src/cli/momc/predicate.rs
+@@ -0,0 +1,1200 @@
++//! Frostline: the words of an `NSPredicate` or `NSExpression` in a data
++//! model (fetch request templates, fetched properties, derived attributes,
++//! partial indexes), read and archived as Foundation reads and archives
++//! them. The grammar is that of Apple's Predicate Programming Guide; the
++//! archived objects were read out of models that momc of Xcode 27.3 made
++//! from sources of our own.
++
++use crate::cli::keyed_archive::{ARRAY, Archiver, Class, MUTABLE_ARRAY, NULL, Plist};
++
++const TRUE: Class = &["NSTruePredicate", "NSPredicate", "NSObject"];
++const FALSE: Class = &["NSFalsePredicate", "NSPredicate", "NSObject"];
++const COMPARISON: Class = &["NSComparisonPredicate", "NSPredicate", "NSObject"];
++const COMPOUND: Class = &["NSCompoundPredicate", "NSPredicate", "NSObject"];
++const SELF: Class = &["NSSelfExpression", "NSExpression", "NSObject"];
++const CONSTANT: Class = &["NSConstantValueExpression", "NSExpression", "NSObject"];
++const VARIABLE: Class = &["NSVariableExpression", "NSExpression", "NSObject"];
++const FUNCTION: Class = &["NSFunctionExpression", "NSExpression", "NSObject"];
++const KEY_PATH: Class = &[
++    "NSKeyPathExpression",
++    "NSFunctionExpression",
++    "NSExpression",
++    "NSObject",
++];
++const KEY_PATH_SPECIFIER: Class = &["NSKeyPathSpecifierExpression", "NSExpression", "NSObject"];
++const AGGREGATE: Class = &["NSAggregateExpression", "NSExpression", "NSObject"];
++const SUBQUERY: Class = &["NSSubqueryExpression", "NSExpression", "NSObject"];
++const TERNARY: Class = &["NSTernaryExpression", "NSExpression", "NSObject"];
++const SYMBOL: Class = &["NSSymbolicExpression", "NSExpression", "NSObject"];
++const DATE: Class = &["NSDate", "NSObject"];
++
++#[derive(Debug, Clone, PartialEq)]
++pub(super) enum Expression {
++    Itself,
++    Nil,
++    Text(String),
++    Integer(i64),
++    Real(f64),
++    Bool(bool),
++    /// Seconds since 2001, of a `CAST(number, "NSDate")`.
++    Date(f64),
++    Variable(String),
++    /// Keys joined with dots, of the evaluated object or of another
++    /// expression.
++    KeyPath(Option<Box<Expression>>, String),
++    /// `SIZE`, `FIRST` and `LAST` between brackets.
++    Symbol(&'static str),
++    /// `items[0]`.
++    Indexed(Box<Expression>, Box<Expression>),
++    /// `shop.items[0]`: what is looked up from the shop is an expression.
++    Within(Box<Expression>, Box<Expression>),
++    /// A selector of `NSPredicateUtilities` and its arguments. Foundation
++    /// keeps those of an operator in an array and those of a call in a
++    /// mutable one.
++    Function(String, Vec<Expression>, bool),
++    /// `FUNCTION(object, "selector", arguments)`.
++    Call(Box<Expression>, String, Vec<Expression>),
++    Aggregate(Vec<Expression>),
++    Subquery(Box<Expression>, String, Box<Predicate>),
++    Ternary(Box<Predicate>, Box<Expression>, Box<Expression>),
++}
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub(super) enum Operator {
++    Less,
++    LessOrEqual,
++    Greater,
++    GreaterOrEqual,
++    Equal,
++    NotEqual,
++    Matches,
++    Like,
++    BeginsWith,
++    EndsWith,
++    In,
++    Contains,
++    Between,
++    UtiConformsTo,
++    UtiEquals,
++}
++
++#[derive(Debug, Clone, PartialEq)]
++pub(super) enum Predicate {
++    True,
++    False,
++    Not(Box<Predicate>),
++    And(Vec<Predicate>),
++    Or(Vec<Predicate>),
++    /// The operator's options (c 1, d 2, n 4, l 8) and its modifier (direct
++    /// 0, ALL 1, ANY 2).
++    Compare(Expression, Operator, i64, i64, Expression),
++}
++
++// ---- reading
++
++#[derive(Debug, Clone, PartialEq)]
++enum Token {
++    Word(String),
++    /// A word after `#`: a key even when it is a word of the language.
++    Key(String),
++    /// A key path operator with its `@`.
++    At(String),
++    Variable(String),
++    Text(String),
++    Integer(i64),
++    Real(f64),
++    /// `[cd]` right after an operator, as a mask.
++    Mark(&'static str),
++}
++
++const MARKS: &[&str] = &[
++    "**", "<<", ">>", "<-", "==", "!=", "<>", ">=", "=>", "<=", "=<", "&&", "||", ":=", "=", "<", ">",
++    "!", "+", "-", "*", "/", "&", "|", "^", "~", "(", ")", "[", "]", "{", "}", ",", ".", ":",
++];
++
++fn starts_name(c: char) -> bool {
++    c.is_ascii_alphabetic() || c == '_'
++}
++
++fn continues_name(c: char) -> bool {
++    c.is_ascii_alphanumeric() || c == '_'
++}
++
++fn tokens(source: &str) -> Result<Vec<Token>, String> {
++    let text: Vec<char> = source.chars().collect();
++    let mut out = Vec::new();
++    let mut at = 0;
++    let name = |at: &mut usize| {
++        let start = *at;
++        while text.get(*at).copied().is_some_and(continues_name) {
++            *at += 1;
++        }
++        text[start..*at].iter().collect::<String>()
++    };
++    while let Some(&c) = text.get(at) {
++        if c.is_whitespace() {
++            at += 1;
++        } else if starts_name(c) {
++            let mut word = name(&mut at);
++            // The two operators with hyphens in them.
++            if word.eq_ignore_ascii_case("UTI") {
++                for tail in ["-CONFORMS-TO", "-EQUALS"] {
++                    let next: String = text[at..].iter().take(tail.len()).collect();
++                    if next.eq_ignore_ascii_case(tail) {
++                        word.push_str(tail);
++                        at += tail.len();
++                        break;
++                    }
++                }
++            }
++            out.push(Token::Word(word));
++        } else if matches!(c, '$' | '#' | '@') {
++            at += 1;
++            while text.get(at).is_some_and(|c| c.is_whitespace()) {
++                at += 1;
++            }
++            if !text.get(at).copied().is_some_and(starts_name) {
++                return Err(format!("a name must follow {c}"));
++            }
++            let word = name(&mut at);
++            out.push(match c {
++                '$' => Token::Variable(word),
++                '#' => Token::Key(word),
++                _ => Token::At(format!("@{word}")),
++            });
++        } else if c == '"' || c == '\'' {
++            at += 1;
++            out.push(Token::Text(quoted(&text, &mut at, c)?));
++        } else if c.is_ascii_digit()
++            || c == '.' && text.get(at + 1).is_some_and(char::is_ascii_digit)
++        {
++            out.push(numeral(&text, &mut at)?);
++        } else {
++            let mark = MARKS
++                .iter()
++                .find(|mark| mark.chars().enumerate().all(|(i, m)| text.get(at + i) == Some(&m)))
++                .ok_or_else(|| {
++                    if c == '%' {
++                        "a % stands for an argument, and a model has none".to_string()
++                    } else if c.is_alphabetic() {
++                        format!("Foundation reads names of plain letters here, and {c} is none")
++                    } else {
++                        format!("{c} means nothing here")
++                    }
++                })?;
++            at += mark.len();
++            out.push(Token::Mark(mark));
++        }
++    }
++    Ok(out)
++}
++
++/// The text up to the `end` quote, with its escapes resolved.
++fn quoted(text: &[char], at: &mut usize, end: char) -> Result<String, String> {
++    let mut units: Vec<u16> = Vec::new();
++    loop {
++        let c = *text.get(*at).ok_or("a text has no closing quote")?;
++        *at += 1;
++        if c == end {
++            break;
++        }
++        if c != '\\' {
++            units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
++            continue;
++        }
++        let c = *text.get(*at).ok_or("a text has no closing quote")?;
++        *at += 1;
++        let plain = match c {
++            'n' => '\n',
++            't' => '\t',
++            'r' => '\r',
++            'b' => '\u{8}',
++            'f' => '\u{c}',
++            'v' => '\u{b}',
++            'a' => '\u{7}',
++            'u' | 'x' => {
++                let count = if c == 'u' { 4 } else { 2 };
++                let digits: String = text[*at..].iter().take(count).collect();
++                let unit = u16::from_str_radix(&digits, 16)
++                    .ok()
++                    .filter(|_| digits.len() == count)
++                    .ok_or_else(|| format!("\\{c}{digits} is no character"))?;
++                *at += count;
++                units.push(unit);
++                continue;
++            }
++            '0'..='7' => {
++                *at -= 1;
++                let digits: String = text[*at..]
++                    .iter()
++                    .take(3)
++                    .take_while(|c| c.is_digit(8))
++                    .collect();
++                *at += digits.len();
++                units.push(u16::from_str_radix(&digits, 8).unwrap_or_default());
++                continue;
++            }
++            other => other,
++        };
++        units.extend_from_slice(plain.encode_utf16(&mut [0; 2]));
++    }
++    String::from_utf16(&units).map_err(|_| "a text has half a character in it".to_string())
++}
++
++#[allow(clippy::cast_precision_loss)]
++fn numeral(text: &[char], at: &mut usize) -> Result<Token, String> {
++    let start = *at;
++    match (text[start], text.get(start + 1)) {
++        ('0', Some('x' | 'X')) => {
++            *at += 2;
++            let digits: String = text[*at..]
++                .iter()
++                .take_while(|c| c.is_ascii_hexdigit())
++                .collect();
++            *at += digits.len();
++            return i64::from_str_radix(&digits, 16)
++                .map(Token::Integer)
++                .map_err(|_| match digits.as_str() {
++                    "" => "a number is missing after 0x".to_string(),
++                    _ => format!("0x{digits} is too large"),
++                });
++        }
++        // Foundation takes these and makes 0 of them.
++        ('0', Some(c @ ('o' | 'O' | 'b' | 'B'))) => {
++            return Err(format!("Foundation reads no numbers that begin with 0{c}"));
++        }
++        _ => {}
++    }
++    let digits = |at: &mut usize| {
++        while text.get(*at).is_some_and(char::is_ascii_digit) {
++            *at += 1;
++        }
++    };
++    digits(at);
++    let mut real = false;
++    if text.get(*at) == Some(&'.') && text.get(*at + 1).is_some_and(char::is_ascii_digit) {
++        real = true;
++        *at += 1;
++        digits(at);
++    }
++    if matches!(text.get(*at), Some('e' | 'E')) {
++        let sign = usize::from(matches!(text.get(*at + 1), Some('+' | '-')));
++        if text.get(*at + 1 + sign).is_some_and(char::is_ascii_digit) {
++            real = true;
++            *at += 1 + sign;
++            digits(at);
++        }
++    }
++    let digits: String = text[start..*at].iter().collect();
++    if !real {
++        if let Ok(whole) = digits.parse() {
++            return Ok(Token::Integer(whole));
++        }
++        return Err(format!("{digits} is too large"));
++    }
++    digits
++        .parse()
++        .map(Token::Real)
++        .map_err(|_| format!("{digits} is no number"))
++}
++
++/// The words that can't be a key unless a `#` stands before them.
++const RESERVED: &[&str] = &[
++    "AND",
++    "OR",
++    "IN",
++    "NOT",
++    "ALL",
++    "ANY",
++    "SOME",
++    "NONE",
++    "LIKE",
++    "MATCHES",
++    "CONTAINS",
++    "BEGINSWITH",
++    "ENDSWITH",
++    "BETWEEN",
++    "NULL",
++    "NIL",
++    "SELF",
++    "TRUE",
++    "YES",
++    "FALSE",
++    "NO",
++    "TRUEPREDICATE",
++    "FALSEPREDICATE",
++    "UTI-CONFORMS-TO",
++    "UTI-EQUALS",
++    "CAST",
++    "FUNCTION",
++    "SUBQUERY",
++    "TERNARY",
++];
++
++/// The words that stand for a place in a list, and are no keys either.
++const SYMBOLS: &[&str] = &["SIZE", "FIRST", "LAST"];
++
++/// The functions an expression may call, by the name before the bracket
++/// without its colons.
++const FUNCTIONS: &[&str] = &[
++    "sum:",
++    "count:",
++    "min:",
++    "max:",
++    "average:",
++    "median:",
++    "mode:",
++    "stddev:",
++    "add:to:",
++    "from:subtract:",
++    "multiply:by:",
++    "divide:by:",
++    "modulus:by:",
++    "sqrt:",
++    "log:",
++    "ln:",
++    "raise:toPower:",
++    "exp:",
++    "floor:",
++    "ceiling:",
++    "abs:",
++    "trunc:",
++    "random",
++    "randomn:",
++    "now",
++    "bitwiseAnd:with:",
++    "bitwiseOr:with:",
++    "bitwiseXor:with:",
++    "leftshift:by:",
++    "rightshift:by:",
++    "onesComplement:",
++    "lowercase:",
++    "uppercase:",
++    "canonical:",
++    "length:",
++    "noindex:",
++    "castObject:toType:",
++    "distanceToLocation:fromLocation:",
++    "objectFrom:withIndex:",
++    "inverseOrderKey:",
++    "tokenize:using:",
++];
++
++struct Reader {
++    tokens: Vec<Token>,
++    at: usize,
++}
++
++impl Reader {
++    fn new(source: &str) -> Result<Self, String> {
++        Ok(Reader {
++            tokens: tokens(source)?,
++            at: 0,
++        })
++    }
++
++    fn peek(&self) -> Option<&Token> {
++        self.tokens.get(self.at)
++    }
++
++    fn mark(&mut self, mark: &str) -> bool {
++        let here = matches!(self.peek(), Some(Token::Mark(m)) if *m == mark);
++        self.at += usize::from(here);
++        here
++    }
++
++    fn expect(&mut self, mark: &str) -> Result<(), String> {
++        if self.mark(mark) {
++            Ok(())
++        } else {
++            Err(format!("{mark} is missing{}", self.where_()))
++        }
++    }
++
++    fn is_word(&self, word: &str) -> bool {
++        matches!(self.peek(), Some(Token::Word(w)) if w.eq_ignore_ascii_case(word))
++    }
++
++    fn word(&mut self, word: &str) -> bool {
++        let here = self.is_word(word);
++        self.at += usize::from(here);
++        here
++    }
++
++    fn where_(&self) -> String {
++        match self.peek() {
++            None => " at the end".to_string(),
++            Some(
++                Token::Word(w)
++                | Token::Key(w)
++                | Token::At(w)
++                | Token::Variable(w)
++                | Token::Text(w),
++            ) => format!(" before {w}"),
++            Some(Token::Mark(m)) => format!(" before {m}"),
++            Some(Token::Integer(n)) => format!(" before {n}"),
++            Some(Token::Real(n)) => format!(" before {n}"),
++        }
++    }
++
++    fn end(&self) -> Result<(), String> {
++        if self.at == self.tokens.len() {
++            Ok(())
++        } else {
++            Err(format!("something is left{}", self.where_()))
++        }
++    }
++
++    // ---- predicates
++
++    fn any_of(&mut self) -> Result<Predicate, String> {
++        let mut parts = vec![self.all_of()?];
++        while self.word("OR") || self.mark("||") {
++            parts.push(self.all_of()?);
++        }
++        Ok(joined(parts, false))
++    }
++
++    fn all_of(&mut self) -> Result<Predicate, String> {
++        let mut parts = vec![self.negated()?];
++        while self.word("AND") || self.mark("&&") {
++            parts.push(self.negated()?);
++        }
++        Ok(joined(parts, true))
++    }
++
++    fn negated(&mut self) -> Result<Predicate, String> {
++        if self.word("NOT") || self.mark("!") {
++            return Ok(match self.negated()? {
++                Predicate::Not(inside) => *inside,
++                other => Predicate::Not(Box::new(other)),
++            });
++        }
++        self.single()
++    }
++
++    fn single(&mut self) -> Result<Predicate, String> {
++        if self.word("TRUEPREDICATE") {
++            return Ok(Predicate::True);
++        }
++        if self.word("FALSEPREDICATE") {
++            return Ok(Predicate::False);
++        }
++        // A bracket opens a predicate or an expression: what fits decides.
++        if matches!(self.peek(), Some(Token::Mark("("))) {
++            let start = self.at;
++            self.at += 1;
++            let inside = self.any_of().and_then(|p| self.expect(")").map(|()| p));
++            let reached = self.at;
++            let after = matches!(
++                self.peek(),
++                Some(Token::Mark(m)) if !matches!(*m, ")" | "&&" | "||" | ",")
++            ) || self.operator_ahead();
++            let first = match inside {
++                Ok(predicate) if !after => return Ok(predicate),
++                Ok(_) => None,
++                Err(why) => Some(why),
++            };
++            self.at = start;
++            // When neither fits, the one that got further says why.
++            return self.comparison().map_err(|why| match first {
++                Some(first) if reached > self.at => first,
++                _ => why,
++            });
++        }
++        self.comparison()
++    }
++
++    fn operator_ahead(&self) -> bool {
++        [
++            "LIKE",
++            "MATCHES",
++            "CONTAINS",
++            "BEGINSWITH",
++            "ENDSWITH",
++            "IN",
++            "BETWEEN",
++            "UTI-CONFORMS-TO",
++            "UTI-EQUALS",
++        ]
++        .iter()
++        .any(|word| self.is_word(word))
++    }
++
++    fn comparison(&mut self) -> Result<Predicate, String> {
++        let mut none = false;
++        let modifier = if self.word("ANY") || self.word("SOME") {
++            2
++        } else if self.word("ALL") {
++            1
++        } else if self.word("NONE") {
++            none = true;
++            2
++        } else {
++            0
++        };
++        let left = self.expression()?;
++        let operator = self.operator()?;
++        let options = if operator == Operator::Between {
++            0
++        } else {
++            self.options()?
++        };
++        let right = self.expression()?;
++        let compare = Predicate::Compare(left, operator, options, modifier, right);
++        Ok(if none {
++            Predicate::Not(Box::new(compare))
++        } else {
++            compare
++        })
++    }
++
++    fn operator(&mut self) -> Result<Operator, String> {
++        let operator = match self.peek() {
++            Some(Token::Mark(mark)) => match *mark {
++                "=" | "==" => Operator::Equal,
++                "!=" | "<>" => Operator::NotEqual,
++                "<" => Operator::Less,
++                "<=" | "=<" => Operator::LessOrEqual,
++                ">" => Operator::Greater,
++                ">=" | "=>" => Operator::GreaterOrEqual,
++                "<-" => return Err("a space is missing between < and -".into()),
++                _ => return Err(format!("a comparison is missing{}", self.where_())),
++            },
++            Some(Token::Word(word)) => match word.to_ascii_uppercase().as_str() {
++                "LIKE" => Operator::Like,
++                "MATCHES" => Operator::Matches,
++                "CONTAINS" => Operator::Contains,
++                "BEGINSWITH" => Operator::BeginsWith,
++                "ENDSWITH" => Operator::EndsWith,
++                "IN" => Operator::In,
++                "BETWEEN" => Operator::Between,
++                "UTI-CONFORMS-TO" => Operator::UtiConformsTo,
++                "UTI-EQUALS" => Operator::UtiEquals,
++                _ => return Err(format!("a comparison is missing{}", self.where_())),
++            },
++            _ => return Err(format!("a comparison is missing{}", self.where_())),
++        };
++        self.at += 1;
++        Ok(operator)
++    }
++
++    fn options(&mut self) -> Result<i64, String> {
++        // `name ==[c] "a"`; `x == [1]` isn't a predicate, so a bracket here
++        // always holds options.
++        if !self.mark("[") {
++            return Ok(0);
++        }
++        let Some(Token::Word(letters)) = self.peek().cloned() else {
++            return Err("the options between brackets are c, d, n and l".into());
++        };
++        self.at += 1;
++        let mut mask = 0;
++        for letter in letters.to_ascii_lowercase().chars() {
++            // Foundation passes over the letters that it doesn't know.
++            mask |= match letter {
++                'c' => 1,
++                'd' => 2,
++                'n' => 4,
++                'l' => 8,
++                _ => 0,
++            };
++        }
++        self.expect("]")?;
++        Ok(mask)
++    }
++
++    // ---- expressions, by rising strength
++
++    fn expression(&mut self) -> Result<Expression, String> {
++        self.binary(0)
++    }
++
++    fn binary(&mut self, level: usize) -> Result<Expression, String> {
++        const LEVELS: &[&[(&str, &str)]] = &[
++            &[
++                ("|", "bitwiseOr:with:"),
++                ("&", "bitwiseAnd:with:"),
++                ("^", "bitwiseXor:with:"),
++                ("<<", "leftshift:by:"),
++                (">>", "rightshift:by:"),
++            ],
++            &[("+", "add:to:"), ("-", "from:subtract:")],
++            &[("*", "multiply:by:"), ("/", "divide:by:")],
++            &[("**", "raise:toPower:")],
++        ];
++        let Some(operators) = LEVELS.get(level) else {
++            return self.path();
++        };
++        let mut left = self.binary(level + 1)?;
++        while let Some((_, name)) = operators
++            .iter()
++            .find(|(mark, _)| matches!(self.peek(), Some(Token::Mark(m)) if m == mark))
++        {
++            self.at += 1;
++            let right = self.binary(level + 1)?;
++            left = Expression::Function((*name).to_string(), vec![left, right], false);
++        }
++        Ok(left)
++    }
++
++    /// Keys one after the other. A key takes the indexes after it first, so
++    /// `a.b[0]` looks up `b[0]` in `a`; a sign is stronger than both.
++    fn path(&mut self) -> Result<Expression, String> {
++        let first = self.signed()?;
++        let mut left = self.indexed(first)?;
++        while self.mark(".") {
++            let key = self.key()?;
++            let right = self.indexed(key)?;
++            left = match (left, right) {
++                (Expression::Itself, Expression::KeyPath(None, key)) => {
++                    Expression::KeyPath(None, key)
++                }
++                (Expression::KeyPath(of, path), Expression::KeyPath(None, key)) => {
++                    Expression::KeyPath(of, format!("{path}.{key}"))
++                }
++                (left, Expression::KeyPath(None, key)) => {
++                    Expression::KeyPath(Some(Box::new(left)), key)
++                }
++                (left, right) => Expression::Within(Box::new(left), Box::new(right)),
++            };
++        }
++        Ok(left)
++    }
++
++    fn key(&mut self) -> Result<Expression, String> {
++        let key = match self.peek().cloned() {
++            Some(Token::Key(w) | Token::At(w)) => Expression::KeyPath(None, w),
++            Some(Token::Word(w)) => {
++                let upper = w.to_ascii_uppercase();
++                match SYMBOLS.iter().find(|s| **s == upper) {
++                    Some(symbol) => Expression::Symbol(symbol),
++                    None => match fixed(&upper) {
++                        Some(value) => value,
++                        None if RESERVED.contains(&upper.as_str()) => return Err(reserved(&w)),
++                        None => Expression::KeyPath(None, w),
++                    },
++                }
++            }
++            _ => return Err(format!("a key is missing{}", self.where_())),
++        };
++        self.at += 1;
++        Ok(key)
++    }
++
++    fn indexed(&mut self, mut value: Expression) -> Result<Expression, String> {
++        while self.mark("[") {
++            let index = self.index()?;
++            value = Expression::Indexed(Box::new(value), Box::new(index));
++        }
++        Ok(value)
++    }
++
++    fn signed(&mut self) -> Result<Expression, String> {
++        if self.mark("-") {
++            return Ok(match self.signed()? {
++                Expression::Integer(n) => Expression::Integer(-n),
++                Expression::Real(n) => Expression::Real(-n),
++                Expression::Bool(b) => Expression::Integer(-i64::from(b)),
++                other => Expression::Function(
++                    "from:subtract:".into(),
++                    vec![Expression::Integer(0), other],
++                    false,
++                ),
++            });
++        }
++        if self.mark("~") {
++            let inside = self.signed()?;
++            return Ok(Expression::Function(
++                "onesComplement:".into(),
++                vec![inside],
++                false,
++            ));
++        }
++        self.operand()
++    }
++
++    fn index(&mut self) -> Result<Expression, String> {
++        let symbol = SYMBOLS.iter().find(|s| self.is_word(s));
++        let index = if let Some(symbol) = symbol {
++            self.at += 1;
++            Expression::Symbol(symbol)
++        } else {
++            self.expression()?
++        };
++        self.expect("]")?;
++        Ok(index)
++    }
++
++    fn list(&mut self, end: &str) -> Result<Vec<Expression>, String> {
++        let mut items = Vec::new();
++        if self.mark(end) {
++            return Ok(items);
++        }
++        loop {
++            items.push(self.expression()?);
++            if self.mark(end) {
++                return Ok(items);
++            }
++            self.expect(",")?;
++        }
++    }
++
++    fn operand(&mut self) -> Result<Expression, String> {
++        let missing = format!("a value is missing{}", self.where_());
++        let token = self.peek().cloned().ok_or(missing.clone())?;
++        self.at += 1;
++        Ok(match token {
++            Token::Integer(n) => Expression::Integer(n),
++            Token::Real(n) => Expression::Real(n),
++            Token::Text(text) => Expression::Text(text),
++            Token::Variable(name) => Expression::Variable(name),
++            Token::Key(name) | Token::At(name) => Expression::KeyPath(None, name),
++            Token::Mark("(") => {
++                let inside = self.expression()?;
++                self.expect(")")?;
++                inside
++            }
++            Token::Mark("{") => Expression::Aggregate(self.list("}")?),
++            Token::Mark(_) => return Err(missing),
++            Token::Word(word) => return self.word_operand(&word),
++        })
++    }
++
++    fn word_operand(&mut self, word: &str) -> Result<Expression, String> {
++        let upper = word.to_ascii_uppercase();
++        if let Some(value) = fixed(&upper) {
++            return Ok(value);
++        }
++        let calls = ["CAST", "FUNCTION", "SUBQUERY", "TERNARY"].contains(&upper.as_str())
++            && matches!(self.peek(), Some(Token::Mark("(")));
++        if RESERVED.contains(&upper.as_str()) && !calls {
++            return Err(reserved(word));
++        }
++        // A call is `name(a, b)` or `one:two:(a, b)`.
++        let start = self.at;
++        let mut name = word.to_string();
++        while self.mark(":") {
++            name.push(':');
++            if let Some(Token::Word(more)) = self.peek().cloned() {
++                name.push_str(&more);
++                self.at += 1;
++            }
++        }
++        if !self.mark("(") {
++            self.at = start;
++            if let Some(symbol) = SYMBOLS.iter().find(|s| **s == upper) {
++                return Ok(Expression::Symbol(symbol));
++            }
++            return Ok(Expression::KeyPath(None, word.to_string()));
++        }
++        match upper.as_str() {
++            "SUBQUERY" => {
++                let of = self.expression()?;
++                self.expect(",")?;
++                let Some(Token::Variable(variable)) = self.peek().cloned() else {
++                    return Err("SUBQUERY has no $name as its second word".into());
++                };
++                self.at += 1;
++                self.expect(",")?;
++                let inside = self.any_of()?;
++                self.expect(")")?;
++                return Ok(Expression::Subquery(
++                    Box::new(of),
++                    variable,
++                    Box::new(inside),
++                ));
++            }
++            "TERNARY" => {
++                let test = self.any_of()?;
++                self.expect(",")?;
++                let yes = self.expression()?;
++                self.expect(",")?;
++                let no = self.expression()?;
++                self.expect(")")?;
++                return Ok(Expression::Ternary(
++                    Box::new(test),
++                    Box::new(yes),
++                    Box::new(no),
++                ));
++            }
++            _ => {}
++        }
++        let mut arguments = self.list(")")?;
++        match upper.as_str() {
++            "FUNCTION" => {
++                if arguments.len() < 2 {
++                    return Err("FUNCTION takes an object and the name of a selector".into());
++                }
++                let object = arguments.remove(0);
++                let Expression::Text(selector) = arguments.remove(0) else {
++                    return Err("the second word of FUNCTION is a selector between quotes".into());
++                };
++                return Ok(Expression::Call(Box::new(object), selector, arguments));
++            }
++            "CAST" => {
++                // Foundation casts a number at once.
++                #[allow(clippy::cast_precision_loss)]
++                if let [value, Expression::Text(kind)] = arguments.as_slice() {
++                    match (value, kind.as_str()) {
++                        (Expression::Integer(n), "NSDate") => {
++                            return Ok(Expression::Date(*n as f64));
++                        }
++                        (Expression::Real(n), "NSDate") => return Ok(Expression::Date(*n)),
++                        (Expression::Bool(b), "NSDate") => {
++                            return Ok(Expression::Date(f64::from(u8::from(*b))));
++                        }
++                        (
++                            Expression::Integer(_) | Expression::Real(_) | Expression::Bool(_),
++                            "NSNumber",
++                        ) => return Ok(arguments.remove(0)),
++                        (Expression::Text(_), "NSDate") => return Ok(Expression::Nil),
++                        (Expression::Text(_), "NSNumber" | "NSDecimalNumber") => {
++                            return Err("CAST of a text to a number isn't supported on Linux".into());
++                        }
++                        (Expression::Nil, _) => {
++                            return Err(format!("nothing can't be cast into {kind}"));
++                        }
++                        _ => {}
++                    }
++                }
++                name = "castObject:toType:".into();
++            }
++            "FETCH" => return Err("FETCH isn't supported on Linux".into()),
++            _ => {}
++        }
++        if !name.contains(':') && !arguments.is_empty() {
++            name.push(':');
++        }
++        let colons = name.matches(':').count();
++        if !FUNCTIONS.contains(&name.as_str()) || colons != arguments.len() {
++            return Err(format!(
++                "{} is no function that a predicate can call with {} argument{}",
++                name.trim_end_matches(':'),
++                arguments.len(),
++                if arguments.len() == 1 { "" } else { "s" }
++            ));
++        }
++        Ok(Expression::Function(name, arguments, true))
++    }
++}
++
++/// The words that are a value.
++fn fixed(upper: &str) -> Option<Expression> {
++    Some(match upper {
++        "SELF" => Expression::Itself,
++        "NULL" | "NIL" => Expression::Nil,
++        "TRUE" | "YES" => Expression::Bool(true),
++        "FALSE" | "NO" => Expression::Bool(false),
++        _ => return None,
++    })
++}
++
++fn reserved(word: &str) -> String {
++    format!("{word} is a word of the language, and #{word} would be the key")
++}
++
++/// Parts of one kind in one predicate: Foundation puts the parts of a
++/// first part of the same kind in its place.
++fn joined(mut parts: Vec<Predicate>, all: bool) -> Predicate {
++    if parts.len() == 1 {
++        return parts.remove(0);
++    }
++    let mut flat = Vec::new();
++    for part in parts {
++        match part {
++            Predicate::And(inside) if all => flat.extend(inside),
++            Predicate::Or(inside) if !all => flat.extend(inside),
++            other => flat.push(other),
++        }
++    }
++    if all {
++        Predicate::And(flat)
++    } else {
++        Predicate::Or(flat)
++    }
++}
++
++/// `source`, when it says anything at all.
++fn said(source: &str) -> Result<&str, String> {
++    match source.trim() {
++        "" => Err("it is empty".into()),
++        _ => Ok(source),
++    }
++}
++
++/// The predicate that `source` says.
++pub(super) fn predicate(source: &str) -> Result<Predicate, String> {
++    let read = || {
++        let mut reader = Reader::new(said(source)?)?;
++        let predicate = reader.any_of()?;
++        reader.end()?;
++        Ok(predicate)
++    };
++    read().map_err(|why: String| format!("the predicate \"{source}\" can't be read: {why}"))
++}
++
++/// The expression that `source` says.
++pub(super) fn expression(source: &str) -> Result<Expression, String> {
++    let read = || {
++        let mut reader = Reader::new(said(source)?)?;
++        let expression = reader.expression()?;
++        reader.end()?;
++        Ok(expression)
++    };
++    read().map_err(|why: String| format!("the expression \"{source}\" can't be read: {why}"))
++}
++
++// ---- archiving
++
++impl Predicate {
++    pub fn archive(&self, a: &mut Archiver) -> Plist {
++        match self {
++            Predicate::True => a.object(None, TRUE, vec![]),
++            Predicate::False => a.object(None, FALSE, vec![]),
++            Predicate::Not(inside) => compound(a, 0, std::slice::from_ref(inside.as_ref())),
++            Predicate::And(parts) => compound(a, 1, parts),
++            Predicate::Or(parts) => compound(a, 2, parts),
++            Predicate::Compare(left, operator, options, modifier, right) => {
++                let left = left.archive(a);
++                let operator = operator.archive(a, *options, *modifier);
++                let right = right.archive(a);
++                a.object(
++                    None,
++                    COMPARISON,
++                    vec![
++                        ("NSLeftExpression", left),
++                        ("NSPredicateOperator", operator),
++                        ("NSRightExpression", right),
++                    ],
++                )
++            }
++        }
++    }
++}
++
++fn compound(a: &mut Archiver, kind: i64, parts: &[Predicate]) -> Plist {
++    let parts = parts.iter().map(|part| part.archive(a)).collect();
++    let parts = a.collection(ARRAY, parts);
++    a.object(
++        None,
++        COMPOUND,
++        vec![
++            ("NSCompoundPredicateType", Plist::Int(kind)),
++            ("NSSubpredicates", parts),
++        ],
++    )
++}
++
++impl Operator {
++    fn archive(self, a: &mut Archiver, options: i64, modifier: i64) -> Plist {
++        const EQUALITY: Class = &["NSEqualityPredicateOperator", "NSPredicateOperator", "NSObject"];
++        const ORDER: Class = &[
++            "NSComparisonPredicateOperator",
++            "NSPredicateOperator",
++            "NSObject",
++        ];
++        const MATCHING: Class = &[
++            "NSMatchingPredicateOperator",
++            "NSStringPredicateOperator",
++            "NSPredicateOperator",
++            "NSObject",
++        ];
++        const LIKE: Class = &[
++            "NSLikePredicateOperator",
++            "NSMatchingPredicateOperator",
++            "NSStringPredicateOperator",
++            "NSPredicateOperator",
++            "NSObject",
++        ];
++        const SUBSTRING: Class = &[
++            "NSSubstringPredicateOperator",
++            "NSStringPredicateOperator",
++            "NSPredicateOperator",
++            "NSObject",
++        ];
++        const IN: Class = &["NSInPredicateOperator", "NSPredicateOperator", "NSObject"];
++        const BETWEEN: Class = &["NSBetweenPredicateOperator", "NSPredicateOperator", "NSObject"];
++        const UTI: Class = &["NSUTIPredicateOperator", "NSPredicateOperator", "NSObject"];
++        let flags = ("NSFlags", Plist::Int(options));
++        let set = ("NSOptions", Plist::Int(options));
++        let (class, number, more): (Class, i64, Vec<(&str, Plist)>) = match self {
++            Operator::Less => (ORDER, 0, vec![set, ("NSVariant", Plist::Int(0))]),
++            Operator::LessOrEqual => (ORDER, 1, vec![set, ("NSVariant", Plist::Int(1))]),
++            Operator::Greater => (ORDER, 2, vec![set, ("NSVariant", Plist::Int(2))]),
++            Operator::GreaterOrEqual => (ORDER, 3, vec![set, ("NSVariant", Plist::Int(3))]),
++            Operator::Equal => (EQUALITY, 4, vec![set, ("NSNegate", Plist::Bool(false))]),
++            Operator::NotEqual => (EQUALITY, 5, vec![set, ("NSNegate", Plist::Bool(true))]),
++            Operator::Matches => (MATCHING, 6, vec![flags]),
++            Operator::Like => (LIKE, 7, vec![flags]),
++            Operator::BeginsWith => (SUBSTRING, 8, vec![flags, ("NSPosition", Plist::Int(0))]),
++            Operator::EndsWith => (SUBSTRING, 9, vec![flags, ("NSPosition", Plist::Int(1))]),
++            Operator::In => (IN, 10, vec![flags]),
++            Operator::Contains => (IN, 99, vec![flags]),
++            Operator::Between => (BETWEEN, 100, vec![]),
++            Operator::UtiConformsTo => (UTI, 1101, vec![]),
++            Operator::UtiEquals => (UTI, 1100, vec![]),
++        };
++        let mut fields = vec![
++            ("NSModifier", Plist::Int(modifier)),
++            ("NSOperatorType", Plist::Int(number)),
++        ];
++        fields.extend(more);
++        a.object(None, class, fields)
++    }
++}
++
++/// An expression of `class` whose `NSExpressionType` is `kind`.
++fn typed(a: &mut Archiver, class: Class, kind: i64, mut fields: Vec<(&str, Plist)>) -> Plist {
++    fields.push(("NSExpressionType", Plist::Int(kind)));
++    a.object(None, class, fields)
++}
++
++fn constant(a: &mut Archiver, value: Plist) -> Plist {
++    typed(a, CONSTANT, 0, vec![("NSConstantValue", value)])
++}
++
++/// A call of `selector` on `operand`, or on Foundation's own functions.
++fn call(
++    a: &mut Archiver,
++    operand: Option<&Expression>,
++    selector: &str,
++    arguments: &[Expression],
++    mutable: bool,
++) -> Plist {
++    let operand = if let Some(operand) = operand {
++        operand.archive(a)
++    } else {
++        let name = a.string("_NSPredicateUtilities");
++        typed(a, CONSTANT, 0, vec![("NSConstantValueClassName", name)])
++    };
++    let arguments = arguments.iter().map(|one| one.archive(a)).collect();
++    let arguments = a.collection(if mutable { MUTABLE_ARRAY } else { ARRAY }, arguments);
++    let selector = a.string(selector);
++    typed(
++        a,
++        FUNCTION,
++        4,
++        vec![
++            ("NSArguments", arguments),
++            ("NSOperand", operand),
++            ("NSSelectorName", selector),
++        ],
++    )
++}
++
++/// `path` looked up from `of`, or from the evaluated object.
++fn key_path(a: &mut Archiver, of: Option<&Expression>, specifier: Plist, whole: bool) -> Plist {
++    let operand = match of {
++        Some(of) => of.archive(a),
++        None => typed(a, SELF, 1, vec![]),
++    };
++    let arguments = a.collection(MUTABLE_ARRAY, vec![specifier]);
++    let selector = a.string(if whole { "valueForKeyPath:" } else { "valueForKey:" });
++    typed(
++        a,
++        KEY_PATH,
++        if of.is_some() { 4 } else { 3 },
++        vec![
++            ("NSArguments", arguments),
++            ("NSOperand", operand),
++            ("NSSelectorName", selector),
++        ],
++    )
++}
++
++fn specifier(a: &mut Archiver, path: &str) -> Plist {
++    let path = a.string(path);
++    typed(a, KEY_PATH_SPECIFIER, 10, vec![("NSKeyPath", path)])
++}
++
++impl Expression {
++    pub fn archive(&self, a: &mut Archiver) -> Plist {
++        match self {
++            Expression::Itself => typed(a, SELF, 1, vec![]),
++            Expression::Nil => typed(a, CONSTANT, 0, vec![("NSConstantValueClassName", NULL)]),
++            Expression::Text(text) => {
++                let text = a.string(text);
++                constant(a, text)
++            }
++            Expression::Integer(n) => {
++                let n = a.value(Plist::Int(*n));
++                constant(a, n)
++            }
++            Expression::Real(n) => {
++                let n = a.value(Plist::Real(*n));
++                constant(a, n)
++            }
++            Expression::Bool(b) => {
++                let b = a.value(Plist::Bool(*b));
++                constant(a, b)
++            }
++            Expression::Date(time) => {
++                let date = a.object(None, DATE, vec![("NS.time", Plist::Real(*time))]);
++                constant(a, date)
++            }
++            Expression::Variable(name) => {
++                let name = a.string(name);
++                typed(a, VARIABLE, 2, vec![("NSVariable", name)])
++            }
++            Expression::Symbol(name) => {
++                let name = a.string(name);
++                typed(a, SYMBOL, 11, vec![("NSToken", name)])
++            }
++            Expression::KeyPath(of, path) => {
++                let specifier = specifier(a, path);
++                let whole = of.is_some() || path.contains('.');
++                key_path(a, of.as_deref(), specifier, whole)
++            }
++            Expression::Within(left, indexed) => {
++                let indexed = indexed.archive(a);
++                key_path(a, Some(left), indexed, true)
++            }
++            Expression::Indexed(value, index) => {
++                let pair = [value.as_ref().clone(), index.as_ref().clone()];
++                call(a, None, "objectFrom:withIndex:", &pair, false)
++            }
++            Expression::Function(name, arguments, mutable) => {
++                call(a, None, name, arguments, *mutable)
++            }
++            Expression::Call(object, selector, arguments) => {
++                call(a, Some(object), selector, arguments, false)
++            }
++            Expression::Aggregate(items) => {
++                let items = items.iter().map(|one| one.archive(a)).collect();
++                let items = a.collection(MUTABLE_ARRAY, items);
++                typed(a, AGGREGATE, 14, vec![("NSCollection", items)])
++            }
++            Expression::Subquery(of, variable, inside) => {
++                let of = of.archive(a);
++                let inside = inside.archive(a);
++                let variable = a.string(variable);
++                typed(
++                    a,
++                    SUBQUERY,
++                    13,
++                    vec![
++                        ("NSExpression", of),
++                        ("NSSubpredicate", inside),
++                        ("NSVariable", variable),
++                    ],
++                )
++            }
++            Expression::Ternary(test, yes, no) => {
++                let test = test.archive(a);
++                let yes = yes.archive(a);
++                let no = no.archive(a);
++                typed(
++                    a,
++                    TERNARY,
++                    20,
++                    vec![
++                        ("NSPredicate", test),
++                        ("NSTrueExpression", yes),
++                        ("NSFalseExpression", no),
++                    ],
++                )
++            }
++        }
++    }
++}

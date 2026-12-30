@@ -1,0 +1,113 @@
+SweetPad: a button's configuration, whole.
+The place of its image, the gaps, the alignment of the title, the size of the button, its insets and the fonts of title and subtitle were left out without a word. The names and numbers are those that UIKit of iOS 26.5 archives a configuration with, read on a phone; what Xcode's ibtool writes for them was not asked.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+index ab3c3ee..fbea6b7 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+@@ -1,7 +1,8 @@
+ //! Modern button configuration archives, including their background defaults.
+ 
+ use super::{
+-    Element, Encoder, Fallback, Id, Value, color_values_precision, components, keyed, words,
++    Element, Encoder, Fallback, Id, Value, color_values_precision, components, keyed, number,
++    single, words,
+ };
+ 
+ impl Encoder<'_> {
+@@ -36,8 +37,47 @@ impl Encoder<'_> {
+         );
+         self.graph
+             .set(object, "UIButtonConfigurationCornerStyle", corner);
+-        self.graph
+-            .set(object, "UIButtonConfigurationButtonSize", 0_i64);
++        // Frostline: these and the insets are read here under the names and with
++        // the numbers that UIKit archives them with.
++        for (attribute, archive, values, usual) in [
++            (
++                "buttonSize",
++                "UIButtonConfigurationButtonSize",
++                &[("medium", 0), ("small", 1), ("mini", 2), ("large", 3)],
++                0,
++            ),
++            (
++                "imagePlacement",
++                "UIButtonConfigurationImagePlacement",
++                &[("top", 1), ("leading", 2), ("bottom", 4), ("trailing", 8)],
++                2,
++            ),
++            (
++                "titleAlignment",
++                "UIButtonConfigurationTitleAlignment",
++                &[("automatic", 0), ("leading", 1), ("center", 2), ("trailing", 3)],
++                0,
++            ),
++        ] {
++            let value = words::word(element, attribute, values, usual);
++            self.graph.set(object, archive, value);
++        }
++        for (attribute, archive, usual) in [
++            ("imagePadding", "UIButtonConfigurationImagePadding", 0.0),
++            ("titlePadding", "UIButtonConfigurationTitlePadding", 1.0),
++        ] {
++            let value = number(element, attribute)?.unwrap_or(usual);
++            self.graph.set(object, archive, single(value));
++        }
++        if let Some(insets) = keyed(element, "directionalEdgeInsets", "contentInsets") {
++            let mut sides = Vec::new();
++            for side in ["top", "leading", "bottom", "trailing"] {
++                sides.push(number(insets, side)?.unwrap_or(0.0).to_string());
++            }
++            let insets = self.graph.string(&format!("{{{}}}", sides.join(", ")));
++            self.graph
++                .set(object, "UIButtonConfigurationContentInset", insets);
++        }
+         self.graph
+             .set(object, "UIButtonConfigurationMacIdiomStyle", 0_i64);
+         for (key, archive) in [
+@@ -78,24 +118,32 @@ impl Encoder<'_> {
+         );
+         self.graph
+             .set(object, "UIButtonConfigurationShowsActivityIndicator", false);
+-        for (key, archive) in [
+-            ("title", "UIButtonConfigurationTitle"),
+-            ("subtitle", "UIButtonConfigurationSubtitle"),
++        for (key, font, archive) in [
++            ("title", "titleFontDescription", "UIButtonConfigurationTitle"),
++            (
++                "subtitle",
++                "subtitleFontDescription",
++                "UIButtonConfigurationSubtitle",
++            ),
+         ] {
+             let text = element.attr(key).unwrap_or("");
+             let text = self.text(button, &format!("configuration.{key}"), text);
+-            let attributed =
+-                self.attributed_string(text, element.attr(key).is_some_and(|t| !t.is_empty()));
++            let says = element.attr(key).is_some_and(|t| !t.is_empty());
++            let attributed = match keyed(element, "fontDescription", font) {
++                // Frostline: the title's font goes with the title.
++                Some(font) if says => {
++                    let font = self.font_with_default(Some(font), 17.0)?;
++                    let name = self.graph.string("NSFont");
++                    let attributes = self.graph.dictionary("NSDictionary", &[(name, font)]);
++                    let styled = self.graph.object("NSAttributedString");
++                    self.graph.set(styled, "NSString", text);
++                    self.graph.set(styled, "NSAttributes", attributes);
++                    styled
++                }
++                _ => self.attributed_string(text, says),
++            };
+             self.graph.set(object, archive, attributed);
+         }
+-        self.graph
+-            .set(object, "UIButtonConfigurationImagePlacement", 2_i64);
+-        self.graph
+-            .set(object, "UIButtonConfigurationImagePadding", 0_f32);
+-        self.graph
+-            .set(object, "UIButtonConfigurationTitlePadding", 1_f32);
+-        self.graph
+-            .set(object, "UIButtonConfigurationTitleAlignment", 0_i64);
+         Ok(object)
+     }
+ 

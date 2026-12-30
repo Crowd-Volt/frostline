@@ -1,7 +1,9 @@
 """swb/schemes.py: which schemes a project has, those that Xcode makes by itself too, and what each says about a build"""
 import contextlib
 import io
+import json
 import os
+import subprocess
 import sys
 
 from support import ROOT, Case, unittest
@@ -22,9 +24,9 @@ def entry(name, product, words='', **more):
     return '<BuildActionEntry %s>%s</BuildActionEntry>' % (words, reference(name, product, **more))
 
 
-def scheme(entries, words='', before='', launch='', rest=''):
-    return '<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2730" version="1.7"><BuildAction %s>%s<BuildActionEntries>%s</BuildActionEntries></BuildAction><LaunchAction buildConfiguration="Beta">%s</LaunchAction>%s</Scheme>' \
-        % (words, '<PreActions>%s</PreActions>' % before if before else '', entries, '<BuildableProductRunnable runnableDebuggingMode="0">%s</BuildableProductRunnable>' % launch if launch else '', rest)
+def scheme(entries, words='', before='', launch='', rest='', config='Beta'):
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2730" version="1.7"><BuildAction %s>%s<BuildActionEntries>%s</BuildActionEntries></BuildAction><LaunchAction buildConfiguration="%s">%s</LaunchAction>%s</Scheme>' \
+        % (words, '<PreActions>%s</PreActions>' % before if before else '', entries, config, '<BuildableProductRunnable runnableDebuggingMode="0">%s</BuildableProductRunnable>' % launch if launch else '', rest)
 
 
 def script(text, shell='', kind=SHELL):
@@ -93,7 +95,8 @@ class Schemes(Case):
     def test_which_scheme_an_app_is_built_by(self):
         """A build of an app alone takes the shared scheme that starts it, when that has scripts: they can make files that the app needs"""
         def found(app='App'):
-            return [one.name for one in schemes.of_app(self.path, app)]
+            taken, others = schemes.with_scripts(self.path, app, 'Debug')
+            return [one.name for one in [taken] if one] + others
         self.assertEqual(found(), [])
         self.shared('First', scheme(entry('App', 'App.app'), before=script('a')))
         self.assertEqual((found(), found('Kit')), (['First'], []))
@@ -102,7 +105,7 @@ class Schemes(Case):
         self.shared('App', scheme(entry('App', 'App.app')))
         self.assertEqual(found(), [], 'the one with the name of the app counts, and it has none')
         self.shared('App', scheme(entry('App', 'App.app'), before=script('a')))
-        self.assertEqual(found(), ['App'])
+        self.assertEqual(found(), ['App', 'Second'], 'First has the same')
 
     def test_it_is_said_once(self):
         """`flb dev` asks before every build"""
@@ -111,11 +114,70 @@ class Schemes(Case):
             self.assertEqual([schemes.for_app(self.path, 'App') for _ in range(3)], [('First', True)] * 3)
         self.assertEqual(said.getvalue().count('the scheme First starts this app and has scripts'), 1)
 
+    def test_of_several_the_one_that_starts_the_app_in_this_configuration(self):
+        def choice(config, app='App'):
+            schemes.once.cache_clear()
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                return schemes.for_app(self.path, app, config), said.getvalue()
+        for name, config, text in (('Alpha', 'Release', 'a'), ('Beta', 'Debug', 'b'), ('Gamma', 'Debug', 'b')):
+            self.shared(name, scheme(entry('App', 'App.app'), before=script(text), config=config))
+        (chosen, whole), said = choice('Debug')
+        self.assertEqual((chosen, whole), ('Beta', True))
+        self.assertIn('--target App builds without them. Alpha has other scripts: --scheme Alpha builds by that one\n', said)
+        self.assertEqual(choice('Release')[0], ('Alpha', True))
+        self.assertIn('Beta, Gamma have other scripts: --scheme NAME builds by that one\n', choice('Release')[1])
+        self.assertEqual(choice('Staging')[0], ('Alpha', True), 'none of them says it')
+        self.assertEqual(choice('Debug', 'Kit'), (('Kit', False), ''))
+        self.shared('Alpha', scheme(entry('App', 'App.app'), before=script('b')))
+        self.assertTrue(choice('Debug')[1].endswith('--target App builds without them\n'), 'all have the same, so there is nothing to choose')
+        self.shared('App', scheme(entry('App', 'App.app'), before=script('app'), config='Debug'))
+        self.shared('Alpha', scheme(entry('App', 'App.app'), before=script('b'), config='Release'))
+        self.assertEqual([choice(one)[0][0] for one in ('Debug', 'Release', 'Staging')], ['App', 'Alpha', 'App'], 'the configuration goes before the name')
+        self.shared('Alpha', scheme(entry('App', 'App.app'), config='Release'))
+        self.assertEqual(choice('Release')[0], ('App', True), 'nobody has scripts for it')
+        self.shared('Alpha', scheme(entry('App', 'App.app'), before=script('b')))
+        self.shared('App', scheme(entry('App', 'App.app'), config='Debug'))
+        self.assertEqual(choice('Debug'), (('App', False), 'flb: the scheme App has no scripts for a build, others that start this app have: Alpha, Beta, Gamma. --scheme NAME builds by one of them\n'))
+
+    def test_a_scheme_that_nobody_can_read_stops_no_build(self):
+        self.shared('App', scheme(entry('App', 'App.app'), before=script('a')))
+        self.shared('Broken', '<Scheme><BuildAction>')
+        schemes.once.cache_clear()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(schemes.for_app(self.path, 'App'), ('App', True))
+        self.assertRegex(said.getvalue(), r'flb: warning: the scheme \S+Broken\.xcscheme cannot be read: .*; it is passed over\n')
+
+    def test_the_note_about_a_target_stops_no_build(self):
+        self.shared('Alpha', scheme(entry('App', 'App.app'), before=script('a')))
+        broken = self.file('App.xcworkspace/contents.xcworkspacedata', '<Workspace').parent
+        schemes.once.cache_clear()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            for path in (self.path, str(broken)):
+                schemes.without(path, 'App', 'Debug')
+        self.assertEqual(said.getvalue(), 'flb: --target App builds without the scripts of the scheme Alpha, which starts this app. --scheme Alpha builds with them\n')
+
     def test_the_configuration_of_a_scheme_by_its_folder(self):
         self.shared('App', scheme(''))
         self.assertEqual([schemes.configured(one, 'App') for one in (self.path, self.dir)], ['Beta'] * 2)
         os.renames(self.path, self.dir / 'native/ios/App.xcodeproj')
         self.assertEqual((schemes.configured(self.dir / 'native', 'App'), schemes.configured(self.dir / 'native', 'Other'), schemes.configured(self.dir, 'App')), ('Beta', None, None))
+
+    def test_what_a_script_leaves_running_holds_no_build(self):
+        """A server for the tests, for example. It has no pipe of the build's open"""
+        self.shared('App', scheme(entry('App', 'App.app'), before=script('sleep 30 &amp; echo $! &gt; id.txt')))
+        code = ('import os, sys; sys.path.insert(0, %r); import schemes; schemes.find(%r, "App").run_actions("Pre", None, dict(PATH=os.environ["PATH"]), %r)' % (str(ROOT / 'swb'), self.path, str(self.dir / 'scripts')))
+        done = subprocess.run([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=20)
+        os.kill(int((self.dir / 'scripts/id.txt').read_text()), 15)
+        self.assertEqual(done.returncode, 0, done.stdout)
+
+    def test_what_a_script_sees(self):
+        """With a target the settings of that one. Without, or with one that is gone, the name of the scheme and the workspace, which each project has, and nothing else: so Xcode 27.3 does it."""
+        target = script('echo $SCHEME_NAME $WORKSPACE_PATH ${ACTION-none} ${SRCROOT-none} &gt;&gt; out.txt').replace('/></ExecutionAction>', '><EnvironmentBuildable>%s</EnvironmentBuildable></ActionContent></ExecutionAction>')
+        self.shared('App', scheme(entry('App', 'App.app'), before=target % reference('App', 'App.app') + target % reference('Gone', 'Gone.app') + script('echo $SCHEME_NAME $WORKSPACE_PATH ${ACTION-none} ${SRCROOT-none} &gt;&gt; out.txt')))
+        with contextlib.redirect_stderr(io.StringIO()):
+            schemes.find(self.path, 'App').run_actions('Pre', lambda project, identity, name: {'SRCROOT': '/src', 'ACTION': 'other'} if name == 'App' else {}, {'PATH': os.environ['PATH']}, self.dir / 'scripts')
+        place = 'App %s/project.xcworkspace ' % self.path
+        self.assertEqual((self.dir / 'scripts/out.txt').read_text().splitlines(), [place + 'build /src', place + 'none none', place + 'none none'])
 
     def test_the_scripts(self):
         def run(before, place='App.xcodeproj/xcshareddata/xcschemes'):
@@ -128,10 +190,14 @@ class Schemes(Case):
         self.assertEqual((self.well, out.read_text()), (True, 'App none\n'), 'a script begins in a folder for temporary files, as with Xcode')
         said = run(script('exit 3') + script('echo later &gt; out.txt'))
         self.assertEqual((self.well, out.read_text()), (False, 'later\n'), 'the others run all the same')
-        self.assertIn('error: the pre-action "Own" of the scheme App ended with status 3', said)
+        def errors(said): return [one['message'] for one in map(json.loads, (line for line in said.splitlines() if line.startswith('{'))) if one['kind'] == 'error']
+        self.assertEqual(errors(said), ['the pre-action "Own" of the scheme App ended with status 3, so the whole has failed, as with Xcode'])
+        said = run(script('echo one; nosuch 2&gt;&amp;1; exit 3'))
+        self.assertRegex(errors(said)[0], r'as with Xcode\n  one\n  \S+pre-0\.sh: line 1: nosuch: command not found$')
+        self.assertIn('one\n', said.partition('{')[0], 'the log has all of it')
         run(script('import os; open(&quot;out.txt&quot;, &quot;w&quot;).write(os.environ[&quot;SCHEME_NAME&quot;])', 'shellToInvoke="/usr/bin/env python3"'))
         self.assertEqual(out.read_text(), 'App')
-        self.assertIn('the pre-action "Own" of the scheme App could not start', run(script('a', 'shellToInvoke="/no/such/shell"')))
+        self.assertRegex(errors(run(script('a', 'shellToInvoke="/no/such/shell"')))[0], '^the pre-action "Own" of the scheme App could not start: ')
         self.assertFalse(self.well)
         self.assertIn('is no script (SendEmailAction) and is left out', run(script('a', kind='Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.SendEmailAction')))
         os.unlink(self.dir / 'App.xcodeproj/xcshareddata/xcschemes/App.xcscheme')

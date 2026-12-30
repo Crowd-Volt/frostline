@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="6245" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="NO" initialViewController="fir-vc-001">
+    <device id="retina4_7" orientation="portrait">
+        <adaptation id="fullscreen"/>
+    </device>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="6238"/>
+    </dependencies>
+    <scenes>
+        <!--The first page, with another in a container-->
+        <scene sceneID="sce-ne-001">
+            <objects>
+                <viewController id="fir-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="roo-ma-01">
+                        <rect key="frame" x="0.0" y="0.0" width="320" height="480"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <containerView opaque="NO" contentMode="scaleToFill" tag="1" id="con-ta-001">
+                                <rect key="frame" x="20" y="100" width="280" height="200"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <segue destination="chi-vc-001" kind="embed" id="emb-ed-001"/>
+                                </connections>
+                            </containerView>
+                            <label opaque="NO" contentMode="left" text="Wide" translatesAutoresizingMaskIntoConstraints="NO" tag="2" id="lab-wi-de1">
+                                <rect key="frame" x="20" y="40" width="280" height="21"/>
+                                <fontDescription key="fontDescription" type="system" size="system" pointSize="20"/>
+                                <color key="textColor" white="0.5" alpha="1" colorSpace="calibratedWhite"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <view contentMode="scaleToFill" fixedFrame="YES" translatesAutoresizingMaskIntoConstraints="NO" tag="3" id="fix-ed-001">
+                                <rect key="frame" x="100" y="330" width="100" height="100"/>
+                                <autoresizingMask key="autoresizingMask" flexibleMinX="YES" flexibleMaxX="YES"/>
+                            </view>
+                        </subviews>
+                        <constraints>
+                            <constraint firstItem="lab-wi-de1" firstAttribute="top" secondItem="roo-ma-01" secondAttribute="top" constant="40" id="con-0-001"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-re-001" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--The page inside, with a third in it-->
+        <scene sceneID="sce-ne-002">
+            <objects>
+                <viewController id="chi-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="roo-ma-02">
+                        <rect key="frame" x="0.0" y="0.0" width="320" height="480"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <containerView opaque="NO" contentMode="scaleToFill" tag="4" id="con-ta-004">
+                                <rect key="frame" x="10" y="10" width="300" height="100"/>
+                                <autoresizingMask key="autoresizingMask" widthSizable="YES" flexibleMaxY="YES"/>
+                                <connections>
+                                    <segue destination="ins-vc-001" kind="embed" id="emb-ed-004"/>
+                                </connections>
+                            </containerView>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-re-002" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--The page inside of that-->
+        <scene sceneID="sce-ne-003">
+            <objects>
+                <viewController id="ins-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="roo-ma-03">
+                        <rect key="frame" x="0.0" y="0.0" width="320" height="480"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-re-003" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>
