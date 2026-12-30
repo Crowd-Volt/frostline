@@ -815,7 +815,7 @@ def unexpected(exc, cmd):
         said = ('did not answer in time. It runs: a machine or a disk with much to do makes it slow' if slow else
                 'took no call: it is starting again, it has too much to do, or it has stopped')
         return f"frostline {cmd or 'command'} stopped, because frostline-core, the service that keeps your devices, {said} ({what})", {
-            'internal': kind, 'next': Step('status', hint='when it answers, type the same line again; when it does not, frostline doctor says why')}
+            'internal': kind, 'next': Step('status', hint='when it answers, type the same line again; when it does not, doctor says why', ways=[Step('doctor')])}
     message = ('frostline %s hit an internal error (%s). This is a Frostline fault, not your input: nothing else was changed by it' % (
         cmd or 'command', what))
     return message, {'internal': kind, 'next': Step('report', '--out', '/tmp', hint='one file to attach; then repeat the call without the newest option if you can')}
