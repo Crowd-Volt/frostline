@@ -48,6 +48,7 @@ SPAWN_FRAME = (
 )  # a spawn request carries the caller's argv and environment: the one request allowed past MAX_FRAME
 MAX_FDS = 16  # descriptors a request may carry, but a core spawn (frostline_nsd.Spawn)
 SCM_MAX_FD = 253  # the kernel's bound on one message: a core spawn carries its socket and every stored control channel
+CHORE_RUNS = "a background job of its own, and one runs at a time"  # the end of the refusal of an account's second one: a build knows it
 HEADER = struct.Struct(">I")
 
 

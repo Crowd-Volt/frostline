@@ -15853,6 +15853,23 @@ BG_LAUNCH_RETRIES = 3   # a build launch refused for a moment (the device's laun
 BG_RETRY_PAUSE_S = 30   # ... after this long, in which a same-kit warm-up holding the lock is looked for and watched instead
 
 
+BG_CHORE_WAIT_S = 600   # the longest a build waits for the account's other background job (the maps of a new iOS: 5 to 75 s; a first registration: 185 s)
+
+
+def _bg_chore_over(end: float) -> bool:
+    """The account's other background job has ended (True), or did not by END. On a machine with a team an account runs one at a time, and setup
+    fetches the maps right after it asked for this build. SEEN 12-30: a refused build was recorded as failed, and the update ended with 4."""
+    _bg_waiting("this account's other background job runs: this one starts after it")
+    while time.monotonic() < end:
+        time.sleep(ADOPT_POLL_S)   # also before the first look: the place comes free a moment after the phone's end
+        with contextlib.suppress(SS.SessionStoreError):
+            s = SS.read(LS_DEVICE) or {}
+            if s.get('state') in (None, 'ended', 'failed') or not supervisor_alive(s):
+                _bg_holder_write('build')
+                return True
+    return False
+
+
 def _bg_waiting(why):
     print('%s shared-cache build: %s' % (time.strftime('%H:%M:%S'), why), flush=True)
     _bg_holder_write('build', waiting=why)
@@ -16007,6 +16024,9 @@ def cmd_cache_build(a):
                         up = {'ok': False}
                     # busy: a stopped worker's warm-up (an installer's) holds bgcache; the core restarting: nothing was sent
                     err, msg = up.get('error'), str(up.get('message'))
+                    if err == 'busy' and not oom and _bb().chore_first(msg) and _bg_chore_over(time.monotonic() + BG_CHORE_WAIT_S):
+                        name = 'bgcache-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())   # the refused launch's name is taken
+                        continue
                     if oom or not (err == 'busy' or (err == 'service_restarting' and msg != 'stop requested')
                                    or (err == 'internal' and 'service is restarting' in msg)):
                         break

@@ -24,6 +24,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TOOLS))
 import frostline_arbiter as ARB  # noqa: E402
+import frostline_bgbuild as BG  # noqa: E402
 import frostline_launch as FLL  # noqa: E402
 import frostline_nsd as N  # noqa: E402
 
@@ -1147,10 +1148,15 @@ class Slots(unittest.TestCase):
         with box(doc({MYNAME: member(slots=1)}, box=4)):
             self.assertIsNotNone(ARB.take_slot(peer(), "bgcache"))
             self.assertEqual(ARB.internal_held(ME), 1)
-            with self.assertRaises(N.Refused):
+            with self.assertRaises(N.Refused) as second:
                 ARB.take_slot(peer(), "bgls")  # a second chore waits for the first
-        with box(doc({MYNAME: member(slots=0)}, box=4)), self.assertRaises(N.Refused):
+            self.assertTrue(BG.chore_first(str(second.exception)))
+        with (
+            box(doc({MYNAME: member(slots=0)}, box=4)),
+            self.assertRaises(N.Refused) as paused,
+        ):
             ARB.take_slot(peer(), "bgcache")
+        self.assertFalse(BG.chore_first(str(paused.exception)))
 
     def test_a_zero_cap_refuses_every_launch(self) -> None:
         with box(doc({MYNAME: member(slots=0)})), self.assertRaises(N.Refused):
