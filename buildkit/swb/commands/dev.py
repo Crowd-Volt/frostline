@@ -89,7 +89,7 @@ class Loop:
 
     def __init__(self, options, project):
         self.options, self.project = options, project
-        self.number, self.seen, self.owed, self.phone = 0, {}, set(), 'nothing'
+        self.number, self.seen, self.owed, self.phone, self.by_scripts = 0, {}, set(), 'nothing', set()
         self.name = re.sub(r'[^\w.-]', '-', '-'.join(filter(None, (project.work.name, options.target or project.scheme))), flags=re.ASCII).lstrip('.-_')
         project.work.mkdir(parents=True, exist_ok=True, mode=0o755)
         self.mine = open(project.work / 'dev.lock', 'w')
@@ -152,10 +152,21 @@ class Loop:
         now = self.watched.look()
         self.seen = watch.late(self.seen, now, began)
         written = [one for one in watch.changes(self.seen, now) if one in now and one in self.seen]
-        news = self.written.news(written)
+        # A script of the scheme can write a file in each build, with the time in it for example. The build has that file. Once a person may have saved it while the scripts ran,
+        # and that starts one more build; twice in a row it is the script.
+        read, before = self.read_from(began), self.by_scripts
+        self.by_scripts = {one for one in written if watch.last_written(one) < read} if read > began else set()
+        news = self.written.news([one for one in written if one not in before & self.by_scripts])
         self.seen.update((one, now[one]) for one in written if one not in news)
         if more and self.number:
             say(words.plain('from now on watching %s%s' % (self.watched.root, self.watched.words())))
+
+    def read_from(self, began):
+        """Since when the last build, which began at BEGAN, has read the sources: the scripts of a scheme run before that"""
+        try:
+            return max(began, os.stat(self.project.work / self.project.own_work / 'actions/ended').st_mtime)
+        except OSError:
+            return began
 
     def reads(self):
         """(folders of packages, other files and folders) that the last build took"""
@@ -269,7 +280,12 @@ class Swift(Loop):
         if shown != app:                                        # the app itself when it cannot carry the helper: that was said, and no answer comes
             packages, places = self.reads()
             folders = [self.watched.root, *packages, *(os.path.dirname(one) for one in places if one.endswith('.swift'))]
-            self.live.started(self.project.work / self.project.own_log, folders, began)
+            self.live.started(self.project.work / self.project.own_log, folders, self.read_from(began))
+
+    def saved_since(self, began):
+        """Whether anything was saved that the last build, which began at BEGAN, does not have"""
+        read = max(began - 0.02, self.read_from(began - 0.02))         # the clock of the files goes in steps
+        return any(watch.last_written(one) >= read for one in watch.changes(self.seen, self.watched.look()))
 
     def rest(self, changed):
         if self.live:                                           # the live edit comes first, it needs the same processors
@@ -287,7 +303,7 @@ class Swift(Loop):
         # one takes its place, and flb sees whether the live picture was right.
         self.live.engine.note(self.project.work / self.project.own_log)
         self.owed.clear()
-        newer, used = self.live.number != number, self.live.touched()
+        newer, used = self.live.number != number and self.saved_since(began), self.live.touched()
         self.tell(dict(state='built', save=self.number, seconds=round(time.time() - saved, 2), waits=used and not newer),
                   (newer or used) and 'the finished app is built (%.1f s after the save)%s' % (time.time() - saved, '; a newer save is built next' if newer else
                                                                                                ' and waits, because somebody used the live one. Enter starts the finished one'))

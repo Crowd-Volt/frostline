@@ -154,21 +154,56 @@ def configured(folder, name):
     return None
 
 
-def of_app(path, app):
-    """The shared schemes of PATH that start the target APP and have scripts of their own for a build. The one with the app's name stands alone."""
-    found = [one for name, file in files(path).items() if 'xcshareddata' in file.parts for one in [Scheme(name, path, file)] if one.runs() == app]
-    return [one for one in [each for each in found if each.name == app] or found if one.actions('Pre') or one.actions('Post')]
+def starting(path, app):
+    """The shared schemes of PATH that start the target APP. One that cannot be read is passed over, as Xcode does."""
+    found = []
+    for name, file in files(path).items():
+        try:
+            found += [one for one in [Scheme(name, path, file)] if one.runs() == app] if 'xcshareddata' in file.parts else []
+        except Failed as error:
+            once('flb: warning: %s; it is passed over' % error)
+    return found
 
 
-def for_app(path, app):
+def scripts(one):
+    """What the scripts of the scheme ONE are, to compare them with another's"""
+    return [(phase, content.get('shellToInvoke'), content.get('scriptText'), [each.get('BlueprintName') for each in content.iter('BuildableReference')])
+            for phase in ('Pre', 'Post') for action in one.actions(phase) for content in action.iter('ActionContent')]
+
+
+def with_scripts(path, app, config):
+    """(the scheme by which the target APP of PATH is built in the configuration CONFIG because of its scripts, or None; the names of those with other scripts). Those that start
+    the app in that configuration go before the others, and of either kind the one with the app's name stands alone, also when it has no scripts."""
+    found, taken = starting(path, app), None
+    for some in ([one for one in found if one.configuration() == config], found):
+        own = [one for one in some if one.name == app]
+        if own or any(map(scripts, some)):
+            taken = next(filter(scripts, own or some), None)
+            break
+    return taken, [one.name for one in found if taken and scripts(one) and scripts(one) != scripts(taken)]
+
+
+def for_app(path, app, config='Debug'):
     """(what to build for the target APP of PATH when nobody named a scheme, whether that is a scheme). It says so when there are scripts."""
-    found = [one.name for one in of_app(path, app)]
-    if len(found) == 1:
-        once('flb: the scheme %s starts this app and has scripts of its own for a build, so it is built by the scheme. --target %s builds without them' % (found[0], app))
-        return found[0], True
-    if found:
-        once('flb: warning: these schemes start this app and have scripts of their own for a build, which do not run now: %s. --scheme NAME builds by one of them' % ', '.join(found))
+    taken, others = with_scripts(path, app, config)
+    if taken:
+        once('flb: the scheme %s starts this app and has scripts of its own for a build, so it is built by the scheme. --target %s builds without them%s' % (
+            taken.name, app, '. %s other scripts: --scheme %s builds by that one' % (', '.join(others) + (' have' if len(others) > 1 else ' has'), 'NAME' if len(others) > 1 else shlex.quote(others[0])) if others else ''))
+        return taken.name, True
+    others = [one.name for one in starting(path, app) if scripts(one)]
+    if others:
+        once('flb: the scheme %s has no scripts for a build, others that start this app have: %s. --scheme NAME builds by one of them' % (app, ', '.join(others)))
     return app, False
+
+
+def without(path, app, config):
+    """Say that a build of the target APP alone leaves out the scripts of its scheme. It is only a note: what cannot be read here is no reason to stop, the build itself says so."""
+    try:
+        taken, _ = with_scripts(path, app, config)
+    except ValueError:
+        return
+    if taken:
+        once('flb: --target %s builds without the scripts of the scheme %s, which starts this app. --scheme %s builds with them' % (app, taken.name, shlex.quote(taken.name)))
 
 
 class Scheme:
@@ -242,7 +277,7 @@ class Scheme:
             return True
         if phase == 'Post' and not built and self.build.get('runPostActionsOnFailure') != 'YES':
             return True
-        well = True
+        well, whole = True, self.path if self.path.endswith('.xcworkspace') else self.path + '/project.xcworkspace'
         for number, one in enumerate(found):
             content = one.find('ActionContent')
             title = content.get('title', 'Run Script') if content is not None else 'Run Script'
@@ -251,14 +286,15 @@ class Scheme:
                 say('warning: %s is no script (%s) and is left out' % (what, one.get('ActionType', '').rpartition('.')[2] or 'no type'))
                 continue
             say(what)
-            more = {}                                           # without a target to take settings from, a script knows no ACTION either
+            more = {}                                           # without a target to take settings from, or with one that is gone, a script knows no ACTION either
             provider = content.find('EnvironmentBuildable/BuildableReference')
             if provider is not None:
                 asked = self.reference(provider)
-                more = settings(asked['project'], asked['identity'], asked['name']) | {'ACTION': action}
-            why = self.run_script(content, {**env, **more, 'SCHEME_NAME': self.name, 'PATH': env['PATH']}, Path(folder, '%s-%d.sh' % (phase.lower(), number)))
-            if why:
-                say('error: %s %s, and that is a failure of the whole, as with Xcode. A build by the target alone runs no script of a scheme' % (what, why))
+                more = settings(asked['project'], asked['identity'], asked['name'])
+                more = more and {**more, 'ACTION': action}
+            why = self.run_script(content, {**env, **more, 'SCHEME_NAME': self.name, 'WORKSPACE_PATH': whole, 'PATH': env['PATH']}, Path(folder, '%s-%d.sh' % (phase.lower(), number)))
+            if why:                                             # in the engine's form, which can hold more than one line
+                say(json.dumps({'kind': 'error', 'message': '%s %s' % (what, why)}))
                 well = False
         return well
 
@@ -273,9 +309,15 @@ class Scheme:
             text = scripts.for_linux(text)
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
+        log = file.with_suffix('.log')
         try:
-            done = subprocess.run([*shell, str(file)], env=env, cwd=file.parent, stdin=subprocess.DEVNULL, stdout=sys.stderr)
+            with open(log, 'wb') as out:                        # a file and no pipe: what a script leaves running would hold that open, and the build would not end
+                done = subprocess.run([*shell, str(file)], env=env, cwd=file.parent, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
         except OSError as error:
             return 'could not start: %s' % error
-        return 'ended with status %d' % done.returncode if done.returncode else None
+        said = log.read_text(errors='replace')
+        say(said.rstrip('\n')) if said.strip() else None
+        if done.returncode:
+            return 'ended with status %d, so the whole has failed, as with Xcode%s' % (done.returncode, ''.join('\n  ' + line[:600] for line in [one for one in said.splitlines() if one.strip()][-8:]))
+        return None
 

@@ -169,10 +169,48 @@ class FinishedAndLive(Dev):
     def test_a_newer_save_makes_the_finished_one_an_old_one(self):
         loop = self.loop()
         loop.live.used = False
-        self.build = lambda: setattr(loop.live, 'number', 4)
+        self.build = lambda: (setattr(loop.live, 'number', 4), self.a.write_text('two'))
         self.save(self.a, 'one')
         self.assertIn('a newer save is built next', self.turn(loop))
         self.assertEqual((loop.finished, self.started), (None, []))
+
+    def test_what_a_script_of_the_scheme_writes_in_each_build_is_in_that_build(self):
+        """The script runs before anything is compiled. Its file starts no build after the build, and the finished app is not older for it."""
+        stamp, builds = self.file('App/Stamp.swift', 'let n = 0'), []
+        loop = self.loop()
+        loop.live.used = False
+        ended = self.file(loop.project.work / 'xcode-live/actions/ended')
+
+        def build(later=None):
+            builds.append(1)
+            time.sleep(0.02)
+            stamp.write_text('let n = %d' % len(builds))        # something new each time
+            loop.live.number += 1                               # it went into the live app too
+            time.sleep(0.02)
+            ended.touch()
+            if later:
+                time.sleep(0.02)
+                later.write_text('later %d' % len(builds))
+        self.build = build
+        self.looks = [SCREEN] * 40
+        self.save(self.a, 'one')
+        said = self.turn(loop)
+        self.assertNotIn('a newer save', said)
+        self.assertEqual(self.started[-1:], [Path('/live/App.app')], 'the finished one took its place')
+        self.assertEqual(loop.live.since, ended.stat().st_mtime, 'the live edits know what the script wrote')
+        for _ in range(3):
+            self.turn(loop)
+        self.assertEqual(len(builds), 2, 'the first time a person may have saved it, so one more build')
+        self.save(self.a, 'two')
+        for _ in range(3):
+            self.turn(loop)
+        self.assertEqual(len(builds), 3)
+        self.build = lambda: build(stamp if len(builds) == 3 else None)
+        self.save(self.a, 'three')
+        self.assertIn('a newer save is built next', self.turn(loop))
+        for _ in range(3):
+            self.turn(loop)
+        self.assertGreater(len(builds), 4, 'saved after the script: the build may not have it')
 
     def test_what_the_live_app_does_not_have_is_started(self):
         loop = self.loop()

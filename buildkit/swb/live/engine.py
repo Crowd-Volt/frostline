@@ -164,6 +164,10 @@ class Engine(Folders):
         except ValueError:
             return dict(verdict='relaunch', reason='the comparison failed: ' + done.stderr[-200:])
 
+    def holds(self, files):
+        """Those of FILES that were written again and have the text that they had"""
+        return [file for file in files for module in [self._of(file)] if module and module.holds(file)]
+
     def edit(self, files):
         """FILES as they are now, against the app that runs. All of them go live, or none."""
         try:

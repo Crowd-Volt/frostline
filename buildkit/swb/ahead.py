@@ -4,10 +4,28 @@ import re
 
 import packages
 import project as reader
+import schemes
 from advice import FIRST_PHONE
 from listen import Fail, read_json, say
 
 DEBUG = re.compile('debug|dev', re.I)
+
+
+def chosen(project, path):
+    """(the name of what is built of PATH for flb's PROJECT, whether that is a scheme and not a target)"""
+    if project.scheme:
+        return project.scheme, True
+    target, lined = project.options.target, vars(project.options).get('words') is not None
+    try:
+        if target:
+            if not lined:                                       # `-target` in a line of xcodebuild never means a scheme
+                schemes.without(path, target, project.config)
+            return target, False
+        app = project.application(path)
+        project.look(path, app, False)                          # the configuration can become another one here, and it says which of several schemes
+        return schemes.for_app(path, app, project.config)
+    except ValueError as error:
+        raise Fail(str(error)) from error
 
 
 def look(project, path, target, ask):

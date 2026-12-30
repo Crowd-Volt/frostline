@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="14460.31" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="nav-ig-ati">
+    <device id="retina4_7" orientation="portrait">
+        <adaptation id="fullscreen"/>
+    </device>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="14460.20"/>
+        <capability name="Safe area layout guides" minToolsVersion="9.0"/>
+        <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+    </dependencies>
+    <scenes>
+        <!--Navigation Controller-->
+        <scene sceneID="sce-ne-001">
+            <objects>
+                <navigationController id="nav-ig-ati" sceneMemberID="viewController">
+                    <navigationBar key="navigationBar" contentMode="scaleToFill" id="nav-ba-r01">
+                        <rect key="frame" x="0.0" y="20" width="375" height="44"/>
+                        <autoresizingMask key="autoresizingMask"/>
+                    </navigationBar>
+                    <connections>
+                        <segue destination="lis-tv-iew" kind="relationship" relationship="rootViewController" id="rel-at-ion"/>
+                    </connections>
+                </navigationController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-st-r01" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+        <!--Pages-->
+        <scene sceneID="sce-ne-002">
+            <objects>
+                <viewController id="lis-tv-iew" customClass="ListController" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="lis-tr-oot">
+                        <rect key="frame" x="0.0" y="0.0" width="375" height="667"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <imageView userInteractionEnabled="NO" contentMode="TopLeft" horizontalHuggingPriority="251" verticalHuggingPriority="251" tag="200" translatesAutoresizingMaskIntoConstraints="NO" id="ima-ge-one">
+                                <rect key="frame" x="16" y="80" width="343" height="90"/>
+                                <color key="backgroundColor" red="0.93" green="0.93" blue="0.95" alpha="1" colorSpace="calibratedRGB"/>
+                                <constraints>
+                                    <constraint firstAttribute="height" constant="90" id="con-st-r01"/>
+                                    <constraint firstAttribute="height" priority="250" constant="200" identifier="page-weak" id="con-st-r00"/>
+                                </constraints>
+                            </imageView>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" usesAttributedText="YES" lineBreakMode="tailTruncation" numberOfLines="0" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="lab-el-one">
+                                <rect key="frame" x="16" y="186" width="343" height="60"/>
+                                <attributedString key="userComments">
+                                    <fragment content="the head of the page">
+                                        <attributes>
+                                            <font key="NSFont" metaFont="smallSystem"/>
+                                        </attributes>
+                                    </fragment>
+                                </attributedString>
+                                <attributedString key="attributedText">
+                                    <fragment content="Large ">
+                                        <attributes>
+                                            <font key="NSFont" size="26" name="HelveticaNeue"/>
+                                        </attributes>
+                                    </fragment>
+                                    <fragment content="system bold ">
+                                        <attributes>
+                                            <color key="NSColor" red="0.8" green="0.1" blue="0.1" alpha="1" colorSpace="calibratedRGB"/>
+                                            <font key="NSFont" metaFont="systemBold" size="22"/>
+                                        </attributes>
+                                    </fragment>
+                                    <fragment content="system 17 ">
+                                        <attributes>
+                                            <font key="NSFont" metaFont="system" size="17"/>
+                                            <integer key="NSUnderline" value="1"/>
+                                        </attributes>
+                                    </fragment>
+                                    <fragment content="cell title 12 ">
+                                        <attributes>
+                                            <font key="NSFont" metaFont="cellTitle"/>
+                                        </attributes>
+                                    </fragment>
+                                    <fragment content="label 10">
+                                        <attributes>
+                                            <font key="NSFont" metaFont="label"/>
+                                        </attributes>
+                                    </fragment>
+                                </attributedString>
+                                <nil key="highlightedColor"/>
+                            </label>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="roundedRect" lineBreakMode="wordWrap" translatesAutoresizingMaskIntoConstraints="NO" id="but-to-n01">
+                                <rect key="frame" x="16" y="262" width="343" height="56"/>
+                                <state key="normal" title="Turn to the second page, by the old segue named push"/>
+                                <connections>
+                                    <segue destination="sec-on-d01" kind="push" identifier="turn" id="seg-ue-001"/>
+                                </connections>
+                            </button>
+                            <tableView clipsSubviews="YES" contentMode="scaleToFill" alwaysBounceVertical="YES" dataMode="prototypes" style="plain" separatorStyle="none" keyboardDismissMode="onDrag" allowsMultipleSelection="YES" rowHeight="44" sectionHeaderHeight="28" sectionFooterHeight="28" translatesAutoresizingMaskIntoConstraints="NO" id="tab-le-001">
+                                <rect key="frame" x="0.0" y="334" width="375" height="333"/>
+                                <color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                                <prototypes>
+                                    <tableViewCell clipsSubviews="YES" contentMode="scaleToFill" selectionStyle="gray" editingAccessoryType="checkmark" indentationWidth="10" reuseIdentifier="row" textLabel="tex-tl-abe" style="IBUITableViewCellStyleDefault" id="cel-l0-001">
+                                        <rect key="frame" x="0.0" y="28" width="375" height="44"/>
+                                        <autoresizingMask key="autoresizingMask"/>
+                                        <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="cel-l0-001" id="cel-lc-ont">
+                                            <rect key="frame" x="0.0" y="0.0" width="375" height="44"/>
+                                            <autoresizingMask key="autoresizingMask"/>
+                                            <subviews>
+                                                <label opaque="NO" multipleTouchEnabled="YES" contentMode="left" insetsLayoutMarginsFromSafeArea="NO" text="Title" textAlignment="natural" lineBreakMode="tailTruncation" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" id="tex-tl-abe">
+                                                    <rect key="frame" x="16" y="0.0" width="343" height="44"/>
+                                                    <autoresizingMask key="autoresizingMask"/>
+                                                    <attributedString key="userComments">
+                                                        <fragment content="a row's title"/>
+                                                    </attributedString>
+                                                    <fontDescription key="fontDescription" type="system" pointSize="17"/>
+                                                    <nil key="textColor"/>
+                                                    <nil key="highlightedColor"/>
+                                                </label>
+                                            </subviews>
+                                        </tableViewCellContentView>
+                                    </tableViewCell>
+                                </prototypes>
+                                <connections>
+                                    <outlet property="dataSource" destination="lis-tv-iew" id="out-le-001"/>
+                                </connections>
+                            </tableView>
+                        </subviews>
+                        <color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                        <constraints>
+                            <constraint firstItem="ima-ge-one" firstAttribute="top" secondItem="saf-ea-re1" secondAttribute="top" constant="16" id="con-st-r02"/>
+                            <constraint firstItem="ima-ge-one" firstAttribute="leading" secondItem="saf-ea-re1" secondAttribute="leading" constant="16" id="con-st-r03"/>
+                            <constraint firstItem="saf-ea-re1" firstAttribute="trailing" secondItem="ima-ge-one" secondAttribute="trailing" constant="16" id="con-st-r04"/>
+                            <constraint firstItem="lab-el-one" firstAttribute="top" secondItem="ima-ge-one" secondAttribute="bottom" constant="16" id="con-st-r05"/>
+                            <constraint firstItem="lab-el-one" firstAttribute="leading" secondItem="ima-ge-one" secondAttribute="leading" id="con-st-r06"/>
+                            <constraint firstItem="lab-el-one" firstAttribute="trailing" secondItem="ima-ge-one" secondAttribute="trailing" id="con-st-r07"/>
+                            <constraint firstItem="but-to-n01" firstAttribute="top" secondItem="lab-el-one" secondAttribute="bottom" constant="16" id="con-st-r08"/>
+                            <constraint firstItem="but-to-n01" firstAttribute="leading" secondItem="ima-ge-one" secondAttribute="leading" id="con-st-r09"/>
+                            <constraint firstItem="but-to-n01" firstAttribute="trailing" secondItem="ima-ge-one" secondAttribute="trailing" id="con-st-r10"/>
+                            <constraint firstItem="tab-le-001" firstAttribute="top" secondItem="but-to-n01" secondAttribute="bottom" constant="16" id="con-st-r11"/>
+                            <constraint firstItem="tab-le-001" firstAttribute="leading" secondItem="saf-ea-re1" secondAttribute="leading" id="con-st-r12"/>
+                            <constraint firstItem="saf-ea-re1" firstAttribute="trailing" secondItem="tab-le-001" secondAttribute="trailing" id="con-st-r13"/>
+                            <constraint firstAttribute="bottom" secondItem="tab-le-001" secondAttribute="bottom" id="con-st-r14"/>
+                        </constraints>
+                        <viewLayoutGuide key="safeArea" id="saf-ea-re1"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Old pages" id="nav-it-001"/>
+                    <connections>
+                        <outlet property="corner" destination="ima-ge-one" id="out-le-002"/>
+                        <outlet property="notes" destination="not-es-one" id="out-le-006"/>
+                        <outlet property="head" destination="lab-el-one" id="out-le-003"/>
+                        <outlet property="table" destination="tab-le-001" id="out-le-004"/>
+                        <outlet property="turn" destination="but-to-n01" id="out-le-005"/>
+                    </connections>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-st-r02" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                <customObject id="not-es-one" userLabel="Notes" customClass="Notes">
+                    <userDefinedRuntimeAttributes>
+                        <userDefinedRuntimeAttribute type="string" keyPath="line" value="set by the storyboard"/>
+                    </userDefinedRuntimeAttributes>
+                </customObject>
+            </objects>
+        </scene>
+        <!--Second page-->
+        <scene sceneID="sce-ne-003">
+            <objects>
+                <viewController hidesBottomBarWhenPushed="YES" id="sec-on-d01" customClass="SecondController" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="sec-on-dro">
+                        <rect key="frame" x="0.0" y="0.0" width="375" height="667"/>
+                        <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                        <subviews>
+                            <textView clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="scaleToFill" editable="NO" selectable="NO" usesAttributedText="YES" translatesAutoresizingMaskIntoConstraints="NO" id="tex-tv-iew">
+                                <rect key="frame" x="16" y="80" width="343" height="160"/>
+                                <attributedString key="attributedText">
+                                    <fragment content="A text of the old kind, in the middle.">
+                                        <attributes>
+                                            <font key="NSFont" metaFont="systemLight" size="20"/>
+                                            <paragraphStyle key="NSParagraphStyle" alignment="center" lineBreakMode="wordWrapping" baseWritingDirection="natural" lineSpacing="4" tighteningFactorForTruncation="0.0"/>
+                                        </attributes>
+                                    </fragment>
+                                </attributedString>
+                                <textInputTraits key="textInputTraits" autocapitalizationType="sentences"/>
+                            </textView>
+                            <segmentedControl opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="top" segmentControlStyle="bar" selectedSegmentIndex="1" translatesAutoresizingMaskIntoConstraints="NO" id="seg-me-nts">
+                                <rect key="frame" x="16" y="256" width="343" height="29"/>
+                                <segments>
+                                    <segment title="First"/>
+                                    <segment title="Second"/>
+                                    <segment title="Third"/>
+                                </segments>
+                            </segmentedControl>
+                            <searchBar contentMode="redraw" searchBarStyle="minimal" showsCancelButton="YES" placeholder="Look for a page" translatesAutoresizingMaskIntoConstraints="NO" id="sea-rc-h01">
+                                <rect key="frame" x="0.0" y="300" width="375" height="56"/>
+                                <textInputTraits key="textInputTraits"/>
+                            </searchBar>
+                            <label opaque="NO" userInteractionEnabled="NO" contentMode="left" horizontalHuggingPriority="251" verticalHuggingPriority="251" textAlignment="center" lineBreakMode="wordWrap" numberOfLines="0" baselineAdjustment="alignBaselines" adjustsFontSizeToFit="NO" translatesAutoresizingMaskIntoConstraints="NO" id="lab-el-two">
+                                <rect key="frame" x="16" y="372" width="343" height="42"/>
+                                <string key="text" base64-UTF8="YES">QSB0ZXh0IHdpdGggYSBsaW5lIHNlcGFyYXRvcuKAqHRoYXQgc3RhbmRzIGluIGJhc2UgNjQu</string>
+                                <fontDescription key="fontDescription" type="system" weight="semibold" pointSize="17"/>
+                                <nil key="textColor"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                        </subviews>
+                        <color key="backgroundColor" white="1" alpha="1" colorSpace="custom" customColorSpace="genericGamma22GrayColorSpace"/>
+                        <constraints>
+                            <constraint firstItem="tex-tv-iew" firstAttribute="top" secondItem="saf-ea-re2" secondAttribute="top" constant="16" id="con-st-s01"/>
+                            <constraint firstItem="tex-tv-iew" firstAttribute="leading" secondItem="saf-ea-re2" secondAttribute="leading" constant="16" id="con-st-s02"/>
+                            <constraint firstItem="saf-ea-re2" firstAttribute="trailing" secondItem="tex-tv-iew" secondAttribute="trailing" constant="16" id="con-st-s03"/>
+                            <constraint firstItem="seg-me-nts" firstAttribute="top" secondItem="tex-tv-iew" secondAttribute="bottom" constant="16" id="con-st-s04"/>
+                            <constraint firstItem="seg-me-nts" firstAttribute="leading" secondItem="tex-tv-iew" secondAttribute="leading" id="con-st-s05"/>
+                            <constraint firstItem="seg-me-nts" firstAttribute="trailing" secondItem="tex-tv-iew" secondAttribute="trailing" id="con-st-s06"/>
+                            <constraint firstItem="sea-rc-h01" firstAttribute="top" secondItem="seg-me-nts" secondAttribute="bottom" constant="16" id="con-st-s07"/>
+                            <constraint firstItem="sea-rc-h01" firstAttribute="leading" secondItem="saf-ea-re2" secondAttribute="leading" id="con-st-s08"/>
+                            <constraint firstItem="saf-ea-re2" firstAttribute="trailing" secondItem="sea-rc-h01" secondAttribute="trailing" id="con-st-s09"/>
+                            <constraint firstItem="tex-tv-iew" firstAttribute="height" constant="120" id="con-st-s10"/>
+                            <constraint firstItem="lab-el-two" firstAttribute="top" secondItem="sea-rc-h01" secondAttribute="bottom" constant="16" id="con-st-s11"/>
+                            <constraint firstItem="lab-el-two" firstAttribute="leading" secondItem="tex-tv-iew" secondAttribute="leading" id="con-st-s12"/>
+                            <constraint firstItem="lab-el-two" firstAttribute="trailing" secondItem="tex-tv-iew" secondAttribute="trailing" id="con-st-s13"/>
+                        </constraints>
+                        <viewLayoutGuide key="safeArea" id="saf-ea-re2"/>
+                    </view>
+                    <navigationItem key="navigationItem" title="Second page" id="nav-it-002"/>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fir-st-r03" userLabel="First Responder" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+    <inferredMetricsTieBreakers>
+        <segue reference="seg-ue-001"/>
+    </inferredMetricsTieBreakers>
+</document>

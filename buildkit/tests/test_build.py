@@ -164,12 +164,36 @@ else:
         code, asked = self.scheme('parallelizeBuildables="NO" buildImplicitDependencies="NO"', purpose='Testing')
         self.assertEqual((code, asked), (0, [[['App-ID', 'Tests-ID'], False, False, 'Debug']]))
 
+    def test_when_the_scripts_before_a_build_have_ended(self):
+        """`flb dev` tells by it what they wrote from what somebody saved"""
+        ended, seen = self.dir / 'work/actions/ended', self.dir / 'said.txt'
+        self.scheme(before=3)
+        self.assertFalse(ended.exists())
+        self.scheme()
+        self.assertTrue(ended.exists())
+        os.utime(ended, (1, 1))
+        self.scheme(only='packages')
+        self.assertEqual(ended.stat().st_mtime, 1, 'no script ran')
+
     def test_a_script_that_fails(self):
         code, asked = self.scheme(before=3)
         self.assertEqual((code, asked), (1, []), 'nothing is built')
         self.assertNotIn('after', (self.dir / 'said.txt').read_text())
         code, asked = self.scheme(after=3)
         self.assertEqual((code, len(asked)), (1, 2))
+
+    def test_the_scripts_of_a_scheme_around_targets(self):
+        """flb test builds targets by their names, and the scripts of the scheme run all the same"""
+        self.scheme()
+        for one in ('asked', 'said.txt'):
+            self.file(one)
+        one = self.build.Build(str(self.dir / 'App.xcodeproj'), 'App', str(self.dir / 'work'), 'Debug', scripts='Everything', also=['Tests'])
+        with unittest.mock.patch.object(project, 'alone', return_value=({}, 'A1')):
+            self.assertEqual(one.run(), 0)
+        asked = json.loads((self.dir / 'asked').read_text())
+        self.assertEqual(asked[1:3], [True, True], 'not in the order of the scheme')
+        self.assertEqual([each['name'] for each in json.loads((self.dir / 'work/wanted.json').read_text())['targets']], ['App', 'Tests'])
+        self.assertRegex((self.dir / 'said.txt').read_text(), r'^build, before .*\nafter\n$')
 
     def test_the_last_line_of_the_engine_ends(self):
         self.stand_in(self.engine, 'sys.stdout.write("error: build failed"); sys.exit(1)')

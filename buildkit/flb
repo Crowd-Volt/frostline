@@ -187,13 +187,7 @@ class Project:
 
     def chosen(self, path):
         """(the name of what is built of PATH, whether that is a scheme and not a target)"""
-        if self.scheme or self.options.target:
-            return self.scheme or self.options.target, bool(self.scheme)
-        app = self.application(path)
-        try:
-            return ours('schemes').for_app(path, app)
-        except ValueError as error:
-            raise Fail(str(error))
+        return ours('ahead').chosen(self, path)
 
     def application(self, path):
         """The one application for iOS in the project or workspace PATH, by name."""

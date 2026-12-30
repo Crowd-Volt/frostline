@@ -29,6 +29,19 @@ print("%s: warning: something small" % source)
 STORYBOARD = '<document toolsVersion="24506" type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" targetRuntime="iOS.CocoaTouch"><scenes/>%s</document>'
 
 
+# Runs a front as if swift-build had interrupted it while its work folder is deleted: another step has failed at the same moment.
+INTERRUPTED = '''
+import runpy, sys, tempfile
+class Folder(tempfile.TemporaryDirectory):
+    def __exit__(self, *error):
+        super().__exit__(*error)
+        raise KeyboardInterrupt
+tempfile.TemporaryDirectory = Folder
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
+
+
 class Interfaces(support.Case):
     def setUp(self):
         super().setUp()
@@ -54,6 +67,9 @@ class Interfaces(support.Case):
         source = self.file('Cell.xib', STORYBOARD % '<!-- REFUSE -->')
         self.assertIn('ibtool: error: %s: <vibrancyEffect>' % source, self.call('--compile', self.out / 'Cell.nib', source, code=1))
         self.assertEqual(list(self.out.iterdir()), [])
+        done = self.run_tool(sys.executable, '-c', INTERRUPTED, self.front, '--compile', self.out / 'Cell.nib', source, code=None)
+        self.assertIn('KeyboardInterrupt', done.stderr)
+        self.assertNotIn('SystemExit', done.stderr, 'the engine takes that word for the name of a file')
 
     def test_constraints_for_something_that_is_not_in_the_file(self):
         rule = '<constraint firstItem="%s" firstAttribute="top" secondItem="page" secondAttribute="top" id="%s"/>'
@@ -109,6 +125,26 @@ shutil.copy(os.path.join(sys.argv[-2], "M.xcdatamodel/contents"), os.path.join(s
         self.run_tool(self.front, '--module', 'App', self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/')
         self.assertIn('representedClassName="App.Note"', (self.dir / 'out/M.momd/M.mom').read_text())
         self.assertEqual((self.dir / 'M.xcdatamodeld/M.xcdatamodel/contents').read_text(), text)
+        # What is said of the copy with that name is said of the file that the person has.
+        for word, code in (('warning', 0), ('error', 1)):
+            self.stand_in(self.compiler, 'import os; print(sys.argv[-2] + "/M.xcdatamodel:Note: %s: no attributes"); os.makedirs(sys.argv[-1]); sys.exit(%d)' % (word, code))
+            done = self.run_tool(self.front, '--module', 'App', self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/', code=code)
+            self.assertEqual(done.stderr, '%s/M.xcdatamodeld/M.xcdatamodel:Note: %s: no attributes\n' % (self.dir, word))
+
+    def test_why_a_model_does_not_compile(self):
+        """Each reason in the form FILE: error: REASON, the only one that the engine takes for an error with its own words"""
+        self.file('M.xcdatamodeld/M.xcdatamodel/contents', '<model/>')
+        model = str(self.dir / 'M.xcdatamodeld/M.xcdatamodel')
+        for said, wanted in (("error: momc: %s: the model has odd things, which SweetPad's momc doesn't compile yet" % model, '%s: error: the model has odd things, which these tools do not compile yet' % model),
+                             ("error: momc: can't read %s/contents: parse error: expected name" % model, '%s/contents: error: parse error: expected name' % model),
+                             ('error: momc: no room', '%s.xcdatamodeld: error: no room' % (self.dir / 'M')),
+                             ('%s:A.b: error: A.b must have a defined type [2]' % model, None), ('something else', 'something else\n%s.xcdatamodeld: error: momc could not compile it and did not say why' % (self.dir / 'M'))):
+            self.stand_in(self.compiler, 'print(%r); sys.exit(1)' % said)
+            done = self.run_tool(self.front, self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/', code=1)
+            self.assertEqual(done.stderr.strip(), wanted or said)
+        done = self.run_tool(sys.executable, '-c', INTERRUPTED, self.front, self.dir / 'M.xcdatamodeld', str(self.dir / 'out') + '/', code=None)
+        self.assertIn('KeyboardInterrupt', done.stderr)
+        self.assertNotIn('SystemExit', done.stderr)
 
     def test_a_plan_names_the_output_and_writes_nothing(self):
         (self.dir / 'out').mkdir()
@@ -118,9 +154,13 @@ shutil.copy(os.path.join(sys.argv[-2], "M.xcdatamodel/contents"), os.path.join(s
 
 MODEL = '''<?xml version="1.0"?><model type="com.apple.IDECoreDataModeler.DataModel"%s><entity name="Person" representedClassName="Person" codeGenerationType="class">
 <attribute name="age" attributeType="Integer 16" usesScalarValueType="YES"/><attribute name="score" attributeType="Double" optional="YES"/><attribute name="born" attributeType="Date"/>
-<attribute name="look" attributeType="Transformable" customClassName="Look"/><relationship name="pets" toMany="YES" ordered="%s" destinationEntity="Pet"/><fetchedProperty name="old"/></entity>
+<attribute name="look" attributeType="Transformable" customClassName="Look"/><relationship name="pets" toMany="YES" ordered="%s" destinationEntity="Pet"/><fetchedProperty name="old"/>
+<attribute name="shown" attributeType="String" derived="YES" derivationExpression="uppercase:(name)"/><attribute name="months" attributeType="Integer 32" usesScalarValueType="YES" derived="YES"/>
+<attribute name="home" attributeType="Composite" composite="Place"/><attribute name="weight" attributeType="Double" usesScalarValueType="NO"/>
+<attribute name="seen" attributeType="Date" usesScalarValueType="YES"/><attribute name="place" attributeType="ObjectID"/><relationship name="thing" destinationEntity="Thing"/></entity><composite name="Place"/>
 <entity name="Pet" representedClassName=".Animal" codeGenerationType="category"><relationship name="owner" destinationEntity="Person"/></entity>
-<entity name="Child" representedClassName="Child" parentEntity="Person" codeGenerationType="class"/><entity name="Plain" representedClassName="Plain"/></model>'''
+<entity name="Child" representedClassName="Child" parentEntity="Person" codeGenerationType="class"><attribute name="slept" attributeType="Date" usesScalarValueType="YES"/></entity><entity name="Plain" representedClassName="Plain"/>
+<entity name="Thing"/><entity name="Note" representedClassName=".Note" codeGenerationType="class"/></model>'''
 
 
 class Classes(support.Case):
@@ -136,21 +176,26 @@ class Classes(support.Case):
 
     def test_swift(self):
         self.generate()
-        self.assertEqual(sorted(self.files), ['Animal+CoreDataProperties.swift', 'Child+CoreDataClass.swift', 'Child+CoreDataProperties.swift', 'M+CoreDataModel.swift', 'Person+CoreDataClass.swift',
+        self.assertEqual(sorted(self.files), ['Animal+CoreDataProperties.swift', 'Child+CoreDataClass.swift', 'Child+CoreDataProperties.swift', 'M+CoreDataModel.swift', 'Note+CoreDataClass.swift',
+                                              'Note+CoreDataProperties.swift', 'Person+CoreDataClass.swift',
                                               'Person+CoreDataProperties.swift'])
         person = self.files['Person+CoreDataProperties.swift']
-        for line in ('var age: Int16\n', 'var score: NSNumber?\n', 'var born: Date?\n', 'var look: Look?\n', 'var pets: NSSet?\n', 'var old: [NSFetchRequestResult]\n',
-                     '@objc(addPetsObject:) @NSManaged public func addToPets(_ value: Animal)', 'NSFetchRequest<Person>(entityName: "Person")', 'extension Person: Identifiable {}'):
+        for line in ('var age: Int16\n', 'var score: Double\n', 'var weight: NSNumber?\n', 'var seen: TimeInterval\n', 'var place: NSObject?\n', 'var thing: NSManagedObject?\n', 'var born: Date?\n', 'var look: Look?\n', 'var pets: NSSet?\n', 'var home: [String: Any]?\n', '    @NSManaged nonisolated public var shown: String?\n',
+                     '@objc(addPetsObject:) @NSManaged nonisolated public func addToPets(_ value: Animal)', 'NSFetchRequest<Person>(entityName: "Person")', 'extension Person: Identifiable {}'):
             self.assertIn(line, person)
-        self.assertIn('public class Child: Person {}', self.files['Child+CoreDataClass.swift'])
+        self.assertNotIn('old', person, 'Xcode writes nothing for a fetched property: an app that declares it would have it twice')
+        self.assertIn('@objc(Child)\npublic class Child: Person {}', self.files['Child+CoreDataClass.swift'])
+        self.assertIn('\n\npublic class Note: NSManagedObject {}', self.files['Note+CoreDataClass.swift'], 'Xcode gives it no plain name')
         self.assertNotIn('Identifiable', self.files['Child+CoreDataProperties.swift'], 'its parent is it already')
-        self.assertIn('var owner: Person?', self.files['Animal+CoreDataProperties.swift'])
+        self.assertIn('    @NSManaged nonisolated public var owner: Person?\n', self.files['Animal+CoreDataProperties.swift'])
+        for name, line in (('Child', '\npublic import Foundation\n'), ('Animal', '\nimport Foundation\n')):
+            self.assertIn(line, self.files[name + '+CoreDataProperties.swift'], 'a TimeInterval is a type of Foundation; a class of the app is none')
         self.assertIn('NSFetchRequest<Animal>(entityName: "Pet")', self.files['Animal+CoreDataProperties.swift'])
 
     def test_a_relationship_with_an_order(self):
         self.generate(ordered='YES')
         self.assertIn('var pets: NSOrderedSet?', self.files['Person+CoreDataProperties.swift'])
-        self.assertIn('@objc(insertObject:inPetsAtIndex:) @NSManaged public func insertIntoPets(_ value: Animal, at idx: Int)', self.files['Person+CoreDataProperties.swift'])
+        self.assertIn('@objc(insertObject:inPetsAtIndex:) @NSManaged nonisolated public func insertIntoPets(_ value: Animal, at idx: Int)', self.files['Person+CoreDataProperties.swift'])
 
     def test_objective_c(self):
         self.generate(' sourceLanguage="Objective-C"')
@@ -160,6 +205,21 @@ class Classes(support.Case):
         self.assertIn('#import "Person+CoreDataClass.h"', self.files['Child+CoreDataClass.h'])
         self.assertIn('@dynamic pets;', self.files['Person+CoreDataProperties.m'])
         self.assertNotIn('M+CoreDataModel.swift', self.files)
+        person = self.files['Person+CoreDataProperties.h']
+        for line in ('@property (nonatomic) double score;', '@property (nonatomic) NSTimeInterval seen;', '@property (nullable, nonatomic, copy) NSNumber *weight;',
+                     '@property (nullable, nonatomic, retain) NSObject *place;', '@property (nullable, nonatomic, retain) NSManagedObject *thing;', '@property (nullable, readonly, nonatomic, copy) NSString *shown;', '@property (readonly, nonatomic) int32_t months;',
+                     '@property (nullable, nonatomic, copy) NSDictionary<NSString *, id> *home;', '@property (nullable, nonatomic, copy) NSDate *born;', '@class Animal;\n@class Look;\n\nNS_ASSUME',
+                     '+ (NSFetchRequest<Person *> *)fetchRequest NS_SWIFT_NAME(fetchRequest());'):
+            self.assertIn(line, person)
+        self.assertNotIn('old', person)
+        properties, accessors = person.split('@interface Person (CoreDataGeneratedAccessors)')
+        self.assertNotIn('addPets', properties, 'the compiler would miss its implementation')
+        self.assertIn('- (void)addPetsObject:(Animal *)value;', accessors)
+
+    def test_objective_c_has_one_header_for_the_whole_model(self):
+        self.generate(' sourceLanguage="Objective-C"')
+        self.assertIn('#import "Person+CoreDataClass.h"\n#import "Animal+CoreDataProperties.h"\n#import "Child+CoreDataClass.h"\n', self.files['M+CoreDataModel.h'])
+        self.assertIn('#import "M+CoreDataModel.h"', self.files['M+CoreDataModel.m'])
 
     def test_a_class_whose_name_is_none(self):
         for name in ('sub/Made', '2nd', 'App.'):
@@ -167,9 +227,15 @@ class Classes(support.Case):
                 self.file('N.xcdatamodel/contents', '<model><entity name="Note" representedClassName="%s" codeGenerationType="class"/></model>' % name)
                 kit = self.dir / 'kit' if (self.dir / 'kit').exists() else self.kit()
                 done = self.run_tool(sys.executable, kit / 'swb/bin/momc', '--action', 'generate', self.dir / 'N.xcdatamodel', self.dir / 'made', code=None)
+                self.assertNotIn('Traceback', done.stderr)
                 self.assertNotEqual(done.returncode, 0)
                 self.assertIn('the class of the entity Note', done.stderr)
                 self.assertFalse((self.dir / 'made').exists())
+
+    def test_a_model_that_is_no_xml(self):
+        self.file('N.xcdatamodel/contents', '<model')
+        done = self.run_tool(sys.executable, self.kit() / 'swb/bin/momc', '--dry-run', '--action', 'generate', self.dir / 'N.xcdatamodel', self.dir / 'made', code=1)
+        self.assertRegex(done.stderr, r'^error: the data model \S+N\.xcdatamodel cannot be read: [^\n]*\n$')
 
     def test_the_names_before_anything_is_written(self):
         named = self.generate('', 'NO', '--dry-run')

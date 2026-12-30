@@ -130,6 +130,16 @@ class Live:
                 time.sleep(0.03)
                 now = self._stamps()
             changed = [f for f in now if now[f] != self.stamps.get(f)]
+            again = self.engine.holds(changed) if changed and self.good else []
+            if again:  # the script of a scheme writes its file in every build, mostly the same one: that is no save, and nothing is said
+                with self.lock:
+                    if self.app is not token:
+                        return
+                    self.stamps.update((f, now[f]) for f in again)
+                    for file in again:
+                        self.saves.setdefault(file, 0)
+                    self.settled.notify_all()
+                changed = [f for f in changed if f not in again]
             if not changed and self.good is not None:
                 continue
             with self.lock:

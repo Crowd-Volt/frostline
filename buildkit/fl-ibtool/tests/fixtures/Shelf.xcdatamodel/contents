@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- Written for fl-ibtool's smoke test: what a model says with predicates and expressions, and composite attributes. -->
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="23727" systemVersion="25A0" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="">
+    <entity name="Book" representedClassName="Book" syncable="YES" coreSpotlightDisplayNameExpression="title">
+        <attribute name="title" optional="YES" attributeType="String"/>
+        <attribute name="pages" optional="YES" attributeType="Integer 32" defaultValueString="0" usesScalarValueType="YES"/>
+        <attribute name="bought" optional="YES" attributeType="Date" minDateTimeInterval="0" maxDateTimeInterval="978307200" usesScalarValueType="NO"/>
+        <attribute name="sortTitle" optional="YES" attributeType="String" derived="YES" derivationExpression="canonical:(title)"/>
+        <attribute name="place" optional="YES" attributeType="Composite" composite="Place"/>
+        <relationship name="shelf" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Shelf" inverseName="books" inverseEntity="Shelf"/>
+        <fetchIndex name="long" partialIndexPredicate="pages &gt; 300">
+            <fetchIndexElement property="title" type="Binary" order="ascending"/>
+        </fetchIndex>
+    </entity>
+    <entity name="Shelf" representedClassName="Shelf" syncable="YES">
+        <attribute name="count" optional="YES" attributeType="Integer 32" usesScalarValueType="YES" derived="YES" derivationExpression="books.@count"/>
+        <relationship name="books" optional="YES" toMany="YES" deletionRule="Nullify" destinationEntity="Book" inverseName="shelf" inverseEntity="Book"/>
+        <fetchedProperty name="longBooks" optional="YES">
+            <fetchRequest name="fetchedPropertyFetchRequest" entity="Book" predicateString="shelf == $FETCH_SOURCE AND pages &gt; 300"/>
+        </fetchedProperty>
+    </entity>
+    <composite name="Place">
+        <attribute name="room" optional="YES" attributeType="String"/>
+        <attribute name="row" optional="YES" attributeType="Integer 16" defaultValueString="0" usesScalarValueType="YES"/>
+    </composite>
+    <fetchRequest name="byTitle" entity="Book" predicateString="title CONTAINS[cd] $TITLE AND NOT (pages BETWEEN {1, 10} OR shelf == nil)" fetchLimit="20" returnDistinctResults="YES"/>
+    <fetchRequest name="full" entity="Shelf" resultType="1" predicateString="SUBQUERY(books, $b, $b.pages &gt; 2 * 50 &amp;&amp; $b.title != &quot;&quot;).@count &gt; 3"/>
+    <fetchRequest name="placed" entity="Book" predicateString="ANY shelf.books.title IN {&quot;a&quot;, 'b'} AND place.room BEGINSWITH &quot;1&quot; OR bought &lt; CAST(0, &quot;NSDate&quot;)"/>
+    <fetchRequest name="rows" entity="Book" resultType="2" predicateString="pages &gt; 1"/>
+</model>

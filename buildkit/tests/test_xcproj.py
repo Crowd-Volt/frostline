@@ -9,7 +9,9 @@ import sys
 from support import ROOT, Case, load, unittest
 
 sys.path.insert(0, str(ROOT / 'swb'))
-pbx, xcproj = load('swb/pbx.py', 'pbx'), load('swb/xcproj.py', 'xcproj')
+import pbx                          # noqa: E402    imported and not loaded: a second copy has an error class of its own, and the other tests would not know it
+import xcproj                       # noqa: E402
+
 converter = load('swb/project.py')
 
 

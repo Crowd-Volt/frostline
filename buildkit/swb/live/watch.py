@@ -160,6 +160,15 @@ def late(seen, now, began):
     return known
 
 
+def last_written(path):
+    """When PATH was written or moved here. Never, as a time after all others, when it is gone."""
+    try:
+        info = os.stat(path)
+        return max(info.st_mtime, info.st_ctime)
+    except OSError:
+        return float('inf')
+
+
 def writers(path):
     """The programs that hold PATH open for writing, as `name (process)`: a log does, an editor does not."""
     found, target, disks, own = [], os.stat(path), {}, str(os.getpid())

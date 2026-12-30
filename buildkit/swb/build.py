@@ -5,6 +5,7 @@
 
   PROJECT is an .xcodeproj or an .xcworkspace. Each NAME=VALUE is a build setting that goes on top of all others, as on xcodebuild's command line. The options:
   --scheme            TARGET is the name of a scheme: all targets that it builds are built, and its scripts run before and after (schemes.py)
+  --scripts SCHEME    without --scheme: the scripts of this scheme run before and after, and TARGET is a target all the same
   --for PURPOSE       with --scheme, which of its targets: Running (else), Testing, Profiling, Archiving or Analyzing
   --also TARGET       one more target, beside the first or beside those of the scheme
   --data FOLDER       the folder that is laid out as Xcode's DerivedData (WORK/dd)
@@ -35,6 +36,7 @@ import resource
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
@@ -96,10 +98,10 @@ def lines(settings):
 
 
 class Build:
-    def __init__(self, project, target, work, config, *more, scheme=False, purpose='Running', also=(), data=None, packages=None, xcconfigs=(), jobs=None, only=None, locked=False):
+    def __init__(self, project, target, work, config, *more, scheme=False, scripts=None, purpose='Running', also=(), data=None, packages=None, xcconfigs=(), jobs=None, only=None, locked=False):
         self.more = [SETTING.match(one).groups() for one in more]
         self.project, self.target, self.work, self.config = Path(project).resolve(), target, Path(work).resolve(), config
-        self.scheme, self.purpose, self.also, self.packages, self.xcconfigs, self.jobs, self.only, self.locked = scheme, purpose, also, packages, xcconfigs, jobs, only, locked
+        self.scheme, self.scripts, self.purpose, self.also, self.packages, self.xcconfigs, self.jobs, self.only, self.locked = scheme, scripts, purpose, also, packages, xcconfigs, jobs, only, locked
         self.sdk, self.version = Path(os.environ['SDK']), os.environ['SDK_VERSION']
         self.derived = Path(data).resolve() if data else self.work / 'dd'
         self.devroot, self.data = self.work / 'devroot', self.derived / 'Build'
@@ -127,10 +129,11 @@ class Build:
             self.forget_another_kit()
             self.platform_folder()
             self.helpers()
-            if self.scheme:
+            if self.scheme or self.scripts:
                 import schemes
-                self.scheme = schemes.find(self.project, self.target)
-            scripts = self.scheme and self.only in (None, 'clean')
+                self.scripts = schemes.find(self.project, self.scripts or self.target)
+                self.scheme = self.scheme and self.scripts
+            scripts = self.scripts and self.only in (None, 'clean')
             well = not scripts or self.actions('Pre')           # before the project is read: they can make files of it
             if self.only == 'clean' and well and ours:
                 shutil.rmtree(self.data, ignore_errors=True)
@@ -192,7 +195,12 @@ class Build:
         env = {**self.env, 'PATH': os.pathsep.join([str(HERE / 'script-bin'), self.env['PATH']]), 'BASH_ENV': str(HERE / 'pods/mac.bash')}
         if os.environ.get('BASH_ENV'):
             env['FL_BASH_ENV'] = os.environ['BASH_ENV']
-        return self.scheme.run_actions(phase, self.settings_of, env, self.work / 'actions', built, 'clean' if self.only == 'clean' else 'build')
+        well = self.scripts.run_actions(phase, self.settings_of, env, self.work / 'actions', built, 'clean' if self.only == 'clean' else 'build')
+        if phase == 'Pre' and well and self.scripts.actions('Pre'):
+            time.sleep(0.01)                                    # the clock of the files goes in steps: what a script wrote last is older than this file
+            (self.work / 'actions').mkdir(parents=True, exist_ok=True)
+            (self.work / 'actions/ended').touch()               # `flb dev` asks it what the scripts wrote and what somebody saved later
+        return well
 
     def settings_of(self, project, identity, name):
         """The build settings of one target. Nothing but its settings is read: a script that asks for them can make the files that the rest of the project needs."""
@@ -408,6 +416,7 @@ class Build:
 def main():
     parser = argparse.ArgumentParser(usage=__doc__, allow_abbrev=False)
     parser.add_argument('--scheme', action='store_true')
+    parser.add_argument('--scripts')
     parser.add_argument('--for', dest='purpose', default='Running', choices=('Running', 'Testing', 'Profiling', 'Archiving', 'Analyzing'))
     parser.add_argument('--also', action='append', default=[])
     parser.add_argument('--xcconfig', dest='xcconfigs', action='append', default=[])

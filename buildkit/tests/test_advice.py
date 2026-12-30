@@ -1,4 +1,5 @@
 """swb/advice.py: the sentence below a build that stopped, which says what to do next"""
+import argparse
 import contextlib
 import io
 import json
@@ -31,9 +32,12 @@ class Told(Case):
     def told(self, said, log=None):
         return advice.after(self.top / 'App', said, said if log is None else log) or ''
 
+    def gone_line(self, *paths):
+        return 'error: Build input file%s cannot be found: %s. Did you forget to declare these files as outputs of any script phases?' % (
+            's' * (len(paths) > 1), ', '.join("'%s'" % (self.top / one) for one in paths))
+
     def gone(self, *paths):
-        return self.told('error: Build input file%s cannot be found: %s. Did you forget to declare these files as outputs of any script phases?' % (
-            's' * (len(paths) > 1), ', '.join("'%s'" % (self.top / one) for one in paths)))
+        return self.told(self.gone_line(*paths))
 
 
 class AFileThatIsNotThere(Told):
@@ -54,6 +58,20 @@ class AFileThatIsNotThere(Told):
         self.file('repo/App/KeysExampleView.swift')                 # a file of the app
         (self.top / 'App/Keys.swift.example').unlink()
         self.assertNotIn('Beside it lies KeysView', self.gone('App/Key.swift'))
+
+    def test_the_script_of_a_scheme_writes_it(self):
+        text = '<Scheme><BuildAction>%s</BuildAction></Scheme>'
+        place = 'repo/App/App.xcodeproj/xcshareddata/xcschemes/%s.xcscheme'
+        self.file(place % 'One', text % '<PreActions>MyKeys.swift</PreActions><BuildActionEntries>Keys.swift</BuildActionEntries>')
+        self.assertIn('No page and no script', self.gone('App/Keys.swift'))
+        self.file(place % 'Broken', '<PreActions>Keys.swift</PreActions>'[:-3])
+        self.file(place % 'Start', '<Scheme><BuildAction/><LaunchAction><PreActions>Keys.swift</PreActions></LaunchAction></Scheme>')
+        self.assertIn('No page and no script', self.gone('App/Keys.swift'), 'a script before the start of the app is none before a build')
+        self.file(place % 'Two of them', text % '<PreActions>&gt; Keys.swift&#10;</PreActions>')
+        self.assertEqual(self.gone('App/Keys.swift'), "App/Keys.swift is not in the project. The scheme Two of them has a script that speaks of it and runs before a build: --scheme 'Two of them' builds by that scheme")
+        self.file(place % 'Another', text % '<PreActions>&gt; Keys.swift&#10;</PreActions>')
+        ran = 'the pre-action "Write (it)" of the scheme Two of them\n' + (said := self.gone_line('App/Keys.swift'))
+        self.assertEqual(self.told(said, ran), 'App/Keys.swift is not in the project. The scheme Two of them has a script that speaks of it. It ran before this build and did not write the file: what it said stands in the log')
 
     @unittest.skipUnless(shutil.which('git'), 'there is no Git')
     def test_a_file_that_git_leaves_out(self):
@@ -191,7 +209,39 @@ class AProgram(Told):
             self.assertTrue(told.startswith(want) if want else told == '', (said, told))
 
 
+class AScriptOfAScheme(Told):
+    def test_what_it_lacks_and_how_to_do_without_it(self):
+        said = 'error: the pre-action "Make the keys" of the scheme App ended with status 127, so the whole has failed, as with Xcode\n  /w/actions/pre-0.sh: line 1: mint: command not found'
+        log = self.file('build.log', said)
+        for command, way in (('build', '--target NAME builds a target without the scripts of the scheme'), ('test', '`flb test --no-scripts` tests without the scripts of the scheme'),
+                             ('xcodebuild', 'With -target in the place of -scheme xcodebuild runs no script of a scheme')):
+            failure = listen.Fail('the build failed')
+            failure.said, failure.log = said, log
+            project = argparse.Namespace(options=argparse.Namespace(command=command, jobs=0), flutter_app=None, place=self.top)
+            self.assertEqual(advice.of(project, failure), 'A script of the build calls mint, which is not on the PATH of this machine. Install it, then build again. ' + way)
+            failure.said = said.split('\n')[0]
+            self.assertEqual(advice.of(project, failure), way)
+
+
 class CodeThatDoesNotFit(Told):
+    def test_a_method_for_a_newer_ios_than_the_apps(self):
+        said = "%s:3:10: error: protocol 'UIThingDelegate' requires 'thing(_:at:)' to be available in iOS 12.0 and newer"
+        way = r'^%s is made for iOS 12\.0, and what UIThingDelegate asks for has to be there in each iOS from that one on\. Xcode 27 builds for no iOS before 15\.0 at all\. %s$'
+        for name, mark, wanted in (('App/A.swift', 'iOS 13.0, *', (r'The app', r'Raise IPHONEOS_DEPLOYMENT_TARGET \(iOS Deployment Target\) in the Xcode project to 15\.0')),
+                                   ('App/B.swift', 'iOS 17.0, *', (r'The app', r'Raise .* in the Xcode project to 17\.0, which the method itself asks for')),
+                                   ('App/Pods/Kit/C.swift', 'iOS 13.0, *', ('Kit', r'A newer version of it may be right; or raise IPHONEOS_DEPLOYMENT_TARGET of the pods in the Podfile \(post_install\) to 15\.0')),
+                                   ('dd/checkouts/kit/D.swift', 'iOS 13.0, *', ('kit', 'A newer version of it may be right'))):
+            path = self.file('repo/' + name, 'extension Page: UIThingDelegate {\n    @available(%s)\n    func thing(_ a: A, at b: B) {}\n}\n' % mark)
+            self.assertRegex(self.told(said % path), way % wanted)
+        self.assertRegex(self.told((said % (self.dir / 'repo/App/B.swift')).replace('12.0', '16.0')), r'made for iOS 16\.0, .* from that one on\. Xcode 27 stops here too\. Raise .* to 17\.0, which')
+
+    def test_a_type_that_the_sdk_got_later(self):
+        said, note = "/p/%s/A.swift:5:19: error: 'Document' is ambiguous for type lookup in this context", '{"data":"%s\\n5 | }\\n\\nSwiftUI.Document:4:17: note: found this candidate\\n2 | '
+        self.assertEqual(self.told(said % 'App', note % (said % 'App')), 'SwiftUI has a type Document of its own in this SDK, and the file means another one of that name. Xcode 27 stops here too. '
+                         'Write the name of the module before it, MODULE.Document, or import that one alone: import class MODULE.Document')
+        self.assertIn('The file is one of Mast: a newer version of it may be right', self.told(said % 'checkouts/Mast', note % (said % 'checkouts/Mast')))
+        self.assertEqual(self.told(said % 'App', said % 'App' + '\\n/p/One.swift:4:17: note: found this candidate'), '', 'two of the project')
+
     def test_what_only_an_older_ios_has(self):
         """The words are clang's. It says them only when the app is made for that iOS or a newer one: for an older one the same line is a warning."""
         said = "/p/App/a.m:3:4: error: 'UIThing' is unavailable: obsoleted in iOS %s - use the other one"
@@ -200,6 +250,8 @@ class CodeThatDoesNotFit(Told):
         self.assertRegex(self.told(said % '26.0'), r'^Only an app that is made for an iOS before 26\.0 can use UIThing, in Xcode too\. Set IPHONEOS_DEPLOYMENT_TARGET .* to an older one, or do without it$')
 
     def test_a_part_of_a_storyboard_that_is_not_known(self):
+        self.assertRegex(self.told('/p/M.xcdatamodeld/M.xcdatamodel: error: the model has odd things, which these tools do not compile yet'), r'^The compiler for data models .* please report this line\. For now, build')
+        self.assertEqual(self.told('error: Compile data model M.xcdatamodeld: A.b must have a defined type [2]'), '', 'a mistake in the model')
         self.assertRegex(self.told('error: Compile XIB file A.xib: /p/App/A.xib: unsupported <paragraphStyle> attribute firstLineHeadIndent'), r'^The compiler for storyboards .* please report this line\. For now, build')
         for said in ('the content mode TopLeft is unknown', 'the named color Ink has no fallback in the document', "<segue> connections aren't supported yet", 'symbolic constraint variations are not supported',
                      "<arView> isn't a view SweetPad's ibtool compiles yet"):

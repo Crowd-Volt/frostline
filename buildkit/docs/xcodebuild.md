@@ -44,9 +44,11 @@ In the folder of a Swift package the same lines work with `-scheme` and the pack
 ## Schemes
 
 A scheme builds all its targets, in its configuration, and runs its own scripts before and after the build with the settings of the target that it
-names. `flb build`, `flb run` and `flb test` take one with `--scheme NAME`. Without that `flb build` and `flb run` build the app alone, but when the
-scheme of the app has such scripts they build by it and say so, because the scripts often write a file that the app needs. `--target NAME` builds
-without the scripts.
+names. `flb build`, `flb run` and `flb test` take one with `--scheme NAME`. Without that `flb build`, `flb run` and `flb dev` build the app alone, but
+when a shared scheme of the app has such scripts they build by it and say so, because the scripts often write a file that the app needs. Of several
+schemes they take one that starts the app in the configuration that is built, of those the one with the app's name, and name those with other scripts.
+`--target NAME` builds without the scripts. `flb test` runs those of the scheme that says what is tested, or of the app's; `--no-scripts` leaves them
+out. The scripts run in every build, also when nothing else has changed, as with Xcode.
 
 A script that fails makes the build fail, as with Xcode 27.3, and when it is one before the build nothing is compiled. They run for
 `flb xcodebuild ... clean` too, with `ACTION=clean`, and begin in a folder for temporary files, so they have to name the project's folder

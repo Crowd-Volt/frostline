@@ -116,7 +116,8 @@ class Tests(flb.Project):
         work = self.work / 'xcode'
         self.look(path, names[0], False)
         more, data = flb.ours('pods.npm').settings() if self.kind == 'javascript' else [], ['--data', self.derived] if vars(self.options).get('data') else []
-        by, first, others = (['--scheme', '--for', 'Testing'], self.options.scheme, names) if self.by_scheme(path) else ([], names[0], names[1:])
+        app = next((one['app'] for one in found if one['app']), None)
+        by, first, others = (['--scheme', '--for', 'Testing'], self.options.scheme, names) if self.by_scheme(path) else (self.scripts(path, app), names[0], names[1:])
         run([flb.BKIT, 'swb', *by, *data, *self.words, *(word for name in others for word in ('--also', name)), path, first, work, self.config, *more, *self.settings], self.work / 'build.log', env=self.environment())
         folder, bundles = self.derived / 'Build/Products' / (self.config + '-iphonesimulator'), []
         for one in found:
@@ -134,7 +135,21 @@ class Tests(flb.Project):
     def by_scheme(self, path):
         """Whether the scheme that the person named builds the tests, with all that it builds for them: when it has scripts of its own, which can make files that the tests need"""
         scheme = flb.ours('schemes').find(path, self.options.scheme) if self.options.scheme else None
-        return bool(scheme and (scheme.actions('Pre') or scheme.actions('Post')))
+        return bool(scheme and not self.options.no_scripts and (scheme.actions('Pre') or scheme.actions('Post')))
+
+    def scripts(self, path, app):
+        """The words with which the scripts run that a scheme has for a build: the scheme that says what is tested, or when that has none, the one by which APP would be built"""
+        schemes = flb.ours('schemes')
+        if self.options.no_scripts:
+            return []
+        name = self.options.scheme or self.wish and self.wish.name
+        taken = schemes.find(path, name) if name else None
+        if not (taken and schemes.scripts(taken)):
+            taken = schemes.with_scripts(path, app, self.config)[0] if app and not self.options.scheme else None
+        if not taken:
+            return []
+        schemes.once('flb: the scripts that the scheme %s has for a build run with this one' % taken.name)
+        return ['--scripts', taken.name]
 
     @staticmethod
     def app_of(folder, target):
@@ -426,6 +441,7 @@ def add(commands):
     one.set_defaults(call=test, config=None, configurations=((), ()))
     one.add_argument('--only', action='append', metavar='NAME', help='run only these: TARGET, TARGET/SUITE, TARGET/SUITE/TEST, or a suite or a test by its name alone; may be given several times')
     one.add_argument('--skip', action='append', metavar='NAME', help='leave these out, named in the same way')
+    one.add_argument('--no-scripts', action='store_true', help='without the scripts that the scheme has for a build')
     one.add_argument('--plan', help='the test plan, when the scheme has several')
     one.add_argument('--list', action='store_true', help='build, say which tests would run, and run none')
     one.add_argument('--junit', metavar='FILE', help='write the results as JUnit\'s XML too')

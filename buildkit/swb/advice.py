@@ -4,11 +4,13 @@ import itertools
 import os
 import plistlib
 import re
+import shlex
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
 
 import packages
-from listen import ELSEWHERE
+from listen import ELSEWHERE, read_json
 
 FIRST_PHONE = '26.5'                                            # the oldest iOS that Frostline has
 
@@ -103,8 +105,21 @@ def of_gradle(top, library):
     return next((one.relative_to(top) for one, text in said.items() if named.search(text)), None)
 
 
-def missing(folder, paths):
-    """What is known about files that the project names and that are not there. PATHS: full paths"""
+def by_a_scheme(top, name):
+    """The shared schemes that have a script before a build which speaks of the file NAME. Scripts before the start of the app or before tests have the same form."""
+    known = []
+    for one in files(top, 6, lambda one: one.suffix == '.xcscheme' and 'xcshareddata' in one.parts):
+        try:
+            found = ElementTree.parse(one).getroot().find('BuildAction/PreActions')
+        except (OSError, ElementTree.ParseError):
+            continue
+        if found is not None and re.search(r'(?<![\w-])%s\b' % re.escape(name), ElementTree.tostring(found, encoding='unicode')):
+            known.append(one.stem)
+    return known
+
+
+def missing(folder, paths, log=''):
+    """What is known about files that the project names and that are not there. PATHS: full paths, LOG: what the build said"""
     top = top_of(folder)
     gone = [path for path in dict.fromkeys(Path(os.path.normpath(one)) for one in paths) if not path.exists() and path.is_relative_to(top) and not NOT_THE_PROJECTS & set(path.relative_to(top).parts)]
     if not gone:
@@ -122,12 +137,18 @@ def missing(folder, paths):
     # When a whole folder is missing, the script that fills it can lie where it belongs, and knows the names of the folders in it.
     there = next(one for one in first.parents if one.is_dir())
     parts = first.relative_to(there).parts[:-1]
+    schemes = by_a_scheme(top, first.name)
+    ran = next((one for one in schemes if re.search(r'^the pre-action "[^\n]*" of the scheme %s$' % re.escape(one), log, re.M)), None)
+    if ran:
+        return text + 'The scheme %s has a script that speaks of it. It ran before this build and did not write the file: what it said stands in the log' % ran
+    if schemes:
+        return text + 'The scheme %s has a script that speaks of it and runs before a build: --scheme %s builds by that scheme' % (schemes[0], shlex.quote(schemes[0]))
     folders = [part if NAME_OF_ITS_OWN.search(part) else '%s/%s' % (above, part) for above, part in reversed(list(zip((there.name, *parts), parts))) if re.search('[A-Za-z]{3}', part)]
     return text + do_as_they_say(top, [first.name] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
 
 
 def gone_files(folder, said, log):
-    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)])
+    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)], log)
 
 
 # ---------------------------------------------------------------- a ready-made library without a part for the simulator
@@ -242,7 +263,7 @@ def no_program(folder, said, log):
     for script, name in ((one or three, two or four) for one, two, three, four in NO_PROGRAM.findall(said)):
         if name in ('cargo', 'rustup', 'rustc'):                    # listen.py has the words for these
             continue
-        whose = 'A script of the build%s' % (' (%s)' % Path(script).name if script and not re.fullmatch(r'Script-\w+\.sh|sh|bash', Path(script).name) else '')
+        whose = 'A script of the build%s' % (' (%s)' % Path(script).name if script and not re.fullmatch(r'Script-\w+\.sh|(pre|post)-\d+\.sh|sh|bash', Path(script).name) else '')
         if name == 'brew':
             return '%s installs programs with brew, as on a Mac, and cannot do that here. %s' % (whose, ELSEWHERE)
         return '%s calls %s, which is not on the PATH of this machine. Install it, then build again' % (whose, name)
@@ -250,6 +271,7 @@ def no_program(folder, said, log):
 
 
 # ---------------------------------------------------------------- code that does not fit
+MODEL = re.compile(r'^error: .*\bdata model\b.*|^\S.*\.(?:xcdatamodeld?|xcmappingmodel)\S*: error: .*', re.M)
 NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibtool compiles yet| is unknown| has no fallback\b| (?:are not|aren't) supported\b))")
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
@@ -258,11 +280,15 @@ ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
+REQUIRES = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: protocol '(\w+)' requires '[^\n]*' to be available in iOS ([\d.]+) and newer", re.M)
+AVAILABLE = re.compile(r'@available\(\s*(?:iOSApplicationExtension [\d.]+, )?iOS ([\d.]+)')
+TWO_OF_A_NAME = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' is ambiguous for type lookup in this context", re.M)
 
 
 def interface(folder, said, log):
-    """Something in a storyboard or a xib that fl-ibtool does not know"""
-    return "The compiler for storyboards that these tools have does not know that part of the file yet: please report this line. " + ELSEWHERE if NOT_KNOWN.search(said) else None
+    """Something in a storyboard, a xib or a data model that fl-ibtool does not know"""
+    what = 'storyboards' if NOT_KNOWN.search(said) else 'data models' if any('these tools do not compile yet' in line for line in MODEL.findall(said)) else None
+    return 'The compiler for %s that these tools have does not know that part of the file yet: please report this line. %s' % (what, ELSEWHERE) if what else None
 
 
 def obsolete(folder, said, log):
@@ -286,6 +312,38 @@ def too_old(folder, said, log):
     """A package that asks for less is built for the oldest iOS that the SDK can be used for all the same"""
     found = NEEDS.search(said)
     return 'The app is made for iOS %s, and %s for iOS %s or later. Raise IPHONEOS_DEPLOYMENT_TARGET (iOS Deployment Target) in the Xcode project to %s' % (found[1], found[2], found[3], found[3]) if found else None
+
+
+def asked_of_an_older_ios(folder, said, log):
+    """A method that a protocol asks for and that is marked for a newer iOS than the one that the app is made for. Older compilers took it."""
+    found = REQUIRES.search(said)
+    if not found:
+        return None
+    path, line, protocol, made_for = found.groups()
+    try:
+        above = Path(path).read_text(errors='replace').splitlines()[:int(line)][-4:]
+    except OSError:
+        above = []
+    known = ((read_json(packages.KIT / 'sdk/default/SDK/SDKSettings.json') or {}).get('SupportedTargets') or {}).get('iphonesimulator') or {}
+    oldest, method = known.get('MinimumDeploymentTarget', '15.0'), next((said[1] for said in map(AVAILABLE.search, reversed(above)) if said), None)
+    to = '%s, which the method itself asks for' % method if method and packages.newer(method, oldest) else oldest
+    text = 'made for iOS %s, and what %s asks for has to be there in each iOS from that one on. %s. ' % (
+        made_for, protocol, 'Xcode 27 builds for no iOS before %s at all' % oldest if packages.newer(oldest, made_for) else 'Xcode 27 stops here too')
+    package = PACKAGE.search(path)
+    if package:
+        return '%s is %sA newer version of it may be right%s' % (package[1], text, '; or raise IPHONEOS_DEPLOYMENT_TARGET of the pods in the Podfile (post_install) to ' + to if '/Pods/' in path else '')
+    return 'The app is %sRaise IPHONEOS_DEPLOYMENT_TARGET (iOS Deployment Target) in the Xcode project to %s' % (text, to)
+
+
+def two_of_a_name(folder, said, log):
+    """A type of a package has the name of one that the SDK got later, such as SwiftUI's Document of iOS 27"""
+    for path, name in TWO_OF_A_NAME.findall(said):
+        theirs = re.search(r'(?:^|\\n)(\w+)\.%s:\d+:\d+: note: found this candidate' % name, log, re.M)      # the compiler prints what it read of the SDK under this name
+        package = PACKAGE.search(path)
+        if theirs:
+            return ('%s has a type %s of its own in this SDK, and the file means another one of that name. Xcode 27 stops here too. ' % (theirs[1], name)) + (
+                'The file is one of %s: a newer version of it may be right' % package[1] if package else 'Write the name of the module before it, MODULE.%s, or import that one alone: import class MODULE.%s' % (name, name))
+    return None
 
 
 def in_a_preview(folder, said, log):
@@ -345,12 +403,24 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
+KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
     """The sentence for a build of FOLDER that stopped, or None. SAID: the errors as the person read them. LOG: all that was said."""
     return next((text for text in (one(Path(folder), said, log) for one in KNOWN) if text), None)
+
+
+SCHEMES_SCRIPT = re.compile(r'^error: the (?:pre|post)-action "[^\n]*" of the scheme [^\n]* (?:ended with status|could not start)', re.M)
+WITHOUT = {'test': '`flb test --no-scripts` tests without the scripts of the scheme', 'xcodebuild': 'With -target in the place of -scheme xcodebuild runs no script of a scheme'}
+
+
+def script_of_a_scheme(project, said, log):
+    """A script that the scheme has for a build has failed: what it lacks, and how to do without it"""
+    if not SCHEMES_SCRIPT.search(said):
+        return None
+    lacks = mac_program(project.place, said, log) or no_program(project.place, said, log)
+    return (lacks + '. ' if lacks else '') + WITHOUT.get(project.options.command, '--target NAME builds a target without the scripts of the scheme')
 
 
 def of(project, failure):
@@ -361,6 +431,8 @@ def of(project, failure):
     if needs and needs[1] == project.options.ios:               # the project may be made for a newer one, so nothing in it is wrong
         return '%s is made for iOS %s or later, so an app that uses it cannot be built with --ios %s' % (needs[2], needs[3], needs[1])
     log = failure.log.read_text(errors='replace')
+    if text := script_of_a_scheme(project, failure.said, log):
+        return text
     text = project.flutter_app.after(failure.said, log) if project.flutter_app else None
     if not text and (project.place / 'Podfile').is_file():
         from pods import refused                                # it imports this file
