@@ -134,7 +134,7 @@ NICE=(nice -n 19)
 export BKIT_JOBS=$JOBS
 
 PACKAGES="binutils ca-certificates clang-19 curl gcc git libc6-dev libcurl4-openssl-dev libedit2 libffi8 libgcc-13-dev libheif-examples libheif-plugin-libde265
-libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 llvm-19 llvm-19-dev make patch pkg-config python3 rsync ruby tzdata
+libncurses-dev libpython3-dev libsqlite3-0 libsqlite3-dev libstdc++-13-dev libxml2 libxml2-dev libz3-4 libz3-dev libzstd1 llvm-19 llvm-19-dev make patch pkg-config procps python3 rsync ruby tzdata
 unzip xz-utils zlib1g-dev"
 package_lists() {  # package_lists SUDO: `apt-get update`, which does not wait for another one (a fresh machine updates itself), unlike the install after it
   local try out

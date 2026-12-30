@@ -39,7 +39,8 @@ class BeforeTheBuild(Case):
     def test_an_app_whose_scripts_look_for_the_word_debug(self):
         self.one((dict.fromkeys(['Dev', 'Debug-dev', 'Release']), ['Dev']), kind='javascript')
         self.assertEqual(self.config, 'Debug-dev')
-        for kind, names, words in (('javascript', ['Debug-a', 'Debug-b', 'Release'], 'Choose one with --config: Debug-a, Debug-b$'),
+        for kind, names, words in (('javascript', ['Debug-a', 'Debug-b', 'Release'], 'Choose one with --config: Debug-a, Debug-b$'), ('flutter', ['Debug-dev', 'Release'], 'Choose one with --config: Debug-dev$'),
+                                   ('flutter', ['Dev', 'Prod'], 'It has Dev, Prod, and only a Debug app can be built'),
                                    ('javascript', ['Dev', 'Prod'], 'Choose one with --config: Dev, Prod. No name has the word Debug in it, so the app will have its JavaScript inside$')):
             with self.assertRaisesRegex(flb.Fail, words):
                 self.one((dict.fromkeys(names), []), kind=kind)

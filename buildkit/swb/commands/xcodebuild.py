@@ -157,7 +157,7 @@ class Call:
         words += ['--locked'] * line.has('-onlyUsePackageVersionsFromResolvedFile', '-disableAutomaticPackageResolution')
         ours = {'SDKROOT', 'ONLY_ACTIVE_ARCH', 'CODE_SIGN_IDENTITY', 'ARCHS'}              # looked at in xcodeline.py, or the simulator's own
         settings = [one for one in line.settings if xcodeline.SETTING.fullmatch(one)[1] not in ours]
-        return argparse.Namespace(path=str(self.path), scheme=scheme, target=None if scheme else targets[0] if targets else None, config=config, words=words, settings=settings, data=self.data(),
+        return argparse.Namespace(path=str(self.path), scheme=scheme, target=None if scheme else targets[0] if targets else None, config=config, words=words, settings=settings, data=self.data(), flutter=None, entry=None,
                                   command='xcodebuild', ios=None,
                                   jobs=int(line.one('-jobs') or os.environ.get('FLB_JOBS') or 0))
 

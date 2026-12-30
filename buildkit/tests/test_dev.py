@@ -74,7 +74,7 @@ class Dev(Case):
             self.addCleanup(one.stop)
 
     def options(self, path=None, **more):
-        return Namespace(**dict(dict(path=str(path or self.root), config='Debug', target=None, device='flb', json=False, jobs=1, ios=None, no_live=False, metro=None), **more))
+        return Namespace(**dict(dict(path=str(path or self.root), config='Debug', target=None, device='flb', json=False, flutter=None, entry=None, jobs=1, ios=None, no_live=False, metro=None), **more))
 
     def loop(self, live=True, **more):
         loop = dev.Swift(self.options(**more), live)
@@ -395,6 +395,10 @@ class TheProject(Dev):
                 loop = dev.loop_of(flb.kind_of(Path(options.path))[0], options)
                 loop.mine.close()
                 self.assertEqual(bool(loop.live), live)
+
+    def test_a_flutter_app_has_flutters_own_tool(self):
+        with mock.patch.object(flb, 'kind_of', lambda path: ('flutter', path)), mock.patch.object(flb, 'command_run', lambda options: ('run', options.hot)):
+            self.assertEqual(dev.run(self.options()), ('run', True))
 
     def test_what_the_build_took_from_elsewhere_is_watched(self):
         loop = self.loop()

@@ -11,7 +11,7 @@ def add(commands):
 
 
 def run(options):
-    if flb.kind_of(Path(options.path).resolve())[0] in ('package', 'swift'):
+    if flb.kind_of(Path(options.path).resolve())[0] in ('package', 'swift', 'flutter'):
         raise Fail('fetch is for Xcode projects, also with pods, React Native or Expo; this one is built in one go')
     options.words = ['--only', 'packages']
     say('fetched in %.1f s what a build needs' % flb.build(options)[2])

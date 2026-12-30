@@ -15,6 +15,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |
 | `swb/script-bin/` | a Mac's `sh`, `cp` and a few others, for the scripts of a build and of a pod |
 | `swb/pods/` | what CocoaPods, and the Podfiles and npm packages that it runs, take from a Mac |
+| `swb/flutter/` | which Flutter an app needs, how it gets here with the right sums, and what `flutter build ios` does before it calls Xcode |
 | `swb/store.py` | the store of compiled C++ |
 | `swb/live/` | live edits: what a save changes (`livediff/`), the patch and its way into the app (`engine.py`, `door.py`, `app/`), and what Metro and React say of a save of JavaScript |
 | `metal/` | the compiler for Metal shaders: how it is built from `runtime/indium-metal`, and what is added to it |

@@ -217,7 +217,7 @@ class CodeThatDoesNotFit(Told):
         failure = listen.Fail('the build failed')
         failure.said, failure.log = "/p/App/a.swift:2:8: error: compiling for iOS 26.5, but module 'Deck' has a minimum deployment target of iOS 27.0: /c/Deck.swiftmodule", self.file('log')
         for ios, wanted in (('26.5', r'^Deck is made for iOS 27\.0 or later, so an app that uses it cannot be built with --ios 26\.5$'), ('27.0', 'Raise IPHONEOS_DEPLOYMENT_TARGET'), (None, 'Raise IPHONEOS_DEPLOYMENT_TARGET')):
-            self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top, work=self.dir), failure), wanted)
+            self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top, work=self.dir, flutter_app=None), failure), wanted)
 
     def test_a_type_in_a_preview(self):
         code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'

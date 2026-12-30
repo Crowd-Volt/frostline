@@ -2,7 +2,7 @@
 
 A saved Swift file goes into the running app, which takes about a second, and the real build follows beside it (live/). When that has finished, the finished app takes the place
 of the live one, and flb looks whether both show the same. An edit that cannot go into a running app is built, and the app starts again. The JavaScript of React Native and Expo
-goes through Metro (live/refresh.py)."""
+goes through Metro (live/refresh.py), and a Flutter app has Flutter's own tool, as with `flb run --hot`."""
 import fcntl
 import json
 import os
@@ -490,6 +490,9 @@ def run(options):
     if not path.exists():
         raise Fail('no such file or folder: %s' % path)
     kind = flb.kind_of(path.resolve())[0]
+    if kind == 'flutter':
+        options.hot = True
+        return flb.command_run(options)
 
     def ended(number, _):
         sys.exit(128 + number)

@@ -2,7 +2,7 @@
 """xcodebuild for the scripts of a project. It answers these and stops at everything else.
 
   xcodebuild -version                               the Xcode that the kit's SDK comes in
-  xcodebuild -list [-project FILE]                  the targets, configurations and schemes of a project
+  xcodebuild -list [-project FILE]                  the targets, configurations and schemes of a project, as Flutter's tool asks for them to see whether it can be read
   xcodebuild -resolvePackageDependencies            nothing: the packages come when the app is built
   xcodebuild build -scheme NAME [-sdk iphonesimulator] [-destination 'generic/platform=iOS Simulator'] [-configuration NAME]
              [-derivedDataPath FOLDER] [NAME=VALUE]...
@@ -55,7 +55,7 @@ def version():
 
 
 def question(words):
-    """-list and -resolvePackageDependencies. The answer has Xcode's own form, line by line, for a program that reads it. 66 is Xcode's status for a project that is not there."""
+    """-list and -resolvePackageDependencies. The answer has Xcode's own form, line by line: Flutter's tool reads it. 66 is Xcode's status for a project that is not there."""
     given, rest = {}, iter(words)
     for word in rest:
         if word in ASKED_WITH:

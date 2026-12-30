@@ -1,6 +1,7 @@
-"""What a path is that somebody gives to flb: an Xcode project, a workspace, a package or a folder of files. What it is not, it says with what to give instead."""
+"""What a path is that somebody gives to flb: an Xcode project, a workspace, a Flutter app, a package or a folder of files. What it is not, it says with what to give instead."""
 import advice
-from listen import ELSEWHERE, Fail, read_json
+from flutter import releases
+from listen import Fail, read_json
 
 SKIP = {'.build', 'build', 'DerivedData', 'Pods', 'node_modules', 'Tests', '.git'}
 XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that build it'
@@ -8,6 +9,9 @@ XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that 
 
 def kind_of(path):
     """('xcodeproj' | 'workspace' | 'pods' | 'javascript' | 'package' | 'swift', the folder or file that is it)"""
+    above = path.parent if path.name == 'ios' else path.parent.parent if path.parent.name == 'ios' and path.suffix in ('.xcodeproj', '.xcworkspace') else path
+    if releases.detect(above):
+        return 'flutter', above
     if path.suffix in ('.xcodeproj', '.xcworkspace'):
         with_pods = (path.parent / 'Podfile').is_file()
         return kind_of(path.parent) if with_pods else ('workspace' if path.suffix == '.xcworkspace' else 'xcodeproj', path)
@@ -15,8 +19,12 @@ def kind_of(path):
         return 'package', path.parent
     if not path.is_dir():
         raise Fail('%s is neither an Xcode project nor a folder' % path)
-    if (path / 'pubspec.yaml').is_file():
-        raise Fail('%s looks like a Flutter project. This version of flb does not build those yet. %s' % (path, ELSEWHERE))
+    if (path / 'pubspec.yaml').is_file():                       # a package, or a repository with several
+        apps = list(dict.fromkeys(one.parents[1] for one in projects_below(path) if releases.detect(one.parents[1])))
+        if apps:
+            raise Fail('%s is no Flutter app itself; these lie below it, give one of them: %s' % (path, ', '.join(str(one.relative_to(path)) for one in apps[:8])))
+        if releases.is_app(path):
+            raise Fail('%s has no folder ios with an Xcode project. For an app, `flutter create --platforms ios .` makes one there' % path)
     if native_packages(path):
         return 'javascript', path
     if (path / 'Podfile').is_file():

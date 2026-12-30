@@ -25,6 +25,13 @@ class Fail(Exception):
         return new
 
 
+class Expected(Fail):
+    """A failure that the caller knows and goes on from"""
+    def __init__(self, found):
+        super().__init__(found[0])
+        self.found = found
+
+
 def say(text):
     print('flb: ' + text, file=sys.stderr, flush=True)
 
@@ -57,15 +64,21 @@ NOT_YET = re.compile(r'^(?:error: )?(.* cannot be built on Linux with this versi
 ECHO = re.compile(r'^Failed frontend command:\n.*\n?|^(?:warning: )?Could not read serialized diagnostics file: .*\n?', re.M)
 LINKER = re.compile(r'^Linker command failed with exit code \d+')     # the event has no reason; it stands in what the step printed
 LINK_ERROR = re.compile(r'^(?:\S.*: )?(ld64\.lld: error: .*(?:\n>>>.*)*)', re.M)
+# plutil's answer when a script asks whether a list has a key, as Flutter's did up to 3.32. A step that fails because of it says so with all its words.
+NO_KEY = re.compile(r'Could not extract value, error: No value at that key path')
 COLOURS = re.compile(r'\x1b\[[0-9;]*m')
 TRACE = re.compile(r'''\s+at [\w.$/<>@-]+\(.*\)$|/\S+:\d+:in [`'].*'$''')  # a hundred of these stand below what a program in Java or Ruby says
 # What Gradle says about a failure: the file, when it is one of the build's own, and what is wrong. Other paragraphs follow.
 WENT_WRONG = re.compile(r'(?:^\* Where:\n(.+)\n\n)?^\* What went wrong:\n(.+(?:\n+(?!\* ).+)*)', re.M)
-# a file of a pod, an npm package or a Swift package; the JavaScript of an app and its packages in one file, of which Hermes says a hundred things; a phase that React Native's or Expo's template has
-OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.(swiftmodule|jsbundle)[/:]|warning: Compile .*: argument unused during compilation: "
+# a file of a pod, an npm package, a Dart package or a Swift package; the JavaScript of an app and its packages in one file, of which Hermes says a hundred things; a phase that React Native's or Expo's template has
+OTHERS = re.compile(r"(/[^:]*)?/(Pods|node_modules|\.pub-cache|\.symlinks|XCFrameworkIntermediates|checkouts)/[^:]*:|/[^:]*/Build/Products/[^:]*\.(swiftmodule|jsbundle)[/:]|warning: Compile .*: argument unused during compilation: "
                     r"|warning: Run (script build phase|custom shell script) '(Bundle React Native code and images|\[(Expo|CP|CP-User)\] .*)'")
 # one for each name that the linker took out as nobody uses it, and one for each second object file of a name
 NOT_IN_DSYM = re.compile(r"warning: Generate .+\.dSYM for .*  ?(?:could not find symbol '|skipping debug map object )")
+NO_RUST = re.compile(r'\b(?:cargo|rustup|rustc)(?: not found in PATH|: (?:command )?not found|: No such file or directory)')  # the first is said by cargokit, with which Flutter plugins build Rust
+RUST = ("a part of this app is written in Rust, and there is no Rust on this machine. It comes from its own home, with the part for the simulator:\n"
+        "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh && ~/.cargo/bin/rustup target add aarch64-apple-ios-sim\n"
+        'Then open a new shell, which has it on its PATH, and build again.')
 STORE = re.compile(r'build: (?!warning)(.* store of compiled files.*)')       # what came from it (store.py)
 OURS = re.compile(r"\s*(error: build failed\s*$|warning: '--build-system native' has been deprecated|warning: --multiroot-data-file is an \*unsupported\* option|ld64\.lld: warning: \S*/libclang_rt\.iossim\.a\()")  # about how we call SwiftPM, not about the project
 
@@ -82,7 +95,7 @@ def why(said):
         return [*(line[:600] for one in links[:5] for line in one.splitlines()), *['... and %d more' % (len(links) - 5)] * (len(links) > 5)]
     gradle = WENT_WRONG.findall(said)
     lines = [line for line in '\n'.join(gradle[-1] if gradle else [said]).splitlines() if line.strip() and not TRACE.match(line)]
-    above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Node writes it with a capital
+    above = [line for line in lines[:-15] if re.search(r'\b[Ee]rror: ', line)][:3]      # Dart and Node write it with a capital
     return [line if len(line) <= 600 else line[:600] + ' ...' for line in [*above, *['...'] * bool(above), *lines[-15:]]]
 
 
@@ -128,7 +141,7 @@ class Listener:
             place = event.get('location') or {}
             where = ':'.join(str(place[key]) for key in ('path', 'line', 'column') if place.get(key))
             step, message = (event.get('locationContext') or {}).get('taskID'), event.get('message', '')
-            if ECHO.match(message) or LINKER.match(message) or message.rstrip().endswith('error:'):       # the last: "Script compilation error:", and what it is stands below
+            if ECHO.match(message) or LINKER.match(message) or NO_KEY.search(message) or message.rstrip().endswith('error:'):       # the last: "Script compilation error:", and what it is stands below
                 return None
             if NOT_YET.search(message):
                 return self.not_yet(message, step)
@@ -175,8 +188,9 @@ def ended_for_memory(proc='/proc', groups='/sys/fs/cgroup'):
     return 0
 
 
-def run(command, log, env=None, cwd=None):
-    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; warnings about other people's code and about a .dSYM are only counted. Raises when it fails."""
+def run(command, log, env=None, cwd=None, expected=None):
+    """Run COMMAND, keep all it says in LOG, show its warnings and errors once each; warnings about other people's code and about a .dSYM are only counted. Raises when it fails: Expected when
+    the pattern of that name is in the log, and then nothing more is shown."""
     listener, shown, errors, last, ended = Listener(), {}, 0, [], ended_for_memory()
     counted = {'about code of pods and packages': [OTHERS, 0], 'about what a .dSYM leaves out': [NOT_IN_DSYM, 0]}
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd,
@@ -209,8 +223,14 @@ def run(command, log, env=None, cwd=None):
         if number:
             say('%s %s: %s' % ('1 warning is' if number == 1 else '%d warnings are' % number, what, log))
     if code:
+        said = Path(log).read_text(errors='replace')
+        known = expected and re.search(expected, said)
+        if known:
+            raise Expected(known)
         if not errors:
             print('\n'.join([*last, *('error: %s failed and did not say why' % one for one in listener.silent[:5])]), file=sys.stderr)
+        if NO_RUST.search(said):
+            say(RUST)
         failure = Fail('the build failed. %sAll it said: %s' % (ELSEWHERE + ' ' if listener.missing else '', log))
         failure.said, failure.log, failure.memory = '\n'.join([text for text, error in shown.items() if error] or last), Path(log), ended_for_memory() > ended
         raise failure

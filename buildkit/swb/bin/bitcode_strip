@@ -1,0 +1,81 @@
+#!/usr/bin/env -S python3 -I -B
+"""bitcode_strip INPUT -r|-m -o OUTPUT, the words in any order: Flutter up to 3.3 runs it over its engine in every build, `xcrun bitcode_strip FILE -m -o FILE`.
+
+Nothing that is made here has bitcode, and no program for a simulator has. A file without it is copied as it is, which is what Apple's tool does too. One that has it, a
+ready-made framework from before Xcode 14, is refused: no open tool takes a segment out safely."""
+import os
+import shutil
+import struct
+import sys
+from pathlib import Path
+
+HEADS = {b'\xcf\xfa\xed\xfe': 32, b'\xce\xfa\xed\xfe': 28}       # 64 and 32 bits
+SEGMENTS = {0x19: (72, 80), 0x1: (56, 68)}                          # the size of a segment's own words, and of each section's
+
+
+def stop(text):
+    sys.exit('error: bitcode_strip: ' + text)
+
+
+def files(data):
+    """Where the Mach-O files in DATA begin: one, those of a universal file, or the objects of an archive"""
+    if data[:8] == b'!<arch>\n':
+        at = 8
+        while at + 60 <= len(data):
+            name, size = data[at:at + 16].rstrip(), int(data[at + 48:at + 58])
+            yield at + 60 + (int(name[3:]) if name.startswith(b'#1/') else 0)
+            at += 60 + size + (size & 1)
+    elif data[:4] in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        form, step = ('>I', 20) if data[3] == 0xbe else ('>Q', 32)
+        for number in range(struct.unpack_from('>I', data, 4)[0]):
+            start = struct.unpack_from(form, data, 8 + number * step + 8)[0]
+            inner = memoryview(data)[start:]
+            yield from (start + one for one in files(bytes(inner))) if bytes(inner[:8]) == b'!<arch>\n' else [start]
+    else:
+        yield 0
+
+
+def has_bitcode(data, start):
+    """Whether the file at START has a segment __LLVM, or as an object a section of it"""
+    head = HEADS.get(data[start:start + 4])
+    if not head:
+        return False
+    at = start + head
+    for _ in range(struct.unpack_from('<I', data, start + 16)[0]):
+        kind, size = struct.unpack_from('<II', data, at)
+        if size < 8 or at + size > len(data):
+            raise ValueError('a broken load command')
+        if kind in SEGMENTS:
+            first, step = SEGMENTS[kind]
+            if any(data[name:name + 16].rstrip(b'\0') == b'__LLVM' for name in (at + 8, *range(at + first + 16, at + size, step))):
+                return True
+        at += size
+    return False
+
+
+def main(words):
+    how, rest = [one for one in words if one in ('-r', '-m')], [one for one in words if one not in ('-r', '-m')]
+    out = rest.pop(rest.index('-o') + 1) if '-o' in rest[:-1] else None
+    names = [one for one in rest if one != '-o']
+    if len(how) != 1 or len(names) != 1 or not out or names[0].startswith('-'):
+        stop('only INPUT -r|-m -o OUTPUT is known on Linux')
+    try:
+        data = Path(names[0]).read_bytes()
+        found = list(files(data))
+        if not any(data[one:one + 4] in HEADS for one in found):
+            stop('%s is no Mach-O file' % names[0])
+        bitcode = any(has_bitcode(data, one) for one in found)
+    except OSError as error:
+        stop('%s: %s' % (names[0], error.strerror))
+    except (struct.error, ValueError, IndexError) as error:
+        stop('%s is a broken file: %s' % (names[0], error))
+    if bitcode:
+        stop('%s has bitcode in it, which cannot be taken out on Linux; a newer version of that framework has none' % names[0])
+    if os.path.realpath(names[0]) != os.path.realpath(out):
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(names[0], out)
+        shutil.copymode(names[0], out)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

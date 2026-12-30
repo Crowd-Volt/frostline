@@ -1,5 +1,5 @@
 """What a person can do next when a build has stopped. The errors stand above it and say what is wrong; this says what helps, in a sentence or two, and only what can be
-seen in the project's files or in the log. Where nothing is known it is silent. swb/pods/refused.py knows more about its own."""
+seen in the project's files or in the log. Where nothing is known it is silent. swb/pods/refused.py and swb/flutter/app.py know more about their own."""
 import itertools
 import os
 import plistlib
@@ -361,8 +361,8 @@ def of(project, failure):
     if needs and needs[1] == project.options.ios:               # the project may be made for a newer one, so nothing in it is wrong
         return '%s is made for iOS %s or later, so an app that uses it cannot be built with --ios %s' % (needs[2], needs[3], needs[1])
     log = failure.log.read_text(errors='replace')
-    text = None
-    if (project.place / 'Podfile').is_file():
+    text = project.flutter_app.after(failure.said, log) if project.flutter_app else None
+    if not text and (project.place / 'Podfile').is_file():
         from pods import refused                                # it imports this file
         pods = project.work / 'pods.log'
         text = refused.after(project.place, failure.said, (pods.read_text(errors='replace') if pods.is_file() else '') + log)
