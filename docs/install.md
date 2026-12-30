@@ -409,7 +409,7 @@ Then, and on a one-person box, from the account Frostline was installed for:
 sudo bash /opt/frostline/install/install.sh --uninstall   # stops your devices, removes your Frostline user units
 ```
 
-It names what it leaves: the shared parts below. While another account has Frostline here, stop at this line: the rest is theirs too. To remove the shared parts as well (this deletes your apps and their saved data):
+It names what it leaves: the shared parts below. While another account has Frostline here, stop at this line: the rest is theirs too ("While another account keeps Frostline" below has the few lines that are yours alone). To remove the shared parts as well (this deletes your apps and their saved data):
 
 ```sh
 # one unit per call: `systemctl disable` refuses a whole list when one name is missing (frostline-ksm: --single-owner only)
@@ -436,6 +436,20 @@ sudo rm -rf ~/.local/state/frostline           # parts of it are read-only, so e
 sudo userdel frostline-extract
 sudo loginctl disable-linger "$USER"             # skip this if you used lingering before Frostline
 ```
+
+### While another account keeps Frostline
+
+After your uninstall line, these take away what was yours alone. The others' devices, apps and shared parts stay as they are:
+
+```sh
+sudo python3 -B /opt/frostline/stack/tools/frostline_store.py detach --uid "$(id -u)"   # your read-only view of the store
+sudo systemctl disable --now "frostline-store@$(id -u).service"      # and what makes it again at each boot
+sudo rm -f "/etc/systemd/system/frostline-store@$(id -u).service" && sudo systemctl daemon-reload
+sudo rm -rf ~/.local/state/frostline           # your apps and their saved data
+sudo loginctl disable-linger "$USER"           # skip this if you used lingering before Frostline
+```
+
+### What stays
 
 `/opt/frostline-toolchain` is the root-owned copy of the compiler toolchain that `--toolchain DIR` made. An install without
 `--toolchain` keeps the copy already there; to change it, install again with `--toolchain DIR`.

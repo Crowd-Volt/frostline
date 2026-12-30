@@ -124,6 +124,25 @@ class Uninstall(unittest.TestCase):
             )
             self.assertRegex(out, f"the unit files stay for .*{named}")
             self.assertNotIn("did not finish", out)  # no hold is there
+            self.assertRegex(out, f"stays on this machine for .*{named}.*: leave the")
+            self.assertNotIn("frostline-extract", out)  # nothing of theirs is offered
+            for own in ("frostline-store@1001,", "/home/alice/.local/state/frostline"):
+                self.assertIn(own, out)
+
+    def test_the_page_has_the_section_that_the_words_name(self) -> None:
+        """what a person who leaves is sent to: the lines take away their own parts and name none that the others use"""
+        guide = (INSTALL.parents[3] / "docs/install.md").read_text()
+        name = "While another account keeps Frostline"
+        self.assertIn(f'docs/install.md \\"{name}\\"', function())
+        lines = guide.split(f"### {name}\n", 1)[1].split("```sh\n", 1)[1]
+        lines = lines.split("```", 1)[0]
+        # MEASURED 12-30: the service has not run since the install (it is for the next boot), so its stop unmounts nothing
+        view = lines.index('frostline_store.py detach --uid "$(id -u)"')
+        unit = lines.index('disable --now "frostline-store@$(id -u).service"')
+        self.assertLess(view, unit)
+        self.assertIn("rm -rf ~/.local/state/frostline ", lines)
+        for shared in ("/opt/frostline-", "/var/lib/", "/etc/frostline", "nsd", "@*"):
+            self.assertNotIn(shared, lines)
 
     def test_the_hold_of_an_unfinished_install_stays_for_the_others(self) -> None:
         one = r"printf 'ana\t1002\t/home/ana/s\n'"
