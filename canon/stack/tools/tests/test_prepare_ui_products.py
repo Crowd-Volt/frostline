@@ -123,7 +123,8 @@ class PrepareUITests(unittest.TestCase):
                 configured = ft.configure(cfg, root / "skip.txt")
                 self.assertEqual(
                     (root / "only.txt").read_text(),
-                    "First/testOne\nExampleTests.Second/testTwo\n",
+                    # Xcode writes no module; XCTest finds some names only with it
+                    "First/testOne\nExampleTests.First/testOne\nExampleTests.Second/testTwo\n",
                 )
                 self.assertEqual(
                     configured["child_env"]["FROSTLINE_XCT_ONLY_FILE"],

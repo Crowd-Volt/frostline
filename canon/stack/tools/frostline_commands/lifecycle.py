@@ -1480,7 +1480,7 @@ def _cmd_test(
     evidence_out = Path(evidence_dir) if evidence_dir else out
     skip = out / "skip.txt"
 
-    skip.write_text("".join(x + "\n" for x in cfg.get("skip_identifiers") or []))
+    skip.write_text("".join(x + "\n" for x in ft.for_xctest(cfg, "skip_identifiers")))
     log = open(out / "test.log", "a")
 
     def note(m: str) -> None:

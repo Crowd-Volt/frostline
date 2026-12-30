@@ -38,7 +38,31 @@ TARGET = {
 
 
 class XctLaunchSeam(unittest.TestCase):
-    def launch_args(self, root: Path, mode: str, variant: str = "") -> Namespace:
+    def configured(self, cfg: dict[str, object], skip: Path) -> dict[str, object]:
+        self.skipped = Path(skip).read_text().split("\n")[:-1]
+        return dict(cfg)
+
+    def test_a_skipped_name_reaches_xctest_with_its_module_too(self) -> None:
+        """Xcode writes no module; XCTest finds a Swift test, and one skipped method, only with it"""
+        said = ["TitleTests/testA", "Titles/short()", "Whole", "Probes.Titles/long()"]
+        both = [
+            "TitleTests/testA",
+            "Probes.TitleTests/testA",
+            "Titles/short()",
+            "Probes.Titles/short()",
+            "Whole",
+            "Probes.Whole",
+            "Probes.Titles/long()",
+        ]
+        for module, want in (("Probes", both), (None, said)):
+            cfg = dict(module=module, skip_identifiers=said)
+            with tempfile.TemporaryDirectory() as folder:
+                self.launch_args(Path(folder), "logic", "", **cfg)
+                self.assertEqual(self.skipped, want)
+
+    def launch_args(
+        self, root: Path, mode: str, variant: str = "", **more: object
+    ) -> Namespace:
         """the arguments lifecycle's `_test-step run` hands up_effects.execute for a run config of MODE"""
         xr = root / "fixture.xctestrun"
         xr.touch()
@@ -64,7 +88,11 @@ class XctLaunchSeam(unittest.TestCase):
             "1",
             *(["--variant", variant] if variant else []),
         ]
-        cfg = {"blueprint": "Probe", "mode": mode, "app_receipt_sha256": "fixture"}
+        cfg = {
+            "blueprint": "Probe",
+            "mode": mode,
+            "app_receipt_sha256": "fixture",
+        } | more
         if mode == "hosted":  # as frostline_test.prepare gives a UI test's target
             cfg["ui_target"] = TARGET | {"path": "/state/target/Target.app"}
         cmd_up = mock.Mock()
@@ -79,7 +107,7 @@ class XctLaunchSeam(unittest.TestCase):
             ),
             mock.patch.object(ft, "prepare", return_value=(products, cfg)),
             mock.patch.object(
-                ft, "configure", side_effect=lambda c, skip: dict(c)
+                ft, "configure", side_effect=self.configured
             ),  # the mode is the run config's own
             mock.patch.object(ft, "watch", return_value="suite"),
             mock.patch.object(
