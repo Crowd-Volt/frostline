@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -70,7 +71,7 @@ func (s *Safari) run(ctx context.Context, c *service.Request, handler service.Ha
 }
 
 // Switch stops the session and starts Safari with the webkit variant on the call's device (`down --session sid --timeout 25
-// --wait --no-refill`, then `up safari --variant webkit --no-recipe`, with the session's localhost).
+// --wait --no-refill`, then `up safari --variant webkit --no-recipe`, with the session's localhost, device type and iOS).
 func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.URLSession) (string, *BrowserRefusal) {
 	stop, _ := json.Marshal(map[string]any{"session": session.ID, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
 	ended, ok := s.run(ctx, c, s.Pages.Down(), "down", string(stop))
@@ -80,6 +81,13 @@ func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.
 	words := map[string]any{"target": "safari", "variant": "webkit", "no_recipe": true}
 	if word := lifecycle.LocalhostWord(session.Variant); word != "" {
 		words[word] = true
+	}
+	// the phone stays the one it is: its type and its iOS
+	if kind := status.NamedDeviceType(session.Variant); kind != "" {
+		words["device_type"] = kind
+	}
+	if key := lifecycle.RuntimeOf(session.Variant); key != "" {
+		words["runtime"] = key
 	}
 	up, _ := json.Marshal(words) //nolint:errchkjson // plain values
 	started, ok := s.run(ctx, c, s.Pages.Up(), "up", string(up))
