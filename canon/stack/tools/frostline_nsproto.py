@@ -30,6 +30,7 @@ Extension point for the arbiter (tenancy P3): device slots are operations of the
 operations use frees a slot whose holder died); the service's peer classes decide who may ask.
 """
 
+import contextlib
 import json
 import os
 import socket
@@ -67,6 +68,15 @@ def send_frame(
         socket.send_fds(sock, [payload], fds)
     else:
         sock.sendall(payload)
+
+
+def send_request(
+    sock: socket.socket, obj: dict[str, Any], fds: list[int] | None = None
+) -> None:
+    """send_frame, for the first message of a call. The service may have answered and closed before it read anything (too many requests
+    are open): that answer waits to be read, and it is the reason; "Broken pipe" is not. With no answer there the read says so."""
+    with contextlib.suppress(BrokenPipeError):
+        send_frame(sock, obj, fds)
 
 
 def send_within(sock: socket.socket, obj: dict[str, Any], seconds: float) -> bool:
@@ -154,6 +164,6 @@ def call(
 ) -> dict[str, Any]:
     """One request, one reply (no descriptors, no long-lived connection)."""
     with connect(path, timeout) as sock:
-        send_frame(sock, {"v": PROTOCOL, "op": op, **(fields or {})})
+        send_request(sock, {"v": PROTOCOL, "op": op, **(fields or {})})
         reply, _ = recv_frame(sock)
         return reply

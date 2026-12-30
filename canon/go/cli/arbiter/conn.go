@@ -154,7 +154,8 @@ func (c *Conn) Call(ctx context.Context, op string, fields Fields) (Reply, error
 	defer stop()
 	frame := make([]byte, 4, 4+len(body))
 	binary.BigEndian.PutUint32(frame, uint32(len(body))) // #nosec G115 -- bounded by maxFrame above
-	if _, err = c.conn.Write(append(frame, body...)); err != nil {
+	// A broken pipe: the service answered and closed before it read this (too many requests are open). Its answer waits to be read.
+	if _, err = c.conn.Write(append(frame, body...)); err != nil && !errors.Is(err, syscall.EPIPE) {
 		return Reply{}, c.failed(ctx, op, err)
 	}
 	reply, err := c.read()

@@ -177,6 +177,35 @@ class Client(unittest.TestCase):
             svc.close()
 
 
+class RefusedBeforeItWasRead(unittest.TestCase):
+    """The service refuses a call past its bound without reading it, and closes. The caller said "Broken pipe" and never the reason."""
+
+    def closed(
+        self, *said: dict[str, Any]
+    ) -> contextlib.AbstractContextManager[object]:
+        """connect() to a service that has said SAID and closed already"""
+
+        def connect(*_: object, **__: object) -> socket.socket:
+            mine, services = socket.socketpair()
+            with services:
+                for one in said:
+                    proto.send_frame(services, one)
+            return mine
+
+        return mock.patch.object(proto, "connect", connect)
+
+    def test_the_reason_reaches_the_caller(self) -> None:
+        with self.closed({"ok": False, "err": "too many", "code": "busy"}):
+            self.assertEqual(proto.call("hello")["code"], "busy")
+            self.assertEqual(L.mount_request(["show"]), (2, "frostline-nsd: too many"))
+            with self.assertRaisesRegex(L.Refused, "^too many$"):
+                L.ask("hello")
+
+    def test_no_reason_is_said_as_that(self) -> None:
+        with self.closed(), self.assertRaisesRegex(L.Refused, "connection closed"):
+            L.ask("hello")
+
+
 class Proxy(unittest.TestCase):
     """The stand-in for a process the service started: exit status, signals, descriptors."""
 

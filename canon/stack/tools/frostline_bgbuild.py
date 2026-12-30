@@ -44,7 +44,7 @@ class Lease:
         try:
             self.sock = proto.connect(self.path, 10)
             # the shared-cache build: on a team box whose bounds do not hold it still gets its turn, within its member's share (root 12-09)
-            proto.send_frame(
+            proto.send_request(
                 self.sock,
                 {"v": proto.PROTOCOL, "op": "build.lease", "purpose": "cache"},
             )
