@@ -3,6 +3,7 @@ import json
 import os
 import plistlib
 import sys
+from pathlib import Path
 from xml.etree import ElementTree
 
 from support import ROOT, Case, load, unittest
@@ -305,6 +306,24 @@ class Runs(Case):
                                ['1 of its 4 tests have no result'])])
         for part in ('tests="4" failures="1" errors="1" skipped="1"', '<testcase classname="A.B" name="c" time="1.500">', '<failure message="/a.swift:3: x &lt; y">', '<error message="missing">', '<skipped />', 'have no result</system-err>'):
             self.assertIn(part, text)
+
+    def test_a_folder_with_links(self):
+        """Frostline takes no folder with a link that leads out of it"""
+        folder, copies = self.dir / 'Tests', self.dir / 'shown'
+        self.file('Tests/One.swift', 'one'), self.file('App/Two.swift', 'two'), self.file('App/More/Three.swift', 'three')
+        (folder / 'Beside.swift').symlink_to('One.swift')
+        self.assertEqual(testrun.seen(folder, copies), str(folder), 'a link inside of it is fine, and nothing is copied')
+        self.assertFalse(copies.exists())
+        for name, to in ('Two.swift', '../App/Two.swift'), ('App', '../App'), ('Up', '..'), ('Gone.swift', '../Gone.swift'), ('Whole.swift', str(folder / 'One.swift')):
+            (folder / name).symlink_to(to)
+        (self.dir / 'App/Back').symlink_to('../Tests')
+        for _ in range(2):                                                         # the second time over the copy of the first
+            copy, _, there = testrun.seen(folder, copies).partition('=')
+        self.assertEqual(there, str(folder))
+        self.assertEqual({str(one.relative_to(copy)): one.read_text() for one in Path(copy).rglob('*') if one.is_file()},
+                         {'One.swift': 'one', 'Beside.swift': 'one', 'Two.swift': 'two', 'App/Two.swift': 'two', 'App/More/Three.swift': 'three', 'Whole.swift': 'one'})
+        self.assertEqual([one.name for one in Path(copy).rglob('*') if one.is_symlink()], ['Beside.swift'])
+        self.assertTrue((folder / 'Two.swift').is_symlink(), 'the project stays as it is')
 
     def test_files_that_read_themselves(self):
         a = self.file('t/A/One.swift', 'let here = #filePath\n')

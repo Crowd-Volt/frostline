@@ -356,7 +356,7 @@ def tested(options):
     say('built in %.1f s: %s' % (built, ', '.join('%s (%s)' % (one.name, {'ui': 'UI tests', 'hosted': 'in ' + (one.app.name if one.app else 'an app'), 'logic': 'without an app'}[one.kind]) for one in bundles)))
     kept, phones = project.work / 'tests', {}
     for one in bundles:
-        one.shown += runs.reads_its_source(one.sources)
+        one.shown += [runs.seen(each, kept / 'shown') for each in runs.reads_its_source(one.sources)]
         phones[one.name] = phone = runs.Phone(options.device, 'flb-%s-' % project.work.name, kept / 'products' / re.sub(r'[^\w.-]', '_', one.name), kept / 'results', options.minutes, options.hang)
         phone.describe(lean(one, phone.products, project.failures()))
         phone.names(one)

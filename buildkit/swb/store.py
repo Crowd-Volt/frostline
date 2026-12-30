@@ -26,6 +26,7 @@ from pathlib import Path
 
 SIZE = '10G'
 PAGE = '-fdepscan-prefix-map=/^page='                                   # bin/fl-clang has it too
+NONE = '/none'                                                          # the page of what does not go through the store. clang refuses the word with nothing behind it, and it scans a file before bin/fl-clang sees it
 GENERATION = re.compile(r'v1\.\d+')
 
 
