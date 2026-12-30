@@ -192,6 +192,29 @@ func TestFactsLinkRefusals(t *testing.T) {
 	}
 }
 
+// "busy" says nothing about the caller: a service with too many open requests is asked again, and a caller was told that it may not use
+// Frostline. A service that stays busy still refuses, once the question's time is up.
+func TestFactsLinkAsksABusyServiceAgain(t *testing.T) {
+	busy := map[string]any{"ok": false, "err": "too many requests are open", "code": "busy"}
+	svc := startFacts(t, func(n int64) (map[string]any, bool) {
+		if n <= 3 {
+			return busy, true
+		}
+		return factsReply(true), false
+	})
+	link := svc.link()
+	defer link.Close()
+	if facts, err := link.Facts(42, 7); err != nil || !facts.NoNewPrivs || svc.requests.Load() != 4 {
+		t.Fatalf("%+v %v after %d requests", facts, err, svc.requests.Load())
+	}
+	always := startFacts(t, func(int64) (map[string]any, bool) { return busy, true })
+	stuck := always.link()
+	defer stuck.Close()
+	if _, err := stuck.Facts(42, 7); err == nil {
+		t.Fatal("answered by a service that was busy all the time")
+	}
+}
+
 // View asks with the view and reads a not-found answer as no task to hold, on the same connection.
 func TestFactsLinkView(t *testing.T) {
 	svc := startFacts(t, func(n int64) (map[string]any, bool) {
