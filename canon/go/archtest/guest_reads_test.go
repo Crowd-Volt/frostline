@@ -413,6 +413,8 @@ func commandReadHelper(file, function string) bool {
 		"cli/suite/select.go:timings",                                // host: the previous run's summary.json the caller named
 		"cli/suite/select.go:readHead",                               // host: a flow or config of that suite, O_NOFOLLOW, 1 MiB
 		"cli/suite/run.go:readReport",                                // host: the report.json a flow call of this suite wrote in the folder it named
+		"cli/suite/testplan.go:testTimes",                            // host: the earlier run's summary.json the caller named with --timings
+		"cli/suite/testrun.go:readPart",                              // host: the summary.json a part of this run wrote in the folder it named
 		"cli/callerio/flow_tree.go:copyFlowTree",                     // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                 // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/flow_tree.go:localFailurePicture",              // host: the names of the failure pictures in the caller's own state folder

@@ -336,6 +336,8 @@ REACHES = {
         "max_tests_per_session": "none",
         "minutes": "none",
         "name": "none",
+        "only": "none",
+        "part": "none",
         "path_alias": "none",
         "same_path": "none",
         "status_bar_time": "none",

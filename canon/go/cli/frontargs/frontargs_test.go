@@ -97,3 +97,22 @@ func TestACallWithoutAFrontArgumentIsTheServices(t *testing.T) {
 		}
 	}
 }
+
+// `test xctest` without a word of a split run is the service's call, as it was before there was one: also with the names of single
+// tests, which the service reads.
+func TestAPlainTestRunIsTheServicesCall(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := []string{"test", "xctest", "/p/Demo.xctestrun", "--target", "Demo", "--minutes", "5", "--junit", "/tmp/j.xml", "--only", "A/testOne"}
+	for _, more := range [][]string{nil, {"--devices", "2"}, {"--shard", "1/2"}, {"--timings", "/tmp/s.json"}, {"--output", "/tmp/o"}} {
+		parsed, err := argparse.Parse(&catalog, append(slices.Clone(plain), more...), argparse.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if front := frontargs.For(&catalog, parsed) != nil; front != (more != nil) {
+			t.Errorf("%q: the front runs it: %v", more, front)
+		}
+	}
+}

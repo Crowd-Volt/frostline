@@ -417,9 +417,10 @@ Frostline runs a subset of Maestro:
 
 ```sh
 frostline test xctest Products/ --junit results.xml
+frostline test xctest Products/ --devices 4      # a long suite on four devices at once, one report
 ```
 
-This needs the XCTest files from your own Xcode, copied once. [Testing](../canon/docs/TESTING.md)
+This needs the XCTest files from your own Xcode, copied once. A suite can also be spread over the jobs of a CI matrix. [Testing](../canon/docs/TESTING.md)
 
 **Capture one screen in many settings (preview).** `matrix` runs a flow in light and dark, with text sizes and languages, and
 writes one page with all the pictures. It can compare each with an older build.

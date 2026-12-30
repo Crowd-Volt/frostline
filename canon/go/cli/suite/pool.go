@@ -23,6 +23,7 @@ type work struct {
 	avoid string
 	tries []Attempt
 	i     int
+	asks  int // how often a device was asked to run it, refusals among them
 }
 
 // pool hands the suite's flows to its devices. A device joins it as soon as its own up is done, so the first device runs flows while
@@ -31,6 +32,7 @@ type pool struct {
 	cond    *sync.Cond
 	streak  map[string]int // fast infra first tries in a row, per device
 	taken   chan struct{}  // closed when no flow waits for a device: an up still refused as full then is not asked again
+	noun    string         // what the work is called in what is said of it
 	queue   []*work        // flows any device may run
 	pins    []*work        // flows that share fixture state: one at a time, in order, on the first healthy device to join
 	healthy []string       // in the order they joined (their ups end in any order)
@@ -45,7 +47,7 @@ type pool struct {
 
 // newPool is a pool with no device yet, waiting for its devices to join.
 func newPool() *pool {
-	p := &pool{streak: map[string]int{}, taken: make(chan struct{}), joining: true}
+	p := &pool{streak: map[string]int{}, taken: make(chan struct{}), joining: true, noun: "flows"}
 	p.cond = sync.NewCond(&p.mu)
 	return p
 }
@@ -67,9 +69,12 @@ func (p *pool) answered() {
 // whileFlowsWait is ctx until no flow waits for a device.
 func (p *pool) whileFlowsWait(ctx context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(ctx)
+	p.mu.Lock()
+	taken := p.taken
+	p.mu.Unlock()
 	go func() {
 		select {
-		case <-p.taken:
+		case <-taken:
 			cancel()
 		case <-ctx.Done():
 		}
@@ -207,14 +212,30 @@ func (p *pool) settle(env Env, device string, w *work, pin, retry bool) {
 	}
 }
 
+// giveBack returns work that device never began, because the box had no room for it: any device may take it now, and this one takes no
+// more until it joins again.
+func (p *pool) giveBack(device string, w *work) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	defer p.cond.Broadcast()
+	p.busy--
+	p.queue = append([]*work{w}, p.queue...)
+	select {
+	case <-p.taken: // it was the last one waiting: something waits again
+		p.taken = make(chan struct{})
+	default:
+	}
+	p.healthy = slices.DeleteFunc(p.healthy, func(d string) bool { return d == device })
+}
+
 // quarantine takes device out of the pool after quarantineAfter fast infra first tries in a row, when another device is healthy.
 func (p *pool) quarantine(env Env, device string) {
 	if p.streak[device] < quarantineAfter || len(p.healthy) < 2 || !slices.Contains(p.healthy, device) {
 		return
 	}
 	p.healthy = slices.DeleteFunc(p.healthy, func(d string) bool { return d == device })
-	env.Say(fmt.Sprintf("device %s: %d flows in a row ended infra within %s on their first try; it takes no more flows, they run on %v",
-		device, p.streak[device], fastInfra, p.healthy))
+	env.Say(fmt.Sprintf("device %s: %d %s in a row ended infra within %s on their first try; it takes no more %s, they run on %v",
+		device, p.streak[device], p.noun, fastInfra, p.noun, p.healthy))
 }
 
 // left is the flows still waiting with a try behind them, when the run was interrupted.
@@ -235,11 +256,11 @@ func (p *pool) eta() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	left, n := len(p.queue)+len(p.pins), len(p.healthy)
-	head := fmt.Sprintf("%d flows wait for a device and %d run on %d devices", left, p.busy, n)
+	head := fmt.Sprintf("%d %s wait for a device and %d run on %d devices", left, p.noun, p.busy, n)
 	if p.ran == 0 || n == 0 {
-		return head + "; no flow has finished yet to time the rest"
+		return head + "; none has finished yet to time the rest"
 	}
 	mean := p.ranS / float64(p.ran)
 	eta := time.Duration((float64(left) + float64(p.busy)/2) * mean / float64(n) * float64(time.Second)).Round(time.Second)
-	return fmt.Sprintf("%s; at %.0f s a flow they are done in about %s, sooner if the pressure drops and it joins them", head, mean, eta)
+	return fmt.Sprintf("%s; at %.0f s each they are done in about %s, sooner if the pressure drops and it joins them", head, mean, eta)
 }

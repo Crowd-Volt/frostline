@@ -13,7 +13,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Never, TextIO, cast
@@ -1382,6 +1382,20 @@ def _derived_for(state: Path, variant: str | None) -> dict:
     return (inputs or {}).get("derived") or {}
 
 
+@contextlib.contextmanager
+def _refused_leaves_nothing(
+    host: "Host", products: Path | None
+) -> Generator[None, None, None]:
+    """Around the start of a test's device. One that is refused for want of room has started nothing, so the copy of the test products that was
+    made for it goes: a suite on several devices asks again and again, and each time a copy of the app would stay."""
+    try:
+        yield
+    except host.Fail as e:
+        if products is not None and e.kind in ("full", "busy"):
+            shutil.rmtree(products, ignore_errors=True)
+        raise
+
+
 def _cmd_test(
     host: Host,
     a: "TestArgs | argparse.Namespace",
@@ -1410,11 +1424,12 @@ def _cmd_test(
             )
     # the core staged the products and names the .xctestrun inside them
     xr = Path(str(a.xctestrun)).absolute()
+    named = list(getattr(a, "only", None) or [])  # --only
     if getattr(
         a, "list", False
     ):  # lab 2 C155: static listing, no device and no Apple files needed
         try:
-            return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name))
+            return dict(ok=True, cmd="test", **ft.list_tests(xr, a.target_name, named))
         except (ft.TestProductError, OSError, KeyError, TypeError) as e:
             raise host.Fail("usage", f"cannot list the tests: {e}") from e
     host.variant_refused(a.variant)  # before the products are copied
@@ -1426,7 +1441,29 @@ def _cmd_test(
         platform = (
             Path(pick.replace("${STATE}", str(host.R))) / "resources" if pick else None
         )
+        part = getattr(a, "part", None)
+        part_tests = None  # one part of a split run: its tests of the static list
+        only_xctest = []  # what keeps Swift Testing out of a run of named classes
+        listed = ft.list_tests(xr, a.target_name, named) if part or named else None
         d, cfg = ft.prepare(xr, a.target_name, platform=platform)
+        if named:
+            cfg["only_identifiers"] = named
+        if part and listed:
+            try:
+                part_tests = ft.take_part(cfg, listed, part)
+            except ft.TestProductError:
+                shutil.rmtree(d, ignore_errors=True)
+                raise
+            note_part = f"part of the bundle: {len(part_tests)} of its {listed['selected_count']} listed tests"
+        if named or part and ":only:" in part:
+            only_xctest = [ft.NO_SWIFT_TESTING]
+        # a part that runs "everything but" has no list to wait for: what no list names runs in it too
+        whole = part and ":only:" in part
+        expected = part_tests if whole else cfg.get("only_identifiers")
+        if listed and listed["same_name_classes"]:
+            expected = None  # one name, two tests: only the end of the suite says that both are done
+        if named and not whole:
+            cfg["only_identifiers"] = [*cfg["only_identifiers"], *only_xctest]
     except (ValueError, OSError, KeyError, TypeError) as e:
         raise host.Fail("usage", str(e)) from e
     receipt = json.loads((d / "receipt.json").read_text())
@@ -1516,6 +1553,10 @@ def _cmd_test(
     # session's selection is the next not-yet-started tests of the bundle's static list (the .xctestrun's own selection kept); the
     # sessions merge into the one summary and JUnit file, as relaunches always did. Unset = one session, as before.
     plan = host._test_session_plan(a, ft, xr, cfg, skip, note)
+    if part_tests is not None:
+        note(note_part)
+        if plan:  # the sessions are of this part's tests alone
+            plan.update(tests=part_tests, limit=len(part_tests))
     chunk = None
     run_dirs = []
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
@@ -1524,51 +1565,56 @@ def _cmd_test(
             chunk = host._test_session_chunk(plan, skip, note)
             if not chunk:
                 break
-        c = ft.configure(dict(cfg, only_identifiers=chunk) if chunk else cfg, skip)
+        c = ft.configure(
+            dict(cfg, only_identifiers=chunk + only_xctest) if chunk else cfg, skip
+        )
         if getattr(a, "same_path_rw", False):  # run.py grants writes in these
             c["writable"] = [x.split("=", 1)[0] for x in a.same_path]
         cpath = out / (f"config-{int(i):d}.json")
         cpath.write_text(json.dumps(c, indent=1) + "\n")
         t0 = host.time.time()
-        host._launch_up(
-            argparse.Namespace(
-                name=iname,
-                ui_test=bool(cfg.get("ui_target")),
-                minutes=a.minutes,
-                variant=_without_ios(a.variant),
-                runtime=_ios_of(a.variant),
-                timeout=60,
-                no_wait=True,
-                app=None,
-                language=getattr(a, "language", None),
-                locale=getattr(a, "locale", None),  # lab 4 t92
-                device_type=getattr(a, "device_type", None),  # device-sizes step 1
-                **{
-                    d: getattr(a, d, None) for _, d in host.DEVICE_SETTING_FLAGS
-                },  # lab 2 C188
-                ui_timeout=60,
-                sigtrace=False,
-                cpus=getattr(a, "cpus", None),
-                slots=getattr(a, "slots", None),
-                time_scale=getattr(a, "time_scale", 1) or 1,  # lab 3 v61 L3-0331
-                status_bar_time=getattr(a, "status_bar_time", None),
-                xct={
-                    "xctestrun": str(xr),
-                    "dir": str(d),
-                    "receipt_sha256": cfg["app_receipt_sha256"],
-                    "bundle_id": receipt["bundle_id"],
-                    "executable": receipt["executable"],
-                    "app_name": receipt["app_name"],
-                    "config": str(cpath),
-                    "mode": c["mode"],
-                    "under_test": {
-                        k: v
-                        for k, v in (c.get("ui_target") or {}).items()
-                        if k in ("app_name", "bundle_id", "executable")
+        with _refused_leaves_nothing(
+            host, None if getattr(a, "keep_products", False) else d
+        ):
+            host._launch_up(
+                argparse.Namespace(
+                    name=iname,
+                    ui_test=bool(cfg.get("ui_target")),
+                    minutes=a.minutes,
+                    variant=_without_ios(a.variant),
+                    runtime=_ios_of(a.variant),
+                    timeout=60,
+                    no_wait=True,
+                    app=None,
+                    language=getattr(a, "language", None),
+                    locale=getattr(a, "locale", None),  # lab 4 t92
+                    device_type=getattr(a, "device_type", None),  # device-sizes step 1
+                    **{
+                        d: getattr(a, d, None) for _, d in host.DEVICE_SETTING_FLAGS
+                    },  # lab 2 C188
+                    ui_timeout=60,
+                    sigtrace=False,
+                    cpus=getattr(a, "cpus", None),
+                    slots=getattr(a, "slots", None),
+                    time_scale=getattr(a, "time_scale", 1) or 1,  # lab 3 v61 L3-0331
+                    status_bar_time=getattr(a, "status_bar_time", None),
+                    xct={
+                        "xctestrun": str(xr),
+                        "dir": str(d),
+                        "receipt_sha256": cfg["app_receipt_sha256"],
+                        "bundle_id": receipt["bundle_id"],
+                        "executable": receipt["executable"],
+                        "app_name": receipt["app_name"],
+                        "config": str(cpath),
+                        "mode": c["mode"],
+                        "under_test": {
+                            k: v
+                            for k, v in (c.get("ui_target") or {}).items()
+                            if k in ("app_name", "bundle_id", "executable")
+                        },
                     },
-                },
+                )
             )
-        )
 
         def alive(iname: str) -> bool:
             s2 = host.read_session() or {}
@@ -1649,7 +1695,7 @@ def _cmd_test(
                     a.stall * tsn if a.stall else a.stall,
                     note,
                     launch_failed=functools.partial(launch_failed, iname, app_run),
-                    expect=chunk or cfg.get("only_identifiers"),
+                    expect=chunk or expected,
                     session=host.read_session(),
                 )
         finally:

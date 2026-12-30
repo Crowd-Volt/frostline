@@ -5590,10 +5590,10 @@ def _test_session_plan(a, ft, xr, cfg, skip, note):
     if not auto and not (want.isdigit() and int(want) > 0):
         raise Fail('usage', '--max-tests-per-session wants a positive number or auto')
     try:
-        lt = ft.list_tests(xr, getattr(a, 'target_name', None))
+        lt = ft.list_tests(xr, getattr(a, 'target_name', None), list(getattr(a, 'only', None) or []))
     except Exception as e:
         raise Fail('usage', '--max-tests-per-session needs the static test list: %s' % e)
-    tests, swift_testing = lt.get('selected') or [], bool(lt.get('swift_testing'))
+    tests, swift_testing = list(dict.fromkeys(lt.get('selected') or [])), bool(lt.get('swift_testing'))
     if not tests:
         if swift_testing:   # lab 2 t64: a Swift Testing-only bundle runs as one session (its tests cannot be selected, below)
             note('sessions: the bundle lists no XCTest cases (Swift Testing only): one session')

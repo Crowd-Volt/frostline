@@ -11,6 +11,8 @@ import (
 	"frostline/cli/lookaudit"
 	"frostline/cli/lookcall"
 	"frostline/cli/lookcompare"
+	"frostline/cli/suite"
+	"frostline/domain/nextstep"
 	"frostline/schema"
 )
 
@@ -32,6 +34,8 @@ func handlers() map[string][]handler {
 	return map[string][]handler{"look": {
 		{handles: lookaudit.Handles, run: lookaudit.Run},
 		{handles: lookcompare.Handles, run: lookcompare.Run},
+	}, "test xctest": {
+		{handles: suite.TestHandles, run: splitTests},
 	}}
 }
 
@@ -66,4 +70,13 @@ func forIn(hs map[string][]handler, catalog *schema.Catalog, parser string, args
 		}
 	}
 	return nil
+}
+
+// splitTests runs a test bundle on several devices, or one shard of it.
+func splitTests(ctx context.Context, args schema.RawArgs, f *Front) int {
+	return suite.RouteTests(ctx, args, suite.Front{Stdout: f.Stdout, Stderr: f.Stderr, JSON: f.JSON, Root: f.Root, Call: f.Call,
+		Refuse: func(kind, message string, next nextstep.Step, code int) int {
+			return f.Refuse(kind, message, next.Said(f.Device), code)
+		},
+		Failure: func(err error) int { return f.Refuse("infra", err.Error(), nextstep.Said{}, 1) }})
 }

@@ -32,6 +32,11 @@ except ValueError:
 FL_XCT_TARGETS=${FL_XCT_TARGETS:-}
 [[ $FL_XCT_TARGETS != */* && $FL_XCT_TARGETS != *..* ]] || fail "xctest-targets must be names of test targets, one a line."
 [[ -z ${FL_XCT_TARGETS//[[:space:]]/} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-targets needs xctest-products."
+[[ ${FL_XCT_DEVICES:-1} =~ ^[1-8]$ ]] || fail "xctest-devices must be 1 to 8."
+export FL_XCT_SHARD=${FL_XCT_SHARD:-}
+[[ -z $FL_XCT_SHARD || $FL_XCT_SHARD =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || fail "xctest-shard must be I/N, for example 1/3."
+[[ ${FL_XCT_DEVICES:-1} == 1 && -z $FL_XCT_SHARD${FL_XCT_TIMINGS:-} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-devices, xctest-shard and xctest-timings need xctest-products."
+[[ -z $FL_XCT_SHARD || -z ${FL_FLOWS:-} ]] || fail "xctest-shard splits XCTest only, and every job of the matrix would run all the flows: give flows a job of their own."
 mkdir -p "$FL_OUT"
 rows=() failed=0 notes=()
 
@@ -84,11 +89,21 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
   mapfile -t targets < <(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' <<< "$FL_XCT_TARGETS")
   ((${#targets[@]})) || mapfile -t targets < <(xct_targets "$FL_XCT_PRODUCTS")
   ((${#targets[@]})) || targets=('')
+  split=()   # several devices, or one shard of a matrix: the call then has a results folder of its own
+  if (( ${FL_XCT_DEVICES:-1} > 1 )) || [[ -n $FL_XCT_SHARD ]]; then
+    split=(--devices "${FL_XCT_DEVICES:-1}" ${FL_XCT_SHARD:+--shard "$FL_XCT_SHARD"})
+    if [[ -n ${FL_XCT_TIMINGS:-} && -f $FL_XCT_TIMINGS ]]; then
+      split+=(--timings "$FL_XCT_TIMINGS")
+    elif [[ -n ${FL_XCT_TIMINGS:-} ]]; then   # the first run has none; shards that disagree about it are found by the report
+      notes+=("- no timings of an earlier run: the test classes are shared out by their number of tests")
+    fi
+  fi
   for target in "${targets[@]}"; do
     dir=$FL_OUT/xctest${target:+/$target}
     mkdir -p -- "$dir"
+    [[ ${#split[@]} == 0 ]] || rm -rf -- "$dir/parts"   # of an earlier use of the action in this job
     t=$SECONDS
-    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} --junit "$dir/junit.xml"
+    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} ${split[@]+"${split[@]}" --output "$dir"} --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
   done
@@ -209,4 +224,11 @@ out recording "$recording"
   echo
   echo "Frostline $(release), on $(grep -m1 '^CPU part' /proc/cpuinfo | awk '{print "CPU part " $NF}'), $(nproc) vCPU."
 } > "$FL_OUT/summary.md"
-out result "$([[ $failed == 0 ]] && echo passed || echo failed)"
+result=$([[ $failed == 0 ]] && echo passed || echo failed)
+if [[ -n $FL_XCT_SHARD ]]; then   # what the report over all shards checks each job by (report.py)
+  FL_RESULT=$result python3 -I -c 'import json, os, sys
+e = os.environ
+print(json.dumps({"shard": e["FL_XCT_SHARD"], "result": e["FL_RESULT"], "job": e.get("FL_JOB", "") + "/" + e.get("FL_JOB_INDEX", ""),
+                  "attempt": int(e.get("GITHUB_RUN_ATTEMPT") or 1), "targets": sys.argv[1:]}))' ${targets[@]+"${targets[@]}"} > "$FL_OUT/shard.json"
+fi
+out result "$result"

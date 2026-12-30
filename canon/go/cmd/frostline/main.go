@@ -68,6 +68,7 @@ type frontend struct {
 	executable    string
 	boxFront      string // tests name another than installedWrapper
 	device        string // the phone the call named (--device, FROSTLINE_DEVICE), which its next steps name too
+	contextName   string // --context of this call, for the calls a workflow of the front makes
 	updater       string
 	admin         servebox.Admin // the admin's files (tests name others)
 	arbiter       team.Asker     // the team arbiter (tests set it)
@@ -240,6 +241,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			app.stdout = shown
 			defer func() { shown.Flush(); app.stdout = shown.Out }()
 		}
+		app.contextName = contextName
 		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
 			return code
 		}
@@ -390,6 +392,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 				sub.stdout, sub.stderr = stdout, stderr
 				return sub.callCore(ctx, catalog, argparse.Result{Verb: parsed.Verb, Args: args, JSON: true}, target, tty, origin, false)
 			},
+			Root: app.uid != nil && app.uid() == 0, Call: app.testCall,
 			Refuse: func(kind, message string, next nextstep.Said, code int) int {
 				return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientErrorKind(kind), message, next, code)
 			}})

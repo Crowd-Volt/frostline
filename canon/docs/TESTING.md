@@ -80,6 +80,39 @@ the run ends; `--keep-products` keeps it (its path is `products_copy` in `summar
 
 `--json` prints one line: `run` is the number of tests that ran, `test_dir` the run's folder.
 
+## Several devices, several machines
+
+```bash
+frostline test xctest Products/ --devices 4                      # four devices of this machine
+frostline test xctest Products/ --shard 2/3                      # the second of three machines
+frostline test xctest Products/ --devices 4 --timings last/summary.json
+```
+
+- **What is shared out are test classes**, so a class's `setUp` and `tearDown` run once, as on one device. The longest class is the least a run can take.
+- **Who gets what.** With `--timings` (the `summary.json` of an earlier run) by the classes' times, else by their number of tests. A device that is done
+  takes what is left. Shards are worked out from the products alone: the same products, N and timings give the same shards on every machine, and `--shard 2/3
+  --list` shows one without running it.
+- **What the static list cannot name** (Swift Testing, a class whose parent is in a framework or that overrides `defaultTestSuite`) stays together on one
+  device, in shard 1. So do two classes of one name in two modules.
+- **Nothing is lost quietly.** Each test of the list is held against the results. One that nothing has a result of is `no-result` in the summary and an error in the JUnit
+  file, and the run is red. A test that crashed its process is `crashed`, as on one device. When a device ends without leaving results, its classes run once more, and
+  the summary says so (`repeated`).
+- **Results** are in `--output` (default `frostline-test-<time>`): `junit.xml`, `summary.json`, `summary.txt`, and each part's own files under `parts/`.
+  Exit codes are those of one device.
+- **How many.** A device starts once the machine has CPU room for it; `--devices` is the most, 8 at the highest. Every device installs the app and has its own data, so
+  tests that share an account on a server can now meet each other there.
+- **Machines together.** `python3 canon/ci/action/report.py RESULTS --out DIR` makes one report from the `--output` folders of all shards
+  ([in GitHub Actions](../../docs/ci.md#a-long-xctest-suite-several-devices-several-machines)). A missing shard is red.
+
+Failed tests are not run again by themselves. The end of the run prints the command that runs them once more, alone, on one device, and the summary
+names the device and the part each test ran on:
+
+```bash
+frostline test xctest --target=AppTests --only=CartTests/testTotal Products/    # --only CLASS or CLASS/TEST, as often as needed
+```
+
+Below it stand the failed tests that no name can run alone: those of Swift Testing, and those of two classes that have one name in two modules.
+
 ## Files the tests read at their build path
 
 On a Mac the simulator shares the Mac's file system, so tests may read their build or source folders by absolute path:

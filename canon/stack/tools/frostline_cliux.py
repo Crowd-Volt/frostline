@@ -97,15 +97,22 @@ VERB_HINTS, FLAG_HINTS, FRONT_ARGS = _catalog()
 def front_args(sub: argparse._SubParsersAction) -> None:
     """The arguments verbs.json marks `front` are the Go front's: it parses and runs them, and no spec here declares one. This
     parser builds them from the catalog, so `help VERB` lists them and a line that has them parses. Flags only (store, append,
-    storetrue) of a top-level verb; test_verb_grammar fails on any other."""
-    for verb, arg in FRONT_ARGS:
-        if verb in sub.choices:
-            if arg['action'] == 'storetrue':
-                sub.choices[verb].add_argument(*arg['flags'], action='store_true', help=arg['help']).front = True
-                continue
-            kind = {'int': int, 'float': float}.get(arg['type'])
-            keys = {key: arg[key] for key in ('action', 'choices', 'metavar', 'help')}
-            sub.choices[verb].add_argument(*arg['flags'], type=kind, **keys).front = True
+    storetrue) of a verb or a path (test xctest); test_verb_grammar fails on any other."""
+    for path, arg in FRONT_ARGS:
+        parser: argparse.ArgumentParser | None = None
+        for word in path.split():
+            verbs = sub if parser is None else next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+            parser = verbs.choices.get(word) if verbs else None
+            if parser is None:
+                break
+        if parser is None:
+            continue
+        if arg['action'] == 'storetrue':
+            parser.add_argument(*arg['flags'], action='store_true', help=arg['help']).front = True
+            continue
+        kind = {'int': int, 'float': float}.get(arg['type'])
+        keys = {key: arg[key] for key in ('action', 'choices', 'metavar', 'help')}
+        parser.add_argument(*arg['flags'], type=kind, **keys).front = True
 
 
 MINUTES_MAX = 1440
