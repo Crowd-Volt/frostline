@@ -22,9 +22,10 @@ clearance yet (see NOTICE in the source repository).
      in the build tools, what buildkit/NOTICE names: buildkit/macros/Sources/FoundationMacros (two unchanged files of
      swift-foundation and a list of its macros), buildkit/swb/compat (written after a file of Swift) and
      buildkit/swb/pods/CompilerPlugin.swift (an unchanged file of swift-syntax), all Apache-2.0 with the Swift Runtime
-     Library Exception (its LICENSE.txt is beside the macros); MIT: buildkit/swb/kotlin/flb.init.gradle (from x86sim,
-     Copyright (c) 2026 Joshua Warren); GPL-3.0-or-later, translated from x86sim or written after it (Copyright (C)
-     2025-2026 the x86Sim authors): buildkit/swb/xcproj.py, buildkit/swb/coreml, buildkit/swb/kotlin/native.py and
+     Library Exception (its LICENSE.txt is beside the macros); MIT: buildkit/fl-ibtool (parts of SweetPad and changes
+     to it, Copyright (c) 2024 Yevenii Hyzyla) and buildkit/swb/kotlin/flb.init.gradle (from x86sim, Copyright (c) 2026
+     Joshua Warren); GPL-3.0-or-later, translated from x86sim or written after it (Copyright (C) 2025-2026 the x86Sim
+     authors): buildkit/swb/xcproj.py, buildkit/swb/coreml, buildkit/swb/kotlin/native.py and
      buildkit/swb/kotlin/framework.py; 0BSD: buildkit/metal/more_functions.h, which goes with the compiler in
      runtime/indium-metal/msl;
      upstream Indium's own test in runtime/indium-metal/lab/tests/viewport-origin (0BSD) and its unchanged

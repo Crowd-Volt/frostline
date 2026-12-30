@@ -316,6 +316,12 @@ accord (dine-accord)  pinned commit + buildkit/assets patches (accord/PATCHES)
   Copyright (c) the dine-accord authors
   In: accord-aarch64-*.tar.gz: bin/accord
 
+SweetPad (fl-ibtool)  cli-v0.1.36 (0e0ea1ffa1c3a526dcc48bb8ca980b34e366b3ad) + buildkit/fl-ibtool/patches
+  Licence: MIT
+  Upstream: https://github.com/sweetpad-dev/sweetpad
+  Copyright (c) 2024 Yevenii Hyzyla
+  In: built by buildkit/toolchain/setup.sh on the machine of the person who runs it: bin/fl-ibtool
+
 D. Licence texts
 ----------------
 

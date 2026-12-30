@@ -250,6 +250,7 @@ def no_program(folder, said, log):
 
 
 # ---------------------------------------------------------------- code that does not fit
+NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibtool compiles yet| is unknown| has no fallback\b| (?:are not|aren't) supported\b))")
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
 PACKAGE = re.compile(r'/(?:checkouts|Pods|node_modules)/(?!Headers/|Target Support Files/)((?:@[^/]+/)?[^/]+)/')
@@ -257,6 +258,11 @@ ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
+
+
+def interface(folder, said, log):
+    """Something in a storyboard or a xib that fl-ibtool does not know"""
+    return "The compiler for storyboards that these tools have does not know that part of the file yet: please report this line. " + ELSEWHERE if NOT_KNOWN.search(said) else None
 
 
 def obsolete(folder, said, log):
@@ -339,7 +345,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
+KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

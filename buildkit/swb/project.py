@@ -13,7 +13,6 @@ import hashlib
 import itertools
 import json
 import os
-import plistlib
 import re
 import shlex
 import sys
@@ -523,25 +522,6 @@ def about(path, target):
             if action is not None and any(one.get('BlueprintName') == target for one in action.iter('BuildableReference')):
                 started.append(action.get('buildConfiguration'))
     return oldest, [one for one in dict.fromkeys(started) if one in oldest]
-
-
-def launch_page(path, target, config):
-    """(the project's file, the storyboard's name, the Info.plist) when a storyboard for the launch page is the only interface file that TARGET takes, and the project says so in
-    the ordinary way; else None"""
-    for one, identifier in ((one, identifier) for one in opened(path) for identifier, name, _, _ in one.p.targets() if name == target):
-        used = [one.o.get(one.o.get(build, {}).get('fileRef'), {}) for phase in one.o[identifier].get('buildPhases') or [] for build in one.o.get(phase, {}).get('files') or []]
-        names = [os.path.basename(file.get('name') or file.get('path') or '') for file in used]
-        names = [name for name in names if name.endswith(syncgroups.INTERFACES[:2])]
-        info = PROJECT_FOLDER.sub('.', (one.setting(identifier, 'INFOPLIST_FILE', config) or '').strip('"'))
-        info = os.path.normpath(os.path.join(one.p.folder, info))
-        try:
-            said = plistlib.loads(Path(info).read_bytes())
-        except (OSError, ValueError):
-            return None
-        file = os.path.join(one.p.path, 'project.pbxproj')
-        ours = len(names) == 1 and names[0] == '%s.storyboard' % said.get('UILaunchStoryboardName') and 'UILaunchScreen' not in said
-        return (file, names[0], info) if ours and os.path.isfile(file) and '/* %s in Resources */' % names[0] in Path(file).read_text(errors='replace') else None
-    return None
 
 
 def tests(path, config='Debug'):

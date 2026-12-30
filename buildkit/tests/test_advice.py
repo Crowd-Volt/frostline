@@ -199,6 +199,13 @@ class CodeThatDoesNotFit(Told):
                          'If the linker then does not find UIThing, the SDK has lost it, and the code has to do without it')
         self.assertRegex(self.told(said % '26.0'), r'^Only an app that is made for an iOS before 26\.0 can use UIThing, in Xcode too\. Set IPHONEOS_DEPLOYMENT_TARGET .* to an older one, or do without it$')
 
+    def test_a_part_of_a_storyboard_that_is_not_known(self):
+        self.assertRegex(self.told('error: Compile XIB file A.xib: /p/App/A.xib: unsupported <paragraphStyle> attribute firstLineHeadIndent'), r'^The compiler for storyboards .* please report this line\. For now, build')
+        for said in ('the content mode TopLeft is unknown', 'the named color Ink has no fallback in the document', "<segue> connections aren't supported yet", 'symbolic constraint variations are not supported',
+                     "<arView> isn't a view SweetPad's ibtool compiles yet"):
+            self.assertIn('does not know that part of the file yet', self.told('error: Compile XIB file A.xib: /p/App/A.xib: ' + said), said)
+        self.assertEqual(self.told('error: Compile XIB file A.xib: /p/App/A.xib: the outlet x names nothing'), '')
+
     def test_what_only_a_newer_ios_has(self):
         self.assertRegex(self.told("/p/App/a.swift:3:4: error: 'topBarPinnedTrailing' is only available in iOS 27.0 or newer"), r'what only iOS 27\.0 has, so it cannot be built for an older one\. ')
 

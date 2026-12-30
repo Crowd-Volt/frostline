@@ -1,0 +1,36 @@
+SweetPad: a xib for the iPad only (com.apple.InterfaceBuilder3.CocoaTouch.iPad.XIB) compiles like any other.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/xib.rs b/sweetpad-cli/src/cli/ibtool/xib.rs
+index bd3d99f..2e31900 100644
+--- a/sweetpad-cli/src/cli/ibtool/xib.rs
++++ b/sweetpad-cli/src/cli/ibtool/xib.rs
+@@ -17,7 +17,14 @@ pub(super) fn compile(
+         // Frostline builds the iOS compiler only: the AppKit one embeds a macOS color profile.
+         return Err("a macOS XIB; fl-ibtool compiles iOS documents only".to_string());
+     }
+-    if document.attr("type") != Some("com.apple.InterfaceBuilder3.CocoaTouch.XIB") {
++    // An iPad-only XIB (type ...CocoaTouch.iPad.XIB, runtime iOS.CocoaTouch.iPad) archives the same way.
++    if !matches!(
++        document.attr("type"),
++        Some(
++            "com.apple.InterfaceBuilder3.CocoaTouch.XIB"
++                | "com.apple.InterfaceBuilder3.CocoaTouch.iPad.XIB"
++        )
++    ) {
+         return Err("this isn't an iOS XIB".to_string());
+     }
+     let objects = document.child("objects").ok_or("the XIB has no objects")?;
+@@ -35,7 +42,12 @@ pub(super) fn compile(
+     let mut encoder = Encoder::new(document, options);
+     let device_canvas = deployment_major
+         .filter(|v| *v < 17)
+-        .filter(|_| document.attr("targetRuntime") == Some("iOS.CocoaTouch"))
++        .filter(|_| {
++            matches!(
++                document.attr("targetRuntime"),
++                Some("iOS.CocoaTouch" | "iOS.CocoaTouch.iPad")
++            )
++        })
+         .map(|_| legacy_canvas(document.child("device")));
+     let mut top = Vec::new();
+     for element in &elements {

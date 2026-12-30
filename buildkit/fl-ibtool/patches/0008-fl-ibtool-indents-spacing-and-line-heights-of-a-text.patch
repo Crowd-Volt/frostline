@@ -1,0 +1,65 @@
+SweetPad: the indents, the spacing and the line heights of a paragraph style.
+The ten keys and their kind (a double) are what ibtool of Xcode 27.3 wrote for twelve small xib files of ours, one with each attribute. A factor for tightening
+that is not 0 stays refused, since nobody here has seen what it becomes.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs b/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
+index a23f5e2..4d3ff36 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
+@@ -237,7 +237,23 @@ impl Encoder<'_> {
+     ) -> Result<(Id, i64), String> {
+         check_attributes(
+             element,
+-            &["key", "alignment", "lineBreakMode", "baseWritingDirection"],
++            &[
++                "key",
++                "alignment",
++                "lineBreakMode",
++                "baseWritingDirection",
++                "firstLineHeadIndent",
++                "headIndent",
++                "tailIndent",
++                "lineSpacing",
++                "paragraphSpacing",
++                "paragraphSpacingBefore",
++                "minimumLineHeight",
++                "maximumLineHeight",
++                "lineHeightMultiple",
++                "hyphenationFactor",
++                "tighteningFactorForTruncation",
++            ],
+         )?;
+         if !element.children.is_empty() {
+             return Err("unsupported paragraph style children".into());
+@@ -274,6 +290,31 @@ impl Encoder<'_> {
+             -1,
+         )?;
+         let mut values = vec![("NSTabStops", Value::Nil)];
++        // Frostline: indents, spacing and heights, as ibtool of Xcode 27.3 writes them. One that is 0 is what every style has, so it is left out.
++        for (attribute, key) in [
++            ("firstLineHeadIndent", "NSFirstLineHeadIndent"),
++            ("headIndent", "NSHeadIndent"),
++            ("tailIndent", "NSTailIndent"),
++            ("lineSpacing", "NSLineSpacing"),
++            ("paragraphSpacing", "NSParagraphSpacing"),
++            ("paragraphSpacingBefore", "NSParagraphSpacingBefore"),
++            ("minimumLineHeight", "NSMinLineHeight"),
++            ("maximumLineHeight", "NSMaxLineHeight"),
++            ("lineHeightMultiple", "NSLineHeightMultiple"),
++            ("hyphenationFactor", "NSHyphenationFactor"),
++        ] {
++            let value = number(element, attribute)?.unwrap_or(0.0);
++            if !value.is_finite() {
++                return Err(format!("{attribute} of a paragraph style must be finite"));
++            }
++            if value != 0.0 {
++                values.push((key, Value::Double(value)));
++            }
++        }
++        // Interface Builder writes a 0 here, and ibtool nothing. What it writes for another factor is not known.
++        if number(element, "tighteningFactorForTruncation")?.is_some_and(|value| value != 0.0) {
++            return Err("unsupported paragraph style with a tighteningFactorForTruncation".into());
++        }
+         if let Some(label) = label {
+             // NSParagraphStyle archives alignment in AppKit order. UIKit
+             // applies the label's line-break mode to its attributed runs.

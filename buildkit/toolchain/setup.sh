@@ -59,10 +59,11 @@ LLVM_NEW="lld llvm-libtool-darwin llvm-lipo llvm-nm" LLVM_OLD="llvm-install-name
 LLVM_KEY=llvm-$LLVM_SHA-$LLVM18_SHA-$LIBLLVM18_SHA-$(echo $LLVM_NEW $LLVM_OLD | tr ' ' -)
 ENGINE_KEY=engine-$SWB_COMMIT-$SWB_DRIVER_COMMIT-$(sum "$BUILDKIT"/swb/patches/swift-build/*.patch "$BUILDKIT"/swb/patches/swift-driver/*.patch "$HERE/swift-build.resolved")-$SWIFT_SHA
 ACCORD_KEY=accord-$ACCORD_COMMIT-$RUST_VER-$(sum "$BUILDKIT"/assets/patches/*.patch "$BUILDKIT/assets/build.sh")
+IBTOOL_KEY=fl-ibtool-$RUST_VER-$(tree_sum "$BUILDKIT/fl-ibtool")
 MACROS_KEY=macros-$(tree_sum "$BUILDKIT/macros")-$SWIFT_SHA
 PODS_KEY=cocoapods-$(sum "$HERE/gems.txt")
 METAL_KEY=metal-$(tree_sum "$BUILDKIT/metal")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/msl")-$(tree_sum "$BUILDKIT/../runtime/indium-metal/indium-patches")
-if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$MACROS_KEY" "$PODS_KEY" "$METAL_KEY"; exit 0; fi
+if [ "$KEYS" = 1 ]; then printf '%s\n' "$SWIFT_KEY" "$ENGINE_KEY" "$ACCORD_KEY" "$IBTOOL_KEY" "$MACROS_KEY" "$PODS_KEY" "$METAL_KEY"; exit 0; fi
 
 # ---------------------------------------------------------------- Apple's SDK
 sdk_version() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/SDKSettings.json"))["Version"])' "$1" 2>/dev/null; }
@@ -252,7 +253,7 @@ cocoapods() {  # with Ubuntu's Ruby; the gems lie in the kit, so nothing of the 
 }
 
 # ---------------------------------------------------------------- compilers that this kit builds from source
-rust() {  # rust DIR: the pinned Rust, for the build below; removed afterwards
+rust() {  # rust DIR: the pinned Rust, for the two builds below; removed afterwards
   local part name sha file x
   for part in "rustc:$RUSTC_SHA" "cargo:$CARGO_SHA" "rust-std:$RUST_STD_SHA"; do
     name=${part%%:*} sha=${part#*:}
@@ -271,6 +272,11 @@ asset_compiler() {
   built_from "$PREFIX/bin/accord" "$ACCORD_KEY" && return
   forget_built "$PREFIX/bin/accord"; say "accord (asset catalogs): Rust $RUST_VER, several minutes"
   rust_build "$BUILDKIT/assets/build.sh" accord "$PREFIX/bin/accord"; record_built "$PREFIX/bin/accord" "$ACCORD_KEY"
+}
+interface_compiler() {
+  built_from "$PREFIX/bin/fl-ibtool" "$IBTOOL_KEY" && return
+  forget_built "$PREFIX/bin/fl-ibtool"; say "fl-ibtool (storyboards, xibs, Core Data models)"
+  rust_build "$BUILDKIT/fl-ibtool/build.sh" fl-ibtool "$PREFIX/bin/fl-ibtool"; record_built "$PREFIX/bin/fl-ibtool" "$IBTOOL_KEY"
 }
 RELOCATABLE=(-Xswiftc -no-toolchain-stdlib-rpath --disable-local-rpath -Xlinker -rpath -Xlinker '$ORIGIN/../../swift/usr/lib/swift/linux')
 macro_plugins() {
@@ -365,13 +371,13 @@ register_sdk() {
   fi
 }
 
-checks() {  # the app that `flb new` writes, and two projects of ours
+checks() {  # the app that `flb new` writes, and three projects of ours
   [ "$CHECKS" = 1 ] || return 0
   # From here on the kit is only read. The builds below wait for the installer's lock, so it is shared with them now.
   unset BKIT_INSTALL_LOCKED; /usr/bin/python3 -I -B "$HERE/lib/kit_install_lock.py" shared 8
   local work app; work=$(mktemp -d)
-  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"; cp -a "$BUILDKIT/examples/pods" "$work/Shelf"
-  for app in Hello Counter Shelf; do
+  (cd "$work"; "$PREFIX/bin/flb" new Hello >/dev/null); cp -a "$BUILDKIT/examples/counter" "$work/Counter"; cp -a "$BUILDKIT/examples/pages" "$work/Pages"; cp -a "$BUILDKIT/examples/pods" "$work/Shelf"
+  for app in Hello Counter Pages Shelf; do
     say "sample app: $app"
     FLB_CACHE=$work/cache "${NICE[@]}" "$PREFIX/bin/flb" build "$work/$app" --jobs "$JOBS" >"$LOG/sample-$app.log" 2>&1 || { tail -40 "$LOG/sample-$app.log" >&2; rm -rf "$work"; exit 1; }
   done
@@ -387,13 +393,14 @@ rcodesign
 cocoapods
 layout "$PREFIX" "$BUILDKIT"
 asset_compiler
+interface_compiler
 rm -rf "$PREFIX/.rust" "$PREFIX/.cargo-home"
 macro_plugins
 metal_compiler
 engine
 register_sdk
-printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s macros-%s metal-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
-  "$(printf %s "$ENGINE_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$ACCORD_KEY" | sha256sum | cut -c1-12)" \
+printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s fl-ibtool-%s macros-%s metal-%s scripts-%s sdk-%s\n' "$KIT_VERSION" "$SWIFT_VER" "$LLVM_VER" \
+  "$(printf %s "$ENGINE_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$ACCORD_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$IBTOOL_KEY" | sha256sum | cut -c1-12)" \
   "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$METAL_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
   "$SDK_VERSION" > "$PREFIX/VERSION"
 checks

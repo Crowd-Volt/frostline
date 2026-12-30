@@ -1,0 +1,48 @@
+# fl-ibtool's upstream: SweetPad (sweetpad-dev/sweetpad, MIT), tag cli-v0.1.36.
+# build.sh fetches this commit and takes only the files below out of it, into upstream/; it checks every hash before
+# it applies patches/ to a scratch copy. Nothing else from SweetPad is used: not the AppKit compiler (it embeds a
+# macOS color profile), not sweetpad-lib's Xcode catalog, not the test fixtures.
+UPSTREAM_URL=https://github.com/sweetpad-dev/sweetpad
+UPSTREAM_TAG=cli-v0.1.36
+UPSTREAM_COMMIT=0e0ea1ffa1c3a526dcc48bb8ca980b34e366b3ad
+# sha256  path (under upstream/)
+# 8919f7f8704dac175de27853170b5d9148d01f362836dc4a7ed6045e3dc7d787  LICENSE.md
+# f353576430287d11c70a4a35ce32e3f9356b52e3561987e4084083021b08992a  sweetpad-cli/src/cli/ibtool/localization.rs
+# 5f189d1e13267f4a13f1a4b02126327b9fe8b22c7d70539f6c1ad499d279a6b6  sweetpad-cli/src/cli/ibtool/mod.rs
+# acf8b5c46cdceb0fdfd1a1c3f8b5e009180b1950c3ec0571076cecfc43439ec3  sweetpad-cli/src/cli/ibtool/nib.rs
+# a1d534107d7f60d192fb60aa92e4fa28045bc0f9d195103abc553b4be38ccf60  sweetpad-cli/src/cli/ibtool/output.rs
+# 8f157d1e87e903738e5a72ce72fc3b090baca2bf74fa2a0abb4cefb9c58efc16  sweetpad-cli/src/cli/ibtool/package.rs
+# 3a43a8bd578b3479d774320c48105e40f84f615cd9ffc61a56772f8c7bb297db  sweetpad-cli/src/cli/ibtool/storyboard.rs
+# 740340a308fde330b6426d004251ef5d89553f081bb290170f6c6ad52b542b9d  sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+# 9787059fbbe82dd5e2b4a5d0750b36786f6ee092e76331741e445b6fbe2ab2a5  sweetpad-cli/src/cli/ibtool/uikit.rs
+# a409bacdee6f872b08d6ffe24ca6f7f50e449badec1fe5aa4d3aa02e0e3bd2bf  sweetpad-cli/src/cli/ibtool/uikit/accessibility.rs
+# 275fc306184d0f8116bd4a5a65b32a6e5dd3bbeb22dd76bff563d2727f4b6e7e  sweetpad-cli/src/cli/ibtool/uikit/attributed.rs
+# ee08ee9cd5e724c53c05052d26e2611cbb375e8ce258d5a6f49602e3d793f8ef  sweetpad-cli/src/cli/ibtool/uikit/calibrated.rs
+# 660335bce5cf229ecdf14b2825d8747e2d2a5e911d88a24eb726fb43faf51102  sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+# 8bd913d53a9af9a10b7049daebf9db78dca5e8b887b306f686927dda9619f1f7  sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+# 985de1d9eaeabd3eaad9aa4aa1552122ea504c405185e0ee2b45fe43ee43e887  sweetpad-cli/src/cli/ibtool/uikit/date_picker.rs
+# 773e16eba240bb5e771caa385fca1b790864e1f57420547fb54c57eb3811130d  sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+# 641e89fbfcacc959e86ba49912f430e7502ad4240ac263e44107e2e4e0c6c8eb  sweetpad-cli/src/cli/ibtool/uikit/fonts.rs
+# 30d91eafbcd59ba789dd8beb75f2a8e051c6eeb1fc03bcc1e02fa62bfa8f8f0e  sweetpad-cli/src/cli/ibtool/uikit/framework_views.rs
+# f2a8df1ae1f3eeb7bf118b2ace929b0435fee357cfebbed3996a4d895b8799e2  sweetpad-cli/src/cli/ibtool/uikit/gestures.rs
+# 11976b1925c9c30cc8a5476c27b71151635944507e002b8576518e26108fc5e9  sweetpad-cli/src/cli/ibtool/uikit/images.rs
+# c62f83cfc8ab0904092857f7c2ba2ca49db895d4b4acb25946f99bfe782b517f  sweetpad-cli/src/cli/ibtool/uikit/layout_guides.rs
+# b50ea488d59f13e7a349046ee839ca88bf79ce97393fb3c9e6b2473d90971473  sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+# c0b11af6716738a30792e4dc956e8e2e4a900e7bc6d006697512881edaa31655  sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+# 616f699a0b1a1bd56d10556173a521a26fe1a3c2838a889e473b7f9783f3a986  sweetpad-cli/src/cli/ibtool/uikit/navigation.rs
+# 454fdb4f20c4b8deff42d9533f95f4ea8b7f0e4ccd399ef7cef5ce60259d7718  sweetpad-cli/src/cli/ibtool/uikit/prototype.rs
+# 89e69c1a33fccae7a9d28e679ba09024c8caa9bebfa0129ea71dbbc7d9cdd904  sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+# 29c790df02907fbb73213d5e7a5735f9e8628e5861e89ffa0fbe832d06a337e5  sweetpad-cli/src/cli/ibtool/watch.rs
+# 4670667e33be479f801e12c3b5d23cf2be24c9faa897a9d96f60fac610e577e8  sweetpad-cli/src/cli/ibtool/xib.rs
+# 89d1b3ed486dcdb02754562fe999775d60edef50cec92ec6bf12bc73fc53a4cb  sweetpad-cli/src/cli/keyed_archive.rs
+# 25f09858dc3a61a2caeed49084cc432898cb6b8c9b41bdeb714ff9402e7bcb81  sweetpad-cli/src/cli/mapc.rs
+# 4a37017ead40a1071e4d0ccfd4a39af9506c9c1a036adc218f822adf7ca59597  sweetpad-cli/src/cli/momc/codegen.rs
+# 7360cb85003db42a3f1e00243c53a144a073e892d2d321af7f7d05f0746ad1b3  sweetpad-cli/src/cli/momc/compile.rs
+# 3d8aeaec867ca10df9842419faa9362c6140e27e7b48b731234c811cd2f29757  sweetpad-cli/src/cli/momc/mod.rs
+# 148e2558afe173beef38b789cd7c1c70c7253074a5eec0adc82a61ca023b9416  sweetpad-cli/src/cli/momc/model.rs
+# 59304fda942482ce85d98540291af0ff5654e2d22cd8e79f09c7ecc15b160717  sweetpad-cli/src/cli/xml_plist.rs
+# f2941b75bc7651cb51cecb058891026bf2a9d114ffdb6b05fe30555e08a465fc  sweetpad-lib/src/bplist.rs
+# d0246936384fd2430512ded6249f00837b99f80e706b6c91025f8a0b7c0b31e4  sweetpad-lib/src/file_cache.rs
+# 8931d0ed651adc0f2a08248cb759947223d4be3b2c8da4ee3db0134ae5b664c5  sweetpad-lib/src/pbxproj.rs
+# d25cbf832e7bb593ce0b18fd80a784577f14271d20a21b085f256fa4b3456253  sweetpad-lib/src/xcode_hash.rs
+# c7d67f4f8ea0559279ad143f49f7d2cc67e8e9b3c720684a4b3f742cbd1eb480  sweetpad-lib/src/xcscheme.rs

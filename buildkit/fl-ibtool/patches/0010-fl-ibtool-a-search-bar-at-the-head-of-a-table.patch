@@ -1,0 +1,55 @@
+SweetPad: a search bar at the head of a table view, where only a plain view was let through.
+Its place and the number for "not translucent" are those that ibtool of Xcode 27.3 wrote for four small xib files of ours.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index c8de137..b40d8db 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -553,6 +553,8 @@ impl<'a> Encoder<'a> {
+                     if matches!(element.name.as_str(), "textView" | "label")
+                         && child.attr("key") == Some("attributedText") => {}
+                 "locale" | "date" if element.name == "datePicker" => {}
++                // Frostline: a search bar above the rows of a table.
++                "searchBar" if child.attr("key") == Some("tableHeaderView") => {}
+                 "rect"
+                 | "autoresizingMask"
+                 | "subviews"
+@@ -798,10 +800,12 @@ impl<'a> Encoder<'a> {
+         } else {
+             (width, height)
+         };
+-        let y = if matches!(
+-            element.attr("key"),
+-            Some("tableHeaderView" | "tableFooterView")
+-        ) {
++        // Frostline: a search bar keeps its own place there.
++        let y = if element.name != "searchBar"
++            && matches!(
++                element.attr("key"),
++                Some("tableHeaderView" | "tableFooterView")
++            ) {
+             53.0
+         } else {
+             y
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+index 0005a67..63a5812 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/more_views.rs
+@@ -138,11 +138,16 @@ impl Encoder<'_> {
+             let color = self.color(tint)?;
+             self.graph.set(object, "UIBarTintColor", color);
+         }
++        // Frostline: 1 is translucent and 2 is not; 0 would leave it to UIKit.
++        let opaque = no(element, "translucent");
+         self.graph.set(
+             object,
+             "UISearchBarTranslucence",
+-            i64::from(!no(element, "translucent")),
++            if opaque { 2_i64 } else { 1 },
+         );
++        if opaque {
++            self.graph.replace(object, "UIOpaque", true);
++        }
+         let text = self.text(element, "text", element.attr("text").unwrap_or(""));
+         self.graph.set(object, "UIText", text);
+         if let Some(placeholder) = element.attr("placeholder") {

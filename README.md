@@ -234,7 +234,7 @@ Read it top to bottom: each layer runs on the one below it.
 | **Camera** | Shows a still picture, a QR code or a test pattern (`frostline device camera set`), not video or a webcam |
 | **Motion sensors, Bluetooth LE** | Work, with values and peripherals you set. Bluetooth LE is the central role only: an app cannot advertise as a peripheral |
 | **Appium, WebdriverIO** | Work through `frostline appium`, one app per run. Installing or removing apps, shake and permissions fail through it, and it is refused on a team box |
-| **Building** | Xcode projects build on Linux with our [build tools](buildkit/README.md), also those of React Native, Expo and CocoaPods: alpha, and you bring Apple's SDK. Flutter, storyboards and builds for a real iPhone need Xcode for now |
+| **Building** | Xcode projects build on Linux with our [build tools](buildkit/README.md), also those of React Native, Expo and CocoaPods: alpha, and you bring Apple's SDK. Flutter projects and builds for a real iPhone need Xcode for now |
 | **Shipping** | Not here: you need Xcode to send your app to the App Store |
 | **App Store downloads** | Do not run: they are encrypted |
 | **Isolation** | Frostline is not a sandbox: run apps you trust, on a machine that holds no secrets ([SECURITY.md](SECURITY.md)) |

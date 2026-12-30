@@ -476,6 +476,18 @@
    "where": "accord-aarch64-*.tar.gz: bin/accord",
    "copyright": "Copyright (c) the dine-accord authors",
    "text": "MIT"
+  },
+  {
+   "name": "SweetPad (fl-ibtool)",
+   "version": "cli-v0.1.36 (0e0ea1ffa1c3a526dcc48bb8ca980b34e366b3ad) + buildkit/fl-ibtool/patches",
+   "url": "https://github.com/sweetpad-dev/sweetpad",
+   "licence": "MIT",
+   "where": "built by buildkit/toolchain/setup.sh on the machine of the person who runs it: bin/fl-ibtool",
+   "source": [
+    "buildkit/fl-ibtool/"
+   ],
+   "copyright": "Copyright (c) 2024 Yevenii Hyzyla",
+   "text": "MIT"
   }
  ],
  "texts": {

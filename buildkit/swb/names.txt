@@ -8,12 +8,10 @@ swb/bin/compileSceneKitShaders not-yet
 swb/bin/copySceneKitAssets ../scenekit/scnassets.py
 swb/bin/coremlc ../coreml/coremlc.py
 swb/bin/fl-clang++ fl-clang
-swb/bin/ibtool not-yet
 swb/bin/intentbuilderc ../intents/intentbuilderc.py
-swb/bin/mapc not-yet
+swb/bin/mapc momc
 swb/bin/metal ../metal/front.py
 swb/bin/metallib ../metal/front.py
-swb/bin/momc not-yet
 swb/bin/scntool ../scenekit/scnassets.py
 swb/script-bin/c++ clang
 swb/script-bin/cc clang

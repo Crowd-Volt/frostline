@@ -177,7 +177,7 @@ class ForTheEngine(support.Case):
 
     def test_a_tool_that_is_not_there_yet_says_what_it_is_for(self):
         tools = self.kit() / 'swb/bin'
-        for name, what in (('ibtool', 'storyboards'), ('momc', 'Core Data'), ('compileSceneKitShaders', 'SceneKit shader caches'), ('TextureAtlas', 'texture atlases')):
+        for name, what in (('compileSceneKitShaders', 'SceneKit shader caches'), ('TextureAtlas', 'texture atlases')):
             self.assertIn(what, self.run_tool(tools / name, '-c', 'x', code=69).stderr)
 
 

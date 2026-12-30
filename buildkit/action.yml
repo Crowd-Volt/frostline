@@ -80,6 +80,8 @@ runs:
           ~/buildkit-tc/libexec
           ~/buildkit-tc/bin/accord
           ~/buildkit-tc/bin/accord.built-from
+          ~/buildkit-tc/bin/fl-ibtool
+          ~/buildkit-tc/bin/fl-ibtool.built-from
         key: buildkit-${{ steps.check.outputs.tools }}
     - name: Take the SDK
       id: sdk
@@ -117,6 +119,8 @@ runs:
           ~/buildkit-tc/libexec
           ~/buildkit-tc/bin/accord
           ~/buildkit-tc/bin/accord.built-from
+          ~/buildkit-tc/bin/fl-ibtool
+          ~/buildkit-tc/bin/fl-ibtool.built-from
         key: buildkit-${{ steps.check.outputs.tools }}
     - name: Restore the packages
       if: inputs.cache == 'true' && inputs.command != ''
