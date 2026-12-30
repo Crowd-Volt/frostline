@@ -928,6 +928,51 @@ class Rollback(unittest.TestCase):
         self.assertNotIn("--lab-validation", output.getvalue())
         # Code Mode's hints drop it too: codemode/runverbs lab_validation_port_test.go
 
+    def broken_rollback(self, marked: bool) -> dict[str, object]:
+        """the step a person is told when the installer switched and then ended with 1; MARKED: its mark says where it was going"""
+        from unittest import mock
+
+        import frostline_update as U
+
+        top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        kits, home = top / "frostline-kits", top / "frostline"
+        a, b = kit(kits / "a-1", "a"), kit(kits / "b-2", "b")
+        for k in (a, b):
+            said = {"release": f"canon4.{k.name}", "content_sha256": "x" * 64}
+            (k / "stack/KIT-FILES.json").write_text(json.dumps(said))
+        home.symlink_to(b)
+        (kits / "prev").symlink_to(a)
+
+        def broken(*_: object) -> int:
+            for link, to in ((home, a), (kits / "prev", b)):
+                link.unlink()
+                link.symlink_to(to)
+            if marked:
+                mark = {"from": b.name, "to": a.name, "by": b.name}
+                mark["runs"] = str(top / "gone")
+                (kits / U.UNFINISHED).write_text(json.dumps(mark))
+            return 1
+
+        asked = mock.Mock(list=False, rollback=True, src=None, no_warm=False)
+        asked.lab_validation, asked.warm_timeout = False, None
+        with (
+            mock.patch.object(U, "_root", side_effect=broken),
+            mock.patch.object(U, "first_setup_again"),
+            mock.patch.object(U, "refuse_devices_up"),
+            self.assertRaises(U.UpdateError) as raised,
+        ):
+            U.installed_update(asked, home)
+        self.assertIn("setup did not finish", str(raised.exception))
+        return raised.exception.step()
+
+    def test_a_rollback_that_broke_off_after_the_switch_names_itself(self) -> None:
+        """MEASURED 12-30: the kit before was active, no phone started, and the same command once more finished it"""
+        step = self.broken_rollback(marked=True)
+        self.assertRegex(str(step["next"]), "update --rollback$")
+        self.assertRegex(str(step["or"]), "doctor'\\]$")
+        step = self.broken_rollback(marked=False)
+        self.assertRegex(str(step["next"]), "doctor$")
+
     def test_rollback_reactivates_the_previous_kit_dir(self) -> None:
         from unittest import mock
 

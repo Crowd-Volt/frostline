@@ -98,7 +98,7 @@ cache only when the framework's own file is on the file system of iOS's loader, 
 ### From a tmpfs store to the disk
 
 An installed machine is not changed by itself, and a plain copy of the store does not work: a layer's seal has its files' inodes. Take the
-runtime out and let the installer put it in again. It needs no download. Your apps and their data stay.
+runtime out and let the installer put it in again. It does not download iOS again; about 50 MB still come over the network. Your apps and their data stay.
 
 ```sh
 frostline setup --export ~/fl-state.zst

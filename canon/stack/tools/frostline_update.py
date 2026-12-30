@@ -1234,6 +1234,10 @@ def installed_update(a, home):
                 raise UpdateError(f"the kit before is active again, but its self-test failed ({why or 'see above'})", said=True, **(way_on(named) or {'next': our_command('doctor')}))
             first_setup_again(home, interactive)
             if _kit_label(home) == to:
+                # the mark of the cut is still there: the same command once more goes on with the setup of this kit (MEASURED 12-30, 24 s)
+                if rollback_to(home, prev)[1] == 'finished':
+                    raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next=our_command('update', '--rollback'),
+                                      hint='once more: it finishes this rollback and does not go back a further kit', ways=(our_command('doctor'),))
                 raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next=our_command('doctor'))
             raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
         warm = _warm_installed(home, t0, a, interactive)

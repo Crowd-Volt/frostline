@@ -935,8 +935,15 @@ uninstall_account() {
   user_ctl daemon-reload >/dev/null 2>&1 || true
   left=$(user_ctl list-units --no-legend --plain --state=active 'frostline-*' 'ios-linux-app-*' 2>/dev/null | awk '{printf "%s ", $1}') || left=''
   if [ -n "$others" ]; then echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units are off; the unit files stay for ${others//,/, }"
+    # the shared parts go under a running core of the others otherwise: MEASURED 2026-12-29, no device could start for them after it
+    echo "install.sh: Frostline stays on this machine for ${others//,/, }: leave the shared parts alone (the kits, the store, /etc/frostline, the service frostline-nsd), their devices need them"
   else echo "install.sh: $ACCOUNT's devices are stopped and its Frostline user units removed"; fi
   [ -z "$left" ] || echo "install.sh: still running for $ACCOUNT: $left(systemctl --user stop them as $ACCOUNT)"
+  if [ -n "$others" ]; then
+    echo "install.sh: what is $ACCOUNT's alone stays too; docs/install.md \"While another account keeps Frostline\" removes it: your view of the store and its root service frostline-store@$ACCOUNT_UID," \
+      "your state ($STATE: parts are read-only, remove it with sudo) and lingering for $ACCOUNT."
+    return 0
+  fi
   echo "install.sh: these stay; docs/install.md \"Uninstall\" removes them: the root services frostline-nsd and frostline-store@$ACCOUNT_UID," \
     "/etc/frostline (with the warm pool's policy folder pool/), the kits ($PREFIX, ${PREFIX}-kits), the compiler lane copy (/opt/frostline-toolchain), the shared store (/var/lib/frostline-store*), your state ($STATE: parts are" \
     "read-only, remove it with sudo), /usr/local/bin/frostline, /etc/sysctl.d/*frostline*.conf, the resource usage files" \
