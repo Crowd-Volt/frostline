@@ -9,13 +9,11 @@ import (
 
 	"frostline/cli/arbiter"
 	"frostline/internal/procfacts"
+	"frostline/internal/sampler"
 )
 
 // hiddenPeerTimeout bounds one admission's question to the namespace service, a reconnect included.
 const hiddenPeerTimeout = 5 * time.Second
-
-// busyPause is the wait before a question that the service was too busy to take is asked again.
-const busyPause = 100 * time.Millisecond
 
 // FactsLink is the core's one facts connection to the namespace service (frostline_nsd op_facts; root ruling 12-07, option a):
 // the core admission's reading of a caller hidepid=invisible hides from the core (api/local.Hidden). The service reads every
@@ -59,6 +57,7 @@ func (l *FactsLink) ask(pid int32, ino uint64, view bool) (procfacts.Facts, erro
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var lastErr error
+	busy := sampler.Doubling(sampler.Retry, 50*time.Millisecond, 500*time.Millisecond)
 	for lost := 0; lost < 2; {
 		if l.conn == nil {
 			conn, err := l.dial(ctx)
@@ -77,12 +76,10 @@ func (l *FactsLink) ask(pid int32, ino uint64, view bool) (procfacts.Facts, erro
 		_ = l.conn.Close()
 		l.conn = nil
 		if arbiter.IsCode(err, "busy") {
-			select {
-			case <-ctx.Done():
+			if busy.Wait(ctx) != nil {
 				return procfacts.Facts{}, err //nolint:wrapcheck // the arbiter's error names the operation
-			case <-time.After(busyPause):
-				continue
 			}
+			continue
 		}
 		var refusal *arbiter.Refusal
 		if errors.As(err, &refusal) || ctx.Err() != nil { // the service said no, or the time is up: no second ask
