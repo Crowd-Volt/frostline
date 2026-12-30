@@ -85,7 +85,7 @@ func (d *devices) acquire(id wire.DeviceID) *actor {
 	if a == nil {
 		a = &actor{reg: d, id: id, inbox: make(chan message, inboxSize), done: make(chan struct{}), state: device.New(d.limits),
 			waiting: map[string]*admission{}, running: map[string]*admission{}, tails: map[string]context.CancelFunc{},
-			watchdogs: map[string]func() bool{}}
+			watchdogs: map[string]func() bool{}, resumed: map[string]chan struct{}{}}
 		d.live[id] = a
 		go a.run()
 	}
@@ -134,6 +134,10 @@ type (
 	tailBegin struct {
 		cancel context.CancelFunc
 		id     string
+	}
+	comeBack struct {
+		resumed chan struct{} // closed when the call has its turn again
+		id      string
 	}
 )
 
@@ -186,11 +190,17 @@ func (m event) deliver(a *actor) {
 	case device.Finish:
 		delete(a.running, ev.ID)
 		delete(a.tails, ev.ID)
+		delete(a.resumed, ev.ID)
 	case device.TailEnd:
 		delete(a.tails, ev.ID)
-	case device.Admit, device.Leave, device.TailBegin, device.PutBack, device.Overdue, device.Expire:
+	case device.Admit, device.Leave, device.TailBegin, device.PutBack, device.Aside, device.Return, device.Overdue, device.Expire:
 	}
 	a.apply(m.Event)
+}
+
+func (m comeBack) deliver(a *actor) {
+	a.resumed[m.id] = m.resumed
+	a.apply(device.Return{ID: m.id})
 }
 
 func (m tailBegin) deliver(a *actor) {
@@ -214,6 +224,7 @@ type actor struct {
 	waiting   map[string]*admission
 	running   map[string]*admission
 	tails     map[string]context.CancelFunc
+	resumed   map[string]chan struct{} // who waits for the turn of a call that stood aside
 	watchdogs map[string]func() bool
 	keep      func() bool
 	id        wire.DeviceID
@@ -260,6 +271,11 @@ func (a *actor) carry(now time.Time, effects []device.Effect) {
 				delete(a.waiting, e.ID)
 				a.running[e.ID] = m
 				m.verdict <- verdict{started: &e}
+			}
+		case device.Resumed:
+			if back := a.resumed[e.ID]; back != nil {
+				delete(a.resumed, e.ID)
+				close(back)
 			}
 		case device.Refused:
 			if m := a.waiting[e.ID]; m != nil {
@@ -453,6 +469,17 @@ func (t *turn) tailEnded(result *Tail) { t.send(event{device.TailEnd{ID: t.id, R
 // putBack returns a result the call took and could not carry.
 func (t *turn) putBack(by device.Sender, result *Tail) {
 	t.send(event{device.PutBack{Sender: by, Result: result}})
+}
+
+// standAside lets the device's other calls run while this one only waits for something outside the device. The function it returns asks
+// for the turn again: its channel closes when the call has it, once no input and no other launch, relaunch or down runs on the device.
+func (t *turn) standAside() (back func() <-chan struct{}) {
+	t.send(event{device.Aside{ID: t.id}})
+	return func() <-chan struct{} {
+		resumed := make(chan struct{})
+		t.send(comeBack{id: t.id, resumed: resumed})
+		return resumed
+	}
 }
 
 // finish frees the call's place (idempotent).

@@ -237,6 +237,47 @@ func TestUpQueueWaitsForTheMachine(t *testing.T) {
 	}
 }
 
+// While it waits it stands aside for the other calls on its device. A relaunch of the phone that has the machine ends that phone and starts it
+// anew: in between nothing keeps the line, and the launch still does not begin before the relaunch has ended. One that ran out of its time,
+// or that a down called off, does not wait for that: the down may be what has the turn.
+func TestUpInLineStandsAsideAndWaitsForItsTurn(t *testing.T) {
+	quickLine(t)
+	for _, calledOff := range []bool{false, true} {
+		p := newPhones(soloKey)
+		h := p.up()
+		aside, asked, resumed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		c := &service.Request{Output: wire.OutputJSON, Stdout: &syncText{}, Stderr: &syncText{}, Args: queueUpArgs(t, 600),
+			StandAside: func() func() <-chan struct{} {
+				close(aside)
+				return func() <-chan struct{} { close(asked); return resumed }
+			}}
+		done := make(chan *service.Reply, 1)
+		go func() {
+			reply, err := h.Handle(t.Context(), c)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- &reply
+		}()
+		p.inLine(t, h, 1)
+		<-aside
+		p.end(soloKey) // the relaunch is half way: its phone is gone
+		<-asked
+		time.Sleep(20 * time.Millisecond)
+		if lets := p.lets(); len(lets) != 0 {
+			t.Fatalf("let in beside the relaunch: %q", lets)
+		}
+		if calledOff {
+			h.ups.cancel(func(*launch) bool { return true })
+		} else {
+			close(resumed)
+		}
+		if reply := answered(t, done); reply.Err != nil != calledOff || len(p.lets()) == 0 != calledOff {
+			t.Fatalf("called off %v: %+v, let in %q", calledOff, reply.Err, p.lets())
+		}
+	}
+}
+
 // First come, first served: a phone without a name that came first is not passed by phones with names that come while it waits, which would
 // keep it out for ever.
 func TestTheLineKeepsItsOrder(t *testing.T) {

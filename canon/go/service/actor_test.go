@@ -578,6 +578,42 @@ func TestAnInputWaitsForTheLaunch(t *testing.T) {
 	}
 }
 
+// An `up --queue` stands aside while it waits in line, and a relaunch on the same device begins. The line lets the launch in while the
+// relaunch is half way: it goes on only when the relaunch has ended, and an input that came meanwhile waits for it.
+func TestALaunchThatStoodAsideWaitsForTheRelaunchThatRuns(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	up, again := deviceCallFor("up"), deviceCallFor("relaunch")
+	up.Class, again.Class = Shared, Shared // as the server has them
+	launch := mustAdmit(t, d, "d1", up)
+	back := launch.standAside()
+	relaunch := mustAdmit(t, d, "d1", again)
+	resumed := back()
+	got := make(chan *turn, 1)
+	go func() { p, _ := d.admit(t.Context(), "d1", dcall(Exclusive, 1000, true), noCancel); got <- p }()
+	settled(t, d, func(v device.View) bool { return len(v.Waiting) == 1 })
+	select {
+	case <-resumed:
+		t.Fatal("the launch went on beside the relaunch")
+	case <-got:
+		t.Fatal("the tap ran beside the relaunch")
+	default:
+	}
+	relaunch.finish()
+	<-resumed
+	select {
+	case <-got:
+		t.Fatal("the tap raced the launch")
+	default:
+	}
+	launch.finish()
+	p := <-got
+	if p == nil {
+		t.Fatal("the tap never ran")
+	}
+	p.finish()
+}
+
 // device pause (an Alone call) runs beside no call that reaches the device: with a read on the device (look, wait, a flow) the
 // pause is refused busy, and a call that reaches the device and arrives while the pause runs is refused busy too, so nothing
 // runs beside a pause and then against a stopped app. A call that does not reach the device (status, device list on the
