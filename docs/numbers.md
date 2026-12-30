@@ -1,8 +1,8 @@
 # Numbers
 
 Every number here was measured, and each says on what. Kits change fast: a number names the kit (build) it was measured
-on. Release 0.1.0 is build 4.38.47, 0.2.0 is 4.38.48, 0.3.0 is 4.38.49, 0.4.0 is 4.39.0, and 0.5.0
-is 4.40.0.
+on. Release 0.1.0 is build 4.38.47, 0.2.0 is 4.38.48, 0.3.0 is 4.38.49, 0.4.0 is 4.39.0, 0.5.0
+is 4.40.0, and 0.5.1 is 4.40.1.
 How close the screens come to a Mac is on [compatibility.md](compatibility.md).
 
 **Two clocks for a start.** What a person waits runs from the command until the app is on screen and ready. The launch's own clock
