@@ -35,3 +35,31 @@ func TestSafariHasTheLocalhostOfTheAppItReplaces(t *testing.T) {
 		}
 	}
 }
+
+// The phone that a link was opened on is the phone that Safari comes up on: the same type and the same iOS.
+func TestSafariComesUpOnTheSamePhone(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ variant, kind, runtime string }{
+		{"lean+devicetype.iphone-air+runtime.ios-27.2-24B8117-arm64", "iphone-air", "ios-27.2-24B8117-arm64"},
+		{"devicetype.iphone-air", "iphone-air", ""},
+		{"runtime.ios-27.2-24B8117-arm64", "", "ios-27.2-24B8117-arm64"},
+		{"lean", "", ""},
+	} {
+		var up *schema.UpArgs
+		pages := &service.Lent{}
+		pages.LendLaunch(func(_ context.Context, c *service.Request) (service.Reply, error) {
+			up, _ = service.TypedArguments(c.Args).(*schema.UpArgs)
+			return service.Reply{Result: json.RawMessage(`{"ok":true,"session":"s2"}`)}, nil
+		}, func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{Result: json.RawMessage(`{"ok":true}`)}, nil
+		})
+		if _, refusal := (&Safari{Pages: pages}).Switch(t.Context(), &service.Request{}, &ports.URLSession{ID: "s1", Variant: c.variant}); refusal != nil || up == nil {
+			t.Fatalf("%s: %+v %+v", c.variant, refusal, up)
+		}
+		for what, is := range map[string][2]*string{"device type": {up.DeviceType, &c.kind}, "iOS": {up.Runtime, &c.runtime}} {
+			if got, want := is[0], *is[1]; (got == nil) != (want == "") || got != nil && *got != want {
+				t.Errorf("%s: %s %v, want %q", c.variant, what, got, want)
+			}
+		}
+	}
+}
