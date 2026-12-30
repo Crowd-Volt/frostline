@@ -276,6 +276,11 @@ def was_busy(dyld_cache: dict[str, Any]) -> bool:
     return any("CacheBusy" in str(reason) for reason in said)
 
 
+def chore_first(message: str) -> bool:
+    """A launch of the runtime's own that was refused only because the account's other background job runs (frostline_arbiter.take_slot)."""
+    return proto.CHORE_RUNS in message
+
+
 def explain(reason: str) -> str:
     """The builder's exit in words. -9 is how the builder ends when its own 900 s limit passes (dyld_cache.BUILD_SECONDS): the CI
     proof's 12-05 build ran 912 s on a box short of memory and said only `builder exited -9`."""

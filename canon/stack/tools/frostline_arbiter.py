@@ -686,10 +686,11 @@ def take_slot(
         if team is not None and found is not None:
             if device in INTERNAL_DEVICES:
                 # a chore of the runtime is not a slot, but it is not free either: one at a time, and none for a paused member
-                if found[1]["slots"] == 0 or internal_held(peer.uid, dirpath) >= 1:
+                if found[1]["slots"] == 0:
+                    raise refused(f"{found[0]} is paused (0 slots)", "slots")
+                if internal_held(peer.uid, dirpath) >= 1:
                     raise refused(
-                        f"{found[0]} already runs its background job, or is paused (0 slots)",
-                        "slots",
+                        f"{found[0]} already runs {proto.CHORE_RUNS}", "slots"
                     )
             else:
                 # a figure past all the members' memory is never met: no device's end lifts it, so it is refused, never queued (a

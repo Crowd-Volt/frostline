@@ -569,7 +569,8 @@ class CacheFailure(unittest.TestCase):
     LOCK_BUSY = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'busy', 'message': 'Device bgcache is busy: another `up` or `down` '
                             'on it is in progress. Pick a free device with `--device auto`, or wait a moment and try again.'})
 
-    def transient(self, replies: list[str], orphan_after: int | None = None, cache: dict | None = None) -> tuple[dict, list[str]]:
+    def transient(self, replies: list[str], orphan_after: int | None = None, cache: dict | None = None,
+                  alive: Callable[[dict], bool] = lambda _s: True) -> tuple[dict, list[str]]:
         """A build whose `_runtime up` answers each of REPLIES in turn (then ok). ORPHAN_AFTER: after that many `up`s the launch an
         installer's stopped worker left in flight is recorded on bgcache (same kit, live, admitted)."""
         runtime_run = self.root / 'native-run'
@@ -599,7 +600,7 @@ class CacheFailure(unittest.TestCase):
 
         cli = str(Path(F.CLI_FILE).resolve()).encode()
         with (mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run),
-              mock.patch.object(F, 'supervisor_alive', return_value=True), mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
+              mock.patch.object(F, 'supervisor_alive', side_effect=alive), mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
               mock.patch.object(F, '_launch_caches', return_value={'dyld_cache': cache or {'state': 'admitted', 'key': 'k1'}}),
               mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None),
               mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
@@ -679,6 +680,27 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(ran.count('up'), 1 + F.BG_LAUNCH_RETRIES)
         record = F._bg_record()
         self.assertEqual((record['state'], record['result']['up_error']), ('failed', 'busy'))
+
+    def chore(self, looks: list[bool], cache: dict | None = None) -> tuple[dict, list[str]]:
+        """a build that is refused while the maps are fetched on the account's other background device; LOOKS: whether that one still lives"""
+        refused = json.dumps({'ok': False, 'cmd': '_runtime', 'error': 'busy', 'session': 'bgcache-20261230T183100', 'reason': 'slots',
+                              'message': f'ana already runs {F._bb().proto.CHORE_RUNS}'})
+        maps = self.root / 'devices' / F.LS_DEVICE / 'session.json'
+        maps.parent.mkdir(parents=True)
+        SSF.put(maps, {'id': 'prewarm-20261230T183059-abcdef', 'state': 'ready', 'supervisor_pid': 43})
+        lives = iter(looks)
+        with mock.patch.object(F, 'BG_CHORE_WAIT_S', 0.3):
+            return self.transient([refused], cache=cache, alive=lambda s: next(lives, False) if str(s.get('id')).startswith('prewarm-') else True)
+
+    def test_a_build_refused_beside_the_accounts_other_background_job_starts_after_it(self) -> None:
+        result, ran = self.chore([True, True, False])
+        self.assertTrue(result['ok'], F._bg_record().get('result'))
+        self.assertEqual((F._bg_record()['state'], ran.count('up')), ('done', 2))
+
+    def test_a_build_does_not_wait_for_ever_for_the_other_background_job(self) -> None:
+        result, ran = self.chore([True] * 10_000, cache={'state': 'not-admitted', 'key': 'k1'})
+        self.assertFalse(result['ok'])
+        self.assertEqual(ran.count('up'), 1)
 
     def test_warm_wait_returns_the_failure_of_a_warm_up_it_watched(self) -> None:
         (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
