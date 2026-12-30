@@ -1597,6 +1597,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "e9b19979a2477aa8034a55b5c21a22dc64983c4c",
- "release": "4.40.0"
+ "private_commit": "931f5c4690e767fdff345c04ec6a382ee57c7d4d",
+ "release": "4.40.1"
 }
