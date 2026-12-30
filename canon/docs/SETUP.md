@@ -281,6 +281,8 @@ Such a runtime is early: what does not work on it yet is in [docs/compatibility.
   the list of iOS's own apps only from a phone without saved app data.
 - **Its next starts.** The phone that is kept ready after `down` runs the iOS of the phone before it, so the next `up` of that iOS takes it, as it
   does with the default one. An `up` that names another iOS than the phone at rest starts from nothing and says so.
+  It has the type of the phone before it as well: after an iPhone Air an iPhone Air is ready, and an `up` that asks for another type says so and
+  starts from nothing.
 - **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,
   names the runtime that does not start yet, and gives the command.
 - **Cut off.** The next step of every failure names the same runtime again (`step_beside`). A download has a checkpoint every 20 seconds and

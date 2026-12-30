@@ -57,6 +57,9 @@ class Gate(unittest.TestCase):
         a = args(standby=True, runtime='ios-99.0-99Z99-arm64')   # a standby has the iOS it is asked for, and says so to no claim as an option
         NS['_warm_pool_args'](a)
         self.assertEqual((a.runtime, a.variant, a._standby_given), ('ios-99.0-99Z99-arm64', 'standby', []))
+        a = args(standby=True, device_type='iphone-duo')   # and the device type
+        NS['_warm_pool_args'](a)
+        self.assertEqual((a.device_type, a.variant, a._standby_given), ('iphone-duo', 'standby', []))
 
 
 class Refusal(unittest.TestCase):

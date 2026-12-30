@@ -212,6 +212,9 @@ class Box:
             _pool_memory=lambda adding=0.0: (True, {}),
             _pool_should_yield=lambda s: False,
             _claimed_localhost=lambda a, app: None,  # test_up_own_localhost
+            _app_for_device=lambda app, kind, typed, tree: (
+                None
+            ),  # test_device_sizes_tools
         )  # v198
         (self.root / "core.json").write_text("{}")
         (self.root / "runner").mkdir(exist_ok=True)
@@ -262,6 +265,21 @@ class Claim(unittest.TestCase):
         self.assertEqual(e.exception.kind, "unsupported")
         self.assertIn("Metal", str(e.exception))
         self.assertEqual((box.writes, box.session["state"]), ([], "standby"))
+
+    def test_a_resting_ipad_takes_no_app_that_a_new_one_would_refuse(self) -> None:
+        box, asked = Box(self), []
+
+        def refuses(*of: object, **more: object) -> None:
+            asked.append((of, more))
+            raise Fail("unsupported", "MyApp.app is made for iPhone only")
+
+        with self.assertRaisesRegex(Fail, "for iPhone only"):
+            box.ns(_app_for_device=refuses)["_up_warm"](
+                warm_args(device_type="ipad-a16", _typed_argv=["MyApp"])
+            )
+        self.assertEqual((box.writes, box.session["state"]), ([], "standby"))
+        self.assertEqual(asked[0][0], (str(box.app), "ipad-a16", ["MyApp"]))
+        self.assertEqual(list(asked[0][1]), ["tree"])  # the build that starts
 
     def test_f1_missing_control_folder_does_not_burn_the_standby(self) -> None:
         box = Box(self, make_control=False)

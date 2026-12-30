@@ -456,6 +456,13 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
     filed = launch_tree(app)  # None: its build is gone, which its copy says below
     if filed is not None and not (filed / "Info.plist").is_file():
         raise fl.Fail("usage", f"{app} is not a .app directory (with Info.plist)")
+    if filed is not None:  # as a plain `up`: an iPad takes no app made for iPhone only
+        fl._app_for_device(
+            app,
+            getattr(a, "device_type", None),
+            getattr(a, "_typed_argv", None),
+            tree=filed,
+        )
     target = getattr(a, "target", None) or app
     lock_fd = fl._standby_lock(target)
     try:
@@ -900,7 +907,6 @@ WARM_DEFAULT_ONLY = (
     "status_bar_time",
     "auto_allow_alerts",
     "instant_navigation",
-    "device_type",
     "posture",
 )
 WARM_CLAIM_OK = (
@@ -909,6 +915,7 @@ WARM_CLAIM_OK = (
     "requires",  # the core checks it before the launch; nothing of the device depends on it
     "private",  # the core gives the device its word before the launch, and the claim marks its run
     "runtime",  # the standby has the iOS of the phone before it: _warm_mismatch compares the two
+    "device_type",  # and its type
     "target",
     "app",
     "minutes",
@@ -1060,6 +1067,17 @@ def _warm_mismatch(
         return "the standby runs {}, this launch asks for {}".format(
             *("iOS " + key.split("-")[1] if key else "the default iOS" for key in ios)
         )  # a key: ios-27.2-BUILD-arm64
+    try:
+        types = [
+            fl.DEV.resolve_type(name or fl.DEV.DEFAULT_ID, fl._devices_dir())
+            for name in (fl.SS.type_of(s), getattr(a, "device_type", None))
+        ]
+    except ValueError as e:  # no such type: the plain launch refuses it in full
+        return str(e)
+    if types[0]["id"] != types[1]["id"]:
+        return "the standby is an {}, this launch asks for an {}".format(
+            *(t.get("name") or t["id"] for t in types)
+        )
     minutes = getattr(a, "minutes", None) or 23
     if minutes > WARM_POOL_CLAIM_MINUTES:
         return f"--minutes {minutes} is longer than a claim serves ({WARM_POOL_CLAIM_MINUTES})"
@@ -1543,6 +1561,12 @@ def _pool_refill_once(
                     str(cfg["idle_min"]),
                     # the iOS of the phone before it: the next `up` of that app asks for the same one
                     *(["--runtime", req["runtime"]] if req.get("runtime") else []),
+                    # and its type
+                    *(
+                        ["--device-type", req["device_type"]]
+                        if req.get("device_type")
+                        else []
+                    ),
                 ]
             )
             ns._member_app_snapshot = str(
@@ -1630,6 +1654,8 @@ def _pool_refill_decision(
         return "the request names no staged app copy of this host", req
     if req.get("runtime") != fl.SS.runtime_of(s):
         return "the request names another iOS than the session before it ran", req
+    if req.get("device_type") != fl.SS.type_of(s):
+        return "the request names another device type than the session before it", req
     have = fl._pool_standbys()
     if len(have) >= cfg["size"]:  # lab 3 v198 (REVIEW-1266 P3): no device names
         return f"the pool is full ({len(have)} of {cfg['size']})", req
