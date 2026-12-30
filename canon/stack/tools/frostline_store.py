@@ -324,41 +324,40 @@ def hand_over_store(store: Path) -> None:
             continue
         try:
             with contextlib.suppress(FileNotFoundError):  # nothing built yet
-                hand_over(dfd, name, (one.uid, one.gid))
+                hand_over(dfd, name, (one.uid, one.gid), done="RuntimeRoot")
         finally:
             os.close(dfd)
 
 
-def hand_over(dfd: int, name: str, ids: tuple[int, int]) -> int:
+def hand_over(
+    dfd: int, name: str, ids: tuple[int, int], done: str | None = None
+) -> int:
     """Make `name` below dfd, and everything in it, belong to IDS. Through descriptors, no link followed, and a folder only after all it
     holds, so root is through with a folder before the account has any right in it. What is theirs already is not touched: a change of
-    owner moves the ctime, and the records of a layer name it. -> how many entries changed."""
-    count = 0
-
-    def entry(at: int, child: str, held: os.stat_result) -> int:
-        if (held.st_uid, held.st_gid) == ids:
+    owner moves the ctime, and the records of a layer name it. DONE: a folder of this name that is theirs already is not looked into. Its
+    own turn came last, and nothing is added to it afterwards (a sealed runtime, 727,000 entries: 27 s of every update).
+    -> how many entries changed."""
+    held = os.lstat(name, dir_fd=dfd)
+    theirs = (held.st_uid, held.st_gid) == ids
+    if not stat.S_ISDIR(held.st_mode):
+        if theirs:
             return 0
-        os.chown(child, *ids, dir_fd=at, follow_symlinks=False)
+        os.chown(name, *ids, dir_fd=dfd, follow_symlinks=False)
         if stat.S_ISREG(held.st_mode) and held.st_mode & 0o6000:
             # the kernel takes these bits away with the owner, and the seal of a runtime has the mode it was built with
-            os.chmod(child, stat.S_IMODE(held.st_mode), dir_fd=at)
+            os.chmod(name, stat.S_IMODE(held.st_mode), dir_fd=dfd)
         return 1
-
-    top = os.lstat(name, dir_fd=dfd)
-    if not stat.S_ISDIR(top.st_mode):
-        return entry(dfd, name, top)
-    for _, folders, files, fd in os.fwalk(
-        name, topdown=False, follow_symlinks=False, dir_fd=dfd
-    ):
-        for child in [*folders, *files]:
-            held = os.lstat(child, dir_fd=fd)
-            if not stat.S_ISDIR(held.st_mode):  # a folder: when its own turn came
-                count += entry(fd, child, held)
-        held = os.fstat(fd)
-        if (held.st_uid, held.st_gid) != ids:
+    if theirs and name == done:
+        return 0
+    fd = os.open(name, DIRFLAGS, dir_fd=dfd)
+    try:
+        count = sum(hand_over(fd, child, ids, done) for child in os.listdir(fd))
+        if not theirs:
             os.fchown(fd, *ids)
             count += 1
-    return count
+        return count
+    finally:
+        os.close(fd)
 
 
 def account_state(args: argparse.Namespace) -> tuple[Path, int]:

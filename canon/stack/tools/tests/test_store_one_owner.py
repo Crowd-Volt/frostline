@@ -520,6 +520,40 @@ class RealMounts(unittest.TestCase):
         self.built()
         self.attach()
 
+    def test_a_runtime_handed_over_is_not_walked_again_and_what_is_new_is(self) -> None:
+        self.assertEqual(self.prepare()[0], 0)
+        self.built()
+        runtimes = self.store / "cache/runtimes"
+        (runtimes / "ios/RuntimeRoot/usr").mkdir(parents=True)
+        (runtimes / "ios/RuntimeRoot/usr/f").write_text("iOS")
+        with (
+            mock.patch.object(S.os, "fchown", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            S.hand_over_store(self.store)
+        root = runtimes / "ios/RuntimeRoot"
+        self.assertEqual(
+            ((root / "usr/f").lstat().st_uid, root.lstat().st_uid), (ACCOUNT, 0)
+        )
+        S.hand_over_store(self.store)  # one that was cut off is finished by the next
+        everything = [runtimes, *runtimes.rglob("*")]
+        self.assertEqual({p.lstat().st_uid for p in everything}, {ACCOUNT})
+        seen, look = [], os.listdir
+
+        def listdir(fd: int) -> list[str]:
+            seen.append(os.readlink(f"/proc/self/fd/{fd}"))
+            return look(fd)
+
+        (runtimes / "other/RuntimeRoot").mkdir(parents=True)
+        (runtimes / "other/RuntimeRoot/f").write_text("another iOS")
+        (runtimes / "ios/new").write_text("beside the runtime's files")
+        with mock.patch.object(S.os, "listdir", listdir):
+            S.hand_over_store(self.store)
+        for new in ("other", "other/RuntimeRoot", "other/RuntimeRoot/f", "ios/new"):
+            self.assertEqual((runtimes / new).lstat().st_uid, ACCOUNT, new)
+        self.assertIn(str(runtimes / "other/RuntimeRoot"), seen)
+        self.assertNotIn(str(runtimes / "ios/RuntimeRoot"), seen)
+
     def test_the_account_sees_its_own_files_and_cannot_change_one(self) -> None:
         self.ready()
         layer = self.view / "cache/runtimes/ios"
