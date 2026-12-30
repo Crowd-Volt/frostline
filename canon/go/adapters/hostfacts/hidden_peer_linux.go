@@ -14,6 +14,9 @@ import (
 // hiddenPeerTimeout bounds one admission's question to the namespace service, a reconnect included.
 const hiddenPeerTimeout = 5 * time.Second
 
+// busyPause is the wait before a question that the service was too busy to take is asked again.
+const busyPause = 100 * time.Millisecond
+
 // FactsLink is the core's one facts connection to the namespace service (frostline_nsd op_facts; root ruling 12-07, option a):
 // the core admission's reading of a caller hidepid=invisible hides from the core (api/local.Hidden). The service reads every
 // answer afresh on that connection and the link keeps none, so a caller that set NoNewPrivs since an earlier answer is seen with
@@ -21,7 +24,8 @@ const hiddenPeerTimeout = 5 * time.Second
 //
 // The connection is dialed at the first question and kept. When it is gone (the service restarted, ended it as idle, or it
 // broke mid-question), the question is asked once more on a new connection; when that fails too, or the service refuses, the
-// answer is the error and the admission refuses the caller (fail closed). Questions are asked one at a time.
+// answer is the error and the admission refuses the caller (fail closed). "busy" is no answer about the caller: the question is asked
+// again until its time is up, and only then is the caller refused. Questions are asked one at a time.
 type FactsLink struct {
 	dial func(context.Context) (*arbiter.Conn, error)
 	conn *arbiter.Conn
@@ -55,7 +59,7 @@ func (l *FactsLink) ask(pid int32, ino uint64, view bool) (procfacts.Facts, erro
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var lastErr error
-	for range 2 {
+	for lost := 0; lost < 2; {
 		if l.conn == nil {
 			conn, err := l.dial(ctx)
 			if err != nil {
@@ -72,11 +76,19 @@ func (l *FactsLink) ask(pid int32, ino uint64, view bool) (procfacts.Facts, erro
 		}
 		_ = l.conn.Close()
 		l.conn = nil
+		if arbiter.IsCode(err, "busy") {
+			select {
+			case <-ctx.Done():
+				return procfacts.Facts{}, err //nolint:wrapcheck // the arbiter's error names the operation
+			case <-time.After(busyPause):
+				continue
+			}
+		}
 		var refusal *arbiter.Refusal
 		if errors.As(err, &refusal) || ctx.Err() != nil { // the service said no, or the time is up: no second ask
 			return procfacts.Facts{}, err //nolint:wrapcheck // the arbiter's error names the operation
 		}
-		lastErr = err
+		lost, lastErr = lost+1, err
 	}
 	return procfacts.Facts{}, fmt.Errorf("facts connection lost twice: %w", lastErr)
 }
