@@ -1,6 +1,6 @@
-# Frostline 0.5.0: known issues and limits
+# Frostline 0.5.1: known issues and limits
 
-Release 0.5.0 is build 4.40.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.5.1 is build 4.40.1: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
