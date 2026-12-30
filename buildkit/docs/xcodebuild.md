@@ -56,7 +56,8 @@ its arguments, variables or scripts.
 ## On a runner of GitHub Actions
 
 The action in this folder sets the tools up on `ubuntu-24.04-arm` and builds the app of a pull request there, so no Mac is in the workflow. Its output
-`app` goes into the [test action and the preview action](../../docs/ci.md). `OWNER` is the account that this repository is under, `REF` the commit of
+`app` goes into the [test action and the preview action](../../docs/ci.md), and with `build-for-testing` its output `xctest-products` into the test
+action, [in the same job or in others](../../docs/ci.md#build-once-on-linux-test-on-several-runners). `OWNER` is the account that this repository is under, `REF` the commit of
 the release you reviewed:
 
 ```yaml

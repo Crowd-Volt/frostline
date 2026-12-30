@@ -27,7 +27,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO -derivedDataPath dd -quiet
       - name: Pack the test products and this Xcode's XCTest files
         env:
-          ARTIFACT_KEY: ${{ secrets.FROSTLINE_ARTIFACT_KEY }}
+          ARTIFACT_KEY: ${{ secrets.IOS_ARTIFACT_KEY }}
           PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
         run: |
           platform="$(xcode-select -p)/Platforms/iPhoneSimulator.platform/Developer"
@@ -36,13 +36,13 @@ jobs:
           cp -R "$platform/Library" "$platform/usr" bundle/Developer/
           COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata --no-fflags -C bundle -czf bundle.tar.gz Products Developer
           # The bundle holds Apple's XCTest files. Anyone signed in to GitHub can download a public repository's
-          # artifacts, so a public repository must encrypt it (secret FROSTLINE_ARTIFACT_KEY: any long random string).
+          # artifacts, so a public repository must encrypt it (secret IOS_ARTIFACT_KEY: any long random string).
           if [ -n "$ARTIFACT_KEY" ]; then
             openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:ARTIFACT_KEY -in bundle.tar.gz -out bundle.bin
           elif [ "$PRIVATE_REPOSITORY" = true ]; then
             mv bundle.tar.gz bundle.bin
           else
-            echo "::error::public repository: add a FROSTLINE_ARTIFACT_KEY secret (any long random string)"; exit 1
+            echo "::error::public repository: add a IOS_ARTIFACT_KEY secret (any long random string)"; exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -60,7 +60,7 @@ jobs:
           name: ios-test-bundle
       - name: Unpack
         env:
-          ARTIFACT_KEY: ${{ secrets.FROSTLINE_ARTIFACT_KEY }}
+          ARTIFACT_KEY: ${{ secrets.IOS_ARTIFACT_KEY }}
         run: |
           if [ -n "$ARTIFACT_KEY" ]; then
             openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 100000 -pass env:ARTIFACT_KEY -in bundle.bin -out bundle.tar.gz

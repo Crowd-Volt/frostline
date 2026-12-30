@@ -95,6 +95,8 @@ build() {
     build) app=$(tail -1 "$said");;
   esac
   [[ -z $app ]] || out app "$app"
+  app=$(sed -n 's/^flb: test products: //p' "$said" | tail -1)
+  [[ -z $app ]] || { out xctest-products "$(dirname "$app")"; out xctest-platform "$(realpath "$PREFIX/sdk/default/tests")"; }
 }
 
 case ${1:-} in check|sdk|setup|fetch|build) "$1";; *) echo "usage: action.sh check|sdk|setup|fetch|build" >&2; exit 2;; esac

@@ -38,11 +38,11 @@ inputs:
     required: false
     default: '1'
   xctest-products:
-    description: Products folder from xcodebuild build-for-testing, with its .xctestrun
+    description: Products folder from build-for-testing (xcodebuild on a Mac, or flb xcodebuild on Linux), with its .xctestrun; or that file itself, when the folder has one for each of several test plans
     required: false
     default: ''
   xctest-targets:
-    description: The test targets to run, one a line, when the .xctestrun has several (default its only one). Each is a run and a row of its own
+    description: The test targets to run, one a line (default every one that the .xctestrun has). Each is a run and a row of its own
     required: false
     default: ''
   xctest-platform:

@@ -424,6 +424,39 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             self.assertIn(f'| XCTest {name} | passed | 2 / 2 |', summary)
             self.assertTrue((out / name / 'junit.xml').is_file())
 
+    def products(self, *names, file='App.xctestrun', enabled=True):
+        import plistlib
+        folder = self.root / 'products'
+        folder.mkdir(exist_ok=True)
+        (folder / file).write_bytes(plistlib.dumps({'__xctestrun_metadata__': {'FormatVersion': 2}, 'TestConfigurations': [
+            {'Name': 'On', 'TestTargets': [{'BlueprintName': name, 'TestBundlePath': 'x'} for name in names]}, {'Name': 'Off', 'IsEnabled': False, 'TestTargets': [{'BlueprintName': 'Never'}]}]}))
+        return folder
+
+    def test_every_target_of_the_products_when_none_is_named(self):
+        folder, out = self.products('UnitTests', 'UI Tests'), self.root / 'results/xctest'
+        result = self.run_tests(FL_XCT_PRODUCTS=str(folder), FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        asked = [line for line in (self.root / 'log').read_text().splitlines() if line.startswith('test xctest')]
+        self.assertEqual(asked, [f'test xctest {folder} --target {name} --junit {out}/{name}/junit.xml' for name in ('UnitTests', 'UI Tests')])
+        self.assertIn('| XCTest UI Tests | passed | 2 / 2 |', (self.root / 'results/summary.md').read_text())
+
+    def test_products_with_one_target_or_with_two_files_are_left_to_frostline(self):
+        out = self.root / 'results/xctest'
+        for file, names in (('App.xctestrun', ('UnitTests',)), ('Other.xctestrun', ('A', 'B')), ('App.xctestrun', ('../A', 'B'))):
+            folder = self.products(*names, file=file)
+            (self.root / 'log').unlink(missing_ok=True)
+            self.run_tests(FL_XCT_PRODUCTS=str(folder), FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
+            self.assertIn(f'test xctest {folder} --junit {out}/junit.xml', (self.root / 'log').read_text())
+            if names[0] == 'A':
+                (folder / file).unlink()
+
+    def test_the_file_of_one_test_plan(self):
+        self.products('Other')
+        file, out = self.products('UnitTests', 'UITests', file='Few.xctestrun') / 'Few.xctestrun', self.root / 'results/xctest'
+        self.run_tests(FL_XCT_PRODUCTS=str(file), FAKE_JUNIT=PASS2, FL_RECORD_SECONDS='0')
+        for name in ('UnitTests', 'UITests'):
+            self.assertIn(f'test xctest {file.parent} --xctestrun {file} --target {name} --junit {out}/{name}/junit.xml', (self.root / 'log').read_text())
+
     def test_a_named_xctest_target_that_ends_without_results_fails(self):
         result = self.run_tests(FL_XCT_PRODUCTS=str(self.root), FL_XCT_TARGETS='UITests', FAKE_RC='1', FL_RECORD_SECONDS='0')
         self.assertEqual(result.returncode, 0, result.stderr)
