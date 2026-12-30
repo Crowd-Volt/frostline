@@ -126,6 +126,12 @@ class Steps(Case):
         self.assertIn('CLOSED None', self.step('build', FL_COMMAND='build .', FL_NETWORK='true').stdout)
         self.assertRegex((self.dir / 'summary').read_text(), r'\| The build \| \d+ s \|')
 
+    def test_test_products(self):
+        self.file('account/buildkit-tc/sdk/default/tests/a')
+        self.stand_in(self.flb, "print('flb: built for testing in 1.0 s: A, B\\nflb: test products: /made/My Products/App_iphonesimulator27.3-arm64.xctestrun')")
+        self.step('build', FL_COMMAND='xcodebuild build-for-testing')
+        self.assertEqual(self.outputs(), {'xctest-products': '/made/My Products', 'xctest-platform': str(self.dir / 'account/buildkit-tc/sdk/default/tests')})
+
     def test_a_build_that_fails(self):
         self.stand_in(self.flb, "print('/a.swift:1:2: error: no'); sys.exit(65)")
         self.step('build', code=65, FL_COMMAND='xcodebuild')

@@ -21,7 +21,7 @@ inputs:
     description: Must be true. Apple's agreement for Xcode and its SDKs allows them on Apple computers only; using your copy on this runner is your own decision (buildkit/README.md, "Apple's SDK")
     required: true
   command:
-    description: What to build, as the words behind flb, such as "xcodebuild -scheme MyApp -sdk iphonesimulator -derivedDataPath build" or "build MyExpoApp --config Release". Default nothing; later steps then call flb or xcodebuild themselves
+    description: What to build, as the words behind flb, such as "xcodebuild -scheme MyApp -sdk iphonesimulator -derivedDataPath build", the same with build-for-testing, or "build MyExpoApp --config Release". Default nothing; later steps then call flb or xcodebuild themselves
     required: false
     default: ''
   working-directory:
@@ -40,6 +40,12 @@ outputs:
   app:
     description: With command, the path of the app that was built, for the app or head-app of Frostline's other actions
     value: ${{ steps.build.outputs.app }}
+  xctest-products:
+    description: With command, the folder of the test products that build-for-testing made, for xctest-products of Frostline's test action
+    value: ${{ steps.build.outputs.xctest-products }}
+  xctest-platform:
+    description: The folder with your XCTest files, when they lay beside the SDK, for xctest-platform of Frostline's test action
+    value: ${{ steps.build.outputs.xctest-platform }}
   tools-cached:
     description: true when the tools came from the cache
     value: ${{ steps.tools.outputs.cache-hit || 'false' }}

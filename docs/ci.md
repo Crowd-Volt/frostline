@@ -6,6 +6,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 - [The smallest workflow](#the-smallest-workflow)
 - [No build yet, and no Mac](#no-build-yet-and-no-mac)
 - [Build on macOS, test on Linux](#build-on-macos-test-on-linux)
+- [Build once on Linux, test on several runners](#build-once-on-linux-test-on-several-runners)
 - [React Native: the Mac builds once](#react-native-the-mac-builds-once)
 - [Inputs and outputs](#inputs-and-outputs)
 - [How long it takes, and caching](#how-long-it-takes-and-caching)
@@ -95,6 +96,75 @@ with `xcodebuild build-for-testing`, passes the build (encrypted in a public rep
 your Maestro flows, and a scripted agent drive on Linux. A sample app comes with it to try first.
 [Its README](../canon/ci/examples/ios-on-linux/README.md) walks through it.
 
+## Build once on Linux, test on several runners
+
+With [Frostline's build tools](../buildkit/README.md) no Mac is in the workflow: one job builds the app and its tests with `build-for-testing`, and each
+job of a matrix takes the products and runs one test target on a phone of its own. It needs release 0.6.0 or newer in both places.
+
+```yaml
+# .github/workflows/ios-tests.yml
+name: iOS tests
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write        # the results comment
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60       # the first run compiles the tools; later ones take them from the cache
+    steps:
+      - uses: actions/checkout@v5
+      - uses: crowd-volt/frostline/buildkit@v0.5.1     # pin the commit SHA of the release you reviewed
+        id: build
+        with:
+          sdk-url: ${{ secrets.IOS_SDK_URL }}       # your own copy of Apple's SDK with the XCTest files, see below
+          sdk-sha256: ${{ vars.IOS_SDK_SHA256 }}
+          accept-sdk-notice: true
+          command: xcodebuild build-for-testing -project MyApp.xcodeproj -scheme MyApp -sdk iphonesimulator -derivedDataPath build
+      - name: Pack the test products and the XCTest files
+        env:
+          KEY: ${{ secrets.IOS_ARTIFACT_KEY }}           # any long random string
+          PRODUCTS: ${{ steps.build.outputs.xctest-products }}
+          PLATFORM: ${{ steps.build.outputs.xctest-platform }}
+        run: |
+          set -euo pipefail
+          mkdir bundle && ln -s "$PRODUCTS" bundle/Products && ln -s "$PLATFORM" bundle/Developer
+          tar -C bundle -czhf - Products Developer | openssl enc -aes-256-cbc -pbkdf2 -pass env:KEY -out products.bin
+      - uses: actions/upload-artifact@v5
+        with: { name: ios-test-products, path: products.bin, retention-days: 1 }
+  test:
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [MyAppTests, MyAppUITests]
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { name: ios-test-products }
+      - name: Unpack
+        env:
+          KEY: ${{ secrets.IOS_ARTIFACT_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir bundle && openssl enc -d -aes-256-cbc -pbkdf2 -pass env:KEY -in products.bin | tar -C bundle -xz
+      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+        with:
+          xctest-products: ${{ github.workspace }}/bundle/Products
+          xctest-platform: ${{ github.workspace }}/bundle/Developer
+          xctest-targets: ${{ matrix.target }}
+          comment: false      # each job of the matrix would write over the last one's
+```
+
+- **The XCTest files.** Pack them beside the SDK, once: a folder that holds `iPhoneSimulator.sdk` and `tests`, and in `tests` the folders `Library` and `usr`
+  of `Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer`. They are under the same agreement as [the SDK](../buildkit/docs/xcodebuild.md#on-a-runner-of-github-actions).
+- **The artifact is encrypted** because it holds files of Apple's, and anyone signed in to GitHub can download the artifacts of a public repository. Pull
+  requests from forks get no secrets, so the build stops there.
+- **Without `xctest-targets`** one job runs every target of the products, each as a row of its own in the results.
+- **Several test plans** make several `.xctestrun` files. Give `xctest-products` the file that you mean instead of the folder.
+- Each job installs Frostline, so a matrix saves time only when the tests take longer than [that](#how-long-it-takes-and-caching).
+
 ## React Native: the Mac builds once
 
 From 0.1.0. A React Native or Expo release build carries its JavaScript. Give the action that build as `rn-shell` and your
@@ -128,8 +198,8 @@ base and the head with the [preview action](previews.md).
 | `app`, `flows` | | run the flows against the app; a folder of flows is a suite with JUnit results |
 | `rn-shell`, `rn-project` | , `.` | instead of `app`: put the project's JavaScript into this React Native release build and test that |
 | `rn-entry-file`, `rn-hermesc` | | the entry the build used; a Hermes compiler for the runner |
-| `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products |
-| `xctest-targets` | the only one | the test targets to run, one a line, when the products have several; each has its own row in the results |
+| `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products, of Xcode or of [the build tools on Linux](#build-once-on-linux-test-on-several-runners): the folder, or its `.xctestrun` file when it has several |
+| `xctest-targets` | all | the test targets to run, one a line; each has its own row in the results |
 | `record-flow` | the folder's first | with a folder of flows, the one to record |
 | `devices` | `1` | devices a suite runs on at once |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |

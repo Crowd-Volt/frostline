@@ -64,7 +64,8 @@ frostline test xctest Products --target MyAppTests --junit out.xml
 frostline test xctest Products --target MyAppUITests --junit ui.xml
 ```
 
-Where the build tools are too, `flb xcodebuild test-without-building -xctestrun FILE` runs all of them, with the output of `flb test`.
+Where the build tools are too, `flb xcodebuild test-without-building -xctestrun FILE` runs all of them, with the output of `flb test`. In a workflow of
+GitHub Actions the [test action](../../docs/ci.md#build-once-on-linux-test-on-several-runners) does it.
 
 - **Pack it with `tar`.** Uploading files one by one can take away the right to run them.
 - **Several test plans** make several `.xctestrun` files. Name the one that you mean: `--xctestrun Products/MyApp_Smoke_iphonesimulator27.3-arm64.xctestrun`.
@@ -73,7 +74,7 @@ Where the build tools are too, `flb xcodebuild test-without-building -xctestrun 
 - **Tests that read files beside their own source**, by `#filePath` as snapshot tests do, do not find them elsewhere, on a Mac either. The build names such
   targets. Put those files into the test bundle as resources, or show the folder on the phone with `frostline test xctest --same-path FOLDER`.
 - **The products hold files of Apple's.** The runner app of a UI test target is Xcode's own, with XCTest in it. Keep them out of a public repository's
-  artifacts and caches.
+  artifacts and caches, as [ci.md](../../docs/ci.md#build-once-on-linux-test-on-several-runners) shows.
 
 ## The XCTest files
 

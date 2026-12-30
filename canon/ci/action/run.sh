@@ -57,15 +57,38 @@ row() {   # name, rc, junit (may be absent), seconds
   fi
 }
 
+# the test targets of the products' only .xctestrun, one a line; nothing when there is one alone, or when frostline has to say what is wrong
+xct_targets() {
+  python3 -I - "$1" <<'PY'
+import glob, os, plistlib, sys
+found = [sys.argv[1]] if sys.argv[1].endswith('.xctestrun') else [f for f in glob.glob(os.path.join(glob.escape(sys.argv[1]), '*.xctestrun')) if not os.path.basename(f).startswith('._')]
+try:
+    with open(found[0], 'rb') as file:
+        said = plistlib.load(file)
+    configurations = [c for c in said.get('TestConfigurations', []) if c.get('IsEnabled', True)]
+    names = [t['BlueprintName'] for c in configurations for t in c['TestTargets']] or [n for n, t in said.items() if isinstance(t, dict) and 'TestBundlePath' in t]
+except Exception:
+    sys.exit()
+names = list(dict.fromkeys(names))
+if len(found) == 1 and len(names) > 1 and not any('/' in n or '..' in n or '\n' in n for n in names):
+    print('\n'.join(names))
+PY
+}
+
 if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
-  # one run for each target named, one a line; none named: the products' only one
+  # one run for each target named, one a line; none named: each that the products have
+  products=$FL_XCT_PRODUCTS xctestrun=()
+  if [[ $products == *.xctestrun ]]; then   # one test plan of several: the folder holds a file for each
+    xctestrun=(--xctestrun "$products") products=$(dirname -- "$products")
+  fi
   mapfile -t targets < <(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' <<< "$FL_XCT_TARGETS")
+  ((${#targets[@]})) || mapfile -t targets < <(xct_targets "$FL_XCT_PRODUCTS")
   ((${#targets[@]})) || targets=('')
   for target in "${targets[@]}"; do
     dir=$FL_OUT/xctest${target:+/$target}
     mkdir -p -- "$dir"
     t=$SECONDS
-    frostline test xctest "$FL_XCT_PRODUCTS" ${target:+--target "$target"} --junit "$dir/junit.xml"
+    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
   done

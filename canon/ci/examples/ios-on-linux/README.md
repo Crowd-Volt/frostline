@@ -28,7 +28,7 @@ single-owner installer with sudo, then runs your tests and reports them:
 | --- | --- | --- |
 | `flows`, `app` | | run the flows; a folder is a suite (`frostline test flow DIR --devices N`), with JUnit results |
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the products |
-| `xctest-targets` | the only one | the test targets to run, one a line, when the products have several |
+| `xctest-targets` | all | the test targets to run, one a line |
 | `record-seconds` | `30` | record one flow (the file, or `record-flow`, or the folder's first) as an MP4; `0` turns it off |
 | `comment` | `true` | post the results and the recording link on the pull request, and update that comment on each run |
 | `cache` | `true` | keep the downloaded kit in the actions cache |
@@ -45,7 +45,7 @@ action to a reviewed commit and choose a trusted release.
 ## Use it
 
 1. Copy `ios-tests.yml`, `agent-smoke.js` and `sample/` into your repository.
-2. In a **public** repository, add the secret `FROSTLINE_ARTIFACT_KEY` (any long random string) before you push. The
+2. In a **public** repository, add the secret `IOS_ARTIFACT_KEY` (any long random string) before you push. The
    macOS job fails without it. A private repository needs no secret.
 3. Push. The macOS job builds the tests (`xcodebuild build-for-testing`, Xcode 26.6 or later); the Linux job runs the
    action (the XCUITest, then `sample/flows`, recorded), then brings the app up and runs `agent-smoke.js`.
