@@ -17,7 +17,9 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-errtxt-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
+import frostline_corecall as CC  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
+import frostline_sessions as SS  # noqa: E402
 
 BARE = re.compile(
     r"^\s*(\w+\.)*\w*(Error|Exception|Exit)\(|^\s*(Service )?failed\.?\s*$", re.I
@@ -47,6 +49,24 @@ class Texts(unittest.TestCase):
                 )
         msg, _ = ERR.unexpected(KeyError("still_region"), "wait-stable")
         self.assertIn("a value was missing: still_region", msg)
+
+    def test_a_core_that_gave_no_answer_is_no_fault_to_report(self) -> None:
+        """a slow disk: "This is a Frostline fault", and the next step was a report"""
+        for cause, says in (
+            (TimeoutError("timed out"), "did not answer in time. It runs"),
+            (ConnectionRefusedError(111, "Connection refused"), "took no call"),
+        ):
+            call = CC.CoreCallError(5, f"the session store did not answer: {cause}")
+            call.__cause__ = cause
+            exc = SS.SessionStoreError(5, str(call))
+            exc.__cause__ = call
+            msg, extra = ERR.unexpected(exc, "up")
+            self.assertIn(says, msg)
+            self.assertNotIn("Frostline fault", msg)
+            self.assertIn(
+                "SessionStoreError", msg
+            )  # a cache build knows a lost core by it
+            self.assertEqual(extra["next"].said()["next"], "frostline status")
 
     def test_no_message_field_is_filled_with_a_repr(self):
         pattern = re.compile(r"""['"]message['"]\s*:\s*repr\(|message\s*=\s*repr\(""")

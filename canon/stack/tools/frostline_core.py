@@ -3842,6 +3842,8 @@ def busy_if_devices(evict=False):
             return   # none, or a real device: the host lock and preflight refuse as before
         _pool_evict_for_capacity('a solo launch needs the whole box')
     held = [(p, x) for p, x in live_sessions() if _session_device(p) not in (None, BG_DEVICE, LS_DEVICE)]
+    # a device that is kept ready is nobody's and gives way by itself: it is named only when nothing else holds the machine
+    held = [(p, x) for p, x in held if not (_free_standby(x) and x['standby'].get('pool'))] or held
     devs = [_holder(p, x) for p, x in held]
     if devs:
         listed = '; '.join(_holder_text(h) for h in devs[:4]) + ('; and %d more' % (len(devs) - 4) if len(devs) > 4 else '')

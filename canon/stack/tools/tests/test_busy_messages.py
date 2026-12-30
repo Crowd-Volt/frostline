@@ -128,6 +128,17 @@ class SoloRefusedWhileOthersRun(_Box):
         self.assertEqual([h['device'] for h in f.extra['holders']], ['d1', 'd2'])
         self.assertNotIn('pid', f.message)
 
+    def test_a_device_kept_ready_is_not_counted_beside_somebodys(self) -> None:
+        self.session('d1', state='booting', standby={'pool': True})
+        self.session('d2', app='Maps.app')
+        f = self.refusal(F.busy_if_devices)
+        self.assertIn('1 device session is running on this box: on d2 Maps', f.message)
+        self.assertEqual([h['device'] for h in f.extra['holders']], ['d2'])
+
+    def test_a_device_kept_ready_that_alone_holds_the_machine_is_named(self) -> None:
+        self.session('d1', state='booting', standby={'pool': True})
+        self.assertIn('1 device session is running on this box: on d1', self.refusal(F.busy_if_devices).message)
+
     def test_the_kits_own_quiet_start_refuses_nobody(self) -> None:
         """12-23: setup starts a second iOS once on `bgls`; a plain `up` beside it waited 21 s, and past 30 s it was refused"""
         self.session('bgls')
