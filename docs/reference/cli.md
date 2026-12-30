@@ -1738,18 +1738,6 @@ Flags
   --stall SECONDS             stop when the test process printed no suite line after this many
                               seconds
   --junit FILE                JUnit XML output path (default RUN.test/junit.xml)
-  --devices N                 run the suite on N of your devices at once (1-8, default 1): each
-                              takes whole test classes, a device that is done takes the next ones;
-                              one junit.xml, summary.json and summary.txt in --output. Exit 0 all
-                              passed, 1 a test failed or has no result
-  --shard I/N                 run part I of N of the suite, for one job of a CI matrix: the same
-                              products (and --timings) give the same parts on every machine, and
-                              each test is in one of them; with --devices, on that many devices
-  --timings FILE              with --devices or --shard: the summary.json of an earlier run; its
-                              times share out the classes evenly (default: by their number of
-                              tests)
-  --output DIR                with --devices or --shard: directory for the results (default
-                              frostline-test-<time> here)
   --only CLASS[/TEST]         run only this test class or test (repeatable), as xcodebuild
                               -only-testing; in place of the tests the .xctestrun names. A Swift
                               Testing test cannot be named
@@ -1799,6 +1787,18 @@ Flags
   --slots N                   with --cpus auto: split the host into at least N blocks; with share:
                               size the pools for N devices (default: live devices + 1;
                               FROSTLINE_DEVICE_SLOTS)
+  --devices N                 run the suite on N of your devices at once (1-8, default 1): each
+                              takes whole test classes, a device that is done takes the next ones;
+                              one junit.xml, summary.json and summary.txt in --output. Exit 0 all
+                              passed, 1 a test failed or has no result
+  --shard I/N                 run part I of N of the suite, for one job of a CI matrix: the same
+                              products (and --timings) give the same parts on every machine, and
+                              each test is in one of them; with --devices, on that many devices
+  --timings FILE              with --devices or --shard: the summary.json of an earlier run; its
+                              times share out the classes evenly (default: by their number of
+                              tests)
+  --output DIR                with --devices or --shard: directory for the results (default
+                              frostline-test-<time> here)
 ```
 
 ### `frostline run`

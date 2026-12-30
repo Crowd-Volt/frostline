@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -111,6 +112,9 @@ func ParseTests(g *schema.Grammar, args schema.RawArgs, cwd string, now time.Tim
 
 // commandWords writes parsed arguments as the words of a command again. An argument at its default is left out.
 func commandWords(g *schema.Grammar, args schema.RawArgs) ([]string, error) {
+	if g == nil {
+		return nil, errors.New("this command is not in the catalog")
+	}
 	var options, positionals []string
 	for _, a := range g.Arguments {
 		raw := bytes.TrimSpace(args[a.Name])
