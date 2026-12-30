@@ -292,6 +292,8 @@ func (r *run) next(code string) nextstep.Step {
 		return teamHelp().Hint("a one-person box has no team: your own laptop joins it with connect; team box makes it a team box")
 	case arbiter.CodeMemberBusy: // --force would end the member's devices under them
 		return nextstep.Frostline("team", "ls", "--devices").Hint("the member's devices are up: ask them to end those; --force removes the member and ends them")
+	case arbiter.CodeOneAccount: // the same call would be refused again
+		return nextstep.Words("make the team on another machine: a virtual or a real one, or a container whose store is on a tmpfs")
 	case arbiter.CodeNotMember:
 		return nextstep.Words("ask an administrator of the box to add you to its team")
 	}

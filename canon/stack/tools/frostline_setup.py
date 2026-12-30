@@ -1134,7 +1134,7 @@ def sweep_unverified(rt: Path) -> int:
     swept = 0
     for p in (*rt.glob('.unverified-*'), *rt.glob('.removed-*')):
         s = os.lstat(p)
-        if stat.S_ISDIR(s.st_mode) and s.st_uid == os.geteuid():
+        if stat.S_ISDIR(s.st_mode) and s.st_uid in (os.geteuid(), builder_uid()):
             force_rmtree(p)
             swept += 1
     return swept
@@ -1197,6 +1197,13 @@ class Work:
 CACHE_FOLDERS = ('runtimes', 'work', 'tools')   # the folders above the layers, the unpacked download and the fetched tools
 
 
+def builder_uid() -> int:
+    """Whose the runtimes are that this setup built before: this account's. On a one-owner machine root hands what it built in the store to
+    the one account (frostline_store.hand_over_store), out of that account's reach, and frostline_store.build_env names it here."""
+    named = os.environ.get('FROSTLINE_STORE_OWNER', '')
+    return int(named) if os.geteuid() == 0 and named.isdecimal() else os.geteuid()
+
+
 def cache_safe(cache: Path) -> None:
     """Refuse a cache another account could change (SEC-2829: before this, no route checked it, and a writer of the cache could
     swap runtimes/ on every route). The cache root is this account's real folder (not a link, its own real path), and neither it,
@@ -1204,7 +1211,7 @@ def cache_safe(cache: Path) -> None:
     .staging-*, each tool's folder: one lstat each, no tree walk) can be written by an account other than root and this one
     (frostline_update.others_can_write, install.sh's rule: a sticky parent and a user's own group count as no one); the three
     are real folders. A team member's runtimes/ is the store's read-only idmapped mount, which shows as the member's own
-    (frostline_nsd.store_view), so the rule is the same. A refused cache is not repaired: what another account could write may
+    (frostline_nsd.store_view), so the rule is the same; in root's build of a one-owner store they are that account's (builder_uid). A refused cache is not repaired: what another account could write may
     have been changed already, and the receipts it would be checked against are in the same folders."""
     from frostline_update import others_can_write
     uid, s = os.geteuid(), os.lstat(cache)
@@ -1219,7 +1226,8 @@ def cache_safe(cache: Path) -> None:
         if os.path.islink(p) or (os.path.lexists(p) and not p.is_dir()):
             why = f'{p} is not a folder'
         elif os.path.lexists(p):
-            why = others_can_write(str(p), uid) or next(filter(None, (others_can_write(str(q), uid) for q in p.iterdir())), '')
+            mine = builder_uid()
+            why = others_can_write(str(p), mine) or next(filter(None, (others_can_write(str(q), mine) for q in p.iterdir())), '')
     why = why or others_can_write(str(cache), uid)
     if why:
         raise SetupError(f'setup does not trust the cache {cache}: {why}. Another account could have changed what is in it, so it '
@@ -1254,7 +1262,7 @@ def layer_root_private(d):
     13.8-13.9 s vs 11.2-11.4 s with custody). Only this one directory's mode changes; its entries are untouched."""
     try:
         m = os.lstat(d).st_mode
-        if stat.S_ISDIR(m) and m & 0o022 and os.lstat(d).st_uid == os.getuid():
+        if stat.S_ISDIR(m) and m & 0o022 and os.lstat(d).st_uid in (os.getuid(), builder_uid()):
             os.chmod(d, stat.S_IMODE(m) & ~0o022)
             return True
     except OSError:
@@ -2978,9 +2986,13 @@ STOPPED_IN = {'stream': 'in the download', 'stream-apfs': 'in the download', 'ex
 def left_by_root(key: str) -> bool:
     """On an installed machine: whether root's setup of KEY has a folder of its own yet, that is, it runs or was stopped. An account sees the folder in
     the store and cannot look into it."""
-    from frostline_store import STATE_TARGET, store_dir
-    with contextlib.suppress(OSError):
-        return str(state_dir()) == STATE_TARGET and os.geteuid() != 0 and (store_dir() / 'cache/work' / key).is_dir()
+    from frostline_store import STATE_TARGET, store_dir, view_dir
+    if str(state_dir()) != STATE_TARGET or os.geteuid() == 0:
+        return False
+    for place in (store_dir(), view_dir(store_dir(), os.geteuid())):   # a one-owner store itself is shut to the account
+        with contextlib.suppress(OSError):
+            if (place / 'cache/work' / key).is_dir():
+                return True
     return False
 
 
@@ -3139,6 +3151,8 @@ def refresh_base_layer_custody():
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
         return {'skipped': 'not an installed kit'}
+    if builder_uid() != os.geteuid():   # a one-owner store: root's record would be of files that are the account's
+        return {'skipped': 'the account it belongs to does this itself, next'}
     launch_module = HERE.parents[1] / 'frostline/runtime/ui-runtime-inputs/base_layer.py'
     if not launch_module.is_file():
         return {'skipped': 'launch base_layer.py not found'}

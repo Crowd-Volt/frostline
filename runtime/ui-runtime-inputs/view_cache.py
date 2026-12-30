@@ -317,12 +317,26 @@ def _view_pins(view_source, install_args):
     return m.pins_digest_of(builds)
 
 
-def key(view_source, install_args, runtime_root, runtime_tree_identity, base_key, additions_receipt, prefix):
+def _numbered(state_dir):
+    """{'device': its name} where the file system of the views has only a device number (xfs), which a restart can change: a view recorded
+    under another number does not pass its check, 20 s into a start that is up by then. With the number in the key that start finds no view
+    and builds one, and the old one serves again when the number comes back. {} where the name lasts, so those keys stay as they were. ZFS
+    has a lasting name too, but views recorded before it was used hold the number: their keys are not to be found."""
+    views = Path(state_dir) / 'views'
+    try:
+        token = _device_token(os.stat(views if views.is_dir() else state_dir).st_dev)
+    except OSError:
+        return {}
+    return {} if isinstance(token, str) and not token.startswith('zfs:') else {'device': token}
+
+
+def key(view_source, install_args, runtime_root, runtime_tree_identity, base_key, additions_receipt, prefix, state_dir=None):
     namespace = Path(prefix).parent.parent
     doc = {'version': VERSION, 'view_source': _sha(view_source), 'view_pins': _view_pins(view_source, install_args),   # #1255 review R7
            'install': {k: (str(v) if isinstance(v, Path) else v) for k, v in sorted(install_args.items())},
            'runtime_root': str(runtime_root), 'runtime_tree': runtime_tree_identity, 'base_key': base_key,
-           'additions_receipt': additions_receipt, 'namespace': str(namespace), 'identity': IDENTITY_KIND}   # lab 2 C15
+           'additions_receipt': additions_receipt, 'namespace': str(namespace), 'identity': IDENTITY_KIND,   # lab 2 C15
+           **(_numbered(state_dir) if state_dir is not None else {})}
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest(), doc
 
 

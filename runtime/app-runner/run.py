@@ -10527,7 +10527,7 @@ def main(config=DEFAULT_CONFIG):
                 view_key, key_doc = view_cache.key(SRC / 'ui-runtime-inputs/resource_view.py', key_args, runtime['runtime_root'],
                     'manifest:' + runtime['manifest_sha256'],
                     (locals().get('base_layer_cache_info') or {}).get('key'),
-                    (record.get('runtime_additions') or {}).get('receipt_sha256'), prefix)
+                    (record.get('runtime_additions') or {}).get('receipt_sha256'), prefix, args.verdict_cache.parent)
                 view_key, key_doc, views_aside = view_cache.passing(args.verdict_cache.parent, view_key, key_doc)
                 # lab 2 C19: the LaunchServices content key of this view: what lsd's scan sees (runtime and additions content, the
                 # namespace, the bundle-skeleton rule), not the view's code identity (resource_view.py, flags unrelated to bundles), so a

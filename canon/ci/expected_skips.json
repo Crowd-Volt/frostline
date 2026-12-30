@@ -12,9 +12,19 @@
    "max": 9
   },
   {
+   "reason": "no user namespace over a range of ids",
+   "why": "test_store_one_owner.py runs its rooted cases in a user namespace, which needs newuidmap (package uidmap) and a line for the account in /etc/subuid; a runner without them cannot",
+   "max": 1
+  },
+  {
    "reason": "no writable ZFS directory (set FROSTLINE_TEST_ZFS_DIR)",
    "why": "GitHub's machines have no ZFS; they run where /tmp or the home folder is on ZFS",
-   "max": 7
+   "max": 8
+  },
+  {
+   "reason": "needs root, the ZFS tools and a folder for a pool of its own (set FROSTLINE_TEST_ZPOOL_DIR)",
+   "why": "the cases make a ZFS pool on a file, which needs root and the ZFS module; the check has neither. Run them by hand on a machine with ZFS",
+   "max": 3
   },
   {
    "reason": "needs root or passwordless sudo to give a file another owner",

@@ -107,9 +107,15 @@ class DeviceTokenTests(unittest.TestCase):
         self.assertNotEqual(self.token(os.makedev(8, 1), fsid=0xabc), self.token(os.makedev(8, 1), fsid=0xabd))
 
     def test_file_systems_without_a_uuid_derived_id_keep_the_raw_device_number(self):
-        for kind in ('xfs', 'tmpfs', 'zfs', 'overlay'):
+        for kind in ('xfs', 'tmpfs', 'overlay'):
             dev = os.makedev(8, 17)
             self.assertEqual(self.token(dev, kind=kind), dev, kind)
+
+    def test_zfs_is_named_by_the_id_of_its_dataset(self):
+        """its device number is a new one at each mount, so also at each restart"""
+        self.assertEqual(self.token(os.makedev(0, 51), 'zfs', 2748), 'zfs:abc')
+        self.assertEqual(self.token(os.makedev(0, 51), 'zfs'), self.token(os.makedev(0, 54), 'zfs'))
+        self.assertNotEqual(self.token(os.makedev(0, 51), 'zfs', 1), self.token(os.makedev(0, 51), 'zfs', 2))
 
     def test_a_zero_fsid_keeps_the_raw_device_number(self):
         dev = os.makedev(8, 17)

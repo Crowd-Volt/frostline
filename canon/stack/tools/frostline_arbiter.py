@@ -37,6 +37,7 @@ from typing import Any, Protocol
 
 import frostline_cgroup
 import frostline_nsproto as proto
+import frostline_store_mode as store_mode
 
 REGISTRY = "/etc/frostline/team.json"
 NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
@@ -1468,10 +1469,30 @@ def first_free(used: set[int], lo: int, hi: int, what: str) -> int:
     raise refused(f"all {hi - lo + 1} {what} are taken: remove a member first", "full")
 
 
+def not_for_one_owner() -> None:
+    """No team on a machine whose disk can show the store to one account only (frostline_store_mode)."""
+    try:
+        one = store_mode.one_owner()
+    except store_mode.BadRecord as error:
+        raise refused(str(error), "store") from error
+    if one is None:
+        return
+    try:
+        whose = pwd.getpwuid(one.uid).pw_name
+    except KeyError:
+        whose = f"uid {one.uid}"
+    raise refused(
+        f"Frostline on this machine is for one account, {whose}: its disk cannot show the store to several. For a team, install on a"
+        ' machine whose disk can, or put the store on a file system that this one mounts itself: canon/docs/DEV-BOX.md, "A container"',
+        "one-account",
+    )
+
+
 def op_team_add(
     conn: socket.socket | None, peer: PeerLike, req: dict[str, Any], fds: list[int]
 ) -> dict[str, Any]:
     """Make `name` a member (idempotent), as root: registry, store view, lingering, the serve identity made as the member, its units."""
+    not_for_one_owner()
     pw = account(req.get("name"))
     with locked(TEAM_LOCK):
         team = load_team()
@@ -3118,6 +3139,7 @@ def op_team_set(
                     "this is a personal box: `team box --slots N --admin NAME` makes it a team box",
                     "no-team",
                 )
+            not_for_one_owner()
             created = account(init)
             others = sorted(
                 {

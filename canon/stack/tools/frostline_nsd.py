@@ -92,6 +92,7 @@ import frostline_nsguard as ng  # noqa: E402
 import frostline_nsproto as proto  # noqa: E402
 import frostline_resident as RES  # noqa: E402
 import frostline_seccomp  # noqa: E402
+import frostline_store_mode as store_mode  # noqa: E402
 
 CLONE_NEWNS, CLONE_NEWIPC = os.CLONE_NEWNS, os.CLONE_NEWIPC
 MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT, MS_BIND, MS_REC = (
@@ -374,15 +375,32 @@ def store_view(
     (frostline_store.py attach). Inside it every file shows as the account's own with the mode it was built with, which is what the
     runtime's checks of the layers (owned by the user, 0600 receipts, 0700 views) were written for; nothing there can be written,
     by anyone, through it. Refused unless mountinfo says exactly that. `own` is the account's own published layers (its views and
-    dyld caches, `<root>.a/<uid>`, never another account's): `<root>.d/<uid>.own`."""
-    view = f"{root}.d/{uid}" + (".own" if own else "")
+    dyld caches, `<root>.a/<uid>`, never another account's): `<root>.d/<uid>.own`.
+    On a one-owner machine (frostline_store_mode) the files are that account's own on the disk and the view is a plain read-only bind. Then
+    the folder that keeps the account from the store itself must be shut, and no other account has a view. (mountinfo says `idmapped` of a
+    plain bind too when the disk is, as in an unprivileged container, so the word proves nothing there.)"""
+    try:
+        one = store_mode.one_owner()
+    except store_mode.BadRecord as error:
+        raise Refused(str(error), "store") from error
+    if one and one.uid != uid:
+        raise Refused(
+            "Frostline on this machine is for one account, and it is another one: its disk cannot show one store to several",
+            "store",
+        )
+    if one and not store_mode.is_closed(root):
+        raise Refused(
+            f"{store_mode.closed(root)} must be root's with mode 0700, as the store in it is the account's own on the disk: run the installer again",
+            "store",
+        )
+    view = store_mode.view_path(root, uid, own)
     rows = mountinfo_rows() if rows is None else rows
     want = expected_root(f"{root}.a/{uid}" if own else root, rows)
     for point, mroot, options, _ in rows:
         if (
             point == view
             and "ro" in options
-            and "idmapped" in options
+            and (one is not None or "idmapped" in options)
             and mroot == want
         ):
             check_root_path(
@@ -390,7 +408,7 @@ def store_view(
             )  # the folder that holds the account's mount points: root's, closed to others
             return view
     raise Refused(
-        f"{view} is not a read-only idmapped mount of {root} (installer: frostline_store.py attach --account NAME)"
+        f"{view} is not a read-only {'' if one else 'idmapped '}mount of {root} (installer: frostline_store.py attach --account NAME)"
     )
 
 

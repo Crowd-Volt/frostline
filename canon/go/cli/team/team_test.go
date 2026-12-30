@@ -330,6 +330,7 @@ func TestTeamTurnsAnArbiterRefusalIntoAnAnswer(t *testing.T) {
 			"this is a personal box", "team box --slots N --admin NAME", []string{"add", "alice", "--host", "h"}},
 		{&arbiter.Refusal{Code: arbiter.CodeMemberBusy, Message: "alice has 2 devices up"}, "alice has 2 devices up", "  Next:  frostline team ls --devices\n  Hint:  the member's devices are up: ask them to end those", []string{"remove", "alice"}},
 		{&arbiter.Refusal{Code: arbiter.CodeNotMember, Message: "you are not on the team"}, "you are not on the team", "ask an administrator of the box to add you to its team", []string{"ls"}},
+		{&arbiter.Refusal{Code: arbiter.CodeOneAccount, Message: "Frostline on this machine is for one account, dev"}, "for one account, dev", "dev\n  Hint:  make the team on another machine", []string{"add", "alice", "--host", "h"}},
 		{fmt.Errorf("wrapped: %w", arbiter.ErrUnreachable), "not reachable", "systemctl status frostline-nsd.socket", []string{"remove", "alice"}},
 	} {
 		env, fake, _, errs := newEnv(t, 0)

@@ -22,6 +22,7 @@ const (
 	CodeMemberBusy   = "member-busy"
 	CodeTeamBusy     = "team-busy"
 	CodeNoTeam       = "no-team"
+	CodeOneAccount   = "one-account" // the machine's disk can show the store to one account only
 )
 
 // ServeActive is the serve state of a member whose frostline-serve.service runs (`team.ls`: active, enabled or off).

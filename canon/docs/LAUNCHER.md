@@ -147,6 +147,23 @@ Root builds it once, in place; accounts read it, nobody writes it through their 
   `<store>.a/.lock` (as prune does), so no account's lock holds up another's publish or prune. Root-only store files are
   readable through every view; that is accepted, and `check` bounds it: it fails on any store file other accounts cannot read,
   outside the kit's two pinned 0600 receipts (`derived/coreglyphs/receipt.json`, `derived/extra-fonts/receipt.json`).
+- **One owner** (`frostline_store_mode.py`): a disk that takes no idmapped mount, as in an unprivileged container. `frostline_store.py
+  prepare`, which the installer runs before the build, tries one on an empty folder. Where it works, all of the above holds and nothing
+  is different. Where it is refused, a first install for the machine's only account goes on as one-owner; an installed machine changes only
+  with `--one-account`, and one whose store phones have used, or whose store is a mount of its own, not in place. Root writes
+  `/etc/frostline/store-owner` (`{"uid", "gid"}`; a record that cannot be trusted stops everything).
+  - `/var/lib/frostline-store` is then a folder that only root can enter (0700), with `store`, `store.a` and `store.locks` in it, and
+    `/etc/frostline/store` names the `store` in it. The views stay at `/var/lib/frostline-store.d/<uid>` and `<uid>.own`.
+  - What the account sees (`cache/runtimes`, `derived`, `machine.json`, its published layers) is the account's on the disk. Root builds as
+    before and hands it over after (`hand_over_store`): the owner is in no seal, and what is handed over already is not touched, as that
+    would move its ctime. Downloads, tools and locks stay root's.
+  - The views are plain binds, read-only before they are attached (`mount(8)` closes a bind only after it has attached it).
+  - The service asks for the closed folder, the read-only bind of the right source and the recorded account. It does not ask for the word
+    `idmapped`: mountinfo has it on every mount of a disk that the host idmapped.
+  - Published files are the account's again, so a descriptor kept on one would write to it. `publish` leaves a key that a process has open
+    or mapped (`kept`), looks once more when the key is shut, and removes a key that was opened in between. A descriptor on its way through a socket is
+    not seen: that reaches the account's own published layers, never the runtime.
+  - `frostline team add`, `team box` and another account's install are refused.
 - The kit and `/etc/frostline` are root's files: they show as uid 0 inside the namespace (there is no user namespace), and the service checks
   before it builds that the path and every parent are root's and closed to others, mounts them read-only, and lists them in
   `/etc/frostline/userns.json`. `store_trust` accepts a file that is root's or lies on a mount that record lists (the store's folders show
@@ -346,6 +363,7 @@ before that is refused with the command to run. `publish` and `attach` ask the s
 | resource usage stays each account's (#2124) | `userns-setup.sh` writes `90-frostline-private-usage.conf` in `/etc/systemd/system/user-.slice.d`, `user@.service.d` and `session-.scope.d` (accounting off: systemd reports no counter of a user slice, manager or session; limits and delegated controllers stay) and `/etc/dbus-1/system.d/frostline-private-usage.conf` (only root gets a unit's process list) | delete the four files, `systemctl daemon-reload`, `busctl call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig` |
 | many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` | |
 | the store view per account | `frostline_store.py attach` and `frostline-store@UID.service` | `detach`, disable the unit |
+| whose store it is, on a disk without idmapped mounts | `frostline_store.py prepare` writes `/etc/frostline/store-owner` | uninstall with the shared parts |
 | Linux 6.12 (Landlock ABI 6), 6.5 (`SO_PEERPIDFD`), 5.12 (idmapped mounts), systemd | the kernel | |
 
 **Not needed any more:** the AppArmor profile, `kernel.apparmor_restrict_unprivileged_userns=0`, and any user-namespace setting

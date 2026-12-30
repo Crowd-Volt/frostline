@@ -180,9 +180,12 @@ def _mount_types():
 # or a view generation that named st_dev then missed on every boot that renumbered the disk: the 135 s base-layer walk, the
 # runtime-before content check (+27 s) and a view-cache revoke, all paid again for an unchanged tree. device_token() names the
 # filesystem instead: the statfs f_fsid of ext2/3/4, btrfs and f2fs is derived from the filesystem UUID, so it is the same
-# after a reboot and different for another filesystem. Any other filesystem (xfs derives f_fsid from the device number, tmpfs
-# has none) keeps the raw device number, exactly as before.
-STABLE_FSID = frozenset({'ext2', 'ext3', 'ext4', 'btrfs', 'f2fs'})
+# after a reboot and different for another filesystem. ZFS gives a dataset an id of its own when it is made (a clone and a received
+# copy get another one), keeps it on the disk and never gives 0, while its device number is a new one at each mount: every restart
+# lost the verdicts, the view, the base layer's record and the shared cache (MEASURED: the first `up` ended by its own check, the
+# second 109 s, the third 33 s). Any other filesystem (xfs derives f_fsid from the device number, tmpfs has none) keeps the raw
+# device number, exactly as before.
+STABLE_FSID = frozenset({'ext2', 'ext3', 'ext4', 'btrfs', 'f2fs', 'zfs'})
 TOKEN_TTL_S = 30.0
 _TOKENS = {}   # st_dev -> (token, monotonic time resolved)
 
