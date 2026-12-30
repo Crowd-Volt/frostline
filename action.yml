@@ -45,6 +45,18 @@ inputs:
     description: The test targets to run, one a line (default every one that the .xctestrun has). Each is a run and a row of its own
     required: false
     default: ''
+  xctest-devices:
+    description: Devices an XCTest target runs on at once (1-8). Each takes whole test classes
+    required: false
+    default: '1'
+  xctest-shard:
+    description: I/N, the part of the XCTest targets that this job of a matrix runs, for example 2/3. The report action puts the parts together
+    required: false
+    default: ''
+  xctest-timings:
+    description: With xctest-devices over 1 or xctest-shard, the summary.json of an earlier run, whose times share the test classes out evenly. A file that is not there is no error
+    required: false
+    default: ''
   xctest-platform:
     description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
     required: false
@@ -176,9 +188,13 @@ runs:
         FL_DEVICES: ${{ inputs.devices }}
         FL_XCT_PRODUCTS: ${{ inputs.xctest-products }}
         FL_XCT_TARGETS: ${{ inputs.xctest-targets }}
+        FL_XCT_DEVICES: ${{ inputs.xctest-devices }}
+        FL_XCT_SHARD: ${{ inputs.xctest-shard }}
+        FL_XCT_TIMINGS: ${{ inputs.xctest-timings }}
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}
+        FL_JOB_INDEX: ${{ strategy.job-index }}
         FL_REVIEW: ${{ inputs.review }}
         FL_REVIEW_REVISION: ${{ inputs.review-revision }}
         FL_REVIEW_BASE: ${{ inputs.review-base }}
@@ -205,14 +221,16 @@ runs:
       if: always() && steps.run.outcome != 'skipped'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: frostline-results-${{ github.job }}-${{ github.run_attempt }}
+        # the jobs of a matrix have one github.job between them, and an artifact's name is taken once
+        name: frostline-results-${{ github.job }}-${{ inputs.xctest-shard != '' && format('shard-{0}-', strategy.job-index) || '' }}${{ github.run_attempt }}
         path: ${{ runner.temp }}/frostline-results
         retention-days: 14
         if-no-files-found: ignore
     - name: Comment on the pull request
       # a fork's pull request gets a read-only token: its results stay in the job summary
+      # and one shard is not the result: the report action comments on all of them
       if: >-
-        always() && inputs.comment == 'true' && steps.run.outputs.result != '' && github.event.pull_request.number &&
+        always() && inputs.comment == 'true' && inputs.xctest-shard == '' && steps.run.outputs.result != '' && github.event.pull_request.number &&
         github.event.pull_request.head.repo.full_name == github.repository
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:

@@ -1,0 +1,79 @@
+name: Frostline report over shards
+description: One report from the jobs of a matrix that each ran one shard of an XCTest suite (xctest-shard). Checks that together they ran the whole suite. Runs on any Linux runner, without Frostline.
+inputs:
+  results:
+    description: Folder with the shards' results. The default downloads this run's frostline-results artifacts
+    required: false
+    default: ''
+  comment:
+    description: Post the report as a pull request comment (updated on each run)
+    required: false
+    default: 'true'
+  github-token:
+    description: Token for the pull request comment (needs pull-requests write)
+    required: false
+    default: ${{ github.token }}
+outputs:
+  result:
+    description: passed or failed
+    value: ${{ steps.report.outputs.result }}
+  timings:
+    description: The report's summary.json (one test target), for xctest-timings of a later run
+    value: ${{ runner.temp }}/frostline-report/summary.json
+runs:
+  using: composite
+  steps:
+    - name: Fetch the shards' results
+      if: inputs.results == ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: frostline-results-*
+        path: ${{ runner.temp }}/frostline-shards
+    - name: Put the shards together
+      id: report
+      shell: bash
+      env:
+        FL_RESULTS: ${{ inputs.results || format('{0}/frostline-shards', runner.temp) }}
+        FL_REPORT: ${{ runner.temp }}/frostline-report
+      run: bash "$GITHUB_ACTION_PATH/../canon/ci/action/report.sh"
+    - name: Upload the report
+      id: upload
+      if: always() && steps.report.outputs.result != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: frostline-report-${{ github.job }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/frostline-report
+        retention-days: 14
+    - name: Comment on the pull request
+      # a fork's pull request gets a read-only token: its report stays in the job summary
+      if: >-
+        always() && inputs.comment == 'true' && steps.report.outputs.result != '' && github.event.pull_request.number &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        FL_SUMMARY: ${{ runner.temp }}/frostline-report/summary.md
+        FL_REPORT_URL: ${{ steps.upload.outputs.artifact-url }}
+        FL_JOB: ${{ github.job }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const marker = `<!-- frostline-report:${process.env.FL_JOB} -->`;
+          const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+          const links = process.env.FL_REPORT_URL ? [`[Report](${process.env.FL_REPORT_URL})`, `[Run](${run})`] : [`[Run](${run})`];
+          // GitHub refuses a comment over 65,536 characters: a longer report is cut at a line, and says where the rest is
+          const tail = `\n${links.join(' · ')}\n`;
+          const cut = '\n\n_Report truncated: see the job summary for the rest._\n';
+          let summary = fs.readFileSync(process.env.FL_SUMMARY, 'utf8');
+          const room = 65000 - marker.length - tail.length - cut.length;
+          if (summary.length > room) summary = summary.slice(0, Math.max(0, summary.lastIndexOf('\n', room))) + cut;
+          const body = `${marker}\n${summary}${tail}`;
+          const issue_number = context.payload.pull_request.number;
+          const comments = await github.paginate(github.rest.issues.listComments, { ...context.repo, issue_number });
+          const mine = comments.find((c) => c.body.startsWith(marker));
+          if (mine) await github.rest.issues.updateComment({ ...context.repo, comment_id: mine.id, body });
+          else await github.rest.issues.createComment({ ...context.repo, issue_number, body });
+    - name: Fail on a failed test
+      if: steps.report.outputs.result == 'failed'
+      shell: bash
+      run: echo "::error::iOS tests failed; see the job summary" && exit 1

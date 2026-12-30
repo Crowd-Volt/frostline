@@ -40,10 +40,42 @@ with (
     patch.object(ft, '_bundle_tests', return_value={'A': ['testOne', 'testSkip'], 'B': ['testOne', 'testTwo'], 'C': ['testThree']}),
 ):
     r = ft.list_tests(root / 'r.xctestrun')
+    alone = ft.list_tests(root / 'r.xctestrun', None, ['C', 'B/testOne'])   # --only: in place of the file's own choice
+    module = ft.list_tests(root / 'r.xctestrun', None, ['M.C', 'M.B/testOne'])   # as a result names it
+    for named in (['Gone'], ['C', 'B/testGone'], ['M.B/testGone']):   # one wrong name among right ones is told too, not left out
+        try:
+            ft.list_tests(root / 'r.xctestrun', None, named)
+            raise SystemExit('a test that is not there was accepted')
+        except ft.TestProductError as error:
+            assert named[-1] in str(error), error
+assert module['selected'] == alone['selected'] and module['only_identifiers_unmatched'] == [], module
+assert alone['selected'] == ['B/testOne', 'C/testThree'] and alone['only_identifiers_unmatched'] == [], alone
 assert r['count'] == 5 and r['classes'] == {'A': 2, 'B': 2, 'C': 1}, r
 assert r['selected'] == ['A/testOne', 'B/testTwo'], r['selected']
 assert r['only_identifiers_unmatched'] == ['Gone/testX'], r
 assert r['ui'] is True and r['bundle'].endswith('S.xctest'), r
+def twins(_mo: object, kinds: ft.ClassKinds) -> dict[str, list[str]]:
+    kinds.same_name.add('A')
+    return {'A': ['testBoth', 'testBoth', 'testOne']}
+
+
+with patch.object(ft, '_MachO', return_value=types.SimpleNamespace(sects={})), patch.object(ft, '_bundle_tests', side_effect=twins):
+    r = ft.list_tests(root / 'r.xctestrun')
+    for named in ('A', 'A/testBoth', 'Other.A/testBoth'):
+        try:
+            ft.list_tests(root / 'r.xctestrun', None, [named])
+            raise SystemExit('one of two classes of one name was taken for the other')
+        except ft.TestProductError as error:
+            assert 'two classes' in str(error), error
+assert r['selected'] == ['A/testBoth', 'A/testBoth', 'A/testOne'] and r['same_name_classes'] == ['A'] and r['count'] == 3, r
+
+nested = '_TtCO1S5Outer10InnerTests'   # a private or nested Swift class runs and reports under this very name: a test of it that is missing is missed
+with (
+    patch.object(ft, '_MachO', return_value=types.SimpleNamespace(sects={})),
+    patch.object(ft, '_bundle_tests', return_value={'A': ['testOne'], nested: ['testInside']}),
+):
+    r = ft.list_tests(root / 'r.xctestrun', None, ['A', nested])
+assert r['selected'] == ['A/testOne', nested + '/testInside'] and r['own_suites'] == [], r
 print('ok: listing names, selection and bundle resolution')
 
 def refuses(call: Callable[[], object], errors: type[Exception]) -> None:

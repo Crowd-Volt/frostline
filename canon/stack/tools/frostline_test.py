@@ -14,7 +14,7 @@ xct_agg.py). The launch itself is an ordinary frostline session: launch.py --xct
   junit(summary)              -> JUnit XML text
 """
 import errno, hashlib, json, mmap, os, plistlib, re, shutil, stat, subprocess, time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 from xml.parsers.expat import ExpatError
@@ -529,9 +529,26 @@ def _swift_class_name(n):
     return m2.group(2)[:int(m2.group(1))] if m2 else n
 
 
-def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
+# class methods by which a test class chooses its tests itself: what it runs is known only when it runs (a base class that hides its own
+# tests, a class that makes one test per case of a table)
+OWN_SUITE = {'defaultTestSuite', 'testInvocations'}
+
+
+class ClassKinds:
+    """classes of a bundle that a name alone does not settle: own choose their tests themselves (OWN_SUITE); open_ended are those and the ones
+    whose parent is in another library, so only a run says all of their tests; same_name are two or more classes of one name in several modules"""
+
+    def __init__(self) -> None:
+        self.own: set[str] = set()
+        self.open_ended: set[str] = set()
+        self.same_name: set[str] = set()
+
+
+def _bundle_tests(mo: _MachO, kinds: ClassKinds | None = None) -> dict[str, list[str]]:
+    """{class: its test methods}, a method of two classes of one name twice. kinds takes the names of the special ones"""
+    kinds = kinds or ClassKinds()
     addr, size = mo.section('__objc_classlist')
-    classes = {}
+    classes: dict[int, dict[str, Any]] = {}
 
     methods_left = MAX_MACHO_ENTRIES
     def methods(meth_p):
@@ -554,13 +571,22 @@ def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
         for k in range(cnt):
             e = meth_p + 8 + k * esz
             if rel:
-                roff = _st.unpack_from('<i', mo.d, o + 8 + k * esz)[0]
+                roff, toff = _st.unpack_from('<ii', mo.d, o + 8 + k * esz)
                 sel_p, _ = mo.ptr(e + roff)
-                names.append(mo.cstr(sel_p) if sel_p else None)
+                type_p = e + 4 + toff
             else:
-                sp, _ = mo.ptr(e)
-                names.append(mo.cstr(sp) if sp else None)
+                sel_p, _ = mo.ptr(e)
+                type_p, _ = mo.ptr(e + 8)
+            names.append((mo.cstr(sel_p) if sel_p else None, (mo.cstr(type_p) if type_p else None) or ''))
         return names
+
+    def own_suite(cls: int) -> bool:
+        """whether the class itself (its metaclass's methods) says which tests it has"""
+        meta, _ = mo.ptr(cls)
+        data, _ = mo.ptr(meta + 32) if meta else (None, None)
+        ro = (data or 0) & 0x00007ffffffffff8
+        meth_p, _ = mo.ptr(ro + 32) if ro else (None, None)
+        return any(sel in OWN_SUITE for sel, _ in methods(meth_p))
 
     for i in range(0, size if addr else 0, 8):
         cls, _ = mo.ptr(addr + i)
@@ -574,7 +600,7 @@ def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
         name_p, _ = mo.ptr(ro + 24)
         meth_p, _ = mo.ptr(ro + 32)
         classes[cls] = {'name': _swift_class_name(mo.cstr(name_p) if name_p else None), 'super': sup_local, 'super_ext': sup_ext,
-                        'methods': {x for x in methods(meth_p) if x}}
+                        'methods': {x for x in methods(meth_p) if x[0]}, 'own': own_suite(cls)}
     cat_addr, cat_size = mo.section('__objc_catlist')
     for i in range(0, cat_size if cat_addr else 0, 8):
         cat, _ = mo.ptr(cat_addr + i)
@@ -584,12 +610,12 @@ def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
         if not cls or cls not in classes:
             continue                    # a category on a class outside this image, or a non-listed class
         meth_p, _ = mo.ptr(cat + 16)    # category_t.instanceMethods (test methods are instance methods)
-        classes[cls]['methods'].update(sel for sel in methods(meth_p) if sel)
-    def test_name(sel):
+        classes[cls]['methods'].update(x for x in methods(meth_p) if x[0])
+    def test_name(sel: str, types: str) -> str | None:
         if not sel.startswith('test'):
             return None
-        if ':' not in sel:
-            return sel
+        if ':' not in sel:   # XCTest takes a method that returns nothing: a property named testUser is no test
+            return sel if types[:1] in ('v', '') else None
         for suffix in ('AndReturnError:', 'WithCompletionHandler:'):
             if sel.endswith(suffix) and sel.count(':') == 1:
                 return sel[:-len(suffix)]
@@ -612,6 +638,9 @@ def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
     for c, info in classes.items():
         line, ext = chain(c)
         name = info['name']
+        if isinstance(name, str) and name and (
+                any(classes[a]['own'] for a in line) or ext and not ext.endswith(('_$_XCTestCase', '_$_NSObject', 'SwiftObject'))):
+            kinds.open_ended.add(name)
         if not ext.endswith('OBJC_CLASS_$_XCTestCase') or not isinstance(name, str) or not name:
             continue
         tests: set[str] = set()
@@ -620,28 +649,38 @@ def _bundle_tests(mo: _MachO) -> dict[str, list[str]]:
             inherited_left -= len(methods_here)
             if inherited_left < 0:
                 raise TestProductError('Mach-O inherited methods exceed their budget')
-            for sel in methods_here:
-                t = test_name(sel)
+            for sel, types in methods_here:
+                t = test_name(sel, types)
                 if t:
                     tests.add(t)
         if tests:
-            result[name] = sorted(tests)
+            if name in result:
+                kinds.same_name.add(name)
+            result[name] = sorted([*result.get(name, ()), *tests])
+            if any(classes[a]['own'] for a in line):
+                kinds.own.add(name)
     return result
 
 
-def _test_binary(data: bytes) -> tuple[dict[str, list[str]], bool]:
+def _test_binary(data: bytes, kinds: ClassKinds | None = None) -> tuple[dict[str, list[str]], bool]:
     try:
         binary = _MachO(data)
-        return _bundle_tests(binary), '__swift5_tests' in binary.sects
+        return _bundle_tests(binary, kinds), '__swift5_tests' in binary.sects
     except TestProductError:
         raise
     except (ValueError, IndexError, TypeError, _st.error) as error:
         raise TestProductError('malformed test executable') from error
 
 
-def list_tests(xctestrun, target=None):
+def without_module(name: str) -> str:
+    """Module.Class/test as the static list has it: Class/test"""
+    cls, sep, test = name.partition('/')
+    return cls.rsplit('.', 1)[-1] + sep + test
+
+
+def list_tests(xctestrun: str | Path, target: str | None = None, named: Iterable[str] | None = None) -> dict[str, Any]:
     """C155: `frostline test --list`: every test identifier (Class/method) of one target of an .xctestrun, and the subset its
-    OnlyTestIdentifiers/SkipTestIdentifiers select (an identifier is Class or Class/method, as in the .xctestrun)."""
+    OnlyTestIdentifiers/SkipTestIdentifiers select (an identifier is Class or Class/method, as in the .xctestrun). named: the identifiers of --only, in place of OnlyTestIdentifiers."""
     xctestrun = Path(xctestrun).absolute(); root = xctestrun.parent
     targets_in_file = list(_targets(_product_plist(root, xctestrun)))
     ts = targets_in_file
@@ -674,7 +713,8 @@ def list_tests(xctestrun, target=None):
     if not isinstance(leaf, str) or not leaf or leaf in ('.', '..') or '/' in leaf:
         raise TestProductError('invalid test executable name')
     exe = bundle / leaf
-    found, swift_testing = _test_binary(_read_product(root, exe, MAX_TEST_BINARY))
+    kinds = ClassKinds()
+    found, swift_testing = _test_binary(_read_product(root, exe, MAX_TEST_BINARY), kinds)
     ids = []
     remaining = 8 * MAX_TEST_PLIST
     for c in sorted(found):
@@ -683,17 +723,76 @@ def list_tests(xctestrun, target=None):
             if remaining < 0:
                 raise TestProductError('Mach-O test identifiers exceed their budget')
             ids.append('%s/%s' % (c, method))
-    only, skip = list(t.get('OnlyTestIdentifiers') or []), list(t.get('SkipTestIdentifiers') or [])
-    only_set, skip_set = set(only), set(skip)
+    only, skip = list(named or t.get('OnlyTestIdentifiers') or []), list(t.get('SkipTestIdentifiers') or [])
+    only_set, skip_set = set(map(without_module, only)), set(map(without_module, skip))
     chosen = [i for i in ids if (not only_set or i in only_set or i.split('/', 1)[0] in only_set)
               and i not in skip_set and i.split('/', 1)[0] not in skip_set]
     known = set(ids) | set(found)
-    unknown = [x for x in only if x not in known]
+    unknown = [x for x in only if without_module(x) not in known]
+    if named and (wrong := [x for x in unknown if without_module(x).split('/', 1)[0] not in kinds.open_ended]):
+        raise TestProductError(f"--only names no test of this bundle: {', '.join(wrong)[:300]} (--list shows them)")
+    if named and (two := [x for x in only if without_module(x).split('/', 1)[0] in kinds.same_name]):
+        # MEASURED on a device: Other.CartTests/testTotal ran the CartTests of the bundle's own module, and the run was green
+        raise TestProductError(f"--only cannot tell two classes of one name apart, whatever module is named: {', '.join(two)[:300]}. Leave --only out")
     return {'target': t['BlueprintName'], 'ui': bool(t.get('IsUITestBundle')), 'bundle': str(bundle), 'count': len(ids),
             'classes': {c: len(found[c]) for c in sorted(found)}, 'tests': ids, 'selected_count': len(chosen), 'selected': chosen,
             'only_identifiers_unmatched': unknown, 'configurations': configurations,
+            # the classes whose tests only a run can tell, and whether the .xctestrun chooses tests by name (what it does not name is left out)
+            'own_suites': sorted(kinds.own), 'same_name_classes': sorted(kinds.same_name), 'only_named': bool(only_set),
             'swift_testing': swift_testing,   # @Test functions are listed only when they run (summary swift_testing_runs)
             'method': 'static: Objective-C metadata of the bundle (no device)'}
+
+
+# no Swift Testing test is called this: with a Swift Testing name in the list, Testing.framework runs only what is named, which is none
+NO_SWIFT_TESTING = 'FrostlineNoSuite/none()'
+
+
+def classes_digest(listed: Mapping[str, Any]) -> str:
+    """what a part of a bundle is a part of: its classes and the tests chosen in them"""
+    return hashlib.sha256('\n'.join(listed['selected']).encode()).hexdigest()[:16]
+
+
+def _numbers(text: str, count: int) -> set[int]:
+    """"0-3,7" as {0, 1, 2, 3, 7}, each below count"""
+    out: set[int] = set()
+    for piece in filter(None, text.split(',')):
+        first, _, last = piece.partition('-')
+        if not first.isdigit() or not (last or first).isdigit() or not int(first) <= int(last or first) < count:
+            raise TestProductError(f'--part names a class that is not in this bundle: {piece[:40]}')
+        out.update(range(int(first), int(last or first) + 1))
+    return out
+
+
+def take_part(cfg: dict[str, Any], listed: Mapping[str, Any], part: str) -> list[str]:
+    """Narrows cfg's selection to one part of the bundle, and answers its tests of the static list. PART is DIGEST:only:NUMBERS or
+    DIGEST:not:NUMBERS, the numbers being places in the sorted classes of listed['selected'] (names would not fit into one call to the core for
+    a bundle of a thousand classes). `only` runs these classes. `not` runs everything but these, so what the static list cannot name (Swift
+    Testing, a class whose parent is in another library) runs there, and there alone."""
+    digest, _, rest = part.partition(':')
+    kind, _, numbers = rest.partition(':')
+    if digest != classes_digest(listed) or kind not in ('only', 'not'):
+        raise TestProductError('--part is a part of other test products than these: run the whole split again on one build')
+    methods: dict[str, list[str]] = {}
+    for test in listed['selected']:
+        methods.setdefault(test.split('/', 1)[0], []).append(test)
+    names = sorted(methods)
+    chosen = {names[i] for i in _numbers(numbers, len(names))}
+    only = cfg.get('only_identifiers') or []
+    if kind == 'not':
+        # an .xctestrun that names its tests keeps the others: XCTest runs a test that both lists name nowhere
+        cfg['skip_identifiers'] = [*(cfg.get('skip_identifiers') or []), *sorted(chosen)]
+        if only:
+            cfg['only_identifiers'] = [x for x in only if without_module(x).split('/', 1)[0] not in chosen]
+            if not cfg['only_identifiers']:
+                raise TestProductError('--part leaves no test of the .xctestrun')
+        return [t for name in names if name not in chosen for t in methods[name]]
+    if not chosen:
+        raise TestProductError('--part names no class')
+    picked: list[str] = []
+    for name in sorted(chosen):
+        picked += [name] if not only or name in only else methods[name]
+    cfg['only_identifiers'] = [*picked, NO_SWIFT_TESTING]
+    return [t for name in sorted(chosen) for t in methods[name]]
 
 
 def _hosted(t):

@@ -24,7 +24,7 @@ class FakeFT:
     def __init__(self, tests, swift_testing=False):
         self.tests, self.swift_testing = tests, swift_testing
 
-    def list_tests(self, xr, target):
+    def list_tests(self, xr: Path, target: str | None, named: list[str] | None = None) -> dict[str, object]:
         return {'selected': list(self.tests), 'swift_testing': self.swift_testing}
 
 

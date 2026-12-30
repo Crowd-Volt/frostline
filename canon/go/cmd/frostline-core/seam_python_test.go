@@ -428,6 +428,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		"--devices": "2", "--config": "/caller/config.yaml", "--pin": "e2e/*", "--timings": "/caller/summary.json",
 		"--state": "0123456789ab:start", "--until": "1", "--private": "/caller/key",
 		"--sleep-idle": "3",
+		"--only":       "DemoTests/testOne", "--part": "0123456789abcdef:only:0",
 	}
 	lines := map[string][]string{"": base}
 	grammar := catalog().Parser(verb)
@@ -435,7 +436,7 @@ func flagLines(t *testing.T, verb string, base ...string) map[string][]string {
 		t.Fatalf("no grammar for %s", verb)
 	}
 	for _, arg := range grammar.Arguments {
-		if len(arg.Flags) == 0 || arg.Action == "help" || arg.IOKind == schema.EnvFile {
+		if len(arg.Flags) == 0 || arg.Action == "help" || arg.IOKind == schema.EnvFile || arg.Front { // a front's flag: service/args.go refuses it
 			continue
 		}
 		flag := arg.Flags[len(arg.Flags)-1]

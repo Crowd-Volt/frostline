@@ -18,7 +18,11 @@ import (
 	"frostline/render"
 )
 
-const compareCallTimeout = 1800 * time.Second
+const (
+	compareCallTimeout = 1800 * time.Second
+	// testCallTimeout is far over what one part of a test bundle may take: the runner bounds it (--minutes, --max-iterations)
+	testCallTimeout = 14 * 24 * time.Hour
+)
 
 // routeCompare runs `frostline compare` in the front: it is a workflow on the caller's machine, built from the
 // ordinary verbs, so it works the same through a context as on the box. Every pass is a call of this same front, as you.
@@ -93,6 +97,15 @@ func (app *frontend) selfInvoker(contextName, device string) compare.Invoker {
 
 // selfCall runs one command of a front workflow (compare, a flow suite) through this same executable, as the caller.
 func (app *frontend) selfCall(ctx context.Context, contextName, device string, args []string, progress io.Writer) (int, []byte) {
+	return app.boundedCall(ctx, contextName, device, args, progress, compareCallTimeout)
+}
+
+// testCall runs one command of a split test run.
+func (app *frontend) testCall(ctx context.Context, device string, args []string, progress io.Writer) (int, []byte) {
+	return app.boundedCall(ctx, app.contextName, device, args, progress, testCallTimeout)
+}
+
+func (app *frontend) boundedCall(ctx context.Context, contextName, device string, args []string, progress io.Writer, timeout time.Duration) (int, []byte) {
 	if progress == nil {
 		progress = app.stderr
 	}
@@ -101,7 +114,7 @@ func (app *frontend) selfCall(ctx context.Context, contextName, device string, a
 		executable, _ = os.Executable()
 	}
 	return selfcall.Run(ctx, &selfcall.Call{Progress: progress, Executable: executable, Context: contextName, Device: device, Args: args,
-		Timeout: compareCallTimeout})
+		Timeout: timeout})
 }
 
 // suiteFront is what `test flow DIR` (cli/suite) needs from this front.

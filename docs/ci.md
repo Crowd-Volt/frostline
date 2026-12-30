@@ -8,6 +8,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 - [Build on macOS, test on Linux](#build-on-macos-test-on-linux)
 - [Build once on Linux, test on several runners](#build-once-on-linux-test-on-several-runners)
 - [React Native: the Mac builds once](#react-native-the-mac-builds-once)
+- [A long XCTest suite: several devices, several machines](#a-long-xctest-suite-several-devices-several-machines)
 - [Inputs and outputs](#inputs-and-outputs)
 - [How long it takes, and caching](#how-long-it-takes-and-caching)
 - [A self-hosted runner: always warm](#a-self-hosted-runner-always-warm)
@@ -191,6 +192,43 @@ runner the action installs `qemu-user-static` to run React Native's x86-64 Herme
 For live work against Metro, see [React Native](react-native.md). To see which screens a pull request changed, run the
 base and the head with the [preview action](previews.md).
 
+## A long XCTest suite: several devices, several machines
+
+One machine: `xctest-devices: 2` runs the XCTest suite on two devices at once ([how it is shared out](../canon/docs/TESTING.md#several-devices-several-machines)).
+On 4 CPUs and 16 GB our own UI suite of 529 s took 302 s on two devices and 196 s on four; more gained little there.
+Several: each job of a matrix runs one shard, and a last job puts them together.
+
+```yaml
+  test:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false                        # every shard has its say
+      matrix: { shard: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v5
+      # ... fetch the build-for-testing products, the same ones in every job
+      - uses: crowd-volt/frostline@v0.5.1
+        with:
+          xctest-products: Products
+          xctest-platform: ${{ github.workspace }}/xctest/Developer
+          xctest-shard: ${{ matrix.shard }}/3
+  report:
+    needs: test
+    if: ${{ !cancelled() }}                   # also when a shard is red
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: crowd-volt/frostline/report@v0.5.1
+```
+
+No server shares the suite out: every job reads the same products and works out the same parts. So the report checks them. It is red, and says why, when
+a shard left no results, when two jobs ran the same shard, or when the shards were not parts of one plan (other products, another N, other timings).
+Make `report` the required check of the branch. It writes one JUnit file, one comment, and a `summary.json` whose times share a later run out
+evenly: keep it in the actions cache and pass it as `xctest-timings`, the same file to every shard. Flows are not sharded: give them a job of their own.
+
 ## Inputs and outputs
 
 | Input | Default | What it does |
@@ -201,7 +239,10 @@ base and the head with the [preview action](previews.md).
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products, of Xcode or of [the build tools on Linux](#build-once-on-linux-test-on-several-runners): the folder, or its `.xctestrun` file when it has several |
 | `xctest-targets` | all | the test targets to run, one a line; each has its own row in the results |
 | `record-flow` | the folder's first | with a folder of flows, the one to record |
-| `devices` | `1` | devices a suite runs on at once |
+| `devices` | `1` | devices a suite of flows runs on at once, 1 to 8 |
+| `xctest-devices` | `1` | devices an XCTest target runs on at once, 1 to 8 |
+| `xctest-shard` | | `I/N`: the part of the XCTest targets this job of a matrix runs |
+| `xctest-timings` | | the `summary.json` of an earlier run, whose times share the test classes out |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |
 | `comment` | `true` | post (and update) a results comment on the pull request |
 | `review` | `false` | pack the recorded flow as a [review bundle](review.md) |

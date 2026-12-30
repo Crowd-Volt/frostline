@@ -26,11 +26,15 @@ type Front struct {
 	Look func(ctx context.Context, args schema.RawArgs, stdout, stderr io.Writer) int
 	// Refuse writes an error the way every command does and returns code.
 	Refuse func(kind, message string, next nextstep.Said, code int) int
+	// Call runs one frostline command as the caller, on device (none when ""), and is its exit code and the last line it printed. Its
+	// progress goes to progress (the terminal when nil).
+	Call   func(ctx context.Context, device string, args []string, progress io.Writer) (code int, last []byte)
 	Stdout io.Writer
 	Stderr io.Writer
 	Home   string
 	Device string // the one of the call: a next step names it
 	JSON   bool
+	Root   bool // the command runs as root
 }
 
 // Failure ends a call that has no result to report. One with no Kind was interrupted: there is nothing to say.

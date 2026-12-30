@@ -1502,6 +1502,7 @@
     "--name": "W",
     "--no-progress-retries": "N",
     "--non-blinking-cursor": "W",
+    "--only": "W+",
     "--prediction": "W",
     "--reduce-motion": "W",
     "--replace": "F",

@@ -11401,6 +11401,94 @@
      "reach": "none"
     },
     {
+     "name": "devices",
+     "flags": ["--devices"],
+     "action": "store",
+     "type": "int",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "run the suite on N of your devices at once (1-8, default 1): each takes whole test classes, a device that is done takes the next ones; one junit.xml, summary.json and summary.txt in --output. Exit 0 all passed, 1 a test failed or has no result",
+     "metavar": "N",
+     "const": null,
+     "reach": "none",
+     "front": true
+    },
+    {
+     "name": "shard",
+     "flags": ["--shard"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "run part I of N of the suite, for one job of a CI matrix: the same products (and --timings) give the same parts on every machine, and each test is in one of them; with --devices, on that many devices",
+     "metavar": "I/N",
+     "const": null,
+     "reach": "none",
+     "front": true
+    },
+    {
+     "name": "timings",
+     "flags": ["--timings"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with --devices or --shard: the summary.json of an earlier run; its times share out the classes evenly (default: by their number of tests)",
+     "metavar": "FILE",
+     "const": null,
+     "reach": "none",
+     "front": true
+    },
+    {
+     "name": "output",
+     "flags": ["--output"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "with --devices or --shard: directory for the results (default frostline-test-<time> here)",
+     "metavar": "DIR",
+     "const": null,
+     "reach": "none",
+     "front": true
+    },
+    {
+     "name": "only",
+     "flags": ["--only"],
+     "action": "append",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": [],
+     "required": false,
+     "help": "run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test cannot be named",
+     "metavar": "CLASS[/TEST]",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "part",
+     "flags": ["--part"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "==SUPPRESS==",
+     "metavar": null,
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "variant",
      "flags": ["--variant"],
      "action": "store",
@@ -11811,7 +11899,13 @@
        34,
        35,
        36,
-       37
+       37,
+       38,
+       39,
+       40,
+       41,
+       42,
+       43
       ]
      }
     ],
@@ -11820,7 +11914,7 @@
    "agent": {
     "path": "test.xctest",
     "examples": ["d.test.xctest({project: \"build/Products\", junit: \"results.xml\"})"],
-    "doc": "Run an XCTest plan staged in the caller area.",
+    "doc": "Run an XCTest plan staged in the caller area. only: [\"Class/test\"] runs those alone. A long suite over several devices is the command's: frostline test xctest DIR --devices N.",
     "keywords": "xcuitest unit tests ui tests",
     "args": {
      "project": "string",
@@ -11847,6 +11941,7 @@
      "locale?": "string",
      "deviceType?": "string",
      "runtime?": "string",
+     "only?": "string[]",
      "list?": "boolean",
      "clearState?": "boolean",
      "keepKeychain?": "boolean"
@@ -11878,14 +11973,19 @@
      "locale": "locale",
      "deviceType": "device-type",
      "runtime": "runtime",
+     "only": "only",
      "list": "list",
      "clearState": "clear-state",
      "keepKeychain": "keep-keychain"
     },
     "overloads": [
-     "project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: \"on\" | \"off\"; nonBlinkingCursor?: \"on\" | \"off\"; autocorrect?: \"on\" | \"off\"; prediction?: \"on\" | \"off\"; language?: string; locale?: string; deviceType?: string; runtime?: string; list?: boolean; clearState?: boolean; keepKeychain?: boolean }"
+     "project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string; name?: string; replace?: boolean; minutes?: number; maxIterations?: number; maxTestsPerSession?: string; noProgressRetries?: number; keepProducts?: boolean; testHang?: number; timeScale?: number; statusBarTime?: string; stall?: number; reduceMotion?: \"on\" | \"off\"; nonBlinkingCursor?: \"on\" | \"off\"; autocorrect?: \"on\" | \"off\"; prediction?: \"on\" | \"off\"; language?: string; locale?: string; deviceType?: string; runtime?: string; only?: string[]; list?: boolean; clearState?: boolean; keepKeychain?: boolean }"
     ],
     "cli_only_flags": {
+      "--devices": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
+      "--shard": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
+      "--timings": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
+      "--output": "a suite on several devices starts its own; d.test.xctest runs on the script's device",
      "--same-path": "shows a host folder inside the device: outside the jail",
      "--same-path-rw": "shows a host folder inside the device: outside the jail",
      "--no-same-path": "shows a host folder inside the device: outside the jail",
@@ -11926,6 +12026,7 @@
       "--locale": "W",
       "--device-type": "W",
       "--runtime": "W",
+      "--only": "W+",
       "--clear-state": "F",
       "--keep-keychain": "F"
      },

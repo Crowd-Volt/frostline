@@ -181,14 +181,14 @@ func TestTestHeadlessHasItsOwnGrammarAndTheOthersDoNot(t *testing.T) {
 	if got := strings.Join(args.Argv(), " "); got != "--headless --only=A/b --up=settings --json /p/Demo.xctest" {
 		t.Fatalf("argv %q", got)
 	}
-	args, err = decode([]byte(`{"action":"xctest","target":"/p/Demo.xctestrun","minutes":5,"list":true}`))
+	args, err = decode([]byte(`{"action":"xctest","target":"/p/Demo.xctestrun","minutes":5,"only":["A/b"],"list":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := TypedArguments(args).(*schema.TestXctestArgs); !ok {
 		t.Fatalf("typed %T", TypedArguments(args))
 	}
-	for _, raw := range []string{`{"headless":true,"target":"/p","minutes":5}`, `{"action":"xctest","target":"/p","only":["A"]}`, `{"headless":true,"target":"/p","evidence_dir":"/e"}`} {
+	for _, raw := range []string{`{"headless":true,"target":"/p","minutes":5}`, `{"action":"xctest","target":"/p","up":"settings"}`, `{"headless":true,"target":"/p","evidence_dir":"/e"}`} {
 		if _, err := decode([]byte(raw)); err == nil {
 			t.Errorf("accepted %s", raw)
 		}

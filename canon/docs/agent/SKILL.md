@@ -11,7 +11,7 @@ Your MCP session has its own device: `execute` and, on the box, your shell's com
 
 ## Code mode first
 
-Use MCP `execute` (on the box also `frostline run check.ts`) for anything with more than one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all).
+Use MCP `execute` (on the box also `frostline run check.ts`) for anything over one step: a script calls typed, synchronous `d.*` methods. Find them with MCP `search` or `search("deep link")` in a script (MCP resource `frostline://run/fl.d.ts` has them all).
 - **Lifecycle and input:** `d.up` (`{deviceType: "ipad-a16"}` for iPad), `d.status`, `d.relaunch`, `d.down`; `d.look` reads the screen (`{image: true}` adds a 1x picture, 3x with `scale: "native"`, `{zoom}` a 3x crop; first 3 shown inline, `image_path` is the file; CLI `look --out PATH`; `labels` are visible `{label, role, x, y}`; `{allLabels: true}` lifts the 50 cap, `{raw: true}` lists all; `only` adds `rows` with refs); `d.tap`, `d.type`, `d.swipe`, `d.gesture` (pinch, rotate, fingers), `d.key`.
 - **Events:** `d.when("alert", e => e.tap("Allow"))`, also `"screen"`, `"log"`, `"crash"`: handlers run between calls; an alert-blocked wait reruns.
 - **Clock and timeout:** `Date.now()` follows `run_elapsed_ms` (app time since the run started) and moves between calls. A script stops after 300 s of wall time by default; raise it with `--timeout N` (`frostline run`) or `timeout` (MCP `execute`), up to 600.
@@ -22,7 +22,7 @@ Use MCP `execute` (on the box also `frostline run check.ts`) for anything with m
 - **Typing:** `d.type` goes key by key only for a-z, 0-9, space and `-`; other text in one step. Masked fields (passwords, e-mail): `via: "hid"`. A keyboard extension: `frostline device keyboard add ID`, the globe `Next keyboard`; another app's: `relaunch --app` it first (`up --dev`).
 - **Recording:** `d.record({target?, layers?, analyze?, keep?, during})` returns `presented`, `missed`, `moved`, fits (5 elements, 2 s), `artifact` if keep; CLI `record DIR --layers`, `record analyze DIR`.
 - **Namespaces:** `d.frame` (freeze, step, stats; animations need no freeze), `d.net` (fake, calls, clear, probe, status), `d.state` (app data), `d.device` (faceId, conditions, rotation, appearance, URLs), `d.test` (XCTest, flows), `d.artifacts`, `d.app` (list, remove), `d.run` (your session's last run only), `d.report()`.
-- **CLI only:** `artifacts save`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
+- **CLI only:** `artifacts save`, `test xctest --devices N`. **MCP tools on a laptop login, run there:** `app`, `rn`, `net`.
 - **Laptop login:** `run` and host/admin commands (plus `artifacts` and box-only help topics) are box-only; use `execute` or ssh (`frostline help` lists laptop commands).
 
 To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. `setTimeout` throws. A script call is the CLI path camelCased (`device open-url URL` is `d.device.openUrl(URL)`, `state push` is `d.state.push`); an option `fooBar` is `--foo-bar` (`source: "native"` is `--source native`), `expect: {visible}` is `--expect-visible`, and the one required string is the CLI's first positional. Two need more:
@@ -49,7 +49,7 @@ frostline tap "Open" --expect-visible "Details"
 
 ## A saved check
 
-Keep checks as `.ts` files in the repo; run them with MCP `execute({file: PATH})`, or in CI with `frostline run checks/sign-in.ts`. The app is up; end in an assertion:
+Keep checks as `.ts` files; run with MCP `execute({file: PATH})`, or in CI with `frostline run checks/sign-in.ts`. The app is up; end in an assertion:
 
 ```ts
 // checks/sign-in.ts

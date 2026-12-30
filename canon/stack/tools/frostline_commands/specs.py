@@ -1557,6 +1557,14 @@ class TestArgs:
     junit: str | None = flag(
         None, "--junit", help="JUnit XML output path (default RUN.test/junit.xml)"
     )
+    only: tuple[str, ...] = flag(
+        (),
+        "--only",
+        action="append",
+        metavar="CLASS[/TEST]",
+        help="run only this test class or test (repeatable), as xcodebuild -only-testing; in place of the tests the .xctestrun names. A Swift Testing test cannot be named",
+    )
+    part: str | None = flag(None, "--part", visibility=Visibility.HIDDEN)
     variant: str = flag(
         "",
         "--variant",
