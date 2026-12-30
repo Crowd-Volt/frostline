@@ -3,7 +3,7 @@
   flb xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build
   flb xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator SETTING=value clean build
 
-Actions: build (when none is named), clean, test, build-for-testing, test-without-building
+Actions: build (when none is named), clean, test, test-without-building; build-for-testing builds the app alone, no test products
 Which project:   -project FILE, -workspace FILE, else the one in this folder
 What is built:   -scheme NAME, or -target NAME (more than once); -configuration NAME; NAME=VALUE and -xcconfig FILE for build settings
 For what:        -sdk iphonesimulator, or -destination with platform=iOS Simulator. There is no other platform here.
@@ -228,6 +228,7 @@ class Call:
         return flb.ours('commands.test')
 
     def build_for_testing(self):
+        say('build-for-testing builds the app alone here, no test bundle and no .xctestrun: the action test builds the tests and runs them')
         return self.build('--for', 'Testing')
 
     def test(self):

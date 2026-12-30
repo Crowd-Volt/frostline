@@ -797,6 +797,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         alone: dict[str, list[dict[str, object]] | str] | None = None,
         setup_stuck: bool = False,
         record: str = "",
+        phone_left: bool = False,
     ) -> tuple[int, list[str], str]:
         """run the installer's call site of stop_free_standbys and the hold after it, with the account's front replaced: the
         first `device list` answers ROWS, the next ones THEN in turn (LEFT, raw, once THEN is spent; a core gone quiet when
@@ -805,7 +806,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
         "MEMBER: argv". ALONE: the same for accounts with their own Frostline on a machine without a team.
         REGISTRY: the registry's text as is (a team box whose registry cannot be read). A member named `gone`
         has no account on the box. RECORD: the first setups an earlier guard ended (FIRST_SETUP_STOPPED); whether a record is
-        left after the call is in self.record_left. The kit's own directory is "KIT" in the calls."""
+        left after the call is in self.record_left. PHONE_LEFT: the phone of an interrupted build outlives its `down` too. The kit's
+        own directory is "KIT" in the calls."""
 
         def code(name: str) -> str:
             start = pos(f"{name}='") + len(f"{name}='")
@@ -817,11 +819,14 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
             if line.startswith(
                 (
                     'if [ -e "$PREFIX" ]; then DOIT_RC=3 DOIT_NEXT=',
+                    "BUILD_LEFT=$(mktemp)",
+                    '[ ! -s "$BUILD_LEFT" ]',
+                    '[ "$BUILD_LEFT" = /dev/null ]',
                     'doit "Hold the Frostline core for the switch"',
                 )
             )
         ]
-        assert len(site) == 2, site
+        assert len(site) == 5, site
         with tempfile.TemporaryDirectory() as d:
             calls, state = Path(d, "calls"), Path(d, "state")
             calls.touch()
@@ -883,7 +888,8 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     else "first_setup_ended() { true; }\n"
                 )
                 + 'getent() { echo "$2:x:2000:2000::$DIR/home-$2:/bin/sh"; }\n'
-                'doit() { shift; "$@" || exit 1; }\n'
+                'doit() { shift; "$@" >> "$DIR/log" || exit 1; }\n'  # a step's output is not on the terminal
+                'warn() { echo "WARN $1: $2"; }\n'
                 'hold_core() { echo HOLD >> "$CALLS"; }\n'
                 "STANDBY_SETTLE_S=0 STORE_VIEWS=/views\n"
                 'others_here() { cat "$DIR/others"; }\n'
@@ -891,10 +897,11 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 + shell_function("device_rows")
                 + shell_function("first_setup_stopped")
                 + shell_function("first_setup_again")
+                # the launch of the record holds programs until it is taken down
+                + 'build_phone_left() { ! grep -q -- "--device bgcache down" "$CALLS" || [ -n "$PHONE_LEFT" ] || return 0; echo "$2.service"; }\n'
+                + shell_function("end_interrupted_build")
                 + shell_function("stop_free_standbys")
-                + site[0]
-                + "\n"
-                + site[1]
+                + "\n".join(site)
                 + "\n"
             )
             done = subprocess.run(
@@ -905,6 +912,9 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                     "KIT_JOBS": code("KIT_JOBS"),
                     "FIRST_SETUP_STOPPED": str(record_file),
                     "STANDBY_DOCS_PY": code("STANDBY_DOCS_PY"),
+                    "BG_SESSION_DOC_PY": code("BG_SESSION_DOC_PY"),
+                    "BUILD_PHONE_PY": code("BUILD_PHONE_PY"),
+                    "PHONE_LEFT": "1" if phone_left else "",
                     "TEAM_MEMBERS_PY": code("TEAM_MEMBERS_PY"),
                     "TEAM_JSON": str(registry_file),
                     "CALLS": str(calls),
@@ -921,6 +931,7 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
                 timeout=60,
             )
             self.record_left = record_file.exists()
+            self.said = done.stdout
             return (
                 done.returncode,
                 calls.read_text().replace(d, "KIT").splitlines(),
@@ -940,6 +951,99 @@ class FreeStandbysAndAPinnedCore(unittest.TestCase):
     def down(self, device: str, session: str) -> str:
         return (
             f"{self.FRONT} --device {device} down --session {session} --only-unclaimed"
+        )
+
+    BUILD: dict[str, object] = {
+        "id": "bgcache-20261229T211216",
+        "device": "bgcache",
+        "state": "launching",
+        "unit": "ios-linux-app-h85-I-20261229T211216Z-eb8235",
+        "supervisor_pid": 1,  # it runs, and is not this session's supervisor
+    }
+
+    def test_the_phone_of_an_interrupted_build_is_ended(self) -> None:
+        """12-29: the end of the first setup left the phone that its shared-cache build had started; it ran through the update and held
+        UDP 5353, and the account's next `frostline up` without a device name failed"""
+        rc, calls, err = self.stop([], docs=[self.BUILD])
+        self.assertEqual(rc, 0, err)
+        lst = f"{self.FRONT} device list"
+        down = (
+            f"{self.FRONT} --device bgcache down --session {self.BUILD['id']}"
+            " --why kit update: its shared-cache build was interrupted"
+        )
+        self.assertEqual(calls, [lst, *self.SETUP, down, lst, "HOLD"])
+        self.assertEqual(self.said, "")
+        # one that stays is told on the terminal, with what to do meanwhile
+        rc, calls, err = self.stop([], docs=[self.BUILD], phone_left=True)
+        self.assertEqual((rc, calls[-1]), (0, "HOLD"), err)
+        self.assertIn(f"still runs ({self.BUILD['unit']}.service)", self.said)
+        self.assertIn("frostline up --device NAME", self.said)
+
+    def test_a_build_with_a_supervisor_and_other_records_are_left_alone(self) -> None:
+        with (
+            subprocess.Popen(["sleep", "60"], executable="/usr/bin/sleep") as other,
+            subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(60)",
+                    "_supervise",
+                    str(self.BUILD["id"]),
+                ]
+            ) as supervisor,
+        ):
+            try:
+                for change, ended in (
+                    ({"supervisor_pid": supervisor.pid}, False),
+                    ({"supervisor_pid": other.pid}, True),
+                    ({"supervisor_pid": None}, True),
+                    ({"id": "agent-20261229T211216-1"}, False),
+                    ({"unit": "ios-linux-app-*"}, False),
+                    ({"unit": None}, False),
+                ):
+                    with self.subTest(change=change):
+                        rc, calls, err = self.stop([], docs=[{**self.BUILD, **change}])
+                        self.assertEqual(rc, 0, err)
+                        self.assertEqual(
+                            any("--device bgcache down" in c for c in calls), ended
+                        )
+            finally:
+                other.kill()
+                supervisor.kill()
+
+    def test_what_is_left_of_a_build_is_read_from_its_control_groups(self) -> None:
+        unit = str(self.BUILD["unit"])
+        stamp = unit.removeprefix("ios-linux-app-h85-I-")
+        with tempfile.TemporaryDirectory() as d:
+            slices = Path(
+                d,
+                "user.slice/user-7.slice/user@7.service/app.slice/app-frostline.slice",
+            )
+            for name, populated in (
+                (f"{unit}.service", 1),
+                (f"frostline-helper-{stamp}-run.scope", 1),
+                (f"frostline-helper-{stamp}-sample.scope", 0),
+                ("ios-linux-app-h85-I-20261229T211216Z-000000.service", 1),
+            ):
+                (slices / name).mkdir(parents=True)
+                (slices / name / "cgroup.events").write_text(
+                    f"populated {populated}\nfrozen 0\n"
+                )
+            left = subprocess.run(
+                [
+                    *BASH,
+                    "-uo",
+                    "pipefail",
+                    "-c",
+                    shell_function("build_phone_left").replace("/sys/fs/cgroup", d)
+                    + f"build_phone_left 7 {unit}",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.split()
+        self.assertEqual(
+            sorted(left), [f"frostline-helper-{stamp}-run.scope", f"{unit}.service"]
         )
 
     def test_only_a_free_standby_is_ended_by_its_own_session(self) -> None:

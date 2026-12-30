@@ -129,6 +129,7 @@ base and the head with the [preview action](previews.md).
 | `rn-shell`, `rn-project` | , `.` | instead of `app`: put the project's JavaScript into this React Native release build and test that |
 | `rn-entry-file`, `rn-hermesc` | | the entry the build used; a Hermes compiler for the runner |
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products |
+| `xctest-targets` | the only one | the test targets to run, one a line, when the products have several; each has its own row in the results |
 | `record-flow` | the folder's first | with a folder of flows, the one to record |
 | `devices` | `1` | devices a suite runs on at once |
 | `record-seconds` | `30` | record one flow as an MP4; `0` turns it off |

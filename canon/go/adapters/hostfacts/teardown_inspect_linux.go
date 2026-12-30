@@ -677,7 +677,7 @@ func stableIdentity(state, views, viewRoot string, rows []mountRow, receipt, sta
 	mountID, err := tdField(recorded, "mount_id")
 	if !tdIs(sstate, "mounted") && !tdIs(sstate, "reused") || !tdIs(snamed, namedBy) || !tdIs(ckey, generation) ||
 		(tdIs(sstate, "mounted") && (!hasTarget || !hasRoot)) || (hasTarget && !tdIs(recorded["target"], target)) ||
-		(hasRoot && !tdIs(recorded["root"], sourceRoot)) {
+		(hasRoot && !wasView(recorded["root"], sourceRoot, generation)) {
 		return "", nil, refused("receipt mismatch")
 	}
 	if err != nil {
@@ -694,7 +694,7 @@ func stableIdentity(state, views, viewRoot string, rows []mountRow, receipt, sta
 		pid, perr := tdField(private, "mount_id")
 		_, pRoot := private["root"]
 		_, pTarget := private["target"]
-		if (pRoot && !tdIs(private["root"], sourceRoot)) || (pTarget && !tdIs(private["target"], viewRoot)) {
+		if (pRoot && !wasView(private["root"], sourceRoot, generation)) || (pTarget && !tdIs(private["target"], viewRoot)) {
 			return "", nil, refused("private view receipt mismatch")
 		}
 		if perr != nil {
@@ -733,6 +733,14 @@ func showsView(root, sourceRoot, generation string) bool {
 	views, inside := filepath.Dir(filepath.Dir(sourceRoot)), filepath.Base(sourceRoot)
 	stamp, revoked := strings.CutPrefix(filepath.Base(filepath.Dir(root)), ".revoked-"+generation+"-")
 	return revoked && isDigits(stamp) && root == filepath.Join(views, filepath.Base(filepath.Dir(root)), inside)
+}
+
+// wasView says whether a receipt's recorded root was the view GENERATION: at sourceRoot, where the view stands now, or in the same place of
+// another state folder. An install or an update moves an account's own views into the machine's store (frostline_store.py publish), so what
+// the receipt recorded before names the account's folder and what the host reports now names the store's. The key names the content.
+func wasView(recorded any, sourceRoot, generation string) bool {
+	root, ok := recorded.(string)
+	return ok && (root == sourceRoot || filepath.Clean(root) == root && strings.HasSuffix(root, "/protected/views/"+generation+"/"+filepath.Base(sourceRoot)))
 }
 
 // verifyApplied is frostline_overlay.verify_applied: the receipt's applied artifacts are exactly the ones requested.

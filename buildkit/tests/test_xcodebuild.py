@@ -142,6 +142,11 @@ class Commands(Case):
         self.assertIn('no effect here: -resultBundlePath (no result bundle is written)', done.stderr)
         self.assertRegex(done.stderr, r'built in [\d.]+ s: %s/out/Build/Products/StagingDebug-iphonesimulator/Stamp.app' % app)
 
+    def test_build_for_testing_says_that_it_makes_no_test_products(self):
+        done = self.flb('-scheme', 'Stamp', *SIMULATOR, 'build-for-testing')
+        self.assertIn('no test bundle and no .xctestrun', done.stderr)
+        self.assertIn('** TEST BUILD SUCCEEDED **', done.stdout)
+
     def test_a_build_that_fails(self):
         done = self.flb('-scheme', 'Stamp', *SIMULATOR, '-quiet', 'FAILS=1', 'clean', 'build', code=65)
         self.assertEqual(done.stdout, '/a/B.swift:3:1: error: no such thing\n\n** BUILD FAILED **\n\n')

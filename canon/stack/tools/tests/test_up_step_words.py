@@ -110,11 +110,13 @@ class TypedWords(unittest.TestCase):
             step = F._same_up_on_device().said()["next"]
         self.assertEqual(step, "frostline --device auto --solo up -- Demo")
 
-    def busy_step(self) -> dict[str, Any]:
-        """what a solo up for the core advises while a device is up: this process was started as `_runtime up`"""
+    def busy_step(self, *argv: str) -> dict[str, Any]:
+        """what a solo launch for the core advises while a device is up: this process was started as `_runtime up`, or as ARGV"""
         x = {"id": "s1", "state": "ready", "app": {"name": "Demo"}, "device": "d1"}
         with (
-            mock.patch.object(sys, "argv", ["frostline", "_runtime", "up"]),
+            mock.patch.object(
+                sys, "argv", ["frostline", *(argv or ("_runtime", "up"))]
+            ),
             mock.patch.object(F, "live_sessions", lambda: [(Path("d1"), x)]),
             mock.patch.object(F, "_session_device", lambda _p: "d1"),
             self.assertRaises(F.Fail) as refused,
@@ -132,6 +134,24 @@ class TypedWords(unittest.TestCase):
                 "or": ["frostline up 'my app' --runtime 27.2 --queue 600"],
             },
         )
+
+    def test_a_flow_names_a_free_device_and_nothing_that_the_core_added(self) -> None:
+        inner = ("--failure-as=/home/me/failure.png", "--flow-root=/home/me/flows")
+        flow = ("--app=Demo", "/home/me/flows/a.yaml")
+        with mock.patch.object(F, "TYPED_UP", []):
+            self.assertEqual(
+                self.busy_step("test", "flow", *inner, *flow),
+                {
+                    "next": "frostline --device d2 test flow --app=Demo /home/me/flows/a.yaml",
+                    "hint": "or type the same line again when they have ended",
+                },
+            )
+            self.assertEqual(
+                self.busy_step("test", "flow", *inner, "--env-file=-", *flow),
+                {
+                    "hint": "type the same line again with --device d2, or when they have ended"
+                },
+            )
 
     def test_an_argument_for_the_app_is_not_repeated(self) -> None:
         for words in (["--app-arg", "token=a1"], ["--app-arg=token=a1"]):

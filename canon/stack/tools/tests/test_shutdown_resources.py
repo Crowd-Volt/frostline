@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -261,6 +261,51 @@ class Resources(unittest.TestCase):
                 self.assertFalse(
                     self.inspect([dict(self.mount, root=other)])["cleanup_verified"]
                 )
+
+    def test_a_view_that_moved_to_the_store_is_still_the_receipts(self) -> None:
+        """an update moves an account's view from its own folder into the machine's store and shows it at the same path: `down` of a device
+        that had ended before said, each time, that its cleanup could not be verified, with nothing left behind"""
+        inside = f"/protected/views/{self.generation}/runtime-resources"
+        bind = dict(mount_id="41", root="/home/u/state", target=str(self.state))
+        store = dict(
+            mount_id="42",
+            root="/store.a/1000/protected/views/" + self.generation,
+            target=str(Path(self.source).parent),
+        )
+        private = str(self.state / "dn-12345678/p/runtime-resources")
+
+        simulator_root = cast(dict[str, object], self.receipt["stable_simulator_root"])
+
+        def verified(root: str) -> bool:
+            for stable in ({"mount_id": "574"}, dict(self.mount, root=root)):
+                simulator_root.update(
+                    state="reused" if len(stable) == 1 else "mounted", mount=stable
+                )
+                self.receipt["view_cache"] = dict(
+                    key=self.generation,
+                    mount=dict(mount_id="575", root=root, target=private),
+                )
+                self.write()
+                if not self.inspect([bind, store])["cleanup_verified"]:
+                    return False
+            return True
+
+        self.assertTrue(verified("/home/u/state" + inside))
+        self.assertTrue(verified("/store.a/1000" + inside))
+        for other in (
+            "/home/u/state" + inside.replace(self.generation, "b" * 64),
+            "/home/u/state" + inside + "/System",
+            "/home/u/state/x/../" + inside.lstrip("/"),
+            f"/home/u/elsewhere/{self.generation}/runtime-resources",
+        ):
+            with self.subTest(root=other):
+                self.assertFalse(verified(other))
+        # what is mounted now is held against where the view stands now, as before
+        simulator_root.update(state="reused", mount={"mount_id": "574"})
+        self.receipt["view_cache"] = dict(key=self.generation)
+        self.write()
+        old = dict(self.mount, root="/home/u/state" + inside)
+        self.assertFalse(self.inspect([bind, store, old])["cleanup_verified"])
 
     def test_state_without_kit_custody_skips_only_the_receipt_check(self):
         (self.run / "result.json").write_text(

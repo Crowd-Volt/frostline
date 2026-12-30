@@ -257,10 +257,16 @@ class WhatGoes(Copies):
         self.forget(self.registry / "Gone.app")
         call = self.store.call
 
-        def refuses(verb: str, args: dict[str, Any], *rest: str) -> dict[str, Any]:
+        def refuses(
+            verb: str,
+            args: dict[str, Any],
+            store: str,
+            what: str,
+            wait_s: float | None = None,
+        ) -> dict[str, Any]:
             if args.get("action") == "run-copies":
                 raise F.SS.CC.CoreCallError(5, "no")
-            return call(verb, args, *rest)
+            return call(verb, args, store, what, wait_s)
 
         with mock.patch.object(F.SS.CC, "core_call", refuses):
             for words in ((), ("--yes",)):

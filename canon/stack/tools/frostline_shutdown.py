@@ -116,6 +116,14 @@ def shows_view(root: str, source_root: str, generation: str) -> bool:
         re.escape(views) + r'/\.revoked-' + re.escape(generation) + r'-[0-9]+/' + re.escape(inside), root))
 
 
+def was_view(recorded: object, source_root: str, generation: str) -> bool:
+    """Whether a receipt's RECORDED root was the view GENERATION: at SOURCE_ROOT, where the view stands now, or in the same place of another
+    state folder. An install or an update moves an account's own views into the machine's store (frostline_store.py publish), so what the
+    receipt recorded before names the account's folder and what the host reports now names the store's. The key names the content."""
+    return isinstance(recorded, str) and (recorded == source_root or os.path.normpath(recorded) == recorded
+        and recorded.endswith(f'/protected/views/{generation}/{os.path.basename(source_root)}'))
+
+
 def private_root(state: str | Path, session: dict) -> Path:
     """The session's own private root STATE/dn-XXXXXXXX (its prefix is p inside it). Raises for anything else."""
     state = plain_path(state)
@@ -330,12 +338,12 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
                 or stable['named_by'] != named_by
                 or cache['key'] != generation
                 or (stable['state'] == 'mounted' and not {'target', 'root'} <= recorded.keys())
-                or recorded.get('target', str(target)) != str(target) or recorded.get('root', source_root) != source_root
+                or recorded.get('target', str(target)) != str(target) or not was_view(recorded.get('root', source_root), source_root, generation)
                 or not str(recorded['mount_id']).isdigit()):
             raise ValueError('receipt mismatch')
         if 'mount' in cache:
             private_recorded = mapping(cache['mount'])
-            if (private_recorded.get('root', source_root) != source_root
+            if (not was_view(private_recorded.get('root', source_root), source_root, generation)
                     or private_recorded.get('target', str(prefix / 'runtime-resources')) != str(prefix / 'runtime-resources')
                     or not str(private_recorded['mount_id']).isdigit()):
                 raise ValueError('private view receipt mismatch')

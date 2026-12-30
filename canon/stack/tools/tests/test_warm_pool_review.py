@@ -228,6 +228,7 @@ class SoloUpBesideAStandby(unittest.TestCase):
             box,
             DEVICE=None,
             _same_up_on_device=lambda **_: ERR.Step("--device", "auto", "up"),
+            _typed_flow=lambda: None,
         )
         ns["_holder"] = lambda p, x: {"device": p, "session": x["id"]}
         ns["_holder_text"] = lambda h: f"{h['session']} on {h['device']}"

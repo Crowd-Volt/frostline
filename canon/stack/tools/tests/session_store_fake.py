@@ -105,7 +105,12 @@ class FakeSessions:
             self.apps[entry] = {"by": by, "launch": copy.deepcopy(launch)}
 
     def call(
-        self, verb: str, args: dict[str, Any], store: str, what: str
+        self,
+        verb: str,
+        args: dict[str, Any],
+        store: str,
+        what: str,
+        _wait_s: float | None = None,
     ) -> dict[str, Any]:
         with self._shared():
             return self._call(verb, args, store, what)
@@ -271,11 +276,17 @@ _core_call = U.core_call
 _installed = False
 
 
-def _dispatch(verb: str, args: dict[str, Any], store: str, what: str) -> dict[str, Any]:
+def _dispatch(
+    verb: str,
+    args: dict[str, Any],
+    store: str,
+    what: str,
+    wait_s: float | None = None,
+) -> dict[str, Any]:
     return (
-        STORE.call(verb, args, store, what)
+        STORE.call(verb, args, store, what, wait_s)
         if verb == "_session"
-        else _core_call(verb, args, store, what)
+        else _core_call(verb, args, store, what, wait_s)
     )
 
 

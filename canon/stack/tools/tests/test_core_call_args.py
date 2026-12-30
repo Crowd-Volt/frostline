@@ -288,7 +288,7 @@ class CallersDrivenThroughTheCheck(unittest.TestCase):
 
         self.sent: list[str] = []
 
-        def core(verb: str, args: dict, store: str, what: str) -> dict:
+        def core(verb: str, args: dict, _store: str, _what: str, *_wait: float) -> dict:
             check(self, verb, args)
             self.sent.append(
                 verb if verb != "_session" else "_session:" + args["action"]

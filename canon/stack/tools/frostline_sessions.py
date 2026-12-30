@@ -24,6 +24,11 @@ import frostline_corecall as CC
 SOLO = "@solo"  # the key of the solo session (no --device)
 BUFFER_MAX, BUFFER_BYTES = 256, 1 << 20
 RESUME_WAIT_S = 120.0
+# How long a command waits for a write that the core took. A write is never sent twice, so its wait has to cover the disk: the first commit
+# after a checkpoint syncs the log (canon/go/adapters/sqlite/checkpoint.go) behind whatever else the machine still writes. MEASURED 12-29,
+# 15.8 s behind 5 GB of a second account's install: `up` had ended with an internal error after 10 s, though the core went on. A core that is
+# down fails at once as before. A supervisor (hold) keeps the short wait: it buffers its write and looks after its device meanwhile.
+WRITE_WAIT_S = 90.0
 _buffer: list = []  # the supervisor's writes the core did not take: (action, device or run, args, essential)
 # in a supervisor only (hold): device -> the last record the core answered with
 _held: dict[str, dict[str, Any]] | None = None
@@ -69,6 +74,10 @@ def _call(action: str, device: str | None = None, **args: object) -> dict[str, A
             return _again(
                 "_session " + action,
                 lambda: CC.core_call("_session", wire, "the session store", action),
+            )
+        if _held is None:
+            return CC.core_call(
+                "_session", wire, "the session store", action, WRITE_WAIT_S
             )
         return CC.core_call("_session", wire, "the session store", action)
     except (TypeError, ValueError) as e:  # not JSON (NaN)

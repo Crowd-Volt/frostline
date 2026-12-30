@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -437,4 +439,31 @@ func (x *fakeExpo) node(t *testing.T, script string) {
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	x.env.CLI.Env = append(x.env.CLI.Env, "PATH="+os.Getenv("PATH"))
 	t.Cleanup(func() { nothingRunsFrom(t, bin) })
+}
+
+// A look at a lock is over when it returns, also while this process starts other programs: each has a copy of every open file until
+// its exec, and `rn up` starts several beside its Metro. A lock left with one of them read as a Metro that does not end.
+func TestALookAtALockLeavesNothingHeld(t *testing.T) {
+	seat := &metroSeat{dir: t.TempDir()}
+	done := make(chan struct{})
+	var starts sync.WaitGroup
+	for range 4 {
+		starts.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+					_ = exec.CommandContext(t.Context(), "/bin/true").Run()
+				}
+			}
+		})
+	}
+	defer starts.Wait()
+	defer close(done)
+	for n := range 3000 {
+		if !seat.free("alive") {
+			t.Fatalf("look %d: the look before it still holds the lock", n)
+		}
+	}
 }

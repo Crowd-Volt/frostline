@@ -41,6 +41,10 @@ inputs:
     description: Products folder from xcodebuild build-for-testing, with its .xctestrun
     required: false
     default: ''
+  xctest-targets:
+    description: The test targets to run, one a line, when the .xctestrun has several (default its only one). Each is a run and a row of its own
+    required: false
+    default: ''
   xctest-platform:
     description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
     required: false
@@ -171,6 +175,7 @@ runs:
         FL_RECORD_FLOW: ${{ inputs.record-flow }}
         FL_DEVICES: ${{ inputs.devices }}
         FL_XCT_PRODUCTS: ${{ inputs.xctest-products }}
+        FL_XCT_TARGETS: ${{ inputs.xctest-targets }}
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
         FL_JOB: ${{ github.job }}

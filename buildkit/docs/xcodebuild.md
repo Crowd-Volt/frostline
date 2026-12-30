@@ -9,8 +9,9 @@ flb xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -configuration Release
 
 The app is where Xcode puts it, here in `build/Build/Products/Release-iphonesimulator`. Projects, workspaces, schemes, targets, configurations,
 `-xcconfig` and `NAME=VALUE` mean what they mean there, and so do `-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `clean` and the exit
-status. So do `test`, `build-for-testing` and `test-without-building`, for [tests](tests.md). Warnings and errors go to the standard output in the
-compiler's own form, so that a formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
+status. So do `test` and `test-without-building`, for [tests](tests.md). `build-for-testing` builds the app alone, without test bundles and without an
+`.xctestrun`, and says so: `test` builds the tests and runs them. Warnings and errors go to the standard output in the compiler's own form, so that a
+formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
 
 - **Nothing is passed over in silence.** A line that asks for something else than an arm64 app for the iOS simulator ends with one sentence that says
   what to write or where to do it: a real iPhone or a Mac, `archive`, `-exportArchive`, `analyze`, `docbuild`. An option that `flb` does not know ends
