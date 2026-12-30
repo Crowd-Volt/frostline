@@ -116,6 +116,46 @@ func anApp() nextstep.Step {
 	return nextstep.Frostline("app", "list").Hint("the list has the names that `up` starts")
 }
 
+// NotNamed is NoSession for a call that names no device where no phone without a name runs, while devices with names are up: which, and how a
+// call reaches one. up is never empty; raw is the last session without a name (nil for none), in state, which is over: it is told too, but
+// starting its app again without a name is no way on, for such a phone needs the machine alone.
+func NotNamed(up []string, raw []byte, state string, alive bool) (message string, fields []Field) {
+	first := observe.TerminalText(up[0])
+	way := nextstep.Frostline("--device", first, "look").Hint("every command takes --device " + first)
+	said := make([]string, 0, namesSaid)
+	for _, name := range up[:min(len(up), namesSaid)] {
+		said = append(said, observe.TerminalText(name))
+	}
+	names, verb := strings.Join(said, ", "), " is up"
+	if len(up) > 1 {
+		way, verb = nextstep.Frostline("device", "list").Hint("it says what runs on each; every command takes --device NAME"), " are up"
+	}
+	if more := len(up) - len(said); more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	message = "no app is running without a device name: " + names + verb
+	next := way.Said("")
+	add := func(key string, value any) {
+		encoded, _ := json.Marshal(value)
+		fields = append(fields, Field{Key: key, Value: encoded})
+	}
+	last, facts := NoSession(raw, state, alive, "")
+	for _, f := range facts {
+		if f.Key != "next" && f.Key != "hint" && f.Key != "or" {
+			fields = append(fields, f)
+		}
+	}
+	add("devices", up)
+	add("next", next.Next)
+	add("hint", next.Hint)
+	if raw != nil {
+		message += ". Without a name, " + strings.TrimPrefix(last, "no app is running: ")
+	}
+	return message, fields
+}
+
+const namesSaid = 4 // how many names a sentence takes; the field has all
+
 // NoSession is the message and the fields (why, the next step, and the last session) of a refusal for lack of a running session. raw is the
 // stored session record (nil when the device never had one), state its state as the CLI sees it (an orphaned record reads failed),
 // alive whether its supervisor lives.

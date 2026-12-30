@@ -219,10 +219,53 @@ func (v *Verbs) NoSession(ctx context.Context, c *service.Request) (message stri
 	if f != nil {
 		return "", nil
 	}
-	return l.whyNone(rec, alive)
+	return l.whyNone(ctx, rec, alive)
 }
 
-func (l *logsCall) whyNone(rec *record, alive bool) (message string, fields []logs.Field) {
+// namesUp are the devices with names on which something is up that this call may know of, sorted. None when the records cannot be read.
+func (l *logsCall) namesUp(ctx context.Context) []string {
+	all, err := l.Logs.Sessions(ctx)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for key, raw := range all {
+		rec, s := parseRecord(raw), (*status.Session)(nil)
+		if rec == nil || rec.Device == "" || slices.Contains(ownDevices, key) || !l.c.Reaches(rec.Device) || !l.c.ReachesRun(rec.ID) || !l.c.ReachesRun(rec.Run) {
+			continue
+		}
+		if s, err = status.ParseSession(raw); err != nil || s.State == "ended" || s.State == "failed" || !status.SupervisorAlive(s, l.Logs.Liveness(s.PID, s.Ino)) || spare(raw) {
+			continue
+		}
+		names = append(names, rec.Device)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// ownDevices are the devices of the kit's own background jobs, which are nobody's to use.
+var ownDevices = []string{"bgcache", "bgls"} //nolint:gochecknoglobals // a fixed list
+
+// spare is a device kept ready for the next up, which nobody has taken yet.
+func spare(raw []byte) bool {
+	var s struct {
+		Standby *struct {
+			ClaimedAt float64 `json:"claimed_at"`
+		} `json:"standby"`
+	}
+	return json.Unmarshal(raw, &s) == nil && s.Standby != nil && s.Standby.ClaimedAt == 0
+}
+
+func (l *logsCall) whyNone(ctx context.Context, rec *record, alive bool) (message string, fields []logs.Field) {
+	over := rec == nil || !alive || rec.State == "ended" || rec.State == "failed"
+	if over && l.cmdDevice() == "" {
+		if up := l.namesUp(ctx); len(up) > 0 {
+			if rec == nil {
+				return logs.NotNamed(up, nil, "", alive)
+			}
+			return logs.NotNamed(up, rec.raw, rec.State, alive)
+		}
+	}
 	if rec == nil {
 		return logs.NoSession(nil, "", alive, l.cmdDevice())
 	}
@@ -230,8 +273,8 @@ func (l *logsCall) whyNone(rec *record, alive bool) (message string, fields []lo
 }
 
 // noSession is live_session's refusal.
-func (l *logsCall) noSession(rec *record, alive bool) *service.Failure {
-	return withFields(l.whyNone(rec, alive))
+func (l *logsCall) noSession(ctx context.Context, rec *record, alive bool) *service.Failure {
+	return withFields(l.whyNone(ctx, rec, alive))
 }
 
 // withFields is the refusal in the words of logs.NoSession.
@@ -264,7 +307,7 @@ func (l *logsCall) live(ctx context.Context) (*object, *service.Failure) {
 		return nil, f
 	}
 	if rec == nil || rec.State == "ended" || rec.State == "failed" || !alive {
-		return nil, l.noSession(rec, alive)
+		return nil, l.noSession(ctx, rec, alive)
 	}
 	if rec.Frames.IsZero() {
 		return nil, fail("no-session", "session has no launch prefix yet").With("state", encode(rec.State))
