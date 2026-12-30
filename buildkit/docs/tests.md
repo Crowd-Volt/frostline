@@ -48,6 +48,33 @@ begin sooner with it; `frostline --device flb-test down` ends it.
 
 Code coverage is not there yet.
 
+## Build once, test many times
+
+`flb test` builds and runs on one machine. To build on one and test on others, make test products, the folder that Xcode makes for that too:
+
+```bash
+flb xcodebuild build-for-testing -scheme MyApp -sdk iphonesimulator -derivedDataPath build
+tar -C build/Build -cf products.tar Products
+```
+
+A machine that has Frostline, and neither these tools nor the sources, unpacks it anywhere and runs one test target at a time:
+
+```bash
+frostline test xctest Products --target MyAppTests --junit out.xml
+frostline test xctest Products --target MyAppUITests --junit ui.xml
+```
+
+Where the build tools are too, `flb xcodebuild test-without-building -xctestrun FILE` runs all of them, with the output of `flb test`.
+
+- **Pack it with `tar`.** Uploading files one by one can take away the right to run them.
+- **Several test plans** make several `.xctestrun` files. Name the one that you mean: `--xctestrun Products/MyApp_Smoke_iphonesimulator27.3-arm64.xctestrun`.
+- **A test in a suite inside of another suite**, `Outer/Inner/test()`, that a plan or the line chooses or leaves out: `test-without-building` does so,
+  `frostline test xctest` does not find it by that name. The build warns.
+- **Tests that read files beside their own source**, by `#filePath` as snapshot tests do, do not find them elsewhere, on a Mac either. The build names such
+  targets. Put those files into the test bundle as resources, or show the folder on the phone with `frostline test xctest --same-path FOLDER`.
+- **The products hold files of Apple's.** The runner app of a UI test target is Xcode's own, with XCTest in it. Keep them out of a public repository's
+  artifacts and caches.
+
 ## The XCTest files
 
 XCTest and Swift Testing come from the same Xcode as [the SDK](../README.md#apples-sdk), under the same agreement, and you bring them yourself. With

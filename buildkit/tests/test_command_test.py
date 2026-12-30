@@ -24,8 +24,9 @@ if words[0] == 'swb':
     if os.path.exists(%(here)r + '/broken'):
         print('/x/App.swift:3:1: error: cannot find it')
         sys.exit(1)
-    path, first, work, config = [one for at, one in enumerate(words[1:], 1) if one != '--also' and words[at - 1] != '--also'][:4]
-    names, made = [first] + [words[at + 1] for at, one in enumerate(words) if one == '--also'], work + '/dd/Build/Products/' + config + '-iphonesimulator/'
+    given = {one: words[at + 1] for at, one in enumerate(words) if one in ('--also', '--for', '--data')}
+    path, first, work, config = [one for at, one in enumerate(words[1:], 1) if one not in given and one != '--scheme' and words[at - 1] not in given][:4]
+    names, made = [first] + [words[at + 1] for at, one in enumerate(words) if one == '--also'], given.get('--data', work + '/dd') + '/Build/Products/' + config + '-iphonesimulator/'
     for name in names:
         if name == 'Checklist':
             bundle(made + 'Checklist.app', name)
@@ -77,7 +78,8 @@ else:
 TESTS = {'ChecklistTests': {'TitleTests/testA': 'passed', 'TitleTests/testB': 'passed'}, 'RulesTests': {'ShoppingListTests/testA': 'passed'}, 'ChecklistUITests': {'ShoppingTests/testA': 'passed'}}
 
 
-class FlbTest(Case):
+class Stands(Case):
+    """The example, a kit and a phone that are stand-ins"""
     def setUp(self):
         super().setUp()
         kit = self.kit()
@@ -111,6 +113,8 @@ class FlbTest(Case):
         """The bundles that were run, in this order"""
         return [words[words.index('--target') + 1] for words in self.said(self.frostline) if 'xctest' in words and '--list' not in words]
 
+
+class FlbTest(Stands):
     def test_all_kinds(self):
         done = self.flb()
         self.assertEqual(self.ran(), ['RulesTests', 'ChecklistTests', 'ChecklistUITests'], 'the quick ones first')

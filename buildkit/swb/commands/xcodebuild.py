@@ -2,14 +2,18 @@
 
   flb xcodebuild -scheme App -destination 'generic/platform=iOS Simulator' -derivedDataPath build
   flb xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator SETTING=value clean build
+  flb xcodebuild build-for-testing -scheme App -sdk iphonesimulator -derivedDataPath build
+  flb xcodebuild test-without-building -xctestrun build/Build/Products/App_iphonesimulator27.3-arm64.xctestrun
 
-Actions: build (when none is named), clean, test, test-without-building; build-for-testing builds the app alone, no test products
+Actions: build (when none is named), clean, test; build-for-testing builds the app and all test targets of the scheme and writes an .xctestrun file, one for each test plan;
+         test-without-building runs what it left, by the scheme or by -xctestrun FILE, on any machine that has these tools and Frostline
 Which project:   -project FILE, -workspace FILE, else the one in this folder
 What is built:   -scheme NAME, or -target NAME (more than once); -configuration NAME; NAME=VALUE and -xcconfig FILE for build settings
 For what:        -sdk iphonesimulator, or -destination with platform=iOS Simulator. There is no other platform here.
 Where it lies:   -derivedDataPath FOLDER (then the app is in FOLDER/Build/Products/CONFIGURATION-iphonesimulator), -clonedSourcePackagesDirPath FOLDER
 Questions:       -list, -showBuildSettings, -showdestinations, -showsdks, -version (the first two and -showsdks with -json); -resolvePackageDependencies fetches the packages
                  -convert-project pbxproj puts the older format in the place of Xcode 27's project.xcproj
+Which tests:     -testPlan NAME, -only-testing:TARGET/SUITE/TEST, -skip-testing:..., -only-test-configuration NAME, -skip-test-configuration NAME
 Also:            -quiet, -jobs N, -onlyUsePackageVersionsFromResolvedFile
 
 What the line asks for and these tools cannot do ends it with one sentence that says what to do instead. A word that they do not know ends it too. What has no effect
@@ -80,8 +84,8 @@ class Call:
             return self.answer(asked)
         actions = line.actions or ['build']
         line.refuse(self.sdk)
-        self.path = self.container()
-        self.command = self.tests(actions)                      # before anything is built
+        self.path = None if line.has('-xctestrun') else self.container()
+        self.tests(actions)                                     # before anything is built
         if line.has('-resultBundlePath'):
             line.without.append('-resultBundlePath (no result bundle is written)')
         if line.has('-scheme', '-target') and all(line.has(one) for one in ('-scheme', '-target')):
@@ -90,7 +94,7 @@ class Call:
             say('no effect here: ' + ', '.join(line.without))
         failed = 0
         for action in actions:
-            code = {'clean': self.clean, 'build': self.build, 'build-for-testing': self.build_for_testing}.get(action, self.test)()
+            code = {'clean': self.clean, 'build': self.build, 'build-for-testing': self.build_for_testing, 'test-without-building': self.test_without_building}.get(action, self.test)()
             if code or not line.has('-quiet'):
                 name = {'build-for-testing': 'TEST BUILD', 'test-without-building': 'TEST EXECUTE'}.get(action, action.upper())
                 print('\n** %s %s **\n' % (name, 'FAILED' if code else 'SUCCEEDED'), flush=True)
@@ -218,20 +222,73 @@ class Call:
 
     # ------------------------------------------------------------ tests: swb/commands/test.py
     def tests(self, actions):
-        asked = [one for one in actions if one in xcodeline.TESTS]
-        if not asked:
-            return None
-        if self.line.has('-testProductsPath', '-xctestrun'):
-            raise Refused('%s with a file of test products is not done here: use the action test with the project and the scheme' % asked[0], SOFTWARE)
-        if self.is_package():
-            raise Refused('%s: name a project or a workspace; the tests of a Swift package run with `flb test %s`' % (asked[0], self.path), SOFTWARE)
-        return flb.ours('commands.test')
+        """Refuse what a line with ACTIONS asks of tests and cannot get"""
+        line, asked = self.line, [one for one in actions if one in xcodeline.TESTS]
+        if line.has('-testProductsPath'):
+            raise Refused('-testProductsPath is not done here: build-for-testing puts the products into Build/Products below -derivedDataPath, and test-without-building takes the file there with -xctestrun', SOFTWARE)
+        if line.has('-xctestrun'):
+            if actions != ['test-without-building']:
+                raise Refused('-xctestrun goes with the action test-without-building alone')
+            if line.has('-project', '-workspace', '-scheme', '-testPlan', '-target', '-configuration', '-xcconfig'):
+                raise Refused('-xctestrun names tests that are built already: leave out -project, -workspace, -scheme, -testPlan, -target, -configuration and -xcconfig')
+            if not Path(line.one('-xctestrun')).is_file():
+                raise Refused("'%s' does not exist" % line.one('-xctestrun'), NO_INPUT)
+        elif asked and not line.has('-scheme') and (self.is_package() or asked != ['test']):
+            raise Refused('%s needs a scheme: name it with -scheme' % next(one for one in asked if self.is_package() or one != 'test'))
+        if asked and line.has('-only-test-configuration', '-skip-test-configuration') and not line.has('-scheme', '-xctestrun'):
+            raise Refused('test configurations are those of a test plan: name the scheme with -scheme')
+        if not asked or not self.path or not self.is_package():
+            return
+        if line.has('-xcconfig', '-clonedSourcePackagesDirPath', '-testPlan', '-only-test-configuration', '-skip-test-configuration'):
+            raise Refused('-xcconfig, -clonedSourcePackagesDirPath, -testPlan and test configurations are not done for the tests of a Swift package without a project: leave them out', SOFTWARE)
+        line.without += ['%s (the tests of a package take no build settings)' % one for one in line.settings]
+
+    def for_tests(self):
+        """The options of `flb test` for this line"""
+        products, line = flb.ours('products'), self.line
+        if self.path and not self.is_package():
+            return products.options_of(line, self.path, self.options())
+        options = products.options_of(line, self.path or Path(line.one('-xctestrun')).absolute(), argparse.Namespace(
+            config=line.one('-configuration') or 'Debug', jobs=int(line.one('-jobs') or os.environ.get('FLB_JOBS') or 0), words=(), settings=(), data=self.data()))
+        if self.path:
+            schemes, options.targets = products.of_package(self.path)
+            if options.scheme not in schemes:
+                raise Refused('The package "%s" does not contain a scheme named "%s". These are there: %s' % (self.path.name, options.scheme, ', '.join(schemes)), DATA)
+        return options
 
     def build_for_testing(self):
-        say('build-for-testing builds the app alone here, no test bundle and no .xctestrun: the action test builds the tests and runs them')
-        return self.build('--for', 'Testing')
+        flb.listen.told, flb.listen.steps = sys.stdout, not self.line.has('-quiet')
+        try:
+            flb.ours('products').build(self.for_tests())
+        except Fail as failure:
+            say(str(failure))
+            return SOFTWARE if isinstance(failure, flb.ours('testrun').Unproved) else DATA
+        finally:
+            flb.listen.told, flb.listen.steps = None, False
+        return 0
+
+    def test_without_building(self):
+        products = flb.ours('products')
+        try:
+            options = self.for_tests()
+            if self.path:
+                project = flb.Project(self.path, options)
+                options.path = str(self.path)
+                return self.ended(products.run_built(options, None if self.is_package() else (self.path, options.config), project.derived))
+            return self.ended(products.run_built(options))
+        except Fail as failure:
+            say(str(failure))
+            return SOFTWARE if isinstance(failure, flb.ours('testrun').Unproved) else DATA
+
+    @staticmethod
+    def ended(code):
+        return {0: 0, 1: DATA}.get(code, SOFTWARE)
 
     def test(self):
+        if self.is_package():
+            options = self.for_tests()
+            options.scheme = None                               # the package itself, all its tests
+            return self.ended(flb.ours('commands.test').test(options))
         line, given = self.line, self.options()
         words = [given.path, '--config', given.config, '--jobs', str(given.jobs)]
         for option, ours in (('-scheme', '--scheme'), ('-testPlan', '--plan'), ('-only-testing', '--only'), ('-skip-testing', '--skip')):
@@ -239,12 +296,13 @@ class Call:
                 words += [ours, one]
         options = flb.ours('commands.test').parsed(words)
         options.words, options.settings, options.data = given.words, given.settings, given.data
+        options.configurations = tuple(line.given.get('-only-test-configuration', ())), tuple(line.given.get('-skip-test-configuration', ()))
         try:
             code = options.call(options) or 0
         except Fail as failure:
             say(str(failure))
             return DATA
-        return {0: 0, 1: DATA}.get(code, SOFTWARE)
+        return self.ended(code)
 
     # ------------------------------------------------------------ questions
     def answer(self, asked):

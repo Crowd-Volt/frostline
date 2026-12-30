@@ -33,6 +33,8 @@ NOT_FOR_A_RUN = ('.swiftmodule', '.a', '.o', '.dSYM', '.xctestrun', '.modulemap'
 
 class Tests(flb.Project):
     """The project as flb builds it, with its test bundles in the place of the app. build() gives [testrun.Bundle]."""
+    done = 'built'
+
     def __init__(self, path, options):
         super().__init__(path, options)
         self.config, self.wish = options.config or 'Debug', None
@@ -49,7 +51,7 @@ class Tests(flb.Project):
             known = [*there, *plans.targets(path)]
             local = project.package_tests(str(path)) if not known or any(one not in known for one in self.said()) else {}
             named = self.named([*known, *local])
-            wish = self.wish = plans.choose(path, named, self.options.scheme, self.options.plan)
+            wish = self.wish = self.chosen_wish(path, named)
         except ValueError as error:
             raise Fail(str(error)) from error
         for note in wish.notes if wish else ():
@@ -78,6 +80,10 @@ class Tests(flb.Project):
             bundles.append(one)
         return bundles
 
+    def chosen_wish(self, path, named):
+        """What the scheme says (testplan.Wish), or None"""
+        return flb.ours('testplan').choose(path, named, self.options.scheme, self.options.plan, self.options.configurations)
+
     def said(self):
         return [one.split('/')[0] for one in (*filter(None, [self.options.target]), *(self.options.only or ()))]
 
@@ -100,6 +106,8 @@ class Tests(flb.Project):
             say('warning: %s runs without an app, and without the arguments that the scheme %s gives: %s' % (bundle.name, self.wish.name, ' '.join(bundle.arguments)))
         bundle.wanted = [word for target in targets for word in (['%s/%s' % (target, one) for one in self.wish.only[target]] if target in self.wish.only else [target])]
         bundle.left_out = ['%s/%s' % (target, one) for target in targets for one in self.wish.leave.get(target, ())]
+        if bundle.kind == 'ui' and (bundle.variables or bundle.arguments):
+            say('warning: %s: the variables and arguments of the scheme %s reach the tests, and on a Frostline phone not the app that they start; `launchEnvironment` and `launchArguments` in the test do' % (bundle.name, self.wish.name))
 
     def targets(self, path, found):
         """Build the test targets FOUND (project.tests) together with the apps that they need: one build, which `flb run` goes on from"""
@@ -108,7 +116,8 @@ class Tests(flb.Project):
         work = self.work / 'xcode'
         self.look(path, names[0], False)
         more, data = flb.ours('pods.npm').settings() if self.kind == 'javascript' else [], ['--data', self.derived] if vars(self.options).get('data') else []
-        run([flb.BKIT, 'swb', *data, *self.words, *(word for name in names[1:] for word in ('--also', name)), path, names[0], work, self.config, *more, *self.settings], self.work / 'build.log', env=self.environment())
+        by, first, others = (['--scheme', '--for', 'Testing'], self.options.scheme, names) if self.by_scheme(path) else ([], names[0], names[1:])
+        run([flb.BKIT, 'swb', *by, *data, *self.words, *(word for name in others for word in ('--also', name)), path, first, work, self.config, *more, *self.settings], self.work / 'build.log', env=self.environment())
         folder, bundles = self.derived / 'Build/Products' / (self.config + '-iphonesimulator'), []
         for one in found:
             # CocoaPods' script for frameworks leaves an empty folder of that name beside the app, on a Mac too
@@ -121,6 +130,11 @@ class Tests(flb.Project):
             app = self.app_of(folder, one['app']) if one['kind'] == 'ui' else inside
             bundles.append(flb.ours('testrun').Bundle(one['name'], one['kind'] if one['kind'] == 'ui' else 'hosted' if inside else 'logic', places[0], folder, app, one['sources'], root=path.parent))
         return bundles
+
+    def by_scheme(self, path):
+        """Whether the scheme that the person named builds the tests, with all that it builds for them: when it has scripts of its own, which can make files that the tests need"""
+        scheme = flb.ours('schemes').find(path, self.options.scheme) if self.options.scheme else None
+        return bool(scheme and (scheme.actions('Pre') or scheme.actions('Post')))
 
     @staticmethod
     def app_of(folder, target):
@@ -153,7 +167,7 @@ class Tests(flb.Project):
         work, mode = self.work / 'package-tests', 'release' if self.config.lower().startswith('release') else 'debug'
         work.mkdir(parents=True, exist_ok=True)
         compiler = ['-F%s/Library/Frameworks' % files, '-I%s/usr/lib' % files]
-        linker = ['-F%s/Library/Frameworks' % files, '-F%s/Library/PrivateFrameworks' % files, '-L%s/usr/lib' % files, '-lXCTestSwiftSupport', self.older_ios(work)]
+        linker = ['-F%s/Library/Frameworks' % files, '-F%s/Library/PrivateFrameworks' % files, '-L%s/usr/lib' % files, '-lXCTestSwiftSupport', self.beside(work), self.older_ios(work)]
         # by the toolset, which SwiftPM uses for iOS alone: the package's macros and plugins are programs of this machine
         flags = [word for option, words in (('--target-swiftc', compiler), ('--target-linker', linker)) for one in words for word in (option, one)]
         environment = dict(self.environment(), SWIFT_EXEC_MANIFEST=str(flb.KIT / 'swb/manifest-swiftc'))
@@ -171,7 +185,7 @@ class Tests(flb.Project):
                 raise Unproved('the package %s has no tests' % name) if not made else Fail('SwiftPM made several test bundles: %s' % ', '.join(map(str, made)))
             folder = work / 'products' / root.name / (mode + '-iphonesimulator')
             bundle = flb.ours('testrun').Bundle(name, 'logic', self.flat(made[0], folder), folder, sources=[one for one in sorted(root.rglob('*')) if one.suffix in ('.swift', '.m', '.mm') and '.build' not in one.parts], root=root)
-            bundle.package, bundle.wanted = True, names
+            bundle.package, bundle.wanted, bundle.targets = True, names, names
             for one in made[0].parent.glob('*.bundle'):                             # Bundle.module looks for them where SwiftPM made them, and the phone shows that folder with nothing else in it
                 shutil.copytree(one, folder.parent / 'resources' / one.name, symlinks=True)
                 bundle.shown = ['%s=%s' % (folder.parent / 'resources', made[0].parent)]
@@ -203,6 +217,14 @@ class Tests(flb.Project):
             elif one.suffix == '.dylib':
                 shutil.copy2(one, folder / one.name)
         return bundle
+
+    def beside(self, work):
+        """testing/resources.c as an object file: with it a package's tests find their resources beside themselves when they run elsewhere (products.py)"""
+        source = flb.SWB / 'testing/resources.c'
+        made = work / ('resources-%s.o' % hashlib.sha256(source.read_bytes()).hexdigest()[:16])
+        if not made.is_file():
+            run([flb.BKIT, 'clang', '-Wno-unused-command-line-argument', '-O2', '-c', source, '-o', made], self.work / 'build.log', env=dict(self.environment(), BKIT_TARGET='arm64-apple-ios13.0-simulator'))
+        return made
 
     def older_ios(self, work):
         """swb/compat as a library: what Swift adds to programs for older versions of iOS. The engine's builds have one of their own (build.py)."""
@@ -344,16 +366,17 @@ def test(options):
         return UNPROVED
 
 
-def tested(options):
+def tested(options, project=None):
+    """PROJECT: Tests, or what stands in its place when the bundles are there already (swb/products.py)"""
     began = time.monotonic()
-    project, runs = flb.checked(Tests(options.path, options)), flb.ours('testrun')
+    project, runs = flb.checked(project or Tests(options.path, options)), flb.ours('testrun')
     if options.junit and not Path(options.junit).resolve().parent.is_dir():          # said now, and not after all tests have run
         raise Fail('--junit: there is no folder %s' % Path(options.junit).resolve().parent)
     if not options.list:
         runs.free(options.device)
     bundles = project.build()
     built = time.monotonic() - began
-    say('built in %.1f s: %s' % (built, ', '.join('%s (%s)' % (one.name, {'ui': 'UI tests', 'hosted': 'in ' + (one.app.name if one.app else 'an app'), 'logic': 'without an app'}[one.kind]) for one in bundles)))
+    say('%s in %.1f s: %s' % (project.done, built, ', '.join('%s (%s)' % (one.name, {'ui': 'UI tests', 'hosted': 'in ' + (one.app.name if one.app else 'an app'), 'logic': 'without an app'}[one.kind]) for one in bundles)))
     kept, phones = project.work / 'tests', {}
     for one in bundles:
         one.shown += runs.reads_its_source(one.sources)
@@ -400,7 +423,7 @@ def parsed(words):
 
 def add(commands):
     one = flb.project_words(commands.add_parser('test', help='build the tests and run them on a phone', description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter))
-    one.set_defaults(call=test, config=None)
+    one.set_defaults(call=test, config=None, configurations=((), ()))
     one.add_argument('--only', action='append', metavar='NAME', help='run only these: TARGET, TARGET/SUITE, TARGET/SUITE/TEST, or a suite or a test by its name alone; may be given several times')
     one.add_argument('--skip', action='append', metavar='NAME', help='leave these out, named in the same way')
     one.add_argument('--plan', help='the test plan, when the scheme has several')

@@ -57,7 +57,7 @@ REFUSED = {
     '-showComponent': '-showComponent is not answered here: Xcode\'s components are not on this machine',
     '-checkForNewerComponents': '-checkForNewerComponents is not answered here: toolchain/setup.sh of a newer release brings what is newer'}
 KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED, *IDLE, *SETUP, *REFUSED}
-ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan'}
+ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun'}
 SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
 DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
 JOBS = 'IDEBuildOperationMaxNumberOfConcurrentCompileTasks'
@@ -157,7 +157,7 @@ class Line:
             if words.get('arch', 'arm64') != 'arm64':
                 raise Refused("-destination '%s': these tools build for arm64 only: leave arch= out" % one, SOFTWARE)
             named = True
-        if not named:
+        if not named and not self.has('-xctestrun'):                # the products say what they are for
             raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone, and these tools build for the iOS simulator only: add -sdk iphonesimulator', SOFTWARE)
 
     def processor(self):
