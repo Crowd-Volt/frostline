@@ -39,6 +39,14 @@ static void gh_panel_corners(int turn, double r[4]) {
     for (int i = 0; i < 4; i++) r[i] = in[from[turn < 1 || turn > 4 ? 1 : turn][i]];
 }
 
+/* What the corners of a glass are when none of its layers names a radius. Core Animation's own word for a capsule is a corner radius that
+ * is no number (MEASURED iOS 26.5 and 27.2: the tab bar's platter and the lens in it); 0 is a square corner (the side column of a split view on
+ * the opened iPhone Duo, which had a big round shape in it here and is flat on Apple's). -1 is DisplayHost's capsule, and 0 on all four is
+ * that too, so a square glass says the smallest radius that is written: a hundredth of a point. */
+static void gh_unrounded_corners(int capsule, double r[4]) {
+    for (int i = 0; i < 4; i++) r[i] = capsule ? -1 : 0.01;
+}
+
 /* A highlight's light angle, radians, counterclockwise as seen (DisplayHost glass_cpu.c: light = (cos a, -sin a), y down). */
 static double gh_panel_angle(int turn, double a) {
     const double quarter = 1.57079632679489661923;

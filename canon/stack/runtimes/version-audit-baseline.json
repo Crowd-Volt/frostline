@@ -1459,6 +1459,12 @@
     "digest": "475e1ef38a9fd26f3b1c13677265352560b25b2f3519c938f810540ee837c8c1"
    }
   },
+  "runtime/linux-ui-observer/glass/scene_rotate.h": {
+   "version": {
+    "count": 1,
+    "digest": "ba040db8920ed1e523403c6d67122d862a50d9dcee48d3070b1151413c494410"
+   }
+  },
   "runtime/linux-ui-observer/gradient_space.m": {
    "version": {
     "count": 1,
