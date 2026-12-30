@@ -282,6 +282,12 @@ func TestLogsEqualsPython(t *testing.T) {
 		}
 		var problem string
 		switch {
+		case c.Device == "" && got["devices"] != nil:
+			// on purpose: dev2 is up in this world, and Python said only that nothing had been started on this box, or how the last one without a name ended
+			if code != 3 || !strings.HasPrefix(string(got["message"]), `"no app is running without a device name: dev2 is up`) || string(got["next"]) != `"frostline --device dev2 look"` ||
+				c.Session == "none" != strings.HasSuffix(string(got["message"]), `dev2 is up"`) {
+				problem = fmt.Sprintf("answered %s, next %s (exit %d)", got["message"], got["next"], code)
+			}
 		case c.Want.OK:
 			var hidMore bool
 			problem, hidMore = compareSuccess(got, c.Want.Out, code)

@@ -36,6 +36,43 @@ func soloReady(t *testing.T) (string, *sqlite.Store, uint32) {
 	return state, store, uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
 }
 
+// A call that names no device, while devices with names are up, hears their names: "nothing has been started on this box" was not true.
+func TestATapWithoutANameNamesTheDevicesThatAreUp(t *testing.T) {
+	t.Parallel()
+	state := t.TempDir()
+	if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // owner-only state root for the pinned-directory check
+		t.Fatal(err)
+	}
+	store, uid := testOwners(t), uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
+	live := fmt.Sprintf(`"state":"ready","boot_id":%q,"supervisor_pid":%d,"supervisor_ino":%d`, service.HostBootID(), os.Getpid(), selfIno(t))
+	tap := func() (string, map[string]string) {
+		_, err := (&nativeTap{store: store, state: state, uid: uid, owner: "me"}).open(t.Context(), &service.Request{}, func(ports.Hold, bool) error { return nil })
+		var none *inputverbs.TapNoSession
+		if !errors.As(err, &none) {
+			t.Fatalf("tap without a session: %v", err)
+		}
+		fields := map[string]string{}
+		for _, f := range none.Fields {
+			fields[f.Key] = string(f.Value)
+		}
+		return none.Error(), fields
+	}
+	for _, step := range []struct{ device, record, says, next string }{
+		{"bgcache", `{"id":"b1","device":"bgcache",` + live + `}`, "no app is running: nothing has been started on this box", `"frostline app list"`},
+		{"d9", `{"id":"p1","device":"d9","standby":{"pool":true},` + live + `}`, "no app is running: nothing has been started on this box", `"frostline app list"`},
+		{"gone", `{"id":"g1","device":"gone","state":"ended"}`, "no app is running: nothing has been started on this box", `"frostline app list"`},
+		{"flb", `{"id":"s1","device":"flb",` + live + `}`, "no app is running without a device name: flb is up", `"frostline --device flb look"`},
+		{"d1", `{"id":"s2","device":"d1",` + live + `}`, "no app is running without a device name: d1, flb are up", `"frostline device list"`},
+		{"@solo", `{"id":"s3","state":"ended","reason":"down","app":{"source":"/a/Demo.app"}}`,
+			"no app is running without a device name: d1, flb are up. Without a name, Demo was stopped (down)", `"frostline device list"`},
+	} {
+		seedSession(t, store, step.device, []byte(step.record))
+		if said, fields := tap(); said != step.says || fields["next"] != step.next {
+			t.Errorf("with %s: %q, next %s", step.device, said, fields["next"])
+		}
+	}
+}
+
 // root ruling 12-10: "solo" names the session started without --device on every control path that reads the session store
 // through hostfacts.sessionRecord, as status reads it. Each path is called with the device as its handler gets it: "solo"
 // must reach the same place as "" (past the session read), and a name with no session must still be no session.
