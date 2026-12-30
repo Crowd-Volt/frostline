@@ -32,6 +32,7 @@ type launchProgress struct {
 	tty, drawn  bool
 	uncached    bool
 	spoken      bool // the runtime says itself what the launch waits for
+	inLine      bool // it waits in line for the machine, and its line goes on counting
 }
 
 func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launchProgress {
@@ -64,9 +65,21 @@ func (p *launchProgress) busy(ctx context.Context, now func() time.Time) (stop f
 func (p *launchProgress) stepLook(now time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.spoken {
+	switch {
+	case p.inLine:
+		p.draw(now, "booting", "Waiting in line for the machine")
+	case !p.spoken:
 		p.draw(now, "booting", "")
 	}
+}
+
+// waits says what a launch waits for in line. The line under it counts the seconds from there on: a sentence that stood unchanged for ten
+// minutes looked like a hang.
+func (p *launchProgress) waits(now time.Time, line string) {
+	p.say(line)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.inLine, p.place, p.last = true, "Waiting in line for the machine", now
 }
 
 // say passes on a line of the runtime's, and leaves the word to it until the launch has a record.
@@ -74,7 +87,7 @@ func (p *launchProgress) say(line string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.clear()
-	p.spoken = true
+	p.spoken, p.inLine = true, false
 	_, _ = fmt.Fprintln(p.w, line)
 }
 

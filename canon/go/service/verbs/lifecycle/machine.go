@@ -355,7 +355,7 @@ func (h *Up) awaitMachine(ctx context.Context, c *service.Request, p *linePlace,
 		says := func(c *service.Request) string { return h.sayAhead(c, held) }
 		why := says(c)
 		if why != said && prog != nil {
-			prog.say(fmt.Sprintf("frostline up: waits in line for the machine, at most until %s: %s", clockOf(end, h.now()), why))
+			prog.waits(h.now(), fmt.Sprintf("frostline up: waits in line for the machine, at most until %s: %s", clockOf(end, h.now()), why))
 		}
 		said = why
 		row := inLine{asked: h.now(), reason: load.ReasonMachine, says: says} // whoever lists the phones may read less of them than this call

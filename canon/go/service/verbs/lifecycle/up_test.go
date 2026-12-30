@@ -460,3 +460,38 @@ func TestProgressSaysAnUncachedLaunchIsSlow(t *testing.T) {
 		t.Fatalf("not a terminal: %q\nwant %q", plain.String(), want)
 	}
 }
+
+// An up that waits in line shows that it lives: at a terminal its line counts the seconds, elsewhere a line comes every ten seconds. The
+// sentence alone stood unchanged for ten minutes. When its turn comes, or the runtime says something, the count ends.
+func TestAnUpInLineShowsThatItLives(t *testing.T) {
+	t.Parallel()
+	t0 := time.Unix(1_700_000_000, 0)
+	var tty, plain strings.Builder
+	p, q := newLaunchProgress(&tty, true, "Demo", t0), newLaunchProgress(&plain, false, "Demo", t0)
+	if p == nil || q == nil {
+		t.Fatal("no progress")
+	}
+	for _, x := range []*launchProgress{p, q} {
+		x.waits(t0, "frostline up: waits in line")
+		for s := range 31 {
+			x.stepLook(t0.Add(time.Duration(s) * time.Second))
+		}
+		x.turn(t0.Add(31*time.Second), 31*time.Second)
+	}
+	if said := tty.String(); !strings.Contains(said, "Waiting in line for the machine · 7") || !strings.Contains(said, "Waiting in line for the machine · 30") {
+		t.Errorf("at a terminal: %q", said)
+	}
+	want := "frostline up: waits in line\n"
+	for _, s := range []string{"15", "25"} {
+		want += "frostline up: waiting in line for the machine, " + s + " s so far\n"
+	}
+	want += "frostline up: the machine is free after 31 s in line; it starts\n"
+	if plain.String() != want {
+		t.Errorf("elsewhere:\n%s\nwant\n%s", plain.String(), want)
+	}
+	before := tty.Len()
+	p.stepLook(t0.Add(40 * time.Second))
+	if tty.Len() != before {
+		t.Errorf("it goes on counting after its turn: %q", tty.String()[before:])
+	}
+}
