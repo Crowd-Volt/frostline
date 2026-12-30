@@ -133,12 +133,10 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
 - **These stop the build with a message that says so:** texture atlases, SceneKit's shader caches (`.scncache`), and whatever the compiler for
   storyboards and xibs does not know yet. A storyboard whose names would lie outside the build folder is refused.
 - **Some Metal functions are left out**, and every build ends with their names. The app starts without them: [which ones](docs/resources.md#metal).
-- **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint and SwiftFormat; a `Podfile.lock` that needs a CocoaPods before
+- **Pods and build plugins whose program exists only for the Mac**, but for SwiftLint, SwiftFormat and the upload of Crashlytics; a `Podfile.lock` that needs a CocoaPods before
   1.14.
 - **Pods in a project of the new `project.xcproj` format**: CocoaPods reads only `project.pbxproj`.
   `flb xcodebuild -project MyApp.xcodeproj -convert-project pbxproj` puts that in its place.
-- Ready-made frameworks that are included by a name in another case.
-- A view with a `@State` that is declared inside of a `#Preview`.
 
 ## Where things lie
 

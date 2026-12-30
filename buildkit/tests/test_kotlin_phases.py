@@ -238,6 +238,29 @@ class Ready(PhaseCase):
         phases.ready(self.app(), None, self.env)
         self.assertEqual(stub.read_text(), text)
 
+    def test_an_android_part_without_the_sdk_of_android(self):
+        """Gradle reads the Android modules of the project too, and asks where that SDK lies before it makes anything for iOS"""
+        home = self.dir / 'home'
+        def android(**env):
+            with patch.dict(os.environ, HOME=str(home), FLB_CACHE=str(self.dir / 'cache')):
+                return phases.ready(project, None, {**self.env, **env}).get('ANDROID_HOME')
+        project = self.app()
+        self.assertIsNone(android())
+        for files in ({'androidApp/build.gradle.kts': 'plugins { id("com.android.application") }'}, {'gradle/libs.versions.toml': '[plugins]\nagp = { id = "com.android.application", version = "8.9.0" }\n'}):
+            project = self.app(**files)
+            empty = self.dir / 'cache/kotlin/no-android-sdk'
+            self.assertEqual(android(), str(empty))
+            self.assertEqual(list(empty.iterdir()), [])
+            (self.dir / next(iter(files))).unlink()
+        project = self.app(**files)
+        self.assertIsNone(android(ANDROID_HOME='/sdk'))
+        self.assertIsNone(android(ANDROID_SDK_ROOT='/sdk'))
+        self.file('local.properties', 'sdk.dir=/sdk\n')
+        self.assertIsNone(android())
+        (self.dir / 'local.properties').unlink()
+        (home / 'Android/Sdk').mkdir(parents=True)
+        self.assertEqual(android(), str(home / 'Android/Sdk'))
+
     def test_gradle_is_asked_when_no_file_says_the_version(self):
         gradle = '#!/bin/sh\n[ "$FLB_KOTLIN_ASK" = 1 ] && [ -f "$FLB_KOTLIN_INIT" ] || exit 1\necho "$@" > asked\nprintf "a line\\nFLB_KOTLIN\\t%s\\n"\n'
         nameless = {'build.gradle.kts': 'plugins { alias(deps.plugins.kmp) }'}

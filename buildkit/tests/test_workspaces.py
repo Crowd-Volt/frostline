@@ -133,6 +133,16 @@ class Scripts(ProjectCase):
         for text in ('swiftlint', '"${PODS_ROOT}/SwiftGen/bin/swiftgen"', 'MyPods/SwiftLint/swiftlint'):
             self.assertEqual(scripts.for_linux(text, 'x'), text)
 
+    def test_a_phase_that_sends_symbols_to_crashlytics(self):
+        for text in ('"${PODS_ROOT}/FirebaseCrashlytics/run"\n', '"${BUILD_DIR%/Build/*}/SourcePackages/checkouts/firebase-ios-sdk/Crashlytics/run"\n', '"${PODS_ROOT}/Fabric/run" 0a1b 2c3d\n',
+                     './Fabric.framework/run 0a1b 2c3d\n', 'if [ "$CONFIGURATION" != "x" ]; then\n  $PODS_ROOT/FirebaseCrashlytics/upload-symbols -gsp "$SRCROOT/a.plist" -p ios "$DSYM"\nfi\n',
+                     'PATH="$PATH:$HOME/.pub-cache/bin"\nflutterfire upload-crashlytics-symbols --upload-symbols-script-path="$PODS_ROOT/FirebaseCrashlytics/upload-symbols" --platform=ios\n'):
+            with self.subTest(text):
+                made = scripts.for_linux(text, 'Upload')
+                self.assertIn('did nothing here', self.run_tool('bash', '-c', made, env={'PATH': '%s:%s' % (ROOT / 'swb/bin', os.environ['PATH']), 'SRCROOT': str(self.dir)}).stdout)
+        for text in ('"$SRCROOT/Crashlytics/run-all"', 'echo Crashlytics', 'flutterfire bundle-service-file --platform=ios', '"$SRCROOT/MyCrashlytics/run"', 'run'):
+            self.assertEqual(scripts.for_linux(text, 'x'), text)
+
     def test_the_command_sh(self):
         for text, wanted in (
                 ('/bin/cp -R -X a b', 'cp -R -X a b'), ('echo /bin/cp', 'echo /bin/cp'),

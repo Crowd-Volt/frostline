@@ -74,6 +74,17 @@ class CaseNames(Case):
         self.assertEqual(made, {})
         self.assertIn('two do: Kit/pair.h', self.said_there)
 
+    def test_a_ready_made_framework_whose_name_is_written_in_other_capitals(self):
+        made = self.prepare({'a.m': '#import <libzip/libzip.h>\n#import <LibZip/more.h>\n#import <LibZip/Deep/one.h>\n#import <libzip/none.h>\n#import <LibZip/LibZip.h>\n',
+                             **{'Vendor/LibZip.xcframework/%s/LibZip.framework/Headers/%s' % (part, name): '' for part in ('ios-arm64', 'ios-arm64-simulator') for name in ('libzip.h', 'More.h', 'Deep/One.h')}})
+        self.assertEqual(made, {'libzip/libzip.h': '#include <LibZip/libzip.h>\n', 'LibZip/more.h': '#include <LibZip/More.h>\n', 'LibZip/Deep/one.h': '#include <LibZip/Deep/One.h>\n',
+                                'LibZip/LibZip.h': '#include <LibZip/libzip.h>\n'})
+
+    def test_two_ready_made_frameworks_of_nearly_one_name(self):
+        made = self.prepare({'a.m': '#import <zip/zip.h>\n#import <Zip/zip.h>\n', 'One/Zip.framework/Headers/zip.h': '', 'Two/ZIP.framework/Headers/zip.h': ''})
+        self.assertEqual(made, {})
+        self.assertIn('two do: zip/zip.h', self.said_there)
+
     @unittest.skipUnless(CLANG and os.path.isfile('/usr/include/string.h'), 'no compiler on this machine')
     def test_a_header_of_the_system_goes_first(self):
         self.prepare({'String.h': '#error the project\'s String.h\n', 'Mine.h': 'extern int mine;\n', 'a.c': '#include <string.h>\n#include "mine.h"\nint f(void) { return mine; }\n'})

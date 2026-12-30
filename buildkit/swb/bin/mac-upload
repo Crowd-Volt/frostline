@@ -1,0 +1,3 @@
+#!/bin/sh
+# In the place of the programs of Crashlytics and Fabric that send debug symbols to Google, which run on a Mac only (swb/scripts.py). The app does not need what they do.
+echo "warning: Crashlytics sends debug symbols to Google with a program for the Mac alone, so this step did nothing here"

@@ -2,7 +2,9 @@
 """The compiler that SwiftPM uses for manifests (SWIFT_EXEC_MANIFEST): the kit's swiftc, with the manifest's text as a Mac reads it (manifest.py).
 
 On a Mac the PackageDescription module brings Foundation along, on Linux it does not, so Foundation is imported into every manifest. The changed text lies
-beside the compiler's output, which SwiftPM removes; errors, #file and #filePath name the manifest itself."""
+beside the compiler's output, which SwiftPM removes; errors, #file and #filePath name the manifest itself.
+
+A folder that a manifest names in other capitals is found too, as on a Mac's disk (manifest.in_disk_case)."""
 import json
 import os
 import sys
@@ -32,6 +34,7 @@ def told(words):
         if out and word.endswith('.swift') and os.path.isfile(texts.get(word, word)) and not words[number - 1].startswith('-X'):
             text = Path(texts.get(word, word)).read_text(encoding='utf-8')
             changed = manifest.as_on_a_mac(text)
+            changed += manifest.in_disk_case(text, os.path.dirname(os.path.abspath(word))) if os.path.isfile(word) else ''       # one that is still in a repository has no folders
             if changed != text:
                 word, name = out + '.as-on-a-mac.swift', word
                 Path(word).write_text('#sourceLocation(file: %s, line: 1)\n%s' % (json.dumps(name, ensure_ascii=False), changed), encoding='utf-8')

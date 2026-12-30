@@ -396,6 +396,24 @@ class BeforeTheBuild(Flutter):
         self.assertEqual(after(target=swift, writes='# newer\n'), '# newer\n')
         self.assertIsNone(after(target=swift, writes=None))
 
+    def test_the_settings_of_the_pods(self):
+        """Flutter's own tool writes this line, but with plugins that are all Swift packages only in the build after the one that installed the pods"""
+        line = '#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.%s.xcconfig"\n'
+        one = self.app(**{'ios/Podfile': "target 'Runner'\n", 'ios/Flutter/Debug.xcconfig': '#include "Generated.xcconfig"\n', 'ios/Flutter/Release.xcconfig': '#include "Pods/Target Support Files/Pods-Runner/x"\n'})
+        settings, old = one.ios / 'Flutter/Debug.xcconfig', one.ios / 'old'
+        settings.chmod(0o664)
+        os.link(settings, old)
+        self.pub_get(one)
+        self.pub_get(one)
+        self.assertEqual(settings.read_text(), line % 'debug' + '#include "Generated.xcconfig"\n')
+        self.assertEqual((old.read_text(), settings.stat().st_mode & 0o777), ('#include "Generated.xcconfig"\n', 0o664), 'it is made beside and never lies there by half')
+        self.assertEqual(list(settings.parent.glob('.*')), [])
+        self.assertEqual((one.ios / 'Flutter/Release.xcconfig').read_text(), '#include "Pods/Target Support Files/Pods-Runner/x"\n')
+        (one.ios / 'Podfile').unlink()
+        (one.ios / 'Flutter/Debug.xcconfig').write_text('A = 1\n')
+        self.pub_get(one)
+        self.assertEqual((one.ios / 'Flutter/Debug.xcconfig').read_text(), 'A = 1\n', 'a project without pods')
+
     def test_the_file_that_the_app_begins_with(self):
         for entry in (None, 'lib/main_dev.dart'):
             for track in ('', 'TRACK_WIDGET_CREATION=false\n', 'TRACK_WIDGET_CREATION=true\n'):          # releases before 3.0 write `false` there

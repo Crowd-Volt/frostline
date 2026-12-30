@@ -282,7 +282,21 @@ def java_home(env):
 
 
 # ---------------------------------------------------------------- the build
-def variables(env, java, version):
+def android(env, build):
+    """ANDROID_HOME for a project with an Android part on a machine that has no Android SDK, as {name: value}. Gradle reads every module of the project first, and Android's plugin asks there
+    where the SDK lies, though nothing of it is needed for iOS: an empty folder is answer enough. What really needs the SDK still stops, with Gradle's own reason."""
+    if env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT') or re.search(r'^\s*(?:sdk|android)\.dir\s*[=:]', read(build / 'local.properties'), re.M):
+        return {}
+    if not any('com.android' in read(one) for one in [*(build / 'gradle').glob('*.toml'), *(each for name in BUILDS + SETTINGS for depth in ('', '*/', '*/*/') for each in build.glob(depth + name))]):
+        return {}
+    usual, empty = Path.home() / 'Android/Sdk', native.store() / 'no-android-sdk'
+    if usual.is_dir():
+        return {'ANDROID_HOME': str(usual)}
+    empty.mkdir(parents=True, exist_ok=True)
+    return {'ANDROID_HOME': str(empty)}
+
+
+def variables(env, java, version, build):
     """The variables for the Gradle of the phase"""
     home = Path(env.get('GRADLE_USER_HOME') or Path.home() / '.gradle')
     stub = home / 'init.d/flb-kotlin.gradle'
@@ -297,7 +311,7 @@ def variables(env, java, version):
     return {'FLB_KOTLIN_INIT': str(HERE / 'flb.init.gradle'), 'FLB_KOTLIN_TOOL': str(HERE / 'framework.py'), 'GRADLE_USER_HOME': str(home), 'JAVA_HOME': java,
             # On a machine that is new for each build it would only cost time to compile whole libraries for the next one
             'FLB_KOTLIN_KEEP': env.get('FLB_KOTLIN_KEEP') or ('0' if env.get('CI') else '1'),
-            'GRADLE_OPTS': ' '.join(filter(None, options)), **({'FLB_KOTLIN_VERSION': version} if version else {})}
+            'GRADLE_OPTS': ' '.join(filter(None, options)), **android(env, build), **({'FLB_KOTLIN_VERSION': version} if version else {})}
 
 
 def folder(root, target=None, env=os.environ):
@@ -314,10 +328,10 @@ def ready(root, target=None, env=os.environ):
     if re.search(r'[\s"\'\\]', str(native.store())):                    # gradlew reads GRADLE_OPTS as a shell does
         raise Fail('the Kotlin of this app cannot be built with a cache in %s: Gradle takes no blank or quote in that path. Set FLB_CACHE to another folder' % native.store())
     if not version:
-        version = part.ask({**env, **variables(env, java, None)})
+        version = part.ask({**env, **variables(env, java, None, part.build)})
         native.linker_for(version)
     native.prepare(version)
-    made = variables(env, java, version)
+    made = variables(env, java, version, part.build)
     part.pod_files({**env, **made})
     return made
 

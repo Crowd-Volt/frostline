@@ -43,6 +43,7 @@ HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 import left_out  # noqa: E402
 import listen  # noqa: E402
+import previews  # noqa: E402
 import store  # noqa: E402
 import testfiles  # noqa: E402
 from kotlin import phases  # noqa: E402
@@ -279,6 +280,8 @@ class Build:
     def settings(self):
         """The file with the settings that differ from Xcode's. All that touch compiling are for the simulator alone: macros and the programs of build plugins
         are made for this machine, with swift-build's own defaults."""
+        project = self.work / 'project.pif.json'
+        overlay = previews.overlay(previews.roots_of(json.loads(project.read_text())), self.work / 'previews') if project.is_file() and self.only is None else None
         resources = subprocess.run([str(SWIFT / 'clang'), '-print-resource-dir'], check=True, capture_output=True, text=True).stdout.strip()
         darwin, xcode = KIT / 'darwin-resource', self.xcode()
         plugins = ' '.join('-load-plugin-executable %s#%s' % (one, one.name) for one in sorted((KIT / 'macros/bin').glob('*Macros')))
@@ -315,7 +318,8 @@ class Build:
             'OTHER_CPLUSPLUSFLAGS': '$(inherited) %s $(FL_STORE_IN_$(WRAPPER_EXTENSION)) %s' % (page, before_15),
             # -fno-define-target-os-macros: Swift sees TARGET_OS_SIMULATOR and its like only when the SDK's header defines them, not when clang has them built in.
             'OTHER_SWIFT_FLAGS': '$(inherited) -resource-dir %s -Isystem %s -Xcc -idirafter -Xcc %s -Xcc -idirafter -Xcc "%s" -Xcc -fno-define-target-os-macros -runtime-compatibility-version none '
-                                 '-Xfrontend -enable-cross-import-overlays %s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins),
+                                 '-Xfrontend -enable-cross-import-overlays %s%s' % (darwin, darwin / 'shims', KIT / 'swift/usr/include', self.work / 'case-names', plugins,
+                                                                                    ' -vfsoverlay "%s"' % overlay if overlay else ''),
             # -L: libswiftCxx.a and libswiftCxxStdlib.a, which Swift that reads C++ asks for. -lc++: Apple's toolchain adds it to every program by itself
             'OTHER_LDFLAGS': '$(inherited) $(FL_LINKER_$(LINKER_DRIVER)) -Xlinker -fixup_chains -Xlinker -F%s -L%s %s %s -lc++ $(FL_TESTS_IN_$(WRAPPER_EXTENSION)) $(FL_TESTS_$(ENABLE_TESTING_SEARCH_PATHS))'
                              % (self.sdk / 'System/Library/SubFrameworks', darwin / 'iphonesimulator', os.environ['IOSSIM_RT'], self.work / 'helpers/libflswiftcompat.a'),

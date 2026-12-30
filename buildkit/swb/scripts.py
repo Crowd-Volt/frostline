@@ -13,7 +13,10 @@ One phase of Expo builds a framework inside of its npm package, and leaves a sum
 the framework, so with the next build all Swift that imports it was compiled again, for a new package of plain JavaScript too. A copy stays in the build folder now and is
 put back when the framework is gone. Expo's own script then compares the sums, and builds it when they differ.
 
-The pods of SwiftLint and SwiftFormat bring a program for the Mac. A phase that runs one of them would stop the build; bin/mac-linter takes its place."""
+The pods of SwiftLint and SwiftFormat bring a program for the Mac. A phase that runs one of them would stop the build; bin/mac-linter takes its place.
+
+Crashlytics, and Fabric before it, send the debug symbols of a build to Google in a phase of the app, with a program for the Mac too. The app does not need that, and nobody asks
+for the symbols of a build for the simulator; bin/mac-upload takes its place."""
 import re
 
 # A phase that is nothing but the path of a script: CocoaPods copies resources and embeds frameworks so. The script's own first line would choose dash.
@@ -23,6 +26,7 @@ PLAIN = {'/bin/sh': 'sh', '/bin/cp': 'cp'}
 BEFORE_A_COMMAND = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'exec', 'time'}
 WRITES_SOURCES = {'[Expo] Configure project': '"${PODS_ROOT}/Target Support Files/Pods-${TARGET_NAME}"', '[CP-User] Generate Specs': '"${PODS_ROOT}/../build/generated/ios"'}
 LINTERS = re.compile(r'''(?<![\w/${}])(?:[^\s"'();|&=]*/)?(?:Pods|\$PODS_ROOT|\$\{PODS_ROOT\})/(?:SwiftLint/swiftlint|SwiftFormat/CommandLineTool/swiftformat)\b''')
+UPLOADS = re.compile(r'''(?<![\w/${}])(?:[^\s"'();|&=]*/(?:(?:Firebase)?Crashlytics|Fabric)(?:\.framework)?/(?:run|upload-symbols|uploadDSYM)(?![\w.-])|flutterfire\s+upload-crashlytics-symbols\b)''')
 KEEP_TIMES = '''kept_times=$(mktemp); keep-times save "$kept_times" %s
 trap 'keep-times restore "$kept_times"; rm -f "$kept_times"' EXIT
 '''
@@ -82,5 +86,5 @@ def plain_sh(text):
 def for_linux(text, name=''):
     """The script TEXT of the phase NAME"""
     whole = ONE_FILE.fullmatch(text)
-    text = 'sh %s\n' % whole[1] if whole else plain_sh(LINTERS.sub('mac-linter', text))
+    text = 'sh %s\n' % whole[1] if whole else plain_sh(UPLOADS.sub('mac-upload', LINTERS.sub('mac-linter', text)))
     return (KEEP_TIMES % WRITES_SOURCES[name] if name in WRITES_SOURCES else KEEP_OUTPUTS if name == COPIES_HEADERS else KEEP_FRAMEWORK if name == BUILDS_FRAMEWORK else '') + text

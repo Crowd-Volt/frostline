@@ -80,6 +80,19 @@ class App:
             raise Fail('%s names another Flutter, %s, after `flutter pub get` with the one in %s' % (self.ios / 'Flutter' / GENERATED[0], root[1], self.sdk.root))
         if not own:
             self.podfile_for_swift(podfile)
+        self.settings_of_the_pods(podfile)
+
+    def settings_of_the_pods(self, podfile):
+        """The line with which the app gets the settings of its pods, as Flutter's own tool writes it. When all plugins are Swift packages and the project still has a Podfile, that one waits
+        for a Podfile.lock: `flutter build ios` then fails in the first build and works in the second."""
+        for name in ('Debug', 'Release') if podfile.is_file() else ():
+            path = self.ios / 'Flutter' / (name + '.xcconfig')
+            if path.is_file() and 'Pods/Target Support Files/Pods-' not in path.read_text(errors='surrogateescape'):
+                path = path.resolve()
+                fresh = path.with_name('.%s.new' % path.name)           # a file of the project: whoever stops the build here keeps it whole
+                fresh.write_bytes(b'#include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.%s.xcconfig"\n' % name.lower().encode() + path.read_bytes())
+                shutil.copymode(path, fresh)
+                os.replace(fresh, path)
 
     def why_no_packages(self, said):
         """What to do when `flutter pub get` SAID why it stopped, or None"""

@@ -187,6 +187,12 @@ class Around(StandIns):
         self.assertEqual(page[0], '')
         self.assertIn('warning: this build goes without the store of compiled files: clang cannot', said[0])
 
+    def test_the_reason_is_no_place_in_clang(self):
+        for said, told in (('LLVM ERROR: no room\n#0 0x01 main (/kit/clang+0x1)\n#1 0x02 _start (/kit/clang+0x2)\n', 'LLVM ERROR: no room'), ('PLEASE submit\n #0 0x01 _start (/kit/clang+0x1)\n', 'it crashed (exit status 1)'),
+                           ('a\nfile too large\n', 'file too large'), ('', 'it does not say why (exit status 1)')):
+            with self.subTest(said):
+                self.assertEqual(self.store.reason(subprocess.CompletedProcess([], 1, '', said)), told)
+
     def test_the_folder_is_the_users_alone(self):
         self.folder.mkdir()
         for mode in 0o777, 0o755:

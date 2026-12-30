@@ -1,0 +1,191 @@
+#!/usr/bin/env -S python3 -I -B
+"""genstrings and extractLocStrings for the scripts of a project: the texts that its sources ask to be translated, as TABLE.strings.
+
+  genstrings [-a] [-q] [-u] [-s ROUTINE] [-skipTable TABLE] [-noPositionalParameters] [-bigEndian] [-o FOLDER] FILE...
+
+Read are NSLocalizedString and its longer forms in Objective-C and Swift, CFCopyLocalizedString and its forms, and ROUTINE with its forms in their place; with
+-SwiftUI also String(localized:) and Text(). The tables are written as Xcode's tool writes them: UTF-16 with a mark, the keys in order, each with its comment above.
+A text that is put together while the app runs cannot be read out of the source: it is named with its place and left out."""
+import os
+import re
+import sys
+from pathlib import Path
+
+NONE = 'No comment provided by engineer.'
+# what the arguments of a routine are, by their place; in Swift they have names
+FORMS = {'': ('key', 'comment'), 'FromTable': ('key', 'table', 'comment'), 'FromTableInBundle': ('key', 'table', 'bundle', 'comment'), 'WithDefaultValue': ('key', 'table', 'bundle', 'value', 'comment')}
+NAMES = {'tableName': 'table', 'table': 'table', 'comment': 'comment', 'value': 'value', 'defaultValue': 'value', 'localized': 'key'}
+ESCAPES = {'n': '\n', 't': '\t', 'r': '\r', '0': '\0', 'a': '\a', 'b': '\b', 'f': '\f', 'v': '\v'}
+STRING = re.compile(r'"""(?:[^\\]|\\.)*?"""|"(?:[^"\\\n]|\\.)*"', re.S)
+FORMAT = re.compile(r'%(?:%|(\d+\$)?[-+ #0]*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@dDiuUxXoOfFeEgGcCsSpaA])')
+PLACES = (('-s', 'routine'), ('-skipTable', 'skip'), ('-o', 'folder'), ('-encoding', 'encoding'))
+FLAGS = {'-a', '-q', '-u', '-noPositionalParameters', '-bigEndian', '-littleEndian', '-macRoman', '-SwiftUI', '-d', '-tsv'}
+
+
+class NotRead(Exception):
+    pass
+
+
+def without_comments(text):
+    """TEXT with blanks in the place of its comments, every place kept"""
+    return re.sub(STRING.pattern + r'|//[^\n]*|/\*.*?\*/', lambda m: m[0] if m[0][0] == '"' else re.sub(r'[^\n]', ' ', m[0]), text, flags=re.S)
+
+
+def unescaped(text):
+    def one(m):
+        if m[1]:
+            return chr(int(m[1], 16))
+        if m[2]:
+            return chr(int(m[2][1:], 16))
+        if m[3] == '(':
+            raise NotRead
+        return ESCAPES.get(m[3], m[3])
+    return re.sub(r'\\(?:u\{([0-9A-Fa-f]+)\}|(U[0-9A-Fa-f]{4,8}|u[0-9A-Fa-f]{4})|(.))', one, text, flags=re.S)
+
+
+def literal(text):
+    """The text of a literal, or of several in a row; None for nil"""
+    text, parts, at = text.strip(), [], 0
+    if text in ('nil', 'NULL', 'Nil'):
+        return None
+    inside = re.fullmatch(r'CFSTR\s*\((.*)\)', text, re.S)
+    text = inside[1].strip() if inside else text
+    while at < len(text):
+        found = STRING.match(text, at + (text[at] == '@'))
+        if not found:
+            raise NotRead
+        said = found[0]
+        if said.startswith('"""'):
+            lines = said[3:-3].split('\n')
+            said = '\n'.join(line[len(lines[-1]):] for line in lines[1:-1])
+        else:
+            said = said[1:-1]
+        parts.append(unescaped(said))
+        at = found.end() + len(re.match(r'\s*', text[found.end():])[0])
+    if not parts:
+        raise NotRead
+    return ''.join(parts)
+
+
+def arguments(text, at):
+    """The arguments of the call whose bracket opens at AT"""
+    out, depth, start, strings = [], 0, at + 1, {m.start(): m.end() for m in STRING.finditer(text, at, at + 20000)}
+    while at < len(text):
+        if at in strings:
+            at = strings[at]
+            continue
+        depth += (text[at] in '([{') - (text[at] in ')]}')
+        if not depth or depth == 1 and text[at] == ',':
+            out.append(text[start:at])
+            start = at + 1
+        if not depth:
+            return [one for one in out if one.strip()]
+        at += 1
+    raise NotRead
+
+
+def with_places(text):
+    """`%@ of %@` as `%1$@ of %2$@`, so that a translation can turn them round"""
+    if any(m[1] for m in FORMAT.finditer(text)) or sum(m[0] != '%%' for m in FORMAT.finditer(text)) < 2:
+        return text
+    count = iter(range(1, 1000))
+    return FORMAT.sub(lambda m: m[0] if m[0] == '%%' else '%%%d$%s' % (next(count), m[0][1:]), text)
+
+
+def calls(text, routine, swiftui):
+    """(place, {argument: its text}) of each call, with None for the texts of one that cannot be read"""
+    names = {start + form: args for start in ([routine] if routine else ['NSLocalizedString', 'CFCopyLocalizedString']) for form, args in FORMS.items()}
+    more = {'Text': ('key',), 'String': ('',), 'LocalizedStringKey': ('key',), 'LocalizedStringResource': ('key',)} if swiftui else {}
+    clear = without_comments(text)
+    for found in re.finditer(r'(?<![\w.])(%s)\s*\(' % '|'.join(sorted(map(re.escape, [*names, *more]), key=len, reverse=True)), clear):
+        if re.search(r'#\s*define\s+$|\bfunc\s+$', clear[:found.start()][-40:]):
+            continue
+        said, places = {}, names.get(found[1]) or more[found[1]]
+        try:
+            given = arguments(clear, found.end() - 1)
+            named = [re.match(r'\s*(\w+)\s*:(?!:)\s*(.*)', one, re.S) for one in given]
+            if found[1] in more and not (named and (named[0] is None and STRING.match(given[0].strip()) if found[1] != 'String' else named[0] and named[0][1] == 'localized')):
+                continue                                        # Text(name), String(5): nothing to translate
+            for place, (one, name) in enumerate(zip(given, named)):
+                what, value = (NAMES.get(name[1]), name[2]) if name else (places[place] if place < len(places) else None, one)
+                if what and what != 'bundle':
+                    said[what] = literal(value)
+            if said.get('key') is None:
+                raise NotRead
+            yield found.start(), said
+        except NotRead:
+            yield found.start(), None
+
+
+def quoted(text):
+    return '"%s"' % ''.join({'"': '\\"', '\\': '\\\\', '\n': '\\n', '\t': '\\t', '\r': '\\r'}.get(c, c) for c in text)
+
+
+def written(entries):
+    out = []
+    for key, (value, comments) in sorted(entries.items()):
+        out.append('/* %s */\n%s = %s;\n\n' % ('\n   '.join(one.replace('*/', '* /') for one in comments) or NONE, quoted(key), quoted(value)))
+    return ''.join(out)
+
+
+def there(path):
+    """What an older run wrote into the table at PATH, for -a"""
+    data = path.read_bytes()
+    text = data.decode('utf-16' if data[:2] in (b'\xff\xfe', b'\xfe\xff') else 'utf-8')
+    return {unescaped(m[2][1:-1]): (unescaped(m[3][1:-1]), [m[1].strip()] if m[1] and m[1].strip() != NONE else [])
+            for m in re.finditer(r'(?:/\*(.*?)\*/\s*)?("(?:[^"\\]|\\.)*")\s*=\s*("(?:[^"\\]|\\.)*")\s*;', text, re.S)}
+
+
+def main(words):
+    given, files, skipped, flags = {'folder': '.'}, [], set(), set()
+    name = os.path.basename(sys.argv[0])
+    while words:
+        word = words.pop(0)
+        place = dict(PLACES).get(word)
+        if place:
+            if not words:
+                sys.exit('%s: error: %s needs a value' % (name, word))
+            value = words.pop(0)
+            skipped.add(value) if place == 'skip' else given.update({place: value})
+        elif word in FLAGS:
+            flags.add(word)
+        elif word.startswith('-'):
+            sys.exit('%s: error: the option %s is not known on Linux' % (name, word))
+        else:
+            files.append(word)
+    if not files:
+        sys.exit('%s: error: no input files' % name)
+    folder, tables = Path(given['folder']), {}
+    if not folder.is_dir():
+        sys.exit('%s: error: %s is no folder' % (name, folder))
+    for file in files:
+        text = Path(file).read_bytes().decode('utf-8', 'replace')
+        for place, said in calls(text, given.get('routine'), '-SwiftUI' in flags):
+            line = text.count('\n', 0, place) + 1
+            if said is None:
+                print('%s:%d: warning: %s: this text is put together while the app runs, so it is in no table' % (file, line, name), file=sys.stderr)
+                continue
+            table = said.get('table') or 'Localizable'
+            if table in skipped:
+                continue
+            entries, key = tables.setdefault(table, {}), said['key']
+            value = said.get('value') or key
+            value = value if '-noPositionalParameters' in flags else with_places(value)
+            before, comments = entries.setdefault(key, (value, []))
+            if before != value and '-q' not in flags:
+                print('%s:%d: warning: %s: the key %s has two values, the first one is taken' % (file, line, name, quoted(key)), file=sys.stderr)
+            if said.get('comment') and said['comment'] not in comments:
+                comments.append(said['comment'])
+    for table, entries in tables.items():
+        path = folder / (table + '.strings')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        entries = {**there(path), **entries} if '-a' in flags and path.is_file() else entries
+        big = '-bigEndian' in flags
+        path = path.resolve()
+        fresh = path.with_name('.%s.new' % path.name)                   # -a reads the table again: whoever stops this keeps it whole
+        fresh.write_bytes((b'\xfe\xff' if big else b'\xff\xfe') + written(entries).encode('utf-16-be' if big else 'utf-16-le'))
+        os.replace(fresh, path)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

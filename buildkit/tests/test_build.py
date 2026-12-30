@@ -86,6 +86,15 @@ class Building(support.Case):
         self.assertNotEqual(path, other, 'swift-build reads a file of one name once')
         self.assertEqual((given['XCODE_VERSION_ACTUAL'], given['XCODE_PRODUCT_BUILD_VERSION']), ('2730', '24X1'))
 
+    def test_a_preview_that_does_not_compile_is_not_given_to_the_compiler(self):
+        flags = lambda: self.settings()[1]['OTHER_SWIFT_FLAGS[sdk=iphonesimulator*]']
+        self.file('work/project.pif.json', json.dumps([{'type': 'project', 'contents': {'projectDirectory': str(self.dir / 'src')}}, {'type': 'target', 'contents': {}}]))
+        source = self.file('src/a.swift', '#Preview { A() }\n')
+        self.assertNotIn('-vfsoverlay', flags())
+        source.write_text('#Preview {\n  struct A: View { @State var a = 1; var body: some View { B($a) } }\n  A()\n}\n')
+        self.assertTrue(flags().endswith(' -vfsoverlay "%s"' % (self.dir / 'work/previews/overlay.yaml')), flags())
+        self.assertIn(str(source), (self.dir / 'work/previews/overlay.yaml').read_text())
+
     def test_the_files_for_tests(self):
         developer = self.dir / 'work/devroot/Platforms/iPhoneSimulator.platform/Developer'
 
