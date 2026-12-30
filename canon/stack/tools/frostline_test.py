@@ -978,7 +978,7 @@ def prepare(xctestrun, target=None, platform=None):
 
 def for_xctest(cfg: dict[str, Any], key: str) -> list[str]:
     """The names of cfg's KEY (only_identifiers, skip_identifiers) as XCTest gets them. Xcode writes a test into an .xctestrun without its
-    module: Class/test, Suite/test(). XCTest honours some of those names only with the module in front (MEASURED on iOS 26.5: a test of Swift
+    module: Class/test, Suite/test(). XCTest honours some of those names only with the module in front (MEASURED on phones: a test of Swift
     Testing in a logic bundle, chosen or skipped, and one skipped method of a hosted Swift class: it ran although the file skips it). So each
     such name goes in with both spellings; one that fits nothing changes nothing."""
     names, module = cfg.get(key) or [], cfg.get('module')
