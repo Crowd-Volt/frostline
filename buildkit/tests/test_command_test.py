@@ -121,6 +121,15 @@ class FlbTest(Case):
         self.assertEqual([one for one in built[0] if one.startswith(('Check', 'Rules'))], ['ChecklistTests', 'RulesTests', 'ChecklistUITests', 'Checklist'], 'one build for the app and all its tests')
         self.assertIn('Debug', built[0])
 
+    def test_a_line_of_xcodebuild(self):
+        """From a real command line: flb reads the words of the one command that it was called with, and this one needs those of `flb test` too"""
+        self.file('answers.json', json.dumps(self.tests))
+        done = self.run_tool(sys.executable, self.dir / 'kit/bin/flb', 'xcodebuild', 'test', '-scheme', 'Checklist', '-sdk', 'iphonesimulator', '-only-testing:RulesTests', cwd=self.dir / 'checklist',
+                             env={'FLB_CACHE': str(self.dir / 'cache'), 'BKIT_PREFIX': str(self.dir / 'kit'), 'FROSTLINE': str(self.frostline)})
+        self.assertIn('1 test: 1 passed', done.stdout)
+        self.assertIn('** TEST SUCCEEDED **', done.stdout)
+        self.assertEqual(self.ran(), ['RulesTests'])
+
     def test_a_failure_stands_first(self):
         self.tests['ChecklistUITests']['ShoppingTests/testA'] = 'failed'
         self.tests['RulesTests']['ShoppingListTests/testA'] = 'failed'

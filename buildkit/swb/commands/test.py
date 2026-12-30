@@ -391,6 +391,13 @@ def tested(options):
     return code
 
 
+def parsed(words):
+    """The options that `flb test WORDS` has, for another command: flb itself reads the words of the one command alone that it was called with"""
+    parser = argparse.ArgumentParser(prog='flb')
+    add(parser.add_subparsers())
+    return parser.parse_args(['test', *map(str, words)])
+
+
 def add(commands):
     one = flb.project_words(commands.add_parser('test', help='build the tests and run them on a phone', description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter))
     one.set_defaults(call=test, config=None)

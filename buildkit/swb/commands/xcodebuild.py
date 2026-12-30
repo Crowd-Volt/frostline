@@ -233,11 +233,11 @@ class Call:
 
     def test(self):
         line, given = self.line, self.options()
-        words = ['test', given.path, '--config', given.config, '--jobs', str(given.jobs)]
+        words = [given.path, '--config', given.config, '--jobs', str(given.jobs)]
         for option, ours in (('-scheme', '--scheme'), ('-testPlan', '--plan'), ('-only-testing', '--only'), ('-skip-testing', '--skip')):
             for one in line.given.get(option, []):
                 words += [ours, one]
-        options = flb.the_words().parse_args(words)
+        options = flb.ours('commands.test').parsed(words)
         options.words, options.settings, options.data = given.words, given.settings, given.data
         try:
             code = options.call(options) or 0
