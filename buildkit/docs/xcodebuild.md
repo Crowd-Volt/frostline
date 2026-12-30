@@ -9,15 +9,37 @@ flb xcodebuild -workspace MyApp.xcworkspace -scheme MyApp -configuration Release
 
 The app is where Xcode puts it, here in `build/Build/Products/Release-iphonesimulator`. Projects, workspaces, schemes, targets, configurations,
 `-xcconfig` and `NAME=VALUE` mean what they mean there, and so do `-list`, `-showBuildSettings`, `-resolvePackageDependencies`, `clean` and the exit
-status. So do `test` and `test-without-building`, for [tests](tests.md). `build-for-testing` builds the app alone, without test bundles and without an
-`.xctestrun`, and says so: `test` builds the tests and runs them. Warnings and errors go to the standard output in the compiler's own form, so that a
-formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
+status. So do `test`, `build-for-testing` and `test-without-building`, for [tests](tests.md#build-once-test-many-times). Warnings and errors go to the
+standard output in the compiler's own form, so that a formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
 
 - **Nothing is passed over in silence.** A line that asks for something else than an arm64 app for the iOS simulator ends with one sentence that says
   what to write or where to do it: a real iPhone or a Mac, `archive`, `-exportArchive`, `analyze`, `docbuild`. An option that `flb` does not know ends
   the line too. An option that has no effect here, like `-resultBundlePath`, is named once.
 - A line with neither `-sdk` nor `-destination` means a real iPhone, for Xcode too. Add `-sdk iphonesimulator`.
 - `flb` signs nothing for a store, so words about teams and profiles change nothing. The simulator needs none.
+
+## Build for testing
+
+```bash
+flb xcodebuild build-for-testing -project MyApp.xcodeproj -scheme MyApp -destination 'generic/platform=iOS Simulator' -derivedDataPath build
+flb xcodebuild test-without-building -xctestrun build/Build/Products/MyApp_iphonesimulator27.3-arm64.xctestrun
+```
+
+The first line builds what the scheme builds for testing and all its test targets, unit and UI. Everything lies in `build/Build/Products`, as Xcode lays
+it: the bundles in `Debug-iphonesimulator`, and beside that folder one `.xctestrun` file, or one for each test plan (`MyApp_Smoke_iphonesimulator27.3-arm64.xctestrun`).
+The folder can be moved and packed; no path in the file leads out of it. [Tests](tests.md#build-once-test-many-times) says how to run it elsewhere.
+
+| Word | |
+|---|---|
+| `-testPlan NAME` | this test plan alone; without it a file for each plan of the scheme, and `test-without-building` with a scheme takes the default one |
+| `-only-testing:TARGET/SUITE/TEST`, `-skip-testing:...` | at the build they go into the file, at the run they choose from it |
+| `-only-test-configuration NAME`, `-skip-test-configuration NAME` | which configuration of the test plan. The tests run once: of several the first one is taken, and that is said |
+| `test-without-building -scheme NAME` | runs what `build-for-testing` left for the same `-derivedDataPath`. It never builds: when nothing is there it says so and fails |
+
+Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-resultBundlePath`, code coverage and running tests again have no effect,
+and that is said once. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
+
+In the folder of a Swift package the same lines work with `-scheme` and the package's name. Its libraries and resources lie in its test bundle.
 
 ## Schemes
 

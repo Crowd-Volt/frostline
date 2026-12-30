@@ -142,11 +142,6 @@ class Commands(Case):
         self.assertIn('no effect here: -resultBundlePath (no result bundle is written)', done.stderr)
         self.assertRegex(done.stderr, r'built in [\d.]+ s: %s/out/Build/Products/StagingDebug-iphonesimulator/Stamp.app' % app)
 
-    def test_build_for_testing_says_that_it_makes_no_test_products(self):
-        done = self.flb('-scheme', 'Stamp', *SIMULATOR, 'build-for-testing')
-        self.assertIn('no test bundle and no .xctestrun', done.stderr)
-        self.assertIn('** TEST BUILD SUCCEEDED **', done.stdout)
-
     def test_a_build_that_fails(self):
         done = self.flb('-scheme', 'Stamp', *SIMULATOR, '-quiet', 'FAILS=1', 'clean', 'build', code=65)
         self.assertEqual(done.stdout, '/a/B.swift:3:1: error: no such thing\n\n** BUILD FAILED **\n\n')
@@ -242,10 +237,16 @@ class Commands(Case):
         self.assertEqual(self.asked()[:3], ['--only', 'packages', '--locked'])
 
     def test_tests_that_are_refused_before_anything_is_built(self):
-        self.assertIn('test-without-building with a file of test products is not done here',
-                      self.flb('build', 'test-without-building', '-xctestrun', 'A.xctestrun', '-scheme', 'Stamp', *SIMULATOR, code=70).stderr)
+        self.file('app/A.xctestrun')
+        for words, code, says in ((('build', 'test-without-building', '-xctestrun', 'A.xctestrun'), 64, 'test-without-building alone'), (('test-without-building', '-xctestrun', 'A.xctestrun', '-scheme', 'Stamp'), 64, 'leave out -project'),
+                                  (('test-without-building', '-xctestrun', 'B.xctestrun'), 66, "'B.xctestrun' does not exist"), (('test-without-building', '-xctestrun', 'A.xctestrun', '-testProductsPath', 'p'), 70, 'Build/Products'),
+                                  (('build-for-testing', *SIMULATOR), 64, 'build-for-testing needs a scheme'), (('test-without-building', *SIMULATOR), 64, 'test-without-building needs a scheme'),
+                                  (('test', *SIMULATOR, '-only-test-configuration', 'A'), 64, 'name the scheme'), (('build-for-testing', '-scheme', 'Stamp'), 70, 'neither -sdk nor -destination')):
+            with self.subTest(words):
+                self.assertIn(says, self.flb(*words, code=code).stderr)
         self.file('app/Only/Package.swift')
-        self.assertRegex(self.flb('build', 'test', '-scheme', 'Only', *SIMULATOR, code=70, cwd='app/Only').stderr, r'test: name a project or a workspace; the tests of a Swift package run with `flb test /.*/app/Only`')
+        self.assertIn('test needs a scheme', self.flb('build', 'test', *SIMULATOR, code=64, cwd='app/Only').stderr)
+        self.assertIn('-xcconfig', self.flb('build-for-testing', '-scheme', 'Only', '-xcconfig', 'a', *SIMULATOR, code=70, cwd='app/Only').stderr)
         self.assertEqual(self.said(self.bkit), [])
 
     def test_an_app_of_a_scheme_in_flb_itself(self):

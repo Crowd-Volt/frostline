@@ -47,6 +47,7 @@ class Bundle:
         self.variables, self.arguments, self.tests, self.chosen, self.own_choice, self.shown = {}, [], [], None, False, []
         self.library = False                                                        # whether testing/failures.m lies with it
         self.package = False                                                        # a package's bundle holds the tests of several targets, and each is a module of its own
+        self.targets = [name]                                                       # the targets whose tests it holds; those of a package, or None for all of them
         self.wanted, self.left_out = None, []                                       # what a scheme says: the tests that run (None: all), and those that do not
 
     @property
@@ -103,6 +104,9 @@ def described(bundles, root, pictures=None):
             insert.append(made + '/' + FAILURES if one.kind == 'logic' else '__TESTHOST__/Frameworks/' + FAILURES)
         if insert:
             testing['DYLD_INSERT_LIBRARIES'] = ':'.join(insert)
+        if one.kind == 'logic' and (one.path / 'Frameworks').is_dir():               # a package's libraries (products.py)
+            for name in ('DYLD_FRAMEWORK_PATH', 'DYLD_LIBRARY_PATH'):
+                testing[name] = '%s/Frameworks:%s' % (inside(one.path), testing[name])
         if one.kind == 'ui':
             target['IsUITestBundle'] = True
             if one.app:

@@ -15,7 +15,7 @@ class Unreadable(ValueError):
 class Wish:
     """What is asked of a test run. TARGETS and OFF: [(name, the project or package folder it lies in)]; ONLY and LEAVE: {target: [names of tests]}"""
     def __init__(self, name):
-        self.name, self.configuration, self.plan = name, 'Debug', None
+        self.name, self.configuration, self.plan, self.variant, self.default = name, 'Debug', None, None, True       # VARIANT: which configuration of the plan; DEFAULT: whether it is the scheme's first plan
         self.targets, self.off, self.only, self.leave, self.variables, self.arguments, self.notes = [], [], {}, {}, {}, [], []
 
     def knows(self, target):
@@ -37,8 +37,9 @@ def plans(scheme):
     return {Path(one.get('reference', '').partition(':')[2]).stem: one for one in scheme.xml.findall('TestAction/TestPlans/TestPlanReference')}
 
 
-def of_scheme(scheme, plan=None):
-    """The Wish of SCHEME (schemes.Scheme, one that has a file). PLAN: the name of a test plan, when it is not the scheme's first choice"""
+def of_scheme(scheme, plan=None, configurations=((), ())):
+    """The Wish of SCHEME (schemes.Scheme, one that has a file). PLAN: the name of a test plan, when it is not the scheme's first choice. CONFIGURATIONS: the names of those of the plan
+    that count, and of those that do not"""
     root, wish = scheme.xml, Wish(scheme.name)
     action = root.find('TestAction')
     if action is None:
@@ -63,15 +64,23 @@ def of_scheme(scheme, plan=None):
     known = plans(scheme)
     if plan and plan not in known:
         raise Unreadable('the scheme %s has no test plan %s%s' % (wish.name, plan, '; it has ' + ', '.join(known) if known else ''))
-    chosen = plan or next((name for name, one in known.items() if one.get('default') == 'YES'), None) or next(iter(known), None)
-    return of_plan(scheme, container(scheme, known[chosen].get('reference', '')), wish) if chosen else wish
+    first = next((name for name, one in known.items() if one.get('default') == 'YES'), None) or next(iter(known), None)
+    chosen = plan or first
+    if not chosen:
+        if any(configurations):
+            raise Unreadable('the scheme %s has no test plan, and only a test plan has test configurations' % wish.name)
+        return wish
+    wish.default = chosen == first
+    return of_plan(scheme, container(scheme, known[chosen].get('reference', '')), wish, configurations)
 
 
-def of_plan(scheme, file, wish):
+def of_plan(scheme, file, wish, configurations=((), ())):
     """WISH with what the test plan FILE says in the place of the scheme's list of tests"""
     try:
         plan = json.loads(Path(file).read_text())
-        options, others = dict(plan.get('defaultOptions') or {}), [one for one in plan.get('configurations') or [] if one.get('enabled', True)]
+        options, every, (only, leave) = dict(plan.get('defaultOptions') or {}), plan.get('configurations') or [], configurations
+        unknown = [one for one in (*only, *leave) if one not in [each.get('name') for each in every]]
+        others = [one for one in every if (one.get('name') in only if only else one.get('enabled', True)) and one.get('name') not in leave]
         if others:                                                                 # its values win; variables are added one by one
             first = dict(others[0].get('options') or {})
             for key in ('environmentVariableEntries', 'commandLineArgumentEntries'):
@@ -79,6 +88,7 @@ def of_plan(scheme, file, wish):
             options.update(first)
         if len(others) > 1:
             wish.notes.append('the test plan %s has %d configurations; the tests run once, in the first one, %s' % (Path(file).stem, len(others), others[0].get('name')))
+        wish.variant = others[0].get('name') if others else None
         wish.plan, wish.targets, wish.off, wish.only, wish.leave = Path(file).stem, [], [], {}, {}
         wish.variables = dict(wish.variables, **{one['key']: one.get('value', '') for one in options.get('environmentVariableEntries') or [] if one.get('enabled', True)})
         wish.arguments = [*wish.arguments, *(one['argument'] for one in options.get('commandLineArgumentEntries') or [] if one.get('enabled', True))]
@@ -90,6 +100,8 @@ def of_plan(scheme, file, wish):
                     into[name] = names(one[key])
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         raise Unreadable('the test plan %s cannot be read: %r' % (file, error)) from error
+    if unknown or any(configurations) and not others:
+        raise Unreadable('the test plan %s has no configuration %s; it has %s' % (Path(file).stem, ', '.join(unknown) or 'that is left', ', '.join(str(one.get('name')) for one in every) or 'none'))
     return wish
 
 
@@ -131,12 +143,14 @@ def targets(path):
     return list(dict.fromkeys(name for wish in readable(path)[0] for name, _ in (*wish.targets, *wish.off)))
 
 
-def choose(path, wanted, scheme=None, plan=None):
+def choose(path, wanted, scheme=None, plan=None, configurations=((), ())):
     """The Wish for the test targets WANTED (none: the ones that the scheme names) of the project or workspace PATH. When no SCHEME is named: the only one that tests them, or the
     one with the project's name, or the one that tests most. None when no scheme tests anything."""
     if scheme:
         chosen = schemes.find(path, scheme)                                         # one that Xcode makes by itself names no tests
-        return of_scheme(chosen, plan) if chosen.file else None
+        if not chosen.file and (plan or any(configurations)):
+            raise Unreadable('the scheme %s has no file in the project, so it has no test plan either' % scheme)
+        return of_scheme(chosen, plan, configurations) if chosen.file else None
     project, (wishes, wrong) = Path(path).stem, readable(path, plan)
     if plan and not wishes:
         raise Unreadable('\n'.join(['no scheme has the test plan %s' % plan, *wrong.values()]))

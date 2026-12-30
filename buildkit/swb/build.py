@@ -6,7 +6,7 @@
   PROJECT is an .xcodeproj or an .xcworkspace. Each NAME=VALUE is a build setting that goes on top of all others, as on xcodebuild's command line. The options:
   --scheme            TARGET is the name of a scheme: all targets that it builds are built, and its scripts run before and after (schemes.py)
   --for PURPOSE       with --scheme, which of its targets: Running (else), Testing, Profiling, Archiving or Analyzing
-  --also TARGET       one more target
+  --also TARGET       one more target, beside the first or beside those of the scheme
   --data FOLDER       the folder that is laid out as Xcode's DerivedData (WORK/dd)
   --packages FOLDER   where the checkouts of the Swift packages lie (WORK/packages/umbrella/.build)
   --xcconfig FILE     settings that go over the project's and below NAME=VALUE, as `xcodebuild -xcconfig`
@@ -143,7 +143,8 @@ class Build:
 
     def read_project(self):
         """Write down what is built, for the engine"""
-        wanted = self.scheme.entries(self.purpose) if self.scheme else [{'identity': '', 'name': name, 'project': None} for name in (self.target, *self.also) if name]
+        named = self.also if self.scheme else (self.target, *self.also)
+        wanted = [*(self.scheme.entries(self.purpose) if self.scheme else ()), *({'identity': '', 'name': name, 'project': None} for name in named if name)]
         if self.scheme and not wanted:
             sys.exit('error: the scheme %s builds nothing for %s' % (self.target, self.purpose.lower()))
         write(self.work / 'wanted.json', json.dumps({'targets': wanted, 'main': self.scheme.runs() if self.scheme else self.target}))
