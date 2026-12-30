@@ -411,6 +411,20 @@ class ADeviceBesideASoloSession(_Box):
         self.assertIn('Frostline is updating', said.getvalue())
         self.assertIn('goes on by itself', said.getvalue())
 
+    def test_a_new_members_own_first_start_gives_way(self) -> None:
+        """MEASURED 12-30: an `up` 30 s after `team add` was refused, and the line it was sent to took 590 s"""
+        name, ended = 'prewarm-20261223T040041-0a1b2c', []
+        for yields, device in ((True, 'd1'), (True, ''), (False, 'd1'), (True, F.BG_DEVICE)):
+            ended.clear()
+            self.session(id=name, yields=yields)
+            with mock.patch.object(F, 'down_own', side_effect=lambda _me, sid, why: ['end', sid, why]), \
+                    mock.patch.object(F, 'supervisor_alive', side_effect=lambda _s: not ended), mock.patch.object(F, 'DEVICE', device), \
+                    mock.patch.object(F.subprocess, 'run', side_effect=lambda argv, **_: ended.append(argv)), mock.patch('sys.stderr', io.StringIO()) as said:
+                gave = F.first_start_yields()
+            wanted = yields and device != F.BG_DEVICE
+            self.assertEqual((gave, ended), (wanted, [['end', name, F.FIRST_START_YIELDED]] if wanted else []))
+            self.assertEqual('yours goes first' in said.getvalue(), wanted)
+
     def test_every_second_waited_is_answered(self) -> None:
         """the first start outlasts its wait and ends a moment later: the seconds of both waits, not 0"""
         clock, asked = [1000.0], []
@@ -421,7 +435,8 @@ class ADeviceBesideASoloSession(_Box):
             if len(asked) < 3:
                 raise BlockingIOError
 
-        host = SimpleNamespace(_launch_lock=lock, own_first_start=lambda: {'id': 'prewarm-20261223T040041-0a1b2c'}, live_sessions=list)
+        host = SimpleNamespace(_launch_lock=lock, own_first_start=lambda: {'id': 'prewarm-20261223T040041-0a1b2c'}, live_sessions=list,
+                               first_start_yields=lambda: False)
         with mock.patch('time.monotonic', lambda: clock[0]), mock.patch('sys.stderr', io.StringIO()):
             self.assertEqual(share_the_box(cast(Host, host), 0), OWN_FIRST_START_S + 5)
         self.assertEqual(asked, [0, OWN_FIRST_START_S, 30])

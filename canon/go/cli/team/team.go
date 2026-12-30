@@ -57,6 +57,7 @@ type teamOutcome struct {
 	ID      string `json:"id,omitempty"`
 	Port    int    `json:"port"`
 	Expires int64  `json:"expires,omitempty"`
+	joined  bool   // an account new on the team: its first phone takes longer
 }
 
 // teamCall is one parsed `frostline team ...`.
@@ -542,7 +543,7 @@ func (r *run) invite(ctx context.Context, call *teamCall) int {
 		return r.Fail(render.ClientUsage, fmt.Sprintf("--host %q cannot be used in an invite: a name or address only", host), withHost(), 2)
 	}
 	result := teamOutcome{Name: name, Port: member.Port, Serve: member.Serve, Invite: inv.String(), ID: minted.ID, Expires: minted.Expires, Install: inv.InstallLine(),
-		Code: invitecode.Display(inv.Code)}
+		Code: invitecode.Display(inv.Code), joined: member.Joined}
 	return r.print(&result, member.UID)
 }
 
@@ -557,6 +558,9 @@ func (r *run) print(o *teamOutcome, uid int) int {
 	}
 	_, _ = fmt.Fprintf(r.Out, "on %s's laptop (one use, valid 24 h, shown only now; withdraw with: sudo frostline team invite --revoke %s %s):\n  %s\n  %s\n",
 		o.Name, o.ID, o.Name, o.Install, PinWarning)
+	if o.joined { // MEASURED 12-30, 8 CPUs: 54 s; the shared cache comes after it, and with it the next ones take 4 s
+		_, _ = fmt.Fprintf(r.Out, "%s can start a phone now. The first one takes about a minute, once: the account makes its own copy of what a phone starts from.\n", o.Name)
+	}
 	return 0
 }
 

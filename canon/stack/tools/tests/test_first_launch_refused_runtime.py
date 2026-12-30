@@ -290,6 +290,65 @@ class PrewarmPassesTheWordsOn(unittest.TestCase):
                 self.assertNotIn("proved_by", self.rows([busy, busy])[0])
             self.assertLess(next(clock), 60 + 4 * 40)
 
+    def test_a_look_that_hangs_does_not_leave_the_phone_running(self) -> None:
+        """MEASURED 12-30: the look at the first phone of a new member hung, its timeout ended the whole command, and that phone kept
+        the machine until its 10 minutes were over"""
+        ran: list[list[str]] = []
+
+        def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            ran.append(argv)
+            if "look" in argv:
+                raise subprocess.TimeoutExpired(argv, 60)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(core, "_prewarm_up", return_value={"ok": True}),
+            mock.patch.object(core, "_prewarm_lsd_store", return_value=None),
+            mock.patch.object(core.subprocess, "run", side_effect=run),
+            mock.patch.object(core, "read_session", return_value=None),
+            mock.patch.object(core, "_launch_caches", return_value={}),
+            mock.patch.object(core, "down_own", return_value=["its", "down"]),
+            mock.patch.object(core, "INSTALLED", new=False),
+            tempfile.TemporaryDirectory() as d,
+        ):
+            (Path(d) / "Info.plist").write_bytes(b"")
+            shot = str(Path(d) / "shot.png")
+            asked = Namespace(app=[d], shot=shot, timeout=60, variant="", cache="later")
+            row = core.cmd_prewarm(asked)["apps"][0]
+        self.assertEqual(
+            (row["ok"], row["down_ok"], ran[1]), (True, True, ["its", "down"])
+        )
+
+    def test_a_first_start_that_gave_way_counts_the_persons_phone(self) -> None:
+        """it was ended for the member's own `up`, whose phone has no session yet for a moment"""
+        gone = {
+            "ok": False,
+            "error": "launch-failed",
+            "stopped_by": {"why": core.FIRST_START_YIELDED},
+        }
+        cli = str(Path(core.CLI_FILE).resolve())
+        phone = {"device": None, "supervisor_cli": cli, "state": "ready", "ui": True}
+        looks: list[list[tuple[str, dict[str, Any]]]] = [[], [], [("mine", phone)]]
+        with (
+            mock.patch.object(
+                core,
+                "live_sessions",
+                side_effect=lambda: looks.pop(0) if len(looks) > 1 else looks[0],
+            ),
+            mock.patch.object(core, "_session_device", return_value="mine"),
+            mock.patch.object(core.time, "sleep") as slept,
+        ):
+            rows = self.rows([gone])
+            self.assertEqual(slept.call_count, 2)
+        self.assertEqual(
+            [(r["attempt"], bool(r.get("proved_by"))) for r in rows], [(1, True)]
+        )
+        # somebody's own `down` of it is no reason to wait for a phone
+        with mock.patch.object(core, "live_sessions", side_effect=AssertionError):
+            self.assertNotIn(
+                "proved_by", self.row({**gone, "stopped_by": {"why": "done"}})
+            )
+
     def test_a_refused_launch_row_carries_the_words_and_next(self) -> None:
         answer = {
             "ok": False,
