@@ -2,7 +2,7 @@
 """pin_release.py X.Y.Z ... | --since X.Y: adds stable Flutter releases to releases.json, beside this file.
 
 Of each release: the commit of its tag, the engine that it names, its Dart, its day and the versions of packages that it fixes exactly, by which releases.py knows
-the release that wrote a pubspec.lock; of its engine, the sha256 of the archives that flb lets Flutter's tool fetch. They are about 600 MB, read once and not
+the release that wrote a pubspec.lock, and the version of intl that its flutter_localizations takes; of its engine, the sha256 of the archives that flb lets Flutter's tool fetch. They are about 600 MB, read once and not
 kept. All of it comes from github.com/flutter/flutter and storage.googleapis.com. A release that is there is read again and compared, never changed."""
 import argparse
 import concurrent.futures
@@ -25,6 +25,8 @@ ARM, X64 = 'linux-arm64/artifacts.zip', 'linux-x64/artifacts.zip'
 SHARED = ('material_fonts', 'gradle_wrapper')
 FIXED = re.compile(r'^  ([a-z0-9_]+):\s*"?(\d+\.\d+\.\d+(?:[-+][\w.]+)?)"?\s*(?:#.*)?$', re.M)
 KEPT = ('characters', 'collection', 'matcher', 'material_color_utilities', 'meta', 'test_api', 'vector_math')       # those that lock files hold most often
+
+INTL = re.compile(r'^  intl:\s*"?(\^?\d+\.\d+\.\d+)"?\s*(?:#.*)?$', re.M)
 
 
 def numbers(version):
@@ -84,12 +86,15 @@ def facts(version, commit, dart, date, archives):
     fixes = {}
     for package in ('flutter', 'flutter_test'):
         fixes.update(FIXED.findall(read(RAW % (commit, 'packages/%s/pubspec.yaml' % package))))
+    intl = INTL.search(read(RAW % (commit, 'packages/flutter_localizations/pubspec.yaml')))
+    if not intl:
+        raise SystemExit('%s: flutter_localizations names no version of intl' % version)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         sums = list(pool.map(lambda name: None if name == X64 else digest(ENGINE % (engine, name), name in NEWER), archives))
     if numbers(version) < (3, 10):
         sums[archives.index(X64)] = shaders(engine)
     shared = [read(RAW % (commit, 'bin/internal/%s.version' % name)).strip() for name in SHARED]
-    return ({'commit': commit, 'engine': engine, 'dart': dart, 'date': date, 'fixes': {name: fixes[name] for name in KEPT if name in fixes}}, sums, shared)
+    return ({'commit': commit, 'engine': engine, 'dart': dart, 'date': date, 'intl': intl[1], 'fixes': {name: fixes[name] for name in KEPT if name in fixes}}, sums, shared)
 
 
 def text(known):
