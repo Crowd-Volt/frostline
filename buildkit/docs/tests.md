@@ -24,6 +24,13 @@ failed   MyAppUITests/BuyTests/testBuys (8.050 s)
 3 tests: 1 passed, 2 failed, in 52.3 s
 ```
 
+`--device-type` and `--runtime` say on which iPhone and which iOS the tests run, as `frostline up` takes them. A UI test that folds the
+[iPhone Duo](../../docs/compatibility.md#iphone-duo) with Xcode's own words needs that phone:
+
+```bash
+flb test MyApp --only MyAppUITests --device-type iphone-duo-closed --runtime 27.2-duo
+```
+
 Beside each picture lies a text file with every element that the screen had, by name and place. A test that ends the app or hangs is named too, and
 those after it run all the same.
 

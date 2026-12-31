@@ -480,6 +480,9 @@ def versions(info, option='-Xlinker'):
 
 
 # ---------------------------------------------------------------- the phone
+KIND = []                                       # the words for `frostline up` that say which iPhone and which iOS it is; without them it is Frostline's own choice
+
+
 def frostline(device, *words, minutes=10, given=None):
     """The answer of `frostline --device DEVICE WORDS --json`. GIVEN: what it reads from its input"""
     command = [os.environ.get('FROSTLINE') or 'frostline', '--device', device, *map(str, words), '--json']
@@ -498,6 +501,12 @@ def frostline(device, *words, minutes=10, given=None):
     return {'ok': False, 'message': 'exit status %d' % done.returncode}
 
 
+def phone_kind(before):
+    """The words that say which phone to start: those of the phone that flb started BEFORE and that is still there, unless this call says anything else than they do"""
+    had = before.get('kind') or []
+    return had if set(KIND) <= set(had) else KIND
+
+
 def add(app, name, device):
     """Give Frostline a copy of APP under NAME, which stands for the project. Without one it would take the name of the file, and every Flutter app is a Runner.app."""
     answer = frostline(device, 'app', 'add', app, '--name', name, '--no-warm')
@@ -514,8 +523,9 @@ def show(app, name, device, arguments=(), variables=None):
     if up and now['session'] != before.get('session'):
         raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
     add(app, name, device)
+    kind = phone_kind(before if up else {})
     if up:
-        if not arguments and not before.get('arguments'):
+        if not arguments and not before.get('arguments') and kind == before.get('kind', []):
             answer = frostline(device, 'relaunch', '--app', name, '--until', 'ready')      # by its name: a path would make an entry of the file's name
             if answer.get('ok'):
                 return 'updated'
@@ -524,10 +534,10 @@ def show(app, name, device, arguments=(), variables=None):
     words, given = ['--app-arg=' + one for one in arguments], None
     if variables:                               # `up` takes them as it takes a key: the values from its input
         words, given = [*words, '--secrets', '-', *('--secret-env=%s=%s' % (name, name) for name in variables)], json.dumps(variables)
-    answer = frostline(device, 'up', name, '--dev', '--minutes', MINUTES, *words, given=given)
+    answer = frostline(device, 'up', name, '--dev', '--minutes', MINUTES, *kind, *words, given=given)
     if answer.get('ok') or answer.get('error') == 'launch-failed':                  # an app that ended at its start leaves its phone on
         record.parent.mkdir(exist_ok=True)
-        record.write_text(json.dumps({'session': answer.get('session'), 'arguments': list(arguments)}))
+        record.write_text(json.dumps({'session': answer.get('session'), 'arguments': list(arguments), 'kind': kind}))
     if not answer.get('ok'):
         raise Fail('the phone did not start: %s%s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else '', ours('advice').last_words(frostline, device)))
     return 'started'
@@ -577,37 +587,17 @@ def metro(port):
                    '  React Native:  npx react-native start --host 127.0.0.1 --port %d' % (port, port, port))
 
 
-def show_with_metro(app, name, device, port, root=Path(), anew=False):
-    """Start APP on DEVICE under NAME with the JavaScript from Metro. A native build that the phone has already is left as it runs, unless ANEW: Metro brings the changes of the JavaScript.
-    ROOT: the folder with its package.json."""
-    record = cache() / 'phones' / (re.sub(r'\W', '-', device) + '.json')
-    mine, now, build = read_json(record) or {}, frostline(device, 'status'), content(app)
-    up = now.get('state') in ('ready', 'relaunching') and now.get('session')
-    if up and now['session'] != mine.get('session'):
-        raise Fail('the phone %s is running and flb did not start it. Take another name with --device, or end it: frostline --device %s down' % (device, device))
-    if up and not anew and mine.get('build') == build and mine.get('port') == port:
-        return 'running already'
-    if up:
-        frostline(device, 'rn', 'down')
-    add(app, name, device)
-    answer = frostline(device, 'rn', 'up', name, '--port', port)
-    if 'already up' in str(answer.get('message')):
-        frostline(device, 'down')                               # some seconds after `rn down` Frostline makes a phone ready for the next app, and `rn up` refuses beside one
-        answer = frostline(device, 'rn', 'up', name, '--port', port)
-    if not answer.get('ok'):
-        raise Fail('`frostline rn up` failed: %s%s%s' % (answer.get('message') or answer.get('error'), '\n' + answer['next'] if isinstance(answer.get('next'), str) else '',
-                                                          ours('advice').for_metro(answer, 'expo' in native_packages(root))))
-    record.parent.mkdir(exist_ok=True)
-    record.write_text(json.dumps({'session': frostline(device, 'status').get('session'), 'build': build, 'port': port}))
-    return 'started'
-
-
 def content(app):
     """What names the build APP: all that is in its files. Their times say nothing, since a script of React Native writes one of them in every build."""
     whole = hashlib.sha256()
     for one in sorted(one for one in Path(app).rglob('*') if one.is_file()):
         whole.update(('%s %d\n' % (one.relative_to(app), one.stat().st_size)).encode() + one.read_bytes())
     return whole.hexdigest()
+
+
+def show_with_metro(*what, **how):
+    """metro_phone.show"""
+    return ours('metro_phone').show(*what, **how)
 
 
 # ---------------------------------------------------------------- the commands
@@ -673,8 +663,16 @@ def project_words(one, phone=False):
     one.add_argument('--entry', metavar='FILE', help='the Dart file that a Flutter app begins with (lib/main.dart)')
     one.add_argument('--jobs', type=int, default=int(os.environ.get('FLB_JOBS') or 0), help='compile jobs at once')
     if phone:
-        one.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE') or DEVICE, help='the phone\'s name (%s)' % DEVICE)
+        phone_words(one, DEVICE)
     return one
+
+
+def phone_words(one, name):
+    """Give the command ONE the words that say which phone it takes. NAME: what the phone is called when nobody says it"""
+    one.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE') or name, help='the phone\'s name (%s)' % name)
+    one.add_argument('--d', '--de', '--dev', '--devi', '--devic', dest='device', default=argparse.SUPPRESS, help=argparse.SUPPRESS)       # --device, as before there was a --device-type
+    one.add_argument('--device-type', metavar='TYPE', help='which iPhone it is, as `frostline up` takes it: `frostline device types` lists them')
+    one.add_argument('--runtime', metavar='X.Y', help='which iOS it has, as `frostline up` takes it')
 
 
 def the_words():
@@ -705,6 +703,7 @@ def main():
     if not options.command:
         parser.print_help()
         return 2
+    KIND[:] = [word for name in ('device_type', 'runtime') if getattr(options, name, None) for word in ('--' + name.replace('_', '-'), getattr(options, name))]
     try:
         return options.call(options) or 0
     except Fail as error:

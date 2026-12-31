@@ -447,4 +447,4 @@ def add(commands):
     one.add_argument('--junit', metavar='FILE', help='write the results as JUnit\'s XML too')
     one.add_argument('--minutes', type=int, default=30, help='the most that one test bundle may take (30)')
     one.add_argument('--hang', type=int, metavar='SECONDS', help='stop a test that says nothing for so long (150, UI tests 600)')
-    one.add_argument('--device', default=os.environ.get('FROSTLINE_DEVICE') or 'flb-test', help='the phone\'s name (flb-test)')
+    flb.phone_words(one, 'flb-test')
