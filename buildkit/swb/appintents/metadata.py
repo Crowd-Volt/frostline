@@ -427,8 +427,21 @@ class Translator:
         self.entities[t['typeName']] = entity
         self.queries[qt['typeName']] = query
 
+    def value_query(self, t):
+        """An IntentValueQuery: it finds things by a value and not by their names"""
+        require('<' not in t['typeName'], 'a generic type')
+        require(not props(t), 'the properties of a query by value')
+        taken = {x['typeAliasName']: x['substitutedTypeName'] for x in t['associatedTypeAliases']}
+        require({'Input', 'ResultValue'} <= set(taken), 'a query by value without its types')
+        found, name = self.value_type(taken['ResultValue']), short(t['typeName'])
+        return dict(availabilityAnnotations=action_availability(t, self.deployment_target, self.deployment_aware)[0], capabilities=32, defaultQueryForEntity=False, effectiveBundleIdentifiers=[],
+            entityType=short(taken['ResultValue']) if taken['ResultValue'] in self.entities else '', fullyQualifiedIdentifier=t['typeName'], identifier=name,
+            inputValueType=self.value_type(taken['Input']), mangledTypeName=t['mangledTypeName'], mangledTypeNameByBundleIdentifier={}, parameters=[], queryType=name,
+            resultValueType=found, sortingOptions=[], visibilityMetadata=visibility(True))
+
     def action(self, t):
         p = props(t)
+        require('<' not in t['typeName'], 'a generic type')
         widget = conforms(t, 'WidgetConfigurationIntent')
         require(not any(c.startswith('AppIntents.') and c not in ('AppIntents.AppIntent', 'AppIntents.PersistentlyIdentifiable',
                     'AppIntents._SupportsAppDependencies', 'AppIntents.WidgetConfigurationIntent',
@@ -467,11 +480,12 @@ class Translator:
             flags |= 2
         if 'AppIntents.OpensIntent' in requirements:
             flags |= 1
-        if widget:
+        settings_only = widget and perform['substitutedTypeName'] == 'Swift.Never'      # one with a perform() of its own runs as any other
+        if settings_only:
             flags = 8
         result = dict(assistantDefinedSchemaTraits=[], assistantDefinedSchemas=[], authenticationPolicy=auth,
             availabilityAnnotations=annotations, effectiveBundleIdentifiers=[], fullyQualifiedTypeName=t['typeName'],
-            identifier=short(t['typeName']), isAuthPolExplicit='authenticationPolicy' in p, isDiscoverable=discoverable and not widget,
+            identifier=short(t['typeName']), isAuthPolExplicit='authenticationPolicy' in p, isDiscoverable=discoverable and not settings_only,
             mangledTypeName=legacy_name, mangledTypeNameByBundleIdentifier={}, mangledTypeNameByBundleIdentifierV2={},
             mangledTypeNameV2=t['mangledTypeName'], openAppWhenRun=opened, outputFlags=flags,
             parameters=[self.parameter(v) for v in parameter_props], presentationStyle=0, requiredCapabilities=[],
@@ -480,7 +494,7 @@ class Translator:
         if output_type is not None:
             result['outputType'] = output_type
         opens = conforms(t, 'OpenIntent')
-        if opens:
+        if opens and 'openAppWhenRun' not in p:
             result['supportedModes'] = 2                        # to open is what it is for
             result['openAppWhenRun'] = True
         protocols = {'WidgetConfigurationIntent': 'WidgetConfiguration', 'SetValueIntent': 'SetValue',
@@ -577,6 +591,11 @@ class Translator:
             if conforms(t, 'AppIntent'):
                 try:
                     result['actions'][short(t['typeName'])] = self.action(t)
+                except UNKNOWN as e:
+                    self.warn(t['typeName'], str(e))
+            elif conforms(t, 'IntentValueQuery'):
+                try:
+                    result['queries'][short(t['typeName'])] = self.value_query(t)
                 except UNKNOWN as e:
                     self.warn(t['typeName'], str(e))
             elif conforms(t, 'EntityQuery') and t['typeName'] not in self.queries:

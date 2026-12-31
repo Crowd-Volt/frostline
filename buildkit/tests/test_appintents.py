@@ -72,6 +72,28 @@ class Records(Case):
         path = app / 'Metadata.appintents/extract.actionsdata'
         return json.loads(path.read_text()) if path.is_file() else None, said
 
+    def test_the_settings_of_a_widget_and_an_intent_that_runs_too(self):
+        never = {'typeAliasName': 'PerformResult', 'substitutedTypeName': 'Swift.Never'}
+        settings, runs = (intent(name, protocols=('AppIntent', 'WidgetConfigurationIntent', 'SystemIntent')) for name in ('Settings', 'Runs'))
+        settings['associatedTypeAliases'] = [never]
+        made, said = self.made(settings, runs)
+        self.assertEqual({name: (one['isDiscoverable'], one['outputFlags']) for name, one in made['actions'].items()}, {'Settings': (False, 8), 'Runs': (True, 0)})
+        self.assertEqual(said, '')
+
+    def test_a_query_by_value(self):
+        """It was left out without a word"""
+        def by_value(name, takes): return record(name, 'IntentValueQuery', aliases=[{'typeAliasName': one, 'substitutedTypeName': kind} for one, kind in (('Input', takes), ('ResultValue', 'Swift.String'))])
+        made, said = self.made(by_value('FromText', 'Swift.String'), by_value('FromPicture', 'AppIntents.SemanticContentDescriptor'))
+        self.assertEqual(list(made['queries']), ['FromText'])
+        one = made['queries']['FromText']
+        self.assertEqual((one['capabilities'], one['inputValueType'], one['resultValueType'], one['entityType']), (32, METADATA.primitive(0), METADATA.primitive(0), ''))
+        self.assertIn('do not offer FromPicture: ', said)
+
+    def test_a_generic_type_is_left_out_by_name(self):
+        made, said = self.made(BREW, STRENGTH, intent('Any<T>'))
+        self.assertEqual(list(made['actions']), ['Brew'])
+        self.assertIn('do not offer Any<T>: this form is not translated on Linux yet: a generic type', said)
+
     def test_an_intent_its_enum_and_its_shortcut(self):
         made, said = self.made(STRENGTH, BREW, SHORTCUTS)
         self.assertEqual(said, '')
@@ -149,6 +171,9 @@ class Records(Case):
                 look = made['actions']['Look']
                 self.assertEqual((look['systemProtocols'], look['openAppWhenRun'], look['supportedModes'], look['typeSpecificMetadata'][3]), (['com.apple.link.systemProtocol.OpenEntity'], True, 2, {'string': {'wrapper': 'Leaf'}}))
         self.assertIn('Look: this form is not translated on Linux yet: parameter value type App.Leaf', self.made(opens)[1])
+        # One that says it does not open the app was written as one that does.
+        quiet = self.made(*leaf('EntityQuery'), intent('Look', parameter('target', 'App.Leaf'), protocols=('AppIntent', 'OpenIntent', 'SystemIntent'), more=[fixed('openAppWhenRun', raw('false'))]))[0]
+        self.assertEqual((quiet['actions']['Look']['openAppWhenRun'], quiet['actions']['Look']['supportedModes']), (False, 1))
 
     def test_a_sentence_that_depends_on_a_parameter(self):
         def says(*words):
