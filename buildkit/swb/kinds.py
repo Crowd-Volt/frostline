@@ -1,10 +1,14 @@
 """What a path is that somebody gives to flb: an Xcode project, a workspace, a Flutter app, a package or a folder of files. What it is not, it says with what to give instead."""
+import re
+
 import advice
+import xcproj
 from flutter import releases
 from listen import Fail, read_json
 
 SKIP = {'.build', 'build', 'DerivedData', 'Pods', 'node_modules', 'Tests', '.git'}
 XCODEGEN = '. XcodeGen runs on Linux too: buildkit/README.md has the lines that build it'
+PLATFORM = re.compile(r'^[ \t]+(?:platform|supportedDestinations):[ \t]*(.*(?:\n[ \t]+-.*)*)', re.M)
 
 
 def kind_of(path):
@@ -13,6 +17,8 @@ def kind_of(path):
     if releases.detect(above):
         return 'flutter', above
     if path.suffix in ('.xcodeproj', '.xcworkspace'):
+        if path.suffix == '.xcodeproj' and path.is_dir() and not holds_project(path):
+            refuse_unmade(path.parent, path)
         with_pods = (path.parent / 'Podfile').is_file()
         return kind_of(path.parent) if with_pods else ('workspace' if path.suffix == '.xcworkspace' else 'xcodeproj', path)
     if path.name == 'Package.swift':
@@ -29,16 +35,16 @@ def kind_of(path):
         return 'javascript', path
     if (path / 'Podfile').is_file():
         return ('javascript', path.parent) if path.name == 'ios' and native_packages(path.parent) else ('pods', path)
-    workspaces, projects = sorted(path.glob('*.xcworkspace')), sorted(path.glob('*.xcodeproj'))
+    workspaces, all_projects = sorted(path.glob('*.xcworkspace')), sorted(path.glob('*.xcodeproj'))
+    projects = [one for one in all_projects if holds_project(one)] or all_projects
     if len(workspaces) == 1:
         return 'workspace', workspaces[0]
+    if not any(map(holds_project, projects)):
+        refuse_unmade(path, *projects[:1])
     if len(projects) > 1:
         raise Fail('%s holds several projects, give one of them: %s' % (path, ', '.join(one.name for one in projects)))
     if projects:
         return 'xcodeproj', projects[0]
-    for name, maker in (('project.yml', 'xcodegen generate'), ('Project.swift', 'tuist generate')):
-        if (path / name).is_file():
-            raise Fail('%s has a %s and no Xcode project yet; make it with `%s` first%s%s' % (path, name, maker, *((XCODEGEN, advice.included(path)) if name == 'project.yml' else ('', ''))))
     below, package = projects_below(path), (path / 'Package.swift').is_file()
     if below:
         raise Fail('%s%s; these projects lie below it, give one of them: %s' % (path, ' is a Swift package (give its Package.swift to build that)' if package else ' holds no Xcode project itself',
@@ -48,6 +54,31 @@ def kind_of(path):
     if any(path.rglob('*.swift')):
         return 'swift', path
     raise Fail('%s holds no Xcode project, no Swift package and no .swift files' % path)
+
+
+def holds_project(path):
+    """Whether the folder PATH, NAME.xcodeproj, has the project itself in it. Some repositories keep only the versions of the packages there, and make the rest."""
+    return any((path / name).is_file() for name in ('project.pbxproj', xcproj.FILE))
+
+
+def refuse_unmade(folder, empty=None):
+    """Say how the Xcode project of FOLDER is made, when a file there says it. EMPTY: a NAME.xcodeproj without a project in it"""
+    for name, maker in (('project.yml', 'xcodegen generate'), ('Project.swift', 'tuist generate')):
+        if (folder / name).is_file():
+            lacks = '%s holds no project, and %s beside it says how it is made' % (empty, name) if empty else '%s has a %s and no Xcode project yet' % (folder, name)
+            spec = spec_for_ios(folder) if name == 'project.yml' else None
+            maker += ' --spec ' + spec if spec else ''
+            raise Fail('%s; make it with `%s` first%s%s%s' % (lacks, maker, ' (project.yml itself names no target for iOS)' if spec else '',
+                                                              *((XCODEGEN, '' if spec else advice.included(folder)) if name == 'project.yml' else ('', ''))))
+
+
+def spec_for_ios(folder):
+    """The one file beside project.yml that XcodeGen makes a project for iOS of, when project.yml and what it includes are for other systems alone, else None"""
+    texts = {one.name: one.read_text(errors='replace') for one in sorted(folder.glob('*.y*ml')) if one.is_file()}
+    platforms = {name: ' '.join(PLATFORM.findall(text)) for name, text in texts.items()}
+    own = ' '.join(said for name, said in platforms.items() if name == 'project.yml' or re.search(r'(?<![\w-])' + re.escape(name), texts['project.yml'])).strip()
+    others = [name for name, said in platforms.items() if name != 'project.yml' and re.search(r'^targets:', texts[name], re.M) and re.search(r'\biOS\b', said)]
+    return others[0] if len(others) == 1 and own and not re.search(r'\b(?:iOS|auto)\b|\$', own) else None
 
 
 def projects_below(folder):
