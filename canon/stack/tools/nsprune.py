@@ -28,6 +28,7 @@ import json, os, re, stat, sys, time
 R = os.environ.get('FROSTLINE_STATE', '/run/ios-linux-lab-1000').rstrip('/')   # canon4.12 r18: installed boxes (lab 4 hard-coded the main lab)
 NS = re.compile(r'dn-[0-9a-f]{8}')
 TASK7 = re.compile(r'task7-(dn-[0-9a-f]{8})')
+STALE_S = 1800.0   # a folder younger than this may be one that a start has just made
 SPARE = re.compile(r'\.ns-[0-9a-f]{8}')   # protected/views/.ns-<hex>: the view build folder of R/dn-<hex>
 
 
@@ -120,6 +121,20 @@ def age(path):
     return min(ages) if ages else 0
 
 
+def anything_stale(root: str, keep: list[str]) -> bool:
+    """Whether `stale` would have a folder under ROOT to look at more closely: the names and dates alone, no process and no mount table. Nearly every
+    start finds none, and then needs no program for it. An answer of yes says only that `stale` is to decide."""
+    def names(folder: str, pattern: re.Pattern[str]) -> list[str]:
+        try:
+            return [os.path.join(folder, n) for n in os.listdir(folder) if pattern.fullmatch(n)]
+        except OSError:
+            return []
+    def gone(name: str) -> bool:
+        return not os.path.lexists(os.path.join(root, 'dn-' + name[-8:]))
+    left = [p for folder, pattern in (('protected/views', SPARE), ('arm-dnssd', TASK7)) for p in names(os.path.join(root, folder), pattern) if gone(p)]
+    return any(p not in keep and age(p) >= STALE_S for p in (*names(root, NS), *left))
+
+
 def main(argv):
     out = {'mode': argv[0] if argv else None, 'removed': 0, 'kept': {}, 'failed_entries': 0}
     if os.environ.get('FROSTLINE_NS_PRUNE') == 'off':
@@ -157,7 +172,7 @@ def main(argv):
             take(b)
     elif argv[:1] == ['stale']:
         keep = set(a.rstrip('/') for a in argv[1:] if a.startswith(R + '/'))
-        min_age = 1800.0
+        min_age = STALE_S
         names = sorted(n for n in os.listdir(R) if NS.fullmatch(n))
         out['before'] = len(names)
         budget = time.monotonic() + 20.0

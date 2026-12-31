@@ -605,6 +605,28 @@ def _asks_for_a_place(a: argparse.Namespace) -> bool:
     return any(w.split("=", 1)[0] == "--queue" for w in ours)
 
 
+def prune_stale(host: Host, keep: list[str], up_deadline: float) -> dict[str, Any]:
+    """Remove what starts that died left behind, by nsprune.py, when there is anything old enough to look at."""
+    import nsprune
+
+    if not nsprune.anything_stale(str(host.R), keep):
+        return {"mode": "stale", "removed": 0, "looked": "names"}
+    try:
+        pr = host._run_up_preparation(
+            ["python3", "-B", str(host.CANON / "tools/nsprune.py"), "stale", *keep],
+            up_deadline,
+            limit=900,
+            capture_output=True,
+            text=True,
+            env=dict(os.environ, FROSTLINE_STATE=str(host.R)),
+        )
+        if pr.returncode == 0 and pr.stdout.strip():
+            return json.loads(pr.stdout.strip().splitlines()[-1])
+        return {"rc": pr.returncode, "stderr": pr.stderr[-300:]}
+    except (subprocess.TimeoutExpired, ValueError) as e:
+        return {"error": repr(e)}
+
+
 def reserve_launch(
     a: argparse.Namespace, host: Host, intent: LaunchIntent
 ) -> Reservation:
@@ -773,22 +795,7 @@ def reserve_launch(
             if x.get("prefix")
         }
     )
-    try:
-        pr = host._run_up_preparation(
-            ["python3", "-B", str(host.CANON / "tools/nsprune.py"), "stale", *keep],
-            up_deadline,
-            limit=900,
-            capture_output=True,
-            text=True,
-            env=dict(os.environ, FROSTLINE_STATE=str(host.R)),
-        )
-        ns_prune = (
-            json.loads(pr.stdout.strip().splitlines()[-1])
-            if pr.returncode == 0 and pr.stdout.strip()
-            else {"rc": pr.returncode, "stderr": pr.stderr[-300:]}
-        )
-    except (subprocess.TimeoutExpired, ValueError) as e:
-        ns_prune = {"error": repr(e)}
+    ns_prune = prune_stale(host, keep, up_deadline)
     verifier = (
         host.CANON / "tools/kit_verify.py" if host.INSTALLED else host.CANON / "seal.py"
     )  # canon4.10 H13: the kit + setup outputs
