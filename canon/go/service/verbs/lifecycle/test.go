@@ -664,6 +664,8 @@ type testSummary struct {
 		Result     string   `json:"result"`
 		Stop       string   `json:"stop"`
 		FailedStep string   `json:"failed_step"`
+		Picture    string   `json:"picture"`
+		Elements   string   `json:"elements"`
 		Failures   []string `json:"failures"`
 	} `json:"tests"`
 	Seconds float64 `json:"seconds"`
@@ -701,8 +703,15 @@ func failureResult(s *testSummary, summaryPath, logPath string) map[string]any {
 				reason = "the framework reported a failure without an assertion message"
 			}
 		}
-		return map[string]any{"error": "test-failed", "message": step + ": " + reason, "failed_test": cases, "failed_step": step,
+		out := map[string]any{"error": "test-failed", "message": step + ": " + reason, "failed_test": cases, "failed_step": step,
 			"failure_text": reason, "evidence": summaryPath}
+		// what was on the screen of a UI test at that moment: files beside the summary, by their names alone
+		for key, file := range map[string]string{"picture": t.Picture, "elements": t.Elements} {
+			if file != "" && file == filepath.Base(file) {
+				out[key] = filepath.Join(filepath.Dir(summaryPath), file)
+			}
+		}
+		return out
 	}
 	stop := "no iteration"
 	if len(s.Stops) > 0 {
@@ -774,6 +783,8 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 		}
 	} else {
 		delete(out, "evidence")
+		delete(out, "picture")
+		delete(out, "elements")
 		out["evidence_error"] = "No test evidence was published to your account."
 	}
 	if ok {
@@ -834,6 +845,12 @@ func (h *Test) failed(c *service.Request, started time.Time, out map[string]any)
 		lines := service.FailureLines(m, message, why, nextstep.Frostline("doctor").Said(string(c.Device)))
 		if ev, _ := out["evidence"].(string); ev != "" {
 			lines = append(lines, "  Evidence:  "+ev)
+		}
+		if picture, _ := out["picture"].(string); picture != "" {
+			lines = append(lines, "  Screen:    "+picture)
+		}
+		if elements, _ := out["elements"].(string); elements != "" {
+			lines = append(lines, "  Elements:  "+elements)
 		}
 		return lines
 	}

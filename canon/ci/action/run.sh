@@ -90,6 +90,7 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
   mapfile -t targets < <(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^$/d' <<< "$FL_XCT_TARGETS")
   ((${#targets[@]})) || mapfile -t targets < <(xct_targets "$FL_XCT_PRODUCTS")
   ((${#targets[@]})) || targets=('')
+  # one device: what the run leaves (its summary, its log, the pictures of failed UI tests) goes to the results as well
   split=()   # several devices, or one shard of a matrix: the call then has a results folder of its own
   if (( ${FL_XCT_DEVICES:-1} > 1 )) || [[ -n $FL_XCT_SHARD ]]; then
     split=(--devices "${FL_XCT_DEVICES:-1}" ${FL_XCT_SHARD:+--shard "$FL_XCT_SHARD"})
@@ -103,8 +104,15 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
     dir=$FL_OUT/xctest${target:+/$target}
     mkdir -p -- "$dir"
     [[ ${#split[@]} == 0 ]] || rm -rf -- "$dir/parts"   # of an earlier use of the action in this job
+    if [[ ${#split[@]} == 0 ]]; then
+      rm -rf -- "$dir/run"
+      mkdir -p -- "$dir/run"
+      left=(--evidence-dir "$dir/run")
+    else
+      left=("${split[@]}" --output "$dir")
+    fi
     t=$SECONDS
-    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" ${split[@]+"${split[@]}" --output "$dir"} --junit "$dir/junit.xml"
+    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" "${left[@]}" --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
   done

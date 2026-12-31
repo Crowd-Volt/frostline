@@ -37,6 +37,8 @@ type TestRow struct {
 	Framework  string   `json:"framework,omitempty"`
 	Iteration  string   `json:"iteration,omitempty"`
 	Device     string   `json:"device,omitempty"`
+	Picture    string   `json:"picture,omitempty"`  // of the screen when a UI test failed: a file, from the results folder on
+	Elements   string   `json:"elements,omitempty"` // and the list of what was on it
 	Failures   []string `json:"failures,omitempty"`
 	Part       int      `json:"part,omitempty"`
 	KnownIssue int      `json:"known_issues,omitempty"`

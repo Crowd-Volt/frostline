@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -1209,6 +1210,33 @@ def _relaunch(
     )
 
 
+def _last_look(host: Host, ft: ModuleType, app_run: Path, looks: list) -> None:
+    """The screen of a UI test that hangs, or whose process is gone, before its phone is stopped: the test itself can no longer take it.
+    By `frostline look`, as whoever wants to know why would do. A look that does not come is no reason to fail the run otherwise."""
+    case = ft.open_case(ft.logs(app_run))
+    if not case:
+        return
+    with tempfile.TemporaryDirectory() as folder:
+        picture = Path(folder) / "look.png"
+        try:
+            said = host.subprocess.run(
+                host.via_front(
+                    [sys.executable, "-B", str(Path(host.entry_file).resolve())]
+                    + (["--device", host.DEVICE] if host.DEVICE else []),
+                    ["look", "--out", str(picture)],
+                ),
+                capture_output=True,
+                stdin=host.subprocess.DEVNULL,
+                timeout=40,
+            )
+            if said.returncode == 0:
+                looks.append((case, ".txt", said.stdout[: ft.SCREEN_MAX[".txt"]]))
+            if picture.is_file():
+                looks.append((case, ".png", picture.read_bytes()))
+        except (OSError, host.subprocess.TimeoutExpired):
+            pass
+
+
 class TestPixels:
     """active-density r7: XCTest UI tests take screenshots and compare pixels inside the device (testmanagerd reads
     /frames/display.rgba), so DisplayHost must draw every frame while this iteration's own device runs. The lease is taken by
@@ -1566,6 +1594,7 @@ def _cmd_test(
             plan.update(tests=part_tests, limit=len(part_tests))
     chunk = None
     run_dirs = []
+    looks = []  # what was on the screen of a UI test that never ended
     for i in range(a.max_iterations + (plan["limit"] if plan else 0)):
         iname = name if i == 0 else f"{name!s}-r{int(i):d}"
         if plan:
@@ -1698,6 +1727,9 @@ def _cmd_test(
                     launch_failed=functools.partial(launch_failed, iname, app_run),
                     expect=chunk or expected,
                     session=host.read_session(),
+                    last_look=functools.partial(_last_look, host, ft, app_run, looks)
+                    if cfg.get("ui_target")
+                    else None,
                 )
         finally:
             pixels.close()
@@ -1886,6 +1918,7 @@ def _cmd_test(
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
+    ft.keep_screens(summary, iterations, out, looks)
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
     ft.publish_test_evidence(host.CFG, out, evidence_out)

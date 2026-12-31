@@ -11,6 +11,8 @@
 //     FROSTLINE_XCT_TIMEOUT (seconds) turns on test timeouts with that default/maximum allowance
 //     (xcodebuild -test-timeouts-enabled YES -default-test-execution-time-allowance N). The getters are overridden when
 //     XCTestCore's class first appears, so the xctest agent's own configuration is covered too.
+//  3. A failed UI test's screen (FROSTLINE_XCT_SCREENS, a folder of the run): at the first failure of each test, before its tearDown,
+//     N.png is the picture and N.txt the list of the elements, and "frostline-xctconfig screen N of -[Class test]" says whose they are.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -26,6 +28,16 @@
 - (instancetype)initWithClassName:(NSString *)className;
 - (instancetype)initWithArray:(NSArray *)array;
 - (instancetype)initWithSwiftTestingStringRepresentation:(NSString *)representation;
+@end
+
+@interface NSObject (FrostlineXCTScreen)
++ (id)sharedTestObservationCenter;
+- (void)addTestObserver:(id)observer;
+- (NSString *)name;
++ (id)mainScreen;
+- (id)screenshot;
+- (NSData *)PNGRepresentation;
+- (NSUInteger)state;
 @end
 
 /* lab 3 v69 (L3-0370): a Swift Testing id ("Module.Suite/function(label:)", or a whole "Module.Suite") also becomes an
@@ -140,6 +152,66 @@ static void frostline_apply_only(id cfg) {
     fprintf(stderr, "frostline-xctconfig only identifiers=%lu swift-testing=%d\n", (unsigned long)ids.count, frostline_swift_ids_count);
 }
 
+/* XCTest and XCUIAutomation are asked by the names of their classes: the helper links neither. */
+@interface FrostlineScreens : NSObject
+@end
+@implementation FrostlineScreens {
+    NSMutableSet<NSString *> *_seen;
+    BOOL _busy;
+}
+- (void)testCase:(id)test didRecordIssue:(id)issue {
+    (void)issue;
+    NSString *name = [test name];
+    @synchronized(self) {
+        if (!_seen) _seen = [NSMutableSet set];
+        if (_busy || !name || [_seen containsObject:name] || _seen.count >= 50) return;   /* _busy: what the look itself fails at is no failure of the test */
+        [_seen addObject:name];
+        _busy = YES;
+    }
+    NSUInteger number = _seen.count;
+    /* XCUITest answers on the main thread alone. An async test fails on another one while the main thread runs its loop. */
+    if (NSThread.isMainThread) [self keep:number of:name];
+    else {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(), ^{ [self keep:number of:name]; dispatch_semaphore_signal(done); });
+        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
+    }
+}
+- (void)keep:(NSUInteger)number of:(NSString *)name {
+    @autoreleasepool {
+        @try {
+            NSString *folder = @(getenv("FROSTLINE_XCT_SCREENS")), *file = [folder stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu", (unsigned long)number]];
+            [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:NO attributes:nil error:nil];
+            fprintf(stderr, "\nfrostline-xctconfig screen %lu of %s\n", (unsigned long)number, name.UTF8String);
+            [[[[objc_getClass("XCUIScreen") mainScreen] screenshot] PNGRepresentation] writeToFile:[file stringByAppendingPathExtension:@"png"] atomically:NO];
+            id app = [objc_getClass("XCUIApplication") new];
+            NSString *elements = [app state] == 1 /* XCUIApplicationStateNotRunning */ ? @"The app under test is not running.\n" : [app debugDescription];
+            [elements writeToFile:[file stringByAppendingPathExtension:@"txt"] atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        } @catch (NSException *e) {
+            fprintf(stderr, "frostline-xctconfig screen %lu failed: %s\n", (unsigned long)number, e.reason.UTF8String);
+        }
+    }
+    @synchronized(self) { _busy = NO; }
+}
+@end
+
+static void frostline_watch_failures(void) {
+    static FrostlineScreens *screens;
+    const char *folder = getenv("FROSTLINE_XCT_SCREENS");
+    if (screens || !folder || !*folder || getenv("FLB_PICTURES")) return;   /* FLB_PICTURES: the build tools' own library does it */
+    if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ frostline_watch_failures(); }); return; }   /* XCTest takes an observer on the main thread alone */
+    Class center = objc_getClass("XCTestObservationCenter");
+    Protocol *observation = objc_getProtocol("XCTestObservation");
+    if (!center || !observation || !objc_getClass("XCUIScreen") || !objc_getClass("XCUIApplication")) {
+        fprintf(stderr, "frostline-xctconfig screens: no XCUITest here\n");
+        return;
+    }
+    class_addProtocol(FrostlineScreens.class, observation);   /* XCTest takes no other observer */
+    screens = [FrostlineScreens new];
+    [[center sharedTestObservationCenter] addTestObserver:screens];
+    fprintf(stderr, "frostline-xctconfig screens on\n");
+}
+
 static IMP orig_set_active;
 static void frostline_set_active(id self, SEL _cmd, id cfg) {
     /* l3-283: XCTest does not read testsToSkip through its getter; the configuration being installed is changed with its
@@ -169,6 +241,7 @@ static void frostline_set_active(id self, SEL _cmd, id cfg) {
         fprintf(stderr, "frostline-xctconfig active-configuration skip=%d timeout=%.0f\n", frostline_skip_set != nil, frostline_timeout);
     }
     ((void (*)(id, SEL, id))orig_set_active)(self, _cmd, cfg);
+    if (cfg) frostline_watch_failures();
 }
 
 static void frostline_install(void) {

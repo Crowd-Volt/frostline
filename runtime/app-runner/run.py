@@ -666,13 +666,14 @@ def copy_hosted_test_bundle(app, prefix, xct, record):
     return test_copy
 
 
-def configure_xct_launch(xct, argv, env, app_copy, executable, software_display, test_copy, record):
+def configure_xct_launch(xct, argv, env, app_copy, executable, software_display, test_copy, record, run=None):
     # dyld_sim needs the host escape path to find images (lab 3 l3-194).
     darwin_app = '/Volumes/SystemRoot' + str(app_copy)
 
     def subst(value):
         return (value.replace('@APPDIR@', darwin_app.rsplit('/', 1)[0])
-                .replace('@APP@', darwin_app).replace('@SIMROOT@', env['SIMULATOR_ROOT']))
+                .replace('@APP@', darwin_app).replace('@SIMROOT@', env['SIMULATOR_ROOT'])
+                .replace('@RUN@', '/Volumes/SystemRoot' + str(run)))   # the launch's own folder, which the test may write
 
     def child_env(name, value):
         key = 'FROSTLINE_CHILD_ENV_' + name
@@ -13113,7 +13114,7 @@ def main(config=DEFAULT_CONFIG):
             argv = APP_LIMITS + [build['artifacts'][h.MLDR]['path'], str(app_copy / receipt['executable']), *app_arguments]
         if xct:
             argv = configure_xct_launch(xct, argv, env, app_copy, receipt['executable'],
-                                        args.software_display, test_copy, record)
+                                        args.software_display, test_copy, record, run)
         barrier()
         if bootstrap is not None:
             # The wrapper applies the same source guard, then hands the verified DisplayHost bootstrap the nested
