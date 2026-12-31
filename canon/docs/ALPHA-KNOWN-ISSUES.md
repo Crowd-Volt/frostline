@@ -1,6 +1,6 @@
-# Frostline 0.5.1: known issues and limits
+# Frostline 0.6.0: known issues and limits
 
-Release 0.5.1 is build 4.40.1: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.6.0 is build 4.41.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -141,7 +141,7 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 30 days.
-- **The install line is new in this release:** `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`.
+- **An invite's install line** is `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`.
   A line from an older box (`printf ... | curl -K - | sh -s -- 'flinv3:...'`) does not work on an upgraded box; it would
   have expired within 24 hours anyway. Ask your admin for a new one. Do not remove the pin; without it anyone on the
   network path can run code on your laptop.
@@ -283,7 +283,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`
   works without them.
 - A `test xctest` session ends at its `--minutes` (default 10, up to 1440). Run a long suite in parts:
-  `--max-tests-per-session auto` sizes each part to end before that bound.
+  `--max-tests-per-session auto` sizes each part to end before that bound. `--devices N` runs it on several devices at once, and
+  `--shard K/N` on several machines (TESTING.md, "Several devices, several machines").
 
 ## Team boxes and isolation
 
