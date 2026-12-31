@@ -441,15 +441,50 @@ class WithoutAPython(StandIns):
             ["tree", "--env", "=b", "--", "/worker.py"],
             ["tree", "--env", "A", "--", "/worker.py"],
             ["tree", "--"],
-            ["enter", "--", "/bin/true"],
-            ["core", "--state", "/s", "--", "serve"],
-            [],
         ):
             with self.subTest(args=args):
                 self.python_ran(
                     self.run_it("launch", *args), "frostline_launch.py", *args
                 )
         self.nobody_asked()
+
+    def test_another_operation_starts_nothing(self) -> None:
+        """the supervisor of a device starts this for its tree: no argument makes it another program of the kit"""
+        for args in (
+            ["enter", "--", "/bin/true"],
+            ["core", "--state", "/s", "--", "serve"],
+            ["down"],
+            ["_refusal", "/c", "", ""],
+            ["--", "tree"],
+            ["../tree"],
+            [],
+        ):
+            with self.subTest(args=args):
+                p = self.run_it("launch", *args)
+                out, err = p.communicate(timeout=20)
+                self.assertEqual((p.returncode, out), (2, b""))
+                self.assertIn(b"usage: ", err)
+        self.nobody_asked()
+
+    def test_it_falls_back_to_the_launcher_beside_itself(self) -> None:
+        """under another name, from another folder and with another launcher where it is called: the kernel says which program this is"""
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "frostline-resident").symlink_to(self.tools / FR.NAME)
+        other = elsewhere / "frostline_launch.py"
+        other.write_text("#!/bin/sh\necho another\n")
+        other.chmod(0o755)
+        p = subprocess.Popen(
+            ["./frostline-resident", "launch", "tree", "--"],
+            cwd=elsewhere,
+            env={"PATH": str(elsewhere)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        self.python_ran(p, "frostline_launch.py", "tree", "--")
 
     def test_bytes_that_are_no_utf_8_go_through_python(self) -> None:
         env = {b"PATH": os.fsencode(os.environ["PATH"]), b"NAME": b"\xff"}

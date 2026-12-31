@@ -335,8 +335,8 @@ class ViewMounts:
 
 
 def only_the_tree_operation(argv: list[str]) -> None:
-    """The launcher's supervisor holds CAP_SYS_ADMIN (ambient) for its child alone, and the child is the launcher's `tree`: the kit's
-    Python or, for the same request, the kit's Go helper (resident-worker/serviceclient.go)."""
+    """The launcher's supervisor starts one child, and that is the launcher's `tree`: the kit's Python or, for the same request, the kit's Go
+    helper (resident-worker/serviceclient.go), which knows no other operation that starts something. Neither has a capability."""
     if (
         argv[1:3] == ["launch", "tree"]
         and Path(argv[0]).resolve() == TOOLS / "frostline-resident"

@@ -48,7 +48,12 @@ func inPython(argv ...string) int {
 	return 2
 }
 
+// launchMain is `supervise` or `tree` and nothing else: a device's supervisor starts this program for its tree, and what it falls back to
+// is the same operation of the launcher beside this very program, whatever the arguments say.
 func launchMain(args []string) int {
+	if len(args) == 0 || args[0] != "supervise" && args[0] != "tree" {
+		return usage()
+	}
 	tools, err := toolsDir()
 	if err != nil {
 		return treeFailed(err.Error())
