@@ -3,17 +3,21 @@ import os
 
 FILES = {
     '.swift': 'sourcecode.swift', '.m': 'sourcecode.c.objc', '.mm': 'sourcecode.cpp.objcpp', '.c': 'sourcecode.c.c', '.cpp': 'sourcecode.cpp.cpp',
-    '.cc': 'sourcecode.cpp.cpp', '.cxx': 'sourcecode.cpp.cpp', '.h': 'sourcecode.c.h', '.hpp': 'sourcecode.cpp.h', '.s': 'sourcecode.asm',
+    '.cc': 'sourcecode.cpp.cpp', '.cxx': 'sourcecode.cpp.cpp', '.cp': 'sourcecode.cpp.cpp', '.c++': 'sourcecode.cpp.cpp', '.tcc': 'sourcecode.cpp.cpp', '.C': 'sourcecode.cpp.cpp',
+    '.M': 'sourcecode.cpp.objcpp', '.i': 'sourcecode.c.c.preprocessed', '.mi': 'sourcecode.c.objc.preprocessed', '.ii': 'sourcecode.cpp.cpp.preprocessed',
+    '.mii': 'sourcecode.cpp.objcpp.preprocessed', '.s': 'sourcecode.asm', '.asm': 'sourcecode.asm.asm', '.d': 'sourcecode.dtrace', '.defs': 'sourcecode.mig', '.mig': 'sourcecode.mig',
+    **dict.fromkeys(('.l', '.lm', '.lmm', '.lpp', '.lp', '.lxx'), 'sourcecode.lex'), **dict.fromkeys(('.y', '.ym', '.ymm', '.ypp', '.yp', '.yxx', '.yy'), 'sourcecode.yacc'),
+    '.h': 'sourcecode.c.h', '.pch': 'sourcecode.c.h', **dict.fromkeys(('.hpp', '.hp', '.hxx', '.h++', '.H', '.pch++', '.hh', '.ipp'), 'sourcecode.cpp.h'),
     '.metal': 'sourcecode.metal', '.modulemap': 'sourcecode.module-map', '.storyboard': 'file.storyboard', '.xib': 'file.xib', '.xcassets': 'folder.assetcatalog',
     '.xcdatamodeld': 'wrapper.xcdatamodeld', '.xcmappingmodel': 'wrapper.xcmappingmodel', '.icon': 'folder.iconcomposer.icon',
     '.plist': 'text.plist.xml', '.strings': 'text.plist.strings', '.stringsdict': 'text.plist.stringsdict', '.xcstrings': 'text.json.xcstrings',
     '.entitlements': 'text.plist.entitlements', '.xcprivacy': 'text.xml', '.xcconfig': 'text.xcconfig', '.storekit': 'text.json', '.json': 'text.json',
-    '.yml': 'text.yaml', '.yaml': 'text.yaml', '.txt': 'text', '.md': 'net.daringfireball.markdown', '.html': 'text.html', '.htm': 'text.html', '.css': 'text.css',
+    '.xcappextensionpoints': 'text.plist.xcappextensionpoints', '.yml': 'text.yaml', '.yaml': 'text.yaml', '.txt': 'text', '.md': 'net.daringfireball.markdown', '.html': 'text.html', '.htm': 'text.html', '.css': 'text.css',
     '.js': 'sourcecode.javascript', '.svg': 'text.svg', '.sh': 'text.script.sh', '.py': 'text.script.python', '.rb': 'text.script.ruby',
     '.png': 'image.png', '.jpg': 'image.jpeg', '.jpeg': 'image.jpeg', '.gif': 'image.gif', '.heic': 'image.heic', '.webp': 'image.webp', '.pdf': 'image.pdf',
     '.wav': 'audio.wav', '.mp3': 'audio.mp3', '.m4a': 'audio.m4a', '.caf': 'audio.caf', '.aiff': 'audio.aiff', '.mp4': 'video.mp4', '.m4v': 'video.mp4', '.mov': 'video.quicktime',
     '.a': 'archive.ar', '.app': 'wrapper.application', '.framework': 'wrapper.framework', '.xcframework': 'wrapper.xcframework',
-    '.intentdefinition': 'file.intentdefinition', '.mlmodel': 'file.mlmodel', '.mlpackage': 'folder.mlpackage', '.sks': 'file.sks'}
+    '.intentdefinition': 'file.intentdefinition', '.mlmodel': 'file.mlmodel', '.mlkitmodel': 'file.mlmodel', '.dae': 'text.xml.dae', '.mlpackage': 'folder.mlpackage', '.sks': 'file.sks'}
 # folders that count as one file
 FOLDERS = {
     '.xcassets': 'folder.assetcatalog', '.xcdatamodeld': 'wrapper.xcdatamodeld', '.xcdatamodel': 'wrapper.xcdatamodel', '.xcmappingmodel': 'wrapper.xcmappingmodel',
@@ -23,6 +27,8 @@ FOLDERS = {
     '.mlmodelc': 'folder.mlmodelc', '.xcodeproj': 'wrapper.pb-project', '.storyboardc': 'wrapper.storyboardc', '.swiftpm': 'folder', '.help': 'folder'}
 COMPILED = {
     'sourcecode.swift', 'sourcecode.c.objc', 'sourcecode.cpp.objcpp', 'sourcecode.c.c', 'sourcecode.cpp.cpp', 'sourcecode.metal', 'sourcecode.asm',
+    'sourcecode.c.c.preprocessed', 'sourcecode.c.objc.preprocessed', 'sourcecode.cpp.cpp.preprocessed', 'sourcecode.cpp.objcpp.preprocessed', 'sourcecode.asm.asm',
+    'sourcecode.dtrace', 'sourcecode.mig', 'sourcecode.lex', 'sourcecode.yacc',
     'wrapper.xcdatamodeld', 'wrapper.xcdatamodel', 'wrapper.xcmappingmodel', 'file.intentdefinition', 'file.mlmodel', 'folder.mlpackage',
     'folder.documentationcatalog', 'file.rcproject'}
 HEADERS = {'sourcecode.c.h', 'sourcecode.cpp.h'}
@@ -33,8 +39,10 @@ ALIASES = {'wrapper.icon': 'folder.iconcomposer.icon'}
 
 def by_name(name, folder=False):
     """The type of a file called NAME, or of a folder: None for a plain one"""
-    ending = os.path.splitext(name)[1].lower()
-    return FOLDERS.get(ending) if folder else FILES.get(ending, 'file')
+    ending = os.path.splitext(name)[1]
+    if folder:
+        return FOLDERS.get(ending.lower())
+    return FILES.get(ending) or FILES.get(ending.lower(), 'file')            # a.C is C++ and a.c is C, but a.CPP is a.cpp
 
 
 def of(one):
