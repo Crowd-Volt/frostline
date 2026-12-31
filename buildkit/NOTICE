@@ -80,6 +80,12 @@ fl-ibtool/patches/*.patch, fl-ibtool/crates/
     Copyright (c) 2024 Yevenii Hyzyla
     MIT; the changes are under the same licence
 
+fl-ibtool/patches/0019-fl-ibtool-a-view-that-is-left-out-for-a-screen.patch, the file uikit/presence.rs in it
+    after crates/paron/src/ib/storyboard/variation.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: which constraints go and come with a
+    view that is left out for a size class. The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/flutter/tool.dart, swb/flutter/pin_release.py, swb/flutter/releases.py
     call and follow Flutter's own tool, https://github.com/flutter/flutter, packages/flutter_tools. The code here is ours; sdk.py adds a part of the
     release's own lib/src/ios/mac.dart to tool.dart on the machine of the person who builds
@@ -88,7 +94,7 @@ swb/flutter/tool.dart, swb/flutter/pin_release.py, swb/flutter/releases.py
 tests/test_flutter.py
     quotes a few lines of the same mac.dart and of the scheme that Flutter writes into an Xcode project, as above
 
-The text of the MIT licence, for accord, CocoaPods, Expo, fmt, react-native-screens, SweetPad and the file of x86sim:
+The text of the MIT licence, for accord, CocoaPods, Expo, fmt, Paron, react-native-screens, SweetPad and the file of x86sim:
 
     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the
     "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish,

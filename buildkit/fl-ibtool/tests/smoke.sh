@@ -122,3 +122,8 @@ for text in "UIAccessibileObject=UILabel, UIAccessibilityIdentifier='row-title',
   "UIAccessibileObject=UICollectionViewCell, UIAccessibilityHint='Opens the tile', UIAccessibilityIdentifier='tile', UIAccessibilityLabel='A tile', UIAccessibilityTraits=NSNumber(NS.intval=1), UIAccessibilityValue='closed', UIIsAccessibilityElement=NSNumber(NS.intval=1)"; do
   [[ $said == *"$text"* ]] || fail "a cell of a storyboard has lost what a test finds it by: $text (patch 0018)"
 done
+# A view that is left out for some screens takes the constraints that lead to it along, and brings them back: UIKit stops an app whose page has a constraint to a view
+# that is not there. LeftOut.storyboard has one for wide screens, with four constraints beside it and one of its own, and one in a stack, which arranges what is there.
+said=$("${ib[@]}" --warnings --compile "$out/LeftOut.storyboardc" "$files/LeftOut.storyboard" 2>&1) || fail "LeftOut.storyboard does not compile: $said"
+[ -z "$said" ] || fail "LeftOut.storyboard brings a warning: $said"
+python3 -I "$here/left_out.py" "$out/LeftOut.storyboardc" | diff "$files/LeftOut.txt" - >&2 || fail "a view that is left out has left something behind (patch 0019)"
