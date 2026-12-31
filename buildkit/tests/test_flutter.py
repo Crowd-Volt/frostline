@@ -225,6 +225,14 @@ class FluttersTool(Flutter):
         for text in ('isRunningOnBot', '_checkXcodeVersion'):
             self.assertNotIn(text, source)
 
+    def test_a_flavor_goes_into_the_releases_own_debug_build(self):
+        root = self.sdk()
+        self.assertIn('flbDebug = BuildInfo.debug;', sdk.tool_source(root))
+        for text, words in (("  static const BuildInfo debug = BuildInfo(BuildMode.debug, null, treeShakeIcons: false);", ' treeShakeIcons: false'),
+                            ("  static const debug = BuildInfo(\n    BuildMode.debug,\n    null,\n    packageConfigPath: 'x.json',\n  );", "\n    packageConfigPath: 'x.json',\n  ")):
+            self.file(root / 'packages/flutter_tools/lib/src/build_info.dart', 'class BuildInfo {\n%s\n}\n' % text)
+            self.assertIn("flbDebug = BuildInfo(\n  BuildMode.debug,\n  io.Platform.environment['FLB_FLAVOR'],%s);" % words, sdk.tool_source(root))
+
     def test_a_release_that_asks_for_no_build_of_xcode(self):
         self.assertNotIn('build: build,', sdk.tool_source(self.sdk(build='')))
 
@@ -279,6 +287,26 @@ class BeforeTheBuild(Flutter):
         self.file(self.templates / 'Podfile-ios-swift', 'use_frameworks!\n')
         self.file(self.templates / 'Podfile-ios-objc', '# none\n')
         return made
+
+    def test_a_flavor(self):
+        """Flutter names it by the scheme of Xcode"""
+        one = self.app(entry='lib/main_dev.dart', **{'ios/Flutter/Generated.xcconfig': 'FLUTTER_ROOT=/a\n', 'ios/Runner.xcodeproj/xcshareddata/xcschemes/dev.xcscheme': '', 'ios/Runner.xcodeproj/xcshareddata/xcschemes/prod.xcscheme': ''})
+        self.assertEqual([app.App(one.root, one.work, one.cache, '3.24.5', None, 'Debug', name).flavor for name in (None, 'Runner', 'dev')], [None, None, 'dev'])
+        seen = []
+
+        def fails(what, command, log, env, cwd):
+            seen.append(env.get('FLB_FLAVOR'))
+            log.write_text(said)
+            raise listen.Fail('it did not work.')
+        for flavor, said, wanted in ((None, '#1 XcodeProjectInfo.reportFlavorNotFoundAndExit (x)', r'(?s)no scheme Runner, but dev, prod\. Each is a flavor: --flavor NAME'), ('beta', 'You must specify a --flavor option', 'no scheme beta, but dev'),
+                                     ('dev', 'another reason', r'^it did not work\.$')):
+            one.flavor = flavor
+            with self.subTest(said), patch.object(sdk, 'call', fails), self.assertRaisesRegex(listen.Fail, wanted):
+                one.update(['tool'], {'PATH': ''})
+        self.assertEqual(seen, [None, 'beta', 'dev'])
+        one.enter()
+        self.assertEqual((one.root / 'ios/Flutter/Generated.xcconfig').read_text().splitlines()[1:],
+                         ['TRACK_WIDGET_CREATION=true', 'FLAVOR=dev', 'DART_DEFINES=RkxVVFRFUl9BUFBfRkxBVk9SPWRldg==', 'FLUTTER_TARGET=lib/main_dev.dart'])
 
     def pub_get(self, one, does=lambda: None, env=None):
         with patch.object(sdk, 'run', lambda *_, **__: does()):
