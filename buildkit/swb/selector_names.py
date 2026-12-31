@@ -131,13 +131,9 @@ class Libraries:
         return found
 
 
-def unknown_to_lld(args):
-    """The names of the stubs that lld may meet too late in this final link: those in the static libraries that it loads only because an object file
-    asks for them, and, when there is such a one, those in the libraries of the command, of which it may be the first to need a member."""
-    cpu = CPU.get(next((args[k + 1] for k, a in enumerate(args[:-1]) if a == '-arch'), None))
-    if not cpu:
-        return []
-    libraries, named, files = Libraries(args), set(), []
+def inputs(args):
+    """The libraries that this link names, as {('-framework', NAME), ('-l', NAME)}, and its other words that can be files"""
+    named, files = set(), []
     for k, a in enumerate(args):
         if a in FRAMEWORK and k + 1 < len(args):
             named.add(('-framework', args[k + 1]))
@@ -152,6 +148,16 @@ def unknown_to_lld(args):
                 pass
         elif not a.startswith('-'):
             files.append(a)
+    return named, files
+
+
+def unknown_to_lld(args):
+    """The names of the stubs that lld may meet too late in this final link: those in the static libraries that it loads only because an object file
+    asks for them, and, when there is such a one, those in the libraries of the command, of which it may be the first to need a member."""
+    cpu = CPU.get(next((args[k + 1] for k, a in enumerate(args[:-1]) if a == '-arch'), None))
+    if not cpu:
+        return []
+    libraries, (named, files) = Libraries(args), inputs(args)
     late = libraries.static(cpu, named).difference(files)
     if not late:        # most links: no object file is read
         return []
