@@ -362,14 +362,21 @@ func (s *DeviceSleeper) KeptAwake(ctx context.Context, device model.DeviceID) st
 	if s.Forwards != nil && len(s.Forwards.List(ctx, string(device)).Live) > 0 {
 		return "a port forward is open"
 	}
-	name := string(device)
-	if name == "" {
-		name = ports.SoloDevice
-	}
-	if workspace.TakeRuns(s.Root, s.UID, name) {
+	if Recorded(s.Root, s.UID)(device) {
 		return "a recording runs"
 	}
 	return s.inUse(ctx, device, &facts)
+}
+
+// Recorded says whether a recording of a device of uid's runs now, by its folder below the account's state.
+func Recorded(state string, uid uint32) func(model.DeviceID) bool {
+	return func(device model.DeviceID) bool {
+		name := string(device)
+		if name == "" {
+			name = ports.SoloDevice
+		}
+		return workspace.TakeRuns(state, uid, name)
+	}
 }
 
 // scriptRuns says a script holds the device (`frostline run`, an agent's execute): it may be between two of its steps. Its record is

@@ -144,13 +144,17 @@ static inline void fl_rect_on_glass(const fl_screen_row *s, long o, double r[4])
     }
 }
 /* How such a phone is folded, one line in /frames/posture: the runner writes it before the phone starts and `device posture` while it runs.
- *   seq=<n> posture=<closed|half|open> screen=<row's id> hinge=<status 0..3>,<radians> regions=<the fold's scene regions, may be empty>
+ *   seq=<n> posture=<closed|half|open> screen=<row's id> hinge=<status 0..3>,<radians> [motion=1 ]regions=<the fold's scene regions, may be empty>
+ * motion: somebody is to see it fold (fold_motion.h); without it the phone shows the end at once.
  * 1: OUT holds it. 0: not such a line, or a screen the phone does not have. */
-typedef struct { unsigned long long seq; const fl_screen_row *screen; int status; double angle; char regions[512]; } fl_posture;
+typedef struct { unsigned long long seq; const fl_screen_row *screen; int status, motion; double angle; char regions[512]; } fl_posture;
 static inline int fl_posture_parse(const char *line, fl_posture *out) {
     const fl_screen_row *r; int n = fl_screens(&r), id = -1, at = 0, k = 0;
     memset(out, 0, sizeof *out);
-    if (sscanf(line, "seq=%llu posture=%*15[a-z] screen=%d hinge=%d,%lf regions=%n", &out->seq, &id, &out->status, &out->angle, &at) != 4 || !at) return 0;
+    if (sscanf(line, "seq=%llu posture=%*15[a-z] screen=%d hinge=%d,%lf %n", &out->seq, &id, &out->status, &out->angle, &at) != 4 || !at) return 0;
+    if (!strncmp(line + at, "motion=1 ", 9)) { out->motion = 1; at += 9; }
+    if (strncmp(line + at, "regions=", 8)) return 0;
+    at += 8;
     while (k < n && r[k].id != id) k++;
     size_t len = strcspn(line + at, "\r\n");
     if (k == n || out->status < 0 || out->status > 3 || !(out->angle >= 0 && out->angle <= 6.2832) || len >= sizeof out->regions) return 0;

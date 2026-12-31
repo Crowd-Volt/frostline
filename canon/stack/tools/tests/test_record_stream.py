@@ -137,22 +137,37 @@ class Stream(unittest.TestCase):
         self.assertEqual(len(meta['frames']), 41)
         self.assertEqual(meta['encode']['frames_encoded'], 40)
 
-    def test_a_take_ends_when_the_phone_is_folded_and_says_so(self) -> None:
-        """a phone with two screens folded mid-take: one recording has one size, so DisplayHost ends it (native-rec.done) and the
-        frames so far are the recording; the summary says why it is short"""
+    def ended_by_the_phone(self, folded: bool) -> dict[str, Any]:
+        """a take that DisplayHost ends (native-rec.done) once its 12 frames are there; FOLDED: the next picture is another screen's"""
         dh = FakeDisplayHost(self.fr, 12, 0.1)
         rec = REC.NativeRecorder(self.fr, self.host, self.out, 120.0, first_frame=shot,
                                  stream={'mode': 'fast', 'cmd': fake_cmd(self.out), 'behind_limit': 96, 'release': True})
         dh.hold_for(rec)
         dh.start()
 
-        def folded() -> None:
+        def end() -> None:
             dh.join(120)
             next(self.host.rglob(REC.NATIVE_RAW)).with_name(REC.NATIVE_DONE).touch()
+            if folded:   # its size is told after the take has ended
+                time.sleep(0.3)
+                present = self.fr / 'display.present'
+                was = list(REC.HDR.unpack(present.read_bytes()[:REC.HDR.size]))
+                was[7], was[8] = was[8], was[7] + 1
+                present.write_bytes(REC.HDR.pack(*was).ljust(4096, b'\0'))
 
-        threading.Thread(target=folded, daemon=True).start()
-        s = rec.run()
-        self.assertEqual((s['error'], self.fed() >= 12), (REC.FOLDED, True), s)
+        threading.Thread(target=end, daemon=True).start()
+        return rec.run()
+
+    def test_a_take_ends_when_the_phone_is_folded_and_says_so(self) -> None:
+        """a phone with two screens folded mid-take: one recording has one size, so DisplayHost ends it and the frames so far are the
+        recording; the summary says why it is short"""
+        s = self.ended_by_the_phone(folded=True)
+        self.assertEqual((s['ended_by'], s['error'], self.fed() >= 12), ('folded', REC.FOLDED, True), s)
+
+    def test_a_take_that_was_cut_short_on_a_phone_that_lay_still_names_no_fold(self) -> None:
+        s = self.ended_by_the_phone(folded=False)
+        self.assertEqual((s['ended_by'], self.fed() >= 12), ('cut-short', True), s)
+        self.assertEqual(s['error'], REC.CUT_SHORT)
 
     def test_a_burst_read_at_once_keeps_its_spacing_in_the_video(self):
         now = 1_080_000_000

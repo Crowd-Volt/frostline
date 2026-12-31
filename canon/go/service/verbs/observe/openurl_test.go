@@ -356,6 +356,7 @@ func (b *fakeBrowser) Switch(ctx context.Context, _ *service.Request, session *p
 type netRig struct {
 	ctx       context.Context // the call's context (nil: the test's)
 	stdin     io.Reader
+	recorded  model.DeviceID                      // the device a recording runs of, for device posture
 	claims    ports.AppClaims                     // the installed apps' recorded universal-link domains (nil: none kept)
 	input     *os.File                            // the file the front sent with the call (an in-file argument)
 	artifact  func(wire.Artifact, *os.File) error // captures out-file artifacts in tests
@@ -425,7 +426,7 @@ func (r *netRig) run(t *testing.T, verb, args string, output wire.OutputMode) (s
 		call.Inputs = append(call.Inputs, service.Input{File: file, Kind: wire.FDInFile})
 	}
 	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser, Claims: r.claims,
-		Report: fakeReport{types: r.types}, Conditions: r.held, Logs: r.down, Waiting: WaitingFakes(r.waiting),
+		Report: fakeReport{types: r.types}, Recorded: func(id model.DeviceID) bool { return id == r.recorded }, Conditions: r.held, Logs: r.down, Waiting: WaitingFakes(r.waiting),
 		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
 			r.opened++
 			if r.down != nil {

@@ -98,7 +98,20 @@ frostline look --out open.png
 the whole machine. It takes some minutes on a local disk and up to an hour on a cloud machine's network disk. To start half open, add
 `--posture half` to `up`. `frostline status` says how the phone stands.
 
-**Fold it from a script** ([every call](reference/agent-api.md)): `d.device.posture("half")`.
+**Fold it from a script** ([every call](reference/agent-api.md)): `d.device.posture("half")`, or `d.device.posture("open", {motion: true})` for the
+movement.
+
+**See it fold,** as a film:
+
+```sh
+frostline record fold --video --background
+frostline device posture open; sleep 1; frostline device posture closed; sleep 1
+frostline record --stop fold                                             # fold/video.mp4
+```
+
+In the film the outer picture blurs and darkens away from the spine, and the inner one comes into focus. Opening takes 1.4 seconds,
+closing 0.7. A plain `frostline device posture` goes to the end at once, so that a script waits for nothing; `--motion` asks for the
+movement, and the answer then comes when the phone lies still.
 
 **A React Native app** takes the phone's kind through `rn up`:
 `frostline rn up MyApp --up-option=--device-type=iphone-duo --up-option=--runtime=27.2-duo`.

@@ -369,6 +369,7 @@ func observations(bridge *legacyBridge, home, state string, uid uint32, lifecycl
 		Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenClock(state, uid, bridge.owners),
 		URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Forwards: hostfacts.NewForwards(state, bridge.owners),
 		Leased:     hostfacts.FramesLeased(state, uid, bridge.owners),
+		Recorded:   hostfacts.Recorded(state, uid),
 		Browser:    &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)},
 		Claims:     hostfacts.AppLinkRows{State: state, UID: uid, Apps: lifecycle.Reads.Apps},
 		Waiting:    observeverbs.WaitingFakes(hostfacts.NetWaitingRows{State: state, UID: uid}),

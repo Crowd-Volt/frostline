@@ -19,7 +19,7 @@ import (
 // The display host folds a phone with two screens (runtime host_scene.m followPosture) as one line in postureFile says, which the runner
 // writes before the phone starts and the core writes anew for `device posture`:
 //
-//	seq=<n> posture=<closed|half|open> screen=<panel id> hinge=<UIHingeStatus>,<radians> regions=<scene regions, may be empty>
+//	seq=<n> posture=<closed|half|open> screen=<panel id> hinge=<UIHingeStatus>,<radians> [motion=1 ]regions=<scene regions, may be empty>
 //
 // It answers in postureStatus, with the request's own seq, when the apps have taken the screen and the picture is that screen's:
 //
@@ -80,7 +80,11 @@ func (l *Lifecycle) Posture(ctx context.Context, frames model.GuestPath) string 
 
 // postureLine is the request (screen_geometry.h fl_posture_parse; device_profile.py posture_line writes the same for the start).
 func postureLine(posture lifecycle.Posture, seq uint64) string {
-	return fmt.Sprintf("seq=%d posture=%s screen=%d hinge=%d,%.6g regions=%s\n", seq, posture.Name, posture.Panel, posture.Hinge, posture.Angle, posture.Regions)
+	motion := ""
+	if posture.Motion {
+		motion = "motion=1 "
+	}
+	return fmt.Sprintf("seq=%d posture=%s screen=%d hinge=%d,%.6g %sregions=%s\n", seq, posture.Name, posture.Panel, posture.Hinge, posture.Angle, motion, posture.Regions)
 }
 
 // askPosture publishes the posture in dir and waits up to wait for the display host's answer to seq.

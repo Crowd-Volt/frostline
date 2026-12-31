@@ -31,6 +31,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
 #include "../arm-genuine-ca/dh_image.h"   /* lab 2 t176: dh_code_same (pinned code bytes with a cached image) */
 #include "../arm-genuine-ca/cached_images.h"   /* a framework that an iOS build has only in its library cache */
+#include "../arm-genuine-ca/fold_motion.h"   /* which way a phone folds (FM_OPENS ...); the compositor shows it */
 #define dladdr cvMemoDladdr
 #endif
 
@@ -3029,6 +3030,10 @@ static NSHashTable *cv_posture_scenes;
         at=*CVPostureNow(); atomic_store(&cvScreenRow,k); *CVPostureNow()=*asked;
         scenes=cv_posture_scenes.allObjects;
     }
+    /* what is seen meanwhile (genuine_ca_output.m, fold_motion.h) runs beside all this by its own clock: the apps hear what they hear without it */
+    void (*foldBegin)(int)=(void (*)(int))dlsym(RTLD_MAIN_ONLY,"cv_gca_fold_begin"); int (*foldMoves)(void)=(int (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_fold_moves");
+    const int fold=asked->motion && at.screen && foldBegin && foldMoves ? at.screen!=asked->screen ? asked->angle>at.angle ? FM_OPENS : FM_CLOSES : asked->angle!=at.angle && !rows[k].hole ? FM_HALF : 0 : 0;
+    if (fold) foldBegin(fold);
     if (cv_system_overlay_fold) cv_system_overlay_fold();
     dispatch_group_t all=dispatch_group_create(); __block _Atomic int applied=0, failed=0; __block int sent=0, front=0; __block long stands=0;
     void (^go)(const fl_posture *)=^(const fl_posture *hinge) {
@@ -3063,6 +3068,8 @@ static NSHashTable *cv_posture_scenes;
         shown=isShown && isShown(rows[k].w,rows[k].h);
         if (!shown) usleep(4000);
     }
+    if (fold && !sent) foldBegin(FM_STILL);   /* no app on the phone: nothing comes to the other screen */
+    if (fold) for (int i=0;i<250 && foldMoves();i++) { if (wake && !(i%50)) wake(); usleep(10000); }   /* who asked next looks at a phone that lies still */
     clock_gettime(CLOCK_MONOTONIC,&b);
     long ms=(long)((b.tv_sec-a.tv_sec)*1000+(b.tv_nsec-a.tv_nsec)/1000000);
     int l=snprintf(line,sizeof line,"seq=%llu scenes=%lu sent=%d applied=%d failed=%d shown=%d ms=%ld stands=%ld%s\n",asked->seq,(unsigned long)scenes.count,sent,

@@ -8086,6 +8086,20 @@
      "reach": "none"
     },
     {
+     "name": "motion",
+     "flags": ["--motion"],
+     "action": "storetrue",
+     "type": "str",
+     "choices": null,
+     "nargs": 0,
+     "default": false,
+     "required": false,
+     "help": "show the fold as it is seen on the phone, 0.7 to 2 s; else the end at once. A recording always has it",
+     "metavar": null,
+     "const": true,
+     "reach": "none"
+    },
+    {
      "name": "deadline",
      "flags": ["--deadline"],
      "action": "store",
@@ -8110,23 +8124,24 @@
     "defaults": {},
     "groups": [
      {"title": "positional arguments", "description": null, "members": [1]},
-     {"title": "options", "description": null, "members": [0, 2]}
+     {"title": "options", "description": null, "members": [0, 2, 3]}
     ],
     "mutex": []
    },
    "agent": {
     "path": "device.posture",
-    "examples": ["d.device.posture(\"half\")", "d.device.posture(\"open\")"],
+    "examples": ["d.device.posture(\"half\")", "d.device.posture(\"open\", {motion: true})"],
     "fanout": true,
-    "doc": "Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's.",
+    "doc": "Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's. motion shows the fold as it is seen on the phone, 0.7 to 2 s, and answers when it lies still; without it the end is there at once. A recording always has it.",
     "keywords": "posture fold unfold foldable hinge duo half open closed outer inner screen reservedRegions division UIHinge onHingeChange",
-    "args": {"state": "Posture"},
+    "args": {"state": "Posture", "motion?": "boolean"},
     "reply": "FrostlineEnvironment",
     "route": "device-posture",
     "positionals": ["state"],
-    "overloads": ["state: Posture"]
+    "options": {"motion": "motion"},
+    "overloads": ["state: Posture, options?: { motion?: boolean }"]
    },
-   "routes": {"device-posture": {"cli": ["device", "posture"], "scope": "drive", "pos": ["W"], "flags": {}, "min_pos": 1}},
+   "routes": {"device-posture": {"cli": ["device", "posture"], "scope": "drive", "pos": ["W"], "flags": {"--motion": "F"}, "min_pos": 1}},
    "guesses": [{"words": ["posture", "fold", "unfold"], "call": "d.device.posture(\"half\")"}]
   },
   "device appearance": {

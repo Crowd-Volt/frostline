@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
         fl_posture p; int fd = open(argv[1], FL_POSTURE_OPEN);
         memset(&p, 0xAA, sizeof p);
         if (!fl_posture_read(fd, &p)) return printf(p.seq == 0 || p.seq == 7 ? "no\n" : "never set: %llx\n", p.seq) < 0;   // the answer names it
-        return printf("%llu %d %dx%d %d %.4f [%s]\n", p.seq, p.screen->id, p.screen->w, p.screen->h, p.status, p.angle, p.regions) < 0;
+        return printf("%llu %d %dx%d %d %.4f [%s]%s\n", p.seq, p.screen->id, p.screen->w, p.screen->h, p.status, p.angle, p.regions, p.motion ? " moves" : "") < 0;
     }
     const fl_screen_row *r = 0; int n = fl_screens(&r);
     printf("%d", n);
@@ -220,7 +220,9 @@ class TwoScreens(unittest.TestCase):
         for name, p in whole['postures'].items():
             self.assertIn('[%s]' % p['regions'], read(device_profile.posture_line(whole, name, 18446744073709551615)))
         self.assertEqual(read('seq=8 posture=closed screen=1 hinge=1,0 regions=\n'), '8 1 466x678 1 0.0000 []')
-        for bad in ('', 'seq=7', good.replace('screen=3', 'screen=2'), good.replace('hinge=2', 'hinge=4'), good.replace('1.5708', '7'),
+        seen = good.replace(' regions=', ' motion=1 regions=')   # somebody is to see it fold (fold_motion.h)
+        self.assertEqual(read(seen + '\n'), '7 3 669x951 2 1.5708 [division:0,455.5,669,40,20,0,20,0:fold] moves')
+        for bad in ('', 'seq=7', seen.replace('motion=1', 'motion=2'), good.replace('screen=3', 'screen=2'), good.replace('hinge=2', 'hinge=4'), good.replace('1.5708', '7'),
                     good.replace('1.5708', 'nan'), good.replace(' regions=', ' region='), good.replace('669,40', '0,' * 256)):
             self.assertEqual(read(bad), 'no', bad)
         at.unlink()

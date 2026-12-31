@@ -754,7 +754,9 @@
     "device",
     "posture"
    ],
-   "flags": {},
+   "flags": {
+    "--motion": "F"
+   },
    "min_pos": 1,
    "pos": [
     "W"

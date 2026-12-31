@@ -31,6 +31,11 @@ func TestPostureLineIsTheRunnersOwn(t *testing.T) {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}
+	seen := halfOpen
+	seen.Motion = true // the one word more, which the display host takes and a runner never writes (runtime/arm-display/tests/test_screen_geometry.py)
+	if got, want := postureLine(seen, 7), "seq=7 posture=half screen=3 hinge=2,1.5708 motion=1 regions=division:334.5,0,0,951\n"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
 }
 
 // The host's answer is believed only in its exact shape and with the request's own seq: counts are short plain decimals
@@ -286,7 +291,7 @@ func TestAPhonesOwnWordForItsPosture(t *testing.T) {
 	file := filepath.Join(frames, postureFile)
 	long := "seq=1 posture=open " + strings.Repeat("x", postureSaysMax)
 	for line, want := range map[string]string{
-		postureLine(lifecycle.Posture{Name: "half", Panel: 3, Hinge: 2, Angle: 2.3, Regions: "division:1,2,3,4"}, 7): "half",
+		postureLine(lifecycle.Posture{Name: "half", Panel: 3, Hinge: 2, Angle: 2.3, Motion: true, Regions: "division:1,2,3,4"}, 7): "half",
 		"seq=1 posture=closed screen=1\n": "closed", "seq=1 posture=<b>open</b>": "", "posture=open": "", "seq=1 open": "", "": "", long: "",
 	} {
 		if err := os.WriteFile(file, []byte(line), 0o600); err != nil {

@@ -340,12 +340,12 @@ interface FrostlineDeviceNamespace {
   rotate(options: { orientation: Orientation }): FrostlineEnvironment;
   rotate(orientation: Orientation): FrostlineEnvironment;
   /**
-   * Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's.
+   * Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's. motion shows the fold as it is seen on the phone, 0.7 to 2 s, and answers when it lies still; without it the end is there at once. A recording always has it.
    * Example: d.device.posture("half")
-   * Example: d.device.posture("open")
+   * Example: d.device.posture("open", {motion: true})
    */
-  posture(options: { state: Posture }): FrostlineEnvironment;
-  posture(state: Posture): FrostlineEnvironment;
+  posture(options: { state: Posture; motion?: boolean }): FrostlineEnvironment;
+  posture(state: Posture, options?: { motion?: boolean }): FrostlineEnvironment;
   /**
    * Set the device’s light or dark appearance.
    * Example: d.device.appearance({style: "dark"})
@@ -612,8 +612,8 @@ interface FrostlineStateGroup {
 interface FrostlineDeviceGroup {
   rotate(options: { orientation: Orientation }): FrostlineGroupResult<FrostlineEnvironment>;
   rotate(orientation: Orientation): FrostlineGroupResult<FrostlineEnvironment>;
-  posture(options: { state: Posture }): FrostlineGroupResult<FrostlineEnvironment>;
-  posture(state: Posture): FrostlineGroupResult<FrostlineEnvironment>;
+  posture(options: { state: Posture; motion?: boolean }): FrostlineGroupResult<FrostlineEnvironment>;
+  posture(state: Posture, options?: { motion?: boolean }): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(options: { style: Appearance; wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(style: Appearance, options?: { wait?: number }): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(options: { url: string; wait?: number; noUniversal?: boolean }): FrostlineGroupResult<FrostlineOpenUrl>;

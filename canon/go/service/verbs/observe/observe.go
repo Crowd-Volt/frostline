@@ -85,6 +85,8 @@ type Verbs struct {
 	Conditions ports.DeviceConditions
 	// Leased says whether something is reading a device's frames now (nil: this core cannot tell).
 	Leased func(ctx context.Context, device model.DeviceID) bool
+	// Recorded says whether a recording of a device runs now (nil: this core cannot tell).
+	Recorded func(device model.DeviceID) bool
 }
 
 // Family is the verbs, ready to register. Each is a device read; logs, report and autopsy judge the run they resolve.

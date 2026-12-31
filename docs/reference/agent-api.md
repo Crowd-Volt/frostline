@@ -417,12 +417,12 @@ Example: d.device.rotate({orientation: "landscape-left"})
 ### `d.device.posture`
 
 ```ts
-d.device.posture(options: { state: Posture }): FrostlineEnvironment
+d.device.posture(options: { state: Posture; motion?: boolean }): FrostlineEnvironment
 ```
 
-Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's.
+Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's. motion shows the fold as it is seen on the phone, 0.7 to 2 s, and answers when it lies still; without it the end is there at once. A recording always has it.
 Example: d.device.posture("half")
-Example: d.device.posture("open")
+Example: d.device.posture("open", {motion: true})
 
 ### `d.device.appearance`
 
