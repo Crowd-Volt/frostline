@@ -371,6 +371,7 @@ class BeforeTheBuild(Flutter):
         self.assertEqual(one.why_no_packages(said % '^3.5.0'), 'Flutter 3.22.2 has Dart 3.4.3, and a package of the project needs 3.5.0. --flutter 3.24.0 takes the first release that has it')
         self.assertIn('--flutter 3.24.0 ', one.why_no_packages(said % '>=3.5.0 <4.0.0'))
         self.assertIsNone(one.why_no_packages(said % '^99.0.0'))
+        self.assertRegex(one.why_no_packages('Got socket error trying to find package async at https://pub.dev.'), r'^This machine did not find pub\.dev on the network\. If it has no network, the first build has to run where there is one\. ')
         self.assertIsNone(one.why_no_packages('Because app depends on x any which doesn\'t exist, version solving failed.'))
 
     def test_dart_code_that_does_not_compile(self):

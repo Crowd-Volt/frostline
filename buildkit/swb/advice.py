@@ -3,6 +3,7 @@ seen in the project's files or in the log. Where nothing is known it is silent. 
 import itertools
 import plistlib
 import re
+import shlex
 from pathlib import Path
 
 import not_there
@@ -70,7 +71,7 @@ def without_simulator(folder, said, log):
 
 def not_made_yet(folder, said, log):
     """The linker looks for a library that no step of the build makes"""
-    names = NOT_FOUND.findall(said)
+    names = [one for one in NOT_FOUND.findall(said) if not one.startswith('Pods_')]         # those are CocoaPods' own, and no page of the project knows them
     return 'The library %s is not in the project. %s' % (names_of(names), do_as_they_say(top_of(folder), [names[0], 'lib' + names[0]])) if names else None
 
 
@@ -78,11 +79,11 @@ LEFT_OUT = re.compile(r'EXCLUDED_ARCHS\b.*\barm64\b')
 
 
 def pod_without_arm64(folder, said, log):
-    """The linker looks for a pod that was not built, because its own podspec leaves arm64 out for the simulator"""
+    """The linker looks for a pod that was not built, because its own podspec leaves arm64 out for the simulator. For Pods_App, which CocoaPods makes of all pods, that can be any of them."""
     for name in NOT_FOUND.findall(said):
-        for one in (one for pods in ('Pods', 'ios/Pods') for one in sorted(Path(folder, pods, 'Target Support Files', name).glob('*.xcconfig'))):
-            if LEFT_OUT.search(one.read_text(errors='replace')):
-                return NO_ARM64 % (name, 'its podspec leaves that out')
+        for one in (one for pods in ('Pods', 'ios/Pods') for one in sorted(Path(folder, pods, 'Target Support Files').glob('%s/*.xcconfig' % ('*' if name.startswith('Pods_') else name)))):
+            if not one.parent.name.startswith('Pods-') and LEFT_OUT.search(one.read_text(errors='replace')):
+                return NO_ARM64 % (one.parent.name, 'its podspec leaves that out')
     return None
 
 
@@ -101,6 +102,22 @@ def arm64_left_out(folder, said, log):
             return ('The project leaves arm64 out for the simulator (EXCLUDED_ARCHS in %s:%d), and a phone here is an arm64 one. Take arm64 out of that line, then build again. If a library has no '
                     'such part, the linker names it' % (one.relative_to(top), text.count('\n', 0, found.start()) + 1))
     return None
+
+
+# ---------------------------------------------------------------- a machine without a network
+NO_HOST = re.compile(r"Could not resolve host: ([\w.-]+)|Got socket error trying to find package \S+ at https?://([\w.-]+\w)|Failed host lookup: '([\w.-]+)'|UnknownHostException: ([\w.-]+)"
+                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)")
+
+
+def no_network(folder, said, log):
+    """Git, CocoaPods, Dart, Gradle and npm each say in their own words that a name was not found. That is seldom a fault of the project."""
+    found = NO_HOST.search(said)
+    if not found:
+        return None
+    alone = any((one / 'pubspec.yaml').is_file() for one in (folder, folder.parent)) or not any(folder.glob('*.xc*')) and not any((folder / one).is_file() for one in ('Podfile', 'package.json'))
+    return 'This machine did not find %s on the network. If it has no network, %s. If it has one, that address may be gone' % (next(filter(None, found.groups())), (
+        'the first build has to run where there is one' if alone else                               # `flb fetch` is not for these
+        '`flb fetch %s` fetches the packages and pods where there is one, and the build after it needs none, unless a script of the project does' % shlex.quote(str(folder))))
 
 
 # ---------------------------------------------------------------- a program that this machine does not have
@@ -137,12 +154,13 @@ NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibt
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
 PACKAGE = re.compile(r'/(?:checkouts|Pods|node_modules)/(?!Headers/|Target Support Files/)((?:@[^/]+/)?[^/]+)/')
-ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer")
+ONLY_NEWER = re.compile(r"^(.*)error: '.*' is only available in iOS ([\d.]+) or newer", re.M)
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
 REQUIRES = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: protocol '(\w+)' requires '[^\n]*' to be available in iOS ([\d.]+) and newer", re.M)
 AVAILABLE = re.compile(r'@available\(\s*(?:iOSApplicationExtension [\d.]+, )?iOS ([\d.]+)')
+NOT_IN_SCOPE = re.compile(r"^/[^\n]*?:\d+:\d+: error: cannot find (?:type )?'([A-Z]\w*)' in scope", re.M)
 TWO_OF_A_NAME = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' is ambiguous for type lookup in this context", re.M)
 
 
@@ -165,8 +183,15 @@ def obsolete(folder, said, log):
 
 
 def for_a_newer_ios(folder, said, log):
-    found = ONLY_NEWER.search(said)
-    return 'The code uses at this place what only iOS %s has, so it cannot be built for an older one. Its author can ask with `if #available` first' % found[1] if found else None
+    """A line of the app counts before one of a package. The SDK of iOS 27 says of a few names that they are newer than the SDK of iOS 26 said, so a package that built until then may stop."""
+    found = sorted(((PACKAGE.search(path), ios) for path, ios in ONLY_NEWER.findall(said)), key=lambda one: one[0] is not None)
+    if not found:
+        return None
+    package, ios = found[0]
+    if not package:
+        return 'The code uses at this place what only iOS %s has, so it cannot be built for an older one. Its author can ask with `if #available` first' % ios
+    return '%s uses at this place what only iOS %s has, and is built for an older one. Xcode 27 stops here too. %sewer version of %s may ask first' % (package[1], ios, 'A n' if '/checkouts/' in package[0] else
+        'Raise the iOS of the app to %s, in the Podfile (`platform :ios`) and in the Xcode project (IPHONEOS_DEPLOYMENT_TARGET), then build again. Or a n' % ios, package[1])
 
 
 def too_old(folder, said, log):
@@ -204,6 +229,20 @@ def two_of_a_name(folder, said, log):
         if theirs:
             return ('%s has a type %s of its own in this SDK, and the file means another one of that name. Xcode 27 stops here too. ' % (theirs[1], name)) + (
                 'The file is one of %s: a newer version of it may be right' % package[1] if package else 'Write the name of the module before it, MODULE.%s, or import that one alone: import class MODULE.%s' % (name, name))
+    return None
+
+
+def built_by_nobody(folder, said, log):
+    """The type is there, in a Swift file that lies beside the others and that the Xcode project does not name. Silent when a folder can belong to a target as a whole."""
+    top, names = top_of(folder), list(dict.fromkeys(NOT_IN_SCOPE.findall(said)))
+    projects = [one.read_text(errors='replace') for one in files(top, 6, lambda one: one.name == 'project.pbxproj')] if names else []
+    if not projects or any('PBXFileSystemSynchronizedRootGroup' in one for one in projects):
+        return None
+    own = {one: one.read_text(errors='replace') for one in files(top, 8, lambda one: one.suffix == '.swift') if not any(part.startswith('.') for part in one.relative_to(top).parts)}
+    for name in names:
+        found = [one for one, text in own.items() if re.search(r'^(?:[\w@()]+[ \t]+)*(?:class|struct|enum|protocol|actor|typealias)[ \t]+%s\b' % name, text, re.M)]
+        if len(found) == 1 and not any(found[0].name in one for one in projects) and not any((up / 'Package.swift').is_file() for up in found[0].parents if up.is_relative_to(top)):
+            return '%s is declared in %s, and the Xcode project does not have that file. Xcode stops here too. Add it to the target that uses it, then build again' % (name, found[0].relative_to(top))
     return None
 
 
@@ -257,7 +296,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
+KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

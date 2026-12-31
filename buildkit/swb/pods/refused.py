@@ -21,6 +21,9 @@ WANTS = re.compile(r"""\.(?:platform\s*=\s*:ios\s*,|ios\.deployment_target\s*=)\
 
 def advice(folder, said):
     """A sentence for the person, or None. SAID: the whole output of `pod install` in FOLDER."""
+    unreachable = others.no_network(folder, said, said)
+    if unreachable:
+        return unreachable
     newer = OLDER_ONLY.search(said)
     if newer and (Path(newer[1]) / 'project.xcproj').is_file():
         return ('CocoaPods 1.16.2 knows only the older format of a project, on a Mac too, and %s is in that of Xcode 27. `flb xcodebuild -project %s -convert-project pbxproj` puts the older one in its place'

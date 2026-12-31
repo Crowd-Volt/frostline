@@ -17,6 +17,7 @@ import subprocess
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
+import advice
 import not_there
 import pbx
 import project
@@ -100,7 +101,7 @@ class App:
         missing, old = NO_PACKAGE.search(said), OLD_DART.search(said)
         # Without a network pub stops before it looks at the project's own folders.
         gone = [missing.groups()] if missing else [one for one in OWN_PACKAGE.findall(releases.read(self.root / 'pubspec.yaml')) if not (self.root / one[1] / 'pubspec.yaml').is_file()]
-        text = not_there.no_package(self.root, gone[0][0], self.root / gone[0][1]) if gone else None
+        text = (not_there.no_package(self.root, gone[0][0], self.root / gone[0][1]) if gone else None) or advice.no_network(self.root, said, said)
         if text:
             return text
         fits = sorted((one for one, facts in releases.held()['releases'].items() if old and releases.numbers(facts['dart']) >= releases.numbers(old[2])), key=releases.numbers)

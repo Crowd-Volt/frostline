@@ -5,6 +5,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import tempfile
 import unittest.mock
 from argparse import Namespace
@@ -68,6 +69,15 @@ class ALibrary(Told):
             self.assertRegex(self.told(said), r"^The library Core has no part for a simulator on arm64 \(its podspec leaves that out\)\. So the app cannot be built for one, also not on a Mac")
             one.unlink()
 
+    def test_the_library_of_all_pods(self):
+        said = 'ld64.lld: error: framework not found for -framework Pods_App'
+        self.assertEqual(self.told(said), '')
+        self.file('repo/App/Pods/Target Support Files/Core/Core.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386\n')
+        self.file('repo/App/Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.assertEqual(self.told(said), '')
+        self.file('repo/App/Pods/Target Support Files/Maps/Maps.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.assertRegex(self.told(said), r'^The library Maps has no part for a simulator on arm64 \(its podspec leaves that out\)\. ')
+
     def test_an_app_that_leaves_arm64_out(self):
         log = "warning: None of the architectures in ARCHS (arm64) are valid. Consider setting ARCHS to $(ARCHS_STANDARD) or updating it to include at least one value from VALID_ARCHS (arm64, x86_64) which is not in EXCLUDED_ARCHS (i386, arm64)."
         self.file('repo/App/Pods/Target Support Files/App.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 arm64\n')
@@ -80,6 +90,15 @@ class ALibrary(Told):
         self.file('repo/README.md', 'First sh make-core.sh, which makes libcore.a\n')
         self.assertEqual(self.told('ld64.lld: error: library not found for -lcore'),
                          'The library core is not in the project. These places in the project speak of it: README.md:1. Do what they say, then build again')
+
+
+class ANetwork(Told):
+    def test_that_is_not_there(self):
+        for said, host in (("fatal: unable to access 'https://example.com/a/kit.git/': Could not resolve host: example.com", 'example.com'), ('Got socket error trying to find package async at https://pub.dev.', 'pub.dev'),
+                           ("Failed host lookup: 'pub.dev' (OS Error: x)", 'pub.dev'), ('> java.net.UnknownHostException: repo.example.org', 'repo.example.org'), ('npm error getaddrinfo ENOTFOUND registry.example.org', 'registry.example.org')):
+            with self.subTest(said):
+                self.assertRegex(self.told(said), r'^This machine did not find %s on the network\. If it has no network, `flb fetch \S+/repo/App` ' % re.escape(host))
+        self.assertEqual(self.told('error: another', 'warning: Could not resolve host: example.com'), '', 'the build got over that')
 
 
 class AProgram(Told):
@@ -151,6 +170,12 @@ class CodeThatDoesNotFit(Told):
     def test_what_only_a_newer_ios_has(self):
         self.assertRegex(self.told("/p/App/a.swift:3:4: error: 'topBarPinnedTrailing' is only available in iOS 27.0 or newer"), r'what only iOS 27\.0 has, so it cannot be built for an older one\. ')
 
+    def test_what_only_a_newer_ios_has_in_a_package(self):
+        said = "/p/node_modules/@org/menu/ios/a.swift:3:4: error: 'subtitle' is only available in iOS 16.0 or newer"
+        self.assertRegex(self.told(said), r'^@org/menu uses at this place what only iOS 16\.0 has, .* Raise the iOS of the app to 16\.0, in the Podfile .* Or a newer version of @org/menu may ask first$')
+        self.assertRegex(self.told(said.replace('node_modules/@org', 'checkouts')), r'Xcode 27 stops here too\. A newer version of menu may ask first$')
+        self.assertRegex(self.told(said + "\n/p/App/a.swift:3:4: error: 'topBar' is only available in iOS 27.0 or newer"), r'only iOS 27\.0 has')
+
     def test_a_module_that_needs_a_newer_ios_than_the_app(self):
         said = "/p/App/a.swift:2:8: error: compiling for iOS 12.0, but module 'Deck' has a minimum deployment target of iOS 15.0: /c/Deck.swiftmodule/arm64-apple-ios-simulator.swiftmodule"
         self.assertRegex(self.told(said), r'^The app is made for iOS 12\.0, and Deck for iOS 15\.0 or later\. .* in the Xcode project to 15\.0$')
@@ -160,6 +185,21 @@ class CodeThatDoesNotFit(Told):
         failure.said, failure.log = "/p/App/a.swift:2:8: error: compiling for iOS 26.5, but module 'Deck' has a minimum deployment target of iOS 27.0: /c/Deck.swiftmodule", self.file('log')
         for ios, wanted in (('26.5', r'^Deck is made for iOS 27\.0 or later, so an app that uses it cannot be built with --ios 26\.5$'), ('27.0', 'Raise IPHONEOS_DEPLOYMENT_TARGET'), (None, 'Raise IPHONEOS_DEPLOYMENT_TARGET')):
             self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top, work=self.dir, flutter_app=None), failure), wanted)
+
+    def test_a_type_in_a_file_that_the_project_does_not_have(self):
+        said = "%s/App/App/Main.swift:2:8: error: cannot find 'Tunnel' in scope\n%s/App/App/Main.swift:9:8: error: cannot find type 'Tunnel' in scope" % (self.top, self.top)
+        project = 'repo/App/App.xcodeproj/project.pbxproj'
+        self.file(project, 'path = Main.swift;')
+        self.assertEqual(self.told(said), '')                       # nobody declares it
+        self.file('repo/App/App/Tunnel.swift', 'import Foundation\n\n@objc public final class Tunnel: NSObject {\n}\n')
+        self.file('repo/.old/App/Tunnel.swift', 'class Tunnel {}\n')
+        self.assertEqual(self.told(said), 'Tunnel is declared in App/App/Tunnel.swift, and the Xcode project does not have that file. Xcode stops here too. Add it to the target that uses it, then build again')
+        for text in ('path = Main.swift; path = Tunnel.swift;', 'path = Main.swift; isa = PBXFileSystemSynchronizedRootGroup;'):
+            self.file(project, text)
+            self.assertEqual(self.told(said), '')
+        self.file(project, 'path = Main.swift;')
+        self.file('repo/App/Package.swift')                         # the type of a package that the app does not use
+        self.assertEqual(self.told(said), '')
 
     def test_a_type_in_a_preview(self):
         code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'
