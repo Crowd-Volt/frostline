@@ -15,6 +15,12 @@
     "asset_audience": "02d8e57e-dd1c-4090-aa50-b4ed2aef0062",
     "volume_runtime_root": "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot",
     "cache_key": "ios-27.2-24B8117-arm64",
+    "phones": {
+      "not": [
+        "iPhone19,4"
+      ],
+      "source": "MEASURED: unsupportedDeviceTypes in the profile.plist of this runtime (a Mac with it, 22 November 2026: simctl says Incompatible device)"
+    },
     "runtime_bytes": 17855151104,
     "manifest": {
       "path": "manifests/ios-27.2-24B8117-arm64.manifest.jsonl.xz",

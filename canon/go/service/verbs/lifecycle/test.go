@@ -506,16 +506,15 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if refused != nil {
 		return h.refuse(c, started, refused)
 	}
-	if failed := h.foldingType(deref(args.DeviceType), deref(args.Variant)); failed != nil {
+	failed := h.deviceForTests(deref(args.DeviceType), variant)
+	if failed != nil {
 		return h.refuse(c, started, failed)
 	}
 	tgt := launchTarget(c)
 	if !list && tgt.Device == "" {
-		device, failed := h.pickDevice(ctx)
-		if failed != nil {
+		if tgt.Device, failed = h.pickDevice(ctx); failed != nil {
 			return h.refuse(c, started, failed)
 		}
-		tgt.Device = device
 	}
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
@@ -600,8 +599,8 @@ func (h *Test) testsRunOn(runtime, variant string) (string, *service.Failure) {
 	if rt.Default {
 		return strings.Join(tokens, "+"), nil
 	}
-	label := fmt.Sprintf("iOS %s (%s)", rt.Version, rt.Build)
-	switch setUp := []string{"setup", "--runtime", rt.Version}; { // a list, as runtimeChoice's
+	label := fmt.Sprintf("iOS %s (%s)", rt.Name(), rt.Build)
+	switch setUp := []string{"setup", "--runtime", rt.Name()}; { // a list, as runtimeChoice's
 	case rt.Status == "partial":
 		return "", cliFail("unsupported", label+" is data only in this kit: it runs no tests. Nothing was started.", map[string]any{
 			"runtime": rt.SetupKey, "next": nextstep.Frostline("setup", "--list").Hint("it names the runtimes this kit launches")})

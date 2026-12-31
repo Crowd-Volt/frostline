@@ -952,7 +952,8 @@ class ResourceViewTests(unittest.TestCase):
 
     def test_ios_27_holds_its_chinese_font_and_ios_26_holds_nothing(self):
         held = {build: [f['relative'] for f in row.get('files_in_view', ())] for build, row in resource_view._PINS.ADDITIONS.items()}
-        self.assertEqual(held['24B8117'], ['System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc'])
+        for build in ('24B8117', '24B91016s'):      # the ordinary phones' iOS and the folding phone's
+            self.assertEqual(held[build], ['System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc'], build)
         self.assertEqual(held['23F77'], [])
 
     def test_extra_font_copy_checks_the_open_descriptor_identity(self):

@@ -98,7 +98,7 @@ class NeutralFaceTest(unittest.TestCase):
         }
 
     def test_the_default_ios_keeps_the_rule_it_had(self) -> None:
-        self.assertEqual(self.rows(), {"23F77": "1", "24B8117": "-1"})
+        self.assertEqual(self.rows(), {"23F77": "1", "24B8117": "-1", "24B91016s": "-1"})
         default = (GLASS / "glass_cpu.c").read_text()
         self.assertIn("t->pm_chan_n = 1.f;", default)
         self.assertGreater(max(self.off("1")), 40)

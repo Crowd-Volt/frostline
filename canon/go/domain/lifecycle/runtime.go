@@ -2,18 +2,23 @@ package lifecycle
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // Runtime is one iOS runtime the kit describes (stack/runtimes/<key>.json), as `up --runtime` chooses among them.
 type Runtime struct {
-	Key      string // the descriptor key, ios-26.5-23F77
+	Key      string // the descriptor key, ios-26.5-23F77; Apple's iOS for one phone alone has a word more: ios-27.2-duo-24B91016s
 	SetupKey string // its setup key (runtime.cache_key), ios-26.5-23F77-arm64: the launch's runtime.<setup key> token
 	Version  string // 26.5
 	Build    string // 23F77
 	Status   string // complete, opt-in or partial
-	Default  bool
+	// OnlyModels are the phones (iPhone19,4) that Apple made this runtime for, none for any; NotModels are those that it refuses. Both as
+	// the runtime's own profile says it (supportedDeviceTypes, unsupportedDeviceTypes).
+	OnlyModels []string
+	NotModels  []string
+	Default    bool
 	// Derived says this state holds this kit's launch inputs for it: the default's at machine.json's top level, any other's at
 	// machine.json runtimes[setup key], derived for this kit's recipe.
 	Derived bool
@@ -21,7 +26,24 @@ type Runtime struct {
 	Tests bool
 }
 
-var runtimeKeyVersion = regexp.MustCompile(`^ios-([0-9]+(?:\.[0-9]+)+)-`)
+var runtimeKeyVersion = regexp.MustCompile(`^ios-([0-9]+(?:\.[0-9]+)+(?:-[a-z]+)?)-`)
+
+// Name is the word that `--runtime` takes for r: its version, 27.2, or for an iOS that Apple made for one phone alone the version with
+// that phone's word, 27.2-duo, as its key has it.
+func (r *Runtime) Name() string {
+	if m := runtimeKeyVersion.FindStringSubmatch(r.Key); m != nil {
+		return m[1]
+	}
+	return r.Version
+}
+
+// Runs says that r runs the phone MODEL (iPhone19,4). An unknown model runs wherever no list names the models alone.
+func (r *Runtime) Runs(model string) bool {
+	if len(r.OnlyModels) > 0 {
+		return slices.Contains(r.OnlyModels, model)
+	}
+	return !slices.Contains(r.NotModels, model)
+}
 
 // RuntimeOf is the setup key of the iOS that a launch's variant names, "" for the default one.
 func RuntimeOf(variant string) string {
@@ -75,13 +97,13 @@ func StoreDevice(key string) (device, version string) {
 	return device, version
 }
 
-// PickRuntime is the runtime want names: its version (27.2 or ios-27.2), build, descriptor key or setup key, matched exactly. No
+// PickRuntime is the runtime want names: its name (27.2, 27.2-duo, or with ios- before it), build, descriptor key or setup key, matched exactly. No
 // other runtime stands in for one that does not match. `frostline setup --key` reads names the same way (runtime_named).
 func PickRuntime(rts []Runtime, want string) (Runtime, bool) {
 	want = strings.TrimSpace(want)
 	for i := range rts {
 		r := &rts[i]
-		if want != "" && (want == r.Version || want == strings.TrimSuffix(r.Key, "-"+r.Build) || want == r.Build || want == r.Key || want == r.SetupKey) {
+		if want != "" && (want == r.Name() || want == strings.TrimSuffix(r.Key, "-"+r.Build) || want == r.Build || want == r.Key || want == r.SetupKey) {
 			return *r, true
 		}
 	}

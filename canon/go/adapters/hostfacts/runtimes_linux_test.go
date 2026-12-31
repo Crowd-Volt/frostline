@@ -46,9 +46,9 @@ func runtimeKit(t *testing.T) string {
 
 func testsOf(rts []lifecycle.Runtime) string {
 	out := ""
-	for _, r := range rts {
-		if r.Tests {
-			out += r.Version + " "
+	for i := range rts {
+		if rts[i].Tests {
+			out += rts[i].Version + " "
 		}
 	}
 	return out
@@ -56,8 +56,8 @@ func testsOf(rts []lifecycle.Runtime) string {
 
 func derivedOf(rts []lifecycle.Runtime) map[string]bool {
 	out := map[string]bool{}
-	for _, r := range rts {
-		out[r.SetupKey] = r.Derived
+	for i := range rts {
+		out[rts[i].SetupKey] = rts[i].Derived
 	}
 	return out
 }
@@ -140,5 +140,25 @@ func TestReadRuntimesFollowsNoLinkAndReadsOnlyRegularFiles(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("ReadRuntimes blocked on a FIFO machine.json")
+	}
+}
+
+// The kit's own descriptors say which phones an iOS runs: Apple's iOS for the folding iPhone runs that phone alone, the ordinary
+// build of the same number runs every other one, and the default says nothing, so it runs what its version runs.
+func TestReadRuntimesCarriesThePhonesAnIOSRuns(t *testing.T) {
+	t.Parallel()
+	rts, err := ReadRuntimes(filepath.Join("..", "..", ".."), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs := map[string][2]bool{}
+	for i := range rts {
+		r := &rts[i]
+		runs[r.Name()] = [2]bool{r.Runs("iPhone19,4"), r.Runs("iPhone18,1")}
+	}
+	for name, want := range map[string][2]bool{"26.5": {true, true}, "27.2": {false, true}, "27.2-duo": {true, false}} {
+		if got, ok := runs[name]; !ok || got != want {
+			t.Fatalf("%s: runs the folding phone, another: %v (listed %v), want %v", name, got, ok, want)
+		}
 	}
 }

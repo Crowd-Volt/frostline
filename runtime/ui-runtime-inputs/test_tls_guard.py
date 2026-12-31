@@ -57,7 +57,7 @@ class TLSGuard(unittest.TestCase):
         return subprocess.run([self.dir / 't', self.dir / 'image'], capture_output=True, text=True, check=True).stdout
 
     def test_each_ios_of_the_core_is_known_by_its_library_with_its_place(self):
-        self.assertLessEqual({'23F77', '24B8117', '24C64'}, set(rows()))
+        self.assertLessEqual({'23F77', '24B8117', '24B91016s', '24C64'}, set(rows()))
         for build, (uuid, first, sha) in rows().items():
             with self.subTest(build):
                 self.assertEqual(self.ask(uuid), '%s %x %s' % (build, first, sha))

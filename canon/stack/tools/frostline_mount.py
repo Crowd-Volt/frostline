@@ -47,7 +47,7 @@ from typing import NoReturn
 
 HEX8, HEX64 = re.compile(r'dn-[0-9a-f]{8}'), re.compile(r'[0-9a-f]{64}')
 SR8 = re.compile(r'sr-[0-9a-f]{8}')   # canon4.12 r18: lsd's stable simulator root (run.py --stable-simulator-root)
-KEY = re.compile(r'ios-[0-9]+\.[0-9]+(\.[0-9]+)?-[0-9A-Z]+-arm64')   # canon4.26: a runtime key (frostline_setup BUILDS)
+KEY = re.compile(r'ios-[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-z]{1,12})?-[0-9][0-9A-Za-z]*-arm64')   # canon4.26: a runtime key (frostline_setup BUILDS)
 IMAGE_PINS = Path(__file__).resolve().parents[1] / 'setup' / 'images.json'   # the kit's own (root-owned) pin table
 
 

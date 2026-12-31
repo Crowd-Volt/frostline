@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -154,7 +155,7 @@ func TestADeviceTypeOfALaterIOSIsRefusedAtOnce(t *testing.T) {
 		rts[1].Version = "27.0"
 		return rts, err
 	}
-	const list = "frostline setup --list"
+	const list, setUp = "frostline setup --list", "frostline setup --runtime 98.0"
 	for _, tc := range []struct {
 		runtimes           func() ([]lifecycle.Runtime, error)
 		args, device, next string
@@ -163,7 +164,7 @@ func TestADeviceTypeOfALaterIOSIsRefusedAtOnce(t *testing.T) {
 		{kitRuntimes, `{"target":"My App","device_type":" Fold "}`, "mia-1", "frostline --device mia-1 up 'My App' --device-type fold --runtime 99.0"},
 		{kitRuntimes, `{"app":"/x/Probe.app","device_type":"Fold Ultra"}`, "", "frostline up /x/Probe.app --device-type fold --runtime 99.0"},
 		{kitRuntimes, `{"target":"Demo","variant":"lean+devicetype.fold"}`, "", "frostline up Demo --device-type fold --runtime 99.0"},
-		{noneSetUp, `{"target":"Demo","device_type":"fold"}`, "", list},
+		{noneSetUp, `{"target":"Demo","device_type":"fold"}`, "", setUp}, // the one that this kit has: its setup, then the same start
 		{partial, `{"target":"Demo","device_type":"fold"}`, "", list},
 		{below, `{"target":"Demo","device_type":"fold"}`, "", list},
 	} {
@@ -178,48 +179,55 @@ func TestADeviceTypeOfALaterIOSIsRefusedAtOnce(t *testing.T) {
 		}
 		if boot.spec != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || obj["error"] != "unsupported" || obj["next"] != tc.next ||
 			(obj["hint"] == "it names the runtimes: one of iOS 99.0 or later runs this type") != (tc.next == list) ||
+			(obj["hint"] == "then the same start with --device-type fold --runtime 98.0") != (tc.next == setUp) ||
 			obj["message"] != "The fold device type needs iOS 99.0 or later, and without --runtime a phone runs iOS 26.5. Nothing was started." {
 			t.Errorf("%s: started %v, exit %d, %v", tc.args, boot.spec != nil, reply.Code, obj)
 		}
 	}
 }
 
-// A type that folds starts on no iOS of the kit, a later one included, and neither does a posture: one sentence before anything starts, and a
-// step that starts something. No command that is printed names the type.
-func TestNothingThatFoldsStarts(t *testing.T) {
+// A posture is for a phone that folds: a phone with one screen is refused before anything starts, with the same start on one that folds.
+func TestAPostureNeedsAPhoneThatFolds(t *testing.T) {
 	t.Parallel()
+	const folding = "ios-99.0-folds-99Z9s-arm64"
+	kit := func(set bool) func() ([]lifecycle.Runtime, error) {
+		return func() ([]lifecycle.Runtime, error) {
+			rts, err := kitRuntimes()
+			return append(rts, lifecycle.Runtime{Key: "ios-99.0-folds-99Z9s", SetupKey: folding, Version: "99.0", Build: "99Z9s", Status: "opt-in",
+				Derived: set, OnlyModels: []string{"iPhone19,4"}}), err
+		}
+	}
 	types := func() ([]lifecycle.DeviceType, error) {
 		all, err := kitTypes()
-		return append(all, lifecycle.DeviceType{ID: "folds", Name: "Folds (open)", Covers: []string{"Folds 2"}, RequiresRuntime: json.RawMessage(`"27.1"`),
-			Posture: json.RawMessage(`"open"`)}), err
+		return append(all, lifecycle.DeviceType{ID: "folds", Name: "Folds (open)", RequiresRuntime: json.RawMessage(`"27.1"`),
+			ModelIdentifier: json.RawMessage(`"iPhone19,4"`), Posture: json.RawMessage(`"open"`)}), err
 	}
-	const (
-		aType   = "The folds device type does not start yet, on any iOS of this kit. Nothing was started."
-		posture = "A posture is for a device that folds, and no iOS of this kit starts one yet. Nothing was started."
-		list    = "frostline device types"
-	)
-	for _, tc := range []struct{ args, message, next string }{
-		{`{"target":"Demo","device_type":"folds"}`, aType, list},
-		{`{"target":"Demo","device_type":" Folds (Open) ","runtime":"99.0"}`, aType, list}, // iOS 99.0 is set up, and above the type's floor
-		{`{"target":"Demo","device_type":"Folds 2","runtime":"26.5"}`, aType, list},
-		{`{"target":"Demo","device_type":"folds","runtime":"98.0"}`, aType, list}, // nobody is sent to set an iOS up for it
-		{`{"target":"Demo","device_type":"folds","posture":"half"}`, aType, list},
-		{`{"target":"Demo","variant":"lean+devicetype.folds","runtime":"99.0"}`, aType, list},
-		{`{"target":"Demo","device_type":"slim","variant":"devicetype.folds"}`, aType, list},
-		{`{"target":"Demo","posture":"open"}`, posture, "frostline up Demo"},
-		{`{"target":"My App","posture":"half","device_type":"slim","runtime":"99.0"}`, posture, "frostline up 'My App' --device-type slim --runtime 99.0"},
-		{`{"target":"Demo","posture":"half","runtime":"98.0"}`, posture, "frostline up Demo --runtime 98.0"},
-		{`{"target":"Demo","variant":"lean+posture.half"}`, posture, "<nil>"},
+	const say = "The %s device type has one screen: a posture is for a phone that folds. Nothing was started."
+	for _, tc := range []struct {
+		args, phone, next string
+		set               bool
+	}{
+		{`{"target":"Demo","posture":"open"}`, "iphone-17-pro", "frostline up Demo --device-type folds --runtime 99.0-folds --posture open", true},
+		{`{"target":"My App","posture":"half","device_type":"slim","runtime":"99.0"}`, "slim",
+			"frostline up 'My App' --device-type folds --runtime 99.0-folds --posture half", true},
+		{`{"target":"Demo","variant":"lean+posture.half"}`, "iphone-17-pro", "frostline up Demo --device-type folds --runtime 99.0-folds --posture half", true},
+		{`{"target":"Demo","posture":"closed"}`, "iphone-17-pro", "frostline setup --runtime 99.0-folds", false},
 	} {
-		reply, obj, boot := runtimeUp(t, &Reads{Runtimes: kitRuntimes, Types: types}, tc.args)
-		if boot.spec != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || obj["error"] != "unsupported" || obj["message"] != tc.message ||
-			fmt.Sprint(obj["next"]) != tc.next || fmt.Sprint(obj["hint"]) == "" {
+		reply, obj, boot := runtimeUp(t, &Reads{Runtimes: kit(tc.set), Types: types}, tc.args)
+		if boot.spec != nil || reply.Code != service.ExitFor(service.ClassUnsupported) || obj["message"] != fmt.Sprintf(say, tc.phone) || obj["next"] != tc.next {
 			t.Errorf("%s: started %v, exit %d, %v", tc.args, boot.spec != nil, reply.Code, obj)
 		}
 	}
 	noTypes := func() ([]lifecycle.DeviceType, error) { return nil, errors.New("profiles folder unreadable") }
-	if _, obj, boot := runtimeUp(t, &Reads{Runtimes: kitRuntimes, Types: noTypes}, `{"target":"Demo","device_type":"folds"}`); boot.spec == nil {
-		t.Errorf("a list that cannot be read is the launch's to judge: %v", obj)
+	for args, reads := range map[string]*Reads{
+		`{"target":"Demo","device_type":"folds","posture":"half","runtime":"99.0-folds"}`:    {Runtimes: kit(true), Types: types},
+		`{"target":"Demo","variant":"devicetype.folds+posture.half","runtime":"99.0-folds"}`: {Runtimes: kit(true), Types: types},
+		`{"target":"Demo","posture":"half"}`:                                                 {Runtimes: kit(true), Types: noTypes}, // the launch's to judge
+		`{"target":"Demo","device_type":"nobody-knows","posture":"half"}`:                    {Runtimes: kit(true), Types: types},
+	} {
+		if _, obj, boot := runtimeUp(t, reads, args); boot.spec == nil {
+			t.Errorf("%s: %v", args, obj)
+		}
 	}
 }
 
@@ -255,6 +263,57 @@ func TestADeviceTypeOfTheDefaultIOSStarts(t *testing.T) {
 	}
 	if _, obj, boot := runtimeUp(t, &counted, `{"target":"Demo","device_type":"iphone-17-pro"}`); boot.spec == nil || read != 1 {
 		t.Errorf("a type that runs any iOS read %d lists, not the types alone: %v", read, obj)
+	}
+}
+
+// Apple makes an iOS for one phone alone, and its ordinary one of the same version refuses that phone. Each start on the wrong one is
+// refused at once, and the step it prints is the same start with what runs it.
+func TestAnIOSForOnePhoneAlone(t *testing.T) {
+	t.Parallel()
+	const duo = "ios-99.0-duo-99Z9s-arm64"
+	kit := func(set bool) func() ([]lifecycle.Runtime, error) {
+		return func() ([]lifecycle.Runtime, error) {
+			rts, err := kitRuntimes()
+			rts[1].NotModels = []string{"iPhone19,4"}
+			return append(rts, lifecycle.Runtime{Key: "ios-99.0-duo-99Z9s", SetupKey: duo, Version: "99.0", Build: "99Z9s", Status: "opt-in", Derived: set,
+				OnlyModels: []string{"iPhone19,4"}}), err
+		}
+	}
+	types := func() ([]lifecycle.DeviceType, error) {
+		ts, err := kitTypes()
+		ts[0].ModelIdentifier, ts[1].ModelIdentifier = json.RawMessage(`"iPhone18,1"`), json.RawMessage(`"iPhone19,4"`)
+		ts[1].Name = "Fold (open)"
+		closed := ts[1] // one phone with a type for each posture: the words name the phone, the step its plain type
+		closed.ID, closed.Name, closed.Covers = "fold-closed", "Fold (closed)", nil
+		return slices.Insert(ts, 1, closed), err
+	}
+	const wrong, alone = "Apple's iOS 99.0 (99Z99) does not run the fold device type. Nothing was started.",
+		"Apple's iOS 99.0-duo (99Z9s) runs the Fold alone, not the iphone-17-pro device type. Nothing was started."
+	for _, tc := range []struct {
+		args, message, next string
+		set                 bool
+	}{
+		{`{"target":"Demo","device_type":"fold","runtime":"99.0"}`, wrong, "frostline up Demo --device-type fold --runtime 99.0-duo", true},
+		{`{"target":"Demo","device_type":"fold","runtime":"99.0"}`, wrong, "frostline setup --runtime 99.0-duo", false},
+		{`{"target":"Demo","runtime":"99.0-duo"}`, alone, "frostline up Demo --device-type fold --runtime 99.0-duo", true},
+		{`{"target":"Demo","device_type":"fold"}`, "The fold device type needs iOS 99.0 or later, and without --runtime a phone runs iOS 26.5. Nothing was started.",
+			"frostline up Demo --device-type fold --runtime 99.0-duo", true},
+		{`{"target":"Demo","device_type":"fold","runtime":"99.0-duo"}`, "iOS 99.0-duo (99Z9s) is not set up on this box for this kit.", "frostline setup --runtime 99.0-duo", false},
+	} {
+		_, obj, boot := runtimeUp(t, &Reads{Runtimes: kit(tc.set), Types: types}, tc.args)
+		if boot.spec != nil || obj["message"] != tc.message || obj["next"] != tc.next {
+			t.Errorf("%s: started %v, %v", tc.args, boot.spec != nil, obj)
+		}
+	}
+	for args, want := range map[string]string{
+		`{"target":"Demo","device_type":"fold","runtime":"99.0-duo"}`:           duo,
+		`{"target":"Demo","device_type":"fold","runtime":"99Z9s"}`:              duo,
+		`{"target":"Demo","variant":"devicetype.fold","runtime":"` + duo + `"}`: duo, // setup's own first start
+		`{"target":"Demo","runtime":"99.0"}`:                                    "ios-99.0-99Z99-arm64",
+	} {
+		if _, obj, boot := runtimeUp(t, &Reads{Runtimes: kit(true), Types: types}, args); boot.spec == nil || *boot.spec.Runtime != want {
+			t.Errorf("%s: %v", args, obj)
+		}
 	}
 }
 

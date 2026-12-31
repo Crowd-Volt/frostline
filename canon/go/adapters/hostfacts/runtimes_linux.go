@@ -57,21 +57,25 @@ func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
 
 func runtimeRow(raw []byte) (lifecycle.Runtime, bool) {
 	var doc struct {
+		Kind    string `json:"kind"`
+		Key     string `json:"key"`
+		Status  string `json:"status"`
 		Runtime struct {
 			Version  string `json:"version"`
 			Build    string `json:"build"`
 			CacheKey string `json:"cache_key"`
+			Phones   struct {
+				Only []string `json:"only"`
+				Not  []string `json:"not"`
+			} `json:"phones"`
 		} `json:"runtime"`
-		Kind    string `json:"kind"`
-		Key     string `json:"key"`
-		Status  string `json:"status"`
-		Default bool   `json:"default"`
+		Default bool `json:"default"`
 	}
 	if json.Unmarshal(raw, &doc) != nil || doc.Kind != "frostline-runtime-descriptor" || doc.Key == "" || doc.Runtime.CacheKey == "" {
 		return lifecycle.Runtime{}, false
 	}
 	return lifecycle.Runtime{Key: doc.Key, SetupKey: doc.Runtime.CacheKey, Version: doc.Runtime.Version, Build: doc.Runtime.Build,
-		Status: doc.Status, Default: doc.Default}, true
+		Status: doc.Status, Default: doc.Default, OnlyModels: doc.Runtime.Phones.Only, NotModels: doc.Runtime.Phones.Not}, true
 }
 
 // machineRecord is what ReadRuntimes reads of machine.json: the kit recipe the default was derived for and the other runtimes'.

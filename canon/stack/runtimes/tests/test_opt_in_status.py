@@ -82,7 +82,8 @@ class LoaderOptIn(unittest.TestCase):
         rd = catalog(self, {F.DEFAULT_KEY: F.doc(F.DEFAULT_KEY), F.FAKE_KEY: F.fake(status='opt-in')})
         self.assertEqual(rd.layer_paths(), {'ios-26.5-23F77-arm64': 'ios-26.5-23F77-arm64', F.FAKE_SETUP_KEY: F.FAKE_SETUP_KEY})
         self.assertEqual(S.LAYERS, {'ios-26.5-23F77-arm64': 'ios-26.5-23F77-arm64',
-                                    'ios-27.2-24B8117-arm64': 'ios-27.2-24B8117-arm64.simruntime/Contents/Resources'})
+                                    'ios-27.2-24B8117-arm64': 'ios-27.2-24B8117-arm64.simruntime/Contents/Resources',
+                                    'ios-27.2-duo-24B91016s-arm64': 'ios-27.2-duo-24B91016s-arm64.simruntime/Contents/Resources'})
         self.assertEqual(str(S.layer_dir(Path('/c'), S.DEFAULT_KEY)), '/c/runtimes/ios-26.5-23F77-arm64')
         for d in S.RD.all_descriptors():   # the words that runtime's dyld looks for before it asks its cache
             if d['capabilities']['libdyld_in_prebuilt_cache_only']['value']:
@@ -94,10 +95,13 @@ class LoaderOptIn(unittest.TestCase):
         cache = rd.own_cache(F.doc('ios-27.2-24B8117'))
         self.assertEqual({k: v for k, v in cache.items() if k != 'images'}, {
             'directory': 'System/Library/Caches/com.apple.dyld', 'stem': 'dyld_sim_shared_cache_arm64', 'uuid': 'c54ad6fa9ff23edb9c8a53a82682d342'})
-        self.assertEqual(rd.own_caches(), {'24B8117': cache})   # the default runtime is not in the table
+        duo = rd.own_cache(F.doc('ios-27.2-duo-24B91016s'))
+        self.assertEqual(rd.own_caches(), {'24B8117': cache, '24B91016s': duo})   # the default runtime is not in the table
+        self.assertNotEqual(cache['uuid'], duo['uuid'], 'one version, two caches')
         # every framework DisplayHost opens by its identity has a row (run.py, PROVIDER_PINNED_FRAMEWORKS)
-        self.assertEqual(sorted(i.rsplit('/', 1)[1] for i in cache['images']), [
-            'BackBoardServices', 'BaseBoard', 'BoardServices', 'FrontBoardServices', 'QuartzCore', 'UIKitCore', 'UIKitServices'])
+        for own in (cache, duo):
+            self.assertEqual(sorted(i.rsplit('/', 1)[1] for i in own['images']), [
+                'BackBoardServices', 'BaseBoard', 'BoardServices', 'FrontBoardServices', 'QuartzCore', 'UIKitCore', 'UIKitServices'])
         own = F.with_own_cache(F.fake(status='opt-in'))
         self.assertEqual(rd.validate_descriptor(own), [])
         self.assertEqual(rd.layer_path(own), F.FAKE_SETUP_KEY + '.simruntime/Contents/Resources')
@@ -159,7 +163,7 @@ class LoaderOptIn(unittest.TestCase):
         self.assertIn('frostline setup --runtime %s, then remove %s' % (runtime, old), said[0])
 
     def test_checkout_catalog_is_unchanged(self):
-        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'opt-in'})
+        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'partial'})
         self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))
 
 
@@ -242,7 +246,8 @@ class SetupOptIn(unittest.TestCase):
         with mock.patch.object(S, 'BUILDS', rows):
             got = S.list_rows()
         self.assertEqual({k: v['status'] for k, v in got.items()},
-                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', F.FAKE_SETUP_KEY: 'opt-in'})
+                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'partial',
+                          F.FAKE_SETUP_KEY: 'opt-in'})
 
 
 if __name__ == '__main__':

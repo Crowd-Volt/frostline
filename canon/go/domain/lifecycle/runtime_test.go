@@ -7,17 +7,21 @@ import (
 
 func TestPickRuntimeMatchesExactlyOne(t *testing.T) {
 	t.Parallel()
+	folding := "ios-27.2-duo-" + "24B91016s"
 	rts := []Runtime{
 		{Key: "ios-26.5-23F77", SetupKey: "ios-26.5-23F77-arm64", Version: "26.5", Build: "23F77", Default: true},
 		{Key: "ios-27.2-24B8117", SetupKey: "ios-27.2-24B8117-arm64", Version: "27.2", Build: "24B8117"},
+		{Key: folding, SetupKey: folding + "-arm64", Version: "27.2", Build: "24B91016s"},
 	}
+	slices.Reverse(rts) // whatever stands first, 27.2 is the ordinary one
 	for want, key := range map[string]string{"27.2": "ios-27.2-24B8117", "24B8117": "ios-27.2-24B8117", "ios-26.5-23F77-arm64": "ios-26.5-23F77",
-		"ios-26.5-23F77": "ios-26.5-23F77", "ios-27.2": "ios-27.2-24B8117"} {
+		"ios-26.5-23F77": "ios-26.5-23F77", "ios-27.2": "ios-27.2-24B8117", "27.2-duo": "ios-27.2-duo-24B91016s", "24B91016s": "ios-27.2-duo-24B91016s",
+		"ios-27.2-duo": "ios-27.2-duo-24B91016s", "ios-27.2-duo-24B91016s-arm64": "ios-27.2-duo-24B91016s"} {
 		if r, ok := PickRuntime(rts, want); !ok || r.Key != key {
 			t.Fatalf("%q: %+v %v", want, r, ok)
 		}
 	}
-	for _, want := range []string{"", "27", "27.2.0", "26.4", "ios-27", "ios-26.4", "ios-27.2-"} { // no nearest, newest or prefix match
+	for _, want := range []string{"", "27", "27.2.0", "26.4", "ios-27", "ios-26.4", "ios-27.2-", "27.2-", "duo", "27.2-Duo"} { // no nearest, newest or prefix match
 		if r, ok := PickRuntime(rts, want); ok {
 			t.Fatalf("%q picked %+v", want, r)
 		}
@@ -61,7 +65,8 @@ func TestTheIOSOfAVariantAsAFlagOfUp(t *testing.T) {
 		"": "", "device": "", "scale.3+lean": "", "runtime.": "", "xruntime.ios-27.2-24B8117-arm64": "",
 		"runtime.ios-27.2-24B8117-arm64":               "27.2",
 		"services+runtime.ios-27.3-24C64-arm64+tz.UTC": "27.3",
-		"runtime.other": "other",
+		"runtime.ios-27.2-duo-24B91016s-arm64":         "27.2-duo", // Apple's iOS for one phone alone: 27.2 would be the other one
+		"runtime.other":                                "other",
 	} {
 		var want []string
 		if key != "" {

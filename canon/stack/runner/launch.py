@@ -64,7 +64,7 @@ STATUS_BAR_TIME = re.compile(r'sbtime\.([0-9]|[01][0-9]|2[0-3])\.([0-5][0-9])')
 # lab 2 C188: device settings (frostline up --reduce-motion etc.)
 DEVICE_SETTING_TOKEN = r'set\.(reducemotion|nonblinkingcursor|autocorrect|prediction)\.(on|off)'
 # ios27 R1c: runtime.<setup key> = the opt-in runtime `frostline up --runtime` admitted (prepare_installed binds it)
-RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?-[0-9A-Za-z]{3,12}-arm64)'
+RUNTIME_TOKEN = r'runtime\.(ios-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[a-z]{1,12})?-[0-9][0-9A-Za-z]{2,11}-arm64)'
 # devicetype.<id>, lang.<language>, locale.<locale>, tz.<zone with . for />: what `up --device-type`, --language, --locale and --timezone write
 DEVICE_TYPE_TOKEN = r'devicetype\.[a-z0-9][a-z0-9-]{1,40}'
 LANGUAGE_TOKEN = r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}'
