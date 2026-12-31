@@ -2,7 +2,7 @@
 """Swift's open clang, told what Apple's clang takes for granted. Called as fl-clang, fl-clang++, or as clang and clang++ of the kit's c-family folder.
 
   - C++ and Objective-C++ read headers as text. Xcode passes -fmodules -fno-cxx-modules and module maps there; the open clang imports modules all the
-    same and stops at the first import inside of a namespace.
+    same and stops at the first import inside of a namespace. A source with an @import in a project that sets -fcxx-modules itself keeps them.
   - C++ without a chosen standard is GNU++14, as with Apple's clang; the open one starts with GNU++17.
   - The toolchain's own include folder is searched last (<swift/bridging> lies there), as in Xcode's.
   - In Objective-C the documentation warnings are off: the open clang ends with a segmentation fault when an @implementation holds declarations that come
@@ -47,20 +47,38 @@ def expanded(words):
             yield word
 
 
-def languages(words):
-    """The languages of the sources that WORDS compile"""
-    said, found, words = None, set(), iter(words)
+def sources(words):
+    """(what -x says, the path) of each source that WORDS compile"""
+    said, words = None, iter(words)
     for word in words:
         if word == '-x' or word.startswith('-x') and len(word) > 2:
             said = word[2:] or next(words, '')
         elif word in ONE_VALUE:
             next(words, None)
         elif word == '--':
-            found |= {said or LANGUAGES.get(os.path.splitext(one)[1]) for one in words}
+            yield from ((said, one) for one in words)
         elif not word.startswith('-'):
-            found.add(said if said and said != 'none' else LANGUAGES.get(os.path.splitext(word)[1]))
-    found.discard(None)
+            yield said, word
+
+
+def languages(words):
+    """The languages of the sources that WORDS compile"""
+    found = {said if said and said != 'none' else LANGUAGES.get(os.path.splitext(word)[1]) for said, word in sources(words)} - {None}
     return {one.replace('c', 'c++', 1) if NAME == 'clang++' and one == 'c' else 'objective-c++' if NAME == 'clang++' and one == 'objective-c' else one for one in found}
+
+
+def imports(words):
+    """Whether the project asks for modules in C++ and a source has an @import, which nothing but a module can answer"""
+    if [word for word in words if word in ('-fcxx-modules', '-fno-cxx-modules')][-1:] != ['-fcxx-modules']:
+        return False
+    for _, path in sources(words):
+        try:
+            with open(path, 'rb') as file:
+                if any(line.lstrip().startswith(b'@import') for line in file):
+                    return True
+        except OSError:                                             # clang says so
+            pass
+    return False
 
 
 def told(words):
@@ -71,7 +89,10 @@ def told(words):
     cxx = bool(found) and all(one.startswith(('c++', 'objective-c++')) for one in found)
     apple = any(value == '-target' and '-apple-' in after or value.startswith('--target=') and '-apple-' in value for value, after in zip(words, [*words[1:], '']))
     if cxx:
-        if not any(word.startswith('-Wsystem-headers-in-module=') for word in words):        # the module verifier needs its modules
+        if imports(words):                                          # the engine has put -fno-modules there (its patch 0012)
+            words = [word for word in words if word != '-fno-modules']
+            more += [] if '-fmodules' in words else ['-fmodules']
+        elif not any(word.startswith('-Wsystem-headers-in-module=') for word in words):        # the module verifier needs its modules
             words = [word for word in words if word not in MODULES and not word.startswith(MODULE_OPTIONS)]
         if not any(word == '-ansi' or word.startswith(('-std=', '--std=')) for word in words):
             more.append('-std=gnu++14')
