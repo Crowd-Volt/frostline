@@ -9,7 +9,7 @@ The engine then calls Swift's open compilers, LLVM's linker and, where it would 
 | `swb/commands/` | the commands that have a file of their own; `flb` takes every file there with a function `add` |
 | `action.yml`, `ci/` | the build on a runner of GitHub Actions, and its steps |
 | `toolchain/` | `setup.sh`, the versions and sums of all downloads, and what the compilers need to find a simulator SDK on Linux |
-| `swb/` | `kinds.py` and `ahead.py` look at a project before the build, `workspace.py`, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs the engine, `listen.py` tells you what it said, and `advice.py` what to do next when it stopped |
+| `swb/` | `kinds.py` and `ahead.py` look at a project before the build, `workspace.py`, `project.py` and `packages.py` turn a project and its packages into what the engine reads, `build.py` runs the engine, `listen.py` tells you what it said, and `advice.py` and `not_there.py` what to do next when it stopped |
 | `swb/schemes.py`, `swb/xcproj.py`, `swb/xcodeline.py` | what a scheme builds, Xcode 27's format for a project, and the words of `xcodebuild` |
 | `swb/test*.py`, `swb/testing/` | `testplan.py` reads what a scheme and a test plan say, `testlist.py` finds the names of the tests, `testrun.py` runs them on a phone |
 | `swb/bin/` | the tools that a build calls under the names they have on a Mac: `actool`, `codesign`, `xcrun`, `PlistBuddy` and others |

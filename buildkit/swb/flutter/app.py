@@ -17,7 +17,7 @@ import subprocess
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
-import advice
+import not_there
 import pbx
 import project
 from flutter import generated, releases, sdk
@@ -100,7 +100,7 @@ class App:
         missing, old = NO_PACKAGE.search(said), OLD_DART.search(said)
         # Without a network pub stops before it looks at the project's own folders.
         gone = [missing.groups()] if missing else [one for one in OWN_PACKAGE.findall(releases.read(self.root / 'pubspec.yaml')) if not (self.root / one[1] / 'pubspec.yaml').is_file()]
-        text = advice.no_package(self.root, gone[0][0], self.root / gone[0][1]) if gone else None
+        text = not_there.no_package(self.root, gone[0][0], self.root / gone[0][1]) if gone else None
         if text:
             return text
         fits = sorted((one for one, facts in releases.held()['releases'].items() if old and releases.numbers(facts['dart']) >= releases.numbers(old[2])), key=releases.numbers)
@@ -111,7 +111,7 @@ class App:
         gone = NO_FILE.findall(log)
         if any(Path(one).name == 'firebase_options.dart' for one in gone):
             return '%s belongs to a Firebase project, and the one of the author is not in the repository. `flutterfire configure` makes the file for a project of yours' % gone[0]
-        text = advice.missing(self.root, [self.root / one for one in gone + NO_ASSET.findall(said)])
+        text = not_there.missing(self.root, [self.root / one for one in gone + NO_ASSET.findall(said)])
         if text or not OWN_ERROR.search(said):
             return text
         return "The errors stand in the app's own Dart code, and Flutter %s refuses it on a Mac too. If the app was written for another release, --flutter X.Y.Z takes that one" % self.version

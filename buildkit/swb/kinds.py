@@ -1,7 +1,7 @@
 """What a path is that somebody gives to flb: an Xcode project, a workspace, a Flutter app, a package or a folder of files. What it is not, it says with what to give instead."""
 import re
 
-import advice
+import not_there
 import xcproj
 from flutter import releases
 from listen import Fail, read_json
@@ -69,7 +69,7 @@ def refuse_unmade(folder, empty=None):
             spec = spec_for_ios(folder) if name == 'project.yml' else None
             maker += ' --spec ' + spec if spec else ''
             raise Fail('%s; make it with `%s` first%s%s%s' % (lacks, maker, ' (project.yml itself names no target for iOS)' if spec else '',
-                                                              *((XCODEGEN, '' if spec else advice.included(folder)) if name == 'project.yml' else ('', ''))))
+                                                              *((XCODEGEN, '' if spec else not_there.included(folder)) if name == 'project.yml' else ('', ''))))
 
 
 def spec_for_ios(folder):

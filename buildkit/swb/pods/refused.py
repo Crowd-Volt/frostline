@@ -4,6 +4,7 @@ import shlex
 from pathlib import Path
 
 import advice as others
+import not_there
 from listen import read_json
 
 KIT = Path(__file__).resolve().parents[2]
@@ -35,7 +36,7 @@ def advice(folder, said):
         app = Path(folder).parent
         if 'expo' in ((read_json(app / 'package.json') or {}).get('dependencies') or ()):
             return 'There is no Xcode project in %s. `npx expo prebuild --platform ios --clean` in %s deletes that folder and makes it anew, with one' % (folder, app)
-        return 'There is no Xcode project in %s. %s' % (folder, others.do_as_they_say(others.top_of(folder), ['xcodeproj', 'xcodegen']))
+        return 'There is no Xcode project in %s. %s' % (folder, not_there.do_as_they_say(not_there.top_of(folder), ['xcodeproj', 'xcodegen']))
     if WRONG.search(said):
         return 'The Podfile itself is wrong there, and CocoaPods refuses it on a Mac too. Mend that line, then build again'
     if KOTLIN.search(said):
