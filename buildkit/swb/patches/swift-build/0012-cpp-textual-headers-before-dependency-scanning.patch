@@ -4,7 +4,7 @@ scanner has to see the same flags as the compiler, or it finds headers in module
 
 --- a/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
 +++ b/Sources/SWBCore/SpecImplementations/Tools/CCompiler.swift
-@@ -698,6 +698,22 @@
+@@ -698,6 +698,26 @@
          // Add search paths for sparse SDKs.
          let sparseSDKSearchPaths = GCCCompatibleCompilerSpecSupport.sparseSDKSearchPathArguments(producer.sparseSDKs, headerSearchPaths.headerSearchPaths, frameworkSearchPaths.frameworkSearchPaths)
          commandLine += sparseSDKSearchPaths.searchPathArguments(for: self, scope: scope)
@@ -19,10 +19,14 @@ scanner has to see the same flags as the compiler, or it finds headers in module
 +                "-fmodules-validate-once-per-build-session", "-fmodules-validate-system-headers"]
 +            let prefixes = ["-fmodule-map-file=", "-fmodule-name=", "-fmodules-cache-path=",
 +                "-fmodules-prune-", "-fbuild-session-file=", "-fmodules-ignore-macro="]
++            // The project's own -fcxx-modules (OTHER_CPLUSPLUSFLAGS) stays as the
++            // last word. Alone it changes nothing; bin/fl-clang reads it.
++            let asked = commandLine.last { $0 == "-fcxx-modules" || $0 == "-fno-cxx-modules" } == "-fcxx-modules"
 +            commandLine = commandLine.filter { arg in
 +                !drop.contains(arg) && !prefixes.contains(where: { arg.hasPrefix($0) })
 +            }
 +            commandLine.append("-fno-modules")
++            if asked { commandLine.append("-fcxx-modules") }
 +        }
  
          // Extract arguments to write to the response file, if enabled.

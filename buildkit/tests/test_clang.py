@@ -6,8 +6,9 @@ import support
 SIMULATOR = ['-target', 'arm64-apple-ios17.0-simulator']
 
 
-class Told(unittest.TestCase):
+class Told(support.Case):
     def setUp(self):
+        super().setUp()
         self.front = support.load('swb/bin/fl-clang', 'front')
 
     def test_the_language_of_a_command(self):
@@ -25,6 +26,15 @@ class Told(unittest.TestCase):
             self.assertNotIn('-std=gnu++14', self.front.told([standard, '-c', 'a.cpp']))
         self.assertIn('-fmodules', self.front.told([*SIMULATOR, '-fmodules', '-c', 'a.m']))
         self.assertNotIn('-std=gnu++14', self.front.told([*SIMULATOR, '-c', 'a.m']))
+
+    def test_a_project_that_asks_for_modules_in_cpp_itself(self):
+        """As Xcode puts them: its own two words, and then OTHER_CPLUSPLUSFLAGS. Then as our engine does, which takes out all but the project's word"""
+        source, plain = self.file('Plugins.m', '#if __has_include(<maps/Maps.h>)\n#import <maps/Maps.h>\n#else\n@import maps;\n#endif\n'), self.file('Plain.mm', '// @import maps;\n')
+        words = [*SIMULATOR, '-x', 'objective-c++', '-fmodules', '-fno-cxx-modules', '-fmodule-map-file=x.modulemap', '-c']
+        self.assertEqual([word for word in self.front.told([*words, '-fcxx-modules', str(source)]) if 'module' in word], ['-fmodules', '-fno-cxx-modules', '-fmodule-map-file=x.modulemap', '-fcxx-modules'])
+        self.assertEqual([word for word in self.front.told([*SIMULATOR, '-x', 'objective-c++', '-c', '-fno-modules', '-fcxx-modules', str(source)]) if 'module' in word], ['-fcxx-modules', '-fmodules'])
+        for more in ([str(source)], ['-fcxx-modules', str(plain)], ['-fcxx-modules', str(self.dir / 'gone.mm')]):
+            self.assertFalse([word for word in self.front.told([*words, *more]) if 'module' in word], more)
 
     def test_the_check_of_a_module_keeps_its_modules(self):
         self.assertIn('-fmodules', self.front.told([*SIMULATOR, '-fmodules', '-Wsystem-headers-in-module=Kit', '-x', 'objective-c++', '-c', 'a.h']))

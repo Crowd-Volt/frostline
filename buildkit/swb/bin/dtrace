@@ -1,0 +1,64 @@
+#!/usr/bin/env -S python3 -I -B
+"""dtrace -h -s FILE.d -o FILE.h: the header with the probes of a DTrace script, as an app's sources use them.
+
+Linux has no DTrace, and nobody can watch an app on a phone here with it. So the header holds the form that Apple's own headers have for DTRACE_PROBES_DISABLED: each
+probe is a macro that does nothing, and the question whether somebody listens is answered with no.
+
+  provider Cache { probe entry__added(char *name, long size); };      CACHE_ENTRY_ADDED(arg0, arg1) and CACHE_ENTRY_ADDED_ENABLED()"""
+import argparse
+import os
+import re
+import sys
+
+PROVIDER = re.compile(r'\bprovider\s+(\w+)\s*\{(.*?)\}', re.S)
+PROBE = re.compile(r'\bprobe\s+(\w+)\s*\(')
+
+
+def without_comments(text):
+    text = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', text, flags=re.S)
+    return re.sub(r'^[ \t]*#[^\n]*', '', text, flags=re.M)
+
+
+def arguments(text):
+    """How many arguments stand in TEXT, which begins behind the opening parenthesis"""
+    depth, count, words = 1, 0, ''
+    for sign in text:
+        depth += (sign == '(') - (sign == ')')
+        if depth == 0:
+            return count + 1 if words.strip() not in ('', 'void') else 0
+        if sign == ',' and depth == 1:
+            count, words = count + 1, 'more'
+        else:
+            words += sign
+    raise ValueError('a probe has no closing parenthesis')
+
+
+def macro(*names):
+    return '_'.join(names).replace('__', '_').upper()
+
+
+def header(text, name):
+    lines, found = [], PROVIDER.findall(without_comments(text))
+    if not found:
+        raise ValueError('it has no provider')
+    for provider, body in found:
+        for probe in PROBE.finditer(body):
+            given = ', '.join('arg%d' % at for at in range(arguments(body[probe.end():])))
+            lines += ['#define %s(%s) do { } while (0)' % (macro(provider, probe[1]), given), '#define %s_ENABLED() (0)' % macro(provider, probe[1])]
+    guard = '_' + re.sub(r'\W', '_', name).upper()
+    return '\n'.join(['/* Written by dtrace of these build tools: every probe does nothing. */', '#ifndef ' + guard, '#define ' + guard, '', *lines, '', '#endif', ''])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(prog='dtrace', add_help=False)
+    parser.add_argument('-h', action='store_true', required=True, dest='header', help='write a header; nothing else is known here')
+    parser.add_argument('-s', required=True, metavar='FILE.d')
+    parser.add_argument('-o', required=True, metavar='FILE.h')
+    given = parser.parse_args()
+    try:
+        with open(given.s, encoding='utf-8', errors='replace') as file:
+            made = header(file.read(), os.path.basename(given.o))
+    except (OSError, ValueError) as failure:
+        sys.exit('dtrace: failed to compile script %s: line 1: %s' % (given.s, failure))       # the engine shows a line of this form as an error
+    with open(given.o, 'w') as file:
+        file.write(made)

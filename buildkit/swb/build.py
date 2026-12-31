@@ -289,6 +289,7 @@ class Build:
             'SDKROOT': 'iphonesimulator',
             'SWIFT_EXEC': SWIFT / 'swiftc', 'ASSETCATALOG_EXEC': FRONTS / 'actool', 'IBC_EXEC': FRONTS / 'ibtool', 'CODESIGN': FRONTS / 'codesign',
             'FL_CPP_EXEC': SWIFT / 'clang',                     # the preprocessor for Info.plist files (engine patch 0032)
+            'FL_DTRACE_EXEC': FRONTS / 'dtrace',                # for the .d files of a project (engine patch 0050)
             'CLANG_EXPLICIT_MODULES_LIBCLANG_PATH': KIT / 'swift/usr/lib/libclang.so',
             'FL_LINKER_clang': '--ld-path=%s' % (FRONTS / 'ld64'), 'FL_LINKER_swiftc': '-Xclang-linker --ld-path=%s' % (FRONTS / 'ld64'),
             'XCODE_VERSION_ACTUAL': xcode[0], 'XCODE_PRODUCT_BUILD_VERSION': xcode[1],
