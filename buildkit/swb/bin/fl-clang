@@ -4,6 +4,8 @@
   - C++ and Objective-C++ read headers as text. Xcode passes -fmodules -fno-cxx-modules and module maps there; the open clang imports modules all the
     same and stops at the first import inside of a namespace. A source with an @import in a project that sets -fcxx-modules itself keeps them.
   - C++ without a chosen standard is GNU++14, as with Apple's clang; the open one starts with GNU++17.
+  - C++ functions get their names and their arguments by the rules of clang 4, two C files can share a variable that has no value, and three smaller things (LIKE_APPLE). A library that
+    Xcode compiled is called by these rules: by the newest ones a call finds no function, or finds it and reads its answer in the wrong place.
   - The toolchain's own include folder is searched last (<swift/bridging> lies there), as in Xcode's.
   - In Objective-C the documentation warnings are off: the open clang ends with a segmentation fault when an @implementation holds declarations that come
     from two files. The object file is the same.
@@ -23,6 +25,13 @@ ONE_VALUE = {'-x', '-o', '-I', '-isystem', '-iquote', '-idirafter', '-include', 
 LANGUAGES = {'.c': 'c', '.i': 'c', '.m': 'objective-c', '.mi': 'objective-c', '.mm': 'objective-c++', '.M': 'objective-c++', '.mii': 'objective-c++',
              **dict.fromkeys(('.cpp', '.cc', '.cxx', '.c++', '.cp', '.C', '.CPP', '.ii'), 'c++')}
 MODULES = ('-fmodules', '-fcxx-modules', '-fno-cxx-modules', '-fmodules-validate-once-per-build-session', '-fmodules-validate-system-headers')
+# What Apple's clang does by itself. They stand in front of the project's own words, which are the stronger ones. The clang inside of the Swift compiler gets them too: swb/build.py,
+# toolchain/lib/flags.sh and toolchain/lib/cxx-modules.py, and a test compares the four.
+LIKE_APPLE = ('-fclang-abi-compat=4.0',             # names and arguments of C++ functions
+              '-fno-strict-return',                 # a C++ function that ends without its `return` goes back to its caller
+              '-fno-assume-unique-vtables',         # a cast to a final class compares names: two libraries can each have a table for it
+              '-fno-sized-deallocation',            # `delete` calls the function without a size, the one that an app may replace
+              '-fcommon')                           # C files share a variable without a value, unless GCC_NO_COMMON_BLOCKS says no
 # How a setting names the page of the store: clang takes this word from anybody and does nothing with it, so scripts and scanners may read the setting too.
 PAGE = '-fdepscan-prefix-map=/^page='
 NONE = '/none'
@@ -99,6 +108,7 @@ def told(words):
     if any(one.startswith('objective-c') for one in found) and any(word == '-Weverything' or word.startswith(('-Wdocumentation', '-Werror=documentation')) for word in words):
         more += ['-Wno-documentation', '-Wno-documentation-unknown-command']
     if apple:
+        words = [*LIKE_APPLE, *words]
         more += ['-idirafter', os.path.join(SWIFT, 'include')]
     at = words.index('--') if '--' in words else len(words)
     return [*words[:at], *more, *words[at:]]

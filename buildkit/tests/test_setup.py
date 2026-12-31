@@ -215,18 +215,19 @@ class Lock(Case):
 class Toolset(Case):
     def test_it_is_named_by_what_it_holds(self):
         toolset = load('toolchain/lib/toolset.py').toolset
-        first, folder = toolset(str(self.dir / 't'), ['-g'], ['-v']), self.dir / 't'
-        self.assertEqual(json.loads(Path(first).read_text()), {'schemaVersion': '1.0', 'swiftCompiler': {'extraCLIOptions': ['-g']}, 'linker': {'extraCLIOptions': ['-v']}})
-        self.assertEqual(toolset(str(folder), ['-g'], ['-v']), first)
-        self.assertNotEqual(toolset(str(folder), ['-O'], ['-v']), first)
+        first, folder = toolset(str(self.dir / 't'), ['-g'], ['-v'], ['-c']), self.dir / 't'
+        self.assertEqual(json.loads(Path(first).read_text()), {'schemaVersion': '1.0', **{one: {'extraCLIOptions': [word]} for one, word in (
+            ('swiftCompiler', '-g'), ('cCompiler', '-c'), ('cxxCompiler', '-c'), ('linker', '-v'))}})
+        self.assertEqual(toolset(str(folder), ['-g'], ['-v'], ['-c']), first)
+        self.assertNotEqual(toolset(str(folder), ['-O'], ['-v'], ['-c']), first)
         self.assertEqual(len(os.listdir(folder)), 2)
 
     def test_a_write_that_was_cut_off(self):
         toolset = load('toolchain/lib/toolset.py').toolset
-        path = toolset(str(self.dir / 't'), ['-g'], [])
+        path = toolset(str(self.dir / 't'), ['-g'], [], [])
         whole = Path(path).read_text()
         Path(path).write_text(whole[:9])
-        self.assertEqual(Path(toolset(str(self.dir / 't'), ['-g'], [])).read_text(), whole)
+        self.assertEqual(Path(toolset(str(self.dir / 't'), ['-g'], [], [])).read_text(), whole)
 
 
 class Layout(Case):

@@ -23,6 +23,9 @@ def own_features(cmake):
     """the experimental features that a CMakeLists.txt of Swift turns on for its module"""
     return [word for name in re.findall(r'^\s*-enable-experimental-feature\s+(\w+)\s*$', cmake.read_text(), re.M) for word in ('-enable-experimental-feature', name)]
 
+# what Apple's clang does by itself; swb/bin/fl-clang says what each is
+LIKE_APPLE = ('-fclang-abi-compat=4.0', '-fno-strict-return', '-fno-assume-unique-vtables', '-fno-sized-deallocation', '-fcommon')
+
 
 def availability(macros):
     """Swift's names for its own releases ("SwiftStdlib 6.2:iOS 26.0"). Without them an app for an older iOS could not use the modules."""
@@ -36,7 +39,7 @@ def main():
     out, work = resources / 'iphonesimulator', source / 'made'
     common = ['-parse-as-library', '-target', 'arm64-apple-ios13.0-simulator', '-sdk', sdk, '-resource-dir', resources, '-I', resources / 'shims',
               '-emit-module', '-emit-object', '-whole-module-optimization', '-static', '-swift-version', '5', '-O', '-cxx-interoperability-mode=default',
-              '-runtime-compatibility-version', 'none', *sys.argv[4].split(), *availability(source / 'utils/availability-macros.def')]
+              *(word for one in LIKE_APPLE for word in ('-Xcc', one)), '-runtime-compatibility-version', 'none', *sys.argv[4].split(), *availability(source / 'utils/availability-macros.def')]
     out.mkdir(parents=True, exist_ok=True)
     for name in SHIMS:
         shutil.copyfile(code / 'cxxshim' / name, out / name)
