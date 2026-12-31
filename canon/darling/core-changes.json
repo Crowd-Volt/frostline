@@ -1,8 +1,8 @@
 {
- "release": "4.40.1",
+ "release": "4.41.0",
  "last": {
-  "release": "4.40.0",
-  "kit_sha256": "f432d03a99adb7cef0d5d884dd21866bac3befbc8c6ac80070e4d4794eef7020"
+  "release": "4.40.1",
+  "kit_sha256": "7a0346eece60d3ac1ceabe077842da134d3ad04b4423840a804818b13743470c"
  },
  "changes": []
 }

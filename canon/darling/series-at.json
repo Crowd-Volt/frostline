@@ -1493,6 +1493,14 @@
    "sha256": "e60e2836661e84a8ac84f2dbe8042b0f03cda2c8269a35a638d7595510b9b6ac"
   },
   {
+   "path": "canon/darling/series/0421-D438-tpidrro-holds-the-places-of-iphone-duos-ios-27-2.patch",
+   "sha256": "37e7781edca677696ae2d670ca5c8de2ebd52a12fcf6ce1b09cca41963757b2c"
+  },
+  {
+   "path": "canon/darling/series/0422-D439-the-other-build-with-one-dyld-sim-uuid-costs-no-second-hash.patch",
+   "sha256": "53b03b2838bdbd6e00e5900787c124ee67ec797218a571ae43cc3335e5408f85"
+  },
+  {
    "path": "canon/darling/series/0429-D446-the-loader-of-ios-26-5-finds-a-loaded-library-by-name-at-once.patch",
    "sha256": "c30afe3e03a529d9b2c89ec1c1a81acc0eee9e5286866c2430476e35bdf61ab8"
   },
@@ -1573,6 +1581,10 @@
    "sha256": "3721fd5fc7e9c83a421133fb1c461274cbf63d9651479e1ffdcbe6cb1d6db22a"
   },
   {
+   "path": "canon/darling/series/0456-D473-memory-given-back-never-reads-as-an-older-copy.patch",
+   "sha256": "a517d361adeb24809684bfb1d2422b1a35edddff54b82c5910c0ff181b708c8f"
+  },
+  {
    "path": "canon/darling/superseded.json",
    "sha256": "613068de7cb30a3ed7548e3e97c25a4f939c0983a017ccdbbbaad31e47390c2a"
   },
@@ -1597,6 +1609,6 @@
    "sha256": "10dc7c63669638b7a9ed4c9c5867aeac35565548d33d78dc4ec3596d91fc05b1"
   }
  ],
- "private_commit": "931f5c4690e767fdff345c04ec6a382ee57c7d4d",
- "release": "4.40.1"
+ "private_commit": "6bdf0abc2296f9b60dad6f025e549a803bdc1a99",
+ "release": "4.41.0"
 }
