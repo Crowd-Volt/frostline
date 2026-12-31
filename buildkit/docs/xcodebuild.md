@@ -12,11 +12,12 @@ The app is where Xcode puts it, here in `build/Build/Products/Release-iphonesimu
 status. So do `test`, `build-for-testing` and `test-without-building`, for [tests](tests.md#build-once-test-many-times). Warnings and errors go to the
 standard output in the compiler's own form, so that a formatter behind the line still reads them. `flb xcodebuild -help` has the whole list.
 
-- **Nothing is passed over in silence.** A line that asks for something else than an arm64 app for the iOS simulator ends with one sentence that says
-  what to write or where to do it: a real iPhone or a Mac, `archive`, `-exportArchive`, `analyze`, `docbuild`. An option that `flb` does not know ends
-  the line too. An option that has no effect here, like `-resultBundlePath`, is named once.
-- A line with neither `-sdk` nor `-destination` means a real iPhone, for Xcode too. Add `-sdk iphonesimulator`.
-- `flb` signs nothing for a store, so words about teams and profiles change nothing. The simulator needs none.
+- **Nothing is passed over in silence.** A line that asks for something that is not done here ends with one sentence that says what to write or where to
+  do it: an app for a Mac, tests on a real iPhone, `analyze`, `docbuild`. An option that `flb` does not know ends the line too. An option that has no
+  effect here, like `-resultBundlePath`, is named once.
+- **For a real iPhone** write `-sdk iphoneos` or `-destination generic/platform=iOS`, when the tools have [that SDK](iphone.md). A `build` with neither
+  `-sdk` nor `-destination` means a real iPhone for Xcode too, but most who write it here want the simulator, so it ends with a sentence that names both.
+- A build signs for nobody, so words about teams and profiles change nothing in it.
 
 ## Build for testing
 
@@ -42,6 +43,32 @@ Not done, and refused by name: `-testProductsPath` and `-enumerate-tests`. `-res
 `-test-iterations` without `-retry-tests-on-failure` have no effect, and that is said once. Nor has `-enableCodeCoverage YES` where tests run. A failed `build-for-testing` leaves no `.xctestrun` file, not even that of an earlier build.
 
 In the folder of a Swift package the same lines work with `-scheme` and the package's name. Its libraries and resources lie in its test bundle.
+
+## An archive, and an .ipa of it
+
+```bash
+flb xcodebuild archive -workspace MyApp.xcworkspace -scheme MyApp -destination generic/platform=iOS -archivePath build/MyApp.xcarchive
+flb xcodebuild -exportArchive -archivePath build/MyApp.xcarchive -exportOptionsPlist ExportOptions.plist -exportPath build/out
+```
+
+`archive` builds what the scheme's page Archive says, in its configuration, for a real iPhone, and runs that page's scripts (`ARCHIVE_PATH` is set for those after it). The archive is laid out as Xcode's: the
+app in `Products/Applications`, stripped as for an install, and in `dSYMs` the names that a crash report needs, one `.dSYM` for each program and library. One that is missing is named. Without
+`-archivePath` it goes into the cache, and the line says where. It replaces an archive that is there, and nothing else.
+
+What CocoaPods builds keeps its debug entries, because CocoaPods writes `STRIP_INSTALLED_PRODUCT = NO` into its project. Set it to `YES` in the `post_install` of your Podfile for smaller frameworks.
+
+`-exportArchive` writes `MyApp.ipa` and the options that it went by. **Nothing is sent to Apple or asked there.** It reads the finished file and warns about what an iPhone would refuse, and with the
+method `app-store-connect` about what Apple's upload is known to refuse ([how](iphone.md#read-a-finished-file-as-apple-would)). Of the options file:
+
+| Key | |
+|---|---|
+| `method` | `app-store-connect`, `release-testing`, `debugging`, `enterprise`, or their older names `app-store`, `ad-hoc`, `development` |
+| `destination: upload`, `signingStyle: automatic`, `method: validation` | refused, because they ask Apple |
+| `thinning`, `manifest`, `generateAppStoreInformation`, `testFlightInternalTestingOnly`, `distributionBundleIdentifier` | refused when they ask for something |
+| `uploadSymbols`, `manageAppVersionAndBuildNumber`, `stripSwiftSymbols`, and those about bitcode and asset packs | no effect, and that is said. Send the folder `dSYMs` to the service that reads your crash reports |
+| a key that Xcode does not know | refused, since it is most often a mistake in writing |
+
+When it refuses it has written nothing.
 
 ## Schemes
 

@@ -20,28 +20,28 @@ REFUSED_ACTIONS = {
     'docbuild': 'docbuild is not done here, because docc is not a part of these tools: leave the step out, or ' + ON_A_MAC}
 
 # ---- options with a word behind them
+EXPORT = '-exportPath', '-exportOptionsPlist'                        # with -exportArchive
 TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
          '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
-         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project', '-archivePath'}
+         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project', '-archivePath', *EXPORT}
 SWITCHES = {'-enableCodeCoverage': 'the tests run and no line is counted: make products with build-for-testing and run them with frostline test xctest --enable-code-coverage', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
 IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
                '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance',
                '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
                '-maximum-concurrent-test-simulator-destinations', '-maximum-concurrent-test-device-destinations', '-testLanguage', '-testRegion', '-enablePerformanceTestsDiagnostics',
                '-test-enumeration-style', '-test-enumeration-format', '-test-enumeration-output-path',
-               '-exportPath', '-exportOptionsPlist', '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
+               '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
                '-codesizeProfileOutputDir', '-packageDependencySCMToRegistryTransformation', '-platform', '-osVersion', '-modelCode', '-architecture'}
 FULFILLED_VALUES = {'-packageFingerprintPolicy', '-packageSigningEntityPolicy', '-destination-timeout', '-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID'}
 
 # ---- options that stand alone
 QUESTIONS = ('-version', '-list', '-showsdks', '-showdestinations', '-showBuildSettings', '-resolvePackageDependencies', '-help', '-usage')
-FLAGS = {'-quiet', '-verbose', '-json', '-retry-tests-on-failure', '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', *QUESTIONS}
+FLAGS = {'-quiet', '-verbose', '-json', '-retry-tests-on-failure', '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', '-exportArchive', *QUESTIONS}
 FULFILLED = {'-skipPackagePluginValidation', '-skipMacroValidation', '-skipPackageSignatureValidation', '-skipPackageUpdates', '-parallelizeTargets', '-hideShellScriptEnvironment',
              '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', '-skipUnavailableActions'}
 IDLE = {'-showBuildTimingSummary', '-disablePackageRepositoryCache', '-run-tests-until-failure', '-includeScreenshots', '-mergeImport'}
 SETUP = {'-runFirstLaunch', '-checkFirstLaunchStatus', '-license', '-downloadAllPlatforms', '-prepareDeviceSupport'}
 REFUSED = {
-    '-exportArchive': '-exportArchive makes a file for the App Store or for a real iPhone, and is not done here. %s; for the App Store %s' % (AN_IPA, ON_A_MAC),
     '-exportNotarizedApp': '-exportNotarizedApp is for apps of a Mac: ' + ON_A_MAC,
     '-create-xcframework': '-create-xcframework is not done here: ' + ON_A_MAC,
     '-exportLocalizations': '-exportLocalizations is not done here: ' + ON_A_MAC, '-importLocalizations': '-importLocalizations is not done here: ' + ON_A_MAC,
@@ -56,8 +56,9 @@ REFUSED = {
     '-deleteComponent': '-deleteComponent is not done here: Xcode\'s components are not on this machine',
     '-showComponent': '-showComponent is not answered here: Xcode\'s components are not on this machine',
     '-checkForNewerComponents': '-checkForNewerComponents is not answered here: toolchain/setup.sh of a newer release brings what is newer'}
+ASKS_APPLE = '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', '-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID'
 KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED, *IDLE, *SETUP, *REFUSED}
-ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun', '-archivePath'}
+ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun', '-archivePath', *EXPORT}
 PLACES = ('DSTROOT', 'INSTALL_ROOT', 'SYMROOT', 'OBJROOT', 'CONFIGURATION_BUILD_DIR')            # of an archive, where the engine and archive.py have to agree
 SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
 DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
@@ -160,6 +161,17 @@ class Line:
         self.processor()
         self.archive()
 
+    def export(self):
+        """Raise when a line with -exportArchive lacks something, or says more than that"""
+        lacks = [one for one in ('-archivePath', *EXPORT) if not self.has(one)]
+        if self.actions:
+            raise Refused('-exportArchive takes an archive that is there already, and the line has the action %s too: write two lines' % self.actions[0])
+        if lacks:
+            raise Refused('-exportArchive needs %s' % ' and '.join(lacks))
+        more = sorted({one for one in self.given if one not in ('-exportArchive', '-archivePath', '-quiet', '-verbose', *EXPORT)} - FULFILLED)
+        self.without += ['%s (it is for a build)' % one if one not in ASKS_APPLE else '%s (nothing is asked at Apple)' % one for one in more] + ['%s (it is for a build)' % one for one in self.settings]
+        self.without += ['%s (nothing is asked at Apple)' % one for one in ASKS_APPLE if one in self.given and one in FULFILLED]
+
     def archive(self):
         """What a line has to say and may not say when it makes an archive"""
         if 'archive' in self.actions:
@@ -170,6 +182,7 @@ class Line:
                     raise Refused('%s=%s: an archive is put together in a folder of its own: leave the setting out, and say with -archivePath where the archive goes' % (name, self.value(name)), SOFTWARE)
         elif self.has('-archivePath'):
             self.without.append('-archivePath %s (nothing is archived)' % self.one('-archivePath'))
+        self.without += ['%s %s (there is no -exportArchive in the line)' % (one, self.one(one)) for one in EXPORT if self.has(one)]
 
     def platform(self, version, iphone=None):
         """Find out what the line builds for. .iphone is True for a real iPhone; an archive is for nothing else."""

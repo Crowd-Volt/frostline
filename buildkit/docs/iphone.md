@@ -42,6 +42,11 @@ It ends with 1 when it finds a mistake, and prints four lists, each line with th
 
 **No mistake found is not Apple's yes.** Nobody but Apple can give that, and nothing here asks Apple.
 
+## An archive with the names for crash reports
+
+`flb ipa` makes an archive on its way and says where its folder `dSYMs` is. For an archive at a place of your own, and an `.ipa` by the options file that your project has already, there are
+[`flb xcodebuild archive` and `-exportArchive`](xcodebuild.md#an-archive-and-an-ipa-of-it).
+
 ## What is not there
 
 What `flb build` cannot make for the simulator it cannot make for an iPhone either ([the list](../README.md#what-does-not-work-yet)). Flutter apps, code in Kotlin and Metal shaders are made for the simulator alone. Two

@@ -4,6 +4,8 @@
   flb xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphonesimulator SETTING=value clean build
   flb xcodebuild build-for-testing -scheme App -sdk iphonesimulator -derivedDataPath build
   flb xcodebuild test-without-building -xctestrun build/Build/Products/App_iphonesimulator27.3-arm64.xctestrun
+  flb xcodebuild archive -scheme App -destination generic/platform=iOS -archivePath build/App.xcarchive
+  flb xcodebuild -exportArchive -archivePath build/App.xcarchive -exportOptionsPlist ExportOptions.plist -exportPath build/out
 
 Actions: build (when none is named), clean, test; archive makes an .xcarchive of the scheme's app for a real iPhone, with its .dSYM, at -archivePath PATH; build-for-testing builds the app and all test targets of the scheme and writes an .xctestrun file, one for each test plan;
          test-without-building runs what it left, by the scheme or by -xctestrun FILE, on any machine that has these tools and Frostline
@@ -13,6 +15,7 @@ For what:        -sdk iphonesimulator, or -destination with platform=iOS Simulat
 Where it lies:   -derivedDataPath FOLDER (then the app is in FOLDER/Build/Products/CONFIGURATION-iphonesimulator, or -iphoneos), -clonedSourcePackagesDirPath FOLDER
 Questions:       -list, -showBuildSettings, -showdestinations, -showsdks, -version (the first two and -showsdks with -json); -resolvePackageDependencies fetches the packages
                  -convert-project pbxproj puts the older format in the place of Xcode 27's project.xcproj
+An .ipa:         -exportArchive makes one of an archive, with -archivePath, -exportOptionsPlist and -exportPath (docs/xcodebuild.md). Nothing is sent to Apple or asked there
 Which tests:     -testPlan NAME, -only-testing:TARGET/SUITE/TEST, -skip-testing:..., -only-test-configuration NAME, -skip-test-configuration NAME
 Also:            -quiet, -jobs N, -onlyUsePackageVersionsFromResolvedFile
 
@@ -96,6 +99,8 @@ class Call:
         line, asked = self.line, self.line.question()
         if asked:
             return self.answer(asked)
+        if line.has('-exportArchive'):
+            return self.export()
         actions = line.actions or ['build']
         self.refuse()
         self.path = None if line.has('-xctestrun') else self.container()
@@ -219,6 +224,31 @@ class Call:
                 for text in flb.ours('programs').wrong(app):
                     print('warning: ' + text)
         return code
+
+    def export(self):
+        """Make an .ipa of an archive, and say what an iPhone would refuse in it, and Apple's upload when it is for that"""
+        line, exports = self.line, flb.ours('export')
+        line.export()
+        try:
+            options = exports.Options(line.one('-exportOptionsPlist'))
+            line.without += [*options.without, *('%s (nothing is signed)' % key for key in exports.SIGNING if key in options.said)]
+            if line.without:
+                say('no effect here: ' + ', '.join(line.without))
+            made = exports.export(line.one('-archivePath'), options, line.one('-exportPath'), ipa.pack)
+        except exports.NoExport as none:
+            print('error: exportArchive: %s' % none, file=sys.stderr)
+            if not line.has('-quiet'):
+                print('\n** EXPORT FAILED **\n', flush=True)
+            return SOFTWARE
+        seen = ipa.look(made)
+        for text in [*seen.phone, *(seen.store if options.method == 'app-store-connect' else ())]:
+            print('warning: ' + text)
+        if not seen.signed:
+            say('%s is signed for nobody: an iPhone takes it only when it is signed again, with a certificate of Apple\'s and a profile for %s' % (made.name, ' and one for '.join(seen.identifiers)))
+        print('Exported %s to: %s' % (made.stem, made.parent))
+        if not line.has('-quiet'):
+            print('\n** EXPORT SUCCEEDED **\n', flush=True)
+        return 0
 
     def place(self, app):
         """Where the line wants what was built, APP. xcodebuild puts a target without a scheme into the folder of the project: there is a link then."""
