@@ -1236,7 +1236,9 @@ func TestTheIOSThatTestBundlesRunOn(t *testing.T) {
 		"not set up":             {`"runtime":"98.0"`, "unsupported", "iOS 98.0 (98Z98) is not set up on this box for this kit.", ""},
 		"data only":              {`"runtime":"27.2"`, "unsupported", "iOS 27.2 (24B8117) is data only in this kit: it runs no tests.", ""},
 		"none of the kit's":      {`"runtime":"28.0"`, "usage", `This kit has no iOS runtime "28.0".`, ""},
-		"a type that folds":      {`"device_type":"folds"`, "unsupported", "The folds device type does not start yet", ""},
+		"a phone of another iOS": {`"device_type":"folds"`, "unsupported", "The folds device type needs iOS 99.0 or later, and without --runtime a phone runs iOS 26.5.", ""},
+		"a phone it runs not":    {`"device_type":"odd","runtime":"99.0"`, "unsupported", "Apple's iOS 99.0 (99Z99) does not run the odd device type.", ""},
+		"a phone on its iOS":     {args: `"device_type":"folds","runtime":"99.0"`, ran: other},
 		"the default one":        {args: `"runtime":"26.5"`},
 		"the default by key":     {args: `"runtime":" 23F77 "`},
 		"no word":                {args: `"variant":"scale.1"`, ran: "--variant=scale.1"},
@@ -1244,15 +1246,17 @@ func TestTheIOSThatTestBundlesRunOn(t *testing.T) {
 	} {
 		s := newTestStage(t)
 		s.handle.Types = func() ([]lifecycle.DeviceType, error) {
-			return []lifecycle.DeviceType{{ID: "folds", Posture: json.RawMessage(`"open"`)}}, nil
+			return []lifecycle.DeviceType{{ID: "folds", Posture: json.RawMessage(`"open"`), RequiresRuntime: json.RawMessage(`"99.0"`)},
+				{ID: "odd", ModelIdentifier: json.RawMessage(`"iPhone0,1"`)}}, nil
 		}
 		s.handle.Runtimes = func() ([]lifecycle.Runtime, error) {
 			rts, err := kitRuntimes()
 			for i := range rts {
 				rts[i].Tests = rts[i].Derived
 			}
+			rts[1].NotModels = []string{"iPhone0,1"}
 			bare := rts[1] // set up, without XCTest's files
-			bare.Tests, bare.Version, bare.Build = false, "97.0", "97Z97"
+			bare.Tests, bare.Key, bare.Version, bare.Build = false, "ios-97.0-97Z97", "97.0", "97Z97"
 			return append(rts, bare), err
 		}
 		var ran []string

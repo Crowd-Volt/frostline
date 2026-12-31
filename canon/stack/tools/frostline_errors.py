@@ -283,7 +283,7 @@ def runtime_words(s: Mapping[str, Any]) -> tuple[str, ...]:
     """--runtime 27.2 where session S runs another iOS than the default one, else nothing: an `up` of its app without it starts the default
     iOS. As RuntimeWords in canon/go/domain/lifecycle/runtime.go."""
     key = next((w[8:] for w in str(s.get('variant') or '').split('+') if w.startswith('runtime.')), '')
-    version = re.match(r'ios-([0-9]+(?:\.[0-9]+)+)-', key)
+    version = re.match(r'ios-([0-9]+(?:\.[0-9]+)+(?:-[a-z]+)?)-', key)
     return ('--runtime', version[1] if version else key) if key else ()
 
 

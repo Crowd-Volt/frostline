@@ -77,12 +77,23 @@ class Names(Beside):
         self.assertEqual(S.runtime_named('26.5'), DEFAULT)
         self.assertEqual(S.select(argparse.Namespace(key=S.runtime_named('27.2')))[1]['build'], '24B8117')
 
+    def test_an_ios_for_one_phone_alone_has_a_word_of_its_own(self):
+        """Apple ships two iOS 27.2. The ordinary one stays 27.2, whatever stands first, and every printed command names the one it means"""
+        duo = 'ios-27.2-duo-24B91016s-arm64'
+        for name in ('27.2-duo', 'ios-27.2-duo', '24B91016s', 'ios-27.2-duo-24B91016s', duo):
+            self.assertEqual(S.runtime_named(name), duo, name)
+        with mock.patch.object(S, 'BUILDS', dict(reversed(S.BUILDS.items()))):
+            self.assertEqual((S.runtime_named('27.2'), S.runtime_named('27.2-duo')), (KEY, duo))
+        self.assertNotIn('name', S.BUILDS[KEY], 'the ordinary rows are as they were')
+        self.assertEqual([S.called(S.BUILDS[k]) for k in (DEFAULT, KEY, duo)], ['26.5', '27.2', '27.2-duo'])
+        self.assertIn('--runtime 27.2-duo', ' '.join(map(str, S.beside_command('/opt/frostline', S.BUILDS[duo], argparse.Namespace(import_from=None, force=False)).commands[0])))
+
     def test_a_name_that_is_none_is_refused_with_what_the_kit_knows(self):
         for name in ('27', '27.2.0', '28.0', 'ios-27', 'ios', ''):
             rc, said, got = self.setup('--key', name)
             self.assertEqual((rc, got), (2, ''), said)
             self.assertIn('This kit has no iOS runtime %r.' % name, said)
-            self.assertIn('It knows 26.5 (23F77) and 27.2 (24B8117).', said)
+            self.assertIn('It knows 26.5 (23F77), 27.2 (24B8117) and 27.2-duo (24B91016s).', said)
             self.assertIn('frostline setup --list', said)
 
     def test_the_word_of_up_is_taken_too(self):
@@ -99,7 +110,7 @@ class Names(Beside):
     def test_the_installer_asks_whether_it_is_one_beside_the_default(self):
         ask = re.search(r"python3 -I -B -c '([^']+)' \"\$\(dirname -- \"\$store_tool\"\)\" \"\$ADD_RUNTIME\" \|\| exit 2\n", INSTALL)[1]
         own = 'install.sh: iOS 26.5 is the one that every install has, and only another one is set up beside it. Nothing was changed.\n'
-        none = "install.sh: This kit has no iOS runtime '28.0'. It knows 26.5 (23F77) and 27.2 (24B8117). Nothing was changed.\n"
+        none = "install.sh: This kit has no iOS runtime '28.0'. It knows 26.5 (23F77), 27.2 (24B8117) and 27.2-duo (24B91016s). Nothing was changed.\n"
         own, none = (x + '  Next:  frostline setup --list\n' for x in (own, none))
         for name, rc, said in (('26.5', 2, own), ('23F77', 2, own), (DEFAULT, 2, own), ('28.0', 2, none), ('27.2', 0, ''), (KEY, 0, '')):
             p = subprocess.run([sys.executable, '-I', '-B', '-c', ask, str(STACK / 'tools'), name], capture_output=True, text=True, cwd=self.state, env={'HOME': str(self.state)})

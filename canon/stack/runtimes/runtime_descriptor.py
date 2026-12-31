@@ -52,6 +52,7 @@ _CAP_RE = re.compile(r'^[a-z][a-z0-9_]*$')
 
 _VERSION_RE = re.compile(r'^\d+(?:\.\d+)*$')
 _BUILD_RE = re.compile(r'^[0-9][0-9A-Za-z]*$')
+_MODEL_RE = re.compile(r'^iP(hone|ad)[0-9]+,[0-9]+$')
 _KEY_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 _HEX64_RE = re.compile(r'^[0-9a-f]{64}$')
 _SOURCE_RE = re.compile(r'^[^:\n]+:\d+$')
@@ -255,6 +256,12 @@ def validate_descriptor(d: dict) -> list[str]:
         _need(p, 'runtime.' + field, rt.get(field))
     if rt.get('cache_key') and not _KEY_RE.fullmatch(str(rt['cache_key'])):   # it names folders setup writes
         p.append('runtime.cache_key: %r is not a plain name (letters, digits, . _ -; no leading dot)' % (rt['cache_key'],))
+    if 'phones' in rt:   # Apple's own profile of the runtime: the phones it is made for, or those it refuses
+        named = rt['phones']
+        lists = [v for v in named.values() if v] if isinstance(named, dict) and named and set(named) <= {'only', 'not', 'source'} else []
+        if not isinstance(named, dict) or not isinstance(named.get('source'), str) or len(lists) != 2 or not all(
+                isinstance(x, str) and _MODEL_RE.match(x) for v in lists if isinstance(v, list) for x in v):
+            p.append('runtime.phones: expected {source, and only or not: ["iPhone19,4", ...]}, got %r' % (named,))
     route = download_route(d)
     if route is None:
         p.append('runtime: the download facts (%s) are all present (the download kit) or all absent (the import-only kit)'
@@ -687,6 +694,10 @@ def setup_row(d: dict) -> dict:
     }
     if own := own_cache(d):   # its libraries are no files: setup looks for them in this cache
         row['own_cache'] = own
+    if runtime_name(d) != rt['version']:   # two runtimes of one version: this one's word for --runtime
+        row['name'] = runtime_name(d)
+    if only := (rt.get('phones') or {}).get('only'):   # Apple made it for these phones alone: setup's own first start takes one of them
+        row['phones'] = list(only)
     if not row['download']:   # the import-only kit: the user brings the runtime; nothing names where Apple serves it
         return row
     row.update({
@@ -704,6 +715,13 @@ def setup_row(d: dict) -> dict:
         row['apfs_layout'] = apfs['path']
         row['apfs_layout_sha256'] = apfs['sha256']
     return row
+
+
+def runtime_name(d: dict) -> str:
+    """The word that ``--runtime`` takes for this runtime: its version, or, for an iOS that Apple made for one phone alone, the version with
+    that phone's word (``27.2-duo``), as its key has it. Runtime.Name in canon/go/domain/lifecycle/runtime.go reads it the same way."""
+    rt = d['runtime']
+    return d['key'].removesuffix('-' + rt['build']).removeprefix('ios-') if rt['platform'] == 'iOS' else rt['version']
 
 
 def own_cache(d: dict) -> dict | None:

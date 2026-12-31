@@ -110,8 +110,8 @@ needs are Xcode's, the same on every iOS: derive takes those that the default ru
 runtime and is refused with this key.
 
 `pins.files_in_view` (optional, a list of `relative`, `sha256`, `size`) names files of the runtime that a launch's view of it holds itself,
-not as a link into the runtime. 27.2 has one: its font parser takes `PingFangUI.ttc` only when the file's real path lies under the simulator's
-root; as a link it was turned down, and every Chinese and Japanese character was an empty box.
+not as a link into the runtime. Both builds of 27.2 have one: their font parser takes `PingFangUI.ttc` only when the file's real path lies
+under the simulator's root; as a link it was turned down, and every Chinese and Japanese character was an empty box.
 
 Schema 2 adds `default`, `status` (`complete` needs patch anchors; `opt-in` is set up and derived only on request
 (`setup --runtime`), then has a first start of its own, pins its fingerprint and is never the default; `partial` is set up only on request, as data only), `pins`

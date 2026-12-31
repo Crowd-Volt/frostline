@@ -226,10 +226,10 @@ core; THIRD-PARTY-NOTICES lists them). About the runtime it holds:
 - about 3,500 runtime paths, with sizes, modes and times, in the files that build our overlays. Their hashes are
   placeholders that setup fills in from your copy. So are the names of the trust store's 290 certificates, since each
   name is that file's SHA-256. A test fixture names 2,887 dyld shared cache image paths, 1,739 of them beyond those.
-- 298 single file-identity hashes of 53 Apple files, each file's exact set listed in
-  `canon/stack/kit/import_only_allow.json`. Five are raw bytes in two Darling core binaries, compiled from Darling's
-  pin table: 26.5's dyld_sim and libdyld hashes in both, and iOS 27.2's dyld_sim hash in one. Three are in the
-  descriptor of iOS 27.2, which `frostline setup --runtime 27.2` sets up beside iOS 26.5 (early).
+- 302 single file-identity hashes of 55 Apple files, each file's exact set listed in
+  `canon/stack/kit/import_only_allow.json`. Six are raw bytes in two Darling core binaries, compiled from Darling's
+  pin table: 26.5's dyld_sim and libdyld hashes in both, and the dyld_sim hash of each of the two builds of iOS 27.2 in
+  one. Six are in the descriptors of those two builds, which `frostline setup --runtime` sets up beside iOS 26.5 (early).
 - the identifiers our patches check before they adapt Apple code: 14 Mach-O UUIDs, symbols, offsets and about 0.3 KB of
   instruction-byte patterns.
 - identity values of seven simulated devices (`stack/devices/`), measured on Apple's simulator, and recorded test output

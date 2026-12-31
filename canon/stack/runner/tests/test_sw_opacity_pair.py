@@ -237,16 +237,16 @@ class SwOpacityPairTest(unittest.TestCase):
                 self.assertNotIn('installed', said)
 
     def test_a_build_whose_number_nobody_read_keeps_its_scanline(self):
-        for name, number in (('ios-26.5-23F77', 0x55), ('ios-27.2-24B8117', 0x63), ('ios-27.3-24C64', 0), ('ios-26.4-23E1', 0), ('', 0)):
+        for name, number in (('ios-26.5-23F77', 0x55), ('ios-27.2-24B8117', 0x63), ('ios-27.2-duo-24B91016s', 0x63), ('ios-27.3-24C64', 0), ('ios-26.4-23E1', 0), ('', 0)):
             (line, *_), _ = self.run_exe('number', name)
             self.assertEqual(int(line), number, name)
         # and the install asks it before it writes: with 27.2's row taken out of the table everything of 27.2 is pinned but the number
         text = HEADER.read_text()
-        self.assertEqual(text.count(', {"ios-27.2-24B8117", 0x63}}'), 1)
+        self.assertEqual(text.count(', {"ios-27.2-24B8117", 0x63}, '), 1)
         with tempfile.TemporaryDirectory() as work:
             for name in ('sw_minify.h', 'sw_cut_shadow.h', 'sw_vibrant.h'):
                 shutil.copy(HEADER.parent / name, work)
-            (Path(work) / HEADER.name).write_text(text.replace(', {"ios-27.2-24B8117", 0x63}}', '}'))
+            (Path(work) / HEADER.name).write_text(text.replace(', {"ios-27.2-24B8117", 0x63}, ', ', '))
             exe = Path(work) / 'unread'
             subprocess.run([CC, '-std=gnu11', '-O2', '-w', '-I', work, str(self.src), '-o', str(exe), '-lm'], check=True, timeout=120)
             run = subprocess.run([str(exe), 'install', 'ok', '1'], capture_output=True, text=True, timeout=60)

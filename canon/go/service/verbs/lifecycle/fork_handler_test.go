@@ -422,13 +422,15 @@ func TestAForkIsADeviceOfItsParentsType(t *testing.T) {
 }
 
 // The copied data was written by an iOS: the copy of a phone on another iOS than the default runs that one too. One on the default iOS
-// has a fork that names none.
+// has a fork that names none. A type that needs the newer iOS (one that folds) was refused on the default one.
 func TestAForkRunsTheIOSOfItsParent(t *testing.T) {
 	t.Parallel()
 	for variant, want := range map[string]string{
-		"runtime.ios-27.2-24B8117-arm64":                               "ios-27.2-24B8117-arm64",
-		"lean+devicetype.iphone-17-pro+runtime.ios-27.2-24B8117-arm64": "ios-27.2-24B8117-arm64",
-		"lean": "",
+		"runtime.ios-27.2-24B8117-arm64":                                  "ios-27.2-24B8117-arm64",
+		"lean+devicetype.iphone-17-pro+runtime.ios-27.2-24B8117-arm64":    "ios-27.2-24B8117-arm64",
+		"lean+devicetype.iphone-duo+runtime.ios-27.2-duo-24B91016s-arm64": "ios-27.2-duo-24B91016s-arm64",
+		"lean":                      "",
+		"lean+devicetype.iphone-17": "",
 	} {
 		w := newForkWorld()
 		w.records["a-s1"] = strings.Replace(w.records["a-s1"], `{`, `{"variant":"`+variant+`",`, 1)

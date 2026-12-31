@@ -59,16 +59,20 @@ static inline __attribute__((unused)) const fl_anchor_row *fl_anchor_find(const 
 /* quartzcore.swcontext.scanline-plain-amount-case: CA::OGL::SW::scanline +0x12f0 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvop_amount_23F77 = 0x107224 };   /* compile-time only: the dh cache pin declaration asserts against it */
 enum { fl_anchor_cvop_amount_24B8117 = 0x145664 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvop_amount_24B91016s = 0x145664 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvop_amount[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x107224, 8, {0xd10123a8,0xf8500108,0xbd401900,0x52a87008,0x1e270101,0x1e2c1002,0x1f010800,0x1e390003}, 0, {0}},
     {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x145664, 8, {0xd10143a8,0xf8500108,0xbd401900,0x52a87008,0x1e270101,0x1e2c1002,0x1f010800,0x1e390003}, 0, {0}},
+    {"ios-27.2-duo-24B91016s", {0x13,0xcc,0xa5,0x42,0xd6,0x2a,0x3e,0x4b,0x9b,0xab,0x2e,0xdf,0x62,0xaf,0x64,0xc7}, 0x145664, 8, {0xd10143a8,0xf8500108,0xbd401900,0x52a87008,0x1e270101,0x1e2c1002,0x1f010800,0x1e390003}, 0, {0}},
 };
 /* quartzcore.swcontext.scanline-late-functions: CA::OGL::SW::scanline +0xae8 in QuartzCore.framework/QuartzCore */
 enum { fl_anchor_cvop_late_23F77 = 0x106a1c };   /* compile-time only: the dh cache pin declaration asserts against it */
 enum { fl_anchor_cvop_late_24B8117 = 0x144e50 };   /* compile-time only: the dh cache pin declaration asserts against it */
+enum { fl_anchor_cvop_late_24B91016s = 0x144e50 };   /* compile-time only: the dh cache pin declaration asserts against it */
 static const fl_anchor_row fl_anchor_cvop_late[] __attribute__((unused)) = {
     {"ios-26.5-23F77", {0x8b,0xe3,0x60,0xdf,0xf6,0x8a,0x37,0xc7,0x99,0xee,0xdd,0xaf,0x3d,0xa9,0xa9,0x9f}, 0x106a1c, 4, {0x7101291f,0x54008140,0x7101311f,0x54ffe8e1}, 0, {0}},
     {"ios-27.2-24B8117", {0x67,0xde,0xd3,0x36,0xd4,0x10,0x3a,0xbe,0x88,0x22,0x69,0x85,0xe6,0xc5,0xd9,0xcd}, 0x144e50, 4, {0x7101611f,0x54008320,0x7101691f,0x54ffe821}, 0, {0}},
+    {"ios-27.2-duo-24B91016s", {0x13,0xcc,0xa5,0x42,0xd6,0x2a,0x3e,0x4b,0x9b,0xab,0x2e,0xdf,0x62,0xaf,0x64,0xc7}, 0x144e50, 4, {0x7101611f,0x54008320,0x7101691f,0x54ffe821}, 0, {0}},
 };
 /* END GENERATED runtime anchors */
 #include <stdlib.h>
@@ -80,7 +84,7 @@ DH_CACHE_ISLAND("sw-opacity-pair", "/System/Library/Frameworks/QuartzCore.framew
  * (sw_cut_shadow.h's anchor); on iOS 27 both lie cvcs_slots further below x29 */
 enum { CVOP_STATE = 0x148, CVOP_COLOUR = 0x18, CVOP_UNIT0 = 0x170 };
 /* what render_opacity_pair_filter asks for in that build (READ in both); no other code of QuartzCore asks for it */
-static const struct { const char *runtime; uint8_t function; } cvop_functions[] = {{"ios-26.5-23F77", 0x55}, {"ios-27.2-24B8117", 0x63}};
+static const struct { const char *runtime; uint8_t function; } cvop_functions[] = {{"ios-26.5-23F77", 0x55}, {"ios-27.2-24B8117", 0x63}, {"ios-27.2-duo-24B91016s", 0x63}};
 static unsigned cvop_function(const char *runtime) {
     for (unsigned k = 0; k < sizeof cvop_functions / sizeof cvop_functions[0]; k++) if (!strcmp(cvop_functions[k].runtime, runtime)) return cvop_functions[k].function;
     return 0;

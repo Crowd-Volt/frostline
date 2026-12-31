@@ -1,6 +1,7 @@
 {
  "kind": "frostline-cached-images",
  "build": "24B8117",
+ "cache": "c54ad6fa9ff23edb9c8a53a82682d342",
  "images": {
   "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": {
    "uuid": "184af5d2a99a32faad43793215d92717",

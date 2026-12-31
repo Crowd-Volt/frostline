@@ -102,6 +102,8 @@ static const struct fg_build fg_builds[] = {
      QC_START, QC_GB_RENDER, QC_GB_VTABLE, QC_VB_RENDER, QC_VB_VTABLE, QC_GAUSS_RENDER, QC_VB_VTABLE & ~0xffff, QC_KVA_GET_FLOAT, 0x2b0, 0, 0, 333, 376, 387, 400, 1.f},
     {"24B8117", {0x67, 0xde, 0xd3, 0x36, 0xd4, 0x10, 0x3a, 0xbe, 0x88, 0x22, 0x69, 0x85, 0xe6, 0xc5, 0xd9, 0xcd}, 1,
      0x16d8ec, 0xf2a74, 0x5ed0c898, 0xef980, 0x5ed0c3a8, 0xef174, 0x5ed0c2e8, 0x59528, 0x2d0, 0x90, 8, 346, 395, 406, 426, -1.f},
+    {"24B91016s", {0x13, 0xcc, 0xa5, 0x42, 0xd6, 0x2a, 0x3e, 0x4b, 0x9b, 0xab, 0x2e, 0xdf, 0x62, 0xaf, 0x64, 0xc7}, 1,   /* the folding iPhone's 27.2: the same code and the same tables (every word READ against 24B8117), the tables elsewhere in the cache */
+     0x16d8ec, 0xf2a74, 0x5e62a7d8, 0xef980, 0x5e62a2e8, 0xef174, 0x5e62a228, 0x59528, 0x2d0, 0x90, 8, 346, 395, 406, 426, -1.f},
 };
 static const struct fg_build *fg_build_of(const unsigned char uuid[16]) {   /* NULL: nobody has read that build */
     for (size_t i = 0; i < sizeof(fg_builds) / sizeof(*fg_builds); i++) if (!memcmp(uuid, fg_builds[i].uuid, 16)) return &fg_builds[i];

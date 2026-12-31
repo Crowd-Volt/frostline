@@ -1,0 +1,705 @@
+{
+ "kind": "frostline-runtime-descriptor",
+ "schema_version": 2,
+ "key": "ios-27.2-duo-24B91016s",
+ "label": "iOS 27.2 for iPhone Duo (24B91016s) arm64",
+ "status": "partial",
+ "runtime": {
+  "platform": "iOS",
+  "version": "27.2",
+  "build": "24B91016s",
+  "arch": "arm64",
+  "mach_o_cpu": 16777228,
+  "dvt_identifier": "com.apple.dmg.iPhoneSimulatorSDK27_2_arm64",
+  "asset_type": "com.apple.MobileAsset.iOSSimulatorRuntime",
+  "asset_audience": "02d8e57e-dd1c-4090-aa50-b4ed2aef0062",
+  "volume_runtime_root": "Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.2.simruntime/Contents/Resources/RuntimeRoot",
+  "cache_key": "ios-27.2-duo-24B91016s-arm64",
+  "runtime_bytes": 17963307735,
+  "manifest": {
+   "path": "manifests/ios-27.2-duo-24B91016s-arm64.manifest.jsonl.xz",
+   "sha256": "6222a26f14a70c35f16dc7b18cb338c98717b1f4a7ce42ba07faa3625cc1faa7",
+   "prefix": "Contents/Resources/RuntimeRoot/"
+  },
+  "archive": {
+   "bytes": 8321499136,
+   "sha256": "f989caac01bb2bad048acbdf8ed8e429e4e9f0cee1f0ed1757f70c81c2ee4f49",
+   "dmg_member": "AssetData/Restore/141-28211-088.dmg",
+   "dmg_bytes": 8338867041
+  },
+  "apfs_layout": null,
+  "sdk": {
+   "version": "27.2",
+   "build": "",
+   "link_min_version": "15.1",
+   "link_sdk_version": "27.2",
+   "note": "INFERRED: the 27.2 SDK build is not recorded here. Frostline links its own helpers against the kit SDK, not this field."
+  },
+  "phones": {
+   "only": [
+    "iPhone19,4"
+   ],
+   "source": "READ: restrictedToDeviceTypes in the profile.plist of this runtime. Apple ships it beside 24B8117, under the same version, for this phone alone"
+  }
+ },
+ "pins": {
+  "base_layer": {
+   "full_manifest_sha256": "6222a26f14a70c35f16dc7b18cb338c98717b1f4a7ce42ba07faa3625cc1faa7",
+   "inventory_sha256": "6222a26f14a70c35f16dc7b18cb338c98717b1f4a7ce42ba07faa3625cc1faa7"
+  },
+  "additions": {
+   "source_full_receipt_sha256": null,
+   "source_full_manifest_sha256": "6222a26f14a70c35f16dc7b18cb338c98717b1f4a7ce42ba07faa3625cc1faa7",
+   "trampolines_receipt_sha256": null,
+   "trampolines": {
+    "relative": "usr/lib/libobjc-trampolines.dylib",
+    "sha256": "d8e8fe9d42e90e6666cada88341fee59867cf48aea417f66bb2bf663b7a3e640",
+    "size": 67968
+   }
+  },
+  "font": {
+   "relative": "System/Library/Fonts/Core/SFUI.ttf",
+   "sha256": "c90833e656f07657d970145962608d3f96d8ac69287ca536daab17f38d614e00",
+   "size": 7872452
+  },
+  "files_in_view": [
+   {
+    "relative": "System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc",
+    "sha256": "39d42acd292ed5c9de5cf185b54a3c460630d610a718ed84c9e4f148e226f890",
+    "size": 61473880
+   }
+  ]
+ },
+ "capabilities": {
+  "ls_legacy_register_dictionary": {
+   "value": false,
+   "evidence": "INFERRED from 24B8117, not measured on 24B91016s: 24B8117 -registerApplicationDictionary: logs a fault and returns NO for every app (lab 3 v192, #1240)",
+   "probe": {
+    "kind": "manual",
+    "match": "",
+    "note": "the selector exists on 27.2 too but only logs a fault and returns NO: needs a device run"
+   }
+  },
+  "scene_regions": {
+   "value": true,
+   "evidence": "INFERRED from 24B8117, not measured on 24B91016s: _UISceneRegion and UIView reservedRegions(kind:) present on Apple 27.2 (lab 3 v190, Mac A FLPostureProbe)",
+   "probe": {
+    "kind": "objc_class",
+    "match": "UIKitCore.framework/UIKitCore:_UISceneRegion"
+   }
+  },
+  "keyboard_arbiter_in_inputui": {
+   "value": true,
+   "evidence": "INFERRED from 24B8117, not measured on 24B91016s: 24B8117 ships UIKit/kbarbiter_in_inputui and keyboard_frontboard_scenes FeatureComplete (lab 3 v188, #1214)",
+   "probe": {
+    "kind": "feature_flag",
+    "match": "UIKit/kbarbiter_in_inputui"
+   }
+  },
+  "keyboard_arbiter_deferring_graph": {
+   "value": true,
+   "evidence": "INFERRED from 24B8117, not measured on 24B91016s: 24B8117 ships KeyboardArbiter/DeferringGraph (lab 3 v189, #1214)",
+   "probe": {
+    "kind": "feature_flag",
+    "match": "KeyboardArbiter/DeferringGraph"
+   }
+  },
+  "libdyld_in_prebuilt_cache_only": {
+   "value": true,
+   "evidence": "INFERRED from 24B8117, not measured on 24B91016s: 24B8117 libdyld exists only in the prebuilt shared cache (tpidrro_pins.py, lab 3 v127)",
+   "probe": {
+    "kind": "file",
+    "match": "!usr/lib/system/libdyld.dylib"
+   }
+  }
+ },
+ "dyld_cache": {
+  "mode": "required",
+  "note": "the runtime's libraries exist only in the cache it brings; every launch maps it, none starts without it.",
+  "uuid": "ad07748c227831f0847783cbf21e3292",
+  "images": {
+   "/System/Library/Frameworks/QuartzCore.framework/QuartzCore": "13cca542d62a3e4b9bab2edf62af64c7",
+   "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices": "1570c621d8b936608dc51f8fedcde440",
+   "/System/Library/PrivateFrameworks/BaseBoard.framework/BaseBoard": "e567c72a28ac31ce85665d8f24ab5036",
+   "/System/Library/PrivateFrameworks/BoardServices.framework/BoardServices": "857fd6b7ffac38c7af26b23564da6bf1",
+   "/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices": "62a4fa66c3e3337f8788dcc2c3f1cfb0",
+   "/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore": "6a02adf4655937e39759efb5ec7ac17b",
+   "/System/Library/PrivateFrameworks/UIKitServices.framework/UIKitServices": "a1ffc42c31d038a2bd95dca6e8465e3d"
+  },
+  "root_relative": "System/Library/Caches/com.apple.dyld",
+  "builder": "update_dyld_sim_shared_cache",
+  "builder_sim": "update_dyld_sim_shared_cache.sim",
+  "order_files": [
+   "dylib-order.txt",
+   "dirty-data-segments-order.txt"
+  ],
+  "cache_stem": "dyld_sim_shared_cache_arm64",
+  "suffixes": [
+   ".dylddata",
+   ".dylddata.D",
+   ".symbols",
+   ".map"
+  ]
+ },
+ "daemons": {
+  "default_route": [],
+  "services_opt_in": [],
+  "view_services": [],
+  "hosted": []
+ },
+ "frameworks": {
+  "host_frameworks": [],
+  "xpc_services": [],
+  "native_build_frameworks": []
+ },
+ "patch_anchors": [
+  {
+   "id": "quartzcore.cametallayer-init.default-device",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "-[CAMetalLayer init] +0x590: bl MTLCreateSystemDefaultDevice",
+   "kind": "image_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1898576,
+   "offset_hint_hex": "0x1cf850",
+   "pattern_hex": "940647d4 94064ac4 aa0003e1 aa1403e0",
+   "note": "The call that gives a new CAMetalLayer its default device, found by hand in the shared cache's image (the scanner needs a file to know it by its sha256). Every other QuartzCore call gets nil.",
+   "c": {
+    "file": "runtime/indium-metal/fl_qc_scope.h",
+    "name": "qc_layer_default_device"
+   }
+  },
+  {
+   "id": "corefoundation.runloop.observers",
+   "library": "CoreFoundation.framework/CoreFoundation",
+   "symbol": "__CFRunLoopRun",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 808,
+   "symbol_offset_hex": "0x328",
+   "uuid": "4dfd033bbcde3a5085146ef0359b0378",
+   "offset_hint": 628048,
+   "offset_hint_hex": "0x99550",
+   "pattern_hex": "340003b7 39424268 362800a8 aa1403e0 aa1303e1 52800402",
+   "symbol_mangled": "___CFRunLoopRun"
+  },
+  {
+   "id": "iosurface.client-increment-use-count.entry",
+   "library": "IOSurface.framework/IOSurface",
+   "symbol": "IOSurfaceClientIncrementUseCount",
+   "kind": "uuid_sha256_pattern",
+   "uuid": "f78f1c25f34d303783a9b44ef784018c",
+   "offset_hint": 45640,
+   "offset_hint_hex": "0xb248",
+   "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+   "pattern_bytes": 16
+  },
+  {
+   "id": "iosurface.client-decrement-use-count.entry",
+   "library": "IOSurface.framework/IOSurface",
+   "symbol": "IOSurfaceClientDecrementUseCount",
+   "kind": "uuid_sha256_pattern",
+   "uuid": "f78f1c25f34d303783a9b44ef784018c",
+   "offset_hint": 45824,
+   "offset_hint_hex": "0xb300",
+   "pattern_sha256": "f88e8d41942497426475e4f18ba5ba0b98aea5e53955ef6ec30e4dc330dac254",
+   "pattern_bytes": 16
+  },
+  {
+   "id": "iosurface.client-is-in-use.entry",
+   "library": "IOSurface.framework/IOSurface",
+   "symbol": "IOSurfaceClientIsInUse",
+   "kind": "uuid_sha256_pattern",
+   "uuid": "f78f1c25f34d303783a9b44ef784018c",
+   "offset_hint": 46024,
+   "offset_hint_hex": "0xb3c8",
+   "pattern_sha256": "93a76b4f6afeb22f553e1ad2f620b7cfe8b85bbe4b1b83adb5985f07f51e8c05",
+   "pattern_bytes": 16
+  },
+  {
+   "id": "iosurface.client-set-bulk-attachments.entry",
+   "library": "IOSurface.framework/IOSurface",
+   "symbol": "IOSurfaceClientSetBulkAttachments",
+   "kind": "uuid_sha256_pattern",
+   "uuid": "f78f1c25f34d303783a9b44ef784018c",
+   "offset_hint": 48272,
+   "offset_hint_hex": "0xbc90",
+   "pattern_sha256": "9793e5bb7f221e3b08e9c1072036fee6d8b6757bd0b6574757a5b2ed2397f93e",
+   "pattern_bytes": 16
+  },
+  {
+   "id": "glengine.gle-clip-poly.entry",
+   "library": "GLEngine",
+   "symbol": "_gleClipPoly",
+   "kind": "uuid_sha256_pattern",
+   "uuid": "7b7bffce5c403491bb083ed8e4bb6af3",
+   "offset_hint": 77516,
+   "offset_hint_hex": "0x12ecc",
+   "pattern_sha256": "29af224ce4f2bf745e2cb15fe9166e310878d20a4b7376233c0db80adcc502db",
+   "pattern_bytes": 16
+  },
+  {
+   "id": "coreservices.register-application",
+   "library": "CoreServices.framework/CoreServices",
+   "symbol": "-[LSApplicationWorkspace registerApplication:]",
+   "kind": "objc_method_offset",
+   "offset_hint": 1623340,
+   "offset_hint_hex": "0x18c52c",
+   "uuid": "88cd1c1dd2be3899b657d24eb2cb6ddc"
+  },
+  {
+   "id": "uikitcore.uiscreen.display-info",
+   "library": "UIKitCore.framework/UIKitCore",
+   "symbol": "-[UIScreen _displayInfoProvider]",
+   "kind": "image_offset",
+   "offset_hint": 8676360,
+   "offset_hint_hex": "0x846408",
+   "uuid": "6a02adf4655937e39759efb5ec7ac17b"
+  },
+  {
+   "id": "quartzcore.updater.add-background-filters",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::Render::Updater::add_background_filters_",
+   "kind": "symbol_pattern",
+   "offset_hint": 1094556,
+   "offset_hint_hex": "0x10b39c",
+   "pattern_hex": "d10283ff a9046ffc a90567fa a9065ff8",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7"
+  },
+  {
+   "id": "libxpc.init-pid-domain",
+   "library": "/usr/lib/system/libxpc.dylib",
+   "symbol": "_xpc_init_pid_domain",
+   "kind": "image_offset",
+   "offset_hint": 132040,
+   "offset_hint_hex": "0x203c8",
+   "symbol_mangled": "__xpc_init_pid_domain",
+   "uuid": "ad0afe4e85c1376a9528b17ccd7569b6"
+  },
+  {
+   "id": "corefoundation.runloop.do-observers",
+   "library": "CoreFoundation.framework/CoreFoundation",
+   "symbol": "__CFRunLoopDoObservers",
+   "kind": "uuid_symbol_pattern",
+   "uuid": "4dfd033bbcde3a5085146ef0359b0378",
+   "offset_hint": 626456,
+   "offset_hint_hex": "0x98f18",
+   "pattern_hex": "a9ba6ffc a90167fa a9025ff8 a90357f6",
+   "symbol_mangled": "___CFRunLoopDoObservers"
+  },
+  {
+   "id": "coreservices.register-bundle-url",
+   "library": "CoreServices.framework/CoreServices",
+   "symbol": "__LSRegisterBundleURL",
+   "kind": "symbol_offset",
+   "uuid": "88cd1c1dd2be3899b657d24eb2cb6ddc",
+   "offset_hint": 1263808,
+   "offset_hint_hex": "0x1348c0"
+  },
+  {
+   "id": "quartzcore.swcontext.blend-add",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::Blend::Mode<Add, true>::blend",
+   "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_3AddELb1EE5blendEPjPKjS8_mS8_",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1314636,
+   "offset_hint_hex": "0x140f4c",
+   "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+    "name": "cvia_kernel_add"
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.blend-subs",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::Blend::Mode<SubS, false>::blend",
+   "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_4SubSELb0EE5blendEPjPKjS8_mS8_",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1314784,
+   "offset_hint_hex": "0x140fe0",
+   "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+    "name": "cvia_kernel_subs"
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.blend-plusd",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::Blend::Mode<PlusD, true>::blend",
+   "symbol_mangled": "__ZN2CA3OGL2SW5Blend4ModeINS2_5PlusDELb1EE5blendEPjPKjS8_mS8_",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1315156,
+   "offset_hint_hex": "0x141154",
+   "note": "Blend kernel the blend table must hold (sw_ignore_alpha.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+    "name": "cvia_kernel_plusd"
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.vtable",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "vtable for CA::OGL::SWContext",
+   "symbol_mangled": "__ZTVN2CA3OGL9SWContextE",
+   "kind": "symbol_offset",
+   "site_type": "data",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1583531448,
+   "offset_hint_hex": "0x5e62c5b8",
+   "note": "SWContext vtable; slot 96 holds create_surface_with_properties, slot 109 calculate_average_luma.",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+    "name": "cvsc_vtable",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.create-surface",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SWContext::create_surface_with_properties",
+   "symbol_mangled": "__ZN2CA3OGL9SWContext30create_surface_with_propertiesEiRKNS_6BoundsEjRKNS0_7Context17SurfacePropertiesEPK10__CFString",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1347676,
+   "offset_hint_hex": "0x14905c",
+   "note": "The function the SWContext vtable slot must hold (sw_surface_clear.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_surface_clear.h",
+    "name": "cvsc_create_surface"
+   }
+  },
+  {
+   "id": "quartzcore.context.calculate-average-luma",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::Context::calculate_average_luma",
+   "symbol_mangled": "__ZN2CA3OGL7Context22calculate_average_lumaEPNS0_7SurfaceERNS_6BoundsEU13block_pointerFvfE",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 740952,
+   "offset_hint_hex": "0xb4e58",
+   "note": "The base Context's luma stub (returns false) that the SWContext vtable slot must hold (sw_backdrop_luma.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+    "name": "cvbl_calculate_luma"
+   }
+  },
+  {
+   "id": "quartzcore.render-update.capability-words",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::Render::Update::Update",
+   "symbol_mangled": "__ZN2CA6Render6UpdateC2EPvmdPK11CVTimeStampjjjRKNS_6BoundsEj",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 584,
+   "symbol_offset_hex": "0x248",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1098292,
+   "offset_hint_hex": "0x10c234",
+   "pattern_hex": "52a000c8 52a010ca 9a880148 aa090108",
+   "note": "The two immediates (movz w8/w10, lsl #16) the Render::Update constructor builds its capability word (+0x490) from; neither has bit 29, which gates luma tracking (sw_backdrop_luma.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_backdrop_luma.h",
+    "name": "cvbl_update_caps",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-function-cases",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 1916,
+   "symbol_offset_hex": "0x77c",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1329860,
+   "offset_hint_hex": "0x144ac4",
+   "pattern_hex": "b0000e8a 9123a94a 100000eb 78697948",
+   "note": "adrp/add of the per-function case table scanline switches on (halfword word offsets from the adr). One function more than 26.5's: 30..52 share the no-draw case, and so do the backdrop capture's downsample functions 27 and 29 (sw_minify.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_minify.h",
+    "name": "cvmin_cases",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-unit1-test",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 1456,
+   "symbol_offset_hex": "0x5b0",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1329400,
+   "offset_hint_hex": "0x1448f8",
+   "pattern_hex": "d101f3a8 b8500108 36080528 39405128 7100111f 540004c0 39404929 7100a93f",
+   "note": "scanline samples texture unit 1 only when bit 1 of the unit word (frame -0x17c) is set and the unit's coordinate function (ScanState +0x14) is not 4 (sw_vibrant.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+    "name": "cvvb_unit1",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-unit1-buffer",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 1496,
+   "symbol_offset_hex": "0x5d8",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1329440,
+   "offset_hint_hex": "0x144920",
+   "pattern_hex": "d10243a9 f8500129 f90007e9 b90007f3 390003e8 d10103a8 f8500100 d10263a8",
+   "note": "unit 1's span buffer (frame -0x190) and length (w19) handed to sample_texture, with the SWContext slot (frame -0x140) (sw_vibrant.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+    "name": "cvvb_buffer",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-function-load",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 1892,
+   "symbol_offset_hex": "0x764",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1329836,
+   "offset_hint_hex": "0x144aac",
+   "pattern_hex": "d10143a8 f8500108 39404108 51000509",
+   "note": "the texture function scanline switches on: ScanState (frame -0x150) +0x10 (sw_vibrant.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+    "name": "cvvb_load",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-case-branch",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 1932,
+   "symbol_offset_hex": "0x78c",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1329876,
+   "offset_hint_hex": "0x144ad4",
+   "pattern_hex": "8b08096b f0000e68 f0000e69 b0000e8a d61f0160",
+   "note": "the indirect branch to the function's case (br x11 at +0x10); sw_vibrant.h sends functions 0x34, 0x35 and 0x0e to cases of its own through an island there.",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+    "name": "cvvb_branch",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-plain-vibrant-case",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 8428,
+   "symbol_offset_hex": "0x20ec",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1336372,
+   "offset_hint_hex": "0x146434",
+   "pattern_hex": "f8500115 9102c2a4 aa1703e0 d10183a8 f8500101 d101e3a8 f8500102 aa1303e3",
+   "note": "function 0x35's case: tex_vibrant_color_matrix(span x23, destination (frame -0x160), unit 0 (frame -0x178), length x19, SWContext +0xb0); 0x34's case (sw_vibrant.h) reads the same slots with unit 1 for the destination.",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_vibrant.h",
+    "name": "cvvb_case",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-inverted-alpha-case",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 4948,
+   "symbol_offset_hex": "0x1354",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1332892,
+   "offset_hint_hex": "0x14569c",
+   "pattern_hex": "d101b3a8 b8500108 34005348 aa1703e8 d10223a9 f8500129 aa1303ea d101e3ab",
+   "note": "function 0x0c's case: the colour times 256 minus unit 0's alpha, over 256. It names the slots of the colour (frame -0x16c: a word for each pixel or one for all; -0x188: the words) and of unit 0's span (-0x178) that the cut-out shadow's case reads (sw_cut_shadow.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_cut_shadow.h",
+    "name": "cvcs_case",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-late-functions",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 2824,
+   "symbol_offset_hex": "0xb08",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1330768,
+   "offset_hint_hex": "0x144e50",
+   "pattern_hex": "7101611f 54008320 7101691f 54ffe821",
+   "note": "where scanline sends every texture function above 0x3b: 0x58 and 0x5a have a case behind these four words, all others go on to the no-draw case (the last word's target). w8 holds the function. The first word becomes a branch to the island that adds 0x63 (sw_opacity_pair.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+    "name": "cvop_late",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.scanline-plain-amount-case",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::OGL::SW::scanline",
+   "symbol_mangled": "__ZN2CA3OGL2SW8scanlineEPKNS1_9ScanStateEiiiPNS1_4Poly6VertexEPKS6_S7_S9_NS5_4MaskE",
+   "kind": "uuid_symbol_pattern",
+   "site_position": "interior",
+   "symbol_offset": 4892,
+   "symbol_offset_hex": "0x131c",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1332836,
+   "offset_hint_hex": "0x145664",
+   "pattern_hex": "d10143a8 f8500108 bd401900 52a87008 1e270101 1e2c1002 1f010800 1e390003",
+   "note": "function 8's case reads its amount from ScanState (frame -0x150) + 0x18, the first float of the graphics state's colour, where render_opacity_pair_filter puts its own (sw_opacity_pair.h).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_opacity_pair.h",
+    "name": "cvop_amount",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.sampler-table",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "SWContext span sampler table (29 formats x 16 variants)",
+   "kind": "image_offset",
+   "offset_hint": 1583527728,
+   "offset_hint_hex": "0x5e62b730",
+   "site_type": "data",
+   "note": "Sampler table draw_elements indexes by format and variant (sw_minify.h).",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_minify.h",
+    "name": "cvmin_table",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.swcontext.blend-table",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CVIA_TABLE (SWContext blend kernels)",
+   "kind": "image_offset",
+   "offset_hint": 1583605736,
+   "offset_hint_hex": "0x5e63e7e8",
+   "site_type": "data",
+   "note": "Blend kernel table indexed by draw_elements.",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "c": {
+    "file": "runtime/arm-genuine-ca/sw_ignore_alpha.h",
+    "name": "cvia_table",
+    "const": true
+   }
+  },
+  {
+   "id": "libxpc.copy-listener-port-4sim",
+   "library": "/usr/lib/system/libxpc.dylib",
+   "symbol": "xpc_endpoint_copy_listener_port_4sim",
+   "kind": "image_sha256_symbol_pattern",
+   "offset_hint": 158416,
+   "offset_hint_hex": "0x26ad0",
+   "pattern_hex": "b9401800 17fffe72 17ff7e8c f9400c08 f9400c29 eb09011f 1a9f17e0 d65f03c0",
+   "uuid": "ad0afe4e85c1376a9528b17ccd7569b6",
+   "note": "By hand: the scan carries the default's words, and the first two differ. READ in both builds: the port at +0x18 of the endpoint, retained, or MACH_PORT_DEAD. Here the load stands before the branch, on the default behind it.",
+   "c": {
+    "file": "runtime/arm-display/display.c",
+    "name": "uis_listener_port",
+    "const": true
+   }
+  },
+  {
+   "id": "quartzcore.virtual-display.table",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "vtable for CA::WindowServer::VirtualDisplay",
+   "symbol_mangled": "__ZTVN2CA12WindowServer14VirtualDisplayE",
+   "kind": "symbol_offset",
+   "site_type": "data",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 1583503080,
+   "offset_hint_hex": "0x5e6256e8",
+   "note": "Slot 121 holds Display::preferred_ui_scale, once (READ from the cache file; SimDisplay's table has its own function in the same slot).",
+   "c": {
+    "file": "runtime/arm-genuine-ca/display_scale.h",
+    "name": "cvds_table"
+   }
+  },
+  {
+   "id": "quartzcore.display.preferred-ui-scale",
+   "library": "QuartzCore.framework/QuartzCore",
+   "symbol": "CA::WindowServer::Display::preferred_ui_scale",
+   "symbol_mangled": "__ZN2CA12WindowServer7Display18preferred_ui_scaleEv",
+   "kind": "symbol_offset",
+   "uuid": "13cca542d62a3e4b9bab2edf62af64c7",
+   "offset_hint": 160340,
+   "offset_hint_hex": "0x27254",
+   "note": "Returns 0: an app on our virtual display would take 1. The default runtime needs no row: there an app asks the device for the scale.",
+   "c": {
+    "file": "runtime/arm-genuine-ca/display_scale.h",
+    "name": "cvds_function"
+   },
+   "pattern_hex": "52800000 d65f03c0"
+  }
+ ],
+ "audit": {
+  "roots": [
+   "canon/stack",
+   "canon/darling",
+   "runtime"
+  ],
+  "code_extensions": [
+   ".py",
+   ".m",
+   ".c",
+   ".h",
+   ".mm",
+   ".sh",
+   ".S"
+  ],
+  "ignore_globs": [
+   "canon/stack/runtimes/",
+   "*/tests/*",
+   "*/fixtures/*",
+   "*/observed/*",
+   "*/receipts/*",
+   "*/metadata/*",
+   "*/docs/*"
+  ],
+  "version_patterns": [
+   "26\\.5",
+   "23F77",
+   "ios-26\\.5",
+   "ios26\\.5",
+   "26_5"
+  ],
+  "offset_pattern": "0x[0-9a-fA-F]{5,}"
+ },
+ "note": "Download, fingerprint, trampolines, font and library UUIDs MEASURED on 24B91016s, 26 December 2026. No list of its files exists, so the fingerprint stands for the manifest. No APFS structural map: setup takes the DMG route."
+}

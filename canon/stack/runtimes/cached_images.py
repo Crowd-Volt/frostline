@@ -4,9 +4,10 @@
 DisplayHost calls into frameworks it has no headers for, so it first makes sure that each method is the one it knows: the source
 names the method and its offset in the framework of the default runtime, and the framework is known by its file's sha256. A later
 build whose frameworks are in no file (iOS 27.2) has neither that file nor those offsets. For such a build ``cached/BUILD.json``
-holds, for each framework, its UUID, the sha256 of the default runtime's file (what the source names it by) and one row per method:
+holds the UUID of its cache and, for each framework, its UUID, the sha256 of the default runtime's file (what the source names it by) and one row per method:
 name, offset in the default runtime (what the source says), offset in this build, and for the methods whose first bytes DisplayHost
-compares, the sha256 of the first 32 bytes here.
+compares, the sha256 of the first 32 bytes here. Two builds may hold one and the same framework (one UUID, the same offsets) whose
+first bytes still differ: code names pages, and a page's distance is another in each cache. The cache's UUID says which bytes are meant.
 
 Nothing is guessed. ``scan`` finds each method by its name, in the default runtime's file (where it must give the source's own
 number) and in the cache, whose symbols name every method. ``emit-c`` writes the rows into runtime/arm-genuine-ca/cached_images.h;
@@ -142,17 +143,22 @@ def default_build() -> str:
 def tables(root: Path = ROWS) -> dict[str, dict]:
     """{build: document} of every cached/BUILD.json, checked."""
     out: dict[str, dict] = {}
-    seen: dict[str, tuple[str, list]] = {}   # UUID -> (where, its rows): the header takes the first image with a UUID
+    seen: dict[str, list[tuple[str, str | None, dict]]] = {}   # UUID -> (where, the cache's UUID, the image) of each build that has it
     for p in sorted(root.glob('*.json')):
         d = json.loads(p.read_text(encoding='utf-8'))
         if d.get('kind') != 'frostline-cached-images' or d.get('build') != p.stem:
             raise RowError('%s: not the rows of build %s' % (p.name, p.stem))
         if p.stem == default_build():
             raise RowError('%s: %s is the default runtime: its files are pinned, and rows would replace that by less' % (p.name, p.stem))
+        if 'cache' in d and not re.fullmatch('[0-9a-f]{32}', str(d['cache'])):
+            raise RowError('%s: expected the UUID of its library cache' % p.name)
         for install, image in d['images'].items():
-            where, before = seen.setdefault(image['uuid'], ('%s: %s' % (p.name, install), [image['file_sha256'], image['methods']]))
-            if before != [image['file_sha256'], image['methods']]:
-                raise RowError('%s: %s: another table for the UUID of %s' % (p.name, install, where))
+            for where, in_cache, before in seen.setdefault(image['uuid'], []):
+                if (before['file_sha256'], [r[:3] for r in before['methods']]) != (image['file_sha256'], [r[:3] for r in image['methods']]):
+                    raise RowError('%s: %s: another table for the UUID of %s' % (p.name, install, where))
+                if before['methods'] != image['methods'] and (not in_cache or not d.get('cache') or in_cache == d['cache']):
+                    raise RowError('%s: %s: other first bytes than in %s, and nothing says which cache holds which' % (p.name, install, where))
+            seen[image['uuid']].append(('%s: %s' % (p.name, install), d.get('cache'), image))
             if not re.fullmatch('[0-9a-f]{32}', image['uuid']) or not re.fullmatch('[0-9a-f]{64}', image['file_sha256']) or not install.startswith('/'):
                 raise RowError('%s: %s: expected an install path, its UUID and the sha256 of the default file' % (p.name, install))
             was = [r[1] for r in image['methods']]
@@ -217,14 +223,23 @@ def scan(build: str, default_root: Path, cache: Path, want: dict[str, dict[int, 
             row = rows[install].setdefault(off, [symbol, hex(off), hex(here)])
             if code and len(row) == 3:
                 row.append(hashlib.sha256(new[install]['data'][here:here + CODE_BYTES]).hexdigest())
-    return {'kind': 'frostline-cached-images', 'build': build,
+    return {'kind': 'frostline-cached-images', 'build': build, 'cache': cache_uuid(cache),
             'images': {i: {'uuid': new[i]['uuid'].hex(), 'file_sha256': hashlib.sha256(Path(str(default_root) + i).read_bytes()).hexdigest(),
                            'methods': [r for _, r in sorted(rows[i].items())]} for i in IMAGES}}
 
 
+def cache_uuid(folder: Path) -> str:
+    """The UUID in the header of the build's library cache (dyld_cache_format.h)."""
+    with open(folder / 'dyld_sim_shared_cache_arm64', 'rb') as f:
+        head = f.read(0x68)
+    if head[:7] != b'dyld_v1' or not any(head[0x58:0x68]):
+        raise RowError('%s: no library cache with a UUID' % folder)
+    return head[0x58:0x68].hex()
+
+
 def text_of(d: dict) -> str:
     """The document with one method per line."""
-    lines = ['{', ' "kind": %s,' % json.dumps(d['kind']), ' "build": %s,' % json.dumps(d['build']), ' "images": {']
+    lines = ['{', *(' "%s": %s,' % (k, json.dumps(d[k])) for k in ('kind', 'build', 'cache') if k in d), ' "images": {']
     images = list(d['images'].items())
     for n, (install, image) in enumerate(images):
         lines += ['  %s: {' % json.dumps(install), '   "uuid": %s,' % json.dumps(image['uuid']), '   "file_sha256": %s,' % json.dumps(image['file_sha256']), '   "methods": [']
@@ -248,8 +263,8 @@ def c_block(docs: dict[str, dict]) -> str:
                 out += ['    {"%s", %s, %s, %d, %s},' % (r[0], r[1], r[2], len(r) == 4, c_bytes(r[3]) if len(r) == 4 else '{0}')
                         for r in image['methods']]
                 out.append('};')
-            images.append('    {"%s", "%s", "%s",\n     %s, %s, %d},' % (build, install, image['file_sha256'], c_bytes(image['uuid']),
-                                                                    table if image['methods'] else 'NULL', len(image['methods'])))
+            images.append('    {"%s", "%s", "%s",\n     %s, %s, %d, %s},' % (build, install, image['file_sha256'], c_bytes(image['uuid']),
+                                                                        table if image['methods'] else 'NULL', len(image['methods']), c_bytes(d['cache']) if 'cache' in d else '{0}'))
     return '\n'.join([*out, 'static const struct fl_cached_image fl_cached_images[] = {', *images, '};', END])
 
 

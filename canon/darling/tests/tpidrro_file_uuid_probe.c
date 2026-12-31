@@ -1,7 +1,8 @@
 // D391: which files mldr's tpidrro_prebind accepts, and how much of them it reads. run_tpidrro_file_uuid_test.sh compiles the
 // tree's real mldr elfcalls/tpidrro.c into this file. Each case writes a small arm64 Mach-O file below a scratch runtime root,
 // maps it private r-x as the loader does, and calls tpidrro_prebind with rows of up to three builds for that one path. read and
-// pread are counted, so a case can require that the file was read whole once, and not at all for a row of another build.
+// pread are counted, so a case can require that the file was read whole once, and not at all for a row of another build. D439: nor
+// for the row of a build whose file has this UUID and other bytes, once the digest is known.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -87,6 +88,7 @@ static void image(uint32_t pad, const uint8_t* first, const uint8_t* second)
 }
 
 struct result { int bound; size_t bytes; char said[4096]; };
+static int right_row = -1; // the row that carries the file's digest: the last one, unless a case says another
 
 // writes file[] below the runtime root, maps it as the loader does, and binds rows (names, UUIDs, one digest) to it
 static struct result prebind(int nrows, const char* const* names, const uint8_t* const* uuids, const uint8_t digest[32], uint32_t word)
@@ -118,7 +120,7 @@ static struct result prebind(int nrows, const char* const* names, const uint8_t*
 		rows[i].name = names[i];
 		rows[i].root_path = "image";
 		memcpy(rows[i].sha256, digest, 32);
-		if (uuids[i] != uuids[0] && nrows > 1 && i != nrows - 1)
+		if (i != (right_row < 0 ? nrows - 1 : right_row))
 			rows[i].sha256[0] ^= 0xff; // another build's row carries another digest
 		memcpy(rows[i].uuid, uuids[i], 16);
 		rows[i].filetype = 6;
@@ -222,6 +224,15 @@ int main(int argc, char** argv)
 	// none of the table's builds: nothing bound, and the file never read whole
 	check("no-build-of-two", prebind(2, (const char*[]){ "image@A", "image@C" }, (const uint8_t*[]){ A, C }, digest, words[1]),
 		0, 1, looks, "pins of other runtime builds skipped=2");
+
+	// two builds whose files have one UUID: the header cannot tell them apart, the digest does. The row that comes second in the table
+	// reads the file for itself when it is its own, and not when the first row's digest already refuses it
+	check("two-builds-one-uuid", prebind(2, (const char*[]){ "image@B1", "image@B2" }, (const uint8_t*[]){ B, B }, digest, words[1]),
+		1, 2 * SIZE, 2 * SIZE + looks, "prebound image=image@B2");
+	right_row = 0;
+	check("two-builds-one-uuid-first", prebind(2, (const char*[]){ "image@B1", "image@B2" }, (const uint8_t*[]){ B, B }, digest, words[1]),
+		1, SIZE, SIZE + looks, "prebound image=image@B1");
+	right_row = -1;
 
 	// a row without a build says why it did not bind
 	check("other-uuid", prebind(1, (const char*[]){ "image" }, (const uint8_t*[]){ A }, digest, words[1]),

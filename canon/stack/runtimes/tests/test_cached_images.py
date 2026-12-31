@@ -97,11 +97,13 @@ def root_bits(n, power):   # the first 32 bits of the fraction of n's square or 
 
 
 def rows():
-    """Two images as cached/BUILD.json holds them: a method in both, one whose first bytes are compared, one image without a method."""
-    code = hashlib.sha256(bytes(range(32))).hexdigest()
-    return {'T1': {'kind': 'frostline-cached-images', 'build': 'T1', 'images': {
-        BASE_BOARD: {'uuid': '11' * 16, 'file_sha256': 'a' * 64, 'methods': [['-[A one]', '0x100', '0x240'], ['-[A two]', '0x180', '0x300', code]]},
-        QUARTZ: {'uuid': '22' * 16, 'file_sha256': 'b' * 64, 'methods': []}}}}
+    """Two images as cached/BUILD.json holds them: a method in both, one whose first bytes are compared, one image without a method.
+    T2 is a later build with the same BaseBoard, whose code names its pages by the distances of another cache."""
+    def build(name, code, quartz):
+        return {'kind': 'frostline-cached-images', 'build': name, 'cache': name[1] * 32, 'images': {
+            BASE_BOARD: {'uuid': '11' * 16, 'file_sha256': 'a' * 64, 'methods': [['-[A one]', '0x100', '0x240'], ['-[A two]', '0x180', '0x300', hashlib.sha256(code).hexdigest()]]},
+            QUARTZ: {'uuid': quartz, 'file_sha256': 'b' * 64, 'methods': []}}}
+    return {'T1': build('T1', bytes(range(32)), '22' * 16), 'T2': build('T2', bytes(range(1, 33)), '44' * 16)}
 
 
 def cache(images, base=0x180000000):
@@ -192,6 +194,17 @@ class TheHeader(unittest.TestCase):
         self.assertEqual(self.ask('code %x 180 400' % BB, 'code %x 100 240' % BB, 'code %x 104 300' % BB, 'code %x 180 300' % OTHER, image=copied, said=(
             '-[A two] lies at 0x400, its row says 0x300\n-[A one] has no first bytes in its row, and this check compares them\n'
             'no row for the method at 0x104 of the default runtime\n')), ['0'] * 4)
+
+    def test_two_builds_with_one_framework_are_told_apart_by_the_cache_that_is_mapped(self):
+        ask = ['code %x 180 300' % BB, 'code %x 180 300' % BB, 'path ' + BASE_BOARD]
+        later = cache(IMAGES)
+        later[0x58:0x68] = bytes.fromhex('2' * 32)
+        words = '-[A two] begins with other bytes than its row says\n'
+        self.assertEqual(self.ask(*ask, image=later, said='frostline-kit-row refused: iOS build T2, %s: %s' % (BASE_BOARD, words)), ['0', '0', 'T2'])
+        later[BB + 0x300:BB + 0x320] = bytes(range(1, 33))
+        self.assertEqual(self.ask(*ask, image=later), ['1', '1', 'T2'])
+        later[0x58:0x68] = bytes.fromhex('1' * 32)   # the first build's cache with the later one's bytes
+        self.assertEqual(self.ask(*ask, image=later, said=words), ['0', '0', 'T1'])
 
     def test_a_check_that_names_one_framework_takes_no_other(self):
         self.assertEqual(self.ask('is %x %s' % (BB, 'a' * 64), 'is %x %s' % (QC, 'a' * 64), 'is %x %s' % (QC, 'b' * 64), 'is %x %s' % (OTHER, 'a' * 64)),
@@ -290,10 +303,32 @@ class TheRows(unittest.TestCase):
             change(other['images'][C.PRIVATE % ('FrontBoardServices', 'FrontBoardServices')])
             with self.assertRaisesRegex(C.RowError, r'^24B8118\.json: \S+FrontBoardServices: another table for the UUID of 24B8117\.json: '):
                 read(ours, other)
+        moved = copy.deepcopy(twin)   # the same places, other first bytes: only a cache of its own says which build's they are
+        next(m for m in moved['images'][C.PRIVATE % ('BoardServices', 'BoardServices')]['methods'] if len(m) == 4)[3] = '0' * 64
+        for cache_of in (ours['cache'], None):
+            other = {k: v for k, v in (moved | {'cache': cache_of}).items() if v}
+            with self.subTest(cache_of), self.assertRaisesRegex(C.RowError, r'BoardServices: other first bytes than in 24B8117\.json: .* which cache holds which'):
+                read(ours, other)
+        self.assertEqual(read(ours, moved | {'cache': 'c' * 32}), ['24B8117', '24B8118'])
+        with self.assertRaisesRegex(C.RowError, 'expected the UUID of its library cache'):
+            read(ours, moved | {'cache': 'the other one'})
         with self.assertRaisesRegex(C.RowError, 'is the default runtime: its files are pinned'):
             read(copy.deepcopy(ours) | {'build': C.default_build()})
         with tempfile.TemporaryDirectory() as t, self.assertRaisesRegex(C.RowError, 'is the default runtime: its files are pinned'):
             C.main(['scan', C.default_build(), '--default-root', t, '--cache', t, '--out', t + '/x.json'])
+
+
+class TheCache(unittest.TestCase):
+    def test_its_uuid_is_read_from_its_header(self):
+        with tempfile.TemporaryDirectory() as t:
+            head = bytearray(cache(IMAGES))
+            f = Path(t) / 'dyld_sim_shared_cache_arm64'
+            f.write_bytes(head)
+            with self.assertRaisesRegex(C.RowError, 'no library cache with a UUID'):
+                C.cache_uuid(Path(t))
+            head[0x58:0x68] = bytes(range(16))
+            f.write_bytes(head)
+            self.assertEqual(C.cache_uuid(Path(t)), bytes(range(16)).hex())
 
 
 class TheSources(unittest.TestCase):

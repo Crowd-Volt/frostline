@@ -362,7 +362,7 @@ class SwMinifyTest(unittest.TestCase):
         self.assertEqual(after, [0, 0x1e, 0x1e, 0x1e, 0x1e, 1])
         self.assertIn("frostline-sw-bent refused: displacementMap's function is not known for ios-27.9-24Z999", said)
         self.assertEqual(re.findall(r'\{"(ios-[^"]+)", (\d+)\}', HEADER.read_text().split(' cvmin_bent[] = ', 1)[1].split(';', 1)[0]),
-                         [('ios-26.5-23F77', '44'), ('ios-27.2-24B8117', '44')], 'a new build: read DisplacementMapFilter::texture_function there first')
+                         [('ios-26.5-23F77', '44'), ('ios-27.2-24B8117', '44'), ('ios-27.2-duo-24B91016s', '44')], 'a new build: read DisplacementMapFilter::texture_function there first')
 
     def test_bent_content_is_left_alone_when_44_is_not_the_no_draw_case(self):
         (rc, *after), said = self.cases('bent')   # written by someone else: 27 to 29 still go in, 44 is not touched

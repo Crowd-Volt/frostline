@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Sat, 26 Dec 2026 23:30:00 +0000
+Subject: [PATCH] perf(mldr): the row of another build with this dyld_sim's
+ UUID costs a process start no second hash (D439)
+
+What: mldr remembers the SHA-256 of the pinned file that it hashed last. A row that names the same file (device, inode, size, both
+times) and another digest refuses it by that, without reading it again.
+
+Why: D391 refuses the row of another build by the UUID in the file's header, before the file is read whole. The two builds of
+iOS 27.2 (24B8117, and 24B91016s for iPhone Duo) have dyld_sim files with one UUID and other bytes, so every process of 24B8117
+would read and hash its dyld_sim twice. On 24B91016s, whose row is the second, it is still read twice.
+
+What is accepted stays the same: SHA-256, size, header, UUID, words and mapping, for each row. The remembered digest only refuses.
+
+Evidence: canon/darling/tests/run_tpidrro_file_uuid_test.sh (two-builds-one-uuid-first).
+
+Origin: written for this tree.
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 29 +++++++++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -358,6 +358,27 @@
+ 	return uuids != 0;
+ }
+ 
++// D439: the file refused last by its digest. Two builds of one iOS version can have dyld_sim files with one UUID and other bytes (iOS
++// 27.2 has two), so the look above tells them apart from others and not from each other. Their rows name one path: a file whose digest
++// is known, and which is unchanged since, is refused to the other build's row by that digest, unread. It can only refuse: what is
++// accepted is read and hashed for its own row.
++static struct
++{
++	int known;
++	struct stat st;
++	uint8_t digest[32];
++} last_hashed;
++
++static int last_hash_refuses(const struct stat* st, const struct tpidrro_pin_image* pin)
++{
++	const struct stat* was = &last_hashed.st;
++
++	return last_hashed.known && was->st_dev == st->st_dev && was->st_ino == st->st_ino && was->st_size == st->st_size
++		&& was->st_mtim.tv_sec == st->st_mtim.tv_sec && was->st_mtim.tv_nsec == st->st_mtim.tv_nsec
++		&& was->st_ctim.tv_sec == st->st_ctim.tv_sec && was->st_ctim.tv_nsec == st->st_ctim.tv_nsec
++		&& memcmp(last_hashed.digest, pin->sha256, 32) != 0;
++}
++
+ // The file of one pinned image: authenticated, or the reason it is not
+ static const char* authenticate(const struct tpidrro_pin_image* pin, int image, const struct tpidrro_pin_site* sites,
+ 		int nsites, char* path, struct stat* st, uint64_t* text_size)
+@@ -427,11 +448,19 @@
+ 		close(fd);
+ 		return "file_uuid";
+ 	}
++	if (last_hash_refuses(st, pin))
++	{
++		close(fd);
++		return "sha256";
++	}
+ 	data = read_all(fd, &size);
+ 	close(fd);
+ 	if (data == NULL)
+ 		return "read";
+ 	sha256(data, size, digest);
++	last_hashed.st = *st;
++	memcpy(last_hashed.digest, digest, 32);
++	last_hashed.known = 1;
+ 	if (memcmp(digest, pin->sha256, 32) != 0)
+ 		ok = 0;
+ 	else
+-- 
+2.43.0

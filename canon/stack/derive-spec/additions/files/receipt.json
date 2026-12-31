@@ -4754,10 +4754,10 @@
   },
   {
    "mode": 365,
-   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build 0b217ca4): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
+   "origin": "Frostline canon4.4 P61 + canon4.19 P223 + canon4.35 P334 (lab 3 v78 L3-0394 go_tls.c: Go TPIDRRO_EL0 reads in images with Go build info; tls19.m + tls19.S + go_tls.c, build 3e1133d0): app-child native TSD for the pinned libdyld 4acd7af1 TLV getter; app bytes unchanged",
    "relative": "usr/lib/libFrostlineTLS19.dylib",
-   "sha256": "0b217ca4b27dd605a50cead7fbd20357725973da098bf28be74d11019c4e6106",
-   "size": 55160
+   "sha256": "3e1133d0dffefc8c51e7fbbffa59d1419ee1f4d13526c716291ae732bf6af9cb",
+   "size": 55176
   },
   {
    "origin": "core-sbx2 re-export stub: /usr/lib/libnetwork.dylib re-exports nw_protocol_* from Network.framework/Network (genuine 23F77 tree lacks this file; ld -dylib -install_name /usr/lib/libnetwork.dylib -reexport_framework Network)",
@@ -4787,10 +4787,10 @@
   },
   {
    "mode": 365,
-   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build d6629119)",
+   "origin": "canon4.20 goal 5 / canon4.21 goal 4 / canon4.24 r1, lab 3 v42 0249 + v43 0251/0252/0254 + v44 0256-0260 + v45 0261-0265 + v51 0290 (Flutter apps by default; elsewhere opt-in variant indiummetal): the app-scoped Metal layer (runtime/indium-metal: FLIndiumMetal.mm + fl_elfcalls.c, ours; Indium 15e3a7b 0BSD + indium-patches 0001-0082; L3-0290 shader caches, L3-0297 air.gather_texture_2d; build 2e1a1ef9)",
    "relative": "usr/lib/libFrostlineIndiumMetal.dylib",
-   "sha256": "d66291190da0ed2ae7a562e8fda152bda48349d31319f3269a1273abfd75c900",
-   "size": 2369456
+   "sha256": "2e1a1ef9f2111245c8a6cd992ed11c97c00dc10dc17392d0ef89bf99e243b6ae",
+   "size": 2369488
   },
   {
    "mode": 365,
