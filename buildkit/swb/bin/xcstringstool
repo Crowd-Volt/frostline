@@ -72,6 +72,22 @@ UNUSED = "Substitution '{0}' was never referenced. To reference, use %#@{0}@ in 
 ARGUMENT = re.compile(r"%(?:(?P<percent>%)|(?P<arg>arg)|(?:(?P<place>[1-9][0-9]*)\$)?(?:#@(?P<part>[^@]+)@|(?P<form>[-+0]*[0-9]*(?:\.[0-9]+)?)(?P<type>(?:hh|ll|[hlLjztq])?[a-zA-Z@])))")
 NUMBERS = re.compile(r'(?:hh|ll|[hlqjzt])?[diuoxXDOU]|[lL]?[fFeEgGaA]')
 
+# %1$(name)@: Xcode reads the name for the names of texts in code, and the system knows none
+NAMED = re.compile(r'%(?:%|((?:[1-9][0-9]*\$)?)\([^)]+\)(?=arg|[-+]?[0-9]*(?:\.[0-9]+)?(?:(?:hh|h|ll|l|q|z|t|j)?[diouxDOUX]|[lL]?[aefgAEFG]|[@cCsSp])))')
+
+
+def without_names(text):
+    """TEXT as the system reads it: Hi %1$(name)@ is Hi %1$@"""
+    return NAMED.sub(lambda one: one[0] if one[0] == '%%' else '%' + one[1], text)
+
+
+def nameless(node):
+    """NODE of a catalog without the names of arguments in its texts"""
+    if not isinstance(node, dict):
+        return node
+    return {key: {**inner, 'value': without_names(inner['value'])} if key == 'stringUnit' and isinstance(inner, dict) and isinstance(inner.get('value'), str) else nameless(inner)
+            for key, inner in node.items()}
+
 
 class Refused(ValueError):
     """What is wrong with a catalog, one line each"""
@@ -120,14 +136,14 @@ def entries(cat, warn=lambda line: None):
             raise ValueError(f"invalid string-catalog language: {lang!r}")
     out, wrong = {l: ({}, {}) for l in langs}, []  # lang -> (strings, stringsdict)
     for key, v in cat.get("strings", {}).items():
-        locs = v.get("localizations") or {}
+        locs = nameless(v.get("localizations") or {})
         for l in sorted(langs):
             loc = locs.get(l)
             if l == src and is_new_source(loc):
                 continue        # the key is the text already, and Xcode leaves it out
             if loc is None:
                 if l == src and v.get('extractionState') == 'manual':
-                    out[l][0][key] = key
+                    out[l][0][key] = without_names(key)
                 continue
             def place(at): return f' ({l}: {key}' + (f'|==|{at}' if at else '') + ')'
             def unsupported(variation):

@@ -36,6 +36,19 @@ class Catalog(unittest.TestCase):
             self.assertEqual(m['main'](['compile', '--output-directory', str(out), str(f)]), 0)
             return {str(path.relative_to(out)): plistlib.loads(path.read_bytes()) for path in out.rglob('*') if path.is_file()}
 
+    def test_the_names_of_arguments_do_not_reach_the_phone(self):
+        """The system would show them: Hi %1$(name)@"""
+        got = self.compile_tables({'sourceLanguage': 'en', 'strings': {
+            'greeting': {'localizations': {'en': unit('Hi %1$(name)@, %2$(days left)05lld of 100%'), 'de': unit('%%(a)@ (b)')}},
+            'by %(person)@': {'extractionState': 'manual'},
+            'files': {'localizations': {'en': plural(one='%(count)lld file', other='%(count)lld files')}},
+            'both': {'localizations': {'en': {**unit('%1$(owner)@ has %#@cups@'), 'substitutions': {'cups': {'argNum': 2, 'formatSpecifier': 'lld', **plural(other='%arg of %1$(owner)@')}}}}}}})
+        self.assertEqual(got['en.lproj/Localizable.strings'], {'greeting': 'Hi %1$@, %2$05lld of 100%', 'by %(person)@': 'by %@'})
+        self.assertEqual(got['de.lproj/Localizable.strings'], {'greeting': '%%(a)@ (b)'})
+        found = got['en.lproj/Localizable.stringsdict']
+        self.assertEqual((found['files']['value']['one'], found['files']['value']['NSStringFormatValueTypeKey']), ('%lld file', 'lld'))
+        self.assertEqual((found['both']['NSStringLocalizedFormatKey'], found['both']['cups']['other']), ('%1$@ has %2$#@cups@', '%2$lld of %1$@'))
+
     def test_source_table_written_for_explicit_values_equal_to_keys(self):
         got = self.compile_tables({'sourceLanguage': 'en', 'strings': {
             '%@/min': {'extractionState': 'manual', 'localizations': {'en': unit('%@/min'), 'de': unit('%@/Min')}},
