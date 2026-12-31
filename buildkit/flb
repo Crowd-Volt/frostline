@@ -275,6 +275,8 @@ class Project:
                 raise Fail('%s has no folder ios' % self.root)
             say('npx expo prebuild makes the folder ios of %s' % self.root)
             run(['npx', 'expo', 'prebuild', '--platform', 'ios', '--no-install'], self.work / 'prebuild.log', cwd=self.root, env={'CI': '1', 'EXPO_NO_TELEMETRY': '1', **os.environ})
+            if not (self.root / 'ios').is_dir():
+                raise Fail(ours('pods.npm').no_ios(self.work / 'prebuild.log'))
         ours('ahead').values(self.root)
         above = Path(place.stdout.strip()).parents[2]                   # where the packages lie, above in a repository of several apps
         own = [one for one in sorted((self.root / 'modules').rglob('*')) if not {'node_modules', 'build', '.build'} & set(one.relative_to(self.root).parts)] if (self.root / 'modules').is_dir() else []
