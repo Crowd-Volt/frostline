@@ -410,7 +410,7 @@ class TeamBounds(unittest.TestCase):
             fresh = self.run_team(top, run.replace('"$@"; }', 'echo; }').replace('TEAM=0', 'TEAM=1'))
         self.assertIn('DOIT Not a team box: its shared memory bounds removed', gone.stdout, gone.stderr)
         self.assertEqual(left, [])
-        self.assertIn('systemctl disable -q frostline-team-tmpfs.service', calls)
+        self.assertIn('systemctl disable -q --now frostline-team-tmpfs.service', calls)
         self.assertIn('DOIT Team box: shared memory an account can leave behind is bounded', team.stdout, team.stderr)
         self.assertIn('WARN team tmpfs: /dev/shm holds more than its bound (1 GiB, 65,536 files) now', team.stdout)
         self.assertIn('WARN team tmpfs: until then the box lends no memory past a share', team.stdout)

@@ -12,6 +12,7 @@ records what it would remove.
 """
 
 import fnmatch
+import re
 import subprocess
 import tempfile
 import unittest
@@ -143,6 +144,60 @@ class Uninstall(unittest.TestCase):
         self.assertIn("rm -rf ~/.local/state/frostline ", lines)
         for shared in ("/opt/frostline-", "/var/lib/", "/etc/frostline", "nsd", "@*"):
             self.assertNotIn(shared, lines)
+
+    def test_the_pages_lines_leave_no_unit_of_any_account(self) -> None:
+        """a machine had links and units of accounts that were taken off earlier"""
+        guide = (INSTALL.parents[3] / "docs/install.md").read_text()
+        lines = guide.split("### Uninstall", 1)[-1].split("# one unit per call", 1)[1]
+        loop = lines[lines.index("for u in ") : lines.index("done\n") + 5]
+        gone = re.search(r"^sudo find /etc/systemd/system .* -delete", lines, re.M)
+        assert gone is not None
+        t = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        wants = t / "multi-user.target.wants"
+        wants.mkdir()
+        for uid in (1001, 1002):
+            (t / f"frostline-store@{uid}.service").write_text("x")
+            (wants / f"frostline-store@{uid}.service").symlink_to(t / f"x{uid}")
+        (wants / "frostline-store@1500.service").symlink_to(t / "gone")
+        (t / "other.service").write_text("x")
+        stub = 'sudo() { case "$1" in systemctl) echo "$*" >&3 ;; *) "$@" ;; esac; }\n'
+        script = stub + (loop + gone[0]).replace("/etc/systemd/system", str(t))
+        r = subprocess.run(
+            ["bash", "-euc", "exec 3>&1\n" + script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        for uid in (1001, 1002, 1500):
+            stop = f"systemctl disable --now frostline-store@{uid}.service"
+            self.assertEqual(r.stdout.splitlines().count(stop), 1)
+        left = sorted(p.name for p in t.rglob("*"))
+        self.assertEqual(left, ["multi-user.target.wants", "other.service"])
+
+    def test_a_further_ios_is_shown_to_who_has_frostline(self) -> None:
+        """`--runtime` gave a view and a boot unit back to an account that had left"""
+        text = INSTALL.read_text()
+        start = text.index("  views=$store.d; [ ! -f /etc/frostline/store-owner ]")
+        block = text[start : text.index("\n  done\n", start) + 8]
+        t = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for name in ("1001", "1001.own", "1002", "1500"):
+            (t / "store.d" / name).mkdir(parents=True)
+        for others, shown in (
+            (r"printf 'ana\t1001\t/s\nben\t1002\t/t\n'", ["1001", "1002"]),
+            (r"printf 'ana\t1001\t/s\n'; return 1", ["1001", "1002", "1500"]),
+        ):
+            script = (
+                f"left=0 store={t}/store store_tool=TOOL ACCOUNT=ana ACCOUNT_UID=1001 STATE=/s\n"
+                f"guard_accounts() {{ {others}; }}\nid() {{ echo somebody; }}\n"
+                'python3() { echo "$*" >&3; }\nexec 3>&1\n' + block
+            )
+            r = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, timeout=60
+            )
+            self.assertEqual(r.stderr, "")
+            want = [f"-B TOOL attach --uid {uid}" for uid in shown]
+            self.assertEqual(r.stdout.splitlines(), want)
 
     def test_the_hold_of_an_unfinished_install_stays_for_the_others(self) -> None:
         one = r"printf 'ana\t1002\t/home/ana/s\n'"

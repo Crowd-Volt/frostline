@@ -2216,6 +2216,28 @@ class Teardown(unittest.TestCase):
                 [f"2 forward rules of uid {ME + 50}"],
             )
 
+    def test_the_store_view_goes_for_good_and_its_unit_stops(self) -> None:
+        """a unit that ran at boot stays "active" after its file is gone, and `install.sh --runtime` gives a view to each folder"""
+        with (
+            box(doc({MYNAME: member()})) as d,
+            mock.patch.object(ARB, "root_run") as root_run,
+            mock.patch.object(N, "down_ns"),
+            mock.patch.object(
+                N,
+                "make_account_dir",
+                side_effect=lambda uid: os.makedirs(f"{d}/acct", exist_ok=True),
+            ),
+            mock.patch.object(N, "account_dir", return_value=f"{d}/acct"),
+            mock.patch.object(ARB, "reapply_slices"),
+        ):
+            root_run.return_value.returncode = 0
+            ARB.end_member(ME + 50, "gone")
+        ran = [" ".join(call.args[0]) for call in root_run.call_args_list]
+        detach = next(i for i, one in enumerate(ran) if "detach" in one)
+        self.assertTrue(ran[detach].endswith(f"detach --uid {ME + 50} --for-good"))
+        stop = f"/usr/bin/systemctl disable --now frostline-store@{ME + 50}.service"
+        self.assertIn(stop, ran[detach:])
+
     def test_a_store_view_that_stays_mounted_is_reported(self) -> None:
         def fake(argv: list[str], timeout: float = 600) -> mock.Mock:
             if "detach" in argv:
@@ -4547,7 +4569,7 @@ class TeamOff(unittest.TestCase):
             ran,
             [
                 "systemctl set-property user.slice MemoryMax=infinity MemoryLow=0",
-                "systemctl disable team.service",
+                "systemctl disable --now team.service",
                 "systemctl daemon-reload",
                 "mount --options-source=mtab -o remount,hidepid=off,gid=0 /proc",
                 "groupdel frostline-proc",
