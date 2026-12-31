@@ -37,6 +37,10 @@ export FL_XCT_SHARD=${FL_XCT_SHARD:-}
 [[ -z $FL_XCT_SHARD || $FL_XCT_SHARD =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || fail "xctest-shard must be I/N, for example 1/3."
 [[ ${FL_XCT_DEVICES:-1} == 1 && -z $FL_XCT_SHARD${FL_XCT_TIMINGS:-} || -n ${FL_XCT_PRODUCTS:-} ]] || fail "xctest-devices, xctest-shard and xctest-timings need xctest-products."
 [[ -z $FL_XCT_SHARD || -z ${FL_FLOWS:-} ]] || fail "xctest-shard splits XCTest only, and every job of the matrix would run all the flows: give flows a job of their own."
+# the phone and the iOS that every device of this run is, in frostline's own words (install.sh preflight has read them)
+phone=() on=
+[[ -z ${FL_DEVICE_TYPE:-} ]] || { phone+=(--device-type "$FL_DEVICE_TYPE"); on=" on $(md_text "$FL_DEVICE_TYPE")"; }
+[[ -z ${FL_RUNTIME:-} ]] || { phone+=(--runtime "$FL_RUNTIME"); on+=", iOS $(md_text "$FL_RUNTIME")"; }
 mkdir -p "$FL_OUT"
 rows=() failed=0 notes=()
 
@@ -103,7 +107,7 @@ if [[ -n ${FL_XCT_PRODUCTS:-} ]]; then
     mkdir -p -- "$dir"
     [[ ${#split[@]} == 0 ]] || rm -rf -- "$dir/parts"   # of an earlier use of the action in this job
     t=$SECONDS
-    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} ${split[@]+"${split[@]}" --output "$dir"} --junit "$dir/junit.xml"
+    frostline test xctest "$products" "${xctestrun[@]}" ${target:+--target "$target"} "${phone[@]}" ${split[@]+"${split[@]}" --output "$dir"} --junit "$dir/junit.xml"
     rc=$?   # before md_text's own answer takes its place
     row "XCTest${target:+ $(md_text "$target")}" "$rc" "$dir/junit.xml" $((SECONDS - t))
   done
@@ -123,7 +127,7 @@ fi
 record_flow=
 if [[ -n ${FL_FLOWS:-} && -d $FL_FLOWS ]]; then
   t=$SECONDS
-  frostline test flow "$FL_FLOWS" --app "$app_name" --devices "${FL_DEVICES:-1}" --output "$FL_OUT/flows"
+  frostline test flow "$FL_FLOWS" --app "$app_name" --devices "${FL_DEVICES:-1}" "${phone[@]}" --output "$FL_OUT/flows"
   row Flows $? "$FL_OUT/flows/junit.xml" $((SECONDS - t))
   record_flow=${FL_RECORD_FLOW:-}
   if [[ -z $record_flow ]]; then
@@ -152,7 +156,7 @@ if [[ -n $record_flow ]]; then
   # standby (probe 12-16), which the runner's next job reuses instead of each run leaving one behind.
   FROSTLINE_DEVICE=ci-$(printf '%s' "${RUNNER_NAME:-runner}-${FL_JOB:-job}" | sha1sum | cut -c1-10)
   export FROSTLINE_DEVICE
-  frostline up "$app_name" > "$FL_OUT/up.json" ||
+  frostline up "$app_name" "${phone[@]}" > "$FL_OUT/up.json" ||
     fail "frostline up $app_name failed: $(grep -o '"message":"[^"]*"' "$FL_OUT/up.json" | head -1 | cut -d'"' -f4)"
   # record --video needs ffmpeg, which GitHub's runner images do not ship
   if (( ${FL_RECORD_SECONDS:-0} > 0 )) && ! command -v ffmpeg > /dev/null; then
@@ -215,7 +219,7 @@ fi
 out recording "$recording"
 
 {
-  if (( failed )); then echo "### ❌ iOS tests failed"; else echo "### ✅ iOS tests passed"; fi
+  if (( failed )); then echo "### ❌ iOS tests failed$on"; else echo "### ✅ iOS tests passed$on"; fi
   echo
   echo "| Run | Result | Passed | Time |"
   echo "| --- | --- | --- | --- |"

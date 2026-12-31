@@ -19,6 +19,12 @@ fail() {
 out() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 step=${1:-}
 
+# the phone and the iOS go on frostline's command line and, the phone, into artifact names
+phone_words() {
+  [[ ${FL_DEVICE_TYPE:-} =~ ^([A-Za-z0-9][A-Za-z0-9\ .()-]{0,60})?$ ]] || fail "device-type must be a name that frostline device types lists, such as iphone-air."
+  [[ ${FL_RUNTIME:-} =~ ^([0-9A-Za-z][0-9A-Za-z.-]{0,60})?$ ]] || fail "runtime must be an iOS that frostline setup --list names, such as 27.2."
+}
+
 preflight() {
   # a second use of the action in one job starts with no summary and no refusal of the first one
   [[ ${FL_ERRORS:-} != /* ]] || rm -f -- "$FL_ERRORS" 2> /dev/null || true
@@ -38,6 +44,7 @@ preflight() {
   # keeps the host's restriction on.
   echo "unprivileged user namespaces restricted by AppArmor: $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 'n/a')"
 
+  phone_words
   # with install off (Frostline already on a self-hosted runner) there is no release to name
   if [[ ${FL_INSTALL:-true} == true ]]; then
     # the action's own ref names the release when version is unset. github.action_ref can be empty in a composite action;
@@ -58,6 +65,12 @@ preflight() {
   fi
 }
 
+# what another iOS takes beside the default one (frostline_setup.py room_beside, which says the number of each and refuses a disk that lacks
+# it): the room the installer asks to keep free serves both, one after the other
+SECOND_IOS_GB=23
+# default_ios INSTALLER: the runtime input names the iOS that every install has (the checked installer says which), so a matrix may name it
+default_ios() { [[ " $(sed -n "s/^DEFAULT_IOS='\([^']*\)'.*/\1/p" "$1" | head -1) " == *" $FL_RUNTIME "* ]]; }
+
 # make_room INSTALLER: on a GitHub-hosted runner, delete preinstalled SDKs this job does not use until / has the free space
 # the checked installer asks for (its CI floor when it has one, else its first-install floor), the most GB per second first.
 # MEASURED 12-18: a 2-vCPU private-repo runner starts with 34 GB free, a 4-vCPU public-repo runner with 106 GB. Deleting
@@ -71,6 +84,7 @@ make_room() {
   need=$(sed -n 's/^FLOOR_DISK_NO_PREWARM_GB=\([0-9][0-9]*\).*/\1/p' "$1" | head -1)
   [[ -n $need ]] || need=$(sed -n 's/^FLOOR_DISK_GB=\([0-9][0-9]*\).*/\1/p' "$1" | head -1)
   need=$(( ${need:-45} + 1 ))   # df rounds down to whole GB
+  [[ -z ${FL_RUNTIME:-} ]] || need=$(( need + SECOND_IOS_GB ))
   local tiers=(
     '/usr/share/swift /usr/lib/jvm /usr/local/aws-cli /usr/local/share/powershell /opt/microsoft /usr/share/kotlinc
      /usr/local/lib/android /usr/local/.ghcup /opt/ghc /usr/share/miniconda /usr/local/share/chromium /opt/google
@@ -136,11 +150,21 @@ install() {
     hash=$(sha256sum -- "$asset")
     grep -Fqx -- "$hash" SHA256SUMS || fail "Missing or invalid SHA256 checksum for $asset."
   done
+  if [[ -n ${FL_RUNTIME:-} ]] && default_ios "${installers[0]}"; then
+    echo "iOS $FL_RUNTIME is the one that every install has: nothing more is set up"
+    FL_RUNTIME=
+  fi
   make_room "${installers[0]}"
   t=$SECONDS
   # the kit that was checked, by its path: the installer would otherwise pick the newest kit it finds itself
   sudo bash "${installers[0]}" --kit "$PWD/${kits[0]}" "${args[@]}"
   echo "installed in $((SECONDS - t)) s"
+  if [[ -n ${FL_RUNTIME:-} ]]; then
+    t=$SECONDS
+    # --no-prewarm: its first start is the tests' own, as for the default iOS above
+    sudo bash "${installers[0]}" --runtime "$FL_RUNTIME" --no-prewarm --yes || fail "iOS $FL_RUNTIME was not set up: the lines above say why."
+    echo "iOS $FL_RUNTIME set up in $((SECONDS - t)) s"
+  fi
   frostline --version
 }
 

@@ -23,8 +23,8 @@
     "digest": "701dfbc5e31ec698b2c89d6f6bdbf40f533632557c33be7bcb1a90628d7961f2"
    },
    "version": {
-    "count": 3,
-    "digest": "471a8dbd0fd02e36ad362e5cf1eff85cea871bbe9f2b0f90743c4d44bb7397f5"
+    "count": 4,
+    "digest": "b2988f86156cca98e2454d7fd7d061e18e38cfaf3e021fbe8aefda9653469165"
    }
   },
   "canon/stack/kit/make_kit412.py": {

@@ -9,6 +9,7 @@ action installs Frostline, runs the tests, records one flow and comments on the 
 - [Build once on Linux, test on several runners](#build-once-on-linux-test-on-several-runners)
 - [React Native: the Mac builds once](#react-native-the-mac-builds-once)
 - [A long XCTest suite: several devices, several machines](#a-long-xctest-suite-several-devices-several-machines)
+- [An iPhone Duo in CI](#an-iphone-duo-in-ci)
 - [Inputs and outputs](#inputs-and-outputs)
 - [How long it takes, and caching](#how-long-it-takes-and-caching)
 - [A self-hosted runner: always warm](#a-self-hosted-runner-always-warm)
@@ -229,6 +230,42 @@ a shard left no results, when two jobs ran the same shard, or when the shards we
 Make `report` the required check of the branch. It writes one JUnit file, one comment, and a `summary.json` whose times share a later run out
 evenly: keep it in the actions cache and pass it as `xctest-timings`, the same file to every shard. Flows are not sharded: give them a job of their own.
 
+## An iPhone Duo in CI
+
+From 0.6.0. The [iPhone Duo](compatibility.md#iphone-duo) folds, and your app moves from one screen to the other while it runs. Two lines
+of the action test that. The phone runs an iOS 27.2 of its own, which is early:
+
+```yaml
+      - uses: crowd-volt/frostline@v0.5.1     # pin the commit SHA of the release you reviewed
+        with:
+          device-type: iphone-duo-closed      # starts closed; iphone-duo starts opened
+          runtime: 27.2-duo                   # the iOS made for this phone, set up beside the default one
+          app: build/MyApp.app
+          flows: flows/fold.yaml
+```
+
+```yaml
+# flows/fold.yaml
+appId: com.example.myapp
+---
+- launchApp
+- tapOn: Pancakes
+- takeScreenshot: closed
+- devicePosture: half        # closed, half or open: the app goes on, on the inner screen
+- assertVisible: Ingredients
+- devicePosture: open
+- takeScreenshot: open
+```
+
+The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevice.shared.hinge`
+([how](compatibility.md#iphone-duo)): give `xctest-products` and `xctest-platform` instead of `app` and `flows`.
+
+- **Room and time.** The second iOS is 8.3 GB more to download and about 23 GB more on the disk of every hosted job, so it suits a public
+  repository's runner (4 vCPU, 106 GB free) and not a private one's (2 vCPU, 34 GB). We have not timed such a job yet. On a self-hosted
+  runner you set it up once: `frostline setup --runtime 27.2-duo`.
+- **Other phones too.** `device-type` alone runs the tests on any phone that `frostline device types` lists, on the default iOS. Each phone has
+  its own artifacts and its own comment, so a matrix over `device-type` works.
+
 ## Inputs and outputs
 
 | Input | Default | What it does |
@@ -238,6 +275,8 @@ evenly: keep it in the actions cache and pass it as `xctest-timings`, the same f
 | `rn-entry-file`, `rn-hermesc` | | the entry the build used; a Hermes compiler for the runner |
 | `xctest-products`, `xctest-platform` | | run `frostline test xctest` on the `build-for-testing` products, of Xcode or of [the build tools on Linux](#build-once-on-linux-test-on-several-runners): the folder, or its `.xctestrun` file when it has several |
 | `xctest-targets` | all | the test targets to run, one a line; each has its own row in the results |
+| `device-type` | `iphone-17` | the phone the tests run on, by a name that `frostline device types` lists |
+| `runtime` | `26.5` | the iOS to run them on. `27.2` or `27.2-duo` (early) is set up beside the default one on every hosted job; `26.5` takes nothing more, so a matrix may name it |
 | `record-flow` | the folder's first | with a folder of flows, the one to record |
 | `devices` | `1` | devices a suite of flows runs on at once, 1 to 8 |
 | `xctest-devices` | `1` | devices an XCTest target runs on at once, 1 to 8 |

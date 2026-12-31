@@ -98,6 +98,8 @@ frostline look --out open.png
 the whole machine. It takes some minutes on a local disk and up to an hour on a cloud machine's network disk. To start half open, add
 `--posture half` to `up`. `frostline status` says how the phone stands.
 
+**In CI:** the action takes the same two names, see [An iPhone Duo in CI](ci.md#an-iphone-duo-in-ci).
+
 **Fold it in a flow.** `devicePosture` is a step of Frostline's own, so a flow with it runs here only:
 
 ```yaml

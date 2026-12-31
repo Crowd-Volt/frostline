@@ -61,6 +61,14 @@ inputs:
     description: Absolute path to the Developer directory from your iPhoneSimulator platform, for XCTest only
     required: false
     default: ''
+  device-type:
+    description: The phone the tests run on, as frostline up --device-type (iphone-air, iphone-duo-closed; list with frostline device types). Default the kit's, iphone-17
+    required: false
+    default: ''
+  runtime:
+    description: The iOS to run the tests on. 26.5 is the default one and takes nothing more; another one, as frostline setup --runtime takes it (27.2 or 27.2-duo, both early), is set up beside it, which takes about 23 GB more on the disk
+    required: false
+    default: ''
   import-from:
     description: Your own copy of the iOS simulator runtime (.dmg, .simruntime or RuntimeRoot) instead of the download
     required: false
@@ -140,6 +148,8 @@ runs:
         FL_ACTION_REF: ${{ github.action_ref }}
         FL_TAG: ${{ inputs.version }}
         FL_INSTALL: ${{ inputs.install }}
+        FL_DEVICE_TYPE: ${{ inputs.device-type }}
+        FL_RUNTIME: ${{ inputs.runtime }}
         FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
         FL_OUT: ${{ runner.temp }}/frostline-results
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" preflight
@@ -160,6 +170,7 @@ runs:
         FL_KIT_DIR: ${{ runner.temp }}/frostline-kit
         FL_PLATFORM: ${{ inputs.xctest-platform }}
         FL_IMPORT_FROM: ${{ inputs.import-from }}
+        FL_RUNTIME: ${{ inputs.runtime }}
         FL_MAKE_ROOM: ${{ inputs.make-room }}
         FL_ERRORS: ${{ runner.temp }}/frostline-results/error.txt
       run: bash "$GITHUB_ACTION_PATH/canon/ci/action/install.sh" install
@@ -186,6 +197,8 @@ runs:
         FL_FLOWS: ${{ inputs.flows }}
         FL_RECORD_FLOW: ${{ inputs.record-flow }}
         FL_DEVICES: ${{ inputs.devices }}
+        FL_DEVICE_TYPE: ${{ inputs.device-type }}
+        FL_RUNTIME: ${{ inputs.runtime }}
         FL_XCT_PRODUCTS: ${{ inputs.xctest-products }}
         FL_XCT_TARGETS: ${{ inputs.xctest-targets }}
         FL_XCT_DEVICES: ${{ inputs.xctest-devices }}
@@ -193,7 +206,7 @@ runs:
         FL_XCT_TIMINGS: ${{ inputs.xctest-timings }}
         FL_RECORD_SECONDS: ${{ inputs.record-seconds }}
         FL_REC_DIR: ${{ runner.temp }}/frostline-recording
-        FL_JOB: ${{ github.job }}
+        FL_JOB: ${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}
         FL_JOB_INDEX: ${{ strategy.job-index }}
         FL_REVIEW: ${{ inputs.review }}
         FL_REVIEW_REVISION: ${{ inputs.review-revision }}
@@ -213,7 +226,7 @@ runs:
       if: always() && steps.run.outputs.review-bundle != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: ${{ inputs.review-artifact }}-${{ github.job }}-${{ github.run_attempt }}
+        name: ${{ inputs.review-artifact }}-${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}-${{ github.run_attempt }}
         path: ${{ steps.run.outputs.review-bundle }}
         retention-days: 30
     - name: Upload the results
@@ -222,7 +235,7 @@ runs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         # the jobs of a matrix have one github.job between them, and an artifact's name is taken once
-        name: frostline-results-${{ github.job }}-${{ inputs.xctest-shard != '' && format('shard-{0}-', strategy.job-index) || '' }}${{ github.run_attempt }}
+        name: frostline-results-${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}-${{ inputs.xctest-shard != '' && format('shard-{0}-', strategy.job-index) || '' }}${{ github.run_attempt }}
         path: ${{ runner.temp }}/frostline-results
         retention-days: 14
         if-no-files-found: ignore
@@ -238,7 +251,7 @@ runs:
         FL_RECORDING_URL: ${{ steps.recording.outputs.artifact-url }}
         FL_RECORDED: ${{ steps.run.outputs.flow-recorded }}
         FL_RESULTS_URL: ${{ steps.results.outputs.artifact-url }}
-        FL_JOB: ${{ github.job }}
+        FL_JOB: ${{ github.job }}${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}
         FL_REVIEW_URL: ${{ steps.review.outputs.artifact-id != '' && inputs.review-url || '' }}
       with:
         github-token: ${{ inputs.github-token }}
