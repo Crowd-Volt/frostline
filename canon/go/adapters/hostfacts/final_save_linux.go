@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"unicode"
@@ -15,7 +16,7 @@ import (
 // stdout and stderr), in the run's record folder.
 const finalSaveRecord = "appdata-save.json"
 
-// FinalSave reads whether the teardown of a run saved the app's data, and why not. A record that is not there or cannot be read
+// FinalSave reads whether the teardown of a run saved the app's data, and why not; of a save that left something out, what. A record that is not there or cannot be read
 // is no save. The file is in the run folder, so a forged line does no more than word the app's own restart.
 func FinalSave(state string, uid uint32) func(ctx context.Context, run string) (saved bool, why string) {
 	return func(ctx context.Context, run string) (bool, string) {
@@ -50,15 +51,31 @@ const finalSaveLimit = 64 << 10
 func savedBy(body []byte) (bool, string) {
 	lines := bytes.Split(bytes.TrimSpace(body), []byte("\n"))
 	var answer struct {
-		Why   string `json:"why"`
-		Error string `json:"error"`
-		Saved bool   `json:"saved"`
+		Why     string `json:"why"`
+		Error   string `json:"error"`
+		LeftOut []struct {
+			Name  string `json:"name"`
+			Older bool   `json:"older"`
+		} `json:"left_out"`
+		Count int  `json:"left_out_count"`
+		Saved bool `json:"saved"`
 	}
 	if json.Unmarshal(lines[len(lines)-1], &answer) != nil {
 		return false, "the save did not answer: " + saveWords(string(lines[len(lines)-1]))
 	}
 	if answer.Saved {
-		return true, ""
+		var names []string
+		for _, entry := range answer.LeftOut[:min(len(answer.LeftOut), 3)] { // a name is the app's own words
+			kept := " (no older copy)"
+			if entry.Older {
+				kept = " (the older copy stays)"
+			}
+			names = append(names, saveWords(entry.Name)+kept)
+		}
+		if more := answer.Count - len(names); more > 0 && len(names) > 0 {
+			names = append(names, fmt.Sprintf("%d more", more))
+		}
+		return true, strings.Join(names, ", ")
 	}
 	if why := saveWords(answer.Why); why != "" {
 		return false, why

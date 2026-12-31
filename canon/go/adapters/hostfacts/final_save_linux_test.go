@@ -28,13 +28,14 @@ func TestAStopSavedTheAppDataWhenItsRecordSaysSo(t *testing.T) {
 		why   string
 		saved bool
 	}{
-		`{"saved": true, "files": 3}` + "\n":                                         {"", true},
-		"warning: x\n" + `{"saved": true}` + "\n":                                    {"", true},
-		`{"saved": false, "why": "the restore was skipped (x)"}` + "\n":              {"the restore was skipped", false},
-		`{"saved": false, "error": "OSError(28, 'No space left on device')"}` + "\n": {"No space left on device", false},
-		`{"saved": false}` + "\n":                                                    {"the save failed", false},
-		`{"saved": false, "why": "\u001b\u0007", "error": "\u009b"}` + "\n":          {"the save failed", false},
-		"Traceback (most recent call last):\nOSError: no space left on device\n":     {"the save did not answer", false},
+		`{"saved": true, "files": 3}` + "\n":      {"", true},
+		"warning: x\n" + `{"saved": true}` + "\n": {"", true},
+		`{"saved": true, "left_out": [{"name": "a\u001bb", "older": true}, {"name": "c"}, {"name": "d"}, {"name": "e"}], "left_out_count": 30}` + "\n": {"ab (the older copy stays), c (no older copy), d (no older copy), 27 more", true},
+		`{"saved": false, "why": "the restore was skipped (x)"}` + "\n":                                                                                {"the restore was skipped", false},
+		`{"saved": false, "error": "OSError(28, 'No space left on device')"}` + "\n":                                                                   {"No space left on device", false},
+		`{"saved": false}` + "\n": {"the save failed", false},
+		`{"saved": false, "why": "\u001b\u0007", "error": "\u009b"}` + "\n":      {"the save failed", false},
+		"Traceback (most recent call last):\nOSError: no space left on device\n": {"the save did not answer", false},
 		"": {"the save did not answer", false},
 	} {
 		if err := os.WriteFile(record, []byte(text), 0o600); err != nil {

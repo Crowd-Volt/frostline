@@ -47,7 +47,7 @@ type Down struct {
 	// InUse says why the call's device is in the middle of something that ends with its launch (a recording, a forward), ""
 	// when nothing is; `relaunch` asks before it starts a device again (nil: nothing to ask).
 	InUse func(ctx context.Context, c *service.Request) string
-	// FinalSave says whether the stop of the run saved the app's data, and why not; `relaunch` asks before it starts a device
+	// FinalSave says whether the stop of the run saved the app's data, and why not, or what it left out; `down` tells it, and `relaunch` asks before it starts a device
 	// again on the saved copy (nil: nothing to ask).
 	FinalSave func(ctx context.Context, run string) (saved bool, why string)
 	// ups are the launches in flight (Family shares them with up).
@@ -425,6 +425,9 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if tell {
 		res["webgl_note"] = webgl.DownNote
 	}
+	if lost := h.unsavedBy(ctx, cur); lost != "" {
+		res["unsaved"] = lost
+	}
 	// the record is ended after the teardown, by the core: a session whose supervisor did not finish it is ended here, but only
 	// while the record is still this session's
 	if !terminal(before) && terminal(answered.State) {
@@ -437,6 +440,23 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 		}
 	}
 	return res, nil
+}
+
+// unsavedBy says that the stop of cur's launch did not save the app's data, or not all of it, and what follows from it, "" when it did or when the launch
+// keeps none or never was ready. Nobody else would tell: the next `up` starts from an older save.
+func (h *Down) unsavedBy(ctx context.Context, cur *downRec) string {
+	data, _ := cur.doc["app_data"].(map[string]any)
+	if h.FinalSave == nil || cur.state != "ready" || str(data, "store") == "" {
+		return ""
+	}
+	saved, why := h.FinalSave(ctx, str(cur.doc, "run"))
+	switch {
+	case saved && why == "":
+		return ""
+	case saved:
+		return "The app's data was saved without what could not be read: " + why + "."
+	}
+	return "The app's data was not saved (" + why + "). " + unsaved(why)
 }
 
 // cancelledLaunch is the answer of a down that stopped an up before it started anything.
@@ -569,6 +589,9 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 		}
 		if v, ok := res["webgl_note"]; ok {
 			row["webgl_note"] = v
+		}
+		if v, ok := res["unsaved"]; ok {
+			row["unsaved"] = v
 		}
 		if res["ok"] != true {
 			row["message"] = res["message"]
@@ -895,6 +918,15 @@ func downSessionLines(m status.Marks, o map[string]any, device string) []string 
 	lines := []string{ok("Stopped  (" + status.HumanTime(seconds) + ")")}
 	if note, _ := o["webgl_note"].(string); note != "" {
 		lines = append(lines, "  "+note)
+	}
+	if lost, _ := o["unsaved"].(string); lost != "" {
+		lines = append(lines, m.Warn+" "+lost)
+	}
+	rows, _ := o["stopped"].([]map[string]any)
+	for _, row := range rows {
+		if lost, _ := row["unsaved"].(string); lost != "" {
+			lines = append(lines, fmt.Sprintf("%s %v: %s", m.Warn, row["device"], lost))
+		}
 	}
 	return append(lines, newer...)
 }

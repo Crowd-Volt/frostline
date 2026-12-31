@@ -21,7 +21,9 @@ sees the old or the new tree, never half of one); STORE/meta.json records when a
 caches in STORE/geo-cache too: the store's size is all the app keeps). tmp/ is not kept (CoreSimulator
 clears it at boot), nor sockets, FIFOs or device nodes. Nothing is saved when PREFIX/.frostline-appdata.json is missing (the
 runner never got to restore) or says the restore was skipped (the saved tree stays as it was rather than being replaced by a
-fresh home). What `frostline device accessibility` set is not kept: the saved copy has the values from before it (undo_settings).
+fresh home). What the app closed to itself (chmod) is saved at the end of the launch, not by a periodic save; an entry that cannot be
+read is left out, stays as the save before has it, and the receipt names it (left_out). What `frostline device accessibility` set is not
+kept: the saved copy has the values from before it (undo_settings).
 One JSON line on stdout.
 """
 import contextlib
@@ -59,6 +61,70 @@ def _meta(fd: int, dst: str, st: os.stat_result) -> None:
     os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
+class _LeftOut(Exception):
+    """an entry of the home that this save cannot take, or may not: the rest is saved, and the receipt names it"""
+
+
+@contextlib.contextmanager
+def _open_to_read(dfd: int, name: str, st: os.stat_result, counts: dict) -> Generator[int, None, None]:
+    """NAME of the guest folder DFD, open to read. A file or folder that the app closed to itself (chmod) is opened to it while the copy
+    reads it, so that the stored one can be read too, and has its own mode again after: one such file kept every save from being made.
+    The name is looked up once: the mode is changed and the entry read through that descriptor, and only when it is the plain file or folder
+    that ST saw, the account's own, on the home's file system and under no second name, which could be a file outside the home.
+    Only when the launch is over: a running app could see the other mode, or change it and have its change undone."""
+    directory, own = stat.S_ISDIR(st.st_mode), stat.S_IMODE(st.st_mode)
+    need = 0o500 if directory else 0o400
+    if own & need == need:
+        fd = frostline_openat.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+        return
+    if counts['live']:
+        raise _LeftOut
+    at = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+    try:
+        now, held = os.fstat(at), f'/proc/self/fd/{at}'
+        if (now.st_dev, now.st_ino, stat.S_IFMT(now.st_mode)) != (st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode)):
+            raise OSError(errno.ELOOP, 'swapped since it was listed', name)
+        if now.st_uid != os.geteuid() or now.st_dev != counts['dev'] or (not directory and now.st_nlink != 1):
+            raise _LeftOut
+        try:
+            try:
+                os.chmod(held, own | need)
+                fd = os.open(held, os.O_RDONLY | os.O_CLOEXEC | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
+            except PermissionError:
+                raise _LeftOut from None
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+        finally:
+            with contextlib.suppress(OSError):
+                os.chmod(held, own)
+    finally:
+        os.close(at)
+
+
+def _older_copy(home: int, new: Path, name: str) -> bool:
+    """What a save left out stays as the last save has it: NAME of the saved home open on HOME, into the tree NEW, its files under a second
+    name. No link in the saved home is followed, which the app made. Whether there was one."""
+    try:
+        fd = frostline_openat.open_beneath(home, name, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        mode, held = os.fstat(fd).st_mode, f'/proc/self/fd/{fd}'
+        if stat.S_ISDIR(mode):
+            shutil.copytree(held, new / name, symlinks=True, copy_function=os.link)
+        elif stat.S_ISREG(mode):
+            os.link(held, new / name, src_dir_fd=fd)   # with a descriptor Python asks for the link to be followed: to the file that is open
+        return stat.S_ISDIR(mode) or stat.S_ISREG(mode)
+    finally:
+        os.close(fd)
+
+
 SAVE_MAX = 4 << 30   # data bytes a save copies: more than the prefix tmpfs (3.6 GB) holds, so more than restore takes back
 SAVE_DEPTH = 128     # folder levels; a deeper tree is the guest's, not an app's
 ENTRY_COST = 4096    # what each saved entry counts toward SAVE_MAX at least (a folder or link costs a block on disk)
@@ -84,6 +150,8 @@ def _copy(dfd: int, dst: str, counts: dict, top: bool = False, depth: int = 0) -
                 _entry(dfd, name, d, counts, depth)
         except FileNotFoundError:   # canon4.26: a live (periodic) copy: the entry went meanwhile
             counts['vanished'] = counts.get('vanished', 0) + 1
+        except _LeftOut:
+            counts.setdefault('left_out', []).append(os.path.relpath(d, counts['new']))
         except OSError as e:
             if e.errno not in REFUSED:
                 raise
@@ -145,8 +213,7 @@ def _entry(dfd: int, name: str, d: str, counts: dict, depth: int) -> None:
     if directory and depth >= SAVE_DEPTH:
         counts['refused'] = counts.get('refused', 0) + 1
         return
-    fd = frostline_openat.open_beneath(dfd, name, os.O_RDONLY | (os.O_DIRECTORY if directory else os.O_NONBLOCK))
-    try:
+    with _open_to_read(dfd, name, st, counts) as fd:
         fst = os.fstat(fd)
         if directory:
             here = (fst.st_dev, fst.st_ino)
@@ -168,8 +235,6 @@ def _entry(dfd: int, name: str, d: str, counts: dict, depth: int) -> None:
             os.close(out)
         _meta(fd, d, fst)
         counts['files'] += 1
-    finally:
-        os.close(fd)
 
 
 @contextlib.contextmanager
@@ -536,34 +601,48 @@ def _save(prefix, store, periodic):
     if home is None:
         return {'saved': False, 'why': 'no application home in the prefix'}
     try:
-        return _save_home(home, store, t0)
+        return _save_home(home, store, t0, periodic)
     finally:
         os.close(home)
 
 
-def _save_home(home: int, store: Path, t0: float) -> dict:
+def _save_home(home: int, store: Path, t0: float, periodic: bool = False) -> dict:
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     new, old = store / 'home.new', store / 'home.old'
     if not (store / 'home').exists() and old.is_dir():
         os.rename(old, store / 'home')   # a save that crashed between its two renames: the last good tree comes back
     for p in (new, old):
         if p.exists():
-            shutil.rmtree(p)
-    counts = {'files': 0, 'bytes': 0, 'skipped_special': 0, 'held': _held(store)}
+            frostline_openat.remove_folder(p)   # a folder that an app closed to writing goes too
+    counts = {'files': 0, 'bytes': 0, 'skipped_special': 0, 'held': _held(store),
+              'new': str(new), 'dev': os.fstat(home).st_dev, 'live': periodic}
     os.mkdir(new, 0o700)
     try:
         _copy(home, str(new), counts, top=True)
     except TooBig:
-        shutil.rmtree(new, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            frostline_openat.remove_folder(new)
         return {'saved': False,
                 'why': f'the application home holds more than {SAVE_MAX >> 30} GiB of data; the saved data is kept as it was'}
-    del counts['held']   # the rest is the receipt
+    for key in ('held', 'new', 'dev', 'live'):   # the rest is the receipt
+        del counts[key]
+    if 'left_out' in counts:
+        names, last = counts['left_out'], None
+        with contextlib.suppress(FileNotFoundError):
+            last = os.open(store / 'home', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            rows = [{'name': name[:200], 'older': last is not None and _older_copy(last, new, name)} for name in names]
+        finally:
+            if last is not None:
+                os.close(last)
+        counts.update(left_out=rows[:20], left_out_count=len(rows))
     settings = undo_settings(new)
     if (store / 'home').exists():
         os.rename(store / 'home', old)
     os.rename(new, store / 'home')
     if old.exists():
-        shutil.rmtree(old, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            frostline_openat.remove_folder(old)
     # the store's size is the app's: its saved home and its own caches (geo_cache), which the runner kept up to date until now
     counts['bytes'] += cache_bytes(store)
     meta = dict(counts, saved_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), seconds=round(time.monotonic() - t0, 3))
