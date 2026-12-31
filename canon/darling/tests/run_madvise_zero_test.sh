@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# D286 and after: madvise gives memory back and never reports a zeroing that did not happen. The real sys_madvise is compiled from the tree
+# D286 and after: madvise gives memory back, never reports a zeroing that did not happen, and never brings older bytes back. The real sys_madvise is compiled from the tree
 # and runs against this machine's Linux; the Darwin numbers are written out from <sys/mman.h> and <sys/errno.h>.
 set -euo pipefail
 darling=$(realpath "${1:?usage: run_madvise_zero_test.sh DARLING_TREE}")
@@ -11,6 +11,7 @@ src="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_sy
     cat <<'STUB'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,17 +21,25 @@ src="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_sy
 #undef MADV_FREE
 #undef ENOTSUP
 #define ENOTSUP 45 /* <sys/errno.h> of macOS; the host's value is 95 */
-static int calls, last_advice;
-static long linux_madvise(long nr, unsigned long addr, unsigned long len, int advice)
+static int calls, last_advice, old_linux;
+static long linux_call(long nr, long a, long b, long c, long d, long e, long f)
 {
-    calls++;
-    last_advice = advice;
-    long r = syscall(nr, addr, len, advice);
+    if (nr == __NR_madvise) {
+        calls++;
+        last_advice = c;
+    }
+    if (nr == __NR_ioctl && old_linux)
+        return -ENOTTY;   /* before 6.11 */
+    long r = syscall(nr, a, b, c, d, e, f);
     return r < 0 ? -errno : r;
 }
-#define LINUX_SYSCALL(nr, addr, len, advice) linux_madvise(nr, (unsigned long)(addr), len, advice)
+#define LINUX_SYSCALL(...) LINUX_SYSCALL_(__VA_ARGS__, 0, 0, 0, 0, 0, 0)
+#define LINUX_SYSCALL_(nr, a, b, c, d, e, f, ...) linux_call(nr, (long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f))
 static int errno_linux_to_bsd(int e) { return e; }
+static int can_ask;   /* Linux says which mapping holds an address (6.11) */
 STUB
+    query="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/maps_query.h"
+    grep -v '^#include' "$query" | sed 's/^static int maps_query_base/__attribute__((unused)) &/'
     sed -n '/^#define MADV_FREE 5/,$p' "$src"
     cat <<'PROBE'
 
@@ -93,6 +102,51 @@ int main(void)
         calls = 0;
         CHECK(sys_madvise(p + 1, P, advice) == 0 && sys_madvise(p, 0, advice) == 0 && sys_madvise(p + 1, -2ul, advice) == 0 && calls == 0);
     }
+    /* What a program zeroed and gave back holds zeros, whatever the core has put under it: Apple's allocator zeroes a large block, gives
+     * its pages back with FREE_REUSABLE and hands it out as zeroed (D473). OLD_LINUX: the same without the question of Linux 6.11. */
+    struct maps_query q;
+    int maps = open("/proc/self/maps", O_RDONLY);
+    can_ask = maps >= 0 && maps_query(maps, (unsigned long)p, &q, 0, 0) == 1;
+    int copy = memfd_create("darling-ool", MFD_ALLOW_SEALING), other = memfd_create("t2", 0);
+    CHECK(copy >= 0 && other >= 0 && ftruncate(copy, 4 * P) == 0 && ftruncate(other, 4 * P) == 0);
+    char *w = mmap(NULL, 4 * P, PROT_READ | PROT_WRITE, MAP_SHARED, copy, 0);
+    CHECK(w != MAP_FAILED);
+    memset(w, 'o', 4 * P);
+    CHECK(munmap(w, 4 * P) == 0 && fcntl(copy, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW) == 0);
+    for (int round = 0; round < 4; round++) {
+        int advice = round & 1 ? 7 : 5;
+        old_linux = round > 1;
+        /* one of the core's copies over the middle of a buffer, as a large vm_copy leaves it: written since (copied pages), and untouched */
+        char *b = some(12, anon, -1);
+        CHECK(mmap(b + 4 * P, 4 * P, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, copy, 0) == b + 4 * P && all(b + 4 * P, 4 * P, 'o'));
+        memset(b, 0, 12 * P);
+        CHECK(sys_madvise(b, 12 * P, advice) == 0 && all(b, 12 * P, 0));
+        memset(b, 'k', 12 * P);   /* it can be used again at once */
+        CHECK(all(b, 12 * P, 'k'));
+        CHECK(sys_madvise(b + 5 * P, 6 * P, advice) == 0 && all(b, 5 * P, 'k') && all(b + 11 * P, P, 'k'));
+        if (can_ask && !old_linux) {   /* and the memory went back: neither the pages nor the copy is held */
+            CHECK(held(b, 12) == 6 && all(b + 5 * P, 6 * P, 0));
+            CHECK(maps_query(maps, (unsigned long)b + 5 * P, &q, 0, 0) == 1 && q.inode == 0 && (q.rights & 15) == 3);
+        }
+        CHECK(munmap(b, 12 * P) == 0);
+        /* pages of the copy that nobody wrote to since are given back too: they may read as before or as zeros, nothing else */
+        char *u = mmap(NULL, 4 * P, PROT_READ | PROT_WRITE, MAP_PRIVATE, copy, 0);
+        CHECK(u != MAP_FAILED && sys_madvise(u, 4 * P, advice) == 0 && all(u, 4 * P, can_ask && !old_linux ? 0 : 'o'));
+        CHECK(munmap(u, 4 * P) == 0);
+        /* a file that the program itself mapped, and shared memory that somebody else reads: every byte stays */
+        char *f1 = mmap(NULL, 4 * P, PROT_READ | PROT_WRITE, MAP_PRIVATE, other, 0);
+        CHECK(f1 != MAP_FAILED);
+        memset(f1, 'y', 4 * P);
+        CHECK(sys_madvise(f1, 4 * P, advice) == 0 && all(f1, 4 * P, 'y') && munmap(f1, 4 * P) == 0);
+        int shared = memfd_create("darling-memory-entry", 0);
+        CHECK(shared >= 0 && ftruncate(shared, 4 * P) == 0);
+        char *mine = some(4, MAP_SHARED, shared), *theirs = mmap(NULL, 4 * P, PROT_READ | PROT_WRITE, MAP_SHARED, shared, 0);
+        CHECK(theirs != MAP_FAILED && sys_madvise(mine, 4 * P, advice) == 0 && all(theirs, 4 * P, 'x') && all(mine, 4 * P, 'x'));
+        theirs[P] = 'n';
+        CHECK(mine[P] == 'n');   /* still one memory */
+        CHECK(munmap(mine, 4 * P) == 0 && munmap(theirs, 4 * P) == 0 && close(shared) == 0);
+    }
+    old_linux = 0;
     /* 8, FREE_REUSE: the pages are wanted again, nothing to do; the hints that both systems share go to Linux */
     calls = 0;
     CHECK(sys_madvise(p, 8 * P, 8) == 0 && sys_madvise(p, 8 * P, 9) == 0 && calls == 0);

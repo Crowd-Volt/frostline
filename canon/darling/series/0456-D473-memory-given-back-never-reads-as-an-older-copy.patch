@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Frostline authors <authors@frostline.invalid>
+Date: Thu, 31 Dec 2026 03:04:47 +0000
+Subject: [PATCH] fix(emulation): memory given back never reads as an older
+ copy (D473)
+
+What: madvise's FREE and FREE_REUSABLE drop pages only where they then read as zeros. Private anonymous memory goes as before. A private
+mapping of one of the core's own copies is replaced by fresh anonymous memory. Shared memory, and a file that the program mapped itself,
+keep their bytes.
+
+Why: Apple's allocator zeroes a large block, gives its pages back with FREE_REUSABLE and hands it out as zeroed; on Darwin the pages then
+hold those zeros or new ones. Since D453 they were dropped with MADV_DONTNEED. A large vm_copy (D99) leaves a private mapping of a
+memfd over the buffer that it wrote to; there MADV_DONTNEED drops the zeros and the page reads as the memfd again. calloc then returned a
+block with bytes of an earlier copy of the same program, and apps ended with a crash, Safari among them.
+
+How it stays right: the mapping under the range is asked for first (PROCMAP_QUERY, Linux 6.11), for 2 us a call. Where Linux cannot say,
+MADV_FREE tells: Linux takes it for private anonymous memory alone, and it leaves the bytes or zeros, which is what Darwin promises; other
+pages then stay with the process, with what was written to them. MADV_FREE first on every Linux would be right too, but it walks every
+page once more: 80 instead of 40 us for a MiB (MEASURED).
+
+Evidence: canon/darling/tests/cleared_after_copy.c, red without this, runs Apple's allocator. run_madvise_zero_test.sh, red without this: the core's copy, written to and untouched, over part of a buffer;
+a file of the program; shared memory that another mapping reads; each also as on an older Linux.
+
+Origin: written for this tree.
+---
+ .../src/xnu_syscall/bsd/impl/mman/madvise.c   | 54 ++++++++++++++++---
+ 1 file changed, 48 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+index ca34176..60bb5ce 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+@@ -5,6 +5,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include "../../../../common/maps_query.h" /* D473 */
+ 
+ #define MADV_FREE 5
+ #define MADV_FREE_REUSABLE 7
+@@ -14,19 +15,60 @@
+ #define LINUX_ADVICE_FREE 8
+ #define HOST_PAGE 4096ul
+ 
++/* D473: gives back the pages of [first, end) by what is mapped there. Private anonymous memory: MADV_DONTNEED, which leaves zeros. A
++ * private mapping of one of the core's own copies (memfd:darling-*: a large vm_copy maps one over the buffer it writes to) becomes fresh
++ * anonymous memory, which reads as zeros and lets go of the copy. Shared memory keeps its bytes, others read them; so does a file that the
++ * program mapped itself. Answers how far it came: `end`, or the first address that nobody could tell it about (Linux before 6.11, a hole).
++ * Asking costs 2 us a call; trying MADV_FREE first instead walks every page once more, 40 us for each MiB (MEASURED). */
++static unsigned long give_back_by_mapping(unsigned long first, unsigned long end)
++{
++	static const char ours[] = "/memfd:darling-";
++	int maps = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/maps", 0x80000 /* O_CLOEXEC */, 0);
++
++	if (maps < 0)
++		return first;
++	while (first < end) {
++		struct maps_query q, named;
++		char name[64];
++		unsigned long to;
++
++		if (maps_query(maps, first, &q, 0, 0) != 1)
++			break;
++		to = q.end < end ? q.end : end;
++		if (!(q.rights & 8) /* shared */ && q.inode == 0) {
++			LINUX_SYSCALL(__NR_madvise, first, to - first, LINUX_ADVICE_DONTNEED);
++		} else if (!(q.rights & 8) && (q.rights & 3) == 3 /* read, write */ && maps_query(maps, first, &named, name, sizeof(name)) == 1) {
++			unsigned int same = 0;
++			while (ours[same] && name[same] == ours[same])
++				same++;
++			if (!ours[same])
++				LINUX_SYSCALL(__NR_mmap, first, to - first, q.rights & 7, 0x32 /* MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS */, -1, 0);
++		}
++		first = to;
++	}
++	LINUX_SYSCALL(__NR_close, maps);
++	return first;
++}
++
+ long sys_madvise(void* addr, unsigned long len, int advice)
+ {
+ 	int ret;
+ 
+-	// The pages belong to the system again and what they hold is undefined (XNU: vm_map_reusable_range, VM_SYNC_KILLPAGES). Answered
+-	// with 0 and nothing done, all memory that Apple's allocator ever gave back stayed with the process. Only whole pages inside the
+-	// range go (XNU rounds outwards, and would take the neighbours' bytes too). It stays advice: where Linux refuses (locked pages), the
+-	// answer is 0 as before.
++	// The pages belong to the system again. On Darwin they then hold either what was in them or zeros, and Apple's allocator counts on it:
++	// for a large block that must be zero it writes zeros, gives the pages back, and hands them out. Answered with 0 and nothing done, all
++	// memory that it ever gave back stayed with the process. Linux's MADV_DONTNEED leaves zeros in private anonymous memory only; a file's
++	// private page reads as the file again, with bytes from before the zeros: so the mapping is asked for first (D473). Where Linux is too
++	// old to say, MADV_FREE tells: Linux takes it for private anonymous memory alone, and it leaves the bytes or zeros; other pages stay.
++	// Only whole pages inside the range go (XNU rounds outwards, and would take the neighbours' bytes too). It stays advice: where Linux
++	// refuses (locked pages), the answer is 0 as before.
+ 	if (advice == MADV_FREE || advice == MADV_FREE_REUSABLE) {
+ 		unsigned long first = ((unsigned long)addr + HOST_PAGE - 1) & ~(HOST_PAGE - 1);
+ 		unsigned long end = ((unsigned long)addr + len) & ~(HOST_PAGE - 1);
+-		if (end > first && end - first <= len)
+-			LINUX_SYSCALL(__NR_madvise, first, end - first, LINUX_ADVICE_DONTNEED);
++		if (end > first && end - first <= len) {
++			first = give_back_by_mapping(first, end);
++			if (first < end && LINUX_SYSCALL(__NR_madvise, first, end - first, LINUX_ADVICE_FREE) == 0)
++				LINUX_SYSCALL(__NR_madvise, first, end - first, LINUX_ADVICE_DONTNEED);
++		}
+ 		return 0;
+ 	}
+ 
