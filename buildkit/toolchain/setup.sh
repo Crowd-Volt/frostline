@@ -384,6 +384,10 @@ checks() {  # the app that `flb new` writes, and three projects of ours
   rm -rf "$work"
 }
 
+mark_release() {  # the kit of Frostline that these files belong to, for swb/older.py; none when they lie alone
+  sed -n 's/^ "release": "\([0-9.]*\)",$/\1/p' "$BUILDKIT/../canon/darling/core-changes.json" 2>/dev/null > "$PREFIX/RELEASE" || rm -f "$PREFIX/RELEASE"
+}
+
 packages
 downloads
 swift_toolchain
@@ -404,6 +408,7 @@ printf 'buildkit %s swift-%s lld-%s engine-%s accord-%s fl-ibtool-%s macros-%s m
   "$(printf %s "$MACROS_KEY" | sha256sum | cut -c1-12)" "$(printf %s "$METAL_KEY" | sha256sum | cut -c1-12)" "$( (cd "$PREFIX" && find swb lib bin/flb bin/bkit -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-12)" \
   "$SDK_VERSION" > "$PREFIX/VERSION"
 checks
+mark_release
 cp "$PREFIX/VERSION" "$PREFIX/READY"
 say "ready: $(cat "$PREFIX/READY")"
 say "add it to your PATH: export PATH=$PREFIX/bin:\$PATH    then: flb new Hello && flb run Hello"

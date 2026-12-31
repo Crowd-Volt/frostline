@@ -65,6 +65,7 @@ class Case(unittest.TestCase):
         for name, real in names():
             (kit / name).symlink_to(real)
         (kit / 'bin').mkdir()
+        (kit / 'RELEASE').write_text('999.0.0\n')                  # never older than a Frostline on the machine that runs the tests
         sdk = self.sdk('iPhoneSimulator.sdk')
         (kit / 'sdk/iphonesimulator27.3').mkdir(parents=True)
         (kit / 'sdk/iphonesimulator27.3/SDK').symlink_to(sdk)
