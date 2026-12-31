@@ -9,13 +9,12 @@ import re
 
 USAGE, DATA, NO_INPUT, SOFTWARE = 64, 65, 66, 70
 ON_A_MAC = 'do that on a Mac or on a macOS runner'
-SIMULATOR = "-destination 'generic/platform=iOS Simulator'"
+SIMULATOR, IPHONE = "-destination 'generic/platform=iOS Simulator'", "-destination 'generic/platform=iOS'"
 AN_IPA = '`flb ipa PATH` makes an .ipa for a real iPhone, signed for nobody'
-ACTIONS = ('build', 'clean', 'test', 'build-for-testing', 'test-without-building')
+ACTIONS = ('build', 'clean', 'test', 'build-for-testing', 'test-without-building', 'archive')
 TESTS = ('test', 'build-for-testing', 'test-without-building')
 REFUSED_ACTIONS = {
-    'archive': 'archive makes an app for a real iPhone or a Mac, and no archive is made here. For the simulator build with the action build and %s; %s; archive on a Mac or on a macOS runner' % (SIMULATOR, AN_IPA),
-    'install': 'install makes an app for a real iPhone or a Mac, and is not done here. For the simulator use the action build and %s; %s' % (SIMULATOR, AN_IPA),
+    'install': 'install is not done alone here: archive does it and makes an .xcarchive of it. For the simulator use the action build and %s' % SIMULATOR,
     'installsrc': 'installsrc is not done here: copy the folder of the project',
     'analyze': 'analyze is not done here, because Xcode\'s analyzer is not a part of these tools: leave the action out, or ' + ON_A_MAC,
     'docbuild': 'docbuild is not done here, because docc is not a part of these tools: leave the step out, or ' + ON_A_MAC}
@@ -23,14 +22,14 @@ REFUSED_ACTIONS = {
 # ---- options with a word behind them
 TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
          '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
-         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project'}
+         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project', '-archivePath'}
 SWITCHES = {'-enableCodeCoverage': 'the tests run and no line is counted: make products with build-for-testing and run them with frostline test xctest --enable-code-coverage', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
 IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
                '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance',
                '-parallel-testing-enabled', '-parallel-testing-worker-count', '-maximum-parallel-testing-workers',
                '-maximum-concurrent-test-simulator-destinations', '-maximum-concurrent-test-device-destinations', '-testLanguage', '-testRegion', '-enablePerformanceTestsDiagnostics',
                '-test-enumeration-style', '-test-enumeration-format', '-test-enumeration-output-path',
-               '-archivePath', '-exportPath', '-exportOptionsPlist', '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
+               '-exportPath', '-exportOptionsPlist', '-localizationPath', '-exportLanguage', '-defaultLanguage', '-importPath', '-buildVersion', '-architectureVariant',
                '-codesizeProfileOutputDir', '-packageDependencySCMToRegistryTransformation', '-platform', '-osVersion', '-modelCode', '-architecture'}
 FULFILLED_VALUES = {'-packageFingerprintPolicy', '-packageSigningEntityPolicy', '-destination-timeout', '-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID'}
 
@@ -58,7 +57,8 @@ REFUSED = {
     '-showComponent': '-showComponent is not answered here: Xcode\'s components are not on this machine',
     '-checkForNewerComponents': '-checkForNewerComponents is not answered here: toolchain/setup.sh of a newer release brings what is newer'}
 KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED, *IDLE, *SETUP, *REFUSED}
-ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun'}
+ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun', '-archivePath'}
+PLACES = ('DSTROOT', 'INSTALL_ROOT', 'SYMROOT', 'OBJROOT', 'CONFIGURATION_BUILD_DIR')            # of an archive, where the engine and archive.py have to agree
 SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
 DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
 RUNS = 3, 20                                                        # the most runs of a test that fails: Xcode's number without one, and the most that Frostline takes
@@ -74,7 +74,7 @@ class Refused(Exception):
 class Line:
     """The words of one line. .actions in their order, .given {option: [values]}, .settings ['NAME=VALUE'], .without what has no effect here"""
     def __init__(self, words):
-        self.actions, self.given, self.settings, self.without = [], {}, [], []
+        self.actions, self.given, self.settings, self.without, self.iphone = [], {}, [], [], False
         rest = iter(words)
         for word in rest:
             option, colon, value = word.partition(':')
@@ -140,8 +140,8 @@ class Line:
         """The first option that asks something and builds nothing"""
         return next((one for one in (*QUESTIONS, *sorted(SETUP), '-downloadPlatform', '-downloadComponent', '-convert-project') if one in self.given), None)
 
-    def refuse(self, version):
-        """Raise for what cannot be built here. VERSION is that of the SDK."""
+    def refuse(self, version, iphone=None):
+        """Raise for what cannot be built here. VERSION is that of the simulator's SDK, IPHONE that of an iPhone's, None when the kit has none."""
         for action in self.actions:
             if action in REFUSED_ACTIONS:
                 raise Refused(REFUSED_ACTIONS[action], SOFTWARE)
@@ -156,36 +156,58 @@ class Line:
                 self.without.append('%s YES (%s)' % (option, idle))
         if self.one('-toolchain') not in (None, 'XcodeDefault', 'com.apple.dt.toolchain.XcodeDefault'):
             raise Refused('-toolchain %s: these tools build with the Swift that toolchain/setup.sh installed and no other: leave the option out' % self.one('-toolchain'), SOFTWARE)
-        self.platform(version)
+        self.platform(version, iphone)
         self.processor()
+        self.archive()
 
-    def platform(self, version):
-        sdk, named = self.one('-sdk') or self.value('SDKROOT'), False
+    def archive(self):
+        """What a line has to say and may not say when it makes an archive"""
+        if 'archive' in self.actions:
+            if not self.has('-scheme'):
+                raise Refused('archive needs a scheme, which says what is archived: name it with -scheme')
+            for name in PLACES:
+                if self.value(name) is not None:
+                    raise Refused('%s=%s: an archive is put together in a folder of its own: leave the setting out, and say with -archivePath where the archive goes' % (name, self.value(name)), SOFTWARE)
+        elif self.has('-archivePath'):
+            self.without.append('-archivePath %s (nothing is archived)' % self.one('-archivePath'))
+
+    def platform(self, version, iphone=None):
+        """Find out what the line builds for. .iphone is True for a real iPhone; an archive is for nothing else."""
+        archive, sdk, asked = 'archive' in self.actions, self.one('-sdk') or self.value('SDKROOT'), []             # asked: [(word of the line, whether it means an iPhone)]
         if sdk:
             name = re.sub(r'.*/([^/]+)\.sdk/?$', r'\1', sdk).lower()
-            if not name.startswith('iphonesimulator'):
-                raise Refused('-sdk %s: these tools build for the iOS simulator only: write -sdk iphonesimulator, or %s' % (sdk, ON_A_MAC), SOFTWARE)
-            if name not in ('iphonesimulator', 'iphonesimulator' + version):
-                raise Refused('-sdk %s: the SDK here is iphonesimulator%s: write -sdk iphonesimulator, or run toolchain/setup.sh with the other SDK' % (sdk, version), SOFTWARE)
-            named = True
+            real = name.startswith('iphoneos')
+            if not real and not name.startswith('iphonesimulator'):
+                raise Refused('-sdk %s: these tools build for the iOS simulator and for a real iPhone only: write -sdk iphonesimulator, or %s' % (sdk, ON_A_MAC), SOFTWARE)
+            kind, there = ('iphoneos', iphone) if real else ('iphonesimulator', version)
+            if there and name not in (kind, kind + there):
+                raise Refused('-sdk %s: the SDK here is %s%s: write -sdk %s, or run toolchain/setup.sh with the other SDK' % (sdk, kind, there, kind), SOFTWARE)
+            asked.append(('-sdk ' + sdk, real))
         for one in self.given.get('-destination', []):
             words = dict(part.strip().partition('=')[::2] for part in one.split(','))
             platform = words.get('generic/platform') or words.get('platform')
             if not platform and not ('id' in words or 'name' in words):
                 raise Refused("-destination '%s' names no platform: write %s" % (one, SIMULATOR), SOFTWARE)
-            if platform and platform.lower() != 'ios simulator':
-                raise Refused("-destination '%s': these tools build for the iOS simulator only: write %s, or %s" % (one, SIMULATOR, ON_A_MAC), SOFTWARE)
+            if platform and platform.lower() not in ('ios simulator', 'ios'):
+                raise Refused("-destination '%s': these tools build for the iOS simulator and for a real iPhone only: write %s, or %s" % (one, SIMULATOR, ON_A_MAC), SOFTWARE)
             if words.get('arch', 'arm64') != 'arm64':
                 raise Refused("-destination '%s': these tools build for arm64 only: leave arch= out" % one, SOFTWARE)
-            named = True
-        if not named and not self.has('-xctestrun'):                # the products say what they are for
-            raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone. A line builds for the iOS simulator only here: add -sdk iphonesimulator. ' + AN_IPA, SOFTWARE)
+            asked.append(("-destination '%s'" % one, (platform or '').lower() == 'ios' or archive and not platform))
+        if len({real for _, real in asked}) > 1:
+            raise Refused('%s and %s are two platforms, and a line builds for one of them: leave one out' % tuple(next(word for word, real in asked if real is kind) for kind in (True, False)), SOFTWARE)
+        if not asked and not archive and not self.has('-xctestrun'):                # the products say what they are for
+            raise Refused('the line names neither -sdk nor -destination, so xcodebuild builds it for a real iPhone: add -sdk iphonesimulator for the simulator, or -sdk iphoneos when a real iPhone is meant. ' + AN_IPA, SOFTWARE)
+        self.iphone = asked[0][1] if asked else archive
+        if archive and not self.iphone:
+            raise Refused('%s: an archive is made for a real iPhone here: write %s, or use the action build for the simulator' % (asked[0][0], IPHONE), SOFTWARE)
+        if self.iphone and set(self.actions) & set(TESTS):
+            raise Refused('tests run on a simulated phone here and not on a real iPhone: write %s' % SIMULATOR, SOFTWARE)
 
     def processor(self):
         archs = [self.one('-arch')] if self.has('-arch') else (self.value('ARCHS') or 'arm64').split()
         if 'arm64' not in archs and '$(ARCHS_STANDARD)' not in archs:
             raise Refused('%s: these tools build for arm64 only, which is what an iPhone and the simulator on an Apple computer have: write ARCHS=arm64 or nothing'
                           % ('-arch ' + self.one('-arch') if self.has('-arch') else 'ARCHS=' + self.value('ARCHS')), SOFTWARE)
-        for name in ('EXCLUDED_ARCHS', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]'):
+        for name in ('EXCLUDED_ARCHS', 'EXCLUDED_ARCHS[sdk=%s*]' % ('iphoneos' if self.iphone else 'iphonesimulator')):
             if 'arm64' in (self.value(name) or '').split():
                 raise Refused('%s=%s leaves out arm64, and these tools build for nothing else: leave the setting out' % (name, self.value(name)), SOFTWARE)

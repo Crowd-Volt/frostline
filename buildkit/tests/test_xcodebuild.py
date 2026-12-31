@@ -84,11 +84,11 @@ class Words(unittest.TestCase):
 
     def test_what_is_for_a_real_iphone_or_a_mac(self):
         """The sentence names the word that is wrong and what to write or do"""
-        for words, *says in ((['build'], 'neither -sdk nor -destination', 'add -sdk iphonesimulator', 'flb ipa'), (['-sdk', 'iphoneos'], '-sdk iphoneos', 'write -sdk iphonesimulator'),
+        for words, *says in ((['build'], 'neither -sdk nor -destination', 'add -sdk iphonesimulator', 'flb ipa'), (['-sdk', 'watchos'], '-sdk watchos', 'write -sdk iphonesimulator'), (['-sdk', 'iphoneos', *SIMULATOR], 'two platforms', 'leave one out'),
                              (['-sdk', 'iphonesimulator26.0'], 'the SDK here is iphonesimulator27.3'), (['SDKROOT=macosx'], '-sdk macosx'), ([*SIMULATOR, '-destination', 'platform=macOS,arch=arm64'], 'platform=macOS'),
                              (['-destination', 'platform=iOS Simulator,arch=x86_64'], 'arm64 only'), (['-destination', 'nonsense'], 'names no platform'), ([*SIMULATOR, 'ARCHS=x86_64'], 'ARCHS=x86_64', 'write ARCHS=arm64'),
                              ([*SIMULATOR, '-arch', 'x86_64'], '-arch x86_64'), ([*SIMULATOR, 'EXCLUDED_ARCHS=arm64 i386'], 'leaves out arm64'), ([*SIMULATOR, '-enableThreadSanitizer', 'YES'], 'has no library for it'),
-                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, 'archive'], 'archive makes', 'archive on a Mac', 'flb ipa'), (['-exportArchive', '-archivePath', 'a'], '-exportArchive', 'flb ipa'), (['-n'], '-showBuildSettings'),
+                             ([*SIMULATOR, '-toolchain', 'org.swift.632'], 'no other'), ([*SIMULATOR, '-scheme', 'A', 'archive'], 'made for a real iPhone', "write -destination 'generic/platform=iOS'"), (['-scheme', 'A', 'DSTROOT=/x', 'archive'], 'DSTROOT=/x', '-archivePath'), (['-sdk', 'iphoneos', 'test'], 'tests run on a simulated phone'), (['-exportArchive', '-archivePath', 'a'], '-exportArchive', 'flb ipa'), (['-n'], '-showBuildSettings'),
                              ([*SIMULATOR, 'analyze'], 'analyze is not done')):
             with self.subTest(words):
                 status, said = self.refused(*words)
@@ -101,6 +101,21 @@ class Words(unittest.TestCase):
                       [*SIMULATOR, 'ARCHS="arm64"'], [*SIMULATOR, 'ARCHS=arm64 x86_64', '-toolchain', 'XcodeDefault'], ['-sdk', 'iphonesimulator', '-arch', 'arm64']):
             with self.subTest(words):
                 xcodeline.Line(words).refuse('27.3')
+
+    def test_what_means_a_real_iphone(self):
+        for words in (['-sdk', 'iphoneos'], ['-sdk', 'iphoneos27.3', 'build'], ['SDKROOT=iphoneos'], ['-destination', 'generic/platform=iOS'], ['-scheme', 'A', 'archive'], ['-scheme', 'A', '-destination', 'generic/platform=iOS', 'clean', 'archive']):
+            with self.subTest(words):
+                line = xcodeline.Line(words)
+                line.refuse('27.3', '27.3')
+                self.assertIs(line.iphone, True)
+        with self.assertRaisesRegex(xcodeline.Refused, 'the SDK here is iphoneos27.2'):
+            xcodeline.Line(['-sdk', 'iphoneos27.3']).refuse('27.3', '27.2')
+        line = xcodeline.Line([*SIMULATOR, '-archivePath', 'a', 'EXCLUDED_ARCHS[sdk=iphoneos*]=arm64'])
+        line.refuse('27.3', '27.3')
+        self.assertEqual((line.iphone, line.without), (False, ['-archivePath a (nothing is archived)']))
+        with self.assertRaisesRegex(xcodeline.Refused, 'archive needs a scheme') as caught:
+            xcodeline.Line(['-target', 'A', 'archive']).refuse('27.3', '27.3')
+        self.assertEqual(caught.exception.status, 64)
 
     def test_every_option_of_xcode_27_3_is_known(self):
         """The words that `xcodebuild -help` lists there: each is done, said to have no effect, or refused by its name"""
@@ -243,7 +258,7 @@ class Commands(Case):
         self.assertRegex(self.flb('-version').stdout, r'^Xcode 27\.3\nBuild version unknown\n$')
         self.assertIn('iphonesimulator27.3', self.flb('-showsdks').stdout)
         self.assertEqual(Path(self.flb('-version', '-sdk', 'iphonesimulator', 'Path').stdout.strip()), (self.dir / 'kit/sdk/default/SDK').resolve())
-        self.assertIn('the only SDK here', self.flb('-version', '-sdk', 'iphoneos', 'Path', code=70).stderr)
+        self.assertIn('the SDK here is iphonesimulator27.3', self.flb('-version', '-sdk', 'iphoneos', 'Path', code=70).stderr)
         self.assertEqual(json.loads(self.flb('-list', '-json').stdout), {'project': {'configurations': ['Debug', 'Release', 'StagingDebug'], 'name': 'Stamp', 'schemes': ['Stamp', 'Stamp Staging'], 'targets': ['Stamp', 'Words']}})
         self.assertEqual(self.flb('-list', '-workspace', 'All.xcworkspace').stdout, 'Information about workspace "All":\n    Schemes:\n        Stamp\n        Stamp Staging\n\n')
         self.assertIn('Any iOS Simulator Device', self.flb('-showdestinations', '-scheme', 'Stamp').stdout)

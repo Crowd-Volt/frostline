@@ -13,6 +13,7 @@
   --xcconfig FILE     settings that go over the project's and below NAME=VALUE, as `xcodebuild -xcconfig`
   --jobs N            how many steps run at once (as many as there are processors)
   --locked            take the versions in the project's Package.resolved and no others, and stop when the project asks for others
+  --archive PATH      build with Xcode's action install and make the .xcarchive PATH of it, with the scripts of the scheme's page Archive (archive.py)
   --only packages     fetch the Swift packages and stop; TARGET can be empty
   --only clean        delete what was built in --data, with the scripts of the scheme before and after
   --only settings     write the build settings of the targets as the last line of the output, {target: {name: value}}, and stop
@@ -106,13 +107,17 @@ def lines(settings):
 
 
 class Build:
-    def __init__(self, project, target, work, config, *more, scheme=False, scripts=None, purpose='Running', also=(), data=None, packages=None, xcconfigs=(), jobs=None, only=None, locked=False):
+    def __init__(self, project, target, work, config, *more, scheme=False, scripts=None, purpose='Running', also=(), data=None, packages=None, xcconfigs=(), jobs=None, only=None, locked=False, archive=None):
         self.more = [SETTING.match(one).groups() for one in more]
         self.project, self.target, self.work, self.config = Path(project).resolve(), target, Path(work).resolve(), config
         self.scheme, self.scripts, self.purpose, self.also, self.packages, self.xcconfigs, self.jobs, self.only, self.locked = scheme, scripts, purpose, also, packages, xcconfigs, jobs, only, locked
         self.sdk, self.version = Path(os.environ['SDK']), os.environ['SDK_VERSION']
         self.derived = Path(data).resolve() if data else self.work / 'dd'
         self.devroot, self.data = self.work / 'devroot', self.derived / 'Build'
+        self.archive, self.action = archive and Path(archive), 'install' if archive else 'build'         # Xcode archives what its action install makes
+        if archive:                                             # in a folder of its own, as Xcode's: these products are stripped, and the others stay as they are
+            self.data = self.data / 'Intermediates.noindex/ArchiveIntermediates' / target
+        self.installed = self.data / 'InstallationBuildProductsLocation'
         self.on = platforms.of(self.sdk)
         self.platform = self.devroot / 'Platforms' / (self.on.folder + '.platform')
         self.tests = testfiles.of_kit(KIT, self.on.name + self.version)            # Xcode's own test files, when the kit has them
@@ -146,6 +151,8 @@ class Build:
             well = not scripts or self.actions('Pre')           # before the project is read: they can make files of it
             if self.only == 'clean' and well and ours:
                 shutil.rmtree(self.data, ignore_errors=True)
+            if self.archive and self.only is None:
+                shutil.rmtree(self.installed, ignore_errors=True)       # what an earlier build installed and this one does not would be archived too
             try:
                 code = 1 if not well else 0 if self.only == 'clean' else self.read_project() or self.requests()
             finally:
@@ -153,6 +160,8 @@ class Build:
                     shutil.rmtree(self.data / 'Intermediates.noindex/XCBuildData', ignore_errors=True)
             if scripts and not self.actions('Post', built=not code):
                 code = code or 1
+            if self.archive and self.only is None and not code:
+                code = self.archived()
             for one in left_out.told(self.work / 'left-out') if not code and self.only is None else ():
                 print('warning: ' + one, flush=True)
             return code if code >= 0 else 128 - code
@@ -203,12 +212,30 @@ class Build:
             code, said = self.engine(settings, targets)
         return code
 
+    def archived(self):
+        """Make the archive of what was installed, between the scripts of the scheme's page Archive. As with Xcode one of these that fails is told and changes nothing."""
+        import archive
+        self.archive_actions('Pre')                             # they can change the app
+        try:
+            for one in archive.make(self.installed, self.data / 'Products', self.archive, self.target):
+                print('warning: ' + one, flush=True)
+        except archive.NoArchive as none:
+            print('error: %s' % none, flush=True)
+            return 1
+        self.archive_actions('Post', ARCHIVE_PATH=str(self.archive), ARCHIVE_PRODUCTS_PATH=str(self.archive / 'Products'), ARCHIVE_DSYMS_PATH=str(self.archive / 'dSYMs'))
+        return 0
+
     # ------------------------------------------------------------ the scripts of a scheme
-    def actions(self, phase, built=True):
+    def archive_actions(self, phase, **more):
+        if self.scripts:
+            self.scripts.run_actions(phase, self.settings_of, {**self.for_scripts(), **more}, self.work / 'actions', action=self.action, archive=True)
+
+    def for_scripts(self):
         env = {**self.env, 'PATH': os.pathsep.join([str(HERE / 'script-bin'), self.env['PATH']]), 'BASH_ENV': str(HERE / 'pods/mac.bash')}
-        if os.environ.get('BASH_ENV'):
-            env['FL_BASH_ENV'] = os.environ['BASH_ENV']
-        well = self.scripts.run_actions(phase, self.settings_of, env, self.work / 'actions', built, 'clean' if self.only == 'clean' else 'build')
+        return {**env, 'FL_BASH_ENV': os.environ['BASH_ENV']} if os.environ.get('BASH_ENV') else env
+
+    def actions(self, phase, built=True):
+        well = self.scripts.run_actions(phase, self.settings_of, self.for_scripts(), self.work / 'actions', built, 'clean' if self.only == 'clean' else self.action)
         if phase == 'Pre' and well and self.scripts.actions('Pre'):
             time.sleep(0.01)                                    # the clock of the files goes in steps: what a script wrote last is older than this file
             (self.work / 'actions').mkdir(parents=True, exist_ok=True)
@@ -306,6 +333,7 @@ class Build:
             'CLANG_EXPLICIT_MODULES_LIBCLANG_PATH': KIT / 'swift/usr/lib/libclang.so',
             'FL_LINKER_clang': '--ld-path=%s' % (FRONTS / 'ld64'), 'FL_LINKER_swiftc': '-Xclang-linker --ld-path=%s' % (FRONTS / 'ld64'),
             'XCODE_VERSION_ACTUAL': xcode[0], 'XCODE_PRODUCT_BUILD_VERSION': xcode[1],
+            **({'DSTROOT': self.installed} if self.archive else {}),
             'CODE_SIGNING_REQUIRED': 'NO', 'SWIFT_STDLIB_TOOL_STRIP_BITCODE': 'NO',
             'ENABLE_USER_SCRIPT_SANDBOXING': 'NO',              # there is no sandbox for scripts here (README.md says so)
             'DISABLE_TASK_SANDBOXING': 'YES',                   # nor for the engine's own steps: it would run Core ML's in `sandbox-exec` of the Mac
@@ -368,7 +396,7 @@ class Build:
             'OTHER_LDFLAGS': app['OTHER_LDFLAGS'].replace(' -Xlinker -fixup_chains', ' $(FL_SDK_$(LINKER_DRIVER))'),
             'FL_SDK_swiftc': '-Xclang-linker -isysroot -Xclang-linker %s' % self.sdk, 'FL_SDK_clang': '',
             'AD_HOC_CODE_SIGNING_ALLOWED': 'YES', 'PROVISIONING_PROFILE_REQUIRED': 'NO', 'CODE_SIGN_STYLE': 'Manual', 'PROVISIONING_PROFILE_SPECIFIER': '', 'PROVISIONING_PROFILE': '',
-            'PBXCP_BITCODE_STRIP_TOOL': FRONTS / 'bitcode_strip'}
+            'PBXCP_BITCODE_STRIP_TOOL': FRONTS / 'bitcode_strip', 'CHMOD': FRONTS / 'bsd-chmod'}
 
     def settings_file(self, text):
         """The path of a file with TEXT. swift-build knows the file by its name and reads it once, so the name changes with the content."""
@@ -391,7 +419,7 @@ class Build:
     def engine(self, settings, targets, what='build', folder=None):
         """(exit status, what it said) of a build of TARGETS, identifiers, or of a question for their settings (WHAT). FOLDER: where the project for it lies"""
         folder, scheme = folder or self.work, self.scheme or None
-        parameters = {'action': 'build', 'configurationName': self.config, 'overrides': settings,
+        parameters = {'action': self.action, 'configurationName': self.config, 'overrides': settings,
                       'activeRunDestination': {'platform': self.on.name, 'sdk': self.on.name, 'sdkVariant': None, 'targetArchitecture': 'arm64', 'supportedArchitectures': ['arm64'],
                                                'disableOnlyActiveArch': False, 'hostTargetedPlatform': None}}
         request = folder / 'request.json'
@@ -447,7 +475,7 @@ def main():
     parser.add_argument('--for', dest='purpose', default='Running', choices=('Running', 'Testing', 'Profiling', 'Archiving', 'Analyzing'))
     parser.add_argument('--also', action='append', default=[])
     parser.add_argument('--xcconfig', dest='xcconfigs', action='append', default=[])
-    for name in ('--data', '--packages', '--jobs'):
+    for name in ('--data', '--packages', '--jobs', '--archive'):
         parser.add_argument(name)
     parser.add_argument('--locked', action='store_true')
     parser.add_argument('--only', choices=('packages', 'settings', 'clean'))

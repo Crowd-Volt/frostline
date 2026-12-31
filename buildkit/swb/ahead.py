@@ -41,7 +41,8 @@ def look(project, path, target, ask):
         made_for = project.options.ios
     if made_for == '':
         made_for, why = (read_json(packages.KIT / 'sdk/default/SDK/SDKSettings.json') or {}).get('Version'), ' (its project names no iOS, and then it is the SDK\'s, in Xcode too)'
-    older_phone(project, target, made_for, ask, why)
+    if project.end:                                         # what is for a real iPhone goes on no phone here
+        older_phone(project, target, made_for, ask, why)
 
 
 def choose(project, path, names, started):

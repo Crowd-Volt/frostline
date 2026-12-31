@@ -10,7 +10,7 @@ ARM64, ARM64E = 0x100000c, 2
 PROCESSORS = {ARM64: 'arm64', 0x1000007: 'x86_64', 7: 'i386', 12: 'armv7', 0x200000c: 'arm64_32'}
 IPHONE = 2
 SYSTEMS = {1: 'the Mac', 3: 'Apple TV', 4: 'Apple Watch', 6: 'Mac Catalyst', 7: 'the iOS simulator', 8: 'the simulator of Apple TV', 9: 'the simulator of Apple Watch', 11: 'Vision Pro'}
-LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION, SYMBOLS = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25, 0x2
+LIBRARY, WEAK, RPATH, SIGNATURE, ENCRYPTION, VERSION, OLD_VERSION, SYMBOLS, UUID = 0xc, 0x80000018, 0x8000001c, 0x1d, 0x2c, 0x32, 0x25, 0x2, 0x1b
 SPAN = '@rpath/libswiftCompatibilitySpan.dylib'
 ASKS = {                                                                # the classes with which an app asks a person for something, what for, and the texts of which one must be there
     'AVCaptureDevice': ('the camera or the microphone', 'NSCameraUsageDescription', 'NSMicrophoneUsageDescription'),
@@ -60,7 +60,7 @@ class Image:
     """The program or library for one processor"""
 
     def __init__(self, data):
-        self.system, self.sdk, self.encrypted, self.needs, self.rpaths, self.claims = None, None, False, [], [], None
+        self.system, self.sdk, self.encrypted, self.needs, self.rpaths, self.claims, self.uuid = None, None, False, [], [], None, None
         self.loose = False                                                  # the names of its symbols do not begin at a multiple of eight
         self.asks = [name for name in ASKS if b'\0_OBJC_CLASS_$_%s\0' % name.encode() in data]              # the names of what it takes from the system stand in it
         self.calls = [name for name in (*RIGHTS, BEHIND) if b'\0%s\0' % name.encode() in data]
@@ -72,6 +72,8 @@ class Image:
             if kind == VERSION:
                 self.system, _, sdk = struct.unpack_from('<III', data, at + 8)
                 self.sdk = '%d.%d' % (sdk >> 16, sdk >> 8 & 255)
+            elif kind == UUID:
+                self.uuid = data[at + 8:at + 24].hex()
             elif kind == OLD_VERSION:
                 self.system = IPHONE
             elif kind in (LIBRARY, WEAK):
