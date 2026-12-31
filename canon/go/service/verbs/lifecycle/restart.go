@@ -377,10 +377,10 @@ func (h *Relaunch) restart(ctx context.Context, c *service.Request, started time
 }
 
 // unsaved is what the answer says follows a stop that did not save the app's data. A launch whose restore was skipped (its saved data
-// did not fit the prefix) has its own words: the next `up` skips the restore again.
+// did not fit the prefix, or stopped at a file that cannot be read) has its own words: the next `up` skips the restore again.
 func unsaved(why string) string {
 	if strings.Contains(why, "restore was skipped") {
-		return "This launch never had the app's saved data, so there was nothing of it to keep; `up` starts the same way (see `frostline state list`)."
+		return "This launch started without all of the app's saved data, so nothing was saved over it: what the app wrote since is lost, and `up` starts the same way (see `frostline state list`)."
 	}
 	return "What the app wrote since its last save is lost; `up` starts from that save."
 }

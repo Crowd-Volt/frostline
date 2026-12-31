@@ -486,7 +486,7 @@ func TestARestartDoesNotStartOnDataTheStopCouldNotSave(t *testing.T) {
 	}{
 		"saved":           {saved: true, want: "down up"},
 		"not saved":       {want: "down", why: "no space left on device", says: "last save is lost"},
-		"restore skipped": {want: "down", why: "the restore was skipped (it did not fit)", says: "never had the app's saved data"},
+		"restore skipped": {want: "down", why: "the restore was skipped (it did not fit)", says: "started without all of the app's saved data"},
 		"not asked":       {unset: true, want: "down up"},
 		"a clear anyway":  {clear: true, want: "down up"},
 	} {

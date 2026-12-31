@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -582,7 +583,7 @@ class AppDataTest(unittest.TestCase):
         self.restore = _runner_restore()
 
     def tearDown(self):
-        shutil.rmtree(self.d)
+        appdata.frostline_openat.remove_folder(self.d)   # with the folders a test closed
 
     def seed(self, prefix):
         users = prefix / 'Users/runner'
@@ -620,6 +621,154 @@ class AppDataTest(unittest.TestCase):
         self.assertTrue(appdata.save(p2, store)['saved'])
         self.assertFalse((store / 'home/Documents/note.txt').exists())
         self.assertFalse((store / 'home.old').exists() or (store / 'home.new').exists())
+
+    def closed(self, home: Path) -> dict[str, int]:
+        """what an app may leave in its home with rights taken away -> each one's mode"""
+        for folder in ('Documents/no-writing', 'Documents/shut', 'Documents/shut/deeper'):
+            (home / folder).mkdir()
+            (home / folder / 'in.txt').write_text('in ' + folder)
+        (home / 'Documents/no-reading.txt').write_text('kept')
+        modes = {'Documents/shut/deeper': 0, 'Documents/shut': 0, 'Documents/no-writing': 0o555, 'Documents/no-reading.txt': 0o200}
+        for name, mode in modes.items():
+            (home / name).chmod(mode)
+        return modes
+
+    def test_what_an_app_closed_to_itself_stops_no_save(self) -> None:
+        store, p = self.d / 'appdata/default/org.example.app', self.d / 'p'
+        users, seeded = self.seed(p)
+        self.restore(users, store, seeded, str(p))
+        modes = self.closed(users)
+        for n in range(4):   # the second one moves a copy aside, the third one has to remove it, the fourth one needs it gone
+            (users / 'Documents/note.txt').write_text(str(n))
+            self.assertTrue(appdata.save(p, store)['saved'])
+            self.assertEqual((store / 'home/Documents/note.txt').read_text(), str(n))
+            self.assertEqual(sorted(x.name for x in store.iterdir()), ['home', 'meta.json'])
+        for name in ('Documents/shut', 'Documents/no-writing', 'Documents/no-reading.txt'):   # the running app sees no difference
+            self.assertEqual(stat.S_IMODE((users / name).stat().st_mode), modes[name], name)
+        p2 = self.d / 'p2'
+        users2, seeded2 = self.seed(p2)
+        self.assertEqual(self.restore(users2, store, seeded2, str(p2))['restore'], 'restored')
+        self.assertEqual((users2 / 'Documents/shut/deeper/in.txt').read_text(), 'in Documents/shut/deeper')
+        self.assertEqual((users2 / 'Documents/no-reading.txt').read_text(), 'kept')
+
+    def test_a_store_that_an_earlier_save_left_with_closed_folders_is_saved_to_again(self) -> None:
+        store, p = self.d / 's', self.d / 'p'
+        users, _ = self.seed(p)
+        (p / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+        (store / 'home').mkdir(parents=True)
+        for left in ('home.old', 'home.new'):
+            (store / left / 'Documents').mkdir(parents=True)
+            self.closed(store / left)
+        (users / 'Documents/note.txt').write_text('new')
+        self.assertTrue(appdata.save(p, store)['saved'])
+        self.assertEqual(sorted(x.name for x in store.iterdir()), ['home', 'meta.json'])
+        self.assertEqual((store / 'home/Documents/note.txt').read_text(), 'new')
+
+    def phone(self) -> tuple[Path, Path, Path]:
+        """(prefix, Documents, store) of a phone whose data was restored"""
+        p = self.d / 'p'
+        users, _ = self.seed(p)
+        (p / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+        return p, users / 'Documents', self.d / 's'
+
+    def swapped(self, at: Path, put: Callable[[], None]) -> 'mock._patch[Callable[..., os.stat_result]]':
+        """AT goes and PUT makes another thing of its name, right after the save has looked at it"""
+        real, done = os.stat, []
+
+        def stat_then(name: str, *, dir_fd: int | None = None, follow_symlinks: bool = True) -> os.stat_result:
+            st = real(name, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+            if name == at.name and not done:
+                done.append(at.unlink())
+                put()
+            return st
+        return mock.patch.object(appdata.os, 'stat', stat_then)
+
+    def test_a_closed_file_swapped_for_another_thing_changes_nothing_outside(self) -> None:
+        p, documents, store = self.phone()
+        other, shut = self.d / 'not-the-apps', documents / 'x'
+        other.write_text('of the machine')
+        other.chmod(0)
+        for name, put in (('a link', lambda: shut.symlink_to(other)), ('a second name', lambda: os.link(other, shut)), ('a pipe', lambda: os.mkfifo(shut, 0))):
+            with self.subTest(name=name):
+                shut.write_text('x')
+                shut.chmod(0)
+                with self.swapped(shut, put):
+                    out = appdata.save(p, store)
+                self.assertEqual((out['saved'], out['refused']), (True, 1))
+                self.assertEqual(stat.S_IMODE(other.stat().st_mode), 0)
+                self.assertFalse(os.path.lexists(store / 'home/Documents/x'))
+                shut.unlink()
+
+    def test_what_it_may_not_open_is_left_out_named_and_stays_as_the_last_save_has_it(self) -> None:
+        p, documents, store = self.phone()
+        other, shut = self.d / 'not-the-apps', documents / 'x'
+        shut.write_text('older')
+        self.assertTrue(appdata.save(p, store)['saved'])
+        shut.unlink()
+        other.write_text('of the machine')
+        other.chmod(0)
+        os.link(other, shut)   # a file outside the home, under a second name in it
+        os.mkfifo(documents / 'pipe', 0)
+        (documents / 'note.txt').write_text('new')
+        for _ in range(2):
+            out = appdata.save(p, store)
+            self.assertEqual((out['saved'], out['left_out'], out['left_out_count']), (True, [{'name': 'Documents/x', 'older': True}], 1))
+            self.assertEqual((store / 'home/Documents/x').read_text(), 'older')
+            self.assertEqual((store / 'home/Documents/note.txt').read_text(), 'new')
+        self.assertEqual((stat.S_IMODE(other.stat().st_mode), other.stat().st_nlink), (0, 2))
+
+    def test_a_folder_or_file_of_another_account_or_disk_is_left_out(self) -> None:
+        _, documents, _ = self.phone()
+        (documents / 'd').mkdir(mode=0)
+        fd = os.open(documents, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        st = os.stat('d', dir_fd=fd)
+        with appdata._open_to_read(fd, 'd', st, {'live': False, 'dev': st.st_dev}) as opened:
+            self.assertEqual(os.listdir(opened), [])
+        for name, disk, patch in (('account', 0, mock.patch.object(appdata.os, 'geteuid', return_value=os.geteuid() + 1)), ('disk', 1, contextlib.nullcontext()),
+                                  ('right', 0, mock.patch.object(appdata.os, 'chmod', side_effect=PermissionError))):
+            with self.subTest(name=name), patch, self.assertRaises(appdata._LeftOut):
+                appdata._open_to_read(fd, 'd', st, {'live': False, 'dev': st.st_dev + disk}).__enter__()
+
+    def test_a_save_beside_the_running_app_changes_no_mode_and_keeps_the_older_copy(self) -> None:
+        p, documents, store = self.phone()
+        control = self.d / 'ctl'
+        control.mkdir()
+        (documents / 'x').write_text('older')
+        (documents / 'd').mkdir()
+        (documents / 'd/in.txt').write_text('older')
+        self.assertTrue(appdata.save(p, store, periodic=True, control=control)['saved'])
+        (documents / 'x').write_text('newer')
+        (documents / 'd/in.txt').write_text('newer')
+        (documents / 'y').write_text('new')
+        for name in ('x', 'd', 'y'):
+            (documents / name).chmod(0)
+        real, changed = os.chmod, []
+        with mock.patch.object(appdata.os, 'chmod', lambda path, mode, **k: (changed.append(str(path)), real(path, mode, **k))):
+            out = appdata.save(p, store, periodic=True, control=control)
+        self.assertEqual([path for path in changed if not path.startswith(str(store))], [])
+        self.assertEqual({row['name']: row['older'] for row in out['left_out']}, {'Documents/x': True, 'Documents/d': True, 'Documents/y': False})
+        self.assertEqual(((store / 'home/Documents/x').read_text(), (store / 'home/Documents/d/in.txt').read_text()), ('older', 'older'))
+        out = appdata.save(p, store, control=control)
+        self.assertNotIn('left_out', out)
+        self.assertEqual(((store / 'home/Documents/x').read_text(), (store / 'home/Documents/d/in.txt').read_text()), ('newer', 'newer'))
+        self.assertEqual((store / 'home/Documents/y').read_text(), 'new')
+
+    def test_the_older_copy_is_not_looked_for_through_a_link_that_the_app_made(self) -> None:
+        p, documents, store = self.phone()
+        outside, control = self.d / 'outside', self.d / 'ctl'
+        outside.mkdir()
+        control.mkdir()
+        (outside / 'x').write_text('of the machine')
+        (documents / 'sub').symlink_to(outside)
+        self.assertTrue(appdata.save(p, store)['saved'])
+        (documents / 'sub').unlink()
+        (documents / 'sub').mkdir()
+        (documents / 'sub/x').write_text('x')
+        (documents / 'sub/x').chmod(0)
+        out = appdata._save(p, store, periodic=True)
+        self.assertEqual(out['left_out'], [{'name': 'Documents/sub/x', 'older': False}])
+        self.assertFalse(os.path.lexists(store / 'home/Documents/sub/x'))
 
     def test_no_status_no_save_and_skipped_keeps_store(self):
         store = self.d / 's'

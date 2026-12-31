@@ -31,6 +31,7 @@ type downHarness struct {
 	docs    map[string]string
 	stopper *fakeStopper
 	watch   *webgl.Watch
+	saves   func(ctx context.Context, run string) (bool, string)
 	// the device processes the host lists (by pid; an exit wait on one removes it unless it stays listed)
 	procs map[int]lifecycle.DeviceProc
 	stays map[int]bool
@@ -184,7 +185,7 @@ func (h *downHarness) down() *Down {
 			return out, nil
 		},
 	}
-	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, WebGL: h.watch, Appear: 50 * time.Millisecond,
+	return &Down{Reads: reads, Stopper: h.stopper, Sessions: h, WebGL: h.watch, FinalSave: h.saves, Appear: 50 * time.Millisecond,
 		Claim: func(_ context.Context, device string, _ time.Duration) (func(), error) {
 			h.claims++
 			h.claimed = append(h.claimed, device)
@@ -761,6 +762,53 @@ func TestEveryRecordWriteDownSendsNamesItsSession(t *testing.T) {
 	}
 	if h.state("d1") != "ended" || !strings.Contains(h.docs["d1"], `"stop_by"`) {
 		t.Fatalf("the record: %s", h.docs["d1"])
+	}
+}
+
+// A stop that did not save the app's data says so: nobody else tells that the next up starts from an older save.
+func TestADownSaysThatTheAppsDataWasNotSaved(t *testing.T) {
+	kept := strings.Replace(liveDoc, `"state"`, `"run":"/s/r/1","app_data":{"store":"/s/appdata/d1/com.example.a"},"state"`, 1)
+	for name, c := range map[string]struct {
+		doc, why, says string
+		saved          bool
+	}{
+		"saved":                  {doc: kept, saved: true},
+		"not saved":              {doc: kept, why: "no space left on device", says: "What the app wrote since its last save is lost"},
+		"not all of it":          {doc: kept, saved: true, why: "Documents/x (the older copy stays)", says: "saved without what could not be read: Documents/x"},
+		"the restore was not":    {doc: kept, why: "the restore was skipped (it did not fit)", says: "started without all of the app's saved data"},
+		"keeps no data":          {doc: liveDoc, why: "the stop wrote no record of a save"},
+		"it never came to start": {doc: strings.Replace(kept, "ready", "launching", 1), why: "the stop wrote no record of a save"},
+	} {
+		for _, all := range []bool{false, true} {
+			h := newDown(t, map[string]string{"d1": c.doc})
+			h.saves = func(_ context.Context, run string) (bool, string) {
+				if run != "/s/r/1" {
+					t.Errorf("%s: asked about %q", name, run)
+				}
+				return c.saved, c.why
+			}
+			args := `{"session":"s1"}`
+			if all {
+				args = `{"all":true}`
+			}
+			reply, obj := h.call(member, "d1", args)
+			if reply.Err != nil || obj["ok"] != true {
+				t.Fatalf("%s: %+v %v", name, reply.Err, obj)
+			}
+			row, shown := obj, obj
+			if rows, _ := obj["stopped"].([]any); all && len(rows) == 1 {
+				row, _ = rows[0].(map[string]any)
+				shown = map[string]any{"ok": true, "stopped": []map[string]any{row}} // as the core has it, which the JSON has lost
+			}
+			said, _ := row["unsaved"].(string)
+			lines := strings.Join(downLines(status.Marks{OK: "ok"}, shown, "d1"), "\n")
+			if (said == "") != (c.says == "") || !strings.Contains(said, c.says) || !strings.Contains(said, c.why) && c.says != "" {
+				t.Errorf("%s, all %v: unsaved %q", name, all, said)
+			}
+			if c.says != "" && !strings.Contains(lines, c.says) {
+				t.Errorf("%s, all %v: lines %q", name, all, lines)
+			}
+		}
 	}
 }
 
