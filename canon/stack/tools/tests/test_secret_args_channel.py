@@ -233,6 +233,43 @@ class XctLaunchRecord(unittest.TestCase):
         )
         self.assertEqual((kept["DYLD_ROOT_PATH"], kept["TZ"]), ("/sim", "UTC"))
 
+    def test_the_launch_itself_is_recorded_the_same_way(self) -> None:
+        """result.json's launch.env, at the start and after a relaunch; the runner's copy and `frostline exec`'s stay whole"""
+        run, control = (
+            Path(scratch_dir(self.addCleanup)),
+            Path(scratch_dir(self.addCleanup)),
+        )
+        value = "hunter2-caf\u00e9"
+        env = {"SIMULATOR_ROOT": "/sim", "FROSTLINE_CHILD_ENV_API_TOKEN": value}
+        record: dict[str, Any] = {"launch": {"argv": ["mldr", "App"], "env": env}}
+        save = M.record_writer(
+            record,
+            argparse.Namespace(full_record=False),
+            run,
+            M.parse_launch_secrets({"env": {}, "args": None}),
+            lambda: "/p",
+        )[3]
+        for generation in (1, 2):
+            with self.subTest(generation=generation):
+                env["__mldr_ptracer"] = f"{generation}:9"
+                M.control_launch_write(control, ["mldr", "App"], env, True)
+                save()
+                kept = json.loads((run / "result.json").read_text())["launch"]
+                self.assertEqual(
+                    kept["env"],
+                    {
+                        "SIMULATOR_ROOT": "/sim",
+                        "FROSTLINE_CHILD_ENV_API_TOKEN": "<13 bytes>",
+                        "__mldr_ptracer": f"{generation}:9",
+                    },
+                )
+                self.assertEqual(kept["argv"], ["mldr", "App"])
+                for path in run.rglob("*"):
+                    self.assertNotIn("hunter2", path.read_text())
+                self.assertEqual(env["FROSTLINE_CHILD_ENV_API_TOKEN"], value)
+                copy = json.loads((control / "launch.json").read_text())
+                self.assertEqual(copy["env"], env)
+
 
 class SecretEnvEveryGeneration(unittest.TestCase):
     """metal-16: `--secret-env` values reach every generation. launcher.c removes frames/.fl-child-env once it has read it,
