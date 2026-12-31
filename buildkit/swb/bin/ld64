@@ -10,7 +10,7 @@ with Apple's linker. The archives stand where their objects stood on the command
 take a symbol from a library that has it too, and then find it twice.
 
 One fault of ld64.lld is mended on the way: swb/selector_names.py says which. Two libraries that define the same names are linked where Apple's linker links them, and a warning says so:
-swb/same_names.py.
+swb/same_names.py. A framework that is asked for in other capitals than it has is found, as on a Mac's disk (-framework composeApp for ComposeApp.framework).
 
 Everything else reaches ld64.lld as it was given."""
 import fcntl
@@ -115,6 +115,23 @@ def listed(value):
     """The inputs that the value of -filelist names: a file with one on each line, and after a comma the folder they lie in"""
     name, _, folder = value.partition(',')
     return [os.path.join(folder, line.strip()) for line in Path(name).read_text().splitlines() if line.strip()]
+
+
+def in_disk_case(words):
+    """WORDS, where a framework that no folder has gets the name of the one that differs from it only in capitals. Two such are never chosen between."""
+    folders = [value for word, value in zip(words, words[1:]) if word == '-F'] + [word[2:] for word in words if word.startswith('-F') and len(word) > 2]
+    folders += [os.path.join(value, 'System/Library/Frameworks') for word, value in zip(words, words[1:]) if word == '-syslibroot']
+    made = list(words)
+    for number, word in enumerate(words[:-1]):
+        name, comma, suffix = words[number + 1].partition(',')
+        if word not in ('-framework', '-weak_framework', '-needed_framework') or number and words[number - 1] in VALUED or any(os.path.isdir(os.path.join(one, name + '.framework')) for one in folders):
+            continue
+        near = {one for folder in folders if os.path.isdir(folder) for one in os.listdir(folder) if one.lower() == name.lower() + '.framework'}
+        if len(near) == 1:
+            real = near.pop()[:-len('.framework')]
+            made[number + 1] = real + comma + suffix
+            print('warning: the framework %s is called %s on this disk; a Mac does not tell them apart' % (name, real), file=sys.stderr)
+    return made
 
 
 def relocatable(words):
@@ -223,4 +240,4 @@ def link(words):
 
 if __name__ == '__main__':
     given = list(expanded(sys.argv[1:]))
-    sys.exit(relocatable(given) if '-r' in given else link(given))
+    sys.exit(relocatable(given) if '-r' in given else link(in_disk_case(given)))
