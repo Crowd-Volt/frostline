@@ -32,6 +32,8 @@
 #include "../linux-ui-observer/fl_image_name.h"
 #include "../arm-iohid-transport/person_keys.h"
 
+#include "uitest_hinge.h"   // XCUIDevice.shared.hinge in a UI test on a phone with two screens
+
 static BOOL (*fl_ax_orig_connect)(id, SEL, NSError **);
 static os_unfair_lock fl_ax_lock = OS_UNFAIR_LOCK_INIT;
 static NSMutableDictionary<NSString *, NSArray *> *fl_ax_negative;   // name -> @[deadline (NSNumber, s), error or NSNull]
@@ -467,6 +469,7 @@ __attribute__((constructor)) static void fl_searchd_init(void) {
 // does not answer, the presented frame (/frames/display.rgba, RGBA, FL_SCREEN_PT_W x FL_SCREEN_PT_H). The
 // buffer is UIKit's SDR/HDR pair (_UIRenderingMultiBuffer) or a bare IOSurface; another type or a pixel format other than
 // 8-bit BGRA/RGBA is left as UIKit made it (logged). Switch: FROSTLINE_XCT_SCREENSHOT_FRAME=0 = off.
+#define FL_SCREEN_OUTSIDE 1
 #include "../arm-display/screen_geometry.h"
 typedef const void *FLIOSurfaceRef;
 // _UIRenderDisplay(options, createBuffer): UIKit computes the destination size and calls createBuffer(size, bufferOptions),
@@ -493,9 +496,30 @@ static BOOL fl_xs_fill_any(NSDictionary *options, CFTypeRef dst) {
     }
     return fl_xs_fill(options, dst);
 }
+// The part of the screen that is asked for, in points: the request's src-rect, the lit screen without one or for the whole display of a phone
+// with two screens.
+static CGRect fl_xs_source(NSDictionary *options) {
+    CGRect src = {{0, 0}, {FL_SCREEN_PT_W, FL_SCREEN_PT_H}};
+    id v = [options isKindOfClass:NSDictionary.class] ? options[@"src-rect"] : nil;
+    if ([v isKindOfClass:NSValue.class] && !strcmp([v objCType], @encode(CGRect))) {
+        CGRect r; [v getValue:&r size:sizeof r];
+        if (r.size.width > 0 && r.size.height > 0 && isfinite(r.origin.x) && isfinite(r.origin.y)) {
+            double w = r.size.width, h = r.size.height;
+            if (fl_screens(0) && !r.origin.x && !r.origin.y &&
+                fl_lit_picture(&w, &h, fl_framebuffer_w(), fl_framebuffer_h(), (int)src.size.width, (int)src.size.height)) return src;
+            src = r;
+        }
+    }
+    return src;
+}
 static uintptr_t fl_xs_render(NSDictionary *options, FLXSCreateBuffer create) {
     __block CFTypeRef made = NULL;
     FLXSCreateBuffer wrapped = create ? ^CFTypeRef(CGSize size, NSDictionary *bufferOptions) {
+        if (fl_screens(0)) {   // UIKit asks for the size of the whole display
+            double w = size.width, h = size.height; CGRect src = fl_xs_source(options);
+            if (!src.origin.x && !src.origin.y && fl_lit_picture(&w, &h, fl_framebuffer_w(), fl_framebuffer_h(), (int)src.size.width, (int)src.size.height))
+                size = (CGSize){w, h};
+        }
         CFTypeRef b = create(size, bufferOptions); made = b; return b; } : nil;
     uintptr_t r = fl_xs_real ? fl_xs_real(options, wrapped) : 0;
     if (made) fl_xs_fill_any(options, made);   // UIKit's render left it untouched (see above); the result is UIKit's own
@@ -589,12 +613,7 @@ static BOOL fl_xs_fill(NSDictionary *options, CFTypeRef dst) {
     }
     const size_t SW = FL_SCREEN_PT_W, SH = FL_SCREEN_PT_H, FB = SW * SH * 4;
     double t0 = fl_ax_now();
-    CGRect src = {{0, 0}, {(CGFloat)SW, (CGFloat)SH}};
-    id v = [options isKindOfClass:NSDictionary.class] ? options[@"src-rect"] : nil;
-    if ([v isKindOfClass:NSValue.class] && !strcmp([v objCType], @encode(CGRect))) {
-        CGRect r; [v getValue:&r size:sizeof r];
-        if (r.size.width > 0 && r.size.height > 0 && isfinite(r.origin.x) && isfinite(r.origin.y)) src = r;
-    }
+    CGRect src = fl_xs_source(options);
     size_t W = fl_xs_w(dst), H = fl_xs_h(dst), bpr = fl_xs_bpr(dst);
     if (!W || !H) return NO;
     unsigned n = 1; const char *why = "";

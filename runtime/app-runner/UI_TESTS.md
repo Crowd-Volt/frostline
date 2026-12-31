@@ -311,6 +311,17 @@ every rotation of a running app off, this one too. MEASURED: Table60 `test11AppS
 by-design failure), Glide (LandscapeRight only) stays put, the Table60 app
 turns in all four steps of `frostline device rotate`.
 
+The hinge of a phone with two screens: `XCUIDevice.shared.hinge?.angle = radians`
+(XCUIAutomation of Xcode 27.3) asks testmanagerd too, but the one of iOS 27.2
+for the iPhone Duo has no such request (READ). `uitest_hinge.h`, in
+`LinuxAXLookupCache`, answers it in the test's own process: it writes the line
+that `frostline device posture` writes and waits for the display host's answer,
+so the word returns when the app stands on the other screen. Up to 18 degrees
+the phone is closed, from 175 on open flat, between them half open, each with
+that angle (MEASURED: where Apple's changes). The runner turns it on in a UI
+test on such a phone only (`FROSTLINE_POSTURES`). Log line:
+`frostline-uitest-hinge angle=... seq=...`.
+
 Diagnostic (lab only, off by default): `FROSTLINE_UITEST_TARGET_INSERT`
 (or `FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_TARGET_INSERT` on the installed
 route) = `/Volumes/SystemRoot/<host path>.dylib` loads that library into the

@@ -12087,6 +12087,7 @@ COMMAND_KEYS = {
     'longPressOn': SELECTOR_KEYS | {'allowOccluded'},
     'doubleTapOn': SELECTOR_KEYS | {'allowOccluded'},
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
+    'devicePosture': {'state', 'motion', 'label', 'optional'},   # a Frostline extension: a phone that folds (`frostline device posture`)
     # Maestro's repeat (while = runFlow's when); killApp is stopApp on iOS; clearState / clearKeychain apply at the next launchApp
     'repeat': {'times', 'while', 'commands', 'label', 'optional'}, 'killApp': {'appId', 'label', 'optional'},
     'clearState': {'appId', 'label', 'optional'}, 'clearKeychain': {'label', 'optional'}, 'pasteText': {'label', 'optional'},
@@ -12103,6 +12104,7 @@ FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, neste
 FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for this long, as Maestro's condition check
 FLOW_LONG_PRESS_MS = 3000
 FLOW_KEYS = {'enter': 'return', 'backspace': 'backspace', 'tab': 'tab', 'escape': 'escape', 'space': 'space'}
+FLOW_POSTURES = ('closed', 'half', 'open')
 FLOW_BUTTONS = ('home', 'lock', 'power')   # Maestro's device buttons: the app goes to the background (not `frostline key home`)
 FLOW_REST_S = 10.0       # after that they still read the rest of a screen that one look had no time for, this long
 FLOW_LOOKUP_S = 10.0     # tapOn / assertVisible wait for their element this long (Maestro also retries for several s)
@@ -12355,6 +12357,10 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('%s: %s appId %r: one app per session (%s)' % (where, cmd, arg['appId'], header.get('appId')))
         if cmd in ('stopApp', 'killApp', 'clearState') and isinstance(arg, str) and arg != header.get('appId'):
             raise FlowSpecError('%s: %s %r: one app per session (%s)' % (where, cmd, arg, header.get('appId')))
+        if cmd == 'devicePosture' and not dynamic:
+            asked = arg if isinstance(arg, dict) else {'state': arg}
+            if asked.get('state') not in FLOW_POSTURES or not isinstance(asked.get('motion', False), bool):
+                raise FlowSpecError('%s: devicePosture takes closed, half or open, or {state: ..., motion: true}, got %r' % (where, arg))
         if cmd == 'pressKey' and not dynamic:
             key = arg.get('key') if isinstance(arg, dict) else arg
             if str(key).lower() not in FLOW_KEYS and str(key).lower() not in FLOW_BUTTONS:
@@ -14319,6 +14325,13 @@ def _flow_step(s, st, out_dir, state):
         v = flow_swipe(s, 'UP', 400)
         flow_settle(s)
         return {'swipe': v}
+    if cmd == 'devicePosture':
+        posture = str(a.get('state') if isinstance(arg, dict) else arg)
+        if posture not in FLOW_POSTURES:   # a ${...} value, which the check before the run could not see
+            raise StepFailed('devicePosture takes closed, half or open, got %r' % posture)
+        lit = flow_posture(posture, motion=a.get('motion') is True)
+        flow_settle(s)
+        return {'posture': posture, 'screen': lit.get('screen')}
     if cmd == 'twoFingerRotate':
         # lab 5 r8, a Frostline extension: two fingers opposite each other on a circle turn by `degrees` (a map's rotate / orbit
         # gesture). Flows had one-finger gestures only, so a capture flow could pan a map but not turn it.
@@ -14449,6 +14462,22 @@ def shot_join(state: dict, rows: list | None) -> dict | None:
         rows.append(row := {'n': 'shot', 'cmd': 'takeScreenshot', 'status': 'failed', 'error': 'the screenshot ' + err})
         return row
     return None
+
+
+def flow_posture(state: str, *, motion: bool) -> dict[str, Any]:
+    """`device posture` through the Go core that serves it: its answer comes when the app stands on the screen that is lit"""
+    argv = via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', 'posture', state, *(['--motion'] if motion else []), '--json'])
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:   # a slowed phone (--time-scale) whose app hangs
+        raise StepFailed(f'devicePosture {state} failed: no answer in {e.timeout:.0f} s. The app hangs, or the phone is busy.') from None
+    try:
+        answer = json.loads((p.stdout.strip().splitlines() or ['{}'])[-1])
+    except ValueError:
+        answer = {}
+    if p.returncode or not answer.get('ok'):
+        raise StepFailed('devicePosture %s failed: %s' % (state, answer.get('message') or ' '.join((p.stdout + p.stderr).split())[-300:]))
+    return answer
 
 
 def flow_scene(verb):

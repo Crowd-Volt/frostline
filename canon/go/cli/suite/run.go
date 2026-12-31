@@ -203,7 +203,7 @@ func Run(ctx context.Context, o *Options, flows []Flow, env Env) (int, *Summary,
 			started = append(started, name)
 			answered[i] = sync.OnceFunc(p.answered)
 			go func() {
-				ups <- upDone{bringUp(ctx, env, p, g, i, name, o.App, o.AdoptUp, filepath.Join(o.Output, "up-"+name+".log"), answered[i]), i}
+				ups <- upDone{bringUp(ctx, env, p, g, i, name, o, filepath.Join(o.Output, "up-"+name+".log"), answered[i]), i}
 			}()
 		}
 		for range n {
@@ -273,14 +273,14 @@ func runDevice(ctx context.Context, env Env, o *Options, flows []Flow, rows []Ro
 // With adopt (--adopt-up), a device that is already up and ready (a CI job may start the suite's devices during its build, on the
 // build it added last time; `up` refuses it as busy with the device's own session) is moved to the build the app's name has now with
 // `relaunch --app`, which keeps its device host; a relaunch it refuses (no device host, or a build that needs a new session) means a
-// `down` and a new up. Without it, such a device is busy like any other: tried again, then failed.
+// `down` and a new up, and so does a suite that names its phone or iOS (--device-type, --runtime). Without it, such a device is busy like any other: tried again, then failed.
 //
 // first says the device's first answer is in (pool.answered); a device that came up is answered by Run after it joins.
 //
 // An up the box refuses as full is asked again while flows wait for a device, for at most RoomWait: the others run flows meanwhile.
 // Admission counts a starting device at all it may take, and one that is up at what it holds. MEASURED 4.38.45, 4 vCPU / 16 GB, an
 // app priced at 1.5 GiB: of 8 ups at once 3 were refused; 8 one after another all came up, with 6.0 GiB still available.
-func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app string, adopt bool, log string, first func()) Up {
+func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device string, o *Options, log string, first func()) Up {
 	up := Up{Device: device}
 	t0 := env.Now() // its seconds count the wait for its turn and for room
 	defer g.done(i)
@@ -307,7 +307,7 @@ func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app 
 	retry := sampler.Steps(sampler.Retry, pause)
 	downed := false
 	room := roomWait{limit: env.RoomWait}
-	args := []string{"up", app, "--minutes", upMinutes}
+	args := append([]string{"up", o.App, "--minutes", upMinutes}, o.Up...)
 	if i > 0 && !g.blind { // the box answers at once instead of holding it in its own line, silent, up to 600 s: the suite waits, and says why
 		args = append(args, "--queue", roomQueue)
 	}
@@ -322,17 +322,21 @@ func bringUp(ctx context.Context, env Env, p *pool, g *gate, i int, device, app 
 			first()
 			up.Code, last = room.ask(ctx, env, p, retry, &up, last, callUp)
 		}
-		if adopt && up.Code != 0 && liveOn(last, device) {
+		if o.AdoptUp && up.Code != 0 && liveOn(last, device) {
 			if downed { // a down that answered done, and the device still up: never run flows on the build it started with
 				up.Code, last = 1, []byte(`{"ok":false,"message":"the device was still up with an earlier build after its down"}`)
 				break
 			}
-			up.Code, last = env.Call(ctx, device, []string{"relaunch", "--app", app}, progress)
-			if up.Code == 0 || ctx.Err() != nil {
-				up.Relaunched = up.Code == 0
-				break
+			if len(o.Up) > 0 { // relaunch --app keeps the phone and the iOS it is, whatever this suite asks for
+				env.Say(fmt.Sprintf("up %s: it was already up; down, then up as %s", device, strings.Join(o.Up, " ")))
+			} else {
+				up.Code, last = env.Call(ctx, device, []string{"relaunch", "--app", o.App}, progress)
+				if up.Code == 0 || ctx.Err() != nil {
+					up.Relaunched = up.Code == 0
+					break
+				}
+				env.Say(fmt.Sprintf("up %s: it was already up, and relaunch --app refused the new build (%s); down, then up", device, clip(message(last), 200)))
 			}
-			env.Say(fmt.Sprintf("up %s: it was already up, and relaunch --app refused the new build (%s); down, then up", device, clip(message(last), 200)))
 			if up.Code, last = env.Call(ctx, device, []string{"down", "--wait"}, progress); up.Code != 0 || ctx.Err() != nil {
 				break
 			}

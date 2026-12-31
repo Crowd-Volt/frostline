@@ -93,6 +93,11 @@ def posture_line(profile, name, seq):
     return 'seq=%d posture=%s screen=%d hinge=%d,%.6g regions=%s\n' % (seq, name, p['panel'], p['hinge']['status'], p['hinge']['angle'], p['regions'])
 
 
+def posture_words(profile):
+    """FROSTLINE_POSTURES (uitest_hinge.h): posture_line of closed, half and open without its number, '|' between them"""
+    return '|'.join(posture_line(profile, name, 0).strip().removeprefix('seq=0 ') for name in ('closed', 'half', 'open'))
+
+
 def screens_problem(d):
     """what is wrong with the two screens of the profile D, None: nothing, or it has one"""
     both = screens(d)

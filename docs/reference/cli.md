@@ -1695,6 +1695,9 @@ Flags
                           that matches none of them is refused
   --timings FILE          a suite: a previous run's summary.json; its flow times put the longest
                           flows first
+  --device-type NAME      a suite: the phone each of its devices is, as frostline up --device-type
+                          (iphone-duo-closed, iphone-air; list: frostline device types)
+  --runtime VERSION       a suite: the iOS each of its devices runs, as frostline up --runtime
   --adopt-up              a suite: a device of yours that is already up and ready (this job
                           started it during its build) is moved to the app's new build with
                           relaunch --app, or taken down and up again, instead of being refused as
