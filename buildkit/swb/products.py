@@ -306,6 +306,6 @@ def of_package(folder):
     done = subprocess.run([flb.KIT / 'swift/usr/bin/swift', 'package', '--package-path', folder, '--scratch-path', flb.cache() / ('package-' + folder.name) / 'described', 'dump-package'], stdout=subprocess.PIPE,
                           env=dict(flb.Project.base, SWIFT_EXEC_MANIFEST=str(flb.KIT / 'swb/manifest-swiftc')))
     if done.returncode:
-        raise Fail('Swift could not read %s/Package.swift' % folder)
+        raise Fail(flb.ours('advice').unread(folder))
     said = json.loads(done.stdout)
     return list(dict.fromkeys([said['name'], said['name'] + '-Package', *(one['name'] for one in said['products'])])), [one['name'] for one in said['targets'] if one['type'] == 'test']

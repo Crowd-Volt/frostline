@@ -177,6 +177,23 @@ class CodeThatDoesNotFit(Told):
         self.assertRegex(self.told(said.replace('node_modules/@org', 'checkouts')), r'Xcode 27 stops here too\. A newer version of menu may ask first$')
         self.assertRegex(self.told(said + "\n/p/App/a.swift:3:4: error: 'topBar' is only available in iOS 27.0 or newer"), r'only iOS 27\.0 has')
 
+    def test_what_no_app_for_ios_may_call(self):
+        said = "/p/App/a.m:3:4: error: 'system' is unavailable: not available on iOS"
+        self.assertEqual(self.told(said), 'a.m calls system, which the SDK forbids to every app for iOS. Xcode stops here too. The code has to do without it')
+        self.assertRegex(self.told(said.replace('App', 'Pods/Shell')), r'^Shell calls system, .* A newer version of Shell may do without it$')
+
+    def test_an_app_without_an_identifier(self):
+        said = 'error: Sign My App.app failed:\n  Error: bundle Info.plist does not define CFBundleIdentifier: /c/dd/Products/My App.app/Info.plist'
+        self.assertEqual(self.told(said), '')
+        self.file('repo/App/App.xcodeproj/project.pbxproj', 'PRODUCT_BUNDLE_IDENTIFIER = "";\n')
+        self.assertRegex(self.told(said), r'^My App\.app has no identifier, .* is empty in App\.xcodeproj: set one for the target, such as com\.example\.myapp, then build again$')
+
+    def test_an_app_of_swift_playgrounds(self):
+        path = self.file('Play/Package.swift', '// swift-tools-version: 5.9\nimport PackageDescription\n')
+        self.assertEqual(advice.unread(path.parent), 'Swift could not read %s' % path)
+        path.write_text(path.read_text() + 'import AppleProductTypes\n')
+        self.assertRegex(advice.unread(path.parent), r'\nThis is an app of Swift Playgrounds: .* They build an Xcode project with the same sources$')
+
     def test_a_module_that_needs_a_newer_ios_than_the_app(self):
         said = "/p/App/a.swift:2:8: error: compiling for iOS 12.0, but module 'Deck' has a minimum deployment target of iOS 15.0: /c/Deck.swiftmodule/arm64-apple-ios-simulator.swiftmodule"
         self.assertRegex(self.told(said), r'^The app is made for iOS 12\.0, and Deck for iOS 15\.0 or later\. .* in the Xcode project to 15\.0$')
