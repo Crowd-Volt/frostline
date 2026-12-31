@@ -2334,6 +2334,7 @@ STOP_BG_PY=STOP BG_PASS_APP_PY=PASS ACCOUNT=me WRAP=/usr/local/bin/frostline OLD
         end = INSTALL.index("; fi\n", start) + len("; fi\n")
         script = (
             f"UPGRADE={upgrade} KIT_DIR={by_folder} curver=9.9.9 PREFIX=$1 G= B= D= N= OKM=+\n"
+            + "older_tools() { :; }\n"  # test_install_older_tools
             + INSTALL[start:end]
         )
         with tempfile.TemporaryDirectory() as kit:
