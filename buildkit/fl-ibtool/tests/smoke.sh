@@ -233,3 +233,14 @@ for text in "UIBarButtonItemGroup: UIBarButtonItems=NSArray(UIBarButtonItem, UIB
   "UIImageNibPlaceholder: .*UIResourceName='star', .*UISystemSymbolResourceName='star'"; do
   grep -q "$text" <<< "$said" || fail "a bar has no $text (patch 0033)"
 done
+# A cell that no code can ask for is left out and told. A header that is a cell counts as one of the table's cells, but beside others it is the header.
+sed 's/ reuseIdentifier="Row"//' "$files/Cells.storyboard" > "$out/Nameless.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Nameless.storyboardc" "$out/Nameless.storyboard" 2>&1) || fail "a cell without a reuse identifier stops the build: $said (patch 0024)"
+[[ $(grep -c 'warning: ' <<< "$said") = 1 && $said == *'warning: <tableViewCell> cel-ce-001 has no reuse identifier, so no code can ask for it and it is left out, in the scene '* ]] ||
+  fail "a cell that is left out is not told: $said (patch 0024)"
+! grep -aqr row-title "$out/Nameless.storyboardc" || fail "a cell that no code can ask for is in the app (patch 0024)"
+box='<rect key="frame" x="0.0" y="0.0" width="393" height="44"\/><autoresizingMask key="autoresizingMask"\/>'
+head="<tableViewCell key=\"tableHeaderView\" contentMode=\"scaleToFill\" id=\"cel-hd-001\">$box<tableViewCellContentView key=\"contentView\" contentMode=\"center\" id=\"cel-hc-001\">$box<\/tableViewCellContentView><\/tableViewCell>"
+sed "0,/<prototypes>/s//$head&/" "$files/Cells.storyboard" > "$out/Headed.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/Headed.storyboardc" "$out/Headed.storyboard" 2>&1) || fail "a cell as the header of a table stops the build: $said (patch 0024)"
+[ -z "$said" ] && grep -aqr UITableHeaderView "$out/Headed.storyboardc" || fail "a table with cells has lost its header: $said (patch 0024)"
