@@ -1,0 +1,15 @@
+swift-build: the program for DTrace scripts comes from a setting (FL_DTRACE_EXEC).
+Linux has none at /usr/sbin/dtrace, or the one of SystemTap, which writes another header. Without the setting the command is as before.
+
+diff --git a/Sources/SWBApplePlatform/Specs/DTrace.xcspec b/Sources/SWBApplePlatform/Specs/DTrace.xcspec
+--- a/Sources/SWBApplePlatform/Specs/DTrace.xcspec
++++ b/Sources/SWBApplePlatform/Specs/DTrace.xcspec
+@@ -15,7 +15,7 @@
+         Type = Compiler;
+         Name = "DTrace";
+         Description = "Invoke the 'dtrace' command line utility to compile a DTrace script file.";
+-        CommandLine = "/usr/sbin/dtrace [options] -s $(InputFileRelativePath) -o $(DerivedFilesDir)/$(InputFileBase).h";
++        CommandLine = "$(FL_DTRACE_EXEC:default=/usr/sbin/dtrace) [options] -s $(InputFileRelativePath) -o $(DerivedFilesDir)/$(InputFileBase).h";
+         RuleName = "CompileDTraceScript $(InputFileRelativePath)";
+         ExecDescription = "Process DTrace script $(InputFileName)";
+         ProgressDescription = "Processing $(CommandProgressByType) DTrace scripts";
