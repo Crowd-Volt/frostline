@@ -22,6 +22,8 @@ type URLSession struct {
 	// DeviceType is the id of the device profile the launch runs, from the host's session record (the variant's devicetype.<id>,
 	// else its device_type): never the run's result.json or frames, which the device can rewrite.
 	DeviceType string
+	// Posture asks how a phone with two screens is folded now: closed, half or open, "" for every other device. The guest can write it.
+	Posture func(ctx context.Context) string
 	// Schemes are the custom URL schemes the installed app registers, lower case.
 	Schemes []string
 	// Lineage are the ids of the launches this one took the place of (a relaunch's restart, an earlier switch to Safari).

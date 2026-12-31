@@ -44,7 +44,10 @@ func (d *urlDevice) Close() {}
 func (d *urlDevice) Session() ports.URLSession {
 	schemes, _ := d.session.URLRoutes(context.Background())
 	return ports.URLSession{ID: string(d.session.session.ID), Name: strings.TrimSuffix(d.session.session.AppName, ".app"), Run: d.session.session.Run, BundleID: d.session.session.BundleID, Variant: d.session.session.Variant, WebPages: launchLoadsPages(&d.session.session, d.logs.UID), Schemes: schemes, Lineage: lineage(d.session.session.Lineage), UnderTest: d.session.session.UnderTest != "",
-		DeviceType: sessionDeviceType(d.session.session.Variant, d.session.session.DeviceType)}
+		DeviceType: sessionDeviceType(d.session.session.Variant, d.session.session.DeviceType),
+		Posture: func(ctx context.Context) string {
+			return folded(ctx, d.session.state, d.session.uid, d.session.session.Frames)
+		}}
 }
 
 // webPagesLine is the launcher's word, on its stdout, that a launch has what WebKit needs to load a page (launch.py: by what the app

@@ -63,3 +63,32 @@ func TestSafariComesUpOnTheSamePhone(t *testing.T) {
 		}
 	}
 }
+
+// A phone with two screens is folded behind the link as it was, also when somebody folds it while the app is being stopped.
+func TestSafariComesUpFoldedAsTheAppWas(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ before, stopped, want string }{
+		{"half", "half", "half"},
+		{"half", "open", "open"}, // folded while it stopped
+		{"half", "", "half"},     // its folder went with it
+		{"", "", ""},             // a phone with one screen
+	} {
+		now := c.before
+		var up *schema.UpArgs
+		pages := &service.Lent{}
+		pages.LendLaunch(func(_ context.Context, c *service.Request) (service.Reply, error) {
+			up, _ = service.TypedArguments(c.Args).(*schema.UpArgs)
+			return service.Reply{Result: json.RawMessage(`{"ok":true,"session":"s2"}`)}, nil
+		}, func(context.Context, *service.Request) (service.Reply, error) {
+			now = c.stopped
+			return service.Reply{Result: json.RawMessage(`{"ok":true}`)}, nil
+		})
+		session := &ports.URLSession{ID: "s1", Posture: func(context.Context) string { return now }}
+		if _, refusal := (&Safari{Pages: pages}).Switch(t.Context(), &service.Request{}, session); refusal != nil || up == nil {
+			t.Fatalf("%+v: %+v %+v", c, refusal, up)
+		}
+		if got := up.Posture; (got == nil) != (c.want == "") || got != nil && *got != c.want {
+			t.Errorf("%+v: posture %v", c, got)
+		}
+	}
+}
