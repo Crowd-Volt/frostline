@@ -169,6 +169,7 @@ class Called(Case):
         self.at = self.kit(iphone=True)
         (self.at / 'bin/flb').write_bytes((ROOT / 'flb').read_bytes())
         self.file('kit/darwin-resource/iphoneos/CxxStdlib.swiftmodule')
+        self.file('kit/sdks.txt', '27.2=2720:27X0 27.3=2730:27X1')
         self.file('program', program())
         self.bkit = self.stand_in(self.at / 'bin/bkit', 'import os, shutil; print(os.environ.get("BKIT_SDK"), os.environ.get("BKIT_TARGET"), file=open(sys.argv[0] + ".sdk", "a")); shutil.copy(%r, sys.argv[-1])'
                                   % str(self.dir / 'program'))
@@ -187,6 +188,7 @@ class Called(Case):
         with zipfile.ZipFile(out) as made:
             info = plistlib.loads(made.read('Payload/Hello.app/Info.plist'))
         self.assertEqual((info['CFBundleSupportedPlatforms'], info['DTPlatformName'], info['DTSDKName'], info['DTPlatformBuild']), (['iPhoneOS'], 'iphoneos', 'iphoneos27.3', '24A1'))
+        self.assertEqual((info['DTXcode'], info['DTXcodeBuild'], info['DTCompiler']), ('2730', '27X1', 'com.apple.compilers.llvm.clang.1_0'))
         words = self.said(self.bkit)[0]
         self.assertEqual([words[at + 1] for at, word in enumerate(words) if word == '-Xlinker'][:4], ['-platform_version', 'ios', info['MinimumOSVersion'], '27.3'])
         sdk = str((self.at / 'sdk/iphone/SDK').resolve())

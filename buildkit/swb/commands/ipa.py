@@ -42,7 +42,8 @@ class Iphone(flb.Project):
     # -------------------------------------------------- a package or a folder of .swift files
     def info(self, name):
         build = plistlib.loads((SDK / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())['ProductBuildVersion']
-        ours = {'CFBundleSupportedPlatforms': ['iPhoneOS'], 'DTPlatformName': 'iphoneos', 'DTPlatformVersion': version(), 'DTPlatformBuild': build, 'DTSDKName': 'iphoneos' + version(), 'DTSDKBuild': build}
+        ours = {'CFBundleSupportedPlatforms': ['iPhoneOS'], 'DTPlatformName': 'iphoneos', 'DTPlatformVersion': version(), 'DTPlatformBuild': build, 'DTSDKName': 'iphoneos' + version(), 'DTSDKBuild': build,
+                'DTCompiler': 'com.apple.compilers.llvm.clang.1_0', **dict(zip(('DTXcode', 'DTXcodeBuild'), flb.ours('platforms').xcode(version(), flb.KIT)))}
         info = {**super().info(name), **ours}
         oldest = [one['version'] for one in vars(self).get('described', {}).get('platforms', ()) if one['platformName'] == 'ios']         # what Package.swift says
         if oldest and 'MinimumOSVersion' not in (plistlib.loads((self.root / 'Info.plist').read_bytes()) if (self.root / 'Info.plist').is_file() else {}):

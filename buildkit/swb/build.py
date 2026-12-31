@@ -385,11 +385,7 @@ class Build:
         return ['%s %s' % (hashlib.sha256(Path(one).read_bytes()).hexdigest(), one) for one in read]
 
     def xcode(self):
-        """(version, build) of the Xcode that the SDK comes in, as an app's Info.plist names it"""
-        known = dict(re.findall(r'([0-9.]+)=(\S+)', (KIT / 'sdks.txt').read_text())) if (KIT / 'sdks.txt').is_file() else {}
-        numbers = (self.version.split('.') + ['0', '0'])[:3]
-        version, _, build = known.get(self.version, '').partition(':')
-        return version or '%s%s%s' % tuple(numbers), build
+        return platforms.xcode(self.version, KIT)
 
     # ------------------------------------------------------------ the engine
     def engine(self, settings, targets, what='build', folder=None):
