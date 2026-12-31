@@ -110,13 +110,11 @@ class Model:
 
     def class_name(self, item, key):
         name = identifier(item.get(key + 'ClassName', item[key + 'Name'] + ('Intent' if key == 'INIntent' else '')))
-        return name if key + 'ClassName' in item else identifier(item.get(key + 'ClassPrefix', self.prefix) + name)
+        return name if key + 'ClassName' in item else identifier(self.prefix + name)            # one that the editor wrote into the definition does not count
 
     def objc_name(self, name):
-        for items, key in [(self.types, 'INType'), (self.enums, 'INEnum'), (self.intents, 'INIntent')]:
-            for item in items:
-                if self.class_name(item, key) == name:
-                    return identifier(item.get(key + 'ClassPrefix', self.prefix) + name) if key + 'ClassName' in item else name
+        if any(self.class_name(item, key) == name for items, key in [(self.types, 'INType'), (self.enums, 'INEnum'), (self.intents, 'INIntent')] for item in items):
+            return name
         return identifier(self.prefix + name)
 
     def name(self, name):
@@ -241,12 +239,14 @@ def write(folder, files):
 
 
 def compiled(source, prefix):
-    """The definition as it goes into the app"""
+    """The definition as it goes into the app. Each intent and type gets the class PREFIX of the project, and one that the editor wrote there goes. Apple's own intents have theirs."""
     data = copy.deepcopy(source)
-    if prefix:
-        for items, key in [(data.get('INIntents', []), 'INIntent'), (data.get('INTypes', []), 'INType')]:
-            if any(item.get(key + 'ClassPrefix') != prefix for item in items if key != 'INIntent' or item.get('INIntentType') != 'System'):
-                raise Unsupported('the class prefix %s is not written at every intent and type of the definition itself' % prefix)
+    for items, key in [(data.get('INIntents', []), 'INIntent'), (data.get('INTypes', []), 'INType')]:
+        for item in items:
+            item.pop(key + 'ClassPrefix', None)
+            own = 'IN' if item.get('INIntentType') == 'System' else prefix
+            if own:
+                item[key + 'ClassPrefix'] = own
     for intent in data.get('INIntents', []):
         intent.pop('INIntentHash', None)
     data.update(INIntentDefinitionSystemVersion='Linux', INIntentDefinitionToolsVersion='Frostline intentbuilderc 1', INIntentDefinitionToolsBuildVersion='without-hashes-1')
