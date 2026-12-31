@@ -266,6 +266,17 @@ class CommandsOfAMac(Case):
         self.run_tool('bash', wraps, cwd=self.dir, env=env)
         self.assertTrue((self.dir / 'b').is_file())
 
+    def test_a_mac_program_by_its_path_in_a_file_that_a_phase_runs(self):
+        """A phase that is only the path of a script goes to `sh`, as `sh FILE` does. Its echo and its errors stay those of a Mac's sh"""
+        env = {'BASH_ENV': str(ROOT / 'swb/pods/mac.bash'), 'PATH': '%s:%s' % (ROOT / 'swb/bin', os.environ['PATH'])}
+        for first, said in (('#!/bin/sh', 'a\nb'), ('#!/usr/bin/env bash', 'a\\nb'), ('set -u', 'a\nb')):
+            with self.subTest(first):
+                info = self.file('Info.plist', '<plist version="1.0"><dict><key>One</key><string>1</string></dict></plist>')
+                script = self.file('stamp.sh', first + '\nset -e\necho "a\\nb"\n/usr/libexec/PlistBuddy -c "Set :One $1" Info.plist\n')
+                self.assertEqual(self.run_tool(ROOT / 'swb/bin/mac-sh', script, '2', cwd=self.dir, env=env).stdout, said + '\n')
+                self.assertIn('<string>2</string>', info.read_text())
+        self.assertEqual(self.run_tool(ROOT / 'swb/bin/mac-sh', self.file('ends.sh', 'set -e\na=$(false; echo on)\necho "$a"\n'), cwd=self.dir, env=env, code=1).stdout, '')
+
     def test_cut(self):
         for words, wanted in ((['-d', '-', '-f', '1', '-f', '3'], 'a-c'), (['-d-', '-f1', '-f3'], 'a-c'), (['-d', '-', '-f', '2'], 'b'), (['-c', '1-3'], 'a-b')):
             self.file('x', 'a-b-c\n')
