@@ -143,6 +143,13 @@ fl-ibtool/patches/0024-fl-ibtool-a-cell-without-a-reuse-identifier.patch
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+fl-ibtool/patches/0025-fl-ibtool-colours-that-the-document-only-names.patch
+    after crates/paron/src/ib/colour.rs of Paron, https://github.com/matinzd/paron, commit
+    defc047c2bfca0e5990999f8f297b9ccb4e792e0: how three colours of the system look, and one that the document does not describe.
+    The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/flutter/tool.dart, swb/flutter/pin_release.py, swb/flutter/releases.py
     call and follow Flutter's own tool, https://github.com/flutter/flutter, packages/flutter_tools. The code here is ours; sdk.py adds a part of the
     release's own lib/src/ios/mac.dart to tool.dart on the machine of the person who builds

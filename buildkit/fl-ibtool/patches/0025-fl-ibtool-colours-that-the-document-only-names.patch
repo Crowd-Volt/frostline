@@ -1,0 +1,151 @@
+SweetPad: colours that the document only names. A filled or tinted button whose tint is a colour of the system stopped the build, and so did a colour of the system in a document that Xcode did not save again, the colour of texts on a Mac, and a background from an asset catalog that the document does not describe. Each has the look that Xcode gives it; for the last there is a warning.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 3df1c0a..1360432 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -1558,35 +1558,75 @@ impl<'a> Encoder<'a> {
+         }
+     }
+ 
+-    /// The color a `<color>` element describes.
+-    fn color(&mut self, element: &Element) -> Result<Id, String> {
++    /// How the color that `element` describes looks, with its name followed.
++    fn look(&self, element: &Element) -> Result<Fallback, String> {
+         if let Some(name) = element
+             .attr("systemColor")
+             .or(element.attr("xcode11CocoaTouchSystemColor"))
+         {
+-            let fallback = match (system_colors::light(name), self.system_colors.get(name)) {
+-                (Some(color), _) => color,
+-                (None, Some(color)) => components(color)?,
++            return match (system_colors::light(name), self.system_colors.get(name)) {
++                (Some(color), _) => Ok(color),
++                (None, Some(color)) => components(color),
+                 (None, None) if element.attr("xcode11CocoaTouchSystemColor").is_some() => {
+-                    legacy_system_color(element.attr("cocoaTouchSystemColor"))?
+-                }
+-                (None, None) => {
+-                    return Err(format!(
+-                        "the system color {name} has no fallback in the document"
+-                    ));
++                    legacy_system_color(element.attr("cocoaTouchSystemColor"))
+                 }
++                // Frostline: a document that Xcode did not save again has no
++                // components for it, and some of them are known by name.
++                (None, None) => legacy_system_color(Some(name))
++                    .map_err(|_| format!("the system color {name} has no fallback in the document")),
+             };
++        }
++        if let Some(name) = element.attr("cocoaTouchSystemColor") {
++            return legacy_system_color(Some(name));
++        }
++        match element.attr("name") {
++            Some(name) => components(
++                self.named_colors
++                    .get(name)
++                    .ok_or_else(|| format!("the named color {name} has no fallback in the document"))?,
++            ),
++            None => components(element),
++        }
++    }
++
++    /// The color a `<color>` element describes.
++    fn color(&mut self, element: &Element) -> Result<Id, String> {
++        if let Some(name) = element
++            .attr("systemColor")
++            .or(element.attr("xcode11CocoaTouchSystemColor"))
++        {
++            let fallback = self.look(element)?;
+             return Ok(self.system_color(name, fallback));
+         }
+         if let Some(name) = element.attr("cocoaTouchSystemColor") {
+             return Ok(self.system_color(name, legacy_system_color(Some(name))?));
+         }
++        // Frostline: the color of texts on a Mac.
++        if element.attr("catalog") == Some("System") && element.attr("name") == Some("textColor") {
++            let black = color_values_precision(Fallback::Rgb(0.0, 0.0, 0.0, 1.0), false);
++            return Ok(self.graph.shared("UIColor", black));
++        }
+         if let Some(name) = element.attr("name") {
+-            let fallback = self
+-                .named_colors
+-                .get(name)
+-                .ok_or_else(|| format!("the named color {name} has no fallback in the document"))?;
+-            let fallback = components(fallback)?;
++            // Frostline: Xcode goes on without the components of a background and
++            // of the storyboard's tint, and stops for any other.
++            let fallback = match self.named_colors.get(name) {
++                Some(color) => components(color)?,
++                None if matches!(element.attr("key"), Some("backgroundColor" | "tintColor")) => {
++                    remarks::say(format!(
++                        "the document does not say how the color {name} of {} looks, so the app needs it in its asset catalog",
++                        remarks::named(element)
++                    ));
++                    Fallback::Rgb(
++                        f64::from(0.329_f32),
++                        f64::from(0.324_f32),
++                        f64::from(0.478_f32),
++                        f64::from(0.33_f32),
++                    )
++                }
++                None => {
++                    return Err(format!("the named color {name} has no fallback in the document"));
++                }
++            };
+             let name = self.graph.string(name);
+             let mut values = vec![
+                 ("UIDynamicCatalogName", Value::Object(name)),
+@@ -1784,7 +1824,7 @@ fn legacy_system_color(name: Option<&str>) -> Result<Fallback, String> {
+         Some("blackColor" | "darkTextColor") => Ok(Fallback::White(0.0, 1.0)),
+         Some("clearColor") => Ok(Fallback::White(0.0, 0.0)),
+         Some("lightTextColor") => Ok(Fallback::White(1.0, 0.6)),
+-        Some("tableCellGroupedBackgroundColor") => Ok(Fallback::White(1.0, 1.0)),
++        Some("tableCellGroupedBackgroundColor" | "tableBackgroundColor") => Ok(Fallback::White(1.0, 1.0)),
+         Some("lightGrayColor") => Ok(Fallback::White(2.0 / 3.0, 1.0)),
+         Some("darkGrayColor") => Ok(Fallback::White(1.0 / 3.0, 1.0)),
+         Some("grayColor") => Ok(Fallback::White(0.5, 1.0)),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+index fbea6b7..79d2c45 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/configuration.rs
+@@ -1,7 +1,7 @@
+ //! Modern button configuration archives, including their background defaults.
+ 
+ use super::{
+-    Element, Encoder, Fallback, Id, Value, color_values_precision, components, keyed, number,
++    Element, Encoder, Fallback, Id, Value, color_values_precision, keyed, number,
+     single, words,
+ };
+ 
+@@ -175,11 +175,12 @@ impl Encoder<'_> {
+             ),
+             _ => {
+                 let tint = keyed(button, "color", "tintColor");
++                // Frostline: the tint may be a color of the system, or "the tint".
+                 let tint = tint
+-                    .and_then(|c| c.attr("name"))
+-                    .and_then(|name| self.named_colors.get(name).copied())
+-                    .or(tint);
+-                let tint = tint.map(components).transpose()?.unwrap_or(Fallback::Rgb(
++                    .filter(|color| color.attr("systemColor") != Some("tintColor"))
++                    .map(|color| self.look(color))
++                    .transpose()?;
++                let tint = tint.unwrap_or(Fallback::Rgb(
+                     0.0,
+                     0.533_333_333_333_333_3,
+                     1.0,
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/system_colors.rs b/sweetpad-cli/src/cli/ibtool/uikit/system_colors.rs
+index 4ad1a7d..230c45a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/system_colors.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/system_colors.rs
+@@ -49,6 +49,9 @@ pub(super) fn light(name: &str) -> Option<Fallback> {
+         "linkColor" => rgb(0, 122, 255, 1.0),
+         "placeholderTextColor" => rgb(60, 60, 67, 76.0 / 255.0),
+         "tintColor" => rgb(0, 136, 255, 1.0),
++        // Frostline: these three have a name in older documents only.
++        "tableBackgroundColor" | "tableCellPlainBackgroundColor" => Fallback::White(1.0, 1.0),
++        "underPageBackgroundColor" => rgb(181, 183, 189, 1.0),
+         _ => return None,
+     })
+ }
