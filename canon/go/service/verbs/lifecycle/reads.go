@@ -41,6 +41,8 @@ type Reads struct { //nolint:govet // fields grouped by what they read, not by p
 	HostCPUs func() []int
 	Forwards func(device string) []lifecycle.Forward
 	Sessions func(ctx context.Context) (map[string]json.RawMessage, error)
+	// Live is Sessions without the records that are over (nil: Sessions, for a reader that skips those itself).
+	Live func(ctx context.Context) (map[string]json.RawMessage, error)
 	// Changed is closed at the next change to the session record at key: a wait on one reads it again then, not on a timer.
 	Changed func(key string) <-chan struct{}
 	// State is the device runtime's read-only records (status, stats, wait and doctor); StatusHost the host's status facts.
@@ -222,8 +224,18 @@ func str(m map[string]any, k string) string {
 }
 
 // load reads every stored session and judges its supervisor (frostline_core.stored_sessions and supervisor_alive).
-func (r *Reads) load(ctx context.Context) ([]*stored, error) {
-	docs, err := r.Sessions(ctx)
+func (r *Reads) load(ctx context.Context) ([]*stored, error) { return r.loadFrom(ctx, r.Sessions) }
+
+// loadLive is load for a reader that passes over the records that are ended or failed.
+func (r *Reads) loadLive(ctx context.Context) ([]*stored, error) {
+	if r.Live == nil {
+		return r.load(ctx)
+	}
+	return r.loadFrom(ctx, r.Live)
+}
+
+func (r *Reads) loadFrom(ctx context.Context, sessions func(context.Context) (map[string]json.RawMessage, error)) ([]*stored, error) {
+	docs, err := sessions(ctx)
 	if err != nil {
 		return nil, err
 	}

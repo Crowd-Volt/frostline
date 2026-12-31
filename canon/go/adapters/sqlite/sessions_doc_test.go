@@ -1,13 +1,16 @@
 package sqlite_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -339,4 +342,113 @@ func TestSessionsChangedSince(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("a swap", "a", "b")
+}
+
+// LiveSessions answers what a reader of every record would keep, whatever happened to the records since it was last asked: put, merged
+// to an end, begun again under the same name, swapped, moved, forgotten.
+func TestLiveSessionsAreAllThatAreNotOver(t *testing.T) {
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	same := func(what string) {
+		t.Helper()
+		all, err := store.Sessions(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps.DeleteFunc(all, func(_ string, doc json.RawMessage) bool {
+			var d struct{ State string }
+			return json.Unmarshal(doc, &d) == nil && (d.State == "ended" || d.State == "failed")
+		})
+		live, err := store.LiveSessions(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !maps.EqualFunc(live, all, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+			t.Fatalf("%s: live %s, want %s", what, live, all)
+		}
+	}
+	id := 0
+	put := func(key, state string) {
+		t.Helper()
+		id++
+		if _, err := store.PutSession(t.Context(), key, fmt.Appendf(nil, `{"id":"%d","state":%q,"device":%q}`, id, state, key),
+			func([]byte) bool { return true }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge := func(key, doc string, fields ...string) {
+		t.Helper()
+		if wrote, _, err := store.MergeSession(t.Context(), key, []byte(doc), fields, nil); err != nil || !wrote {
+			t.Fatalf("merge %s: %v %v", doc, wrote, err)
+		}
+	}
+	same("a store nobody wrote to")
+	put("a", "launching")
+	same("the first record")
+	put("b", "launching")
+	put("c", "launching")
+	merge("b", `{"id":"2","state":"failed"}`, "state")
+	same("one of three is over")
+	merge("a", `{"id":"1","unit":"u"}`, "unit")
+	same("a live one was written to")
+	put("b", "launching")
+	same("a name that was over is in use again")
+	if err := store.SwapSessions(t.Context(), "a", "b", "1", "4"); err != nil {
+		t.Fatal(err)
+	}
+	same("a swap")
+	merge("c", `{"id":"3","state":"failed"}`, "state")
+	if err := store.MoveSession(t.Context(), "c", "a", "4"); err != nil {
+		t.Fatal(err)
+	}
+	same("a move to a name that was over")
+	merge("c", `{"id":"4","state":"failed"}`, "state")
+	if err := store.ForgetSession(t.Context(), "c"); err != nil {
+		t.Fatal(err)
+	}
+	same("a record taken away")
+	merge("b", `{"id":"1","state":"failed"}`, "state")
+	same("nobody is up")
+	put("d", "launching")
+	same("a new name after that")
+}
+
+// Whoever wrote a record finds it in the live list as he left it, while others write and read (go test -race).
+func TestLiveSessionsShowsEachWriterHisOwnWrite(t *testing.T) {
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var writers sync.WaitGroup
+	for w := range 4 {
+		writers.Go(func() {
+			key := fmt.Sprintf("d%d", w)
+			for n := range 25 {
+				id := fmt.Sprintf("%d-%d", w, n)
+				for _, state := range []string{"launching", "failed"} {
+					doc := fmt.Appendf(nil, `{"id":%q,"state":%q}`, id, state)
+					var err error
+					if state == "launching" {
+						_, err = store.PutSession(t.Context(), key, doc, nil)
+					} else {
+						_, _, err = store.MergeSession(t.Context(), key, doc, []string{"state"}, nil)
+					}
+					live, readErr := store.LiveSessions(t.Context())
+					if err != nil || readErr != nil {
+						t.Errorf("%v %v", err, readErr)
+						return
+					}
+					if got, up := live[key]; up != (state == "launching") || up && !strings.Contains(string(got), id) {
+						t.Errorf("%s wrote %s, the live list has %q", key, doc, got)
+						return
+					}
+				}
+			}
+		})
+	}
+	writers.Wait()
 }

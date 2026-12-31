@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+	"sync"
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
@@ -556,8 +558,13 @@ func (s *Store) exchange(ctx context.Context, a, b string, ids map[string]string
 }
 
 // Sessions returns every stored document by key.
-func (s *Store) Sessions(ctx context.Context) (out map[string]json.RawMessage, err error) {
-	rows, err := s.reads().QueryContext(ctx, `SELECT device, doc FROM session_docs ORDER BY device`)
+func (s *Store) Sessions(ctx context.Context) (map[string]json.RawMessage, error) {
+	return s.sessionsOf(ctx, `SELECT device, doc FROM session_docs ORDER BY device`)
+}
+
+// sessionsOf are the documents that query selects, by key.
+func (s *Store) sessionsOf(ctx context.Context, query string, args ...any) (out map[string]json.RawMessage, err error) {
+	rows, err := s.reads().QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: list sessions: %w", err)
 	}
@@ -573,6 +580,47 @@ func (s *Store) Sessions(ctx context.Context) (out map[string]json.RawMessage, e
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("sqlite: list sessions: %w", err)
 	}
+	return out, nil
+}
+
+// liveNames are the names of the session records that are not over, kept for the store's life.
+type liveNames struct {
+	names map[string]struct{} // nil: not read yet
+	mark  uint64              // SessionsChangedSince
+	mu    sync.Mutex          // held while the records are read
+}
+
+// LiveSessions is Sessions without the records whose state is ended or failed, read at one moment. An account keeps a record of every
+// device name it ever used, and one start asks some ten times who is up: all of them are read once, and after that only those that
+// were not over at the last look and those that changed since.
+func (s *Store) LiveSessions(ctx context.Context) (map[string]json.RawMessage, error) {
+	s.live.mu.Lock()
+	defer s.live.mu.Unlock()
+	changed, now := s.SessionsChangedSince(s.live.mark) // before the read: a change during it is read again
+	var out map[string]json.RawMessage
+	var err error
+	if s.live.names == nil {
+		out, err = s.Sessions(ctx)
+	} else {
+		names := make([]string, 0, len(s.live.names)+len(changed))
+		names = slices.AppendSeq(names, maps.Keys(s.live.names))
+		var asked []byte
+		if asked, err = json.Marshal(append(names, changed...)); err == nil {
+			out, err = s.sessionsOf(ctx, `SELECT device, doc FROM session_docs WHERE device IN (SELECT value FROM json_each(?))`, string(asked))
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[string]struct{}, len(out))
+	for key, doc := range out {
+		if m, e := objectDoc(doc); e == nil && over(m) {
+			delete(out, key)
+			continue
+		}
+		names[key] = struct{}{}
+	}
+	s.live.names, s.live.mark = names, now
 	return out, nil
 }
 

@@ -16,6 +16,8 @@ import (
 type LifecycleHost interface {
 	// Sessions is every stored session record, by store key, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
+	// LiveSessions is Sessions without the records whose state is ended or failed.
+	LiveSessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// Profiles are the kit's device profiles.
 	Profiles() ([]status.Profile, error)
 	// DeviceTypes are the device types `devices types` lists.

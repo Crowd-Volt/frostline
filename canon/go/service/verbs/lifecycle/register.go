@@ -72,6 +72,7 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 		atStart:      atStart,
 		AppSeen:      seen,
 		Sessions:     host.Sessions,
+		Live:         host.LiveSessions,
 		Profiles:     host.Profiles,
 		Types:        host.DeviceTypes,
 		Runtimes:     runtimes,
