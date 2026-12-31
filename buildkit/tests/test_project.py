@@ -220,6 +220,12 @@ class FilesAndGroups(ProjectCase):
         self.assertEqual([group['path'], *(one['path'] for one in group['children'])], ['Shared', 'View.swift', '../Other/b.swift'])
         self.assertIn('a Mac does not tell them apart', said)
 
+    def test_a_file_whose_accent_is_written_in_the_other_form(self):
+        for asked, there in (('Cafe\u0301.txt', 'Caf\u00e9.txt'), ('caf\u00e9.md', 'Cafe\u0301.md')):
+            tree, _, said = self.converted({'F': {'isa': 'PBXFileReference', 'path': asked, 'sourceTree': '<group>'}}, groups=['F'], files=[there])
+            self.assertEqual([one['path'] for one in tree['groupTree']['children']], [there])
+            self.assertIn('a Mac does not tell them apart', said)
+
     def test_languages_and_versions(self):
         tree, _, _ = self.converted({'V': {'isa': 'PBXVariantGroup', 'name': 'L.strings', 'sourceTree': '<group>', 'children': ['F']},
                                      'F': {'isa': 'PBXFileReference', 'name': 'de', 'path': 'de.lproj/L.strings', 'sourceTree': '<group>'},
