@@ -421,6 +421,8 @@ frostline test xctest Products/ --junit results.xml
 frostline test xctest Products/ --devices 4      # a long suite on four devices at once, one report
 ```
 
+If the products have several test targets, run one at a time: add `--target MyAppTests`.
+
 This needs the XCTest files from your own Xcode, copied once. A suite can also be spread over the jobs of a CI matrix. [Testing](../canon/docs/TESTING.md)
 
 **Capture one screen in many settings (preview).** `matrix` runs a flow in light and dark, with text sizes and languages, and
