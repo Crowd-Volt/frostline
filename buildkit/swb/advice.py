@@ -143,6 +143,7 @@ DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
 REQUIRES = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: protocol '(\w+)' requires '[^\n]*' to be available in iOS ([\d.]+) and newer", re.M)
 AVAILABLE = re.compile(r'@available\(\s*(?:iOSApplicationExtension [\d.]+, )?iOS ([\d.]+)')
+NOT_IN_SCOPE = re.compile(r"^/[^\n]*?:\d+:\d+: error: cannot find (?:type )?'([A-Z]\w*)' in scope", re.M)
 TWO_OF_A_NAME = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' is ambiguous for type lookup in this context", re.M)
 
 
@@ -207,6 +208,20 @@ def two_of_a_name(folder, said, log):
     return None
 
 
+def built_by_nobody(folder, said, log):
+    """The type is there, in a Swift file that lies beside the others and that the Xcode project does not name. Silent when a folder can belong to a target as a whole."""
+    top, names = top_of(folder), list(dict.fromkeys(NOT_IN_SCOPE.findall(said)))
+    projects = [one.read_text(errors='replace') for one in files(top, 6, lambda one: one.name == 'project.pbxproj')] if names else []
+    if not projects or any('PBXFileSystemSynchronizedRootGroup' in one for one in projects):
+        return None
+    own = {one: one.read_text(errors='replace') for one in files(top, 8, lambda one: one.suffix == '.swift') if not any(part.startswith('.') for part in one.relative_to(top).parts)}
+    for name in names:
+        found = [one for one, text in own.items() if re.search(r'^(?:[\w@()]+[ \t]+)*(?:class|struct|enum|protocol|actor|typealias)[ \t]+%s\b' % name, text, re.M)]
+        if len(found) == 1 and not any(found[0].name in one for one in projects) and not any((up / 'Package.swift').is_file() for up in found[0].parents if up.is_relative_to(top)):
+            return '%s is declared in %s, and the Xcode project does not have that file. Xcode stops here too. Add it to the target that uses it, then build again' % (name, found[0].relative_to(top))
+    return None
+
+
 def in_a_preview(folder, said, log):
     """A type with a @State of its own that is declared inside of #Preview { }: see macros/tests/cases/preview-local-dollar.swift"""
     for path, line in DOLLAR.findall(said):
@@ -257,7 +272,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
+KNOWN = (not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

@@ -161,6 +161,21 @@ class CodeThatDoesNotFit(Told):
         for ios, wanted in (('26.5', r'^Deck is made for iOS 27\.0 or later, so an app that uses it cannot be built with --ios 26\.5$'), ('27.0', 'Raise IPHONEOS_DEPLOYMENT_TARGET'), (None, 'Raise IPHONEOS_DEPLOYMENT_TARGET')):
             self.assertRegex(advice.of(Namespace(options=Namespace(jobs=0, ios=ios), place=self.top, work=self.dir, flutter_app=None), failure), wanted)
 
+    def test_a_type_in_a_file_that_the_project_does_not_have(self):
+        said = "%s/App/App/Main.swift:2:8: error: cannot find 'Tunnel' in scope\n%s/App/App/Main.swift:9:8: error: cannot find type 'Tunnel' in scope" % (self.top, self.top)
+        project = 'repo/App/App.xcodeproj/project.pbxproj'
+        self.file(project, 'path = Main.swift;')
+        self.assertEqual(self.told(said), '')                       # nobody declares it
+        self.file('repo/App/App/Tunnel.swift', 'import Foundation\n\n@objc public final class Tunnel: NSObject {\n}\n')
+        self.file('repo/.old/App/Tunnel.swift', 'class Tunnel {}\n')
+        self.assertEqual(self.told(said), 'Tunnel is declared in App/App/Tunnel.swift, and the Xcode project does not have that file. Xcode stops here too. Add it to the target that uses it, then build again')
+        for text in ('path = Main.swift; path = Tunnel.swift;', 'path = Main.swift; isa = PBXFileSystemSynchronizedRootGroup;'):
+            self.file(project, text)
+            self.assertEqual(self.told(said), '')
+        self.file(project, 'path = Main.swift;')
+        self.file('repo/App/Package.swift')                         # the type of a package that the app does not use
+        self.assertEqual(self.told(said), '')
+
     def test_a_type_in_a_preview(self):
         code = self.file('repo/App/a.swift', 'struct A: View {\n}\n#Preview("One", traits: .x) {\n    struct Host: View {\n        @State var on = true\n        var body: some View { Card(on: $on) }\n    }\n'
                          '    return Host()\n}\nstruct B {\n    func f() { g($on) }\n}\n')
