@@ -340,8 +340,9 @@ interface FrostlineDeviceNamespace {
   rotate(options: { orientation: Orientation }): FrostlineEnvironment;
   rotate(orientation: Orientation): FrostlineEnvironment;
   /**
-   * For a device that folds. No such device type starts yet, so the call is refused as unsupported.
-   * Example: d.device.posture({state: "half"})
+   * Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's.
+   * Example: d.device.posture("half")
+   * Example: d.device.posture("open")
    */
   posture(options: { state: Posture }): FrostlineEnvironment;
   posture(state: Posture): FrostlineEnvironment;

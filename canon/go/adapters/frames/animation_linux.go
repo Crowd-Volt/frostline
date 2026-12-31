@@ -10,10 +10,6 @@ import (
 	"frostline/adapters/guest"
 )
 
-// StatusRows is how many display rows the status bar and the top inset take: a change that lies wholly inside them is not the
-// content changing (Python's STATUS_ROWS).
-const StatusRows = statusRows
-
 const (
 	animationFile  = "animation-pending"
 	animationLimit = 8

@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 )
 
@@ -91,11 +92,17 @@ type LocationState struct {
 	Points int
 }
 
-// RegionsState is the display host's answer to a SceneRegions request: the spec it read, how many app scenes it has and how
-// many took the spec. It is the device's own report.
-type RegionsState struct {
-	Spec         string
-	Scenes, Sent int
+// PostureState is the display host's answer to a Posture request: how many app scenes it has, how many it sent to the screen, how many
+// apps took it and how many refused, whether the picture that leaves the phone is that screen's, how long all of it took, and how the app
+// stands on that screen now (a screen that lies in the phone on its side shows an upright app turned). Error is
+// one word when something is missing: "no-answer" (an app did not say it is there in time), "malformed" or "regions" (the host does not
+// read the request). It is the device's own report.
+type PostureState struct {
+	Error                         string
+	Scenes, Sent, Applied, Failed int
+	Took                          time.Duration
+	Orientation                   model.Orientation
+	Shown                         bool
 }
 
 // PrivacyState is the display host's answer to a Privacy request.
@@ -180,9 +187,9 @@ type URLDevice interface {
 	// ContinueActivity asks the display host to hand bundle's scene a browsing-web user activity for link, as a device does for a
 	// universal link (`device open-url`). A host that does not answer within wait is a *ReadError.
 	ContinueActivity(ctx context.Context, bundle, link string, wait time.Duration) (ActivityState, error)
-	// SceneRegions hands the display host one scene-region spec for the app's scenes (`device posture`; "" removes them) and
-	// returns the host's answer to it. A host that does not answer within wait is a *ReadError.
-	SceneRegions(ctx context.Context, spec string, wait time.Duration) (RegionsState, error)
+	// Posture has the display host fold a phone with two screens (`device posture`): the app's scenes go to the screen the posture
+	// lights, and the host answers when they are there. A host that does not answer within wait is a *ReadError.
+	Posture(ctx context.Context, posture lifecycle.Posture, wait time.Duration) (PostureState, error)
 	// AddMedia puts files into the device's photo library and contacts (`device media add`): it writes them to the import
 	// helper's inbox, waits up to wait for its answer, and removes the inbox. A helper that does not answer is a *ReadError.
 	AddMedia(ctx context.Context, files []MediaFile, wait time.Duration) (MediaState, error)

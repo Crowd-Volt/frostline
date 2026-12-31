@@ -956,7 +956,7 @@
      "nargs": null,
      "default": null,
      "required": false,
-     "help": "for a device that folds; none starts yet, so `up` refuses it and says so",
+     "help": "how a phone that folds starts (--device-type iphone-duo): closed, on the outer screen, or half or open, on the inner one; `frostline device posture` folds it while the app runs",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8053,8 +8053,8 @@
    "not_in_skill": "search finds it (the quickstart is at its size cap); frostline help device.",
    "core_route": "public",
    "examples": [
-    "frostline device posture half",
-    "frostline device posture open"
+    "frostline device posture closed",
+    "frostline device posture half"
    ],
    "args": [
     {
@@ -8080,7 +8080,7 @@
      "nargs": null,
      "default": null,
      "required": true,
-     "help": "open, half or closed: for a device that folds, and none starts yet",
+     "help": "closed (the outer screen), half or open (the inner one), on a phone with two screens such as iphone-duo",
      "metavar": null,
      "const": null,
      "reach": "none"
@@ -8103,7 +8103,7 @@
    "cli": {
     "prog": "frostline device posture",
     "description": null,
-    "epilog": "examples:\n  frostline device posture half\n  frostline device posture open",
+    "epilog": "examples:\n  frostline device posture closed\n  frostline device posture half",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -8116,13 +8116,14 @@
    },
    "agent": {
     "path": "device.posture",
-    "examples": ["d.device.posture({state: \"half\"})"],
+    "examples": ["d.device.posture(\"half\")", "d.device.posture(\"open\")"],
     "fanout": true,
-    "doc": "For a device that folds. No such device type starts yet, so the call is refused as unsupported.",
-    "keywords": "posture fold foldable hinge duo half open closed reservedRegions division",
+    "doc": "Fold the selected phone with two screens (iphone-duo, iOS 27.1+) while its app runs: closed lights the outer screen, half and open the inner one, and half tells the app where the fold is. It answers when the app has moved and the picture is the other screen's.",
+    "keywords": "posture fold unfold foldable hinge duo half open closed outer inner screen reservedRegions division UIHinge onHingeChange",
     "args": {"state": "Posture"},
     "reply": "FrostlineEnvironment",
-    "direct": "device_posture",
+    "route": "device-posture",
+    "positionals": ["state"],
     "overloads": ["state: Posture"]
    },
    "routes": {"device-posture": {"cli": ["device", "posture"], "scope": "drive", "pos": ["W"], "flags": {}, "min_pos": 1}},
@@ -13399,7 +13400,7 @@
       },
       {
        "name": "posture",
-       "help": "for a device that folds; none starts yet",
+       "help": "fold a phone that folds: closed, half or open",
        "metavar": "posture"
       },
       {

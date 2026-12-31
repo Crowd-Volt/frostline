@@ -229,7 +229,7 @@ import frostline_demand as DEMAND   # noqa: E402  (active-density r7: render on 
 SCREEN_W, SCREEN_H = 402, 874
 ROW = SCREEN_W * 4
 FB_BYTES = ROW * SCREEN_H
-STATUS_ROWS = 100           # rows 0..99: status bar (clock) and top inset, excluded from "content unchanged" comparisons
+STATUS_ROWS = 100           # rows 0..99: status bar (clock) and top inset, excluded from "content unchanged" comparisons (status_rows)
 PLAN_MAGIC = 0x4652504c
 STEP_DOWN, STEP_MOVE, STEP_UP, STEP_SLEEP, STEP_KEY_DOWN, STEP_KEY_UP = 1, 2, 3, 4, 5, 6
 STEP_TOUCH_FRAME, STEP_FINGER = 7, 8   # lab 2 glass phase N (P119): multi-finger frames (iohid_touch_injector.m)
@@ -733,6 +733,14 @@ def screen_size(s=None, raw=None):
     return DEV.screen_size(s, raw=raw, devices=_devices_dir(), default=(SCREEN_W, SCREEN_H))
 
 
+def folded(s):
+    return DEV.folded(s, devices=_devices_dir())
+
+
+def interface_for(s, device):
+    return DEV.interface_for(s, device, devices=_devices_dir())
+
+
 def session_device_type(s=None):
     """device-sizes step 1: compact device_type dict {id, name, points, scale, profile_sha256} for status/up/devices."""
     info = DEV.read_run_device(s, devices=_devices_dir(), default=(SCREEN_W, SCREEN_H))
@@ -875,11 +883,16 @@ def interface_frame(raw, o, size=None):
     return rotate_upright(raw, sw, sh, o)
 
 
+def status_rows(w: int, h: int) -> int:
+    """how many rows at the top of a screen of W x H points are the clock's and no content (Go: observe.StatusRowsOf)"""
+    return DEMAND.status_rows_of((w, h))
+
+
 def content_sha(raw, w=None):
     if not raw:
         return None
     sw = w or screen_size(raw=raw)[0]
-    return hashlib.sha256(raw[STATUS_ROWS * sw * 4:]).hexdigest()
+    return hashlib.sha256(raw[status_rows(sw, len(raw) // (sw * 4)) * sw * 4:]).hexdigest()
 
 _FIXTURES = {}
 
@@ -1090,7 +1103,7 @@ class ReadyWatch:
                 return None
             return {label for node in tree.get('nodes', []) if node.get('vis')
                     and isinstance(label := node.get('label') or node.get('text'), str) and label.strip()
-                    and (center := node.get('c')) and 0 <= center[0] < width and STATUS_ROWS <= center[1] < height}
+                    and (center := node.get('c')) and 0 <= center[0] < width and status_rows(width, height) <= center[1] < height}
         except (Fail, OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
             return None
 
@@ -1102,7 +1115,7 @@ class ReadyWatch:
         try:
             with (Path(run) / 'run' / 'first-presented.rgba').open('rb') as f:
                 raw = f.read(size + 1)
-            return (raw[STATUS_ROWS * width * 4:] or None) if len(raw) == size else None
+            return (raw[status_rows(width, height) * width * 4:] or None) if len(raw) == size else None
         except OSError:
             return None
 
@@ -1271,8 +1284,8 @@ class ReadyWatch:
         """Check first UI without waiting for the app's ready milestone."""
         if self.first_ui is None and (self._screen_context() is not None or self._said_ready()):
             raw = frame_bytes(self.s)
-            sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
-            body = raw[STATUS_ROWS * sw * 4:] if raw else b''
+            sw, sh = screen_size(self.s, raw=raw) if raw else (SCREEN_W, SCREEN_H)
+            body = raw[status_rows(sw, sh) * sw * 4:] if raw else b''
             if body and body != body[:4] * (len(body) // 4):
                 self.first_ui = time.time()
         return self.first_ui
@@ -1296,7 +1309,7 @@ class ReadyWatch:
             elif timeout > 0:
                 raw = self._deferred_frame(timeout)
         sw, sh = screen_size(self.s, raw=raw) if raw else (SCREEN_W, SCREEN_H)
-        body = raw[STATUS_ROWS * sw * 4:] if raw else b''
+        body = raw[status_rows(sw, sh) * sw * 4:] if raw else b''
         content = bool(body) and body != body[:4] * (len(body) // 4)
         if content and self.first_ui is None:
             self.first_ui = time.time()
@@ -5831,7 +5844,7 @@ def _keep_last_picture(s: dict, run: Path) -> str | None:
         w, h = screen_size(s)
         for path in (frames(s) / 'display.rgba', run / 'run/first-presented.rgba'):
             raw = FRU.read_guest_file(path, w * h * 4 + 1)
-            body = raw[STATUS_ROWS * w * 4:]
+            body = raw[status_rows(w, h) * w * 4:]
             if len(raw) == w * h * 4 and body != body[:4] * (len(body) // 4):
                 break
         else:
@@ -6338,11 +6351,12 @@ def _control_record(s):
     except (OSError, KeyError, ValueError, TypeError):
         app_scale = 3
     w, h = screen_size(s)   # the device's own: the server refuses a frame of another size and a tap outside it
+    two = DEV.device_screens(s, devices=_devices_dir())   # a phone that is folded while the server runs: it asks which is lit
     return {'key': _control_session_key(s, os.getpid()), 'state': str(session_folder(s)),
             'app_scale': app_scale if app_scale in (1, 2, 3) else 3,
             'session_key': (SUPERVISED[0] == s['id'] and SUPERVISED[1]) or SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
-            'screen_w': w, 'screen_h': h}
+            'screen_w': w, 'screen_h': h, **({'screens': [list(size) for size in two]} if two else {})}
 
 
 def _control_due(s: dict[str, Any]) -> dict[str, Any]:
@@ -10299,7 +10313,7 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     sw, sh = size or screen_size(raw=raw)
     row_bytes = sw * 4
     mv = memoryview(raw)
-    start_row, edge = (0, sw) if full_frame else (STATUS_ROWS, sw - (0 if os.environ.get('FROSTLINE_SETTLE_SCROLLBAR') == '1' else 8))
+    start_row, edge = (0, sw) if full_frame else (status_rows(sw, sh), sw - (0 if os.environ.get('FROSTLINE_SETTLE_SCROLLBAR') == '1' else 8))
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
     out = []
@@ -10322,9 +10336,10 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     return out
 
 
-def _tiles_rect(idx, start_row=STATUS_ROWS, *, size) -> list[int]:
+def _tiles_rect(idx, start_row: int | None = None, *, size) -> list[int]:
     """the bounding rectangle [x, y, w, h] (points) of a set of tile indexes"""
     sw, sh = size
+    start_row = status_rows(sw, sh) if start_row is None else start_row
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
     xs, ys = [i % TILE_COLS for i in idx], [i // TILE_COLS for i in idx]
@@ -10338,12 +10353,12 @@ class ScreenWatch:
     """watch the screen until it has changed and is still again (or only a small loop keeps moving). Pure bookkeeping over
     (time, tiles) samples, so tests drive it with a fake frame source and clock."""
 
-    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row=STATUS_ROWS, *,
+    def __init__(self, base, quiet_s=SETTLE_QUIET_S, loops=True, watch=None, loop_share=LOOP_SHARE, early_regions=False, start_row: int | None = None, *,
                  size):
         # watch: the tile indexes that count (None: all). lab 5 r9: wait --still --region / --ignore
         self.base, self.quiet, self.loops, self.watch, self.share = base, quiet_s, loops, watch, loop_share
         self.early_regions = early_regions
-        self.start_row = start_row
+        self.start_row = status_rows(*size) if start_row is None else start_row
         self.size = size
         self.motion_times = collections.deque()
         self.last, self.changed_at, self.t0 = base, {}, None
@@ -10515,9 +10530,10 @@ class PictureChange:
         return changed
 
 
-def tiles_in(rect, start_row=STATUS_ROWS, *, size):
+def tiles_in(rect, start_row: int | None = None, *, size):
     """the tile indexes a rectangle [x, y, w, h] (points) touches"""
     sw, sh = size
+    start_row = status_rows(sw, sh) if start_row is None else start_row
     x, y, w, h = rect
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
@@ -10580,7 +10596,7 @@ def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base
     frames_read = misses = 0
     answers = _answers_before(s)
     w = ScreenWatch(base, quiet_s, loops, watch, loop_share, early_regions,
-                    0 if full_frame else STATUS_ROWS, size=sz)
+                    0 if full_frame else None, size=sz)
     clock = read_time if read_time is not None else (time.monotonic if full_frame else time.time)
     wait = time.sleep if wait is None else wait
     t0 = clock()
@@ -10658,7 +10674,7 @@ def _watch_screen_activity(s: dict[str, Any], quiet_s: float, limit_s: float, ba
     sz = screen_size(s)
     # base: the activity count the caller read before it acted (Settle.arm). An update that landed between that read and this
     # watch's first read (a fast one-frame change while the input was still being delivered) is a change, not the baseline.
-    w = DEMAND.ActivityWatch(lambda: screen_activity(s), size=sz, status_rows=0 if full_frame else STATUS_ROWS,
+    w = DEMAND.ActivityWatch(lambda: screen_activity(s), size=sz, status_rows=0 if full_frame else None,
                              seed=base if isinstance(base, int) and not isinstance(base, bool) else None)
     if watch is not None:   # wait --still --region/--ignore: only damage that touches a watched tile counts
         w.ignore = lambda box: not (tiles_in(list(box), size=sz) & set(watch))
@@ -10922,7 +10938,7 @@ class Settle:
         if moving and isinstance(self.base, list):
             after_tiles = self.tiles()
             if isinstance(after_tiles, list):
-                ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS, size=sz)
+                ignored = tiles_in(moving, start_row=0 if self.verify else None, size=sz)
                 screen_changed = any(a != b for i, (a, b) in enumerate(zip(self.base, after_tiles)) if i not in ignored)
         motion = rect_to_interface(self.orientation, moving, size=sz)
         effect = {'screen_changed': screen_changed, 'tree_changed': None, 'navigated': None,
@@ -10967,7 +10983,7 @@ class Settle:
         none = not screen_changed and not effect['tree_changed']
         if none and effect.get('target_animating') and self.base is not None:
             import frostline_tapjudge as TJ
-            ignored = tiles_in(moving, start_row=0 if self.verify else STATUS_ROWS, size=sz) if moving else ()
+            ignored = tiles_in(moving, start_row=0 if self.verify else None, size=sz) if moving else ()
             none = TJ.rejudge_after_animation(
                 self, effect,
                 lambda limit: watch_screen(self.s, SETTLE_QUIET_S, limit, base=self.base, loops=False,
@@ -11173,8 +11189,7 @@ class Expect:
         """before the action: what the screen is now"""
         if self.change:   # the activity record says when to look, the picture says whether it changed (_changed)
             self._look_before()
-            self.base_sha = DEMAND.ActivityWatch(lambda: screen_activity(self.s), size=self.size,
-                                                 status_rows=STATUS_ROWS).feed(time.monotonic())
+            self.base_sha = DEMAND.ActivityWatch(lambda: screen_activity(self.s), size=self.size).feed(time.monotonic())
             self.armed = self.base_sha.last
             # damage in the 50 ms behind us (no wait ahead): a screen already moving makes "it changed" prove nothing
             age = _last_present_age(self.s)
@@ -13158,7 +13173,7 @@ def _flow_change(previous, raw, size=None):
     sw, sh = size or (screen_size(raw=raw) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H))
     row_bytes = sw * 4
     count, x0, y0, x1, y1 = 0, sw, sh, 0, 0
-    for y in range(STATUS_ROWS, sh):
+    for y in range(status_rows(sw, sh), sh):
         start = y * row_bytes
         if previous[start:start + row_bytes] == raw[start:start + row_bytes]:
             continue
@@ -13185,7 +13200,7 @@ def _flow_change_bounds(previous, raw, max_rows=BLINK_LONG, size=None):
     than max_rows rows changed (never a caret; skip the per-pixel scan)."""
     sw, sh = size or (screen_size(raw=raw) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H))
     row_bytes = sw * 4
-    rows = [y for y in range(STATUS_ROWS, sh)
+    rows = [y for y in range(status_rows(sw, sh), sh)
             if previous[y * row_bytes:(y + 1) * row_bytes] != raw[y * row_bytes:(y + 1) * row_bytes]]
     if not rows:
         return None
@@ -13276,9 +13291,10 @@ def _target_region(s, nd):
     if not f or len(f) < 4 or scene_orientation(s) != 1:
         return None
     sw, sh = screen_size(s)
-    x0, y0 = max(0, int(math.floor(f[0] - FLOW_TARGET_PAD))), max(STATUS_ROWS, int(math.floor(f[1] - FLOW_TARGET_PAD)))
+    top = status_rows(sw, sh)
+    x0, y0 = max(0, int(math.floor(f[0] - FLOW_TARGET_PAD))), max(top, int(math.floor(f[1] - FLOW_TARGET_PAD)))
     x1, y1 = min(sw, int(math.ceil(f[0] + f[2] + FLOW_TARGET_PAD))), min(sh, int(math.ceil(f[1] + f[3] + FLOW_TARGET_PAD)))
-    if x1 - x0 < 4 or y1 - y0 < 4 or (x1 - x0) * (y1 - y0) * 2 >= sw * (sh - STATUS_ROWS):
+    if x1 - x0 < 4 or y1 - y0 < 4 or (x1 - x0) * (y1 - y0) * 2 >= sw * (sh - top):
         return None
     return (x0, y0, x1, y1)
 
@@ -13400,8 +13416,8 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
         floor = None if a is None else max(quiet_floor, last) if last is not None else quiet_floor
         if floor is not None and floor > start:   # a seed is never in the future
             floor = None
-    w = DEMAND.ActivityWatch(read, size=screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H),
-                             status_rows=STATUS_ROWS, floor=floor)
+    size = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
+    w = DEMAND.ActivityWatch(read, size=size, floor=floor)
     w.spinners = False   # Maestro's waitForAnimationToEnd: only a caret blink is masked; a spinner is still an animation
     records, best, settled, dropped, last_change = [], 0.0, False, 0, None
     pending_at = None   # the last instant QuartzCore reported a running animation (frames/animation-pending)
@@ -13436,7 +13452,7 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
                         last_change_elapsed=last_change, elapsed=clock.monotonic() - start,
                         counts=dict(checks=w.records, changes=w.changes, loops=w.loops, missing=w.missing,
                                     restart=w.restarts), signal='activity',
-                        region=[0, STATUS_ROWS] + list(screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)),
+                        region=[0, w.status_rows, *size],
                         quiet_ms=ms, timeout_ms=timeout * 1000)
         if floor is not None:
             evidence['quiet_seeded_s'] = round(start - floor, 3)
@@ -13451,7 +13467,7 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
 def _region_sha(raw: bytes, sw: int, region: "tuple[int, int, int, int] | None") -> str:
     """the content sha of one box of a raw RGBA frame (display points), else of the content below the status rows"""
     if region is None:
-        return hashlib.sha256(raw[STATUS_ROWS * sw * 4:]).hexdigest()
+        return hashlib.sha256(raw[DEMAND.status_rows_of((sw, len(raw) // (sw * 4))) * sw * 4:]).hexdigest()
     x0, y0, x1, y1 = region
     row = sw * 4
     return hashlib.sha256(b''.join(raw[y * row + x0 * 4:y * row + x1 * 4] for y in range(y0, y1))).hexdigest()
@@ -13492,6 +13508,7 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
     seed_off = _host_offset_ns(s) if quiet_floor is not None else None   # live frame step: present times onto the host clock
     sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
     fb, row_bytes = sw * sh * 4, sw * 4
+    top = DEMAND.status_rows_of((sw, sh))
     mask, masked, prev_raw, seeded, unanswered = None, 0, None, None, 0
     if region is not None:
         quiet_floor = same = None   # whole-screen seeds say nothing of one box
@@ -13527,7 +13544,7 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
             if last is None:
                 prev_raw = None
             cur = (_region_sha(raw, sw, region) if region is not None else
-                   content_sha(raw, w=sw) if 'content_sha' in globals() else hashlib.sha256(raw[STATUS_ROWS * row_bytes:]).hexdigest())
+                   content_sha(raw, w=sw) if 'content_sha' in globals() else hashlib.sha256(raw[top * row_bytes:]).hexdigest())
             if region is not None:   # guard a: a change anywhere is a blink or other motion
                 whole = _region_sha(raw, sw, None)
                 changed = whole_last is not None and whole != whole_last
@@ -13587,11 +13604,11 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
             if len(records) < 128:
                 rgb = None
                 if valid:
-                    content = raw[STATUS_ROWS * row_bytes:]
+                    content = raw[top * row_bytes:]
                     rgb = hashlib.sha256(content[0::4] + content[1::4] + content[2::4]).hexdigest()
                 record = dict(begin=begin, end=now, wall_begin=wall_begin, wall_end=clock.time(), elapsed=now-start,
                               full_rgba_sha256=hashlib.sha256(raw).hexdigest() if valid else None,
-                              status_rgba_sha256=hashlib.sha256(raw[:STATUS_ROWS*row_bytes]).hexdigest() if valid else None,
+                              status_rgba_sha256=hashlib.sha256(raw[:top*row_bytes]).hexdigest() if valid else None,
                               capture=meta, restart=restarted, rgba_sha256=cur, rgb_sha256=rgb,
                               change=change, quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change)
                 size = len(json.dumps(record).encode()) + 2
@@ -13617,7 +13634,7 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
         evidence.update(reason=reason, achieved_quiet_ms=round(best*1000, 3),
                         final_quiet_ms=round(quiet*1000, 3), last_change_elapsed=last_change, last_sha=last, quiet_since=since,
                         elapsed=clock.monotonic()-start, counts=counts,
-                        region=list(region) if region is not None else [0, STATUS_ROWS, sw, sh], source=meta,
+                        region=list(region) if region is not None else [0, top, sw, sh], source=meta,
                         quiet_ms=ms, timeout_ms=timeout*1000)
         if 'keep_raw' in evidence:
             evidence['keep_raw'] = prev_raw

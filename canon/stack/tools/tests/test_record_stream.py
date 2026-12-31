@@ -137,6 +137,23 @@ class Stream(unittest.TestCase):
         self.assertEqual(len(meta['frames']), 41)
         self.assertEqual(meta['encode']['frames_encoded'], 40)
 
+    def test_a_take_ends_when_the_phone_is_folded_and_says_so(self) -> None:
+        """a phone with two screens folded mid-take: one recording has one size, so DisplayHost ends it (native-rec.done) and the
+        frames so far are the recording; the summary says why it is short"""
+        dh = FakeDisplayHost(self.fr, 12, 0.1)
+        rec = REC.NativeRecorder(self.fr, self.host, self.out, 120.0, first_frame=shot,
+                                 stream={'mode': 'fast', 'cmd': fake_cmd(self.out), 'behind_limit': 96, 'release': True})
+        dh.hold_for(rec)
+        dh.start()
+
+        def folded() -> None:
+            dh.join(120)
+            next(self.host.rglob(REC.NATIVE_RAW)).with_name(REC.NATIVE_DONE).touch()
+
+        threading.Thread(target=folded, daemon=True).start()
+        s = rec.run()
+        self.assertEqual((s['error'], self.fed() >= 12), (REC.FOLDED, True), s)
+
     def test_a_burst_read_at_once_keeps_its_spacing_in_the_video(self):
         now = 1_080_000_000
         written = []

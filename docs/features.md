@@ -252,6 +252,7 @@ only while it draws with Metal.
 | switch light and dark | `frostline device appearance dark` |
 | set the text size, more contrast or less motion | `frostline device accessibility --text-size accessibility-extra-large` |
 | rotate | `frostline device rotate landscape-left` (the app turns only if it supports it) |
+| fold an [iPhone Duo](compatibility.md#iphone-duo) | `frostline device posture closed`, `half` or `open` |
 | set a location | `frostline device location set 37.3346,-122.0090` |
 | drive a route | `frostline device location route "37.3346,-122.0090 37.3317,-122.0302" --speed 15` |
 | grant or revoke a permission | `frostline device privacy grant com.example.myapp camera` (`location` and `location-always` too) |

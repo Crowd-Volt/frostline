@@ -56,6 +56,41 @@ func TestALiveSessionAnswersAtOnceWhenItsScreenGoesAndStdinStaysOpen(t *testing.
 	}
 }
 
+// sizedScreen is a liveScreen of another size than the others: the lit screen of a phone that folds.
+type sizedScreen struct {
+	*liveScreen
+	width, height int64
+}
+
+func (s sizedScreen) Geometry() model.Geometry {
+	return model.Geometry{Width: s.width, Height: s.height}
+}
+
+// A phone was folded while somebody watched it: the session ended with the screen it was opened on, and the page began another one a
+// second later. A screen that ends at its own size still ends the session (above).
+func TestALiveSessionGoesOnOnTheOtherScreenOfAPhoneThatFolds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		folded := &ports.ReadError{Kind: ports.ReadStale, Cause: errors.New("the device session changed")}
+		still := [][]byte{make([]byte, 16)}
+		outer := sizedScreen{&liveScreen{presents: make(chan struct{}), fail: folded}, 466, 678}
+		inner := sizedScreen{&liveScreen{presents: make(chan struct{}), frames: still, gone: true}, 669, 951}
+		opened := 0
+		open := func(context.Context, model.DeviceID) (ports.Observer, error) {
+			opened++
+			return inner, nil
+		}
+		var wrote bytes.Buffer
+		last, sent, err := New(nil, nil, open, nil).Live().pumpScreens(t.Context(), "a", outer, &liveOut{w: &wrote})
+		if last != ports.Observer(inner) || sent != 1 || err == nil || opened != 2 {
+			t.Fatalf("sent %d, opened %d screens, err %v", sent, opened, err)
+		}
+		heads, _ := records(t, wrote.Bytes())
+		if len(heads) != 2 || heads[0].Live == nil || heads[0].W != 669 || heads[0].H != 951 || len(heads[0].Inputs) == 0 || heads[1].Frame == nil {
+			t.Fatalf("records = %+v", heads)
+		}
+	})
+}
+
 // askedHost answers each question about the device with the next of says, and the last one from then on.
 type askedHost struct {
 	ports.Observer

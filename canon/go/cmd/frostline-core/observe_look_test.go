@@ -126,6 +126,32 @@ func TestLookRowsAreTerminalSafeAndTheStoredRowsStayRaw(t *testing.T) {
 	}
 }
 
+// What changes in a page's first rows changes the sum of the content on the outer screen of a phone that folds, whose clock stands beside
+// them. On every other screen those rows are the clock's.
+func TestLookSumsTheFirstRowsOfTheOuterScreen(t *testing.T) {
+	t.Parallel()
+	for size, counts := range map[image.Point]bool{image.Pt(466, 678): true, image.Pt(669, 951): false, image.Pt(402, 874): false} {
+		sums := map[string]bool{}
+		for _, title := range []byte{0, 255} {
+			raw := make([]byte, size.X*size.Y*4)
+			raw[(40*size.X+10)*4] = title
+			pixels, err := guest.ValidatePixels(t.Context(), bytes.NewReader(raw), size, int64(len(raw)), guest.RGBA8, sha256.Sum256(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := lookPixelFixture{frame: ctrl.Capture{Pixels: pixels, Receipt: ctrl.CaptureReceipt{CapturedAt: time.Unix(123, 0)}}, orientation: model.Portrait}
+			reply := lookLabelReply{treeSkipped: true}
+			if err := addLookPixels(t.Context(), &fixture, &schema.LookArgs{}, model.Portrait, "", &reply); err != nil {
+				t.Fatal(err)
+			}
+			sums[reply.ContentHash] = true
+		}
+		if (len(sums) == 2) != counts {
+			t.Errorf("%v: a title changed and there are %d sums of the content, want it to count: %v", size, len(sums), counts)
+		}
+	}
+}
+
 // The presented image is attached only for a picture request, a sparse, alarmed or blank screen
 // whose tree was read. A look that skipped the tree or asked for a zoom takes the analysis alone.
 func TestLookImageAttachmentFollowsThePythonRules(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"frostline/adapters/ctrl"
+	"frostline/adapters/frames"
 	"frostline/domain/model"
 	"frostline/internal/strictjson"
 )
@@ -51,9 +52,11 @@ type ControlSession struct {
 	Launch LaunchName
 	// Lineage is the record's continues_sessions, comma-joined (an id is [0-9A-Za-z.-]+): the launches this one took the place
 	// of. open-url's switch to Safari carries it on, so a stop that names any of them stops Safari.
-	Lineage   string
-	Endpoint  ControlEndpoint
-	Geometry  model.Geometry
+	Lineage  string
+	Endpoint ControlEndpoint
+	Geometry model.Geometry
+	// Screens are the two screens (width, height in points) of a phone that folds; all 0 on every other device. Geometry is the lit one's.
+	Screens   [2][2]int64
 	RunShPID  int64
 	TimeScale model.TimeScale
 	AppScale  uint8
@@ -103,7 +106,35 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 	if err := withRunOwner(ctx, state, &session, book); err != nil {
 		return ControlSession{}, err
 	}
+	withLitScreen(ctx, state, &session)
 	return session, nil
+}
+
+// withLitScreen sets the size of the screen that is lit on a phone with two (`device posture` lights the other one while the app runs).
+// The record names both, and the display says beside each picture which one it is of. The device can write that, so any other size is
+// not believed; then, and before the first picture, it is the screen the phone was started with. A phone with one screen is not asked.
+func withLitScreen(ctx context.Context, state string, session *ControlSession) {
+	if session.Screens == ([2][2]int64{}) {
+		return
+	}
+	dir, err := OpenFrames(ctx, state, session.Endpoint.UID, session)
+	if err != nil {
+		return
+	}
+	defer func() { _ = dir.Close() }()
+	if width, height, err := frames.ReadScreen(ctx, dir); err == nil && slices.Contains(session.Screens[:], [2]int64{width, height}) {
+		session.Geometry.Width, session.Geometry.Height = width, height
+	}
+}
+
+// SameScreen says that two reads of a session's record found the same screen lit.
+func (s *ControlSession) SameScreen(other *ControlSession) bool {
+	return s.Geometry.Width == other.Geometry.Width && s.Geometry.Height == other.Geometry.Height
+}
+
+// SameHost says that a tap planned from the other read may be sent by this one: the same display host, run and lit screen.
+func (s *ControlSession) SameHost(other *ControlSession) bool {
+	return s.Endpoint == other.Endpoint && s.Owner == other.Owner && s.Frames == other.Frames && s.Run == other.Run && s.SameScreen(other)
 }
 
 // sessionRecord returns the bytes of the session store's record for device (the solo record when it is "" or "solo", as status
@@ -216,9 +247,10 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		PID           SupervisorPID   `json:"supervisor_pid"`
 		Ino           uint64          `json:"supervisor_ino"`
 		Device        struct {
-			ID     string   `json:"id"`
-			Points [2]int64 `json:"points"`
-			Scale  uint8    `json:"scale"`
+			ID      string      `json:"id"`
+			Points  [2]int64    `json:"points"`
+			Screens [2][2]int64 `json:"screens"`
+			Scale   uint8       `json:"scale"`
 		} `json:"device_type"`
 		TimeScale struct {
 			N model.TimeScale `json:"n"`
@@ -279,7 +311,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		appExit = ""
 	}
 	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Prefix: session.Prefix, Unit: session.Unit, Launch: session.Launch, Lineage: lineageOf(session.Lineage), AppDir: session.App.Dir, AppName: session.App.Name, BundleID: session.App.BundleID, UnderTest: underTest(session.App.UnderTest.Name, session.App.UnderTest.Executable), Variant: session.Variant,
-		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale, DeviceType: session.Device.ID,
+		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, Screens: session.Device.Screens, TimeScale: scale, DeviceType: session.Device.ID,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID, Ino: session.Ino}}, nil
 }
 

@@ -100,12 +100,31 @@ func TestRegionsAreGridBlocksLargestFirstAndMasksAreLeftOut(t *testing.T) {
 	}
 }
 
+// A phone that folds has no bar across the top: its clock stands in the corner, as a column or, in an app of an older SDK, as a row.
+func TestTheClockInTheCornerIsTheStatusBar(t *testing.T) {
+	for _, c := range []struct {
+		want []Mask
+		w, h int
+	}{
+		{[]Mask{{HomeIndicator, 0, 644, 466, 34}, {StatusBar, 382, 0, 84, 174}, {StatusBar, 266, 0, 200, 82}}, 466, 678}, // closed
+		{[]Mask{{HomeIndicator, 0, 635, 951, 34}, {StatusBar, 867, 0, 84, 124}, {StatusBar, 807, 0, 144, 82}}, 951, 669}, // as it lies open
+		{[]Mask{{HomeIndicator, 0, 432, 678, 34}}, 678, 466},                                                             // closed and turned: at either end
+	} {
+		if got := Bars(c.w, c.h); !slices.Equal(got, c.want) {
+			t.Errorf("%dx%d: %+v, want %+v", c.w, c.h, got, c.want)
+		}
+	}
+}
+
 // The iPhone 17's masks are the ones it always had; another device's go by its own screen, and only an iPad shows a status bar on its side.
 func TestBarsAreTheScreensOwn(t *testing.T) {
 	if got, want := Bars(402, 874), []Mask{{HomeIndicator, 0, 840, 402, 34}, {StatusBar, 0, 0, 402, 59}}; !slices.Equal(got, want) {
 		t.Errorf("iPhone 17: %+v, want %+v", got, want)
 	}
 	for _, s := range schema.Screens {
+		if s.Clock[0][0] > 0 {
+			continue // TestTheClockInTheCornerIsTheStatusBar
+		}
 		if got, want := Bars(s.Width, s.Height), []Mask{{HomeIndicator, 0, s.Height - s.HomeIndicator, s.Width, s.HomeIndicator},
 			{StatusBar, 0, 0, s.Width, s.StatusBar + 5}}; !slices.Equal(got, want) {
 			t.Errorf("%s: %+v, want %+v", s.ID, got, want)

@@ -248,7 +248,7 @@ func (o observer) Tiles(ctx context.Context, whole bool) (observe.Hashes, observ
 		return observe.Hashes{}, observe.Grid{}, ClassifyRead(err)
 	}
 	geometry := o.session.Geometry()
-	grid := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
+	grid := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRowsOf(geometry.Width, geometry.Height)}
 	if whole {
 		grid.StartRow = 0
 	}

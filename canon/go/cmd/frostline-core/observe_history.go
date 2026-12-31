@@ -53,10 +53,7 @@ func (h *lookHistory) compare(uid uint32, reply *lookLabelReply) {
 	if previous.size != now.size || len(previous.pixels) != len(now.pixels) {
 		return
 	}
-	start := 0
-	if now.size.Y > now.size.X {
-		start = min(59, now.size.Y-1)
-	}
+	start := observe.ClockRowsOf(now.size.X, now.size.Y)
 	stride := now.size.X * 4
 	if bytes.Equal(previous.pixels[start*stride:], now.pixels[start*stride:]) {
 		reply.Changed = json.RawMessage("false")

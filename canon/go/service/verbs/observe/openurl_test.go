@@ -43,7 +43,7 @@ type fakeDevice struct {
 	faceErr      error      // Face's failure, when it fails
 	checkErr     error      // Check's failure: the device went away during the call
 	awaitErr     error      // AwaitPresent's failure, when it fails
-	regionsErr   error      // SceneRegions' failure, when it fails
+	foldErr      error      // Posture's failure, when it fails
 	lockErr      error      // MarkLocked's failure, when it fails
 	activityErr  error      // ContinueActivity's failure, when it fails
 	mediaErr     error      // AddMedia's failure, when it fails
@@ -74,8 +74,8 @@ type fakeDevice struct {
 	exit         []byte            // the supervisor's record of the exit
 	asked        []string
 	activities   []string             // each ContinueActivity's bundle and link, in order
-	specs        []string             // each SceneRegions spec, in order
-	regions      ports.RegionsState   // the display host's answer to a scene-region request (Spec: the request's)
+	postures     []lifecycle.Posture  // each Posture request, in order
+	folded       ports.PostureState   // the display host's answer to a Posture request
 	media        ports.MediaState     // the import helper's answer to AddMedia (Photos -1: the request's counts)
 	bluetooth    ports.BluetoothState // the stand-in's answer to a Bluetooth request
 	awaitBlock   time.Duration        // how long AwaitPresent takes, unless its context ends first
@@ -277,14 +277,12 @@ func (d *fakeDevice) Location(ctx context.Context, change string, points []ports
 	}
 	return state, nil
 }
-func (d *fakeDevice) SceneRegions(ctx context.Context, spec string, _ time.Duration) (ports.RegionsState, error) {
-	d.specs = append(d.specs, spec)
+func (d *fakeDevice) Posture(ctx context.Context, posture lifecycle.Posture, _ time.Duration) (ports.PostureState, error) {
+	d.postures = append(d.postures, posture)
 	if err := ctx.Err(); err != nil {
-		return ports.RegionsState{}, err
+		return ports.PostureState{}, err
 	}
-	answer := d.regions
-	answer.Spec = spec
-	return answer, d.regionsErr
+	return d.folded, d.foldErr
 }
 func (d *fakeDevice) ContinueActivity(ctx context.Context, bundle, link string, _ time.Duration) (ports.ActivityState, error) {
 	d.activities = append(d.activities, bundle+" "+link)

@@ -412,7 +412,11 @@ func TestEveryDeviceCompares(t *testing.T) {
 					passes(t, run(t, corner, true, "--compare", path, "--mask", mask))
 				}
 				top := showing(blank(w*k, h*k).set(w*k-1, (s.StatusBar+5)*k-1, rgb{0, 0, 0}))
-				if side && !s.Pad {
+				if side && s.Clock[0][0] > 0 && s.ClockSide[0][0] == 0 {
+					refused(t, run(t, top, true, "--compare", path, "--mask", "status-bar"), "another corner for each way")
+					continue
+				}
+				if side && !s.Pad && s.ClockSide[0][0] == 0 {
 					refused(t, run(t, top, true, "--compare", path, "--mask", "status-bar"), "shows no status bar")
 					continue
 				}

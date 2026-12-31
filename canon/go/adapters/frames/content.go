@@ -6,6 +6,7 @@ import (
 
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 )
 
 // Content is the content rows of a checked capture (everything below the status bar), whole rows as the display holds them. The
@@ -20,7 +21,7 @@ type Content struct {
 func ReadContent(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Content, error) {
 	pixels, ok := capture.Value()
 	size := pixels.Size()
-	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height || size.X < 1 || size.Y <= statusRows {
+	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height || size.X < 1 || size.Y <= observe.StatusRows {
 		return Content{}, &model.InvalidValue{Field: "content pixel dimensions"}
 	}
 	body, reader := make([]byte, size.X*size.Y*4), pixels.Reader()
@@ -34,7 +35,7 @@ func ReadContent(capture *validated.Validated[validated.RGBA], geometry model.Ge
 	if !whole {
 		return Content{}, &model.InvalidValue{Field: "content pixel size"}
 	}
-	return Content{width: size.X, height: size.Y, rows: body[statusRows*size.X*4:]}, nil
+	return Content{width: size.X, height: size.Y, rows: body[observe.StatusRowsOf(geometry.Width, geometry.Height)*size.X*4:]}, nil
 }
 
 // caretRows is how many rows may have changed for the change to still have an exact box: a taller change is never a caret
@@ -50,7 +51,8 @@ func (c *Content) ChangeBox(previous *Content) (box model.Rect, changed bool) {
 	}
 	stride := c.width * 4
 	first, last := -1, -1
-	for row := range c.height - statusRows {
+	above := observe.StatusRowsOf(int64(c.width), int64(c.height))
+	for row := range c.height - above {
 		if bytes.Equal(c.rows[row*stride:(row+1)*stride], previous.rows[row*stride:(row+1)*stride]) {
 			continue
 		}
@@ -62,7 +64,7 @@ func (c *Content) ChangeBox(previous *Content) (box model.Rect, changed bool) {
 	if first < 0 {
 		return model.Rect{}, false
 	}
-	box = model.Rect{Y: int64(statusRows + first), Height: int64(last - first + 1), Width: int64(c.width), Space: model.SpaceDisplay}
+	box = model.Rect{Y: int64(above + first), Height: int64(last - first + 1), Width: int64(c.width), Space: model.SpaceDisplay}
 	if last-first+1 > caretRows {
 		return box, true
 	}

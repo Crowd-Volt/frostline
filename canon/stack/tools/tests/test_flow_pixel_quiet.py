@@ -182,7 +182,7 @@ class Reader(unittest.TestCase):
         present record, the framebuffer or the demand page never blocks a reader, leaks an fd, or reads as quiet"""
         import ast
         import subprocess
-        names = {'_flow_read_file', 'flow_frame', 'flow_settle', 'content_sha', '_flow_change', '_flow_settle_pixels',
+        names = {'_flow_read_file', 'flow_frame', 'flow_settle', 'status_rows', 'content_sha', '_flow_change', '_flow_settle_pixels',
                  '_flow_settle_activity', '_settle_flow_frame', 'settle_pixels_on'}
         nodes = [n for n in ast.parse(Path(F.__file__).read_text()).body
                  if isinstance(n, ast.FunctionDef) and n.name in names]

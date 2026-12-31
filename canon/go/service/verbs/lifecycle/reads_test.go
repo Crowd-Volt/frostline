@@ -447,10 +447,6 @@ func TestTypeLines(t *testing.T) {
 	if len(got) != 2 || got[0] != "Device types (frostline up APP --device-type ID):" || got[1] != want {
 		t.Fatalf("%q", got)
 	}
-	types[0].Posture = json.RawMessage(`"open"`) // a type that folds: no iOS is enough for it yet
-	if got = typeLines(types); !strings.Contains(got[1], "(default) [does not start yet] [provisional") || strings.Contains(got[1], "27.1") {
-		t.Fatalf("%q", got)
-	}
 }
 
 // `app list` shows what `up` replays and `device list` shows a label beside the device (test_dj_launch_recipe and test_device_labels,

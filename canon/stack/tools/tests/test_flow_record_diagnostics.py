@@ -22,7 +22,7 @@ class CaptureDiagnostics(unittest.TestCase):
                         rec.clock = 'present'
                         rec.started_ns, rec.ended_ns = 0, 1000000
                         rec.counts = dict(missed=0, torn_retries=0, restarts=0, first_count=0, last_count=0)
-                        rec.q.put((0, b'\0' * 4))
+                        rec.q.put((0, b'\0' * 4, 1, 1, 0))
                         rec.q.put(None)
                         with patch.object(REC, 'png', side_effect=OSError(prefix + secret)):
                             rec._writer()

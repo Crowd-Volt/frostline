@@ -71,7 +71,7 @@ import frostline_demand as DEMAND
 assert Path(DEMAND.__file__).parent==Path(sys.argv[1]),DEMAND.__file__
 p=Path(sys.argv[1])/'frostline_core.py'
 tree=ast.parse(p.read_text())
-names={'_flow_read_file','flow_frame','_flow_change','flow_settle','content_sha','screen_activity','animation_pending','_flow_settle_pixels','_flow_settle_activity','_settle_flow_frame','settle_pixels_on'}
+names={'_flow_read_file','flow_frame','_flow_change','flow_settle','status_rows','content_sha','screen_activity','animation_pending','_flow_settle_pixels','_flow_settle_activity','_settle_flow_frame','settle_pixels_on'}
 nodes=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
 ns=dict(struct=struct,os=os,time=time,hashlib=hashlib,json=json,DEMAND=DEMAND,
         SCREEN_W=402,SCREEN_H=874,ROW=1608,STATUS_ROWS=100,FB_BYTES=402*874*4,

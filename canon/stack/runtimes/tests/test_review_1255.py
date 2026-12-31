@@ -407,7 +407,7 @@ class R4ExplicitPartialSetup(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(self.S.main(['--list']), 0)
                 default, other, duo = out.getvalue().splitlines()
-                self.assertTrue(duo.startswith('ios-27.2-duo-24B91016s-arm64  iOS 27.2-duo (24B91016s)') and duo.endswith(self.S.DATA_ONLY + ': --runtime 27.2-duo'), duo)
+                self.assertTrue(duo.startswith('ios-27.2-duo-24B91016s-arm64  iOS 27.2-duo (24B91016s)') and duo.endswith(' · early, some things do not work on it yet: --runtime 27.2-duo'), duo)
                 self.assertTrue(other.endswith(told), other)
                 self.assertTrue(default.endswith(' download'), default)
                 self.assertEqual(self.S.list_rows()[key].get('note'), self.S.DATA_ONLY if status == 'partial' else None)

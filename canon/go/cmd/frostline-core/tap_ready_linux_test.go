@@ -14,6 +14,7 @@ import (
 	"frostline/adapters/guest/validated"
 	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -39,7 +40,7 @@ func (s *script) read() (reading, error) {
 }
 
 func look(at model.MonotonicNS, count int64, damage *model.Rect, pending bool) reading {
-	return reading{Activity: frames.Activity{At: at, Evidence: model.Activity{Count: count, Damage: damage}}, Pending: pending}
+	return reading{Activity: frames.Activity{At: at, Evidence: model.Activity{Count: count, Damage: damage}}, StatusRows: observe.StatusRows, Pending: pending}
 }
 
 // hostTimes is the mapping of a device whose clock is the host's.

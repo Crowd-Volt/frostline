@@ -4,17 +4,18 @@ import (
 	"testing"
 
 	"frostline/domain/model"
+	"frostline/domain/observe"
 )
 
 func plainContent() Content {
-	return Content{width: 402, height: 874, rows: make([]byte, 402*4*(874-statusRows))}
+	return Content{width: 402, height: 874, rows: make([]byte, 402*4*(874-observe.StatusRows))}
 }
 
 // paint changes the box x, y, w, h (display points) of a content capture.
 func (c *Content) paint(x, y, w, h int) {
 	for row := y; row < y+h; row++ {
 		for px := x; px < x+w; px++ {
-			c.rows[((row-statusRows)*c.width+px)*4] ^= 0xff
+			c.rows[((row-observe.StatusRows)*c.width+px)*4] ^= 0xff
 		}
 	}
 }
@@ -76,7 +77,7 @@ func TestChangeBoxOfCapturesThatCannotBeCompared(t *testing.T) {
 	if _, changed := none.ChangeBox(&some); changed {
 		t.Fatal("compared a capture that never happened")
 	}
-	small := Content{width: 200, height: 874, rows: make([]byte, 200*4*(874-statusRows))}
+	small := Content{width: 200, height: 874, rows: make([]byte, 200*4*(874-observe.StatusRows))}
 	if _, changed := some.ChangeBox(&small); changed {
 		t.Fatal("compared captures of two sizes")
 	}

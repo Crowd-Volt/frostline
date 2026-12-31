@@ -118,12 +118,12 @@ func Perceive(result runjson.Object, current, last *Presented, diff, auto, allow
 	skip, _ := schema.SystemBars(w, h) // the status bar changes by itself
 	var changed any
 	if len(before) > 0 {
-		changed = !bytes.Equal(below(raw, w, skip), below(before, w, skip))
+		changed = !bytes.Equal(below(withoutClock(raw, w, h), w, skip), below(withoutClock(before, w, h), w, skip))
 	}
 	result["changed_vs_last"] = changed
 	if before != nil {
 		if changed == true {
-			result["changed_share"] = changedShare(raw, before, w, h, skip)
+			result["changed_share"] = changedShare(withoutClock(raw, w, h), withoutClock(before, w, h), w, h, skip)
 		} else {
 			result["changed_share"] = runjson.Float(0)
 		}
@@ -170,6 +170,22 @@ func Perceive(result runjson.Object, current, last *Presented, diff, auto, allow
 		return EncodePNG(raw, w, h, 1)
 	}
 	return nil
+}
+
+// withoutClock is the frame with nothing where the clock of a phone without a status bar stands (schema.ClockBoxes), and raw itself on any
+// other screen.
+func withoutClock(raw []byte, w, h int) []byte {
+	boxes := schema.ClockBoxes(w, h)
+	if len(boxes) == 0 || len(raw) != w*h*4 {
+		return raw
+	}
+	raw = bytes.Clone(raw)
+	for _, box := range boxes {
+		for y := box[1]; y < box[1]+box[3]; y++ {
+			clear(raw[(y*w+box[0])*4 : (y*w+box[0]+box[2])*4])
+		}
+	}
+	return raw
 }
 
 // below is the frame under its first skip rows (frostline_look.content_hash hashes it: a clock tick is no change).

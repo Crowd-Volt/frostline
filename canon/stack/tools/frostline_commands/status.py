@@ -37,6 +37,8 @@ def extras(host: Host) -> Result:
         out["background"] = host._background_state()
         return out
     alive = host.supervisor_alive(s)
+    with contextlib.suppress(Exception):  # advisory: the record's own screen stands
+        out.update(host.folded(s))
     try:  # DOGFOOD-3 F4 / lab 3 v141: a session whose app or darlingserver is gone is not ready, whatever its state file says
         import frostline_runs as _RUNS
 

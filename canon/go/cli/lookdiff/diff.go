@@ -31,7 +31,7 @@ const (
 	HomeIndicator = "home-indicator"
 )
 
-// Bars are the masks of the status bar, where the screen shows one, and of the home indicator, on a screen of w x h points. A picture of
+// Bars are the masks of the status bar, where the screen shows one (two of its name where it is a clock in the corner), and of the home indicator, on a screen of w x h points. A picture of
 // a size no device has gets the default device's.
 func Bars(w, h int) []Mask {
 	if _, scale, ok := schema.ScreenOf(w, h); !ok || scale != 1 {
@@ -42,6 +42,9 @@ func Bars(w, h int) []Mask {
 	bars := []Mask{{HomeIndicator, 0, h - home, w, home}}
 	if status > 0 {
 		bars = append(bars, Mask{StatusBar, 0, 0, w, status})
+	}
+	for _, box := range schema.ClockBoxes(w, h) {
+		bars = append(bars, Mask{StatusBar, box[0], box[1], box[2], box[3]})
 	}
 	return bars
 }

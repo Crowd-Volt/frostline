@@ -20,6 +20,7 @@ const (
 	presentFile      = "display.present"
 	presentSize      = 32
 	presentPageLimit = 4096
+	presentScreen    = 48 // where the record says how large the picture is: width, then height, 4 bytes each
 	maxPNGBytes      = 32 << 20
 )
 
@@ -44,6 +45,22 @@ func ReadPresent(ctx context.Context, dir *guest.Directory) (Presentation, error
 		return Presentation{}, err
 	}
 	return Presentation{Source: source, Record: record}, nil
+}
+
+// ReadScreen reads how large the picture beside the record is, in points: on a phone with two screens it is the lit one's. It does not
+// ask that the record stands still: the display holds the sequence odd for as long as it copies a picture, and only a fold changes the
+// size. Asked for that, a phone that had been folded was now and then as large as the screen it was started with: a tap that had landed was
+// told that its session had changed (1 of 24). What is read in the middle of a fold is the width of one screen and the height of the other: neither's.
+func ReadScreen(ctx context.Context, dir *guest.Directory) (width, height int64, err error) {
+	page, err := dir.ReadFile(ctx, presentFile, presentPageLimit)
+	if err != nil {
+		return 0, 0, fmt.Errorf("read the size of the picture: %w", err)
+	}
+	raw := make([]byte, presentScreen+8)
+	if _, err = io.ReadFull(page.Reader(), raw); err != nil || string(raw[:4]) != "FLPR" || binary.LittleEndian.Uint32(raw[4:8]) != 1 {
+		return 0, 0, ErrInvalidPresent
+	}
+	return int64(binary.LittleEndian.Uint32(raw[presentScreen:])), int64(binary.LittleEndian.Uint32(raw[presentScreen+4:])), nil
 }
 
 // recordReads is how often a record that changed while it was read is read again. In the quarter second after an input the display

@@ -45,7 +45,7 @@ import sys
 import threading
 import time
 import zlib
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Collection, Generator
 from pathlib import Path
 from typing import IO, Any
 
@@ -89,6 +89,41 @@ def png(raw, w, h, level=1, *, alpha: bool = False):
         return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
     return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, color_type, 0, 0, 0)) + SRGB_CHUNK +
             chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
+
+
+FOLDED = 'the phone was folded, and one recording has one size; start a new recording'   # --native and --region: a plain take goes on
+TURN_S = 1.0   # how long a take waits for the next picture to know whether the phone was folded or turned
+
+
+def on_canvas(data: bytes, w: int, h: int, canvas: tuple[int, int], channels: int = 4) -> bytes:
+    """a picture of w x h, black around it, in the middle of CANVAS"""
+    cw, ch = canvas
+    x, y, row = (cw - w) // 2, (ch - h) // 2, w * channels
+    dark = b'\0\0\0\xff'[:channels] if channels == 4 else b'\0\0\0'
+    left, right, line = dark * x, dark * (cw - w - x), dark * cw
+    return line * y + b''.join(left + data[i * row:(i + 1) * row] + right for i in range(h)) + line * (ch - h - y)
+
+
+def png_rgb(data: bytes) -> tuple[bytes, int, int]:
+    """the pixels (3 bytes each), width and height of a PNG that png() wrote: one IDAT, no filter"""
+    w, h = struct.unpack_from('>II', data, 16)
+    at, body, row = 8, b'', w * 3 + 1
+    while at < len(data):
+        size, kind = struct.unpack_from('>I4s', data, at)
+        if kind == b'IDAT':
+            body += data[at + 8:at + 8 + size]
+        at += size + 12
+    rows = zlib.decompress(body)
+    if len(rows) != row * h or any(rows[::row]):
+        raise ValueError('not a frame of this recorder')
+    return b''.join(rows[i * row + 1:(i + 1) * row] for i in range(h)), w, h
+
+
+def png_of_rgb(rgb: bytes, w: int, h: int) -> bytes:
+    """png() of pixels that have no fourth byte"""
+    data = bytearray(w * h * 4)
+    data[0::4], data[1::4], data[2::4] = rgb[0::3], rgb[1::3], rgb[2::3]
+    return png(data, w, h)
 
 
 def read_header(path):
@@ -514,8 +549,9 @@ class Recorder(_LiveClock):
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
                  motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None,
                  control_out=None, byte_limit: int | None = None, clock: "Callable[[], tuple[str, Any]] | None" = None,
-                 conditions: "Callable[[], dict[str, Any] | None] | None" = None):
+                 conditions: "Callable[[], dict[str, Any] | None] | None" = None, two: Collection[tuple[int, int]] = ()):
         self.conditions = conditions
+        self.two = frozenset(two)   # the sizes of a phone with two screens (frostline_devices.device_screens); none: no picture has another size, whatever the record says
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -538,6 +574,11 @@ class Recorder(_LiveClock):
         self._queued_bytes = 0
         self._byte_lock = threading.Lock()
         self.region_hashes = []
+        # a phone with two screens that was folded during the take: every frame is CANVAS then, the lit screen in its middle.
+        # screens: what was lit from which frame on, and where it lies in the picture
+        self.canvas: tuple[int, int] | None = None
+        self.widen = 0   # the frames from before the first fold
+        self.screens: list[dict[str, Any]] = []
         # lab 4 L4-0155: under `frostline up --time-scale N` every Darwin process, DisplayHost included, reads device time
         # = E + (host - E) / N, so present_ns is app time and this host process's CLOCK_MONOTONIC is not. Host readings are
         # mapped onto the device clock before they are compared with present times (before_start, lag_ms) or stand in for
@@ -580,8 +621,7 @@ class Recorder(_LiveClock):
             item = self.q.get()
             if item is None:
                 return
-            i, data = item
-            reserved = self._frame_bound(data)
+            i, data, w, h, reserved = item   # a fold changes self.w and self.h while frames of the old size still wait
             written = 0
             try:
                 if self.raw:
@@ -589,7 +629,7 @@ class Recorder(_LiveClock):
                         self._raw.seek(i * len(data))
                         written = self._raw.write(data)
                 else:
-                    b = png(data, self.w, self.h)
+                    b = png(data, w, h)
                     if self.byte_limit is not None and len(b) > reserved:
                         raise OSError('encoded frame exceeds its reserved size')
                     written = (self.out / 'frames' / ('%06d.png' % i)).write_bytes(b)
@@ -602,6 +642,68 @@ class Recorder(_LiveClock):
                 with self._byte_lock:
                     self.written_bytes += written
                     self._queued_bytes -= reserved
+
+    def _shown(self) -> tuple[int, int]:
+        """the lit screen's size as an app stands on it"""
+        return (self.display_h, self.display_w) if self.orientation in (3, 4) else (self.display_w, self.display_h)
+
+    def _see_screen(self, first: int) -> None:
+        w, h = self._shown()
+        self.screens.append({'from_frame': first, 'size': [w, h], 'orientation': self.orientation, 'at': [(self.w - w) // 2, (self.h - h) // 2]})
+
+    def _fold_to(self, w: int, h: int) -> bool:
+        """The other screen of a phone that was folded is lit now, w x h: from here on every frame has room for both screens. False: this
+        take cannot go on (a rectangle of the screen that is dark now, raw frames of one size, a screen that does not fit)"""
+        if self.region or self.raw or w <= 0 or h <= 0 or w * h * 4 > FRAME_MAX:
+            return False
+        was = self._shown()
+        self.display_w, self.display_h, self.orientation = w, h, orientation_at(self.fr)
+        now = self._shown()
+        if self.canvas is None:
+            self.canvas = (max(was[0], now[0]), max(was[1], now[1]))
+            self.w, self.h = self.canvas
+            for lit in self.screens:   # what is written already is laid on the same canvas when the take ends (_widen)
+                lit['at'] = [(self.w - lit['size'][0]) // 2, (self.h - lit['size'][1]) // 2]
+            self.widen = len(self.rows)
+        if now[0] > self.w or now[1] > self.h:
+            return False
+        self.q.maxsize = min(self.q.maxsize, max(4, QUEUE_BYTES // (self.w * self.h * 4)))
+        self._see_screen(len(self.rows))
+        return True
+
+    def _folds_next(self, hm: int, count: int) -> bool:
+        """The app stands another way than in frame COUNT, the last one read. On a phone that is being folded DisplayHost says so just
+        before the first picture of the other screen (genuine_ca_output.m): then the next picture has another size and COUNT is the last
+        of the old screen. A phone that was turned goes on with pictures of the same size."""
+        until = time.monotonic() + TURN_S
+        while time.monotonic() < until and not self.stop:
+            h = _header(hm)
+            if h is not None and not h[2] & 1 and h[3] != count:
+                return (h[7], h[8]) != (self.display_w, self.display_h)
+            time.sleep(0.0004)
+        return False
+
+    def _widen(self) -> None:
+        """the frames from before the first fold get the size of the rest"""
+        def some(numbers: range) -> None:
+            for i in numbers:
+                name = self.out / 'frames' / f'{i:06d}.png'
+                try:
+                    old = name.read_bytes()
+                    rgb, w, h = png_rgb(old)
+                    new = png_of_rgb(on_canvas(rgb, w, h, (self.w, self.h), 3), self.w, self.h)
+                    name.write_bytes(new)
+                except (OSError, ValueError, struct.error, zlib.error) as e:
+                    self.err = self.err or f'{type(e).__name__}({self.redact(str(e))!r})'[:200]
+                    return
+                with self._byte_lock:
+                    self.written_bytes += len(new) - len(old)
+
+        threads = [threading.Thread(target=some, args=(range(k, self.widen, self.writers),)) for k in range(self.writers)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
 
     def _region_hash(self, data):
         x, y, w, h = self.region or (0, 0, self.w, self.h)
@@ -632,6 +734,7 @@ class Recorder(_LiveClock):
         self.q.maxsize = min(self.q.maxsize, max(4, QUEUE_BYTES // n))
         if self.orientation in (3, 4):
             self.w, self.h = self.h, self.w
+        self._see_screen(0)
         if self.region:
             x, y, w, h = self.region
             if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h:
@@ -751,6 +854,12 @@ class Recorder(_LiveClock):
                         time.sleep(0.0004)
                         continue
                     s1, c = h[2], h[3]
+                    if (h[7], h[8]) != (self.display_w, self.display_h) and (h[7], h[8]) in self.two:   # the other screen of a phone that folds
+                        if not self._fold_to(h[7], h[8]):
+                            self.err = FOLDED
+                            break
+                        n = self.display_w * self.display_h * 4
+                        continue
                     data = os.pread(fb, n, 0)
                     h = _header(hm)
                     if len(data) < n or h is None or h[2] != s1:   # torn (a present landed during the copy) or a file was cut
@@ -778,13 +887,15 @@ class Recorder(_LiveClock):
                 if self.interval_ns and self.last_kept_ns is not None and row['present_ns'] - self.last_kept_ns < self.interval_ns:
                     self.capped += 1   # --fps / --every: this present is inside the interval of the last kept frame (app time)
                     continue
-                self.last_kept_ns = row['present_ns']
                 # One take has fixed dimensions. Refuse a runtime rotation rather than writing malformed frames or silently
                 # changing the meaning of a region. The next take reads the new scene orientation.
-                if orientation_at(self.fr) != self.orientation:
+                if orientation_at(self.fr) != self.orientation and not (self.two and hm is not None and self._folds_next(hm, c)):
                     self.err = 'interface orientation changed; start a new recording'
                     break
+                self.last_kept_ns = row['present_ns']
                 data = upright(data, self.display_w, self.display_h, self.orientation)
+                if self.canvas:
+                    data = on_canvas(data, *self._shown(), self.canvas)
                 reserved = self._reserve_frame(data)
                 if reserved is None:
                     self.err = f'stopped at --max-mb {self.max_mb:d}'
@@ -801,7 +912,7 @@ class Recorder(_LiveClock):
                     (self.control_out / 'capture-ready').touch()
                 while True:
                     try:
-                        self.q.put((i, data), timeout=0.1)
+                        self.q.put((i, data, self.w, self.h, reserved), timeout=0.1)
                         break
                     except queue.Full:
                         self.authorize()
@@ -819,6 +930,8 @@ class Recorder(_LiveClock):
                 self.q.put(None)
             for t in threads:
                 t.join()
+            if self.canvas and self.widen:
+                self._widen()
             if self.raw:
                 self._raw.close()
             for fd in (fb, hm) if hm is not None else (fb,):
@@ -849,6 +962,9 @@ class Recorder(_LiveClock):
         pre_roll_ms = round((origin - rows[0]['present_ns']) / 1e6, 3) if rows and rows[0]['present_ns'] < origin else 0.0
         for r in rows:
             r['t_ms'] = round((max(r['present_ns'], origin) - origin) / 1e6, 3)
+            for lit in self.screens:
+                if r['i'] >= lit['from_frame']:
+                    lit.setdefault('t_ms', r['t_ms'])
             if self.ts_n > 1:
                 r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
             if r['present_ns'] < self.started_ns:
@@ -876,6 +992,7 @@ class Recorder(_LiveClock):
         summary = {
             'clock': self.clock, 'width': self.w, 'height': self.h, 'scale': self.scale,
             'orientation': self.orientation, 'display_size': [self.display_w, self.display_h],
+            **({'folds': len(self.screens) - 1, 'screens': self.screens} if self.canvas else {}),
             'frames': len(all_rows), 'kept': kept, 'presented': presented, 'missed': c['missed'] if self.clock == 'present' else None,
             'kept_pct': round(100.0 * kept / presented, 2) if presented else None,
             'torn_retries': c['torn_retries'], 'restarts': c['restarts'],
@@ -1835,6 +1952,9 @@ class NativeRecorder(_LiveClock):
                 if check_session_end(self, now):
                     reason = 'session-ended'
                     break
+                if self.td.exists(NATIVE_DONE):   # DisplayHost ended the take itself: its size changed (genuine_ca_output.m recordNative)
+                    reason = 'folded'
+                    break
                 try:
                     written = self.fs.bytes_out() if self.fs else self.td.size(NATIVE_RAW)
                     if written > self.max_mb * 1e6:
@@ -1886,6 +2006,8 @@ class NativeRecorder(_LiveClock):
         finally:
             self._cleanup()
         summ['ended_by'] = reason
+        if reason == 'folded':
+            summ.setdefault('error', FOLDED)
         if self.session_ended:
             summ['session_ended'] = self.session_ended
         summ['displayhost_closed'] = closed   # False: the screen was still at the end; the take is cut at the last whole frame

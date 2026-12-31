@@ -464,6 +464,7 @@ def _record(
             region=region,
             max_mb=a.max_mb,
             size=host.screen_size(s),
+            two=host.DEV.device_screens(s, devices=host._devices_dir()),
             time_scale=host._record_time_scale(s),
             clock=lambda: host._record_clock(s),
             conditions=lambda: host.device_conditions(s),

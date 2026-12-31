@@ -9,6 +9,7 @@ import (
 	"frostline/adapters/guest"
 	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/ports"
 )
 
@@ -43,8 +44,9 @@ type quietResult struct {
 
 // reading is one look at the display: its activity record and whether QuartzCore reports a running animation.
 type reading struct {
-	Activity frames.Activity
-	Pending  bool
+	Activity   frames.Activity
+	StatusRows int64 // observe.StatusRowsOf; 0: none, or left out already
+	Pending    bool
 }
 
 // quietWait is Python's _ready_to_tap with flow_settle's activity wait. When the display last changed at least tapQuiet ago, as
@@ -122,7 +124,7 @@ func quietWatch(ctx context.Context, clock ports.Clock, onHost func(model.Monoto
 			switch {
 			case jump > 1:
 				lastChange = now
-			case damage == nil || insideStatusRows(damage):
+			case damage == nil || damage.Y+damage.Height <= current.StatusRows:
 				// no marked region, or only the status bar: not the content
 			case caret.blink(damage):
 				blinkOnly = true
@@ -144,9 +146,6 @@ func quietWatch(ctx context.Context, clock ports.Clock, onHost func(model.Monoto
 		}
 	}
 }
-
-// insideStatusRows reports whether a damaged region lies wholly in the status bar's rows.
-func insideStatusRows(damage *model.Rect) bool { return damage.Y+damage.Height <= frames.StatusRows }
 
 // caretMask is the box a text caret blinks in. The zero value has no box yet.
 type caretMask struct {
@@ -197,7 +196,7 @@ func readDisplay(ctx context.Context, dir *guest.Directory, width, height int64)
 		return reading{}, fmt.Errorf("read display activity: %w", err)
 	}
 	activity.Evidence.AnimationPending = frames.ReadAnimationPending(ctx, dir)
-	return reading{Activity: activity, Pending: activity.Evidence.AnimationPending}, nil
+	return reading{Activity: activity, StatusRows: int64(observe.StatusRowsOf(width, height)), Pending: activity.Evidence.AnimationPending}, nil
 }
 
 // readyClock is how the tap-ready wait maps the record's time: nil (observe the screen instead) unless the device runs at the

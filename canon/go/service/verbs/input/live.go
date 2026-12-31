@@ -31,7 +31,8 @@ import (
 //
 // stdout is records. A record is one JSON line; a line with "bytes": N is followed by exactly N bytes:
 //
-//	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...],"times":200}   first, once: the kinds stdin takes, a key's most times
+//	{"live":1,"w":402,"h":874,"device":"a","inputs":["tap",...],"times":200}   first: the kinds stdin takes, a key's most times. Again, with
+//	                                                                        the other size, when a phone that folds lights its other screen
 //	{"frame":SEQ,"presented_unix_ms":T,"w":402,"h":874,"type":"image/jpeg","bytes":N}   then N bytes of JPEG
 //	{"input":K,"kind":"tap","ok":true,"sent_ms":12.3}                       one per stdin line, when it was sent (or why not)
 //	{"call":C,"row":{"t":T,"argv":[...],"result":{...}}}                    each call made on the device by anyone else
@@ -244,20 +245,20 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	}
 	geometry := obs.Geometry()
 	out := &liveOut{w: request.Call.Stdout}
-	one := 1
-	if err := out.write(&liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height), Inputs: liveKinds(), Times: liveMaxTimes}, nil); err != nil {
+	if err := out.write(liveScreenOf(device, geometry), nil); err != nil {
 		return Reply{}, err
 	}
 	session, stop := context.WithCancel(ctx)
 	defer stop()
 	type result struct {
+		obs ports.Observer
 		err error
 		n   int
 	}
 	pumped, read := make(chan result, 1), make(chan result, 1)
 	go func() {
-		n, err := pump(session, obs, out)
-		pumped <- result{n: n, err: err}
+		last, n, err := h.pumpScreens(session, device, obs, out)
+		pumped <- result{n: n, err: err, obs: last}
 	}()
 	lines := &liveLines{}
 	go func() {
@@ -289,7 +290,7 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	ended := "stdin ended"
 	switch {
 	case frames.err != nil:
-		ended = endWhy(ctx, obs, frames.err)
+		ended = endWhy(ctx, frames.obs, frames.err)
 	case inputs.err != nil && !errors.Is(inputs.err, errLiveClosed):
 		ended = inputs.err.Error()
 	case ctx.Err() != nil:
@@ -299,6 +300,34 @@ func (h *Live) Handle(ctx context.Context, request Request) (Reply, error) {
 	body := &liveReply{OK: ok, Frames: frames.n, Inputs: inputs.n, Ended: ended}
 	body.end(&footer{Command: "live", Millis: tenth(float64(time.Since(request.Start)) / float64(time.Millisecond))})
 	return Reply{Body: body, Text: fmt.Sprintf("✓ live · frames %d, inputs %d (%s)", frames.n, inputs.n, ended)}, nil
+}
+
+// liveScreenOf is the record that says how large the screen is, in points: what the viewer's touches are in.
+func liveScreenOf(device model.DeviceID, geometry model.Geometry) *liveRecord {
+	one := 1
+	return &liveRecord{Live: &one, Device: string(device), W: int(geometry.Width), H: int(geometry.Height), Inputs: liveKinds(), Times: liveMaxTimes}
+}
+
+// pumpScreens pumps obs, and after it, when a phone that folds lit its other screen, that one: a screen is read by an observer of its own
+// size, and folding ends it. The viewer hears of the size before the first frame of it. Any other end is the session's; the observer it
+// ended with is returned with it.
+func (h *Live) pumpScreens(ctx context.Context, device model.DeviceID, obs ports.Observer, out *liveOut) (ports.Observer, int, error) {
+	sent := 0
+	for {
+		n, err := pump(ctx, obs, out)
+		sent += n
+		if err == nil || ctx.Err() != nil {
+			return obs, sent, err
+		}
+		next, openErr := h.verbs.screens(ctx, device)
+		if openErr != nil || next.Geometry() == obs.Geometry() {
+			return obs, sent, err
+		}
+		obs = next
+		if err := out.write(liveScreenOf(device, obs.Geometry()), nil); err != nil {
+			return obs, sent, err
+		}
+	}
 }
 
 // pump sends each presented frame until ctx ends: wait for the display to present past the last frame sent, capture, and send

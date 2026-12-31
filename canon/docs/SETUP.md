@@ -284,7 +284,7 @@ Such a runtime is early: what does not work on it yet is in [docs/compatibility.
   It has the type of the phone before it as well: after an iPhone Air an iPhone Air is ready, and an `up` that asks for another type says so and
   starts from nothing.
 - **An iOS for one phone alone.** Apple gives the folding iPhone a build of its own (24B91016s), which calls itself iOS 27.2 as the ordinary one does
-  and admits no other phone. Its name here is `27.2-duo`: `frostline setup --runtime 27.2-duo` sets it up, as data only so far (its descriptor's `status`).
+  and admits no other phone. Its name here is `27.2-duo`: `frostline setup --runtime 27.2-duo`, then `frostline up --device-type iphone-duo --runtime 27.2-duo`.
   Its descriptor's `runtime.phones` says so (`only`, and `not` in the ordinary 27.2's), and a phone and an iOS that do not fit are refused before anything
   starts, with the command that does fit.
 - **After an update** its launch inputs and its first start are made again by the update itself. When one of them fails, the update goes on,

@@ -66,8 +66,21 @@ type DeviceType struct {
 	DisplayCornerRadius json.RawMessage `json:"display_corner_radius"`
 	RequiresRuntime     json.RawMessage `json:"requires_runtime"`
 	Posture             json.RawMessage `json:"posture"`
+	Postures            []Posture       `json:"-"` // closed, half, open: a phone with two screens; none on every other device
 	Scale               int             `json:"scale"`
 	Default             bool            `json:"default"`
+}
+
+// Posture is one way to fold a phone with two screens, as its profile says it.
+type Posture struct {
+	Name string // closed, half or open
+	// Regions are the scene regions an app reads with UIView reservedRegions(kind:), "" for none: "kind:X,Y,W,H[,margins][:name]" in the
+	// screen's own points, ";" between; a name that begins with "-" is a region that is not active in this posture (host_scene.m).
+	Regions string
+	Angle   float64 // what the hinge says, in radians
+	Panel   int     // the lit screen's id
+	Hinge   int     // UIHingeStatus
+	Points  [2]int  // the lit screen's size
 }
 
 // DeviceProc is one process of a device: mldr, darlingserver or any process naming a device prefix (.../dn-XXXX/p).
