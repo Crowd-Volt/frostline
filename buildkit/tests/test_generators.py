@@ -66,6 +66,20 @@ class AssetNames(Case):
         self.write('public.imageset', '2nd.imageset')
         self.assertEqual({name for name, _ in self.members()}, {'`public`', '_2Nd'})
 
+    def test_a_name_that_the_system_has(self):
+        """Color.primary stays the system's: Xcode writes no short name for an asset called primary"""
+        names = ('primary.colorset', 'RedColor.colorset', 'label.colorset', 'brand.colorset', 'add.imageset', 'Theme/red.colorset')
+        self.write(*names, space=['Theme'])
+        self.assertEqual({name for name, _ in self.members()}, {'primary', 'red', 'label', 'brand', 'add'})
+        places = dict(re.findall(r'^extension ([\w.]+(?: where [^{]*)?) \{\n(.*?)^\}$', self.swift, re.M | re.S))
+        short = {place: re.findall(r'^    static var (\w+):', text, re.M) for place, text in places.items()}
+        self.assertEqual(short, {'DeveloperToolsSupport.ColorResource': [], 'DeveloperToolsSupport.ImageResource': [], 'UIKit.UIColor': ['brand', 'primary'],
+                                 'SwiftUI.Color': ['brand', 'label'], 'SwiftUI.ShapeStyle where Self == SwiftUI.Color': ['brand', 'label'], 'UIKit.UIImage': []})
+        self.assertIn('        static var red: SwiftUI.Color', places['SwiftUI.Color'])
+        self.assertEqual(self.swift.count('#warning("the asset '), 5)
+        self.write(*names, space=['Theme'], options=[*NEW, '--generate-asset-symbol-warnings', 'NO'])
+        self.assertNotIn('#warning', self.swift)
+
     def test_a_name_without_a_letter(self):
         self.write('---.imageset', '\u65e5\u672c.imageset')
         self.assertEqual(self.members(), {('\u65e5\u672c', '\u65e5\u672c')})

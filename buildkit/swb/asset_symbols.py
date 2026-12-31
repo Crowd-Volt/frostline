@@ -154,7 +154,19 @@ def members(names, kind, type_name, before='', depth=1):
     return lines
 
 
-def shortcuts(names, kind, resource, value, label, nested=True, depth=1):
+# What the types themselves have: an asset with such a name gets no short one, so .red and .primary stay the system's. Color(.red) is the asset.
+TAKEN = {name: frozenset(words.split()) for name, words in {
+    'UIKit.UIColor': '''black blue brown buttonFontSize clear cyan darkGray darkText gray green groupTableViewBackground label labelFontSize lightGray lightText link
+                      magenta opaqueSeparator orange placeholderText purple quaternaryLabel quaternarySystemFill red secondaryLabel secondarySystemBackground
+                      secondarySystemFill secondarySystemGroupedBackground separator smallSystemFontSize systemBackground systemBlue systemBrown systemCyan systemFill
+                      systemFontSize systemGray systemGray2 systemGray3 systemGray4 systemGray5 systemGray6 systemGreen systemGroupedBackground systemIndigo systemMint
+                      systemOrange systemPink systemPurple systemRed systemTeal systemYellow tertiaryLabel tertiarySystemBackground tertiarySystemFill
+                      tertiarySystemGroupedBackground white yellow''',
+    'SwiftUI.Color': '''black blue brown clear cyan gray green indigo mint orange pink primary purple red secondary teal transferRepresentation white yellow''',
+    'UIKit.UIImage': 'actions add checkmark remove strokedCheckmark'}.items()}
+
+
+def shortcuts(names, kind, resource, value, label, nested=True, depth=1, warn=True):
     """The members that make a VALUE of a RESOURCE by its name: UIColor.accent, and UIColor.Theme.accent for one in a namespace"""
     lines, taken, pad = [], set(), '    ' * depth
     for name, inner in names.items():
@@ -162,10 +174,13 @@ def shortcuts(names, kind, resource, value, label, nested=True, depth=1):
         if made is None or made in taken or inner is not None and not nested:
             continue                                            # members() warns of two assets with one name
         taken.add(made)
-        if inner is None:
+        if inner is None and depth == 1 and made in TAKEN[value]:
+            if nested and warn:                                 # told once, and not for ShapeStyle again
+                lines.append('%s#warning("the asset %s has no short name: %s.%s is the system\'s own")' % (pad, name.replace('"', "'"), value.partition('.')[2], made))
+        elif inner is None:
             lines.append('%sstatic var %s: %s { .init(%s%s.%s) }' % (pad, made, value, label, resource, made))
         else:
-            deeper = shortcuts(inner, kind, '%s.%s' % (resource, made), value, label, nested, depth + 1)
+            deeper = shortcuts(inner, kind, '%s.%s' % (resource, made), value, label, nested, depth + 1, warn)
             lines += ['%senum %s {' % (pad, made), *deeper, pad + '}'] if deeper else []
     return lines
 
@@ -208,7 +223,7 @@ def swift_file(found, options):
             targets += [('SwiftUI', 'SwiftUI.Color', 'SwiftUI.Color', ''), ('SwiftUI', 'SwiftUI.ShapeStyle where Self == SwiftUI.Color', 'SwiftUI.Color', '')]
         for framework, place, kind_of_value, label in targets:
             # Swift has no type inside of a protocol, so ShapeStyle gets the names outside of every namespace only.
-            made = shortcuts(tree(all_names), kind, type_name, kind_of_value, label, nested=' where ' not in place) if framework in frameworks else []
+            made = shortcuts(tree(all_names), kind, type_name, kind_of_value, label, nested=' where ' not in place, warn=options.get('--generate-asset-symbol-warnings') != ['NO']) if framework in frameworks else []
             if made:
                 lines += ['#if canImport(%s)' % framework, *(available or [SINCE[framework]]), 'extension %s {' % place, *made, '}', '#endif', '']
     return '\n'.join(lines)

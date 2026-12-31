@@ -87,8 +87,9 @@ fl-ibtool/patches/0019-fl-ibtool-a-view-that-is-left-out-for-a-screen.patch, the
     MIT
 
 swb/asset_symbols.py
-    after crates/paron/src/assets/symbols/names.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: how the name of an asset
-    falls into words, and which words have no part in its name in code. The rules are from there, the code is written anew
+    after crates/paron/src/assets/symbols/names.rs and swift.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: how the name of an asset
+    falls into words, which words have no part in its name in code, and the list of the names that UIColor, UIImage and Color have already. The rules and
+    the list are from there, the code is written anew
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
