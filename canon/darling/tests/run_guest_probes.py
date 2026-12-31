@@ -74,6 +74,7 @@ PROBES = (
     "kqueue_close_unwatched",
     "path_changes",
     "workloop_helper_turns",
+    "cleared_after_copy",
 )
 # a probe run again from another probe's source, with darlingserver and the guest given these environment variables
 VARIANTS = {"guest_user_ids_root": ("guest_user_ids", {"DARLINGSERVER_GUEST_ROOT": "1"}, {"GUEST_IDS_EXPECT": "root"}),
@@ -95,7 +96,10 @@ SERVER_FDS_BACK = {"thread_terminate_self"}
 EXPECT_STDERR = {"rpc_slot_reuse": "darling: lab3-0228 thread ended inside a receive",
                  "mach_msg2_large_receive": "darling: mach-msg2-refused options=0x100000001"}
 # probes whose darlingserver stderr (server.log) must show that the server took the path under test
-EXPECT_SERVER_LOG = {"intrstack": "darlingserver: d371-handler-stack-kept"}
+EXPECT_SERVER_LOG = {"intrstack": "darlingserver: d371-handler-stack-kept",
+                     "cleared_after_copy": "darlingserver: zerocopy-ool on"}
+# probes whose darlingserver answers large copies with its own sealed files (D99), as on every phone
+SEALED_COPIES = {"cleared_after_copy"}
 
 
 def load_hello():
@@ -197,6 +201,10 @@ def run_probe(hello, native, build, runtime, work, name, extra_environment):
     ], check=True)
     prefix, _ = hello.make_prefix(str(work), build, str(executable))
     (Path(prefix) / "tmp").mkdir()   # the guest's /tmp, as a phone has one: a probe makes its files there
+    if name in SEALED_COPIES:
+        asked = Path(prefix) / "private/var/run/frostline-dserver-zerocopy"
+        asked.parent.mkdir(parents=True, exist_ok=True)
+        asked.write_text("1\n")
     with started_server(hello, work, build, prefix, server_environment) as server:
         pid = server.proc.pid
         pidfd = os.pidfd_open(pid)  # D314: mldr names the server by its pidfs inode
