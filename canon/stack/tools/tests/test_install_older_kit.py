@@ -37,8 +37,13 @@ RELEASED = {
         **OTHERS,
     },
 }
-# not said to an older kit: prepare_store asks the kit first; `remove` is said by a kit's installer to its own kit (setup --remove)
-NOT_SAID = {("frostline_store.py", "prepare"), ("frostline_store.py", "remove")}
+# not said to an older kit: prepare_store and clean_ended ask the kit first; `remove` is said by a kit's installer to its own kit
+# (setup --remove)
+NOT_SAID = {
+    ("frostline_store.py", "prepare"),
+    ("frostline_store.py", "remove"),
+    ("frostline_unit.py", "ended"),
+}
 CALL = re.compile(
     r"""(frostline_\w+\.py|readahead\.py|userns-setup\.sh|\$store_tool|\$tool)["']?((?:[ ]+[^|&;)>]*)?)"""
 )

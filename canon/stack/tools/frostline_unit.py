@@ -11,6 +11,7 @@ whatever they leave behind are ended and reported the same way.
 
   frostline_unit.py stop UNIT [CTL WHY]   end everything in the unit (asking the runner for CTL/ended first); exit 1 if left
   frostline_unit.py list UNIT             `owned PID ARGV` for each process in the unit
+  frostline_unit.py ended STATE           the installer, after an update: the files that ended launches of this account left
 """
 
 import os
@@ -18,6 +19,7 @@ import re
 import secrets
 import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -251,6 +253,44 @@ def stop(
     return found, inspect(unit, helpers)
 
 
+JUST_MADE_S = 600.0  # a launch makes its folder before its unit
+
+
+def cleanup_ended(state: str | Path) -> int:
+    """frostline_tree.drop_launch_copies for every launch of this account that has ended (a kit from before it left them there):
+    the installer runs it as the account. A launch whose unit systemd still names, in whatever state, is left alone, and so is
+    one that was made just now. When the units cannot be read, nothing is removed. -> how many launches had something to remove"""
+    from frostline_tree import drop_launch_copies
+
+    state = Path(state).resolve()
+    listed = _systemctl(
+        "list-units",
+        "--all",
+        "--plain",
+        "--full",
+        "--no-legend",
+        PREFIX + "*",
+        timeout=30,
+    )
+    if listed.returncode:
+        raise OSError(f"the units cannot be read: {listed.stderr.strip()[-200:]}")
+    alive = {line.split()[0] for line in listed.stdout.splitlines() if line.strip()}
+    done, runs = 0, state / "controller-runs"
+    for name in os.listdir(runs) if runs.is_dir() else ():
+        unit = PREFIX + name.removeprefix("app-h85-I-")
+        if not NAME.fullmatch(unit) or f"{unit}.service" in alive:
+            continue
+        made = os.lstat(runs / name)
+        if (
+            not stat.S_ISDIR(made.st_mode)
+            or made.st_uid != os.getuid()
+            or time.time() - made.st_mtime < JUST_MADE_S
+        ):
+            continue
+        done += drop_launch_copies(state, runs / name)
+    return done
+
+
 def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["stop"] and len(argv) in (2, 4):
@@ -262,11 +302,14 @@ def main(argv: list[str]) -> int:
         if argv[:1] == ["list"] and len(argv) == 2:
             print("\n".join(inspect(argv[1], helpers=False)))
             return 0
+        if argv[:1] == ["ended"] and len(argv) == 2:
+            print(f"files of ended launches removed: {cleanup_ended(argv[1])} launches")
+            return 0
     except (OSError, subprocess.SubprocessError) as error:
         print(f"frostline_unit: {error}", file=sys.stderr)
         return 1
     print(
-        "usage: frostline_unit.py stop UNIT [CONTROL WHY] | list UNIT",
+        "usage: frostline_unit.py stop UNIT [CONTROL WHY] | list UNIT | ended STATE",
         file=sys.stderr,
     )
     return 2

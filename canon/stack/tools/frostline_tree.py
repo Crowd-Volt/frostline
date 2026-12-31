@@ -159,18 +159,20 @@ RUN_NAME = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{4}")  # launch.py prepare_run name
 PARKED = re.compile(r"runner-park-\d+\.pickle")
 
 
-def drop_launch_copies(state: str | Path, controller: str | Path) -> None:
+def drop_launch_copies(state: str | Path, controller: str | Path) -> bool:
     """what only a running launch needs goes when it has ended, however it ended: the launcher's child environment, the copy for
-    `frostline exec`, and the state of a parked runner that nobody took back. The folders and the records stay."""
+    `frostline exec`, and the state of a parked runner that nobody took back. The folders and the records stay. -> was one there"""
+    gone = False
     with contextlib.suppress(OSError), directory_fd(Path(controller) / "tmp") as fd:
         os.unlink("child-env.json", dir_fd=fd)
+        gone = True
     try:
         argv = json.loads((Path(controller) / "launch.json").read_text())["argv"]
         run = argv[argv.index("--run-name") + 1]
     except (OSError, ValueError, KeyError, IndexError, TypeError):
-        return
+        return gone
     if not isinstance(run, str) or not RUN_NAME.fullmatch(run):
-        return
+        return gone
     with (
         contextlib.suppress(OSError),
         directory_fd(Path(state) / "control" / run) as fd,
@@ -179,6 +181,8 @@ def drop_launch_copies(state: str | Path, controller: str | Path) -> None:
             if name == "launch.json" or PARKED.fullmatch(name):
                 with contextlib.suppress(OSError):
                     os.unlink(name, dir_fd=fd)
+                    gone = True
+    return gone
 
 
 def cleanup(

@@ -3775,6 +3775,11 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   # (or stable roots at all), and the release is best effort in any case.
   release_stable_views(){ as_account python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true; }
   doit "Release unused shared stable views" release_stable_views
+  # what an older kit left of launches that have ended; a kit from before this (a rollback) does not know the word
+  if grep -q '^def cleanup_ended' "$PREFIX/stack/tools/frostline_unit.py" 2>/dev/null && [ -d "$STATE/controller-runs" ]; then
+    clean_ended(){ as_account python3 -B "$PREFIX/stack/tools/frostline_unit.py" ended "$STATE" || true; }
+    doit "Files that ended launches left" clean_ended
+  fi
   # A rollback on a full disk: the cache of the kit just left goes when that lets a phone start (its kit stays, to go forward again).
   if [ "$KIT_DIR" = 1 ] && [ -n "${LAUNCH_BYTES:-}" ]; then prune_shared_caches "$SELF_KIT" --active-only --want-free "$LAUNCH_BYTES"; fi
   echo

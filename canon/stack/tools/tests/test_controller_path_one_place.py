@@ -14,6 +14,7 @@ ALLOWED = {
     "runner/launch.py",  # makes the installed route's folder
     "tools/frostline_overlay.py",  # checks a snapshot path it was handed against it
     "tools/frostline_nsd.py",  # refuses a tree grant of the whole folder (UNGRANTED_STATE); derives no controller
+    "tools/frostline_unit.py",  # cleanup_ended sweeps ended launches under the installed state root; derives no reader path
 }
 
 
@@ -45,6 +46,7 @@ ALLOWED_SH_GO = {
     "stack/tools/resident-worker/supervise.go",  # controllerFolder: the OOM stop's record, opened fd by fd (SEC-2703 L-1)
     "go/adapters/hostfacts/cpu_burst_linux.go",  # the launch's controller under the installed state root
     "go/adapters/autopsy/engine_linux.go",  # Source.ControllerParent for the installed state root
+    "stack/kit/install.sh",  # installed-route update step: skips cleanup_ended when no controller-runs folder exists
 }
 
 
