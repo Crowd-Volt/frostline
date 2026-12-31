@@ -1,3 +1,11 @@
 #!/bin/bash
 # /bin/sh of a Mac: bash that keeps to POSIX, whose echo understands \n. The sh of Ubuntu is another shell and stops at what many scripts of projects write.
+# In that mode bash neither reads pods/mac.bash (BASH_ENV) nor takes its functions, which are the programs of a Mac by their full path. The text of a phase has those
+# changed (scripts.py), a file has not. So a file gets bash without the mode, with the two habits of it that a script can lean on. When it asks for bash itself, as the
+# script of a phase that is only its path, it gets just that.
+if [ -f "${1:-}" ] && [ -n "${BASH_ENV:-}" ]; then
+  IFS= read -r first <"$1" || true
+  case $first in '#!'*bash*) exec /bin/bash "$@" ;; esac
+  exec /bin/bash -O xpg_echo -O inherit_errexit "$@"
+fi
 exec -a sh /bin/bash --posix -O xpg_echo "$@"
