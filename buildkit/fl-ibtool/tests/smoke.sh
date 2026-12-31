@@ -137,3 +137,8 @@ for text in "NS.sizeval='{120.5, 80}'" "UIKeyPath='estimatedItemSize'" \
   "UIVibrancyEffect: UIVibrancyEffectBlurAutomaticStyle=4, UIVibrancyEffectBlurMaterialStyle=8, UIVibrancyEffectBlurStyle=1, UIVibrancyEffectVibrancyStyle=2"; do
   [[ $said == *"$text"* ]] || fail "a word that was taken for nothing is not in the page: $text (patch 0020)"
 done
+# What changes in a cell with the size class stands in the page of the cell: a font and a constant of a row, and in a grid cell of the older form, where the document has
+# the constraints on the cell, a view and its constraint that come on a wide screen and a constraint that goes on a low one.
+said=$("${ib[@]}" --warnings --compile "$out/CellSizes.storyboardc" "$files/CellSizes.storyboard" 2>&1) || fail "CellSizes.storyboard does not compile: $said"
+[ -z "$said" ] || fail "CellSizes.storyboard brings a warning: $said"
+python3 -I "$here/sizes.py" "$out/CellSizes.storyboardc" | diff "$files/CellSizes.txt" - >&2 || fail "a cell has lost what changes in it with the size class (patch 0021)"

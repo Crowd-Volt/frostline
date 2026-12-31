@@ -1,0 +1,177 @@
+SweetPad: what a size class changes in a cell.
+The page of a prototype cell had no list of what changes with the size class: fonts, colours, constants, and the views and constraints that come and go were read and dropped. An old grid cell has its constraints and their masks on the cell itself; the constraints moved to its content view and the masks stayed behind.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index d28bc66..022db56 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -434,8 +434,9 @@ impl Encoder<'_> {
+                 &connections,
+                 &encoder.key_value_pairs,
+             );
+-            // Frostline: what the cell and its views are called for a test and for VoiceOver.
+-            encoder.install_names(root);
++            // Frostline: what the cell and its views are called for a test and for
++            // VoiceOver, and what changes in it with the size class.
++            encoder.install_accessibility(root);
+             let bytes = encoder.graph.write(root);
+             let data = self.graph.object("NSData");
+             self.graph.set(data, "NS.bytes", Value::Data(bytes));
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+index fea54b5..6bb9eda 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/presence.rs
+@@ -13,18 +13,16 @@ use sweetpad_lib::xcscheme::Element;
+ /// The key of a variation, in the order in which the exact ones win: how many
+ /// conditions it has, whether the width is among them, and the conditions.
+ #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+-struct Condition {
++pub(super) struct Condition {
+     exact: usize,
+     width: bool,
+     parts: Vec<String>,
+ }
+ 
+ impl Condition {
+-    fn of(variation: &Element) -> Self {
++    pub fn of(key: &str) -> Self {
+         // Interface Builder ignores a condition on the device.
+-        let mut parts: Vec<_> = variation
+-            .peek("key")
+-            .unwrap_or("default")
++        let mut parts: Vec<_> = key
+             .split('-')
+             .filter(|part| part.contains('=') && !part.starts_with("device="))
+             .map(str::to_string)
+@@ -114,7 +112,7 @@ impl Presence {
+                     self.said
+                         .entry(id.to_string())
+                         .or_default()
+-                        .insert(Condition::of(variation), change.name == "include");
++                        .insert(of(variation), change.name == "include");
+                 }
+             }
+         }
+@@ -162,7 +160,7 @@ impl Presence {
+         let mut conditions: BTreeSet<Condition> = element
+             .children_named("variation")
+             .filter(|variation| changes(variation, "constraints").next().is_some())
+-            .map(Condition::of)
++            .map(of)
+             .collect();
+         for view in held.iter().flat_map(|(_, related)| related) {
+             conditions.extend(self.said.get(*view).into_iter().flat_map(BTreeMap::keys).cloned());
+@@ -217,6 +215,10 @@ impl Presence {
+     }
+ }
+ 
++fn of(variation: &Element) -> Condition {
++    Condition::of(variation.peek("key").unwrap_or("default"))
++}
++
+ /// What `variation` includes and excludes of the views or the constraints.
+ fn changes<'e>(variation: &'e Element, kind: &'e str) -> impl Iterator<Item = &'e Element> {
+     variation
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/prototype.rs b/sweetpad-cli/src/cli/ibtool/uikit/prototype.rs
+index e846390..b4f78e8 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/prototype.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/prototype.rs
+@@ -12,6 +12,31 @@ fn element(name: &str, attributes: &[(&str, &str)]) -> Element {
+         text: String::new(),
+     }
+ }
++/// Frostline: marks a content view whose views and constraints are listed at
++/// the cell, where the document changes them. No document has this attribute.
++pub(super) const OF_THE_CELL: &str = "listedAtTheCell";
++
++/// Takes the masks out of the variations of `cell`, as variations of their own.
++fn take_masks(cell: &mut Element) -> Vec<Element> {
++    let mut taken = Vec::new();
++    for variation in &mut cell.children {
++        if variation.name != "variation" {
++            continue;
++        }
++        let (masks, rest) = std::mem::take(&mut variation.children)
++            .into_iter()
++            .partition(|one| one.name == "mask");
++        variation.children = rest;
++        let mut own = element("variation", &[]);
++        own.attributes.clone_from(&variation.attributes);
++        own.children = masks;
++        if !own.children.is_empty() {
++            taken.push(own);
++        }
++    }
++    taken
++}
++
+ pub(in crate::cli::ibtool) fn prepare(source: &Element) -> Element {
+     let mut cell = source.clone();
+     if cell.name != "collectionViewCell" {
+@@ -40,6 +65,8 @@ pub(in crate::cli::ibtool) fn prepare(source: &Element) -> Element {
+             .iter()
+             .position(|e| e.name == "constraints")
+             .map(|index| cell.children.remove(index));
++        // Frostline: what a size class changes of them and of the views goes along.
++        let masks = take_masks(&mut cell);
+         let content = cell
+             .children
+             .iter_mut()
+@@ -65,6 +92,12 @@ pub(in crate::cli::ibtool) fn prepare(source: &Element) -> Element {
+             }
+             content.children.push(constraints);
+         }
++        if !masks.is_empty() {
++            content.children.extend(masks);
++            content
++                .attributes
++                .push((OF_THE_CELL.to_string(), "YES".to_string()));
++        }
+     }
+     let content = cell
+         .children
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+index f64bd5a..3b54225 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/traits.rs
+@@ -343,6 +343,9 @@ impl Encoder<'_> {
+                     .collect(),
+             );
+         }
++        // The document changes what an old grid cell's content view holds at the
++        // cell, and there the lists stay.
++        let on_cell = element.attr(super::prototype::OF_THE_CELL) == Some("YES");
+         for (key, mut entries) in masks {
+             let (path, archive_key) = match key {
+                 "subviews" => ("traitStorageSubviews", "UISubviews"),
+@@ -357,6 +360,13 @@ impl Encoder<'_> {
+                     _ => None,
+                 })
+                 .unwrap_or_default();
++            // Nothing goes, and nothing comes: no list.
++            if entries.iter().all(|(condition, added, removed)| {
++                condition == "default"
++                    && !added.iter().chain(removed).any(|id| self.lookup(id).is_some())
++            }) {
++                continue;
++            }
+             if key == "constraints" {
+                 for constraint in &original {
+                     for key in ["NSFirstItem", "NSSecondItem"] {
+@@ -368,10 +378,14 @@ impl Encoder<'_> {
+                 }
+             }
+             let storage = self.graph.object("_UIRelationshipTraitStorage");
+-            self.graph.set(storage, "UIObject", object);
++            let holder = match self.current_trait_root {
++                Some(cell) if on_cell => cell,
++                _ => object,
++            };
++            self.graph.set(storage, "UIObject", holder);
+             let path = self.graph.string(path);
+             self.graph.set(storage, "UIKeyPath", path);
+-            entries.sort_by_key(|(condition, ..)| condition != "default");
++            entries.sort_by_cached_key(|(condition, ..)| super::presence::Condition::of(condition));
+             let mut records = Vec::new();
+             let mut candidates = original.clone();
+             for (condition, added, removed) in entries {
