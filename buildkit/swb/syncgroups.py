@@ -3,8 +3,8 @@
 swift-build knows only groups and files, so the folder is read here and written out as both. The project's exceptions change which files a target gets:
   PBXFileSystemSynchronizedBuildFileExceptionSet                 for a target that has the folder: files it does not get; for another one: files it gets.
                                                                  Compiler flags, platforms and header visibility of single files stand here too.
-  PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet files that go into one named phase and not into the usual one.
-A file in a language folder (de.lproj/Info.strings) is called /Localized/Info.strings in these lists."""
+  PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet files that go into one named phase as well. When a file shall be there only, Xcode names it in both lists.
+A file in a language folder (de.lproj/Info.strings) is called /Localized/Info.strings in the first list and by its path (Base.lproj/Main.storyboard) in the second."""
 import hashlib
 import os
 import sys
@@ -25,11 +25,19 @@ def platform_filters(one):
     return [{'platform': name.partition('-')[0], 'environment': name.partition('-')[2]} for name in names]
 
 
+def with_folders(path):
+    """PATH and the folders that it is in, the nearest first"""
+    while path and path != '/':
+        yield path
+        path = os.path.dirname(path)
+
+
 class Folders:
     """The synchronized folders of one project"""
     def __init__(self, project):
         self.project, self.o = project, project.o
         self.files = {}                 # folder: [(path in it, identifier, type)]
+        self.languages = {}             # identifier of a file in several languages: [its paths]
         self.packages = []              # folders in them that are Swift packages
 
     def group(self, root):
@@ -78,6 +86,7 @@ class Folders:
                              'fileType': filetypes.by_name(os.path.basename(path), is_folder) or 'folder'} for region, path, is_folder in regions]
                 children.append({'type': 'variantGroup', 'guid': identifier(root, relative), 'name': name, 'sourceTree': '<group>', 'children': variants})
                 files.append((relative, identifier(root, relative), kind))
+                self.languages[identifier(root, relative)] = [os.path.join(inside, path) for _, path, _ in regions]
             return children
         return {'type': 'group', 'guid': root, 'name': one.get('name') or one.get('path', ''), 'path': one.get('path', ''),
                 'sourceTree': one.get('sourceTree', '<group>'), 'children': walk(self.project.path_of(root), '', frozenset())}
@@ -94,51 +103,72 @@ class Folders:
             return phases[PHASE + kind]
         for root, files in self.files.items():
             member = root in (mine.get('fileSystemSynchronizedGroups') or [])
-            changed, routed, facts = set(), {}, {}
+            changed, routed, facts = set(), {}, {}                                          # facts by the phase that they are said for, None for the target
             for one in (self.o[name] for name in self.o[root].get('exceptions') or [] if name in self.o):
-                paths = one.get('membershipExceptions') or []
-                if one.get('buildPhase') in by_identity:
-                    routed.update(dict.fromkeys(paths, one['buildPhase']))
+                into = one.get('buildPhase')
+                if into in by_identity:
+                    routed.setdefault(into, set()).update(one.get('membershipExceptions') or [])
                 elif one.get('target') == identity:
-                    changed.update(paths)
-                if one.get('buildPhase') in by_identity or one.get('target') == identity:
-                    for key, kind in (('attributesByRelativePath', 'attributes'), ('additionalCompilerFlagsByRelativePath', 'flags'), ('platformFiltersByRelativePath', 'platforms')):
-                        for path, value in (one.get(key) or {}).items():
-                            facts.setdefault(path, {})[kind] = value
-                    for key, role in (('publicHeaders', 'public'), ('privateHeaders', 'private')):
-                        for path in one.get(key) or []:
-                            facts.setdefault(path, {})['role'] = role
-            for path, file, kind in files:
-                if not ((path not in changed) if member else (path in changed)) and path not in routed or kind in filetypes.NEVER_IN_THE_PRODUCT:
-                    continue
-                if path not in routed and os.path.normpath(os.path.join(self.project.path_of(root), path)) in info_files:
-                    continue
-                fact, build = facts.get(path, {}), {'guid': file + '-' + identity, 'fileReference': file}
-                above = path
-                while above and 'platformFilters' not in build:                             # said for the file, or for a folder it is in
-                    if facts.get(above, {}).get('platforms'):
-                        build['platformFilters'] = platform_filters({'platformFilters': facts[above]['platforms']})
-                    above = os.path.dirname(above) if above != os.path.dirname(above) else ''
-                if 'CodeSignOnCopy' in fact.get('attributes', []):
-                    build['codeSignOnCopy'] = 'true'
-                if 'RemoveHeadersOnCopy' in fact.get('attributes', []):
-                    build['removeHeadersOnCopy'] = 'true'
-                if fact.get('flags') and kind in filetypes.COMPILED:
-                    build['additionalCompilerOptions'] = fact['flags']
-                if path in routed:
-                    by_identity[routed[path]]['buildFiles'].append(build)
-                elif kind in filetypes.COMPILED and (not path.startswith('/Localized/') or kind == 'file.intentdefinition'):
-                    whom = filetypes.classes(kind, fact.get('attributes', []))
-                    phase('sources')['buildFiles'].append({**build, **({'intentsCodegenVisibility': whom} if whom else {})})
-                elif kind in filetypes.HEADERS:
-                    if 'framework' in mine.get('productType', '') or 'library' in mine.get('productType', ''):
-                        phase('headers')['buildFiles'].append({**build, **({'headerVisibility': fact['role']} if fact.get('role') else {})})
-                elif kind in filetypes.LINKED:
-                    phase('frameworks')['buildFiles'].append({**build, **({'shouldLinkWeakly': 'true'} if 'Weak' in fact.get('attributes', []) else {})})
-                    if filetypes.LINKED[kind]:
-                        self.search(target, filetypes.LINKED[kind], os.path.dirname(os.path.join(self.project.path_of(root), path)))
+                    into = None
+                    changed.update(one.get('membershipExceptions') or [])
                 else:
-                    phase('resources')['buildFiles'].append(build)
+                    continue
+                for key, kind in (('attributesByRelativePath', 'attributes'), ('additionalCompilerFlagsByRelativePath', 'flags'), ('platformFiltersByRelativePath', 'platforms')):
+                    for path, value in (one.get(key) or {}).items():
+                        facts.setdefault(into, {}).setdefault(path, {})[kind] = value
+                for key, role in (('publicHeaders', 'public'), ('privateHeaders', 'private')):
+                    for path in one.get(key) or []:
+                        facts.setdefault(into, {}).setdefault(path, {})['role'] = role
+            for path, file, kind in files:
+                if kind in filetypes.NEVER_IN_THE_PRODUCT:
+                    continue
+                names = [path, *self.languages.get(file, [])]
+                named = {above for name in names for above in with_folders(name)}
+                own_list = os.path.normpath(os.path.join(self.project.path_of(root), path)) in info_files
+                usual = self.usual_phase(path, kind, mine) if bool(named & changed) != member and not own_list else None
+                places = {phase(usual)['guid']: phase(usual)} if usual else {}                              # each phase once
+                places.update((into, by_identity[into]) for into, paths in routed.items() if named & paths)
+                for into, place in places.items():
+                    fact = {**self.facts(facts.get(None, {}), names), **self.facts(facts.get(into, {}), names)}
+                    build = {'guid': '-'.join((file, identity, into)), 'fileReference': file}
+                    if fact.get('platforms'):
+                        build['platformFilters'] = platform_filters({'platformFilters': fact['platforms']})
+                    for word, key in (('CodeSignOnCopy', 'codeSignOnCopy'), ('RemoveHeadersOnCopy', 'removeHeadersOnCopy')):
+                        if word in fact.get('attributes', []):
+                            build[key] = 'true'
+                    if fact.get('flags') and kind in filetypes.COMPILED:
+                        build['additionalCompilerOptions'] = fact['flags']
+                    whom = filetypes.classes(kind, fact.get('attributes', [])) if place['type'] == PHASE + 'sources' else None
+                    if whom:
+                        build['intentsCodegenVisibility'] = whom
+                    if fact.get('role') and place['type'] == PHASE + 'headers':
+                        build['headerVisibility'] = fact['role']
+                    if place['type'] == PHASE + 'frameworks':
+                        if 'Weak' in fact.get('attributes', []):
+                            build['shouldLinkWeakly'] = 'true'
+                        if filetypes.LINKED.get(kind):
+                            self.search(target, filetypes.LINKED[kind], os.path.dirname(os.path.join(self.project.path_of(root), path)))
+                    place['buildFiles'].append(build)
+
+    @staticmethod
+    def usual_phase(path, kind, target):
+        """The phase that a file of KIND belongs in when nobody names one, or None"""
+        if kind in filetypes.COMPILED and (not path.startswith('/Localized/') or kind == 'file.intentdefinition'):
+            return 'sources'
+        if kind in filetypes.HEADERS:
+            return 'headers' if any(word in target.get('productType', '') for word in ('framework', 'library')) else None
+        return 'frameworks' if kind in filetypes.LINKED else 'resources'
+
+    @staticmethod
+    def facts(said, names):
+        """What SAID, {path: facts}, has for a file called NAMES. Platforms hold for all that is in a folder."""
+        found = {}
+        for name in names:
+            found = {**said.get(name, {}), **found}
+            for above in with_folders(name):
+                if said.get(above, {}).get('platforms'):
+                    found.setdefault('platforms', said[above]['platforms'])
+        return found
 
     def search(self, target, setting, folder):
         """Add FOLDER to the search paths SETTING of TARGET, as Xcode does for a library in a synchronized folder"""

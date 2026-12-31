@@ -175,7 +175,45 @@ class SynchronizedFolders(ProjectCase):
         self.assertEqual(self.files(app, 'copy-files'), ['tool.js'])
         self.assertEqual([{key: value for key, value in one.items() if key not in ('guid', 'fileReference')} for one in phases(app)['copy-files']['buildFiles']],
                          [{'codeSignOnCopy': 'true', 'removeHeadersOnCopy': 'true', 'platformFilters': [{'platform': 'ios', 'environment': ''}]}])
-        self.assertEqual(self.files(app, 'resources'), [])
+        self.assertEqual(self.files(app, 'resources'), ['tool.js'], 'it stays where it was')
+        self.assertNotIn('codeSignOnCopy', phases(app)['resources']['buildFiles'][0])
+
+    def into(self, phase, files, listed, left_out=(), **folder):
+        """The application with FILES, of which LISTED are assigned to PHASE and LEFT_OUT are taken out of the target"""
+        return self.folder(files, folder={'exceptions': ['E', 'F'], **folder}, target={'buildPhases': ['C']}, C=phase,
+                           E={'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'membershipExceptions': list(left_out)},
+                           F={'isa': 'PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet', 'buildPhase': 'C', 'membershipExceptions': listed})['App']
+
+    def test_a_file_for_one_phase_only_stands_in_both_lists(self):
+        copy = {'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '7', 'dstPath': 'web'}
+        app = self.into(copy, ['App.swift', 'tool.js'], ['tool.js'], ['tool.js'])
+        self.assertEqual((self.files(app, 'copy-files'), self.files(app, 'resources')), (['tool.js'], []))
+
+    def test_a_source_that_is_also_in_another_phase_is_compiled(self):
+        app = self.into({'isa': 'PBXHeadersBuildPhase'}, ['App.swift', 'Bar.m'], ['Bar.m'])
+        self.assertEqual((self.files(app, 'sources'), self.files(app, 'headers')), (['App.swift', 'Bar.m'], ['Bar.m']))
+
+    def test_a_storyboard_that_is_assigned_to_the_resources(self):
+        app = self.into({'isa': 'PBXResourcesBuildPhase'}, ['App.swift', 'Base.lproj/Main.storyboard', 'de.lproj/Main.strings'], ['Base.lproj/Main.storyboard'], ['/Localized/Main.storyboard'])
+        self.assertEqual(self.files(app, 'resources'), ['Main.storyboard'])
+
+    def test_a_file_is_once_in_a_phase(self):
+        app = self.into({'isa': 'PBXSourcesBuildPhase'}, ['App.swift', 'Price.mlmodel'], ['Price.mlmodel'])
+        self.assertEqual(self.files(app, 'sources'), ['App.swift', 'Price.mlmodel'])
+        self.assertEqual(len({one['guid'] for one in phases(app)['sources']['buildFiles']}), 2)
+        app = self.into({'isa': 'PBXSourcesBuildPhase'}, ['App.swift', 'Price.mlmodel'], ['Price.mlmodel'], ['Price.mlmodel'])
+        self.assertEqual([one.get('intentsCodegenVisibility') for one in phases(app)['sources']['buildFiles']], [None, 'project'], 'its classes are made there too')
+
+    def test_a_list_can_name_a_folder(self):
+        copy = {'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '7', 'dstPath': 'web'}
+        app = self.into(copy, ['App.swift', 'web/a.js', 'web/b/c.js', 'website.js'], ['web'], ['web'])
+        self.assertEqual((self.files(app, 'copy-files'), self.files(app, 'resources')), (['a.js', 'c.js'], ['website.js']))
+        app = self.into(copy, ['App.swift'], ['web'], ['web'], explicitFolders=['web'])
+        self.assertEqual((self.files(app, 'copy-files'), self.files(app, 'resources')), (['web'], ['website.js']))
+
+    def test_a_framework_that_is_embedded_is_linked_too(self):
+        app = self.into({'isa': 'PBXCopyFilesBuildPhase', 'dstSubfolderSpec': '10'}, ['App.swift', 'Libs/Kit.framework/Kit'], ['Libs/Kit.framework'])
+        self.assertEqual((self.files(app, 'copy-files'), self.files(app, 'frameworks')), (['Kit.framework'], ['Kit.framework']))
 
     def test_the_targets_own_information_list_is_not_copied(self):
         for said in ('App/Info.plist', './App/Info.plist'):
