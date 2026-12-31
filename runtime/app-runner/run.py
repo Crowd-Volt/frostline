@@ -11974,6 +11974,8 @@ def main(config=DEFAULT_CONFIG):
             points = device_profile['screen']['points'] if device_profile else POSTURE_SCREEN_PT
             line = profiles.posture_line(device_profile, args.posture, 0) if device_profile and profiles.screens(device_profile) else None
             record['scene_regions'] = scene_regions_entry(args, runtime['runtime_root'], env, Path(prefix) / 'frames', screen=points, line=line)
+            if line and record.get('xct'):   # uitest_hinge.h: XCUIDevice.shared.hinge folds the phone
+                env['FROSTLINE_CHILD_ENV_FROSTLINE_POSTURES'] = profiles.posture_words(device_profile)
         # glass-parity 0016 (lab 2) and device-sizes step 1: the display corner radius granted to the app scene is the device
         # profile's, else 62 (the iPhone 17 simulator, MEASURED on the Mac)
         corner_radius = float(device_profile['chrome']['display_corner_radius']) if device_profile else 62.0

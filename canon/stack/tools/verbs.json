@@ -12385,6 +12385,34 @@
      "reach": "none"
     },
     {
+     "name": "device_type",
+     "flags": ["--device-type"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite: the phone each of its devices is, as frostline up --device-type (iphone-duo-closed, iphone-air; list: frostline device types)",
+     "metavar": "NAME",
+     "const": null,
+     "reach": "none"
+    },
+    {
+     "name": "runtime",
+     "flags": ["--runtime"],
+     "action": "store",
+     "type": "str",
+     "choices": null,
+     "nargs": null,
+     "default": null,
+     "required": false,
+     "help": "a suite: the iOS each of its devices runs, as frostline up --runtime",
+     "metavar": "VERSION",
+     "const": null,
+     "reach": "none"
+    },
+    {
      "name": "adopt_up",
      "flags": ["--adopt-up"],
      "action": "storetrue",
@@ -12440,7 +12468,7 @@
      {
       "title": "options",
       "description": null,
-      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+      "members": [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
      }
     ],
     "mutex": []
@@ -12466,7 +12494,9 @@
      "--config": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
      "--pin": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
      "--timings": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
-     "--adopt-up": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device"
+     "--adopt-up": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--device-type": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device",
+     "--runtime": "a suite runs a folder of flows on several devices; d.test.flow runs one staged YAML file on the script's device"
     }
    },
    "routes": {

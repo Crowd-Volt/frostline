@@ -612,6 +612,18 @@ class FlowArgs:
         metavar="FILE",
         help="a suite: a previous run's summary.json; its flow times put the longest flows first",
     )
+    device_type: str | None = flag(
+        None,
+        "--device-type",
+        metavar="NAME",
+        help="a suite: the phone each of its devices is, as frostline up --device-type (iphone-duo-closed, iphone-air; list: frostline device types)",
+    )
+    runtime: str | None = flag(
+        None,
+        "--runtime",
+        metavar="VERSION",
+        help="a suite: the iOS each of its devices runs, as frostline up --runtime",
+    )
     adopt_up: bool = flag(
         False,
         "--adopt-up",

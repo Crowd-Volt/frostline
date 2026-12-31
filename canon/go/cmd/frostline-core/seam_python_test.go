@@ -555,17 +555,19 @@ func TestTheXCTestCommandLinesReachTheRealPythonStep(t *testing.T) {
 
 // coreAlone are the flag lines the core answers itself, before any step, each with why.
 var coreAlone = map[string]string{
-	"test flow --secrets":   "--secrets is for .json flows, which run on the caller's machine: a YAML flow is refused it",
-	"test flow --devices":   "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --config":    "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --pin":       "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --timings":   "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test flow --adopt-up":  "a suite runs in the front (cli/suite): the core refuses its flags",
-	"test xctest --runtime": "the core turns it into the variant token that names that iOS, as up's: the step is told by --variant (lifecycle/test.go)",
-	"up --state":            "up --state is the core's (upstate.go): a copy taken or a replay, never the runtime's launch",
-	"up --paused":           "--paused is up --state's: the core refuses it alone",
-	"up --posture":          "a phone with one screen does not fold: the core refuses the word for it before any launch (lifecycle/runtime.go)",
-	"up --private":          "the word of a private device is the core's alone: the runtime is never told of it (privatedevice.go)",
+	"test flow --secrets":     "--secrets is for .json flows, which run on the caller's machine: a YAML flow is refused it",
+	"test flow --devices":     "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --config":      "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --pin":         "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --timings":     "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --adopt-up":    "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --device-type": "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test flow --runtime":     "a suite runs in the front (cli/suite): the core refuses its flags",
+	"test xctest --runtime":   "the core turns it into the variant token that names that iOS, as up's: the step is told by --variant (lifecycle/test.go)",
+	"up --state":              "up --state is the core's (upstate.go): a copy taken or a replay, never the runtime's launch",
+	"up --paused":             "--paused is up --state's: the core refuses it alone",
+	"up --posture":            "a phone with one screen does not fold: the core refuses the word for it before any launch (lifecycle/runtime.go)",
+	"up --private":            "the word of a private device is the core's alone: the runtime is never told of it (privatedevice.go)",
 }
 
 // Every flag of `test flow`, typed with the flow's folder: the words reach the real parser as the core writes them.

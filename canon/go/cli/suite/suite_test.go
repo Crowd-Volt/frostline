@@ -65,6 +65,8 @@ func TestParseTellsASuiteFromAFlowFile(t *testing.T) {
 		"too many devices":  {".maestro", "--app", "X", "--devices", "9"},
 		"devices on a file": {".maestro/top.yaml", "--app", "X", "--devices", "2"},
 		"no app":            {".maestro", "--devices", "2"},
+		"a phone on a file": {".maestro/top.yaml", "--app", "X", "--device-type", "iphone-duo-closed"},
+		"an iOS on a file":  {".maestro/top.yaml", "--app", "X", "--runtime", "27.2"},
 		"a flow's own root": {".maestro", "--app", "X", "--flow-root", "/x"},
 		"an unknown flag":   {".maestro", "--app", "X", "--shards", "2"},
 		"a value missing":   {".maestro", "--app"},
@@ -742,6 +744,39 @@ func TestAnInterruptedUpExitsInterrupted(t *testing.T) {
 	code, s := runCall(ctx, t, &suite.Options{Dir: flatTree(t, 2), App: "X", Output: filepath.Join(t.TempDir(), "o"), Devices: 1}, call)
 	if code != 130 || len(s.Ups) != 1 || s.Ups[0].Code != 1 {
 		t.Fatalf("exit %d ups %+v", code, s.Ups)
+	}
+}
+
+// A suite may name the phone and the iOS of its devices: every up has the two words as `frostline up` takes them, and no flow call has
+// them. A device that is already up may be another phone, which relaunch --app would keep: it goes down first.
+func TestASuiteStartsThePhoneAndTheIOSItNames(t *testing.T) {
+	dir := tree(t)
+	parsed, _, problem := suite.Parse([]string{dir, "--app", "X", "--devices", "2", "--device-type", "iphone-duo-closed", "--runtime=27.2-duo", "--adopt-up"}, dir)
+	named := []string{"--device-type", "iphone-duo-closed", "--runtime", "27.2-duo"}
+	if problem != nil || !slices.Equal(parsed.Up, named) || len(parsed.Pass) != 0 {
+		t.Fatalf("%+v %+v", parsed, problem)
+	}
+	parsed.Output = filepath.Join(t.TempDir(), "out")
+	b := &fakeBox{live: map[string]bool{"suite-1": true}}
+	if code, s := runSuite(t, b, &parsed); code != 0 || s.Totals["passed"] != 3 {
+		t.Fatalf("exit %d %+v", code, s)
+	}
+	var first []string
+	for _, call := range b.calls {
+		switch {
+		case call[1] == "up" && !slices.Equal(call[len(call)-6:], append(named[:4:4], call[len(call)-2:]...)) && !slices.Equal(call[len(call)-4:], named):
+			t.Errorf("up without the phone or the iOS: %v", call)
+		case call[1] == "test" && (slices.Contains(call, "--device-type") || slices.Contains(call, "--runtime")):
+			t.Errorf("a flow call names them: %v", call)
+		case call[1] == "relaunch":
+			t.Errorf("a phone of another kind was kept: %v", call)
+		}
+		if call[0] == "suite-1" && len(first) < 3 {
+			first = append(first, call[1])
+		}
+	}
+	if !slices.Equal(first, []string{"up", "down", "up"}) {
+		t.Errorf("suite-1, which was up: %v", first)
 	}
 }
 

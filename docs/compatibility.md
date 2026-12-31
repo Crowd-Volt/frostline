@@ -98,6 +98,21 @@ frostline look --out open.png
 the whole machine. It takes some minutes on a local disk and up to an hour on a cloud machine's network disk. To start half open, add
 `--posture half` to `up`. `frostline status` says how the phone stands.
 
+**Fold it in a flow.** `devicePosture` is a step of Frostline's own, so a flow with it runs here only:
+
+```yaml
+- launchApp
+- takeScreenshot: closed
+- devicePosture: half        # closed, half or open
+- assertVisible: Ingredients
+```
+
+**Fold it in a UI test** with Xcode's own words, in radians. `frostline test xctest` takes `--device-type` and `--runtime` as `up` does:
+
+```swift
+XCUIDevice.shared.hinge?.angle = 130 * .pi / 180    // half open; 0 is closed, .pi is open
+```
+
 **Fold it from a script** ([every call](reference/agent-api.md)): `d.device.posture("half")`, or `d.device.posture("open", {motion: true})` for the
 movement.
 
