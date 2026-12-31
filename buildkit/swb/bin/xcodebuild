@@ -2,6 +2,8 @@
 """xcodebuild for the scripts of a project. It answers these and stops at everything else.
 
   xcodebuild -version                               the Xcode that the kit's SDK comes in
+  xcodebuild -version -sdk NAME [Path | PlatformPath | SDKVersion | ProductBuildVersion]
+                                                    that SDK, as CMake's files for iOS ask; `xcrun` knows which there is
   xcodebuild -list [-project FILE]                  the targets, configurations and schemes of a project, as Flutter's tool asks for them to see whether it can be read
   xcodebuild -resolvePackageDependencies            nothing: the packages come when the app is built
   xcodebuild build -scheme NAME [-sdk iphonesimulator] [-destination 'generic/platform=iOS Simulator'] [-configuration NAME]
@@ -25,6 +27,7 @@ WITH_VALUE = {'-scheme', '-sdk', '-destination', '-configuration', '-derivedData
 NO_EFFECT = {'build', '-quiet', '-parallelizeTargets', '-disableAutomaticPackageResolution', '-skipPackagePluginValidation', '-skipMacroValidation'}
 ASKED_WITH = {'-project', '-clonedSourcePackagesDirPath'}
 WITHOUT_MEANING = {'-list', '-resolvePackageDependencies', '-skipPackagePluginValidation', '-skipPackageSignatureValidation', '-skipPackageUpdates', '-skipMacroValidation'}
+OF_AN_SDK = {'SDKVersion': '--show-sdk-version', 'Path': '--show-sdk-path', 'PlatformPath': '--show-sdk-platform-path', 'ProductBuildVersion': '--show-sdk-build-version'}
 SETTING = re.compile(r'([A-Za-z_]\w*)=(.*)')
 # a project with one target that uses the package's product: that is how swift-build builds a product
 PROJECT = '''// !$*UTF8*$!
@@ -52,6 +55,24 @@ def version():
     sdk = json.loads((KIT / 'sdk/default/SDK/SDKSettings.json').read_text())['Version']
     build = re.search(r'^%s=\S+:(\S+)' % re.escape(sdk), (KIT / 'sdks.txt').read_text() if (KIT / 'sdks.txt').is_file() else '', re.M)
     print('Xcode %s\nBuild version %s' % (sdk, build[1] if build else 'unknown'))
+
+
+def about_sdk(words):
+    """-version with -sdk: one fact about the SDK, or all of them"""
+    rest, name, facts = iter(words), None, []
+    for word in rest:
+        if word == '-sdk':
+            name = next(rest, None)
+        elif word != '-version':
+            facts.append(word)
+    if not name or len(facts) > 1 or set(facts) - set(OF_AN_SDK):
+        stop('-version takes -sdk NAME and one of %s on Linux' % ', '.join(OF_AN_SDK), 64)
+    for fact in facts or OF_AN_SDK:
+        done = subprocess.run([KIT / 'swb/bin/xcrun', '--sdk', name, OF_AN_SDK[fact]], stdout=subprocess.PIPE, text=True)
+        if done.returncode:
+            sys.exit(done.returncode)
+        said = os.path.realpath(done.stdout.strip()) if fact == 'Path' else done.stdout.strip()        # CMake wants to see iPhoneSimulator in it
+        print(said if facts else '%s: %s' % (fact, said))
 
 
 def question(words):
@@ -111,6 +132,8 @@ def package(words):
 if __name__ == '__main__':
     if sys.argv[1:] in (['-version'], ['--version']):
         version()
+    elif {'-version', '-sdk'} <= set(sys.argv[1:]):
+        about_sdk(sys.argv[1:])
     elif {'-list', '-resolvePackageDependencies'} & set(sys.argv[1:]):
         question(sys.argv[1:])
     else:

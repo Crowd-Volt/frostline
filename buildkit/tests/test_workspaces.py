@@ -318,6 +318,16 @@ elif '-create' in words: open(words[-1], 'w').write(' '.join(open(one).read() fo
         self.file(kit / 'sdks.txt', '27.2=2720:27B52\n27.3=2730:27C47\n')
         self.assertEqual(self.run_tool(kit / 'swb/bin/xcodebuild', '-version').stdout, 'Xcode 27.3\nBuild version 27C47\n')
 
+    def test_xcodebuild_says_where_the_sdk_is(self):
+        """In both orders: CMake's files for iOS ask for the path in one and for the version in the other"""
+        kit = self.kit()
+        def ask(*words, code=0): return self.run_tool(kit / 'swb/bin/xcodebuild', *words, code=code)
+        path = ask('-version', '-sdk', 'iphonesimulator', 'Path').stdout.strip()
+        self.assertEqual(path, os.path.realpath(self.run_tool(kit / 'swb/bin/xcrun', '--show-sdk-path').stdout.strip()))
+        self.assertEqual(ask('-sdk', path, '-version', 'SDKVersion').stdout, '27.3\n')
+        self.assertIn('cannot be located', ask('-version', '-sdk', 'iphoneos', 'Path', code=1).stderr)
+        self.assertIn('Path, PlatformPath', ask('-version', '-sdk', 'iphonesimulator', 'Colour', code=64).stderr)
+
     def test_xcodebuild_says_what_a_project_holds(self):
         """line by line as Xcode prints it: Flutter's tool reads this"""
         kit, project_file = self.kit(), self.file('app/One.xcodeproj/project.pbxproj', """// !$*UTF8*$!
