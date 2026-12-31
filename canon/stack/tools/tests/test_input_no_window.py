@@ -126,9 +126,40 @@ class InputNoWindowTest(unittest.TestCase):
     def test_a_window_that_came_meanwhile_takes_the_second_try(self) -> None:
         self.assertEqual(self.send("no-window", "done")[1]["status"], "done")
 
-    def test_an_input_of_which_nothing_arrived_is_tried_again(self) -> None:
-        self.assertEqual(self.send("abort", "abort", sent=0)[1]["status"], "abort")
+    def test_an_input_of_which_nothing_arrived_is_tried_once_more_and_then_fails(
+        self,
+    ) -> None:
+        """an app that was refused its touches at its start: the second "nothing was sent" was told as sent"""
+        with self.assertRaises(fl.Fail) as e:
+            self.send("abort", "abort", sent=0)
+        self.assertEqual(e.exception.kind, "device-failed")
+        self.assertIn("does not listen for touches", str(e.exception))
         self.assertTrue((self.fr / "frostline-input-plan-2.bin").exists())
+        self.assertFalse((self.fr / "frostline-input-plan-3.bin").exists())
+
+    def test_only_done_is_sent(self) -> None:
+        for status, says in (
+            ("cancelled", "it was called back"),
+            ("abort-read", "the phone could not read it"),
+            ("something new", "did not say that the input arrived (something new)"),
+        ):
+            with self.subTest(status), self.assertRaises(fl.Fail) as e:
+                fl.counter_set(self.s, "plan", 1)
+                for old in self.fr.iterdir():
+                    old.unlink()
+                self.send(status, status)
+            self.assertIn(says, str(e.exception))
+
+    def test_a_first_key_that_nobody_took_says_so(self) -> None:
+        """a text sent key by key or in pieces: with none there it fails as an input does, with some it says how many"""
+        ports = fl._AckPorts(self.s, ["a", "b"], None, False)
+        nothing = (1, {"status": "abort", "sent": 0})
+        with (
+            mock.patch.object(fl, "send_plan", lambda *_a, **_k: nothing),
+            mock.patch.object(fl, "plan_text_keys", lambda keys: keys),
+            self.assertRaisesRegex(fl.Fail, "does not listen for touches"),
+        ):
+            ports.key(0)
 
     def test_an_input_that_had_begun_is_never_sent_twice(self) -> None:
         """a tap whose finger was down would be two taps, a pinch two pinches; many callers do not look at the status, so it fails"""

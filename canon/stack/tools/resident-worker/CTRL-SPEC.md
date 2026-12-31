@@ -95,7 +95,7 @@ unique per connection. Each request gets exactly one reply: `{"jsonrpc":"2.0","i
 | --- | --- | --- |
 | `ping` | `{}` | `{"session": key}` |
 | `tree`, `look` | `all_nodes` bool, `hit` bool; optional `wait_ms` integer 1..25000, `reader` integer 1..2^31-1 | the observer's reply: `status` string (≤ 64 chars) and optional `nodes` (≤ 50,000 objects) |
-| `tap` | `x`, `y` finite numbers in [-4096, 4096]; `hold_ms` integer 0..10000 | `{"plan": n, "injector": status}` |
+| `tap` | `x`, `y` finite numbers in [-4096, 4096]; `hold_ms` integer 0..10000 | `{"plan": n, "injector": "done"}`; `outcome-unknown` when the injector ended the tap with any other word |
 | `present_wait` | `after` uint64; `timeout_ms` 1..1000 | `{"count": n}` once the activity count differs from `after`, or `{"count": null}` on timeout. The wait ends on DisplayHost's write of the count to `display.tick` (an inotify watch, armed before the first read; the count is re-read under the page's seqlock, so the write is only a hint), with a bound of 250 ms between reads; a device without `display.tick` is sampled every 10 ms. |
 | `plan` (version 2 only) | `rid`, `epoch`, `generation` as a version-2 `tap`; `await_ms` 0..3600000; `steps` base64 of 1..8192 whole 32-byte plan steps (down, move, up, key down, key up, touch frame, finger), finite points | `{"plan": n, "injector": "done"}`, or `"queued"` when `await_ms` is 0 |
 

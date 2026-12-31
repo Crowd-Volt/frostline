@@ -629,6 +629,9 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		if err != nil {
 			return nil, err
 		}
+		if err := notDone(n, status); err != nil {
+			return nil, err
+		}
 		return map[string]any{"plan": int(n), "injector": status}, nil
 	}
 	return nil, cfail("internal", "unknown method", nil)

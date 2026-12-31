@@ -71,6 +71,18 @@ var notTaken = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"finger-down": "nothing took the input: a UI test holds its finger on the screen, and a phone has one finger here (try again)",
 }
 
+// notDone is what the sender of plan n hears when the injector's last word on it is another than "done": an input that nobody took, or
+// of which the app has a part, is never a result.
+func notDone(n int64, status string) error {
+	switch {
+	case status == "done":
+		return nil
+	case notTaken[status] != "": // the device's word, so still no proof that nothing was sent (H3)
+		return cfail("outcome-unknown", notTaken[status], map[string]any{"plan": n, "guest_status": status, "not_taken": true})
+	}
+	return outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
+}
+
 // logged publishes steps for the request ID of p, at most once: the ID enters the log before its plan can be written. With
 // awaitFor 0 it returns as soon as the plan is published ("queued": a frame-step take holds the device clock and runs it at
 // its next step); otherwise it waits for the injector's "done".
@@ -117,10 +129,9 @@ func (d *ctrlDevice) logged(cur map[string]any, fr string, gen int, p map[string
 		return nil, outcomeUnknown(err, n, status)
 	case err != nil:
 		return nil, err
-	case notTaken[status] != "": // the device's word, so still no proof that nothing was sent (H3)
-		return nil, cfail("outcome-unknown", notTaken[status], map[string]any{"plan": n, "guest_status": status, "not_taken": true})
-	case status != "done":
-		return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
+	}
+	if err := notDone(n, status); err != nil {
+		return nil, err
 	}
 	reply := map[string]any{"plan": int(n), "injector": status}
 	if late > 0 { // the app read late, and the gesture waited for it
