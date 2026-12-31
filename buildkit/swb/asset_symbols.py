@@ -73,6 +73,13 @@ def swift_name(name):
     return '`%s`' % made if made in KEYWORDS else made
 
 
+def namespace_name(name):
+    """menu-icons is MenuIcons. None for Type, Protocol and Self: Swift reads X.Type as the type of X, and code cannot reach a type of that name inside of X."""
+    made = swift_name(name).strip('`')
+    made = made[:1].upper() + made[1:]
+    return None if made in ('Type', 'Protocol', 'Self') else '`%s`' % made if made in KEYWORDS else made
+
+
 def member_name(name, kind):
     """A colour's last word "Color" is left out: AccentColor is .accent"""
     return swift_name(name[:-5] if kind == 'color' and name.endswith('Color') and len(name) > 5 else name)
@@ -99,15 +106,32 @@ def members(names, kind, type_name, before='', depth=1):
     lines, taken, pad = [], set(), '    ' * depth
     for name, inner in names.items():
         name = name.rstrip('/')
-        made = member_name(name, kind) if inner is None else swift_name(name).strip('`')
-        made = made[:1].upper() + made[1:] if inner is not None else made
-        if made in taken:
+        made = member_name(name, kind) if inner is None else namespace_name(name)
+        if made is None:
+            lines.append('%s#warning("the assets in the folder %s have no names in Swift, which has another meaning for it; they are there by their own names")' % (pad, (before + name).replace('"', "'")))
+        elif made in taken:
             lines.append('%s#warning("the asset %s has the same Swift name as another one: %s")' % (pad, (before + name).replace('"', "'"), made))
         elif inner is None:
-            lines.append('%sstatic let %s = %s(name: %s, bundle: resourceBundle)' % (pad, made, 'Self' if depth == 1 else type_name, quoted(before + name)))
+            lines.append('%sstatic let %s = %s(name: %s, bundle: resourceBundle)' % (pad, made, type_name, quoted(before + name)))
         else:
             lines += ['%senum %s {' % (pad, made), *members(inner, kind, type_name, before + name + '/', depth + 1), pad + '}']
         taken.add(made)
+    return lines
+
+
+def shortcuts(names, kind, resource, value, label, nested=True, depth=1):
+    """The members that make a VALUE of a RESOURCE by its name: UIColor.accent, and UIColor.Theme.accent for one in a namespace"""
+    lines, taken, pad = [], set(), '    ' * depth
+    for name, inner in names.items():
+        made = member_name(name, kind) if inner is None else namespace_name(name.rstrip('/'))
+        if made is None or made in taken or inner is not None and not nested:
+            continue                                            # members() warns of two assets with one name
+        taken.add(made)
+        if inner is None:
+            lines.append('%sstatic var %s: %s { .init(%s%s.%s) }' % (pad, made, value, label, resource, made))
+        else:
+            deeper = shortcuts(inner, kind, '%s.%s' % (resource, made), value, label, nested, depth + 1)
+            lines += ['%senum %s {' % (pad, made), *deeper, pad + '}'] if deeper else []
     return lines
 
 
@@ -126,7 +150,7 @@ def tree(names):
 def swift_file(found, options):
     names = {'color': [one.name for one in found if one.kind == 'color'], 'image': [one.name for one in found if one.kind in ('image', 'symbol')]}
     frameworks = {word for text in options.get('--generate-asset-symbol-framework-support', []) for word in text.split()} or {'UIKit', 'SwiftUI'}
-    shortcuts = options.get('--generate-swift-asset-symbol-extensions', ['YES']) != ['NO']
+    short = options.get('--generate-swift-asset-symbol-extensions', ['YES']) != ['NO']
     old = int(options.get('--minimum-deployment-target', ['99'])[0].split('.')[0]) < 17
     lines = ['// Written by flb: the assets of this module by name.', 'import Foundation']
     for framework in ('UIKit', 'SwiftUI'):
@@ -142,19 +166,16 @@ def swift_file(found, options):
         # The system's type by its full name: an app or a library in it can have an ImageResource of its own (Kingfisher has).
         type_name = ('' if old else 'DeveloperToolsSupport.') + kind.capitalize() + 'Resource'
         lines += [*available, 'extension %s {' % type_name, *members(tree(all_names), kind, type_name), '}', '']
-        if not shortcuts:
+        if not short:
             continue
-        flat = {}
-        for name in sorted(set(all_names)):
-            if '/' not in name:
-                flat.setdefault(member_name(name, kind), name)
         targets = [('UIKit', 'UIKit.UI' + kind.capitalize(), 'UIKit.UI' + kind.capitalize(), 'resource: ')]
         if kind == 'color':
             targets += [('SwiftUI', 'SwiftUI.Color', 'SwiftUI.Color', ''), ('SwiftUI', 'SwiftUI.ShapeStyle where Self == SwiftUI.Color', 'SwiftUI.Color', '')]
         for framework, place, kind_of_value, label in targets:
-            if framework in frameworks and flat:
-                lines += ['#if canImport(%s)' % framework, *(available or [SINCE[framework]]), 'extension %s {' % place,
-                          *('    static var %s: %s { .init(%s%s.%s) }' % (made, kind_of_value, label, type_name, made) for made in flat), '}', '#endif', '']
+            # Swift has no type inside of a protocol, so ShapeStyle gets the names outside of every namespace only.
+            made = shortcuts(tree(all_names), kind, type_name, kind_of_value, label, nested=' where ' not in place) if framework in frameworks else []
+            if made:
+                lines += ['#if canImport(%s)' % framework, *(available or [SINCE[framework]]), 'extension %s {' % place, *made, '}', '#endif', '']
     return '\n'.join(lines)
 
 
