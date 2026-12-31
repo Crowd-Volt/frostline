@@ -68,6 +68,15 @@ class ALibrary(Told):
             self.assertRegex(self.told(said), r"^The library Core has no part for a simulator on arm64 \(its podspec leaves that out\)\. So the app cannot be built for one, also not on a Mac")
             one.unlink()
 
+    def test_the_library_of_all_pods(self):
+        said = 'ld64.lld: error: framework not found for -framework Pods_App'
+        self.assertEqual(self.told(said), '')
+        self.file('repo/App/Pods/Target Support Files/Core/Core.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386\n')
+        self.file('repo/App/Pods/Target Support Files/Pods-App/Pods-App.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.assertEqual(self.told(said), '')
+        self.file('repo/App/Pods/Target Support Files/Maps/Maps.debug.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = arm64\n')
+        self.assertRegex(self.told(said), r'^The library Maps has no part for a simulator on arm64 \(its podspec leaves that out\)\. ')
+
     def test_an_app_that_leaves_arm64_out(self):
         log = "warning: None of the architectures in ARCHS (arm64) are valid. Consider setting ARCHS to $(ARCHS_STANDARD) or updating it to include at least one value from VALID_ARCHS (arm64, x86_64) which is not in EXCLUDED_ARCHS (i386, arm64)."
         self.file('repo/App/Pods/Target Support Files/App.xcconfig', 'EXCLUDED_ARCHS[sdk=iphonesimulator*] = i386 arm64\n')

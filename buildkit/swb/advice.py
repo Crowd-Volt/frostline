@@ -70,7 +70,7 @@ def without_simulator(folder, said, log):
 
 def not_made_yet(folder, said, log):
     """The linker looks for a library that no step of the build makes"""
-    names = NOT_FOUND.findall(said)
+    names = [one for one in NOT_FOUND.findall(said) if not one.startswith('Pods_')]         # those are CocoaPods' own, and no page of the project knows them
     return 'The library %s is not in the project. %s' % (names_of(names), do_as_they_say(top_of(folder), [names[0], 'lib' + names[0]])) if names else None
 
 
@@ -78,11 +78,11 @@ LEFT_OUT = re.compile(r'EXCLUDED_ARCHS\b.*\barm64\b')
 
 
 def pod_without_arm64(folder, said, log):
-    """The linker looks for a pod that was not built, because its own podspec leaves arm64 out for the simulator"""
+    """The linker looks for a pod that was not built, because its own podspec leaves arm64 out for the simulator. For Pods_App, which CocoaPods makes of all pods, that can be any of them."""
     for name in NOT_FOUND.findall(said):
-        for one in (one for pods in ('Pods', 'ios/Pods') for one in sorted(Path(folder, pods, 'Target Support Files', name).glob('*.xcconfig'))):
-            if LEFT_OUT.search(one.read_text(errors='replace')):
-                return NO_ARM64 % (name, 'its podspec leaves that out')
+        for one in (one for pods in ('Pods', 'ios/Pods') for one in sorted(Path(folder, pods, 'Target Support Files').glob('%s/*.xcconfig' % ('*' if name.startswith('Pods_') else name)))):
+            if not one.parent.name.startswith('Pods-') and LEFT_OUT.search(one.read_text(errors='replace')):
+                return NO_ARM64 % (one.parent.name, 'its podspec leaves that out')
     return None
 
 
