@@ -121,6 +121,15 @@ class Strip(support.Case):
         self.assertTrue(self.strip(universal(library((b'__text',))), '-D', '-S')[1])
         self.assertEqual((self.dir / 'Library').stat().st_mode & 0o777, 0o750)
 
+    def test_a_static_library_loses_its_debug_entries_alone(self):
+        data = support.archive({'One.o': support.macho()})
+        self.assertEqual(self.strip(data, '-D', '-S', '-T'), (data, True, ''))
+        self.assertEqual(self.said(self.tool)[-1][:-1], ['-S'], 'the linker still needs all other names')
+        self.stand_in(self.tool, 'sys.exit("broken")')
+        done = self.run_tool(self.front, '-S', self.dir / 'Library', code=1)
+        self.assertRegex(done.stderr, 'strip: error: .*Library: broken')
+        self.assertEqual((self.dir / 'Library').read_bytes(), data)
+
     def test_the_empty_first_page_of_a_program_is_no_such_segment(self):
         page = struct.pack('<II16sQQQQIIII', 0x19, 72, b'__PAGEZERO', 0, 1 << 32, 0, 0, 0, 0, 0, 0)
         self.assertTrue(self.strip(support.macho(2, page + segment(b'__TEXT', 0, PAGE, (b'__text',)), 2).ljust(PAGE, b'\0'), '-D', '-S')[1])
