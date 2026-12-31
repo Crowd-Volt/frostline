@@ -11,14 +11,15 @@ CLANG = shutil.which('clang') or shutil.which('gcc')
 
 
 class CaseNames(Case):
-    def prepare(self, files, headers=(), project='src', groups=()):
-        """What is in the folder after it was made for FILES of a project with GROUPS and a framework Kit that gives out HEADERS"""
+    def prepare(self, files, headers=(), project='src', groups=(), binaries=()):
+        """What is in the folder after it was made for FILES of a project with GROUPS and a framework Kit that gives out HEADERS. Its package has BINARIES."""
         for name, text in files.items():
             self.file('%s/%s' % (project, name), text)
         tree = {'children': [{'type': 'group', 'children': [{'type': 'file', 'guid': 'F%d' % at, 'path': 'Sources/' + name} for at, name in enumerate(headers)]}, *groups]}
         build = [{'fileReference': 'F%d' % at, 'headerVisibility': 'public' if name != 'Own.h' else 'project'} for at, name in enumerate(headers)]
         objects = [{'type': 'project', 'contents': {'projectDirectory': str(self.dir / project), 'projectIsPackage': 'false', 'groupTree': tree}},
-                   {'type': 'project', 'contents': {'projectDirectory': str(self.dir / 'package'), 'projectIsPackage': 'true'}},
+                   {'type': 'project', 'contents': {'projectDirectory': str(self.dir / 'package'), 'projectIsPackage': 'true', 'groupTree': {'type': 'group', 'children': [
+                       {'type': 'group', 'path': '/', 'sourceTree': '<absolute>', 'children': [{'type': 'file', 'guid': 'B%d' % at, 'path': str(path)} for at, path in enumerate(binaries)]}]}}},
                    {'type': 'target', 'contents': {'productTypeIdentifier': 'com.apple.product-type.framework', 'productReference': {'name': 'Kit.framework'}, 'buildPhases': [{'buildFiles': build}]}}]
         self.folder, self.products, said = self.dir / 'work/case-names', self.dir / 'products', io.StringIO()
         with contextlib.redirect_stderr(said):
@@ -94,6 +95,20 @@ class CaseNames(Case):
                              **{'Vendor/LibZip.xcframework/%s/LibZip.framework/Headers/%s' % (part, name): '' for part in ('ios-arm64', 'ios-arm64-simulator') for name in ('libzip.h', 'More.h', 'Deep/One.h')}})
         self.assertEqual(made, {'libzip/libzip.h': '#include <LibZip/libzip.h>\n', 'LibZip/more.h': '#include <LibZip/More.h>\n', 'LibZip/Deep/one.h': '#include <LibZip/Deep/One.h>\n',
                                 'LibZip/LibZip.h': '#include <LibZip/libzip.h>\n'})
+
+    def test_a_ready_made_framework_that_a_package_brings(self):
+        """It lies where the packages are kept, so only the package's own project names it"""
+        for name in ('Zip.xcframework/ios-arm64/Zip.framework/Headers/zip.h', 'Zip.xcframework/ios-arm64-simulator/Zip.framework/Headers/zip.h', 'Other.xcframework/ios-arm64/Other.framework/Headers/other.h'):
+            self.file('artifacts/' + name)
+        made = self.prepare({'a.c': '#include <zip/zip.h>\n#include <Zip/zip.h>\n#include <other/other.h>\n'}, binaries=[self.dir / 'artifacts/Zip.xcframework'])
+        self.assertEqual(made, {'zip/zip.h': '#include <Zip/zip.h>\n'}, 'and not the one that no package of the project has')
+        self.assertIn('zip/zip.h', self.said_there)
+
+    def test_the_frameworks_of_packages_include_one_another(self):
+        self.file('artifacts/Codec.xcframework/ios-arm64-simulator/Codec.framework/Headers/codec.h')
+        self.file('artifacts/Format.xcframework/ios-arm64-simulator/Format.framework/Headers/format.h', '#include "codec/codec.h"\n#include "other/none.h"\n')
+        self.assertEqual(self.prepare({'a.swift': 'import Format\n'}, binaries=[self.dir / 'artifacts' / name for name in ('Codec.xcframework', 'Format.xcframework')]),
+                         {'codec/codec.h': '#include <Codec/codec.h>\n'})
 
     def test_two_ready_made_frameworks_of_nearly_one_name(self):
         made = self.prepare({'a.m': '#import <zip/zip.h>\n#import <Zip/zip.h>\n', 'One/Zip.framework/Headers/zip.h': '', 'Two/ZIP.framework/Headers/zip.h': ''})
