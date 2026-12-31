@@ -195,7 +195,7 @@ base and the head with the [preview action](previews.md).
 
 ## A long XCTest suite: several devices, several machines
 
-One machine: `xctest-devices: 2` runs the XCTest suite on two devices at once ([how it is shared out](../canon/docs/TESTING.md#several-devices-several-machines)).
+This needs release 0.6.0 or newer. One machine: `xctest-devices: 2` runs the XCTest suite on two devices at once ([how it is shared out](../canon/docs/TESTING.md#several-devices-several-machines)).
 On 4 CPUs and 16 GB our own UI suite of 529 s took 302 s on two devices and 196 s on four; more gained little there.
 Several: each job of a matrix runs one shard, and a last job puts them together.
 

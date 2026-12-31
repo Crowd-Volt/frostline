@@ -1,6 +1,6 @@
-# Frostline 0.5.1: known issues and limits
+# Frostline 0.6.0: known issues and limits
 
-Release 0.5.1 is build 4.40.1: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
+Release 0.6.0 is build 4.41.0: `frostline --version` prints the build. What does not work, and what behaves differently from what you may expect. The quickstart is
 [ALPHA-QUICKSTART.md](ALPHA-QUICKSTART.md). A command that was removed answers `removed` with the command to use now:
 `up --doctor` and the report it wrote at `down` are gone; `frostline autopsy --run RUN` diagnoses a run.
 
@@ -71,8 +71,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   rotation). A `down` that arrives meanwhile wins and the device stays down. A `net forward` started in its few seconds
   ends with the old launch: start it again. If the service itself stops in the middle, the device is left down: run `up`.
   It does not start a launch when the stop could not save the app's data (a full disk, or saved data that did not fit
-  and was not restored at the `up`); `up` then starts from the last save. A plain `down` does not say that: check the
-  disk if an app lost what it wrote in its last minutes.
+  and was not restored at the `up`); `up` then starts from the last save. `down` says so too, with
+  the reason (`unsaved` in its JSON).
   A person and an agent who both use a device no agent session holds cannot see each other: a restart ends the other's
   session too.
   A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
@@ -141,7 +141,7 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   `device trust|untrust`, and help topics other than `team`). The refusal gives the reason and the ssh
   form. In MCP `execute`, the matching `d.*` operations work where `search` lists them.
 - An invite works once and for 24 hours. The login it makes lasts 30 days.
-- **The install line is new in this release:** `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`.
+- **An invite's install line** is `curl -q -fsS --connect-timeout 20 --pinnedpubkey sha256//PIN -k https://HOST:PORT/i/XXXX-XXXX -w '...;exit 1' | sh`.
   A line from an older box (`printf ... | curl -K - | sh -s -- 'flinv3:...'`) does not work on an upgraded box; it would
   have expired within 24 hours anyway. Ask your admin for a new one. Do not remove the pin; without it anyone on the
   network path can run code on your laptop.
@@ -214,6 +214,9 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
 - A device that stays up for many hours slowly uses more memory. Stop it and start it again now and then.
+- **An app opens where it was left,** as on a simulator, when it keeps the state of its scene and went to the background before it ended
+  (`frostline device home`, then `down`). A flow, `frostline test`, the CI action and a script run as a file begin without that state. A script of your
+  own that starts the app with `up` or `relaunch` and expects its first screen needs `--clear-state`, which erases the app's settings and logins too.
 - **Saved data is per data name, not per device.** Devices that run at once under the same saved-data name share that
   folder, so each sees the others' saved app data: a launch without `--device` and every `--device auto` launch use the
   name `default`. Give each device that runs at the same time its own name (`--device NAME`) to keep their data apart.
@@ -283,7 +286,8 @@ What applies to you now: `frostline status --json` gives the box's device cap as
 - XCTest and XCUITest need Xcode's XCTest files, copied once from a Mac (Xcode 26.6 or later). `frostline test xctest DIR --list`
   works without them.
 - A `test xctest` session ends at its `--minutes` (default 10, up to 1440). Run a long suite in parts:
-  `--max-tests-per-session auto` sizes each part to end before that bound.
+  `--max-tests-per-session auto` sizes each part to end before that bound. `--devices N` runs it on several devices at once, and
+  `--shard K/N` on several machines (TESTING.md, "Several devices, several machines").
 
 ## Team boxes and isolation
 
