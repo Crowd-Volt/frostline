@@ -1,7 +1,7 @@
 accord: iOS catalogs.
 
 Colours that name a system colour, size classes, identifiers that collide, the record of a deployment target, layered parts, and the partial
-Info.plist for iPhone and iPad. The numbers of the system colours are what UIKit answers an app that asks for them.
+Info.plist for iPhone and iPad. The system colours themselves are in 0005.
 
 diff --git a/src/assemble.rs b/src/assemble.rs
 index 7eabc15a8d166fde45330dd9e03600f4d4aedc41..8ec959d541c13fb065219f84d2c17e9ba015a32b 100644
@@ -92,7 +92,7 @@ index 7eabc15a8d166fde45330dd9e03600f4d4aedc41..8ec959d541c13fb065219f84d2c17e9b
          .collect();
      entries.sort_by(|a, b| a.0.cmp(&b.0));
 diff --git a/src/bom.rs b/src/bom.rs
-index c9cf863c77140b2bb256610b62a36b454bd0ff0f..2d3f969e396dda4ff349f12d38ab3aac9e30ebc6 100644
+index c9cf863c77140b2bb256610b62a36b454bd0ff0f..02197576db4d26db0c814b943d3544a02f861921 100644
 --- a/src/bom.rs
 +++ b/src/bom.rs
 @@ -105,6 +105,7 @@ impl BomWriter {
@@ -157,7 +157,7 @@ index c9cf863c77140b2bb256610b62a36b454bd0ff0f..2d3f969e396dda4ff349f12d38ab3aac
      fn raw_key_tree() {
          let mut bom = BomWriter::new();
 diff --git a/src/car.rs b/src/car.rs
-index 84968d7b226d87c61a96621f15b843f99649a916..d41205596e3fde0a826955bb182f437371f6d3e0 100644
+index 84968d7b226d87c61a96621f15b843f99649a916..10860da3cbfccce6a8c76f916265e8f39977e742 100644
 --- a/src/car.rs
 +++ b/src/car.rs
 @@ -23,19 +23,30 @@ where
@@ -651,123 +651,21 @@ index b316d294945ae1ffac61a5f0bb4ec1ff9b89ddf7..9a559a5e15cdad39f0a23cb700c359b9
                  None,
              ))
 diff --git a/src/catalog.rs b/src/catalog.rs
-index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134311423f0 100644
+index e36ca752b50a92164d307f7c520ce703feec6996..087e7cae2a91d52fe02bf75c9eb9b7da14643d5a 100644
 --- a/src/catalog.rs
 +++ b/src/catalog.rs
-@@ -2,7 +2,7 @@
+@@ -1,8 +1,9 @@
+ //! Parses an `.xcassets` catalog into renditions and facets.
  
  use crate::car::{self, MultisizeImageEntry, Rendition};
++use crate::ios_system_colors;
  use crate::name_hash::hash_name;
 -use crate::svg_raster;
 +use crate::{svg_raster, symbolset};
  use anyhow::{anyhow, Result};
  use image::DynamicImage;
  use indexmap::IndexMap;
-@@ -139,6 +139,103 @@ fn parse_color_component(value: &str) -> f64 {
-     f as f32 as f64
- }
- 
-+// The numbers UIKit gives an app of ours that asks for each colour (UIColor.resolvedColor(with:)) in light and dark, with and
-+// without high contrast.
-+// Three-decimal/f32 normalization and semantic colorspace flags agree with 13
-+// existing Xcode 26.6 controls; new pairs have no direct native-CAR byte comparison.
-+fn ios_system_rgb(reference: &str, appearance: u16) -> Option<(u32, [f32; 3])> {
-+    let value: (u32, [f32; 3]) = match (reference, appearance) {
-+        ("secondarySystemBackgroundColor", 0) => (0x104, [0.949, 0.949, 0.969]),
-+        ("secondarySystemBackgroundColor", 1) => (0x104, [0.110, 0.110, 0.118]),
-+        ("secondarySystemBackgroundColor", 2) => (0x104, [0.922, 0.922, 0.941]),
-+        ("secondarySystemBackgroundColor", 3) => (0x104, [0.141, 0.141, 0.149]),
-+        ("tertiarySystemBackgroundColor", 1) => (0x104, [0.173, 0.173, 0.180]),
-+        ("tertiarySystemBackgroundColor", 3) => (0x104, [0.212, 0.212, 0.220]),
-+        ("opaqueSeparatorColor", 0 | 2) => (0x104, [0.776, 0.776, 0.784]),
-+        ("opaqueSeparatorColor", 1 | 3) => (0x104, [0.220, 0.220, 0.227]),
-+        ("systemBlueColor", 0) => (0x101, [0.0, 0.533, 1.0]),
-+        ("systemBlueColor", 1) => (0x101, [0.0, 0.569, 1.0]),
-+        ("systemBlueColor", 2) => (0x101, [0.118, 0.431, 0.957]),
-+        ("systemBlueColor", 3) => (0x101, [0.361, 0.722, 1.0]),
-+        ("systemGreenColor", 0) => (0x101, [0.204, 0.78, 0.349]),
-+        ("systemGreenColor", 1) => (0x101, [0.188, 0.82, 0.345]),
-+        ("systemGreenColor", 2) => (0x101, [0.0, 0.537, 0.196]),
-+        ("systemGreenColor", 3) => (0x101, [0.29, 0.851, 0.408]),
-+        ("systemGray2Color", 0) => (0x104, [0.682, 0.682, 0.698]),
-+        ("systemGray2Color", 1) => (0x104, [0.388, 0.388, 0.4]),
-+        ("systemGray2Color", 2) => (0x104, [0.557, 0.557, 0.576]),
-+        ("systemGray2Color", 3) => (0x104, [0.486, 0.486, 0.502]),
-+        ("systemTealColor", 0) => (0x101, [0.0, 0.765, 0.816]),
-+        ("systemTealColor", 1) => (0x101, [0.0, 0.824, 0.878]),
-+        ("systemTealColor", 2) => (0x101, [0.0, 0.506, 0.596]),
-+        ("systemTealColor", 3) => (0x101, [0.231, 0.867, 0.925]),
-+        ("systemRedColor", 0) => (0x101, [1.0, 0.22, 0.235]),
-+        ("systemRedColor", 1) => (0x101, [1.0, 0.259, 0.271]),
-+        ("systemRedColor", 2) => (0x101, [0.914, 0.082, 0.176]),
-+        ("systemRedColor", 3) => (0x101, [1.0, 0.38, 0.396]),
-+        ("systemOrangeColor", 0) => (0x101, [1.0, 0.553, 0.157]),
-+        ("systemOrangeColor", 1) => (0x101, [1.0, 0.573, 0.188]),
-+        ("systemOrangeColor", 2) => (0x101, [0.773, 0.325, 0.0]),
-+        ("systemOrangeColor", 3) => (0x101, [1.0, 0.627, 0.337]),
-+        ("systemYellowColor", 0) => (0x101, [1.0, 0.8, 0.0]),
-+        ("systemYellowColor", 1) => (0x101, [1.0, 0.839, 0.0]),
-+        ("systemYellowColor", 2) => (0x101, [0.631, 0.416, 0.0]),
-+        ("systemYellowColor", 3) => (0x101, [0.996, 0.875, 0.263]),
-+        ("systemGrayColor", 0) => (0x101, [0.557, 0.557, 0.576]),
-+        ("systemGrayColor", 1) => (0x101, [0.557, 0.557, 0.576]),
-+        ("systemGrayColor", 2) => (0x101, [0.424, 0.424, 0.439]),
-+        ("systemGrayColor", 3) => (0x101, [0.682, 0.682, 0.698]),
-+        ("systemGray3Color", 0) => (0x104, [0.78, 0.78, 0.8]),
-+        ("systemGray3Color", 1) => (0x104, [0.282, 0.282, 0.29]),
-+        ("systemGray3Color", 2) => (0x104, [0.682, 0.682, 0.698]),
-+        ("systemGray3Color", 3) => (0x104, [0.329, 0.329, 0.337]),
-+        ("systemGray4Color", 0) => (0x104, [0.82, 0.82, 0.839]),
-+        ("systemGray4Color", 1) => (0x104, [0.227, 0.227, 0.235]),
-+        ("systemGray4Color", 2) => (0x104, [0.737, 0.737, 0.753]),
-+        ("systemGray4Color", 3) => (0x104, [0.267, 0.267, 0.275]),
-+        ("systemGray5Color", 0) => (0x104, [0.898, 0.898, 0.918]),
-+        ("systemGray5Color", 1) => (0x104, [0.173, 0.173, 0.18]),
-+        ("systemGray5Color", 2) => (0x104, [0.847, 0.847, 0.863]),
-+        ("systemGray5Color", 3) => (0x104, [0.212, 0.212, 0.22]),
-+        ("systemGray6Color", 0) => (0x104, [0.949, 0.949, 0.969]),
-+        ("systemGray6Color", 1) => (0x104, [0.11, 0.11, 0.118]),
-+        ("systemGray6Color", 2) => (0x104, [0.922, 0.922, 0.941]),
-+        ("systemGray6Color", 3) => (0x104, [0.141, 0.141, 0.149]),
-+        ("systemPurpleColor", 0) => (0x101, [0.796, 0.188, 0.878]),
-+        ("systemPurpleColor", 1) => (0x101, [0.859, 0.204, 0.949]),
-+        ("systemPurpleColor", 2) => (0x101, [0.69, 0.184, 0.761]),
-+        ("systemPurpleColor", 3) => (0x101, [0.918, 0.553, 1.0]),
-+        ("systemPinkColor", 0) => (0x101, [1.0, 0.176, 0.333]),
-+        ("systemPinkColor", 1) => (0x101, [1.0, 0.216, 0.373]),
-+        ("systemPinkColor", 2) => (0x101, [0.906, 0.071, 0.302]),
-+        ("systemPinkColor", 3) => (0x101, [1.0, 0.541, 0.769]),
-+        ("systemCyanColor", 0) => (0x101, [0.0, 0.753, 0.91]),
-+        ("systemCyanColor", 1) => (0x101, [0.235, 0.827, 0.996]),
-+        ("systemCyanColor", 2) => (0x101, [0.0, 0.494, 0.682]),
-+        ("systemCyanColor", 3) => (0x101, [0.427, 0.851, 1.0]),
-+        ("systemIndigoColor", 0) => (0x101, [0.38, 0.333, 0.961]),
-+        ("systemIndigoColor", 1) => (0x101, [0.427, 0.486, 1.0]),
-+        ("systemIndigoColor", 2) => (0x101, [0.337, 0.29, 0.871]),
-+        ("systemIndigoColor", 3) => (0x101, [0.655, 0.667, 1.0]),
-+        ("systemBrownColor", 0) => (0x101, [0.675, 0.498, 0.369]),
-+        ("systemBrownColor", 1) => (0x101, [0.718, 0.541, 0.4]),
-+        ("systemBrownColor", 2) => (0x101, [0.584, 0.427, 0.318]),
-+        ("systemBrownColor", 3) => (0x101, [0.859, 0.651, 0.475]),
-+        ("systemMintColor", 0) => (0x101, [0.0, 0.784, 0.702]),
-+        ("systemMintColor", 1) => (0x101, [0.0, 0.855, 0.765]),
-+        ("systemMintColor", 2) => (0x101, [0.0, 0.522, 0.459]),
-+        ("systemMintColor", 3) => (0x101, [0.329, 0.875, 0.796]),
-+        // linkColor: asked in the same way. Appearance 0 also
-+        // is what a catalog from Xcode holds for an accent colour that names it (0x104).
-+        ("linkColor", 0) => (0x104, [0.0, 0.478, 1.0]),
-+        ("linkColor", 1) => (0x104, [0.035, 0.518, 1.0]),
-+        ("linkColor", 2) => (0x104, [0.0, 0.478, 1.0]),
-+        ("linkColor", 3) => (0x104, [0.035, 0.518, 1.0]),
-+        _ => return None,
-+    };
-+    Some(value)
-+}
-+
- fn colorspace_id_for_name(name: &str) -> u32 {
-     match name {
-         "srgb" => 1,
-@@ -177,7 +274,7 @@ pub struct AssetCatalog {
+@@ -177,7 +178,7 @@ pub struct AssetCatalog {
      pub app_icon: Option<String>,
      pub include_languages: Option<Vec<String>>,
      pub development_region: Option<String>,
@@ -776,7 +674,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
      locales_used: HashSet<String>,
      force_bgra: bool,
      /// `(imageset_stem, source_path)` of JPEGs written as loose files (deployment target below
-@@ -269,7 +366,13 @@ impl AssetCatalog {
+@@ -269,7 +270,13 @@ impl AssetCatalog {
          if let Some(v) = self.identifiers.get(name) {
              return *v;
          }
@@ -791,7 +689,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
          self.identifiers.insert(name.to_string(), id);
          id
      }
-@@ -321,6 +424,7 @@ impl AssetCatalog {
+@@ -321,6 +328,7 @@ impl AssetCatalog {
                  "iconset" => self.parse_iconset(&item, renditions, facets, namespace)?,
                  "colorset" => self.parse_colorset(&item, renditions, facets, namespace)?,
                  "dataset" => self.parse_dataset(&item, renditions, facets, namespace)?,
@@ -799,7 +697,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                  "spriteatlas" => self.parse_spriteatlas(&item, renditions, facets)?,
                  "imagestack" => self.parse_imagestack(&item, renditions, facets)?,
                  "" if item.is_dir() => {
-@@ -377,6 +481,19 @@ impl AssetCatalog {
+@@ -377,6 +385,19 @@ impl AssetCatalog {
              Some("template") => 2,
              _ => 4,
          };
@@ -819,7 +717,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
  
          let images = contents
              .get("images")
-@@ -438,7 +555,7 @@ impl AssetCatalog {
+@@ -438,7 +459,7 @@ impl AssetCatalog {
                      _ => car::DIRECTION_DEFAULT,
                  })
                  .unwrap_or(car::DIRECTION_DEFAULT);
@@ -828,7 +726,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
  
              let img_rend_start = renditions.len();
              let lower_filename = filename.to_ascii_lowercase();
-@@ -452,8 +569,8 @@ impl AssetCatalog {
+@@ -452,8 +473,8 @@ impl AssetCatalog {
                      name: filename.to_string(),
                      identifier: ident,
                      element: car::ELEMENT_UNIVERSAL,
@@ -839,7 +737,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                      appearance,
                      direction,
                      layout: car::LAYOUT_PDF,
-@@ -501,7 +618,7 @@ impl AssetCatalog {
+@@ -501,7 +522,7 @@ impl AssetCatalog {
                          ..Rendition::default()
                      });
                  }
@@ -848,7 +746,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                  continue;
              }
  
-@@ -531,7 +648,7 @@ impl AssetCatalog {
+@@ -531,7 +552,7 @@ impl AssetCatalog {
                  } else {
                      self.loose_jpegs.push((name.clone(), img_path.clone()));
                  }
@@ -857,7 +755,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                  continue;
              }
  
-@@ -542,8 +659,9 @@ impl AssetCatalog {
+@@ -542,8 +563,9 @@ impl AssetCatalog {
                      name: filename.to_string(),
                      identifier: ident,
                      element: car::ELEMENT_UNIVERSAL,
@@ -869,7 +767,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                      appearance,
                      direction,
                      layout: car::LAYOUT_PDF,
-@@ -593,11 +711,43 @@ impl AssetCatalog {
+@@ -593,11 +615,43 @@ impl AssetCatalog {
                          });
                      }
                  }
@@ -914,7 +812,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
              renditions.push(Rendition {
                  name: filename.to_string(),
                  identifier: ident,
-@@ -620,7 +770,7 @@ impl AssetCatalog {
+@@ -620,7 +674,7 @@ impl AssetCatalog {
                  platform: self.platform.clone(),
                  ..Rendition::default()
              });
@@ -923,7 +821,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
          }
          let set = &mut renditions[count_before..];
          let has = |d: u16| set.iter().any(|r| r.direction == d);
-@@ -686,12 +836,15 @@ impl AssetCatalog {
+@@ -686,12 +740,15 @@ impl AssetCatalog {
              let idiom = img_info.get("idiom").and_then(|v| v.as_str()).unwrap_or("universal");
              // iOS takes universal, marketing and the target devices' icons; watch, mac and
              // other idioms are other platforms' and take no Dimension2 slot.
@@ -939,7 +837,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                  })
              {
                  continue;
-@@ -717,6 +870,9 @@ impl AssetCatalog {
+@@ -717,6 +774,9 @@ impl AssetCatalog {
              }
          }
          if icons.is_empty() {
@@ -949,7 +847,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
              return Ok(());
          }
  
-@@ -997,7 +1153,8 @@ impl AssetCatalog {
+@@ -997,7 +1057,8 @@ impl AssetCatalog {
              for entry in arr {
                  let color = entry.get("color").cloned().unwrap_or(Value::Null);
                  let components = color.get("components").cloned().unwrap_or(Value::Null);
@@ -959,7 +857,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                      continue;
                  }
                  let r = parse_color_component(
-@@ -1017,9 +1174,47 @@ impl AssetCatalog {
+@@ -1017,9 +1078,25 @@ impl AssetCatalog {
                      .and_then(|v| v.as_str())
                      .unwrap_or("srgb");
                  let cs_id = colorspace_id_for_name(cs_name);
@@ -972,34 +870,12 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
 +                        return Err(anyhow!("unsupported system color reference {reference} for {}", self.platform));
 +                    }
 +                    let look = match appearance {
-+                        0..=3 => appearance,
++                        0..=3 => usize::from(appearance),
 +                        4 => 0, // explicit light has a distinct rendition key, the same UIKit trait
 +                        _ => return Err(anyhow!("unsupported system color reference {reference} appearance {appearance}")),
 +                    };
-+                    let dark = matches!(look, 1 | 3);
-+                    let (space, values) = match reference {
-+                        "labelColor" => (0x102, vec![if dark { 1.0 } else { 0.0 }, 1.0]),
-+                        // As CoreUI has it: the alpha stays, and dark mode is a gray.
-+                        "secondaryLabelColor" if look == 0 => (0x101,
-+                            [0.235_f32, 0.235, 0.263, 0.6].into_iter().map(f64::from).collect()),
-+                        "groupTableViewBackgroundColor" if look == 0 => (0x104,
-+                            [0.949_f32, 0.949, 0.969, 1.0].into_iter().map(f64::from).collect()),
-+                        "groupTableViewBackgroundColor" if look == 1 => (0x106, vec![0.0, 1.0]),
-+                        // UIKit returns extended gray for a light tertiary background and extended
-+                        // sRGB for dark backgrounds and the translucent fill.
-+                        "tertiarySystemBackgroundColor" if !dark => (0x106, vec![1.0, 1.0]),
-+                        "quaternarySystemFillColor" => {
-+                            let red_green = if dark { 0.463_f32 } else { 0.455_f32 };
-+                            let alpha = [0.08_f32, 0.18, 0.16, 0.26][usize::from(look)];
-+                            (0x104, [red_green, red_green, 0.502, alpha].into_iter().map(f64::from).collect())
-+                        },
-+                        "systemBackgroundColor" => (0x106, vec![if dark { 0.0 } else { 1.0 }, 1.0]),
-+                        _ => {
-+                            let (space, rgb) = ios_system_rgb(reference, look).ok_or_else(||
-+                                anyhow!("unsupported system color reference {reference} appearance {appearance}"))?;
-+                            (space, vec![rgb[0] as f64, rgb[1] as f64, rgb[2] as f64, 1.0])
-+                        },
-+                    };
++                    let (space, values) = ios_system_colors::find(reference, look).ok_or_else(||
++                        anyhow!("unsupported system color reference {reference} appearance {appearance}"))?;
 +                    car::build_system_color_csi(&name, &values, space, reference)
 +                } else if let Some(white) = components.get("white").and_then(Value::as_str) {
 +                    car::build_color_components_csi(&name, &[parse_color_component(white), a], cs_id)
@@ -1009,7 +885,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
                  let mut rend = Rendition {
                      name: name.clone(),
                      identifier: ident,
-@@ -1106,6 +1301,117 @@ impl AssetCatalog {
+@@ -1106,6 +1183,117 @@ impl AssetCatalog {
          Ok(())
      }
  
@@ -1127,7 +1003,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
      fn parse_spriteatlas(
          &mut self,
          item: &Path,
-@@ -1325,11 +1631,19 @@ impl AssetCatalog {
+@@ -1325,11 +1513,19 @@ impl AssetCatalog {
  
  /// Stamp `idiom` on the renditions appended since `start`; one image entry can expand into several.
  fn stamp_idiom(renditions: &mut [Rendition], start: usize, idiom: u16) {
@@ -1150,7 +1026,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
      }
  }
  
-@@ -1342,18 +1656,33 @@ fn parse_scale(img_info: &Value) -> u32 {
+@@ -1342,18 +1538,33 @@ fn parse_scale(img_info: &Value) -> u32 {
  }
  
  fn appearance_from_json(v: &Value) -> u16 {
@@ -1191,7 +1067,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
  }
  
  /// The platform name Contents.json uses for an SDK platform.
-@@ -1386,13 +1715,32 @@ pub(crate) fn entry_path(dir: &Path, name: &str) -> PathBuf {
+@@ -1386,13 +1597,32 @@ pub(crate) fn entry_path(dir: &Path, name: &str) -> PathBuf {
  
  fn read_json(path: &Path) -> Result<Value> {
      let raw = fs::read_to_string(path)?;
@@ -1225,7 +1101,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
      #[test]
      fn parse_color_integer_normalised() {
          assert!((parse_color_component("128") - 128.0 / 255.0).abs() < 1e-10);
-@@ -1443,3 +1791,146 @@ mod tests {
+@@ -1443,3 +1673,145 @@ mod tests {
          assert_eq!(&fmt, b"BGRA");
      }
  }
@@ -1305,10 +1181,12 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
 +
 +    #[test]
 +    fn measured_translucent_label_and_grouped_background_colors() {
-+        let cases: [(&str, u16, u32, Vec<f32>); 3] = [
++        let cases: [(&str, u16, u32, Vec<f32>); 5] = [
 +            ("secondaryLabelColor", 0, 0x101, vec![0.235, 0.235, 0.263, 0.6]),
 +            ("groupTableViewBackgroundColor", 0, 0x104, vec![0.949, 0.949, 0.969, 1.0]),
 +            ("groupTableViewBackgroundColor", 1, 0x106, vec![0.0, 1.0]),
++            ("darkTextColor", 1, 0x106, vec![0.0, 1.0]),
++            ("systemBlueColor", 3, 0x101, vec![0.361, 0.722, 1.0, 1.0]),
 +        ];
 +        for (reference, appearance, space, components) in cases {
 +            let output = compile(reference, appearance, "iphonesimulator").unwrap();
@@ -1325,9 +1203,6 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
 +            assert_eq!(&data[named..named+4], b"RLOC");
 +            let len = u32::from_le_bytes(data[named+8..named+12].try_into().unwrap()) as usize;
 +            assert_eq!(&data[named+12..named+12+len], reference.as_bytes());
-+        }
-+        for (reference, appearance) in [("secondaryLabelColor", 1), ("groupTableViewBackgroundColor", 2)] {
-+            assert!(compile(reference, appearance, "iphonesimulator").is_err());
 +        }
 +    }
 +    #[test]
@@ -1373,7 +1248,7 @@ index e36ca752b50a92164d307f7c520ce703feec6996..63fc24a4c9790a4ee373d40c50b1d134
 +    }
 +}
 diff --git a/src/compiler.rs b/src/compiler.rs
-index 440bbc359cc77ab3be23c112809c4922d1022485..f55f976ca1f71bdd00229c7c9e9ea1d98abc0348 100644
+index 440bbc359cc77ab3be23c112809c4922d1022485..5c6efeb28ddd120619e7b694b61b116e50250a10 100644
 --- a/src/compiler.rs
 +++ b/src/compiler.rs
 @@ -3,7 +3,7 @@
@@ -1765,10 +1640,18 @@ index 440bbc359cc77ab3be23c112809c4922d1022485..f55f976ca1f71bdd00229c7c9e9ea1d9
 +    }
 +}
 diff --git a/src/lib.rs b/src/lib.rs
-index a77a7d16f3699364db81b26938f83d3218eabf0a..4472305ee60bff065f5aa574e875b3579dc751fc 100644
+index a77a7d16f3699364db81b26938f83d3218eabf0a..4b5ffadad76d063ff89e1a32ae12eb64200bb2bb 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -16,4 +16,11 @@ pub mod packer;
+@@ -9,6 +9,7 @@ pub mod icon_bundle;
+ pub mod icon_effects;
+ pub mod icon_json;
+ pub mod icon_render;
++mod ios_system_colors;
+ pub mod deepmap2;
+ pub mod icns;
+ pub mod name_hash;
+@@ -16,4 +17,11 @@ pub mod packer;
  pub mod pdf_raster;
  pub mod svg_raster;
  pub mod symbols;
