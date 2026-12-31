@@ -160,6 +160,12 @@ class CodeThatDoesNotFit(Told):
     def test_what_only_a_newer_ios_has(self):
         self.assertRegex(self.told("/p/App/a.swift:3:4: error: 'topBarPinnedTrailing' is only available in iOS 27.0 or newer"), r'what only iOS 27\.0 has, so it cannot be built for an older one\. ')
 
+    def test_what_only_a_newer_ios_has_in_a_package(self):
+        said = "/p/node_modules/@org/menu/ios/a.swift:3:4: error: 'subtitle' is only available in iOS 16.0 or newer"
+        self.assertRegex(self.told(said), r'^@org/menu uses at this place what only iOS 16\.0 has, .* Raise the iOS of the app to 16\.0, in the Podfile .* Or a newer version of @org/menu may ask first$')
+        self.assertRegex(self.told(said.replace('node_modules/@org', 'checkouts')), r'Xcode 27 stops here too\. A newer version of menu may ask first$')
+        self.assertRegex(self.told(said + "\n/p/App/a.swift:3:4: error: 'topBar' is only available in iOS 27.0 or newer"), r'only iOS 27\.0 has')
+
     def test_a_module_that_needs_a_newer_ios_than_the_app(self):
         said = "/p/App/a.swift:2:8: error: compiling for iOS 12.0, but module 'Deck' has a minimum deployment target of iOS 15.0: /c/Deck.swiftmodule/arm64-apple-ios-simulator.swiftmodule"
         self.assertRegex(self.told(said), r'^The app is made for iOS 12\.0, and Deck for iOS 15\.0 or later\. .* in the Xcode project to 15\.0$')

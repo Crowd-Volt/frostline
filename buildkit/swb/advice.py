@@ -137,7 +137,7 @@ NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibt
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
 PACKAGE = re.compile(r'/(?:checkouts|Pods|node_modules)/(?!Headers/|Target Support Files/)((?:@[^/]+/)?[^/]+)/')
-ONLY_NEWER = re.compile(r"error: '.*' is only available in iOS ([\d.]+) or newer")
+ONLY_NEWER = re.compile(r"^(.*)error: '.*' is only available in iOS ([\d.]+) or newer", re.M)
 NEEDS = re.compile(r"error: compiling for iOS ([\d.]+), but module '(\w+)' has a minimum deployment target of iOS ([\d.]+)")
 DOLLAR = re.compile(r"^(/[^\n]*?):(\d+):\d+: error: cannot find '\$\w+' in scope", re.M)
 DEPENDS = re.compile(r"(?:'([^']+)'[^',]*|\broot) depends on '([^']+)' ([\d.]*\d)(?:\.\.<([\d.]*\d))?(?=\.?(?:\s|$))")     # root: the project itself
@@ -166,8 +166,15 @@ def obsolete(folder, said, log):
 
 
 def for_a_newer_ios(folder, said, log):
-    found = ONLY_NEWER.search(said)
-    return 'The code uses at this place what only iOS %s has, so it cannot be built for an older one. Its author can ask with `if #available` first' % found[1] if found else None
+    """A line of the app counts before one of a package. The SDK of iOS 27 says of a few names that they are newer than the SDK of iOS 26 said, so a package that built until then may stop."""
+    found = sorted(((PACKAGE.search(path), ios) for path, ios in ONLY_NEWER.findall(said)), key=lambda one: one[0] is not None)
+    if not found:
+        return None
+    package, ios = found[0]
+    if not package:
+        return 'The code uses at this place what only iOS %s has, so it cannot be built for an older one. Its author can ask with `if #available` first' % ios
+    return '%s uses at this place what only iOS %s has, and is built for an older one. Xcode 27 stops here too. %sewer version of %s may ask first' % (package[1], ios, 'A n' if '/checkouts/' in package[0] else
+        'Raise the iOS of the app to %s, in the Podfile (`platform :ios`) and in the Xcode project (IPHONEOS_DEPLOYMENT_TARGET), then build again. Or a n' % ios, package[1])
 
 
 def too_old(folder, said, log):
