@@ -434,11 +434,6 @@ func coherentServed(fr string, t0, until time.Time, cancelled func() bool, what 
 // capture is frame.capture on the pinned directory fr of generation gen: a fresh frame, or with held the frame a still
 // clock leaves on screen, copied while no raster happened (one retry), with the host receipt.
 func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, deadline time.Time, cancelled func() bool) (map[string]any, error) {
-	w, h := int(d.screenW), int(d.screenH)
-	size := w * h * 4
-	if w <= 0 || h <= 0 || size > captureMaxBytes {
-		return nil, cfail("device-failed", "the display size is out of bounds", map[string]any{"why": "display-size"})
-	}
 	until := time.Now().Add(wait)
 	if deadline.Before(until) {
 		until = deadline
@@ -464,6 +459,12 @@ func (d *ctrlDevice) capture(fr string, gen int, held bool, wait time.Duration, 
 		}
 		if captureHook != nil {
 			captureHook(attempt)
+		}
+		lw, lh := d.screen(fr) // inside the bracket: a fold after this is a copy, and p1 says so
+		w, h := int(lw), int(lh)
+		size := w * h * 4
+		if w <= 0 || h <= 0 || size > captureMaxBytes {
+			return nil, cfail("device-failed", "the display size is out of bounds", map[string]any{"why": "display-size"})
 		}
 		mfd, sum, err := copyFrame(fr, "display.rgba", size)
 		if err != nil {
@@ -564,8 +565,7 @@ func (d *ctrlDevice) captureNative(fr string, gen, scale int, wait time.Duration
 		}
 		w, okw := strictDim(answer["w"])
 		h, okh := strictDim(answer["h"])
-		pw, ph := int64(d.screenW)*int64(effective), int64(d.screenH)*int64(effective)
-		if !okw || !okh || ((w > pw || h > ph) && (w > ph || h > pw)) || w*h*4 > captureMaxBytes { // fits neither way round
+		if !okw || !okh || !d.fitsAScreen(w, h, effective) || w*h*4 > captureMaxBytes {
 			return cfail("device-failed", "the native frame's size is out of bounds", map[string]any{"why": "native-size"})
 		}
 		size := int(w * h * 4)

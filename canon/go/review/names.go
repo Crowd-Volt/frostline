@@ -10,8 +10,8 @@ import (
 //
 //nolint:gochecknoglobals // constant patterns and lists
 var (
-	system       = regexp.MustCompile(`^_UIStatusBar|KBKey$|^UIKeyboardLayoutStar|RemoteKeyboardPlaceholder|^UIKeyboardDock`)
-	statusBar    = regexp.MustCompile(`^_UIStatusBar`)
+	system       = regexp.MustCompile(`^(_UI|STUI)StatusBar|KBKey$|^UIKeyboardLayoutStar|RemoteKeyboardPlaceholder|^UIKeyboardDock`)
+	statusBar    = regexp.MustCompile(`^(_UI|STUI)StatusBar`)
 	keyboard     = regexp.MustCompile(`^UIKeyboardLayoutStar`)
 	buttonState  = regexp.MustCompile(`button`)
 	buttonClass  = regexp.MustCompile(`Button`)

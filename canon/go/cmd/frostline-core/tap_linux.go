@@ -174,7 +174,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 			return model.Fail(model.CodeDenied, model.StagePlan, model.EffectNone, "tap authority changed")
 		}
 		latest, readErr := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
-		if readErr != nil || latest.Endpoint != session.Endpoint || latest.Owner != session.Owner || latest.Frames != session.Frames || latest.Run != session.Run {
+		if readErr != nil || !latest.SameHost(&session) {
 			return journal.Stale()
 		}
 		live, found, loadErr := n.store.Load(ctx, key)

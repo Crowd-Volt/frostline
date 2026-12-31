@@ -231,3 +231,32 @@ func TestADiffListsAtMostEightRegions(t *testing.T) {
 		t.Errorf("delta %s", runjson.Encode(delta))
 	}
 }
+
+// A phone that folds has its clock in the corner, below no status bar: a minute that passed is no change there either, and the picture
+// still shows it.
+func TestAMinuteThatPassedOnAFoldingPhoneIsNoChange(t *testing.T) {
+	for name, c := range map[string]struct {
+		x, y int
+		want bool
+	}{
+		"the clock":            {890, 40, false},
+		"the app's own corner": {700, 40, true},
+	} {
+		last := TakePresented(look(screen(951, 669, 0, 0, 0, 0), 951, 669, nil))
+		after := look(screen(951, 669, c.x, c.y, 30, 20), 951, 669, nil)
+		png := Perceive(after, TakePresented(after), last, false, true, true, AfterAction)
+		if after["changed_vs_last"] != c.want {
+			t.Errorf("%s: %s", name, runjson.Encode(after))
+		}
+		if c.want {
+			continue
+		}
+		pic, err := DecodePNG(png)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at := (c.y*951 + c.x) * 4; pic.Pix[at] != 20 {
+			t.Errorf("%s is gone from the picture", name)
+		}
+	}
+}

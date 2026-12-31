@@ -19,8 +19,6 @@ const (
 	// blinkThin and blinkLong are the sides of the largest box a caret blinks in; blinkSlack is how far a later blink may reach out
 	// of the first.
 	blinkThin, blinkLong, blinkSlack = 4, 64, 2
-	// statusRows is how many display rows the status bar and the top inset take: damage wholly inside them is never "the screen changed".
-	statusRows = 100
 	// seenLimit bounds the boxes remembered while a spinner is looked for.
 	seenLimit = 512
 	// changeBoxLimit bounds the boxes a loop proven later takes back.
@@ -81,7 +79,7 @@ type ActivityWatch struct {
 
 // NewActivityWatch watches a display of width by height points.
 func NewActivityWatch(width, height int64) *ActivityWatch {
-	return &ActivityWatch{width: width, height: height, statusRows: statusRows, seen: map[Box]seenBox{}, loopsAllowed: true}
+	return &ActivityWatch{width: width, height: height, statusRows: int64(StatusRowsOf(width, height)), seen: map[Box]seenBox{}, loopsAllowed: true}
 }
 
 // Changed says the screen changed since the watch began, loops and blinks not counted.

@@ -15,7 +15,7 @@ import (
 const (
 	TileColumns = 6
 	TileRows    = 12
-	// StatusRows are the rows of the status bar, which a content watch leaves out.
+	// StatusRows are the rows of the status bar, which a content watch leaves out (StatusRowsOf: on every screen but one).
 	StatusRows = 100
 	// LoopShare is the largest share of the tiles a looping region may cover (LOOP_SHARE).
 	LoopShare = 0.12
@@ -34,6 +34,16 @@ const (
 	maxSeen     = 4096
 	maxGaps     = 64
 )
+
+// StatusRowsOf is how many rows at the top of a glass of width x height points a content watch leaves out: StatusRows, and none on the
+// outer screen of a phone that folds. Its clock stands in a column at the side, beside the app's own first rows: left out, a tap that
+// changes the title of a page alone changed nothing. The clock's minute counts as a change there, once a minute.
+func StatusRowsOf(width, height int64) int {
+	if width == 466 && height == 678 {
+		return 0
+	}
+	return StatusRows
+}
 
 // Grid is the tiles of one display: its size and the first row the tiles cover.
 type Grid struct {

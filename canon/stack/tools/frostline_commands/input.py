@@ -39,7 +39,9 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
     s = host.live_session()
     before = host.scene_orientation(s)
     n, r = host.send_plan(s, [host.step(host.STEP_DEVICE_ORIENTATION, arg=d)])
-    expect = d if 1 <= d <= 4 else 0  # #2612: interface = device, as in UIKit
+    expect = (
+        host.interface_for(s, d) if 1 <= d <= 4 else 0
+    )  # #2612: interface = device, as in UIKit
     ts = host.session_time_scale(s)
     # face up/down keep the interface
     after, deadline = before, time.time() + (ROTATE_WAIT_S if expect else 0.5) * ts
@@ -190,9 +192,10 @@ def back(a: argparse.Namespace, host: Host) -> Result:
         if not act or act["count"] == before_count:
             return 0.0
         x, y, w, h = act["box"]
-        y0 = max(y, host.STATUS_ROWS)
+        top = host.status_rows(*sz)
+        y0 = max(y, top)
         rows = max(0, y + h - y0)
-        return (w * rows) / float(sz[0] * max(1, sz[1] - host.STATUS_ROWS))
+        return (w * rows) / float(sz[0] * max(1, sz[1] - top))
 
     def navigated() -> str | None:
         tree = host.get_tree(s)

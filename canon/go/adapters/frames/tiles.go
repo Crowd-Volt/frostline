@@ -11,7 +11,7 @@ import (
 	"frostline/domain/observe"
 )
 
-const tileColumns, tileRows, statusRows = 6, 12, 100
+const tileColumns, tileRows = 6, 12
 
 // scrollBarEdge is the width of the right edge the content tiles leave out: a scroll bar fades there for about a second after a
 // push, and the screen is not moving (#1677; MEASURED on lab 4: a Settings push settled 1540 -> 1156 ms with the edge out).
@@ -49,6 +49,9 @@ func ReadWholeTiles(capture *validated.Validated[validated.RGBA], geometry model
 	return readTiles(capture, geometry, true, false)
 }
 
+// top is the first row of the content: the rows above it are the status bar's.
+func (t *Tiles) top() int { return observe.StatusRowsOf(int64(t.width), int64(t.height)) }
+
 // Hashes are the tile hashes, row by row.
 func (t *Tiles) Hashes() []uint32 { return append([]uint32(nil), t.hashes[:]...) }
 
@@ -66,11 +69,11 @@ func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 	pixels, ok := capture.Value()
 	size := pixels.Size()
 	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height ||
-		size.X < tileColumns || size.Y < statusRows+tileRows {
+		size.X < tileColumns || size.Y < observe.StatusRows+tileRows {
 		return Tiles{}, &model.InvalidValue{Field: "settle pixel dimensions"}
 	}
 	tiles := Tiles{width: size.X, height: size.Y}
-	start, step, edge := statusRows, 2, scrollBarEdge
+	start, step, edge := tiles.top(), 2, scrollBarEdge
 	if whole {
 		start, step, edge = 0, 1, 0
 	}
@@ -146,9 +149,9 @@ func (t *Tiles) Diff(previous *Tiles) (model.PixelDiff, error) {
 	if len(changed) == 0 {
 		return model.PixelDiff{}, nil
 	}
-	tw, th := t.width/tileColumns, (t.height-statusRows)/tileRows
-	x0, y0 := left*tw, statusRows+top*th
-	x1, y1 := (right+1)*tw, statusRows+(bottom+1)*th
+	tw, th := t.width/tileColumns, (t.height-t.top())/tileRows
+	x0, y0 := left*tw, t.top()+top*th
+	x1, y1 := (right+1)*tw, t.top()+(bottom+1)*th
 	if right == tileColumns-1 {
 		x1 = t.width
 	}
@@ -169,14 +172,15 @@ func (t *Tiles) ChangedOutside(base *Tiles, region *model.Rect) (changed, known 
 	if t.width == 0 || base.width != t.width || base.height != t.height {
 		return false, false
 	}
-	tw, th := int64(t.width/tileColumns), int64((t.height-statusRows)/tileRows)
+	above := int64(t.top())
+	tw, th := int64(t.width/tileColumns), (int64(t.height)-above)/tileRows
 	for i, sum := range t.hashes {
 		if sum == base.hashes[i] {
 			continue
 		}
 		col, row := i%tileColumns, i/tileColumns
 		if region != nil {
-			x0, y0 := int64(col)*tw, statusRows+int64(row)*th
+			x0, y0 := int64(col)*tw, above+int64(row)*th
 			x1, y1 := x0+tw, y0+th
 			if col == tileColumns-1 {
 				x1 = int64(t.width)

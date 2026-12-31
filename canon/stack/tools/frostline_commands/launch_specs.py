@@ -194,7 +194,7 @@ class UpArgs:
         None,
         "--posture",
         choices=("closed", "half", "open"),
-        help="for a device that folds; none starts yet, so `up` refuses it and says so",
+        help="how a phone that folds starts (--device-type iphone-duo): closed, on the outer screen, or half or open, on the inner one; `frostline device posture` folds it while the app runs",
     )
     language: str | None = flag(
         None,

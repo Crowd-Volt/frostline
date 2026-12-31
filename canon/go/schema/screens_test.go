@@ -28,25 +28,39 @@ func screensFile(t *testing.T) []byte {
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		var p struct {
+		var p struct { //nolint:govet // the order of the file
 			ID     string `json:"id"`
 			Idiom  string `json:"idiom"`
 			Screen struct {
 				Points [2]int `json:"points"`
 				Scale  int    `json:"scale"`
 			} `json:"screen"`
-			Chrome struct {
+			Chrome struct { //nolint:govet // the order of the file
 				Upright   struct{ Bottom int } `json:"safe_area_portrait"`
 				Side      struct{ Bottom int } `json:"safe_area_landscape"`
 				StatusBar int                  `json:"status_bar_height"`
+				Clock     *struct {
+					Column      [2]int `json:"column"`
+					Across      [2]int `json:"across"`
+					ColumnSide  [2]int `json:"column_landscape"`
+					AcrossSide  [2]int `json:"across_landscape"`
+					KeepsCorner bool   `json:"keeps_corner"`
+				} `json:"clock"`
 			} `json:"chrome"`
 			Default bool `json:"default"`
 		}
 		if readErr = json.Unmarshal(data, &p); readErr != nil {
 			t.Fatalf("%s: %v", file, readErr)
 		}
-		fmt.Fprintf(&out, "{ID: %q, Width: %d, Height: %d, Scale: %d, StatusBar: %d, HomeIndicator: %d, HomeIndicatorSide: %d, %sDefault: %t},\n",
-			p.ID, p.Screen.Points[0], p.Screen.Points[1], p.Screen.Scale, p.Chrome.StatusBar, p.Chrome.Upright.Bottom, p.Chrome.Side.Bottom, map[string]string{"pad": "Pad: true, "}[p.Idiom], p.Default)
+		clock := ""
+		if c := p.Chrome.Clock; c != nil {
+			clock = fmt.Sprintf(", Clock: [2][2]int{{%d, %d}, {%d, %d}}", c.Column[0], c.Column[1], c.Across[0], c.Across[1])
+			if !c.KeepsCorner {
+				clock += fmt.Sprintf(", ClockSide: [2][2]int{{%d, %d}, {%d, %d}}", c.ColumnSide[0], c.ColumnSide[1], c.AcrossSide[0], c.AcrossSide[1])
+			}
+		}
+		fmt.Fprintf(&out, "{ID: %q, Width: %d, Height: %d, Scale: %d, StatusBar: %d, HomeIndicator: %d, HomeIndicatorSide: %d, %sDefault: %t%s},\n",
+			p.ID, p.Screen.Points[0], p.Screen.Points[1], p.Screen.Scale, p.Chrome.StatusBar, p.Chrome.Upright.Bottom, p.Chrome.Side.Bottom, map[string]string{"pad": "Pad: true, "}[p.Idiom], p.Default, clock)
 	}
 	out.WriteString("}\n")
 	text, err := format.Source(out.Bytes())

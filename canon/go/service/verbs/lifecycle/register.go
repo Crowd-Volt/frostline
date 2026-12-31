@@ -53,8 +53,15 @@ func ReadsOf(host ports.LifecycleHost, serviceUID uint32) *Reads {
 	if i, ok := host.(interface{ CutInstall() (saw, fix string) }); ok { // a host that reads the installer's mark
 		cutInstall = i.CutInstall
 	}
+	var posture func(ctx context.Context, frames model.GuestPath) string
+	if p, ok := host.(interface { // a host that reads how a phone is folded
+		Posture(ctx context.Context, frames model.GuestPath) string
+	}); ok {
+		posture = p.Posture
+	}
 	return &Reads{
 		ProcessAge:   age,
+		Posture:      posture,
 		Born:         time.Now(),
 		Price:        price,
 		Load:         sample,

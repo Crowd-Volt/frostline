@@ -37,3 +37,22 @@ func TestLookHistoryIsScopedAndReportsPixelChanges(t *testing.T) {
 		t.Fatal("frame history crosses owner or session")
 	}
 }
+
+// A page's title is a change on the outer screen of a phone that folds, whose clock stands beside it, and the clock's rows are none on
+// every other phone held upright.
+func TestLookHistorySeesTheFirstRowsOfTheOuterScreen(t *testing.T) {
+	t.Parallel()
+	for size, want := range map[image.Point]string{image.Pt(466, 678): "true", image.Pt(669, 951): "false", image.Pt(402, 874): "false"} {
+		var history lookHistory
+		var last lookLabelReply
+		for _, title := range []byte{0, 255} {
+			raw := make([]byte, size.X*size.Y*4)
+			raw[(30*size.X+10)*4] = title
+			last = lookLabelReply{Verdict: "ok", frame: lookFrame{key: "device-a", pixels: raw, size: size}}
+			history.compare(4001, &last)
+		}
+		if string(last.Changed) != want {
+			t.Errorf("%v: a title changed, changed_vs_last = %s, want %s", size, last.Changed, want)
+		}
+	}
+}

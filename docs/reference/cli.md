@@ -221,7 +221,7 @@ Flags
   --secret-env VAR=NAME         the app's environment variable VAR = the secret NAME (repeatable)
   --secret-arg NAME             a launch argument from a secret (repeatable)
   --appearance {light,dark}     light or dark mode
-  --posture {closed,half,open}  for a device that folds; none starts yet
+  --posture {closed,half,open}  how a phone that folds starts (--device-type iphone-duo)
   --language LANGUAGE           device language, e.g. fr-FR (kept for later launches)
   --locale LOCALE               region format, e.g. fr_FR (default: from --language)
   --timezone ZONE               time zone, e.g. America/New_York (default: yours)
@@ -355,7 +355,7 @@ Commands
   list           devices, apps and time left
   types          device models and screen sizes
   rotate         turn the device
-  posture        for a device that folds; none starts yet
+  posture        fold a phone that folds: closed, half or open
   pause          stop the device where it is
   resume         start a paused device again
   appearance     switch light or dark
@@ -646,21 +646,21 @@ Examples
 #### `frostline device posture`
 
 ```text
-For a device that folds; none starts yet
+Fold a phone that folds: closed, half or open
 
 Usage
   frostline device posture STATE
 
 Examples
+  frostline device posture closed
   frostline device posture half
-  frostline device posture open
 
 Arguments
-  STATE  open, half or closed: for a device that folds, and none starts yet One of: open, half,
-         closed.
+  STATE  closed (the outer screen), half or open (the inner one), on a phone with two screens such
+         as iphone-duo One of: open, half, closed.
 ```
 
-Needs a device type that folds, and none starts yet.
+Needs a phone that folds: `--device-type iphone-duo`, on the iOS made for it ([how](../compatibility.md#iphone-duo)).
 
 #### `frostline device privacy`
 

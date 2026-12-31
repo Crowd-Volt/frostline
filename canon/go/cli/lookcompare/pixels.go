@@ -9,6 +9,7 @@ import (
 	"frostline/cli/lookdiff"
 	"frostline/domain/nextstep"
 	"frostline/domain/observe"
+	"frostline/schema"
 )
 
 // Mask is a part of the screen, in points, that a compare leaves out.
@@ -44,35 +45,42 @@ func (m Mask) pixels(scale int) (x0, y0, x1, y1 int) {
 func namedMasks(specs []string, wide, high int) ([]Mask, *failure) {
 	masks := make([]Mask, 0, len(specs))
 	for _, spec := range specs {
-		mask, problem := parseMask(spec, wide, high)
+		named, problem := parseMask(spec, wide, high)
 		if problem != nil {
 			return nil, problem
 		}
-		masks = append(masks, mask)
+		masks = append(masks, named...)
 	}
 	return masks, nil
 }
 
-// parseMask reads one --mask: a named part of the screen, or a rectangle in points.
-func parseMask(spec string, wide, high int) (Mask, *failure) {
+// parseMask reads one --mask: a named part of the screen, which may be two rectangles, or a rectangle in points.
+func parseMask(spec string, wide, high int) ([]Mask, *failure) {
+	var parts []Mask
 	for _, named := range lookdiff.Bars(wide, high) {
 		if spec == named.Name {
-			return Mask{Name: named.Name, X: float64(named.X), Y: float64(named.Y), W: float64(named.W), H: float64(named.H)}, nil
+			parts = append(parts, Mask{Name: named.Name, X: float64(named.X), Y: float64(named.Y), W: float64(named.W), H: float64(named.H)})
 		}
+	}
+	if len(parts) > 0 {
+		return parts, nil
 	}
 	next := nextstep.Words("--mask X,Y,W,H (points), status-bar or home-indicator")
 	if spec == lookdiff.StatusBar {
-		return Mask{}, usage(nextstep.Words("leave out --mask status-bar"), "a phone on its side shows no status bar")
+		if screen, _, ok := schema.ScreenOf(wide, high); ok && screen.Clock[0][0] > 0 {
+			return nil, usage(nextstep.Words("give the clock's place as --mask X,Y,W,H"), "the clock of this phone has another corner for each way it is turned")
+		}
+		return nil, usage(nextstep.Words("leave out --mask status-bar"), "a phone on its side shows no status bar")
 	}
 	box, ok := observe.ParseZoom(spec)
 	if !ok {
-		return Mask{}, usage(next, "--mask %q is not a rectangle or a named mask", spec)
+		return nil, usage(next, "--mask %q is not a rectangle or a named mask", spec)
 	}
 	mask, ok := onScreen("rect", box, wide, high)
 	if !ok {
-		return Mask{}, usage(next, "--mask %s covers nothing of the %dx%d point screen", spec, wide, high)
+		return nil, usage(next, "--mask %s covers nothing of the %dx%d point screen", spec, wide, high)
 	}
-	return mask, nil
+	return []Mask{mask}, nil
 }
 
 // labelMasks finds the one element each label names in a `look --raw` reply. A label that names none, or more than one, is refused:

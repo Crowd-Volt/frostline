@@ -27,6 +27,23 @@ type colourCount struct {
 	first int
 }
 
+// clockRows are the rows that the clock across the top of an upright phone takes.
+const clockRows = 59
+
+// ClockRowsOf is how many rows at the top of a picture `look` leaves out when it says what changed since the last one: the clock's of a
+// phone held upright. On its side it has none, and the outer screen of a phone that folds has its clock at the side.
+func ClockRowsOf(width, height int) int {
+	if height <= width || StatusRowsOf(int64(width), int64(height)) == 0 {
+		return 0
+	}
+	return min(clockRows, height-1)
+}
+
+// SummarizeLook is SummarizePixels of a look's picture: its content begins below the status rows (StatusRowsOf).
+func SummarizeLook(rgba []byte, width, height int) (PixelSummary, error) {
+	return SummarizePixels(rgba, width, height, min(StatusRowsOf(int64(width), int64(height)), height-1))
+}
+
 // SummarizePixels computes the look hashes and samples the dominant display
 // colour below startRow. The caller supplies dimensions from the host profile.
 func SummarizePixels(rgba []byte, width, height, startRow int) (PixelSummary, error) {

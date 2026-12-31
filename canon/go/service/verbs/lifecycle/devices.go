@@ -13,6 +13,7 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/model"
 	"frostline/domain/nextstep"
 	"frostline/domain/status"
 	"frostline/internal/events"
@@ -72,6 +73,9 @@ func (h *Devices) Handle(ctx context.Context, c *service.Request) (service.Reply
 	var rows, kills []map[string]any
 	for _, s := range all {
 		row := h.deviceRow(s, profiles)
+		if folded := h.folded(ctx, s); folded != "" { // a page that shows phones offers to fold it (review/live/live.py)
+			row["posture"] = folded
+		}
 		if role, ends, _ := c.Holds(s.device()); role != "" {
 			row["role"], row["ends"] = role, nilIfEmpty(ends)
 		}
@@ -410,6 +414,23 @@ func nilIfEmpty(s string) any {
 	return s
 }
 
+// folded is how a phone with two screens is folded while it runs, "" for every other device. The type is the host's own record; only then
+// is the phone's folder read.
+func (h *Devices) folded(ctx context.Context, s *stored) string {
+	kind := status.NamedDeviceType(str(s.doc, "variant"))
+	if h.Posture == nil || h.Types == nil || kind == "" || !s.alive || terminal(str(s.doc, "state")) {
+		return ""
+	}
+	types, err := h.Types()
+	if err != nil {
+		return ""
+	}
+	if t := typeNamed(types, kind); t == nil || !folds(t) {
+		return ""
+	}
+	return h.Posture(ctx, model.NewGuestPath(str(s.doc, "frames")))
+}
+
 // deviceType is session_device_type on the host-owned record.
 func (h *Devices) deviceType(s *stored, profiles []status.Profile) any {
 	raw, err := json.Marshal(s.doc)
@@ -526,9 +547,7 @@ func typeLines(types []lifecycle.DeviceType) []string {
 		if t.Default {
 			tag = " (default)"
 		}
-		if v := strings.Trim(string(t.RequiresRuntime), `"`); folds(t) {
-			tag += " [does not start yet]"
-		} else if v != "" && v != "null" && v != "0" {
+		if v := strings.Trim(string(t.RequiresRuntime), `"`); v != "" && v != "null" && v != "0" {
 			tag += " [iOS " + v + "+]"
 		}
 		var unmeasured []any

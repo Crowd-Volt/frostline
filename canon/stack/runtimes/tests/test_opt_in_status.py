@@ -163,7 +163,7 @@ class LoaderOptIn(unittest.TestCase):
         self.assertIn('frostline setup --runtime %s, then remove %s' % (runtime, old), said[0])
 
     def test_checkout_catalog_is_unchanged(self):
-        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'partial'})
+        self.assertEqual(S.STATUS, {'ios-26.5-23F77-arm64': 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'opt-in'})
         self.assertEqual(S.OFFERED, frozenset({'ios-26.5-23F77-arm64'}))
 
 
@@ -246,7 +246,7 @@ class SetupOptIn(unittest.TestCase):
         with mock.patch.object(S, 'BUILDS', rows):
             got = S.list_rows()
         self.assertEqual({k: v['status'] for k, v in got.items()},
-                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'partial',
+                         {S.DEFAULT_KEY: 'complete', 'ios-27.2-24B8117-arm64': 'opt-in', 'ios-27.2-duo-24B91016s-arm64': 'opt-in',
                           F.FAKE_SETUP_KEY: 'opt-in'})
 
 

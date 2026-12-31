@@ -100,8 +100,10 @@ class WhatNeedsTheDevice(unittest.TestCase):
         )
         self.session: dict = {"app": put(self.d / "slot", build(self.d / "was"), "one")}
         self.held = None
+        self.upright = 1  # the orientation an app stands in on this phone held upright
         self.host = SimpleNamespace(
             _device_host=lambda s: True,
+            interface_for=lambda s, device: self.upright,
             _frame_cli=lambda: None,
             FRAME=SimpleNamespace(frame_step_hold=lambda cli, s: self.held),
         )
@@ -223,6 +225,12 @@ class WhatNeedsTheDevice(unittest.TestCase):
         ):
             (self.d / "frames" / name).write_text(text)
             self.assertEqual("turned" in (self.why() or ""), needs, (name, text))
+
+    def test_the_inner_screen_of_a_phone_that_folds_is_not_a_turned_one(self) -> None:
+        self.upright = 4
+        for text, needs in (("4\n", False), ("1\n", False), ("3\n", True)):
+            (self.d / "frames" / "scene-orientation").write_text(text)
+            self.assertEqual("turned" in (self.why() or ""), needs, text)
 
     def test_a_nearly_full_input_log_is_emptied(self) -> None:
         for n, needs in ((3, False), (49152, False), (49153, True)):

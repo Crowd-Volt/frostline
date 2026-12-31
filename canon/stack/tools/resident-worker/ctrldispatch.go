@@ -52,6 +52,7 @@ type ctrlDevice struct {
 	textTimeout time.Duration
 	screenW     float64
 	screenH     float64
+	screens     [][2]float64 // a phone with two screens: both sizes (ctrlscreen.go)
 	startGen    int
 	log         *ridLog // the version-2 request-ID log (CTRL-SPEC.md)
 
@@ -64,7 +65,7 @@ type ctrlDevice struct {
 func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
 	d := &ctrlDevice{state: rStr(rec, "state"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionKey: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), sid: rStr(rec, "sid"),
 		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
-		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
+		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), screens: twoScreens(rec), pinFd: -1, log: newRidLog()}
 	if t, ok := rec["t_up"]; ok {
 		d.tUp, _ = json.Marshal(t)
 	}
@@ -613,7 +614,8 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, sessi
 		x, _ := isCoord(p["x"])
 		y, _ := isCoord(p["y"])
 		hold, _ := isInt(p["hold_ms"], 0, ctrlMaxHoldMS)
-		if err := pointCheck(d.screenW, d.screenH, x, y, d.appScale); err != nil {
+		w, h := d.screen(fr)
+		if err := pointCheck(w, h, x, y, d.appScale); err != nil {
 			return nil, err
 		}
 		// version 2: the request enters the log before its plan can be written; its plan is published at most once

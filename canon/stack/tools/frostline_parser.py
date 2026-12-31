@@ -310,7 +310,7 @@ def build_parser(
         leaf(group, "CLAIM", "claim")
         leaf(group, "ROTATE", "rotate")
         CU.catalog_parser(
-            group, "device posture", "for a device that folds; none starts yet"
+            group, "device posture", "fold a phone that folds: closed, half or open"
         )
         for name, text in (
             ("pause", "stop the device's processes where they are; memory is kept"),

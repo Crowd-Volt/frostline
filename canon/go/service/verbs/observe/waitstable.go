@@ -64,7 +64,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 			Hint("--or-after waits that long and says what moves"))), nil
 	}
 	geometry := obs.Geometry()
-	regions := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
+	regions := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRowsOf(geometry.Width, geometry.Height)}
 	watch, f := watchedTiles(args, regions)
 	if f != nil {
 		return r.failed(f), nil

@@ -31,7 +31,8 @@ Choose a device with `frostline up MyApp --device-type iphone-air`. A similar mo
 | iPhone 16 Plus | `iphone-16-plus` | 430 x 932 | iPhone 15 Plus, iPhone 15 Pro Max |
 | iPad (A16) | `ipad-a16` | 820 x 1180 | iPad (10th generation), iPad Air (4th generation), iPad Air (5th generation), iPad Air 11-inch (M2), iPad Air 11-inch (M3) |
 
-The list on your box also names `iphone-duo` and `iphone-duo-closed`. They do not start, on any iOS.
+The list on your box also names the iPhone Duo, the iPhone that folds (`iphone-duo` starts it opened, `iphone-duo-closed` closed). It
+runs on an iOS 27.2 of its own, which is set up beside the default one: see [the iPhone Duo](#iphone-duo).
 
 **Apps run on iOS 26.5 (build 23F77) unless you ask for iOS 27.2 (build 24B8117), which is early.** No other version works yet, 27.0, 27.1
 and 27.3 included. [Where does iOS come from?](install.md#where-does-ios-come-from)
@@ -75,6 +76,59 @@ What does not work yet, or differs from iOS 26.5 here:
   changed for it. The keyboard can look different from a Mac's.
 
 The figures on this page are from iOS 26.5. Nothing on it was compared with a Mac on iOS 27.2 yet.
+
+### iPhone Duo
+
+The iPhone Duo has two screens: one outside, 466 x 678 points, and one inside, 951 x 669 points as the opened phone lies in the hand.
+Apple gives it a build of iOS 27.2 of its own, which is early here, as [iOS 27.2](#ios-272-early) is.
+
+**Try your app closed, half open and open:**
+
+```sh
+frostline setup --runtime 27.2-duo                                       # once per machine: this phone's iOS, from Apple
+frostline up MyApp --device-type iphone-duo-closed --runtime 27.2-duo    # starts closed; iphone-duo starts opened
+frostline look --out closed.png
+frostline device posture half                                            # the app goes on, on the inner screen
+frostline look --out half.png
+frostline device posture open
+frostline look --out open.png
+```
+
+`setup` downloads 8.3 GB and takes about 23 GB more on the disk. It prints one command with `sudo` instead when Frostline is installed for
+the whole machine. It takes some minutes on a local disk and up to an hour on a cloud machine's network disk. To start half open, add
+`--posture half` to `up`. `frostline status` says how the phone stands.
+
+**Fold it from a script** ([every call](reference/agent-api.md)): `d.device.posture("half")`.
+
+**A React Native app** takes the phone's kind through `rn up`:
+`frostline rn up MyApp --up-option=--device-type=iphone-duo --up-option=--runtime=27.2-duo`.
+
+What an app sees:
+
+- **The app goes on.** It moves to the other screen: same process, a new size, new size classes, the other safe area, the clock in its
+  column at the side (across the top in an app that was built with an SDK before 27). The answer names the size, and the fold's place
+  while the phone is half open.
+- **The command answers when the app is there.** The next tap, `look` or `record` is on the screen that is lit; the other one is dark.
+  Most apps are there within half a second, with the keyboard up in about one.
+- **An app that listens to the hinge** (`onHingeChange`, `UIHingeInteraction`) hears it move, 30 angles a second for at most 0.6
+  seconds. Half open is 134 degrees. Every other app is there at once.
+- **`UIScreen.main` is the outer screen**, also while the phone is open: an open app stands on a second screen. Take the size from the
+  view, the window or the scene.
+- **`frostline device rotate` turns it too.** The inner screen turns every app; on the outer one the app has its say.
+- **A recording goes on over a fold.** Its pictures are as large as both screens, the lit one in the middle and black around it, and the
+  answer's `screens` says from which picture on which screen was lit. A take of a part of the screen (`--region`) or in the panel's own
+  pixels (`--native`) ends at the fold and says so.
+
+What does not work yet:
+
+- **Two apps side by side.** One app fills the open screen.
+- **Both screens at once.** One screen is lit at a time, also while the phone opens.
+- **The keyboard on the outer screen** stands 3 points too low once the phone was open. While no keyboard is up, `keyboardLayoutGuide` is
+  as wide as the inner screen, also on the outer one.
+- **The order of two calls.** From half open to closed an app hears of its new size classes right after its window has moved, not before.
+  From open to half open the hinge goes straight to "partially open".
+- `UIDevice.current.orientation` is unknown until the phone is turned for the first time, and the screen's colours are sRGB, not P3. Both
+  are so on every phone here.
 
 ### iPad
 

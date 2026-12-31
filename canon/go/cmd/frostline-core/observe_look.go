@@ -248,7 +248,7 @@ func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema
 		return fmt.Errorf("read checked look pixels: %w", err)
 	}
 	size := frame.Size()
-	summary, err := observe.SummarizePixels(raw, size.X, size.Y, min(100, size.Y-1))
+	summary, err := observe.SummarizeLook(raw, size.X, size.Y)
 	if err != nil {
 		return err
 	}

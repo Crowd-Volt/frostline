@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -182,6 +183,40 @@ func ReadDeviceTypes(home string) ([]lifecycle.DeviceType, error) {
 	return out, nil
 }
 
+// panelOfProfile and postureOfProfile are a profile's panels[] and postures{}, the parts `device posture` needs.
+type panelOfProfile struct {
+	Chrome json.RawMessage `json:"chrome"`
+	Points [2]int          `json:"points"`
+	ID     int             `json:"id"`
+}
+
+type postureOfProfile struct {
+	Regions string `json:"regions"`
+	Hinge   struct {
+		Angle  float64 `json:"angle"`
+		Status int     `json:"status"`
+	} `json:"hinge"`
+	Panel int `json:"panel"`
+}
+
+// posturesOf are the postures of a phone with two screens, none for every other profile: the runner's rule (device_profile.py screens), two
+// panels that each say their chrome.
+func posturesOf(panels []panelOfProfile, said map[string]postureOfProfile) []lifecycle.Posture {
+	if len(panels) != 2 || panels[0].Chrome == nil || panels[1].Chrome == nil {
+		return nil
+	}
+	var out []lifecycle.Posture
+	for _, name := range []string{"closed", "half", "open"} {
+		p, ok := said[name]
+		at := slices.IndexFunc(panels, func(panel panelOfProfile) bool { return panel.ID == p.Panel })
+		if !ok || at < 0 {
+			return nil
+		}
+		out = append(out, lifecycle.Posture{Name: name, Regions: p.Regions, Angle: p.Hinge.Angle, Hinge: p.Hinge.Status, Panel: p.Panel, Points: panels[at].Points})
+	}
+	return out
+}
+
 func deviceTypeRow(raw []byte) (lifecycle.DeviceType, bool) {
 	var doc struct {
 		ID     *string `json:"id"`
@@ -200,8 +235,10 @@ func deviceTypeRow(raw []byte) (lifecycle.DeviceType, bool) {
 		RequiresRuntime struct {
 			MinVersion json.RawMessage `json:"min_version"`
 		} `json:"requires_runtime"`
-		Posture    json.RawMessage `json:"posture"`
-		Unmeasured json.RawMessage `json:"unmeasured"`
+		Posture    json.RawMessage             `json:"posture"`
+		Postures   map[string]postureOfProfile `json:"postures"`
+		Panels     []panelOfProfile            `json:"panels"`
+		Unmeasured json.RawMessage             `json:"unmeasured"`
 		Screen     struct {
 			Points     []json.Number   `json:"points"`
 			Pixels     []int           `json:"pixels"`
@@ -230,7 +267,7 @@ func deviceTypeRow(raw []byte) (lifecycle.DeviceType, bool) {
 		PPI: doc.Screen.PPI, DiagonalIn: doc.Screen.DiagonalIn, ModelIdentifier: doc.Identity.ModelIdentifier,
 		SafeAreaPortrait: doc.Chrome.SafeAreaPortrait, StatusBarHeight: doc.Chrome.StatusBarHeight,
 		DisplayCornerRadius: doc.Chrome.DisplayCornerRadius, RequiresRuntime: doc.RequiresRuntime.MinVersion, Posture: doc.Posture,
-		Unmeasured: doc.Unmeasured, Covers: []string{}}
+		Unmeasured: doc.Unmeasured, Covers: []string{}, Postures: posturesOf(doc.Panels, doc.Postures)}
 	if row.Name == "" {
 		row.Name = row.ID
 	}

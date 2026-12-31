@@ -103,7 +103,7 @@ func (s *ObservationSession) checkHost(ctx context.Context) error {
 	// place and said ready (MEASURED 2026-12-23: in the same second, and the tap that was reading the screen ended with
 	// "the device session changed"). Only the exit of the app on the screen changes what is read here; when nobody can say which app
 	// that is, the read does not go on either.
-	if !sameLaunch(&current, &s.session) {
+	if !sameLaunch(&current, &s.session) || !current.SameScreen(&s.session) {
 		return ctrl.ErrStale
 	}
 	if _, app := readAppExit(ctx, &current); app != appRuns {

@@ -536,6 +536,8 @@ def lease(frames: PathLike) -> Generator["Lease"]:
 
 
 STATUS_ROWS = 100  # frostline_core.STATUS_ROWS: the status bar (clock) is never "the screen changed"
+# the outer screen of a phone that folds: its clock stands in a column at the side, beside the app's first rows
+CLOCK_BESIDE = (466, 678)
 LOOP_AREA = 0.02  # a box this share of the screen or smaller that keeps coming back is a loop (spinner)
 LOOP_SLACK = 4
 LOOP_PROOF = 3  # a loop: the same exact damage box in at least this many updates ...
@@ -545,6 +547,11 @@ BLINK_THIN, BLINK_LONG, BLINK_SLACK = (
     64,
     2,
 )  # frostline_core's caret rule: a thin box is a blink from its first change
+
+
+def status_rows_of(size: tuple[int, int]) -> int:
+    """how many rows at the top of a screen of SIZE are the clock's and no content (Go: observe.StatusRowsOf)"""
+    return 0 if tuple(size) == CLOCK_BESIDE else STATUS_ROWS
 
 
 def _inside(box: Box, outer: Box, slack: int) -> bool:
@@ -579,11 +586,12 @@ class ActivityWatch:
         self,
         read: Callable[[], Activity | None],
         size: tuple[int, int] = (402, 874),
-        status_rows: int = STATUS_ROWS,
+        status_rows: int | None = None,
         floor: float | None = None,
         seed: int | None = None,
     ) -> None:
-        self.read, self.size, self.status_rows = read, size, status_rows
+        self.read, self.size = read, size
+        self.status_rows = status_rows_of(size) if status_rows is None else status_rows
         self.seed = seed  # the activity count the caller saw before its action: an advance since then is a change
         self.base = self.last = None
         self.since, self.floor = None, floor

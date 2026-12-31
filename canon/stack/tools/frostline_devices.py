@@ -116,16 +116,27 @@ def _unknown_msg(spec, devices=None, profiles=None):
     return 'unknown device type %r (known: %s)' % (spec, known or 'none')
 
 
+def screens(profile: dict | None) -> list[tuple[int, int]]:
+    """[(w, h), (w, h)]: both screens of a phone that is folded while its app runs (`device posture`), in points; [] for every other device.
+    The rule is the runner's own (device_profile.py screens): a dual-panel profile that says the chrome of both panels."""
+    panels = (profile or {}).get('panels') if (profile or {}).get('family') == 'dual-panel' else None
+    if not isinstance(panels, list) or len(panels) != 2 or not all(isinstance(p, dict) and p.get('chrome') for p in panels):
+        return []
+    return [tuple(p['points']) for p in panels]
+
+
 def profile_summary(profile, scale=None):
     """Compact device_type record written into session.json and reported by status/up/devices."""
     sc = profile.get('screen') or {}
     pts = list(sc.get('points') or DEFAULT_SCREEN)
+    two = screens(profile)   # points: the screen the phone starts with; which of the two is lit, the core reads beside each picture
     return {
         'id': profile['id'],
         'name': profile.get('name') or profile['id'],
         'points': pts,
         'scale': int(scale) if scale else int(sc.get('scale') or DEFAULT_SCALE),
         'profile_sha256': profile.get('_sha256'),
+        **({'screens': [list(size) for size in two]} if two else {}),
     }
 
 
@@ -207,7 +218,7 @@ def _read_result_json(app_run):
 def read_run_device(s, devices=None, default=DEFAULT_SCREEN):
     """Resolve device type and screen geometry from a session/run dict.
 
-    Priority for screen points:
+    Priority for screen points (of a phone with two screens: which of them is lit, by display.present, comes before all):
       1. result.json (`device_profile.points`, else `screen_scale.framebuffer_px`)
       2. display.present header (`width, height`)
       3. session['device_type']['points']
@@ -262,6 +273,11 @@ def read_run_device(s, devices=None, default=DEFAULT_SCREEN):
                 pass
     if prof is None:
         prof = profile_for_size(pts[0], pts[1], devices=devices)
+    two = screens(prof)
+    if two and (lit := read_present_size(s.get('frames'))) in two:
+        pts, source = lit, 'display.present'   # the screen that is lit now: the device says which, of the two sizes the profile names
+    elif two and tuple(pts) not in two:
+        pts, source = tuple(prof['screen']['points']), 'session.device_type'
 
     app_scale = sc.get('app') if sc and isinstance(sc.get('app'), int) and sc['app'] in (1, 2, 3) else None
     scale = app_scale or (dt or {}).get('scale') or v_scale or ((prof or {}).get('screen') or {}).get('scale') or DEFAULT_SCALE
@@ -277,6 +293,40 @@ def read_run_device(s, devices=None, default=DEFAULT_SCREEN):
         'profile_sha256': sha,
         'source': source,
     }
+
+
+def device_screens(s: dict, devices: Path | None = None) -> list[tuple[int, int]]:
+    """screens() of the device that session S runs"""
+    try:
+        return screens(resolve_type(read_run_device(s, devices=devices)['id'], devices=devices))
+    except ValueError:
+        return []
+
+
+def interface_for(s: dict, device: int, devices: Path | None = None) -> int:
+    """The interface orientation (UIInterfaceOrientation) that goes with the phone held as DEVICE (UIDeviceOrientation 1 to 4): the same
+    number, but a quarter turn on where the lit screen of a phone with two lies in it on its side (screen_geometry.h fl_interface_on)"""
+    if not device_screens(s, devices=devices):
+        return device
+    kind = read_run_device(s, devices=devices)
+    lit = [p for p in resolve_type(kind['id'], devices=devices)['panels'] if tuple(p['points']) == tuple(kind['points'])]
+    return {1: 4, 2: 3, 3: 1, 4: 2}[device] if lit and lit[0].get('upright') == 'landscapeLeft' else device
+
+
+def folded(s: dict, devices: Path | None = None) -> dict:
+    """What `frostline status` says of a phone with two screens while it runs: how it is folded and the screen that is lit (device_type and
+    screen of the answer: the session's record holds the screen it was started with). {} for every other device."""
+    if not device_screens(s, devices=devices):
+        return {}
+    kind = read_run_device(s, devices=devices)
+    kind.pop('source')
+    (w, h), n = kind['points'], kind['scale']
+    out = {'device_type': kind, 'screen': {'points': [w, h], 'pixels': [w * n, h * n], 'scale': n}}
+    import frostline_runs as FRU  # frames/ is the guest's: no link, no FIFO, bounded
+    said = re.match(rb'seq=\d+ posture=(closed|half|open) ', FRU.read_guest_file(Path(s.get('frames') or '/nonexistent') / 'posture', 1024))
+    if said:
+        out['posture'] = said[1].decode()
+    return out
 
 
 def screen_size(s=None, raw=None, devices=None, default=DEFAULT_SCREEN):

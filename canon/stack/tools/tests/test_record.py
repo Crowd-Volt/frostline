@@ -4,6 +4,7 @@ present time; a kit without the record falls back to observed times; eased swipe
 import json
 import mmap
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -11,6 +12,8 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import frostline_record as REC  # noqa: E402
@@ -60,6 +63,90 @@ class FakeCompositor(threading.Thread):
 
 
 class RecordTest(unittest.TestCase):
+    def folded(self, sizes: list[tuple[int, int, int]], region: tuple[int, int, int, int] | None = None,
+               two: tuple[tuple[int, int], ...] = ((W, H), (H // 2, 2 * W))) -> tuple[REC.Recorder, dict[str, Any], Path]:
+        """a take over folds: six pictures of the first screen, then three of each of SIZES (width, height, how the app stands there). TWO: the phone's screens"""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        fr, out, got = root / 'frames', root / 'out', []
+        fr.mkdir()
+        rec = REC.Recorder(fr, out, 30.0, region=region, writers=2, two=two)
+        comp = FakeCompositor(fr, 6, 0.01, taken=lambda: rec.rows[-1]['count'] if rec.rows else 0)
+        t = threading.Thread(target=lambda: got.append(rec.run()))
+        t.start()
+        time.sleep(0.2)
+        comp.start()
+        comp.join()
+        count = 6
+        for w, h, stands in sizes:
+            (fr / 'scene-orientation').write_text(f'{stands}\n')   # DisplayHost says it before the first picture of that screen
+            time.sleep(0.02)
+            for _ in range(1 if (w, h, stands) == (W, H, 4) else 3):
+                count += 1
+                now = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                struct.pack_into('<Q', comp.pr, 8, 1001 + 2 * count)
+                comp.fb[:N] = bytes([200, count, 9, 255]) * (N // 4)
+                struct.pack_into('<II', comp.pr, 48, w, h)
+                struct.pack_into('<QQdd', comp.pr, 16, count, now, now / 1e9, now / 1e9)
+                struct.pack_into('<Q', comp.pr, 8, 1002 + 2 * count)
+                until = time.monotonic() + (0.2 if (w, h, stands) == (W, H, 4) else 5)
+                while t.is_alive() and rec.rows[-1]['count'] < count and time.monotonic() < until:
+                    time.sleep(0.001)
+        rec.stop = True
+        t.join(20)
+        self.assertFalse(t.is_alive())
+        return rec, got[0], out
+
+    def test_a_take_goes_on_when_the_phone_is_folded(self) -> None:
+        """a phone with two screens: the picture has room for both, the lit one stands in its middle, also in the frames from before the fold"""
+        rec, summ, out = self.folded([(H // 2, 2 * W, 4), (W, H, 1)])   # the other screen lies on its side: 2W x H/2 as an app stands on it
+        self.assertEqual((rec.err, [r['count'] for r in rec.rows]), (None, list(range(13))))   # frame 0: what stood there when the take began
+        self.assertEqual((summ['width'], summ['height'], summ['folds']), (2 * W, H, 2))
+        seen = [(s['from_frame'], s['size'], s['at']) for s in summ['screens']]
+        self.assertEqual(seen, [(0, [W, H], [W // 2, 0]), (7, [2 * W, H // 2], [0, H // 4]), (10, [W, H], [W // 2, 0])])
+        self.assertTrue(all('t_ms' in s for s in summ['screens']))
+        for i in range(1, 13):
+            rgb, w, h = REC.png_rgb((out / 'frames' / f'{i:06d}.png').read_bytes())
+            self.assertEqual((w, h), (2 * W, H), i)
+            lit = summ['screens'][0 if i < 7 else 1 if i < 10 else 2]
+            corner = (lit['at'][1] * w + lit['at'][0]) * 3
+            last = ((lit['at'][1] + lit['size'][1] - 1) * w + lit['at'][0] + lit['size'][0] - 1) * 3
+            want = bytes([i - 1, (i - 1) * 7, 0]) if i < 7 else bytes([200, i, 9])
+            self.assertEqual((rgb[corner:corner + 3], rgb[last:last + 3]), (want, want), i)
+            if i > 1:   # and black around it (frame 1 is black itself)
+                self.assertEqual(sum(rgb[k:k + 3] == want for k in range(0, len(rgb), 3)), lit['size'][0] * lit['size'][1], i)
+
+    def test_the_last_picture_of_the_old_screen_is_kept(self) -> None:
+        """how the app stands on the other screen is said a moment before that screen's first picture: a frame read in between is no turned one"""
+        rec, summ, _ = self.folded([(W, H, 4), (H // 2, 2 * W, 4)])   # one picture still of the old size under the new word, then the fold
+        self.assertEqual(rec.err, None)
+        self.assertEqual((summ['folds'], summ['screens'][1]['from_frame']), (1, 8))
+
+    def test_a_take_of_a_rectangle_ends_when_the_phone_shows_its_other_screen(self) -> None:
+        rec, summ, _ = self.folded([(H // 2, 2 * W, 4)], region=(0, 0, W // 2, H // 2))
+        self.assertEqual((rec.err, rec.rows[-1]['count'], 'folds' in summ), (REC.FOLDED, 6, False))
+
+    def test_a_take_ends_when_the_app_is_turned(self) -> None:
+        rec, _, _ = self.folded([(W, H, 3)])
+        self.assertEqual((rec.err, rec.rows[-1]['count']), ('interface orientation changed; start a new recording', 6))
+
+    def test_only_a_phone_with_two_screens_is_folded_and_only_to_one_of_them(self) -> None:
+        """an app can write that file: no size it names makes a take larger or ends it"""
+        for two in ((), ((W, H), (H // 2, 2 * W))):
+            for w, h in ((0, 0), (4000, 4000), (W, 2 * H)):
+                with self.subTest(two=two, size=(w, h)):
+                    rec, summ, _ = self.folded([(w, h, 1), (W, H, 1)], two=two)
+                    self.assertEqual((rec.err, rec.canvas, 'folds' in summ, [r['count'] for r in rec.rows]), (None, None, False, list(range(13))))
+        rec, summ, _ = self.folded([(H // 2, 2 * W, 1)], two=())   # the size of the other screen, on a phone that has none
+        self.assertEqual((rec.err, rec.canvas, 'folds' in summ), (None, None, False))
+        capture = (Path(REC.__file__).parent / 'frostline_commands/capture.py').read_text()   # who records names them
+        self.assertIn('two=host.DEV.device_screens(s, devices=host._devices_dir()),', capture)
+
+    def test_a_take_of_a_phone_with_one_screen_ends_at_once_when_the_app_is_turned(self) -> None:
+        with mock.patch.object(REC.Recorder, '_folds_next', return_value=False) as waited:
+            rec, _, _ = self.folded([(W, H, 3)], two=())
+        self.assertEqual((rec.err, waited.call_count), ('interface orientation changed; start a new recording', 0))
+
     def test_frame_budget_counts_samples_and_clips_overlapping_intervals(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

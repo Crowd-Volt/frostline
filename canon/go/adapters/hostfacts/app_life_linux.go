@@ -173,6 +173,6 @@ func (l *AppLife) missing(ctx context.Context) bool {
 func sameLaunch(now, then *ControlSession) bool {
 	rest := *now
 	rest.AppExit = then.AppExit
-	rest.Geometry.Orientation = then.Geometry.Orientation // no record says how the screen is turned: a tap writes it into its own copy
+	rest.Geometry = then.Geometry // no record says how the screen is turned (a tap writes it into its own copy) or which of two is lit
 	return rest == *then
 }

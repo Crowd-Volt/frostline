@@ -62,7 +62,7 @@ def why_not(
         return "a system prompt is on the screen, and it would stay over an app replaced alone"
     if FRU.read_guest_file(fr / "scene-regions", 4096).strip():
         return "the screen's regions were changed on this device, and a new app starts with those of the launch"
-    if turned(fr):
+    if turned(host, s, fr):
         return "the screen was turned, and an app replaced alone would get its touches turned too"
     if FRU.read_guest_file(fr / "privacy-status", 512):
         return "a permission was changed on this device, and the services that answer for it start again"
@@ -145,13 +145,17 @@ def prompted(fr: Path) -> bool:
         return True
 
 
-def turned(fr: Path) -> bool:
+def turned(host: Host, s: dict, fr: Path) -> bool:
     """whether this generation's screen was turned: DisplayHost goes on turning the touches after it replaced the app, so a tap
-    lands elsewhere (measured: 10 of 10). `device rotate` leaves device-orientation; an app that turns itself, scene-orientation"""
+    lands elsewhere (measured: 10 of 10). `device rotate` leaves device-orientation; an app that turns itself, scene-orientation. The
+    inner screen of a phone that folds lies on its side in it, so an app that stands so there was not turned"""
     if FRU.read_guest_file(fr / "device-orientation", 64):
         return True
     scene = FRU.read_guest_file(fr / "scene-orientation", 64).split()
-    return bool(scene) and scene[0] != b"1"
+    return bool(scene) and scene[0] not in (
+        b"1",
+        b"%d" % host.interface_for(s, 1),
+    )
 
 
 def inputs(fr: Path) -> int:
