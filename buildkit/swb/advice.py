@@ -106,7 +106,7 @@ def arm64_left_out(folder, said, log):
 
 # ---------------------------------------------------------------- a machine without a network
 NO_HOST = re.compile(r"Could not resolve host: ([\w.-]+)|Got socket error trying to find package \S+ at https?://([\w.-]+\w)|Failed host lookup: '([\w.-]+)'|UnknownHostException: ([\w.-]+)"
-                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)")
+                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)|Failed to open TCP connection to ([\w.-]+):\d+ \(getaddrinfo")
 
 
 def no_network(folder, said, log):

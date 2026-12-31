@@ -95,7 +95,8 @@ class ALibrary(Told):
 class ANetwork(Told):
     def test_that_is_not_there(self):
         for said, host in (("fatal: unable to access 'https://example.com/a/kit.git/': Could not resolve host: example.com", 'example.com'), ('Got socket error trying to find package async at https://pub.dev.', 'pub.dev'),
-                           ("Failed host lookup: 'pub.dev' (OS Error: x)", 'pub.dev'), ('> java.net.UnknownHostException: repo.example.org', 'repo.example.org'), ('npm error getaddrinfo ENOTFOUND registry.example.org', 'registry.example.org')):
+                           ("Failed host lookup: 'pub.dev' (OS Error: x)", 'pub.dev'), ('> java.net.UnknownHostException: repo.example.org', 'repo.example.org'), ('npm error getaddrinfo ENOTFOUND registry.example.org', 'registry.example.org'),
+                           ('Failed to open TCP connection to pods.example.com:443 (getaddrinfo: Temporary failure in name resolution)', 'pods.example.com')):
             with self.subTest(said):
                 self.assertRegex(self.told(said), r'^This machine did not find %s on the network\. If it has no network, `flb fetch \S+/repo/App` ' % re.escape(host))
         self.assertEqual(self.told('error: another', 'warning: Could not resolve host: example.com'), '', 'the build got over that')
