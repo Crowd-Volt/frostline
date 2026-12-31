@@ -511,6 +511,22 @@ class RelaunchReplacesTheApp(TRI.RelaunchCase):
         self.assertEqual(child.returncode, 3, (out, err))
         self.assertIn("the app (pid 5555) exited at its start", out)
 
+    def test_a_new_app_that_hears_no_touch_is_a_failed_start(self) -> None:
+        for argv, come in ((), "home"), (("--until", "first-ui"), "first-ui"):
+            with self.subTest(come):
+                self.setUp()
+                child = self.start(*argv)
+                self.taken(child)
+                (self.frames / "client-pid.txt").write_text(f"{NEW}\n")
+                (self.frames / "touch-refused.txt").write_text(f"{NEW}\n")
+                self.replace()
+                (self.d / come).write_text("")
+                out, err = child.communicate(timeout=30)
+                self.assertNotEqual(child.returncode, 0, (out, err))
+                self.assertIn("(pid 5555) shows its picture and hears no touch", out)
+                self.assertIn('"next": "frostline relaunch"', out)
+                self.assertEqual(self.record()["state"], "ready")
+
 
 if __name__ == "__main__":
     unittest.main()

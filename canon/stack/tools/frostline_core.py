@@ -5952,6 +5952,16 @@ def _app_ended_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update
     return supervise_tail(s, proc, stop_file, update, run, None)
 
 
+def _app_deaf_at_start(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None], run: Path, what: str, first_ui: float):
+    """The app drew its first picture and hears no touch (frostline_runs.deaf_app). The session is kept as one without a usable picture:
+    `up` answers that the start failed, and why."""
+    now, boot = time.time(), boot_breakdown(s, None)
+    update(state='ready', ui=False, ready_at=now, first_ui=first_ui, touch_refused=True, reason_ui=what, boot=boot, **_control_due(s),
+           bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or now) + s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)))
+    SS.boot_write(run.name, boot)
+    return supervise_tail(s, proc, stop_file, update, run, None)
+
+
 def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None],
                          run: Path, deadline: float, boost: LaunchBoost | None = None):
     watch = ReadyWatch(s, grace=60.0)
@@ -6194,12 +6204,18 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         stop_run(s, proc)
         update(state='failed', ended=time.time())
         return 8
-    update(state='first-ui', first_ui=first_ui)
+    import frostline_runs as FRU
+    deaf = FRU.deaf_app(s) if app else None
+    if not deaf:   # `wait --for first-ui` goes by either of the two: the picture of a deaf app comes into the record with the failed start
+        update(state='first-ui', first_ui=first_ui)
     if s.get('readahead_trace_stop'):   # lab 4 L4-0081: the first-touch tracer stops TAIL s after first UI
         try:
             Path(s['readahead_trace_stop']).touch()
         except OSError:
             pass
+    if deaf:
+        boost.end()
+        return _app_deaf_at_start(s, proc, stop_file, update, run, deaf['what'], first_ui)
     if app:
         return _supervise_app_ready(s, proc, stop_file, update, run, deadline, boost)
     boost.end()

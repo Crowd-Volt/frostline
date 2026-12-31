@@ -211,6 +211,24 @@ func TestWaitForReadySaysThatTheAppEndedAtItsStart(t *testing.T) {
 	}
 }
 
+// An app that shows its picture and was refused its touches is no app that is up, also for a wait for the first picture.
+func TestWaitSaysThatTheAppHearsNoTouch(t *testing.T) {
+	t.Parallel()
+	for _, cond := range []string{"ready", "first-ui"} {
+		record := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7, "t_up": 900.0, "boot_id": "b",
+			"ui": false, "first_ui": 950.5, "touch_refused": true, "reason_ui": "the app (pid 41) shows its picture and hears no touch"}
+		o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["`+cond+`"],"timeout":60}`)
+		if o.Code != 8 || obj["error"] != "launch-failed" || obj["why"] != "no-touch" || obj["next"] != "frostline relaunch" ||
+			obj["message"] != "the app (pid 41) shows its picture and hears no touch" {
+			t.Errorf("%s: %+v %q", cond, o, text)
+		}
+		record["app_exit"] = map[string]any{"pid": 41, "exit_signal": "SIGSEGV"} // it ended after that: that is the news
+		if o, obj, text := newWaitRig(t, record, nil, nil).run(t, `{"cond":["`+cond+`"],"timeout":60}`); o.Code != 8 || obj["why"] != "app-exited" {
+			t.Errorf("%s, ended: %+v %q", cond, o, text)
+		}
+	}
+}
+
 // The record holds the time of the first picture, not a yes: the wait for it ends there, and a wait for more says that it was seen.
 func TestTheFirstPictureIsATimeInTheRecord(t *testing.T) {
 	t.Parallel()

@@ -831,7 +831,7 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
         extra = {
             k: v for k, v in out.items() if k not in ("kind", "ok")
         }  # lab 3 v194: fl.Fail's own first argument is `kind`
-        extra.update(ERR.own_check_ended(s))
+        extra.update({**ERR.own_check_ended(s), **ERR.no_touch(s)})
         said = str(why)  # the check's words stand first, a runner's long line after
         raise fl.Fail(
             "launch-failed"

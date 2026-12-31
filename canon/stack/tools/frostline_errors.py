@@ -793,6 +793,11 @@ def without_private_files(answer: dict[str, Any], typed: Iterable[str] = (), **r
     return hidden
 
 
+def no_touch(s: dict) -> dict:
+    """why a start failed whose app shows its picture and hears no touch, and what helps (frostline_runs.deaf_app); {} for any other"""
+    return {'why': 'no-touch', 'next': Step('relaunch', hint='a new start of the app asks again')} if s.get('touch_refused') else {}
+
+
 def launch_failed_state(s):
     """what `up` reports as state when it fails: never "ready" beside ok:false (trace row 5: ok:false, state:"ready",
     error:"launch-failed"). The session file keeps its own state (a kept session still answers logs and doctor)."""

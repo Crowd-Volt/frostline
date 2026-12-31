@@ -1683,6 +1683,8 @@ def finish_launch(
             "loader_next"
         ):  # tooling r8: the loader said why; say what to do about it
             out.update(host.ERR.loader_says(s))
+        elif s.get("touch_refused"):  # it shows its picture and hears nothing
+            out.update(host.ERR.no_touch(s))
         elif ended := s.get("app_exit"):  # how it ended is known
             out.update(
                 why="app-exited",

@@ -836,12 +836,12 @@ class Queued(Run):
         self.assertNotIn("queue", s)
 
     def test_the_bound_counts_from_the_grant(self) -> None:
-        # the four places the supervisor sets bound_end add the record's waited_s (absent: nothing)
+        # the five places the supervisor sets bound_end add the record's waited_s (absent: nothing)
         src = (TOOLS / "frostline_core.py").read_text()
         self.assertEqual(
             src.count(
                 "+ s['app_seconds'] + int((s.get('queue') or {}).get('waited_s') or 0)"
             ),
-            4,
+            5,
         )
         self.assertNotIn("+ s['app_seconds'])", src)

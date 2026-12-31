@@ -23,6 +23,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-failed-trace-"))
 import frostline_core as core  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
+import frostline_runs as runs  # noqa: E402
 import frostline_shutdown as shutdown  # noqa: E402
 import readahead  # noqa: E402
 from frostline_commands import up_effects  # noqa: E402
@@ -54,6 +55,7 @@ class ASupervisedStart(unittest.TestCase):
             },
         }
         self.told_before_the_stop: bool | None = None
+        self.told: list[dict[str, Any]] = []
 
     def stopped(self, *_: object) -> None:
         self.told_before_the_stop = self.abort.exists()
@@ -75,6 +77,7 @@ class ASupervisedStart(unittest.TestCase):
             _sid: str, s: dict[str, Any], fields: dict[str, Any], *_: object
         ) -> None:
             s.update(fields)
+            self.told.append(fields)
 
         answers: dict[str, Any] = {
             "STATE": self.root / "agent",
@@ -160,6 +163,20 @@ class ASupervisedStart(unittest.TestCase):
         self.assertEqual((self.session["state"], self.session["ui"]), ("ready", False))
         self.assertTrue(self.abort.exists())
 
+    def failed_up(self) -> core.Fail:
+        """what `up` answers of the session as the supervisor left it"""
+        host = mock.Mock(DEVICE=None, HUMAN=False, ERR=ERR, Fail=core.Fail)
+        host.RUNS, host.read_session.return_value = self.root.parent, self.session
+        carry: dict[str, Any] = dict.fromkeys(("cache_warning", "recipe_app"))
+        carry |= dict.fromkeys(("lifetime", "given", "replayed"), {})
+        carry |= dict.fromkeys(("budget", "app_seconds", "free_gb", "t_start"), 100)
+        carry |= {"session": "s1", "run": str(self.root)}
+        with self.assertRaises(core.Fail) as failed:
+            up_effects.finish_launch(
+                Namespace(no_wait=False), host, carry, running=True, transient={}
+            )
+        return failed.exception
+
     def test_a_start_that_the_kits_own_check_refused(self) -> None:
         """Of its line in the log to what `up` answers: the record has the line, what to do, and that the server that answers a look is
         still to come; the answer blames the kit and not the loader."""
@@ -187,22 +204,73 @@ class ASupervisedStart(unittest.TestCase):
         )
         self.assertEqual(self.session["reason_ui"], said)
         self.assertIs(self.session.get("control_due"), True)
-        host = mock.Mock(DEVICE=None, HUMAN=False, ERR=ERR, Fail=core.Fail)
-        host.RUNS, host.read_session.return_value = self.root.parent, self.session
-        carry: dict[str, Any] = dict.fromkeys(("cache_warning", "recipe_app"))
-        carry |= dict.fromkeys(("lifetime", "given", "replayed"), {})
-        carry |= dict.fromkeys(("budget", "app_seconds", "free_gb", "t_start"), 100)
-        carry |= {"session": "s1", "run": str(self.root)}
-        with self.assertRaises(core.Fail) as failed:
-            up_effects.finish_launch(
-                Namespace(no_wait=False), host, carry, running=True, transient={}
-            )
-        answer = failed.exception
+        answer = self.failed_up()
         self.assertTrue(answer.message.startswith(said), answer.message)
         self.assertEqual(answer.extra["why"], "kit")
         self.assertNotIn("loader", answer.extra)
         self.assertEqual(answer.extra["next"], "frostline down")
         self.assertEqual(answer.extra["hint"], self.session["loader_next"])
+
+    def pictured(self, refused: str | None, app_pid: str = "42") -> mock.Mock:
+        """a start whose app APP_PID drew its first picture; REFUSED: the process the device wrote down as refused its touches"""
+        prefix = Path(scratch_dir(self.addCleanup, dir=run_folder_tmp()))
+        (prefix / "frames").mkdir()
+        (prefix / "frames" / "client-pid.txt").write_text(f"{app_pid}\n")
+        if refused:
+            (prefix / "frames" / "touch-refused.txt").write_text(refused)
+        ready = mock.Mock(return_value=0)
+        self.supervise(
+            log=f"prefix={prefix} build_sha=1\n",
+            runner=None,
+            timeline=lambda _run: {"first-ui-frame": 2.0},
+            _supervise_app_ready=ready,
+            boot_breakdown=lambda *_: {},
+            _session_bound_end=lambda *_: 1.0,
+            supervise_tail=mock.Mock(return_value=0),
+        )
+        return ready
+
+    def test_an_app_that_shows_its_picture_and_hears_no_touch_is_a_failed_start(
+        self,
+    ) -> None:
+        self.pictured("42\n").assert_not_called()
+        self.assertEqual((self.session["state"], self.session["ui"]), ("ready", False))
+        # `wait --for first-ui` ends at the time of the first picture: it comes with the failed start, never before it
+        self.assertNotIn("first-ui", [fields.get("state") for fields in self.told])
+        self.assertEqual([f["state"] for f in self.told if "first_ui" in f], ["ready"])
+        self.assertTrue(self.stop.exists())  # its first picture came all the same
+        answer = self.failed_up()
+        self.assertEqual(
+            (answer.kind, answer.extra["why"]), ("launch-failed", "no-touch")
+        )
+        self.assertIn("(pid 42) shows its picture and hears no touch", answer.message)
+        self.assertEqual(answer.extra["next"], "frostline relaunch")
+        self.assertEqual(answer.extra["state"], "no-ui")
+
+    def test_a_refusal_of_another_process_is_not_the_apps(self) -> None:
+        for refused in (None, "41\n", "no number"):
+            with self.subTest(refused):
+                self.pictured(refused).assert_called_once()
+                self.assertEqual(self.session["state"], "first-ui")
+
+    def test_a_first_refusal_that_the_second_answer_takes_away_is_no_failed_start(
+        self,
+    ) -> None:
+        """iOS asks twice: the note of the first no may still stand when the picture comes, and goes with the second question's yes."""
+        looks: list[Path] = []
+        read = runs.read_guest_file
+
+        def looked(path: Path, limit: int, **how: object) -> bytes:
+            if path.name == "touch-refused.txt":
+                looks.append(path)
+                if len(looks) == 3:
+                    path.unlink()
+            return read(path, limit, **how)
+
+        with mock.patch.object(runs, "read_guest_file", looked):
+            self.pictured("42\n").assert_called_once()
+        self.assertEqual(self.session["state"], "first-ui")
+        self.assertEqual(len(looks), 3)
 
     def test_a_picture_ends_the_recording_with_its_record(self) -> None:
         ready = mock.Mock(return_value=0)
