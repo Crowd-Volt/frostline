@@ -689,7 +689,14 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
 
     def test_the_supervisor_starts_only_the_launchers_tree_operation(self) -> None:
         tree.only_the_tree_operation([str(tree.TOOLS / "frostline_launch.py"), "tree"])
+        helper = str(tree.TOOLS / "frostline-resident")
+        tree.only_the_tree_operation([helper, "launch", "tree", "--", "/worker.py"])
         for argv in (
+            [helper, "launch", "supervise", "--", "tree"],
+            [helper, "tree"],
+            [helper, "launch"],
+            [helper],
+            ["/tmp/frostline-resident", "launch", "tree"],
             ["/bin/sh", "tree"],
             [str(tree.TOOLS / "frostline_launch.py"), "enter"],
             ["/tmp/frostline_launch.py", "tree"],

@@ -29,10 +29,7 @@ var interrupted = -1 // readable once a SIGINT has come (defaultStops, from init
 // defaultStops gives the stop signals back their default action, which Go replaces by its own and Python has: this process ends
 // at once. SIGINT ends it as Python's KeyboardInterrupt does, after what is left to do: a readable descriptor says it came.
 func defaultStops() int {
-	var action [4]uint64
-	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2} {
-		_, _, _ = syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(sig), uintptr(unsafe.Pointer(&action)), 0, 8, 0, 0)
-	}
+	defaultActions()
 	pipe := [2]int{-1, -1}
 	_ = syscall.Pipe2(pipe[:], syscall.O_CLOEXEC)
 	came := make(chan os.Signal, 1)
@@ -45,6 +42,13 @@ func defaultStops() int {
 		_ = syscall.Close(pipe[1])
 	}()
 	return pipe[0] //nolint:gosec // G602: pipe is a [2]int
+}
+
+func defaultActions() {
+	var action [4]uint64
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGUSR1, syscall.SIGUSR2} {
+		_, _, _ = syscall.RawSyscall6(syscall.SYS_RT_SIGACTION, uintptr(sig), uintptr(unsafe.Pointer(&action)), 0, 8, 0, 0)
+	}
 }
 
 // quietMs is how long one of these two waits before it goes to rest, which it does once: as long as ever when there is no rest.
