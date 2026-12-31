@@ -217,8 +217,28 @@ class Scheme:
             except (OSError, ElementTree.ParseError) as error:
                 raise Failed('the scheme %s cannot be read: %s' % (file, error)) from error
             self.beside = next(one for one in file.parents if one.suffix in ('.xcodeproj', '.xcworkspace') and one.name != 'project.xcworkspace').parent
+            self.name_targets()
         action = self.xml.find('BuildAction')
         self.build = ElementTree.Element('BuildAction') if action is None else action
+
+    def name_targets(self):
+        """Give each reference the name of its target. Xcode 27.1 can leave the name out, and finds a target by the identifier first. The name of an app that is started is looked up
+        also when there is one, because it can be from before the target was renamed; for the others the build does that (project.selected)."""
+        started = [one for part in ('LaunchAction', 'ProfileAction') for one in self.xml.findall(part + '/BuildableProductRunnable/BuildableReference')]
+        for one in self.xml.iter('BuildableReference'):
+            identity = one.get('BlueprintIdentifier')
+            if not identity or one.get('BlueprintName') and one not in started:
+                continue
+            path = self.reference(one)['project']
+            if path is None:                                    # of a package, where the identifier is the name
+                name = identity
+            else:
+                try:
+                    name = next((name for each, name, _, _ in project(path).targets() if each == identity), None)
+                except (OSError, ValueError, KeyError):         # no project there any more: the build says what is missing
+                    name = None
+            if name and (path or not one.get('BlueprintName')):
+                one.set('BlueprintName', name)
 
     def reference(self, one):
         """{identity, name, project} of a BuildableReference. A project is a path; a target of a package has none."""
@@ -228,17 +248,28 @@ class Scheme:
         return {'identity': one.get('BlueprintIdentifier', ''), 'name': one.get('BlueprintName', ''), 'project': project, 'product': one.get('BuildableName', '')}
 
     def entries(self, purpose='Running'):
-        """The targets that are built for PURPOSE (Running, Testing, Profiling, Archiving, Analyzing), in the order of the scheme"""
+        """The targets that are built for PURPOSE (Running, Testing, Profiling, Archiving, Analyzing), in the order of the scheme. What the scheme starts is built to run also when
+        the list of targets lacks it or says no; an archive and a profile take it when the list lacks it."""
         if self.target:
             project, identity, name, product = self.target
             return [{'identity': identity, 'name': name, 'project': project, 'product': ''}] if purpose in ('Testing', 'Analyzing') or product not in TESTS else []
         if self.product:
             return [{'identity': '', 'name': self.product, 'project': None, 'product': ''}]
-        found = []
+        same = lambda one: (one['project'], one['identity'] or one['name'])
+        started = {part: [self.reference(one) for one in self.xml.findall(part + '/BuildableProductRunnable/BuildableReference') if one.get('BlueprintName')] for part in ('LaunchAction', 'ProfileAction')}
+        run, found, listed = [same(one) for one in started['LaunchAction']] if purpose == 'Running' else [], [], []
         for entry in self.build.iter('BuildActionEntry'):
             one = entry.find('BuildableReference')
-            if one is not None and one.get('BlueprintName') and entry.get('buildFor' + purpose, 'YES') == 'YES':
-                found.append(self.reference(one))
+            if one is not None and one.get('BlueprintName'):
+                one = self.reference(one)
+                listed.append(same(one))
+                if entry.get('buildFor' + purpose, 'YES') == 'YES' or same(one) in run:
+                    found.append(one)
+        for part in {'Running': ('LaunchAction',), 'Profiling': ('ProfileAction',), 'Archiving': ('LaunchAction', 'ProfileAction')}.get(purpose, ()):
+            for one in started[part]:
+                if same(one) not in listed:
+                    listed.append(same(one))
+                    found.append(one)
         return found
 
     def runs(self):
