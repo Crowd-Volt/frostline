@@ -217,3 +217,5 @@ own email-not-reviewed b86d664eb0bdf28b5c970d4e6ccbd4b5dcb2dabd7904e9bbb5322b85c
 own email-not-reviewed 45ee9eda6969d93c7fd8857f708465d9585944880c8d8087fe7b7028fbc6649c the CIPD tag `version:2@1.12.1.chromium.4` of ninja that Skia's DEPS pins (fetch_canvaskit NINJA), not an email
 gitleaks generic-api-key 8b77ded09dbf6e588714ff2bb2f0a3b593953fd9b18894b2bf99ee0de5469182 the fake runtime setup key `ios-98.0-98Z98-arm64` in an up --runtime admission test (a version name, not a secret)
 gitleaks generic-api-key 27f2e815052f6658f7d324d593d15b38d6dc6da411b1c406cbfa5e6a30b43c45 the key of a shared cache in two examples of a `status` answer (a sum over the files it was built from), not a secret
+gitleaks generic-api-key 8ff3d7da0f1ee0cedbcc0eb5ab59d6b79c1d89af011dd403458e691af6c87e46 the key `ios-27.2-duo-24B91016s` of the descriptor of Apple's iOS for the folding iPhone (a version name, not a secret)
+gitleaks generic-api-key 33eee7bbd1e12bd4fe709973230d7ff9e15348f986a7de6c7159290f2c394075 the setup key `ios-27.2-duo-24B91016s-arm64` of the same iOS (a version name, not a secret)
