@@ -91,6 +91,9 @@ func (v *Verbs) posture(ctx context.Context, c *service.Request) (service.Reply,
 	if refusal != nil {
 		return r.failed(refusal), nil
 	}
+	// Who watches the phone sees it fold: a person's hand on a page asks for it (review/live), a recording is there to show it. Who only
+	// wants the other screen gets it at once.
+	posture.Motion = args.Motion != nil && *args.Motion || v.Recorded != nil && v.Recorded(model.DeviceID(c.Device))
 	answer, err := device.Posture(ctx, posture, postureWait*time.Duration(device.TimeScale()))
 	if err != nil {
 		return r.failed(postureFailure(ctx, err)), nil

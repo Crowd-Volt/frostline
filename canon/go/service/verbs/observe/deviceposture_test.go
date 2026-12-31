@@ -64,6 +64,28 @@ func TestPostureFoldsAPhoneThatRunsWhicheverScreenItStartedOn(t *testing.T) {
 	}
 }
 
+// The fold is shown to who watches: asked for with --motion, and while a recording of this very phone runs. Everybody else gets the end at once.
+func TestPostureIsSeenToFoldOnlyWhereSomebodyWatches(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		args     string
+		recorded model.DeviceID
+		motion   bool
+	}{
+		{`{"state":"open"}`, "", false},
+		{`{"state":"open","motion":false}`, "another", false},
+		{`{"state":"open","motion":true}`, "", true},
+		{`{"state":"open"}`, "d1", true},
+	} {
+		rig, device := postureRig("iphone-duo")
+		rig.recorded = c.recorded
+		got := rig.serve(t, "device posture", c.args)
+		if !got.flag("ok") || len(device.postures) != 1 || device.postures[0].Motion != c.motion {
+			t.Errorf("%s, recorded %q: %s, asked %+v", c.args, c.recorded, got.stdout, device.postures)
+		}
+	}
+}
+
 // A phone with one screen and a profile the kit does not have are refused before anything is asked, with the launch that gets a phone
 // that folds; a bad state is a usage error before the device is opened.
 func TestPostureIsRefusedWhereNothingFolds(t *testing.T) {

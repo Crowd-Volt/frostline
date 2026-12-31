@@ -92,6 +92,7 @@ def png(raw, w, h, level=1, *, alpha: bool = False):
 
 
 FOLDED = 'the phone was folded, and one recording has one size; start a new recording'   # --native and --region: a plain take goes on
+CUT_SHORT = 'the phone stopped writing this recording before its end; record again'
 TURN_S = 1.0   # how long a take waits for the next picture to know whether the phone was folded or turned
 
 
@@ -1873,6 +1874,22 @@ class NativeRecorder(_LiveClock):
         h = read_header(self.fr / 'display.present')
         return (h['count'], h['present_ns']) if h else (None, None)
 
+    def _lit(self) -> tuple[int, int] | None:
+        """the size of the screen that is shown"""
+        h = read_header(self.fr / 'display.present')
+        return (h['width'], h['height']) if h else None
+
+    def _other_screen(self, lit: tuple[int, int] | None) -> bool:
+        """Is another screen lit than LIT? DisplayHost ends a take just before it shows the first picture of the other one."""
+        until = time.monotonic() + TURN_S * min(self.ts_n, 30)
+        while lit and not self.stop:
+            if self._lit() not in (lit, None):
+                return True
+            if time.monotonic() >= until:
+                break
+            time.sleep(0.01)
+        return False
+
     @property
     def td(self) -> TakeDir:
         if self._td is None:
@@ -1900,6 +1917,7 @@ class NativeRecorder(_LiveClock):
         poll = 0.1 * self.ts_n
         live = self.live = Live(self.control_out, self.seconds, self.ts_n, self.progress, self.tree_changed)
         c0, p0 = self._present()
+        lit = self._lit()
         self.authorize()
         self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
         if self.watchdog:   # the switch must not outlive this process
@@ -1952,8 +1970,10 @@ class NativeRecorder(_LiveClock):
                 if check_session_end(self, now):
                     reason = 'session-ended'
                     break
-                if self.td.exists(NATIVE_DONE):   # DisplayHost ended the take itself: its size changed (genuine_ca_output.m recordNative)
-                    reason = 'folded'
+                if self.td.exists(NATIVE_DONE):
+                    # DisplayHost ended the take itself, before the first picture of another size (genuine_ca_output.m recordNative), or
+                    # somebody took the switch away
+                    reason = 'folded' if self._other_screen(lit) else 'cut-short'
                     break
                 try:
                     written = self.fs.bytes_out() if self.fs else self.td.size(NATIVE_RAW)
@@ -2006,8 +2026,8 @@ class NativeRecorder(_LiveClock):
         finally:
             self._cleanup()
         summ['ended_by'] = reason
-        if reason == 'folded':
-            summ.setdefault('error', FOLDED)
+        if reason in ('folded', 'cut-short'):
+            summ.setdefault('error', FOLDED if reason == 'folded' else CUT_SHORT)
         if self.session_ended:
             summ['session_ended'] = self.session_ended
         summ['displayhost_closed'] = closed   # False: the screen was still at the end; the take is cut at the last whole frame

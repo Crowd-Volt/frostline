@@ -649,15 +649,19 @@ Examples
 Fold a phone that folds: closed, half or open
 
 Usage
-  frostline device posture STATE
+  frostline device posture [flags] STATE
 
 Examples
   frostline device posture closed
   frostline device posture half
 
 Arguments
-  STATE  closed (the outer screen), half or open (the inner one), on a phone with two screens such
-         as iphone-duo One of: open, half, closed.
+  STATE     closed (the outer screen), half or open (the inner one), on a phone with two screens
+            such as iphone-duo One of: open, half, closed.
+
+Flags
+  --motion  show the fold as it is seen on the phone, 0.7 to 2 s; else the end at once. A
+            recording always has it
 ```
 
 Needs a phone that folds: `--device-type iphone-duo`, on the iOS made for it ([how](../compatibility.md#iphone-duo)).

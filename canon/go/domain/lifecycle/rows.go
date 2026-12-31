@@ -79,8 +79,9 @@ type Posture struct {
 	Regions string
 	Angle   float64 // what the hinge says, in radians
 	Panel   int     // the lit screen's id
-	Hinge   int     // UIHingeStatus
 	Points  [2]int  // the lit screen's size
+	Hinge   int32   // UIHingeStatus
+	Motion  bool    // the phone is seen to fold (the display host's fold_motion.h); else it shows the end at once
 }
 
 // DeviceProc is one process of a device: mldr, darlingserver or any process naming a device prefix (.../dn-XXXX/p).

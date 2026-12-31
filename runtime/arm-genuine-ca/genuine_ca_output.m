@@ -97,6 +97,7 @@ static void CVGCAPublishOrientation(long long o) {
     if(w==n && rename("/frames/scene-orientation.tmp","/frames/scene-orientation")==0)last=o;
 }
 #include "sw_secure_display.h"   /* lab 2 C94 */
+#include "fold_motion.h"
 #include "sw_ignore_alpha.h"   /* lab 2 t146 */
 #include "sw_surface_clear.h"  /* np1 r4: recycled SW surfaces start clear */
 #include "sw_backdrop_luma.h"  /* glass 12-16: SWContext measures backdrop luma (uses sw_surface_clear.h's vtable anchor) */
@@ -815,6 +816,31 @@ static int cvScreenShown(void) {return !fl_screens(NULL) || !cvPres || (cvPres->
 /* the scene host asks after a fold (host_scene.m takePosture:): is the W x H screen lit and its picture out? */
 __attribute__((visibility("default"))) int cv_gca_screen_shown(int w,int h);
 int cv_gca_screen_shown(int w,int h) {return FL_SCREEN_PT_W==w && FL_SCREEN_PT_H==h && cvScreenShown();}
+/* What is seen while a phone with two screens folds (fold_motion.h). SpringBoard draws it on Apple's, over an app that keeps its picture; here it
+ * is made of the picture on its way out of this process, so no app and nothing in the render tree knows of it. The scene host starts it
+ * (host_scene.m takePosture:, only for a fold that somebody is to see) and waits for its end; all the rest is the render lane's. At any other
+ * time it is one test of an int a tick and no memory. PAINTED: the framebuffer holds such a picture, so a clean one is owed. */
+static fm_play cvFold;static _Atomic int cvFoldOn;static int cvFoldPainted;static long long cvFoldStands;
+enum { CV_FOLD_LATE_S = 8 };   /* an app that does not come with its picture: as long as takePosture: waits for the apps */
+__attribute__((visibility("default"))) void cv_gca_fold_begin(int fold);
+void cv_gca_fold_begin(int fold) {
+    if(fold==FM_STILL)cvFold.fold=FM_STILL;   /* no app takes the other screen: what is being shown ends with the next picture */
+    if(fold<=FM_STILL || fold>FM_HALF || !fl_screens(NULL) || atomic_load(&cvFoldOn))return;
+    fm_end(&cvFold);cvFold.fold=(fm_fold)fold;cvFold.begun=nowNS()/1e9;atomic_store(&cvFoldOn,1);
+    cv_gca_pacing_input();
+}
+__attribute__((visibility("default"))) int cv_gca_fold_moves(void);
+int cv_gca_fold_moves(void) {return atomic_load(&cvFoldOn);}
+static int cvFoldMoving(void) {return atomic_load(&cvFoldOn);}
+static int cvFoldOwed(void) {return atomic_load(&cvFoldOn) || cvFoldPainted;}
+/* PICTURE (BGRA, W x H) as it leaves this process now: itself, or what the fold makes of it, with its own size in W and H */
+static const unsigned char *cvFoldShow(const unsigned char *picture,uint32_t *w,uint32_t *h) {
+    if(!atomic_load(&cvFoldOn))return picture;
+    const fl_screen_row *lit=fl_screen_of_size((int)*w,(int)*h);int over=1,pw=(int)*w,ph=(int)*h;
+    const unsigned char *seen=lit?fm_show(&cvFold,nowNS()/1e9,CV_FOLD_LATE_S,picture,&pw,&ph,lit->hole,&over):picture;
+    if(over){fm_end(&cvFold);atomic_store(&cvFoldOn,0);return picture;}
+    *w=(uint32_t)pw;*h=(uint32_t)ph;return seen;
+}
 /* L4-0164: backward-compatible extension at byte 64 of display.present. Count every successful compose,
  * including images equal to the previous presentation. Independent seqlock: never lock framebuffer readers. */
 struct cvcompose {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,ns;};
@@ -2225,6 +2251,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             _root=root;_currentRoot=root;_currentPendingRoot=nil;
             if(lit && (lit->w!=FL_SCREEN_PT_W || lit->h!=FL_SCREEN_PT_H)) {
                 fprintf(stderr,"frostline-screen lit %dx%d -> %dx%d\n",FL_SCREEN_PT_W,FL_SCREEN_PT_H,lit->w,lit->h);
+                if(cvFoldMoving())fm_keep(&cvFold,_previous.bytes,(int)_width,(int)_height);
                 fl_screen_light(lit->w,lit->h);cvdmg.fallback=cvdmg.fallback>2?cvdmg.fallback:2;   /* nothing of the other screen's picture is kept */
                 if(![self takeBuffer:error])return nil;}
             cvPanelPublishBuilt();
@@ -2233,7 +2260,8 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             if(_portraitOrientation && _portraitOrientation!=g.interface_orientation)
                 fprintf(stderr,"frostline-scene-rotate runtime %lld -> %lld\n",(long long)_portraitOrientation,(long long)g.interface_orientation);
             _portraitOrientation=g.interface_orientation;
-            CVGCAPublishOrientation((long long)g.interface_orientation);   /* lab 2 C119 */
+            if(cvFoldMoving() && cvFold.kept)cvFoldStands=(long long)g.interface_orientation;   /* the other screen's picture is not seen yet: with it (lendPicture:) */
+            else CVGCAPublishOrientation((long long)g.interface_orientation);   /* lab 2 C119 */
         }
         _portraitEpoch=epoch;
         NSError *readbackError=nil;
@@ -2289,6 +2317,42 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
  * generation and root checks below are unchanged. Current mode explicitly binds
  * its root in bindCurrentRoot BEFORE entering this renderer, never via public
  * first/next/renderOwnedRoot. No second server/display/context/buffer. */
+/* PICTURE (BGRA, the lit screen's), as it is seen now (cvFoldShow), into the framebuffer the owner lends, with its present record. 0, or an errno;
+ * *CALLS is how often the owner called back: 1 when it lent it. */
+- (int)lendPicture:(const unsigned char *)picture to:(const struct cv_provider_resource *)r child:(audit_token_t)child withLease:(CVGCAWithLease)withLease
+    deadlineNS:(uint64_t)deadline copied:(uint64_t *)copiedNS calls:(unsigned *)callsOut {
+    uint32_t w=_width,h=_height;const unsigned char *p=cvFoldShow(picture,&w,&h);
+    const int painted=p!=picture;const NSUInteger n=(NSUInteger)w*h*4;
+    if(cvFoldStands && w==_width && h==_height){CVGCAPublishOrientation(cvFoldStands);cvFoldStands=0;}   /* before its first picture, as ever */
+    if(!_rgbaScratch || _rgbaScratch.length!=n)_rgbaScratch=[NSMutableData dataWithLength:n];
+    __attribute__((objc_precise_lifetime)) NSMutableData *rgba=_rgbaScratch;
+    cvsw_swizzle(rgba.mutableBytes,p,n);
+    /* Resolve NSData getters before the owner acquires its copy lock. */
+    const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=n;
+    __block unsigned calls=0;__block uint64_t copied=0;
+    int e=withLease(r,child,^int(const struct cv_provider_resource *live){
+        if(calls++)return EPROTO;
+        if(!live || !same(live,r))return ESTALE;
+        if(nowNS()>=deadline)return ETIMEDOUT;
+        struct cvpres *pr=cvpres_get(w,h);uint64_t ps=0;   /* L4-0152 */
+        if(pr){ps=atomic_load_explicit(&pr->seq,memory_order_relaxed);atomic_store_explicit(&pr->seq,ps|1,memory_order_relaxed);
+            atomic_thread_fence(memory_order_release);}
+        /* the file is as long as the picture in it; the mapping stays as long as the framebuffer and is never touched behind the file's end */
+        if(pr && (pr->width!=w || pr->height!=h || fl_screens(NULL)) && ftruncate(live->framebuffer_fd,(off_t)rgbaLength)){
+            int why=errno;atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return why;}
+        cvsw_memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
+        if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength)){if(pr)atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return EIO;}
+        if(pr){pr->width=w;pr->height=h;}
+        copied=nowNS();
+        if(pr){pr->count++;pr->present_ns=copied;pr->render_media=cvclk.media;pr->present_media=cvclk.mediaTime?cvclk.mediaTime():0;
+            atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);}
+        return nowNS()>=deadline?ETIMEDOUT:0;
+    });
+    if(!e && calls==1)cvFoldPainted=painted;
+    if(copiedNS)*copiedNS=copied;
+    if(callsOut)*callsOut=calls;
+    return e;
+}
 - (NSDictionary *)renderReservedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
     child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
@@ -2296,7 +2360,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(!_busy || (_currentMode && (!_currentCalling || _currentRetired || root!=_currentRoot))) {
         fail(error,EBUSY,@"Private renderer requires its bound reserved lane.");return nil;}
     uint64_t frameStartNS=nowNS(),flushNS=0,syncNS=0,renderStartNS=0,renderEndNS=0,packedNS=0;
-    __block uint64_t copyNS=0;
+    uint64_t copyNS=0;
     int timingClip=0;
     int32_t timingBox[4]={0};
     NSDictionary *result=nil;
@@ -2331,7 +2395,7 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
     if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
     int demandQuiet=cvDemandSuppressed();   /* every tick, the first included: it opens the page and reads the requests this frame will answer */
     int owed=cvbl_due(nowNS());if(owed)cvbl_owed=0;   /* nobody looks, but the page changed behind a place the app wants to hear of: this one is drawn (sw_backdrop_luma.h) */
-    BOOL suppress=_previous && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet && !owed && cvScreenShown();   /* folded: the first picture of the other screen is drawn, asked for or not */
+    BOOL suppress=_previous && !cvFoldPainted && !cvstep_rendering() && !cvNativeRequested() && !cvNativeRecording() && demandQuiet && !owed && cvScreenShown();   /* folded: the first picture of the other screen is drawn, asked for or not */
     int noSignal=cvActNoSignal;cvActNoSignal=0;   /* r7: this tick only the heartbeat or a pixel request drove (pacingWantsFrame) */
     if(cvDemand.installed && !suppress && cvDemand.suppressed && (cvdmg.undrawnOff || !cvdmg.mode))cvDemand.refresh=1;   /* density-budget: else undrawn holds what changed */
     cvDemand.suppressed=suppress;
@@ -2391,11 +2455,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
         cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
         _pcRestEqual=YES;   /* lab 3 v175: QuartzCore's own damage since the presented frame is empty */
         if(!cvDemand.refresh){cvdemand_answered((uint32_t)_width,(uint32_t)_height,0);fldemand_served(&cvDemand.st);cvact_publish((uint32_t)_width,(uint32_t)_height,NULL,0,-1,cvDemand.st.served);}
+        if(cvFoldOwed())[self lendPicture:_previous.bytes to:r child:child withLease:withLease deadlineNS:deadline copied:NULL calls:NULL];   /* the app's picture is the same, the fold over it is not */
         _currentReadbackPending=_currentCalling && _currentMode;
         [self recordFirstNativeFrame:root];fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
     int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
     if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
-    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due && !barDue && !cvstep_rendering() && !cvDemandOwed() &&   /* L4-0094: a due animation (v180: a frame step) is never held; r7 review: nor is a tick that owes a pixel request an answer (the held damage would sit in carry while the reader was told "served") */
+    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvFoldOwed() && !cvclk.due && !barDue && !cvstep_rendering() && !cvDemandOwed() &&   /* L4-0094: a due animation (v180: a frame step) is never held; r7 review: nor is a tick that owes a pixel request an answer (the held damage would sit in carry while the reader was told "served") */
        nowNS()-cvdmg.memoNS[memoHit]<4*(cvPace.periodNS?cvPace.periodNS:16667000ull)){   /* L4-0085: the no-op box again, held */
         cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
         cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;   /* never answers a request: the damage is held, not drawn */
@@ -2544,33 +2609,12 @@ static int cv_gca_context_orientation(uint32_t context,int *orientation) {
             fldemand_served(&cvDemand.st);cvact_publish((uint32_t)_width,(uint32_t)_height,NULL,0,1,cvDemand.st.served);
             if(cvDemand.installed)cvpres_composed((uint32_t)_width,(uint32_t)_height,nowNS());
         }
+        if(nonzero && _previous && !changed && cvFoldOwed())[self lendPicture:_previous.bytes to:r child:child withLease:withLease deadlineNS:deadline copied:NULL calls:NULL];
         if(nonzero && _previous)[self recordFirstNativeFrame:root];   /* lab 3 v177: unchanged = the presented screen */
         fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
-    if(!_rgbaScratch || _rgbaScratch.length!=actual.length)_rgbaScratch=[NSMutableData dataWithLength:actual.length];
+    unsigned calls=0;
+    int e=[self lendPicture:p to:r child:child withLease:withLease deadlineNS:deadline copied:&copyNS calls:&calls];
     __attribute__((objc_precise_lifetime)) NSMutableData *rgba=_rgbaScratch;
-    unsigned char *q=rgba.mutableBytes;
-    cvsw_swizzle(q,p,actual.length);
-    /* Resolve NSData getters before the owner acquires its copy lock. */
-    const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=rgba.length;
-    __block unsigned calls=0;
-    int e=withLease(r,child,^int(const struct cv_provider_resource *live){
-        if(calls++)return EPROTO;
-        if(!live || !same(live,r))return ESTALE;
-        if(nowNS()>=deadline)return ETIMEDOUT;
-        struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);uint64_t ps=0;   /* L4-0152 */
-        if(pr){ps=atomic_load_explicit(&pr->seq,memory_order_relaxed);atomic_store_explicit(&pr->seq,ps|1,memory_order_relaxed);
-            atomic_thread_fence(memory_order_release);}
-        /* the file is as long as the picture in it; the mapping stays as long as the framebuffer and is never touched behind the file's end */
-        if(pr && (pr->width!=_width || pr->height!=_height || fl_screens(NULL)) && ftruncate(live->framebuffer_fd,(off_t)rgbaLength)){
-            int why=errno;atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return why;}
-        cvsw_memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
-        if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength)){if(pr)atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return EIO;}
-        if(pr){pr->width=_width;pr->height=_height;}
-        copyNS=nowNS();
-        if(pr){pr->count++;pr->present_ns=copyNS;pr->render_media=cvclk.media;pr->present_media=cvclk.mediaTime?cvclk.mediaTime():0;
-            atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);}
-        return nowNS()>=deadline?ETIMEDOUT:0;
-    });
     /* Owned lane only (its gate is owned_scene_snapshot.c, the one source of EAGAIN before the copy): the scene moved to a newer
      * epoch while this frame rendered. Nothing was copied; the frame stays retryable and the next one renders the new epoch. */
     if(e==EAGAIN && calls==0 && _portraitMode && _currentCalling && _currentMode) {
@@ -3063,6 +3107,7 @@ static void cvst_drawn(double render, uint32_t owned) {
     if(cvbl_look_again(now)){cvdmg.settleFull=1;want=YES;}   /* a page that turned black: is it black still (sw_backdrop_luma.h) */
     if(cvbl_due(now))want=YES;   /* a page that changed while nobody looked: the app hears of it all the same */
     if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
+    if(cvFoldOwed())want=YES;   /* a fold is being shown, or its last picture is still there */
     {int wasRecording=cvNRecOn;if(cvNRecGateWants(wasRecording,cvNativeRecording(),cvNRecFrames,cvNRecFailed))want=YES;}   /* lab 3 v176/v177: a take's first frame */
     if(cvdmg.mode && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
         cvdmg.clippedSinceFull=0;cvdmg.settleFull=1;want=YES;}

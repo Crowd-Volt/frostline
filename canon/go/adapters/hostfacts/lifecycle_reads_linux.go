@@ -194,7 +194,7 @@ type postureOfProfile struct {
 	Regions string `json:"regions"`
 	Hinge   struct {
 		Angle  float64 `json:"angle"`
-		Status int     `json:"status"`
+		Status int32   `json:"status"`
 	} `json:"hinge"`
 	Panel int `json:"panel"`
 }

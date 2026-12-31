@@ -165,7 +165,8 @@ type StateRestoreArguments = { name: string };
 type StatePushOptions = { app: string; source: string; destination?: string; to?: "documents" | "files" | "home" };
 type StateRmArguments = { name: string };
 type DeviceRotateArguments = { orientation: Orientation };
-type DevicePostureArguments = { state: Posture };
+type DevicePostureArguments = { state: Posture; motion?: boolean };
+type DevicePostureOptions = { motion?: boolean };
 type DeviceAppearanceArguments = { style: Appearance; wait?: number };
 type DeviceAppearanceOptions = { wait?: number };
 type DeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
@@ -229,7 +230,8 @@ type GroupNetProbeOptions = { timeout?: number; method?: "GET" | "HEAD"; contain
 type GroupStateClearArguments = { app: string; keepKeychain?: boolean };
 type GroupStateRestoreArguments = { name: string };
 type GroupDeviceRotateArguments = { orientation: Orientation };
-type GroupDevicePostureArguments = { state: Posture };
+type GroupDevicePostureArguments = { state: Posture; motion?: boolean };
+type GroupDevicePostureOptions = { motion?: boolean };
 type GroupDeviceAppearanceArguments = { style: Appearance; wait?: number };
 type GroupDeviceAppearanceOptions = { wait?: number };
 type GroupDeviceOpenUrlArguments = { url: string; wait?: number; noUniversal?: boolean };
@@ -326,7 +328,7 @@ interface FrostlineStateNamespace {
 
 interface FrostlineDeviceNamespace {
   rotate(orientation: DeviceRotateArguments | Orientation): FrostlineEnvironment;
-  posture(state: DevicePostureArguments | Posture): FrostlineEnvironment;
+  posture(state: DevicePostureArguments | Posture, options?: DevicePostureOptions): FrostlineEnvironment;
   appearance(style: DeviceAppearanceArguments | Appearance, options?: DeviceAppearanceOptions): FrostlineEnvironment;
   openUrl(url: DeviceOpenUrlArguments | string, options?: DeviceOpenUrlOptions): FrostlineOpenUrl;
   clipboard(options?: DeviceClipboardOptions): FrostlineClipboard;
@@ -415,7 +417,7 @@ interface FrostlineStateGroup {
 }
 interface FrostlineDeviceGroup {
   rotate(orientation: GroupDeviceRotateArguments | Orientation): FrostlineGroupResult<FrostlineEnvironment>;
-  posture(state: GroupDevicePostureArguments | Posture): FrostlineGroupResult<FrostlineEnvironment>;
+  posture(state: GroupDevicePostureArguments | Posture, options?: GroupDevicePostureOptions): FrostlineGroupResult<FrostlineEnvironment>;
   appearance(style: GroupDeviceAppearanceArguments | Appearance, options?: GroupDeviceAppearanceOptions): FrostlineGroupResult<FrostlineEnvironment>;
   openUrl(url: GroupDeviceOpenUrlArguments | string, options?: GroupDeviceOpenUrlOptions): FrostlineGroupResult<FrostlineOpenUrl>;
   clipboard(options?: GroupDeviceClipboardOptions): FrostlineGroupResult<FrostlineClipboard>;
