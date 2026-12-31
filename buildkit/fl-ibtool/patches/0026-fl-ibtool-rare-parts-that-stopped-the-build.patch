@@ -1,0 +1,219 @@
+SweetPad: rare parts of a page that stopped the build. A plain control, a plain gesture and one at the edge of the screen, a blur without a view in it, a bar's item beside the page, a page for looking around on a map. A page that a method of the app makes for the controller that holds it is made by that method. A class of the app keeps the module that the document names when the build names none.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index 7f0c542..01ac824 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -364,7 +364,10 @@ fn custom_class(
+ ) -> Option<String> {
+     let name = element.attr("customClass")?;
+     let module = if element.attr("customModuleProvider") == Some("target") {
++        // Frostline: without the word of a build the document's own counts.
+         Some(options.module)
++            .filter(|module| !module.is_empty())
++            .or(element.attr("customModule"))
+     } else {
+         element.attr("customModule")
+     };
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs
+index 8733ac8..df0805a 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controller_words.rs
+@@ -166,6 +166,17 @@ pub(super) fn controller(
+             );
+             encoder.graph.set(object, "AVVideoLayerGravity", gravity);
+         }
++        "lookAroundViewController" => {
++            for (attribute, key) in [
++                ("navigationEnabled", "MKNavigationEnabled"),
++                ("showsRoadLabels", "MKShowsRoadLabels"),
++            ] {
++                encoder.graph.set(object, key, yes(element, attribute));
++            }
++            encoder
++                .graph
++                .set(object, "MKPointOfInterestFilter", Value::Nil);
++        }
+         "glkViewController" => {
+             encoder.graph.set(
+                 object,
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+index 0bacebe..b9bf16f 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+@@ -26,6 +26,7 @@ fn class(element: &Element) -> Result<&'static str, String> {
+         "avPlayerViewController" => Ok("AVPlayerViewController"),
+         "glkViewController" => Ok("GLKViewController"),
+         "imagePickerController" => Ok("UIImagePickerController"),
++        "lookAroundViewController" => Ok("MKLookAroundViewController"),
+         other => Err(format!("unsupported controller <{other}>")),
+     }
+ }
+@@ -74,6 +75,17 @@ fn children(element: &Element) -> impl Iterator<Item = &str> {
+     children.into_iter().filter_map(|s| s.attr("destination"))
+ }
+ 
++/// Frostline: the pages that `element` holds and a method of the app makes, with
++/// the method, in the order of the document.
++fn made_in_code(element: &Element) -> Vec<(&str, &str)> {
++    element
++        .children_named("connections")
++        .flat_map(|list| list.children_named("segue"))
++        .filter(|segue| segue.attr("kind") == Some("relationship"))
++        .filter_map(|segue| segue.attr("destination").zip(segue.attr("destinationCreationSelector")))
++        .collect()
++}
++
+ fn walk<'a>(element: &'a Element, visit: &mut impl FnMut(&'a Element)) {
+     visit(element);
+     for child in &element.children {
+@@ -614,7 +626,10 @@ fn declare_controllers(
+             .values()
+             .any(|parent| children(parent).any(|child| child == controller_id))
+             || controller.attr("customClass").is_some()
+-            || initial == Some(controller_id);
++            || initial == Some(controller_id)
++            || controllers
++                .values()
++                .any(|parent| made_in_code(parent).iter().any(|(child, _)| *child == controller_id));
+         let object = encoder
+             .graph
+             .object(if controller.name == "viewControllerPlaceholder" {
+@@ -1118,6 +1133,22 @@ fn controller_relationships(
+         encoder.graph.set(child, "UIParentViewController", object);
+         child_objects.push(child);
+     }
++    let makers = made_in_code(controller);
++    if makers.len() == child_objects.len() && !makers.is_empty() {
++        let mut selectors = Vec::new();
++        for (_, selector) in makers {
++            selectors.push(encoder.graph.string(selector));
++        }
++        let selectors = encoder.graph.array("NSArray", &selectors);
++        encoder
++            .graph
++            .set(object, "UIChildViewControllerSelectors", selectors);
++    } else if let Some((child, selector)) = makers.first() {
++        remarks::say(format!(
++            "{} makes its page {child} with {selector} and others without code; that is not known here, so {selector} is not called",
++            remarks::named(controller)
++        ));
++    }
+     if child_objects.is_empty() && controller.name == "tabBarController" {
+         let array = encoder.graph.array("NSMutableArray", &[]);
+         encoder.graph.set(object, "UIViewControllers", array);
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index 1360432..5ef7e8b 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -200,6 +200,7 @@ pub(super) fn view_class(element: &Element) -> Result<&'static str, String> {
+         "skView" => Ok("SKView"),
+         "arskView" => Ok("ARSKView"),
+         "window" => Ok("UIWindow"),
++        "control" => Ok("UIControl"),
+         other => gestures::class(other)
+             .ok_or_else(|| format!("<{other}> isn't a view SweetPad's ibtool compiles yet")),
+     }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index 4934687..affa9c9 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -92,11 +92,13 @@ impl Encoder<'_> {
+                 let content = element
+                     .children
+                     .iter()
+-                    .find(|e| e.attr("key") == Some("contentView"))
+-                    .ok_or("a visual effect view has no content view")?;
+-                let tinted = keyed(content, "color", "tintColor").is_some();
+-                let content = self.object_for(content)?;
+-                if vibrancy.is_some() && !tinted {
++                    .find(|e| e.attr("key") == Some("contentView"));
++                let tinted = content.is_some_and(|view| keyed(view, "color", "tintColor").is_some());
++                let content = content.map(|view| self.object_for(view)).transpose()?;
++                if let Some(content) = content
++                    && vibrancy.is_some()
++                    && !tinted
++                {
+                     let white = self.system_color("whiteColor", Fallback::White(1.0, 1.0));
+                     self.graph.set(content, "UITintColor", white);
+                 }
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/gestures.rs b/sweetpad-cli/src/cli/ibtool/uikit/gestures.rs
+index 2ca5507..80a67c9 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/gestures.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/gestures.rs
+@@ -1,10 +1,13 @@
+ //! UIGestureRecognizer archives, captured from native Interface Builder.
+ 
+ use super::super::remarks;
+-use super::{Element, Encoder, Id, integer, no, number, words, yes};
++use super::{Element, Encoder, Id, integer, keyed, no, number, words, yes};
+ 
+ pub(in crate::cli::ibtool) fn class(name: &str) -> Option<&'static str> {
+     Some(match name {
++        // Frostline: the plain one, for a class of the app's own.
++        "gestureRecognizer" => "UIGestureRecognizer",
++        "screenEdgePanGestureRecognizer" => "UIScreenEdgePanGestureRecognizer",
+         "tapGestureRecognizer" => "UITapGestureRecognizer",
+         "swipeGestureRecognizer" => "UISwipeGestureRecognizer",
+         "panGestureRecognizer" => "UIPanGestureRecognizer",
+@@ -19,7 +22,7 @@ pub(in crate::cli::ibtool) fn class(name: &str) -> Option<&'static str> {
+ impl Encoder<'_> {
+     fn gesture_common(&mut self, element: &Element, object: Id) -> Result<(), String> {
+         for child in &element.children {
+-            if !matches!(child.name.as_str(), "connections" | "point") {
++            if !matches!(child.name.as_str(), "connections" | "point" | "rectEdge" | "userDefinedRuntimeAttributes") {
+                 remarks::left_out(element, child);
+             }
+         }
+@@ -44,8 +47,10 @@ impl Encoder<'_> {
+                 );
+             }
+         }
++        // Frostline: the edge of the screen does not answer to a pointer.
++        let touches = if element.name == "screenEdgePanGestureRecognizer" { 11_i64 } else { 15 };
+         self.graph
+-            .set(object, "UIGestureRecognizer.allowedTouchTypes", 15_i64);
++            .set(object, "UIGestureRecognizer.allowedTouchTypes", touches);
+         self.graph.set(
+             object,
+             "UIGestureRecognizer.requiresExclusiveTouchType",
+@@ -120,14 +125,14 @@ impl Encoder<'_> {
+                         .set(object, "UISwipeGestureRecognizer.direction", direction);
+                 }
+             }
+-            "UIPanGestureRecognizer" => {
++            "UIPanGestureRecognizer" | "UIScreenEdgePanGestureRecognizer" => {
+                 for (attribute, default) in [
+                     ("minimumNumberOfTouches", 1),
+                     ("maximumNumberOfTouches", i64::MAX),
+                 ] {
+                     if let Some(value) = integer(element, attribute)?.filter(|n| *n != default) {
+                         self.graph
+-                            .set(object, &format!("{class}.{attribute}"), value);
++                            .set(object, &format!("UIPanGestureRecognizer.{attribute}"), value);
+                     }
+                 }
+                 self.graph.set(
+@@ -135,10 +140,22 @@ impl Encoder<'_> {
+                     "UIPanGestureRecognizer.allowedScrollTypesMask",
+                     0_i64,
+                 );
++                if class == "UIScreenEdgePanGestureRecognizer" {
++                    let edges = keyed(element, "rectEdge", "edges");
++                    let bits = ["top", "left", "bottom", "right"]
++                        .iter()
++                        .enumerate()
++                        .filter(|(_, side)| edges.is_some_and(|edges| yes(edges, side)))
++                        .map(|(bit, _)| 1_i64 << bit)
++                        .sum::<i64>();
++                    self.graph
++                        .set(object, "UIScreenEdgePanGestureRecognizer.edges", bits);
++                }
+             }
+             _ => {}
+         }
+         self.view_custom_class(element, object)?;
++        self.runtime_attributes(element, object)?;
+         Ok(())
+     }
+ }

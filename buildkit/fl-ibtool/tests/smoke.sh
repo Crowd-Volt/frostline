@@ -256,3 +256,12 @@ sed 's/systemColor="underPageBackgroundColor"/name="Sea"/' "$files/Named.storybo
 said=$("${ib[@]}" --warnings --compile "$out/Sea.storyboardc" "$out/Sea.storyboard" 2>&1) || fail "a background that only the asset catalog has stops the build: $said (patch 0025)"
 [[ $said == *'warning: the document does not say how the color Sea of <color key="backgroundColor"> in <view key="view"> nam-vw-001 looks, so the app needs it in its asset catalog'* ]] ||
   fail "a colour that the document does not describe is not told: $said (patch 0025)"
+# Rare parts: a plain control that opens a page, a gesture of the app's own and one at the edge of the screen, a blur with nothing in it, a bar's item beside the page,
+# a page for looking around, and a page that a method of the app makes.
+said=$("${ib[@]}" --warnings --compile "$out/Rare.storyboardc" "$files/Rare.storyboard" 2>&1) || fail "a rare part of a page stops the build: $said (patch 0026)"
+[ -z "$said" ] || fail "Rare.storyboard brings a warning: $said (patch 0026)"
+{ python3 -I "$here/leads.py" "$out/Rare.storyboardc"; python3 -I "$here/nib.py" "$out/Rare.storyboardc" | grep -E '^(UINavigationItem|UIScreenEdge|UIVisualEffect|UIClassSwapper: (MK|UIChild|.*Scribble))'; } |
+  diff "$files/Rare.txt" - >&2 || fail "a rare part of a page is another one (patch 0026)"
+# What makes a class of the app: the build names the module; when it does not, the document does.
+"$bin" ibtool --errors --minimum-deployment-target 15.0 --compile "$out/Module.storyboardc" "$files/Beside.storyboard" >/dev/null || fail "Beside.storyboard does not compile without a module"
+grep -aqr _TtC5Smoke6Helper "$out/Module.storyboardc" || fail "a class of the app has lost its module (patch 0026)"
