@@ -21,9 +21,10 @@ REFUSED_ACTIONS = {
 
 # ---- options with a word behind them
 EXPORT = '-exportPath', '-exportOptionsPlist'                        # with -exportArchive
+SIGNING = '-signingCertificate', '-signingPasswordFile', '-signingPasswordVariable', '-provisioningProfile'                     # our own, and with -exportArchive alone
 TAKEN = {'-project', '-workspace', '-scheme', '-target', '-configuration', '-sdk', '-arch', '-destination', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-xcconfig', '-jobs',
          '-testPlan', '-only-testing', '-skip-testing', '-only-test-configuration', '-skip-test-configuration', '-testProductsPath', '-xctestrun', '-toolchain', '-resultBundlePath',
-         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project', '-archivePath', *EXPORT}
+         '-test-iterations', '-test-repetition-relaunch-enabled', '-downloadPlatform', '-downloadComponent', '-convert-project', '-archivePath', *EXPORT, *SIGNING}
 SWITCHES = {'-enableCodeCoverage': 'the tests run and no line is counted: make products with build-for-testing and run them with frostline test xctest --enable-code-coverage', '-enableCodesizeProfile': 'no profile of the code size is made', '-enableAddressSanitizer': None, '-enableThreadSanitizer': None, '-enableUndefinedBehaviorSanitizer': None}      # YES or NO; None: refused
 IDLE_VALUES = {'-resultStreamPath', '-resultBundleVersion', '-packageCachePath', '-packageAuthorizationProvider', '-defaultPackageRegistryURL', '-scmProvider', '-collect-test-diagnostics',
                '-test-timeouts-enabled', '-default-test-execution-time-allowance', '-maximum-test-execution-time-allowance',
@@ -58,7 +59,7 @@ REFUSED = {
     '-checkForNewerComponents': '-checkForNewerComponents is not answered here: toolchain/setup.sh of a newer release brings what is newer'}
 ASKS_APPLE = '-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration', '-authenticationKeyPath', '-authenticationKeyID', '-authenticationKeyIssuerID'
 KNOWN = {*TAKEN, *SWITCHES, *IDLE_VALUES, *FULFILLED_VALUES, *FLAGS, *FULFILLED, *IDLE, *SETUP, *REFUSED}
-ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun', '-archivePath', *EXPORT}
+ONCE = {'-project', '-workspace', '-scheme', '-configuration', '-sdk', '-derivedDataPath', '-clonedSourcePackagesDirPath', '-jobs', '-testPlan', '-xctestrun', '-archivePath', *EXPORT, *SIGNING[:3]}
 PLACES = ('DSTROOT', 'INSTALL_ROOT', 'SYMROOT', 'OBJROOT', 'CONFIGURATION_BUILD_DIR')            # of an archive, where the engine and archive.py have to agree
 SETTING = re.compile(r'([A-Za-z_]\w*(?:\[[^\]=]*=?[^\]]*\])*)=(.*)', re.S)
 DEFAULT = re.compile(r'-([A-Z]\w+)=(.*)', re.S)                     # a preference of Xcode's for this one call
@@ -168,7 +169,9 @@ class Line:
             raise Refused('-exportArchive takes an archive that is there already, and the line has the action %s too: write two lines' % self.actions[0])
         if lacks:
             raise Refused('-exportArchive needs %s' % ' and '.join(lacks))
-        more = sorted({one for one in self.given if one not in ('-exportArchive', '-archivePath', '-quiet', '-verbose', *EXPORT)} - FULFILLED)
+        if self.has(*SIGNING[1:]) and not self.has(SIGNING[0]):
+            raise Refused('%s says something about a certificate, and the line names none: name its .p12 file with -signingCertificate' % next(one for one in SIGNING if self.has(one)))
+        more = sorted({one for one in self.given if one not in ('-exportArchive', '-archivePath', '-quiet', '-verbose', *EXPORT, *SIGNING)} - FULFILLED)
         self.without += ['%s (it is for a build)' % one if one not in ASKS_APPLE else '%s (nothing is asked at Apple)' % one for one in more] + ['%s (it is for a build)' % one for one in self.settings]
         self.without += ['%s (nothing is asked at Apple)' % one for one in ASKS_APPLE if one in self.given and one in FULFILLED]
 
@@ -183,6 +186,8 @@ class Line:
         elif self.has('-archivePath'):
             self.without.append('-archivePath %s (nothing is archived)' % self.one('-archivePath'))
         self.without += ['%s %s (there is no -exportArchive in the line)' % (one, self.one(one)) for one in EXPORT if self.has(one)]
+        if self.has(*SIGNING):
+            raise Refused('%s goes with -exportArchive alone: nothing is signed with a certificate while a project is built, because its scripts run then' % next(one for one in SIGNING if self.has(one)))
 
     def platform(self, version, iphone=None):
         """Find out what the line builds for. .iphone is True for a real iPhone; an archive is for nothing else."""

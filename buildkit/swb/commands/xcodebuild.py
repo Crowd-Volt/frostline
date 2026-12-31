@@ -16,6 +16,8 @@ Where it lies:   -derivedDataPath FOLDER (then the app is in FOLDER/Build/Produc
 Questions:       -list, -showBuildSettings, -showdestinations, -showsdks, -version (the first two and -showsdks with -json); -resolvePackageDependencies fetches the packages
                  -convert-project pbxproj puts the older format in the place of Xcode 27's project.xcproj
 An .ipa:         -exportArchive makes one of an archive, with -archivePath, -exportOptionsPlist and -exportPath (docs/xcodebuild.md). Nothing is sent to Apple or asked there
+                 It is signed when the line names your certificate, in words that Xcode does not have: -signingCertificate FILE.p12, -provisioningProfile FILE or FOLDER (more than once),
+                 and for the password -signingPasswordFile FILE or -signingPasswordVariable NAME
 Which tests:     -testPlan NAME, -only-testing:TARGET/SUITE/TEST, -skip-testing:..., -only-test-configuration NAME, -skip-test-configuration NAME
 Also:            -quiet, -jobs N, -onlyUsePackageVersionsFromResolvedFile
 
@@ -227,15 +229,15 @@ class Call:
 
     def export(self):
         """Make an .ipa of an archive, and say what an iPhone would refuse in it, and Apple's upload when it is for that"""
-        line, exports = self.line, flb.ours('export')
+        line, exports, signing = self.line, flb.ours('export'), flb.ours('signing')
         line.export()
         try:
             options = exports.Options(line.one('-exportOptionsPlist'))
-            line.without += [*options.without, *('%s (nothing is signed)' % key for key in exports.SIGNING if key in options.said)]
+            line.without += [*options.without, *('%s (nothing is signed)' % key for key in exports.SIGNING if key in options.said and not line.has('-signingCertificate'))]
             if line.without:
                 say('no effect here: ' + ', '.join(line.without))
-            made = exports.export(line.one('-archivePath'), options, line.one('-exportPath'), ipa.pack)
-        except exports.NoExport as none:
+            made = exports.export(line.one('-archivePath'), options, line.one('-exportPath'), ipa.pack, self.signer(signing, options) if line.has('-signingCertificate') else None)
+        except (exports.NoExport, signing.NoSigning) as none:
             print('error: exportArchive: %s' % none, file=sys.stderr)
             if not line.has('-quiet'):
                 print('\n** EXPORT FAILED **\n', flush=True)
@@ -249,6 +251,15 @@ class Call:
         if not line.has('-quiet'):
             print('\n** EXPORT SUCCEEDED **\n', flush=True)
         return 0
+
+    def signer(self, signing, options):
+        """What signs an app with the certificate that the line names"""
+        line, secrets = self.line, [self.line.one('-signingCertificate'), self.line.one('-signingPasswordFile')]
+        certificate = signing.Certificate(secrets[0], signing.password(secrets[1], line.one('-signingPasswordVariable')))
+        for one in signing.careless(secrets):
+            say('warning: others on this machine can read %s: chmod 600' % one)
+        say('signs with %s, team %s, until %s' % (certificate.name, certificate.team, certificate.end.date()))
+        return signing.Signer(flb.KIT / 'rcodesign/rcodesign', certificate, signing.profiles(line.given.get('-provisioningProfile', ())), options).sign
 
     def place(self, app):
         """Where the line wants what was built, APP. xcodebuild puts a target without a scheme into the folder of the project: there is a link then."""
