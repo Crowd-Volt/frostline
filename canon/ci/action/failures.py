@@ -17,9 +17,6 @@ from pathlib import Path
 from typing import NamedTuple
 from xml.etree import ElementTree
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from report import md_text  # noqa: E402
-
 MAX_FILE = 64 << 20
 NOTES = 10         # failed tests named in the summary for each run
 ANNOTATIONS = 10   # GitHub shows no more errors than this of one step
@@ -32,7 +29,17 @@ NO_PLACE = re.compile(r'<unknown>:0: ')   # XCTest's own word for it: of a phone
 OF_OTHERS = frozenset(('.build', 'DerivedData', 'SourcePackages', 'node_modules', 'Pods', 'Carthage'))   # folders with other people's sources
 MADE = frozenset(('build', 'Build'))
 MAX_SOURCE = 1 << 20
+BEGINS = '\n(this is where the test begins: the line that failed is not known)'
 TESTS = re.compile(r'\bimport (?:XCTest|Testing)\b|XCTestCase\b')
+
+
+def md_text(text: str) -> str:
+    """text as markdown that shows it as typed: md.sh's md_text, which says why each mark is there"""
+    out = ''.join('\\' + c if c in '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~' and c != '@' else c for c in text.translate({10: ' ', 13: ' ', 9: ' '}))
+    out = out.replace('@', '@&#8203;').replace('\\#', '\\#&#8203;').replace('\\$', '&#8203;\\$&#8203;')
+    for gh in ('GH', 'Gh', 'gH', 'gh'):
+        out = out.replace(gh + '\\-', gh + '\\-&#8203;')
+    return out
 
 
 class Failure(NamedTuple):
@@ -45,6 +52,7 @@ class Place(NamedTuple):
     path: str
     line: int
     column: int | None = None
+    begin: bool = False   # not where it failed, which is not known, but where the test begins
 
 
 def failed(file: Path) -> list[Failure]:
@@ -154,7 +162,7 @@ class Checkout:
             return None
         test = re.compile(r'(?:\bfunc\s+|-\s*\(\s*void\s*\)\s*)%s\b' % re.escape(name))
         kind = re.compile(r'(?:\b(?:class|struct|actor|enum|extension)\s+(?:\w+\.)*|@implementation\s+)%s\b' % re.escape(group))
-        found = [Place(path, text.count('\n', 0, at.start()) + 1) for path, text in self.tests.items()
+        found = [Place(path, text.count('\n', 0, at.start()) + 1, begin=True) for path, text in self.tests.items()
                  if group in ('', 'SwiftTesting') or kind.search(text) for at in test.finditer(text)]
         return found[0] if len(found) == 1 else None
 
@@ -162,12 +170,17 @@ class Checkout:
         """where the test CASE failed for this REASON, and the reason without that; a file that is not the repository's stays in the words by its name"""
         said = PLACE.fullmatch(reason)
         if not said:
-            text, begin = NO_PLACE.sub('', reason, count=1) if NO_PLACE.match(reason) else reason, self.declared(case)
-            return begin, text + ('\n(this is where the test begins: the line that failed is not known)' if begin else '')
+            return self.declared(case), NO_PLACE.sub('', reason, count=1) if NO_PLACE.match(reason) else reason
         path, line = self.cut(said['path'].strip()), int(said['line'])
         if path is None or line < 1:
             return None, '%s:%d: %s' % (said['path'].strip().rpartition('/')[2], line, said['text'])
         return Place(path, line, int(said['column']) if said['column'] else None), said['text']
+
+
+    def told(self, case: str, reason: str) -> str:
+        """REASON of the test CASE in one line for a reader of markdown, and where it happened: `3 is not 2 (Tests/CartTests.swift:12)`"""
+        place, text = self.place(case, reason)
+        return md_text(shorter(' '.join(text.split()), REASON)) + (' (%s)' % md_text('%s:%d' % (place.path, place.line)) if place else '')
 
 
 def shorter(text: str, most: int) -> str:
@@ -177,11 +190,8 @@ def shorter(text: str, most: int) -> str:
 def notes(label: str, found: list[Failure], checkout: Checkout) -> Iterator[str]:
     """`- LABEL: Class/test failed: reason (file:line)`, LABEL being markdown already"""
     for one in found[:NOTES]:
-        place, text = checkout.place(one.case, one.reasons[0])
         more = len(one.reasons) - 1
-        yield '- %s: %s failed: %s%s%s' % (label, md_text(one.case), md_text(shorter(text.split('\n(this is where')[0].replace('\n', ' '), REASON)),
-                                           ' (%s)' % md_text('%s:%d' % (place.path, place.line)) if place else '',
-                                           ', and %d more' % more if more else '')
+        yield '- %s: %s failed: %s%s' % (label, md_text(one.case), checkout.told(one.case, one.reasons[0]), ', and %d more' % more if more else '')
     if len(found) > NOTES:
         yield '- %s: and %d more: the JUnit file has them all' % (label, len(found) - NOTES)
 
@@ -208,7 +218,7 @@ def annotations(found: list[Failure], checkout: Checkout) -> Iterator[str]:
                     rows.append((one.case, place, text))
     for case, place, text in rows[:ANNOTATIONS]:
         where = {} if place is None else {'file': place.path, 'line': str(place.line), **({'col': str(place.column)} if place.column else {})}
-        yield '::error %s::%s' % (','.join('%s=%s' % (key, value(said)) for key, said in {**where, 'title': shorter(case, 200)}.items()), data(shorter(text, MESSAGE)))
+        yield '::error %s::%s' % (','.join('%s=%s' % (key, value(said)) for key, said in {**where, 'title': shorter(case, 200)}.items()), data(shorter(text, MESSAGE) + (BEGINS if place and place.begin else '')))
     if len(rows) > ANNOTATIONS:
         yield 'GitHub shows %d errors of one step: %d more stand in the JUnit files' % (ANNOTATIONS, len(rows) - ANNOTATIONS)
 
