@@ -40,6 +40,11 @@ jobs:
           flows: flows/                       # a Maestro flow file, or a folder run as a suite
 ```
 
+A failed XCTest or Swift Testing test stands in the comment with its reason, and as an error on its line under *Files changed* (GitHub shows ten of one
+step). The path that the build machine wrote is cut to the one in your repository, so check the repository out in the job that runs the tests. When XCTest
+names no line, as for a tap on a button that is not there, the error stands where the test begins and says so. No token is needed for these errors: a
+pull request from a fork gets them too.
+
 ## No build yet, and no Mac
 
 GitHub's `macos-26` runners have Xcode. This workflow builds your app there once and keeps the build for you to download. It is

@@ -4,7 +4,8 @@
 # flow-recorded. Exits 0 even when a test fails: the action's last step fails the job, after the results are uploaded and
 # the comment is posted.
 set -uo pipefail
-. "${BASH_SOURCE[0]%/*}/md.sh"   # md_text: untrusted names into the summary
+here=$(cd -- "${BASH_SOURCE[0]%/*}" && pwd)
+. "$here/md.sh"   # md_text: untrusted names into the summary
 
 # a refusal is also kept for the job summary (summary.sh): FL_ERRORS, when the action names one, and never through a link
 # or into what is not a plain file
@@ -42,7 +43,7 @@ phone=() on=
 [[ -z ${FL_DEVICE_TYPE:-} ]] || { phone+=(--device-type "$FL_DEVICE_TYPE"); on=" on $(md_text "$FL_DEVICE_TYPE")"; }
 [[ -z ${FL_RUNTIME:-} ]] || { phone+=(--runtime "$FL_RUNTIME"); on+=", iOS $(md_text "$FL_RUNTIME")"; }
 mkdir -p "$FL_OUT"
-rows=() failed=0 notes=()
+rows=() failed=0 notes=() reds=()
 
 # count testcases and failures in a JUnit file: "total failed"
 junit_counts() {
@@ -51,18 +52,14 @@ junit_counts() {
   bad=$(grep -oE '<(failure|error)[ >]' "$1" 2>/dev/null | wc -l)
   echo "$total $bad"
 }
-# the names of failed testcases, at most 10
-junit_failed() {
-  tr '\n' ' ' < "$1" | grep -oE '<testcase [^>]*>[^<]*<(failure|error)' | grep -oE ' name="[^"]*"' | head -10 |
-    sed -E 's/ name="(.*)"/\1/'
-}
 row() {   # name, rc, junit (may be absent), seconds
   local status counts total=1 bad=0
   if [[ -f $3 ]]; then read -r total bad <<< "$(junit_counts "$3")"; fi
   if [[ $2 == 0 && $bad == 0 ]]; then status=passed; else status=failed; failed=1; ((bad == 0)) && bad=$total; fi
   rows+=("| $1 | $status | $((total - bad)) / $total | $4 s |")
-  if [[ $status == failed && -f $3 ]]; then
-    while IFS= read -r name; do [[ -z $name ]] || notes+=("- $1: $(md_text "$name") failed"); done < <(junit_failed "$3")
+  if [[ $status == failed && -f $3 ]]; then   # each failed test with its reason; and on its line in the pull request, below
+    while IFS= read -r note; do [[ -z $note ]] || notes+=("$note"); done < <(python3 -I "$here/failures.py" notes "$1" "$3")
+    reds+=("$3")
   fi
 }
 
@@ -235,6 +232,7 @@ out recording "$recording"
   echo
   echo "Frostline $(release), on $(grep -m1 '^CPU part' /proc/cpuinfo | awk '{print "CPU part " $NF}'), $(nproc) vCPU."
 } > "$FL_OUT/summary.md"
+((${#reds[@]} == 0)) || python3 -I "$here/failures.py" annotations "${reds[@]}"
 result=$([[ $failed == 0 ]] && echo passed || echo failed)
 if [[ -n $FL_XCT_SHARD ]]; then   # what the report over all shards checks each job by (report.py)
   FL_RESULT=$result python3 -I -c 'import json, os, sys
