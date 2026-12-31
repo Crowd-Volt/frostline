@@ -3721,10 +3721,10 @@ def op_facts(
     peer_of did (alive, an account process, a member on a team box); a request that is not `facts`, an asker that changed class,
     FACTS_IDLE_S without a request, a service that was stopped or restarted since (the worker outlives it) or a closed connection
     ends it. A target that is not the asker's (not-found) is one refusal and
-    the connection stays."""
+    the connection stays. A request with `tasks` asks about several at once (facts_of_tasks)."""
     while True:
         try:
-            reply: Reply = facts_of(peer, req)
+            reply: Reply = (facts_of_tasks if "tasks" in req else facts_of)(peer, req)
         except Refused as e:
             if e.code != "not-found":
                 raise  # handle() sends it; the connection ends
@@ -3841,6 +3841,219 @@ def facts_of(peer: Peer, req: dict[str, Any]) -> Reply:
         "nnp": nnp,
         "cgroup": cgroup,
     } | extra
+
+
+FACTS_TASKS_MAX = 64  # the tasks one request may name
+FACTS_OVER_MAX = 2  # the folders it may name
+FACTS_TABLE_MAX = (
+    8 * 1024 * 1024
+)  # the most of a mount table that is read to find the rows asked for; a longer one is refused
+FACTS_TABLE_READS = 20  # how often a table that changes while it is read is read again
+ODD_SPACE = re.compile(
+    r"[^\S \n]|[\x1c-\x1f]"
+)  # what a reader that splits at any white space may take for the end of a field: the kernel writes it as it is
+
+
+def facts_of_tasks(peer: Peer, req: dict[str, Any]) -> Reply:
+    """One answer about several tasks, for the core's check of the device threads hidepid hides from it: {tasks: [[PID, INO], ...],
+    over: [PATH, ...]}. A device's mount table has rows for every device of the account that is up, and the check needs the few that
+    lie over the folders it names, so the answer has only those (rows_over), and `over` again as the mark that they are not the whole.
+    `tasks` has one answer for each task asked about, in that order: {pid, ino, gone: true} for one that is not the asker's or ended (the
+    same words for both), else {pid, ino, tgid, state, start, cgroup, table}, the table as its number in `tables`. Tasks of one mount
+    namespace and root share a table within this request; nothing is kept for the next. What cannot be read, and an answer too large
+    for one message, refuses the whole request."""
+    pairs, over = req.get("tasks"), req.get("over")
+    if (
+        not isinstance(pairs, list)
+        or not 0 < len(pairs) <= FACTS_TASKS_MAX
+        or not all(
+            isinstance(p, list)
+            and len(p) == 2
+            and all(type(n) is int and 0 < n < 1 << 63 for n in p)
+            for p in pairs
+        )
+    ):
+        raise Refused(
+            f"tasks takes 1 to {FACTS_TASKS_MAX} pairs of pid and ino", "protocol"
+        )
+    points = points_over(over)
+    tables = Tables(points)
+    try:
+        seen = [task_seen(peer, pid, ino, tables) for pid, ino in pairs]
+    finally:
+        tables.close()
+    reply: Reply = {"ok": True, "over": over, "tasks": seen, "tables": tables.rows}
+    if len(json.dumps(reply, separators=(",", ":"))) > proto.MAX_FRAME:
+        raise Refused("the answer is too large for one message", "too-large")
+    return reply
+
+
+def points_over(over: object) -> set[str]:
+    """The mount points that lie over the folders a request names: each folder itself and every folder above it. They are compared with
+    the rows of a mount table, never opened."""
+    if (
+        not isinstance(over, list)
+        or not 0 < len(over) <= FACTS_OVER_MAX
+        or not all(
+            isinstance(p, str)
+            and p.startswith("/")
+            and not p.startswith("//")
+            and "\0" not in p
+            and len(p) <= 4096
+            and os.path.normpath(p) == p
+            for p in over
+        )
+    ):
+        raise Refused(
+            f"over takes 1 to {FACTS_OVER_MAX} absolute paths without . or ..",
+            "protocol",
+        )
+    points = {"/"}
+    for path in over:
+        while path != "/":
+            points.add(path)
+            path = os.path.dirname(path)
+    return points
+
+
+def rows_over(table: str, points: set[str]) -> str:
+    """The rows of a mount table whose mount point is one of POINTS, in the table's order. Which rows these are is the core's rule
+    (workspace.relativeMountPath): a row it might read another way than the kernel wrote it (an odd space in a name, too few fields)
+    stays in, so what is left out is never one it would have judged by."""
+    odd = not table.isascii() or any(c in table for c in "\t\v\f\r\x1c\x1d\x1e\x1f")
+    kept = []
+    for row in table.split("\n"):
+        fields = row.split(" ", 5)
+        if len(fields) == 6 and not (odd and ODD_SPACE.search(row)):
+            point = fields[4]
+            if "\\" in point:
+                point = re.sub(
+                    r"\\(134|040|011|012)", lambda m: chr(int(m[1], 8)), point
+                )
+            if (point.removesuffix("/") or "/") not in points:
+                continue
+        elif not row:
+            continue
+        kept.append(row + "\n")
+    return "".join(kept)
+
+
+def whole_table(pid: int) -> str:
+    """The mount table of task PID, all of it from one moment: the kernel hands it out in pieces and says (poll) whether a mount came or
+    went since the last look, and then it is read again from its start. One that does not stand still, is longer than
+    FACTS_TABLE_MAX or ends within a row is refused."""
+    with open(f"/proc/{pid}/mountinfo", "rb", buffering=0) as f:
+        change = select.poll()
+        change.register(f, select.POLLPRI)  # and POLLERR, which is always told
+        for _ in range(FACTS_TABLE_READS):
+            f.seek(0)
+            pieces, left = [], FACTS_TABLE_MAX + 1
+            while left > 0 and (piece := f.read(min(left, 1 << 20))):
+                pieces.append(piece)
+                left -= len(piece)
+            if left <= 0:
+                raise Refused("the mount table is too large to read", "too-large")
+            if not change.poll(0):
+                table = b"".join(pieces).decode()
+                if table and not table.endswith("\n"):
+                    raise Refused("the mount table ends within a row", "unreadable")
+                return table
+    raise Refused("the mount table changes while it is read", "unreadable")
+
+
+class Tables:
+    """The mount tables of one request: each distinct one read once. A table is what the kernel makes of a mount namespace and a root,
+    so both are held open while the request lasts (neither number can name another meanwhile), and a task that has moved to another by
+    the time its table was read shares it with nobody."""
+
+    def __init__(self, points: set[str]) -> None:
+        self.points = points
+        self.rows: list[str] = []
+        self.known: dict[tuple[int, ...], int] = {}
+        self.held: list[int] = []
+
+    def close(self) -> None:
+        for fd in self.held:
+            os.close(fd)
+        self.held = []
+
+    def key(self, pid: int) -> tuple[int, ...]:
+        ns = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+        self.held.append(ns)
+        root = os.open(f"/proc/{pid}/root", os.O_PATH | os.O_CLOEXEC)
+        self.held.append(root)
+        with open(
+            f"/proc/self/fdinfo/{root}"
+        ) as f:  # no stat: the root's file system may be one the account answers for
+            info = dict(line.split(":", 1) for line in f if ":" in line)
+        st = os.fstat(ns)
+        return st.st_dev, st.st_ino, int(info["mnt_id"]), int(info["ino"])
+
+    def of(self, pid: int) -> tuple[tuple[int, ...] | None, str | None]:
+        """(what the table of task PID is known by, its rows): no rows when it is a known one, no key when it is this task's alone"""
+        key = self.key(pid)
+        if key in self.known:
+            return key, None
+        rows = rows_over(whole_table(pid), self.points)
+        return (key if self.key(pid) == key else None), rows
+
+    def number(self, key: tuple[int, ...] | None, rows: str | None) -> int:
+        """the place in the answer of what `of` said, once its task is known to be the asker's"""
+        if rows is None and key is not None:
+            return self.known[key]
+        self.rows.append(rows or "")
+        if key is not None:
+            self.known[key] = len(self.rows) - 1
+        return len(self.rows) - 1
+
+
+def task_seen(peer: Peer, pid: int, ino: int, tables: Tables) -> dict[str, Any]:
+    """One task of a facts request with `tasks`, held to facts_of's rule: pinned by its pidfs inode, the asker's by all of its ids, and
+    still that task after the reads. Its table enters the answer only then."""
+    import frostline_sessions as SS  # the one pidfs inode rule
+
+    gone = {"pid": pid, "ino": ino, "gone": True}
+    try:
+        pidfd = os.pidfd_open(pid, PIDFD_THREAD)
+    except (OSError, OverflowError):
+        return gone
+    try:
+        if SS.fd_inode(pidfd) != ino:
+            return gone
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                status = dict(
+                    line.rstrip("\n").split(":\t", 1) for line in f if ":\t" in line
+                )
+            if [int(x) for x in status["Uid"].split()] != [peer.uid] * 4 or [
+                int(x) for x in status["Gid"].split()
+            ] != [peer.gid] * 4:
+                return gone
+            tgid = int(status["Tgid"])
+            with open(f"/proc/{tgid}/stat") as f:
+                start = f.read().rsplit(") ", 1)[1].split()[19]
+            with open(f"/proc/{pid}/cgroup") as f:
+                cgroup = next(line[3:-1] for line in f if line.startswith("0::"))
+            state = status["State"][:1]
+            zombie = state == "Z"  # it holds no mount namespace any more
+            key, rows = (None, "") if zombie else tables.of(pid)
+        except (OSError, KeyError, ValueError, IndexError, StopIteration):
+            if select.select([pidfd], [], [], 0)[0]:
+                return gone
+            raise Refused("that process could not be read", "unreadable") from None
+        if select.select([pidfd], [], [], 0)[0]:
+            return gone  # it exited during the reads: pid may have named another task
+        return {
+            "pid": pid,
+            "ino": ino,
+            "tgid": tgid,
+            "state": state,
+            "start": start,
+            "cgroup": cgroup,
+            "table": tables.number(key, rows),
+        }
+    finally:
+        os.close(pidfd)
 
 
 class Op:

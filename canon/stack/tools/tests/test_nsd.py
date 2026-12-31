@@ -3539,6 +3539,331 @@ class Facts(unittest.TestCase):
         self.assertEqual(e.exception.code, "protocol")
 
 
+class FactsOfTasks(unittest.TestCase):
+    """op facts with `tasks`: several of the asker's tasks in one answer, of each mount table only the rows over the folders named. A
+    device's table has rows for every device of the account that is up: with several the whole one no longer fitted an answer, and
+    every command that needs the core's private folder was refused"""
+
+    OVER = ("/var/lib/frostline/core-io", "/home/u/state/core-io")
+    ROWS = (
+        "24 1 0:19 / / rw - overlay overlay rw\n",
+        "25 24 8:1 /home/u/state /var/lib/frostline rw - ext4 /dev/root rw\n",
+        "30 25 0:20 / /var/lib/frostline/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n",
+        "31 24 0:21 / /home/u/state/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n",
+    )
+
+    def setUp(self) -> None:
+        import frostline_sessions as SS
+
+        self.SS = SS
+
+    def peer(self, uid: int | None = None) -> N.Peer:
+        me = N.Peer(
+            os.getpid(),
+            os.getuid() if uid is None else uid,
+            os.getgid(),
+            os.pidfd_open(os.getpid()),
+        )
+        self.addCleanup(os.close, me.pidfd)
+        return me
+
+    def pair(self, pid: int) -> list[int]:
+        return [pid, self.SS.pidfs_inode(pid) or 1]
+
+    def child(self) -> int:
+        p = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p.pid
+
+    def ask(
+        self,
+        tasks: object,
+        over: object = OVER,
+        uid: int | None = None,
+    ) -> N.Reply:
+        named = list(over) if isinstance(over, tuple) else over
+        return N.facts_of_tasks(self.peer(uid), {"tasks": tasks, "over": named})
+
+    def phones(self, n: int) -> str:
+        """the rows N devices of the account leave in a mount table, about 8 KB each"""
+        row = "%d 25 8:1 /home/u/state/dn-%08x/p/%d /var/lib/frostline/dn-%08x/p/%d rw,nosuid,nodev master:%d - ext4 /dev/root rw\n"
+        return "".join(
+            row % (100 + 64 * k + i, k, i, k, i, i) for k in range(n) for i in range(64)
+        )
+
+    def test_the_answer_is_the_rows_over_the_folders_however_many_devices_are_up(
+        self,
+    ) -> None:
+        me = self.pair(os.getpid())
+        for n in (0, 1, 8, 40, 248):
+            table = self.ROWS[0] + self.phones(n) + "".join(self.ROWS[1:])
+            with (
+                self.subTest(devices=n, table=len(table)),
+                mock.patch.object(N, "whole_table", return_value=table),
+            ):
+                got = self.ask([me] * N.FACTS_TASKS_MAX)
+                self.assertEqual(got["tables"], ["".join(self.ROWS)])
+                self.assertEqual(got["over"], list(self.OVER))
+                self.assertEqual({t["table"] for t in got["tasks"]}, {0})
+                self.assertEqual(len(got["tasks"]), N.FACTS_TASKS_MAX)
+
+    def test_every_row_at_or_above_a_folder_stays_and_no_other(self) -> None:
+        """a row left out could be the mount that uncovers the folder, so one that might be read as such stays too"""
+        stay = [
+            "40 24 0:30 / /var rw - tmpfs t rw\n",
+            "41 24 0:31 / /var/lib rw shared:1 master:2 - tmpfs t rw\n",
+            "42 30 0:32 / /var/lib/frostline/core-io rw - tmpfs t rw\n",
+            "43 24 0:33 / / rw - tmpfs t rw\n",
+            "44 24 0:34 / /home/u rw - fuse x rw\n",
+            "45 24 0:35 / /home/u/ rw - fuse x rw\n",
+            "not a row\n",
+            "46 24 0:36 / /mnt/a\u00a0b rw - tmpfs t rw\n",
+            "47 24 0:37 / /mnt/a\rb rw - tmpfs t rw\n",
+            "48 24  0:38 / /mnt rw - tmpfs t rw\n",
+        ]
+        go = [
+            "50 24 0:40 / /var/lib/frostline/core-io/below rw - tmpfs t rw\n",
+            "51 24 0:41 / /var/lib/frostline/core rw - tmpfs t rw\n",
+            "52 24 0:42 / /var/lib/frostline/core-io2 rw - tmpfs t rw\n",
+            "53 24 0:43 /var/lib /mnt rw - tmpfs t rw\n",
+            "54 24 0:44 / /var/lib/frostline/core-io//deleted rw - tmpfs t rw\n",
+            "55 24 0:45 / /mnt/\u00e9 rw - tmpfs t rw\n",
+        ]
+        points = N.points_over(list(self.OVER))
+        table = "".join(r for i, s in enumerate(stay) for r in (s, go[i % len(go)]))
+        self.assertEqual(N.rows_over(table, points), "".join(stay))
+        for space in "\t\v\f\r\x1c\x1d\x1e\x1f\x85\u00a0\u2003\u3000":
+            row = f"61 24 0:51 / /mnt/a{space}b rw - tmpfs t rw\n"
+            with self.subTest(space=hex(ord(space))):
+                self.assertEqual(N.rows_over(row, points), row)
+        for name, raw in (
+            ("a b", "a\\040b"),
+            ("a\\b", "a\\134b"),
+            ("a\\040b", "a\\134040b"),
+            ("a\tb\nc", "a\\011b\\012c"),
+            ("\u00e9", "\u00e9"),
+        ):
+            row = f"60 24 0:50 / /home/{raw} rw - tmpfs t rw\n"
+            with self.subTest(name):
+                self.assertEqual(
+                    N.rows_over(row, N.points_over([f"/home/{name}/core-io"])), row
+                )
+                self.assertEqual(N.rows_over(row, points), "")
+
+    def test_each_task_has_its_answer_in_the_order_asked(self) -> None:
+        """another account's, an ended one and one under another inode are the same answer, whatever their tables are"""
+        ended = subprocess.Popen(["true"])
+        ended_pair = self.pair(ended.pid)
+        ended.wait()
+        child = self.child()
+        me = self.pair(os.getpid())
+        tasks = [self.pair(child), self.pair(1), me, ended_pair, [me[0], me[1] + 1]]
+        got = self.ask(tasks)
+        self.assertEqual([[t["pid"], t["ino"]] for t in got["tasks"]], tasks)
+        self.assertEqual(
+            [t.get("gone") for t in got["tasks"]], [None, True, None, True, True]
+        )
+        for t in (got["tasks"][1], got["tasks"][3], got["tasks"][4]):
+            self.assertEqual(set(t), {"pid", "ino", "gone"})
+        for t in (got["tasks"][0], got["tasks"][2]):
+            with open(f"/proc/{t['pid']}/stat") as f:
+                self.assertEqual(t["start"], f.read().rsplit(") ", 1)[1].split()[19])
+            with open(f"/proc/{t['pid']}/cgroup") as f:
+                self.assertIn(f"0::{t['cgroup']}\n", f.readlines())
+            self.assertEqual(t["tgid"], t["pid"])
+            self.assertIn(t["state"], ("R", "S", "D"))
+        # both are in this namespace: one table, and it is what the kernel says now
+        self.assertEqual((got["tasks"][0]["table"], got["tasks"][2]["table"]), (0, 0))
+        with open("/proc/self/mountinfo") as f:
+            self.assertEqual(
+                got["tables"], [N.rows_over(f.read(), N.points_over(list(self.OVER)))]
+            )
+
+    def test_a_table_of_another_account_is_neither_read_nor_answered(self) -> None:
+        with mock.patch.object(N, "whole_table") as read:
+            got = self.ask([self.pair(os.getpid())], uid=os.getuid() + 1)
+        self.assertEqual(got["tasks"][0]["gone"], True)
+        self.assertEqual(got["tables"], [])
+        read.assert_not_called()
+
+    def test_a_task_that_ends_while_it_is_read_leaves_no_table(self) -> None:
+        """its number may name another account's task by then"""
+        p = subprocess.Popen(["sleep", "60"])
+        pair = self.pair(p.pid)
+
+        def ends(pid: int) -> str:
+            p.kill()
+            p.wait()
+            return "".join(self.ROWS)
+
+        def ends_after(tables: N.Tables, pid: int) -> tuple[Any, Any]:
+            said = of(tables, pid)
+            q.kill()
+            q.wait()
+            return said
+
+        of, q = N.Tables.of, subprocess.Popen(["sleep", "60"])
+        other = self.pair(q.pid)
+        for ended, patch in (
+            (pair, mock.patch.object(N, "whole_table", ends)),
+            (other, mock.patch.object(N.Tables, "of", ends_after)),
+        ):
+            with patch:
+                got = self.ask([ended])
+            self.assertEqual(
+                got["tasks"], [{"pid": ended[0], "ino": ended[1], "gone": True}]
+            )
+            self.assertEqual(got["tables"], [])
+
+    def test_a_live_task_that_cannot_be_read_refuses_the_whole_request(self) -> None:
+        with (
+            mock.patch.object(N, "whole_table", side_effect=PermissionError),
+            self.assertRaises(N.Refused) as e,
+        ):
+            self.ask([self.pair(os.getpid())])
+        self.assertEqual(e.exception.code, "unreadable")
+
+    def test_tasks_of_two_namespaces_share_no_table(self) -> None:
+        keys = iter([(1,), (1,), (2,), (2,), (1,)])
+        tables = iter([self.ROWS[0], "".join(self.ROWS)])
+        me = self.pair(os.getpid())
+        with (
+            mock.patch.object(N.Tables, "key", lambda *_: next(keys)),
+            mock.patch.object(N, "whole_table", lambda _: next(tables)),
+        ):
+            got = self.ask([me, me, me])
+        self.assertEqual([t["table"] for t in got["tasks"]], [0, 1, 0])
+        self.assertEqual(got["tables"], [self.ROWS[0], "".join(self.ROWS)])
+        # one that moved to another namespace while its table was read: nobody shares what was read
+        keys = iter([(1,), (2,), (1,), (1,)])
+        tables = iter([self.ROWS[0], "".join(self.ROWS)])
+        with (
+            mock.patch.object(N.Tables, "key", lambda *_: next(keys)),
+            mock.patch.object(N, "whole_table", lambda _: next(tables)),
+        ):
+            self.assertEqual([t["table"] for t in self.ask([me, me])["tasks"]], [0, 1])
+
+    def test_an_answer_too_large_for_one_message_is_refused(self) -> None:
+        keys = iter((i // 2,) for i in range(2 * N.FACTS_TASKS_MAX))
+        big = "".join(self.ROWS) + self.ROWS[2] * 20
+        me = self.pair(os.getpid())
+        with (
+            mock.patch.object(N.Tables, "key", lambda *_: next(keys)),
+            mock.patch.object(N, "whole_table", return_value=big),
+            self.assertRaises(N.Refused) as e,
+        ):
+            self.ask([me] * N.FACTS_TASKS_MAX)
+        self.assertEqual(e.exception.code, "too-large")
+
+    def test_a_request_names_few_tasks_and_one_or_two_clean_folders(self) -> None:
+        me = self.pair(os.getpid())
+        for bad in (
+            [],
+            "/var",
+            ["var"],
+            [""],
+            ["/var/"],
+            ["/var/../etc"],
+            ["/var/./x"],
+            ["//var"],
+            ["/a\0b"],
+            [1],
+            [None],
+            {"/a": 1},
+            None,
+            ["/" + "x" * 4096],
+            ["/a", "/b", "/c"],
+        ):
+            with self.subTest(over=bad), self.assertRaises(N.Refused) as e:
+                self.ask([me], bad)
+            self.assertEqual(e.exception.code, "protocol")
+        for bad in (
+            [],
+            None,
+            me,
+            [me[:1]],
+            [[str(me[0]), me[1]]],
+            [[True, 1]],
+            [[0, 1]],
+            [[-1, 1]],
+            [[1, 1 << 64]],
+            [me] * (N.FACTS_TASKS_MAX + 1),
+        ):
+            with self.subTest(tasks=bad), self.assertRaises(N.Refused) as e:
+                self.ask(bad)
+            self.assertEqual(e.exception.code, "protocol")
+
+
+class WholeTable(unittest.TestCase):
+    """the service reads a mount table whole and from one moment, or not at all"""
+
+    class Kernel(io.BytesIO):
+        """a mountinfo the kernel hands out in small pieces; `then` runs once after the first piece"""
+
+        def __init__(self, text: bytes, then: Any = None) -> None:  # noqa: ANN401
+            super().__init__(text)
+            self.then, self.most = then, 0
+
+        def read(self, n: int | None = -1, /) -> bytes:
+            got = super().read(min(n or 0, 4096))
+            self.most = max(self.most, self.tell())
+            then, self.then = self.then, None
+            if then:
+                then(self)
+            return got
+
+        def fileno(self) -> int:
+            return 0
+
+    def table(self, kernel: Kernel, changes: list[bool]) -> str:
+        """whole_table of KERNEL, whose poll tells CHANGES one after another, then no more"""
+        told = iter(changes)
+        poll = mock.Mock()
+        poll.return_value.poll = lambda _ms: [(0, 8)] if next(told, False) else []
+        with (
+            mock.patch("builtins.open", lambda *a, **k: kernel),
+            mock.patch.object(N.select, "poll", poll),
+        ):
+            return N.whole_table(1)
+
+    def test_a_table_that_changes_while_it_is_read_is_read_again_from_its_start(
+        self,
+    ) -> None:
+        old, new = (
+            b"1 0 0:1 / /old rw - t t rw\n" * 400,
+            b"2 0 0:1 / /new rw - t t rw\n" * 400,
+        )
+
+        def change(kernel: io.BytesIO) -> None:
+            at = kernel.tell()
+            kernel.seek(0)
+            kernel.write(new)
+            kernel.seek(at)
+
+        self.assertEqual(self.table(self.Kernel(old, change), [True]), new.decode())
+        with self.assertRaises(N.Refused) as e:
+            self.table(self.Kernel(old), [True] * 1000)
+        self.assertEqual(e.exception.code, "unreadable")
+
+    def test_a_long_or_cut_table_is_refused_and_read_no_further(self) -> None:
+        row = b"1 0 0:1 / /x rw - t t rw\n"
+        fits = row * (N.FACTS_TABLE_MAX // len(row))
+        self.assertEqual(self.table(self.Kernel(fits), []), fits.decode())
+        long = self.Kernel(fits + row * 4000)
+        with self.assertRaises(N.Refused) as e:
+            self.table(long, [])
+        self.assertEqual(e.exception.code, "too-large")
+        self.assertEqual(long.most, N.FACTS_TABLE_MAX + 1)
+        with self.assertRaises(N.Refused) as e:
+            self.table(self.Kernel(row + row[:-4]), [])
+        self.assertEqual(e.exception.code, "unreadable")
+
+    def test_the_kernels_own(self) -> None:
+        with open("/proc/self/mountinfo") as f:
+            self.assertEqual(N.whole_table(os.getpid()), f.read())
+
+
 class FactsConnection(unittest.TestCase):
     """the core's facts connection (root ruling 12-07, option a): one worker serves every facts request on it, each read afresh,
     the asker classified again before each; another operation, an asker turned device, idleness or a close end it"""
@@ -3626,6 +3951,22 @@ class FactsConnection(unittest.TestCase):
         self.assertEqual(self.ask(conn, 1)["code"], "not-found")
         self.assertTrue(self.ask(conn, os.getpid())["ok"])
         conn.shutdown(socket.SHUT_WR)
+        self.assertEqual(self.ended(conn, worker), 0)
+
+    def test_questions_about_one_task_and_about_several_share_the_connection(
+        self,
+    ) -> None:
+        conn, worker = self.serve()
+        me = [os.getpid(), self.SS.pidfs_inode(os.getpid())]
+        several = {"v": proto.PROTOCOL, "op": "facts", "tasks": [me], "over": ["/x"]}
+        for _ in range(2):
+            proto.send_frame(conn, several)
+            got = proto.recv_frame(conn)[0]
+            self.assertEqual((got["ok"], got["over"]), (True, ["/x"]))
+            self.assertEqual(got["tasks"][0]["tgid"], os.getpid())
+            self.assertTrue(self.ask(conn, os.getpid())["ok"])
+        proto.send_frame(conn, several | {"over": ["x"]})
+        self.assertEqual(proto.recv_frame(conn)[0]["code"], "protocol")
         self.assertEqual(self.ended(conn, worker), 0)
 
     def test_another_operation_ends_the_connection(self) -> None:

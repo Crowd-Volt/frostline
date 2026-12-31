@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,8 +21,10 @@ type hiddenBox struct {
 	proc      string
 	vouchRoot string
 	asked     []int32
+	over      []string // the folders the last question named
 	hiddenPID int
 	gonePID   int
+	short     bool // the reader leaves the last thread out
 }
 
 const (
@@ -72,12 +75,24 @@ func newHiddenBox(t *testing.T, gone bool) *hiddenBox {
 	return b
 }
 
-func (b *hiddenBox) reader(tid int32, ino uint64) (procfacts.Facts, bool, error) {
-	b.asked = append(b.asked, tid)
-	if want, _, err := taskAlive(int(tid)); err != nil || want != ino {
-		return procfacts.Facts{}, false, errors.New("asked by another inode than the thread's own")
+func (b *hiddenBox) reader(tasks []procfacts.Task, over []string) ([]procfacts.Seen, error) {
+	b.over = over
+	seen := make([]procfacts.Seen, 0, len(tasks))
+	for _, task := range tasks {
+		b.asked = append(b.asked, task.Pid)
+		if want, _, err := taskAlive(int(task.Pid)); err != nil || want != task.Ino {
+			return nil, errors.New("asked by another inode than the thread's own")
+		}
+		facts, found, err := b.answer(task.Pid)
+		if err != nil {
+			return nil, err
+		}
+		seen = append(seen, procfacts.Seen{Facts: facts, Gone: !found})
 	}
-	return b.answer(tid)
+	if b.short {
+		seen = seen[:len(seen)-1]
+	}
+	return seen, nil
 }
 
 func (b *hiddenBox) check(t *testing.T, reader HiddenThreads) error {
@@ -150,8 +165,18 @@ func TestADeviceThreadHidepidHidesIsReadThroughTheService(t *testing.T) { //noli
 			if len(b.asked) != 1 || b.asked[0] != int32(b.hiddenPID) { //nolint:gosec // a test pid
 				t.Fatalf("asked %v, want only the live hidden thread %d (not the ended %d)", b.asked, b.hiddenPID, b.gonePID)
 			}
+			if want := []string{hiddenTarget, hiddenRealState + "/core-io"}; !slices.Equal(b.over, want) {
+				t.Fatalf("asked for the rows over %v, want %v: the check judges by both", b.over, want)
+			}
 		})
 	}
+	t.Run("a thread without an answer refuses", func(t *testing.T) {
+		b := newHiddenBox(t, false)
+		b.short, b.answer = true, func(int32) (procfacts.Facts, bool, error) { return hiddenView(hiddenMasked), true, nil }
+		if err := b.check(t, b.reader); !errors.Is(err, errUnmaskedCoreIO) || !strings.Contains(err.Error(), "1 hidden threads were read as 0") {
+			t.Fatalf("got %v", err)
+		}
+	})
 	t.Run("no reader refuses at once", func(t *testing.T) {
 		b := newHiddenBox(t, false)
 		err := b.check(t, nil)
@@ -187,5 +212,41 @@ func TestAHiddenThreadOfAnotherAccountsCgroupIsNotAsked(t *testing.T) {
 	processes, hidden, err = processesOf(t.TempDir(), []int{live}, []int{live}, nil, map[int]bool{})
 	if err != nil || len(processes) != 0 || len(hidden) != 0 {
 		t.Fatalf("a /proc that shows everything: gone is gone: %v %v %v", processes, hidden, err)
+	}
+}
+
+// Every hidden thread is held to the mask, whichever place it has in the answer.
+func TestOneUnmaskedThreadAmongManyRefuses(t *testing.T) {
+	t.Parallel()
+	const many = 150
+	tasks := make([]hiddenTask, many)
+	for i := range tasks {
+		tasks[i] = hiddenTask{tid: 1000 + i, ino: uint64(5000 + i)} //nolint:gosec // a test number
+	}
+	core := coreIOMountView{launcher: &launcherRecord{RealState: hiddenRealState}}
+	for _, bad := range []int{-1, 0, 1, 63, 64, many - 1} {
+		err := core.holdHidden(tasks, hiddenTarget, func(asked []procfacts.Task, _ []string) ([]procfacts.Seen, error) {
+			seen := make([]procfacts.Seen, len(asked))
+			for i := range asked {
+				if asked[i].Pid != int32(1000+i) || asked[i].Ino != uint64(5000+i) { //nolint:gosec // a test number
+					t.Errorf("task %d was asked about as %+v", i, asked[i])
+				}
+				seen[i].Facts = hiddenView(hiddenMasked)
+				if i == bad {
+					seen[i].Mountinfo = hiddenHost
+				}
+			}
+			return seen, nil
+		})
+		var refused processRefused
+		if err == nil {
+			if bad >= 0 {
+				t.Fatalf("thread %d is unmasked and nothing refused", bad)
+			}
+			continue
+		}
+		if bad < 0 || !errors.As(err, &refused) || !strings.Contains(err.Error(), "thread "+strconv.Itoa(1000+bad)+":") {
+			t.Fatalf("thread %d unmasked: %v", bad, err)
+		}
 	}
 }

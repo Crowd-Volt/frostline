@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"syscall"
 	"time"
 
@@ -280,4 +281,58 @@ func (c *Conn) Facts(ctx context.Context, pid int32, ino uint64, view bool) (pro
 	defer reply.Close()
 	err = reply.decode(&out)
 	return out, err
+}
+
+// MaxTasks is the most tasks one Views question names (frostline_nsd.FACTS_TASKS_MAX).
+const MaxTasks = 64
+
+// Views asks for what the check of device threads reads of each of tasks, in one question: of its mount table only the rows whose mount
+// point is a folder in over or lies above one. The answer carries over again as the mark that its tables are such rows; one without
+// that mark, or that does not name every task in the order asked, is an ErrProtocol. A service of an older kit does not know the
+// question and refuses it ("protocol"); Facts with its view asks the same of one task and answers the whole table.
+func (c *Conn) Views(ctx context.Context, tasks []procfacts.Task, over []string) ([]procfacts.Seen, error) {
+	pairs := make([][2]uint64, len(tasks))
+	for i, task := range tasks {
+		pairs[i] = [2]uint64{uint64(task.Pid), task.Ino} //nolint:gosec // a thread id
+	}
+	reply, err := c.Call(ctx, "facts", Fields{"tasks": mustMarshal(pairs), "over": mustMarshal(over)})
+	if err != nil {
+		return nil, err
+	}
+	defer reply.Close()
+	var got struct {
+		Over  []string `json:"over"`
+		Tasks []struct {
+			Table *int `json:"table"`
+			procfacts.Facts
+
+			Ino  uint64 `json:"ino"`
+			Pid  int32  `json:"pid"`
+			Gone bool   `json:"gone"`
+		} `json:"tasks"`
+		Tables []string `json:"tables"`
+	}
+	if err := reply.decode(&got); err != nil {
+		return nil, err
+	}
+	if !slices.Equal(got.Over, over) || len(got.Tasks) != len(tasks) {
+		return nil, fmt.Errorf("%w: facts of %d tasks answered with %d, for the folders %q", ErrProtocol, len(tasks), len(got.Tasks), got.Over)
+	}
+	seen := make([]procfacts.Seen, len(tasks))
+	for i := range got.Tasks {
+		task := &got.Tasks[i]
+		if task.Pid != tasks[i].Pid || task.Ino != tasks[i].Ino {
+			return nil, fmt.Errorf("%w: facts of task %d answered for task %d", ErrProtocol, tasks[i].Pid, task.Pid)
+		}
+		if task.Gone {
+			seen[i].Gone = true
+			continue
+		}
+		if task.Table == nil || *task.Table < 0 || *task.Table >= len(got.Tables) || task.Tgid <= 0 || task.State == "" {
+			return nil, fmt.Errorf("%w: facts of task %d are not whole", ErrProtocol, task.Pid)
+		}
+		seen[i].Facts = task.Facts
+		seen[i].Mountinfo = got.Tables[*task.Table]
+	}
+	return seen, nil
 }
