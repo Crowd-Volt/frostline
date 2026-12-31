@@ -77,6 +77,25 @@ class Orphans(unittest.TestCase):
         self.assertFalse((self.frames / REC.NATIVE_SWITCH).exists())
         self.assertLess(time.monotonic() - t0, 3.0, 'the device stops writing within a few seconds of the kill')
 
+    def test_a_recorder_that_proc_hides_is_alive_until_it_is_gone(self) -> None:
+        """on a team box /proc shows nobody a recorder of the core's: each native take was cut short after a fifth of a second"""
+        recorder = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(recorder.kill)
+        started = REC.proc_start(recorder.pid)
+        assert started is not None
+        host = self.host(recorder.pid, size=4096)
+        self.switch(host)
+        with mock.patch.object(REC, 'proc_start', lambda _pid: None):
+            self.assertFalse(REC.watch_switch(recorder.pid, started[0], self.frames, host, poll=0.01, limit=0.2))
+            self.assertIsNone(REC.reap_switch(self.frames))
+            self.assertEqual(REC.native_orphans(self.tmp, remove=True), [])
+            self.assertTrue(host.exists() and (self.frames / REC.NATIVE_SWITCH).exists(), 'the take goes on')
+            recorder.kill()
+            recorder.wait()
+            self.assertTrue(REC.watch_switch(recorder.pid, started[0], self.frames, host, poll=0.01, limit=2))
+            self.assertEqual([f['path'] for f in REC.native_orphans(self.tmp, remove=True)], [str(host)])
+        self.assertFalse(host.exists())
+
     def test_the_watchdog_leaves_a_switch_that_points_elsewhere(self):
         child = subprocess.Popen([sys.executable, '-c', 'pass'])
         child.wait()

@@ -1236,9 +1236,23 @@ def proc_start(pid):
         return None
 
 
+def _signals(pid: int) -> bool:
+    """is there a process PID? By a signal that is not sent: a /proc that hides other processes (hidepid, as on a team box) hides a
+    recorder from its own account too, since the core's steps let nobody read their memory"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:   # another account's
+        pass
+    return True
+
+
 def proc_alive(pid, started=None):
     got = proc_start(pid)
-    if got is None or got[1] in ('Z', 'X'):   # gone, or a zombie nobody has waited for
+    if got is None:   # gone, or hidden: then nothing says when it started
+        return _signals(pid)
+    if got[1] in ('Z', 'X'):   # a zombie nobody has waited for
         return False
     return started is None or got[0] == started
 
