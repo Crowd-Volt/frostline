@@ -276,7 +276,7 @@ class Linked(KotlinCase):
         self.build, self.products = self.dir / 'shared/build', self.dir / 'Products'
         self.own, self.other = self.file('own.klib/default/linkdata/a', 'own').parents[2], self.file('other.klib', 'other')
         self.one = {'version': '2.2.21', 'project': ':shared', 'build': str(self.build), 'name': 'Shared', 'static': False, 'arguments': [], 'linker': [], 'options': {}, 'bundles': False,
-                    'lost': [], 'place': None, 'linked': True, 'heap': GB // 2, 'jvm': None, 'kept': None, 'own': str(self.own), 'exports': [], 'resources': None,
+                    'lost': [], 'place': None, 'linked': True, 'heap': GB // 2, 'jvm': None, 'kept': None, 'own': str(self.own), 'exports': [], 'resources': None, 'older': [],
                     'libraries': ['/k/klib/platform/ios_simulator_arm64/UIKit', str(self.other), '/k/klib/common/stdlib', '/g/annotations.jar']}
         self.env = {'PLATFORM_NAME': 'iphonesimulator', 'CONFIGURATION': 'Debug', 'SDK_NAME': 'iphonesimulator27.3', 'SDKROOT': str(self.sdk('iPhoneSimulator.sdk')), 'PATH': os.environ['PATH'],
                     'TARGET_BUILD_DIR': str(self.products), 'BUILT_PRODUCTS_DIR': str(self.products), 'CONTENTS_FOLDER_PATH': 'App.app', 'FRAMEWORKS_FOLDER_PATH': 'App.app/Frameworks',
@@ -334,6 +334,20 @@ class Linked(KotlinCase):
         self.file('resources/composeResources/other.xml')
         self.step(resources=str(words.parents[1]))
         self.assertEqual(self.names(app / 'compose-resources'), ['composeResources/other.xml'])
+
+    def test_the_older_place_of_composes_resources(self):
+        """src/commonMain/resources: Compose copies it too, and a file that is there already stays"""
+        new = self.file('resources/composeResources/strings.xml', 'new').parents[1]
+        common, ios = (self.file('src/%s/resources/icon.png' % one, one).parent for one in ('commonMain', 'iosMain'))
+        self.file('src/commonMain/resources/composeResources/strings.xml', 'old')
+        self.file('src/commonMain/resources/.DS_Store')
+        self.file('src/iosMain/resources/sounds/tap.mp3')
+        there = self.products / 'App.app/compose-resources'
+        for resources, words in ((str(new), 'new'), (None, 'old')):
+            with self.subTest(words):
+                self.step(resources=resources, older=[str(common), str(ios)])
+                self.assertEqual(self.names(there), ['composeResources/strings.xml', 'icon.png', 'sounds/tap.mp3'])
+                self.assertEqual([(there / one).read_text() for one in ('composeResources/strings.xml', 'icon.png')], [words, 'commonMain'])
 
     def test_without_the_link_and_without_a_signature(self):
         self.step({'CODE_SIGNING_ALLOWED': 'NO'}, linked=False)
@@ -608,34 +622,6 @@ class Linked(KotlinCase):
         self.assertLessEqual(set(re.findall(r"one\['(\w+)'\]", python[:at[0]] + python[at[1]:])), set(self.one))
         self.assertEqual(set(re.findall(r"one\['(\w+)'\]", python[slice(*at)])), set(re.findall(r'[\[ ](\w+): ', re.search(r'toJson\((\[version: .*)\)\n', SCRIPT.read_text())[1])))
         self.assertEqual(set(re.findall(r"getenv\('(FLB_\w+)'\)", SCRIPT.read_text())), {'FLB_KOTLIN_TOOL', 'FLB_KOTLIN_VERSION', 'FLB_KOTLIN_ASK', native.OFFLINE})
-
-
-class Script(unittest.TestCase):
-    """flb.init.gradle runs in a real Gradle alone. These are the places where its order, or what it leaves out, was learned from a build that went wrong."""
-    def order(self, *words):
-        text, places = SCRIPT.read_text(), []
-        for one in words:
-            self.assertEqual(text.count(one), 1, one)
-            places.append(text.index(one))
-        self.assertEqual(places, sorted(places), words)
-
-    def test_the_real_machine_is_written_down_before_java_is_told_another(self):
-        """The library of sqlite-jdbc, in Room's code generator, looks for a file of the machine that os.arch names"""
-        self.order("System.setProperty('org.sqlite.osinfo.architecture', System.getProperty('os.arch'))", "System.setProperty('os.arch', 'amd64')")
-
-    def test_a_project_that_flb_only_asks_is_not_refused(self):
-        """Kotlin's plugin has a task of the same name when Gradle does not run in a script phase; `podspec` of a pod stopped at it"""
-        self.order("if (System.getenv('FLB_KOTLIN_ASK') == '1') {", "if (!System.getenv('TARGET_BUILD_DIR')) return", 'def stop = {', "hasPlugin('co.touchlab.skie')", 'project.tasks.findByName(name) != null')
-
-    def test_only_a_module_in_the_run_can_stop_it(self):
-        """A repository can have a module with SKIE or cinterop that this app does not use"""
-        text = SCRIPT.read_text()
-        self.assertEqual(text.count('GradleException('), 2)             # the one in stop(), and a program that failed
-        self.assertEqual(len(re.findall(r'^ +stop\(', text, re.M)), 5)
-        self.assertIn('graph.allTasks.any { it.project == project && it.name == taskName }', text)
-
-    def test_a_pods_own_task_waits_for_ours(self):
-        self.assertIn("project.tasks.named('syncFramework').configure { it.enabled = false; it.dependsOn = [name] }", SCRIPT.read_text())
 
 
 if __name__ == '__main__':

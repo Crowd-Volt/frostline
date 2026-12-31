@@ -160,6 +160,15 @@ def replace(source, to):
     shutil.copytree(source, to, symlinks=True)
 
 
+def add(folder, to):
+    """The files of FOLDER that are not in TO yet, as Compose adds them; hidden ones, such as .DS_Store, stay out"""
+    for one in sorted(folder.rglob('[!.]*')):
+        there = to / one.relative_to(folder)
+        if one.is_file() and not there.exists():
+            there.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(one, there)
+
+
 def embed(framework, folder, env):
     """The framework in the app, signed"""
     replace(framework, folder / framework.name)
@@ -211,8 +220,13 @@ def main(file, env=os.environ):
                 shutil.rmtree(beside)
             beside.parent.mkdir(parents=True, exist_ok=True)
             native.link(beside, framework)
+    words = resources / 'compose-resources'
     if one['resources']:
-        replace(one['resources'], resources / 'compose-resources')
+        replace(one['resources'], words)
+    elif one['older']:
+        shutil.rmtree(words, ignore_errors=True)
+    for folder in one['older']:
+        add(Path(folder), words)
 
 
 if __name__ == '__main__':

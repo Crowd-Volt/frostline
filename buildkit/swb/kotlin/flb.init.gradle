@@ -139,6 +139,11 @@ allprojects { project ->
             def resourcesTask = aggregate ?: project.tasks.findByName('assembleIosSimulatorArm64MainResources')
             def resources = project.layout.buildDirectory.dir(aggregate ? 'kotlin-multiplatform-resources/aggregated-resources/iosSimulatorArm64'
                 : 'generated/compose/resourceGenerator/assembledResources/iosSimulatorArm64Main').get().asFile
+            // The older place, src/commonMain/resources, is still taken by Compose's own step (syncComposeResourcesForIos), from every source set. It copies what is not there yet.
+            def older = project.files()
+            if (project.plugins.hasPlugin('org.jetbrains.compose') && project.findProperty('compose.ios.resources.sync')?.toString() != 'false') {
+                framework.compilation.allKotlinSourceSets.each { older.from(it.resources.sourceDirectories) }
+            }
             def build = project.layout.buildDirectory.get().asFile
             def own = compile.flatMap { it.outputFile }
             def libraries = dependencies.elements.map { it.collect { it.asFile } }
@@ -200,7 +205,8 @@ allprojects { project ->
                     }
                     said.parentFile.mkdirs()
                     said.text = groovy.json.JsonOutput.toJson(plain + [lost: lost.collect { it.toString() }, own: own.get().toString(), libraries: libraries.get().findAll { it.exists() }.collect { it.path },
-                                                                       exports: exports.get().collect { it.path }, resources: hasResources && resources.isDirectory() ? resources.path : null])
+                                                                       exports: exports.get().collect { it.path }, resources: hasResources && resources.isDirectory() ? resources.path : null,
+                                                                       older: older.files.findAll { it.isDirectory() }.collect { it.path }])
                     run(tool, said.path)
                 }
             }
