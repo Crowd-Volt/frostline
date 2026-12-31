@@ -66,13 +66,22 @@ func (r *Reads) runtimeChoice(a *schema.UpArgs) *service.Failure {
 		return nil
 	}
 	if !rt.Derived {
-		setUp := []string{"setup", "--runtime", rt.Name()} // a list, as the parser takes only this kit's versions and archtest tries others
 		return cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
-			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...).Hint("it says how much disk that takes, and names the command for root where root keeps the iOS files")})
+			"runtime": rt.SetupKey, "next": setUpStep(&rt).Hint("it says how much disk that takes")})
 	}
 	key := rt.SetupKey
 	a.Runtime = &key
 	return nil
+}
+
+// setUpStep is the command that sets RT up on this machine: `frostline setup`, or root's installer where root keeps the iOS files. The words
+// are a list, as the parser takes only this kit's versions and archtest tries others.
+func setUpStep(rt *lifecycle.Runtime) nextstep.Step {
+	if rt.Installer != "" {
+		return nextstep.Program("sudo", "bash", rt.Installer, "--runtime", rt.Name()).Hint("root keeps the iOS files on this machine, once for every account")
+	}
+	words := []string{"setup", "--runtime", rt.Name()}
+	return nextstep.Frostline(words...)
 }
 
 // deviceFloor refuses a device type whose profile needs a later iOS than rt (requires_runtime.min_version, as `device types`
@@ -155,7 +164,7 @@ func (r *Reads) runner(t *lifecycle.DeviceType) (best *lifecycle.Runtime, standa
 func (r *Reads) onRuntime(app string, t *lifecycle.DeviceType, rt *lifecycle.Runtime, more ...string) nextstep.Step {
 	flags := append([]string{"--device-type", t.ID, "--runtime", rt.Name()}, more...)
 	if !rt.Derived {
-		return nextstep.Frostline("setup", "--runtime", rt.Name()).Hint("then the same start with " + strings.Join(flags, " "))
+		return setUpStep(rt).Hint("then the same start with " + strings.Join(flags, " "))
 	}
 	if !nextstep.IsName(app) {
 		return nextstep.Words("give the same start " + strings.Join(flags, " "))

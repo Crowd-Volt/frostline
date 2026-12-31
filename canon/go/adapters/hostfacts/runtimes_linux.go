@@ -3,8 +3,10 @@ package hostfacts
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"frostline/domain/lifecycle"
 )
@@ -34,7 +36,7 @@ func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	machine := readMachine(state)
+	machine, installer := readMachine(state), rootsInstaller(home, state, os.Geteuid())
 	out := []lifecycle.Runtime{}
 	for _, p := range paths {
 		raw, err := readBounded(p, runtimeDescriptorBytes)
@@ -43,6 +45,7 @@ func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
 		}
 		if rt, ok := runtimeRow(raw); ok {
 			rt.Derived, rt.Tests = machine.derived(&rt)
+			rt.Installer = installer
 			out = append(out, rt)
 		}
 	}
@@ -53,6 +56,21 @@ func ReadRuntimes(home, state string) ([]lifecycle.Runtime, error) {
 		return out[i].Key < out[j].Key
 	})
 	return out, nil
+}
+
+// sharedState is the state folder of an account whose iOS files are the machine's one store (frostline_store.STATE_TARGET).
+const sharedState = "/var/lib/frostline"
+
+// rootsInstaller is the installer that sets an iOS up where only root writes the iOS files, else "": installer_command and beside_command of
+// frostline_setup.py, which name the same command. PREFIX-kits/ID is this kit's own folder; PREFIX is the name that outlives an update.
+func rootsInstaller(home, state string, uid int) string {
+	if home == "" || uid == 0 || filepath.Clean(state) != sharedState {
+		return ""
+	}
+	if prefix, ok := strings.CutSuffix(filepath.Dir(home), "-kits"); ok {
+		home = prefix
+	}
+	return filepath.Join(home, "install", "install.sh")
 }
 
 func runtimeRow(raw []byte) (lifecycle.Runtime, bool) {

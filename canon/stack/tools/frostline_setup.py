@@ -203,6 +203,11 @@ def once_more(row: dict, a: argparse.Namespace) -> Step:
                 *(['--remove'] if getattr(a, 'remove', False) else []))
 
 
+def set_up_command(key: str) -> str:
+    """What a person types to set the runtime KEY up on this machine: root's installer where root keeps the iOS files, else `frostline setup`"""
+    return once_more(BUILDS.get(key) or {'name': key}, argparse.Namespace(import_from=None, force=False)).said()['next']
+
+
 def files_of(cache: Path, key: str) -> list[Path]:
     """Everything setup keeps of a runtime beside the default: the sealed one, its records, its launch inputs, and what a cut-off setup left"""
     rt = cache / 'runtimes'
