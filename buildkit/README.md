@@ -98,7 +98,8 @@ The phone is called `flb` (`--device NAME` takes another one). `flb dev` stays i
 phone in about a second, on the page where you are, and `flb` says whether what you see is right: [An edit on the phone](docs/dev.md).
 `frostline tap`, `frostline look` and the rest work as with any app ([Getting started](../docs/getting-started.md)). `frostline app list` shows what
 `flb` put there, each app under the name of its folder and eight letters and digits, and `frostline app remove NAME` takes one away.
-`frostline --device flb down` ends the phone.
+`frostline --device flb down` ends the phone. `--device-type` and `--runtime` choose another iPhone or iOS, as
+`frostline up` takes them: `flb dev MyApp --device-type iphone-duo --runtime 27.2-duo`. A later call without them goes on with the phone that is there.
 
 ### When a build stops
 

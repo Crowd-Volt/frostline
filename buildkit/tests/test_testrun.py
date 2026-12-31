@@ -111,6 +111,15 @@ class Runs(Case):
         self.ran(logic, junit='<testsuites><testcase classname="ShopTests.ShopTests" name="testTwo" time="0.1"/></testsuites>')
         self.assertEqual([self.words()[at + 1] for at, word in enumerate(self.words()) if word == '--only'], ['ShopTests/testTwo', 'ShopTests.Suite/one()'])
 
+    def test_the_kind_of_phone_that_was_asked_for(self):
+        duo = ['--device-type', 'iphone-duo-closed', '--runtime', '27.2-duo']
+        self.addCleanup(testrun.flb.KIND.clear)
+        for kind in ('hosted', 'logic'):
+            for asked in ([], duo):
+                testrun.flb.KIND[:] = asked
+                self.ran(self.bundle(kind), [('testOne', 'passed')], junit='<testsuites><testcase classname="ShopTests.ShopTests" name="testOne" time="0.1"/></testsuites>')
+                self.assertEqual([self.words()[at:at + 2] for at, word in enumerate(self.words()) if word in ('--device-type', '--runtime')], [asked[:2], asked[2:]] if asked else [])
+
     # ------------------------------------------------------------ which tests there are
     def test_a_suite_inside_of_a_suite(self):
         """Frostline 4.12 (stack/xct/xctconfig2.m) reads only names with one / when tests run in an app"""

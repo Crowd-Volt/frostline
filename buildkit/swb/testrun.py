@@ -212,7 +212,7 @@ class Phone:
         words = ['--target', bundle.name, '--junit', kept / 'junit.xml', '--test-hang', hang, *(word for one in bundle.shown for word in ('--same-path', one))]
         if bundle.kind == 'logic':                                                  # the phone stays up after them, for the next of this kind
             only = [word for test in bundle.chosen or () for word in ('--only', test.identifier)]
-            said = self.ask(['--headless', *words, *only, '--timeout', seconds, '--up=settings'], kept / 'test.log', self.minutes + 15)
+            said = self.ask(['--headless', *words, *only, '--timeout', seconds, '--up=settings', *flb.KIND], kept / 'test.log', self.minutes + 15)
         else:
             pictures = kept / 'pictures'
             if bundle.kind == 'ui':
@@ -220,7 +220,7 @@ class Phone:
                 words += ['--same-path', pictures, '--same-path-rw']
             down(self.device)                                                       # each of these starts one anew
             name = re.sub(r'[^0-9A-Za-z.-]', '-', '%s%s-%s-%d' % (self.name, kept.name, time.strftime('%d%H%M%S', time.gmtime()), os.getpid()))      # Frostline takes no others here
-            said = self.ask([*words, '--minutes', self.minutes, '--name', name], kept / 'frostline.log', 7 * self.minutes + 15)
+            said = self.ask([*words, '--minutes', self.minutes, '--name', name, *flb.KIND], kept / 'frostline.log', 7 * self.minutes + 15)
             self.keep(said, kept, len(bundle.shown))
         found = read(kept)
         if found is None:                                                           # no phone, no test files, a file that it does not take: nothing ran
