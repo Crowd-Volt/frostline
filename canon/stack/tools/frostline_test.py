@@ -43,7 +43,7 @@ SUITE_DONE = re.compile(r"^Test Suite '(All tests|Selected tests)' (passed|faile
 CASE = re.compile(r"Test Case '-\[(\S+) (\S+)\]' (started|passed|failed|skipped)(?: \((\d+(?:\.\d+)?) seconds\))?")
 SUITE_BEGUN = re.compile(r"^Test Suite '(?:All tests|Selected tests)' started at", re.M)
 WORSE = ('passed', 'skipped', 'failed')   # of two results of one test in one start the later in this row counts
-FAILURE = re.compile(r"^(\S+:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
+FAILURE = re.compile(r"^(\S+:\d+|/[^\n:]*:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
 # Match top-level XCTest activities. Nested diagnostics are indented further after the timestamp.
 XCT_EVENT = re.compile('|'.join((CASE.pattern, FAILURE.pattern, r'^ +t = +[0-9.]+s (\S.*)$')), re.M)
 ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|failed) after')
@@ -62,7 +62,7 @@ ST_NAME = r'(\S.*?\)|"[^\n]*?")'
 # had one. Wording as read in swift-testing: NEEDS A MAC CONFIRMATION RUN.
 ST_CASE = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r"(?: with (\d+) test cases?)? (passed|failed|skipped)"
                      r"(?: after (\d+(?:\.\d+)?) seconds)?(?: with (?:\d+ warnings? and )?(\d+) known issues?)?", re.M)
-ST_ISSUE = re.compile(r"^\S* ?Test " + ST_NAME + r" recorded an issue at (\S+?):? (.*)$", re.M)
+ST_ISSUE = re.compile(r"^\S* ?Test " + ST_NAME + r" recorded an issue(?: with \d+ arguments? .+?)? at ([^\n:]*(?:\.\w+|<unknown>):\d+(?::\d+)?):? (.*)$", re.M)
 ST_START = re.compile(r"Test run started\.")
 # lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
 # is open. Activity = any XCTest case/suite line or Swift Testing test line (the hang stop's clock).

@@ -64,6 +64,34 @@ class KnownIssues(unittest.TestCase):
         )
         self.assertEqual(results(s), {'"Title is shown"': "expected_failure"})
 
+    def test_a_path_with_a_space_keeps_its_text(self) -> None:
+        s = summary(
+            "Test Case '-[App.CartTests testTotal]' started.\n"
+            "/src/My App/CartTests.swift:5: error: -[App.CartTests testTotal] : 3 is not 2\n"
+            "Test Case '-[App.CartTests testTotal]' failed (0.1 seconds).\n"
+            "✘ Test f() recorded an issue at My Sums.swift:9:1: Expectation failed\n"
+            "✘ Test f() failed after 0.001 seconds with 1 issue.\n",
+            2,
+        )
+        self.assertEqual(
+            [t["failures"] for t in s["tests"]],
+            [
+                ["/src/My App/CartTests.swift:5: 3 is not 2"],
+                ["My Sums.swift:9:1: Expectation failed"],
+            ],
+        )
+
+    def test_a_failure_with_arguments_keeps_its_text(self) -> None:
+        s = summary(
+            "✘ Test at(time:) recorded an issue with 1 argument time → "
+            '"at 5:30" at Sums.swift:9:5: Expectation failed: a\n'
+            "✘ Test at(time:) with 2 test cases failed after 0.001 seconds with 1 issue.\n",
+            1,
+        )
+        self.assertEqual(
+            s["tests"][0]["failures"], ["Sums.swift:9:5: Expectation failed: a"]
+        )
+
     def test_a_failure_with_a_known_issue_among_others_still_fails(self) -> None:
         s = summary(
             "✘ Test f() recorded an issue at F.swift:9:1: Expectation failed\n"
