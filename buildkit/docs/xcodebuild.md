@@ -57,8 +57,16 @@ those after it). The archive is laid out as Xcode's: the app in `Products/Applic
 crash report needs, one `.dSYM` for each program and library. One that is missing is named. Without `-archivePath` it goes into the cache, and the
 line says where. It replaces an archive that is there, and nothing else.
 
-What CocoaPods builds keeps its debug entries, because CocoaPods writes `STRIP_INSTALLED_PRODUCT = NO` into its project. Set it to `YES` in the
-`post_install` of your Podfile for smaller frameworks.
+A configuration with `ENABLE_TESTABILITY = YES`, as Debug mostly has it, is not stripped, so archive with Release.
+
+What CocoaPods builds keeps its debug entries, with paths of the machine that built it, because CocoaPods writes `STRIP_INSTALLED_PRODUCT = NO` into its
+project. Here nothing is stripped against a setting. Lines in the Podfile change it, and the `.dSYM` stays complete:
+
+```ruby
+post_install do |installer|
+  installer.pods_project.build_configurations.each { |one| one.build_settings['STRIP_INSTALLED_PRODUCT'] = 'YES' }
+end
+```
 
 `-exportArchive` writes `MyApp.ipa` and the options that it went by. **Nothing is sent to Apple or asked there.** It reads the finished file and warns
 about what an iPhone would refuse, and with the method `app-store-connect` about what Apple's upload is known to refuse
@@ -80,8 +88,8 @@ Without a certificate the `.ipa` is signed for nobody, and the line says which p
 signed. These words are our own, Xcode has none like them, because it takes certificates from the Keychain of a Mac:
 
 ```bash
-SIGNING_PASSWORD=... flb xcodebuild -exportArchive -archivePath build/MyApp.xcarchive -exportOptionsPlist ExportOptions.plist -exportPath build/out \
-  -signingCertificate ~/secrets/distribution.p12 -signingPasswordVariable SIGNING_PASSWORD -provisioningProfile ~/secrets/profiles
+flb xcodebuild -exportArchive -archivePath build/MyApp.xcarchive -exportOptionsPlist ExportOptions.plist -exportPath build/out \
+  -signingCertificate ~/secrets/distribution.p12 -signingPasswordFile ~/secrets/password -provisioningProfile ~/secrets/profiles
 ```
 
 | Word | |
@@ -93,8 +101,8 @@ SIGNING_PASSWORD=... flb xcodebuild -exportArchive -archivePath build/MyApp.xcar
 - **Everything is compared first**: each profile with the certificate, the method, the identifier and its end, and what each program claims with what
   its profile gives. All that does not fit is said at once, and then nothing is signed. `teamID` and `signingCertificate` of the options file have to
   be those of your certificate.
-- **The key stays in memory.** It is never written to a disk, the two programs that see it get an empty environment and an empty folder, and no
-  message repeats what they say. Nothing is left when the line ends, however it ends.
+- **The key stays in memory.** `flb` writes it into no file on a disk. The two programs that see it get an empty environment and an empty folder, and
+  no message repeats what they say. When the line ends, however it ends, nothing of the key is left.
 - **Never during a build.** `archive` and every other build refuse these words, because the scripts of the project run then. In a CI set the variable
   for the step of the export alone, after the build.
 - Afterwards every signature is read again. Whether Apple gave out the certificate and the profile only Apple can say, and an app for a watch or an
