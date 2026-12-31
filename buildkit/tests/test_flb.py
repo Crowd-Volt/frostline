@@ -80,9 +80,27 @@ class WhichProject(Case):
 
     def test_a_project_that_another_program_makes(self):
         for name, said in (('project.yml', 'xcodegen generate` first. XcodeGen runs on Linux too: buildkit/README.md '), ('Project.swift', 'tuist generate` first$')):
+            empty = self.file('empty-%s/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved' % name, '{}').parents[3]
+            self.assertEqual(flb.kind_of(empty.parent), ('xcodeproj', empty))
+            self.file('empty-%s/%s' % (name, name), 'name: App')
+            for path in (empty, empty.parent):
+                with self.assertRaisesRegex(flb.Fail, 'App.xcodeproj holds no project, and %s beside it says how it is made; make it with `%s' % (name, said)):
+                    flb.kind_of(path)
+            self.file('empty-%s/Real.xcodeproj/project.pbxproj' % name)
+            self.assertEqual(flb.kind_of(empty.parent), ('xcodeproj', empty.with_name('Real.xcodeproj')))
             self.file('%s/%s' % (said[:5], name))
             with self.assertRaisesRegex(flb.Fail, said):
                 flb.kind_of(self.dir / said[:5])
+        for number, (own, common, others, spec) in enumerate((('platform: tvOS', '', ['project-ios.yml'], ' --spec project-ios.yml'), ('platform: tvOS', '', ['a.yml', 'b.yml'], ''),
+                                                              ('platform: [tvOS, iOS]', '', ['project-ios.yml'], ''), ('platform: tvOS', 'platform: iOS', ['project-ios.yml'], ''),
+                                                              ('sources: [App]', '', ['project-ios.yml'], ''), ('platform: tvOS', '', [], ''))):
+            with self.subTest(own=own, common=common, others=others):
+                folder = self.file('spec-%d/project.yml' % number, 'include: common.yml\ntargets:\n  App:\n    type: application\n    %s\n' % own).parent
+                self.file(folder / 'common.yml', 'targetTemplates:\n  Base:\n    %s\n' % common)
+                for one in others:
+                    self.file(folder / one, 'include: common.yml\ntargets:\n  App:\n    type: application\n    platform: iOS\n')
+                with self.assertRaisesRegex(flb.Fail, 'make it with `xcodegen generate%s` first' % spec):
+                    flb.kind_of(folder)
         self.file('xcode/project.yml', 'include: [made.yml]\n')
         with self.assertRaisesRegex(flb.Fail, r'Before that: made\.yml is not in the project\. '):
             flb.kind_of(self.dir / 'xcode')
