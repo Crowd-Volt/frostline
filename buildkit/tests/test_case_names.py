@@ -75,6 +75,17 @@ class CaseNames(Case):
         self.assertEqual(self.prepare({}), {'Dispatch/Dispatch.h': '#include <dispatch/dispatch.h>\n'})
         self.assertEqual(self.said_there, '')
 
+    def test_a_header_of_the_sdk_in_other_letters(self):
+        for name in ('usr/include/Endian.h', 'usr/include/Block.h', 'usr/include/Both.h', 'usr/include/both.h', 'usr/include/CommonCrypto/CommonDigest.h', 'System/Library/Frameworks/UIKit.framework/Headers/UIKit.h'):
+            self.file('sdk/' + name)
+        small = {'endian.h': '#include <Endian.h>\n', 'block.h': '#include <Block.h>\n'}
+        self.assertEqual((self.prepare({}), self.said_there), (small, ''), 'always there, since a package is not looked through')
+        made = self.prepare({'a.m': '#include <endian.h>\n#import <uikit/UIKit.h>\n#import <UIKit/UIKit.h>\n#include <commoncrypto/commondigest.h>\n#include <ENDIAN.h>\n#include <nothing/UIKit.h>\n'})
+        self.assertEqual(made, {**small, 'uikit/UIKit.h': '#include <UIKit/UIKit.h>\n', 'commoncrypto/commondigest.h': '#include <CommonCrypto/CommonDigest.h>\n', 'ENDIAN.h': '#include <Endian.h>\n'})
+        self.assertIn(': ENDIAN.h, commoncrypto/commondigest.h, endian.h, uikit/UIKit.h\n', self.said_there)
+        made = self.prepare({'a.c': '#include "endian.h"\n', 'Endian.h': ''}, project='own')
+        self.assertEqual(made['endian.h'], '#include "%s/own/Endian.h"\n' % self.dir, "the project's own goes first, as on a Mac")
+
     def test_a_name_that_the_sdk_has_is_the_sdks(self):
         self.file('sdk/usr/include/string.h')
         self.assertEqual(self.prepare({'a.c': '#include <string.h>\n#ifdef _WIN32\n#include <windows.h>\n#endif\n', 'One/String.h': '', 'Two/String.h': '', 'One/Windows.h': '', 'Two/Windows.h': ''}), {})

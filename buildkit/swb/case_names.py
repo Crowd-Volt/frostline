@@ -7,6 +7,8 @@ them are looked up, and a name that fits exactly one header when case is ignored
   - for a header that a framework of the project gives out, a link of that name among the framework's headers, since the framework's own module needs it there.
   - for a header of a ready-made framework in the project or in a package of it (<libzip/zip.h> in LibZip.framework) a small file too, which includes it by the
     name it has.
+  - for a header of the SDK the same (<uikit/UIKit.h>). Those that lie on top of usr/include have their name in small letters always, also when a package or a
+    test with __has_include asks (<endian.h> for Endian.h): what the SDK has is the same for every project.
 
 Nothing is guessed. A name that some file has exactly as written gets nothing, two headers that differ only in case get nothing and a warning, and a name that the
 sources test with __has_include keeps meaning "is it there for this target".
@@ -19,6 +21,8 @@ import stat
 import sys
 import unicodedata
 from pathlib import Path
+
+import pbx
 
 SKIP = {'.git', '.build', 'DerivedData', 'node_modules', 'xcuserdata'}
 HEADERS = ('.h', '.hh', '.hpp')
@@ -152,6 +156,23 @@ def in_ready_made(headers, wanted, tested):
     return found, unsure
 
 
+def in_sdk(sdk, wanted):
+    """({small name of a header on top of usr/include: the name it has}, {name of WANTED: the name that the SDK has it under})"""
+    include, frameworks = Path(sdk) / 'usr/include', Path(sdk) / 'System/Library/Frameworks'
+    top = {path.name.lower(): path.name for path in sorted(include.glob('*.h')) if path.name != path.name.lower() and not (include / path.name.lower()).exists()}
+    found = {}
+    for name in wanted:
+        framework, inside, header = name.partition('/')
+        for path, above in ((include / name, include), *([(frameworks / (framework + '.framework') / 'Headers' / header, frameworks)] if inside else [])):
+            real = pbx.on_disk(str(path))
+            if real:
+                real = os.path.relpath(real, above).replace('.framework/Headers/', '/', 1)
+                if real != name:
+                    found[name] = real
+                break
+    return top, found
+
+
 def lay_out(folder, files):
     """Make FOLDER hold exactly FILES, {name: text}. One that is there already keeps its time, by which swift-build knows it."""
     if folder.is_symlink():
@@ -179,14 +200,15 @@ def prepare(objects, sdk, folder, products):
     wanted, wanted_there = ([name for name in names if not (include / name).is_file() and name.lower() != 'windows.h'] for names in (wanted, wanted_there))       # that one stands behind #ifdef _WIN32
     (found, unsure), (links, more) = by_other_names(headers, wanted, tested), in_frameworks(objects, wanted)
     ready_made, still_more = in_ready_made([*headers, *brought], sorted({*wanted, *wanted_there}), tested | tested_there)
+    top, of_the_sdk = in_sdk(sdk, sorted({*wanted, *wanted_there} - {*found, *ready_made}))
     files = {name: '#include <%s>\n' % real for name, real in OF_THE_SDK.items() if (include / real).is_file() and not (include / name).exists()}
-    lay_out(Path(folder), {**files, **{name: '#include <%s>\n' % real for name, real in ready_made.items()}, **{name: '#include "%s"\n' % path for name, path in found.items()}})
+    lay_out(Path(folder), {**files, **{name: '#include <%s>\n' % real for name, real in {**top, **of_the_sdk, **ready_made}.items()}, **{name: '#include "%s"\n' % path for name, path in found.items()}})
     for (framework, name), real in links.items():
         link = Path(products) / (framework + '.framework') / 'Headers' / name
         if not os.path.lexists(link):
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(real)
-    said = sorted({*found, *ready_made, *('/'.join(one) for one in links)})
+    said = sorted({*found, *ready_made, *of_the_sdk, *('/'.join(one) for one in links)})
     if said:
         print('warning: headers that are included by a name in another case, which a Mac takes and Linux does not; they are found all the same: ' + ', '.join(said), file=sys.stderr)
     if unsure or more or still_more:
