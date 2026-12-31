@@ -76,6 +76,32 @@ class AssetNames(Case):
         self.assertEqual(self.members(), {('menu', 'menu'), ('top', 'menu/top')})
         self.assertIn('enum Menu {', self.swift)
 
+    def test_a_name_in_a_namespace_has_shortcuts_too(self):
+        """view.backgroundColor = .Theme.sticky"""
+        self.write('Sticky.colorset', 'Theme/Sticky.colorset', 'Theme/dark mode/Line.colorset', 'Theme/Logo.imageset', space=['Theme', 'Theme/dark mode'])
+        places = dict(re.findall(r'^extension ([\w.]+(?: where [^{]*)?) \{\n(.*?)^\}$', self.swift, re.M | re.S))
+        colour = '''    static var sticky: %(value)s { .init(%(label)sDeveloperToolsSupport.ColorResource.sticky) }
+    enum Theme {
+        static var sticky: %(value)s { .init(%(label)sDeveloperToolsSupport.ColorResource.Theme.sticky) }
+        enum DarkMode {
+            static var line: %(value)s { .init(%(label)sDeveloperToolsSupport.ColorResource.Theme.DarkMode.line) }
+        }
+    }
+'''
+        self.assertEqual(places['UIKit.UIColor'], colour % {'value': 'UIKit.UIColor', 'label': 'resource: '})
+        self.assertEqual(places['SwiftUI.Color'], colour % {'value': 'SwiftUI.Color', 'label': ''})
+        self.assertEqual(places['SwiftUI.ShapeStyle where Self == SwiftUI.Color'], '    static var sticky: SwiftUI.Color { .init(DeveloperToolsSupport.ColorResource.sticky) }\n')
+        self.assertIn('    enum Theme {\n        static var logo: UIKit.UIImage { .init(resource: DeveloperToolsSupport.ImageResource.Theme.logo) }\n    }\n', places['UIKit.UIImage'])
+
+    def test_a_namespace_with_a_word_of_swift(self):
+        """X.Type is the type of X in Swift, so a type of that name inside of X cannot be reached."""
+        spaces = {'any': '`Any`', 'default': 'Default', 'Configuration': 'Configuration'}
+        self.write(*(name + '/Line.colorset' for name in (*spaces, 'Type', 'protocol', 'Self')), space=[*spaces, 'Type', 'protocol', 'Self'])
+        self.assertEqual(set(re.findall(r'^    enum (\S+) \{', self.swift, re.M)), set(spaces.values()))
+        self.assertIn('static var line: UIKit.UIColor { .init(resource: DeveloperToolsSupport.ColorResource.`Any`.line) }', self.swift)
+        self.assertEqual(re.findall(r'#warning\("the assets in the folder (\S+) have no names', self.swift), ['Self', 'Type', 'protocol'])
+        self.assertIn('Type/Line', self.header)
+
     def test_without_shortcuts(self):
         self.write('a.imageset', options=[*NEW[:6], '--generate-swift-asset-symbol-extensions', 'NO'])
         self.assertIn('static let a = ', self.swift)
