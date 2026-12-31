@@ -1,0 +1,32 @@
+SweetPad: the accessibility settings of a cell.
+A cell of a storyboard is a page of its own inside the page of its table or grid. The labels, identifiers, hints, values and traits that Interface Builder sets in it were read and written nowhere, and nothing said so. A test did not find the row by them, and VoiceOver did not say them.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/accessibility.rs b/sweetpad-cli/src/cli/ibtool/uikit/accessibility.rs
+index 037065d..9bd8965 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/accessibility.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/accessibility.rs
+@@ -86,6 +86,11 @@ impl Encoder<'_> {
+ 
+     pub fn install_accessibility(&mut self, root: Id) {
+         self.install_traits(root);
++        self.install_names(root);
++    }
++
++    /// Frostline: the accessibility settings alone, for the page of a cell.
++    pub fn install_names(&mut self, root: Id) {
+         if !self.accessibility_configurations.is_empty() {
+             let entries = self
+                 .graph
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index 7c14279..cd096aa 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -426,6 +426,8 @@ impl Encoder<'_> {
+                 &connections,
+                 &encoder.key_value_pairs,
+             );
++            // Frostline: what the cell and its views are called for a test and for VoiceOver.
++            encoder.install_names(root);
+             let bytes = encoder.graph.write(root);
+             let data = self.graph.object("NSData");
+             self.graph.set(data, "NS.bytes", Value::Data(bytes));

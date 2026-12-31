@@ -114,3 +114,11 @@ done
 { printf '\357\273\277'; cat "$files/OldestPage.xib"; } > "$out/Marked.xib"
 "${ib[@]}" --compile "$out/Marked.nib" "$out/Marked.xib" >&2 || fail "a file that begins with a byte order mark does not compile (patch 0017)"
 cmp "$out/Marked.nib" "$out/OldestPage.nib" >&2 || fail "a byte order mark changes the page (patch 0017)"
+# The accessibility settings of a cell and of what is in it stand in the page of the cell: a UI test finds a row by them.
+said=$("${ib[@]}" --warnings --compile "$out/Cells.storyboardc" "$files/Cells.storyboard" 2>&1) || fail "Cells.storyboard does not compile: $said"
+[ -z "$said" ] || fail "Cells.storyboard brings a warning: $said"
+said=$(python3 -I "$here/nib.py" "$out/Cells.storyboardc")
+for text in "UIAccessibileObject=UILabel, UIAccessibilityIdentifier='row-title', UIAccessibilityLabel='The title of the row'" \
+  "UIAccessibileObject=UICollectionViewCell, UIAccessibilityIdentifier='tile', UIAccessibilityLabel='A tile'"; do
+  [[ $said == *"$text"* ]] || fail "a cell of a storyboard has lost what a test finds it by: $text (patch 0018)"
+done
