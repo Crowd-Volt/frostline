@@ -1,0 +1,183 @@
+SweetPad: three words that were taken for nothing.
+"Standard" spacing of a stack view was 0 points, the estimated size of a grid's cells was left out, and vibrancy over one of the system's materials had no style. All three stood in the list of the words that Xcode's compiler passes over, so nothing was said either. It writes them.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/ignored.rs b/sweetpad-cli/src/cli/ibtool/ignored.rs
+index 05665cc..c7b045d 100644
+--- a/sweetpad-cli/src/cli/ibtool/ignored.rs
++++ b/sweetpad-cli/src/cli/ibtool/ignored.rs
+@@ -78,7 +78,6 @@ const ATTRIBUTES: &[(&str, &[&str])] = &[
+     ("segmentedControl", &["segmentControlStyle"]),
+     ("slider", &["contentHorizontalAlignment", "contentVerticalAlignment"]),
+     ("splitViewController", &["allowsSecondaryColumn", "style"]),
+-    ("stackView", &["spacingType"]),
+     ("stepper", &["preferredBehavioralStyle"]),
+     ("switch", &["offImage", "onImage"]),
+     ("tabBar", &["shadowImage"]),
+@@ -91,7 +90,6 @@ const ATTRIBUTES: &[(&str, &[&str])] = &[
+     ("textView", &["borderStyle", "clearsOnInsertion", "minimumFontSize", "showsSelectionHandles", "textAlignment", "usesAttributedText"]),
+     ("toolbar", &["backgroundImage"]),
+     ("userDefinedRuntimeAttribute", &["UTF8"]),
+-    ("vibrancyEffect", &["style"]),
+     ("viewLayoutGuide", &["followsUndockedKeyboard", "usesBottomSafeArea"]),
+     ("webView", &["allowsInlineMediaPlayback", "allowsLinkPreview", "gapBetweenPages", "keyboardDisplayRequiresUserAction", "mediaPlaybackAllowsAirPlay", "mediaPlaybackRequiresUserAction", "pageLength", "paginationBreakingMode", "paginationMode", "suppressesIncrementalRendering"]),
+     ("wkWebView", &["inspectable"]),
+@@ -133,7 +131,6 @@ const CHILDREN: &[(&str, &str, &str)] = &[
+     ("*", "rectEdge", "edgesForExtendedLayout"),
+     ("*", "size", "contentSize"),
+     ("*", "size", "contentSizeForViewInPopover"),
+-    ("*", "size", "estimatedItemSize"),
+     ("*", "size", "preferredContentSize"),
+     ("barButtonItem", "offsetWrapper", "titlePositionAdjustment"),
+     ("button", "behavior", "*"),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+index 9dff2ff..4bca45f 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/controls.rs
+@@ -14,6 +14,9 @@ pub(super) fn enumeration(
+     Ok(super::words::word(element, attribute, values, default))
+ }
+ 
++/// `UIStackView.spacingUseSystem`: UIKit puts the system's own distance there.
++const STANDARD_SPACING: f64 = f32::MIN_POSITIVE as f64;
++
+ impl Encoder<'_> {
+     pub(super) fn cell_separator(
+         &mut self,
+@@ -749,7 +752,11 @@ impl Encoder<'_> {
+         self.graph.set(
+             object,
+             "UIStackViewSpacing",
+-            number(element, "spacing")?.unwrap_or(0.0),
++            if element.attr("spacingType") == Some("standard") {
++                STANDARD_SPACING
++            } else {
++                number(element, "spacing")?.unwrap_or(0.0)
++            },
+         );
+         self.graph.set(
+             object,
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+index ab171a9..4934687 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/effects.rs
+@@ -5,6 +5,17 @@ use super::{
+     Element, Encoder, Fallback, Id, Value, keyed, no, number, single, words, yes,
+ };
+ 
++const BLUR_KEYS: [&str; 3] = [
++    "UIBlurEffectMaterialStyle",
++    "UIBlurEffectAutomaticStyle",
++    "UIBlurEffectStyle",
++];
++const VIBRANCY_KEYS: [&str; 3] = [
++    "UIVibrancyEffectBlurMaterialStyle",
++    "UIVibrancyEffectBlurAutomaticStyle",
++    "UIVibrancyEffectBlurStyle",
++];
++
+ impl Encoder<'_> {
+     pub(super) fn additional_control(
+         &mut self,
+@@ -57,8 +68,13 @@ impl Encoder<'_> {
+                 let effect = match (vibrancy, element.child("blurEffect")) {
+                     (Some(vibrancy), _) => {
+                         let effect = self.graph.object("UIVibrancyEffect");
+-                        let style = vibrancy.child("blurEffect").map_or(1, blur_style);
+-                        self.graph.set(effect, "UIVibrancyEffectBlurStyle", style);
++                        let blur = vibrancy.child("blurEffect").map_or(1, blur_style);
++                        if blur >= 6 {
++                            let style = vibrancy_style(vibrancy);
++                            self.graph
++                                .set(effect, "UIVibrancyEffectVibrancyStyle", style);
++                        }
++                        self.blur_values(effect, blur, VIBRANCY_KEYS);
+                         Some(effect)
+                     }
+                     (None, Some(blur)) => Some(self.blur(blur)),
+@@ -282,7 +298,12 @@ impl Encoder<'_> {
+ 
+     fn blur(&mut self, element: &Element) -> Id {
+         let effect = self.graph.object("UIBlurEffect");
+-        let style = blur_style(element);
++        self.blur_values(effect, blur_style(element), BLUR_KEYS);
++        effect
++    }
++
++    /// The style of a blur, and the older styles that come closest to it.
++    fn blur_values(&mut self, effect: Id, style: i64, keys: [&'static str; 3]) {
+         // From 6 on they are the system's materials: five that follow the
+         // appearance, five that are light and five that are dark.
+         let (automatic, old) = match style {
+@@ -293,14 +314,12 @@ impl Encoder<'_> {
+             old => (None, old),
+         };
+         if style >= 6 {
+-            self.graph.set(effect, "UIBlurEffectMaterialStyle", style);
++            self.graph.set(effect, keys[0], style);
+         }
+         if let Some(automatic) = automatic {
+-            self.graph
+-                .set(effect, "UIBlurEffectAutomaticStyle", automatic);
++            self.graph.set(effect, keys[1], automatic);
+         }
+-        self.graph.set(effect, "UIBlurEffectStyle", old);
+-        effect
++        self.graph.set(effect, keys[2], old);
+     }
+ 
+     fn runtime_property(&mut self, object: Id, path: &str, value: Option<Id>) {
+@@ -340,6 +359,25 @@ fn shape<const N: usize>(
+ }
+ 
+ /// UIBlurEffect.Style.
++/// `UIVibrancyEffectStyle`, which only the system's materials have.
++fn vibrancy_style(element: &Element) -> i64 {
++    words::word(
++        element,
++        "style",
++        &[
++            ("label", 0),
++            ("secondaryLabel", 1),
++            ("tertiaryLabel", 2),
++            ("quaternaryLabel", 3),
++            ("fill", 4),
++            ("secondaryFill", 5),
++            ("tertiaryFill", 6),
++            ("separator", 7),
++        ],
++        1,
++    )
++}
++
+ fn blur_style(element: &Element) -> i64 {
+     words::word(
+         element,
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index cd096aa..d28bc66 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -256,12 +256,20 @@ impl Encoder<'_> {
+                 self.graph.set(object, "UISectionInset", doubles(&values));
+             }
+         }
+-        if element.attr("automaticEstimatedItemSize") == Some("YES") {
++        // A size of its own stands there as the document has it.
++        let estimated = if element.attr("automaticEstimatedItemSize") == Some("YES") {
++            Some("{1.7976931348623157e+308, 1.7976931348623157e+308}".to_string())
++        } else if let Some(size) = keyed(element, "size", "estimatedItemSize") {
++            let width = number(size, "width")?.unwrap_or(0.0);
++            let height = number(size, "height")?.unwrap_or(0.0);
++            (width != 0.0 || height != 0.0).then(|| format!("{{{width}, {height}}}"))
++        } else {
++            None
++        };
++        if let Some(estimated) = estimated {
+             let value = self.graph.object("NSValue");
+             self.graph.set(value, "NS.special", 2_i64);
+-            let size = self
+-                .graph
+-                .string("{1.7976931348623157e+308, 1.7976931348623157e+308}");
++            let size = self.graph.string(&estimated);
+             self.graph.set(value, "NS.sizeval", size);
+             let pair = self.graph.object("UINibKeyValuePair");
+             self.graph.set(pair, "UIObject", object);

@@ -127,3 +127,13 @@ done
 said=$("${ib[@]}" --warnings --compile "$out/LeftOut.storyboardc" "$files/LeftOut.storyboard" 2>&1) || fail "LeftOut.storyboard does not compile: $said"
 [ -z "$said" ] || fail "LeftOut.storyboard brings a warning: $said"
 python3 -I "$here/left_out.py" "$out/LeftOut.storyboardc" | diff "$files/LeftOut.txt" - >&2 || fail "a view that is left out has left something behind (patch 0019)"
+# Three words that were taken for nothing: the system's distance in a stack view, the smallest number there is; an estimated size of a grid's own; the style of a
+# vibrancy, which stands beside the blur's.
+said=$("${ib[@]}" --warnings --compile "$out/Spacing.nib" "$files/Spacing.xib" 2>&1) || fail "Spacing.xib does not compile: $said"
+[ -z "$said" ] || fail "Spacing.xib brings a warning: $said"
+LC_ALL=C grep -aqP '\x07\x00{6}\x10\x38' "$out/Spacing.nib" || fail "a stack view has lost its standard spacing (patch 0020)"
+said=$(python3 -I "$here/nib.py" "$out/Spacing.nib")
+for text in "NS.sizeval='{120.5, 80}'" "UIKeyPath='estimatedItemSize'" \
+  "UIVibrancyEffect: UIVibrancyEffectBlurAutomaticStyle=4, UIVibrancyEffectBlurMaterialStyle=8, UIVibrancyEffectBlurStyle=1, UIVibrancyEffectVibrancyStyle=2"; do
+  [[ $said == *"$text"* ]] || fail "a word that was taken for nothing is not in the page: $text (patch 0020)"
+done
