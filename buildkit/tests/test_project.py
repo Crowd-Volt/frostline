@@ -134,6 +134,17 @@ class SynchronizedFolders(ProjectCase):
         self.assertEqual([kinds[name] for name in ('Marks.d', 'a.C', 'a.CPP', 'a.M', 'scan.l', 'parse.y', 'house.dae')],
                          ['sourcecode.dtrace', 'sourcecode.cpp.cpp', 'sourcecode.cpp.cpp', 'sourcecode.cpp.objcpp', 'sourcecode.lex', 'sourcecode.yacc', 'text.xml.dae'])
 
+    def test_libraries_are_linked_and_found(self):
+        app = self.folder(['App.swift', 'More/Kit.framework/Kit', 'libz.a', 'My Libs/liby.dylib', 'My Libs/libx.tbd', 'Big.xcframework/Info.plist'], folder={'exceptions': ['E']},
+                          settings={'LIBRARY_SEARCH_PATHS': ['$(inherited)', 'Old']}, E={
+            'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'attributesByRelativePath': {'More/Kit.framework': ['Weak']}})['App']
+        self.assertEqual(self.files(app, 'frameworks'), ['Big.xcframework', 'Kit.framework', 'libx.tbd', 'liby.dylib', 'libz.a'])
+        self.assertEqual([one.get('shouldLinkWeakly') for one in phases(app)['frameworks']['buildFiles']].count('true'), 1)
+        self.assertEqual(self.files(app, 'resources'), [])
+        settings = app['buildConfigurations'][0]['buildSettings']
+        self.assertEqual(settings['FRAMEWORK_SEARCH_PATHS'], '$(inherited) $(PROJECT_DIR)/App/More')
+        self.assertEqual(settings['LIBRARY_SEARCH_PATHS'], '$(inherited) Old "$(PROJECT_DIR)/App/My Libs" $(PROJECT_DIR)/App')
+
     def test_exceptions(self):
         app = self.folder(['App.swift', 'Not.swift', 'fast.m'], folder={'exceptions': ['E']}, E={
             'isa': 'PBXFileSystemSynchronizedBuildFileExceptionSet', 'target': 'T', 'membershipExceptions': ['Not.swift'],

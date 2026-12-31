@@ -16,7 +16,7 @@ FILES = {
     '.js': 'sourcecode.javascript', '.svg': 'text.svg', '.sh': 'text.script.sh', '.py': 'text.script.python', '.rb': 'text.script.ruby',
     '.png': 'image.png', '.jpg': 'image.jpeg', '.jpeg': 'image.jpeg', '.gif': 'image.gif', '.heic': 'image.heic', '.webp': 'image.webp', '.pdf': 'image.pdf',
     '.wav': 'audio.wav', '.mp3': 'audio.mp3', '.m4a': 'audio.m4a', '.caf': 'audio.caf', '.aiff': 'audio.aiff', '.mp4': 'video.mp4', '.m4v': 'video.mp4', '.mov': 'video.quicktime',
-    '.a': 'archive.ar', '.app': 'wrapper.application', '.framework': 'wrapper.framework', '.xcframework': 'wrapper.xcframework',
+    '.a': 'archive.ar', '.dylib': 'compiled.mach-o.dylib', '.tbd': 'sourcecode.text-based-dylib-definition', '.app': 'wrapper.application', '.framework': 'wrapper.framework', '.xcframework': 'wrapper.xcframework',
     '.intentdefinition': 'file.intentdefinition', '.mlmodel': 'file.mlmodel', '.mlkitmodel': 'file.mlmodel', '.dae': 'text.xml.dae', '.mlpackage': 'folder.mlpackage', '.sks': 'file.sks'}
 # folders that count as one file
 FOLDERS = {
@@ -31,6 +31,9 @@ COMPILED = {
     'sourcecode.dtrace', 'sourcecode.mig', 'sourcecode.lex', 'sourcecode.yacc',
     'wrapper.xcdatamodeld', 'wrapper.xcdatamodel', 'wrapper.xcmappingmodel', 'file.intentdefinition', 'file.mlmodel', 'folder.mlpackage',
     'folder.documentationcatalog', 'file.rcproject'}
+# What is linked, and the setting in which the linker is told its folder. An .xcframework needs none: the engine takes the part that fits out of it.
+LINKED = {'wrapper.framework': 'FRAMEWORK_SEARCH_PATHS', 'archive.ar': 'LIBRARY_SEARCH_PATHS', 'compiled.mach-o.dylib': 'LIBRARY_SEARCH_PATHS',
+          'sourcecode.text-based-dylib-definition': 'LIBRARY_SEARCH_PATHS', 'wrapper.xcframework': None}
 HEADERS = {'sourcecode.c.h', 'sourcecode.cpp.h'}
 NEVER_IN_THE_PRODUCT = {'text.plist.entitlements', 'wrapper.pb-project'}
 # Some project generators write this name for an Icon Composer document

@@ -133,5 +133,18 @@ class Folders:
                 elif kind in filetypes.HEADERS:
                     if 'framework' in mine.get('productType', '') or 'library' in mine.get('productType', ''):
                         phase('headers')['buildFiles'].append({**build, **({'headerVisibility': fact['role']} if fact.get('role') else {})})
+                elif kind in filetypes.LINKED:
+                    phase('frameworks')['buildFiles'].append({**build, **({'shouldLinkWeakly': 'true'} if 'Weak' in fact.get('attributes', []) else {})})
+                    if filetypes.LINKED[kind]:
+                        self.search(target, filetypes.LINKED[kind], os.path.dirname(os.path.join(self.project.path_of(root), path)))
                 else:
                     phase('resources')['buildFiles'].append(build)
+
+    def search(self, target, setting, folder):
+        """Add FOLDER to the search paths SETTING of TARGET, as Xcode does for a library in a synchronized folder"""
+        path = os.path.normpath(os.path.join('$(PROJECT_DIR)', os.path.relpath(folder, self.project.folder)))
+        path = '"%s"' % path if ' ' in path else path
+        for config in target['buildConfigurations']:
+            now = config['buildSettings'].get(setting, '$(inherited)')
+            if path not in now.split() and not (' ' in path and path in now):
+                config['buildSettings'][setting] = (now + ' ' + path).strip()
