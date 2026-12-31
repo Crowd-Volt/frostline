@@ -8,6 +8,7 @@ import plistlib
 import shutil
 import socket
 import tempfile
+import unittest.mock
 from argparse import Namespace
 
 from support import ROOT, Case, load, unittest
@@ -111,6 +112,12 @@ class AFileThatIsNotThere(Told):
         self.assertIn('speak of it: fill.sh:2. ', self.gone('App/Shared/Resources/keys.json'))
         self.file('repo/fill.sh', 'cp out/* ./Shared/Resources\n')
         self.assertIn('speak of it: fill.sh:1. ', self.gone('App/Shared/Resources/keys.json'))
+
+    def test_a_missing_folder_whose_name_is_a_plain_word(self):
+        self.file('repo/README.md', '# App\n\nThe Themes are nice.\n')
+        self.assertIn('ask its author', self.gone('App/Themes'))
+        self.file('repo/README.md', '# App\n\nThe Themes are nice.\nFetch App/Themes first.\n')
+        self.assertIn('README.md:4', self.gone('App/Themes'))
 
     @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
     def test_what_this_account_cannot_read(self):
@@ -455,6 +462,37 @@ class OutsideOfABuild(Told):
             self.file('repo/App/project.yml', text)
             said.append(advice.included(self.top / 'App').partition(' is not')[0])
         self.assertEqual(said, ['. Before that: App/Made/made.yml'] * 3 + [''] * 2)
+
+    def project_yml(self, *lines):
+        self.file('repo/App/project.yml', '\n'.join(lines) + '\n')
+        return advice.included(self.top / 'App')
+
+    def test_what_project_yml_builds_from(self):
+        self.file('repo/README.md', '# App\n\nCopy your own Local.xcconfig first.\nEngineStage comes with `make engine`.\n')
+        self.assertEqual(self.project_yml('configFiles:', '  # each has its own', '  Debug: Local.xcconfig', '  Release: "Local.xcconfig"', 'targets: {}'),
+                         '. Before that: App/Local.xcconfig is not in the project. These places in the project speak of it: README.md:3. Do what they say, then build again')
+        self.file('repo/App/There/A.swift')
+        for sources in (['    sources: EngineStage/Made'], ['    sources: [There, EngineStage/Made]'], ['    sources:', '      - There', '      - EngineStage/Made   # by make'],
+                        ['    sources:', '    - path: There', '    - path: EngineStage/Made', '      type: folder', '    - EngineStage/More'],
+                        ['    sources:', '      - { path: There }', '      - { path: "EngineStage/Made", type: folder }'],
+                        ['    sources:', '      - excludes: [Gone]', '        path: EngineStage/Made']):
+            with self.subTest(sources):
+                self.assertEqual(self.project_yml('targets:', '  App:', *sources, '    info: {path: Made/Info.plist}'),
+                                 '. Before that: App/EngineStage is not in the project. These places in the project speak of it: README.md:4. Do what they say, then build again')
+
+    def test_what_project_yml_can_do_without(self):
+        for sources in (['      - path: Gone', '        optional: true'], ['      - {path: Gone, optional: true}'], ['      - "*/Gone"'], ['      - ${target_name}/Gone'], ['      - There', '    dependencies:', '      - path: Gone']):
+            with self.subTest(sources):
+                self.file('repo/App/There/A.swift')
+                self.assertEqual(self.project_yml('targets:', '  App:', '    sources:', *sources, 'packages:', '  Kit:', '    path: ../Gone'), '')
+
+    def test_what_project_yml_takes_from_the_environment(self):
+        self.file('repo/tests/run.py', '# sets APP_ROOT\n')
+        lines = 'targets:', '  App:', '    sources:', '      - path: ${APP_ROOT}/App/Classes'
+        self.assertEqual(self.project_yml(*lines), '. Before that: project.yml takes APP_ROOT from the environment, and nobody has set it. These places in the project speak of it: tests/run.py:1. '
+                         'Do what they say, then build again')
+        with unittest.mock.patch.dict(os.environ, APP_ROOT=str(self.top)):
+            self.assertEqual(self.project_yml(*lines), '')
 
     def test_code_that_metro_cannot_read(self):
         answer = {'error': 'cold-bundle', 'message': 'Metro answered 500 for the bundle: TransformError: node_modules/@x/screens/src/a.ts: /p/node_modules/@x/screens/src/a.ts: Unknown prop type'}

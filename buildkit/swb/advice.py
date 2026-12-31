@@ -150,7 +150,7 @@ def missing(folder, paths, log=''):
     if schemes:
         return text + 'The scheme %s has a script that speaks of it and runs before a build: --scheme %s builds by that scheme' % (schemes[0], shlex.quote(schemes[0]))
     folders = [part if NAME_OF_ITS_OWN.search(part) else '%s/%s' % (above, part) for above, part in reversed(list(zip((there.name, *parts), parts))) if re.search('[A-Za-z]{3}', part)]
-    return text + do_as_they_say(top, [first.name] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
+    return text + do_as_they_say(top, [first.name if first.suffix or NAME_OF_ITS_OWN.search(first.name) else '%s/%s' % (first.parent.name, first.name)] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
 
 
 NO_PACKAGE = re.compile(r'^error: the package (/.+) is not there$', re.M)
@@ -462,11 +462,36 @@ def of_a_package(folder, said, log):
 
 
 # ---------------------------------------------------------------- outside of a build
+def listed(text, key):
+    """What stands below each KEY of a YAML file, line by line, or beside it. No more of YAML than the lists of project.yml need: this machine may have nothing that reads it."""
+    lines = [re.sub(r'(^|\s)#.*', '', one) for one in text.splitlines()]
+    for n, line in enumerate(lines):
+        found = re.match(r'(\s*)(?:- )?%s:\s*(.*)$' % key, line)
+        if found and found[2]:
+            yield from found[2].strip('[] ').split(',') if '{' not in found[2] else re.findall(r'\{[^}]*\}', found[2])
+        elif found:
+            below = list(filter(str.strip, itertools.takewhile(lambda one: not one.strip() or len(one) - len(one.lstrip()) > len(found[1]) or one.startswith(found[1] + '- '), lines[n + 1:])))
+            starts = [at for at, one in enumerate(below) if len(one) - len(one.lstrip()) == len(below[0]) - len(below[0].lstrip())]
+            yield from ('\n'.join(map(str.strip, below[at:end])) for at, end in zip(starts, [*starts[1:], None]))
+
+
 def included(folder):
-    """Of the files that project.yml in FOLDER includes, those that are not there: XcodeGen stops at the first"""
-    named = re.search(r'^include:[ \t]*(.*(?:\n(?:[ \t]|-).*)*)', (folder / 'project.yml').read_text(errors='replace'), re.M)
-    text = missing(folder, [folder / one for one in re.findall(r'([\w./-]+\.ya?ml)\b', named[1])]) if named else None
-    return '. Before that: ' + text if text else ''
+    """What XcodeGen will stop at in the project.yml of FOLDER: files and folders that it names and that are not there, and names from the environment that nobody has set"""
+    text = (folder / 'project.yml').read_text(errors='replace')
+    named = re.search(r'^include:[ \t]*(.*(?:\n(?:[ \t]|-).*)*)', text, re.M)
+    paths = re.findall(r'([\w./-]+\.ya?ml)\b', named[1]) if named else []
+    paths += [found[1] for one in listed(text, 'configFiles') for found in [re.match(r'[^:\n]+:\s*["\']?([^"\'\n]+\.xcconfig)', one)] if found]
+    files_named, paths = paths, []
+    for one in listed(re.sub(r'^sources:', '', text, flags=re.M), 'sources'):       # only a target has some
+        found = re.search(r'\bpath:\s*["\']?((?:\$\{\w+\}|[^"\',}\n])+)', one) or re.match(r'(?:- )?["\']?((?:\$\{\w+\}|[^"\':{}\n])+)["\']?\s*$', one)
+        paths += [found[1].strip()] if found and not re.search(r'\boptional:\s*(?:true|yes)\b', one) else []
+    unset = [one for one in dict.fromkeys(re.findall(r'\$\{([A-Z][A-Z\d_]*)\}', ' '.join(files_named + paths))) if one not in os.environ]
+    files_named, paths = ([Path(os.path.normpath(folder / one)) for one in some if not re.search(r'[$*?]', one)] for some in (files_named, paths))
+    # Of the sources a whole folder that is missing is one thing, and not each file in it.
+    gone = files_named + [next((up for up in reversed(one.parents) if up.is_relative_to(folder) and not up.exists()), one) for one in paths]
+    top = top_of(folder)
+    said = ['project.yml takes %s from the environment, and nobody has set it. %s' % (unset[0], do_as_they_say(top, unset[:1]))] if unset else []
+    return ''.join('. Before that: ' + one for one in said + [missing(folder, gone)] if one)
 
 
 def for_metro(answer, expo):
