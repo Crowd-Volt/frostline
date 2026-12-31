@@ -143,7 +143,7 @@ Build such an app with Xcode for now. A phone here starts that build too ([Getti
 
 What a build makes lies in `~/.cache/flb` (or `$FLB_CACHE`), and `flb clean PATH` deletes it for one project. With a home folder that is closed to
 other accounts it is `/var/tmp/flb-NAME`, because Frostline reads an app where it lies. What a project's scripts print stands in the `.log` files
-there, which other accounts of the machine can read. The compilers keep what they made of the SDK's headers in `~/.cache/buildkit`.
+there, which no other account can read. The compilers keep what they made of the SDK's headers in `~/.cache/buildkit`.
 
 `flb` itself writes nothing into the project. The programs it calls do, as on a Mac:
 

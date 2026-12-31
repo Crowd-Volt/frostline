@@ -16,6 +16,8 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+import kept
+
 PORTS = (8081, 8082, 8083, 8084)  # Metro's own, and what Expo takes when that one is in use
 START_S = 120  # Metro of a large project reads all of node_modules before it answers
 
@@ -158,7 +160,7 @@ class Metro:
         """In a thread that lives as long as Metro does: the kernel's promise of _ends_with_flb is for the thread that started it."""
         self.p = self.why = None
         try:
-            with open(self.log, 'wb') as out:
+            with kept.private(self.log, 'wb') as out:
                 self.p = subprocess.Popen(command, cwd=str(self.app), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=_ends_with_flb)
         except OSError as error:
             self.why = error

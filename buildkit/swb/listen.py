@@ -8,6 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import kept as keeping  # noqa: E402
+
 ELSEWHERE = 'For now, build this app for the arm64 simulator on a Mac or a macOS CI runner; `frostline up APP` starts that build here.'
 
 
@@ -196,8 +199,8 @@ def run(command, log, env=None, cwd=None, expected=None):
     child = subprocess.Popen([str(word) for word in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=cwd,
                              text=True, errors='replace', start_new_session=True)
     try:
-        with open(log, 'w', buffering=1) as kept, child.stdout:   # each line at once: what a build did counts also when flb is killed
-            for line in child.stdout:
+        with keeping.private(log, buffering=1) as kept, child.stdout:   # each line at once: what a build did counts also when flb is killed
+            for line in keeping.lines(child.stdout):
                 kept.write(line)
                 last = last if line.startswith('{') or line.strip().isdigit() or TRACE.match(line.rstrip()) else [*last[-15:], line.rstrip()]  # not the engine's own records
                 said = listener.hear(line)

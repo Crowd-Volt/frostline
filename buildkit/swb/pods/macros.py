@@ -10,6 +10,8 @@ import struct
 import subprocess
 from pathlib import Path
 
+import kept
+
 LISTENS = Path(__file__).with_name('CompilerPlugin.swift')
 
 
@@ -46,7 +48,7 @@ def quick(swift, folder, module, work, log):
     """The plugin for the macros MODULE of the Swift package FOLDER, made in WORK with the toolchain SWIFT (its folder usr), or None: then it has to be SwiftPM.
     What the compiler says goes to LOG."""
     host, compiler = swift / 'lib/swift/host', [swift / 'bin/swiftc', '-O', '-swift-version', '5', '-DSWIFT_PACKAGE', '-parse-as-library', '-module-cache-path', work / 'modules', '-I', swift / 'lib/swift/host']
-    with open(log, 'w') as said:
+    with kept.private(log) as said:
         described = subprocess.run([swift / 'bin/swift', 'package', '--package-path', folder, '--scratch-path', work / 'described', 'dump-package'], stdout=subprocess.PIPE, stderr=said, text=True)
         sources = files(folder, module, described.stdout) if described.returncode == 0 else []
         if not sources:

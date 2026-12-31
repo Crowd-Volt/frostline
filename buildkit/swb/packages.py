@@ -19,6 +19,8 @@ import sys
 import time
 from pathlib import Path
 
+import kept
+
 KIT = Path(__file__).resolve().parents[1]
 # programs that scripts and build plugins call by the path they have on a Mac; the kit has a front for each
 MAC_TOOLS = {'/usr/libexec/PlistBuddy': 'PlistBuddy', '/usr/bin/xcrun': 'xcrun', '/usr/bin/codesign': 'codesign', '/usr/bin/lipo': 'lipo', '/usr/bin/ditto': 'ditto', '/usr/bin/defaults': 'defaults'}
@@ -185,7 +187,7 @@ class SwiftPM:
             done = subprocess.run(self.command(['package', 'resolve'], *['--force-resolved-versions'] * self.locked), env=self.env, capture_output=True, text=True, errors='replace')
             if done.returncode == 0:
                 return
-            now = done.stdout + done.stderr
+            now = ''.join(kept.lines((done.stdout + done.stderr).splitlines(True)))
             said = said or now                                    # the first failure is the one to tell; the others come from what is tried below
             # Many projects name public packages by an address that wants an SSH key. Without one, the same package is asked for by https.
             if NO_KEY.search(now) and 'https' not in tried:
@@ -232,7 +234,7 @@ class SwiftPM:
         """SwiftPM's own swift-build project for the umbrella. It is the first thing that a build writes; the build is ended then."""
         made = self.folder / '.build/manifest.pif'
         made.unlink(missing_ok=True)
-        with open(self.folder / 'pif.log', 'w') as log:
+        with kept.private(self.folder / 'pif.log') as log:
             words = ['--force-resolved-versions', '--build-system', 'swiftbuild', '--jobs', os.environ.get('BKIT_JOBS') or '4', '--experimental-build-dylibs-as-frameworks',
                      '--triple', triple, '--sdk', sdk, '--target', 'Umbrella']
             child = subprocess.Popen(self.command(['build'], *words), stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=self.env, start_new_session=True)
@@ -244,8 +246,10 @@ class SwiftPM:
             except ProcessLookupError:
                 pass
             child.wait()
+        said = ''.join(kept.lines((self.folder / 'pif.log').read_text(errors='replace').splitlines(True)))
+        (self.folder / 'pif.log').write_text(said)
         if not made.exists():
-            raise Failed('SwiftPM did not write the packages down:\n' + (self.folder / 'pif.log').read_text(errors='replace')[-3000:])
+            raise Failed('SwiftPM did not write the packages down:\n' + said[-3000:])
         return json.loads(made.read_text())
 
 

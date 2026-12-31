@@ -41,6 +41,7 @@ from pathlib import Path
 
 HERE, KIT = Path(__file__).resolve().parent, Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
+import kept  # noqa: E402
 import left_out  # noqa: E402
 import listen  # noqa: E402
 import previews  # noqa: E402
@@ -140,7 +141,11 @@ class Build:
             well = not scripts or self.actions('Pre')           # before the project is read: they can make files of it
             if self.only == 'clean' and well and ours:
                 shutil.rmtree(self.data, ignore_errors=True)
-            code = 1 if not well else 0 if self.only == 'clean' else self.read_project() or self.requests()
+            try:
+                code = 1 if not well else 0 if self.only == 'clean' else self.read_project() or self.requests()
+            finally:
+                if os.environ.get('FL_ONE_BUILD') == '1':       # nobody builds here again, and the folder is given on: the plans stay with who builds
+                    shutil.rmtree(self.data / 'Intermediates.noindex/XCBuildData', ignore_errors=True)
             if scripts and not self.actions('Post', built=not code):
                 code = code or 1
             for one in left_out.told(self.work / 'left-out') if not code and self.only is None else ():
@@ -388,17 +393,17 @@ class Build:
         command = [str(KIT / 'bin/swbuild'), 'build', str(folder / 'project.pif.json'), '--derivedDataPath', str(self.data), '--buildRequestFile', str(request)]
         if what == 'settings':
             done = subprocess.run([*command, '--showBuildSettings'], stdin=subprocess.DEVNULL, capture_output=True, env=self.env, text=True, errors='replace')
-            said = next((line for line in reversed(done.stdout.splitlines()) if line.startswith('{')), '')
+            said = kept.clean(next((line for line in reversed(done.stdout.splitlines()) if line.startswith('{')), ''))
             if folder is self.work:
                 print(said)
-            return (0, said) if said and not done.returncode else (done.returncode or 1, done.stdout + done.stderr)
+            return (0, said) if said and not done.returncode else (done.returncode or 1, ''.join(kept.lines((done.stdout + done.stderr).splitlines(True))))
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         most = 65536 if hard == resource.RLIM_INFINITY else min(hard, 65536)
         if soft < most:                                         # it keeps the SDK's headers open, thousands of them
             resource.setrlimit(resource.RLIMIT_NOFILE, (most, hard))
         said, cycle, ended, killed, failed = [], None, listen.ended_for_memory(), False, False
         with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.env, text=True, errors='replace') as child:
-            for line in child.stdout:
+            for line in kept.lines(child.stdout):
                 sys.stdout.write(line if line.endswith('\n') else line + '\n')      # its last one has no end, and a script of the scheme can speak next
                 if '"error"' in line or 'crashed' in line or 'modified during' in line:
                     said.append(line)

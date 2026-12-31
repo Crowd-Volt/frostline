@@ -279,6 +279,26 @@ else:
         self.assertIn('build: warning: too large', said)
         fit_in.assert_called_once_with()
 
+    def test_the_words_of_a_failed_command_come_without_its_environment(self):
+        """in a build and in a question for the settings, whatever engine is installed"""
+        said = 'The command `(cd / && env -i %s /kit/none -version)` failed to launch.'
+        event, plain = json.dumps({'kind': 'error', 'message': said % 'INVENTED_NAME=invented-7f3a91'}), 'error: ' + said % "'INVENTED_NAME=1\ninvented-7f3a91'"
+        self.stand_in(self.tools / 'bin/swbuild', 'print(%r); print(%r); sys.exit(1)' % (event, plain))
+        for what in ('build', 'settings'):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code, more = self.one().engine({}, ['App-ID'], what)
+            self.assertEqual(code, 1)
+            self.assertNotIn('invented-7f3a91', out.getvalue() + more)
+            self.assertIn('/kit/none -version', out.getvalue() + more)
+
+    def test_the_plans_of_a_build_that_is_given_on_do_not_stay(self):
+        plans = self.dir / 'work/dd/Build/Intermediates.noindex/XCBuildData'
+        for value, stay in ((None, True), ('1', False)):
+            with unittest.mock.patch.dict(os.environ, {'FL_ONE_BUILD': value} if value else {}), contextlib.redirect_stdout(io.StringIO()):
+                self.one().run()
+            self.assertEqual(plans.is_dir(), stay)
+
     def test_an_engine_that_crashed_is_started_once_more_with_a_new_plan(self):
         plan = 'work/dd/Build/Intermediates.noindex/XCBuildData/plan'
         for does, code in (('import os; os.kill(os.getpid(), 11)', 139), ('print("build system has crashed"); sys.exit(1)', 1)):
