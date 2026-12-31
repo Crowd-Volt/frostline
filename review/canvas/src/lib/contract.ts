@@ -31,6 +31,7 @@ export interface DeviceRow {
   /** the agent's client, as it named itself (S5) */
   client?: AgentClient | null
   type: string | null
+  posture?: Posture | null
   standby: boolean
   points: Points | null
   watched: boolean
@@ -83,6 +84,9 @@ export type StreamRecord =
 
 export type Kind = 'frames' | 'calls' | 'scene'
 
+/** how a phone with two screens is folded (null on every other device) */
+export type Posture = 'closed' | 'half' | 'open'
+
 export type InputBody =
   /** ms: how long the finger was down, for a long press */
   | { kind: 'tap'; x: number; y: number; ms?: number }
@@ -94,6 +98,13 @@ export type InputBody =
   | { kind: 'key'; name: string; person?: true }
   | { kind: 'home' }
   | { kind: 'rotate'; to: 'portrait' | 'landscape-left' | 'landscape-right' | 'upside-down' }
+  | { kind: 'fold'; to: Posture }
+
+/** the ways to fold a phone that is folded so: the two it is not */
+export function folds(now: Posture): [Posture, string][] {
+  const ways: [Posture, string][] = [['closed', 'Close'], ['half', 'Half open'], ['open', 'Open']]
+  return ways.filter(([to]) => to !== now)
+}
 
 const KEYS: Record<string, string> = {
   Enter: 'return', Backspace: 'backspace', Delete: 'delete', Tab: 'tab', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right',

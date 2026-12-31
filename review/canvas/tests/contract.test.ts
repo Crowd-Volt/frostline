@@ -1,7 +1,7 @@
 // node --test review/canvas/tests/contract.test.ts
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { pressed, testWords } from '../src/lib/contract.ts'
+import { folds, pressed, testWords } from '../src/lib/contract.ts'
 
 test('a phone that runs a test is covered while the server sends nothing of it, for everybody alike', () => {
   const words = 'This phone runs a test, so its screen is not shown. Click to see it and use it.'
@@ -17,6 +17,12 @@ test('what somebody types over a phone says that a person typed it', () => {
   assert.deepEqual(pressed('t'), { kind: 'type', text: 't', person: true })
   assert.deepEqual(pressed('Enter'), { kind: 'key', name: 'return', person: true })
   for (const key of ['Shift', 'F5', 'Dead']) assert.equal(pressed(key), null)
+})
+
+test('a phone with two screens can be folded the two ways it is not', () => {
+  assert.deepEqual(folds('closed'), [['half', 'Half open'], ['open', 'Open']])
+  assert.deepEqual(folds('half'), [['closed', 'Close'], ['open', 'Open']])
+  assert.deepEqual(folds('open'), [['closed', 'Close'], ['half', 'Half open']])
 })
 
 test('a phone that runs no test is never covered by its words', () => {

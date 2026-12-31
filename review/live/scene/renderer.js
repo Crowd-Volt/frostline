@@ -315,7 +315,9 @@ export function sceneRenderer(device, tile = {}) {
   // ---- the worker ----
   const box = () => {
     const r = screen.getBoundingClientRect(), ratio = Math.min(window.devicePixelRatio || 1, MAX_SCALE);
-    return { w: Math.round(r.width * ratio), h: Math.round(r.height * ratio) };
+    // a screen the page lays on its side (a phone that folds, opened) is measured as it lies: the drawing has its own sides
+    const [w, h] = (screen.offsetWidth > screen.offsetHeight) === (r.width > r.height) ? [r.width, r.height] : [r.height, r.width];
+    return { w: Math.round(w * ratio), h: Math.round(h * ratio) };
   };
   const post = (m, transfer = []) => { if (worker) worker.postMessage(m, transfer); };
 
