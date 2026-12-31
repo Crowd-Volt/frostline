@@ -1,0 +1,110 @@
+accord: accents in asset catalogs.
+
+Names are stored as iOS looks them up, and a picture is found in either form of its accent.
+
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -32,6 +32,7 @@ dependencies = [
+  "tempfile",
+  "thiserror",
+  "toml",
++ "unicode-normalization",
+  "zune-heic",
+ ]
+ 
+@@ -1439,6 +1440,15 @@ version = "1.0.24"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
+ 
++[[package]]
++name = "unicode-normalization"
++version = "0.1.26"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
++dependencies = [
++ "tinyvec",
++]
++
+ [[package]]
+ name = "unicode-script"
+ version = "0.5.8"
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -40,6 +40,7 @@ half = "2"
+ zune-heic = { version = "0.5", optional = true }
+ 
+ tempfile = "3"
++unicode-normalization = "0.1"
+ 
+ [dev-dependencies]
+ toml = "1.1.8"
+diff --git a/src/assemble.rs b/src/assemble.rs
+--- a/src/assemble.rs
++++ b/src/assemble.rs
+@@ -407,7 +407,9 @@ pub fn write_car_optimized(
+     );
+     bom.add_tree("RENDITIONS", &entries, 4096);
+ 
+-    let facets: BTreeMap<String, &Facet> = docs.iter().flat_map(|d| &d.facets).map(|f| (f.name.clone(), f)).collect();
++    // iOS looks a name up with its accents as characters of their own, whatever the app writes.
++    let facets: BTreeMap<String, &Facet> =
++        docs.iter().flat_map(|d| &d.facets).map(|f| (crate::catalog::decomposed(&f.name), f)).collect();
+     let facet_entries: Vec<(Vec<u8>, Vec<u8>)> = facets
+         .iter()
+         .map(|(name, f)| (name.as_bytes().to_vec(), car::make_facetkey_value(f.element, f.part, f.identifier)))
+diff --git a/src/catalog.rs b/src/catalog.rs
+--- a/src/catalog.rs
++++ b/src/catalog.rs
+@@ -1579,19 +1579,27 @@ fn json_platform(platform: &str) -> &str {
+     }
+ }
+ 
+-/// `dir/name`, or the entry whose name matches `name` ignoring case: actool runs on macOS's
+-/// case-insensitive file system, where `Contents.json` names need not match the file's case.
++/// NAME with each accent as a character of its own: `é` is `e` and U+0301.
++pub(crate) fn decomposed(name: &str) -> String {
++    use unicode_normalization::UnicodeNormalization;
++    name.nfd().collect()
++}
++
++/// `dir/name`, or the entry whose name matches `name` ignoring case and the form of an accent:
++/// actool runs on macOS's file system, where `Contents.json` names need not match the file's
++/// case, and `é` is the same name as one character or as two.
+ pub(crate) fn entry_path(dir: &Path, name: &str) -> PathBuf {
+     let exact = dir.join(name);
+     if exact.exists() {
+         return exact;
+     }
+-    let want = name.to_lowercase();
++    let fold = |name: &str| decomposed(name).to_lowercase();
++    let want = fold(name);
+     std::fs::read_dir(dir)
+         .into_iter()
+         .flatten()
+         .flatten()
+-        .find(|e| e.file_name().to_string_lossy().to_lowercase() == want)
++        .find(|e| fold(&e.file_name().to_string_lossy()) == want)
+         .map_or(exact, |e| e.path())
+ }
+ 
+@@ -1815,3 +1823,18 @@ mod utf8_bom_tests {
+         assert!(read_json(&path).is_err());
+     }
+ }
++
++#[cfg(test)]
++mod accent_tests {
++    use super::*;
++
++    #[test]
++    fn a_picture_is_found_in_either_form_of_its_accent() {
++        let dir = tempfile::tempdir().unwrap();
++        for (disk, listed) in [("caf\u{e9}.png", "Cafe\u{301}.png"), ("the\u{301}.png", "th\u{e9}.png")] {
++            fs::write(dir.path().join(disk), b"x").unwrap();
++            assert_eq!(entry_path(dir.path(), listed), dir.path().join(disk));
++        }
++        assert!(!entry_path(dir.path(), "cafe.png").exists());
++    }
++}
