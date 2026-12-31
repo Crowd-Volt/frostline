@@ -114,6 +114,23 @@ class WhichRelease(Flutter):
             self.assertEqual((releases.line_of(got), why), (line, both), day)
         self.assertEqual(self.of(locked=lock('3.32.8'))[0], '3.32.8', '3.29 has not the Dart that it needs')
 
+    def test_the_intl_of_a_project_shows_which_release_can_build_it(self):
+        """flutter_localizations fixes the version of intl, and `pub get` refuses a project that asks for another one."""
+        def of(intl, more='', uses='  flutter_localizations:\n    sdk: flutter\n', **words):
+            root = self.project(dart='>=3.3.0 <4.0.0')
+            path = root / 'pubspec.yaml'
+            path.write_text(re.sub(r'(?m)^dependencies:\n', lambda found: found[0] + uses + '  intl: %s\n' % intl, path.read_text()) + more)
+            self.file(root / 'pubspec.lock', words.get('locked', ''))
+            with patch.object(releases, 'last_change', return_value=words.get('day')):
+                return releases.choose(root)
+        self.assertEqual(of('^0.20.2', locked=lock('3.29.3')), ('3.32.8', 'its pubspec.lock was written by Flutter 3.32'))
+        self.assertEqual(of('^0.19.0', locked=lock('3.29.3'))[0], '3.29.3')
+        for intl, line in (('0.20.2', '3.44'), ('"0.20.2"', '3.44'), ('^0.20.2', '3.50'), ('^0.20.3', '3.50'), ("'>=0.19.0 <0.20.0'", '3.29'), ('any', '3.50'), ('^9.0.0', '3.50')):
+            got, why = of(intl, day='2027-06-01')
+            self.assertEqual((releases.line_of(got), 'GUESS' in why), (line, True), intl)
+        self.assertEqual(releases.line_of(of('0.20.2', uses='', day='2027-06-01')[0]), '3.50', 'without flutter_localizations any version goes')
+        self.assertEqual(releases.line_of(of('0.20.2', '\ndependency_overrides:\n  intl: 0.19.0\n', day='2027-06-01')[0]), '3.50', 'an override goes over it')
+
     def test_a_guess_says_that_it_is_one(self):
         for day, line, because in (('2024-10-02', '3.24', 'It was current when pubspec.yaml was last changed (2024-10-02)'), ('2024-08-20', '3.22', 'It was current'),
                                    ('2019-01-01', '3.22', 'It is the oldest that has what pubspec.yaml asks for'), (None, '3.22', 'It is the oldest')):
@@ -158,7 +175,7 @@ class WhichRelease(Flutter):
         known = releases.held()
         self.assertEqual({one['engine'] for one in known['releases'].values()}, set(known['engines']))
         for version, one in known['releases'].items():
-            self.assertRegex(' '.join((version, one['commit'], one['engine'], one['dart'], one['date'])), r'^\d+\.\d+\.\d+ [0-9a-f]{40} [0-9a-f]{40} [23]\.\d+\.\d+ 202\d-\d\d-\d\d$')
+            self.assertRegex(' '.join((version, one['commit'], one['engine'], one['dart'], one['date'], one['intl'])), r'^\d+\.\d+\.\d+ [0-9a-f]{40} [0-9a-f]{40} [23]\.\d+\.\d+ 202\d-\d\d-\d\d \^?0\.\d+\.\d+$')
             self.assertGreaterEqual(len(one['fixes']), 3)
         may_lack = {known['archives'].index(name) for name in ('flutter_gpu.zip', 'engine_stamp.json', 'linux-x64/artifacts.zip')}
         for engine, sums in known['engines'].items():
@@ -244,6 +261,8 @@ class Pinning(Case):
             return ENGINE + '\n'
         if url.endswith('.version'):
             return 'shared/%s\n' % url.rsplit('/', 1)[1]
+        if 'packages/flutter_localizations/' in url:
+            return 'dependencies:\n  flutter:\n    sdk: flutter\n  intl: 0.19.0\n'
         return 'dependencies:\n  meta: 1.15.0\n  characters: "1.3.0"\n  sky_engine:\n    sdk: flutter\n' if 'packages/flutter/' in url else 'dependencies:\n  test_api: 0.7.2 # fixed\n  meta: 1.15.0\n  boolean_selector: 2.1.1\n'
 
     def pin(self, *words):
@@ -254,7 +273,7 @@ class Pinning(Case):
 
     def test_a_release_is_added_once(self):
         found = self.pin('--since', '3.10')
-        self.assertEqual(found['releases'], {'3.24.5': {'commit': COMMIT, 'engine': ENGINE, 'dart': '3.5.4', 'date': '2024-11-13', 'fixes': {'characters': '1.3.0', 'meta': '1.15.0', 'test_api': '0.7.2'}}})
+        self.assertEqual(found['releases'], {'3.24.5': {'commit': COMMIT, 'engine': ENGINE, 'dart': '3.5.4', 'date': '2024-11-13', 'intl': '0.19.0', 'fixes': {'characters': '1.3.0', 'meta': '1.15.0', 'test_api': '0.7.2'}}})
         self.assertEqual([bool(one) for one in found['engines'][ENGINE]], [True, False, False])
         self.assertEqual(sorted(found['others']), ['shared/gradle_wrapper.version', 'shared/material_fonts.version'])
         before = self.list.read_text()

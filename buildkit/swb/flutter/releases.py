@@ -209,6 +209,30 @@ def last_change(app):
     return day if re.fullmatch(r'\d{4}-\d\d-\d\d', day) else None
 
 
+def span(constraint):
+    """(the first version, the first one after it that does not fit) of a constraint: 0.20.2, ^0.20.2, '>=0.19.0 <0.21.0'. None for one that is not known here"""
+    text = (constraint or '').strip()
+    found = re.fullmatch(r'(\^?)(\d+)\.(\d+)\.(\d+)(?:\+\w+)?', text)
+    if found:
+        first = tuple(map(int, found.groups()[1:]))
+        return first, ((0, first[1] + 1, 0) if first[0] == 0 else (first[0] + 1, 0, 0)) if found[1] else (*first, 0)
+    if re.fullmatch(r'(?:[<>]=?\s*\d+\.\d+\.\d+\s*)+', text):
+        return bound(text, '>') or (0,), bound(text, '<') or (float('inf'),)
+    return None
+
+
+def with_its_intl(app, versions):
+    """Of VERSIONS those whose flutter_localizations takes the intl that the project APP asks for: `pub get` refuses any other. All, when the project does not say or none fits."""
+    pubspec = read(app / 'pubspec.yaml')
+    asks = re.findall(r'''(?m)^  intl:[ \t]*["']?([^"'#\n]+)''', pubspec)
+    wanted = span(asks[0]) if len(asks) == 1 and re.search(r'(?m)^  flutter_localizations:', pubspec) else None      # two: an override, which pub follows
+    if not wanted:
+        return versions
+    held_ones = held()['releases']
+    spans = {version: span(held_ones[version]['intl']) for version in versions}
+    return [version for version in versions if max(wanted[0], spans[version][0]) < min(wanted[1], spans[version][1])] or versions
+
+
 def choose(app):
     """(release, why) for the project APP"""
     releases = held()['releases']
@@ -227,6 +251,7 @@ def choose(app):
     if not able:
         raise Fail('%s asks for Flutter %s and Dart %s or newer%s; flb knows Flutter %s to %s, and none of them fits. --flutter X.Y.Z takes one all the same'
                    % (app, dots(wants['flutter']), dots(wants['dart']), ', and a Dart below %s' % dots(wants['below']) if wants['below'] else '', order[0], order[-1]))
+    able = with_its_intl(app, able)
     alike = {}
     for version in able:
         fixed = {package: at for package, at in releases[version]['fixes'].items() if package in wants['locked']}
