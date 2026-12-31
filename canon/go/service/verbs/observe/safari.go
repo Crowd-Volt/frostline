@@ -2,6 +2,7 @@ package observeverbs
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -71,8 +72,9 @@ func (s *Safari) run(ctx context.Context, c *service.Request, handler service.Ha
 }
 
 // Switch stops the session and starts Safari with the webkit variant on the call's device (`down --session sid --timeout 25
-// --wait --no-refill`, then `up safari --variant webkit --no-recipe`, with the session's localhost, device type and iOS).
+// --wait --no-refill`, then `up safari --variant webkit --no-recipe`, with the session's localhost, device type, iOS and fold).
 func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.URLSession) (string, *BrowserRefusal) {
+	posture := folded(ctx, session)
 	stop, _ := json.Marshal(map[string]any{"session": session.ID, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
 	ended, ok := s.run(ctx, c, s.Pages.Down(), "down", string(stop))
 	if !ok || ended["ok"] != true || ended["not_current"] != nil && ended["not_current"] != false || ended["superseded_by"] != nil && ended["superseded_by"] != "" {
@@ -82,12 +84,15 @@ func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.
 	if word := lifecycle.LocalhostWord(session.Variant); word != "" {
 		words[word] = true
 	}
-	// the phone stays the one it is: its type and its iOS
+	// the phone stays the one it is: its type, its iOS and how it is folded
 	if kind := status.NamedDeviceType(session.Variant); kind != "" {
 		words["device_type"] = kind
 	}
 	if key := lifecycle.RuntimeOf(session.Variant); key != "" {
 		words["runtime"] = key
+	}
+	if posture = cmp.Or(folded(ctx, session), posture); posture != "" { // asked again: somebody may have folded it before it stopped
+		words["posture"] = posture
 	}
 	up, _ := json.Marshal(words) //nolint:errchkjson // plain values
 	started, ok := s.run(ctx, c, s.Pages.Up(), "up", string(up))
@@ -101,4 +106,11 @@ func (s *Safari) Switch(ctx context.Context, c *service.Request, session *ports.
 	}
 	next, _ := started["session"].(string)
 	return next, nil
+}
+
+func folded(ctx context.Context, session *ports.URLSession) string {
+	if session.Posture == nil {
+		return ""
+	}
+	return session.Posture(ctx)
 }

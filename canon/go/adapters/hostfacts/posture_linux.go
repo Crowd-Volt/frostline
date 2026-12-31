@@ -59,10 +59,14 @@ func (o observer) Posture(ctx context.Context, posture lifecycle.Posture, wait t
 // Posture is how a phone with two screens is folded (closed, half or open), by the line in the frames folder of its session that the runner
 // and `device posture` write; "" when it says nothing of the kind. The guest can write that folder too: one of the three words or none.
 func (l *Lifecycle) Posture(ctx context.Context, frames model.GuestPath) string {
+	return folded(ctx, l.State, uint32(os.Getuid()), frames) //nolint:gosec // a uid
+}
+
+func folded(ctx context.Context, state string, uid uint32, frames model.GuestPath) string {
 	if frames.IsZero() {
 		return ""
 	}
-	dir, err := OpenFrames(ctx, l.State, uint32(os.Getuid()), &ControlSession{Frames: frames}) //nolint:gosec // a uid
+	dir, err := OpenFrames(ctx, state, uid, &ControlSession{Frames: frames})
 	if err != nil {
 		return ""
 	}
