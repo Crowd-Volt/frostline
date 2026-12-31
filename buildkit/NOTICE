@@ -86,6 +86,12 @@ fl-ibtool/patches/0019-fl-ibtool-a-view-that-is-left-out-for-a-screen.patch, the
     Copyright (c) 2026 Matin Zadeh Dolatabad
     MIT
 
+swb/asset_symbols.py
+    after crates/paron/src/assets/symbols/names.rs of Paron, https://github.com/matinzd/paron, commit defc047c2bfca0e5990999f8f297b9ccb4e792e0: how the name of an asset
+    falls into words, and which words have no part in its name in code. The rules are from there, the code is written anew
+    Copyright (c) 2026 Matin Zadeh Dolatabad
+    MIT
+
 swb/flutter/tool.dart, swb/flutter/pin_release.py, swb/flutter/releases.py
     call and follow Flutter's own tool, https://github.com/flutter/flutter, packages/flutter_tools. The code here is ours; sdk.py adds a part of the
     release's own lib/src/ios/mac.dart to tool.dart on the machine of the person who builds

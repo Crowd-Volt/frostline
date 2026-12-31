@@ -11,7 +11,8 @@ NEW = ['--platform', 'iphonesimulator', '--minimum-deployment-target', '17.0', '
 # What Xcode calls an asset whose name has this form: its name, in Swift, in Objective-C after ACImageName or ACColorName
 NAMES = [('TV-16', 'TV_16', '_TV_16'), ('API-ON-24', 'API_ON_24', '_API_ON_24'), ('API-Closed-24', 'apiClosed24', 'APIClosed24'), ('TV', 'TV', 'TV'), ('M', 'M', 'M'),
          ('TVShow-24', 'tvShow24', 'TVShow24'), ('24-API', '_24_API', '_24_API'), ('APIs-24', 'apIs24', 'APIs24'), ('\u00c9T\u00c9-24', '\u00c9T\u00c9_24', '_\u00c9T\u00c9_24'),
-         ('menu-icon', 'menuIcon', 'MenuIcon'), ('custom.star', 'customStar', 'CustomStar'), ('share-24x24', 'share24X24', 'Share24X24'), ('TV17', 'TV_17', '_TV_17')]
+         ('menu-icon', 'menuIcon', 'MenuIcon'), ('API_v2.0', 'apiV20', 'APIV20'), ('2x', '_2X', '2X'), ('1.5', '_1_5', '_1_5'), ('open', 'open', 'Open'),
+         ('\u00fcber-uns', '\u00fcberUns', 'berUns'), ('PDF Image', 'PDF', 'PDFImage'), ('custom.star', 'customStar', 'CustomStar'), ('share-24x24', 'share24X24', 'Share24X24'), ('TV17', 'TV_17', '_TV_17')]
 
 
 class AssetNames(Case):
@@ -52,16 +53,23 @@ class AssetNames(Case):
                 self.assertIn('%s%s AC_SWIFT_PRIVATE = @"%s";' % (before, objc, name), self.header)
         self.assertIn('enum CASES {', self.swift)
 
-    def test_a_colours_last_word(self):
-        self.write('AccentColor.colorset', 'Color.colorset', 'Colorful.colorset', 'RedColor.imageset')
-        self.assertEqual(self.members(), {('accent', 'AccentColor'), ('color', 'Color'), ('colorful', 'Colorful'), ('redColor', 'RedColor')})
-        for text in ('static var accent: SwiftUI.Color', 'static var accent: UIKit.UIColor', 'static var redColor: UIKit.UIImage', 'extension SwiftUI.ShapeStyle where Self == SwiftUI.Color'):
+    def test_the_last_word_that_says_what_it_is(self):
+        self.write('AccentColor.colorset', 'Color.colorset', 'Colorful.colorset', 'RedColor.imageset', 'photoImage.imageset', 'URLImage.imageset', 'theme_color.colorset', 'imageView.imageset')
+        self.assertEqual(self.members(), {('accent', 'AccentColor'), ('color', 'Color'), ('colorful', 'Colorful'), ('red', 'RedColor'), ('photo', 'photoImage'), ('URL', 'URLImage'),
+                                          ('theme', 'theme_color'), ('imageView', 'imageView')})
+        self.assertIn('* const ACImageNamePhotoImage AC_SWIFT_PRIVATE = @"photoImage";', self.header)
+        for text in ('static var accent: SwiftUI.Color', 'static var accent: UIKit.UIColor', 'static var red: UIKit.UIImage', 'extension SwiftUI.ShapeStyle where Self == SwiftUI.Color'):
             self.assertIn(text, self.swift)
         self.assertNotIn('AppKit', self.swift)
 
     def test_a_word_of_swift(self):
         self.write('public.imageset', '2nd.imageset')
         self.assertEqual({name for name, _ in self.members()}, {'`public`', '_2Nd'})
+
+    def test_a_name_without_a_letter(self):
+        self.write('---.imageset', '\u65e5\u672c.imageset')
+        self.assertEqual(self.members(), {('\u65e5\u672c', '\u65e5\u672c')})
+        self.assertNotIn('const', self.header)
 
     def test_two_assets_with_one_name(self):
         self.write('some-name.imageset', 'Some Name.imageset', 'photo.imageset', 'photo.symbolset')
