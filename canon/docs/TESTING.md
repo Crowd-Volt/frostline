@@ -259,7 +259,8 @@ and the accessibility servers, routes HID touches/keys/Home presses, and handles
 - A UI test that fails leaves what was on the screen at its first failure, before its `tearDown`: `failed-CLASS.TEST.png` and, with the name and place of
   every element, `failed-CLASS.TEST.txt`, in the run's folder (`test_dir`). `summary.json` names them in the test's row (`picture`, `elements`), and the answer
   those of the first failed test. Of a test that hangs or ends its own process the phone itself is asked, just before it is stopped. At most 50 tests of one
-  launch. A picture shows what the screen showed: a test that types a real password into a plain field has it in the picture.
+  launch, 16 MB a picture and 64 MB a run (`--devices N`: of each part); `note` says how many tests have none. A picture shows what the screen showed. A
+  password field shows dots, and for a moment the character typed last; a password in a plain field is readable in both files.
 - Variant tokens: `notestmanagerd` leaves the test daemons out; `noaxserver` leaves the accessibility servers out.
   `logs.testmanagerd` mirrors `testmanagerd` stderr to `frames/testmanagerd.stderr`; `logs.axsystemwide` does the same
   for the system-wide accessibility server.

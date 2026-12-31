@@ -1918,7 +1918,8 @@ def _cmd_test(
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
         **ft.remarks(cfg, summary["run"], summary["started_twice"], run_dirs),
     )
-    ft.keep_screens(summary, iterations, out, looks)
+    if cfg.get("ui_target"):
+        ft.keep_screens(summary, iterations, out, looks)
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
     (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
     ft.publish_test_evidence(host.CFG, out, evidence_out)

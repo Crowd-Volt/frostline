@@ -1116,7 +1116,7 @@ def configure(cfg, skip_file):
 SCREENS = 'xct-screens'     # in the run's folder: N.png and N.txt, what was on the screen when a UI test failed
 SCREEN = re.compile(r'^frostline-xctconfig screen (\d{1,3}) of -\[(\S+) (\S+)\]$', re.M)
 SCREEN_MAX = {'.png': 16 << 20, '.txt': 1 << 20}   # of one file
-SCREENS_MAX = 128 << 20                            # of all of a run's
+SCREENS_MAX = 64 << 20                             # of all of a run's
 
 
 def screens(iterations: Iterable[Mapping[str, Any]]) -> Iterator[tuple[tuple[str, str], str, bytes]]:
@@ -1140,7 +1140,7 @@ def open_case(txt: str) -> tuple[str, str] | None:
 
 def keep_screens(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]], out: Path, looks: Iterable[tuple[tuple[str, str], str, bytes]] = ()) -> None:
     """The pictures and lists of elements of the tests that did not pass, as files of OUT, and their names in the tests' rows: `picture`, `elements`.
-    LOOKS: those that the host took of a test that never ended."""
+    LOOKS: those that the host took of a test that never ended. A test that has no picture all the same is counted in the summary's note."""
     rows = {(t['class'], t['name']): t for t in summary['tests'] if t['result'] in ('failed', 'crashed')}
     for case, kind, data in itertools.chain(screens(iterations), looks):
         row, key = rows.get(case), 'picture' if kind == '.png' else 'elements'
@@ -1154,6 +1154,10 @@ def keep_screens(summary: dict[str, Any], iterations: Iterable[Mapping[str, Any]
         with open(out / name, 'xb') as f:
             f.write(data)
         row[key] = name
+    if bare := sum('picture' not in t for t in rows.values()):
+        said = (f'{bare} of the {len(rows)} tests that did not pass have no picture: a run keeps those of 50 tests a launch, '
+                f'and at most {SCREENS_MAX >> 20} MB of them')
+        summary['note'] = '. '.join(filter(None, (summary.get('note'), said[0].upper() + said[1:] if summary.get('note') else said)))
 
 
 TEST_LOG_MAX = 32 << 20   # each of the app's stdout.log and stderr.log, from its end (gc keeps 16 MiB of a finished one)

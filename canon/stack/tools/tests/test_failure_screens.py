@@ -47,6 +47,7 @@ class Screens(unittest.TestCase):
         its = [{"name": "it", "app_run": str(self.run_), "stop": "suite"}]
         summary = ft.aggregate(its)
         ft.keep_screens(summary, its, self.out, looks)
+        self.note = summary.get("note", "")
         return {t["name"]: t for t in summary["tests"]}
 
     def test_a_failed_test_has_its_picture_and_its_elements(self) -> None:
@@ -107,6 +108,21 @@ class Screens(unittest.TestCase):
             [t for t in rows.values() if "picture" in t or "elements" in t]
         )
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_fifty_red_tests_stay_under_the_bound_and_the_rest_is_said(self) -> None:
+        log = ""
+        for n in range(1, 13):
+            self.left(f"{n}.png", PNG + bytes(100))
+            self.left(f"{n}.txt", b"Milk")
+            log += BEGUN.format(f"test{n}") + SAID.format(n, f"test{n}")
+            log += ENDED.format(f"test{n}", "failed")
+        with mock.patch.object(ft, "SCREENS_MAX", 1000):
+            rows = self.rows(log)
+        kept = sum(p.stat().st_size for p in self.out.iterdir())
+        self.assertLessEqual(kept, 1000)
+        with_picture = [t for t in rows.values() if "picture" in t]
+        self.assertEqual(len(with_picture), 8)
+        self.assertIn("4 of the 12 tests that did not pass have no picture", self.note)
 
     def test_a_test_that_never_ended_has_the_look_from_outside(self) -> None:
         case = ("Shop.CartTests", "testHangs")
