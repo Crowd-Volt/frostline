@@ -33,6 +33,7 @@ os.makedirs(app, exist_ok=True); open(app + '/Info.plist', 'w').write('x'); open
 
     def setUp(self):
         super().setUp()
+        self.file('kit/RELEASE', '999.0.0')                      # never older than a Frostline on the machine that runs the tests
         self.pod, self.bkit = self.stand_in(self.dir / 'kit/bin/pod', self.MADE), self.stand_in(self.dir / 'kit/bin/bkit', self.BUILT)
         (self.dir / 'kit/swb').symlink_to(ROOT / 'swb')
         for part in {part for parts in flb.PARTS.values() for part in parts}:

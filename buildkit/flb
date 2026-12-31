@@ -45,6 +45,7 @@ SWB = (HERE.parent if (HERE / 'bkit').is_file() else HERE) / 'swb'
 sys.path.insert(0, str(SWB))
 sys.modules['flb'] = sys.modules[__name__]              # what a command in a file of its own (swb/commands) gets from `import flb`
 import listen  # noqa: E402
+import older  # noqa: E402
 from kinds import SKIP, kind_of, native_packages  # noqa: E402
 from listen import Fail, piped, read_json, run, say  # noqa: E402
 
@@ -705,12 +706,16 @@ def main():
         return 2
     KIND[:] = [word for name in ('device_type', 'runtime') if getattr(options, name, None) for word in ('--' + name.replace('_', '-'), getattr(options, name))]
     try:
-        return options.call(options) or 0
+        code = options.call(options) or 0
     except Fail as error:
         say(str(error))
-        return 1
+        code = 1
     except KeyboardInterrupt:
         return 130
+    told = code and BKIT.is_file() and older.than_frostline(KIT)
+    if told:                                # below the error, and never after a good build, whose last line is its result
+        say(told)
+    return code
 
 
 if __name__ == '__main__':

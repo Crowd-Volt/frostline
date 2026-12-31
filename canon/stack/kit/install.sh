@@ -3911,10 +3911,13 @@ if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then
 fi
 [ "$PHASE" != apply ] || rm -f -- "$KITS/.unfinished"   # it came to its end; what the self-test found is said here and by doctor
 [ "${SELFTEST_FAILED:-0}" = 0 ] || { selftest_end; exit 4; }
+older_tools() {  # an update leaves the build tools (buildkit/) as they are, and those of before 0.6.0 cannot say so. Looked at, never read: the folder is the person's
+  [ ! -f "$ACCOUNT_HOME/buildkit-tc/READY" ] || echo "  Your build tools in ~/buildkit-tc stay as they were: run buildkit/toolchain/setup.sh again, out of this release's files, for the new ones."
+}
 ELAPSED=$(( $(date +%s) - T0 ))
 newver=$(python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
 if [ "$UPGRADE" = 1 ] && [ "$KIT_DIR" = 1 ]; then echo "${G}${OKM}${N} ${B}Went back to ${newver:-the previous kit}${N}  ${D}(from ${curver:-the kit before}; your apps and their data are kept)${N}"
-elif [ "$UPGRADE" = 1 ]; then echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"; fi
+elif [ "$UPGRADE" = 1 ]; then echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"; older_tools; fi
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 echo "  ${D}$ACCOUNT runs frostline directly; the core is $ACCOUNT's own user service (systemctl --user status frostline-core).${N}"
 [ "$RUN_SETUP" = 1 ] || echo "  ${D}No iOS runtime yet (--no-setup): nothing runs until you run this installer again without it.${N}"
