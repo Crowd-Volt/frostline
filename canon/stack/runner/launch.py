@@ -9,6 +9,7 @@ The canon3 runner flags are fixed here: --iohid-transport --trustd-daemon --secu
 """
 import ast
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -1919,11 +1920,16 @@ def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
 METAL_LIBRARY_PACKAGES, SHADER_COMPILER_PACKAGES = ('libllvm19', 'libdrm2'), ('clang-19', 'llvm-19', 'llvm-19-dev')
 
 
+@functools.cache
+def host_libraries(path):
+    """what ldd says of the library at PATH and what ldconfig has. Asked once: a launch wants it for its app and for the runtime's daemons"""
+    return tuple(subprocess.run(argv, capture_output=True, text=True, timeout=30) for argv in (['ldd', path], ['/sbin/ldconfig', '-p']))
+
+
 def metal_host(lib, msl_dir=None, home=None):
     """What the host gives the layer at lib (an additions usr/lib): {'missing': apt packages, 'detail': what failed, 'msl': the
     installed kit's run-time shader compiler check (msl_dir) or None, 'warm': host libraries the layer maps}"""
-    p = subprocess.run(['ldd', str(Path(lib) / 'frostline-vulkan/libvulkan_lvp.so')], capture_output=True, text=True, timeout=30)
-    q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+    p, q = host_libraries(str(Path(lib) / 'frostline-vulkan/libvulkan_lvp.so'))
     detail = sorted({l.split()[0] if '=>' in l else l.strip()[:160] for l in (p.stdout + p.stderr).splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
     detail += [] if 'libLLVM.so.19.1 ' in q.stdout and os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') != '1' else ['libLLVM.so.19.1']
     warm = [l.split('=>')[1].split()[0] for l in p.stdout.splitlines() if '=>' in l and l.split('=>')[1].strip().startswith('/')]

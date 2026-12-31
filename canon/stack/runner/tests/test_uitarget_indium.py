@@ -109,14 +109,18 @@ class FlutterMetalAutoOnTarget(unittest.TestCase):
     def test_a_libllvm_the_loader_finds_but_cannot_load_is_missing(self):
         """the kit's lavapipe links libLLVM.so.19.1: one the loader finds without the symbol versions it needs is no LLVM 19"""
         from unittest import mock
+        launch.host_libraries.cache_clear()
+        self.addCleanup(launch.host_libraries.cache_clear)
         ldd = subprocess.CompletedProcess([], 0, '\tlibLLVM.so.19.1 => /usr/lib/aarch64-linux-gnu/libLLVM.so.19.1 (0x1)\n',
                                           "ldd: ./libvulkan_lvp.so: version `LLVM_19.1' not found (required by ./libvulkan_lvp.so)\n")
         cache = subprocess.CompletedProcess([], 0, '\tlibLLVM.so.19.1 (libc6,AArch64) => /usr/lib/aarch64-linux-gnu/libLLVM.so.19.1\n', '')
         with mock.patch.object(launch.subprocess, 'run', side_effect=[ldd, cache]), mock.patch.dict(os.environ, {'FROSTLINE_TEST_NO_HOST_VULKAN': ''}):
             h = launch.metal_host('/kit/usr/lib')
+            self.assertEqual(launch.metal_host('/kit/usr/lib'), h)   # the runtime's daemons, after the app: nothing is started for it
         self.assertEqual(h['missing'], ['libllvm19', 'libdrm2'])
         self.assertIn("version `LLVM_19.1' not found", h['detail'][0])
         ok = subprocess.CompletedProcess([], 0, ldd.stdout, '')
+        launch.host_libraries.cache_clear()   # another launch: one asks the machine once
         with mock.patch.object(launch.subprocess, 'run', side_effect=[ok, cache]), mock.patch.dict(os.environ, {'FROSTLINE_TEST_NO_HOST_VULKAN': ''}):
             self.assertEqual(launch.metal_host('/kit/usr/lib')['missing'], [])
 
