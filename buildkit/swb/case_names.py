@@ -5,7 +5,8 @@ them are looked up, and a name that fits exactly one header when case is ignored
   - a small file of that name in a folder of ours, which includes the header by its full path. The compilers search the folder last, after the SDK
     (-idirafter), so nothing in it can take the place of an SDK's header: a project's String.h leaves <string.h> alone.
   - for a header that a framework of the project gives out, a link of that name among the framework's headers, since the framework's own module needs it there.
-  - for a header of a ready-made framework in the project (<libzip/zip.h> in LibZip.framework) a small file too, which includes it by the name it has.
+  - for a header of a ready-made framework in the project or in a package of it (<libzip/zip.h> in LibZip.framework) a small file too, which includes it by the
+    name it has.
 
 Nothing is guessed. A name that some file has exactly as written gets nothing, two headers that differ only in case get nothing and a warning, and a name that the
 sources test with __has_include keeps meaning "is it there for this target".
@@ -50,10 +51,9 @@ def files_in(roots):
             yield from (os.path.join(root, name) for name in sorted(files))
 
 
-def named_outside(objects, roots):
-    """The files that the projects among OBJECTS name and that lie in none of ROOTS, or in a folder there that is skipped"""
-    found = {}
-    for project in (one['contents'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == 'false'):
+def named(objects, package='false'):
+    """The files that the projects among OBJECTS name, or with PACKAGE='true' its packages"""
+    for project in (one['contents'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == package):
         waiting = [(project.get('groupTree') or {}, project['projectDirectory'])]
         while waiting:
             one, above = waiting.pop()
@@ -62,10 +62,20 @@ def named_outside(objects, roots):
                 continue
             path = os.path.normpath(os.path.join(base, one.get('path') or ''))
             waiting += [(child, path) for child in one.get('children', [])]
-            if one.get('type') == 'file' and path.endswith(SOURCES):
-                found[path] = None
+            if one.get('type') == 'file':
+                yield path
+
+
+def named_outside(objects, roots):
+    """The files that the projects among OBJECTS name and that lie in none of ROOTS, or in a folder there that is skipped"""
+    found = {path for path in named(objects) if path.endswith(SOURCES)}
     inside = [os.path.normpath(root) + '/' for root in roots]
     return sorted(path for path in found if not any(path.startswith(root) and not SKIP & set(path[len(root):].split('/')) for root in inside))
+
+
+def given_by_packages(objects):
+    """The headers of the ready-made frameworks that the packages among OBJECTS name. They lie where the packages are kept, outside of every project."""
+    return [str(path) for one in sorted({*named(objects, 'true')}) if one.endswith('.xcframework') for path in sorted(Path(one).glob('*/*.framework/Headers/**/*')) if path.suffix in HEADERS]
 
 
 def scan(paths):
@@ -124,7 +134,7 @@ def in_frameworks(objects, wanted):
 
 
 def in_ready_made(headers, wanted, tested):
-    """({name as it is included: the name it has}, [names that fit two headers]) for the frameworks among HEADERS, which lie in the project as they are"""
+    """({name as it is included: the name it has}, [names that fit two headers]) for the ready-made frameworks among HEADERS"""
     known, found, unsure, left_alone = {}, {}, [], {same(name) for name in tested}
     for path in headers:
         framework, inside, header = path.rpartition('.framework/Headers/')
@@ -165,9 +175,10 @@ def prepare(objects, sdk, folder, products):
     roots = sorted({one['contents']['projectDirectory'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == 'false'})
     include = Path(sdk) / 'usr/include'
     headers, wanted, tested = scan([*files_in(roots), *named_outside(objects, roots)])
-    wanted = [name for name in wanted if not (include / name).is_file() and name.lower() != 'windows.h']       # that one stands behind #ifdef _WIN32
+    brought, wanted_there, tested_there = scan(given_by_packages(objects))       # such frameworks include one another too
+    wanted, wanted_there = ([name for name in names if not (include / name).is_file() and name.lower() != 'windows.h'] for names in (wanted, wanted_there))       # that one stands behind #ifdef _WIN32
     (found, unsure), (links, more) = by_other_names(headers, wanted, tested), in_frameworks(objects, wanted)
-    ready_made, still_more = in_ready_made(headers, wanted, tested)
+    ready_made, still_more = in_ready_made([*headers, *brought], sorted({*wanted, *wanted_there}), tested | tested_there)
     files = {name: '#include <%s>\n' % real for name, real in OF_THE_SDK.items() if (include / real).is_file() and not (include / name).exists()}
     lay_out(Path(folder), {**files, **{name: '#include <%s>\n' % real for name, real in ready_made.items()}, **{name: '#include "%s"\n' % path for name, path in found.items()}})
     for (framework, name), real in links.items():
