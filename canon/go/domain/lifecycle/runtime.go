@@ -14,6 +14,9 @@ type Runtime struct {
 	Version  string // 26.5
 	Build    string // 23F77
 	Status   string // complete, opt-in or partial
+	// Installer is root's installer where root keeps the iOS files, one shared store for every account of the machine, and "" where the
+	// account sets an iOS up itself.
+	Installer string
 	// OnlyModels are the phones (iPhone19,4) that Apple made this runtime for, none for any; NotModels are those that it refuses. Both as
 	// the runtime's own profile says it (supportedDeviceTypes, unsupportedDeviceTypes).
 	OnlyModels []string

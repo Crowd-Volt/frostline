@@ -600,15 +600,15 @@ func (h *Test) testsRunOn(runtime, variant string) (string, *service.Failure) {
 		return strings.Join(tokens, "+"), nil
 	}
 	label := fmt.Sprintf("iOS %s (%s)", rt.Name(), rt.Build)
-	switch setUp := []string{"setup", "--runtime", rt.Name()}; { // a list, as runtimeChoice's
+	switch {
 	case rt.Status == "partial":
 		return "", cliFail("unsupported", label+" is data only in this kit: it runs no tests. Nothing was started.", map[string]any{
 			"runtime": rt.SetupKey, "next": nextstep.Frostline("setup", "--list").Hint("it names the runtimes this kit launches")})
 	case !rt.Derived:
 		return "", cliFail("unsupported", label+" is not set up on this box for this kit.", map[string]any{
-			"runtime": rt.SetupKey, "next": nextstep.Frostline(setUp...)})
+			"runtime": rt.SetupKey, "next": setUpStep(&rt)})
 	case !rt.Tests:
-		next := nextstep.Frostline(setUp...).Hint("it takes the XCTest files that the default iOS has")
+		next := setUpStep(&rt).Hint("it takes the XCTest files that the default iOS has")
 		if !slices.ContainsFunc(rts, func(r lifecycle.Runtime) bool { return r.Default && r.Tests }) {
 			next = nextstep.Frostline("setup", "--help").Hint("copy Xcode.app from a Mac (Xcode 26.6 or later) and give its path to the installer's option " +
 				"--xctest-platform, as root: every iOS on this machine gets the XCTest files")

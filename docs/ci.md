@@ -260,7 +260,7 @@ appId: com.example.myapp
 The recording shows the phone fold. XCUITests fold it with Xcode's own `XCUIDevice.shared.hinge`
 ([how](compatibility.md#iphone-duo)): give `xctest-products` and `xctest-platform` instead of `app` and `flows`.
 
-- **Room and time.** The second iOS is 8.3 GB more to download and about 23 GB more on the disk of every hosted job, so it suits a public
+- **Room and time.** The second iOS is about 9 GB more to download and about 23 GB more on the disk of every hosted job, so it suits a public
   repository's runner (4 vCPU, 106 GB free) and not a private one's (2 vCPU, 34 GB). We have not timed such a job yet. On a self-hosted
   runner you set it up once: `frostline setup --runtime 27.2-duo`.
 - **Other phones too.** `device-type` alone runs the tests on any phone that `frostline device types` lists, on the default iOS. Each phone has

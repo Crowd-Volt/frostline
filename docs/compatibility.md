@@ -94,7 +94,7 @@ frostline device posture open
 frostline look --out open.png
 ```
 
-`setup` downloads 8.3 GB and takes about 23 GB more on the disk. It prints one command with `sudo` instead when Frostline is installed for
+`setup` downloads about 9 GB and takes about 23 GB more on the disk. It prints one command with `sudo` instead when Frostline is installed for
 the whole machine. It takes some minutes on a local disk and up to an hour on a cloud machine's network disk. To start half open, add
 `--posture half` to `up`. `frostline status` says how the phone stands.
 

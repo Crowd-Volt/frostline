@@ -104,6 +104,37 @@ func TestReadRuntimesMarksWhatThisStateDerived(t *testing.T) {
 	}
 }
 
+// Where an account's state is the machine's shared store, only root sets an iOS up: each runtime then names root's installer, by the folder
+// that outlives an update. An account with files of its own, and root itself, have none.
+func TestWhereRootKeepsTheIOSFiles(t *testing.T) {
+	t.Parallel()
+	const installer = "/opt/frostline/install/install.sh"
+	for _, c := range []struct {
+		home, state, want string
+		uid               int
+	}{
+		{"/opt/frostline-kits/4.40.1-0123456789ab", sharedState, installer, 1000},
+		{"/opt/frostline", sharedState + "/", installer, 1000},
+		{"/opt/frostline", "/home/a/.local/state/frostline", "", 1000},
+		{"/opt/frostline", sharedState, "", 0},
+		{"", sharedState, "", 1000},
+	} {
+		if got := rootsInstaller(c.home, c.state, c.uid); got != c.want {
+			t.Errorf("%q %q %d: %q, want %q", c.home, c.state, c.uid, got, c.want)
+		}
+	}
+	home := runtimeKit(t)
+	rts, err := ReadRuntimes(home, sharedState)
+	if err != nil || len(rts) == 0 {
+		t.Fatalf("%v %v", err, rts)
+	}
+	for i := range rts {
+		if want := rootsInstaller(home, sharedState, os.Geteuid()); rts[i].Installer != want {
+			t.Errorf("%s: %q, want %q", rts[i].Key, rts[i].Installer, want)
+		}
+	}
+}
+
 // The read follows no link and opens nothing but a regular file, and lists only the catalog's ios-*.json
 // names. A descriptor that is a symlink (to a valid descriptor) is not listed; a machine.json that is a FIFO answers at once,
 // nothing derived, instead of blocking the up; a descriptor-shaped file named outside ios-* is not listed.

@@ -317,6 +317,44 @@ func TestAnIOSForOnePhoneAlone(t *testing.T) {
 	}
 }
 
+// Where root keeps the iOS files, `frostline setup` sets nothing up: it would only name root's command. So a refused start and a refused
+// test name that command at once, for every iOS, and the hints stay.
+func TestARefusalNamesTheSetupThatWorksHere(t *testing.T) {
+	t.Parallel()
+	const root = "sudo bash /opt/frostline/install/install.sh --runtime "
+	kit := func() ([]lifecycle.Runtime, error) {
+		rts, err := kitRuntimes()
+		rts[1].Derived = false
+		bare := rts[1] // set up, without XCTest's files, beside a default iOS that has them
+		bare.Key, bare.Version, bare.Build, bare.Derived = "ios-97.0-97Z97", "97.0", "97Z97", true
+		rts = append(rts, bare)
+		for i := range rts {
+			rts[i].Installer, rts[i].Tests = "/opt/frostline/install/install.sh", rts[i].Default
+		}
+		return rts, err
+	}
+	for args, want := range map[string]string{
+		`{"target":"Demo","runtime":"99.0"}`:     root + "99.0",
+		`{"target":"Demo","runtime":"98.0"}`:     root + "98.0",
+		`{"target":"Demo","device_type":"fold"}`: root + "99.0",
+	} {
+		if _, obj, boot := runtimeUp(t, &Reads{Runtimes: kit, Types: kitTypes}, args); boot.spec != nil || obj["next"] != want {
+			t.Errorf("up %s: started %v, %v", args, boot.spec != nil, obj)
+		}
+	}
+	for args, want := range map[string]string{`"runtime":"99.0"`: root + "99.0", `"runtime":"97.0"`: root + "97.0"} {
+		s := newTestStage(t)
+		s.handle.Runtimes = kit
+		req, out, _ := s.request(t, `{"target":"/home/a/Products/Demo.xctestrun",`+args+`}`, newArtifacts())
+		if _, err := s.handle.Handle(t.Context(), req); err != nil {
+			t.Fatalf("test %s: %v", args, err)
+		}
+		if obj := answerOf(t, out); obj["next"] != want {
+			t.Errorf("test %s: %v", args, obj)
+		}
+	}
+}
+
 const later = "ios-99.0-99Z99-arm64" // the setup key of the opt-in runtime kitRuntimes has derived
 
 // An app that an `up --runtime` of a later iOS filed is refused by a launch on the default one, by its name as by its folder, with the
