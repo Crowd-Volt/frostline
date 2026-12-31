@@ -2808,8 +2808,12 @@ print(json.dumps(done), flush=True)
 '''
 
 
-if __name__ == '__main__':
+def command():
     if sys.argv[1:2] == ['--check-variant']:   # canon4.15
         print(json.dumps(check_variant(sys.argv[2] if len(sys.argv) > 2 else '')))
         sys.exit(0)
     main()
+
+
+if __name__ == '__main__':
+    command()

@@ -200,7 +200,7 @@ phase launch-start
 EXTRA=""
 [ "$CACHE" = "on" ] && EXTRA="--cache"
 CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
-python3 -B "$STACK/runner/launch.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
+python3 -B "$STACK/runner/launch_main.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
     --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA" --variant "${CANON3_VARIANT:-}" --app-seconds "${APP_SECONDS:-600}" $CENSUS \
     "${APPARGS[@]}" "${OVERLAY[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
 WEXIT=$?
