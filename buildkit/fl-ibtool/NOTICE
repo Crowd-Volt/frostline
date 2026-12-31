@@ -5,6 +5,6 @@ the MIT licence, Copyright (c) 2024 Yevenii Hyzyla; its text is in ../NOTICE, wh
 Two patches hold later work of SweetPad's, under the same licence: 0006 its commit 969ba7db8c8ae924f0c19e26777f786186f06075 with the file
 file_name.rs, as far as it is about the files that are built here, and 0007 the files uikit/display_p3.rs and uikit/system_colors.rs as they
 stand at its commit e49ce18eb7e25841d52351f2f408f921a83cd765.
-Patch 0019 follows rules of Paron's (https://github.com/matinzd/paron), and crates/app-intents is from Paron, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad: see ../NOTICE.
+Patches 0019 and 0023 follow rules of Paron's (https://github.com/matinzd/paron), and crates/app-intents is from Paron, MIT, Copyright (c) 2026 Matin Zadeh Dolatabad: see ../NOTICE.
 Frostline's changes are the patches in patches/, the two small crates in crates/ that build SweetPad's files alone, and
 crates/fl-ibtool/src/appintents.rs.

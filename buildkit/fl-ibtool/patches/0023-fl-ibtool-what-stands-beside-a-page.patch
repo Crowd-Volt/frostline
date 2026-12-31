@@ -1,0 +1,497 @@
+SweetPad: what stands beside a page. A gesture, an object of the app and the First Responder stand in a scene beside its controller. The segue of a tap was dropped, and the page it opens with it; an action for the First Responder or for an object went to the controller, which may not answer it and stops the app; and what leads from a gesture to a view of the page led nowhere. A connection to another scene says so.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/remarks.rs b/sweetpad-cli/src/cli/ibtool/remarks.rs
+index 1a46d88..cf0747a 100644
+--- a/sweetpad-cli/src/cli/ibtool/remarks.rs
++++ b/sweetpad-cli/src/cli/ibtool/remarks.rs
+@@ -17,6 +17,8 @@ thread_local! {
+     /// Where each element stands: what it is in, when it has no id of its
+     /// own, and its scene.
+     static PLACES: RefCell<HashMap<usize, Place>> = RefCell::default();
++    /// The ids in the document, each with the number of its scene.
++    static IDS: RefCell<HashMap<String, usize>> = RefCell::default();
+     /// The scene of the element that was named last.
+     static SCENE: RefCell<Option<String>> = const { RefCell::new(None) };
+ }
+@@ -25,6 +27,7 @@ thread_local! {
+ struct Place {
+     inside: Option<String>,
+     scene: Option<String>,
++    number: usize,
+ }
+ 
+ fn address(element: &Element) -> usize {
+@@ -34,11 +37,13 @@ fn address(element: &Element) -> usize {
+ /// Learns where the elements of `document` stand, for the words of a warning.
+ pub(super) fn learn(document: &Element) {
+     PLACES.with_borrow_mut(HashMap::clear);
++    IDS.with_borrow_mut(HashMap::clear);
+     for (part, list) in [("scenes", "scene"), ("objects", "")] {
+         for part in document.children_named(part) {
+-            for element in &part.children {
++            for (number, element) in part.children.iter().enumerate() {
+                 let scene = (element.name == list).then(|| scene(element)).flatten();
+-                place(element, &Place { inside: None, scene });
++                let number = if element.name == list { number } else { 0 };
++                place(element, &Place { inside: None, scene, number });
+             }
+         }
+     }
+@@ -53,7 +58,8 @@ pub(super) fn copied(source: &Element, copy: &Element) {
+ fn place(element: &Element, at: &Place) {
+     PLACES.with_borrow_mut(|places| places.insert(address(element), at.clone()));
+     let mut inner = at.clone();
+-    if named_by_id(element) {
++    if let Some(id) = element.peek("id") {
++        IDS.with_borrow_mut(|ids| ids.insert(id.to_string(), at.number));
+         inner.inside = Some(alone(element));
+     }
+     for child in &element.children {
+@@ -100,6 +106,7 @@ pub(super) fn say_of(kind: String, mut text: String) {
+ pub(super) fn take() -> Vec<String> {
+     PASSED.with_borrow_mut(HashSet::clear);
+     PLACES.with_borrow_mut(HashMap::clear);
++    IDS.with_borrow_mut(HashMap::clear);
+     SCENE.take();
+     Element::forget_read();
+     SAID.take()
+@@ -168,12 +175,20 @@ pub(super) fn leads_nowhere(connection: &Element) {
+         _ => ("property", "it is nil when the app runs"),
+     };
+     let _ = named(connection);
+-    say(format!(
+-        "the {} {} leads to {}, which is not in the app, so {then}",
+-        if connection.name == "action" { "action" } else { "outlet" },
+-        connection.attr(what).unwrap_or("without a name"),
+-        connection.attr("destination").unwrap_or("nothing"),
+-    ));
++    let to = connection.peek("destination").unwrap_or("nothing");
++    let from = PLACES.with_borrow(|places| places.get(&address(connection)).map(|at| at.number));
++    let scene = IDS.with_borrow(|ids| ids.get(to).copied());
++    let kind = if connection.name == "action" { "action" } else { "outlet" };
++    let name = connection.attr(what).unwrap_or("without a name");
++    say(if scene.is_some() && scene == from {
++        // Both are in this scene, so what it starts from was left out.
++        format!("the {kind} {name} to {to} is left out with what it starts from")
++    } else {
++        format!(
++            "the {kind} {name} leads to {to}, which is {}, so {then}",
++            if scene.is_some() { "in another scene" } else { "not in the app" },
++        )
++    });
+     nothing(connection);
+ }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+index 7ab5196..0bacebe 100644
+--- a/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
++++ b/sweetpad-cli/src/cli/ibtool/storyboard/controllers.rs
+@@ -91,15 +91,39 @@ fn view_ids(element: &Element) -> HashSet<String> {
+     ids
+ }
+ 
++/// Frostline: the ids of what is in the nib of the page: the view, and what a
++/// person pulls down over the list of a table's controller.
++fn page_ids(controller: &Element, view: &Element) -> HashSet<String> {
++    let mut ids = view_ids(view);
++    if let Some(refresh) = refresh_control(controller) {
++        ids.extend(view_ids(refresh));
++    }
++    ids
++}
++
++/// Frostline: Interface Builder's compiler takes it from a table's controller only.
++fn refresh_control(controller: &Element) -> Option<&Element> {
++    controller
++        .child("refreshControl")
++        .filter(|_| controller.name == "tableViewController")
++}
++
+ /// Every connection that crosses from this view to its controller archive
+ /// needs a named proxy in the view and an entry in the controller's table.
+-fn external_ids(controller: &Element) -> Vec<String> {
++fn external_ids(document: &Element, controller: &Element) -> Vec<String> {
+     let Some(view) = view(controller) else {
+         return Vec::new();
+     };
+-    let inside = view_ids(view);
++    let inside = page_ids(controller, view);
++    // Frostline: only what stands in this scene can be in the table, and an
++    // action finds the thing it is for, which is not always the controller.
++    let beside = extras(document, controller);
++    let mut scene = view_ids(controller);
++    for extra in &beside {
++        scene.extend(view_ids(extra));
++    }
+     let mut external = BTreeSet::new();
+-    walk(controller, &mut |e| {
++    let mut crossing = |e: &Element| {
+         if let Some(connections) = e.child("connections") {
+             for connection in &connections.children {
+                 if connection.name == "segue"
+@@ -123,12 +147,11 @@ fn external_ids(controller: &Element) -> Vec<String> {
+                 if let (Some(source), Some(destination)) =
+                     (e.attr("id"), connection.attr("destination"))
+                 {
+-                    if inside.contains(source) && !inside.contains(destination) {
+-                        external.insert(if connection.name == "action" {
+-                            controller.attr("id").unwrap_or(destination).to_string()
+-                        } else {
+-                            destination.to_string()
+-                        });
++                    if inside.contains(source)
++                        && !inside.contains(destination)
++                        && scene.contains(destination)
++                    {
++                        external.insert(destination.to_string());
+                     }
+                     if !inside.contains(source) && inside.contains(destination) {
+                         external.insert(source.to_string());
+@@ -136,7 +159,11 @@ fn external_ids(controller: &Element) -> Vec<String> {
+                 }
+             }
+         }
+-    });
++    };
++    walk(controller, &mut crossing);
++    for extra in beside {
++        walk(extra, &mut crossing);
++    }
+     let mut result: Vec<_> = external.into_iter().collect();
+     if let Some(index) = result
+         .iter()
+@@ -179,6 +206,16 @@ fn segues(controller: &Element) -> Vec<&Element> {
+     result
+ }
+ 
++/// Frostline: the segues of a scene. A tap that opens a page stands beside the
++/// controller, as every gesture does.
++fn scene_segues<'a>(document: &'a Element, controller: &'a Element) -> Vec<&'a Element> {
++    let mut all = segues(controller);
++    for extra in extras(document, controller) {
++        all.extend(segues(extra));
++    }
++    all
++}
++
+ fn embedded<'a>(
+     root: &'a Element,
+     controllers: &HashMap<&str, &'a Element>,
+@@ -199,7 +236,7 @@ fn embedded<'a>(
+ }
+ 
+ fn reachable_controllers<'a>(
+-    document: &Element,
++    document: &'a Element,
+     controllers: &HashMap<&'a str, &'a Element>,
+     order: &[&'a Element],
+ ) -> Result<HashSet<&'a str>, String> {
+@@ -221,7 +258,7 @@ fn reachable_controllers<'a>(
+             .ok_or("missing reachable controller")?;
+         pending.extend(children(controller));
+         pending.extend(
+-            segues(controller)
++            scene_segues(document, controller)
+                 .into_iter()
+                 .filter(|segue| segue.attr("kind") != Some("unwind"))
+                 .filter_map(|s| s.attr("destination")),
+@@ -271,7 +308,7 @@ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compi
+                 controllers.insert(id(element)?, element);
+                 order.push(element);
+             } else if !matches!(element.name.as_str(), "placeholder" | "exit")
+-                && !matches!(element.name.as_str(), "customObject" | "barButtonItem")
++                && !matches!(element.name.as_str(), "customObject" | "barButtonItem" | "navigationItem")
+                 && super::super::uikit::gestures::class(&element.name).is_none()
+                 && crate::cli::ibtool::uikit::view_class(element).is_err()
+             {
+@@ -309,7 +346,7 @@ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Compi
+     let segue_targets: HashSet<&str> = order
+         .iter()
+         .filter(|e| e.attr("id").is_some_and(|id| reachable.contains(id)))
+-        .flat_map(|e| segues(e))
++        .flat_map(|e| scene_segues(document, e))
+         .filter_map(|s| s.attr("destination"))
+         .collect();
+     let child_ids: HashSet<&str> = order.iter().flat_map(|e| children(e)).collect();
+@@ -382,7 +419,7 @@ fn view_nib(
+     let owner = proxy(&mut encoder.graph, "IBFilesOwner");
+     let responder = proxy(&mut encoder.graph, "IBFirstResponder");
+     let mut top = vec![owner, responder];
+-    for (i, external) in external_ids(controller).iter().enumerate() {
++    for (i, external) in external_ids(document, controller).iter().enumerate() {
+         let object = proxy(
+             &mut encoder.graph,
+             &format!("UpstreamPlaceholder-{}", i + 1),
+@@ -390,20 +427,7 @@ fn view_nib(
+         encoder.bind(external, object);
+         top.push(object);
+     }
+-    if let Some(owner_proxy) = encoder.lookup(id(controller)?) {
+-        let inside = view_ids(view);
+-        walk(view, &mut |element| {
+-            if let Some(list) = element.child("connections") {
+-                for action in list.children_named("action") {
+-                    if let Some(destination) = action.attr("destination")
+-                        && !inside.contains(destination)
+-                    {
+-                        encoder.bind(destination, owner_proxy);
+-                    }
+-                }
+-            }
+-        });
+-    }
++    encoder.bind_first_responder(responder);
+     encoder.register_controller_guides(controller, view);
+     let root_view = encoder.root_view(view)?;
+     if document.attr("useSafeAreas") == Some("YES")
+@@ -412,11 +436,7 @@ fn view_nib(
+     {
+         encoder.unused_safe_area();
+     }
+-    // Frostline: Interface Builder's compiler takes it from a table's controller only.
+-    if let Some(refresh) = controller
+-        .child("refreshControl")
+-        .filter(|_| controller.name == "tableViewController")
+-    {
++    if let Some(refresh) = refresh_control(controller) {
+         encoder.declare(refresh)?;
+         let control = encoder.view(refresh)?;
+         encoder.document_tint(control, refresh)?;
+@@ -438,7 +458,12 @@ fn view_nib(
+             *source,
+         ));
+     }
++    // Frostline: what stands beside the page may lead to a view in it.
++    encoder.only_with = Some(page_ids(controller, view));
+     connections.extend(encoder.connections_in_graph(controller, false)?);
++    for extra in extras(document, controller) {
++        connections.extend(encoder.connections_in_graph(extra, false)?);
++    }
+     connections.push(outlet(&mut encoder.graph, "view", owner, root_view));
+     let root = nib_root(
+         &mut encoder.graph,
+@@ -472,6 +497,7 @@ fn controller_nib(
+     let storyboard = proxy(&mut encoder.graph, "UIStoryboardPlaceholder");
+     placeholders.insert(id(root)?, storyboard);
+     top.extend([owner, responder, storyboard]);
++    encoder.bind_first_responder(responder);
+     let wrapped = declare_controllers(
+         &mut encoder,
+         &group,
+@@ -501,12 +527,13 @@ fn controller_nib(
+         }
+         controller_metadata(
+             &mut encoder,
++            &scene_segues(document, controller),
+             controller,
+             object,
+             keep_alive.get(controller_id),
+             &nav_items,
+         )?;
+-        controller_view(&mut encoder, controller, object)?;
++        controller_view(&mut encoder, document, controller, object)?;
+         controller_flags(&mut encoder, controller, object);
+         controller_words::controller(&mut encoder, controller, object)?;
+         controller_relationships(&mut encoder, controller, object, &bars, &nav_items)?;
+@@ -718,7 +745,7 @@ fn in_xib_under(
+     if let Some((parent, _)) = parent {
+         encoder.graph.set(object, "UIParentViewController", parent);
+     }
+-    controller_metadata(encoder, controller, object, None, &items)?;
++    controller_metadata(encoder, &segues(controller), controller, object, None, &items)?;
+     if let Some(name) = controller.attr("nibName") {
+         let name = encoder.graph.string(name);
+         encoder.graph.set(object, "UINibName", name);
+@@ -912,12 +939,24 @@ fn templates_and_extras(
+ ) -> Result<HashMap<String, Vec<Id>>, String> {
+     let mut keep_alive = HashMap::new();
+     for controller in group {
++        // Frostline: a list beside the page has rows that name the segues and the
++        // objects around it, so these come first.
++        for segue in scene_segues(document, controller) {
++            let template = segue_template(encoder, segue, controllers, options)?;
++            encoder.bind(id(segue)?, template);
++            encoder.objects.push(template);
++        }
++        let beside = extras(document, controller);
++        for extra in beside.iter().filter(|extra| extra.name == "customObject") {
++            encoder.custom_object(extra)?;
++        }
+         let mut views = Vec::new();
+-        for extra in extras(document, controller) {
++        for extra in beside {
+             // Frostline: things beside the page that only an outlet holds.
+             views.push(match extra.name.as_str() {
+-                "customObject" => encoder.custom_object(extra)?,
++                "customObject" => encoder.lookup(id(extra)?).ok_or("a missing object")?,
+                 "barButtonItem" => encoder.bar_button(extra)?,
++                "navigationItem" => encoder.navigation_item(extra, None)?,
+                 _ => encoder.root_view(extra)?,
+             });
+             if extra.name == "view"
+@@ -931,17 +970,13 @@ fn templates_and_extras(
+             top.extend(views.iter().copied());
+             keep_alive.insert(id(controller)?.to_string(), views);
+         }
+-        for segue in segues(controller) {
+-            let template = segue_template(encoder, segue, controllers, options)?;
+-            encoder.bind(id(segue)?, template);
+-            encoder.objects.push(template);
+-        }
+     }
+     Ok(keep_alive)
+ }
+ 
+ fn controller_metadata(
+     encoder: &mut Encoder<'_>,
++    segues: &[&Element],
+     controller: &Element,
+     object: Id,
+     keep_alive: Option<&Vec<Id>>,
+@@ -957,7 +992,7 @@ fn controller_metadata(
+         ]);
+         encoder.graph.set(object, "UIPreferredContentSize", value);
+     }
+-    let templates: Vec<Id> = segues(controller)
++    let templates: Vec<Id> = segues
+         .iter()
+         .filter_map(|s| encoder.lookup(s.attr("id")?))
+         .collect();
+@@ -996,20 +1031,22 @@ fn controller_metadata(
+ 
+ fn controller_view(
+     encoder: &mut Encoder<'_>,
++    document: &Element,
+     controller: &Element,
+     object: Id,
+ ) -> Result<(), String> {
+     let controller_id = id(controller)?;
+     if let Some(view) = view(controller) {
+         let mut external = Vec::new();
+-        for (i, external_id) in external_ids(controller).iter().enumerate() {
++        for (i, external_id) in external_ids(document, controller).iter().enumerate() {
+             let key = encoder
+                 .graph
+                 .string(&format!("UpstreamPlaceholder-{}", i + 1));
+-            let value = encoder
+-                .lookup(external_id)
+-                .ok_or_else(|| format!("unresolved controller object {external_id}"))?;
+-            external.push((key, value));
++            // Frostline: what stands in another scene has no object here. The
++            // connection that leads there is told where it is read.
++            if let Some(value) = encoder.lookup(external_id) {
++                external.push((key, value));
++            }
+         }
+         let table = encoder.graph.dictionary("NSDictionary", &external);
+         encoder
+@@ -1213,7 +1250,7 @@ fn controller_connections(
+     let mut connections = Vec::new();
+     for controller in group {
+         let object = encoder.lookup(id(controller)?).unwrap();
+-        for segue in segues(controller) {
++        for segue in scene_segues(document, controller) {
+             let template = encoder.lookup(id(segue)?).unwrap();
+             connections.push(outlet(
+                 &mut encoder.graph,
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit.rs b/sweetpad-cli/src/cli/ibtool/uikit.rs
+index a076ab5..3df1c0a 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit.rs
+@@ -68,6 +68,8 @@ pub(super) struct Encoder<'a> {
+     foot: f64,
+     /// Frostline: the windows a XIB shows when it is loaded.
+     pub visible_windows: Vec<Id>,
++    /// Frostline: with some ids here, only connections from or to one of them.
++    pub only_with: Option<HashSet<String>>,
+     /// What the nib's objects list holds besides its placeholders: each
+     /// view, its layout guides and constraints, then its subviews.
+     pub objects: Vec<Id>,
+@@ -269,6 +271,23 @@ impl<'a> Encoder<'a> {
+         self.ids.insert(id.to_string(), object);
+     }
+ 
++    /// Frostline: what an action for the First Responder leads to. UIKit looks
++    /// for who answers it when the action is sent.
++    pub fn bind_first_responder(&mut self, responder: Id) {
++        let mut open = vec![self.document];
++        while let Some(element) = open.pop() {
++            if element.name == "placeholder"
++                && element.peek("placeholderIdentifier") == Some("IBFirstResponder")
++                && let Some(id) = element.peek("id")
++            {
++                self.bind(id, responder);
++            }
++            open.extend(element.children.iter().filter(|child| {
++                matches!(child.name.as_str(), "scenes" | "scene" | "objects" | "placeholder")
++            }));
++        }
++    }
++
+     pub fn connections(&mut self, element: &Element) -> Result<Vec<Id>, String> {
+         self.connections_in_graph(element, true)
+     }
+@@ -282,7 +301,11 @@ impl<'a> Encoder<'a> {
+         if let Some(list) = element.child("connections") {
+             let source = self.ids.get(id_of(element)?).copied();
+             if source.is_none() && strict {
+-                return Err("a connection's source isn't in this nib".to_string());
++                // Frostline: what they lead from was left out, and that was said.
++                remarks::say_of(
++                    format!("connections {}", element.name),
++                    format!("the connections of {} are left out with it", remarks::named(element)),
++                );
+             }
+             let mut seen = HashSet::new();
+             for connection in &list.children {
+@@ -322,6 +345,12 @@ impl<'a> Encoder<'a> {
+                 let destination = connection
+                     .attr("destination")
+                     .ok_or("an outlet has no destination")?;
++                if self.only_with.as_ref().is_some_and(|ids| {
++                    !ids.contains(destination)
++                        && !element.attr("id").is_some_and(|id| ids.contains(id))
++                }) {
++                    continue;
++                }
+                 let Some(destination) = self.ids.get(destination).copied() else {
+                     // Frostline: what it leads to was left out, or was never
+                     // there. The page opens without it.
+@@ -433,9 +462,13 @@ impl<'a> Encoder<'a> {
+         } else {
+             let mask = match element.name.as_str() {
+                 "button" => Some(64_i64),
++                "textField" => Some(1 << 18),
+                 "barButtonItem" => None,
+                 "switch" | "slider" | "segmentedControl" | "stepper" | "pageControl"
+-                | "datePicker" => Some(4096),
++                | "datePicker" | "colorWell" | "control" | "pasteControl" | "refreshControl" => {
++                    Some(4096)
++                }
++                name if gestures::class(name).is_some() => None,
+                 other => return Err(format!("unsupported segue trigger <{other}>")),
+             };
+             let connection = self.graph.object("UIRuntimeEventConnection");
+@@ -507,6 +540,7 @@ impl<'a> Encoder<'a> {
+             table_labels: HashSet::new(),
+             foot: 0.0,
+             visible_windows: Vec::new(),
++            only_with: None,
+             objects: Vec::new(),
+             key_value_pairs: Vec::new(),
+             accessibility_configurations: Vec::new(),
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index 48d978c..01f7348 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -402,6 +402,10 @@ impl Encoder<'_> {
+             collect(cell, &mut inside);
+             let mut required = std::collections::BTreeSet::new();
+             references(cell, &inside, &mut required);
++            encoder.bind_first_responder(responder);
++            // Frostline: what is not in this scene has no object, and is told with
++            // the connection that leads there.
++            required.retain(|target| encoder.lookup(target).is_none() && self.lookup(target).is_some());
+             let mut top = vec![owner, responder];
+             let mut registration = Vec::new();
+             for (index, target) in required.iter().enumerate() {
