@@ -195,6 +195,52 @@ class APackageThatIsNotThere(Told):
                          'then build again')
 
 
+class WhatAScriptMakes(Told):
+    def header(self, name, source='App/Git/shim.h'):
+        return self.told("%s:3:10: error: '%s' file not found" % (self.top / source, name))
+
+    def test_a_header(self):
+        self.file('repo/README.md', '# App\n\nIt uses libgit2.\n')
+        self.assertEqual(self.header('git2.h'), 'git2.h, which App/Git/shim.h includes, is not in the project. These places in the project speak of it: README.md:3. Do what they say, then build again')
+        self.file('repo/App/scripts/git.sh', '#!/bin/sh\n# builds libgit2 for iOS\n')      # nearer
+        self.assertIn('speak of it: App/scripts/git.sh:2. Do', self.header('git2.h'))
+        self.file('repo/App/scripts/zim.sh', 'fetch libzim\n')
+        self.assertIn('speak of it: App/scripts/zim.sh:1. Do', self.header('zim/archive.h'))
+        self.file('repo/THIRD_PARTY_NOTICES.md', 'libavcodec: LGPL\n')
+        self.file('repo/App/Licenses/codec.txt', 'libavcodec is free\n')
+        self.file('repo/docs/engine.md', 'make engine builds libavcodec\n')
+        self.assertIn('speak of it: docs/engine.md:1. Do', self.header('libavcodec/avcodec.h'))
+
+    def test_a_header_of_which_nothing_is_known(self):
+        self.assertEqual(self.header('git2.h'), '')
+        self.file('repo/README.md', 'libgit2, App-Swift.h, Known.h\n')
+        self.file('repo/App/Other/Known.h')                         # it is there: another fault
+        self.assertEqual(self.header('Known.h') + self.header('App-Swift.h'), '')
+        said = "%s/App/a.c:1:1: error: 'libgit2/git2.h' file not found" % self.top
+        self.assertIn('README.md:1', self.told(said))
+        self.assertEqual(self.told(said, said + '\nsigning /x/Libgit2.xcframework/ios-arm64-simulator/Libgit2.framework'), '', 'a Mac finds it there')
+        self.assertNotIn('README', self.header('git2.h', 'node_modules/git/ios/shim.h') + self.header('git2.h', '../else/shim.h'))
+
+    def test_a_library_that_kotlin_reads(self):
+        self.file('repo/README.md', '# App\n\ncore/target is a folder.\n')
+        self.file('repo/tools/core.sh', 'cp libcore.a core/target/ios/\n')
+        self.assertEqual(self.told("error: Run custom shell script 'Kotlin': Kotlin could not read the headers of the cinterop core of :shared: Could not find 'libcore.a' binary in neither of [%s] (all it said: x.log)"
+                                   % (self.top / 'core/target/ios')),
+                         'core/target/ios/libcore.a is not in the project. These places in the project speak of it: tools/core.sh:1, README.md:3. Do what they say, then build again')
+
+    def test_a_library_that_a_script_gives_to_xcodebuild(self):
+        said = 'error: Link App (arm64) failed:\n  ld64.lld: error: undefined symbol: search_create\n  ld64.lld: error: undefined symbol: search_free'
+        self.assertEqual(self.told(said), '')
+        self.file('repo/include/Search.h', 'void *search_create (void);\n')
+        self.file('repo/scripts/mac.sh', 'xcodebuild -project Mac/Mac.xcodeproj "OTHER_LDFLAGS=$mac"\n')
+        self.file('repo/scripts/none.sh', 'xcodebuild -project App/App.xcodeproj\n')
+        self.assertIn('OTHER_LDFLAGS: scripts/mac.sh:1. Make', self.told(said))
+        self.file('repo/scripts/ios.sh', 'cargo build\nxcodebuild -project App/App.xcodeproj \\\n  "OTHER_LDFLAGS=$lib"\n')
+        self.assertEqual(self.told(said), 'search_create is declared in include/Search.h, and no library that the app is linked with has it. The project links one more by a script, with OTHER_LDFLAGS: '
+                         'scripts/ios.sh:3. Make that library as the script does, and give it to `flb xcodebuild` in the same way')
+        self.assertEqual(self.told('  ld64.lld: error: undefined symbol: _$s3App6SearchV'), '')
+
+
 class ALibrary(Told):
     def test_without_a_part_for_the_simulator(self):
         place = self.top / 'App/Core.xcframework'

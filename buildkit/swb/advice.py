@@ -18,10 +18,15 @@ FIRST_PHONE = '26.5'                                            # the oldest iOS
 FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
 FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
                        r"|Unable to open base configuration reference file '([^']+)'")
+KOTLINS_LIBRARY = re.compile(r"Could not find '([^'/]+\.a)' binary in neither of \[(/[^\]]+)\]")
+NO_HEADER = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '([^'\n]+\.(?:h|hpp))' file not found", re.M)
+NO_SYMBOL = re.compile(r'ld64\.lld: error: undefined symbol: ([A-Za-z]\w*)$', re.M)      # a name in C: those of Swift, C++ and Objective-C have other signs in them
+AS_THEY_SAY = 'These places in the project speak of it: %s. Do what they say, then build again'
 NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build', '.symlinks', '.pub-cache'}
 SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', '.dart_tool', 'Carthage', 'vendor'}
 TELLS = {'.md', '.txt', '.rst', '.sh', '.py', '.rb', '.js', '.mjs', '.yml', '.yaml', '.toml', '.mk', ''}
 ONLY_NAME = {'project.yml', 'project.yaml', 'pubspec.yaml', 'Podfile', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
+LEGAL = re.compile(r'licen[cs]e|notice|credits|acknowledge?ment|third.?party', re.I)      # these name every library, and not how it gets here
 LEAD = re.compile(r'readme|contributing|building|development|setup|install|makefile|justfile|bootstrap', re.I)
 EXAMPLE = re.compile(r'example|sample|template|dist\b|placeholder|dummy', re.I)
 LIBRARIES = ('.xcframework', '.framework', '.a')
@@ -63,19 +68,20 @@ def files(top, deep, wanted, most=4000):
 def pages(top, near=None):
     """The project's own pages and scripts, those in the folder NEAR first and then those that tell how it is built"""
     found = files(top, 3, lambda one: one.suffix.lower() in TELLS and one.name not in ONLY_NAME)
-    return sorted(found, key=lambda one: (one.parent != near, not LEAD.search(one.name), len(one.relative_to(top).parts)))
+    return sorted((one for one in found if not LEGAL.search(str(one.relative_to(top)))), key=lambda one: (one.parent != near, not LEAD.search(one.name), len(one.relative_to(top).parts)))
 
 
 def who_names(top, words, near=None, most=3):
-    """Where the pages and scripts of the project speak of one of WORDS, as 'README.md:12': the first place in each file, of the first word that it has"""
+    """Where the pages and scripts of the project speak of one of WORDS, as 'README.md:12': the first place in each file, of the first word that it has. Those that have the
+    first word, the name itself, go before all others."""
     asked, found = [re.compile(r'(?<![\w-])%s\b' % re.escape(word)) for word in words], []
     for one in pages(top, near):
         text = one.read_text(errors='replace')
-        said = None if '\0' in text else next(filter(None, (one.search(text) for one in asked)), None)
-        found += ['%s:%d' % (one.relative_to(top), text.count('\n', 0, said.start()) + 1)] if said else []
-        if len(found) == most:
+        at, said = (0, None) if '\0' in text else next(((at, said) for at, said in enumerate(one.search(text) for one in asked) if said), (0, None))
+        found += [(at > 0, '%s:%d' % (one.relative_to(top), text.count('\n', 0, said.start()) + 1))] if said else []
+        if sum(not later for later, _ in found) == most:
             break
-    return found
+    return [one for _, one in sorted(found, key=lambda one: one[0])][:most]
 
 
 def beside(path):
@@ -92,7 +98,7 @@ def names_of(names, most=3):
 
 def do_as_they_say(top, words, near=None):
     told = who_names(top, words, near)
-    return 'These places in the project speak of it: %s. Do what they say, then build again' % ', '.join(told) if told else 'No page and no script of the project says where it comes from: ask its author'
+    return AS_THEY_SAY % ', '.join(told) if told else 'No page and no script of the project says where it comes from: ask its author'
 
 
 def of_gradle(top, library):
@@ -187,7 +193,42 @@ def package_gone(folder, said, log):
 
 
 def gone_files(folder, said, log):
-    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)], log)
+    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)]
+                   + ['%s/%s' % (places.split(',')[0], name) for name, places in KOTLINS_LIBRARY.findall(said)], log)
+
+
+def no_header(folder, said, log):
+    """A file of the project includes a header that is nowhere in it: that of a library which a script of the project fetches or builds. Silent when no page and no script speaks
+    of it, because then it can also be a header that these tools should have."""
+    top = top_of(folder)
+    for source, header in NO_HEADER.findall(said):
+        source, name = Path(source).resolve(), Path(header).name
+        if name.endswith('-Swift.h') or not source.is_relative_to(top) or NOT_THE_PROJECTS & set(source.relative_to(top).parts) or files(top, 8, lambda one: one.name == name, 1):
+            continue
+        # The build has a framework of that name, written in other capitals perhaps: then the header is there, and these tools did not find it.
+        if '/' in header and re.search(r'/%s\.framework\b' % re.escape(Path(header).parts[0]), log, re.I):
+            continue
+        words = [header, 'lib' + (Path(header).parts[0] if '/' in header else Path(header).stem).removeprefix('lib')]
+        # Many a repository holds more than the app: the pages and scripts of the part that includes it know more than those of the others.
+        near, told = next(((one, told) for one in source.parents if one.is_dir() and one.is_relative_to(top) for told in [who_names(one, words)] if told), (top, None))
+        if told:
+            return '%s, which %s includes, is not in the project. %s' % (header, source.relative_to(top), AS_THEY_SAY % ', '.join(str((near / one).relative_to(top)) for one in told))
+    return None
+
+
+def linked_by_a_script(folder, said, log):
+    """The app calls a function in C that the project declares and that no library here has, and a script of the project gives xcodebuild one more library"""
+    top, name = top_of(folder), next(iter(NO_SYMBOL.findall(said)), None)
+    declared = name and next(iter(files(top, 8, lambda one: one.suffix == '.h' and re.search(r'\b%s\s*\(' % name, one.read_text(errors='replace')), 1)), None)
+    if not declared:
+        return None
+    said = {one: one.read_text(errors='replace') for one in pages(top) if one.suffix not in ('.md', '.txt', '.rst')}
+    found = {one: re.search(r'\bOTHER_LDFLAGS=', text) for one, text in said.items() if 'xcodebuild' in text}
+    found = {one: at for one, at in found.items() if at}
+    inside = str(Path(folder).resolve().relative_to(top))
+    ours = [one for one in found if inside != '.' and inside in said[one]] or list(found)     # those for another app of the repository do not help
+    return ('%s is declared in %s, and no library that the app is linked with has it. The project links one more by a script, with OTHER_LDFLAGS: %s. Make that library as the script does, and give it to '
+            '`flb xcodebuild` in the same way' % (name, declared.relative_to(top), names_of('%s:%d' % (one.relative_to(top), said[one].count('\n', 0, found[one].start()) + 1) for one in ours))) if ours else None
 
 
 # ---------------------------------------------------------------- a ready-made library without a part for the simulator
@@ -442,7 +483,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (package_gone, gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
+KNOWN = (package_gone, gone_files, no_header, without_simulator, pod_without_arm64, not_made_yet, linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
