@@ -228,6 +228,9 @@ class Refused(Case):
     def test_a_framework_in_kotlin(self):
         self.assertRegex(self.advice("[!] Invalid `shared.podspec` file:\n\n    'pod install' should be executed after\n            ./gradlew :shared:generateDummyFramework\n"), "^This pod is a module in Kotlin, .* :path => '../shared', then build again$")
 
+    def test_no_network(self):
+        self.assertRegex(self.advice("Cloning into '/tmp/d1'...\nfatal: unable to access 'https://example.com/kit.git/': Could not resolve host: example.com\n"), r'^This machine did not find example\.com on the network\. ')
+
     def test_a_folder_without_a_project(self):
         said = "[!] Could not automatically select an Xcode project. Specify one in your Podfile like so:\n\n    project 'path/to/Project.xcodeproj'\n"
         self.file('ios/Podfile')

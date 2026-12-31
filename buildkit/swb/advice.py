@@ -3,6 +3,7 @@ seen in the project's files or in the log. Where nothing is known it is silent. 
 import itertools
 import plistlib
 import re
+import shlex
 from pathlib import Path
 
 import not_there
@@ -101,6 +102,22 @@ def arm64_left_out(folder, said, log):
             return ('The project leaves arm64 out for the simulator (EXCLUDED_ARCHS in %s:%d), and a phone here is an arm64 one. Take arm64 out of that line, then build again. If a library has no '
                     'such part, the linker names it' % (one.relative_to(top), text.count('\n', 0, found.start()) + 1))
     return None
+
+
+# ---------------------------------------------------------------- a machine without a network
+NO_HOST = re.compile(r"Could not resolve host: ([\w.-]+)|Got socket error trying to find package \S+ at https?://([\w.-]+\w)|Failed host lookup: '([\w.-]+)'|UnknownHostException: ([\w.-]+)"
+                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)")
+
+
+def no_network(folder, said, log):
+    """Git, CocoaPods, Dart, Gradle and npm each say in their own words that a name was not found. That is seldom a fault of the project."""
+    found = NO_HOST.search(said)
+    if not found:
+        return None
+    alone = any((one / 'pubspec.yaml').is_file() for one in (folder, folder.parent)) or not any(folder.glob('*.xc*')) and not any((folder / one).is_file() for one in ('Podfile', 'package.json'))
+    return 'This machine did not find %s on the network. If it has no network, %s. If it has one, that address may be gone' % (next(filter(None, found.groups())), (
+        'the first build has to run where there is one' if alone else                               # `flb fetch` is not for these
+        '`flb fetch %s` fetches the packages and pods where there is one, and the build after it needs none, unless a script of the project does' % shlex.quote(str(folder))))
 
 
 # ---------------------------------------------------------------- a program that this machine does not have
@@ -279,7 +296,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
+KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
