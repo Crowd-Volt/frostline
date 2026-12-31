@@ -14,6 +14,8 @@ NO_PROJECT = re.compile(r'^\[!\] Could not automatically select an Xcode project
 WRONG = re.compile(r'^\[!\] Invalid `Podfile` file: (?:\S*Podfile:\d+: )?syntax error', re.M)
 KOTLIN = re.compile(r'gradlew \S*:generateDummyFramework')
 
+NO_TARGET = re.compile(r'^\[!\] Unable to find a target named `([^`]+)` in project `([^`]+)`(?:, did find ([^\n]+?)\.?)?$', re.M)
+LOCKED = re.compile(r'^\[!\] CocoaPods could not find compatible versions for pod "[^\n]+\n  In snapshot \(Podfile\.lock\):\n.*?^ *You should run `pod update ([^`]+)`', re.M | re.S)
 NEWER = re.compile(r"^Specs satisfying the `([\w+.-]+)[^\n]*` dependency were found, but they required a higher minimum deployment target", re.M)
 OLDER_ONLY = re.compile(r"^\[!\] The plist file at path `(.+)/project\.pbxproj` doesn't exist", re.M)
 WANTS = re.compile(r"""\.(?:platform\s*=\s*:ios\s*,|ios\.deployment_target\s*=)\s*['"]([\d.]+)['"]""")
@@ -42,6 +44,13 @@ def advice(folder, said):
         return 'There is no Xcode project in %s. %s' % (folder, not_there.do_as_they_say(not_there.top_of(folder), ['xcodeproj', 'xcodegen']))
     if WRONG.search(said):
         return 'The Podfile itself is wrong there, and CocoaPods refuses it on a Mac too. Mend that line, then build again'
+    target, locked = NO_TARGET.search(said), LOCKED.search(said)
+    if target:
+        return 'The Podfile names the target %s, and %s does not have it%s. CocoaPods refuses that on a Mac too. Write the name of a target of the project into %s, then build again' % (
+            target[1], target[2], ', but ' + target[3].replace('`', '') if target[3] else '', Path(folder) / 'Podfile')
+    if locked:
+        return ('Podfile.lock holds a pod in a version that the packages of the project do not take any more, and CocoaPods refuses that on a Mac too. This changes the version in that file: '
+                'cd %s && %s update %s' % (shlex.quote(str(folder)), shlex.quote(str(KIT / 'bin/pod')), ' '.join(map(shlex.quote, locked[1].split()))))
     if KOTLIN.search(said):
         return ('This pod is a module in Kotlin, and flb did not see that before: it reads the folder in the Podfile as it stands there. Write it out, such as '
                 ":path => '../shared', then build again")

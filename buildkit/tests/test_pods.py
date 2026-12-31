@@ -231,6 +231,17 @@ class Refused(Case):
     def test_no_network(self):
         self.assertRegex(self.advice("Cloning into '/tmp/d1'...\nfatal: unable to access 'https://example.com/kit.git/': Could not resolve host: example.com\n"), r'^This machine did not find example\.com on the network\. ')
 
+    def test_a_target_that_the_project_does_not_have(self):
+        self.assertRegex(self.advice('[!] Unable to find a target named `iosApp` in project `Music.xcodeproj`, did find `Music`.\n'),
+                         r'^The Podfile names the target iosApp, and Music\.xcodeproj does not have it, but Music\. .* into \S+/ios/Podfile, then build again$')
+        self.assertRegex(self.advice('[!] Unable to find a target named `iosApp` in project `Music.xcodeproj`\n'), r'does not have it\. CocoaPods refuses')
+
+    def test_a_version_that_the_lock_file_holds(self):
+        said = '[!] CocoaPods could not find compatible versions for pod "Fire/Core":\n  In snapshot (Podfile.lock):\n    Fire/Core (= 11.0.0)\n\n  In Podfile:\n    fire (from `x`) was resolved to 4.0.0, which depends on\n      Fire/Core (= 12.0.0)\n\n'
+        self.assertRegex(self.advice(said + '\nYou have either:\n * changed the constraints of dependency `Fire/Core` inside your development pod `fire`.\n   You should run `pod update Fire/Core` to apply changes you\'ve made.\n'),
+                         r'^Podfile\.lock holds a pod in a version .*: cd \S+/ios && \S+/bin/pod update Fire/Core$')
+        self.assertIsNone(self.advice(said), 'CocoaPods names no way out')
+
     def test_a_folder_without_a_project(self):
         said = "[!] Could not automatically select an Xcode project. Specify one in your Podfile like so:\n\n    project 'path/to/Project.xcodeproj'\n"
         self.file('ios/Podfile')

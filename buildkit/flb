@@ -310,7 +310,7 @@ class Project:
         swift, scratch = KIT / 'swift/usr/bin/swift', self.work / 'package'
         said = subprocess.run([swift, 'package', '--package-path', self.root, '--scratch-path', scratch, 'dump-package'], stdout=subprocess.PIPE, env=self.environment())
         if said.returncode:
-            raise Fail('Swift could not read %s/Package.swift' % self.root)
+            raise Fail(ours('advice').unread(self.root))
         described = json.loads(said.stdout)
         ours('ahead').package(self.options.ios, described)
         programs = [one['name'] for one in described['products'] if 'executable' in one['type']] or [one['name'] for one in described['targets'] if one['type'] == 'executable']

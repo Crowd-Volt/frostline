@@ -106,7 +106,7 @@ def arm64_left_out(folder, said, log):
 
 # ---------------------------------------------------------------- a machine without a network
 NO_HOST = re.compile(r"Could not resolve host: ([\w.-]+)|Got socket error trying to find package \S+ at https?://([\w.-]+\w)|Failed host lookup: '([\w.-]+)'|UnknownHostException: ([\w.-]+)"
-                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)")
+                     r"|\bgetaddrinfo (?:ENOTFOUND|EAI_AGAIN) ([\w.-]+)|Failed to open TCP connection to ([\w.-]+):\d+ \(getaddrinfo")
 
 
 def no_network(folder, said, log):
@@ -151,6 +151,9 @@ def no_program(folder, said, log):
 # ---------------------------------------------------------------- code that does not fit
 MODEL = re.compile(r'^error: .*\bdata model\b.*|^\S.*\.(?:xcdatamodeld?|xcmappingmodel)\S*: error: .*', re.M)
 NOT_KNOWN = re.compile(r"\.(?:xib|storyboard): (?:unsupported |unknown |.*(?:ibtool compiles yet| is unknown| has no fallback\b| (?:are not|aren't) supported\b))")
+NOT_ON_IOS = re.compile(r"^(/[^\n]*?):\d+:\d+: error: '(\w+)' is unavailable: not available on iOS$", re.M)      # clang's words for a mark in the SDK's headers
+NO_IDENTIFIER = re.compile(r'bundle Info\.plist does not define CFBundleIdentifier: \S[^\n]*?/([^/\n]+)/Info\.plist')
+EMPTY_IDENTIFIER = re.compile(r'\bPRODUCT_BUNDLE_IDENTIFIER = "";')
 OBSOLETE = re.compile(r"^(\S+?):\d+:\d+: error: '(\w+)' is unavailable: obsoleted in iOS ([\d.]+)", re.M)
 ERROR_AT = re.compile(r'^(/[^\n]*?):\d+:\d+: error: ', re.M)
 PACKAGE = re.compile(r'/(?:checkouts|Pods|node_modules)/(?!Headers/|Target Support Files/)((?:@[^/]+/)?[^/]+)/')
@@ -180,6 +183,21 @@ def obsolete(folder, said, log):
         found[3], found[2], '`--ios %s` compiles this one for that iOS and changes nothing in the project. If the linker then does not find %s, the SDK has lost it, and the code has to do without it'
         % (FIRST_PHONE, found[2]) if packages.newer(found[3], FIRST_PHONE) else
         'Set IPHONEOS_DEPLOYMENT_TARGET (iOS Deployment Target) in the Xcode project to an older one, or do without it')
+
+
+def not_on_ios(folder, said, log):
+    found = NOT_ON_IOS.search(said)
+    package = found and PACKAGE.search(found[1])
+    return '%s calls %s, which the SDK forbids to every app for iOS. Xcode stops here too. %s' % (
+        package[1] if package else Path(found[1]).name, found[2], 'A newer version of %s may do without it' % package[1] if package else 'The code has to do without it') if found else None
+
+
+def without_identifier(folder, said, log):
+    """The project leaves the place empty, so that each person writes a name of their own there"""
+    found = NO_IDENTIFIER.search(said)
+    empty = [one for one in sorted(folder.glob('*.xcodeproj/project.pbxproj')) if EMPTY_IDENTIFIER.search(one.read_text(errors='replace'))] if found else ()
+    return '%s has no identifier, and iOS installs no app without one. PRODUCT_BUNDLE_IDENTIFIER (Bundle Identifier) is empty in %s: set one for the target, such as com.example.%s, then build again' % (
+        found[1], empty[0].parent.name, re.sub(r'\W', '', Path(found[1]).stem).lower() or 'app') if empty else None
 
 
 def for_a_newer_ios(folder, said, log):
@@ -282,6 +300,14 @@ def of_a_package(folder, said, log):
 
 
 # ---------------------------------------------------------------- outside of a build
+def unread(folder):
+    """What to say of a Swift package in FOLDER whose Package.swift Swift did not take"""
+    path = Path(folder) / 'Package.swift'
+    playground = path.is_file() and re.search(r'^\s*import\s+AppleProductTypes\b', path.read_text(errors='replace'), re.M)
+    return 'Swift could not read %s%s' % (path, '\nThis is an app of Swift Playgrounds: the module AppleProductTypes comes with Xcode and Playgrounds alone, so these tools do not build it. '
+                                          'They build an Xcode project with the same sources' if playground else '')
+
+
 def for_metro(answer, expo):
     """What to do when Frostline's ANSWER is that Metro cannot read the code of a package. EXPO: whether the app is one of Expo's"""
     found = re.search(r'\bnode_modules/((?:@[^/\s]+/)?[^/\s]+)/\S+: ', str(answer.get('message'))) if answer.get('error') == 'cold-bundle' else None
@@ -296,7 +322,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
+KNOWN = (no_network, not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, without_identifier, obsolete, not_on_ios, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, built_by_nobody, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):
