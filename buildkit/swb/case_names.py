@@ -8,7 +8,10 @@ them are looked up, and a name that fits exactly one header when case is ignored
   - for a header of a ready-made framework in the project (<libzip/zip.h> in LibZip.framework) a small file too, which includes it by the name it has.
 
 Nothing is guessed. A name that some file has exactly as written gets nothing, two headers that differ only in case get nothing and a warning, and a name that the
-sources test with __has_include keeps meaning "is it there for this target"."""
+sources test with __has_include keeps meaning "is it there for this target".
+
+Looked through are the projects' folders and the files that a project names outside of them: CocoaPods leaves a pod of `:path =>` where it lies, and every native
+module of a React Native app is one, in node_modules."""
 import os
 import re
 import stat
@@ -40,20 +43,41 @@ def text_of(path):
         return b''
 
 
-def scan(roots):
-    """(paths of the headers in ROOTS, names that are included, names that are tested with __has_include)"""
-    headers, wanted, tested = {}, set(), set()
+def files_in(roots):
     for top in roots:
         for root, folders, files in os.walk(top):
             folders[:] = sorted(name for name in folders if name not in SKIP)
-            for name in sorted(files):
-                path = os.path.join(root, name)
-                if name.endswith(HEADERS):
-                    headers[path] = None
-                if name.endswith(SOURCES):
-                    text = text_of(path)
-                    tested |= {(quoted or angled).decode(errors='replace') for quoted, angled in TESTED.findall(text)}
-                    wanted |= {(quoted or angled).decode(errors='replace') for quoted, angled in INCLUDE.findall(text)}
+            yield from (os.path.join(root, name) for name in sorted(files))
+
+
+def named_outside(objects, roots):
+    """The files that the projects among OBJECTS name and that lie in none of ROOTS, or in a folder there that is skipped"""
+    found = {}
+    for project in (one['contents'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == 'false'):
+        waiting = [(project.get('groupTree') or {}, project['projectDirectory'])]
+        while waiting:
+            one, above = waiting.pop()
+            base = {'<group>': above, 'SOURCE_ROOT': project['projectDirectory'], '<absolute>': '/'}.get(one.get('sourceTree', '<group>'))
+            if base is None:                                    # in the SDK or among the products
+                continue
+            path = os.path.normpath(os.path.join(base, one.get('path') or ''))
+            waiting += [(child, path) for child in one.get('children', [])]
+            if one.get('type') == 'file' and path.endswith(SOURCES):
+                found[path] = None
+    inside = [os.path.normpath(root) + '/' for root in roots]
+    return sorted(path for path in found if not any(path.startswith(root) and not SKIP & set(path[len(root):].split('/')) for root in inside))
+
+
+def scan(paths):
+    """(the headers among PATHS, names that are included, names that are tested with __has_include)"""
+    headers, wanted, tested = {}, set(), set()
+    for path in paths:
+        if path.endswith(HEADERS):
+            headers[path] = None
+        if path.endswith(SOURCES):
+            text = text_of(path)
+            tested |= {(quoted or angled).decode(errors='replace') for quoted, angled in TESTED.findall(text)}
+            wanted |= {(quoted or angled).decode(errors='replace') for quoted, angled in INCLUDE.findall(text)}
     return list(headers), sorted(name for name in wanted if name.endswith(HEADERS) and not {'', '.', '..'} & set(name.split('/')) and not ODD.search(name)), tested
 
 
@@ -140,7 +164,7 @@ def prepare(objects, sdk, folder, products):
     """Make the files in FOLDER and the links in PRODUCTS, the folder that the frameworks of OBJECTS (swift-build's project) are built in."""
     roots = sorted({one['contents']['projectDirectory'] for one in objects if one['type'] == 'project' and one['contents'].get('projectIsPackage') == 'false'})
     include = Path(sdk) / 'usr/include'
-    headers, wanted, tested = scan(roots)
+    headers, wanted, tested = scan([*files_in(roots), *named_outside(objects, roots)])
     wanted = [name for name in wanted if not (include / name).is_file() and name.lower() != 'windows.h']       # that one stands behind #ifdef _WIN32
     (found, unsure), (links, more) = by_other_names(headers, wanted, tested), in_frameworks(objects, wanted)
     ready_made, still_more = in_ready_made(headers, wanted, tested)

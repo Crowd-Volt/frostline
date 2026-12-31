@@ -11,11 +11,11 @@ CLANG = shutil.which('clang') or shutil.which('gcc')
 
 
 class CaseNames(Case):
-    def prepare(self, files, headers=(), project='src'):
-        """What is in the folder after it was made for FILES of a project with a framework Kit that gives out HEADERS"""
+    def prepare(self, files, headers=(), project='src', groups=()):
+        """What is in the folder after it was made for FILES of a project with GROUPS and a framework Kit that gives out HEADERS"""
         for name, text in files.items():
             self.file('%s/%s' % (project, name), text)
-        tree = {'children': [{'type': 'group', 'children': [{'type': 'file', 'guid': 'F%d' % at, 'path': 'Sources/' + name} for at, name in enumerate(headers)]}]}
+        tree = {'children': [{'type': 'group', 'children': [{'type': 'file', 'guid': 'F%d' % at, 'path': 'Sources/' + name} for at, name in enumerate(headers)]}, *groups]}
         build = [{'fileReference': 'F%d' % at, 'headerVisibility': 'public' if name != 'Own.h' else 'project'} for at, name in enumerate(headers)]
         objects = [{'type': 'project', 'contents': {'projectDirectory': str(self.dir / project), 'projectIsPackage': 'false', 'groupTree': tree}},
                    {'type': 'project', 'contents': {'projectDirectory': str(self.dir / 'package'), 'projectIsPackage': 'true'}},
@@ -31,6 +31,21 @@ class CaseNames(Case):
                              'Exact.h': '', 'up/Case.h': '', 'b.swift': '// #import "exact.h"\n'})
         self.assertEqual(made, {'myHeader.h': '#include "%s/src/App/MyHeader.h"\n' % self.dir, 'lib/zip.h': '#include "%s/src/Lib/Zip.h"\n' % self.dir})
         self.assertIn('lib/zip.h, myHeader.h', self.said_there)
+
+    def test_a_pod_that_lies_outside_of_the_project_is_looked_through_too(self):
+        """As CocoaPods writes a pod of `:path =>`: Pods.xcodeproj names its files where they are, and Pods/Headers has links to the headers."""
+        self.file('node_modules/react/React/Assert.h')
+        self.file('node_modules/screens/ios/Convert.mm', '#import <react/Assert.h>\n#import "View.h"\n#import "extra.h"\n')
+        self.file('node_modules/screens/ios/View.h')
+        self.file('node_modules/screens/ios/Extra.h')
+        self.file('node_modules/screens/android/not-named.cpp', '#include "view.h"\n')
+        link = self.dir / 'Pods/Headers/Public/React-Core/React/Assert.h'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.dir / 'node_modules/react/React/Assert.h')
+        files = [{'type': 'file', 'guid': name, 'path': name} for name in ('Convert.mm', 'View.h', 'Extra.h', 'gone.h')]
+        made = self.prepare({}, project='Pods', groups=[{'type': 'group', 'path': '../node_modules/screens', 'sourceTree': '<group>', 'children': [{'type': 'group', 'path': 'ios', 'children': files}]},
+                                                        {'type': 'file', 'guid': 'SDK', 'path': 'usr/include/other.h', 'sourceTree': 'SDKROOT'}])
+        self.assertEqual(made, {'react/Assert.h': '#include "%s/node_modules/react/React/Assert.h"\n' % self.dir, 'extra.h': '#include "%s/node_modules/screens/ios/Extra.h"\n' % self.dir})
 
     def test_nothing_is_guessed(self):
         made = self.prepare({'a.m': '#import "pair.h"\n#import "both.h"\n#if __has_include("maybe.h")\n#import "maybe.h"\n#endif\n', 'X/Pair.h': '', 'Y/PAIR.h': '',
