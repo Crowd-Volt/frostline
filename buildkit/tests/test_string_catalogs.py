@@ -49,6 +49,14 @@ class Catalog(unittest.TestCase):
         self.assertEqual((found['files']['value']['one'], found['files']['value']['NSStringFormatValueTypeKey']), ('%lld file', 'lld'))
         self.assertEqual((found['both']['NSStringLocalizedFormatKey'], found['both']['cups']['other']), ('%1$@ has %2$#@cups@', '%2$lld of %1$@'))
 
+    def test_a_new_text_of_a_key_that_is_in_no_code(self):
+        """It was left out, and the app would have shown the key"""
+        new = {'stringUnit': {'state': 'new', 'value': 'Hello'}}
+        got = self.compile_tables({'sourceLanguage': 'en', 'strings': {
+            **{state: {'extractionState': state, 'localizations': {'en': new}} for state in ('manual', 'migrated', 'stale', 'extracted_with_value')}, 'code': {'localizations': {'en': new}},
+            'set': {'extractionState': 'manual', 'localizations': {'en': {'stringSet': {'state': 'new', 'values': ['a', 'b']}}}}, 'moved': {'extractionState': 'migrated'}}})
+        self.assertEqual(got, {'en.lproj/Localizable.strings': {'manual': 'Hello', 'migrated': 'Hello', 'moved': 'moved', '#!SET#!_set[0]': 'a', '#!SET#!_set[1]': 'b'}})
+
     def test_source_table_written_for_explicit_values_equal_to_keys(self):
         got = self.compile_tables({'sourceLanguage': 'en', 'strings': {
             '%@/min': {'extractionState': 'manual', 'localizations': {'en': unit('%@/min'), 'de': unit('%@/Min')}},

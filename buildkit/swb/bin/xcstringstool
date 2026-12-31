@@ -130,10 +130,11 @@ def entries(cat, warn=lambda line: None):
         locs = nameless(v.get("localizations") or {})
         for l in sorted(langs):
             loc = locs.get(l)
-            if l == src and is_new_source(loc):
-                continue        # the key is the text already, and Xcode leaves it out
+            by_hand = v.get('extractionState') in ('manual', 'migrated')        # added by a person, or from an older .strings: its text is in no code
+            if l == src and not by_hand and is_new_source(loc):
+                continue        # the text is in the code, and Xcode leaves it out
             if loc is None:
-                if l == src and v.get('extractionState') == 'manual':
+                if l == src and by_hand:
                     out[l][0][key] = text_names.without_names(key)
                 continue
             def place(at): return f' ({l}: {key}' + (f'|==|{at}' if at else '') + ')'
