@@ -2,6 +2,7 @@
 import json
 import os
 import plistlib
+import shutil
 import struct
 import sys
 import unittest
@@ -220,6 +221,32 @@ if sys.argv[1] == 'spm':
         self.flb('ipa', self.dir / 'Hello')
         self.flb('build', self.dir / 'Hello')
         self.assertEqual(sorted(one.name.rpartition('-')[2] == 'iphone' for one in (self.dir / 'cache').iterdir()), [False, True])
+
+    def test_an_app_of_a_project_comes_out_of_an_archive(self):
+        self.stand_in(self.bkit, '''
+import os, plistlib, shutil
+words = sys.argv[1:]
+at = next(number for number, one in enumerate(words) if one.endswith('.xcodeproj'))
+os.makedirs(words[at + 2], exist_ok=True)
+json.dump({'name': 'Stamp.app', 'targets': ['A1'], 'names': ['Stamp']}, open(words[at + 2] + '/product.json', 'w'))
+app = words[words.index('--archive') + 1] + '/Products/' + os.environ.get('PLACE', 'Applications') + '/Stamp.app'
+os.makedirs(app)
+plistlib.dump({'CFBundleExecutable': 'Stamp', 'CFBundleIdentifier': 'dev.example.Stamp', 'UIApplicationSceneManifest': {}}, open(app + '/Info.plist', 'wb'))
+shutil.copy(%r, app + '/Stamp')
+''' % str(self.dir / 'program'))
+        project = shutil.copytree(ROOT / 'examples/stamp', self.dir / 'stamp') / 'Stamp.xcodeproj'
+        done = self.flb('ipa', project, '--target', 'Stamp')
+        words = self.said(self.bkit)[-1][1:]
+        self.assertEqual((words[:3], words[-1]), (['--for', 'Archiving', '--archive'], 'Release'))
+        self.assertIn('the names for its crash reports (.dSYM): %s/dSYMs' % words[3], done.stderr)
+        with zipfile.ZipFile(done.stdout.strip()) as made:
+            self.assertEqual(made.read('Payload/Stamp.app/Stamp'), program())
+        shutil.rmtree(words[3])
+        os.environ['PLACE'] = 'Library'
+        self.addCleanup(os.environ.pop, 'PLACE')
+        self.assertIn('An app needs SKIP_INSTALL = NO', self.flb('ipa', project, '--target', 'Stamp', code=1).stderr)
+        self.flb('clean', project)
+        self.assertEqual([one.name for one in (self.dir / 'cache').glob('Stamp-*')], [], 'what was built for an iPhone goes too')
 
     def test_what_is_missing_is_said_before_the_build(self):
         (self.at / 'darwin-resource/iphoneos/CxxStdlib.swiftmodule').unlink()

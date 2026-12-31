@@ -651,6 +651,7 @@ def command_clean(options):
     project = Project(options.path, options)
     project.lock()
     shutil.rmtree(project.work)
+    shutil.rmtree('%s-iphone' % project.work, ignore_errors=True)
 
 
 def project_words(one, phone=False):
