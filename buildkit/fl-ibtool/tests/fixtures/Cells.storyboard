@@ -65,7 +65,7 @@
                                     <rect key="frame" x="0.0" y="0.0" width="128" height="128"/>
                                     <autoresizingMask key="autoresizingMask"/>
                                 </collectionViewCellContentView>
-                                <accessibility key="accessibilityConfiguration" identifier="tile" label="A tile">
+                                <accessibility key="accessibilityConfiguration" hint="Opens the tile" identifier="tile" label="A tile" value="closed">
                                     <accessibilityTraits key="traits" button="YES"/>
                                     <bool key="isElement" value="YES"/>
                                 </accessibility>

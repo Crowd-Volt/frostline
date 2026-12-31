@@ -119,6 +119,6 @@ said=$("${ib[@]}" --warnings --compile "$out/Cells.storyboardc" "$files/Cells.st
 [ -z "$said" ] || fail "Cells.storyboard brings a warning: $said"
 said=$(python3 -I "$here/nib.py" "$out/Cells.storyboardc")
 for text in "UIAccessibileObject=UILabel, UIAccessibilityIdentifier='row-title', UIAccessibilityLabel='The title of the row'" \
-  "UIAccessibileObject=UICollectionViewCell, UIAccessibilityIdentifier='tile', UIAccessibilityLabel='A tile'"; do
+  "UIAccessibileObject=UICollectionViewCell, UIAccessibilityHint='Opens the tile', UIAccessibilityIdentifier='tile', UIAccessibilityLabel='A tile', UIAccessibilityTraits=NSNumber(NS.intval=1), UIAccessibilityValue='closed', UIIsAccessibilityElement=NSNumber(NS.intval=1)"; do
   [[ $said == *"$text"* ]] || fail "a cell of a storyboard has lost what a test finds it by: $text (patch 0018)"
 done
