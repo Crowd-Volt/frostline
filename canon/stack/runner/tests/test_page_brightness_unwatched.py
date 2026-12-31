@@ -121,7 +121,8 @@ class UnwatchedPage(unittest.TestCase):
         text = OUTPUT.read_text()
         lines = [line.strip() for line in text.splitlines()]
         suppress = next(line for line in lines if line.startswith("BOOL suppress="))
-        self.assertTrue(suppress.endswith("&& demandQuiet && !owed;"), suppress)
+        # (the last word: the first picture of the other screen of a phone that was folded is never suppressed)
+        self.assertIn("&& demandQuiet && !owed && cvScreenShown();", suppress)
         self.assertIn("int owed=cvbl_due(nowNS());if(owed)cvbl_owed=0;", text)
         self.assertEqual(sum(line.startswith("if(cvbl_due(now))want=YES;") for line in lines), 1)
         # a sleeping clock wakes when it is due, and each drawn picture settles it

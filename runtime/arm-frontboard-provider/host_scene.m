@@ -25,6 +25,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #error "the owned portrait policy requires the follow-scene build"
 #endif
 #include <stdlib.h>
+#define FL_SCREEN_DISPLAY 1   /* fl_display_of_screen */
 #include "../arm-display/screen_geometry.h"
 #import <objc/message.h>
 #include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
@@ -319,9 +320,167 @@ static void CVApplyHomeAffordanceAllowance(id settings, double allowance, const 
     ((void (*)(id,SEL,double))objc_msgSend)(settings,set,allowance);
     fprintf(stderr,"frostline-scene-safe-area home-affordance-allowance=%g (%s)\n",allowance,tag);
 }
+static int CVAddSceneExtension(id settings, NSString *name);   /* lab 3 v190 posture P3, below */
+static NSString *const CVRegionExtension=@"_UISceneRegionExtension", *const CVHingeExtension=@"_UISceneHingeStateExtension";
 static BOOL signature(id object, SEL selector, const char *types) {
     IMP imp=NULL; if (cvSigMemoHit(object,selector,types,&imp)) return YES;
     BOOL ok=signatureUncached(object,selector,types); if (ok) cvSigMemoStore(object,selector,types,imp); return ok;
+}
+/* ---------- a phone with two screens (screen_geometry.h FROSTLINE_SCREENS) ----------
+ * A scene is handed one of them; `device posture` hands every scene the other one while the app runs. This host, as the scene host,
+ * says in one settings update what a device's says when it is folded: the display in the other screen's mode, the scene's frame, the
+ * safe area, the status bar's height, the corners and the regions. */
+static _Atomic int cvScreenRow=-1;   /* which row the scenes are handed; -1: the screen the phone was started with */
+/* The posture that was asked for last (screen NULL: none was), under the class's monitor: the runner's of the start, then `device posture`'s. */
+static fl_posture *CVPostureNow(void) {
+    static fl_posture now; static dispatch_once_t once;
+    dispatch_once(&once,^{ if (!fl_posture_read(open(FL_POSTURE_FILE,FL_POSTURE_OPEN),&now)) memset(&now,0,sizeof now); });
+    return &now;
+}
+static const fl_screen_row *CVScreenGranted(void) {
+    const fl_screen_row *r=NULL; int n=fl_screens(&r), k=atomic_load(&cvScreenRow);
+    if (!n) return NULL;
+    return k>=0 && k<n ? &r[k] : fl_screen_of_size(FL_SCREEN_PT_W,FL_SCREEN_PT_H);   /* not folded yet: display.c lit the start's */
+}
+/* the screen a scene with these settings is on; NULL on a phone with one screen */
+static const fl_screen_row *CVScreenOf(id settings) {
+    if (!fl_screens(NULL) || ![settings respondsToSelector:@selector(frame)]) return NULL;
+    CGRect f=((CGRect (*)(id,SEL))objc_msgSend)(settings,@selector(frame)); return fl_screen_of_size(f.size.width,f.size.height);
+}
+typedef struct { double top,left,bottom,right; } CVScreenInsets;
+typedef struct { CGSize topLeft,bottomLeft,bottomRight,topRight; } CVScreenCorners;
+static id CVResolverAlloc(NSString *name, SEL init, const char *types) {   /* nil: the runtime has no such class, or another initializer */
+    Class c=NSClassFromString(name); Method m=c?class_getInstanceMethod(c,init):NULL;
+    if (m && !strcmp(method_getTypeEncoding(m),types)) return [c alloc];
+    fprintf(stderr,"frostline-scene-screen no %s %s (%s)\n",name.UTF8String,sel_getName(init),m?method_getTypeEncoding(m):"none"); return nil;
+}
+static id CVResolverOf(NSString *name, SEL init, id one, id two) {
+    id made=one && two ? CVResolverAlloc(name,init,"@32@0:8@16@24") : nil;
+    return made ? ((id (*)(id,SEL,id,id))objc_msgSend)(made,init,one,two) : nil;
+}
+/* the safe area (or, CORNERS, the corner the clock takes) on the screen S in each interface orientation, for a clock across or in a column */
+static id CVFourTurns(const fl_screen_row *s, int across, int hidden, BOOL corners) {
+    CVScreenInsets edge[5]={0}; CVScreenCorners corner[5]; memset(corner,0,sizeof corner);
+    for (int o=1;o<=4;o++) {
+        double at[4], safe[4]; fl_screen_clock(s,o,across,hidden,at,safe);
+        edge[o]=(CVScreenInsets){safe[0],safe[1],safe[2],safe[3]};
+        CGSize size=CGSizeMake(at[2],at[3]); BOOL left=at[0]==0, top=at[1]==0;
+        *(top ? left ? &corner[o].topLeft : &corner[o].topRight : left ? &corner[o].bottomLeft : &corner[o].bottomRight)=size;
+    }
+    /* "portait" is the class's own spelling */
+    if (corners) {
+        SEL init=@selector(initWithSafeAreaCornerInsetsForPortrait:landscapeLeft:portaitUpsideDown:landscapeRight:);
+        #define CV_CORNERS "{_UICornerInsets={CGSize=dd}{CGSize=dd}{CGSize=dd}{CGSize=dd}}"
+        id made=CVResolverAlloc(@"_UISceneSafeAreaCornerInsetConcreteResolver",init,"@272@0:8" CV_CORNERS "16" CV_CORNERS "80" CV_CORNERS "144" CV_CORNERS "208");
+        return made ? ((id (*)(id,SEL,CVScreenCorners,CVScreenCorners,CVScreenCorners,CVScreenCorners))objc_msgSend)(made,init,corner[1],corner[4],corner[2],corner[3]) : nil;
+    }
+    SEL init=@selector(initWithSafeAreaEdgeInsetsForPortrait:landscapeLeft:portaitUpsideDown:landscapeRight:);
+    id made=CVResolverAlloc(@"_UISceneSafeAreaEdgeInsetConcreteResolver",init,"@144@0:8{UIEdgeInsets=dddd}16{UIEdgeInsets=dddd}48{UIEdgeInsets=dddd}80{UIEdgeInsets=dddd}112");
+    return made ? ((id (*)(id,SEL,CVScreenInsets,CVScreenInsets,CVScreenInsets,CVScreenInsets))objc_msgSend)(made,init,edge[1],edge[4],edge[2],edge[3]) : nil;
+}
+static id CVSafeAreaResolver(const fl_screen_row *s, BOOL corners) {
+    NSString *axis=corners?@"_UISceneSafeAreaCornerInsetStatusBarAxisResolver":@"_UISceneSafeAreaEdgeInsetStatusBarAxisResolver",
+             *seen=corners?@"_UISceneSafeAreaCornerInsetStatusBarVisibilityResolver":@"_UISceneSafeAreaEdgeInsetStatusBarVisibilityResolver";
+    SEL byAxis=@selector(initWithStatusBarHorizontalAxisResolver:statusBarVerticalAxisResolver:), bySeen=@selector(initWithStatusBarVisibleResolver:statusBarHiddenResolver:);
+    return CVResolverOf(seen,bySeen,CVResolverOf(axis,byAxis,CVFourTurns(s,1,0,corners),CVFourTurns(s,0,0,corners)),
+                                    CVResolverOf(axis,byAxis,CVFourTurns(s,1,1,corners),CVFourTurns(s,0,1,corners)));
+}
+static BOOL CVSetResolver(id next, SEL set, id resolver) {
+    if (!resolver || !signature(next,set,"v24@0:8@16")) return NO;
+    ((void (*)(id,SEL,id))objc_msgSend)(next,set,resolver); return YES;
+}
+/* An app on the iPhone Duo's own iOS asks its scene where the bars stand and works out its safe area itself, from the clock it wants (a
+ * column or a line across, or none) and its orientation: SpringBoard hands it a resolver for each (READ: +[SBSceneBarPositionResolverUtility
+ * barPositionResolverForScreenType:...]; MEASURED: the values). 1: all of them are in NEXT. An older iOS has none of these classes. */
+static BOOL CVGrantResolvers(id next, const fl_screen_row *s) {
+    CVAddSceneExtension(next,@"_UISceneGeometryExtension"); CVAddSceneExtension(next,@"_UISceneRenderingEnvironmentExtension");
+    if (![next respondsToSelector:@selector(setSafeAreaEdgeInsetResolver:)]) return NO;
+    BOOL all=CVSetResolver(next,@selector(setSafeAreaEdgeInsetResolver:),CVSafeAreaResolver(s,NO));
+    all&=CVSetResolver(next,@selector(setSafeAreaCornerInsetResolver:),CVSafeAreaResolver(s,YES));
+    enum { CV_BAR_TOP=1, CV_BAR_RIGHT=3, CV_BAR_REGULAR=2 };
+    id where=nil;
+    if (s->hole) {   /* the strip with the camera: right, and it turns with the glass */
+        SEL init=@selector(initWithRotatingPreferredVerticalBarPositionForPortraitAndLandscapeLeft:);
+        id made=CVResolverAlloc(@"_UISceneBarPositionResolver",init,"@24@0:8q16");
+        where=made ? ((id (*)(id,SEL,long))objc_msgSend)(made,init,CV_BAR_RIGHT) : nil;
+    } else {
+        SEL init=@selector(initWithPreferredBarPositionForPortrait:landscape:);
+        id made=CVResolverAlloc(@"_UISceneBarPositionResolver",init,"@32@0:8q16q24");
+        where=made ? ((id (*)(id,SEL,long,long))objc_msgSend)(made,init,CV_BAR_TOP,CV_BAR_RIGHT) : nil;
+    }
+    all&=CVSetResolver(next,@selector(setBarPositionResolver:),where);
+    id size=CVResolverAlloc(@"_UISceneBarSizeClassResolver",@selector(initWithConstantBarSizeClass:),"@24@0:8q16");
+    all&=CVSetResolver(next,@selector(setBarSizeClassResolver:),size ? ((id (*)(id,SEL,long))objc_msgSend)(size,@selector(initWithConstantBarSizeClass:),CV_BAR_REGULAR) : nil);
+    id line=CVResolverAlloc(@"_UISceneBarAlignmentsResolver",@selector(initWithBarAlignments:),"@48@0:8{UIEdgeInsets=dddd}16");
+    all&=CVSetResolver(next,@selector(setBarAlignmentResolver:),line ? ((id (*)(id,SEL,CVScreenInsets))objc_msgSend)(line,@selector(initWithBarAlignments:),(CVScreenInsets){48,48,48,48}) : nil);
+    if (signature(next,@selector(setSystemProvidesVerticalBars:),"v20@0:8B16"))
+        ((void (*)(id,SEL,BOOL))objc_msgSend)(next,@selector(setSystemProvidesVerticalBars:),YES);
+    else all=NO;
+    NSString *sizes=@"_UIUserInterfaceSizeClassResolver"; id across=nil;
+    if (s->compact) { id made=CVResolverAlloc(sizes,@selector(initWithCompactUserInterfaceSizeClassThreshold:),"@24@0:8d16");
+        across=made ? ((id (*)(id,SEL,double))objc_msgSend)(made,@selector(initWithCompactUserInterfaceSizeClassThreshold:),s->compact) : nil;
+    } else { id made=CVResolverAlloc(sizes,@selector(initWithFixedUserInterfaceSizeClass:),"@24@0:8q16");
+        across=made ? ((id (*)(id,SEL,long))objc_msgSend)(made,@selector(initWithFixedUserInterfaceSizeClass:),1) : nil; }
+    id down=CVResolverAlloc(sizes,@selector(initWithRegularUserInterfaceSizeClassThreshold:),"@24@0:8d16");
+    all&=CVSetResolver(next,@selector(setHorizontalSizeClassResolver:),across);
+    all&=CVSetResolver(next,@selector(setVerticalSizeClassResolver:),down ? ((id (*)(id,SEL,double))objc_msgSend)(down,@selector(initWithRegularUserInterfaceSizeClassThreshold:),s->regular) : nil);
+    return all;
+}
+/* the safe area of the screen S in each interface orientation, for an app that has no resolvers */
+static void CVGrantSafeAreas(id next, const fl_screen_row *s, BOOL resolved) {
+    SEL turns[5]={NULL,@selector(setSafeAreaInsetsPortrait:),@selector(setSafeAreaInsetsPortraitUpsideDown:),
+                  @selector(setSafeAreaInsetsLandscapeRight:),@selector(setSafeAreaInsetsLandscapeLeft:)};
+    for (int o=1;o<=4;o++) if (signature(next,turns[o],"v48@0:8{UIEdgeInsets=dddd}16")) {
+        double at[4], safe[4]; fl_screen_clock(s,o,0,resolved,at,safe);
+        if (resolved) safe[0]=safe[1]=safe[3]=0;   /* the home bar's alone, as SpringBoard says it beside the resolvers */
+        ((void (*)(id,SEL,CVScreenInsets))objc_msgSend)(next,turns[o],(CVScreenInsets){safe[0],safe[1],safe[2],safe[3]});
+    }
+}
+/* Everything of the screen S that a scene's settings carry, but the display and the frame. YES: with resolvers, as that phone's own iOS has them. */
+static BOOL CVGrantScreen(id next, const fl_screen_row *s) {
+    if (!s) return NO;
+    BOOL resolved=CVGrantResolvers(next,s);
+    CVGrantSafeAreas(next,s,resolved);
+    CVApplyHomeAffordanceAllowance(next,21,"screen");
+    if (signature(next,@selector(setPeripheryInsets:),"v48@0:8{UIEdgeInsets=dddd}16"))
+        ((void (*)(id,SEL,CVScreenInsets))objc_msgSend)(next,@selector(setPeripheryInsets:),(CVScreenInsets){152/3.0,0,0,0});
+    if (signature(next,@selector(setDefaultStatusBarHeight:forOrientation:),"v32@0:8d16q24"))
+        for (long o=1;o<=4;o++) ((void (*)(id,SEL,double,long))objc_msgSend)(next,@selector(setDefaultStatusBarHeight:forOrientation:),o<3 ? s->bar : s->side_bar,o);
+    /* a screen without the strip turns with the phone, whatever the app says it supports; on the other the app has its say */
+    if (signature(next,@selector(setInterfaceOrientationMode:),"v24@0:8q16"))
+        ((void (*)(id,SEL,long))objc_msgSend)(next,@selector(setInterfaceOrientationMode:),s->hole ? 1 : 2);
+    Class conf=NSClassFromString(@"BSCornerRadiusConfiguration"); SEL four=@selector(initWithTopLeft:bottomLeft:bottomRight:topRight:);
+    Method init=conf?class_getInstanceMethod(conf,four):NULL;
+    if (init && !strcmp(method_getTypeEncoding(init),"@48@0:8d16d24d32d40") && signature(next,@selector(setCornerRadiusConfiguration:),"v24@0:8@16"))
+        ((void (*)(id,SEL,id))objc_msgSend)(next,@selector(setCornerRadiusConfiguration:),
+            ((id (*)(id,SEL,double,double,double,double))objc_msgSend)([conf alloc],four,s->radius[0],s->radius[1],s->radius[2],s->radius[3]));
+    fprintf(stderr,"frostline-scene-screen %d granted resolvers=%d\n",s->id,resolved);
+    return resolved;
+}
+/* What of the screen S changes with the app's orientation O and with the axis of its clock: the bar's height and the regions, which are
+ * SPEC's (the posture's) and the clock's corner. */
+static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);
+static id CVSceneRegion(Class region, NSString *name, CGRect frame, unsigned long type, BOOL active, CVScreenInsets margins);
+static void CVStandOnScreen(id next, const fl_screen_row *s, long o, BOOL across, NSString *spec) {   /* no SPEC: the height alone */
+    if (signature(next,@selector(setStatusBarHeight:),"v24@0:8d16"))
+        ((void (*)(id,SEL,double))objc_msgSend)(next,@selector(setStatusBarHeight:),o<3 ? s->bar : s->side_bar);
+    if (!spec || !signature(next,@selector(setSceneRegions:),"v24@0:8@16")) return;
+    CVAddSceneExtension(next,CVRegionExtension);
+    NSMutableArray *regions=[CVSceneRegionsFromSpec(spec,NULL) mutableCopy] ?: [NSMutableArray array];
+    double at[4], safe[4]; fl_screen_clock(s,o,across,0,at,safe); fl_rect_on_glass(s,o,at);
+    Class region=NSClassFromString(@"_UISceneRegion");
+    id clock=region && at[2]>0 ? CVSceneRegion(region,@"com.apple.springboard.statusBarOcclusion",CGRectMake(at[0],at[1],at[2],at[3]),1,YES,(CVScreenInsets){0}) : nil;
+    if (clock) [regions addObject:clock];
+    ((void (*)(id,SEL,id))objc_msgSend)(next,@selector(setSceneRegions:),regions);
+}
+/* The orientation of an app on the screen S while the phone is held as DEVICE (UIDeviceOrientation, 0 or lying flat: upright). MASK: what the
+ * app supports (0: not known). The screen with the strip asks it, as every phone's does; the other turns with the phone. */
+static long CVOrientationOnScreen(const fl_screen_row *s, long device, unsigned long mask) {
+    long held=fl_interface_for_device(device); if (!held) held=1;
+    if (!s->hole) return fl_interface_on(s,held);
+    const long order[]={held==2 ? 1 : held,1,3,4,2};
+    for (int k=0;k<5;k++) if (!mask || (mask & (1UL<<order[k]))) return order[k];
+    return 1;
 }
 static BOOL signatureUncached(id object, SEL selector, const char *types) {
     if (!object || ![object respondsToSelector:selector]) return NO;
@@ -364,6 +523,16 @@ static long CVLaunchInterfaceOrientation(void) {
     const char *o=getenv("FROSTLINE_SCENE_INTERFACE_ORIENTATION");
     long v=(o && o[0]>='1' && o[0]<='4' && !o[1]) ? o[0]-'0' : 1;
     return v;
+}
+/* The orientations BUNDLE's Info.plist lists for this device, bit 1 to 4 as UIInterfaceOrientationMask; all but upside down when it lists none.
+ * On a phone with two screens the outer one asks for them: an app started on the inner one, which turns every app, never says its own. */
+static unsigned long CVBundleOrientations(NSString *bundle) {
+    NSDictionary *info=[NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
+    NSArray *names=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationPortraitUpsideDown",@"UIInterfaceOrientationLandscapeRight",@"UIInterfaceOrientationLandscapeLeft"];
+    id list=info[@"UISupportedInterfaceOrientations~iphone"]; if (![list isKindOfClass:[NSArray class]]) list=info[@"UISupportedInterfaceOrientations"];
+    unsigned long mask=0;
+    if ([list isKindOfClass:[NSArray class]]) for (id name in (NSArray *)list) { NSUInteger i=[names indexOfObject:name]; if (i!=NSNotFound) mask|=2UL<<i; }
+    return mask ?: 0x1a;
 }
 /* lab 2 C184: run.py's launch_orientation rule (C90/C98) for another app's bundle: the iPhone key first; portrait when listed;
  * else UIInterfaceOrientation when it is listed; else LandscapeRight (3), LandscapeLeft (4), upside down (2). No readable or
@@ -693,6 +862,8 @@ static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now)
 @interface CVFrontBoardHostScene () {
     audit_token_t _child;
     NSData *_audit;
+    id _sceneDisplay;   /* what a scene is told: the display, or on a phone with two screens the one that was lit when the scene was made */
+    const fl_screen_row *_sceneScreen;   /* that screen's row, NULL on a phone with one: a fold may come while the scene is made, and its frame and its orientation are of one screen */
     id _display, _caDisplay, _uisDisplay, _lease, _identity, _parameters, _connection, _queue, _clientSettings;
     NSDictionary *_incoming;
     CVHostFirstFrameConsumer _firstFrameConsumer;
@@ -722,6 +893,7 @@ static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now)
     BOOL _ownedPortrait;          /* opt-in NEW owned_portrait_identity_v1 policy */
     CVOwnedSceneAuthority *_ownedAuthority; /* one per host lifetime; freed only in dealloc */
     uint32_t _ownedKeyboardContext; /* canon4.11: the keyboard window context folded into the current epoch */
+    BOOL _ownedKeyboardOurs;        /* and that it is this app's, on a phone with two screens (cvKeyboardOfFoldingApp) */
     uint64_t _ownedSampledEpoch;    /* canon4.11: the epoch the last before-capture published */
     CVHostOwnedSnapshotConsumer _ownedConsumer;
     NSDictionary *_orientationProof;
@@ -741,15 +913,19 @@ static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now)
     long _launchOrientationOverride;   /* lab 2 C184: this scene's own launch orientation (0 = the process's C90 value) */
     long _appearancePending;   /* lab 2 t134: the appearance (1 light, 2 dark) to apply once the scene is up */
     NSString *_regionsPending;   /* lab 3 v189: scene regions spec to send once the scene is up (nil = none) */
+    unsigned long _listedOrientations;   /* there: what its bundle's Info.plist lists, for a scene of another app than the phone was started with */
+    BOOL _screenPending;   /* a phone with two screens was folded before this scene was up */
+    BOOL _clockAcross;   /* there: the app wants its clock across the top, not in the column at the side */
+    BOOL _hingeWanted;     /* the app listens to the hinge (its client setting wantsSceneHingeState) */
     id _sceneSettings; uint64_t _createNS;
 }
+- (void)hingeAsked;
 - (void)pacingKickSoon;
 - (BOOL)clockLook:(uint64_t)now asked:(uint64_t)asked stands:(BOOL *)stands;
 - (BOOL)drawsNoMore;
 @end
 static void CVHostAuthorityWake(void);   /* lab 3 v176: below, with the quiet tick */
 static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* lab 3 v189 posture P3, below */
-static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, below */
 @implementation CVFrontBoardHostScene
 /* /frames is shared with the recorder. Append one line per transition and per
  * paced sample, on the same clock as display.present. Multiple local scenes
@@ -771,13 +947,26 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
 /* lab 2 C184 (t155): a scene's launch orientation. The process value (C90, FROSTLINE_SCENE_INTERFACE_ORIENTATION) is the app
  * child's; a secondary scene for another app (the UI test's app under test) carries its own, set once before bind and only
  * read after (MEASURED t155: the XCTRunner's portrait value made a landscape-only target lay out in a portrait scene). */
-- (long)launchOrientation { long o=_launchOrientationOverride; return o>=1&&o<=4 ? o : CVLaunchInterfaceOrientation(); }
+- (long)launchOrientation {
+    const fl_screen_row *s=_sceneScreen; if (s && !s->hole) return fl_interface_on(s,1);   /* this screen turns with the phone, which is upright */
+    long o=_launchOrientationOverride; return o>=1&&o<=4 ? o : CVLaunchInterfaceOrientation();
+}
 - (BOOL)useLaunchOrientationOfExecutable:(NSString *)executable {
     long orientation=CVBundleLaunchOrientation([executable stringByDeletingLastPathComponent]);
+    unsigned long listed=fl_screens(NULL) ? CVBundleOrientations([executable stringByDeletingLastPathComponent]) : 0;
     @synchronized(self) {
         if (_identity || _connection) return NO;   /* before bind only */
-        _launchOrientationOverride=orientation; return YES;
+        _launchOrientationOverride=orientation; _listedOrientations=listed; return YES;
     }
+}
+/* what the app supports: its own word (CLIENT, its client settings), or on a phone with two screens, without one, its Info.plist's */
+- (unsigned long)orientationsOf:(id)client {
+    unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
+        ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
+    if (mask || !fl_screens(NULL)) return mask;
+    if (_listedOrientations) return _listedOrientations;
+    const char *e=getenv("FROSTLINE_SCENE_ORIENTATIONS"); mask=e ? strtoul(e,NULL,0) & 0x1e : 0;   /* the app the phone was started with (run.py) */
+    return mask ?: 0x1a;
 }
 - (void)record:(NSDictionary *)record {
     void (^evidence)(NSDictionary *);NSMutableDictionary *r;
@@ -855,14 +1044,16 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     if (!signature(display,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8") ||
         !signature(display,@selector(pixelSize),"{CGSize=dd}16@0:8") ||
         !signature(display,@selector(scale),"d16@0:8") ||
-        !CGRectEqualToRect([display bounds],CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)) ||
+        !CGRectEqualToRect([display bounds],CGRectMake(0,0,fl_framebuffer_w(),fl_framebuffer_h())) ||
         /* lab 3 v126: apps are told scale N (fl_screen_app_scale): 402 x 874 pt, 402N x 874N px */
         !fl_screen_app_scale() ||
-        !CGSizeEqualToSize([display pixelSize],CGSizeMake(FL_SCREEN_PX_W*fl_screen_app_scale(),FL_SCREEN_PX_H*fl_screen_app_scale())) ||
+        !CGSizeEqualToSize([display pixelSize],CGSizeMake(FL_FRAMEBUFFER_W*fl_screen_app_scale(),FL_FRAMEBUFFER_H*fl_screen_app_scale())) ||
         [(id<CVPinnedDisplayScale>)display scale]!=(CGFloat)(FL_SCREEN_SCALE*fl_screen_app_scale())) {
         if(error)*error=fail(ENOTSUP,@"Genuine main display must match the owned screen_geometry.h display.");return nil;
     }
     _child=child; _audit=[NSData dataWithBytes:&child length:sizeof(child)];
+    _sceneScreen=CVScreenGranted(); _sceneDisplay=fl_screens(NULL) ? fl_display_of_screen(display,_sceneScreen) : display;
+    if (!_sceneDisplay) { if(error)*error=fail(EPROTO,@"A phone with two screens: the runtime's display classes differ, no screen of its own.");return nil; }
     _display=display; _lease=lease; _check=[check copy]; _evidence=[evidence copy]; _phase=@"resource-bound";
     NSError *resourceError=nil;
     if (!_check(_lease,_child,_display,&resourceError)) {
@@ -888,7 +1079,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             !methodOrigin(CVOwnedSettingsCoreClass,@selector(setInterfaceOrientation:),NO,CVOwnedOrientationSetterOffset)) {
             if(error)*error=fail(EPROTO,@"Pinned FBSSceneSettingsCore orientation setter image/origin differs.");return NO;
         }
-        CGSize pixels=[_display bounds].size;   /* lab 3 v126: points = the 1x owned framebuffer (pixelSize is 402N x 874N) */
+        CGSize pixels=[_sceneDisplay bounds].size;   /* lab 3 v126: points = the 1x owned framebuffer (pixelSize is 402N x 874N) */
         CVOwnedSceneAuthority *authority=calloc(1,sizeof(*authority));
         int e=authority ? cv_owned_scene_init(authority,(uint32_t)pixels.width,(uint32_t)pixels.height) : ENOMEM;
         if (e) { free(authority); if(error)*error=fail(e,@"Owned scene snapshot authority could not be initialized.");return NO; }
@@ -920,7 +1111,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,&bounded))
         return fail(EPROTO,@"Orientation/frame/bounds getters do not resolve into the FBS image.");
     long long orientation=[typed interfaceOrientation]; CGRect frame=[typed frame], bounds=[typed bounds];
-    CGSize pixels=[_display bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
+    CGSize pixels=[_sceneDisplay bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
     CGRect wantRotated=CGRectMake(0,0,pixels.height,pixels.width);   /* C90: landscape bounds may read back rotated */
     if (orientation!=launchOrientation || !CGRectEqualToRect(frame,want) ||
         !(CGRectEqualToRect(bounds,want) || (launchOrientation>=3 && CGRectEqualToRect(bounds,wantRotated))))
@@ -982,8 +1173,8 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             /* These values are host state granted against the REAL retained
              * resource lease above. They are not UIApplication state writes.
              * No optional child-process object or launch action is fabricated. */
-            [settings setDisplayConfiguration:_display];
-            [settings setFrame:CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)];
+            [settings setDisplayConfiguration:_sceneDisplay];
+            [settings setFrame:[_sceneDisplay bounds]];
             [settings setForeground:YES]; [settings setOccluded:NO];
             /* lab 3 v55 L3-0306: launch foreground-inactive (FL_REASON_START). */
             {   const char *la=getenv("FROSTLINE_SCENE_LAUNCH_ACTIVE");
@@ -1083,11 +1274,12 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
              * Checked here, sent as the first settings UPDATE once the scene is up (applyPendingSceneRegions): UIKit's region client
              * reads regions only from a settings diff (MEASURED 27.2 probe: regions in the initial settings reach the app's
              * UIApplicationSceneSettings, 2 of 2, but -[UIView _sceneRegionsWithTypes:] returns 0). */
-            {   const char *rg=getenv("FROSTLINE_SCENE_REGIONS"), *rl=getenv("FROSTLINE_SCENE_REGIONS_LIVE");
+            {   const char *rg=getenv("FROSTLINE_SCENE_REGIONS");
                 /* lab 3 v190: the scene declares the region extension (as a device's scene host does for a 27.1+ app), so the
                  * client FBSScene installs _UISceneRegionClientComponent; without it -[UIView _sceneRegionsWithTypes:] stays empty. */
-                if ((rg && *rg) || (rl && !strcmp(rl,"1"))) {
-                    int added=CVAddSceneRegionExtension(settings);
+                if ((rg && *rg) || fl_screens(NULL)) {   /* a phone with two screens may be half folded at any time */
+                    int added=CVAddSceneExtension(settings,CVRegionExtension);
+                    if (fl_screens(NULL)) CVAddSceneExtension(settings,CVHingeExtension);   /* the app can ask for the hinge (hingeAsked) */
                     id names=[settings respondsToSelector:NSSelectorFromString(@"_sceneExtensionNames")]?[settings valueForKey:@"_sceneExtensionNames"]:nil;
                     fprintf(stderr,"frostline-scene-regions extension %s (settings extensions: %s)\n",added==1?"added":added==0?"present":"abi-differs",
                             [[[names description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
@@ -1098,6 +1290,11 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     else if (regionError.code==EINVAL) { if(error)*error=regionError;return NO; }
                     else fprintf(stderr,"frostline-scene-regions abi-differs: %s\n",regionError.localizedDescription.UTF8String);
                 }
+            }
+            if (fl_screens(NULL)) {   /* a phone with two screens: the grants above are the first screen's, this scene is on the lit one */
+                CVGrantScreen(settings,_sceneScreen);
+                CVStandOnScreen(settings,_sceneScreen,[self launchOrientation],NO,nil);
+                _screenPending=YES; _regionsPending=nil;   /* the app reads regions from an update alone (above): those of the posture then */
             }
             /* lab 2 glass phase K (P80): FROSTLINE_SCENE_USER_INTERFACE_STYLE=light|dark (runner --user-interface-style). On a
              * device and in the simulator SpringBoard grants every app scene its appearance in the scene settings
@@ -1156,13 +1353,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             !signature(settings,@selector(frame),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8") ||
             !signature(settings,@selector(isForeground),"B16@0:8") ||
             !signature(settings,@selector(isOccluded),"B16@0:8") ||
-            ![[settings displayConfiguration] isEqual:_display] || ![settings isForeground] || [settings isOccluded] ||
-            !CGRectEqualToRect([settings frame],CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H))) {
+            ![[settings displayConfiguration] isEqual:_sceneDisplay] || ![settings isForeground] || [settings isOccluded] ||
+            !CGRectEqualToRect([settings frame],[_sceneDisplay bounds])) {
             if(error)*error=fail(ENOTSUP,@"Legacy UIKit specification, real display, owned-geometry foreground nonoccluded settings required.");return NO;
         }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (_ownedPortrait) {
-            CGSize pixels=[_display bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
+            CGSize pixels=[_sceneDisplay bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
             id<CVPinnedOwnedPortraitSettings> frozen=settings;
             if (!_orientationProof ||
                 !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
@@ -1177,7 +1374,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         /* Identity is copied to freeze mutable subclasses. Settings are owned
          * by an immutable parameters instance. No state is inferred in the app. */
         _identity=[identity copy]; _parameters=[parameters copy];
-        _clientSettings=[[parameters clientSettings] copy]; _phase=@"initial-scene-bound";
+        _clientSettings=[[parameters clientSettings] copy]; _phase=@"initial-scene-bound"; [self screenAsked];
         _sceneSettings=settings;
         [self record:@{@"event":@"host-record-bound",@"scene_delivered":@NO}];
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
@@ -1185,9 +1382,9 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             @"immutable_readback_orientation":@([self launchOrientation]),@"springboard_parity":@NO,@"attachment_supported":@NO}];
 #endif
         /* lab 2 C184: a scene bound with its own launch orientation tells the touch injector at once (C98's rotations do the same) */
-        if (_launchOrientationOverride>=1 && _launchOrientationOverride<=4) {
-            atomic_store(&cv_live_scene_orientation,_launchOrientationOverride);
-            fprintf(stderr,"frostline-scene-orientation scene-override %ld\n",_launchOrientationOverride);
+        if (fl_screens(NULL) || (_launchOrientationOverride>=1 && _launchOrientationOverride<=4)) {   /* or on a screen that lies on its side */
+            atomic_store(&cv_live_scene_orientation,[self launchOrientation]);
+            fprintf(stderr,"frostline-scene-orientation scene-override %ld\n",[self launchOrientation]);
         }
         return YES;
     }
@@ -1537,6 +1734,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
 static void CVApplyLandscapeInsets(id next, long want) {
     if (want<3) return;
     const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA"); double top=-1,bottom=-1,lbottom=-1;
+    if (CVScreenOf(next)) return;   /* a phone with two screens: the settings carry all four since the scene came to its screen */
     if (sa && CVParseSceneSafeArea(sa,&top,&bottom,&lbottom)) {
         typedef struct { double top,left,bottom,right; } CVSceneInsets;
         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
@@ -1572,6 +1770,8 @@ static void CVApplyLandscapeInsets(id next, long want) {
     @synchronized(self) {
         if (_closed || _parameters!=params) return NO;   /* a concurrent change won; the next diff re-evaluates */
         [self ownedBeginUpdate];
+        const fl_screen_row *on=CVScreenOf(frozen);
+        if (on && _ownedAuthority) cv_owned_scene_screen(_ownedAuthority,(uint32_t)on->w,(uint32_t)on->h);
         _parameters=nextParams; _sceneSettings=frozen;   /* lab 2 t43: L3-0306's activation diffs from these */
     }
     if (want) atomic_store(&cv_live_scene_orientation,want);
@@ -1579,10 +1779,11 @@ static void CVApplyLandscapeInsets(id next, long want) {
     NSString *event=[NSString stringWithFormat:@"scene-%s-completion",tag];
     ((void (*)(id,SEL,id,id,id,id))objc_msgSend)(remote,update,identity,diff,nil,^(NSError *error) {
         CVFrontBoardHostScene *owner=weakSelf;
-        fprintf(stderr,"frostline-scene-%s update-completion orientation=%ld error=%s\n",tag,want,
+        const BOOL quiet=!error && !strcmp(tag,"hinge");   /* it moves 30 times a second */
+        if (!quiet) fprintf(stderr,"frostline-scene-%s update-completion orientation=%ld error=%s\n",tag,want,
             error ? error.localizedDescription.UTF8String : "none");
         if (!error && want && cv_uis_orientation_changed) cv_uis_orientation_changed(want);   /* #2606 */
-        if (owner) [owner record:@{@"event":event,@"orientation":@(want),@"error":error.localizedDescription ?: [NSNull null]}];
+        if (owner && !quiet) [owner record:@{@"event":event,@"orientation":@(want),@"error":error.localizedDescription ?: [NSNull null]}];
         if (done) done(error);
     });
     return YES;
@@ -1629,7 +1830,7 @@ static BOOL CVDeviceOrientationEnabled(void) {
  * (CV_FRAMES_WATCH_RECHECK_MS), which kicks every follower. At 1 s the ten followers of today were ten wake-ups a second of a phone
  * at rest and a fifth of what DisplayHost asked of the processor there (MEASURED, twelve phones), for files that nobody had written. */
 enum { CV_SCENE_FILE_POLL_MS = 100, CV_SCENE_FILE_RECHECK_MS = 5000 };
-static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickRegions, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia, cvSceneKickFace;   /* unretained; the sources are kept in cvSceneFileKeep */
+static _Atomic(void *) cvSceneKickOrientation, cvSceneKickAppearance, cvSceneKickForeground, cvSceneKickPush, cvSceneKickPrivacy, cvSceneKickLocation, cvSceneKickActivity, cvSceneKickMedia, cvSceneKickFace, cvSceneKickPosture;   /* unretained; the sources are kept in cvSceneFileKeep */
 static NSMutableArray *cvSceneFileKeep;
 /* A status answer the core reads. The guest can plant the temp name, so it is removed and made new: O_EXCL with
  * O_NOFOLLOW follows no link and opens only a file this call created (a FIFO planted in between is EEXIST, never a blocking open),
@@ -1713,6 +1914,11 @@ static long CVReadDeviceOrientation(void) {
     long v=CVReadDeviceOrientation();
     if (v) @synchronized(self) { _devicePending=v; }
 }
+- (void)stand:(id)next on:(const fl_screen_row *)s orientation:(long)want {
+    BOOL across=NO; NSString *spec=@""; @synchronized(self) { across=_clockAcross; }
+    @synchronized([CVFrontBoardHostScene class]) { if (CVPostureNow()->screen) spec=@(CVPostureNow()->regions); }
+    CVStandOnScreen(next,s,want,across,spec);
+}
 - (void)applyPendingDeviceOrientation {
     long pending=0;
     @synchronized(self) { pending=_devicePending; }
@@ -1730,10 +1936,10 @@ static long CVReadDeviceOrientation(void) {
     id settings=[params settings];
     if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return;
     long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation], launch=[self launchOrientation];
-    unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
-        ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
-    long want=fl_interface_for_device(device);
-    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && !fl_upside_down(launch)))) want=0;   /* the app does not support it: keep */
+    unsigned long mask=[self orientationsOf:client];
+    long want=fl_interface_for_device(device); const fl_screen_row *on=CVScreenOf(settings);
+    if (on && !on->hole) want=fl_interface_on(on,want);   /* this screen of a phone with two turns with it, whatever the app supports */
+    else if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && !fl_upside_down(launch)))) want=0;   /* the app does not support it: keep */
     if (want==current) want=0;
     /* only a foreground scene turns (on the UI-test route the runner is backgrounded while the target runs); a background one
      * still learns the device orientation */
@@ -1759,6 +1965,7 @@ static long CVReadDeviceOrientation(void) {
         }
         [(id<CVPinnedOwnedPortraitSettings>)next setInterfaceOrientation:want];
         CVApplyLandscapeInsets(next,want);
+        if (on) [self stand:next on:on orientation:want];
     }
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
     fprintf(stderr,"frostline-device-orientation device=%ld (scene %ld) interface %ld -> %ld mask=0x%lx fg=%d mono_ms=%lld\n",
@@ -1779,8 +1986,17 @@ static long CVReadDeviceOrientation(void) {
 /* lab 3 v189 posture P3. Scene regions an iOS 27.1+ app reads with UIView reservedRegions(kind:) (-[UIView _sceneRegionsWithTypes:
  * (1 << kind)]; occlusion = _UISceneRegionType 1, division = 3, MEASURED 27.2 UIKitCore). On a device the scene host sets them;
  * here this host is the scene host. ABI (MEASURED 24B8117): +[_UISceneRegion regionWithIdentifier:referenceFrame:type:active:],
- * -[UIMutableApplicationSceneSettings setSceneRegions:]. Spec "kind:x,y,w,h[;...]" in scene points, kind occlusion|division|1-4;
- * "" = no regions. Errors: EINVAL bad spec, EPROTO ABI differs (an older runtime). */
+ * -[UIMutableApplicationSceneSettings setSceneRegions:]. Spec "kind:x,y,w,h[,top,left,bottom,right][:name][;...]" in points of the screen,
+ * kind occlusion|surface|division|1-4; the four after the rectangle are the region's margins; the name is what SpringBoard calls it, and
+ * "-name" is there but not active now (the fold of a phone that lies open); "" = no regions. Errors: EINVAL bad spec, EPROTO ABI differs
+ * (an older runtime). */
+static id CVSceneRegion(Class region, NSString *name, CGRect frame, unsigned long type, BOOL active, CVScreenInsets margins) {
+    SEL whole=@selector(regionWithIdentifier:referenceFrame:type:active:margins:metadata:);
+    Method m=class_getClassMethod(region,whole);
+    if (m && !strcmp(method_getTypeEncoding(m),"@108@0:8@16{CGRect={CGPoint=dd}{CGSize=dd}}24Q56B64{UIEdgeInsets=dddd}68@100"))
+        return ((id (*)(id,SEL,id,CGRect,unsigned long,BOOL,CVScreenInsets,id))objc_msgSend)(region,whole,name,frame,type,active,margins,nil);
+    return ((id (*)(id,SEL,id,CGRect,unsigned long,BOOL))objc_msgSend)(region,@selector(regionWithIdentifier:referenceFrame:type:active:),name,frame,type,active);
+}
 static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error) {
     Class region=NSClassFromString(@"_UISceneRegion"); SEL make=@selector(regionWithIdentifier:referenceFrame:type:active:);
     Method m=region?class_getClassMethod(region,make):NULL;
@@ -1792,17 +2008,19 @@ static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error) {
     NSMutableArray *regions=[NSMutableArray array]; unsigned n=0;
     for (NSString *part in [spec componentsSeparatedByString:@";"]) {
         if (!part.length) continue;
-        NSArray *kv=[part componentsSeparatedByString:@":"]; double x,y,w,h; unsigned long type=0;
-        if (kv.count==2) {
+        NSArray *kv=[part componentsSeparatedByString:@":"]; double x,y,w,h; CVScreenInsets margins={0}; unsigned long type=0; int numbers=0;
+        NSString *name=kv.count==3 ? kv[2] : @""; BOOL active=![name hasPrefix:@"-"]; if (!active) name=[name substringFromIndex:1];
+        if (kv.count==2 || kv.count==3) {
             NSString *kind=kv[0];
-            if ([kind isEqualToString:@"occlusion"]) type=1; else if ([kind isEqualToString:@"division"]) type=3;
+            if ([kind isEqualToString:@"occlusion"]) type=1; else if ([kind isEqualToString:@"surface"]) type=2; else if ([kind isEqualToString:@"division"]) type=3;
             else if (kind.integerValue>0 && kind.integerValue<=4) type=(unsigned long)kind.integerValue;
         }
-        if (!type || sscanf([kv[1] UTF8String],"%lf,%lf,%lf,%lf",&x,&y,&w,&h)!=4 || w<0 || h<0) {
-            if(error)*error=fail(EINVAL,@"Scene regions must be kind:x,y,w,h[;...] with kind occlusion|division|1-4.");return nil;
+        if (type) numbers=sscanf([kv[1] UTF8String],"%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf",&x,&y,&w,&h,&margins.top,&margins.left,&margins.bottom,&margins.right);
+        if ((numbers!=4 && numbers!=8) || w<0 || h<0) {
+            if(error)*error=fail(EINVAL,@"Scene regions must be kind:x,y,w,h[,top,left,bottom,right][:name][;...] with kind occlusion|surface|division|1-4.");return nil;
         }
-        id r=((id (*)(id,SEL,id,CGRect,unsigned long,BOOL))objc_msgSend)(region,make,[NSString stringWithFormat:@"frostline.%@.%u",kv[0],n++],
-                                                                          CGRectMake(x,y,w,h),type,YES);
+        name=name.length ? [@"com.apple.springboard." stringByAppendingString:name] : [NSString stringWithFormat:@"frostline.%@.%u",kv[0],n++];
+        id r=CVSceneRegion(region,name,CGRectMake(x,y,w,h),type,active,margins);
         if (!r) { if(error)*error=fail(EPROTO,@"Scene region factory returned nil.");return nil; }
         [regions addObject:r];
     }
@@ -1812,18 +2030,16 @@ static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error) {
  * (-[FBSScene _callOutQueue_updateExtensionsFromSettings:toSettings:withDiff:]); the spec's defaultExtensions are not enough.
  * MEASURED 27.2 probe: without this the client settings' _orderedExtensions is empty and _lock_components nil.
  * 1 added, 0 already present, -1 ABI differs (an older runtime: no region extension or no -_addSceneExtension:). */
-static int CVAddSceneRegionExtension(id settings) {
-    Class ext=NSClassFromString(@"_UISceneRegionExtension"); SEL add=NSSelectorFromString(@"_addSceneExtension:");
+static int CVAddSceneExtension(id settings, NSString *name) {
+    Class ext=NSClassFromString(name); SEL add=NSSelectorFromString(@"_addSceneExtension:");
     SEL all=NSSelectorFromString(@"_allSceneExtensions");   /* the settings' own set (-conformsToExtension: also answers from the class) */
     if (!ext || !settings || !signature(settings,add,"v24@0:8#16") || !signature(settings,all,"@16@0:8")) return -1;
     if ([((id (*)(id,SEL))objc_msgSend)(settings,all) containsObject:ext]) return 0;
     ((void (*)(id,SEL,Class))objc_msgSend)(settings,add,ext);
     return [((id (*)(id,SEL))objc_msgSend)(settings,all) containsObject:ext] ? 1 : -1;
 }
-#define CV_REGIONS_FILE "/frames/scene-regions"   /* live posture: the runner/CLI writes a spec; empty file = no regions */
 #define CV_APPEARANCE_FILE "/frames/appearance"
 static NSHashTable *cv_appearance_scenes;
-static NSHashTable *cv_region_scenes;   /* lab 3 v189 */
 static long CVReadAppearance(void) {
     int fd=open(CV_APPEARANCE_FILE,O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
     char b[16]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
@@ -2265,6 +2481,7 @@ static int CVReadFace(int fd,unsigned long long *seq) {
 /* face-request parser (end) */
 extern void linux_display_notify_client(int on) __attribute__((weak_import));   /* launcher.c */
 extern long cv_system_sheet_up_ms(const char *bundle) __attribute__((weak_import));   /* arm-display/system_sheet.h; -1 = not up */
+extern void cv_system_overlay_fold(void) __attribute__((weak_import));   /* arm-display/system_alert.m: what it shows is laid out anew */
 static long CVFaceAsked(void) { return cv_system_sheet_up_ms ? cv_system_sheet_up_ms("com.apple.LocalAuthenticationUIService") : -1; }
 static int cvFaceToken=NOTIFY_TOKEN_INVALID;   /* kept: the state lives as long as somebody holds its name */
 /* the notification whose state says "enrolled": held here from the first use on; 0 when there is no server to hold it */
@@ -2666,35 +2883,255 @@ typedef int (*cv_flag_fn)(void);
         fprintf(stderr,"frostline-media watching %s\n",CV_MEDIA_FILE);
     });
 }
-- (void)applyPendingSceneRegions {
-    NSString *pending=nil;
-    @synchronized(self) { pending=_regionsPending; }
-    if (pending) [self applySceneRegions:pending];
-    const char *live=getenv("FROSTLINE_SCENE_REGIONS_LIVE");
-    if (!live || strcmp(live,"1")) return;
+/* The hinge (iOS 27.2 for the iPhone Duo; the ordinary 27.2 has none of these classes, and its UIHinge says nothing). It reaches an app as
+ * a scene setting, sceneHingeState, and only while the app listens: the first UIHingeInteraction or onHingeChange of a scene sets the
+ * client setting wantsSceneHingeState, the scene's host then says the state and each change of it, and takes it back when the last one has
+ * gone (READ: -[_UISceneHingeStateHostComponent scene:didUpdateClientSettings:], _flushHingeStateToClientIfNeeded). This host has no such
+ * component, so it does the same by hand. */
+static id CVHingeAt(const fl_posture *at) {   /* NULL: as the phone is folded now */
+    fl_posture now; if (at) now=*at; else @synchronized([CVFrontBoardHostScene class]) { now=*CVPostureNow(); }
+    Class state=NSClassFromString(@"_UISceneHingeState"); SEL make=@selector(hingeStateFromBuilder:);
+    Method m=state?class_getClassMethod(state,make):NULL;
+    if (!now.screen || !m || strcmp(method_getTypeEncoding(m),"@24@0:8@?16")) return nil;
+    static uint64_t names[FL_SCREENS_MAX]; static dispatch_once_t once;   /* a hinge has a name of its own on each screen */
+    dispatch_once(&once,^{ for (int k=0;k<FL_SCREENS_MAX;k++) do arc4random_buf(&names[k],sizeof names[k]); while (!names[k]); });
+    const fl_screen_row *rows; fl_screens(&rows); const uint64_t name=names[now.screen-rows];
+    __block BOOL whole=YES;
+    id made=((id (*)(id,SEL,id))objc_msgSend)(state,make,^(id c) {
+        SEL whole64[3]={@selector(setStatus:),@selector(setNextStatus:),@selector(setMagicPose:)}; long values[3]={now.status,0,0};   /* the next status: not known, as SpringBoard says it at rest */
+        for (int k=0;k<3;k++) {
+            if (!signature(c,whole64[k],"v24@0:8q16")) { whole=NO; continue; }
+            ((void (*)(id,SEL,long))objc_msgSend)(c,whole64[k],values[k]);
+        }
+        if (signature(c,@selector(setAngleDegrees:),"v24@0:8d16")) ((void (*)(id,SEL,double))objc_msgSend)(c,@selector(setAngleDegrees:),now.angle*180/M_PI); else whole=NO;
+        if (signature(c,@selector(setIdentifier:),"v24@0:8Q16")) ((void (*)(id,SEL,uint64_t))objc_msgSend)(c,@selector(setIdentifier:),name); else whole=NO;
+    });
+    return whole ? made : nil;
+}
+static BOOL CVSetHinge(id next, id state) {
+    if (!signature(next,@selector(setSceneHingeState:),"v24@0:8@16")) return NO;
+    ((void (*)(id,SEL,id))objc_msgSend)(next,@selector(setSceneHingeState:),state); return YES;
+}
+/* after each of the app's client settings, with the monitor held: what it asks of a phone with two screens */
+- (void)screenAsked {
+    if (!fl_screens(NULL)) return;
+    [self hingeAsked]; [self clockAsked];
+}
+/* Its status bar across the top instead of in the column? Then the corner that the clock takes is another. */
+- (void)clockAsked {
+    if (!signature(_clientSettings,@selector(statusBarAxis),"q16@0:8")) return;
+    long axis=((long (*)(id,SEL))objc_msgSend)(_clientSettings,@selector(statusBarAxis)); BOOL across=axis==0;
+    if (across==_clockAcross) return;
+    _clockAcross=across; fprintf(stderr,"frostline-posture the app's status bar lies %s (axis %ld)\n",across ? "across" : "in a column",axis);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [self standAgain]; });
+}
+- (void)standAgain {
+    for (int tries=0;tries<5;tries++) {   /* as goToScreen: another change of the scene may come between */
+        id params=nil, connection=nil, identity=nil;
+        @synchronized(self) {
+            if (_closed || !_createSent || !_parameters || !_connection || !_identity || _screenPending) return;   /* its first screen update says it */
+            params=_parameters; connection=_connection; identity=_identity;
+        }
+        id settings=[params settings], next=[settings mutableCopy]; const fl_screen_row *on=CVScreenOf(settings);
+        if (!on || !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return;
+        [self stand:next on:on orientation:(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation]];
+        if ([next isEqual:settings]) return;
+        if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0 tag:"clock" completion:nil]) return;
+    }
+}
+/* Did it begin or cease to listen? */
+- (void)hingeAsked {
+    BOOL wants=signature(_clientSettings,@selector(wantsSceneHingeState),"B16@0:8") &&
+        ((BOOL (*)(id,SEL))objc_msgSend)(_clientSettings,@selector(wantsSceneHingeState));
+    if (wants==_hingeWanted) return;
+    _hingeWanted=wants;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{ [self sayHinge:NULL completion:nil]; });
+}
+- (BOOL)listensToHinge { @synchronized(self) { return _hingeWanted; } }
+/* how the app stands on the lit screen (UIInterfaceOrientation) by what it was sent last: /frames/scene-orientation says it of a picture only */
+- (long)stands {
+    id settings=nil; @synchronized(self) { settings=[_parameters settings]; }
+    if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return 0;
+    const long o=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation]; return o>=1 && o<=4 ? o : 0;
+}
+- (BOOL)inFront {
+    id settings=nil; @synchronized(self) { settings=[_parameters settings]; }
+    return signature(settings,@selector(isForeground),"B16@0:8") && ((BOOL (*)(id,SEL))objc_msgSend)(settings,@selector(isForeground));
+}
+/* AT: how the phone is folded, NULL: as it is now. YES: DONE runs with the app's answer */
+- (BOOL)sayHinge:(const fl_posture *)at completion:(void (^_Nullable)(NSError *_Nullable error))done {
+    for (int tries=0;tries<5;tries++) {   /* as goToScreen: another change of the scene may come between */
+        id params=nil, connection=nil, identity=nil; BOOL wants=NO;
+        @synchronized(self) {
+            if (_closed || !_createSent || !_parameters || !_connection || !_identity) return NO;
+            params=_parameters; connection=_connection; identity=_identity; wants=_hingeWanted;
+        }
+        id settings=[params settings], next=[settings mutableCopy], state=wants ? CVHingeAt(at) : nil;
+        if (!CVSetHinge(next,state) || (wants && !state)) { fprintf(stderr,"frostline-posture hinge: the runtime's classes differ, the app is told nothing\n"); return NO; }
+        if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0
+                                tag:"hinge" completion:done]) {
+            if (!at) fprintf(stderr,"frostline-posture hinge %s: %s\n",wants ? "listened to" : "no longer listened to",[[state description] UTF8String] ?: "(none)");
+            return YES;
+        }
+    }
+    return NO;
+}
+/* `frostline device posture` on a phone with two screens. The core writes one line to /frames/posture (screen_geometry.h fl_posture)
+ * and reads the answer in /frames/posture-status:
+ *   seq=<n> scenes= sent= applied= failed= shown=<0|1> ms= stands=<UIInterfaceOrientation of the app, 0: no app> [error=<word>]
+ * Every scene this host made goes to the screen in one settings update each; a scene that is not up yet goes when it is, and one
+ * made later starts there. The answer is written when the apps have applied the update (at most CV_POSTURE_S) and the picture that
+ * leaves this process is the new screen's; an app behind the home screen or the lock screen draws none, and nobody waits for it. The file that is there when the phone starts is how it starts (CVPostureNow).
+ * An app that listens to the hinge hears it move (MEASURED on Apple's simulator, a fold of 0.6 s): about 30 angles a second. Opening, the
+ * hinge is partly open from 18 degrees on, and with that word the app goes to the inner screen, the rest of the way still before it; closing,
+ * shut is said at 64 degrees and the app goes to the outer one. Where no app listens the phone folds at once. */
+enum { CV_POSTURE_S = 8, CV_FOLD_STEPS = 18, CV_FOLD_STEP_US = 33333, CV_FOLD_PAUSE_US = 20000 };   /* the pause: a frame, in which the app does what it heard */
+static int CVHingeStatusAt(double radians, BOOL opening) { double d=radians*180/M_PI; return d>=175 ? 3 : d>(opening ? 18 : 64) ? 2 : 1; }
+static NSHashTable *cv_posture_scenes;
+- (void)followPosture {
     @synchronized([CVFrontBoardHostScene class]) {
-        if (!cv_region_scenes) cv_region_scenes=[NSHashTable weakObjectsHashTable];
-        [cv_region_scenes addObject:self];
+        if (!cv_posture_scenes) cv_posture_scenes=[NSHashTable weakObjectsHashTable];
+        [cv_posture_scenes addObject:self];
     }
     static dispatch_once_t once;
     dispatch_once(&once,^{
-        dispatch_queue_t q=dispatch_queue_create("org.frostline.scene-regions",DISPATCH_QUEUE_SERIAL);
-        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
-        { struct stat st; if (!stat(CV_REGIONS_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
-        CVSceneFileFollow(q,&cvSceneKickRegions,"scene-regions",^{
-            struct stat st; if (stat(CV_REGIONS_FILE,&st)) return;
-            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.posture",DISPATCH_QUEUE_SERIAL);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0; __block BOOL first=YES;
+        CVSceneFileFollow(q,&cvSceneKickPosture,"posture",^{
+            int fd=open(FL_POSTURE_FILE,FL_POSTURE_OPEN); if (fd<0) return;
+            struct stat st; if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { close(fd); return; }
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) { close(fd); return; }
             seenIno=st.st_ino; seenTime=st.st_mtimespec;
-            NSString *spec=[[NSString stringWithContentsOfFile:@CV_REGIONS_FILE encoding:NSUTF8StringEncoding error:nil]
-                            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
-            NSArray *scenes=nil; @synchronized([CVFrontBoardHostScene class]) { scenes=cv_region_scenes.allObjects; }
-            int sent=0;
-            for (CVFrontBoardHostScene *scene in scenes) if ([scene applySceneRegions:spec]==1) sent++;
-            char line[256]; int n=snprintf(line,sizeof line,"spec=%s scenes=%lu sent=%d\n",spec.UTF8String,(unsigned long)scenes.count,sent);
-            CVWriteFramesStatus("/frames/.scene-regions-status.tmp","/frames/scene-regions-status",line,n,sizeof line);
+            fl_posture asked; int good=fl_posture_read(fd,&asked);
+            if (first) {   /* the line that CVPostureNow read for the first scene, or a newer one that came while that scene was made? Its number says it */
+                BOOL same=NO; first=NO;
+                @synchronized([CVFrontBoardHostScene class]) { same=good && CVPostureNow()->screen && CVPostureNow()->seq==asked.seq; }
+                if (same) {   /* the phone started so, and no app had to move: whoever asked during the start is told */
+                    char line[256]; int l=snprintf(line,sizeof line,"seq=%llu scenes=0 sent=0 applied=0 failed=0 shown=0 ms=0 stands=0\n",asked.seq);
+                    CVWriteFramesStatus("/frames/.posture-status.tmp","/frames/posture-status",line,l,sizeof line); return;
+                }
+            }
+            [CVFrontBoardHostScene takePosture:&asked good:good];
         });
-        fprintf(stderr,"frostline-scene-regions watching %s\n",CV_REGIONS_FILE);
+        fprintf(stderr,"frostline-posture watching %s\n",FL_POSTURE_FILE);
     });
+}
++ (void)takePosture:(const fl_posture *)asked good:(int)good {
+    const fl_screen_row *rows=NULL; char line[256]; struct timespec a, b; clock_gettime(CLOCK_MONOTONIC,&a);
+    NSString *regions=good ? @(asked->regions) : nil;
+    if (!regions || !CVSceneRegionsFromSpec(regions,NULL)) {
+        int l=snprintf(line,sizeof line,"seq=%llu scenes=0 sent=0 applied=0 failed=0 shown=0 ms=0 stands=0 error=%s\n",asked->seq,good ? "regions" : "malformed");
+        CVWriteFramesStatus("/frames/.posture-status.tmp","/frames/posture-status",line,l,sizeof line); return;
+    }
+    fl_screens(&rows); const int k=(int)(asked->screen-rows);
+    NSArray *scenes=nil; fl_posture at;
+    @synchronized([CVFrontBoardHostScene class]) {
+        at=*CVPostureNow(); atomic_store(&cvScreenRow,k); *CVPostureNow()=*asked;
+        scenes=cv_posture_scenes.allObjects;
+    }
+    if (cv_system_overlay_fold) cv_system_overlay_fold();
+    dispatch_group_t all=dispatch_group_create(); __block _Atomic int applied=0, failed=0; __block int sent=0, front=0; __block long stands=0;
+    void (^go)(const fl_posture *)=^(const fl_posture *hinge) {
+        for (CVFrontBoardHostScene *scene in scenes) {
+            dispatch_group_enter(all);
+            int r=[scene goToScreen:&rows[k] regions:regions hinge:hinge completion:^(NSError *error) {
+                atomic_fetch_add(error ? &failed : &applied,1); dispatch_group_leave(all); }];
+            if (r!=1) dispatch_group_leave(all);
+            if (r==1) { sent++; front+=[scene inFront]; if (!stands) stands=[scene stands]; } else if (r<0) atomic_fetch_add(&failed,1);
+        }
+    };
+    NSArray *listen=at.screen ? [scenes filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(id scene, NSDictionary *_) { (void)_; return [scene listensToHinge]; }]] : nil;
+    const double from=at.angle, way=asked->angle-from; const int steps=listen.count ? (int)lround(fabs(way)/M_PI*CV_FOLD_STEPS) : 0;
+    BOOL there=NO;
+    for (int i=1;i<steps;i++) {
+        at.angle=from+way*i/steps; at.status=CVHingeStatusAt(at.angle,way>0);
+        for (CVFrontBoardHostScene *scene in listen) [scene sayHinge:&at completion:nil];
+        if (!there && at.screen!=asked->screen && at.status==(way>0 ? 2 : 1)) { there=YES; at.screen=asked->screen; usleep(CV_FOLD_PAUSE_US); go(&at); }
+        usleep(CV_FOLD_STEP_US);
+    }
+    if (!there) go(asked);
+    else for (CVFrontBoardHostScene *scene in listen) {
+        dispatch_group_enter(all);
+        if (![scene sayHinge:asked completion:^(NSError *error) { (void)error; dispatch_group_leave(all); }]) dispatch_group_leave(all);
+    }
+    long late=dispatch_group_wait(all,dispatch_time(DISPATCH_TIME_NOW,(int64_t)CV_POSTURE_S*NSEC_PER_SEC));
+    /* the picture: the compositor lights the new screen with the first frame of it (genuine_ca_output.m cv_gca_screen_shown) */
+    int (*isShown)(int,int)=(int (*)(int,int))dlsym(RTLD_MAIN_ONLY,"cv_gca_screen_shown"); void (*wake)(void)=(void (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_input");
+    int shown=sent && !front;
+    if (sent) for (int i=0;i<500 && !shown;i++) {
+        if (wake && !(i%50)) wake();
+        shown=isShown && isShown(rows[k].w,rows[k].h);
+        if (!shown) usleep(4000);
+    }
+    clock_gettime(CLOCK_MONOTONIC,&b);
+    long ms=(long)((b.tv_sec-a.tv_sec)*1000+(b.tv_nsec-a.tv_nsec)/1000000);
+    int l=snprintf(line,sizeof line,"seq=%llu scenes=%lu sent=%d applied=%d failed=%d shown=%d ms=%ld stands=%ld%s\n",asked->seq,(unsigned long)scenes.count,sent,
+                   atomic_load(&applied),atomic_load(&failed),shown,ms,stands,late ? " error=no-answer" : "");
+    fprintf(stderr,"frostline-posture screen=%d %dx%d hinge=%d,%.4f %s",rows[k].id,rows[k].w,rows[k].h,asked->status,asked->angle,line);
+    CVWriteFramesStatus("/frames/.posture-status.tmp","/frames/posture-status",line,l,sizeof line);
+}
+/* 1 sent (DONE runs with the app's answer), 2 pending (the scene is not up yet: it goes with its first update), -1 refused */
+- (int)goToScreen:(const fl_screen_row *)s regions:(NSString *)spec hinge:(const fl_posture *)at completion:(void (^_Nullable)(NSError *_Nullable error))done {
+    BOOL ruled=NO;
+    for (int tries=0;tries<6;tries++) {   /* another change of the same scene may come between: once more, from what it left */
+        id params=nil, connection=nil, identity=nil;
+        @synchronized(self) {
+            if (_closed) return 2;
+            id there=fl_display_of_screen(_display,s); if (there) { _sceneDisplay=there; _sceneScreen=s; }
+            if (!_createSent || !_parameters || !_connection || !_identity) { _screenPending=YES; _regionsPending=spec; return 2; }
+            _screenPending=NO; _regionsPending=nil; params=_parameters; connection=_connection; identity=_identity;
+        }
+        id settings=[params settings], next=[settings mutableCopy];
+        CGSize size=[_sceneDisplay bounds].size;
+        if (size.width!=s->w || size.height!=s->h || !signature(next,@selector(setDisplayConfiguration:),"v24@0:8@16") ||
+            !signature(next,@selector(setFrame:),"v48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16") ||
+            !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
+            !ownedFBSDispatch(next,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,NULL)) {
+            fprintf(stderr,"frostline-posture refused: settings %s or display ABI differs\n",object_getClassName(next)); return -1;
+        }
+        const fl_screen_row *was=CVScreenOf(settings);
+        const BOOL other=was!=s, resolved=CVGrantScreen(next,s);
+        /* Opening: its rules first, on the old screen still, as SpringBoard says them (MEASURED: a layout by them at the old size). Closing, Apple's
+         * phone says them before the screen or with it (MEASURED: four times and twice). Here they go with it: said before, the app's size
+         * classes are the new ones when the screen comes, and UIKit does not call its willTransition(to: traits), which Apple's calls either way. */
+        if (other && resolved && !ruled && !(was && was->w>s->w)) {
+            ruled=YES;
+            [self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0 tag:"screen-rules" completion:nil];
+            if (done) usleep(CV_FOLD_PAUSE_US);   /* a running app lays itself out by them */
+            continue;
+        }
+        [next setDisplayConfiguration:_sceneDisplay];
+        [next setFrame:CGRectMake(0,0,s->w,s->h)];
+        BOOL hinge=NO, across=NO; id client=nil; @synchronized(self) { hinge=_hingeWanted; across=_clockAcross; client=_clientSettings; }
+        const long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation]; long want=current;
+        if (other) {   /* to the other screen: as the phone is held */
+            want=CVOrientationOnScreen(s,CVReadDeviceOrientation(),[self orientationsOf:client]);
+            [(id<CVPinnedOwnedPortraitSettings>)next setInterfaceOrientation:want];
+        }
+        CVStandOnScreen(next,s,want,across,spec);
+        if (hinge) CVSetHinge(next,CVHingeAt(at));
+        if ([next isEqual:settings]) { if (done) done(nil); return 1; }   /* it is there, folded so: a scene is not sent an update without a change */
+        if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:want!=current ? want : 0
+                                tag:"posture" completion:done]) {
+            [self record:@{@"event":@"scene-posture-sent",@"width":@(s->w),@"height":@(s->h),@"regions":spec}];
+            return 1;
+        }
+    }
+    @synchronized(self) { if (!_closed) { _screenPending=YES; _regionsPending=spec; } }
+    return 2;
+}
+- (void)applyPendingSceneRegions {
+    NSString *pending=nil; BOOL screen=NO;
+    if (fl_screens(NULL)) [self followPosture];   /* first: a fold from here on finds this scene in its table */
+    @synchronized(self) { pending=_regionsPending; screen=_screenPending; }
+    if (!screen) { if (pending) [self applySceneRegions:pending]; return; }
+    /* It goes where the phone is now, not where it was when the scene was made; and once more when a fold came meanwhile, whose own update may have gone out before this one. */
+    fl_posture at; const fl_screen_row *on; BOOL again;
+    do {
+        @synchronized([CVFrontBoardHostScene class]) { at=*CVPostureNow(); on=CVScreenGranted(); }
+        [self goToScreen:on regions:@(at.regions) hinge:NULL completion:nil];
+        @synchronized([CVFrontBoardHostScene class]) { again=CVPostureNow()->seq!=at.seq; }
+    } while (again);
 }
 /* 1 sent, 2 pending (scene not up yet), -1 refused */
 - (int)applySceneRegions:(NSString *)spec {
@@ -2710,7 +3147,7 @@ typedef int (*cv_flag_fn)(void);
     if (!signature(next,@selector(setSceneRegions:),"v24@0:8@16")) {
         fprintf(stderr,"frostline-scene-regions refused: settings %s has no setSceneRegions:\n",object_getClassName(next));return -1;
     }
-    CVAddSceneRegionExtension(next);   /* lab 3 v190: idempotent; covers a scene made before the extension was asked for */
+    CVAddSceneExtension(next,CVRegionExtension);   /* lab 3 v190: idempotent; covers a scene made before the extension was asked for */
     ((void (*)(id,SEL,id))objc_msgSend)(next,@selector(setSceneRegions:),regions);
     if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0
                             tag:"scene-regions" completion:nil]) {
@@ -2803,6 +3240,7 @@ typedef int (*cv_flag_fn)(void);
                 requestAction=a; requestMask=((unsigned long (*)(id,SEL))objc_msgSend)(a,@selector(requestedInterfaceOrientationMask));
             }
     }
+    const fl_screen_row *on=CVScreenOf(settings); const BOOL own=on && !on->hole;   /* this screen turns with the phone alone (setInterfaceOrientationMode:, 2) */
     #define CV_ALLOWED(o) ((o)>=1 && (o)<=4 && (!mask || (mask & (1UL<<(o)))) && ((o)!=2 || fl_upside_down(launch)))
     long want=0;
     if (requestAction) {   /* the requested mask, within the app's: keep the current orientation if it is in it */
@@ -2823,6 +3261,7 @@ typedef int (*cv_flag_fn)(void);
         for (int k=0;k<4 && !want;k++) if (CV_ALLOWED(order[k])) want=order[k];
     }
     #undef CV_ALLOWED
+    if (own) want=0;
     static long lastLogged[2]={-1,-1};
     void (^respond)(void)=^{
         if (requestAction && [requestAction respondsToSelector:@selector(canSendResponse)] &&
@@ -2847,6 +3286,7 @@ typedef int (*cv_flag_fn)(void);
     }
     [(id<CVPinnedOwnedPortraitSettings>)next setInterfaceOrientation:want];
     CVApplyLandscapeInsets(next,want);
+    if (on) [self stand:next on:on orientation:want];
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
     fprintf(stderr,"frostline-scene-rotation request=%ld mask=0x%lx current=%ld -> %ld mono_ms=%lld\n",requested,mask,current,want,
         (long long)ts.tv_sec*1000+ts.tv_nsec/1000000);
@@ -2995,7 +3435,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             [self ownedBeginUpdate];
 #endif
             if (CVClientSettingsApplyDiff(diff,&updated,&applyError)) {
-                _clientSettings=updated; _laterDiffsApplied++;
+                _clientSettings=updated; _laterDiffsApplied++; [self screenAsked];
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
                 /* Owned mode: no private shape extraction outside the watchdog here;
                  * the full ordered set is measured at each clock under it. */
@@ -3027,7 +3467,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
 #else
             if (CVClientSettingsApplyDiff(diff,&updated,&e)) {
 #endif
-                _clientSettings=updated;
+                _clientSettings=updated; [self screenAsked];
                 NSArray *layers=CVClientSettingsReadLayers(_clientSettings,&e);
                 [self record:@{@"event":@"client-settings-diff-applied",@"settings_retained":@YES,
                     @"layers":layers ?: [NSNull null],@"layer_read_error":e.localizedDescription ?: [NSNull null],
@@ -3263,6 +3703,21 @@ static uint32_t cvKeyboardContext(void) {
     if (off || !slot) return 0;
     return atomic_load(slot);
 }
+static CVGCAOwnedPortraitLayer cvKeyboardLayer(uint32_t context,double level,NSUInteger ordinal) {
+    static uint32_t logged;
+    if (logged!=context) { logged=context; fprintf(stderr,"frostline-keyboard host context=%u level=%g ordinal=%lu\n",context,level,(unsigned long)ordinal); }
+    return (CVGCAOwnedPortraitLayer){.context_id=context,.render_id=0,.level=level,.ordinal=(uint32_t)ordinal,
+        .type_raw=1,.alignment_raw=0,.is_ca_context=1,.is_keyboard=0,.flags=0,.transform={1,0,0,1,0,0}};
+}
+/* A phone with two screens has a keyboard window for each, and one placeholder in the scene. Folded while the keyboard is up, the app shows
+ * the window of the new screen, then puts the other away, and the placeholder goes with that one: the arbiter alone still says that a
+ * keyboard of PID is up (MEASURED: the second time on the outer screen, where the window is the old one). Asked when the context changes and
+ * kept with it: a layer that came or went by this between two epochs ends the drawing for good (owned_scene_snapshot.c). */
+static BOOL cvKeyboardOfFoldingApp(pid_t pid) {
+    static _Atomic int *of; static dispatch_once_t once;
+    dispatch_once(&once,^{ if (fl_screens(NULL)) of=(_Atomic int *)dlsym(RTLD_DEFAULT,"frostline_keyboard_context_pid"); });
+    return of && atomic_load(of)==pid;
+}
 /* canon4.11 (with L4-0027 damage pacing): a scene change the renderer has not bound yet: an epoch published since the last
  * before-capture (settings apply), or an arbiter keyboard context not yet folded (P114). The damage hash only covers the
  * contexts of the bound layer set, so without this a new set waited for the 1 s heartbeat. */
@@ -3289,7 +3744,7 @@ static uint32_t cvKeyboardContext(void) {
         uint32_t kc=after ? _ownedKeyboardContext : cvKeyboardContext();
         if (!e && !after && kc!=_ownedKeyboardContext) {
             fprintf(stderr,"frostline-keyboard context %u -> %u: new scene epoch\n",_ownedKeyboardContext,kc);
-            _ownedKeyboardContext=kc; [self ownedBeginUpdate];
+            _ownedKeyboardContext=kc; _ownedKeyboardOurs=cvKeyboardOfFoldingApp((pid_t)_child.val[5]); [self ownedBeginUpdate];
         }
         if (!e && (e=cv_owned_scene_epoch(_ownedAuthority,&epoch))) why=fail(e,@"Owned snapshot authority retired.");
         if (!e && !after) _ownedSampledEpoch=epoch;
@@ -3326,7 +3781,7 @@ static uint32_t cvKeyboardContext(void) {
                 e=ENOTSUP; why=fail(e,[NSString stringWithFormat:@"Actual %lu scene layers exceed the owned v1 bound of %d; no partial render.",
                     (unsigned long)count,(int)CVGCAOwnedPortraitMaxLayers]);
             }
-            NSUInteger i=0;
+            NSUInteger i=0; BOOL placed=NO;
             if (!e) for (id layer in layers) {
                 if (!layerGetter(layer,@selector(type),"q16@0:8",0x4ea64) || !layerGetter(layer,@selector(alignment),"q16@0:8",0x4ea6c) ||
                     !layerGetter(layer,@selector(isCAContextLayer),"B16@0:8",0x4ea98) || !layerGetter(layer,@selector(isKeyboardLayer),"B16@0:8",0x4eaa8) ||
@@ -3347,11 +3802,7 @@ static uint32_t cvKeyboardContext(void) {
                     /* canon4.10 P98: host the keyboard window's own context here (as SpringBoard does) when the arbiter has one;
                      * it is an ordinary CA-context layer for the owned compositor, at the placeholder's place and level. */
                     if (!kc) continue;   /* canon4.11: the context folded into this epoch (above) */
-                    static uint32_t logged;
-                    if (logged!=kc) { logged=kc; fprintf(stderr,"frostline-keyboard host context=%u level=%g ordinal=%lu\n",kc,[t level],(unsigned long)i); }
-                    snap.layers[i]=(CVGCAOwnedPortraitLayer){.context_id=kc,.render_id=0,.level=[t level],.ordinal=(uint32_t)i,
-                        .type_raw=1,.alignment_raw=0,.is_ca_context=1,.is_keyboard=0,.flags=0,.transform={1,0,0,1,0,0}};
-                    i++;
+                    snap.layers[i]=cvKeyboardLayer(kc,[t level],i); i++; placed=YES;
                     continue;
                 }
                 snap.layers[i]=(CVGCAOwnedPortraitLayer){.context_id=[t contextID],.render_id=[t renderID],.level=[t level],
@@ -3360,6 +3811,7 @@ static uint32_t cvKeyboardContext(void) {
                     .flags=0,.transform={1,0,0,1,0,0}};
                 i++;
             }
+            if (!e && kc && i && !placed && _ownedKeyboardOurs && i<CVGCAOwnedPortraitMaxLayers) { snap.layers[i]=cvKeyboardLayer(kc,1e7,i); i++; }
             snap.count=e ? 0 : i; /* after dropping keyboard placeholder layers */
         }
         if (!e && !after && (e=cv_owned_scene_publish(_ownedAuthority,&snap)))
@@ -3504,7 +3956,6 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
         return 1; }
     else if (!strcmp(name,"device-orientation")) CVSceneFileKick(&cvSceneKickOrientation);   /* lab 3 v172/v176: scene followers */
     else if (!strcmp(name,"appearance")) CVSceneFileKick(&cvSceneKickAppearance);
-    else if (!strcmp(name,"scene-regions")) CVSceneFileKick(&cvSceneKickRegions);
     else if (!strcmp(name,"scene-foreground")) CVSceneFileKick(&cvSceneKickForeground);
     else if (!strcmp(name,"push-request")) CVSceneFileKick(&cvSceneKickPush);
     else if (!strcmp(name,"privacy-request")) CVSceneFileKick(&cvSceneKickPrivacy);
@@ -3513,6 +3964,7 @@ static int CVFramesWatchMatch(const char *name, void *unused) {
     else if (!strcmp(name,"media-request")) CVSceneFileKick(&cvSceneKickMedia);
     else if (!strcmp(name,"face-request")) CVSceneFileKick(&cvSceneKickFace);
     else if (!strcmp(name,"clock-test") && CVClockTestOn()) CVClockTestRead();
+    else if (!strcmp(name,"posture")) CVSceneFileKick(&cvSceneKickPosture);
     return 0;   /* keep waiting: the thread only dispatches */
 }
 static NSHashTable *CVHostKickScenes;   /* the paced scenes (below, with the quiet tick) */
@@ -3552,8 +4004,8 @@ static void *CVFramesWatchRun(void *unused) {
         if (woken==FL_DW_RESCAN) {
             /* an overflow, a lost watch or a re-arm: a change may have been missed, every user re-checks */
             CVSceneFileKick(&cvSceneKickOrientation); CVSceneFileKick(&cvSceneKickAppearance);
-            CVSceneFileKick(&cvSceneKickRegions); CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
-            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia); CVSceneFileKick(&cvSceneKickFace);
+            CVSceneFileKick(&cvSceneKickForeground); CVSceneFileKick(&cvSceneKickPush);
+            CVSceneFileKick(&cvSceneKickPrivacy); CVSceneFileKick(&cvSceneKickLocation); CVSceneFileKick(&cvSceneKickActivity); CVSceneFileKick(&cvSceneKickMedia); CVSceneFileKick(&cvSceneKickFace); CVSceneFileKick(&cvSceneKickPosture);
             if (cvFramesFileWake) cvFramesFileWake();
         }
     }

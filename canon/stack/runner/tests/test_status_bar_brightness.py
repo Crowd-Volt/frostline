@@ -108,7 +108,7 @@ class StatusBarBrightness(unittest.TestCase):
             text = host[host.index(method) :]
             text = text[: text.index("\n}\n")]
             self.assertEqual(text.count("cvAddSystemOverlay("), 1, method)
-            self.assertLess(text.rindex("addSublayer:"), text.index("cvAddSystemOverlay(root)"), method)
+            self.assertLess(text.rindex("addSublayer:"), text.index("cvAddSystemOverlay(root,"), method)
 
     def test_the_measuring_side_knows_which_window_is_the_bars(self) -> None:
         """where nothing lies under the bar it hears of the black display (sw_backdrop_luma.h, its rule is run in test_sharp_picture_brightness.py)"""

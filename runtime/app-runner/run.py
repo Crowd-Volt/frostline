@@ -546,6 +546,7 @@ APP_SCREEN_PIECES = {'symbol_names.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gradi
                      # on a phone without Metal: Core Image on the CPU, large OpenGL textures, OpenGL at the edge of the screen
                      'ci_context.m': ['-fobjc-arc', '-fblocks', '-O2'], 'gl_clip_edge.m': ['-fobjc-arc', '-fblocks', '-O2'],
                      'gl_texture_limit.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-deprecated-declarations'],
+                     'two_screens_keyboard.m': ['-fobjc-arc', '-fblocks', '-O2'],   # the keyboard of a phone that folds; asleep on every other
                      'motion_sim.m': ['-fobjc-arc', '-fblocks', '-O2', '-Wno-unused-parameter', '-DFROSTLINE_HOSTED_TREE=1']}   # there on in the app under a UI test only
 
 
@@ -3436,6 +3437,11 @@ def launch_orientation(app, override='', idiom='phone'):
     initial = _ORIENTATIONS.get(info.get('UIInterfaceOrientation'))
     pick = 1 if 1 in listed else (initial if initial in listed else next(o for o in _LAUNCH_PREFERENCE if o in listed))
     return {'orientation': pick, 'source': key, 'supported': listed}
+
+
+def listed_orientations(launch):
+    """what the app's Info.plist lists (LAUNCH, of launch_orientation) as host_scene.m reads it: bits 1 to 4, all but upside down for no list"""
+    return hex(sum(1 << o for o in set(launch.get('supported') or [1, 3, 4])))
 
 
 # lab 2 C106: system app-group containers every device has (the Files app's "On My iPhone" root is the LocalStorage file
@@ -7298,6 +7304,7 @@ ROLLBACK_SWITCHES = (
     ('FROSTLINE_LOG_OBJECTS', '0', ('app', 'hosted', 'service')),   # log_objects.m: one shared object for all categories, as Apple's
     ('FROSTLINE_RUNLOOP_FAIRNESS', '0', ('app', 'hosted')),   # runloop_fairness.m: a busy main run loop is left as Apple wrote it
     ('FROSTLINE_SYMBOL_NAMES', '0', ('app', 'hosted')),   # symbol_names.m: every look reads the names from the disk again
+    ('FROSTLINE_TWO_SCREENS_KEYBOARD', '0', ('app', 'hosted')),   # two_screens_keyboard.m: the keyboard of a phone that folds, as UIKit has it with no word from us
     ('FROSTLINE_GRADIENT_SPACE', '0', ('app', 'hosted')),   # gradient_space.m: gradients as the software compositor draws them
     ('FROSTLINE_RB_MIN_SCALE', '0', ('app', 'hosted')),   # rb_shadow_guard.m: every shadow is drawn, however small its shape
     ('FROSTLINE_SW_BENT', '0', ('DisplayHost',)),   # sw_minify.h: content under displacementMap (a glass tab bar's moving drop) is dropped
@@ -7356,9 +7363,10 @@ POSTURE_SCREEN_PT = (402, 874)
 SCENE_REGIONS_SINCE = (27, 1)   # UIView reservedRegions(kind:) / _UISceneRegion scene settings: iOS 27.1 API generation
 
 
-def scene_regions_entry(args, runtime_root, env, frames_dir=None, screen=POSTURE_SCREEN_PT):
-    """Sets FROSTLINE_SCENE_REGIONS for --posture and returns the record entry (also written to
-    frames/frostline-posture.json, the posture status). Refuses a runtime older than SCENE_REGIONS_SINCE."""
+def scene_regions_entry(args, runtime_root, env, frames_dir=None, screen=POSTURE_SCREEN_PT, line=None):
+    """--posture: how a phone that folds starts, and the record entry (also written to frames/frostline-posture.json). A phone with two
+    screens reads LINE (device_profile.posture_line) from frames/posture, which `device posture` writes anew while it runs; on one screen
+    `half` is one scene region in FROSTLINE_SCENE_REGIONS. Refuses a runtime older than SCENE_REGIONS_SINCE."""
     try:
         sv = plistlib.loads((Path(runtime_root) / 'System/Library/CoreServices/SystemVersion.plist').read_bytes())
         version = tuple(int(x) for x in str(sv['ProductVersion']).split('.'))
@@ -7367,22 +7375,24 @@ def scene_regions_entry(args, runtime_root, env, frames_dir=None, screen=POSTURE
     if version is None or version < SCENE_REGIONS_SINCE:
         raise SystemExit('--posture/--scene-regions need an iOS %s+ runtime (scene regions are new in that API generation); this runtime '
                          'is %s' % ('.'.join(map(str, SCENE_REGIONS_SINCE)), '.'.join(map(str, version)) if version else 'unknown'))
-    spec = 'division:%g,0,0,%g' % (screen[0] / 2, screen[1]) if args.posture == 'half' else ''
+    spec = (line.strip().split(' regions=', 1)[1] if line
+            else 'division:%g,0,0,%g' % (screen[0] / 2, screen[1]) if args.posture == 'half' else '')
     entry = {'posture': args.posture, 'spec': spec, 'runtime_version': '.'.join(map(str, version)), 'screen_pt': list(screen),
              'setter': '+[_UISceneRegion regionWithIdentifier:referenceFrame:type:active:] -> UIMutableApplicationSceneSettings setSceneRegions:',
-             'switch': 'FROSTLINE_SCENE_REGIONS_OFF=1 = off', 'scene_extension': '_UISceneRegionExtension',
-             'panel_switch': False, 'hinge_hid': False}
-    if os.environ.get('FROSTLINE_SCENE_REGIONS_OFF') == '1':
+             'switch': 'FROSTLINE_SCENE_REGIONS_OFF=1 = off', 'scene_extension': '_UISceneRegionExtension', 'panel_switch': bool(line)}
+    if line:
+        entry.update(enabled=True, line=line.strip(), live_file='frames/posture')
+    elif os.environ.get('FROSTLINE_SCENE_REGIONS_OFF') == '1':
         entry.update(enabled=False, spec='')
     else:
         entry['enabled'] = True
         if spec:
             env['FROSTLINE_SCENE_REGIONS'] = spec
-        env['FROSTLINE_SCENE_REGIONS_LIVE'] = '1'   # DisplayHost watches frames/scene-regions (a spec; empty = none)
-        entry['live_file'] = 'frames/scene-regions'
     if frames_dir is not None:
         Path(frames_dir).mkdir(parents=True, exist_ok=True)
         (Path(frames_dir) / 'frostline-posture.json').write_text(json.dumps(entry, sort_keys=True) + '\n')
+        if line:
+            (Path(frames_dir) / 'posture').write_text(line)
     return entry
 
 
@@ -7608,9 +7618,9 @@ def launch_parser(config):
                     'for the app (repeatable; appended after the launch arguments, as `simctl launch <dev> <id> ARGS`).')
     ap.add_argument('--status-bar-time', help='lab 2 glass phase K (P80): a fixed status-bar time '
                     '(LINUX_UI_OBSERVER_STATUS_BAR_TIME), as `simctl status_bar override --time`.')
-    ap.add_argument('--posture', choices=('closed', 'half', 'open'), default=None, help='lab 3 v189 posture P3 at launch: half = one '
-                    'division region along the screen\'s vertical centre line (INFERRED placement until the Mac Duo run); closed/open = '
-                    'no region. iOS 27.1+ only. Regions change live through frames/scene-regions; the panel switch (P2) and the hinge HID event (P4) are not implemented.')
+    ap.add_argument('--posture', choices=('closed', 'half', 'open'), default=None, help='how a phone that folds starts: on a device '
+                    'type with two screens the posture its profile describes (screen, hinge, regions), on one screen half = one division region along '
+                    'the vertical centre line, closed/open = no region. iOS 27.1+ only. `device posture` folds a running phone with two screens.')
     ap.add_argument('--uitarget-indium-metal', action='store_true', help='lab 2 C180: the UI test\'s app under test (the uitarget '
                     'UIKitApplication job, launcher.c) loads the Indium Metal layer, as that app launched normally would (launch.py '
                     'applies the layer rule to the target\'s own images). The XCTest runner (the app child) is unchanged.')
@@ -9035,6 +9045,8 @@ def _generations(S):
             if orient['orientation'] != record['launch_orientation']['orientation']:
                 standby_lines.append('env\tFROSTLINE_SCENE_INTERFACE_ORIENTATION=%d' % orient['orientation']
                                      if orient['orientation'] != 1 else 'unset\tFROSTLINE_SCENE_INTERFACE_ORIENTATION')
+            if 'FROSTLINE_SCENE_ORIENTATIONS' in env:
+                standby_lines.append('env\tFROSTLINE_SCENE_ORIENTATIONS=' + listed_orientations(orient))
             record['launch_orientation_claim'] = orient
             if not lsd_kept or lsd_plain and lsd_in:   # not on top of another app's
                 sb['lsd_kept_now'] = standby_lsd_keep(args, record, dev_app, SRC, prefix)
@@ -9478,8 +9490,9 @@ def _generations(S):
           write_child_args(prefix, S['launch_secrets'])
       if bootstrap is not None and (S.get('launch_secrets') or {}).get('env'):   # metal-16: and of the --secret-env values
           write_child_env(prefix, S['launch_secrets'])
-      with contextlib.suppress(OSError):   # lab 2 t135: the appearance belongs to the device: the next generation's scene starts in it
-          guest_write(groot, frames_dir / 'appearance', guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / 'appearance', 1 << 16))
+      for kept in ('appearance', 'posture'):   # lab 2 t135: they belong to the device: the next generation's scene starts in them
+          with contextlib.suppress(OSError):
+              guest_write(groot, frames_dir / kept, guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / kept, 1 << 16))
       net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
       if device is None and not survivors:
@@ -10632,10 +10645,11 @@ def main(config=DEFAULT_CONFIG):
                 # review of #1136 (P1 1, P2 5): the control page is the runner's, next to the time page (every device process
                 # finds it at $FROSTLINE_TIME_PAGE.step); FROSTLINE_GLASS_HINT_GRID=0 is its grid-off flag. Page, control page
                 # and warden are set up here, before any guest starts (frame_step_prepare)
-                _sw, _sh = device_profile['screen']['points'] if device_profile else (402, 874)
+                _sizes = ([(402, 874)] if not device_profile else
+                          [p['points'] for p in profiles.screens(device_profile)] or [device_profile['screen']['points']])
                 _sc = max(1, int(getattr(args, 'screen_scale', 1) or 1))
                 page = frame_step_prepare(args, record, control, make_page, fl_switch('FROSTLINE_GLASS_HINT_GRID', '') == '0',
-                                          sorted({(int(_sw), int(_sh)), (int(_sw) * _sc, int(_sh) * _sc)}), asked_live)
+                                          sorted({(int(_sw) * n, int(_sh) * n) for _sw, _sh in _sizes for n in (1, _sc)}), asked_live)
                 if page is None:
                     live, ts_env = False, {}
                 else:
@@ -11257,7 +11271,7 @@ def main(config=DEFAULT_CONFIG):
                     env['LINUX_DISPLAY_GENUINE_CA'] = '1'
                     if args.screen_scale != 1:   # lab 3 v126: DisplayHost's virtual display is WN x HN (screen_geometry.h)
                         env['LINUX_DISPLAY_SCREEN_SCALE'] = str(args.screen_scale)
-                    _sw, _sh = device_profile['screen']['points'] if device_profile else (402, 874)
+                    _sw, _sh = profiles.framebuffer(device_profile) if device_profile else (402, 874)
                     record['screen_scale'] = {'app': args.screen_scale, 'display_px': [_sw * args.screen_scale, _sh * args.screen_scale],
                                               'framebuffer_px': [_sw, _sh], 'env': env.get('LINUX_DISPLAY_SCREEN_SCALE', '(unset = 1)')}
                 if args.bks_keyboard_service:
@@ -11955,10 +11969,11 @@ def main(config=DEFAULT_CONFIG):
                                                              if k in env}
         else:
             record['device_identity'] = {'absent': 'no resource view or no ' + 'Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist' + ' in the runtime additions'}
-        args.posture = args.posture or ((device_profile or {}).get('family') == 'dual-panel' and device_profile.get('posture')) or None   # ios27-duo D1: a Duo (27.1+ only) watches scene-regions for `device posture`
+        args.posture = args.posture or ((device_profile or {}).get('family') == 'dual-panel' and device_profile.get('posture')) or None
         if args.posture:
             points = device_profile['screen']['points'] if device_profile else POSTURE_SCREEN_PT
-            record['scene_regions'] = scene_regions_entry(args, runtime['runtime_root'], env, Path(prefix) / 'frames', screen=points)
+            line = profiles.posture_line(device_profile, args.posture, 0) if device_profile and profiles.screens(device_profile) else None
+            record['scene_regions'] = scene_regions_entry(args, runtime['runtime_root'], env, Path(prefix) / 'frames', screen=points, line=line)
         # glass-parity 0016 (lab 2) and device-sizes step 1: the display corner radius granted to the app scene is the device
         # profile's, else 62 (the iPhone 17 simulator, MEASURED on the Mac)
         corner_radius = float(device_profile['chrome']['display_corner_radius']) if device_profile else 62.0
@@ -11997,6 +12012,8 @@ def main(config=DEFAULT_CONFIG):
                                                           env.get('FROSTLINE_SCREEN_IDIOM', 'phone'))
         if record['launch_orientation']['orientation'] != 1:
             env['FROSTLINE_SCENE_INTERFACE_ORIENTATION'] = str(record['launch_orientation']['orientation'])
+        if device_profile and profiles.screens(device_profile):   # what the app lists: started on the inner screen it does not say so itself
+            env['FROSTLINE_SCENE_ORIENTATIONS'] = listed_orientations(record['launch_orientation'])
         # lab 2 C98: runtime rotation (host_scene.m answers the app's client-settings orientation request with a scene
         # settings update; the compositor, touch injector and ui-tree follow). Default on; FROSTLINE_RUNTIME_ROTATION=0 = off.
         _rot = os.environ.get('FROSTLINE_RUNTIME_ROTATION', _cenv.get('FROSTLINE_CHILD_ENV_FROSTLINE_RUNTIME_ROTATION', '1'))
@@ -12523,6 +12540,8 @@ def main(config=DEFAULT_CONFIG):
                 record['iosurface_oneway'] = {'source_sha256': sha(observer_o2('iosurface-oneway-compile', 'iosurface_oneway.m')), 'ledger_sha256': sha(SRC / 'arm-display/iosurface_ledger.h'), 'entry_patch_sha256': sha(SRC / 'linux-ui-observer/entry_patch.h'), 'embedded_in': '/bin/LinuxUIObserver.dylib (+ FrostlineWebKitBridge for WebKit helpers)', 'env': 'FROSTLINE_IOSURFACE_ONEWAY=0 (off; on by default), _STATS=1; DisplayHost LINUX_DISPLAY_IOSURFACE_ONEWAY=0 = off for every app', 'mechanism': 'metal-batch-15: 23F77 IOSurface client Inc/Dec/IsInUse/SetBulkAttachments entry branches (LC_UUID + 16 entry bytes checked); own plain count, 15/16 sent one way, IsInUse = own || the read-only page the server gives holders'}
                 record['question_icons_ask'] = {'source_sha256': sha(observer_o2('question-icons-compile', 'question_icons.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'env': 'FROSTLINE_DRAW_QUESTION_ICONS=1 (a quiet phone: launch.py)'}
+                record['two_screens_keyboard'] = {'source_sha256': sha(observer_o2('two-screens-keyboard-compile', 'two_screens_keyboard.m')), 'embedded_in': '/bin/LinuxUIObserver.dylib',
+                    'env': 'FROSTLINE_SCREENS (a phone with two screens); without it nothing of it runs'}
                 record['gradient_space'] = {'source_sha256': sha(gs_source), 'embedded_in': '/bin/LinuxUIObserver.dylib',
                     'label': 'STOPGAP until the render server colour-matches gradient spaces',
                     'mechanism': '-[CAGradientLayer _copyRenderLayer:layerFlags:commitFlags:] answers colors/locations/colorSpace with '

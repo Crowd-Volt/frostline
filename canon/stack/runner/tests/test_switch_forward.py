@@ -92,7 +92,7 @@ class RunnerSwitches(unittest.TestCase):
 # lab 3 v176: every rollback switch reaches every consumer.
 # The images a consumer name stands for, as the sources run.py compiles into them (the step names are checked below).
 PIECES = tuple('linux-ui-observer/%s.m' % x for x in   # test_app_code_pieces.py: where each is linked
-               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard',
+               ('log_objects', 'runloop_fairness', 'symbol_names', 'gradient_space', 'rb_shadow_guard', 'two_screens_keyboard',
                 'ci_context', 'gl_texture_limit', 'gl_clip_edge'))
 CONSUMER_SOURCES = {
     'DisplayHost': ('arm-iohid-transport/iohid_touch_injector.m', 'arm-frontboard-provider/host_scene.m',

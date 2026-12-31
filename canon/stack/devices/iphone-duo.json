@@ -4,10 +4,10 @@
   "name": "iPhone Duo (open)",
   "family": "dual-panel",
   "default": false,
-  "status": "lab 3 v187 (2026-11-22): first iPhone Duo profile, fixed posture 'open'. Written by Frostline from the Xcode 27.2 device type's published geometry; no Apple file is copied. The device type declares iOS 27.1 as its minimum, so requires_runtime refuses it on 26.5. Identity values: model names, numbers and codes, observed on Apple's iOS Simulator or taken from Apple's public specifications. They have had no legal review (see NOTICE). This is the open posture: the inner panel (screenID 3).",
+  "status": "The iPhone Duo, started open, on the inner screen. `frostline device posture closed|half|open` folds it while an app runs: both screens are in panels, what each posture is in postures. Written by Frostline from published geometry and numbers observed on Apple's simulator; no Apple file is copied. Identity values: model names, numbers and codes, observed on Apple's iOS Simulator or taken from Apple's public specifications. They have had no legal review (see NOTICE).",
   "requires_runtime": {
     "min_version": "27.1",
-    "source": "MEASURED: Mac lane 2026-11-21 ~23:20 UTC, Xcode 27.2 on macOS 27.2.1, the iPhone Duo device type's own profile (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo, iPhone19,4, productClass V68, minRuntimeVersion 27.1): screenID 1 'primary' 1398x2034 px @3 (466x678 pt), corners 8 on the spine side / 59, rotation 0; screenID 3 'primary-1' 2007x2853 px @3 (669x951 pt), corners 55, nativeOrientation 270 (inbox/fold/FOLD-FINDINGS-mac-1121.md). Apple iOS 27.2 build 24B8117 excludes this device type, so Duo safe areas and status geometry remain unmeasured."
+    "source": "MEASURED on Apple's iPhone Duo simulator (iOS 27.2 build 24B91016s): the outer screen (screenID 1, 'primary') is 1398 x 2034 px at 3x, 466 x 678 pt; the inner one (screenID 3, 'primary-1') is 2007 x 2853 px, 669 x 951 pt, and lies in the phone a quarter turn on (native orientation 270): with the phone upright an app there is in landscapeLeft and 951 x 669 pt. The device type wants iOS 27.1 or later, and only that build admits it. ppi is the screen's pitch, the diagonal is computed from pixels and pitch."
   },
   "posture": "open",
   "panels": [
@@ -28,7 +28,65 @@
         59
       ],
       "corner_note": "8 pt on the spine side, 59 pt on the outer corners",
-      "rotation": 0
+      "rotation": 0,
+      "chrome": {
+        "safe_area_portrait": {
+          "top": 0,
+          "left": 0,
+          "bottom": 34,
+          "right": 84
+        },
+        "safe_area_landscape": {
+          "top": 0,
+          "left": 0,
+          "bottom": 34,
+          "right": 84
+        },
+        "status_bar_height": 2,
+        "status_bar_height_landscape": 0,
+        "island_exclusion_rect": [
+          399,
+          30,
+          37,
+          37
+        ],
+        "display_corner_radii": [
+          8,
+          8,
+          59,
+          59
+        ],
+        "display_corner_radius": 59,
+        "clock": {
+          "strip": [
+            84,
+            82
+          ],
+          "column": [
+            84,
+            174
+          ],
+          "column_landscape": [
+            84,
+            82
+          ],
+          "across": [
+            200,
+            82
+          ],
+          "across_landscape": [
+            84,
+            82
+          ],
+          "keeps_corner": true
+        },
+        "size_classes": {
+          "compact_width_to": 0,
+          "regular_height_from": 480
+        }
+      },
+      "ppi": 460,
+      "diagonal_in": 5.37
     },
     {
       "id": 3,
@@ -45,9 +103,83 @@
       "corner_radii": [
         55
       ],
-      "native_orientation": 270
+      "native_orientation": 270,
+      "chrome": {
+        "safe_area_portrait": {
+          "top": 82,
+          "left": 0,
+          "bottom": 34,
+          "right": 0
+        },
+        "safe_area_landscape": {
+          "top": 0,
+          "left": 0,
+          "bottom": 34,
+          "right": 84
+        },
+        "status_bar_height": 2,
+        "status_bar_height_landscape": 2,
+        "island_exclusion_rect": null,
+        "display_corner_radius": 55,
+        "clock": {
+          "strip": [
+            84,
+            82
+          ],
+          "column": [
+            144,
+            82
+          ],
+          "column_landscape": [
+            84,
+            124
+          ],
+          "across": [
+            144,
+            82
+          ],
+          "across_landscape": [
+            144,
+            82
+          ],
+          "keeps_corner": false
+        },
+        "size_classes": {
+          "compact_width_to": 667,
+          "regular_height_from": 480
+        }
+      },
+      "upright": "landscapeLeft",
+      "ppi": 460,
+      "diagonal_in": 7.58
     }
   ],
+  "postures": {
+    "closed": {
+      "panel": 1,
+      "hinge": {
+        "status": 1,
+        "angle": 0
+      },
+      "regions": "surface:0,0,466,678:cover;occlusion:399.667,29.333,37,37:coverCamera"
+    },
+    "half": {
+      "panel": 3,
+      "hinge": {
+        "status": 2,
+        "angle": 2.33504
+      },
+      "regions": "surface:0,475.5,669,475.5:-innerCover;surface:0,0,669,475.5:-innerRear;surface:0,0,669,951:inner;division:0,455.5,669,40,20,0,20,0:fold;occlusion:21,215.667,37,58:-innerCamera"
+    },
+    "open": {
+      "panel": 3,
+      "hinge": {
+        "status": 3,
+        "angle": 3.14159
+      },
+      "regions": "surface:0,475.5,669,475.5:-innerCover;surface:0,0,669,475.5:-innerRear;surface:0,0,669,951:inner;division:0,455.5,669,40,20,0,20,0:-fold;occlusion:21,215.667,37,58:-innerCamera"
+    }
+  },
   "screen": {
     "points": [
       669,
@@ -59,64 +191,76 @@
       2853
     ],
     "panel": 3,
-    "source": "MEASURED: Mac lane 2026-11-21 ~23:20 UTC, Xcode 27.2 on macOS 27.2.1, the iPhone Duo device type's own profile (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo, iPhone19,4, productClass V68, minRuntimeVersion 27.1): screenID 1 'primary' 1398x2034 px @3 (466x678 pt), corners 8 on the spine side / 59, rotation 0; screenID 3 'primary-1' 2007x2853 px @3 (669x951 pt), corners 55, nativeOrientation 270 (inbox/fold/FOLD-FINDINGS-mac-1121.md). Apple iOS 27.2 build 24B8117 excludes this device type, so Duo safe areas and status geometry remain unmeasured."
+    "ppi": 460,
+    "diagonal_in": 7.58,
+    "source": "MEASURED on Apple's iPhone Duo simulator (iOS 27.2 build 24B91016s): the outer screen (screenID 1, 'primary') is 1398 x 2034 px at 3x, 466 x 678 pt; the inner one (screenID 3, 'primary-1') is 2007 x 2853 px, 669 x 951 pt, and lies in the phone a quarter turn on (native orientation 270): with the phone upright an app there is in landscapeLeft and 951 x 669 pt. The device type wants iOS 27.1 or later, and only that build admits it. ppi is the screen's pitch, the diagonal is computed from pixels and pitch."
   },
   "chrome": {
     "safe_area_portrait": {
-      "top": 59,
-      "bottom": 34
+      "top": 82,
+      "left": 0,
+      "bottom": 34,
+      "right": 0
     },
     "safe_area_landscape": {
-      "left": 59,
-      "right": 59,
-      "bottom": 20
+      "top": 0,
+      "left": 0,
+      "bottom": 34,
+      "right": 84
     },
-    "status_bar_height": 54,
-    "home_affordance_allowance": 21,
-    "island_exclusion_rect": [
-      272.0,
-      11,
-      125,
-      37
-    ],
+    "status_bar_height": 2,
+    "status_bar_height_landscape": 2,
+    "island_exclusion_rect": null,
     "display_corner_radius": 55,
-    "source": "INFERRED placeholders (listed in unmeasured): the Mac capture has not booted the device yet. Safe area, status bar, island and allowance copy the iPhone 16 class Dynamic Island values (59/34, 54, 21) centred on this panel; replace from a Mac FLSizeProbe run on iOS 27.1+ before any parity claim. display_corner_radius: MEASURED (panel corner radius; the outer panel's spine-side 8 is in panels)."
+    "clock": {
+      "strip": [
+        84,
+        82
+      ],
+      "column": [
+        144,
+        82
+      ],
+      "column_landscape": [
+        84,
+        124
+      ],
+      "across": [
+        144,
+        82
+      ],
+      "across_landscape": [
+        144,
+        82
+      ],
+      "keeps_corner": false
+    },
+    "size_classes": {
+      "compact_width_to": 667,
+      "regular_height_from": 480
+    },
+    "home_affordance_allowance": 21,
+    "source": "MEASURED on Apple's iPhone Duo simulator (iOS 27.2 build 24B91016s), in an app's own process and in the scene settings SpringBoard sends it. There is no status bar across the top but a clock in a column at the side of the camera (upright, on the outer screen), or the side opposite the spine; safe_area_landscape is landscapeLeft's. clock: what the column and the line across take of the safe area (strip: column's width, line's height) and of their corner, in each axis; keeps_corner: the camera stands in the strip, which stays where the glass has it as the phone turns."
   },
   "identity": {
     "simulator_device_name": "iPhone Duo",
     "model_identifier": "iPhone19,4",
     "product_class": "V68",
     "marketing_name": "iPhone Duo",
-    "model_number": "A0000",
-    "artwork_subtype": 2853,
-    "memory_class": 8,
-    "graphics_feature_set_class": "APPLE10",
-    "graphics_feature_set_fallbacks": "APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
-    "main_screen_class": 0,
-    "device_corner_radius": 55,
+    "model_number": "A3447",
+    "artwork_subtype": 2034,
+    "memory_class": 12,
+    "graphics_feature_set_class": "APPLE11",
+    "graphics_feature_set_fallbacks": "APPLE10:APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
+    "main_screen_class": null,
+    "device_corner_radius": 59,
     "dynamic_island": true,
     "home_button_type": 2,
     "is_large_format_phone": true,
     "has_thin_bezel": true,
+    "action_button": false,
     "main_screen_pitch_at_scale_3": 460,
-    "source": "MEASURED: simulator_device_name, model_identifier, product_class, dynamic_island (Xcode 27.2 device type, FOLD-FINDINGS-mac-1121.md); artwork_subtype = this panel's pixel height. The rest are INFERRED placeholders (unmeasured), A0000 marks the unknown model number."
+    "source": "MEASURED: what MobileGestalt answers an app on Apple's iPhone Duo simulator (iOS 27.2 build 24B91016s), the same on both screens: artwork_subtype, device_corner_radius and the main screen are the outer screen's also while the inner one is lit; main_screen_class has no answer. action_button: READ off Settings there, which lists the button on a phone that says it has one and has no such row."
   },
-  "unmeasured": [
-    "chrome.safe_area_portrait",
-    "chrome.safe_area_landscape",
-    "chrome.status_bar_height",
-    "chrome.home_affordance_allowance",
-    "chrome.island_exclusion_rect",
-    "identity.model_number",
-    "identity.memory_class",
-    "identity.graphics_feature_set_class",
-    "identity.graphics_feature_set_fallbacks",
-    "identity.main_screen_class",
-    "identity.is_large_format_phone",
-    "identity.main_screen_pitch_at_scale_3",
-    "screen.ppi",
-    "screen.diagonal_in",
-    "panels[].safe areas",
-    "hinge/posture events"
-  ]
+  "unmeasured": []
 }

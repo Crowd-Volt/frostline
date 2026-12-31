@@ -1,5 +1,5 @@
-"""lab 3 v189 posture P3: run.py scene_regions_entry. --posture half grants one division region on the screen's vertical centre
-line, closed/open none; an iOS runtime older than 27.1 is refused; FROSTLINE_SCENE_REGIONS_OFF=1 sets nothing; the status file
+"""lab 3 v189 posture P3: run.py scene_regions_entry. On one screen --posture half grants one division region on the screen's vertical
+centre line, closed/open none; a phone with two screens starts as the line in frames/posture says; an iOS runtime older than 27.1 is refused; FROSTLINE_SCENE_REGIONS_OFF=1 sets nothing; the status file
 frames/frostline-posture.json carries what was granted."""
 
 import argparse
@@ -46,23 +46,31 @@ class SceneRegions(unittest.TestCase):
     def entry(self, version, **kw):
         args = argparse.Namespace(posture=kw.pop('posture', None))
         env, frames = {}, self.tmp / 'frames'
-        return M['scene_regions_entry'](args, self.runtime(version), env, frames), env, frames
+        return M['scene_regions_entry'](args, self.runtime(version), env, frames, **kw), env, frames
 
     def test_half_is_one_division_on_the_centre_line(self):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_SCENE_REGIONS_OFF', None)
             entry, env, frames = self.entry('27.2', posture='half')
         self.assertEqual(env['FROSTLINE_SCENE_REGIONS'], 'division:201,0,0,874')
-        self.assertEqual(env['FROSTLINE_SCENE_REGIONS_LIVE'], '1')
+        self.assertEqual(set(env), {'FROSTLINE_SCENE_REGIONS'})
+        self.assertFalse((frames / 'posture').exists())
         self.assertTrue(entry['enabled'])
         self.assertEqual(json.loads((frames / 'frostline-posture.json').read_text())['spec'], 'division:201,0,0,874')
 
-    def test_open_sets_no_regions_but_watches(self):
+    def test_open_sets_nothing(self):
         os.environ.pop('FROSTLINE_SCENE_REGIONS_OFF', None)
-        entry, env, _ = self.entry('27.1', posture='open')
-        self.assertNotIn('FROSTLINE_SCENE_REGIONS', env)
-        self.assertEqual(env['FROSTLINE_SCENE_REGIONS_LIVE'], '1')
-        self.assertEqual(entry['spec'], '')
+        entry, env, frames = self.entry('27.1', posture='open')
+        self.assertEqual((env, entry['spec'], (frames / 'posture').exists()), ({}, '', False))
+
+    def test_two_screens_start_as_the_posture_file_says(self):
+        """the line is DisplayHost's (screen_geometry.h fl_posture_parse) and nothing of it goes into the environment of an app"""
+        line = 'seq=0 posture=half screen=3 hinge=2,1.5708 regions=division:334.5,0,0,951\n'
+        entry, env, frames = self.entry('27.2', posture='half', line=line)
+        self.assertEqual((env, (frames / 'posture').read_text()), ({}, line))
+        self.assertEqual((entry['spec'], entry['panel_switch']), ('division:334.5,0,0,951', True))
+        entry, env, frames = self.entry('27.2', posture='open', line='seq=0 posture=open screen=3 hinge=3,3.14159 regions=\n')
+        self.assertEqual((env, entry['spec'], entry['enabled']), ({}, '', True))
 
     def test_older_runtime_is_refused(self):
         with self.assertRaises(SystemExit):

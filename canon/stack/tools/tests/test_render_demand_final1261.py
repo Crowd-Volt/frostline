@@ -150,6 +150,7 @@ class RecordHoldsItsLease(Base):
         "arm-display/probe.m": "the display service's own probe: a producer",
         "arm-display/launcher.c": "the display service: a producer",
         "arm-display/display.c": "the display service: a producer",
+        "arm-display/screen_geometry.h": "says in a comment how two screens lie in the file; opens nothing",
     }
 
     def readers(

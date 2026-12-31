@@ -3451,18 +3451,23 @@ static void objc_into(NSMutableDictionary *result, NSString *script) {
 
 /* lab 2 C90: tree coordinates are display points, like screenshots and `tap X Y`. A scene in another interface orientation
  * (a landscape-only app) lays its windows out in its own rotated space, which the host rotates onto the portrait display,
- * so every node's frame and centre are mapped from the scene's space to the display's. Portrait: unchanged. */
-static long tree_scene_orientation(void) {
+ * so every node's frame and centre are mapped from the scene's space to the display's. Portrait: unchanged. GLASS, when it is asked for,
+ * is the size of the screen that scene is on: of a phone with two not the main one while the other is lit. */
+static long tree_scene_on(CGSize *glass) {
+    if (glass) *glass = UIScreen.mainScreen.bounds.size;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
         if (![sc isKindOfClass:[UIWindowScene class]] || sc.activationState == UISceneActivationStateUnattached) continue;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         long o = ((UIWindowScene *)sc).interfaceOrientation;   /* no @available: the observer link has no compiler-rt */
 #pragma clang diagnostic pop
-        if (o >= 1 && o <= 4) return o;
+        if (o < 1 || o > 4) continue;
+        if (glass) *glass = ((UIWindowScene *)sc).screen.bounds.size;
+        return o;
     }
     return 1;
 }
+static long tree_scene_orientation(void) { return tree_scene_on(NULL); }
 static CGPoint tree_point_to_display(CGPoint p, long o, double W, double H) {
     switch (o) {
     case 3: return CGPointMake(W - p.y, p.x);   /* C98: UIInterfaceOrientationLandscapeRight = 3, scene top at the display's right */
@@ -3472,10 +3477,9 @@ static CGPoint tree_point_to_display(CGPoint p, long o, double W, double H) {
     }
 }
 static void tree_to_display(NSMutableDictionary *result) {
-    long o = tree_scene_orientation();
+    CGSize glass; long o = tree_scene_on(&glass);
     if (o == 1) return;
-    CGRect sb = UIScreen.mainScreen.bounds;
-    double W = MIN(sb.size.width, sb.size.height), H = MAX(sb.size.width, sb.size.height);
+    double W = MIN(glass.width, glass.height), H = MAX(glass.width, glass.height);
     NSMutableArray *nodes = [NSMutableArray array];
     for (id n0 in result[@"nodes"]) {
         if (![n0 isKindOfClass:[NSDictionary class]]) { [nodes addObject:n0]; continue; }
@@ -3682,11 +3686,11 @@ static void ms_json_str(NSMutableString *o, NSString *s) {
     [o appendString:@"\""];
 }
 static void ms_meta(void) {
-    CGRect sb = UIScreen.mainScreen.bounds;
+    CGSize glass; long o = tree_scene_on(&glass);
     char b[512];
     int n = snprintf(b, sizeof(b), "{\"k\":\"meta\",\"v\":1,\"pid\":%d,\"seg\":%ld,\"screen\":[%.1f,%.1f],\"scale\":%.1f,"
         "\"orientation\":%ld,\"t\":%.6f,\"m\":%.6f,\"caps\":{\"layers\":%ld,\"frames\":%ld,\"bytes\":%ld}}\n",
-        (int)getpid(), ms.segments, sb.size.width, sb.size.height, UIScreen.mainScreen.scale, tree_scene_orientation(),
+        (int)getpid(), ms.segments, glass.width, glass.height, UIScreen.mainScreen.scale, o,
         ms.media ? ms.media() : 0, ms_mono(), ms.cap_layers, ms.cap_frames, ms.cap_bytes);
     ms_write(b, (size_t)n);
 }

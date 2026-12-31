@@ -1161,7 +1161,10 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     /* glass-artifact (native_space.h): the same holds for a 0.5 backdrop at N = 2, whose input is 1 px per point; it was drawn as a
      * 1x pass into the 2x root, at half its position and size (stray capsules and discs next to the clock and over the page while
      * a sheet was up, in `look --native --scale 2` only) */
-    const int nspace = fg_native_space(scale, fg_render_n, fg_nx_off(), d.w, d.h, FL_SCREEN_PX_W, FL_SCREEN_PX_H);
+    int nspace = fg_native_space(scale, fg_render_n, fg_nx_off(), d.w, d.h, FL_SCREEN_PX_W, FL_SCREEN_PX_H);
+    /* a phone with two screens: the root's own surface has the framebuffer's size, a layer's the lit screen's */
+    if (nspace != FG_SPACE_RENDER && FL_FRAMEBUFFER_W != FL_SCREEN_PX_W &&
+        fg_native_space(scale, fg_render_n, fg_nx_off(), d.w, d.h, FL_FRAMEBUFFER_W, FL_FRAMEBUFFER_H) == FG_SPACE_RENDER) nspace = FG_SPACE_RENDER;
     if (nspace == FG_SPACE_SKIP) {
         if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f output %dx%d is not in its space, left plain\n", scale, d.w, d.h);
         return;
@@ -1169,7 +1172,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     const int nxdev = nspace == FG_SPACE_RENDER;
     const int nx_pass = up > 1 || nx_sub || nxdev;   /* a native pass shaded at its own px per point */
     if (k > 1 && d.w > FL_SCREEN_PX_W * scale * 1.5f + 16 && fg_tune.devout_on >= 0.5f && d.x0 <= 0 && d.y0 <= 0 &&
-        d.w >= FL_SCREEN_PX_W - 2 && d.w <= FL_SCREEN_PX_W + 16) {
+        ((d.w >= FL_SCREEN_PX_W - 2 && d.w <= FL_SCREEN_PX_W + 16) || (d.w >= FL_FRAMEBUFFER_W - 2 && d.w <= FL_FRAMEBUFFER_W + 16))) {
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI rebuilds the morphing group's backdrop at scale 0.25 and
          * keeps it there (the app-side lift does not hold), with a device-sized output. The output is in device pixels, so the glass
          * is drawn there at its device position (k = 1), never seeded from the 1/k capture; drawn only when the output already holds
@@ -1473,7 +1476,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (sx1 <= sx || sy1 <= sy) return;
         /* an output wider or taller than the screen at this factor is in another pixel space (phase I's device-sized output for an
          * unlifted backdrop): left untouched, as the 1x path leaves it */
-        if (d.w > FL_SCREEN_PX_W * up + 16 || d.h > FL_SCREEN_PX_H * up + 16) {
+        if (d.w > FL_FRAMEBUFFER_W * up + 16 || d.h > FL_FRAMEBUFFER_H * up + 16) {
             if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f output %dx%d is not in its space, left plain\n", up, d.w, d.h);
             return;
         }
