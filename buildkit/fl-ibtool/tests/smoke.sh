@@ -71,11 +71,16 @@ page Older "$out/Older.storyboardc"; page OlderWindow "$out/OlderWindow.nib"; pa
 # A word that nobody knows does not stop a build, and it is named; one that Xcode passes over too is not.
 sed -e 's/<imageView [^>]*>/&<variation key="heightClass=compact" sparkle="1"\/><color key="tintColor" cocoaTouchSystemColor="sparklingColor"\/>/' -e 's/<imageView /<imageView glimmer="YES" animating="YES" /' -e 's/contentMode="TopLeft"/contentMode="sideways"/' -e 's/kind="push"/kind="hop"/' "$files/Older.storyboard" > "$out/Odd.storyboard"
 said=$("${ib[@]}" --warnings --compile "$out/Odd.storyboardc" "$out/Odd.storyboard" 2>&1) || fail "a word that nobody knows stops the build: $said (patch 0012)"
-for text in 'glimmer="YES" of <imageView> ima-ge-one is not known here and was left out' 'contentMode="sideways" of <imageView> ima-ge-one is no word known here, so the default counts' 'kind="hop" of <segue> seg-ue-001 is no word known here, so it is a push' 'sparkle="1" of <variation key="heightClass=compact"> is not known here and was left out' \
+for text in 'glimmer="YES" of <imageView> ima-ge-one is not known here and was left out' 'contentMode="sideways" of <imageView> ima-ge-one is no word known here, so the default counts' 'kind="hop" of <segue> seg-ue-001 is no word known here, so it is a push' 'sparkle="1" of <variation key="heightClass=compact"> in <imageView> ima-ge-one is not known here and was left out' \
   'cocoaTouchSystemColor="sparklingColor" of <color key="tintColor"> in <imageView> ima-ge-one is no color known here, so the default counts'; do
   [[ $said == *"warning: $text"* ]] || fail "\"$text\" is missing in: $said (patch 0012)"
 done
 [ "$(grep -c 'warning: ' <<< "$said")" = 5 ] || fail "not five warnings: $said (patches 0012 and 0014)"
+# A warning says where the word stands: a thing without an id by what it is in, and the scene; in a cell too, which is compiled from a copy.
+[ "$(grep -c 'warning: .*, in the scene ListController' <<< "$said")" = 5 ] || fail "a warning does not say its scene: $said (patch 0022)"
+sed 's/<fontDescription key="fontDescription" /&glimmer="YES" /' "$files/Cells.storyboard" > "$out/OddCells.storyboard"
+said=$("${ib[@]}" --warnings --compile "$out/OddCells.storyboardc" "$out/OddCells.storyboard" 2>&1) || fail "a word that nobody knows in a cell stops the build: $said"
+[[ $said == *'warning: glimmer="YES" of <fontDescription key="fontDescription"> in <label> cel-lb-001 is not known here and was left out, in the scene '* ]] || fail "a word in a cell is not told with its place: $said (patch 0022)"
 # What nearly every file of an older project holds brings no warning at all: segues, bars, cells, traits and notes in Common.storyboard, thirty kinds of view in
 # CommonViews.xib, an old grid in Grid.storyboard. A page that nothing opens is one line, not one for each of its words.
 for page in Common.storyboard CommonViews.xib Grid.storyboard; do

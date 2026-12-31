@@ -8,7 +8,7 @@
 They are compiled on this machine and need no phone, also those that an older Xcode saved. Only an xib in the format of Xcode 4 has to be opened once in
 a newer Xcode first; the build says so.
 
-A word in a storyboard or xib that these tools do not know does not stop the build. The build names it and the view it stands on, and the view gets the
+A word in a storyboard or xib that these tools do not know does not stop the build. The build names it, the view it stands on and the scene, and the view gets the
 default there. So the app starts, and that one view can look different from Xcode's. These are left out in this way today:
 
 - the menu of a button or of a bar button item

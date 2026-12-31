@@ -1,0 +1,257 @@
+SweetPad: a warning says where the word stands. A word that is not known was named with its element alone. A font, a colour or a frame has no id of its own, so in a storyboard of thirty screens nobody found it. The warning names what it stands in, and the scene.
+
+diff --git a/sweetpad-cli/src/cli/ibtool/mod.rs b/sweetpad-cli/src/cli/ibtool/mod.rs
+index a1b400d..7f0c542 100644
+--- a/sweetpad-cli/src/cli/ibtool/mod.rs
++++ b/sweetpad-cli/src/cli/ibtool/mod.rs
+@@ -228,6 +228,7 @@ fn compile(input: &Path, args: &Args) -> Result<(), String> {
+     let mut document = sweetpad_lib::xcscheme::parse_file(&source).map_err(|e| e.to_string())?;
+     texts::plain(&mut document);
+     older::prepare(&mut document, args.deployment_major);
++    remarks::learn(&document);
+     let extension = if matches!(extension, "nib" | "storyboardc") {
+         if document.child("scenes").is_some() {
+             "storyboard"
+diff --git a/sweetpad-cli/src/cli/ibtool/older.rs b/sweetpad-cli/src/cli/ibtool/older.rs
+index d257e48..198a91b 100644
+--- a/sweetpad-cli/src/cli/ibtool/older.rs
++++ b/sweetpad-cli/src/cli/ibtool/older.rs
+@@ -18,6 +18,7 @@ pub(super) fn prepare(document: &mut Element, major: Option<u32>) {
+     if document.attr("colorMatched") != Some("YES") {
+         plain_colors(document);
+     }
++    remarks::learn(document);
+     unknown_colors(document);
+     alone(document, major);
+     let known = canvas(document, major, false);
+@@ -159,23 +160,27 @@ fn by_masks(element: &mut Element) {
+ 
+ /// A color of the system whose name nothing here knows: the default counts.
+ fn unknown_colors(element: &mut Element) {
+-    let parent = remarks::named(element);
+-    element.children.retain(|color| {
+-        match color.attr("cocoaTouchSystemColor") {
++    let mut known = element
++        .children
++        .iter()
++        .map(|color| match color.attr("cocoaTouchSystemColor") {
+             Some(name)
+                 if color.attr("systemColor").is_none()
+                     && color.attr("xcode11CocoaTouchSystemColor").is_none()
+                     && !uikit::is_legacy_color(name) =>
+             {
+                 remarks::say(format!(
+-                    "cocoaTouchSystemColor=\"{name}\" of {} in {parent} is no color known here, so the default counts",
+-                    remarks::named(color)
++                    "cocoaTouchSystemColor=\"{name}\" of {} in {} is no color known here, so the default counts",
++                    remarks::alone(color),
++                    remarks::named(element)
+                 ));
+                 false
+             }
+             _ => true,
+-        }
+-    });
++        })
++        .collect::<Vec<_>>()
++        .into_iter();
++    element.children.retain(|_| known.next() != Some(false));
+     element.children.iter_mut().for_each(unknown_colors);
+ }
+ 
+diff --git a/sweetpad-cli/src/cli/ibtool/remarks.rs b/sweetpad-cli/src/cli/ibtool/remarks.rs
+index 9fce1dd..1a46d88 100644
+--- a/sweetpad-cli/src/cli/ibtool/remarks.rs
++++ b/sweetpad-cli/src/cli/ibtool/remarks.rs
+@@ -2,7 +2,7 @@
+ //! and parts of a page that it doesn't know and left out.
+ 
+ use std::cell::RefCell;
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ 
+ use sweetpad_lib::xcscheme::Element;
+ 
+@@ -14,6 +14,68 @@ thread_local! {
+     /// The elements that are through with: named already, or known to be
+     /// nothing of the app's.
+     static PASSED: RefCell<HashSet<usize>> = RefCell::default();
++    /// Where each element stands: what it is in, when it has no id of its
++    /// own, and its scene.
++    static PLACES: RefCell<HashMap<usize, Place>> = RefCell::default();
++    /// The scene of the element that was named last.
++    static SCENE: RefCell<Option<String>> = const { RefCell::new(None) };
++}
++
++#[derive(Clone, Default)]
++struct Place {
++    inside: Option<String>,
++    scene: Option<String>,
++}
++
++fn address(element: &Element) -> usize {
++    std::ptr::from_ref(element) as usize
++}
++
++/// Learns where the elements of `document` stand, for the words of a warning.
++pub(super) fn learn(document: &Element) {
++    PLACES.with_borrow_mut(HashMap::clear);
++    for (part, list) in [("scenes", "scene"), ("objects", "")] {
++        for part in document.children_named(part) {
++            for element in &part.children {
++                let scene = (element.name == list).then(|| scene(element)).flatten();
++                place(element, &Place { inside: None, scene });
++            }
++        }
++    }
++}
++
++/// `copy` is compiled in place of `source`, which stands in the document.
++pub(super) fn copied(source: &Element, copy: &Element) {
++    let at = PLACES.with_borrow(|places| places.get(&address(source)).cloned());
++    place(copy, &at.unwrap_or_default());
++}
++
++fn place(element: &Element, at: &Place) {
++    PLACES.with_borrow_mut(|places| places.insert(address(element), at.clone()));
++    let mut inner = at.clone();
++    if named_by_id(element) {
++        inner.inside = Some(alone(element));
++    }
++    for child in &element.children {
++        place(child, &inner);
++    }
++}
++
++/// What a person calls `scene`: its controller's class or identifier.
++fn scene(scene: &Element) -> Option<String> {
++    let page = scene
++        .child("objects")?
++        .children
++        .iter()
++        .find(|one| one.peek("sceneMemberID") == Some("viewController"))?;
++    ["customClass", "storyboardIdentifier", "id"]
++        .iter()
++        .find_map(|word| page.peek(word))
++        .map(str::to_string)
++}
++
++fn named_by_id(element: &Element) -> bool {
++    element.peek("id").is_some()
+ }
+ 
+ /// Says `text` once.
+@@ -23,7 +85,10 @@ pub(super) fn say(text: String) {
+ 
+ /// Says `text` once. A page may hold a hundred views with the same word: the
+ /// first text of its `kind` is said, and how many others there are.
+-pub(super) fn say_of(kind: String, text: String) {
++pub(super) fn say_of(kind: String, mut text: String) {
++    if let Some(scene) = SCENE.take() {
++        text.push_str(&format!(", in the scene {scene}"));
++    }
+     SAID.with_borrow_mut(|said| match said.iter_mut().find(|(one, _)| *one == kind) {
+         Some((_, texts)) if texts.contains(&text) => {}
+         Some((_, texts)) => texts.push(text),
+@@ -34,6 +99,8 @@ pub(super) fn say_of(kind: String, text: String) {
+ /// All that was said, and a clean slate for the next document.
+ pub(super) fn take() -> Vec<String> {
+     PASSED.with_borrow_mut(HashSet::clear);
++    PLACES.with_borrow_mut(HashMap::clear);
++    SCENE.take();
+     Element::forget_read();
+     SAID.take()
+         .into_iter()
+@@ -44,14 +111,26 @@ pub(super) fn take() -> Vec<String> {
+         .collect()
+ }
+ 
+-/// How a person finds `element` in the file.
++/// How a person finds `element` in the file: by its id, or by the id of what
++/// it stands in.
+ pub(super) fn named(element: &Element) -> String {
++    let at = PLACES.with_borrow(|places| places.get(&address(element)).cloned());
++    let at = at.unwrap_or_default();
++    SCENE.set(at.scene);
++    match at.inside {
++        Some(inside) if !named_by_id(element) => format!("{} in {inside}", alone(element)),
++        _ => alone(element),
++    }
++}
++
++/// `element` without a word of where it stands.
++pub(super) fn alone(element: &Element) -> String {
+     let mut text = format!("<{}", element.name);
+-    if let Some(key) = element.attr("key") {
++    if let Some(key) = element.peek("key") {
+         text.push_str(&format!(" key=\"{key}\""));
+     }
+     text.push('>');
+-    if let Some(id) = element.attr("id") {
++    if let Some(id) = element.peek("id") {
+         text.push(' ');
+         text.push_str(id);
+     }
+@@ -62,7 +141,7 @@ pub(super) fn named(element: &Element) -> String {
+ /// compiler too, so there is nothing to say of it.
+ pub(super) fn nothing(element: &Element) {
+     PASSED.with_borrow_mut(|passed| {
+-        passed.insert(std::ptr::from_ref(element) as usize);
++        passed.insert(address(element));
+     });
+ }
+ 
+@@ -73,7 +152,7 @@ pub(super) fn left_out(element: &Element, child: &Element) {
+             format!("{} {:?} {}", child.name, child.attr("key"), element.name),
+             format!(
+                 "{} in {} is not known here and was left out",
+-                named(child),
++                alone(child),
+                 named(element)
+             ),
+         );
+@@ -88,6 +167,7 @@ pub(super) fn leads_nowhere(connection: &Element) {
+         "outletCollection" => ("property", "it is missing in there"),
+         _ => ("property", "it is nil when the app runs"),
+     };
++    let _ = named(connection);
+     say(format!(
+         "the {} {} leads to {}, which is not in the app, so {then}",
+         if connection.name == "action" { "action" } else { "outlet" },
+@@ -115,7 +195,7 @@ const VALUES: &[&str] = &[
+ pub(super) fn unread(element: &Element) {
+     let mut open = vec![(element, None)];
+     while let Some((element, parent)) = open.pop() {
+-        if PASSED.with_borrow(|passed| passed.contains(&(std::ptr::from_ref(element) as usize)))
++        if PASSED.with_borrow(|passed| passed.contains(&(address(element))))
+             || ignored::child(parent.map_or("", |parent: &Element| &parent.name), element)
+         {
+             continue;
+diff --git a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+index 022db56..48d978c 100644
+--- a/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
++++ b/sweetpad-cli/src/cli/ibtool/uikit/lists.rs
+@@ -372,6 +372,8 @@ impl Encoder<'_> {
+         for source in cells {
+             let prepared = super::prototype::prepare(source);
+             let cell = &prepared;
++            // Frostline: where the copy stands, for the words of a warning.
++            remarks::copied(source, cell);
+             let identifier = cell
+                 .attr("reuseIdentifier")
+                 .ok_or("a prototype has no reuse identifier")?;
+diff --git a/sweetpad-cli/src/cli/ibtool/xib.rs b/sweetpad-cli/src/cli/ibtool/xib.rs
+index e14f45c..b135f82 100644
+--- a/sweetpad-cli/src/cli/ibtool/xib.rs
++++ b/sweetpad-cli/src/cli/ibtool/xib.rs
+@@ -29,7 +29,9 @@ pub(super) fn compile(document: &Element, options: &Options<'_>) -> Result<Vec<u
+         .iter()
+         .map(|e| {
+             if e.name == "collectionViewCell" {
+-                Cow::Owned(prepare_cell(e))
++                let cell = prepare_cell(e);
++                remarks::copied(e, &cell);
++                Cow::Owned(cell)
+             } else {
+                 Cow::Borrowed(e)
+             }
