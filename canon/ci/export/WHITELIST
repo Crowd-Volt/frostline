@@ -452,6 +452,7 @@ runtime/indium-metal/msl/tests/test_dialect_identifiers.py
 runtime/indium-metal/msl/tests/test_integer_gather.py
 runtime/indium-metal/msl/tests/test_local_position.py
 runtime/indium-metal/msl/tests/test_math_decomposition.py
+runtime/indium-metal/msl/tests/test_matrix_columns.py
 runtime/indium-metal/msl/tests/test_metadata_equivalence.py
 runtime/indium-metal/msl/tests/test_record_copy.py
 runtime/indium-metal/msl/tests/test_rectangular_transpose.py

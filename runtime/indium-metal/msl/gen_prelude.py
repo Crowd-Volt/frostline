@@ -348,6 +348,15 @@ for _fn, _forms in _BITS.items():
 
 # matrices: column-major, columns[c]
 for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
+    # A column in braces, half3x3{{1, 0, s}, {1, -c, 0}, {1, 0, c}}: clang makes no vector parameter out of braces, but it does make a class out of them.
+    # The constructor that takes whole columns stays the first choice, because this one needs a conversion.
+    for r, parts in ((2, ((1, 1),)), (3, ((1, 1, 1), (2, 1), (1, 2))), (4, ((1, 1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2), (2, 2), (3, 1), (1, 3)))):
+        name = f"__flmsl_{t}_column{r}"
+        w(f"struct {name} {{ {t}{r} v; FLMSL_INLINE constexpr {name}({t}{r} c) : v(c) {{}}")
+        for one in parts:
+            types = [t if n == 1 else f"{t}{n}" for n in one]
+            w(f"  FLMSL_INLINE {'constexpr ' if set(one) == {1} else ''}{name}({', '.join(f'{x} p{i}' for i, x in enumerate(types))}) : v(({t}{r})({', '.join(f'p{i}' for i in range(len(one)))})) {{}}")
+        w("};")
     for c in (2, 3, 4):
         for r in (2, 3, 4):
             M = f"{t}{c}x{r}"; C = f"{t}{r}"; R = f"{t}{c}"
@@ -355,6 +364,8 @@ for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
             w(f"struct {M} {{ {C} columns[{c}];")
             w(f"  {M}() = default;")
             w(f"  FLMSL_INLINE constexpr {M}({args}) : columns{{" + ", ".join(f"c{i}" for i in range(c)) + "} {}")
+            col = f"__flmsl_{t}_column{r}"
+            w(f"  FLMSL_INLINE constexpr {M}({', '.join(f'{col} c{i}' for i in range(c))}) : columns{{" + ", ".join(f"c{i}.v" for i in range(c)) + "} {}")
             sargs = ", ".join(f"{t} s{i}" for i in range(c * r)); sinit = " ".join(f"columns[{i // r}][{i % r}] = s{i};" for i in range(c * r))
             w(f"  FLMSL_INLINE constexpr {M}({sargs}) : columns{{" + ", ".join(C + "{" + ", ".join(f"s{i*r+j}" for j in range(r)) + "}" for i in range(c)) + "} {}")
             w(f"  FLMSL_INLINE constexpr explicit {M}({t} d) : columns{{" + ", ".join(C + "{" + ", ".join("d" if i == j else "0" for j in range(r)) + "}" for i in range(c)) + "} {}")

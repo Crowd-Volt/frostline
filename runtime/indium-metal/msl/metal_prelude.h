@@ -1361,9 +1361,27 @@ FLMSL_INLINE ulong popcount(ulong x) { ulong u=(ulong)x; return (ulong)(__flmsl_
 FLMSL_INLINE ulong2 popcount(ulong2 x) { ulong2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
 FLMSL_INLINE ulong3 popcount(ulong3 x) { ulong3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
 FLMSL_INLINE ulong4 popcount(ulong4 x) { ulong4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+struct __flmsl_float_column2 { float2 v; FLMSL_INLINE constexpr __flmsl_float_column2(float2 c) : v(c) {}
+  FLMSL_INLINE constexpr __flmsl_float_column2(float p0, float p1) : v((float2)(p0, p1)) {}
+};
+struct __flmsl_float_column3 { float3 v; FLMSL_INLINE constexpr __flmsl_float_column3(float3 c) : v(c) {}
+  FLMSL_INLINE constexpr __flmsl_float_column3(float p0, float p1, float p2) : v((float3)(p0, p1, p2)) {}
+  FLMSL_INLINE __flmsl_float_column3(float2 p0, float p1) : v((float3)(p0, p1)) {}
+  FLMSL_INLINE __flmsl_float_column3(float p0, float2 p1) : v((float3)(p0, p1)) {}
+};
+struct __flmsl_float_column4 { float4 v; FLMSL_INLINE constexpr __flmsl_float_column4(float4 c) : v(c) {}
+  FLMSL_INLINE constexpr __flmsl_float_column4(float p0, float p1, float p2, float p3) : v((float4)(p0, p1, p2, p3)) {}
+  FLMSL_INLINE __flmsl_float_column4(float2 p0, float p1, float p2) : v((float4)(p0, p1, p2)) {}
+  FLMSL_INLINE __flmsl_float_column4(float p0, float2 p1, float p2) : v((float4)(p0, p1, p2)) {}
+  FLMSL_INLINE __flmsl_float_column4(float p0, float p1, float2 p2) : v((float4)(p0, p1, p2)) {}
+  FLMSL_INLINE __flmsl_float_column4(float2 p0, float2 p1) : v((float4)(p0, p1)) {}
+  FLMSL_INLINE __flmsl_float_column4(float3 p0, float p1) : v((float4)(p0, p1)) {}
+  FLMSL_INLINE __flmsl_float_column4(float p0, float3 p1) : v((float4)(p0, p1)) {}
+};
 struct float2x2 { float2 columns[2];
   float2x2() = default;
   FLMSL_INLINE constexpr float2x2(float2 c0, float2 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x2(__flmsl_float_column2 c0, __flmsl_float_column2 c1) : columns{c0.v, c1.v} {}
   FLMSL_INLINE constexpr float2x2(float s0, float s1, float s2, float s3) : columns{float2{s0, s1}, float2{s2, s3}} {}
   FLMSL_INLINE constexpr explicit float2x2(float d) : columns{float2{d, 0}, float2{0, d}} {}
   FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
@@ -1385,6 +1403,7 @@ FLMSL_INLINE float2x2& operator*=(float2x2& a, float k) { a = a * k; return a; }
 struct float2x3 { float3 columns[2];
   float2x3() = default;
   FLMSL_INLINE constexpr float2x3(float3 c0, float3 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x3(__flmsl_float_column3 c0, __flmsl_float_column3 c1) : columns{c0.v, c1.v} {}
   FLMSL_INLINE constexpr float2x3(float s0, float s1, float s2, float s3, float s4, float s5) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}} {}
   FLMSL_INLINE constexpr explicit float2x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}} {}
   FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
@@ -1406,6 +1425,7 @@ FLMSL_INLINE float2x3& operator*=(float2x3& a, float k) { a = a * k; return a; }
 struct float2x4 { float4 columns[2];
   float2x4() = default;
   FLMSL_INLINE constexpr float2x4(float4 c0, float4 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x4(__flmsl_float_column4 c0, __flmsl_float_column4 c1) : columns{c0.v, c1.v} {}
   FLMSL_INLINE constexpr float2x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}} {}
   FLMSL_INLINE constexpr explicit float2x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}} {}
   FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
@@ -1427,6 +1447,7 @@ FLMSL_INLINE float2x4& operator*=(float2x4& a, float k) { a = a * k; return a; }
 struct float3x2 { float2 columns[3];
   float3x2() = default;
   FLMSL_INLINE constexpr float3x2(float2 c0, float2 c1, float2 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x2(__flmsl_float_column2 c0, __flmsl_float_column2 c1, __flmsl_float_column2 c2) : columns{c0.v, c1.v, c2.v} {}
   FLMSL_INLINE constexpr float3x2(float s0, float s1, float s2, float s3, float s4, float s5) : columns{float2{s0, s1}, float2{s2, s3}, float2{s4, s5}} {}
   FLMSL_INLINE constexpr explicit float3x2(float d) : columns{float2{d, 0}, float2{0, d}, float2{0, 0}} {}
   FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
@@ -1448,6 +1469,7 @@ FLMSL_INLINE float3x2& operator*=(float3x2& a, float k) { a = a * k; return a; }
 struct float3x3 { float3 columns[3];
   float3x3() = default;
   FLMSL_INLINE constexpr float3x3(float3 c0, float3 c1, float3 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x3(__flmsl_float_column3 c0, __flmsl_float_column3 c1, __flmsl_float_column3 c2) : columns{c0.v, c1.v, c2.v} {}
   FLMSL_INLINE constexpr float3x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}, float3{s6, s7, s8}} {}
   FLMSL_INLINE constexpr explicit float3x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}, float3{0, 0, d}} {}
   FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
@@ -1469,6 +1491,7 @@ FLMSL_INLINE float3x3& operator*=(float3x3& a, float k) { a = a * k; return a; }
 struct float3x4 { float4 columns[3];
   float3x4() = default;
   FLMSL_INLINE constexpr float3x4(float4 c0, float4 c1, float4 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x4(__flmsl_float_column4 c0, __flmsl_float_column4 c1, __flmsl_float_column4 c2) : columns{c0.v, c1.v, c2.v} {}
   FLMSL_INLINE constexpr float3x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}, float4{s8, s9, s10, s11}} {}
   FLMSL_INLINE constexpr explicit float3x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}, float4{0, 0, d, 0}} {}
   FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
@@ -1490,6 +1513,7 @@ FLMSL_INLINE float3x4& operator*=(float3x4& a, float k) { a = a * k; return a; }
 struct float4x2 { float2 columns[4];
   float4x2() = default;
   FLMSL_INLINE constexpr float4x2(float2 c0, float2 c1, float2 c2, float2 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x2(__flmsl_float_column2 c0, __flmsl_float_column2 c1, __flmsl_float_column2 c2, __flmsl_float_column2 c3) : columns{c0.v, c1.v, c2.v, c3.v} {}
   FLMSL_INLINE constexpr float4x2(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) : columns{float2{s0, s1}, float2{s2, s3}, float2{s4, s5}, float2{s6, s7}} {}
   FLMSL_INLINE constexpr explicit float4x2(float d) : columns{float2{d, 0}, float2{0, d}, float2{0, 0}, float2{0, 0}} {}
   FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
@@ -1511,6 +1535,7 @@ FLMSL_INLINE float4x2& operator*=(float4x2& a, float k) { a = a * k; return a; }
 struct float4x3 { float3 columns[4];
   float4x3() = default;
   FLMSL_INLINE constexpr float4x3(float3 c0, float3 c1, float3 c2, float3 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x3(__flmsl_float_column3 c0, __flmsl_float_column3 c1, __flmsl_float_column3 c2, __flmsl_float_column3 c3) : columns{c0.v, c1.v, c2.v, c3.v} {}
   FLMSL_INLINE constexpr float4x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}, float3{s6, s7, s8}, float3{s9, s10, s11}} {}
   FLMSL_INLINE constexpr explicit float4x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}, float3{0, 0, d}, float3{0, 0, 0}} {}
   FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
@@ -1532,6 +1557,7 @@ FLMSL_INLINE float4x3& operator*=(float4x3& a, float k) { a = a * k; return a; }
 struct float4x4 { float4 columns[4];
   float4x4() = default;
   FLMSL_INLINE constexpr float4x4(float4 c0, float4 c1, float4 c2, float4 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x4(__flmsl_float_column4 c0, __flmsl_float_column4 c1, __flmsl_float_column4 c2, __flmsl_float_column4 c3) : columns{c0.v, c1.v, c2.v, c3.v} {}
   FLMSL_INLINE constexpr float4x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11, float s12, float s13, float s14, float s15) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}, float4{s8, s9, s10, s11}, float4{s12, s13, s14, s15}} {}
   FLMSL_INLINE constexpr explicit float4x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}, float4{0, 0, d, 0}, float4{0, 0, 0, d}} {}
   FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
