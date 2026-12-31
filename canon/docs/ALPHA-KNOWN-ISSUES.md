@@ -71,8 +71,8 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
   rotation). A `down` that arrives meanwhile wins and the device stays down. A `net forward` started in its few seconds
   ends with the old launch: start it again. If the service itself stops in the middle, the device is left down: run `up`.
   It does not start a launch when the stop could not save the app's data (a full disk, or saved data that did not fit
-  and was not restored at the `up`); `up` then starts from the last save. A plain `down` does not say that: check the
-  disk if an app lost what it wrote in its last minutes.
+  and was not restored at the `up`); `up` then starts from the last save. `down` says so too, with
+  the reason (`unsaved` in its JSON).
   A person and an agent who both use a device no agent session holds cannot see each other: a restart ends the other's
   session too.
   A page that only probes for WebGL counts too, and from then on any page in the app's web views can use WebGL:
@@ -214,6 +214,9 @@ own pays for it: the first answer takes 0.2 to 2 seconds (HomeKit's about 13), a
 - On a team box one member can have 6 devices up by default (24 box-wide; `sudo frostline team set NAME --slots N` and
   `sudo frostline team box --slots N` change them).
 - A device that stays up for many hours slowly uses more memory. Stop it and start it again now and then.
+- **An app opens where it was left,** as on a simulator, when it keeps the state of its scene and went to the background before it ended
+  (`frostline device home`, then `down`). A flow, `frostline test`, the CI action and a script run as a file begin without that state. A script of your
+  own that starts the app with `up` or `relaunch` and expects its first screen needs `--clear-state`, which erases the app's settings and logins too.
 - **Saved data is per data name, not per device.** Devices that run at once under the same saved-data name share that
   folder, so each sees the others' saved app data: a launch without `--device` and every `--device auto` launch use the
   name `default`. Give each device that runs at the same time its own name (`--device NAME`) to keep their data apart.
