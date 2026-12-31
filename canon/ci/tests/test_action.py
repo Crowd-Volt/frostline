@@ -301,6 +301,55 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
             with self.subTest(case=case):
                 self.assertNotEqual(self.install('preflight', **case).returncode, 0)
 
+    def test_another_ios_is_set_up_beside_the_default_one(self):
+        self.assertEqual(self.install(FL_RUNTIME='27.2-duo').returncode, 0)
+        first, second = (self.root / 'sudo-log').read_text().splitlines()
+        self.assertTrue(first.startswith('bash install-test.sh --kit '), first)
+        self.assertEqual(second, 'bash install-test.sh --runtime 27.2-duo --no-prewarm --yes')
+        (self.root / 'sudo-log').unlink()
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(len((self.root / 'sudo-log').read_text().splitlines()), 1)   # the default iOS alone: nothing more
+
+    def test_the_room_asked_for_holds_the_other_ios_too(self):
+        said = {}
+        for ios in ('', '27.2'):
+            r = self.install(FL_MAKE_ROOM='true', RUNNER_ENVIRONMENT='github-hosted', FL_RUNTIME=ios, FAKE_FREE='500',
+                             FAKE_INSTALLER='FLOOR_DISK_NO_PREWARM_GB=36')
+            self.assertEqual(r.returncode, 0, r.stderr)
+            said[ios] = int(re.search(r'the installer asks (\d+) GB', r.stdout)[1])
+        self.assertEqual(said[''], 36)
+        self.assertEqual(said['27.2'], 36 + 23)
+
+    def test_the_ios_of_every_install_is_not_set_up_a_second_time(self):
+        """a matrix of 26.5 and 27.2: no second setup and no room for one. The installer says which it is, by every name the kit takes for it"""
+        sys.path.insert(0, str(ROOT / 'canon/stack/tools'))
+        self.addCleanup(sys.path.remove, str(ROOT / 'canon/stack/tools'))
+        import frostline_setup
+        row = frostline_setup.BUILDS[frostline_setup.DEFAULT_KEY]
+        described = frostline_setup.DEFAULT_KEY.removesuffix('-' + row['arch'])
+        names = [frostline_setup.called(row), described.removesuffix('-' + row['build']), row['build'], described, frostline_setup.DEFAULT_KEY]
+        self.assertEqual({frostline_setup.runtime_named(name) for name in names}, {frostline_setup.DEFAULT_KEY})
+        said = re.search(r"(?m)^DEFAULT_IOS=.*", (ROOT / 'canon/stack/kit/install.sh').read_text())
+        installer = 'FLOOR_DISK_NO_PREWARM_GB=36\n' + (said[0] if said else '')
+        for name, room, calls in (*((name, 36, 1) for name in names), ('27.2', 36 + 23, 2), ('6.5', 36 + 23, 2)):
+            with self.subTest(name=name):
+                (self.root / 'sudo-log').unlink(missing_ok=True)
+                shutil.rmtree(self.root / 'kit', ignore_errors=True)
+                r = self.install(FL_MAKE_ROOM='true', RUNNER_ENVIRONMENT='github-hosted', FL_RUNTIME=name, FAKE_FREE='500', FAKE_INSTALLER=installer)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(int(re.search(r'the installer asks (\d+) GB', r.stdout)[1]), room)
+                self.assertEqual(sum(line.startswith('bash ') for line in (self.root / 'sudo-log').read_text().splitlines()), calls)
+
+    def test_a_phone_and_an_ios_are_plain_words(self):
+        for case in (dict(FL_DEVICE_TYPE='iPhone 16 Pro', FL_RUNTIME='27.2-duo'), dict(FL_DEVICE_TYPE='393x852'), {}):
+            with self.subTest(case=case):
+                self.assertEqual(self.install('preflight', **case).returncode, 0)
+        for case in (dict(FL_DEVICE_TYPE='--device'), dict(FL_DEVICE_TYPE='a/b'), dict(FL_DEVICE_TYPE='a\nb'), dict(FL_RUNTIME='--remove'), dict(FL_RUNTIME='27.2 x')):
+            with self.subTest(case=case):
+                r = self.install('preflight', **case)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('must be', r.stderr)
+
     def test_the_signature_is_checked_with_the_actions_own_key(self):
         # SEC-3133: SHA256SUMS.sig under canon/ci/release-key.pub of the action's checkout; a release's own key is never read,
         # and nothing in the environment names another
@@ -358,6 +407,28 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.assertIn('### ✅ iOS tests passed', summary)
         self.assertIn('| Flow login\\.yaml | passed | 1 / 1 |', summary)
         self.assertIn('Frostline canon 9.9.9, on', summary)   # the release, not the version JSON (probe 12-15)
+
+    def test_every_run_is_on_the_phone_and_the_ios_that_are_named(self):
+        flows = self.root / 'flows'
+        flows.mkdir()
+        (flows / 'fold.yaml').touch()
+        products = self.root / 'Products'
+        products.mkdir()
+        result = self.run_tests(FL_APP=self.app(), FL_FLOWS=str(flows), FL_XCT_PRODUCTS=str(products), FL_DEVICE_TYPE='iphone-duo-closed',
+                                FL_RUNTIME='27.2-duo', FAKE_JUNIT=PASS2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = (self.root / 'log').read_text()
+        named = '--device-type iphone-duo-closed --runtime 27.2-duo'
+        self.assertIn(f'test xctest {products} {named} --junit', log)
+        self.assertIn(f'test flow {flows} --app My App --devices 1 {named} --output', log)
+        self.assertRegex(log, f'up My App {named}\n')
+        self.assertIn('### ✅ iOS tests passed on iphone\\-duo\\-closed, iOS 27\\.2\\-duo', (self.root / 'results/summary.md').read_text())
+
+    def test_two_phones_of_one_job_have_names_of_their_own(self):
+        text = (ROOT / 'action.yml').read_text()
+        phone = "${{ inputs.device-type && format('-{0}', inputs.device-type) || '' }}"
+        self.assertEqual(text.count('${{ github.job }}'), 4)   # the recording and the device, two artifacts, the comment
+        self.assertEqual(text.count('${{ github.job }}' + phone), 4)
 
     def test_a_suite_reports_its_failed_flows_and_records_one(self):
         flows = self.root / 'flows'

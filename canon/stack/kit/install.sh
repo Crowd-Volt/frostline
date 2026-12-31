@@ -2307,6 +2307,7 @@ else bad "cpus" "$ncpu (needs 2 or more)"; fi
 # MiB of MemTotal, because a machine sold as 8 GiB reports about 7.7 GiB and one sold as 12 GiB about 11.6 GiB.
 FLOOR_MEM_MIB=7400    # an 8 GiB machine: below this the install is refused
 WARN_MEM_MIB=11400    # below a 12 GiB machine: a warning, not a refusal
+DEFAULT_IOS='26.5 ios-26.5 23F77 ios-26.5-23F77 ios-26.5-23F77-arm64' # the iOS of every install, by each name that --runtime takes: the CI action reads it here before the kit is unpacked
 FLOOR_DISK_GB=45      # free space for a first install (no runtime on this machine yet)
 FLOOR_DISK_NO_PREWARM_GB=36 # the same with --no-prewarm (a CI runner: no first launch and no shared-cache build inside the install).
                       # It covers setup's streamed route, the runtime plus 5 % with SETUP_KEEP_FREE_GB kept; the DMG fallback
