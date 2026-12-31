@@ -147,6 +147,45 @@ def missing(folder, paths, log=''):
     return text + do_as_they_say(top, [first.name] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
 
 
+NO_PACKAGE = re.compile(r'^error: the package (/.+) is not there$', re.M)
+
+
+def another_repository(top, path):
+    """What to do when PATH is another repository that this one only points to, or None. Such a folder is there and empty after a clone."""
+    try:
+        said = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', str(top), 'ls-files', '--stage', '--', str(path)], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pointed, known, inside = re.match(r'160000 (\w{9})', said), top / '.gitmodules', path.relative_to(top)
+    empty = path.is_dir() and not any(path.iterdir())
+    if not pointed and not empty:
+        return None
+    if known.is_file() and re.search(r'^\s*path\s*=\s*%s/?\s*$' % re.escape(str(inside)), known.read_text(errors='replace'), re.M):
+        return '%s is a submodule that is not checked out. %s fetches it, then build again' % (
+            inside, '`git submodule update --init --recursive` in %s' % top if (top / '.git').exists() else 'This copy of the project has no Git; a clone with `git clone --recursive`')
+    if not pointed:
+        return '%s is an empty folder. %s' % (inside, do_as_they_say(top, [path.name if NAME_OF_ITS_OWN.search(path.name) else str(inside)]))
+    return 'In %s belongs another repository, at its commit %s, and no .gitmodules says which one that is: ask the author of the project' % (inside, pointed[1])
+
+
+def no_package(folder, name, path):
+    """What to do when the package NAME, which the project takes from the folder PATH, is not there"""
+    top, path = top_of(folder), Path(os.path.normpath(path))
+    if path.is_relative_to(top):
+        return another_repository(top, path) or missing(folder, [path])
+    # The page of a project can write a name with the other line: my-kit, and the package my_kit. A plain word such as api means many a thing, but not with the way to it.
+    words = [one for one in (path.name, name) if NAME_OF_ITS_OWN.search(one)] + [os.path.relpath(path, top)]
+    words += [other for one in words[:-1] for other in (one.replace('_', '-'), one.replace('-', '_'))]
+    told = who_names(top, list(dict.fromkeys(words)))
+    return 'The package %s has to lie in %s, outside of this repository. It is a project of its own: put it there first. %s' % (
+        name, path, 'These places in the project speak of it: %s' % ', '.join(told) if told else 'No page and no script of the project says where it comes from: ask its author')
+
+
+def package_gone(folder, said, log):
+    found = NO_PACKAGE.search(said)
+    return no_package(folder, Path(found[1]).name, found[1]) if found else None
+
+
 def gone_files(folder, said, log):
     return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)], log)
 
@@ -403,7 +442,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
+KNOWN = (package_gone, gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

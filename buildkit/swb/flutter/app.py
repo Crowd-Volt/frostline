@@ -27,6 +27,7 @@ KIT = Path(__file__).resolve().parents[2]
 APPLICATION = 'com.apple.product-type.application'
 GENERATED = ('Generated.xcconfig', 'flutter_export_environment.sh')
 NO_PACKAGE = re.compile(r'could not find package (\S+) at "([^"]+)"')
+OWN_PACKAGE = re.compile(r"""^  (\w+):[ \t]*(?:#.*)?\n    +path:[ \t]*["']?([^\s"'#]+)""", re.M)      # path: below git: is a folder of that repository, and stands deeper
 OLD_DART = re.compile(r'The current Dart SDK version is (\d+\.\d+\.\d+)\S*\n(?:.*\n)*?.*requires SDK version (?:\^|>=)(\d+\.\d+\.\d+)[\s,<]')
 NO_FILE = re.compile(r"Error when reading '([^']+\.dart)': No such file or directory")
 NO_ARM64 = re.compile(r'^(.*\bEXCLUDED_ARCHS\[sdk=iphonesimulator\*\]=.*?) arm64\b', re.M)
@@ -97,11 +98,11 @@ class App:
     def why_no_packages(self, said):
         """What to do when `flutter pub get` SAID why it stopped, or None"""
         missing, old = NO_PACKAGE.search(said), OLD_DART.search(said)
-        if missing:
-            path = Path(os.path.normpath(self.root / missing[2]))
-            if path.is_relative_to(advice.top_of(self.root)):
-                return advice.missing(self.root, [path])
-            return 'The package %s has to lie in %s, outside of this repository. It is a project of its own: put it there first, its author knows from where' % (missing[1], path)
+        # Without a network pub stops before it looks at the project's own folders.
+        gone = [missing.groups()] if missing else [one for one in OWN_PACKAGE.findall(releases.read(self.root / 'pubspec.yaml')) if not (self.root / one[1] / 'pubspec.yaml').is_file()]
+        text = advice.no_package(self.root, gone[0][0], self.root / gone[0][1]) if gone else None
+        if text:
+            return text
         fits = sorted((one for one, facts in releases.held()['releases'].items() if old and releases.numbers(facts['dart']) >= releases.numbers(old[2])), key=releases.numbers)
         return 'Flutter %s has Dart %s, and a package of the project needs %s. --flutter %s takes the first release that has it' % (self.version, old[1], old[2], fits[0]) if fits else None
 

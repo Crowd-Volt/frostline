@@ -149,6 +149,52 @@ class AFileThatIsNotThere(Told):
         self.assertIn('speak of it: CONTRIBUTING.md:1, docs/README.md:1, zz.md:1. ', self.gone('App/Keys.swift'))
 
 
+class APackageThatIsNotThere(Told):
+    def package(self, path):
+        return self.told('error: the package %s is not there' % (self.dir / path))
+
+    def test_beside_the_repository(self):
+        wanted = 'The package CoreKit has to lie in %s/CoreKit, outside of this repository. It is a project of its own: put it there first. ' % self.dir
+        self.assertEqual(self.package('CoreKit'), wanted + 'No page and no script of the project says where it comes from: ask its author')
+        self.file('repo/README.md', '# App\n\n[CoreKit](https://example.com/CoreKit) does the work.\n')
+        self.file('repo/.github/workflows/ci.yml', 'steps:\n  - with:\n      path: CoreKit\n')
+        self.assertEqual(self.package('CoreKit'), wanted + 'These places in the project speak of it: README.md:3, .github/workflows/ci.yml:3')
+
+    def test_a_name_that_is_a_plain_word_or_written_in_another_way(self):
+        self.file('repo/README.md', '# App\n\nThe api is fast.\n')
+        self.assertIn('/api, outside of this repository. It is a project of its own: put it there first. No page', self.package('api'))
+        self.file('repo/README.md', '# App\n\nThe api is fast.\nClone it to ../api first.\n')
+        self.assertIn('speak of it: README.md:4', self.package('api'))
+        self.file('repo/README.md', '# App\n\nClone https://example.com/chain-kit.git and rename it.\n')
+        self.assertIn('speak of it: README.md:3', self.package('chain_kit'))
+
+    def test_in_the_repository(self):
+        self.file('repo/README.md', 'make kit writes kits/CoreKit\n')
+        self.assertEqual(self.package('repo/kits/CoreKit'), 'kits/CoreKit is not in the project. These places in the project speak of it: README.md:1. Do what they say, then build again')
+
+    def test_another_repository_that_this_one_points_to(self):
+        if not shutil.which('git'):
+            self.skipTest('there is no Git')
+        shutil.rmtree(self.top / '.git')
+        self.run_tool('git', 'init', '-q', self.top)
+        monitor = self.stand_in(self.dir / 'monitor')
+        self.run_tool('git', '-C', self.top, 'config', 'core.fsmonitor', monitor)
+        self.run_tool('git', '-C', self.top, '-c', 'core.fsmonitor=false', 'update-index', '--add', '--cacheinfo', '160000,%s,kits/CoreKit' % ('ab12' * 10))
+        (self.top / 'kits/CoreKit').mkdir(parents=True)             # as a clone leaves it
+        self.assertEqual(self.package('repo/kits/CoreKit'), 'In kits/CoreKit belongs another repository, at its commit ab12ab12a, and no .gitmodules says which one that is: ask the author of the project')
+        self.file('repo/.gitmodules', '[submodule "kit"]\n\tpath = kits/CoreKit\n\turl = https://example.com/CoreKit\n')
+        self.assertEqual(self.package('repo/kits/CoreKit'), 'kits/CoreKit is a submodule that is not checked out. `git submodule update --init --recursive` in %s fetches it, then build again' % self.top)
+        self.assertFalse(os.path.exists(str(monitor) + '.said'))
+
+    def test_an_empty_folder_in_a_copy_without_git(self):
+        shutil.rmtree(self.top / '.git')                            # then the folder of the app is all that is known
+        (self.top / 'App/kits/CoreKit').mkdir(parents=True)
+        self.assertEqual(self.package('repo/App/kits/CoreKit'), 'kits/CoreKit is an empty folder. No page and no script of the project says where it comes from: ask its author')
+        self.file('repo/App/.gitmodules', '[submodule "kit"]\n\tpath = kits/CoreKit\n')
+        self.assertEqual(self.package('repo/App/kits/CoreKit'), 'kits/CoreKit is a submodule that is not checked out. This copy of the project has no Git; a clone with `git clone --recursive` fetches it, '
+                         'then build again')
+
+
 class ALibrary(Told):
     def test_without_a_part_for_the_simulator(self):
         place = self.top / 'App/Core.xcframework'
