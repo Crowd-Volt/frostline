@@ -5,9 +5,8 @@ import io
 import json
 import os
 import plistlib
-import shutil
-import socket
 import tempfile
+import unittest.mock
 from argparse import Namespace
 
 from support import ROOT, Case, load, unittest
@@ -38,115 +37,6 @@ class Told(Case):
 
     def gone(self, *paths):
         return self.told(self.gone_line(*paths))
-
-
-class AFileThatIsNotThere(Told):
-    def test_who_speaks_of_it(self):
-        self.file('repo/README.md', '# App\n\nRun `sh scripts/keys.sh` first: it writes Keys.swift.\n')
-        self.file('repo/scripts/keys.sh', 'echo > App/Keys.swift\n')
-        self.file('repo/App/Uses.swift', '// Keys.swift\n')
-        self.file('repo/node_modules/x/README.md', 'Keys.swift')
-        self.assertEqual(self.gone('App/Keys.swift'), 'App/Keys.swift is not in the project. These places in the project speak of it: README.md:3, scripts/keys.sh:1. Do what they say, then build again')
-
-    def test_nobody_speaks_of_it(self):
-        self.assertEqual(self.gone('App/A.swift', 'App/B.swift'), 'App/A.swift, B.swift are not in the project. No page and no script of the project says where it comes from: ask its author')
-        self.assertIn('App/A.swift, Tests/B.swift are', self.gone('App/A.swift', 'Tests/B.swift'))
-
-    def test_a_file_beside_it_shows_what_belongs_into_it(self):
-        self.file('repo/App/Keys.swift.example')
-        self.assertIn('Beside it lies Keys.swift.example, which shows what belongs into it: copy it to Keys.swift and put your own values in', self.gone('App/Keys.swift'))
-        self.file('repo/App/KeysExampleView.swift')                 # a file of the app
-        (self.top / 'App/Keys.swift.example').unlink()
-        self.assertNotIn('Beside it lies KeysView', self.gone('App/Key.swift'))
-
-    def test_the_script_of_a_scheme_writes_it(self):
-        text = '<Scheme><BuildAction>%s</BuildAction></Scheme>'
-        place = 'repo/App/App.xcodeproj/xcshareddata/xcschemes/%s.xcscheme'
-        self.file(place % 'One', text % '<PreActions>MyKeys.swift</PreActions><BuildActionEntries>Keys.swift</BuildActionEntries>')
-        self.assertIn('No page and no script', self.gone('App/Keys.swift'))
-        self.file(place % 'Broken', '<PreActions>Keys.swift</PreActions>'[:-3])
-        self.file(place % 'Start', '<Scheme><BuildAction/><LaunchAction><PreActions>Keys.swift</PreActions></LaunchAction></Scheme>')
-        self.assertIn('No page and no script', self.gone('App/Keys.swift'), 'a script before the start of the app is none before a build')
-        self.file(place % 'Two of them', text % '<PreActions>&gt; Keys.swift&#10;</PreActions>')
-        self.assertEqual(self.gone('App/Keys.swift'), "App/Keys.swift is not in the project. The scheme Two of them has a script that speaks of it and runs before a build: --scheme 'Two of them' builds by that scheme")
-        self.file(place % 'Another', text % '<PreActions>&gt; Keys.swift&#10;</PreActions>')
-        ran = 'the pre-action "Write (it)" of the scheme Two of them\n' + (said := self.gone_line('App/Keys.swift'))
-        self.assertEqual(self.told(said, ran), 'App/Keys.swift is not in the project. The scheme Two of them has a script that speaks of it. It ran before this build and did not write the file: what it said stands in the log')
-
-    @unittest.skipUnless(shutil.which('git'), 'there is no Git')
-    def test_a_file_that_git_leaves_out(self):
-        shutil.rmtree(self.top / '.git')
-        self.run_tool('git', 'init', '-q', self.top)
-        self.file('repo/.gitignore', '*.log\nKeys.swift\n')
-        self.assertIn('App/Keys.swift is not in the project: .gitignore leaves Keys.swift out. ', self.gone('App/Keys.swift'))
-        self.file('repo/.gitignore', '*.swift\n!Keys.swift\n')     # the last line that fits counts
-        self.assertIn('App/Keys.swift is not in the project. ', self.gone('App/Keys.swift'))
-        self.file('repo/.gitignore', '')
-        self.run_tool('git', '-C', self.top, 'config', 'core.excludesFile', self.file('own/ignore', 'Keys.swift\n'))
-        self.assertIn('App/Keys.swift is not in the project. ', self.gone('App/Keys.swift'), 'a list of the person, which the author does not have')
-
-    def test_a_file_of_a_package_or_outside_of_the_repository(self):
-        for path in ('App/Pods/One/a.m', 'node_modules/x/a.m', '../elsewhere/a.swift'):
-            self.assertEqual(self.gone(path), '', path)
-        self.file('repo/App/There.swift')
-        self.assertEqual(self.gone('App/There.swift'), '')
-
-    def test_of_a_library_the_whole_folder_is_named(self):
-        self.file('repo/docs/BUILDING.md', 'Run make core\nto get Core.xcframework.\n')
-        said = "error: There is no XCFramework found at '%s'. (in target 'App' from project 'App')" % (self.top / 'App/Frameworks/Core.xcframework')
-        self.assertEqual(self.told(said), 'App/Frameworks/Core.xcframework is not in the project. These places in the project speak of it: docs/BUILDING.md:2. Do what they say, then build again')
-
-    def test_a_folder_that_a_script_beside_it_fills(self):
-        """a package whose ready-made libraries are fetched by a script of the project"""
-        self.file('repo/README.md', 'It speaks with core-sdk.\n')
-        self.file('repo/Packages/Core/install.sh', '#!/bin/sh\n# fills .sdk\nunzip -d .sdk core-sdk.zip\n')
-        said = "error: local binary target 'tester' at '%s' does not contain a binary artifact." % (self.top / 'Packages/Core/.sdk/5.3/core-sdk/tester.xcframework')
-        self.assertEqual(self.told(said), 'Packages/Core/.sdk/5.3/core-sdk/tester.xcframework is not in the project. These places in the project speak of it: Packages/Core/install.sh:3, README.md:1. '
-                         'Do what they say, then build again')
-
-    def test_a_folder_whose_name_is_a_plain_word(self):
-        self.file('repo/README.md', 'It has Models and Resources for all, see Shared.\n')
-        self.assertIn('No page and no script', self.gone('App/Shared/Resources/keys.json'))
-        self.file('repo/fill.sh', 'mkdir -p out\ncp -R out App/Shared/\n')
-        self.assertIn('speak of it: fill.sh:2. ', self.gone('App/Shared/Resources/keys.json'))
-        self.file('repo/fill.sh', 'cp out/* ./Shared/Resources\n')
-        self.assertIn('speak of it: fill.sh:1. ', self.gone('App/Shared/Resources/keys.json'))
-
-    @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
-    def test_what_this_account_cannot_read(self):
-        """a database of another account in a folder of the repository, for instance"""
-        for name in ('data/x.md', 'secret.md'):
-            self.file('repo/' + name, 'Keys.swift')
-        self.file('repo/README.md', 'Keys.swift')
-        for closed in (self.top / 'data', self.top / 'secret.md'):
-            mode = closed.stat().st_mode
-            closed.chmod(0)
-            self.addCleanup(closed.chmod, mode)
-        with socket.socket(socket.AF_UNIX) as listens:              # the socket of a server that somebody started there
-            listens.bind(str(self.top / 'server'))
-        self.assertIn('speak of it: README.md:1. ', self.gone('App/Keys.swift'))
-
-    def test_a_library_that_gradle_makes(self):
-        said = "error: local binary target 'Shared' at '%s' does not contain a binary artifact." % (self.top / 'App/Sources/Shared.xcframework')
-        self.file('repo/README.md', 'Shared is what both apps have.\n')
-        self.file('repo/shared/build.gradle.kts', 'kotlin {\n    // the XCFramework Shared\n}\n')
-        self.assertIn('README.md:1', self.told(said))                  # Gradle builds the app for Android alone
-        self.file('repo/gradle/libs.versions.toml', 'kmp = { id = "org.jetbrains.kotlin.multiplatform" }\n')
-        self.assertRegex(self.told(said), r'^App/Sources/Shared\.xcframework is not in the project\. Gradle makes it out of Kotlin \(shared/build\.gradle\.kts\), in a step that runs on a Mac alone\. .* embedAndSignAppleFrameworkForXcode: ')
-        self.assertNotIn('Kotlin', self.told(said.replace('Shared', 'Player')))      # no file for Gradle speaks of that one
-
-    def test_a_settings_file(self):
-        self.file('repo/.gitignore', 'App/Signing.xcconfig\n')
-        self.file('repo/App/Signing.xcconfig.template')
-        said = "%s/App/App.xcodeproj: error: Unable to open base configuration reference file '%s'." % (self.top, self.top / 'App/Signing.xcconfig')
-        self.assertIn('Beside it lies Signing.xcconfig.template, ', self.told(said))
-
-    def test_pages_are_read_in_order_and_links_are_not_followed(self):
-        for name in ('zz.md', 'docs/README.md', 'CONTRIBUTING.md', 'a/b/c/d/deep.md'):
-            self.file('repo/' + name, 'Keys.swift')
-        (self.top / 'link.md').symlink_to(self.file('beside.md', 'Keys.swift'))
-        self.file('repo/picture.txt', b'\0Keys.swift')
-        self.assertIn('speak of it: CONTRIBUTING.md:1, docs/README.md:1, zz.md:1. ', self.gone('App/Keys.swift'))
 
 
 class ALibrary(Told):
@@ -356,14 +246,6 @@ class WhatABuildSaid(Case):
 
 
 class OutsideOfABuild(Told):
-    def test_what_project_yml_includes(self):
-        said = []
-        for text in ('include:\n  - path: Made/made.yml\n  - other.yml\nname: App\n', 'include: Made/made.yml\nname: App\n', 'include: [other.yml, Made/made.yml]\n', 'name: App\nsources: [Made/made.yml]\n', 'include:\n  - other.yml\n'):
-            self.file('repo/App/other.yml')
-            self.file('repo/App/project.yml', text)
-            said.append(advice.included(self.top / 'App').partition(' is not')[0])
-        self.assertEqual(said, ['. Before that: App/Made/made.yml'] * 3 + [''] * 2)
-
     def test_code_that_metro_cannot_read(self):
         answer = {'error': 'cold-bundle', 'message': 'Metro answered 500 for the bundle: TransformError: node_modules/@x/screens/src/a.ts: /p/node_modules/@x/screens/src/a.ts: Unknown prop type'}
         self.assertRegex(advice.for_metro(answer, True), r'the package @x/screens\. .*`npx expo install --fix`')
@@ -377,20 +259,6 @@ class OutsideOfABuild(Told):
             self.assertEqual(advice.of(Namespace(options=Namespace(jobs=jobs, ios=None), place=self.top), failure), advice.memory(jobs))
         self.assertIn('--jobs 1 lets one compiler run at a time', advice.memory(0))
         self.assertIn('needs more than there is', advice.memory(1))
-
-
-class Git(Told):
-    def test_a_repository_starts_no_program_of_its_own(self):
-        """Git asks a file system monitor that the repository's own settings name"""
-        shutil.rmtree(self.top / '.git')
-        if not shutil.which('git'):
-            self.skipTest('there is no Git')
-        self.run_tool('git', 'init', '-q', self.top)
-        monitor = self.stand_in(self.dir / 'monitor')
-        self.run_tool('git', '-C', self.top, 'config', 'core.fsmonitor', monitor)
-        self.file('repo/.gitignore', 'Keys.swift\n')
-        self.assertIn('.gitignore leaves', self.gone('App/Keys.swift'))
-        self.assertFalse(os.path.exists(str(monitor) + '.said'))
 
 
 if __name__ == '__main__':

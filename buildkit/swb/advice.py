@@ -1,155 +1,16 @@
 """What a person can do next when a build has stopped. The errors stand above it and say what is wrong; this says what helps, in a sentence or two, and only what can be
 seen in the project's files or in the log. Where nothing is known it is silent. swb/pods/refused.py and swb/flutter/app.py know more about their own."""
 import itertools
-import os
 import plistlib
 import re
-import shlex
-import subprocess
 from pathlib import Path
-from xml.etree import ElementTree
 
+import not_there
 import packages
 from listen import ELSEWHERE, read_json
+from not_there import do_as_they_say, files, names_of, top_of
 
 FIRST_PHONE = '26.5'                                            # the oldest iOS that Frostline has
-
-# ---------------------------------------------------------------- a file that the project names and does not have
-FILES_GONE = re.compile(r"Build input files? cannot be found: (.+?)\. Did you forget")
-FILE_GONE = re.compile(r"There is no XCFramework found at '([^']+)'|the expected library (/.+?) was not found in |local binary target '[^']+' at '([^']+)' does not contain a binary artifact"
-                       r"|Unable to open base configuration reference file '([^']+)'")
-NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build', '.symlinks', '.pub-cache'}
-SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', '.dart_tool', 'Carthage', 'vendor'}
-TELLS = {'.md', '.txt', '.rst', '.sh', '.py', '.rb', '.js', '.mjs', '.yml', '.yaml', '.toml', '.mk', ''}
-ONLY_NAME = {'project.yml', 'project.yaml', 'pubspec.yaml', 'Podfile', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
-LEAD = re.compile(r'readme|contributing|building|development|setup|install|makefile|justfile|bootstrap', re.I)
-EXAMPLE = re.compile(r'example|sample|template|dist\b|placeholder|dummy', re.I)
-LIBRARIES = ('.xcframework', '.framework', '.a')
-NAME_OF_ITS_OWN = re.compile(r'[a-z][A-Z]|[A-Za-z]{3}[-_.\d]')     # of a folder: core-sdk, CoreKit. Many a page speaks of Shared or Models and means something else, so those need the folder above
-
-
-def top_of(folder):
-    """The repository that FOLDER is a part of, else FOLDER itself"""
-    folder = Path(folder).resolve()
-    return next((one for one in (folder, *folder.parents) if (one / '.git').exists()), folder)
-
-
-def ignored(top, path):
-    """The .gitignore that leaves PATH out of the repository, by its name there. Git answers that; without Git or a repository nobody does."""
-    try:
-        said = subprocess.run(['git', '-C', str(top), 'check-ignore', '-v', '--no-index', '--', str(path)], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    found = re.match(r'([^:]+):\d+:([^\t]*)\t', said.stdout) if said.returncode == 0 else None
-    return found[1] if found and not found[2].startswith('!') and not found[1].startswith('/') else None
-
-
-def files(top, deep, wanted, most=4000):
-    """The project's own files for which WANTED says yes, none of a package: at most DEEP folders below TOP"""
-    found, level = [], [top]
-    for _ in range(deep + 1):
-        below = []
-        for one in (one for folder in level for one in sorted(folder.iterdir())):
-            if one.is_symlink() or one.name in SKIP or len(found) >= most or not os.access(one, os.R_OK | os.X_OK * one.is_dir()):      # a database's folder can be another account's
-                continue
-            if one.is_dir():
-                below.append(one)
-            elif one.is_file() and wanted(one) and one.stat().st_size < 1 << 24:       # a pipe or a socket has no end
-                found.append(one)
-        level = below
-    return found
-
-
-def pages(top, near=None):
-    """The project's own pages and scripts, those in the folder NEAR first and then those that tell how it is built"""
-    found = files(top, 3, lambda one: one.suffix.lower() in TELLS and one.name not in ONLY_NAME)
-    return sorted(found, key=lambda one: (one.parent != near, not LEAD.search(one.name), len(one.relative_to(top).parts)))
-
-
-def who_names(top, words, near=None, most=3):
-    """Where the pages and scripts of the project speak of one of WORDS, as 'README.md:12': the first place in each file, of the first word that it has"""
-    asked, found = [re.compile(r'(?<![\w-])%s\b' % re.escape(word)) for word in words], []
-    for one in pages(top, near):
-        text = one.read_text(errors='replace')
-        said = None if '\0' in text else next(filter(None, (one.search(text) for one in asked)), None)
-        found += ['%s:%d' % (one.relative_to(top), text.count('\n', 0, said.start()) + 1)] if said else []
-        if len(found) == most:
-            break
-    return found
-
-
-def beside(path):
-    """A file in the folder of PATH that shows what belongs into PATH: Keys.swift.example, Secrets.sample.plist"""
-    if not path.parent.is_dir():
-        return None
-    return next((one.name for one in sorted(path.parent.iterdir()) if one != path and one.name.lower().startswith(path.stem.lower()) and EXAMPLE.search(one.name[len(path.stem):])), None)
-
-
-def names_of(names, most=3):
-    names = list(dict.fromkeys(map(str, names)))
-    return ', '.join(names[:most]) + (' and %d more' % (len(names) - most) if len(names) > most else '')
-
-
-def do_as_they_say(top, words, near=None):
-    told = who_names(top, words, near)
-    return 'These places in the project speak of it: %s. Do what they say, then build again' % ', '.join(told) if told else 'No page and no script of the project says where it comes from: ask its author'
-
-
-def of_gradle(top, library):
-    """The file for Gradle that makes LIBRARY out of Kotlin, in a project with Kotlin Multiplatform, or None"""
-    own = files(top, 3, lambda one: one.name.endswith(('.gradle', '.gradle.kts', '.versions.toml')))
-    said = {one: one.read_text(errors='replace') for one in own}
-    if not any(re.search('multiplatform', text, re.I) for text in said.values()):
-        return None
-    named = re.compile(r'^(?=.*framework).*\b%s\b' % re.escape(library.stem), re.I | re.M)
-    return next((one.relative_to(top) for one, text in said.items() if named.search(text)), None)
-
-
-def by_a_scheme(top, name):
-    """The shared schemes that have a script before a build which speaks of the file NAME. Scripts before the start of the app or before tests have the same form."""
-    known = []
-    for one in files(top, 6, lambda one: one.suffix == '.xcscheme' and 'xcshareddata' in one.parts):
-        try:
-            found = ElementTree.parse(one).getroot().find('BuildAction/PreActions')
-        except (OSError, ElementTree.ParseError):
-            continue
-        if found is not None and re.search(r'(?<![\w-])%s\b' % re.escape(name), ElementTree.tostring(found, encoding='unicode')):
-            known.append(one.stem)
-    return known
-
-
-def missing(folder, paths, log=''):
-    """What is known about files that the project names and that are not there. PATHS: full paths, LOG: what the build said"""
-    top = top_of(folder)
-    gone = [path for path in dict.fromkeys(Path(os.path.normpath(one)) for one in paths) if not path.exists() and path.is_relative_to(top) and not NOT_THE_PROJECTS & set(path.relative_to(top).parts)]
-    if not gone:
-        return None
-    # Of a library in a folder of its own the whole folder is missing, or was never whole.
-    gone = list(dict.fromkeys(next((one for one in (path, *path.parents) if one.is_relative_to(top) and one.suffix in LIBRARIES[:2]), path) for path in gone))
-    first, example, left_out = gone[0], beside(gone[0]), ignored(top, gone[0])
-    text = '%s %s not in the project%s. ' % (names_of(path.name if path != first and path.parent == first.parent else path.relative_to(top) for path in gone), 'are' if len(gone) > 1 else 'is', ': %s leaves %s out' % (left_out, first.name) if left_out else '')
-    kotlin = of_gradle(top, first) if first.suffix in LIBRARIES else None
-    if kotlin:
-        return text + ('Gradle makes it out of Kotlin (%s), in a step that runs on a Mac alone. What works here is a script phase in the Xcode project that calls '
-                       'embedAndSignAppleFrameworkForXcode: it makes the framework in every build' % kotlin)
-    if example:
-        return text + 'Beside it lies %s, which shows what belongs into it: copy it to %s and put your own values in' % (example, first.name)
-    # When a whole folder is missing, the script that fills it can lie where it belongs, and knows the names of the folders in it.
-    there = next(one for one in first.parents if one.is_dir())
-    parts = first.relative_to(there).parts[:-1]
-    schemes = by_a_scheme(top, first.name)
-    ran = next((one for one in schemes if re.search(r'^the pre-action "[^\n]*" of the scheme %s$' % re.escape(one), log, re.M)), None)
-    if ran:
-        return text + 'The scheme %s has a script that speaks of it. It ran before this build and did not write the file: what it said stands in the log' % ran
-    if schemes:
-        return text + 'The scheme %s has a script that speaks of it and runs before a build: --scheme %s builds by that scheme' % (schemes[0], shlex.quote(schemes[0]))
-    folders = [part if NAME_OF_ITS_OWN.search(part) else '%s/%s' % (above, part) for above, part in reversed(list(zip((there.name, *parts), parts))) if re.search('[A-Za-z]{3}', part)]
-    return text + do_as_they_say(top, [first.name] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
-
-
-def gone_files(folder, said, log):
-    return missing(folder, [path for found in FILES_GONE.findall(said) for path in re.findall(r"'([^']+)'", found)] + [''.join(found) for found in FILE_GONE.findall(said)], log)
-
 
 # ---------------------------------------------------------------- a ready-made library without a part for the simulator
 NO_LIBRARY = re.compile(r"no library for this platform was found in '([^']+\.xcframework)'")
@@ -382,13 +243,6 @@ def of_a_package(folder, said, log):
 
 
 # ---------------------------------------------------------------- outside of a build
-def included(folder):
-    """Of the files that project.yml in FOLDER includes, those that are not there: XcodeGen stops at the first"""
-    named = re.search(r'^include:[ \t]*(.*(?:\n(?:[ \t]|-).*)*)', (folder / 'project.yml').read_text(errors='replace'), re.M)
-    text = missing(folder, [folder / one for one in re.findall(r'([\w./-]+\.ya?ml)\b', named[1])]) if named else None
-    return '. Before that: ' + text if text else ''
-
-
 def for_metro(answer, expo):
     """What to do when Frostline's ANSWER is that Metro cannot read the code of a package. EXPO: whether the app is one of Expo's"""
     found = re.search(r'\bnode_modules/((?:@[^/\s]+/)?[^/\s]+)/\S+: ', str(answer.get('message'))) if answer.get('error') == 'cold-bundle' else None
@@ -403,7 +257,7 @@ def memory(jobs):
         '--jobs 1 lets one compiler run at a time, which takes longer and needs less')
 
 
-KNOWN = (gone_files, without_simulator, pod_without_arm64, not_made_yet, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
+KNOWN = (not_there.package_gone, not_there.gone_files, not_there.no_header, without_simulator, pod_without_arm64, not_made_yet, not_there.linked_by_a_script, arm64_left_out, mac_program, no_program, interface, obsolete, for_a_newer_ios, too_old, asked_of_an_older_ios, two_of_a_name, in_a_preview, conflict, of_a_package)
 
 
 def after(folder, said, log):

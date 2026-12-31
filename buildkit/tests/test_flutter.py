@@ -348,10 +348,21 @@ class BeforeTheBuild(Flutter):
         def fails():
             one.log.write_text('Because app depends on api from path which doesn\'t exist (could not find package api at "%s"), version solving failed.' % place)
             raise listen.Fail('the build failed.')
-        self.file('app/README.md', 'First dart tool/make.dart, which writes made/api.\n')
-        for place, wanted in (('made/api', r'made/api is not in the project\. These places in the project speak of it: README\.md:1\. '), ('../api', r'The package api has to lie in \S+/api, outside of this repository\. ')):
+        self.file('app/README.md', 'First dart tool/make.dart, which writes made/api.\nPut api-kit beside this folder.\n')
+        for place, wanted in (('made/api', r'made/api is not in the project\. These places in the project speak of it: README\.md:1\. '),
+                              ('../api', r'The package api has to lie in \S+/api, outside of this repository\. .* first\. No page'), ('../api-kit', r'The package api has to lie in .* speak of it: README\.md:2')):
             with self.assertRaisesRegex(listen.Fail, r'(?s)`flutter pub get` did not work.*\n' + wanted):
                 self.pub_get(one, fails)
+
+    def test_a_package_that_is_not_there_when_pub_does_not_get_that_far(self):
+        one, said = self.app(), 'Got socket error trying to find package async at https://pub.dev.'
+        pubspec = one.root / 'pubspec.yaml'
+        text = pubspec.read_text()
+        pubspec.write_text(text + '\ndependencies:\n  far:\n    git:\n      url: https://example.com/far\n      path: packages/far\n  here:\n    path: made/here\n')
+        self.file('app/made/here/pubspec.yaml')
+        self.assertNotIn(' far ', one.why_no_packages(said) or '')
+        pubspec.write_text(pubspec.read_text() + '  board_kit:   # ours\n    path: ../board-kit\n')
+        self.assertRegex(one.why_no_packages(said), r'^The package board_kit has to lie in \S+/board-kit, outside of this repository\. ')
 
     def test_a_package_that_needs_a_newer_dart(self):
         one = self.app()
