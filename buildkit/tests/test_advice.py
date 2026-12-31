@@ -119,6 +119,23 @@ class AFileThatIsNotThere(Told):
         self.file('repo/README.md', '# App\n\nThe Themes are nice.\nFetch App/Themes first.\n')
         self.assertIn('README.md:4', self.gone('App/Themes'))
 
+    def test_a_script_in_the_language_of_the_app(self):
+        self.file('repo/App/lib/progress.dart', "import 'made/progress.g.dart';\n")
+        self.assertIn('ask its author', self.gone('App/lib/made/progress.g.dart'))
+        self.file('repo/App/tool/progress.dart', "// see lib\nfinal out = File('lib/made/progress.g.dart');\n")
+        self.assertIn('speak of it: App/tool/progress.dart:2. Do', self.gone('App/lib/made/progress.g.dart'))
+
+    def test_it_lies_in_another_place(self):
+        self.file('repo/App/Sources/App-Bridging-Header.h')
+        self.assertEqual(self.gone('Shared/App-Bridging-Header.h'), 'Shared/App-Bridging-Header.h is not in the project. A file of that name lies in App/Sources. If that is the one, the path in the project '
+                         'is wrong, for Xcode too')
+        self.file('repo/Other/App-Bridging-Header.h')               # which of the two?
+        self.assertIn('ask its author', self.gone('Shared/App-Bridging-Header.h'))
+        # Somebody says where it comes from: then the other file only has the same name.
+        self.file('repo/App/lib/progress.dart')
+        self.file('repo/tool/make.dart', 'writes lib/made/progress.dart\n')
+        self.assertIn('speak of it: tool/make.dart:1. Do', self.gone('App/lib/made/progress.dart'))
+
     @unittest.skipIf(os.geteuid() == 0, 'root can read everything')
     def test_what_this_account_cannot_read(self):
         """a database of another account in a folder of the repository, for instance"""

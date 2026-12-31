@@ -25,6 +25,7 @@ AS_THEY_SAY = 'These places in the project speak of it: %s. Do what they say, th
 NOT_THE_PROJECTS = {'Pods', 'node_modules', '.build', '.symlinks', '.pub-cache'}
 SKIP = NOT_THE_PROJECTS | {'.git', 'build', 'DerivedData', '.dart_tool', 'Carthage', 'vendor'}
 TELLS = {'.md', '.txt', '.rst', '.sh', '.py', '.rb', '.js', '.mjs', '.yml', '.yaml', '.toml', '.mk', ''}
+PROGRAMS = {'.dart', '.swift', '.ts', '.cjs', '.kts', '.go', '.pl', '.lua'}, {'script', 'scripts', 'tool', 'tools', 'ci', 'hack'}      # the first are code of the app too, but not in such a folder
 ONLY_NAME = {'project.yml', 'project.yaml', 'pubspec.yaml', 'Podfile', '.gitignore', 'LICENSE', 'NOTICE'}      # they ask for a file and do not say where it comes from
 LEGAL = re.compile(r'licen[cs]e|notice|credits|acknowledge?ment|third.?party', re.I)      # these name every library, and not how it gets here
 LEAD = re.compile(r'readme|contributing|building|development|setup|install|makefile|justfile|bootstrap', re.I)
@@ -67,7 +68,7 @@ def files(top, deep, wanted, most=4000):
 
 def pages(top, near=None):
     """The project's own pages and scripts, those in the folder NEAR first and then those that tell how it is built"""
-    found = files(top, 3, lambda one: one.suffix.lower() in TELLS and one.name not in ONLY_NAME)
+    found = files(top, 3, lambda one: one.name not in ONLY_NAME and (one.suffix.lower() in TELLS or one.suffix in PROGRAMS[0] and not PROGRAMS[1].isdisjoint(one.relative_to(top).parts[:-1])))
     return sorted((one for one in found if not LEGAL.search(str(one.relative_to(top)))), key=lambda one: (one.parent != near, not LEAD.search(one.name), len(one.relative_to(top).parts)))
 
 
@@ -150,7 +151,11 @@ def missing(folder, paths, log=''):
     if schemes:
         return text + 'The scheme %s has a script that speaks of it and runs before a build: --scheme %s builds by that scheme' % (schemes[0], shlex.quote(schemes[0]))
     folders = [part if NAME_OF_ITS_OWN.search(part) else '%s/%s' % (above, part) for above, part in reversed(list(zip((there.name, *parts), parts))) if re.search('[A-Za-z]{3}', part)]
-    return text + do_as_they_say(top, [first.name if first.suffix or NAME_OF_ITS_OWN.search(first.name) else '%s/%s' % (first.parent.name, first.name)] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None)
+    words, near = [first.name if first.suffix or NAME_OF_ITS_OWN.search(first.name) else '%s/%s' % (first.parent.name, first.name)] + [first.stem.removeprefix('lib')] * (first.suffix in LIBRARIES) + folders, there if folders else None
+    same = files(top, 8, lambda one: one.name == first.name) if len(gone) == 1 and not left_out and not who_names(top, words, near) else []
+    if len(same) == 1:
+        return text + 'A file of that name lies in %s. If that is the one, the path in the project is wrong, for Xcode too' % same[0].parent.relative_to(top)
+    return text + do_as_they_say(top, words, near)
 
 
 NO_PACKAGE = re.compile(r'^error: the package (/.+) is not there$', re.M)
