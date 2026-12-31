@@ -9,16 +9,16 @@ import { Phone } from '../components/Phone'
 import { Sheet } from '../components/Sheet'
 import { deviceTag, driverLine, Session } from '../components/Session'
 import { notify } from '../components/Toast'
-import { ArrowLeft, Copy, Link as LinkIcon, More, Plus, Rotate, Stop } from '../components/ui/icons'
+import { ArrowLeft, Copy, Fold, Link as LinkIcon, More, Plus, Rotate, Stop } from '../components/ui/icons'
 import { Button, cx, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Tip } from '../components/ui/primitives'
 import type { DeviceRow } from '../lib/contract'
-import { agentClient, appName, isAgent, testWords } from '../lib/contract'
+import { agentClient, appName, folds, isAgent, testWords } from '../lib/contract'
 import type { Host, Starting } from '../lib/host'
 import * as Popover from '@radix-ui/react-popover'
 import { useHashDevice, useHost, useNow, useViewport, useWatch, type Viewport } from '../lib/hooks'
 import { copyText } from '../lib/copy'
 import { activity, ago, type Activity } from '../lib/activity'
-import { ASPECT, BAR, CAPTION, focusSize, GAP_X, GAP_Y, grid, HAND_GAP_X, HAND_MIN_W, handSize, inHand, MIN_W } from '../lib/layout'
+import { ASPECT, BAR, CAPTION, focusSize, GAP_X, GAP_Y, grid, HAND_GAP_X, HAND_MIN_W, handSize, inHand, MIN_W, shape } from '../lib/layout'
 import { sayEntry } from '../lib/words'
 
 const TOP = 56
@@ -314,7 +314,7 @@ function Tile({ host, d, w, hidden, isFocus, twin, now, onOpen }: { host: Host; 
   const calls = host.calls(d.name)
   const act = useMemo(() => activity(calls), [calls])
   const st = statusOf(d, host, act, now)
-  const h = Math.round(w * (874 / 402))
+  const h = shape(w, host.stands(d.name)).height
   const ring = d.needs ? 'orange' : host.holds(d.name) && isAgent(d) ? 'blue' : null
   const reduce = useReducedMotion()
   const tag = twin ? deviceTag(d) || d.name : null
@@ -395,8 +395,10 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack, news }: { host: Ho
   const gap = 56
   const avail = vp.h - TOP - 76
   const hand = inHand(vp.w, vp.h)
-  const inside = handSize(vp.w - vp.safe.l - vp.safe.r, vp.h - vp.safe.t - vp.safe.b)
-  const size = hand ? inside : focusSize(vp.w - (railW + gap) - 96, avail)
+  const screen = host.stands(d.name)
+  const own: [number?, number?] = screen ? [screen.h / screen.w, screen.w] : []
+  const inside = handSize(vp.w - vp.safe.l - vp.safe.r, vp.h - vp.safe.t - vp.safe.b, ...own)
+  const size = hand ? inside : focusSize(vp.w - (railW + gap) - 96, avail, ...own)
   const [sheet, setSheet] = useState(false)
   // "Undo" goes after UNDO_MS without waiting for another render (the card's Give back stays)
   const [, setTick] = useState(0)
@@ -451,7 +453,7 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack, news }: { host: Ho
     if (!host.holds(d.name) && !(await takeControlFor(body))) return
     host.input(d.name, body)
   }
-  // a button (rotate) works on a device you are not holding yet: it takes control, as a touch would
+  // a button (rotate, fold) works on a device you are not holding yet: it takes control, as a touch would
   const takeControlFor = async (_: Parameters<Host['input']>[1]) => {
     if (d.replay || host.replay) {
       say1('This is a recording: it plays back, and can’t be driven.')
@@ -649,6 +651,11 @@ function Focus({ host, d, vp, grantOnly, onClose, onGiveBack, news }: { host: Ho
                   <Rotate /> Rotate
                 </Button>
               ) : null}
+              {!replay && d.posture ? folds(d.posture).map(([to, word]) => (
+                <Button key={to} variant="ghost" size="sm" onClick={() => control({ kind: 'fold', to })}>
+                  <Fold /> {word}
+                </Button>
+              )) : null}
               <DeviceMenu host={host} d={d} grantOnly={grantOnly} replay={replay} onStopped={onClose} />
             </motion.div>
           </div>

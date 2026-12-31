@@ -2,6 +2,7 @@
 // text stay legible). Columns reflow with the window; past that the page scrolls and the next row peeks in.
 
 export const ASPECT = 874 / 402
+export const RADIUS = 55 / 402 // the screen corner of an iPhone 17, as a share of its width
 export const MIN_W = 200
 export const MAX_W = 300
 export const MAX_W_MANY = 280
@@ -10,6 +11,34 @@ export const HAND_MIN_W = 140 // on an iPhone two phones stand side by side: the
 export const HAND_GAP_X = 16
 export const GAP_Y = 36
 export const CAPTION = 48
+
+/** how high a phone of a width is and how round, by its own screen in points (null: not known yet, an iPhone 17's). A phone that folds
+ * changes its shape while you watch. */
+export function shape(width: number, screen: { w: number; h: number } | null): { height: number; radius: number } {
+  const { w, h } = screen || { w: 402, h: 874 }
+  return { height: Math.round((width * h) / w), radius: Math.round((width * RADIUS * 402) / w) }
+}
+
+export interface Screen {
+  w: number
+  h: number
+}
+
+/** whether the lit screen is the inner one of a phone that folds. Its panel is taller than wide, but it is held on its side: the page
+ * shows it a quarter turn clockwise, as the hand has it. The outer screen is 466 points wide, the inner one 669. */
+export function onItsSide(posture: string | null | undefined, screen: Screen | null): boolean {
+  return !!posture && !!screen && screen.w > 600
+}
+
+/** the size of a screen as the page shows it */
+export function shown(screen: Screen, turned: boolean): Screen {
+  return turned ? { w: screen.h, h: screen.w } : screen
+}
+
+/** a place on the shown screen (0 to 1 from its left and its top) in the panel's own points, which is what the device takes */
+export function panelPoint(left: number, top: number, screen: Screen, turned: boolean): { x: number; y: number } {
+  return turned ? { x: top * screen.w, y: (1 - left) * screen.h } : { x: left * screen.w, y: top * screen.h }
+}
 
 export interface Grid {
   w: number

@@ -43,6 +43,32 @@ func TestALiveTouchIsOneFingerPlanInInterfacePoints(t *testing.T) {
 	}
 }
 
+// A page shows the frames, and a finger on it is on the panel: while the app stands sideways, that is another point than the app's own.
+func TestALiveTouchOnTheGlassStaysWhereTheFramesShowIt(t *testing.T) {
+	sideways := model.Geometry{Width: 669, Height: 951, Orientation: model.LandscapeLeft}
+	for line, want := range map[string][2]float64{
+		`{"kind":"tap","x":100,"y":200}`:               {200, 851},
+		`{"kind":"tap","x":100,"y":200,"glass":false}`: {200, 851},
+		`{"kind":"tap","x":100,"y":200,"glass":true}`:  {100, 200},
+	} {
+		var in liveInput
+		if err := json.Unmarshal([]byte(line), &in); err != nil {
+			t.Fatal(err)
+		}
+		paths, err := in.paths()
+		if err != nil {
+			t.Fatal(err)
+		}
+		landed := in.onPanel(sideways, paths)
+		if len(landed) != 1 || len(landed[0]) == 0 {
+			t.Fatalf("%s: %v", line, landed)
+		}
+		if at := landed[0][0]; at.X != want[0] || at.Y != want[1] {
+			t.Errorf("%s lands on %v, %v, want %v", line, at.X, at.Y, want)
+		}
+	}
+}
+
 func TestLiveTypingIsKeysAndItsErrorsNeverRepeatTheText(t *testing.T) {
 	in := liveInput{Kind: "type", Text: "Hi 5"}
 	steps, typed, err := in.keys()

@@ -553,13 +553,13 @@ class LiveTests(unittest.TestCase):
         dev = SimpleNamespace(name='alpha', takes=frozenset(('tap',)))
         for ms, hold in ((None, 40), (5, 40), (800, 800), (60_000, live.TOUCH_MS), (True, 40), ('800', 40), (800.5, 40)):
             _, what = self.hub.command(dev, {'kind': 'tap', 'x': 1, 'y': 2, **({} if ms is None else {'ms': ms})})
-            self.assertEqual(what, {'kind': 'tap', 'x': 1.0, 'y': 2.0, 'hold_ms': hold}, ms)
+            self.assertEqual(what, {'kind': 'tap', 'x': 1.0, 'y': 2.0, 'hold_ms': hold, 'glass': True}, ms)
 
     def test_a_finger_goes_its_own_way_and_is_told_as_a_swipe(self):
         dev = SimpleNamespace(name='alpha', takes=frozenset(('tap', 'swipe', 'touch')))
         way = [[0, 10, 700], [40, 11.25, 500], [80, 12, 300]]
         how, what = self.hub.command(dev, {'kind': 'touch', 'way': way})
-        self.assertEqual((how, what), ('touch', {'kind': 'touch', 'fingers': [[[0.0, 10.0, 700.0], [40.0, 11.2, 500.0], [80.0, 12.0, 300.0]]]}))
+        self.assertEqual((how, what), ('touch', {'kind': 'touch', 'fingers': [[[0.0, 10.0, 700.0], [40.0, 11.2, 500.0], [80.0, 12.0, 300.0]]], 'glass': True}))
         self.assertEqual(live.said({**what, 't': 7}), {'kind': 'swipe', 'x1': 10.0, 'y1': 700.0, 'x2': 12.0, 'y2': 300.0, 'ms': 80, 't': 7})
         for bad in (None, [], way[:1], way * 20, [[i, 1, 1] for i in range(live.TOUCH_PLACES + 1)], [[5, 1, 1], [9, 1, 1]], [[0, 1, 1], [9, 1, 1], [8, 1, 1]], [[0, 1, 1], [live.TOUCH_MS + 1, 1, 1]],
                     [[0, 1, 1], [9, 1, float('nan')]], [[0, 1, 1], [9, 1, True]], [[0, 1, 1], [9, 1]], [[0, 1, 1], 'x']):
@@ -675,20 +675,22 @@ class LiveTests(unittest.TestCase):
     def test_input_is_checked_and_runs_the_public_cli(self):
         lease = json.loads(self.call('POST', '/v1/d/alpha/lease', {})[2])['lease']   # a lease starts the live session
         for bad in ({'kind': 'shell'}, {'kind': 'tap', 'x': 'a', 'y': 1}, {'kind': 'key', 'name': 'power'},
-                    {'kind': 'type', 'text': 'x' * 500}, {'kind': 'tap', 'x': True, 'y': 1}, {'kind': 'rotate', 'to': 'sideways'}):
+                    {'kind': 'type', 'text': 'x' * 500}, {'kind': 'tap', 'x': True, 'y': 1}, {'kind': 'rotate', 'to': 'sideways'},
+                    {'kind': 'fold', 'to': '--all'}):
             self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, **bad})[0], 400, bad)
         self.wait_for(lambda: self.hub.device('alpha').proc is not None, 'the live session')
         time.sleep(0.2)
         for ok in ({'kind': 'tap', 'x': 60, 'y': 140}, {'kind': 'type', 'text': '-rf'}, {'kind': 'home'},
-                   {'kind': 'rotate', 'to': 'landscape-left'}, {'kind': 'key', 'name': 'return'}):
+                   {'kind': 'rotate', 'to': 'landscape-left'}, {'kind': 'key', 'name': 'return'}, {'kind': 'fold', 'to': 'half'}):
             self.assertEqual(self.call('POST', '/v1/d/alpha/input', {'lease': lease, **ok})[0], 202, ok)
 
         def cli():
             return [json.loads(x) for x in self.calls.read_text().splitlines()] if self.calls.exists() else []
         want = [['--device', 'alpha', 'type', '--secret', '--no-check', '<stdin:-rf>'], ['--device', 'alpha', 'device', 'home'],
-                ['--device', 'alpha', 'device', 'rotate', 'landscape-left'], ['--device', 'alpha', 'key', 'return']]
+                ['--device', 'alpha', 'device', 'rotate', 'landscape-left'], ['--device', 'alpha', 'key', 'return'],
+                ['--device', 'alpha', 'device', 'posture', 'half', '--motion']]   # who folds it on the page sees it fold
         self.wait_for(lambda: all(w in cli() for w in want) and self.touches.exists(), 'the CLI calls')
-        self.assertEqual(json.loads(self.touches.read_text().splitlines()[0]), ['alpha', {'kind': 'tap', 'x': 60.0, 'y': 140.0, 'hold_ms': 40}])
+        self.assertEqual(json.loads(self.touches.read_text().splitlines()[0]), ['alpha', {'kind': 'tap', 'x': 60.0, 'y': 140.0, 'hold_ms': 40, 'glass': True}])
 
     def test_the_apps_script_goes_compressed_and_a_revisit_loads_nothing(self):
         script = '/canvas/assets/index-abc.js'
@@ -970,6 +972,24 @@ class LiveTests(unittest.TestCase):
         got, _ = hub.still('x', s1)
         self.assertFalse(got and got[0] == b'of s2')
         self.assertEqual(hub.still('x', 's2')[0][0], b'of s2')
+
+    def test_a_phone_that_folds_says_its_new_size_and_keeps_its_picture(self):
+        """the core's second live record of one session: a click on the page is a share of the size, so a viewer hears of it at once"""
+        dev = self.hub.device('x')
+        dev.want_session = lambda: None
+        self.hub.sessions = lambda: (True, {'x': 's1'})
+        dev.proc = SimpleNamespace(poll=lambda: None, stdin=io.BytesIO(), wait=lambda timeout: 0)
+        closed = b'\xff\xd8closed'
+
+        def feed(*lines):
+            dev._read(SimpleNamespace(stdout=io.BytesIO(b''.join(lines))))
+        feed(b'{"live":1,"w":466,"h":678}\n', b'{"frame":1,"w":466,"h":678,"bytes":%d}\n' % len(closed), closed)
+        watching = self.hub.open_stream({'x': {'frames'}})
+        feed(b'{"live":1,"w":669,"h":951}\n')
+        said = [json.loads(e[1][0]) for e in watching.queues['x']]
+        self.hub.close_stream(watching)
+        self.assertEqual([(h['w'], h['h'], h['session']) for h in said if h.get('live') == 1][-1], (669, 951, 's1'))
+        self.assertEqual((dev.size, dev.last_frame[1]), ((669, 951), closed))
 
     def test_a_held_screen_shows_a_plain_frame_and_says_so(self):
         """while the live session's screen record says the app is at Home, the device is locked or the display

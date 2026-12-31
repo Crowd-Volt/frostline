@@ -369,12 +369,13 @@ half3 face(half3 c, float4 lv) {
   float r = L > 1e-4 ? (black + ws * L) / L : 0;
   float g = r * (1 - chan) + ws * chan;
   if (face1.x > 0 && g > face1.x) g = face1.x;
+  if (chan < 0) g = 1;
   float vl = black + ws * L;
   half3 o;
   for (int k = 0; k < 3; k++) {
     float ck = k == 0 ? c.r : (k == 1 ? c.g : c.b);
     float cs = L + sat * (ck - L);
-    float v = L > 1e-4 ? vl + g * (cs - L) : black * (1 - chan) + (black + ws * cs) * chan;
+    float v = chan < 0 || L > 1e-4 ? vl + g * (cs - L) : black * (1 - chan) + (black + ws * cs) * chan;
     float fk = k == 0 ? fillc.r : (k == 1 ? fillc.g : fillc.b);
     v = v * (1 - fa) + fk * fa;
     float tone = face1.y, clampv = face1.z, tmode = face1.w;

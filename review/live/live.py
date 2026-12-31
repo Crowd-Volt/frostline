@@ -64,7 +64,7 @@ to it. It ends IDLE_S after its last watcher and its input lease go, so an unwat
                                  Input queued here is dropped; the core answers once the line being sent has landed, and sends
                                  no later one ("landed": false when it did not see it land: the live session then ends).
                                  502 when the core's release failed (its hold then lapses on its own; the live session ends)
-  POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|touch|type|key|home|rotate, ...}; 202 at once, 429 when the device's
+  POST   /v1/d/NAME/input        {"lease", "kind": tap|swipe|touch|type|key|home|rotate|fold, ...}; 202 at once, 429 when the device's
                                  input queue is full or INPUT_QUEUE lines are still unanswered. tap may have "ms", how long a
                                  finger was down for a long press (never under TAP_HOLD_MS). touch has "way": [[ms, x, y], ...],
                                  one finger from down to up; the streams hear it as a swipe. Typed text (one line of keys a
@@ -185,6 +185,7 @@ STILL_S = 30          # a still taken with `look --now` serves this long
 MAX_STILL = 8 << 20
 KEYS = ('return', 'escape', 'backspace', 'delete', 'tab', 'back', 'dismiss', 'up', 'down', 'left', 'right')
 ORIENTATIONS = ('portrait', 'landscape-left', 'landscape-right', 'upside-down')
+POSTURES = ('closed', 'half', 'open')   # of a phone with two screens (`device posture`)
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
 SOLO = '-'            # the page's name for the box's unnamed device
 GRANT_MAX_MIN = 240
@@ -929,6 +930,8 @@ class Device:
                 row = rec['row']
                 by = row.get('by') if row.get('by') in ('agent', 'person') else None
                 with self.hub.cond:
+                    if 'posture' in (row.get('argv') or [])[:4]:
+                        self.hub.listing = (0.0, [])      # folded: the page asks for the devices now, and its buttons name what is left
                     sid = self.session
                     head = {'call': rec['call'], 'session': sid, 'by': by, 'row': row}
                     if row.get('status') == 'held':
@@ -1835,7 +1838,7 @@ class Hub:
                              'session': str(d['session']) if d.get('session') else None, 'points': dt.get('points'),
                              'needs': needs if isinstance(needs, dict) else None,
                              'client': client if isinstance(client, dict) else None, 'held': bool(d.get('held')),
-                             'test': d.get('test') is True})
+                             'test': d.get('test') is True, 'posture': d.get('posture') if d.get('posture') in POSTURES else None})
             if ok:
                 with self.cond:
                     self.listing = (time.monotonic(), rows)
@@ -1902,10 +1905,10 @@ class Hub:
         if kind == 'tap':
             ms = body.get('ms')          # a long press: as long as the finger was down
             hold = min(ms, TOUCH_MS) if type(ms) is int and ms > TAP_HOLD_MS else TAP_HOLD_MS
-            return 'touch', {'kind': 'tap', 'x': num('x'), 'y': num('y'), 'hold_ms': hold}
+            return 'touch', {'kind': 'tap', 'x': num('x'), 'y': num('y'), 'hold_ms': hold, 'glass': True}   # where the page's picture shows it
         if kind == 'swipe':
             ms = body.get('ms') if isinstance(body.get('ms'), int) and 50 <= body['ms'] <= 3000 else 300
-            return 'touch', {'kind': 'swipe', 'x1': num('x1'), 'y1': num('y1'), 'x2': num('x2'), 'y2': num('y2'), 'ms': ms}
+            return 'touch', {'kind': 'swipe', 'x1': num('x1'), 'y1': num('y1'), 'x2': num('x2'), 'y2': num('y2'), 'ms': ms, 'glass': True}
         base = device_argv(dev.name)
         person = {'person': True} if body.get('person') is True else {}
         if kind == 'type':
@@ -1934,6 +1937,10 @@ class Hub:
             if body.get('to') not in ORIENTATIONS:
                 raise ValueError('to must be one of ' + ', '.join(ORIENTATIONS))
             return 'cli', ([*base, 'device', 'rotate', body['to']], None)
+        if kind == 'fold':        # a phone with two screens: who folds it here sees it fold
+            if body.get('to') not in POSTURES:
+                raise ValueError('to must be one of ' + ', '.join(POSTURES))
+            return 'cli', ([*base, 'device', 'posture', body['to'], '--motion'], None)
         if kind == 'touch':       # one finger's own way, for a page that draws the device: its list has gone that way already
             way = body.get('way')
             if 'touch' not in dev.takes or not isinstance(way, list) or not 2 <= len(way) <= TOUCH_PLACES:
@@ -1946,8 +1953,8 @@ class Hub:
                 out.append([round(float(v), 1) for v in at])
             if out[0][0] != 0:
                 raise ValueError('the way begins at 0 ms')
-            return 'touch', {'kind': 'touch', 'fingers': [out]}
-        raise ValueError('kind must be tap, swipe, touch, type, key, home or rotate')
+            return 'touch', {'kind': 'touch', 'fingers': [out], 'glass': True}
+        raise ValueError('kind must be tap, swipe, touch, type, key, home, rotate or fold')
 
     def send(self, dev: Device, how: str, what, grant: str, lease: str) -> str:
         """'' when sent or queued; 'no-session' (a touch with no live session), 'full' (the device's input queue) or

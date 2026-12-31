@@ -9,6 +9,8 @@ const KEYS: Record<string, string> = {
   dismiss: 'Dismiss', up: 'Up', down: 'Down', left: 'Left', right: 'Right',
 }
 
+const POSTURES: Record<string, string> = { closed: 'Close the phone', half: 'Half open the phone', open: 'Open the phone' }
+
 /** flags out, values kept: ["tap", "--contains", "Rain", "--wait", "5"] -> {args: ["Rain"], flags: {contains: true, wait: "5"}} */
 function parse(argv: string[]) {
   const args: string[] = []
@@ -94,6 +96,7 @@ export function say(row: CallRow): string {
       if (a0 === 'home') return 'Send the app to the background'
       if (a0 === 'foreground') return 'Bring the app back'
       if (a0 === 'rotate') return args[1] ? `Rotate to ${args[1].replace('-', ' ')}` : 'Rotate'
+      if (a0 === 'posture') return POSTURES[args[1]] || 'Fold the phone'
       if (a0 === 'open-url') return 'Open a link'
       if (a0 === 'release') return 'Controls given back'
       if (a0 === 'ask') {
@@ -139,6 +142,7 @@ function sayPerson(row: CallRow, who: 'you' | 'someone'): string {
     case 'device':
       if (args[0] === 'home') return `${s} sent the app to the background`
       if (args[0] === 'rotate') return `${s} rotated the phone`
+      if (args[0] === 'posture') return `${s} ${args[1] === 'closed' ? 'closed' : args[1] === 'half' ? 'half opened' : 'opened'} the phone`
   }
   return `${s}: ${say(row)}`
 }

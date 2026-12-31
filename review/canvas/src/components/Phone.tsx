@@ -6,15 +6,13 @@ import { useEffect, useRef, useState } from 'react'
 import { type InputBody, pressed } from '../lib/contract'
 import type { Host, Picture } from '../lib/host'
 import { OneFinger, tapOf } from '../lib/press'
+import { panelPoint, shape } from '../lib/layout'
 import { screenWords } from '../lib/screen'
 import { SceneLayer } from './SceneLayer'
 import { cx } from './ui/primitives'
 
-export const RADIUS = 55 / 402 // the screen corner of an iPhone 17, as a share of its width
-
 interface Props {
   width: number
-  aspect?: number
   layoutId?: string
   className?: string
   style?: CSSProperties
@@ -48,9 +46,13 @@ interface Touch {
 }
 
 export function Phone(p: Props) {
-  const { width, aspect = 874 / 402 } = p
-  const height = Math.round(width * aspect)
-  const radius = Math.round(width * RADIUS)
+  const { width } = p
+  const stands = p.host && p.device && !p.still ? p.host.stands(p.device) : null
+  const { height, radius } = shape(width, stands)
+  // the panel as the device has it, laid on its side where the phone is held so
+  const panel: CSSProperties = stands?.turned
+    ? { width: height, height: width, transformOrigin: '0 0', transform: `translateX(${width}px) rotate(90deg)` }
+    : { width: '100%', height: '100%' }
   const canvas = useRef<HTMLCanvasElement>(null)
   const box = useRef<HTMLDivElement>(null)
   const [hasFrame, setHasFrame] = useState(false)
@@ -121,9 +123,11 @@ export function Phone(p: Props) {
       {p.still ? (
         <img src={p.still} alt="" draggable={false} className="absolute inset-0 size-full select-none object-cover" />
       ) : (
-        <canvas ref={canvas} className="absolute inset-0 size-full" style={{ opacity: hasFrame ? 1 : 0 }} />
+        <div data-panel={stands?.turned ? 'turned' : ''} className="absolute left-0 top-0" style={panel}>
+          <canvas ref={canvas} className="absolute inset-0 size-full" style={{ opacity: hasFrame ? 1 : 0 }} />
+          {p.host?.drawn && p.device && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
+        </div>
       )}
-      {p.host?.drawn && p.device && !p.still && width > 200 ? <SceneLayer host={p.host} device={p.device} /> : null}
       {p.instead ? (
         <div className={cx('pointer-events-none absolute inset-0 grid place-items-center bg-[#050505] text-center text-[#a3a3a3]', width > 200 ? 'px-6 text-ui' : 'px-3 text-meta')}>
           {p.instead}
@@ -207,8 +211,7 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
   const toPoints = (clientX: number, clientY: number) => {
     const r = layer.current!.getBoundingClientRect()
     const size = host.size(device) || { w: 402, h: 874 }
-    const x = ((clientX - r.left) / r.width) * size.w
-    const y = ((clientY - r.top) / r.height) * size.h
+    const { x, y } = panelPoint((clientX - r.left) / r.width, (clientY - r.top) / r.height, size, !!host.stands(device)?.turned)
     return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, cssX: clientX - r.left, cssY: clientY - r.top }
   }
   const send = async (b: InputBody) => {
@@ -243,9 +246,10 @@ function Relay({ host, device, onFirstTouch, onRefused, wheelTakes, label }: { h
       const w = wheel.current || { x: p.x, y: p.y, dx: 0, dy: 0, timer: 0 }
       const r = el.getBoundingClientRect()
       const size = host.size(device) || { w: 402, h: 874 }
-      const k = size.h / r.height
-      w.dx += e.deltaX * k
-      w.dy += e.deltaY * k
+      const turned = !!host.stands(device)?.turned
+      const k = size.h / (turned ? r.width : r.height)
+      w.dx += (turned ? e.deltaY : e.deltaX) * k
+      w.dy += (turned ? -e.deltaX : e.deltaY) * k
       clearTimeout(w.timer)
       w.timer = window.setTimeout(async () => {
         const g = wheel.current

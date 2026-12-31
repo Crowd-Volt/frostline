@@ -39,6 +39,12 @@ export const Rotate = (p: P) => (
     <path d="M12.25 1.75v2.9h-2.9M3.75 14.25v-2.9h2.9" />
   </Svg>
 )
+export const Fold = (p: P) => (
+  <Svg {...p}>
+    <path d="M8 3 2.25 1.75v11L8 14.25l5.75-1.5v-11L8 3Z" />
+    <path d="M8 3v11.25" />
+  </Svg>
+)
 export const More = (p: P) => (
   <Svg {...p}>
     <circle cx="3.5" cy="8" r=".9" fill="currentColor" stroke="none" />

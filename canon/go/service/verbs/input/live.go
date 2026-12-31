@@ -48,7 +48,7 @@ import (
 //
 // stdin is one JSON object a line: {"kind":"tap","x":X,"y":Y[,"hold_ms":40]},
 // {"kind":"swipe","x1":..,"y1":..,"x2":..,"y2":..[,"ms":300]} or {"kind":"touch","fingers":[[[t_ms,x,y],...],...]}, in interface
-// points; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or
+// points, or with "glass":true in the points of the frames, which show the panel whichever way the app stands on it; {"kind":"type","text":"..."} (1 to 200 characters a US keyboard has, playing at most 20 s at the device's time scale) or
 // {"kind":"key","name":"return"[,"times":1]}, as keys to whatever has the focus, both with "person":true when somebody's hand
 // presses them. "times" presses the key that often in one line (1 to 200): each line is a plan of its own and waits for the one
 // before it, so a held backspace goes as one line with what has piled up meanwhile. A line may name "owner": the hold id it was
@@ -520,6 +520,7 @@ type liveInput struct {
 	MS      *float64       `json:"ms"`
 	Times   *int           `json:"times"`
 	Person  *bool          `json:"person"`
+	Glass   *bool          `json:"glass"`
 	Kind    string         `json:"kind"`
 	Text    string         `json:"text"`
 	Name    string         `json:"name"`
@@ -612,6 +613,14 @@ func (in *liveInput) paths() ([][]gesture.Sample, error) {
 	return nil, errors.New(`kind is tap, swipe, touch, type or key`)
 }
 
+// onPanel is the line's fingers in the panel's points, which the injector takes.
+func (in *liveInput) onPanel(display model.Geometry, paths [][]gesture.Sample) [][]gesture.Sample {
+	if in.Glass != nil && *in.Glass {
+		return paths
+	}
+	return onDisplay(display, paths)
+}
+
 // inputs reads stdin a line at a time and sends each input before the next line is read; it returns at the end of stdin.
 func (h *Live) inputs(ctx context.Context, request Request, out *liveOut, taken *liveLines) (int, error) {
 	lines := bufio.NewScanner(request.Call.Stdin)
@@ -700,7 +709,7 @@ func (h *Live) send(ctx context.Context, request Request, in *liveInput, n int, 
 	}
 	geometry := device.Call.Geometry
 	if !typed {
-		steps, _, err = gesture.FitSamples(onDisplay(geometry, paths), float64(geometry.Width), float64(geometry.Height))
+		steps, _, err = gesture.FitSamples(in.onPanel(geometry, paths), float64(geometry.Width), float64(geometry.Height))
 		if err != nil {
 			return asRefusal(err)
 		}

@@ -6,6 +6,7 @@ import { LocalScroll, waitFor } from './localscroll'
 import type { CallRow, DeviceRow, DevicesReply, InputBody, Kind, StreamRecord } from './contract'
 import { type Edge, type LinkWords, Tiles } from './tiles'
 import { pictureMedia } from './media'
+import { onItsSide, shown } from './layout'
 import { Proof, type Proven, Unproven } from './proof'
 
 /** a device's screen as it is now: something a canvas can draw */
@@ -602,6 +603,7 @@ export class Host {
           this.told.delete(rec.device)
         }
         this.addCall(s, entry)
+        if (r.row.argv?.includes('posture')) this.refresh() // folded: the buttons under it name the other two
         return
       }
       case 'input': {
@@ -731,6 +733,13 @@ export class Host {
     if (s) return s
     const p = this.device(name)?.points
     return p ? { w: p[0], h: p[1] } : null
+  }
+  /** the screen as the page shows it, and whether the panel is turned for it (lib/layout.ts onItsSide) */
+  stands(name: string): { w: number; h: number; turned: boolean } | null {
+    const panel = this.size(name)
+    if (!panel) return null
+    const turned = onItsSide(this.device(name)?.posture, panel)
+    return { ...shown(panel, turned), turned }
   }
   isLive(name: string): boolean {
     return !!this.live.get(name)?.live
