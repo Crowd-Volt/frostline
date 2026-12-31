@@ -323,8 +323,8 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 	env := &run.Env{Exec: exec, State: state, Kit: r.Kit, Front: r.Self, Session: sessionID, Policy: run.PolicyFile, Checked: r.checked,
 		Journal: true, DevicesUp: func() int { return r.Devices(ctx, exec) }, Take: r.take, RunSession: runSession, Console: r.Console, Printed: r.Printed, Places: r.Places}
 	if r.Projects != nil && token == nil {
-		env.Project = func(ctx context.Context, device, folder string, words []string) runjson.Object {
-			return r.Projects.open(ctx, r.Self, device, folder, words)
+		env.Project = func(ctx context.Context, device, folder string, words, says []string) runjson.Object {
+			return r.Projects.open(ctx, r.Self, device, folder, words, says)
 		}
 	}
 	maxCalls := 0
@@ -337,11 +337,15 @@ func (r *Runner) Run(ctx context.Context, c *Call) (code int) {
 	if device != nil {
 		runDevice = *device
 	}
-	out := run.Run(ctx, env, &run.Request{Script: script, Lang: lang, Device: runDevice, Timeout: seconds, Wait: wait,
+	check := ""
+	if source != nil {
+		check = *source
+	}
+	out := run.Run(ctx, env, &run.Request{Script: script, Lang: lang, Check: check, Device: runDevice, Timeout: seconds, Wait: wait,
 		OutTokens: outTokens, MaxCalls: maxCalls, CaptureImages: o.images, Token: token, Lent: lent, Each: eachChild})
 	out["kind"] = "script"
-	if source != nil && *source != "" {
-		out["source"] = *source
+	if check != "" {
+		out["source"] = check
 	}
 	show.result(out)
 	switch {

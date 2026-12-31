@@ -43,14 +43,18 @@ func (e *Exec) Start(deadline time.Time, runID string) {
 }
 
 // Environ is the environment of one inner call: the caller's, with the run's own values over it (FROSTLINE_RUN_ID when runID
-// is given) and its authority taken out. Of two entries of one name a child reads the first, so a replaced name is dropped.
-func (e *Exec) Environ(runID string) []string {
+// is given), then what the call itself says, and its authority taken out. Of two entries of one name a child reads the first, so a replaced name is dropped.
+func (e *Exec) Environ(runID string, says ...string) []string {
 	set := maps.Clone(e.Env)
 	if set == nil {
 		set = map[string]string{}
 	}
 	if runID != "" {
 		set["FROSTLINE_RUN_ID"] = runID
+	}
+	for _, entry := range says {
+		key, value, _ := strings.Cut(entry, "=")
+		set[key] = value
 	}
 	out := make([]string, 0, len(e.Base)+len(set))
 	for _, entry := range e.Base {
@@ -118,7 +122,7 @@ func (e *Exec) Call(ctx context.Context, argv []string, opts CallOptions) jsonVa
 	bounded, cut := context.WithCancelCause(bounded)
 	defer cut(nil)
 	out := &cappedReply{cut: cut}
-	code := e.Front(bounded, frontWords(argv), e.Environ(runID), opts.Input, out)
+	code := e.Front(bounded, frontWords(argv), e.Environ(runID, opts.Env...), opts.Input, out)
 	switch {
 	case out.over:
 		return map[string]any{"ok": false, "error": "budget", "message": fmt.Sprintf("inner call reply exceeds %d bytes", MaxCallReplyBytes)}

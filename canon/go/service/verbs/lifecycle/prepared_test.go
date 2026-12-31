@@ -395,6 +395,26 @@ func TestWhatFallsBackToARelaunchAndWhy(t *testing.T) {
 	}
 }
 
+// A prepared device started with what the app's data had then: a test's first start does not take one that got a scene back.
+func TestATestsFirstStartTakesNoDeviceWithAKeptScene(t *testing.T) {
+	for _, kept := range []bool{false, true} {
+		w := newPrepWorld()
+		home := liveHome()
+		if kept {
+			home["Library/Saved Application State/dev.x.savedState/org.ios-linux-lab.host.scene/data.data"] = ports.HomeEntry{Kind: ports.HomeFile, Size: 9}
+		}
+		w.prepare(home)
+		w.live = home
+		w.forkErr = wire.CodeBusy
+		p := w.prepared()
+		if took := p.Take(t.Context(), &service.Request{}, "dev", preparedAsk{Plain: true, ForgetScene: true}); took.Swapped == kept ||
+			kept && !strings.Contains(took.Why, "kept scene") {
+			t.Errorf("kept %v: %+v", kept, took)
+		}
+		p.work.Wait()
+	}
+}
+
 func TestChangedAppDataIsNeverSwappedAndTheStaleOneGoes(t *testing.T) {
 	w := newPrepWorld()
 	seed := ports.HomeListing{"Documents": {Kind: ports.HomeDir}}

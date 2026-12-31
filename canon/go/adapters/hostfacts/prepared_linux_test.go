@@ -100,6 +100,26 @@ func TestOnlyTheAppsDataIsListedAndNoLinkIsFollowed(t *testing.T) {
 	}
 }
 
+// What an app stored in its scene comes back at its next start (kept_scene.h), so a device prepared before it was stored is no
+// longer like the live one. UIKit's list of the scenes, written at any start, and the state in a container are not data.
+func TestTheKeptSceneIsData(t *testing.T) {
+	p := preparedRig(t)
+	home := storeHome(t, p, "dev-p1", "dev.x")
+	state := filepath.Join(home, filepath.FromSlash("Library/Saved Application State"))
+	write(t, filepath.Join(state, "dev.x.savedState", "org.ios-linux-lab.host.scene", "data.data"), "kept")
+	write(t, filepath.Join(state, "dev.x.savedState", "KnownSceneSessions", "data.data"), "list")
+	write(t, filepath.Join(state, "a file"), "x")
+	write(t, filepath.Join(home, filepath.FromSlash("Library/Saved Application State 2/dev.x.savedState/org.ios-linux-lab.host.scene/data.data")), "x")
+	got, err := p.StoreHome(context.Background(), ports.StoreRef{Key: "dev-p1", Bundle: "dev.x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scene := "Library/Saved Application State/dev.x.savedState/org.ios-linux-lab.host.scene"
+	if paths := slices.Sorted(maps.Keys(got)); !slices.Equal(paths, []string{scene, scene + "/data.data"}) {
+		t.Fatalf("listed %q", paths)
+	}
+}
+
 func TestTheAppsDocumentsAreData(t *testing.T) {
 	p := preparedRig(t)
 	home := storeHome(t, p, "dev-p1", "dev.x")

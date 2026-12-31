@@ -610,6 +610,11 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
                         force=bool(getattr(a, "force", False)),
                     )
                 )
+            else:
+                import appdata
+
+                if appdata.begins_a_test(a):
+                    appdata.forget_scene(store, rc["bundle_id"])
         stage("app_data")
         info = fl.H.app_info(app) or {}
         stage("app_info")
@@ -942,6 +947,7 @@ WARM_ENV_IGNORED = (
     "FROSTLINE_NO_PROGRESS",
     "FROSTLINE_SLEEP_IDLE",  # when the core lets a device sleep between calls: nothing of the launch
     "FROSTLINE_WARM_POOL",
+    "FROSTLINE_KEPT_SCENE",  # what the app gets back of its scene: the claim takes it from the saved data itself
     "FROSTLINE_OUTPUT",
     "FROSTLINE_LOCK_FD",
     "FROSTLINE_ADMIT_RESERVE",  # a team box's admission figure for one call (#2510), written into the core's environment

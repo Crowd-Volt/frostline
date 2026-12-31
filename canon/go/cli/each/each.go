@@ -56,6 +56,8 @@ const valueKey = "fl.each"
 type Request struct {
 	Args      string          `json:"args"`    // JSON text of the callback's second argument
 	Source    string          `json:"source"`  // the callback's own source text (fn.toString() in the guest)
+	Saved     string          `json:"check"`   // the name of the parent run's saved check, which each child is a part of; "" for a free script
+	Begun     []string        `json:"begun"`   // the devices on which that check has started the app itself: a child's starts there are later ones
 	Nonce     string          `json:"nonce"`   // the lend nonce of the devices in Lent
 	Timeout   json.RawMessage `json:"timeout"` // fl.each's own timeout option in seconds, or null
 	Devices   []string        `json:"devices"`
@@ -95,6 +97,7 @@ type Row struct {
 	Calls      int             `json:"calls"`
 	OK         bool            `json:"ok"`
 	Stopped    bool            `json:"stopped,omitempty"`
+	begun      bool            // the child, a part of a saved check, has started the app
 }
 
 // Result is the reply: one row per device in the group's order, the calls the children made (charged to the parent run), and
@@ -103,6 +106,7 @@ type Result struct {
 	Failed  []string `json:"failed"`
 	Devices []Row    `json:"devices"`
 	Images  []Image  `json:"images,omitempty"`
+	Begun   []string `json:"begun,omitempty"` // the devices on which a child has started the app as the first of its saved check
 	OK      bool     `json:"ok"`
 	Calls   int      `json:"calls"`
 	MS      int64    `json:"call_ms"`
@@ -123,6 +127,7 @@ type runReply struct {
 	Calls   int     `json:"calls"`
 	OK      bool    `json:"ok"`
 	Stopped bool    `json:"stopped"`
+	Begun   bool    `json:"check_begun"`
 }
 
 // Usage is a request refused as a whole: the broker answers it as the script's usage error.
@@ -193,7 +198,7 @@ func Script(source, args string) string {
 func Each(ctx context.Context, req *Request, spawn Spawn) Result {
 	timeout := min(maxTimeout, req.TimeoutS-startSlack.Seconds())
 	script := []byte(Script(req.Source, req.Args))
-	return fan(ctx, req.Devices, spawn, func(device string) (*Child, *Row) {
+	result := fan(ctx, req.Devices, spawn, func(device string) (*Child, *Row) {
 		switch {
 		case timeout < minTimeout:
 			return nil, &Row{Error: "timeout", Message: "the run had too little time left to start fl.each on " + device}
@@ -206,11 +211,20 @@ func Each(ctx context.Context, req *Request, spawn Spawn) Result {
 			Env:     []string{"FROSTLINE_OUTPUT=json", ChildEnv + "=1", CallsEnv + "=" + strconv.Itoa(req.CallsEach)},
 			Timeout: time.Duration(timeout * float64(time.Second)),
 		}
+		if req.Saved != "" && !slices.Contains(req.Begun, device) {
+			child.Argv = append(child.Argv, "--source="+req.Saved)
+		}
 		if slices.Contains(req.Lent, device) {
 			child.Env = append(child.Env, LentEnv+"="+req.Nonce)
 		}
 		return child, nil
 	}, valueRow)
+	for i := range result.Devices {
+		if result.Devices[i].begun {
+			result.Begun = append(result.Begun, result.Devices[i].Device)
+		}
+	}
+	return result
 }
 
 // Fan runs one `frostline run` as the caller wrote it (ARGV, without --device) on each device at once: the CLI's `frostline run
@@ -268,7 +282,7 @@ func read(device string, out []byte, err error, finish func(*runReply, *Row)) (R
 	for _, image := range reply.Images {
 		images = append(images, Image{Device: device, Data: image.Data})
 	}
-	row := Row{OK: reply.OK, Calls: reply.Calls, MS: reply.WallMS}
+	row := Row{OK: reply.OK, Calls: reply.Calls, MS: reply.WallMS, begun: reply.Begun}
 	if !reply.OK {
 		row.Error, row.Message, row.Said, row.Stopped = reply.Error, reply.Message, reply.Said, reply.Stopped
 		row.FailedCall, row.Screen, row.Stdout = reply.FailedCall, reply.Screen, clip(strings.TrimSpace(reply.Stdout))

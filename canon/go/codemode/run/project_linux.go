@@ -12,8 +12,8 @@ import (
 )
 
 // ProjectCall is one d.up({project: DIR}): the folder as the script gave it, the phone ("" for the caller's own) and the words after
-// `rn up` that the script chose. Its answer is the command's own, or a refusal.
-type ProjectCall func(ctx context.Context, device, folder string, words []string) runjson.Object
+// `rn up` that the script chose, and what its environment says beside the caller's (begins). Its answer is the command's own, or a refusal.
+type ProjectCall func(ctx context.Context, device, folder string, words, env []string) runjson.Object
 
 // projectElsewhere is what a run reads whose caller may open no project of this machine: it came with a login's token, through a
 // forced command, or from another run.
@@ -46,7 +46,9 @@ func (b *Broker) openProject(s *step, args map[string]any) map[string]any {
 			defer cancel()
 			ctx = bounded
 		}
-		answer := b.opts.Project(ctx, b.deviceOf(s.c), folder, words)
+		said := b.begins("up", b.deviceOf(s.c))
+		answer := b.opts.Project(ctx, b.deviceOf(s.c), folder, words, said)
+		b.began(said, b.deviceOf(s.c), map[string]any(answer))
 		if b.opts.Deadline.IsZero() || ctx.Err() == nil {
 			b.opened(b.deviceOf(s.c), answer)
 			return projectReply(answer)

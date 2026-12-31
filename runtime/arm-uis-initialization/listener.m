@@ -2,6 +2,7 @@
 #import "initialization.h"
 #include "../arm-display/secondary_open_auth.h"
 #include "../arm-display/screen_geometry.h"   /* SEC-2618 F3: fl_log_due */
+#include "../arm-display/kept_scene.h"
 #include <errno.h>
 #include <objc/message.h>   /* #2606: FBSOrientationUpdate init */
 #include <stdatomic.h>
@@ -673,6 +674,11 @@ extern int cv_system_sheet_accept(void *connection,long pid,int workspace) __att
             framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
             scale:_inputs.framebuffer_scale freshProviderNamespace:YES
             evidence:^(NSDictionary *r){[weakSelf record:r];} error:&error];
+        /* The first start of an app in a test run gets nothing back from before the run (run.py, SCENE_FORGET): once, for this start. The
+         * app before it has ended, and this one waits for its context before it reads what is kept. */
+        if(!status && target && !unlink("/frames/forget-scene")){
+            int e=forgetKeptScene(NSHomeDirectory().fileSystemRepresentation,getenv("LINUX_DISPLAY_APP_BUNDLE_ID"));
+            fprintf(stderr,"frostline-scene-forget error=%d\n",e);}
         if(!status && target)[self applyDefaultSceneTokenTo:target scenePid:0];   /* lab 3 v75 (L3-0387) */
         if(!status && (!target || ![target configureAcceptedConnection:connection error:&error]))status=EPROTO;
     } @catch(NSException *exception) {status=EPROTO;[self record:@{@"event":@"uis-configuration-exception",@"name":exception.name}];}

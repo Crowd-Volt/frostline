@@ -35,6 +35,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t, const char *, mach_port_t *)
 #define dladdr cvMemoDladdr
 #endif
 
+#include "../arm-display/kept_scene.h"   /* KEPT_SCENE, forgetKeptScene */
 /* Declaration encodings and block schemas are retained in *-metadata.json.
  * +interface sets server=FBSWorkspaceServiceClientInterface (host methods),
  * client=FBSWorkspaceServiceServerInterface (app methods). BS chooses the
@@ -909,6 +910,7 @@ static inline int cg_wait(int next, int recheck, uint64_t checked, uint64_t now)
     BOOL _handshake, _createSent, _closed, _diffObserved;
     /* lab 3 v55 L3-0306: launch activation */
     unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated, _launchTold;
+    NSString *_ownBundle;   /* the bundle id of a scene's own app (nil = the launch's app) */
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
     long _launchOrientationOverride;   /* lab 2 C184: this scene's own launch orientation (0 = the process's C90 value) */
@@ -953,10 +955,13 @@ static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* la
     long o=_launchOrientationOverride; return o>=1&&o<=4 ? o : CVLaunchInterfaceOrientation();
 }
 - (BOOL)useLaunchOrientationOfExecutable:(NSString *)executable {
-    long orientation=CVBundleLaunchOrientation([executable stringByDeletingLastPathComponent]);
-    unsigned long listed=fl_screens(NULL) ? CVBundleOrientations([executable stringByDeletingLastPathComponent]) : 0;
+    NSString *bundle=[executable stringByDeletingLastPathComponent];
+    long orientation=CVBundleLaunchOrientation(bundle);
+    unsigned long listed=fl_screens(NULL) ? CVBundleOrientations(bundle) : 0;
+    id named=[NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]][@"CFBundleIdentifier"];
     @synchronized(self) {
         if (_identity || _connection) return NO;   /* before bind only */
+        _ownBundle=[named isKindOfClass:[NSString class]] ? [named copy] : @"";
         _launchOrientationOverride=orientation; _listedOrientations=listed; return YES;
     }
 }
@@ -1177,6 +1182,13 @@ static NSArray *CVSceneRegionsFromSpec(NSString *spec, NSError **error);   /* la
             [settings setDisplayConfiguration:_sceneDisplay];
             [settings setFrame:[_sceneDisplay bounds]];
             [settings setForeground:YES]; [settings setOccluded:NO];
+            /* The name SpringBoard gives an app's scene to keep it by: the folder of what the app stored in it (@SceneStorage, a scene's
+             * restoration activity) under Library/Saved Application State. Without one UIKit takes the scene's identifier, which is new at
+             * every start here, and never writes its list of the scenes it knows (-[FBSScene(UIApp) isPersistable]). One name for
+             * good, for the app under a UI test too; the initialization context says that this scene still stands (initialization.m). */
+            if (signature(settings,@selector(setPersistenceIdentifier:),"v24@0:8@16"))
+                ((void (*)(id,SEL,id))objc_msgSend)(settings,@selector(setPersistenceIdentifier:),@KEPT_SCENE);
+            else fprintf(stderr,"frostline-scene-persistence abi-differs\n");
             /* lab 3 v55 L3-0306: launch foreground-inactive (FL_REASON_START). */
             {   const char *la=getenv("FROSTLINE_SCENE_LAUNCH_ACTIVE");
                 if (la && !strcmp(la,"1")) fprintf(stderr,"frostline-scene-launch active-at-create (FROSTLINE_SCENE_LAUNCH_ACTIVE=1)\n");
@@ -4616,6 +4628,13 @@ static void CVHostPacingKick(void) {
         if (_closed) return; _closed=YES; _phase=@"invalidated";
         [self setSamplingThrottled:NO];
         [self pacingQuietRetire];
+        /* The app had its scene and went before it was told that it is active: a crash at launch. iOS deletes what the app
+         * kept then, else one that cannot stand its own state crashes at every start. (Put down in that moment it is the same.) */
+        if (_createSent && _launchDeactivation && !_launchTold) {
+            const char *bundle=_ownBundle ? _ownBundle.UTF8String : getenv("LINUX_DISPLAY_APP_BUNDLE_ID");
+            int e=forgetKeptScene(NSHomeDirectory().fileSystemRepresentation,bundle);
+            fprintf(stderr,"frostline-scene-kept forgotten error=%d bundle=%s\n",e,bundle ?: "-");
+        }
         id connection=_connection; _connection=nil;
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];

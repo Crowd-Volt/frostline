@@ -469,6 +469,13 @@ echo Avail; echo " ${free[n]:-${free[-1]}}G" """,
         self.run_tests(FL_APP=app, FL_FLOWS=str(flows / 'a.yaml'), RUNNER_ENVIRONMENT='github-hosted')   # one flow: no suite
         self.assertNotIn('down --all', (self.root / 'log').read_text())
 
+    def test_a_jobs_app_starts_where_no_earlier_job_left_it(self):
+        """a self-hosted runner keeps the recording's device: its up says that a test begins (appdata.py, begins_a_test)"""
+        for name, up in (('run.sh', 'frostline up "$app_name"'), ('preview.sh', 'frostline up "preview-$s"')):
+            text = (ROOT / 'canon/ci/action' / name).read_text()
+            line = next(x for x in text.splitlines() if up in x)
+            self.assertIn('FROSTLINE_KEPT_SCENE=0 ', line.split('frostline up')[0], name)
+
     def test_a_refused_launch_names_its_reason(self):
         # the reason was in up's JSON, which went to /dev/null: the job said only "failed" (onboarding-2 12-16)
         flow = self.root / 'login.yaml'

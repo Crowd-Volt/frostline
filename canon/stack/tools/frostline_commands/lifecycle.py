@@ -893,6 +893,10 @@ def _relaunch(
         "generation": gen if alone else gen + 1,
         "clear_state": bool(getattr(a, "clear_state", False)),
     }
+    import appdata
+
+    if appdata.begins_a_test(a):
+        body["forget_scene"] = True
     if staged:  # lab 2 C55: the next app on the same device; lab 4 L4-0140: restaged, verified, never ignored
         body.update(
             app=staged["app"],

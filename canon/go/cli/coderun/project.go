@@ -34,8 +34,8 @@ type Projects struct {
 	Own     bool              // a person's own shell, which names any folder: Folders is not asked
 }
 
-// open runs `frostline rn up` in folder with this front (self) and answers its record.
-func (p *Projects) open(ctx context.Context, self, device, folder string, words []string) runjson.Object {
+// open runs `frostline rn up` in folder with this front (self), says over the caller's environment, and answers its record.
+func (p *Projects) open(ctx context.Context, self, device, folder string, words, says []string) runjson.Object {
 	refuse := func(kind, message string, step nextstep.Step) runjson.Object {
 		out := runjson.Object{"ok": false, "error": kind, "message": message}
 		said := step.Said("")
@@ -65,7 +65,7 @@ func (p *Projects) open(ctx context.Context, self, device, folder string, words 
 	cmd := exec.CommandContext(ctx, self, argv...)                           // #nosec G204 -- this front; the broker checked the words
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // as a person's Ctrl-C: rn up ends what it started
 	cmd.Dir, cmd.WaitDelay = dir, projectWaitDelay
-	cmd.Env = append(slices.DeleteFunc(slices.Clone(p.Environ), func(entry string) bool { return strings.HasPrefix(entry, "PWD=") }), "PWD="+dir)
+	cmd.Env = append(slices.DeleteFunc(slices.Clone(p.Environ), func(entry string) bool { return strings.HasPrefix(entry, "PWD=") }), append(says, "PWD="+dir)...)
 	var out, errs limited
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	runErr := cmd.Run()

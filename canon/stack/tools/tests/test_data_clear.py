@@ -288,11 +288,13 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
             pass
 
         events: list[tuple] = []
+        asked: dict = {}
         store = '/st/appdata/d1/com.example.app'
         s = {'id': 's1', 'prefix': '/st/dn-0123abcd/p', 'app_data': {'store': store}}
 
         def control_write(fd: int, name: str, body: dict) -> None:
             events.append(('request', name))
+            asked.update(body)
             raise Asked
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -316,6 +318,12 @@ class RelaunchClearShowsTheNewStore(unittest.TestCase):
             relaunch = cast(Callable[..., object], lifecycle._relaunch)
             with self.assertRaises(Asked):
                 relaunch(host, s, SimpleNamespace(clear_state=True, app=None), Path(tmp), Path(tmp), run)
+            self.assertNotIn('forget_scene', asked)   # a person's own relaunch
+            del events[1:-1]
+            with self.assertRaises(Asked):
+                relaunch(host, s, SimpleNamespace(clear_state=True, app=None, forget_scene=True), Path(tmp), Path(tmp), run)
+            self.assertIs(asked['forget_scene'], True)   # the first one of a test run
+            del events[:2]
         self.assertEqual(events, [
             ('clear', store, True),
             ('show', '/st/dn-0123abcd/p', ('appdata', 'd1/com.example.app'), ('appdata', 'd1/.com.example.app.lock')),

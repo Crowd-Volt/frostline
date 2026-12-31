@@ -45,6 +45,7 @@ type Request struct {
 	Token         runjson.Object // the delegated authority the run acts under, nil for the account's own
 	Script        string
 	Lang          string // js or ts
+	Check         string // the name of the saved check that the script is; "": a free script
 	Device        string
 	Lent          string // FROSTLINE_RUN_LENT_LOCK: the nonce of a parent run that lends this device (fl.each)
 	Timeout       float64
@@ -138,7 +139,7 @@ func Run(ctx context.Context, env *Env, req *Request) (result runjson.Object) {
 	}
 	defer locks.Release()
 	broker, err := NewBroker(&BrokerOptions{Caller: env.Exec, RunSession: env.RunSession, Console: env.Console, Printed: env.Printed, Places: env.Places, Project: env.Project, Token: req.Token, RunID: runID, Device: req.Device, State: env.State,
-		Session: env.Session, Front: env.Front, Kit: env.Kit, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
+		Session: env.Session, Front: env.Front, Kit: env.Kit, Check: req.Check, Timeout: req.Timeout, MaxCalls: maxCalls, Journal: env.Journal,
 		CaptureImages: req.CaptureImages, Each: req.Each, Environ: env.Exec.Inherited()})
 	if err != nil {
 		return failure("permission", refusalMessage(err), nil)
@@ -349,6 +350,9 @@ func finish(ctx context.Context, env *Env, broker *Broker, f *finished) map[stri
 	}
 	result := map[string]any{"ok": ok, "cmd": "run", "run_id": f.runID, "stdout": text, "truncated": f.truncated,
 		"calls": outcome.Calls, "trace": trace, "wall_ms": wall}
+	if f.req.Each && len(broker.begunOn([]string{f.req.Device})) != 0 {
+		result["check_begun"] = true // for the run that called fl.each: its later starts there are no first ones
+	}
 	if ok {
 		result["message"] = stepsText(max(len(trace), min(outcome.Calls, 1)), wall)
 	} else {

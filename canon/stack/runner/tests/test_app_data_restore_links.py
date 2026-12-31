@@ -7,6 +7,7 @@ launch whose saved data was restored keeps no LaunchServices system store. Host-
 import importlib.util
 import json
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -177,6 +178,57 @@ class Restore(unittest.TestCase):
         beside = self.users / runner.ICON_GROUP.parent
         self.assertEqual(
             os.listdir(beside), ["systemgroup.com.apple.configurationprofiles"]
+        )
+
+    def test_the_old_folders_of_the_scenes_do_not_come_back(self) -> None:
+        """each start until 0.5.1 left one, named after a process; everything else in there is the app's or UIKit's"""
+        kept = "Library/Saved Application State/org.example.app.savedState"
+        old = "org.ios-linux-lab.host.%d.1.legacy"
+        gone = [f"{kept}/{old % n}" for n in (7, 4711, 99999)]
+        gone.append(f"{kept}/{old % 8}.4712")  # the app under a UI test
+        stay = [
+            f"{kept}/org.ios-linux-lab.host.scene",
+            f"{kept}/KnownSceneSessions",
+            f"{kept}/org.ios-linux-lab.host.legacy",  # no number
+            f"{kept}/my-{old % 7}",
+            f"Documents/{old % 7}",  # the app's own, by whatever name
+            f"Library/Saved Application State/{old % 7}",
+        ]
+        for name in gone + stay:
+            (self.store / "home" / name).mkdir(parents=True)
+            (self.store / "home" / name / "data.data").write_bytes(name.encode())
+        out = self.restore()
+        self.assertEqual((out["restore"], out["old_scenes"]), ("restored", 4))
+        for name in gone:
+            self.assertFalse((self.users / name).exists(), name)
+        for name in stay:
+            self.assertEqual(
+                (self.users / name / "data.data").read_bytes(), name.encode()
+            )
+        self.assert_contained()
+
+    def test_a_scene_is_kept_by_one_name(self) -> None:
+        """UIKit finds what an app stored in its scene only if the host gives the scene the same name at every start and the start
+        context says that the scene of this name still stands: else it deletes what was kept"""
+        host = (ROOT / "runtime/arm-frontboard-provider/host_scene.m").read_text()
+        context = (
+            ROOT / "runtime/arm-uis-initialization/initialization.m"
+        ).read_text()
+        names = re.findall(
+            r'#define KEPT_SCENE "([^"%]+)"',
+            (ROOT / "runtime/arm-display/kept_scene.h").read_text(),
+        )
+        self.assertEqual(len(names), 1)
+        saved = (ROOT / "canon/stack/tools/appdata.py").read_text()
+        self.assertIn(f"KEPT_SCENE = '{names[0]}'", saved)
+        self.assertNotIn("#define KEPT_SCENE", host + context)
+        self.assertIsNone(runner.OLD_SCENE.fullmatch(names[0]))
+        self.assertEqual(
+            host.count("@selector(setPersistenceIdentifier:),@KEPT_SCENE)"), 1
+        )
+        self.assertEqual(
+            context.count("persistedSceneIdentifiers:[NSSet setWithObject:@KEPT_SCENE]"),
+            1,
         )
 
     def test_a_link_inside_the_home_is_followed_within_it(self) -> None:

@@ -62,6 +62,7 @@ def runner() -> dict[str, Any]:
         "time": time,
         "threading": threading,
         "importlib": held.importlib,
+        "re": re,
         "sys": sys,
         "PROVIDER_ENTRYPOINT": held.RUN_PY,
     }

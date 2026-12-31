@@ -32,6 +32,19 @@ type Call struct {
 	Timeout    time.Duration
 }
 
+type envKey struct{}
+
+// WithEnv is ctx for calls that all say env (NAME=VALUE) beside the front's own environment.
+func WithEnv(ctx context.Context, env ...string) context.Context {
+	return context.WithValue(ctx, envKey{}, env)
+}
+
+// Env is what the calls of ctx say (WithEnv).
+func Env(ctx context.Context) []string {
+	env, _ := ctx.Value(envKey{}).([]string)
+	return env
+}
+
 // Stream is w for a child process: the file beneath, where w only puts words into what this process says itself. A child that has the file needs
 // no pipe, so one that it leaves behind holds nobody up, and it still sees a terminal.
 func Stream(w io.Writer) io.Writer {
@@ -57,7 +70,7 @@ func Run(ctx context.Context, c *Call) (int, []byte) {
 	var stdout bounded
 	cmd := exec.CommandContext(callCtx, c.Executable, argv...) // #nosec G204 -- this front, with verbs the workflow itself names
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, &stdout, Stream(c.Progress)
-	cmd.Env = append(os.Environ(), "FROSTLINE_OUTPUT=json")
+	cmd.Env = append(append(os.Environ(), Env(ctx)...), "FROSTLINE_OUTPUT=json")
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) } // Ctrl-C lets the call finish its cleanup, then WaitDelay kills it
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
