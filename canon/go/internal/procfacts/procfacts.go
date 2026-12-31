@@ -16,3 +16,18 @@ type Facts struct {
 	Tgid       int32     `json:"tgid,omitempty"` // its process
 	NoNewPrivs bool      `json:"nnp"`            // on any thread
 }
+
+// Task names one task of the asker's account: its thread id and the inode of its pidfd, which no later task has.
+type Task struct {
+	Ino uint64
+	Pid int32
+}
+
+// Seen is what the service read of one task it was asked about with others. Gone: it has no live task of the asker's account by that
+// name. Else Cgroup, State, Start, Tgid and Mountinfo are set, and Mountinfo has at least the rows of its mount table whose mount
+// point is a folder the question named or lies above one.
+type Seen struct {
+	Facts
+
+	Gone bool
+}

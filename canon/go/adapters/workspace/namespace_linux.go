@@ -89,23 +89,29 @@ func CheckNamespaces(proc, target string, uid int, hidden HiddenThreads) error {
 		return fmt.Errorf("%w: list the device processes: %w", errUnmaskedCoreIO, err)
 	}
 	defer core.tables.release()
+	hiddenHeld := make(chan error, 1) // read beside the visible ones: with many devices up each half takes its time
+	go func() { hiddenHeld <- core.holdHidden(concealed, target, hidden) }()
+	visibleErr := core.holdVisible(proc, processes, target, uid)
+	if hiddenErr := <-hiddenHeld; visibleErr == nil {
+		return hiddenErr
+	}
+	return visibleErr
+}
+
+// holdVisible holds the threads of the device processes /proc shows the core.
+func (core *coreIOMountView) holdVisible(proc string, processes []deviceProcess, target string, uid int) error {
 	for _, process := range processes {
 		group := filepath.Join(proc, strconv.Itoa(process.pid), "task")
 		threads := make([]string, len(process.threads))
 		for i, tid := range process.threads {
 			threads[i] = filepath.Join(group, strconv.Itoa(tid))
 		}
-		if checkErr := checkDeviceProcess(filepath.Join(group, strconv.Itoa(process.pid)), threads, target, strconv.Itoa(uid), &core); checkErr != nil {
+		if checkErr := checkDeviceProcess(filepath.Join(group, strconv.Itoa(process.pid)), threads, target, strconv.Itoa(uid), core); checkErr != nil {
 			refusal := fmt.Errorf("check process %d for caller I/O: %w", process.pid, checkErr)
 			if errors.Is(checkErr, errViewUnmasked) {
 				return processRefused{refusal}
 			}
 			return refusal
-		}
-	}
-	for _, task := range concealed {
-		if err := core.holdHidden(task, target, hidden); err != nil {
-			return err
 		}
 	}
 	return nil
@@ -819,10 +825,16 @@ func (l *launcherRecord) hold(tables *mountTables, dir, target string) error {
 	return nil
 }
 
+// places are the private root under both paths of the state.
+func (l *launcherRecord) places(target string) []string {
+	return []string{target, filepath.Join(l.RealState, "core-io")}
+}
+
 // masks says whether a mount table carries the launcher's masks: exactly one tmpfs mask at core-io under both paths of the state,
-// reaching the table's root.
+// reaching the table's root. It judges by the rows whose mount point is one of these places or lies above one and by no other, so it
+// says the same of a whole table and of those rows alone, which is all holdHidden asks the namespace service for.
 func (l *launcherRecord) masks(mounts []byte, target string) bool {
-	for _, at := range []string{target, filepath.Join(l.RealState, "core-io")} {
+	for _, at := range l.places(target) {
 		if !hasCoreIOMask(mounts, at) || !maskReachesRoot(mounts, at) {
 			return false
 		}
@@ -830,11 +842,12 @@ func (l *launcherRecord) masks(mounts []byte, target string) bool {
 	return true
 }
 
-// HiddenThreads reads a device thread that a procfs with hidepid=invisible hides from the core (a non-dumpable thread of the core's
-// own account: hidepid hides what the reader may not ptrace-read), named by its thread id and pidfs inode: the namespace service's
-// facts with their view (hostfacts.FactsLink.View). found is false when the service has no live task of the core's account by that
-// inode: it ended, or it is another account's.
-type HiddenThreads func(tid int32, ino uint64) (facts procfacts.Facts, found bool, err error)
+// HiddenThreads reads the device threads that a procfs with hidepid=invisible hides from the core (non-dumpable threads of the core's
+// own account: hidepid hides what the reader may not ptrace-read), each named by its thread id and pidfs inode, through the namespace
+// service (hostfacts.FactsLink.View): one answer for each of tasks, in their order, its mount table at least with every row whose
+// mount point is a folder in over or lies above one. Gone is one the service has no live task of the core's account for: it ended, or
+// it is another account's.
+type HiddenThreads func(tasks []procfacts.Task, over []string) ([]procfacts.Seen, error)
 
 // hiddenTask is a device thread /proc showed as gone while a pidfd of it said it lives: hidepid hides it.
 type hiddenTask struct {
@@ -862,26 +875,50 @@ func taskAlive(tid int) (ino uint64, alive bool, err error) {
 	return st.Ino, true, nil
 }
 
-// holdHidden holds a device thread hidepid hides to the mask as checkDeviceProcess holds a visible one, on what the namespace
+// holdHidden holds the device threads hidepid hides to the mask, every one of them, on answers read for this check alone.
+func (core *coreIOMountView) holdHidden(concealed []hiddenTask, target string, hidden HiddenThreads) error {
+	if len(concealed) == 0 {
+		return nil
+	}
+	tasks := make([]procfacts.Task, len(concealed))
+	for i, task := range concealed {
+		tasks[i] = procfacts.Task{Pid: int32(task.tid), Ino: task.ino} //nolint:gosec // a thread id
+	}
+	over := []string{target}
+	if core.launcher != nil {
+		over = core.launcher.places(target)
+	}
+	seen, err := hidden(tasks, over)
+	if err != nil {
+		return fmt.Errorf("%w: read %d hidden threads: %w", errUnmaskedCoreIO, len(tasks), err)
+	}
+	if len(seen) != len(tasks) {
+		return fmt.Errorf("%w: %d hidden threads were read as %d", errUnmaskedCoreIO, len(tasks), len(seen))
+	}
+	for i := range seen {
+		if err := core.holdSeen(concealed[i].tid, &seen[i], target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// holdSeen holds a device thread hidepid hides to the mask as checkDeviceProcess holds a visible one, on what the namespace
 // service read of it: an answer means all of its ids are the core account's (so it is held), unless it is a zombie, no longer in
 // a device unit, or a stand-in the service vouches for; its mount table must carry the launcher's masks. A thread the service
 // cannot read refuses, and so does one outside a launcher namespace (only the launcher's masks can be read from a mount table).
-func (core *coreIOMountView) holdHidden(task hiddenTask, target string, hidden HiddenThreads) error {
-	facts, found, err := hidden(int32(task.tid), task.ino) //nolint:gosec // a thread id
-	if err != nil {
-		return fmt.Errorf("%w: read hidden thread %d: %w", errUnmaskedCoreIO, task.tid, err)
-	}
-	if !found || facts.State == "Z" || !devicecg.InText("0::"+facts.Cgroup+"\n") {
+func (core *coreIOMountView) holdSeen(tid int, facts *procfacts.Seen, target string) error {
+	if facts.Gone || facts.State == "Z" || !devicecg.InText("0::"+facts.Cgroup+"\n") {
 		return nil
 	}
 	if core.launcher == nil {
-		return fmt.Errorf("%w: thread %d is hidden from the dispatcher outside a launcher namespace", errUnmaskedCoreIO, task.tid)
+		return fmt.Errorf("%w: thread %d is hidden from the dispatcher outside a launcher namespace", errUnmaskedCoreIO, tid)
 	}
 	if vouchedStandIn(strconv.Itoa(int(facts.Tgid)), facts.Start) {
 		return nil
 	}
 	if !core.launcher.masks([]byte(facts.Mountinfo), target) {
-		return processRefused{fmt.Errorf("thread %d: %w", task.tid, errViewUnmasked)}
+		return processRefused{fmt.Errorf("thread %d: %w", tid, errViewUnmasked)}
 	}
 	return nil
 }

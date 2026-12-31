@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/internal/procfacts"
 )
 
 // fakeService is an in-process stand-in for the namespace service: it reads one request per connection, hands it to answer, and
@@ -479,5 +481,53 @@ func TestSlotStatusDecodesTheSlicesPressureWarning(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"free":true,"held":2}`), &without); err != nil || without.Pressure != nil {
 		t.Errorf("an older service: %+v, %v", without.Pressure, err)
+	}
+}
+
+// An answer about several tasks is one only when it says that its tables are the rows over the folders asked about, and has every
+// task in its place: any other is an error, never a table that lacks rows.
+func TestViewsReadsOnlyAWholeAnswer(t *testing.T) {
+	const one, two = `{"pid":5,"ino":50,"tgid":5,"state":"S","start":"9","cgroup":"/c","table":0}`, `{"pid":6,"ino":60,"gone":true}`
+	const over, tables = `"over":["/a","/b"]`, `"tables":["row\n"]`
+	for _, tc := range []struct {
+		name, reply string
+		ok          bool
+	}{
+		{"whole", `{"ok":true,` + over + `,"tasks":[` + one + `,` + two + `],` + tables + `}`, true},
+		{"no mark", `{"ok":true,"tasks":[` + one + `,` + two + `],` + tables + `}`, false},
+		{"the rows over other folders", `{"ok":true,"over":["/a","/c"],"tasks":[` + one + `,` + two + `],` + tables + `}`, false},
+		{"the rows over one of them", `{"ok":true,"over":["/a"],"tasks":[` + one + `,` + two + `],` + tables + `}`, false},
+		{"a task left out", `{"ok":true,` + over + `,"tasks":[` + one + `],` + tables + `}`, false},
+		{"one too many", `{"ok":true,` + over + `,"tasks":[` + one + `,` + two + `,` + two + `],` + tables + `}`, false},
+		{"another order", `{"ok":true,` + over + `,"tasks":[` + two + `,` + one + `],` + tables + `}`, false},
+		{"another inode", `{"ok":true,` + over + `,"tasks":[` + strings.Replace(one, "50", "51", 1) + `,` + two + `],` + tables + `}`, false},
+		{"no table", `{"ok":true,` + over + `,"tasks":[` + strings.Replace(one, `,"table":0`, "", 1) + `,` + two + `],` + tables + `}`, false},
+		{"a table that is not there", `{"ok":true,` + over + `,"tasks":[` + strings.Replace(one, `"table":0`, `"table":1`, 1) + `,` + two + `],` + tables + `}`, false},
+		{"a table before the first", `{"ok":true,` + over + `,"tasks":[` + strings.Replace(one, `"table":0`, `"table":-1`, 1) + `,` + two + `],` + tables + `}`, false},
+		{"no state", `{"ok":true,` + over + `,"tasks":[` + strings.Replace(one, `"state":"S",`, "", 1) + `,` + two + `],` + tables + `}`, false},
+		{"the answer of one task", `{"ok":true,"uids":[1,1,1,1],"gids":[1,1,1,1],"nnp":false,"cgroup":"/c","mountinfo":"row"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := startFake(t, func(map[string]any) fakeReply { return ok(tc.reply) })
+			conn, err := Dial(ctx5(t), f.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			seen, err := conn.Views(ctx5(t), []procfacts.Task{{Pid: 5, Ino: 50}, {Pid: 6, Ino: 60}}, []string{"/a", "/b"})
+			if !tc.ok {
+				if seen != nil || !errors.Is(err, ErrProtocol) {
+					t.Fatalf("got %+v, %v", seen, err)
+				}
+				return
+			}
+			if err != nil || len(seen) != 2 || seen[0].Mountinfo != "row\n" || seen[0].Tgid != 5 || seen[0].Cgroup != "/c" || seen[0].Gone || !seen[1].Gone {
+				t.Fatalf("got %+v, %v", seen, err)
+			}
+			request := <-f.seen
+			if asked, _ := json.Marshal(request["tasks"]); string(asked) != "[[5,50],[6,60]]" || request["op"] != "facts" {
+				t.Fatalf("asked %v", request)
+			}
+		})
 	}
 }

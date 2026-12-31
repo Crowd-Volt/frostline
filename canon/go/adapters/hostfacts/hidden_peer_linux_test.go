@@ -8,11 +8,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
 	"frostline/cli/arbiter"
+	"frostline/internal/procfacts"
 )
 
 // factsService is a stand-in for the namespace service's facts connection: it serves requests on a connection until answer
@@ -23,7 +26,11 @@ type factsService struct {
 	path     string
 	accepts  atomic.Int64
 	requests atomic.Int64
+	old      bool         // a service of an older kit: it knows no question about several tasks
+	alone    atomic.Bool  // it ends every connection after the first at once
+	largest  int          // an answer about more tasks than this is too large (0: none is)
 	views    atomic.Int64 // requests that asked for the view
+	several  atomic.Int64 // requests that asked about several tasks
 }
 
 func startFacts(t *testing.T, answer func(n int64) (map[string]any, bool)) *factsService {
@@ -44,6 +51,10 @@ func startFacts(t *testing.T, answer func(n int64) (map[string]any, bool)) *fact
 			conn, aerr := s.listener.Accept()
 			if aerr != nil {
 				return
+			}
+			if s.alone.Load() && s.accepts.Load() > 0 {
+				_ = conn.Close()
+				continue
 			}
 			s.accepts.Add(1)
 			go func() {
@@ -72,7 +83,7 @@ func (s *factsService) serve(conn net.Conn) {
 		if request["view"] == true {
 			s.views.Add(1)
 		}
-		reply, end := s.answer(s.requests.Add(1))
+		reply, end := s.reply(request)
 		if reply != nil {
 			out, _ := json.Marshal(reply)
 			_, _ = conn.Write(append(binary.BigEndian.AppendUint32(nil, uint32(len(out))), out...)) //nolint:gosec // a test message
@@ -81,6 +92,38 @@ func (s *factsService) serve(conn net.Conn) {
 			return
 		}
 	}
+}
+
+// reply answers a question about several tasks as the service does, each from what answer says of one, and any other with answer.
+func (s *factsService) reply(request map[string]any) (map[string]any, bool) {
+	tasks, _ := request["tasks"].([]any)
+	if tasks == nil {
+		return s.answer(s.requests.Add(1))
+	}
+	s.several.Add(1)
+	if s.old {
+		return map[string]any{"ok": false, "err": "facts takes pid and ino (its pidfs inode), and view", "code": "protocol"}, true
+	}
+	if s.largest != 0 && len(tasks) > s.largest {
+		return map[string]any{"ok": false, "err": "the answer is too large for one message", "code": "too-large"}, true
+	}
+	seen, tables := []any{}, []any{}
+	for _, task := range tasks {
+		pair, _ := task.([]any)
+		pid, _ := pair[0].(float64)
+		s.requests.Add(1)
+		one, _ := s.answer(int64(pid) - 99) // by the task: questions come side by side
+		if one["code"] == "not-found" {
+			seen = append(seen, map[string]any{"pid": pair[0], "ino": pair[1], "gone": true})
+			continue
+		}
+		if one["ok"] != true {
+			return one, true
+		}
+		seen = append(seen, map[string]any{"pid": pair[0], "ino": pair[1], "tgid": pair[0], "state": "S", "start": "4242", "cgroup": one["cgroup"], "table": len(tables)})
+		tables = append(tables, "row of "+strconv.Itoa(int(pid)))
+	}
+	return map[string]any{"ok": true, "over": request["over"], "tasks": seen, "tables": tables}, false
 }
 
 func (s *factsService) stop() {
@@ -215,50 +258,139 @@ func TestFactsLinkAsksABusyServiceAgain(t *testing.T) {
 	}
 }
 
-// View asks with the view and reads a not-found answer as no task to hold, on the same connection.
+var viewOver = []string{"/a/core-io", "/b/core-io"} //nolint:gochecknoglobals // a test's question
+
+func viewTasks(n int) []procfacts.Task {
+	tasks := make([]procfacts.Task, n)
+	for i := range tasks {
+		tasks[i] = procfacts.Task{Pid: int32(100 + i), Ino: uint64(7000 + i)} //nolint:gosec // a test number
+	}
+	return tasks
+}
+
+// View asks about many tasks in few questions, more than one side by side, and has an answer for each, in the order asked; a
+// not-found one is no task to hold. An answer too large for one message is asked for in halves. A connection beside the link's own
+// that the service refuses, or that breaks, costs nothing: its question is asked on the link's own.
 func TestFactsLinkView(t *testing.T) {
+	for _, tc := range []struct {
+		tasks, largest, questions, most, connections int
+		alone                                        bool
+	}{
+		{tasks: 0},
+		{tasks: 1, questions: 1, most: 1, connections: 1},
+		{tasks: 64, questions: 1, most: 1, connections: 1},
+		{tasks: 65, questions: 2, most: 2, connections: 2},
+		{tasks: 150, questions: 3, most: 3, connections: 3},
+		{tasks: 1000, questions: 16, most: 16, connections: 1 + viewHelpers},
+		{tasks: 1000, questions: 16, most: 16, connections: 1, alone: true},
+		{tasks: 150, largest: 20, questions: 7 + 7 + 3, most: 7 + 7 + 3 + 2, connections: 1 + 3 + 2 + 14},
+	} {
+		svc := startFacts(t, func(n int64) (map[string]any, bool) {
+			if n%10 == 3 {
+				return map[string]any{"ok": false, "err": "no such process of yours", "code": "not-found"}, false
+			}
+			return factsReply(false), false
+		})
+		svc.largest = tc.largest
+		svc.alone.Store(tc.alone)
+		link := svc.link()
+		if tc.alone {
+			_, _ = link.Facts(100, 7) // the link's own connection comes first
+		}
+		seen, err := link.View(viewTasks(tc.tasks), viewOver)
+		if err != nil || len(seen) != tc.tasks {
+			t.Fatalf("%+v: %d answers, %v", tc, len(seen), err)
+		}
+		for i := range seen {
+			gone := i%10 == 2
+			if seen[i].Gone != gone || !gone && (seen[i].Mountinfo != "row of "+strconv.Itoa(100+i) || seen[i].Tgid != int32(100+i) || seen[i].Start != "4242") { //nolint:gosec // a test number
+				t.Fatalf("%+v: answer %d is %+v", tc, i, seen[i])
+			}
+		}
+		if q, c := int(svc.several.Load()), int(svc.accepts.Load()); q < tc.questions || q > tc.most || c > tc.connections || svc.views.Load() != 0 {
+			t.Fatalf("%+v: %d questions on %d connections", tc, q, c)
+		}
+		link.Close()
+	}
+}
+
+// Questions are open side by side: the service answers none of them before every connection View may open has one.
+func TestFactsLinkViewAsksSideBySide(t *testing.T) {
+	var all sync.WaitGroup
+	all.Add(1 + viewHelpers)
+	svc := startFacts(t, func(n int64) (map[string]any, bool) {
+		if n%int64(arbiter.MaxTasks) == 1 {
+			all.Done()
+			all.Wait()
+		}
+		return factsReply(false), false
+	})
+	link := svc.link()
+	defer link.Close()
+	if seen, err := link.View(viewTasks((1+viewHelpers)*arbiter.MaxTasks), viewOver); err != nil || len(seen) != (1+viewHelpers)*arbiter.MaxTasks {
+		t.Fatalf("%d answers, %v", len(seen), err)
+	}
+}
+
+// One task whose answer does not fit refuses: there is nothing left to halve, and no part of a table is an answer.
+func TestFactsLinkViewOfATableTooLargeRefuses(t *testing.T) {
+	svc := startFacts(t, func(int64) (map[string]any, bool) {
+		return map[string]any{"ok": false, "err": "the mount table is too large to read", "code": "too-large"}, true
+	})
+	link := svc.link()
+	defer link.Close()
+	if seen, err := link.View(viewTasks(5), viewOver); seen != nil || !arbiter.IsCode(err, "too-large") {
+		t.Fatalf("%v %v: want a too-large error", seen, err)
+	}
+}
+
+// A service of an older kit refuses the question about several tasks. It is asked about each by itself, as an older core does, and
+// answers whole tables; with many phones up it refuses one as too large, and so does the check.
+func TestFactsLinkViewOfAnOlderService(t *testing.T) {
+	const whole = "24 1 0:19 / / rw - overlay overlay rw\n"
 	svc := startFacts(t, func(n int64) (map[string]any, bool) {
 		if n == 1 {
 			return map[string]any{"ok": false, "err": "no such process of yours", "code": "not-found"}, false
 		}
+		if n == 4 {
+			return map[string]any{"ok": false, "err": "the mount table is too large to answer", "code": "too-large"}, true
+		}
 		reply := factsReply(false)
-		reply["tgid"], reply["state"], reply["start"], reply["mountinfo"] = 77, "S", "4242", "24 1 0:19 / / rw - overlay overlay rw\n"
+		reply["tgid"], reply["state"], reply["start"], reply["mountinfo"] = 77, "S", "4242", whole
 		return reply, false
 	})
+	svc.old = true
 	link := svc.link()
 	defer link.Close()
-	if _, found, err := link.View(9, 7); found || err != nil {
-		t.Fatalf("not-found: found=%t err=%v", found, err)
+	seen, err := link.View(viewTasks(3), viewOver)
+	if err != nil || len(seen) != 3 || !seen[0].Gone || seen[1].Gone || seen[2].Mountinfo != whole || seen[2].Tgid != 77 || seen[2].State != "S" || seen[2].Start != "4242" {
+		t.Fatalf("%+v %v", seen, err)
 	}
-	view, found, err := link.View(9, 7)
-	if !found || err != nil || view.Tgid != 77 || view.State != "S" || view.Start != "4242" || view.Mountinfo == "" {
-		t.Fatalf("view: %+v %t %v", view, found, err)
+	if svc.several.Load() != 1 || svc.views.Load() != 3 || svc.accepts.Load() != 2 {
+		t.Fatalf("several=%d views=%d connections=%d, want 1, 3 and 2", svc.several.Load(), svc.views.Load(), svc.accepts.Load())
 	}
-	if svc.views.Load() != 2 || svc.accepts.Load() != 1 {
-		t.Fatalf("views=%d connections=%d, want 2 and 1", svc.views.Load(), svc.accepts.Load())
+	if seen, err = link.View(viewTasks(1), viewOver); seen != nil || !arbiter.IsCode(err, "too-large") {
+		t.Fatalf("%v %v: want a too-large error", seen, err)
 	}
-	if _, err := link.Facts(9, 7); err != nil || svc.views.Load() != 2 {
+	if _, err := link.Facts(9, 7); err != nil || svc.views.Load() != 4 {
 		t.Fatalf("Facts asked for the view: %v", err)
 	}
 }
 
-// A live thread the service could not read is no ended one: View answers an error (the check refuses) and the connection stays.
-func TestFactsLinkViewOfAnUnreadableThreadRefuses(t *testing.T) {
+// A live thread the service could not read is no ended one: View answers an error for all of them, so the check refuses.
+func TestFactsLinkViewWithAnUnreadableThreadRefuses(t *testing.T) {
 	svc := startFacts(t, func(n int64) (map[string]any, bool) {
-		if n == 1 {
+		if n == 2 {
 			return map[string]any{"ok": false, "err": "that process could not be read", "code": "unreadable"}, false
 		}
 		return factsReply(false), false
 	})
 	link := svc.link()
 	defer link.Close()
-	if _, found, err := link.View(42, 7); found || !arbiter.IsCode(err, "unreadable") {
-		t.Fatalf("found %v, err %v: want an unreadable error", found, err)
+	if seen, err := link.View(viewTasks(3), viewOver); seen != nil || !arbiter.IsCode(err, "unreadable") {
+		t.Fatalf("%v, err %v: want an unreadable error", seen, err)
 	}
 	if _, err := link.Facts(42, 7); err != nil {
 		t.Fatal(err)
-	}
-	if got := svc.accepts.Load(); got != 1 {
-		t.Fatalf("unreadable ended the connection (%d connections)", got)
 	}
 }

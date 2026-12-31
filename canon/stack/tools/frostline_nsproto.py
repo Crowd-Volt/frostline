@@ -18,6 +18,10 @@ Operations of version 1 (frostline_nsd.OPS is the table; a new operation is one 
                                          hidepid hides from it, with view its process, state, start and mount table too; the
                                          connection stays open for further facts requests, each read afresh (the core's facts
                                          connection)
+             {tasks: [[pid, ino], ...], over: [path, ...]}
+                                         the same of up to 64 tasks at once, for the core's check of hidden device threads: of
+                                         each mount table only the rows that lie over these one or two folders, and `over` again
+                                         as the mark of that
   mount      {argv}                      one of the three mount verbs, made inside the account's namespace (a launch's own folders)
   spawn      {kind, argv, env, cwd, stdout, stderr, nfds}
                                          start a process in the account's namespace, as the account. fds: stdin, stdout, stderr,
