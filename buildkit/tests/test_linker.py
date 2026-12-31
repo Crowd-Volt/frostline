@@ -136,6 +136,16 @@ class Program(Linker):
         for name in 'AB':
             self.assertEqual((self.dir / name).read_text().splitlines()[1:], ['%s_1.o' % name, '%s_2.o' % name])
 
+    def test_a_framework_in_other_capitals_is_found_as_on_a_macs_disk(self):
+        self.stand_in(self.tools / 'llvm23/bin/ld64.lld', 'print(*sys.argv[1:])')
+        for name in ('One/ComposeApp', 'One/Exact', 'Two/exact', 'One/Pair', 'Two/PAIR', 'sdk/System/Library/Frameworks/UIKit'):
+            (self.dir / (name + '.framework')).mkdir(parents=True)
+        place = ['-F' + str(self.dir / 'One'), '-F', self.dir / 'Two', '-F/not/there', '-syslibroot', self.dir / 'sdk', '-o', self.dir / 'App']
+        done = self.link(*place, '-framework', 'composeApp', '-weak_framework', 'uikit', '-framework', 'Exact', '-needed_framework', 'exact', '-framework', 'pair', '-framework', 'none', '-ObjC')
+        self.assertIn('-framework ComposeApp -weak_framework UIKit -framework Exact -needed_framework exact -framework pair -framework none -ObjC', done.stdout)
+        self.assertEqual(done.stderr.splitlines(), ['warning: the framework composeApp is called ComposeApp on this disk; a Mac does not tell them apart',
+                                                    'warning: the framework uikit is called UIKit on this disk; a Mac does not tell them apart'])
+
     def test_a_long_command_comes_as_a_file(self):
         merged = self.merged('Package.o', 'p.o')
         self.link('@%s' % self.file('words', '%s -o "%s"' % (merged, self.dir / 'App')))
