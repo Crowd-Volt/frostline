@@ -89,8 +89,11 @@ Future<XcodeBuildResult> flbUpdate({
   return XcodeBuildResult(success: true);
 }
 
+/// A Debug build, of the flavor in FLB_FLAVOR when there is one. sdk.py writes it out of the release's own BuildInfo.debug, whose words are others in each release.
+final BuildInfo flbDebug = BuildInfo.debug;
+
 Future<int> updateProject() async =>
-    (await flbUpdate(app: FlbApp(FlutterProject.current().ios), buildInfo: BuildInfo.debug)).success ? 0 : 1;
+    (await flbUpdate(app: FlbApp(FlutterProject.current().ios), buildInfo: flbDebug)).success ? 0 : 1;
 
 Future<void> main(List<String> args) async {
   final String text = io.Platform.environment['FLB_XCODE_VERSION'] ?? '';

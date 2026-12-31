@@ -294,7 +294,7 @@ class Project:
         """The app as Flutter's tool prepares it, then its Xcode project (swb/flutter/app.py)"""
         if not self.config.lower().startswith('debug'):
             raise Fail('Flutter makes only Debug apps for the simulator, on a Mac too')
-        app, ios = ours('flutter.app').App(self.root, self.work, cache() / 'flutter', self.options.flutter, self.options.entry, self.config), self.root / 'ios'
+        app, ios = ours('flutter.app').App(self.root, self.work, cache() / 'flutter', self.options.flutter, self.options.entry, self.config, self.scheme), self.root / 'ios'
         try:
             self.flutter_app, self.base = app, app.ready(self.derived / 'Build/Products' / (self.config + '-iphonesimulator'))
             if (ios / 'Podfile').is_file():
@@ -666,7 +666,7 @@ def project_words(one, phone=False):
     """Give the command ONE the words that say which project is built and how, and with PHONE on which phone it is shown"""
     one.add_argument('path', nargs='?', default='.')
     one.add_argument('--target', help='which target, when there are several')
-    one.add_argument('--scheme', help='build by this scheme: its targets, its configuration, and its scripts before and after')
+    one.add_argument('--scheme', '--flavor', help='build by this scheme: its targets, its configuration, and its scripts before and after. Flutter calls it a flavor')
     one.add_argument('--config', help='the build configuration (the one that the scheme runs, else Debug)')
     one.add_argument('--ios', metavar='X.Y', type=lambda text: ours('ahead').version(text), help='build an app that is made for a newer iOS for this one')
     one.add_argument('--flutter', metavar='X.Y.Z', help='build a Flutter app with this release (the one that the project names, or that made it)')

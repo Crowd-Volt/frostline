@@ -7,6 +7,7 @@
 
 After that it is an Xcode project like others, with pods or without. Its script phases call Flutter, which compiles the Dart code to a kernel file: that is a Debug
 app, which is what Flutter makes for a simulator on a Mac too."""
+import base64
 import contextlib
 import json
 import os
@@ -21,6 +22,7 @@ import advice
 import not_there
 import pbx
 import project
+import schemes
 from flutter import generated, releases, sdk
 from listen import Fail, say
 
@@ -32,13 +34,16 @@ OWN_PACKAGE = re.compile(r"""^  (\w+):[ \t]*(?:#.*)?\n    +path:[ \t]*["']?([^\s
 OLD_DART = re.compile(r'The current Dart SDK version is (\d+\.\d+\.\d+)\S*\n(?:.*\n)*?.*requires SDK version (?:\^|>=)(\d+\.\d+\.\d+)[\s,<]')
 NO_FILE = re.compile(r"Error when reading '([^']+\.dart)': No such file or directory")
 NO_ARM64 = re.compile(r'^(.*\bEXCLUDED_ARCHS\[sdk=iphonesimulator\*\]=.*?) arm64\b', re.M)
+NO_FLAVOR = re.compile(r'\breportFlavorNotFoundAndExit\b|\bspecify a --flavor option\b')
 NO_ASSET = re.compile(r'No file or variants found for asset: (\S+?)\.?(?:\\n|\s|$)')
 OWN_ERROR = re.compile(r'^ *(?:.*: )?lib/\S+\.dart:\d+:\d+: Error: ', re.M)
 
 
 class App:
-    def __init__(self, root, work, cache, option=None, entry=None, config='Debug'):
-        """ROOT: the folder with pubspec.yaml. WORK: this project's folder in flb's cache. CACHE: where the releases of Flutter lie. OPTION: the release that the person named."""
+    def __init__(self, root, work, cache, option=None, entry=None, config='Debug', scheme=None):
+        """ROOT: the folder with pubspec.yaml. WORK: this project's folder in flb's cache. CACHE: where the releases of Flutter lie. OPTION: the release that the person named.
+        SCHEME: the one to build by. For Flutter each that is not called Runner is a flavor."""
+        self.flavor = scheme if (scheme or 'runner').lower() != 'runner' else None
         self.root, self.ios, self.work, self.cache, self.option, self.entry, self.config = Path(root), Path(root) / 'ios', Path(work), Path(cache), option, entry, config
         self.version, self.why = (option, 'asked for') if option else releases.choose(self.root)
         self.log = self.work / 'flutter.log'
@@ -180,7 +185,13 @@ class App:
     def update(self, tool, env):
         """What `flutter build ios` changes in a project of an older release: the oldest iOS, the scheme, Swift packages and others (tool.dart)"""
         env = dict(env, FLB_PLUTIL=str(KIT / 'swift/usr/bin/plutil'), PATH=os.pathsep.join([str(KIT / 'swb/script-bin'), str(KIT / 'swb/bin'), env['PATH']]))
-        sdk.call('bringing the project up to date with Flutter %s' % self.version, [*tool, '--flb-update-project'], self.log.with_name('flutter-project.log'), env=env, cwd=self.root)
+        env.update({'FLB_FLAVOR': self.flavor} if self.flavor else {})
+        log = self.log.with_name('flutter-project.log')
+        try:
+            sdk.call('bringing the project up to date with Flutter %s' % self.version, [*tool, '--flb-update-project'], log, env=env, cwd=self.root)
+        except Fail as failure:
+            names = [name for one in sorted(self.ios.glob('*.xcodeproj')) for name in schemes.files(one)] if NO_FLAVOR.search(releases.read(log)) else ()
+            raise failure.more('The project has no scheme %s, but %s. Each is a flavor: --flavor NAME builds one, as in `flutter run --flavor NAME`' % (self.flavor or 'Runner', ', '.join(names))) if names else failure
 
     def raise_the_packages(self):
         """The generated package with the plugins asks for the app's oldest iOS when that is higher than Flutter's own, so that a plugin which needs it fits"""
@@ -199,7 +210,8 @@ class App:
     def enter(self):
         """What `flutter build ios -t FILE` writes and `pub get` does not: the Dart file that the app begins with, and in releases before 3.0 that each widget knows its
         place in the source. Hot reload compiles the changes so, and an app without that takes none."""
-        wanted = {'TRACK_WIDGET_CREATION': 'true', **({'FLUTTER_TARGET': self.entry} if self.entry else {})}
+        flavor = {'FLAVOR': self.flavor, 'DART_DEFINES': base64.b64encode(b'FLUTTER_APP_FLAVOR=' + self.flavor.encode()).decode()} if self.flavor else {}      # its assets, and appFlavor in Dart
+        wanted = {'TRACK_WIDGET_CREATION': 'true', **flavor, **({'FLUTTER_TARGET': self.entry} if self.entry else {})}
         for name, form in zip(GENERATED, ('%s=%s', 'export "%s=%s"')):
             path = self.ios / 'Flutter' / name
             before = releases.read(path)

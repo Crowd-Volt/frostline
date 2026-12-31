@@ -232,6 +232,7 @@ def ready(folder, version, log):
 
 
 # ---------------------------------------------------------------- Flutter's tool, as on a Mac
+DEBUG = re.compile(r'\bdebug = (?:const )?BuildInfo\(\s*BuildMode\.debug,\s*null,(.*?)\);', re.S)
 MIGRATIONS = re.compile(r'^Future<XcodeBuildResult> buildXcodeProject\(\{\n.*?^\}\) async \{\n(.*?)(?=^  if \(!_checkXcodeVersion\(\)\) \{\n)', re.M | re.S)
 
 
@@ -250,6 +251,9 @@ def tool_source(root):
     taken = re.search(r'factory XcodeProjectInterpreter\.test\(\{(.*?)\}\)', (place / 'xcodeproj.dart').read_text(), re.S)
     if taken and not re.search(r'\bbuild\b', taken[1]):
         source = source.replace('      build: build,\n', '')            # before 3.3 the tool asks for the version of Xcode alone
+    debug = DEBUG.search(releases.read(place.with_name('build_info.dart')))
+    if debug:
+        source = source.replace('flbDebug = BuildInfo.debug;', "flbDebug = BuildInfo(\n  BuildMode.debug,\n  io.Platform.environment['FLB_FLAVOR'],%s);" % debug[1])
     before, after = source.split('// FLB: the imports of mac.dart\n')
     return before + imports + after
 
