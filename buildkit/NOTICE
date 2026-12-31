@@ -58,6 +58,10 @@ swb/bin/launch_images.py
     the places of a launch image and the names that Xcode gives them follow Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/launch.rs, MIT,
     Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
 
+assets/patches/0006-alternate-icons.patch
+    how Xcode lists the icons that an app can change to follows Paron, https://github.com/matinzd/paron, commit defc047, crates/paron/src/assets/catalog.rs, MIT,
+    Copyright (c) 2026 Matin Zadeh Dolatabad. The code here is ours.
+
 swb/xcproj.py
     after tools/launcher/core/src/dev/xcproj.rs of x86sim, as above: translated into Python and changed
     Copyright (C) 2025-2026 the x86Sim authors, GPL-3.0-or-later
