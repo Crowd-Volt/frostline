@@ -9,7 +9,7 @@ together with the targets they use, so two archives can hold the same object; it
 with Apple's linker. The archives stand where their objects stood on the command line, ahead of the libraries: behind them, the linker would first
 take a symbol from a library that has it too, and then find it twice.
 
-One fault of ld64.lld is mended on the way: swb/selector_names.py says which. Two libraries that define the same names are linked where Apple's linker links them, and a warning says so:
+Two faults of ld64.lld are mended on the way: swb/selector_names.py and swb/method_lists.py say which. Two libraries that define the same names are linked where Apple's linker links them, and a warning says so:
 swb/same_names.py. A framework that is asked for in other capitals than it has is found, as on a Mac's disk (-framework composeApp for ComposeApp.framework).
 
 Everything else reaches ld64.lld as it was given."""
@@ -26,6 +26,7 @@ from pathlib import Path
 
 KIT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(KIT / 'swb'))
+import method_lists
 import same_names
 import selector_names
 
@@ -227,6 +228,7 @@ def link(words):
     if names:
         kept.append(beside + '.names.o')
         selector_names.write(names, kept[-1])
+    kept += method_lists.options(words)
     at = len(kept) if at is None else at
     if len(merged) < 2:
         return run([*kept[:at], *(part for one in merged for part in ('-force_load', one)), *kept[at:]], beside)
