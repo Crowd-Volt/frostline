@@ -103,7 +103,7 @@ func request(ctx context.Context, stdin io.Reader) any {
 // requestKeys are Request's JSON names exactly. encoding/json matches a key to a field ignoring case and Unicode folding
 // (`timeout_ſ` sets TimeoutS) and keeps the last match, so any other key is refused before the decode: the budgets are the
 // broker's to set, never a script's (REVIEW-2110 F1).
-var requestKeys = []string{"args", "source", "nonce", "timeout", "devices", "lent", "timeout_s", "calls_each"}
+var requestKeys = []string{"args", "source", "nonce", "timeout", "devices", "lent", "timeout_s", "calls_each", "check", "begun"}
 
 // decode reads the broker's request: one JSON object whose keys are all exactly Request's.
 func decode(raw []byte) (Request, error) {

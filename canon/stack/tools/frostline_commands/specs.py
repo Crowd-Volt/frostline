@@ -476,7 +476,7 @@ RUN = Command[RunArgs, Host, Result](
     handler=LazyHandler("flows", "run"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="run sandboxed JavaScript or TypeScript next to the device (`run FILE | -`), or inspect past runs (`run show|list`)",
-    description="In a saved check, the app under test is already running: omit d.up and d.down. A check that has to begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app keeps a login; without it, a second run goes on where the first one ended.",
+    description="In a saved check, the app under test is already running: omit d.up and d.down. A check that has to begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app keeps a login; without it, a second run goes on where the first one ended. A script given as a file is a saved check, yours too: the first start that it makes itself does not open the app where it was left. A script from stdin does.",
     examples=(
         "frostline run show --json            the last run of this device",
         "frostline run list",
@@ -1466,7 +1466,7 @@ FORK = Command[ForkArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="start a new device with this running device's app data as of now (the app starts fresh: memory is not copied)",
     examples=(
-        "frostline --device a fork            a-f1: a's app, a's data, on its first screen",
+        "frostline --device a fork            a-f1: a's app, a's data, started again",
         "frostline --device a fork b --url myapp://cart",
     ),
 )

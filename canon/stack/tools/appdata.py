@@ -470,6 +470,37 @@ def undo_settings(home: Path) -> dict[str, list[str]]:
     return {k: v for k, v in (('settings_undone', undone), ('settings_kept', kept)) if v}
 
 
+KEPT_SCENE = 'org.ios-linux-lab.host.scene'   # kept_scene.h: the name of an app's scene, which UIKit keeps its state by
+
+
+def begins_a_test(a: object) -> bool:
+    """whether this start of an app is the first one of a test run, which gets nothing back of the app's scene from before it: a flow's own
+    word (a.forget_scene), else what a suite or the CI action says in the environment of its calls"""
+    own = getattr(a, 'forget_scene', None)
+    return os.environ.get('FROSTLINE_KEPT_SCENE') == '0' if own is None else bool(own)
+
+
+def forget_scene(store: str | os.PathLike, bundle: str) -> bool:
+    """The saved app data STORE without what the app BUNDLE kept in its scene (@SceneStorage, a scene's restoration activity); its settings,
+    files and logins stay. True when there was something. No link of the saved home is followed."""
+    gone = False
+    with store_lock(store):
+        for home in (Path(store) / 'home', Path(store) / 'home.old'):
+            for name in ('KnownSceneSessions', KEPT_SCENE):
+                try:
+                    d = frostline_openat.dir_beneath(home, home / 'Library/Saved Application State' / (bundle + '.savedState'))
+                except OSError:   # nothing kept, or no folder of an app's
+                    continue
+                try:
+                    shutil.rmtree(name, dir_fd=d)
+                    gone = True
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                finally:
+                    os.close(d)
+    return gone
+
+
 def save(prefix, store, periodic=False, control=None):
     """lab 3 v163: the teardown and final-save markers live in the launch's host-owned control folder CONTROL
     (R/control/<run name>/: `teardown` from run.sh, `appdata-final` from the teardown save), given by the caller from the

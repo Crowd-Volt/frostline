@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/cli/selfcall"
 	"frostline/domain/nextstep"
 )
 
@@ -62,7 +63,8 @@ func Route(ctx context.Context, tokens []string, f Front) (int, bool) {
 	if !signal.Ignored(syscall.SIGHUP) {
 		stopOn = append(stopOn, syscall.SIGHUP)
 	}
-	ctx, stop := signal.NotifyContext(ctx, stopOn...)
+	// A run gets nothing back of the app's scene from the run before it on the same devices (appdata.py, begins_a_test).
+	ctx, stop := signal.NotifyContext(selfcall.WithEnv(ctx, "FROSTLINE_KEPT_SCENE=0"), stopOn...)
 	defer stop()
 	var sayMu sync.Mutex // devices tell their flows at once
 	say := func(line string) { sayMu.Lock(); defer sayMu.Unlock(); _, _ = fmt.Fprintln(f.Stderr, line) }

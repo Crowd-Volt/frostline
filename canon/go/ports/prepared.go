@@ -45,6 +45,7 @@ const (
 )
 
 // HomeListing is the app's data in a home, by path relative to the home: its containers, app groups, keychains, documents and
-// media, without what a launch remakes there (purgeable caches, the system's launch snapshots, the container manager's metadata,
-// SQLite's shared-memory index files). The rest of the home is the system's own state, rewritten around every launch.
+// media, and what it stored in its scene, without what a launch remakes there (purgeable caches, the system's launch snapshots, the
+// container manager's metadata, SQLite's shared-memory index files). The rest of the home is the system's own state, rewritten around every
+// launch.
 type HomeListing map[string]HomeEntry

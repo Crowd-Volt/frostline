@@ -1219,6 +1219,11 @@ def stage_launch(
                     force=bool(getattr(a, "force", False)),
                 )
             )
+        else:
+            import appdata
+
+            if appdata.begins_a_test(a):
+                appdata.forget_scene(store, str(s["app"]["bundle_id"]))
         if source:
             s["app_data"]["forked_from"] = host.app_data_fork(
                 source, store, s["app"]["bundle_id"]

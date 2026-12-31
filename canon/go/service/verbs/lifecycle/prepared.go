@@ -29,7 +29,7 @@ import (
 // Prepared keeps a device's prepared devices (bet2, zero relaunch). A flow's launchApp on a live named device restarts the app
 // (lifecycle relaunch, about 5.6 s, of which a new app process takes 2-3 s however it is started: MEASURED). So the app is
 // started before it is asked for: a prepared device is a fork of the device (Fork: the device's app, its launch options and its
-// app data as of then, started fresh on its first screen), frozen once its launch unit is still (systemd's freezer, Pauser). A
+// app data as of then, started again), frozen once its launch unit is still (systemd's freezer, Pauser). A
 // launchApp that a prepared device matches thaws it and takes it over in place of a relaunch (`_session prepared-take`, which
 // the Python flow step calls):
 //
@@ -104,6 +104,8 @@ const (
 type preparedAsk struct {
 	ClearState bool `json:"clear_state"`
 	Plain      bool `json:"plain"`
+	// ForgetScene: a test's first start of the app, which gets nothing back of the app's scene from before the test.
+	ForgetScene bool `json:"forget_scene"`
 }
 
 // preparedTake is a take's answer, which the flow step puts in its detail.
@@ -350,6 +352,12 @@ func homeDifferences(a, b ports.HomeListing) []string {
 	return out
 }
 
+// keepsScene is whether a home holds what the app bundle stored in its scene (appdata.py, KEPT_SCENE).
+func keepsScene(home ports.HomeListing, bundle string) bool {
+	_, kept := home["Library/Saved Application State/"+bundle+".savedState/org.ios-linux-lab.host.scene/data.data"]
+	return kept
+}
+
 // Take is a launchApp's prepared device: thawed and swapped in for device's session, which is then downed in the background
 // with a refill after it. An answer that is not swapped changed nothing (the caller relaunches), and says why; a device with no
 // prepared devices answers nothing.
@@ -388,14 +396,14 @@ func (p *Prepared) Take(ctx context.Context, c *service.Request, device string, 
 			why = key + " is being stopped"
 			continue
 		}
-		return p.takeOne(ctx, c, device, key, cur, rec, started, release)
+		return p.takeOne(ctx, c, device, key, ask, cur, rec, started, release)
 	}
 	return preparedTake{Why: why}
 }
 
 // takeOne checks the app data, thaws the prepared device key and swaps it in for device's session cur. It lets the prepared
 // session go (release) when it returns, a panic included, or, when it is stale, once its stop has ended: a `down` waits for that.
-func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key string, cur, rec *preparedRecord, started time.Time,
+func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key string, ask preparedAsk, cur, rec *preparedRecord, started time.Time,
 	release func()) preparedTake {
 	stopping := false
 	defer func() {
@@ -406,6 +414,9 @@ func (p *Prepared) takeOne(ctx context.Context, c *service.Request, device, key 
 	live, err := p.Host.LiveHome(ctx, model.DeviceID(device))
 	if err != nil {
 		return preparedTake{Why: "the live app data could not be read (" + err.Error() + ")"}
+	}
+	if ask.ForgetScene && keepsScene(live, rec.App.Bundle) { // it was started with that state, as the app's data had it
+		return preparedTake{Why: "a test's first start, and the app's kept scene is from before it"}
 	}
 	if homeDigest(live) != rec.Prepared.Seed {
 		diff := "?"
@@ -1015,7 +1026,7 @@ func (p *Prepared) note(ctx context.Context, name, id string, note *preparedNote
 func (p *Prepared) handle(ctx context.Context, c *service.Request, action, device, doc string) (any, error) {
 	var ask preparedAsk
 	if doc != "" && json.Unmarshal([]byte(doc), &ask) != nil {
-		return nil, fmt.Errorf("%w: --doc is {\"clear_state\": BOOL, \"plain\": BOOL}", errSessionUsage)
+		return nil, fmt.Errorf("%w: --doc is {\"clear_state\": BOOL, \"plain\": BOOL, \"forget_scene\": BOOL}", errSessionUsage)
 	}
 	if c.Private(device) { // a prepared device is a copy the runtime starts by itself, under a name nobody gave the key for
 		if action == "prepared-take" {

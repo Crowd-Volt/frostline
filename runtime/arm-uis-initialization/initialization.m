@@ -8,6 +8,7 @@
 #import <mach/mach.h>
 #define FL_SCREEN_DISPLAY 1
 #include "../arm-display/screen_geometry.h"   /* fl_screen_is_pad, fl_display_of_screen */
+#include "../arm-display/kept_scene.h"   /* KEPT_SCENE, the name that the scene host gives */
 /* Declared by the pinned libSystem bootstrap API; absent from the iOS SDK headers. */
 extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name, mach_port_t *sp);
 
@@ -304,12 +305,16 @@ edge_done:;
         return nil;
     }
     /* No launch-display override, compatibility override or default-scene token
-     * is manufactured. Fresh namespace means no persisted scene identifiers;
-     * this bounded provider does not implement application scene requests. */
+     * is manufactured. This bounded provider does not implement application
+     * scene requests. persistedSceneIdentifiers are the scenes that still
+     * stand: UIKit opens the ones it knows of them again and deletes what the
+     * app kept in any other. The host gives an app's scene one name for good;
+     * a name that UIKit does not know yet, at an app's first start, is nothing
+     * to it (__UIApplicationSceneSessionSet). */
     id context = [[contextClass alloc] initWithMainDisplayContext:display
                                           launchDisplayContext:nil
                                                  deviceContext:device
-                                     persistedSceneIdentifiers:[NSSet set]
+                                     persistedSceneIdentifiers:[NSSet setWithObject:@KEPT_SCENE]
                                        supportAppSceneRequests:NO];
     if (![context isKindOfClass:contextClass]) {
         if (error) *error = failure(8, @"The genuine initialization-context constructor failed.");

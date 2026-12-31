@@ -22,7 +22,7 @@ func projectBroker(t *testing.T, token, answer runjson.Object) (*Broker, *fakeCa
 	calls := &[]opened{}
 	caller := &fakeCaller{reply: func([]string) jsonValue { return runjson.Object{"ok": true, "cmd": "device list", "devices": []any{}} }}
 	b, err := NewBroker(&BrokerOptions{Caller: caller, RunID: "r-project", Device: "mine", Token: token,
-		Project: func(_ context.Context, device, folder string, words []string) runjson.Object {
+		Project: func(_ context.Context, device, folder string, words, _ []string) runjson.Object {
 			*calls = append(*calls, opened{device, folder, words})
 			return answer
 		}})
@@ -63,7 +63,7 @@ func TestAProjectThatDoesNotOpenSaysWhy(t *testing.T) {
 func TestTheRunsEndEndsAProject(t *testing.T) {
 	b, _, _ := projectBroker(t, nil, nil)
 	b.opts.Deadline = time.Now().Add(300 * time.Millisecond)
-	b.opts.Project = func(ctx context.Context, _, _ string, _ []string) runjson.Object {
+	b.opts.Project = func(ctx context.Context, _, _ string, _, _ []string) runjson.Object {
 		select {
 		case <-ctx.Done():
 		case <-time.After(20 * time.Second):

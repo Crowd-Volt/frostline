@@ -146,6 +146,38 @@ func TestEachRunsOneChildPerDeviceAndAnswersOneRowEach(t *testing.T) {
 	}
 }
 
+// The children of a saved check are parts of it, and say so by its name; those of a free script name none.
+func TestTheChildrenOfASavedCheckNameIt(t *testing.T) {
+	t.Parallel()
+	for _, check := range []string{"", "sign-in.ts"} {
+		s := &spawned{children: map[string]*Child{}, answers: map[string]string{"a": reply(map[string]any{"ok": true})}}
+		Each(t.Context(), &Request{Devices: []string{"a"}, Source: "d => 1", Args: "null", TimeoutS: 60, CallsEach: 1, Saved: check}, s.spawn)
+		child := s.children["a"]
+		if child == nil || slices.Contains(child.Argv, "--source="+check) != (check != "") {
+			t.Errorf("check %q: %+v", check, child)
+		}
+	}
+}
+
+// Where the check has started the app before fl.each, a child's starts are later ones: it is not told of the check. Where a child was the
+// first to start it, the parent hears of it.
+func TestAChildGoesOnWhereItsCheckHasBegun(t *testing.T) {
+	t.Parallel()
+	s := &spawned{children: map[string]*Child{}, answers: map[string]string{
+		"a": reply(map[string]any{"ok": true}), "b": reply(map[string]any{"ok": false, "error": "timeout", "check_begun": true}), "c": reply(map[string]any{"ok": true}),
+	}}
+	got := Each(t.Context(), &Request{Devices: []string{"a", "b", "c"}, Begun: []string{"a"}, Source: "d => 1", Args: "null", TimeoutS: 60, CallsEach: 1, Saved: "sign-in.ts"}, s.spawn)
+	for device, named := range map[string]bool{"a": false, "b": true, "c": true} {
+		child := s.children[device]
+		if child == nil || slices.Contains(child.Argv, "--source=sign-in.ts") != named {
+			t.Errorf("%s: %+v", device, child)
+		}
+	}
+	if !slices.Equal(got.Begun, []string{"b"}) {
+		t.Errorf("begun %q", got.Begun)
+	}
+}
+
 // A child whose run gave no value (its output was cut) or a value over 64 KiB is a failed row, not a value.
 func TestAValueThatDidNotComeBackWholeIsAFailedRow(t *testing.T) {
 	t.Parallel()

@@ -64,6 +64,13 @@ const launchMetadata = ".com.apple.mobile_container_manager.metadata.plist"
 // them at any time), the system's launch snapshots and saved window state, and securityd's own telemetry databases.
 var homeSkips = [...]string{"Library/Caches", "Library/SplashBoard", "Library/Saved Application State", "Library/Keychains/Analytics"} //nolint:gochecknoglobals // a fixed table
 
+// savedState is where UIKit keeps what an app stored in its scenes. Of it only the scene that a later start opens again (kept_scene.h, KEPT_SCENE)
+// is what a launch starts from: the rest is written anew around every launch.
+const (
+	savedState = "Library/Saved Application State"
+	keptScene  = "org.ios-linux-lab.host.scene"
+)
+
 const beneath = unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS
 
 // LiveHome implements ports.PreparedHost: the home is found as Hold finds it (one of the unit's own non-device processes'
@@ -145,6 +152,10 @@ func inHomeScope(path string) (inside, onTheWay bool) {
 		inside = inside || path == scope || strings.HasPrefix(path, scope+"/")
 		onTheWay = onTheWay || strings.HasPrefix(scope, path+"/")
 	}
+	if below, ok := strings.CutPrefix(path+"/", savedState+"/"); ok {
+		parts := strings.Split(below, "/") // APP.savedState, the scene, ..., ""
+		return len(parts) > 2 && parts[1] == keptScene, len(parts) <= 2
+	}
 	return inside, onTheWay
 }
 
@@ -152,6 +163,9 @@ func inHomeScope(path string) (inside, onTheWay bool) {
 func homeSkipped(path, name string) bool {
 	if strings.HasSuffix(name, sqliteIndex) || name == launchMetadata {
 		return true
+	}
+	if path == savedState { // the home's own, which inHomeScope reads as far as a kept scene
+		return false
 	}
 	for _, skip := range homeSkips {
 		if path == skip || strings.HasSuffix(path, "/"+skip) {

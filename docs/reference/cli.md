@@ -1815,7 +1815,9 @@ Run a script, or show runs
 
 In a saved check, the app under test is already running: omit d.up and d.down. A check that has to
 begin on the first screen begins with d.relaunch(), or d.relaunch({clearState: true}) if the app
-keeps a login; without it, a second run goes on where the first one ended.
+keeps a login; without it, a second run goes on where the first one ended. A script given as a
+file is a saved check, yours too: the first start that it makes itself does not open the app where
+it was left. A script from stdin does.
 
 Usage
   frostline run [flags] [ACTION] [NAME]
@@ -2281,7 +2283,7 @@ Usage
   frostline fork [flags] [NAME]
 
 Examples
-  # a-f1: a's app, a's data, on its first screen
+  # a-f1: a's app, a's data, started again
   frostline --device a fork
   frostline --device a fork b --url myapp://cart
 

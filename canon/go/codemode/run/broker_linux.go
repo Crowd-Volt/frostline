@@ -63,6 +63,7 @@ const (
 // its own budget past the run's deadline).
 type CallOptions struct {
 	Input      []byte
+	Env        []string // NAME=VALUE, said over the run's environment
 	MaxSeconds float64
 	Cleanup    bool
 }
@@ -86,6 +87,7 @@ type BrokerOptions struct {
 	Session    string // the agent session the run acts for
 	Front      string // the kit's front, for _each
 	Kit        string // the kit folder, for search()
+	Check      string // the name of the saved check that runs; "": a free script
 	// Console is the file with what a device's app prints with console.log (rn.Env.Console), without a path for none; nil: not asked.
 	Console func(ctx context.Context, device string) metrolog.Source
 	// Printed is what a device's app itself says that it printed of errors (rn.Env.OwnErrors); nil: not asked.
@@ -128,6 +130,7 @@ type Broker struct {
 	consoleAt    map[string]int64 // how far the console of each device was read (withConsole)
 	marked       map[string]bool
 	marks        map[string]*metrolog.Mark // where a packager's log ended before the script's first step on a phone that it serves (markConsole)
+	begun        map[string]bool           // the devices on which a saved check has started an app itself (began)
 	anew         map[string]bool           // the phones on which the script itself opened a project (opened)
 	lastPresent  *pictures.Presented
 	activeTake   *take
@@ -304,14 +307,18 @@ func (b *Broker) runCLI(ctx context.Context, c *call, argv []string, opts CallOp
 		argv = append(append([]string(nil), argv...), "--broker-frame")
 	}
 	words := []string{"--json"}
-	if device := b.deviceOf(c); device != "" {
+	device := b.deviceOf(c)
+	if device != "" {
 		words = append(words, "--device", device)
 	}
-	result := b.opts.Caller.Call(ctx, append(words, argv...), opts)
 	verb := ""
 	if len(argv) > 0 {
 		verb = argv[0]
 	}
+	said := b.begins(verb, device)
+	opts.Env = append(opts.Env, said...)
+	result := b.opts.Caller.Call(ctx, append(words, argv...), opts)
+	b.began(said, device, result)
 	b.learnScale(c, verb, result)
 	return result
 }

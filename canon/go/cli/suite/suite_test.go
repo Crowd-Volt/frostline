@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/cli/selfcall"
 	"frostline/cli/suite"
 	"frostline/domain/nextstep"
 )
@@ -451,6 +452,27 @@ func TestABrokenFirstDeviceIsWokenWhenTheLastUpFails(t *testing.T) {
 }
 
 // REVIEW #2195 finding 2: SIGTERM (docker stop, a CI cancel, timeout(1)) killed the front with no downs at all.
+// The devices of a suite keep their names, and an app's scene with them: each call says that a test begins (appdata.py, begins_a_test).
+func TestASuitesCallsSayThatATestBegins(t *testing.T) {
+	var mu sync.Mutex
+	verbs := map[string]bool{}
+	call := func(ctx context.Context, _ string, args []string, _ io.Writer) (int, []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		verbs[args[0]] = true
+		if !slices.Equal(selfcall.Env(ctx), []string{"FROSTLINE_KEPT_SCENE=0"}) {
+			t.Errorf("%q says %q", args, selfcall.Env(ctx))
+		}
+		return 0, []byte(`{"ok":true}`)
+	}
+	code, handled := suite.Route(t.Context(), []string{"test", "flow", flatTree(t, 2), "--app", "X", "--output", filepath.Join(t.TempDir(), "o")},
+		suite.Front{Stdout: io.Discard, Stderr: io.Discard, Call: noLoad(call), Refuse: func(_, m string, _ nextstep.Step, c int) int { t.Error(m); return c },
+			Failure: func(err error) int { t.Error(err); return 1 }})
+	if !handled || code != 0 || !verbs["up"] || !verbs["test"] {
+		t.Errorf("exit %d handled %v calls %v", code, handled, verbs)
+	}
+}
+
 func TestSIGTERMStopsTheFlowsAndTakesTheDevicesDown(t *testing.T) {
 	dir := flatTree(t, 4)
 	var mu sync.Mutex

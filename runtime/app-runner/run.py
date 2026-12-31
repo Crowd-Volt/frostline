@@ -1470,6 +1470,8 @@ def app_only_start(prefix, relaunch, dev_app, dev_exe, record, root, source_root
     for name in ('app-only.req', 'app-only.taken'):
         with contextlib.suppress(OSError):
             guest_unlink(guest_root(prefix), fr / name)
+    if body.get('forget_scene'):
+        guest_write(guest_root(prefix), fr / SCENE_FORGET, b'')
     guest_write(guest_root(prefix), fr / 'app-only.req', json.dumps({'request': relaunch['request'], 'taken_wall': relaunch['taken_wall']}))
     relaunch['killed_app_pid'] = relaunch_kill_app(prefix, root, source_root, record)
     if not relaunch['killed_app_pid']:
@@ -4019,13 +4021,29 @@ def questions_keep(args, icons, anchor, folder):
         return 'no: ' + repr(error)[:200]
 
 
+# A scene of an app had the display host's process number in its name until 0.5.1, so each start left the folder of its scene's state behind
+# and none found the last one's again (kept_scene.h has the lasting name).
+OLD_SCENE = re.compile(r'org\.ios-linux-lab\.host\.[0-9]+\.[0-9]+\.legacy(\.[0-9]+)?')
+
+
+def old_scene(rel):
+    """REL, a path in a saved home, is a scene's state that no start reads again, or lies in one: a folder with a name that only this runner
+    gave, right in an app's savedState. What the app or UIKit put there under any other name is not."""
+    p = rel.parts
+    return any(OLD_SCENE.fullmatch(p[i]) and p[i - 1].endswith('.savedState') and p[i - 2] == 'Saved Application State' for i in range(2, len(p)))
+
+
+SCENE_FORGET = 'forget-scene'   # in frames/: the next start of the app gets nothing back of its scene (listener.m takes it away)
+
+
 def app_data_restore(users, store, seeded, prefix, *, staged=False, held=()):
     """canon4.25 goal 1 (root's rule: app data persists as on the simulator): copy the saved home (<store>/home) over the
     launch-seeded application home. Files the launch seeds (device preferences, trust store) keep the seed's bytes; tmp/ starts
     empty, as CoreSimulator clears it, and the icon service's folder stays away (ICON_GROUP).
     Refused (and the save at the end refused too, so nothing is lost) when the saved tree does
     not fit the prefix with 64 MiB to spare. Writes PREFIX/.frostline-appdata.json, which run.sh's save reads. What a home saved
-    before still has of the caches in the folders HELD (hold_caches: already there, on disk) is left out, trustd's `private` is not."""
+    before still has of the caches in the folders HELD (hold_caches: already there, on disk) is left out, trustd's `private` is not. So
+    are the scenes' old folders (old_scene): the next save then keeps a home without them."""
     t0 = time.monotonic()
     home = store / 'home'
     if not home.is_dir() and (store / 'home.old').is_dir():
@@ -4038,6 +4056,9 @@ def app_data_restore(users, store, seeded, prefix, *, staged=False, held=()):
             if rel.parts[0] == 'tmp' or rel.parts[0].startswith('.frostline') or rel.is_relative_to(ICON_GROUP):
                 continue
             if any(rel != h and rel.is_relative_to(h) and not rel.is_relative_to(h / 'private') for h in held):
+                continue
+            if old_scene(rel):
+                out['old_scenes'] = out.get('old_scenes', 0) + (OLD_SCENE.fullmatch(rel.name) is not None)
                 continue
             if p.is_symlink() or p.is_dir() or p.is_file():
                 entries.append((p, rel))
@@ -9495,6 +9516,8 @@ def _generations(S):
               guest_write(groot, frames_dir / kept, guest_read(groot, Path(prefix) / ('frames.g%d' % generation) / kept, 1 << 16))
       net_carry(groot, Path(prefix) / ('frames.g%d' % generation), frames_dir)
       body = relaunch.get('body') or {}
+      if body.get('forget_scene'):
+          guest_write(groot, frames_dir / SCENE_FORGET, b'')
       if device is None and not survivors:
           helper, used, lost = 'LINUX_DISPLAY_WAIT_READY' in env, None, False
           with contextlib.suppress(OSError):

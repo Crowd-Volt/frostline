@@ -13982,6 +13982,7 @@ def _flow_step(s, st, out_dir, state):
     a = arg if isinstance(arg, dict) else {}
     if cmd == 'launchApp':
         was_background = state.pop('background', False)   # a cold launch or a relaunch is in the foreground
+        first_start = _first_start(state)
         cur = read_session()
         if not cur or cur.get('state') in ('ended', 'failed') or _free_standby(cur) or not supervisor_alive(cur):   # a free standby: nobody's
             if IN_RUN:
@@ -14002,6 +14003,7 @@ def _flow_step(s, st, out_dir, state):
                 argv.append('--clear-state')
             state['launch_failed'] = True
             up_args = parser().parse_args(argv)
+            up_args.forget_scene = first_start
             up_args._was = cur or None   # the device that ended: whose localhost it had is its word, not its app's last launch's
             res = _launch_up(up_args)
             if not res.get('ok', False):
@@ -14025,10 +14027,10 @@ def _flow_step(s, st, out_dir, state):
         state['session'] = live_session()
         if a.get('stopApp', True) and not state.get('fresh'):
             # Maestro launchApp stops and starts the native app; bet2: the core's frozen prepared device takes over when it matches.
-            if (took := _prepared('take', state, a)).get('swapped'):
+            if (took := _prepared('take', state, a, first_start)).get('swapped'):
                 state['session'] = live_session()
                 return {'relaunched': 'prepared', 'prepared': took}
-            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState'))))
+            r = cmd_relaunch(argparse.Namespace(timeout=120, clear_state=bool(a.get('clearState')), forget_scene=first_start))
             state['session'] = live_session()
             _prepared('refill', state, a)
             return {'relaunched': 'native', 'relaunch_s': r.get('relaunch_s'), 'generation': r.get('generation'), **({'prepared': took['why']} if took.get('why') else {})}
@@ -14503,6 +14505,13 @@ def flow_posture(state: str, *, motion: bool) -> dict[str, Any]:
     return answer
 
 
+def _first_start(state: dict[str, Any]) -> bool:
+    """whether the flow of STATE starts its app for the first time now: that start gets nothing back of the app's scene from before the flow
+    (a test begins on the same page however often it is run). A later one does, as on a simulator."""
+    first, state['started'] = not state.get('started'), True
+    return first
+
+
 def flow_scene(verb):
     """`device home` or `device foreground` through the Go core that serves them: a flow's device buttons"""
     p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], ['device', verb]), capture_output=True,
@@ -14517,7 +14526,7 @@ def flow_open_link(s, a, state):
     if state.pop('background', False):   # Maestro: a link brings the app back after pressKey Home
         flow_scene('foreground')
     if state.get('stopped'):
-        cmd_relaunch(argparse.Namespace(timeout=120, clear_state=False))
+        cmd_relaunch(argparse.Namespace(timeout=120, clear_state=False, forget_scene=_first_start(state)))
         state['stopped'] = False
         s = state['session'] = live_session()
     if _link_scheme(url) in registered_url_schemes(s) and 'diagverbs' not in (s.get('variant') or '').split('+'):
@@ -17341,11 +17350,11 @@ def _run_up(me: list[str], *argv: object, **kw: Any) -> subprocess.CompletedProc
     return subprocess.run([*me, *_UP_STEP], input=_up_request(*argv), text=True, **kw)
 
 
-def _prepared(action: str, state: dict[str, Any], a: dict[str, Any]) -> dict[str, Any]:
+def _prepared(action: str, state: dict[str, Any], a: dict[str, Any], forget_scene: bool = False) -> dict[str, Any]:
     """bet2: the core's prepared devices of this device (Go lifecycle Prepared): `take` one in place of a relaunch, or `refill`"""
     own = a.get('arguments') or state.get('launch_variant') is not None or state.get('launch_status_bar_time') is not None
     try:
-        return SS._call('prepared-' + action, SS.key(DEVICE), doc={'clear_state': bool(a.get('clearState')), 'plain': not own})
+        return SS._call('prepared-' + action, SS.key(DEVICE), doc={'clear_state': bool(a.get('clearState')), 'plain': not own, 'forget_scene': forget_scene})
     except OSError as e:
         return {'swapped': False, 'why': f'not taken ({e})'}
 

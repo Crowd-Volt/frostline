@@ -273,7 +273,7 @@ func (b *Broker) eachCall(ctx context.Context, raw any) (map[string]any, error) 
 		timeout = time.Until(b.opts.Deadline).Seconds()
 	}
 	request := map[string]any{"devices": names, "source": args["source"], "args": args["args"], "timeout": args["timeout"], "lent": lent,
-		"nonce": hex.EncodeToString(nonce[:]), "timeout_s": timeout, "calls_each": callsEach}
+		"nonce": hex.EncodeToString(nonce[:]), "timeout_s": timeout, "calls_each": callsEach, "check": b.opts.Check, "begun": b.begunOn(names)}
 	defer func() {
 		for _, name := range lent {
 			_ = os.Remove(filepath.Join(b.opts.State, "run-dev-"+DeviceKey(name.(string))+".lend")) //nolint:forcetypeassert // names are strings
@@ -292,6 +292,11 @@ func (b *Broker) eachCall(ctx context.Context, raw any) (map[string]any, error) 
 	b.mu.Lock()
 	b.calls += int(calls)
 	b.mu.Unlock()
+	begun, _ := reply["begun"].([]any)
+	delete(reply, "begun")
+	for _, name := range begun {
+		b.begin(runjson.Text(name))
+	}
 	images, _ := reply["images"].([]any)
 	delete(reply, "images")
 	for _, raw := range images {
