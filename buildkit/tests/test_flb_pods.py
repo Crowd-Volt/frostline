@@ -348,6 +348,11 @@ print("[!] CocoaPods did not set the base configuration of your project because 
         self.assertEqual(self.said(self.npx), [['expo', 'prebuild', '--platform', 'ios', '--no-install']])
         self.assertEqual((self.dir / 'App/ios/Podfile').read_text(), '1', 'it sends no numbers')
 
+    def test_expo_makes_no_folder_ios(self):
+        for says, wanted in (('nothing to do', r'npx expo prebuild made no folder ios\. All it said: \S+/prebuild\.log\s*$'), ('This command requires Expo CLI.', r'(?s)made no folder ios\. .*older than SDK 46 .* expo-cli ')):
+            with self.subTest(says):
+                self.assertRegex(self.build('App', code=1, **self.javascript('{"dependencies": {"expo": "1", "react-native": "1"}}', npx='print(%r)' % says))[1], wanted)
+
 
 class WithMetro(Case):
     """A phone that runs an app whose JavaScript comes from Metro. `frostline` is a stand-in that keeps the state of one phone."""

@@ -98,6 +98,14 @@ def ready(config):
     return None
 
 
+def no_ios(log):
+    """What to say when `npx expo prebuild`, whose words lie in LOG, ended well and made no folder ios"""
+    text = 'npx expo prebuild made no folder ios. All it said: %s' % log
+    return text if 'This command requires Expo CLI' not in log.read_text(errors='replace') else text + (
+        '\nThe Expo of this project is older than SDK 46 and has no such command of its own: the program expo-cli did that, which is not a part of the project. Make the folder ios with it first, then '
+        'build again')
+
+
 def settings():
     """The build settings for the scripts of these projects"""
     return ['NODE_OPTIONS=' + node_options(os.environ.get('NODE_OPTIONS')), 'HERMES_CLI_PATH=' + (os.environ.get('HERMES_CLI_PATH') or str(Path(__file__).with_name('hermesc')))]
